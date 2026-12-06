@@ -2,11 +2,12 @@
 // of two columns, a bar that stays at the top with the tabs, search and Add, and a listing for
 // each. It works on the window's host: the chosen one, or this computer while every host shows.
 
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
+import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { HostScopeContext } from '@renderer/stores/host-scope'
 import {
   returnedTo,
@@ -17,9 +18,19 @@ import {
 } from '@renderer/stores/view'
 import { useHostAway, useMarketplaceScope } from '@renderer/stores/window-host'
 import { Directory } from './directory'
-import { ListingPage } from './listing'
 import './marketplace.css'
 import './plugins.css'
+
+/** 详情页懒加载：避免首次点击“市场”看目录页时同步解析所有 MCP/Workflow/Plugin 详情页代码。 */
+const ListingPage = lazy(() =>
+  import('./listing').then((module) => ({ default: module.ListingPage })),
+)
+
+const MARKETPLACE_STYLES: readonly PersistentStyleSheet[] = [
+  { id: 'ui-settings-general', css: generalCss },
+  { id: 'ui-settings-security', css: securityCss },
+  { id: 'ui-screen-integrations', css: integrationsCss },
+]
 
 /** 最多记住多少个市场页面（目录或详情）的滚动位置，按最近访问淘汰。 */
 const REMEMBERED = 50
@@ -52,21 +63,17 @@ export default function MarketplacePage({
   const away = useHostAway(scope.hostId) !== null
   const { useMarketplaceStore } = scope
 
-  // Each host has its own store, so a host chosen again shows what was read of it at once. An
-  // offline host keeps what was last read until it is back.
+  usePersistentStyles(MARKETPLACE_STYLES)
+
+  // 按当前所处空间与 30 秒 TTL 缓存按需加载辅助状态，避免每次切回市场页重复 8 路并发扫盘与级联重渲染。
+  const isInstalledSpace = tab === 'installed'
+  const isListing = item !== null
   useEffect(() => {
     if (away) return
     const store = useMarketplaceStore.getState()
     store.visit()
-    void store.loadKeys()
-    void store.loadConnections()
-    void store.loadDiscovery()
-    void store.loadTerminal()
-    void store.loadSkillTerminal()
-    void store.loadMcpChecks()
-    void store.loadMcpToolChanges()
-    void store.loadCommandsAndRoles()
-  }, [useMarketplaceStore, away])
+    store.visitAuxiliary({ installed: isInstalledSpace, item: isListing })
+  }, [useMarketplaceStore, away, isInstalledSpace, isListing])
   // What shows may be the host's old copy while a newer one is read behind it.
   const reading = useMarketplaceStore((s) => s.catalogLoading || s.skillsLoading)
 
@@ -167,25 +174,18 @@ export default function MarketplacePage({
             rememberScroll(key, top)
           }}
         >
-          <style href="ui-screen-integrations" precedence="default">
-            {integrationsCss}
-          </style>
-          <style href="ui-settings-general" precedence="default">
-            {generalCss}
-          </style>
-          <style href="ui-settings-security" precedence="default">
-            {securityCss}
-          </style>
           <div aria-hidden className="k-mkt-drag app-region-drag" />
           {item ? (
-            <ListingPage
-              key={`${scope.hostId}|${item}`}
-              item={item}
-              tab={tab}
-              subtab={subtab}
-              hostId={hostId}
-              from={from}
-            />
+            <Suspense fallback={null}>
+              <ListingPage
+                key={`${scope.hostId}|${item}`}
+                item={item}
+                tab={tab}
+                subtab={subtab}
+                hostId={hostId}
+                from={from}
+              />
+            </Suspense>
           ) : (
             <Directory key={scope.hostId ?? 'local'} tab={tab} subtab={subtab ?? 'overview'} />
           )}

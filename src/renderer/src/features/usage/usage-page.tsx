@@ -2,7 +2,16 @@
 // figures, the trend beside its breakdown, the year's activity beside the time of day, and a line
 // on what the numbers rest on.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -25,7 +34,6 @@ import type { AgentId } from '@shared/thread'
 import type { UsageScope, UsageSource } from '@shared/usage'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { DateRangePicker } from '@renderer/components/affect/date-range-picker'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -69,7 +77,7 @@ import {
 } from '@renderer/stores/window-host'
 import { Activity } from './activity'
 import { BreakdownCard } from './breakdown'
-import { exportUsageReport, type UsageExportFormat } from './export'
+import type { UsageExportFormat } from './export'
 import { FigureCards, type HourTotals } from './figures'
 import {
   addDays,
@@ -105,6 +113,52 @@ const IMPORT_SHOWN = 50_000_000
 const DAY_MS = 86_400_000
 /** The computer choice for every host added up; host ids never take this form. */
 const ALL_HOSTS = '\nall'
+
+// 自定义日期选择器连同内联样式体积较大，按需懒加载以免拖慢默认切入用量页的首屏解析。
+let dateRangePickerPromise: Promise<{
+  default: typeof import('@renderer/components/affect/date-range-picker').DateRangePicker
+}> | null = null
+
+function loadDateRangePicker() {
+  dateRangePickerPromise ??= import('@renderer/components/affect/date-range-picker').then((m) => ({
+    default: m.DateRangePicker,
+  }))
+  return dateRangePickerPromise
+}
+
+const LazyDateRangePicker = lazy(loadDateRangePicker)
+
+/** 日期选择器尚未加载前的轻量占位触发按钮，外观与默认收起态日历方按钮保持一致。 */
+function CalendarStubButton({
+  label,
+  expanded,
+  onOpen,
+  onPrefetch,
+}: {
+  label: string
+  expanded: boolean
+  onOpen?: () => void
+  onPrefetch?: () => void
+}) {
+  return (
+    <div className="k-u__cal">
+      <button
+        type="button"
+        className="k-u__cal-stub"
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={expanded}
+        onPointerEnter={onPrefetch}
+        onFocus={onPrefetch}
+        onClick={onOpen}
+      >
+        <svg viewBox="0 0 24 24" className="k-u__cal-stub-icon" aria-hidden="true">
+          <path d="M7 3v3M17 3v3M4.5 9.5h15M6 5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" />
+        </svg>
+      </button>
+    </div>
+  )
+}
 
 /**
  * The usage page: a dashboard of the tokens the agents used, for a chosen agent and range, on the
@@ -540,6 +594,7 @@ function MetricSwitch() {
 function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<number> }) {
   const { t } = useTranslation('usage')
   const [calendarOpen, setCalendarOpen] = useState(false)
+  const [pickerActivated, setPickerActivated] = useState(false)
   useOverlayPresence(calendarOpen, { dismissible: true })
   useBackLayer(calendarOpen, () => setCalendarOpen(false))
   const range = useUsageStore((s) => s.filters.range)
@@ -548,6 +603,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
   const firstDay = page?.firstDay ?? firstDayOfWeek(currentLocale())
   const first = page?.summary.first ?? null
   const custom = range.kind === 'custom' ? range : null
+  const mountPicker = pickerActivated || calendarOpen || custom !== null
   const shown = custom
     ? { start: new Date(custom.from), end: new Date(custom.to) }
     : page
@@ -561,6 +617,18 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         range: () => ({ start: new Date(preset.from), end: new Date(preset.to) }),
       })),
     [today, firstDay, t],
+  )
+  const calendarFallback = (
+    <CalendarStubButton
+      label={t('picker.label')}
+      expanded={calendarOpen}
+      onPrefetch={() => void loadDateRangePicker()}
+      onOpen={() => {
+        void loadDateRangePicker()
+        setPickerActivated(true)
+        setCalendarOpen(true)
+      }}
+    />
   )
   return (
     <>
@@ -580,41 +648,47 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
           ),
         }))}
       />
-      <DateRangePicker
-        className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
-        align="end"
-        compare={false}
-        open={calendarOpen}
-        onOpenChange={setCalendarOpen}
-        locale={currentLocale()}
-        weekStartsOn={firstDay === 0 ? 0 : 1}
-        today={new Date(today)}
-        max={new Date(today)}
-        min={first === null ? undefined : new Date(dayOf(first))}
-        presets={choices}
-        value={shown}
-        marked={(day) => used.has(day.getTime())}
-        labels={{
-          choose: t('picker.label'),
-          presets: t('picker.presetsLabel'),
-          custom: t('picker.custom'),
-          previousMonth: t('picker.previousMonth'),
-          nextMonth: t('picker.nextMonth'),
-          pickEnd: (start) => t('picker.pickEnd', { start }),
-          days: (n) => t('picker.days', { count: n }),
-          cancel: t('picker.cancel'),
-          apply: t('picker.apply'),
-        }}
-        onChange={(chosen) =>
-          setUsageFilters({
-            range: {
-              kind: 'custom',
-              from: dayOf(chosen.start.getTime()),
-              to: dayOf(chosen.end.getTime()),
-            },
-          })
-        }
-      />
+      {mountPicker ? (
+        <Suspense fallback={calendarFallback}>
+          <LazyDateRangePicker
+            className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
+            align="end"
+            compare={false}
+            open={calendarOpen}
+            onOpenChange={setCalendarOpen}
+            locale={currentLocale()}
+            weekStartsOn={firstDay === 0 ? 0 : 1}
+            today={new Date(today)}
+            max={new Date(today)}
+            min={first === null ? undefined : new Date(dayOf(first))}
+            presets={choices}
+            value={shown}
+            marked={(day) => used.has(day.getTime())}
+            labels={{
+              choose: t('picker.label'),
+              presets: t('picker.presetsLabel'),
+              custom: t('picker.custom'),
+              previousMonth: t('picker.previousMonth'),
+              nextMonth: t('picker.nextMonth'),
+              pickEnd: (start) => t('picker.pickEnd', { start }),
+              days: (n) => t('picker.days', { count: n }),
+              cancel: t('picker.cancel'),
+              apply: t('picker.apply'),
+            }}
+            onChange={(chosen) =>
+              setUsageFilters({
+                range: {
+                  kind: 'custom',
+                  from: dayOf(chosen.start.getTime()),
+                  to: dayOf(chosen.end.getTime()),
+                },
+              })
+            }
+          />
+        </Suspense>
+      ) : (
+        calendarFallback
+      )}
     </>
   )
 }
@@ -646,16 +720,18 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
 
   const runExport = (format: UsageExportFormat) => {
     if (disabled || !page) return
-    exportUsageReport(format, {
-      page,
-      filters,
-      hostLabel,
-      labels: {
-        unknownModel: t('breakdown.unknownModel'),
-        noProject: t('breakdown.noProject'),
-        agentName: usageAgentName,
-      },
-    })
+    void import('./export').then(({ exportUsageReport }) =>
+      exportUsageReport(format, {
+        page,
+        filters,
+        hostLabel,
+        labels: {
+          unknownModel: t('breakdown.unknownModel'),
+          noProject: t('breakdown.noProject'),
+          agentName: usageAgentName,
+        },
+      }),
+    )
   }
 
   return (
