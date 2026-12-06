@@ -85,11 +85,13 @@ import {
   importArtifact,
   retryArtifacts,
   setArtifactsAgentFilter,
+  setArtifactsBinOpen,
   setArtifactsFilter,
   setArtifactsKindFilter,
   setArtifactsOnlyChanged,
   setArtifactsProjectFilter,
   setArtifactsStatusFilter,
+  toggleArtifactsGroupFolded,
   useArtifactsStore,
   type BatchArtifactTarget,
   type ImportFailure,
@@ -98,7 +100,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { localSharing } from '@renderer/stores/sharing'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openArtifact, setArtifactsView, useViewStore } from '@renderer/stores/view'
+import { openArtifact, returnedTo, setArtifactsView, useViewStore } from '@renderer/stores/view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, isArtifactPublishedNow } from './artifact-host'
 import { ArtifactCard, CardSkeleton } from './artifact-card'
@@ -239,7 +241,10 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const onlyChanged = useArtifactsStore((s) => s.onlyChanged)
   const openedAt = useArtifactsStore((s) => s.openedAt)
   const importFailed = useArtifactsStore((s) => s.importFailed)
+  const foldedGroups = useArtifactsStore((s) => s.foldedGroups)
+  const binOpen = useArtifactsStore((s) => s.binOpen)
   const arrange = useViewStore((s) => s.artifactsView.arrange)
+  const resetSeq = useViewStore((s) => s.sidebarResetSeq.artifacts)
   const projects = useProjectsStore((s) => s.projects)
   const sessions = useSessionInfo(list, trash)
   const scroller = useRef<HTMLDivElement>(null)
@@ -248,19 +253,24 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const firstRow = useRef<HTMLDivElement | null>(null)
   const bin = useRef<HTMLDivElement>(null)
   const [initialOpened] = useState(() => useArtifactsStore.getState().opened)
-  const [hasScrolled, setHasScrolled] = useState(() => initialOpened !== null)
+  const [shouldRestoreScroll] = useState(
+    () =>
+      initialOpened !== null ||
+      returnedTo(deleted ? { kind: 'artifacts', deleted: true } : { kind: 'artifacts' }),
+  )
+  const [hasScrolled, setHasScrolled] = useState(() => shouldRestoreScroll)
   const [viewport, setViewport] = useState(() => ({
     width: lastGridWidth,
     height: lastViewportHeight,
     listOffset: 0,
-    scrollTop: initialOpened !== null ? scrolledTo : 0,
+    scrollTop: shouldRestoreScroll ? scrolledTo : 0,
   }))
   const [measuredCardHeight, setMeasuredCardHeight] = useState<number | null>(() =>
     lastCardHeightWidth === lastGridWidth ? lastCardHeight : null,
   )
   const [active, setActive] = useState<string | null>(null)
-  const [binOpen, setBinOpen] = useState(deleted)
-  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set())
+  const folded = useMemo(() => new Set(foldedGroups), [foldedGroups])
+  const prevResetSeqRef = useRef(resetSeq)
   const [selectionScope, setSelectionScope] = useState<SelectionScope | null>(null)
   const [rawSelectedIds, setRawSelectedIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION)
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null)
@@ -292,16 +302,24 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     return () => artifactListShown(false)
   }, [])
 
-  // Recently deleted from elsewhere, such as Back to it: open, and in view.
-  const [deletedWas, setDeletedWas] = useState(deleted)
-  if (deleted !== deletedWas) {
-    setDeletedWas(deleted)
-    if (deleted) setBinOpen(true)
-  }
+  // 从外部跳入「最近删除」时展开底部抽屉并滚动到可见区域。
   useEffect(() => {
     if (!deleted) return
+    setArtifactsBinOpen(true)
     requestAnimationFrame(() => bin.current?.scrollIntoView({ block: 'start' }))
   }, [deleted])
+
+  // 原地再次点击侧边栏「产出品」重置回首页时，同步将列表滚动条与虚拟视口归零。
+  useEffect(() => {
+    if (resetSeq === prevResetSeqRef.current) return
+    prevResetSeqRef.current = resetSeq
+    scrolledTo = 0
+    if (scroller.current) scroller.current.scrollTop = 0
+    const frame = requestAnimationFrame(() => {
+      setViewport((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [resetSeq])
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
@@ -341,25 +359,36 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  // Back from the viewer: the same scroll, the card it opened focused, its page shrinking into it.
+  // 从查看器返回或从其他会话切回产出品页时恢复滚动位置；仅在从查看器返回时聚焦原卡片并播放缩放动画。
   const ready = list !== null
   useLayoutEffect(() => {
     const view = scroller.current
     if (!view) return
     const { opened } = useArtifactsStore.getState()
-    if (!ready || !opened) {
-      if (!deleted) view.scrollTop = 0
+    if (ready && opened) {
+      view.scrollTop = scrolledTo
+      const card = view.querySelector<HTMLElement>(`[data-artifact-card="${CSS.escape(opened)}"]`)
+      // Its focus event makes it the cards' Tab stop.
+      card?.focus({ preventScroll: true })
+      shrinkFrom(
+        card?.querySelector<HTMLElement>('.k-art__page') ?? null,
+        view.getBoundingClientRect(),
+      )
+      useArtifactsStore.setState({ opened: null })
       return
     }
-    view.scrollTop = scrolledTo
-    const card = view.querySelector<HTMLElement>(`[data-artifact-card="${CSS.escape(opened)}"]`)
-    // Its focus event makes it the cards' Tab stop.
-    card?.focus({ preventScroll: true })
-    shrinkFrom(
-      card?.querySelector<HTMLElement>('.k-art__page') ?? null,
-      view.getBoundingClientRect(),
-    )
-    useArtifactsStore.setState({ opened: null })
+    if (ready && !deleted && returnedTo({ kind: 'artifacts' })) {
+      view.scrollTop = scrolledTo
+      const targetTop = scrolledTo
+      const frame = requestAnimationFrame(() => {
+        setViewport((prev) =>
+          prev.scrollTop === targetTop ? prev : { ...prev, scrollTop: targetTop },
+        )
+      })
+      return () => cancelAnimationFrame(frame)
+    }
+    if (!deleted) view.scrollTop = 0
+    return undefined
   }, [ready, deleted])
 
   // Needs your reply counts every artifact once it is picked; cards in view count their own.
@@ -482,7 +511,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     if (trashSelecting) {
       exitSelectMode()
     } else if (orderedTrashIds.length > 0) {
-      setBinOpen(true)
+      setArtifactsBinOpen(true)
       setSelectionScope('trash')
       setRawSelectedIds(EMPTY_SELECTION)
       setSelectionAnchorId(null)
@@ -507,7 +536,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
         initialAnchor,
         event.shiftKey,
       )
-      if (scope === 'trash') setBinOpen(true)
+      if (scope === 'trash') setArtifactsBinOpen(true)
       setSelectionScope(scope)
       setRawSelectedIds(next.selected)
       setSelectionAnchorId(next.anchorId)
@@ -1037,14 +1066,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                     info={g.of.kind === 'session' ? sessions.get(g.of.sessionId) : undefined}
                     projectName={projectNameForPath}
                     folded={folded.has(g.key)}
-                    onFold={() =>
-                      setFolded((was) => {
-                        const next = new Set(was)
-                        if (next.has(g.key)) next.delete(g.key)
-                        else next.add(g.key)
-                        return next
-                      })
-                    }
+                    onFold={() => toggleArtifactsGroupFolded(g.key)}
                     selection={
                       groupSel
                         ? {
@@ -1251,7 +1273,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                   aria-expanded={binOpen}
                   onClick={() => {
                     const next = !binOpen
-                    setBinOpen(next)
+                    setArtifactsBinOpen(next)
                     if (!next && selectionScope === 'trash') exitSelectMode()
                   }}
                 >

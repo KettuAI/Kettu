@@ -48,6 +48,10 @@ interface ArtifactsStore {
   openedAt: OpenedTimes
   /** The card the viewer was opened from, which takes the focus back. */
   opened: string | null
+  /** 产出品列表页中用户折叠的分组键，切离再切回产出品页时保留（非持久化）。 */
+  foldedGroups: readonly string[]
+  /** 产出品列表页底部「最近删除」抽屉是否展开，切离再切回产出品页时保留（非持久化）。 */
+  binOpen: boolean
   /** Why the last import failed, until it is dismissed or another import starts. */
   importFailed: ImportFailure | null
   /** The rename or permanent delete waiting for the user's answer. */
@@ -133,6 +137,8 @@ export const useArtifactsStore = create<ArtifactsStore>()(() => ({
   onlyChanged: false,
   openedAt: parseOpened(readJson<unknown>(OPENED_KEY, {})),
   opened: null,
+  foldedGroups: [],
+  binOpen: false,
   importFailed: null,
   dialog: null,
   paneSelection: null,
@@ -444,4 +450,47 @@ export async function restoreVersion(
 /** What the pane offers its session's composer; null takes it away. */
 export function setPaneSelection(selection: PaneSelection | null): void {
   useArtifactsStore.setState({ paneSelection: selection })
+}
+
+/** 切换产出品列表页某个分组的折叠状态。 */
+export function toggleArtifactsGroupFolded(groupKey: string): void {
+  useArtifactsStore.setState((s) => ({
+    foldedGroups: s.foldedGroups.includes(groupKey)
+      ? s.foldedGroups.filter((key) => key !== groupKey)
+      : [...s.foldedGroups, groupKey],
+  }))
+}
+
+/** 更新产出品列表页底部「最近删除」抽屉的展开状态。 */
+export function setArtifactsBinOpen(binOpen: boolean): void {
+  useArtifactsStore.setState((s) => (s.binOpen === binOpen ? s : { binOpen }))
+}
+
+/** 清空产出品列表页的全部搜索、筛选、分组折叠与回收站展开状态（原地重回首页时调用）。 */
+export function resetArtifactsListState(): void {
+  const s = useArtifactsStore.getState()
+  if (
+    s.filter === '' &&
+    s.kindFilter === null &&
+    s.projectFilter.length === 0 &&
+    s.agentFilter.length === 0 &&
+    s.statusFilter.length === 0 &&
+    !s.onlyChanged &&
+    s.opened === null &&
+    s.foldedGroups.length === 0 &&
+    !s.binOpen
+  ) {
+    return
+  }
+  useArtifactsStore.setState({
+    filter: '',
+    kindFilter: null,
+    projectFilter: [],
+    agentFilter: [],
+    statusFilter: [],
+    onlyChanged: false,
+    opened: null,
+    foldedGroups: [],
+    binOpen: false,
+  })
 }

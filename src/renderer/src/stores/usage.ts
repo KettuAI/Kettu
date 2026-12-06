@@ -73,6 +73,30 @@ export interface UsagePage {
 /** Days the hours of the day cover when the range is one day, whose trend is by hour already. */
 export const CLOCK_DAYS = 30
 
+/** 分解卡片的分组维度。 */
+export type UsageBreakdownGrouping = 'model' | 'project' | 'agent' | 'type'
+
+/** 趋势图图例中被用户手动隐藏的 Agent 集合（按绘制序列标识对齐）。 */
+export interface UsageTrendLegendState {
+  drawn: string
+  hidden: readonly AgentId[]
+}
+
+/** 用量页运行期 UI 状态（分解卡片分组/展开、趋势图图例与滚动位置，非持久化）。 */
+export interface UsageUiState {
+  breakdownGrouping: UsageBreakdownGrouping
+  breakdownExpanded: boolean
+  trendLegend: UsageTrendLegendState
+  scrollTop: number
+}
+
+export const DEFAULT_USAGE_UI: UsageUiState = {
+  breakdownGrouping: 'model',
+  breakdownExpanded: false,
+  trendLegend: { drawn: '', hidden: [] },
+  scrollTop: 0,
+}
+
 interface UsageStore {
   /** Each session's last context breakdown. */
   context: Record<string, ContextReport>
@@ -82,6 +106,8 @@ interface UsageStore {
   /** Today's estimated cost in dollars; null until read, or while no model had a price. */
   todayCost: number | null
   filters: UsageFilters
+  /** 用量页非持久化 UI 状态，切去其他会话再切回时保留。 */
+  ui: UsageUiState
   /** How many times the filters have changed; the page carries `figures` once its figures arrive. */
   generations: Generations
   page: UsagePage | null
@@ -104,11 +130,17 @@ export const useUsageStore = create<UsageStore>()(() => ({
   today: null,
   todayCost: null,
   filters: DEFAULT_FILTERS,
+  ui: DEFAULT_USAGE_UI,
   generations: { agent: 0, figures: 0 },
   page: null,
   loading: false,
   error: null,
 }))
+
+/** 更新用量页运行期 UI 状态（分解卡片维度、展开态、趋势图例与滚动位置）。 */
+export function setUsageUi(patch: Partial<UsageUiState>): void {
+  useUsageStore.setState((s) => ({ ui: { ...s.ui, ...patch } }))
+}
 
 function setReport(sessionId: string, report: ContextReport): void {
   useUsageStore.setState((s) => ({ context: { ...s.context, [sessionId]: report } }))

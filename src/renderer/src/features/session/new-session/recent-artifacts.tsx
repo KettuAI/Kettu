@@ -43,7 +43,11 @@ export function RecentArtifacts({ hidden }: { hidden: boolean }) {
         <h2 id="new-session-artifacts" className="kettu-pickup__label">
           {t('newSession.artifacts.title')}
         </h2>
-        <button type="button" onClick={openArtifacts} className="kettu-pickup__all">
+        <button
+          type="button"
+          onClick={() => openArtifacts({ reset: true })}
+          className="kettu-pickup__all"
+        >
           {t('newSession.artifacts.viewAll')}
         </button>
       </div>

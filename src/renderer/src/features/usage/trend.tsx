@@ -70,6 +70,8 @@ export function TrendCard({
   tokensUsed,
   today,
   firstDay,
+  legend: controlledLegend,
+  onLegendChange,
   className,
 }: {
   unit: TrendUnit
@@ -84,6 +86,8 @@ export function TrendCard({
   today: number
   /** The locale's first day of the week, whose days the axis names. */
   firstDay: number
+  legend?: { drawn: string; hidden: readonly AgentId[] }
+  onLegendChange?: (next: { drawn: string; hidden: readonly AgentId[] }) => void
   className?: string
 }) {
   const { t } = useTranslation('usage')
@@ -103,10 +107,12 @@ export function TrendCard({
   )
   // What the legend hides, until the agents drawn change.
   const drawn = series.join(' ')
-  const [legend, setLegend] = useState<{ drawn: string; hidden: readonly AgentId[] }>({
+  const [innerLegend, setInnerLegend] = useState<{ drawn: string; hidden: readonly AgentId[] }>({
     drawn,
     hidden: [],
   })
+  const legend = controlledLegend ?? innerLegend
+  const setLegend = onLegendChange ?? setInnerLegend
   const hidden = legend.drawn === drawn ? legend.hidden : []
   const shown = shownSeries(series, hidden)
   const [chosen, setChosen] = useState<number | null>(null)

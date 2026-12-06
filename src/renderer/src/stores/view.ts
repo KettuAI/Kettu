@@ -36,7 +36,7 @@ import { isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
-import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import type { SettingsSection } from '@shared/settings-catalog'
 
@@ -120,6 +120,19 @@ export type SessionView = Extract<PaneView, { kind: 'session' }>
 
 /** 市场页面的完整视图状态（空间页签、子页签、详情项、钉住主机与来源会话）。 */
 export type MarketplaceView = Extract<PageView, { kind: 'marketplace' }>
+
+/** 产出品板块可记忆的视图状态（列表页、最近删除页，或从产出品列表打开的查看器）。 */
+export type ArtifactsSectionView =
+  | Extract<PageView, { kind: 'artifacts' }>
+  | {
+      kind: 'artifact'
+      id: string
+      back: Extract<PageView, { kind: 'artifacts' }>
+      history?: boolean
+    }
+
+/** 例程板块可记忆的视图状态（列表页、单个例程详情页或新建例程页）。 */
+export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routine' }>
 
 /** The Marketplace directory's tabs. */
 export type MarketplaceTab =
@@ -339,6 +352,17 @@ interface ViewStore {
   newSessionDraft: Extract<PaneView, { kind: 'new' }> | null
   /** 最近一次停留的市场视图状态；从其他页面或会话切回市场时用于恢复原位（非持久化）。 */
   lastMarketplaceView: MarketplaceView | null
+  /** 最近一次停留的产出品板块视图状态；从其他页面或会话切回产出品时用于恢复原位（非持久化）。 */
+  lastArtifactsView: ArtifactsSectionView | null
+  /** 最近一次停留的例程板块视图状态；从其他页面或会话切回例程时用于恢复原位（非持久化）。 */
+  lastRoutinesView: RoutinesSectionView | null
+  /** 在当前已激活的侧边栏页面上再次点击入口时递增的复位计数，用于滚回顶部或清空临时筛选（非持久化）。 */
+  sidebarResetSeq: {
+    overview: number
+    usage: number
+    routines: number
+    artifacts: number
+  }
   projectPath: string | null
   main: MainView
   /** Columns of panes, and the pane in focus; the pane's view mirrors `main`. */
@@ -511,6 +535,9 @@ export const lastSessionId = saved.lastSessionId ?? null
 export const useViewStore = create<ViewStore>()(() => ({
   newSessionDraft: null,
   lastMarketplaceView: null,
+  lastArtifactsView: null,
+  lastRoutinesView: null,
+  sidebarResetSeq: { overview: 0, usage: 0, routines: 0, artifacts: 0 },
   projectPath: saved.projectPath ?? null,
   main: { kind: 'launch' },
   layout: readLayout(saved.layout) ?? createLayout(),
@@ -1695,26 +1722,122 @@ function handed<T>(panels: Record<string, T>, from: string, to: string): Record<
   return next
 }
 
+/** 判断视图是否属于产出品板块（产出品列表、最近删除或由产出品列表打开的查看器）。 */
+function isArtifactsSection(view: MainView): view is ArtifactsSectionView {
+  return (
+    view.kind === 'artifacts' || (view.kind === 'artifact' && view.back.kind === 'artifacts')
+  )
+}
+
+/** 校验待恢复的产出品板块视图：若记忆中的产出品已被隐藏或永久删除，则回落回列表页。 */
+function resolveRestorableArtifactsView(view: ArtifactsSectionView): ArtifactsSectionView {
+  if (view.kind !== 'artifact') return view
+  const { list, deleted, hidden } = useArtifactsStore.getState()
+  if (hidden.has(view.id)) return view.back
+  if (list !== null && deleted !== null) {
+    const exists =
+      list.some((artifact) => artifact.id === view.id) ||
+      deleted.some((artifact) => artifact.id === view.id)
+    if (!exists) return view.back
+  }
+  return view
+}
+
+/** 打开概览页：从其他页面切回时保留滚动与筛选状态；原地再点则重置临时筛选并回顶。 */
 export function openOverview(): void {
-  useViewStore.setState((s) => ({
-    main: { kind: 'overview' },
-    settings: { ...s.settings, open: false },
-  }))
+  let restoreScroll = false
+  useViewStore.setState((s) => {
+    if (s.main.kind === 'overview' && !s.settings.open) {
+      return {
+        sidebarResetSeq: { ...s.sidebarResetSeq, overview: s.sidebarResetSeq.overview + 1 },
+      }
+    }
+    if (s.main.kind === 'overview') {
+      return { settings: { ...s.settings, open: false } }
+    }
+    restoreScroll = true
+    return {
+      main: { kind: 'overview' },
+      settings: { ...s.settings, open: false },
+    }
+  })
+  if (restoreScroll) returned.add(viewKey({ kind: 'overview' }))
 }
 
+/** 打开用量页：从其他页面切回时保留筛选、分解卡片与滚动位置；原地再点则滚回顶部。 */
 export function openUsage(): void {
-  useViewStore.setState((s) => ({
-    main: { kind: 'usage' },
-    settings: { ...s.settings, open: false },
-  }))
+  let restoreScroll = false
+  useViewStore.setState((s) => {
+    if (s.main.kind === 'usage' && !s.settings.open) {
+      return {
+        sidebarResetSeq: { ...s.sidebarResetSeq, usage: s.sidebarResetSeq.usage + 1 },
+      }
+    }
+    if (s.main.kind === 'usage') {
+      return { settings: { ...s.settings, open: false } }
+    }
+    restoreScroll = true
+    return {
+      main: { kind: 'usage' },
+      settings: { ...s.settings, open: false },
+    }
+  })
+  if (restoreScroll) returned.add(viewKey({ kind: 'usage' }))
 }
 
-/** The Routines page from the sidebar: every routine. */
-export function openRoutines(): void {
-  useViewStore.setState((s) => ({
-    main: { kind: 'routines' },
-    settings: { ...s.settings, open: false },
-  }))
+/**
+ * 打开例程板块：
+ * - 显式传入 `toList: true` 时（如详情页返回、取消新建或删除例程后），直接回到例程列表页；
+ * - 无参调用（如点击侧边栏「例程」或命令面板）时：
+ *   - 从其他会话/页面切回时恢复上次停留的例程详情页、新建页或列表页并保留滚动位置；
+ *   - 若仅被设置浮层遮挡，关闭设置并保持底层例程页原样；
+ *   - 若已在例程板块内再次点击入口，在详情/新建页时返回列表页，已在列表页时滚回顶部。
+ */
+export function openRoutines(options?: { toList?: boolean; restoreScroll?: boolean }): void {
+  const toList = options?.toList === true
+  const wantScrollRestore = options?.restoreScroll === true
+  let scrollRestoreView: RoutinesSectionView | null = null
+
+  useViewStore.setState((s) => {
+    if (toList) {
+      const home: RoutinesSectionView = { kind: 'routines' }
+      if (wantScrollRestore) scrollRestoreView = home
+      return {
+        main: home,
+        lastRoutinesView: home,
+        settings: { ...s.settings, open: false },
+      }
+    }
+
+    const inRoutines = s.main.kind === 'routines' || s.main.kind === 'routine'
+    if (inRoutines && !s.settings.open) {
+      if (s.main.kind === 'routines') {
+        return {
+          lastRoutinesView: s.main,
+          sidebarResetSeq: { ...s.sidebarResetSeq, routines: s.sidebarResetSeq.routines + 1 },
+        }
+      }
+      const home: RoutinesSectionView = { kind: 'routines' }
+      return { main: home, lastRoutinesView: home }
+    }
+
+    if (inRoutines) {
+      return {
+        lastRoutinesView: s.main as RoutinesSectionView,
+        settings: { ...s.settings, open: false },
+      }
+    }
+
+    const target: RoutinesSectionView = s.lastRoutinesView ?? { kind: 'routines' }
+    if (s.lastRoutinesView !== null) scrollRestoreView = target
+    return {
+      main: target,
+      lastRoutinesView: target,
+      settings: { ...s.settings, open: false },
+    }
+  })
+
+  if (scrollRestoreView) returned.add(viewKey(scrollRestoreView))
 }
 
 /**
@@ -1736,16 +1859,20 @@ export function openRoutine(
   } = {},
 ): void {
   const open = () =>
-    useViewStore.setState((s) => ({
-      main: {
+    useViewStore.setState((s) => {
+      const next: RoutinesSectionView = {
         kind: 'routine',
         routineId,
         ...(example ? { example } : {}),
         ...(duplicate ? { duplicate } : {}),
         ...(botId ? { botId } : {}),
-      },
-      settings: { ...s.settings, open: false },
-    }))
+      }
+      return {
+        main: next,
+        lastRoutinesView: next,
+        settings: { ...s.settings, open: false },
+      }
+    })
   if (replace) inPlace(open)
   else open()
 }
@@ -2061,36 +2188,61 @@ export function taskPanel(taskId: string): string {
   return `${TASK_PANEL}${taskId}`
 }
 
-/** The Artifacts page from the sidebar, with its whole list. */
-export function openArtifacts(): void {
-  const current = useArtifactsStore.getState()
-  if (
-    current.filter !== '' ||
-    current.kindFilter !== null ||
-    current.projectFilter.length > 0 ||
-    current.statusFilter.length > 0 ||
-    current.onlyChanged ||
-    current.opened !== null
-  ) {
-    useArtifactsStore.setState({
-      filter: '',
-      kindFilter: null,
-      projectFilter: [],
-      statusFilter: [],
-      onlyChanged: false,
-      opened: null,
-    })
+/**
+ * 打开产出品板块：
+ * - 显式传入 `reset: true`（如「查看全部产出品」入口）时，清空筛选并打开列表页首页；
+ * - 无参调用（如点击侧边栏「产出品」或命令面板）时：
+ *   - 从其他会话/页面切回时恢复上次停留的产出品查看器、最近删除页或列表页，并完整保留筛选、分组折叠与滚动位置；
+ *   - 若仅被设置浮层遮挡，关闭设置并保持底层产出品页原样；
+ *   - 若已在产出品板块内再次点击入口，清空全部筛选并回到列表页顶部。
+ */
+export function openArtifacts(options?: { reset?: boolean }): void {
+  const forceReset = options?.reset === true
+  const before = useViewStore.getState()
+  const resetInPlace = !forceReset && isArtifactsSection(before.main) && !before.settings.open
+
+  if (forceReset || resetInPlace) {
+    resetArtifactsListState()
+    const home: ArtifactsSectionView = { kind: 'artifacts' }
+    useViewStore.setState((s) => ({
+      main: home,
+      lastArtifactsView: home,
+      settings: { ...s.settings, open: false },
+      sidebarResetSeq: { ...s.sidebarResetSeq, artifacts: s.sidebarResetSeq.artifacts + 1 },
+    }))
+    return
   }
-  useViewStore.setState((s) => ({
-    main: { kind: 'artifacts' },
-    settings: { ...s.settings, open: false },
-  }))
+
+  let scrollRestoreView: ArtifactsSectionView | null = null
+  useViewStore.setState((s) => {
+    if (isArtifactsSection(s.main)) {
+      return {
+        lastArtifactsView: s.main,
+        settings: { ...s.settings, open: false },
+      }
+    }
+    const target: ArtifactsSectionView = s.lastArtifactsView
+      ? resolveRestorableArtifactsView(s.lastArtifactsView)
+      : { kind: 'artifacts' }
+    if (s.lastArtifactsView !== null) scrollRestoreView = target
+    return {
+      main: target,
+      lastArtifactsView: target,
+      settings: { ...s.settings, open: false },
+    }
+  })
+
+  if (scrollRestoreView) returned.add(viewKey(scrollRestoreView))
 }
 
 /** The Artifacts page's Recently deleted view; Back returns to the list. */
 export function openRecentlyDeleted(deleted: boolean): void {
+  const next: ArtifactsSectionView = deleted
+    ? { kind: 'artifacts', deleted: true }
+    : { kind: 'artifacts' }
   useViewStore.setState({
-    main: deleted ? { kind: 'artifacts', deleted: true } : { kind: 'artifacts' },
+    main: next,
+    lastArtifactsView: next,
   })
 }
 
@@ -2121,13 +2273,16 @@ export function openArtifact(
         seq: ++pageRequests,
       }
     else delete sideArtifactPage[MAIN_ARTIFACT_PANEL]
+    const back = s.main.kind === 'artifact' ? s.main.back : s.main
+    const next: MainView = {
+      kind: 'artifact',
+      id,
+      back,
+      ...(history && { history }),
+    }
     return {
-      main: {
-        kind: 'artifact',
-        id,
-        back: s.main.kind === 'artifact' ? s.main.back : s.main,
-        ...(history && { history }),
-      },
+      main: next,
+      ...(isArtifactsSection(next) ? { lastArtifactsView: next } : {}),
       settings: { ...s.settings, open: false },
       sideArtifactPage,
     }
@@ -2136,7 +2291,16 @@ export function openArtifact(
 
 /** The viewer's Back: to what the main area showed before the artifact. */
 export function closeArtifact(): void {
-  useViewStore.setState((s) => (s.main.kind === 'artifact' ? { main: s.main.back } : s))
+  let restoredBack: ArtifactsSectionView | null = null
+  useViewStore.setState((s) => {
+    if (s.main.kind !== 'artifact') return s
+    if (isArtifactsSection(s.main.back)) {
+      restoredBack = s.main.back
+      return { main: s.main.back, lastArtifactsView: s.main.back }
+    }
+    return { main: s.main.back }
+  })
+  if (restoredBack) returned.add(viewKey(restoredBack))
 }
 
 /**
@@ -2146,13 +2310,24 @@ export function closeArtifact(): void {
 export function closeHiddenArtifacts(hidden: ReadonlySet<string>): void {
   if (hidden.size === 0) return
   const state = useViewStore.getState()
-  if (state.main.kind === 'artifact' && hidden.has(state.main.id)) {
+  if (
+    (state.main.kind === 'artifact' && hidden.has(state.main.id)) ||
+    (state.lastArtifactsView?.kind === 'artifact' && hidden.has(state.lastArtifactsView.id))
+  ) {
     inPlace(() =>
       useViewStore.setState((s) => {
-        if (s.main.kind !== 'artifact' || !hidden.has(s.main.id)) return s
+        const hideMain = s.main.kind === 'artifact' && hidden.has(s.main.id)
+        const hideLast =
+          s.lastArtifactsView?.kind === 'artifact' && hidden.has(s.lastArtifactsView.id)
+        if (!hideMain && !hideLast) return s
         const sideArtifactPage = { ...s.sideArtifactPage }
-        delete sideArtifactPage[MAIN_ARTIFACT_PANEL]
-        return { main: s.main.back, sideArtifactPage }
+        if (hideMain) delete sideArtifactPage[MAIN_ARTIFACT_PANEL]
+        return {
+          ...(hideMain && s.main.kind === 'artifact' ? { main: s.main.back, sideArtifactPage } : {}),
+          ...(hideLast && s.lastArtifactsView?.kind === 'artifact'
+            ? { lastArtifactsView: s.lastArtifactsView.back }
+            : {}),
+        }
       }),
     )
   }
@@ -3696,6 +3871,10 @@ function applyStep(s: ViewStore, step: Step): Partial<ViewStore> {
         main: step.page,
         retainedSidePanel: nextRetainedSidePanel(s, layout, s.projectPath),
         ...(step.page.kind === 'marketplace' ? { lastMarketplaceView: step.page } : {}),
+        ...(isArtifactsSection(step.page) ? { lastArtifactsView: step.page } : {}),
+        ...(step.page.kind === 'routines' || step.page.kind === 'routine'
+          ? { lastRoutinesView: step.page }
+          : {}),
       }
     : withLayout(s, layout, true)
   const settings = step.settings ?? (s.settings.open ? { ...s.settings, open: false } : s.settings)
