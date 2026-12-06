@@ -1,0 +1,359 @@
+import { useState } from 'react'
+import {
+  ArrowDataTransferHorizontalIcon,
+  Cancel01Icon,
+  ComputerIcon,
+  PinIcon,
+  RotateLeft01Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { AgentOptions } from '@shared/agent-host'
+import { modelHasNoLevels } from '@shared/effort'
+import type { AgentId, ConfigOption } from '@shared/thread'
+import { isLocalHostAlias, type StepPick, type WorkflowStep } from '@shared/workflow'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { cn } from '@renderer/lib/utils'
+import {
+  optionsOn,
+  picksOf,
+  useAgentOptionsStore,
+  type OptionValues,
+} from '@renderer/stores/agent-options'
+import { agentName } from '@renderer/stores/agents'
+import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
+import { AgentMenu } from './agent-menu'
+import { startValues } from './start-options'
+import { setDraftStepPin } from './workflow-choice'
+import { pickNames, runsSteps } from './workflow-picks'
+
+function modelOption(entry: AgentOptions | undefined): ConfigOption | undefined {
+  return entry?.config.find((o) => o.category === 'model' && o.type === 'select')
+}
+
+function levelOption(entry: AgentOptions | undefined, model: string | null) {
+  if (modelHasNoLevels(entry?.noLevels, model)) return undefined
+  return (
+    (model === null ? undefined : entry?.levels[model]) ??
+    entry?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
+  )
+}
+
+function pickFromOptions(
+  entry: AgentOptions | undefined,
+  agentId: AgentId,
+  values: OptionValues,
+  hostSpec: string | null,
+): StepPick {
+  const model = modelOption(entry)
+  const chosen = model ? values[model.id] : undefined
+  const modelValue =
+    typeof chosen === 'string' ? chosen : typeof model?.value === 'string' ? model.value : null
+  const level = levelOption(entry, modelValue)
+  const effort = level ? values[level.id] : undefined
+  return {
+    agentId,
+    model: modelValue,
+    effort:
+      typeof effort === 'string' ? effort : typeof level?.value === 'string' ? level.value : null,
+    ...(hostSpec ? { host: hostSpec } : {}),
+  }
+}
+
+function valuesFromPick(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
+  const values: OptionValues = {}
+  const model = modelOption(entry)
+  if (model && pick.model !== null) values[model.id] = pick.model
+  const level = levelOption(entry, pick.model)
+  if (level && pick.effort !== null) values[level.id] = pick.effort
+  return values
+}
+
+/**
+ * 真实可用的单步执行配置面板（同时用于蓝图点击浮层与大图审配右侧常驻检查栏）：
+ * - 在「跟随当前任务模型」与「为此步固定独立 Agent / 模型 / 思考力度」之间切换；
+ * - 复用原生 AgentMenu（完整支持多账号 Harness、Model、Thinking Effort 与自定义 Model ID）；
+ * - 多主机配对环境下可直接指定该步运行的目标电脑（如 Mac Studio）。
+ */
+export function WorkflowStepInspector({
+  step,
+  stepIndex,
+  stepTitle,
+  hostId,
+  sessionPick,
+  workflowPin,
+  draftPin,
+  compact = false,
+  onClose,
+}: {
+  step: WorkflowStep
+  stepIndex: number
+  stepTitle: string
+  hostId: string | null
+  /** 当前输入框托盘选中的默认 Agent / Model / Effort。 */
+  sessionPick: StepPick | null
+  /** 工作流 YAML/本地库保存的固定 Pin（若有）。 */
+  workflowPin: StepPick | null
+  /** 本次发起页草稿临时设置的单步覆写（若有）。 */
+  draftPin: StepPick | null
+  /** 紧凑浮层模式会展示右上角关闭按钮；大图常驻侧栏模式省略关闭按钮。 */
+  compact?: boolean
+  onClose?: () => void
+}) {
+  const { t } = useTranslation(['session', 'tasks', 'common'])
+  const otherHosts = useOtherHosts()
+  const localHostLabel = useLocalHostLabel(t('tasks:pin.thisComputer'))
+  const currentPin = draftPin ?? workflowPin
+
+  const initialHostSpec = currentPin?.host ?? step.host ?? null
+  const matchedInitialHost =
+    initialHostSpec && !isLocalHostAlias(initialHostSpec)
+      ? (otherHosts.find(
+          (h) =>
+            h.id === initialHostSpec ||
+            h.name.toLowerCase() === initialHostSpec.trim().toLowerCase(),
+        )?.id ?? initialHostSpec)
+      : ''
+
+  const [mode, setMode] = useState<'follow' | 'pin'>(currentPin ? 'pin' : 'follow')
+  const [targetHost, setTargetHost] = useState<string>(matchedInitialHost)
+  const effectiveHostId =
+    targetHost === '' ? hostId : otherHosts.some((h) => h.id === targetHost) ? targetHost : hostId
+
+  const seedPick = currentPin ?? sessionPick
+  const [agentId, setAgentId] = useState<AgentId | null>(seedPick?.agentId ?? null)
+  const [values, setValues] = useState<OptionValues>(() =>
+    seedPick
+      ? valuesFromPick(
+          optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[seedPick.agentId],
+          seedPick,
+        )
+      : {},
+  )
+
+  const showHostPicker =
+    hostId === null && (otherHosts.length > 0 || Boolean(step.host && !isLocalHostAlias(step.host)))
+
+  const applyPin = (nextAgentId: AgentId | null, nextValues: OptionValues, nextHost: string) => {
+    if (!nextAgentId) return
+    const resolvedHostId =
+      nextHost === '' ? hostId : otherHosts.some((h) => h.id === nextHost) ? nextHost : hostId
+    const entry = optionsOn(useAgentOptionsStore.getState(), resolvedHostId)[nextAgentId]
+    const hostSpec =
+      nextHost !== '' ? nextHost : step.host && !isLocalHostAlias(step.host) ? 'local' : null
+    setDraftStepPin(step.id, pickFromOptions(entry, nextAgentId, nextValues, hostSpec))
+  }
+
+  const switchToPin = () => {
+    setMode('pin')
+    const fallbackAgent = agentId ?? sessionPick?.agentId ?? null
+    if (fallbackAgent) {
+      setAgentId(fallbackAgent)
+      applyPin(fallbackAgent, values, targetHost)
+    }
+  }
+
+  const switchToFollow = () => {
+    setMode('follow')
+    setTargetHost('')
+    setDraftStepPin(step.id, null)
+  }
+
+  const sessionEntry = sessionPick
+    ? optionsOn(useAgentOptionsStore.getState(), hostId)[sessionPick.agentId]
+    : undefined
+  const sessionNames = sessionPick ? pickNames(sessionEntry, sessionPick) : null
+  const sessionAgentLabel = sessionPick ? agentName(sessionPick.agentId, hostId) : null
+
+  return (
+    <div className="flex flex-col">
+      {/* 面板顶栏：步骤编号、名称与交叉审查标识 */}
+      <div className="flex items-center justify-between gap-2 border-b border-(--thread-line) px-3.5 py-2.5">
+        <div className="min-w-0">
+          <div className="truncate text-meta font-semibold text-primary">
+            {t('newSession.workflow.inspectorStepTitle', {
+              index: stepIndex + 1,
+              step: stepTitle,
+            })}
+          </div>
+          {step.reviewOf.length > 0 && (
+            <div className="mt-0.5 inline-flex items-center gap-1 text-small text-(--agent-violet)">
+              <Glyph icon={ArrowDataTransferHorizontalIcon} size={11} />
+              <span>{t('newSession.workflow.freshReviewHint')}</span>
+            </div>
+          )}
+        </div>
+        {compact && onClose && (
+          <button
+            type="button"
+            aria-label={t('common:actions.close')}
+            onClick={onClose}
+            className="grid size-6 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-hover hover:text-primary"
+          >
+            <Glyph icon={Cancel01Icon} size={12} />
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-3 p-3.5">
+        {/* 策略切换：跟随当前任务模型 vs 为此步固定独立模型 */}
+        <div className="grid grid-cols-2 gap-1 rounded-[9px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]">
+          <button
+            type="button"
+            onClick={switchToFollow}
+            className={cn(
+              'inline-flex h-7 items-center justify-center gap-1.5 rounded-[7px] px-2 text-small font-medium transition-colors',
+              mode === 'follow'
+                ? 'bg-surface text-primary shadow-xs'
+                : 'text-tertiary hover:text-primary',
+            )}
+          >
+            <Glyph icon={RotateLeft01Icon} size={11} />
+            <span className="truncate">{t('newSession.workflow.stepFollowOption')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={switchToPin}
+            className={cn(
+              'inline-flex h-7 items-center justify-center gap-1.5 rounded-[7px] px-2 text-small font-medium transition-colors',
+              mode === 'pin'
+                ? 'bg-surface text-primary shadow-xs'
+                : 'text-tertiary hover:text-primary',
+            )}
+          >
+            <Glyph icon={PinIcon} size={11} />
+            <span className="truncate">{t('newSession.workflow.stepPinOption')}</span>
+          </button>
+        </div>
+
+        {/* 跟随态：清晰回显当前生效的默认执行模型 */}
+        {mode === 'follow' ? (
+          <div className="flex flex-col gap-1.5 rounded-xl bg-subtle/70 px-3 py-2.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]">
+            <span className="text-small text-tertiary">
+              {t('newSession.workflow.stepFollowCurrentLabel')}
+            </span>
+            {sessionPick ? (
+              <div className="flex items-center gap-2 text-meta text-primary">
+                <AgentMark agent={sessionPick.agentId} size={14} hostId={hostId} />
+                <span className="truncate font-medium">{sessionAgentLabel}</span>
+                {sessionNames?.model && (
+                  <>
+                    <span className="text-tertiary">·</span>
+                    <span className="truncate text-secondary">{sessionNames.model}</span>
+                  </>
+                )}
+                {sessionNames?.effort && (
+                  <span className="ml-auto shrink-0 text-small text-tertiary">
+                    {sessionNames.effort}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <span className="text-small text-secondary">{t('newSession.chooseAgentFirst')}</span>
+            )}
+          </div>
+        ) : (
+          /* 固定态：复用原生 AgentMenu（支持全多账号、全部模型、Thinking 力度与自定义 Model ID） */
+          <div className="flex flex-col gap-1.5">
+            <span className="text-small font-medium text-tertiary">
+              {t('newSession.workflow.stepFixedAgentLabel')}
+            </span>
+            <div className="rounded-xl bg-subtle/70 p-1 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]">
+              <AgentMenu
+                only={runsSteps}
+                agentId={agentId}
+                values={values}
+                hostId={effectiveHostId}
+                triggerClassName="w-full justify-between px-2"
+                onChoose={(id, model) => {
+                  setAgentId(id)
+                  const entry = optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[id]
+                  const next = {
+                    ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}),
+                  }
+                  const option = modelOption(entry)
+                  if (option) {
+                    if (model === null) delete next[option.id]
+                    else next[option.id] = model
+                  }
+                  const settled = entry ? startValues(entry, next) : next
+                  setValues(settled)
+                  applyPin(id, settled, targetHost)
+                }}
+                onValues={(optionId, value) => {
+                  const next = { ...values, [optionId]: value }
+                  setValues(next)
+                  applyPin(agentId, next, targetHost)
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* 跨主机运行目标（多机配对时展示） */}
+        {showHostPicker && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-small font-medium text-tertiary">
+              {t('newSession.workflow.runOnHostLabel')}
+            </span>
+            <div className="flex flex-wrap gap-1 rounded-[9px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => {
+                  setTargetHost('')
+                  if (mode === 'pin' && agentId) applyPin(agentId, values, '')
+                }}
+                className={cn(
+                  'inline-flex h-6.5 flex-1 items-center justify-center gap-1 rounded-[7px] px-2 text-small font-medium transition-colors',
+                  targetHost === ''
+                    ? 'bg-surface text-primary shadow-xs'
+                    : 'text-tertiary hover:text-primary',
+                )}
+              >
+                <span className="truncate">{localHostLabel}</span>
+              </button>
+              {otherHosts.map((other) => (
+                <button
+                  key={other.id}
+                  type="button"
+                  onClick={() => {
+                    setTargetHost(other.id)
+                    if (mode === 'follow') {
+                      setMode('pin')
+                      const nextAgent = agentId ?? sessionPick?.agentId ?? null
+                      if (nextAgent) {
+                        setAgentId(nextAgent)
+                        applyPin(nextAgent, values, other.id)
+                      }
+                    } else if (agentId) {
+                      applyPin(agentId, values, other.id)
+                    }
+                  }}
+                  className={cn(
+                    'inline-flex h-6.5 flex-1 items-center justify-center gap-1 rounded-[7px] px-2 text-small font-medium transition-colors',
+                    targetHost === other.id
+                      ? 'bg-surface text-primary shadow-xs'
+                      : 'text-tertiary hover:text-primary',
+                  )}
+                >
+                  <Glyph icon={ComputerIcon} size={11} className="shrink-0" />
+                  <span className="truncate">{other.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 步骤提示预览（如有） */}
+        {step.hint && (
+          <div className="rounded-xl bg-subtle/60 px-3 py-2 text-small leading-relaxed text-secondary">
+            <div className="mb-0.5 font-medium text-primary">
+              {t('newSession.workflow.stepHintHeading')}
+            </div>
+            <div>{step.hint}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
