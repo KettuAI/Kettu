@@ -1,8 +1,7 @@
-// What a canvas or a deck holds, for its card: a canvas's pages with their frames in reading
-// order, a deck's slides. Read from a version once its card is in view, a couple at a time, and
-// kept, since a version never changes.
+// 读取画布（Canvas）或幻灯片（Deck）的大纲结构（页面与帧列表或幻灯片数）：
+// 当卡片进入视口后按并发上限拉取，并按 key 精准分桶订阅，避免单张卡片就绪触发全页通知。
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { host } from '@renderer/lib/host'
@@ -17,25 +16,46 @@ export type Outline =
   | { kind: 'canvas'; pages: { name: string; frames: OutlineFrame[] }[] }
   | { kind: 'slides'; slides: number }
 
-/** About as many cards as a page of them keeps in view; older ones are read again. */
+/** 缓存上限，超出后按 FIFO 淘汰最早条目并在再次可见时重新拉取。 */
 const KEPT = 200
 const AT_ONCE = 2
+const noopSubscribe = () => () => {}
 
-/** null: it holds no outline, or could not be read. */
+/** null 表示该版本无大纲或读取失败。 */
 const read = new Map<string, Outline | null>()
 const waiting: { key: string; run: () => Promise<Outline | null> }[] = []
-const listeners = new Set<() => void>()
+const listenersByKey = new Map<string, Set<() => void>>()
 let reading = 0
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
+function subscribeKey(key: string, listener: () => void): () => void {
+  let set = listenersByKey.get(key)
+  if (!set) {
+    set = new Set()
+    listenersByKey.set(key, set)
+  }
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+    if (set.size === 0) listenersByKey.delete(key)
+  }
+}
+
+function notifyKey(key: string): void {
+  const set = listenersByKey.get(key)
+  if (!set) return
+  for (const listener of [...set]) listener()
 }
 
 function settle(key: string, outline: Outline | null): void {
   read.set(key, outline)
-  if (read.size > KEPT) read.delete(read.keys().next().value!)
-  for (const listener of listeners) listener()
+  let evicted: string | undefined
+  if (read.size > KEPT) {
+    evicted = read.keys().next().value
+    if (evicted !== undefined && evicted !== key) read.delete(evicted)
+    else evicted = undefined
+  }
+  notifyKey(key)
+  if (evicted) notifyKey(evicted)
 }
 
 function pump(): void {
@@ -79,8 +99,8 @@ async function outlineOf(id: string, version: number, kind: 'canvas' | 'slides')
 }
 
 /**
- * The outline of a canvas document's or a deck's version, asked for once `enabled`: undefined
- * while it is read, null for any other artifact or when it cannot be read.
+ * 读取指定版本的画布或幻灯片大纲：仅当 `enabled` 为真时排队拉取；
+ * 读取中返回 undefined，非画布/幻灯片或读取失败返回 null。
  */
 export function useOutline(
   id: string,
@@ -89,6 +109,10 @@ export function useOutline(
   enabled: boolean,
 ): Outline | null | undefined {
   const key = kind ? `${id}:${version}:${kind}` : null
+  const subscribe = useCallback(
+    (listener: () => void) => (key ? subscribeKey(key, listener) : noopSubscribe()),
+    [key],
+  )
   const outline = useSyncExternalStore(subscribe, () => (key ? read.get(key) : null))
   useEffect(() => {
     if (!enabled || !key || !kind || read.has(key) || waiting.some((w) => w.key === key)) return

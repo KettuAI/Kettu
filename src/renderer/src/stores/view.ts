@@ -1985,14 +1985,24 @@ export function taskPanel(taskId: string): string {
 
 /** The Artifacts page from the sidebar, with its whole list. */
 export function openArtifacts(): void {
-  useArtifactsStore.setState({
-    filter: '',
-    kindFilter: null,
-    projectFilter: [],
-    statusFilter: [],
-    onlyChanged: false,
-    opened: null,
-  })
+  const current = useArtifactsStore.getState()
+  if (
+    current.filter !== '' ||
+    current.kindFilter !== null ||
+    current.projectFilter.length > 0 ||
+    current.statusFilter.length > 0 ||
+    current.onlyChanged ||
+    current.opened !== null
+  ) {
+    useArtifactsStore.setState({
+      filter: '',
+      kindFilter: null,
+      projectFilter: [],
+      statusFilter: [],
+      onlyChanged: false,
+      opened: null,
+    })
+  }
   useViewStore.setState((s) => ({
     main: { kind: 'artifacts' },
     settings: { ...s.settings, open: false },
