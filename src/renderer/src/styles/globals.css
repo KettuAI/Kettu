@@ -593,6 +593,7 @@
   & .ui-shm-text__glint::after,
   & .ui-shm-text__glint > span,
   & .kettu-host-mark__dot[data-state='connecting'],
+  & .kettu-user-meta-dot[data-state='connecting'],
   & .kettu-limit__wave-front,
   & .kettu-limit__wave-back,
   & .ctl-light__spin,

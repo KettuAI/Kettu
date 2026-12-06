@@ -5,7 +5,6 @@ import {
   ComputerIcon,
   HelpCircleIcon,
   KeyboardIcon,
-  LaptopIcon,
   Layers01Icon,
   Login01Icon,
   Logout01Icon,
@@ -22,13 +21,12 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
-import { deviceShape } from '@renderer/features/settings/remote-text'
 import { useCloudOff } from '@renderer/lib/cloud'
-import { formatShortcut, isHosted, isMod, isWeb } from '@renderer/lib/platform'
+import { formatShortcut, isHosted, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { cancelSignIn, signIn, signOut, useAccountStore } from '@renderer/stores/account'
 import { switchHost } from '@renderer/stores/host-switch'
-import { isAway, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import { isAway, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
@@ -209,7 +207,6 @@ function useHostItems(hosts: OtherHost[], close: () => void): ProfileMenuItem[] 
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const filter = useViewStore((s) => s.hostFilter)
-  const model = useHostsStore((s) => s.status?.self.model ?? '')
   const selfName = useThisComputerName()
   if (isWeb) return []
   const value =
@@ -223,13 +220,13 @@ function useHostItems(hosts: OtherHost[], close: () => void): ProfileMenuItem[] 
     close()
     choose(choice, hosts)
   }
-  const laptop = deviceShape({ kind: 'desktop', model }) === 'laptop'
   return [
     { id: 'hosts', label: t('account.hosts'), heading: true },
     {
       id: 'host:self',
       label: selfName,
-      icon: <HostMark icon={<MenuIcon icon={laptop ? LaptopIcon : ComputerIcon} />} />,
+      // 本机与远端主机统一展示操作系统图标，避免同一台机器在底栏与菜单中图标分裂。
+      icon: <HostMark icon={<HostIcon platform={platform} className="size-4" />} />,
       checked: value === THIS_COMPUTER,
       shortcut: formatShortcut('Mod+1'),
       onSelect: pick(THIS_COMPUTER),
