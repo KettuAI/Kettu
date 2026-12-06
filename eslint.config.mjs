@@ -86,10 +86,14 @@ export default defineConfig([
   },
   {
     // Colors live in src/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.
+    // Unstable store selectors (returning fresh objects/arrays without useShallow) trigger React #185.
     files: ['src/renderer/**/*.{ts,tsx}'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { kettu },
-    rules: { 'kettu/no-color-literals': 'error' },
+    rules: {
+      'kettu/no-color-literals': 'error',
+      'kettu/no-unstable-store-selector': 'error',
+    },
   },
   {
     // shadcn/ui components export their variant helpers next to the component.

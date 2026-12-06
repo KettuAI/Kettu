@@ -43,6 +43,10 @@ import { changedAgents, changeWorkflowSettings } from './workflow-data'
 
 const STEP_LIMITS = WORKING_STEP_LIMITS.map((n) => ({ value: String(n), label: String(n) }))
 
+// 避免缺省配置时 selector 每次返回新对象引用，触发 React #185 无限更新循环。
+const EMPTY_CUSTOM_MODELS: Partial<Record<AgentId, string[]>> = {}
+const EMPTY_CUSTOM_MODEL_TIERS: Record<string, CustomModelTier> = {}
+
 /** Workflow 功能总开关（#2853）：关闭后隐藏普通会话的工作流入口、工具与内置技能。 */
 export function WorkflowEnabledSwitch({ label }: { label: string }) {
   const { useSettingsStore } = useHostScope()
@@ -67,7 +71,9 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
   const value: WorkflowDefaultStepAgent = useSettingsStore(
     (s) => s.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
   )
-  const customModels = useSettingsStore((s) => s.settings.workflow.customModels ?? {})
+  const customModels = useSettingsStore(
+    (s) => s.settings.workflow.customModels ?? EMPTY_CUSTOM_MODELS,
+  )
   const [apply, error] = useApply()
   const [customInput, setCustomInput] = useState('')
   const [effortInput, setEffortInput] = useState('')
@@ -284,8 +290,12 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
 export function CustomModelsManager() {
   const { t } = useTranslation('settings')
   const { hostId, useSettingsStore, useAgentsStore } = useHostScope()
-  const customModels = useSettingsStore((s) => s.settings.workflow.customModels ?? {})
-  const customModelTiers = useSettingsStore((s) => s.settings.workflow.customModelTiers ?? {})
+  const customModels = useSettingsStore(
+    (s) => s.settings.workflow.customModels ?? EMPTY_CUSTOM_MODELS,
+  )
+  const customModelTiers = useSettingsStore(
+    (s) => s.settings.workflow.customModelTiers ?? EMPTY_CUSTOM_MODEL_TIERS,
+  )
   const stepAgents = useAgentsStore(
     useShallow((s) =>
       menuAgents(s.order, s.byId).filter(

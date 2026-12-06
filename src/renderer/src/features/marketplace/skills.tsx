@@ -16,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type {
+  BuiltinSkill,
   CatalogSkill,
   MarketSkill,
   SkillFilesResult,
@@ -262,14 +263,18 @@ function SkillFilesPreview({
   )
 }
 
+// 避免缺省配置或技能列表尚未加载时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
+const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
+const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
+
 /** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）。 */
 function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabledList = scope.useSettingsStore(
-    (s) => s.settings.marketplace.disabledBuiltinSkills ?? [],
+    (s) => s.settings.marketplace.disabledBuiltinSkills ?? EMPTY_DISABLED_BUILTIN_SKILLS,
   )
-  const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? [])
+  const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? EMPTY_BUILTIN_SKILLS)
   const item = builtIns.find((s) => s.name === name) ?? null
   const enabled = !disabledList.includes(name)
   const allAgents = useChoosableAgents()
