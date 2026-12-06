@@ -722,4 +722,78 @@ describe('antigravity usage log reader', () => {
       cacheRead: 2222,
     })
   })
+
+  it('按 AGY_EXTRA_HOMES_ENV 中的 agentId 映射归属附加账号日志，避免混入主账号 antigravity', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-extra-agent-'))
+    dirs.push(root)
+    const primaryHome = path.join(root, 'primary')
+    const extraHome = path.join(root, 'extra-work')
+    const primaryConv = path.join(primaryHome, '.gemini', 'antigravity-cli', 'conversations')
+    const extraConv = path.join(extraHome, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(primaryConv, { recursive: true })
+    await mkdir(extraConv, { recursive: true })
+
+    const primaryCid = 'aaaaaaaa-1111-1111-1111-111111111111'
+    const extraCid = 'bbbbbbbb-2222-2222-2222-222222222222'
+    const writeConvDb = (file: string, cid: string, input: number) => {
+      const db = new DatabaseSync(file)
+      try {
+        db.exec(
+          'CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);',
+        )
+        db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+          0,
+          makeGenMeta('gemini-4-neon', {
+            model: 1401,
+            requestId: `r-${cid}`,
+            input,
+            output: 100,
+            cacheRead: 200,
+          }),
+        )
+        db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+          1,
+          15,
+          3,
+          makeStepMeta({
+            sec: 1_760_000_000,
+            stepIndex: 1,
+            originCid: cid,
+            model: 1401,
+            requestId: `r-${cid}`,
+            input,
+            output: 100,
+            cacheRead: 200,
+          }),
+        )
+      } finally {
+        db.close()
+      }
+    }
+
+    const primaryDbFile = path.join(primaryConv, `${primaryCid}.db`)
+    const extraDbFile = path.join(extraConv, `${extraCid}.db`)
+    writeConvDb(primaryDbFile, primaryCid, 1_000)
+    writeConvDb(extraDbFile, extraCid, 2_500)
+
+    const harness = createScanHarness(primaryHome)
+    const context: ScanContext = {
+      ...harness.context,
+      env: {
+        [AGY_EXTRA_HOMES_ENV]: JSON.stringify([{ agentId: 'antigravity~work', home: extraHome }]),
+      },
+    }
+
+    expect(await antigravityReader.scan(context)).toBe(true)
+    expect(harness.committed.get(`antigravity:${primaryCid}:1`)).toMatchObject({
+      agentId: 'antigravity',
+      input: 1_000,
+    })
+    expect(harness.committed.get(`antigravity:${extraCid}:1`)).toMatchObject({
+      agentId: 'antigravity~work',
+      input: 2_500,
+    })
+    expect(harness.cursors.get(primaryDbFile)?.agentId).toBe('antigravity')
+    expect(harness.cursors.get(extraDbFile)?.agentId).toBe('antigravity~work')
+  })
 })

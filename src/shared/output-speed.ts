@@ -185,7 +185,12 @@ export function addSpeedSample(
 ): OutputSpeed | null {
   if (sample.tokens < SPEED_MIN_TOKENS || sample.ms < SPEED_MIN_MS) return null
   const rate = Math.round(tokensPerSecond(sample.tokens, sample.ms) * 10) / 10
-  const sameTurn = previous !== null && previous !== undefined && previous.turn.since === turnSince
+  // 仅当 turnSince 非空且与前序统计相同时才归入同一回合，避免 null === null 误合并无关回合。
+  const sameTurn =
+    previous !== null &&
+    previous !== undefined &&
+    turnSince !== null &&
+    previous.turn.since === turnSince
   const turn = sameTurn ? previous.turn : { since: turnSince, ...EMPTY }
   return {
     last: sample,

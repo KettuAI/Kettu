@@ -2209,9 +2209,10 @@ export class AgentHost {
         await this.env.ready()
         const resolved = this.env.agentEnv(agentId)
         if (agentId !== 'antigravity') return resolved
+        // 携带每个附加 Antigravity 账号的 agentId 与隔离目录，避免其日志被错归到主账号 antigravity。
         const extraHomes = this.settings.addedAgents
           .filter((agent) => harnessOf(agent.id) === 'antigravity')
-          .map((agent) => agent.configDir)
+          .map((agent) => ({ agentId: agent.id, home: agent.configDir }))
         if (extraHomes.length === 0) return resolved
         return { ...resolved, [AGY_EXTRA_HOMES_ENV]: JSON.stringify(extraHomes) }
       },
