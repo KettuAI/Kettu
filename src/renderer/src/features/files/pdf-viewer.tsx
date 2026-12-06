@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { useLinkOpener } from '@renderer/features/session/composer/link-opener'
 import { useLinkSessionId } from '@renderer/features/session/open-link'
 import type { PictureControls } from '@renderer/features/session/media/picture-zoom'
@@ -16,7 +17,7 @@ const SNAP = 0.05
 const WHEEL_ZOOM = 0.01
 
 /** Where each PDF was left, so another tab and back finds the page it was on. */
-const positions = new Map<string, number>()
+const positions = new BoundedMap<string, number>(100)
 
 export type { PdfFailure }
 

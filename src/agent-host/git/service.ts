@@ -92,6 +92,15 @@ export interface GitServiceOptions {
 }
 
 const PULL_REQUEST_MIN_INTERVAL_MS = 30_000
+/** gh 轮询连续失败时的基础与上限指数退避时长（毫秒）。 */
+const GH_POLL_FAILURE_BASE_MS = 60_000
+const GH_POLL_FAILURE_MAX_MS = 10 * 60_000
+/** knownPullRequest 同步只读查询触发后台补拉时的最大并发数，防止 500+ 会话列表瞬发 gh 风暴。 */
+const MAX_KNOWN_PR_BACKGROUND_LOADS = 2
+/** 纯文件编辑工具结束后的 git status 合并防抖窗口（毫秒）。 */
+const EDIT_TOOL_REFRESH_DEBOUNCE_MS = 1_500
+/** 项目无人 retain 后的空闲状态驱逐延迟（毫秒），释放已销毁 worktree 缓存与 Map 条目。 */
+const IDLE_PROJECT_EVICT_MS = 5 * 60_000
 const PULL_REQUEST_CACHE_MS = 5 * 60_000
 const PULL_REQUEST_CACHE_SIZE = 200
 const REFERENCE_SEARCH_CACHE_MS = 5 * 60_000
@@ -201,6 +210,12 @@ interface ProjectState {
   poller: Coalescer<void>
   lastPollAt: number
   pollTimer: ReturnType<typeof setTimeout> | null
+  /** gh 轮询连续失败次数，用于指数退避，任一成功周期后归零。 */
+  pollFailures: number
+  /** 纯文件编辑工具触发的延迟刷新计时器。 */
+  editRefreshTimer: ReturnType<typeof setTimeout> | null
+  /** 无人 retain 后的空闲驱逐计时器。 */
+  evictTimer: ReturnType<typeof setTimeout> | null
   logged: Map<string, string>
 }
 
@@ -298,6 +313,12 @@ export function createGitService(
   const pending = new Set<Promise<unknown>>()
   const pullRequestCache = new Map<string, { at: number; value: PullRequest }>()
   const pullRequestLoads = new Map<string, Promise<PullRequest>>()
+  /** 按 GitHub owner/repo 聚合的分支 PR 列表短期缓存与单飞请求，避免多 worktree 重复调用 gh pr list。 */
+  const branchListCache = new Map<string, { at: number; value: Map<string, BranchPullRequest> }>()
+  const branchListLoads = new Map<
+    string,
+    Promise<Awaited<ReturnType<typeof listBranchPullRequests>>>
+  >()
   const issueCache = new Map<string, { at: number; value: IssueLookup }>()
   const issueLoads = new Map<string, Promise<IssueLookup>>()
   const stackCache = new Map<string, { at: number; value: PullRequestStackLookup }>()
@@ -609,6 +630,9 @@ export function createGitService(
       poller: createCoalescer(() => track(runPoll(created))),
       lastPollAt: 0,
       pollTimer: null,
+      pollFailures: 0,
+      editRefreshTimer: null,
+      evictTimer: null,
       logged: new Map(),
     }
     projects.set(key, created)
@@ -947,8 +971,70 @@ export function createGitService(
     state.watcherGitDir = null
   }
 
+  function clearEvictTimer(state: ProjectState): void {
+    if (state.evictTimer !== null) {
+      clearTimeout(state.evictTimer)
+      state.evictTimer = null
+    }
+  }
+
+  function clearEditRefreshTimer(state: ProjectState): void {
+    if (state.editRefreshTimer !== null) {
+      clearTimeout(state.editRefreshTimer)
+      state.editRefreshTimer = null
+    }
+  }
+
+  /** 清理非必要大缓存，降低已退出会话/已关闭 worktree 的常驻内存占用。 */
+  function clearHeavyCaches(state: ProjectState): void {
+    state.commitCache.clear()
+    state.fileDiffCache.clear()
+    state.changesCache = null
+    state.branchesCache = null
+    state.graphCache.pages.clear()
+    state.incomingCache.entries.clear()
+  }
+
+  /** 将已无订阅且空闲的 ProjectState 从注册表中回收，避免已删除 worktree 永久驻留。 */
+  function evictIfIdle(state: ProjectState): void {
+    const active = resolveState(state)
+    if (
+      disposed ||
+      active.retainers.size > 0 ||
+      active.operation !== null ||
+      active.fetching !== null ||
+      active.calls.size > 0
+    ) {
+      return
+    }
+    clearHeavyCaches(active)
+    active.logged.clear()
+    active.reportedPullRequests.clear()
+    for (const [key, entry] of projects) {
+      if (resolveState(entry) === active) projects.delete(key)
+    }
+    for (const [key, entry] of repoStates) {
+      if (resolveState(entry) === active) repoStates.delete(key)
+    }
+  }
+
+  function scheduleEditRefresh(state: ProjectState): void {
+    const active = resolveState(state)
+    if (disposed) return
+    clearEditRefreshTimer(active)
+    active.editRefreshTimer = setTimeout(() => {
+      active.editRefreshTimer = null
+      if (disposed) return
+      const current = resolveState(active)
+      bumpWorktreeEpoch(current)
+      refreshInBackground(current)
+    }, EDIT_TOOL_REFRESH_DEBOUNCE_MS)
+    active.editRefreshTimer.unref()
+  }
+
   function goLive(state: ProjectState): void {
     const active = resolveState(state)
+    clearEvictTimer(active)
     if (active.status?.repo) ensureWatcher(active, active.status)
     // 首次 retain -> goLive 使用只读加入，使紧随其后的 status() 复用同一轮 inFlight。
     background(joinRefresh(active).then(() => requestPoll(resolveState(active), false)))
@@ -958,6 +1044,16 @@ export function createGitService(
     closeWatcher(state)
     if (state.pollTimer !== null) clearTimeout(state.pollTimer)
     state.pollTimer = null
+    clearEditRefreshTimer(state)
+    clearHeavyCaches(state)
+    clearEvictTimer(state)
+    if (!disposed && state.mergedInto === null) {
+      state.evictTimer = setTimeout(() => {
+        state.evictTimer = null
+        evictIfIdle(state)
+      }, IDLE_PROJECT_EVICT_MS)
+      state.evictTimer.unref()
+    }
   }
 
   // Pull requests
@@ -987,6 +1083,36 @@ export function createGitService(
     return active.poller.request()
   }
 
+  /** 同源 GitHub 仓库的分支 PR 列表按 30s 缓存与单飞请求复用，消除多 worktree 并发 gh pr list。 */
+  async function loadSharedBranchPullRequests(
+    repoKey: string,
+    projectPath: string,
+  ): Promise<Awaited<ReturnType<typeof listBranchPullRequests>>> {
+    const cached = branchListCache.get(repoKey)
+    if (cached && now() - cached.at < PULL_REQUEST_MIN_INTERVAL_MS) {
+      return { ok: true, value: cached.value }
+    }
+    const existing = branchListLoads.get(repoKey)
+    if (existing) return existing
+    const load = listBranchPullRequests(exec, projectPath)
+      .then((outcome) => {
+        if (outcome.ok) {
+          branchListCache.set(repoKey, { at: now(), value: outcome.value })
+          while (branchListCache.size > 64) {
+            const oldest = branchListCache.keys().next().value
+            if (oldest === undefined) break
+            branchListCache.delete(oldest)
+          }
+        }
+        return outcome
+      })
+      .finally(() => {
+        if (branchListLoads.get(repoKey) === load) branchListLoads.delete(repoKey)
+      })
+    branchListLoads.set(repoKey, load)
+    return load
+  }
+
   async function runPoll(state: ProjectState): Promise<void> {
     state.lastPollAt = now()
     const status = state.status
@@ -999,9 +1125,10 @@ export function createGitService(
     if (tools.gh.state !== 'ready' || disposed) return
 
     const branch = status.head.branch
+    const repoKey = `${github.owner.toLowerCase()}/${github.repo.toLowerCase()}`
     const [view, list] = await Promise.all([
       branch === null ? null : viewCurrentPullRequest(exec, state.projectPath),
-      listBranchPullRequests(exec, state.projectPath),
+      loadSharedBranchPullRequests(repoKey, state.projectPath),
     ])
     if (disposed) return
 
@@ -1020,9 +1147,18 @@ export function createGitService(
       noteGhFailure(state, 'pr list', list)
     }
 
+    const failed = view?.ok === false || !list.ok
+    state.pollFailures = failed ? state.pollFailures + 1 : 0
+
     if (isLive(state)) {
       if (state.pollTimer !== null) clearTimeout(state.pollTimer)
-      const delay = nextPollDelayMs(state.pullRequest?.value ?? null)
+      const delay =
+        state.pollFailures > 0
+          ? Math.min(
+              GH_POLL_FAILURE_BASE_MS * 2 ** (state.pollFailures - 1),
+              GH_POLL_FAILURE_MAX_MS,
+            )
+          : nextPollDelayMs(state.pullRequest?.value ?? null)
       state.pollTimer = setTimeout(() => {
         state.pollTimer = null
         background(requestPoll(state, true))
@@ -1173,26 +1309,31 @@ export function createGitService(
       state: pr.state,
       failing: isLivePullRequest(pr) && pr.checks.state === 'failing',
     })
-    // The newest answer wins; on a tie, the branch's own, then the cache, then the list.
-    const answers: { at: number; known: KnownPullRequest }[] = []
-    const states = uniqueStates()
-    for (const state of states) {
+    // 沿用“最新优先；时间戳相同时优先当前分支 PR -> 缓存 -> 分支列表”的优先级，避免中间数组与 Set 拷贝。
+    let best: { at: number; known: KnownPullRequest } | null = null
+    const consider = (at: number, known: KnownPullRequest): void => {
+      if (best === null || at > best.at) {
+        best = { at, known }
+      }
+    }
+    const seen = new Set<ProjectState>()
+    for (const raw of projects.values()) {
+      const state = resolveState(raw)
+      if (seen.has(state)) continue
+      seen.add(state)
       const current = state.pullRequest?.value
-      if (current?.url === url) answers.push({ at: state.lastPollAt, known: of(current) })
+      if (current?.url === url) consider(state.lastPollAt, of(current))
     }
     const cached = pullRequestCache.get(url)
-    if (cached) answers.push({ at: cached.at, known: of(cached.value) })
-    for (const state of states) {
+    if (cached) consider(cached.at, of(cached.value))
+    for (const state of seen) {
       for (const pr of state.branchPullRequests.values()) {
         if (pr.url === url) {
-          answers.push({ at: state.lastPollAt, known: { state: pr.state, failing: pr.failing } })
+          consider(state.lastPollAt, { state: pr.state, failing: pr.failing })
         }
       }
     }
-    const newest = answers.reduce<(typeof answers)[number] | null>(
-      (best, answer) => (!best || answer.at > best.at ? answer : best),
-      null,
-    )
+    const newest = best as { at: number; known: KnownPullRequest } | null
     const stale =
       newest !== null &&
       (newest.known.state === 'open' || newest.known.state === 'draft') &&
@@ -1201,6 +1342,9 @@ export function createGitService(
     const missed = unreadablePullRequests.get(url)
     if (
       !disposed &&
+      currentTools?.gh.state !== 'not-installed' &&
+      currentTools?.gh.state !== 'signed-out' &&
+      pullRequestLoads.size < MAX_KNOWN_PR_BACKGROUND_LOADS &&
       !pullRequestLoads.has(url) &&
       (missed === undefined || now() - missed >= UNREADABLE_RETRY_MS)
     ) {
@@ -2215,6 +2359,15 @@ export function createGitService(
       const call = state.calls.get(key)
       state.calls.delete(key)
       if (!canChangeRepository(outcome.toolKind)) return
+      // 纯文件编辑类工具不会产生 commit/push/PR 事件，按仓库防抖合并 git status 刷新，避免连续改文件引发子进程风暴。
+      if (
+        outcome.toolKind === 'edit' ||
+        outcome.toolKind === 'delete' ||
+        outcome.toolKind === 'move'
+      ) {
+        scheduleEditRefresh(state)
+        return
+      }
       void track(handleToolEnd(state, call, sessionId, outcome)).catch((error: unknown) =>
         log(
           'error',
@@ -2249,6 +2402,7 @@ export function createGitService(
       backgroundFetch = null
       for (const state of uniqueStates()) {
         state.retainers.clear()
+        clearEvictTimer(state)
         stopLive(state)
       }
       runner.killAll()

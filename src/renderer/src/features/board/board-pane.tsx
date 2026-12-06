@@ -23,7 +23,7 @@ import {
   STATUS_PRIORITY_TIER,
   type BoardSectionId,
 } from '@shared/board'
-import type { BackgroundTaskView } from '@shared/thread'
+import type { BackgroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { SortableList } from '@renderer/features/sidebar/sortable-list'
@@ -45,7 +45,7 @@ import {
   toggleBoardSection,
   useBoardStore,
 } from '@renderer/stores/board'
-import { issueOf, pullRequestOf, stackOf, useGitStore } from '@renderer/stores/git'
+import { hostGitOf, useGitStore } from '@renderer/stores/git'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { branchName } from '@renderer/features/git/popover-keys'
@@ -81,6 +81,8 @@ import './board.css'
 
 const NO_ARTIFACTS: BoardArtifact[] = []
 const NO_TASKS: BackgroundTaskView[] = []
+const NO_REFS: string[] = []
+const NO_TOOL_ENTRIES: ToolEntry[] = []
 // Past this many live rows, those that do not wait for the user keep one line.
 const ROOMY = 6
 
@@ -200,14 +202,41 @@ export function BoardContent({
 }) {
   const { t } = useTranslation('board')
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state)
-  const tasks = threadState?.session.background ?? NO_TASKS
-  const children = useSessionsStore(useShallow((s) => boardChildren(s.byId, sessionId)))
-  const written = threadState ? threadArtifacts(threadState) : NO_ARTIFACTS
-  const liveThreadRefs = useMemo(
-    () => (threadState ? threadReferences(threadState) : []),
-    [threadState],
+  // 按需细粒度订阅看板所需切片，避免流式文本 delta 触发整块 BoardContent 每帧重渲染。
+  const tasks = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.background ?? NO_TASKS)
+  const written = useThreadsStore((s) => {
+    const state = s.replicas[sessionId]?.state
+    return state ? threadArtifacts(state) : NO_ARTIFACTS
+  })
+  const liveThreadRefs = useThreadsStore(
+    useShallow((s) => {
+      const state = s.replicas[sessionId]?.state
+      return state ? threadReferences(state) : NO_REFS
+    }),
   )
+  const toolEntries = useThreadsStore(
+    useShallow((s) => {
+      const state = s.replicas[sessionId]?.state
+      if (!state) return NO_TOOL_ENTRIES
+      const tools: ToolEntry[] = []
+      for (const id of state.order) {
+        const entry = state.byId[id]
+        if (entry?.kind === 'tool') tools.push(entry)
+      }
+      return tools.length > 0 ? tools : NO_TOOL_ENTRIES
+    }),
+  )
+  const toolThreadSlice = useMemo(() => {
+    if (toolEntries.length === 0) return null
+    const order: string[] = []
+    const byId: Record<string, ThreadEntry> = {}
+    for (const entry of toolEntries) {
+      order.push(entry.id)
+      byId[entry.id] = entry
+    }
+    return { order, byId }
+  }, [toolEntries])
+  const children = useSessionsStore(useShallow((s) => boardChildren(s.byId, sessionId)))
   const [openLogRunId, setOpenLogRunId] = useState<string | null>(null)
   const artifacts = useArtifactsStore(
     useShallow((s) => written.filter((a) => artifactStanding(s, a.artifactId) === 'live')),
@@ -232,7 +261,8 @@ export function BoardContent({
       ? (s.currentPr[workFolder] ?? s.currentPr[summary?.projectPath ?? ''] ?? null)
       : null,
   )
-  const byHost = useGitStore((s) => s.byHost)
+  // 仅订阅当前会话所属主机的 Git 缓存，避免其他主机状态变动带动当前看板重渲染。
+  const hostGit = useGitStore((s) => hostGitOf(s, hostId))
 
   useEffect(() => {
     artifactListShown(true)
@@ -271,11 +301,11 @@ export function BoardContent({
       collectSessionCommandRuns({
         sessionId,
         backgroundTasks: orderedTasks,
-        thread: threadState,
+        thread: toolThreadSlice,
         projectPath: projectFolder,
         harness: sessionHarness,
       }),
-    [sessionId, orderedTasks, threadState, projectFolder, sessionHarness],
+    [sessionId, orderedTasks, toolThreadSlice, projectFolder, sessionHarness],
   )
   const plainCommandRuns = useMemo(
     () => sessionCommandRuns.filter((run) => !run.isBackground),
@@ -291,12 +321,12 @@ export function BoardContent({
         outputs,
         threadRefs: liveThreadRefs,
         branchPr,
-        pullRequestByUrl: (url) => pullRequestOf({ byHost }, hostId, url),
-        issueByUrl: (url) => issueOf({ byHost }, hostId, url),
-        stackByUrl: (url) => stackOf({ byHost }, hostId, url),
+        pullRequestByUrl: (url) => hostGit.pullRequests[hostGit.pullRequestAliases[url] ?? url],
+        issueByUrl: (url) => hostGit.issues[url],
+        stackByUrl: (url) => hostGit.stacks[url],
         limit: BOARD_STATUS_DEFAULT_LIMIT,
       }),
-    [summary, outputs, liveThreadRefs, branchPr, byHost, hostId],
+    [summary, outputs, liveThreadRefs, branchPr, hostGit],
   )
 
   const visibleArtifacts = artifacts.slice(0, BOARD_STATUS_DEFAULT_LIMIT)

@@ -24,6 +24,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   botChatOfSession,
@@ -83,18 +84,17 @@ function listTime(at: number, now: number, t: T): string {
   return monthDay(at)
 }
 
-/** 解析会话所属的 Bot 对话或外部渠道名称。 */
+/** 解析会话所属的 Bot 对话或外部渠道名称：仅订阅当前 Bot 请求，普通会话按需读取避免全量心跳重渲染。 */
 function useChatNameOf(bot: BotView): (sessionId: string | null) => string | null {
   const { t } = useTranslation('bots')
-  const requests = useBotsStore((s) => s.requestsById)
-  const summaries = useSessionsStore((s) => s.byId)
+  const botRequests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   return useMemo(() => {
     const chats = botChats(bot)
     const nameOf = (sessionId: string | null): string | null => {
       if (!sessionId) return null
       const chat = chats.find((item) => item.sessionId === sessionId)
       if (chat) return chat.kind === 'main' ? t('chats.main') : chat.title || t('chats.untitled')
-      const request = requestsOfBot(requests, bot.id).find((item) => item.sessionId === sessionId)
+      const request = botRequests.find((item) => item.sessionId === sessionId)
       if (request) {
         if (request.source.kind === 'channel' && request.source.channelTitle) {
           return request.source.channelTitle
@@ -105,11 +105,11 @@ function useChatNameOf(bot: BotView): (sessionId: string | null) => string | nul
           return owner.kind === 'main' ? t('chats.main') : owner.title || t('chats.untitled')
         }
       }
-      const summary = summaries[sessionId]
+      const summary = useSessionsStore.getState().byId[sessionId]
       return summary?.title ?? null
     }
     return nameOf
-  }, [bot, requests, summaries, t])
+  }, [bot, botRequests, t])
 }
 
 function SearchRow({

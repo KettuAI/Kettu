@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { CONTEXT_REFRESH_MS, type ContextReport } from '@shared/context'
 export type { ContextReport } from '@shared/context'
 import type { ResetSpendCode } from '@shared/agent-host'
@@ -203,7 +204,7 @@ export function reachable(hostId: string | null): boolean {
 }
 
 /** The last page read for each choice of hosts, shown while a chosen host is away. */
-const keptPages = new Map<string, UsagePage>()
+const keptPages = new BoundedMap<string, UsagePage>(20)
 
 /** Each host's answers behind the page, so a change on one host reads only that host again. */
 interface PageParts {

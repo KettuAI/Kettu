@@ -242,6 +242,8 @@ export class KettuTray {
   // Only the latest theme reading applies, since async OS queries can answer out of order.
   private reading = 0
   private themeAbort: AbortController | null = null
+  /** 非 macOS 平台防抖重建托盘右键菜单，避免多会话状态抖动连续调用 Win32/Linux setContextMenu。 */
+  private menuTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly deps: TrayDeps) {
     this.platform = deps.platform ?? process.platform
@@ -269,7 +271,7 @@ export class KettuTray {
   setBusy(counts: BusyCounts): void {
     if (counts.running === this.counts.running && counts.waiting === this.counts.waiting) return
     this.counts = counts
-    this.updateMenu()
+    this.scheduleMenuUpdate()
   }
 
   setRemote(remote: Pick<RemoteStatus, 'state' | 'online' | 'relay'>): void {
@@ -277,11 +279,24 @@ export class KettuTray {
       remoteLine(remote) === remoteLine(this.remote) && relayLine(remote) === relayLine(this.remote)
     if (same) return
     this.remote = remote
-    this.updateMenu()
+    this.scheduleMenuUpdate()
+  }
+
+  private scheduleMenuUpdate(): void {
+    if (this.platform === 'darwin' || !this.tray) return
+    if (this.menuTimer !== null) clearTimeout(this.menuTimer)
+    this.menuTimer = setTimeout(() => {
+      this.menuTimer = null
+      this.tray?.setContextMenu(this.menu())
+    }, 300)
   }
 
   /** The menu's text follows a change of language. */
   updateMenu(): void {
+    if (this.menuTimer !== null) {
+      clearTimeout(this.menuTimer)
+      this.menuTimer = null
+    }
     if (this.platform !== 'darwin') this.tray?.setContextMenu(this.menu())
   }
 

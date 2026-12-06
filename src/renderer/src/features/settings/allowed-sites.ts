@@ -40,6 +40,8 @@ export function useAllowedSites(): {
   }
 
   useEffect(() => {
+    // 仅在浏览器设置页可见时才拉取允许列表，避免打开设置其他页面时并发触发无用 IPC。
+    if (!shown) return
     let cancelled = false
     window.kettu.browser.allowedSites().then(
       (sites) => {
@@ -52,7 +54,7 @@ export function useAllowedSites(): {
     return () => {
       cancelled = true
     }
-  }, [reads])
+  }, [shown, reads])
 
   const sites = list && allowedByOrigin(list, removing)
   const remove = (origin: string) => {

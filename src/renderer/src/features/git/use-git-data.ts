@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangedFile, CommitDetails, FileDiff } from '@shared/git'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
 import { diffId, diffKey, useFilesStore } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
@@ -14,7 +15,7 @@ export interface FileDiffState extends Loaded<FileDiff> {
 }
 
 // One git.changes request per project per git status update, shared across cards and side panes.
-const changesCache = new Map<string, { updatedAt: number; load: Promise<ChangedFile[]> }>()
+const changesCache = new BoundedMap<string, { updatedAt: number; load: Promise<ChangedFile[]> }>(64)
 
 // One git.fileDiff request per working-tree file per status revision, bounded so large repos stay light.
 const MAX_CACHED_DIFFS = 64
@@ -220,8 +221,8 @@ export function useDeletedGitPaths(projectPath: string): ReadonlySet<string> {
   }, [hasTrackedChanges, data])
 }
 
-// A commit never changes, so its details are kept for the session.
-const details = new Map<string, Promise<CommitDetails>>()
+// 单个 commit 的详情缓存（限制 LRU 64 条，避免深度代码审查无限累积）。
+const details = new BoundedMap<string, Promise<CommitDetails>>(64)
 
 // Immutable commit file diffs, bounded so inspecting large histories stays light.
 interface CachedCommitFileDiff {

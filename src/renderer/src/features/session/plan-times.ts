@@ -52,8 +52,15 @@ function observe(sessionId: string, items: PlanItem[]): void {
   bySession.set(sessionId, { plan: items, steps })
 }
 
-useThreadsStore.subscribe((s) => {
+useThreadsStore.subscribe((s, prev) => {
+  // 清理已卸载会话的 plan 时间记录，防止长时间运行内存泄露。
+  for (const sessionId of bySession.keys()) {
+    if (!(sessionId in s.replicas)) bySession.delete(sessionId)
+  }
+  // 仅检查本次引用实际发生变化的 replica，避免每次任意会话流式 patch 重复扫描所有会话。
   for (const [sessionId, replica] of Object.entries(s.replicas)) {
+    const before = prev.replicas[sessionId]
+    if (before && before.state === replica.state && before.plan === replica.plan) continue
     const items = replica.state ? (latestPlan(replica.state) ?? replica.plan?.items) : null
     if (items) observe(sessionId, items)
   }

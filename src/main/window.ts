@@ -336,6 +336,22 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   })
 
   applyWindowAppIcon(window)
+  // macOS 隐藏或最小化窗口时主动释放 sidebar 毛玻璃合成，恢复显示时重新挂载，显著降低后台 WindowServer 占用。
+  if (isMac) {
+    if (start === 'hidden') window.setVibrancy(null)
+    window.on('hide', () => {
+      if (!window.isDestroyed()) window.setVibrancy(null)
+    })
+    window.on('minimize', () => {
+      if (!window.isDestroyed()) window.setVibrancy(null)
+    })
+    window.on('show', () => {
+      if (!window.isDestroyed()) window.setVibrancy('sidebar')
+    })
+    window.on('restore', () => {
+      if (!window.isDestroyed()) window.setVibrancy('sidebar')
+    })
+  }
   options.state.track(window)
   watchPage(window, start !== 'hidden')
   // Set on every load: webPreferences.zoomFactor would come back on a reload after the user

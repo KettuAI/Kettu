@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useDark } from '@renderer/hooks/use-dark'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { cn } from '@renderer/lib/utils'
 
 // A site's icon is one image for both themes. A flat mark with no ground of its own, such as
@@ -21,7 +22,10 @@ const LINEAR = Array.from({ length: 256 }, (_, value) => {
   return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
 })
 
-const verdicts = { dark: new Map<string, boolean>(), light: new Map<string, boolean>() }
+const verdicts = {
+  dark: new BoundedMap<string, boolean>(500),
+  light: new BoundedMap<string, boolean>(500),
+}
 const reading = {
   dark: new Map<string, Promise<boolean>>(),
   light: new Map<string, Promise<boolean>>(),

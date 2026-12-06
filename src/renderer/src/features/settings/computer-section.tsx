@@ -50,7 +50,8 @@ function useComputerStatus(enabled: boolean): {
   const reload = useCallback(() => setAttempt((n) => n + 1), [])
 
   useEffect(() => {
-    if (!enabled) return
+    // 仅在“使用电脑”设置页可见时查询状态，避免打开设置即拉起系统权限检查 IPC。
+    if (!enabled || !shown) return
     let live = true
     void scope.api.computerStatus().then(
       (next) => {
@@ -66,11 +67,11 @@ function useComputerStatus(enabled: boolean): {
   }, [enabled, scope, shown, webConnection, attempt])
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !shown) return
     // The user grants a permission in System Settings and comes back.
     window.addEventListener('focus', reload)
     return () => window.removeEventListener('focus', reload)
-  }, [enabled, reload])
+  }, [enabled, shown, reload])
 
   if (!enabled || result.hostId !== scope.hostId) {
     return { status: null, failed: false, reload }

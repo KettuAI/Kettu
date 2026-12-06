@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { AUTOFIX_PHASES, type AutoFixPhase, type AutoFixWatch } from '@shared/autofix'
 import { RUNTIME_VERSION } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
@@ -30,6 +31,7 @@ import {
   type ThreadEntry,
 } from '@shared/thread'
 import { titleWithoutAhead } from '../session-updates'
+import { digestEntry } from './digest'
 import {
   contentHash,
   moveContent,
@@ -87,6 +89,30 @@ import {
 } from './runtime-db'
 
 export const SCHEMA_VERSION = 16
+
+/** 超过该长度且不含媒体 blob 引用的工具条目落盘时透明启用 gzip+base64 压缩（KTGZ: 前缀），严格兼容 STRICT TEXT 列与历史明文行。 */
+const COMPRESS_TOOL_MIN_CHARS = 16 * 1024
+const ENTRY_GZIP_PREFIX = 'KTGZ:'
+
+function encodeStoredEntryJson(entry: ThreadEntry, json: string): string {
+  if (entry.kind !== 'tool' || json.length < COMPRESS_TOOL_MIN_CHARS || json.includes('"blob"')) {
+    return json
+  }
+  const raw = Buffer.from(json, 'utf8')
+  const compressed = gzipSync(raw, { level: 3 })
+  const encoded = `${ENTRY_GZIP_PREFIX}${compressed.toString('base64')}`
+  return encoded.length < json.length * 0.85 ? encoded : json
+}
+
+function decodeStoredEntryJson(value: SQLOutputValue | undefined): string | null {
+  if (typeof value !== 'string') return null
+  if (!value.startsWith(ENTRY_GZIP_PREFIX)) return value
+  try {
+    return gunzipSync(Buffer.from(value.slice(ENTRY_GZIP_PREFIX.length), 'base64')).toString('utf8')
+  } catch {
+    return null
+  }
+}
 
 // `turn` is the position of the entry that opened the entry's turn, so a page that starts at a
 // turn is one range of the primary key.
@@ -962,7 +988,7 @@ export class ThreadDb {
           `${path.basename(file)} is at schema version ${version}, not ${SCHEMA_VERSION}`,
         )
       }
-      db.exec('PRAGMA query_only = ON')
+      db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;')
       store.sql = prepareAll(db)
       store.db = db
     } catch (error) {
@@ -999,7 +1025,9 @@ export class ThreadDb {
         db.exec(`BEGIN; ${steps} PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`)
         this.log('info', `Migrated ${path.basename(this.file)} from schema version ${version}`)
       }
-      db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;')
+      db.exec(
+        'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
+      )
       this.sql = prepareAll(db)
       this.db = db
     } catch (error) {
@@ -1140,7 +1168,8 @@ export class ThreadDb {
   ): ThreadEntry | null {
     let value: unknown
     try {
-      value = JSON.parse(String(row.json))
+      const raw = decodeStoredEntryJson(row.json)
+      value = raw === null ? null : JSON.parse(raw)
     } catch {
       value = null
     }
@@ -1193,12 +1222,15 @@ export class ThreadDb {
     from: number,
     before: number,
     images: ImageMode,
+    digest = false,
   ): ThreadPage | null {
     const head = this.headOf(sql, sessionId)
     if (!head) return null
     const rows = sql.range.all(sessionId, from, before)
     const entries = this.entriesOf(sql, sessionId, rows, images)
     if (!entries) return null
+    // 当客户端支持工具摘要时，在 reader worker 线程内直接完成摘要裁剪，避免跨线程结构化拷贝数 MB 原始输出与主线程同步 Myers diff。
+    const pageEntries = digest ? (entries.map(digestEntry) as unknown as ThreadEntry[]) : entries
     const older = sql.previous.get(sessionId, from) ? from : null
     let plan: ThreadPage['plan'] = null
     const latest = sql.latestPlan.get(sessionId)
@@ -1207,7 +1239,15 @@ export class ThreadDb {
       if (entry?.kind === 'plan') plan = entry
     }
     const { session, ...rest } = head
-    return { head: rest, session, entries, from, older, plan }
+    return {
+      head: rest,
+      session,
+      entries: pageEntries,
+      from,
+      older,
+      plan,
+      ...(digest ? { digested: true as const } : {}),
+    }
   }
 
   /**
@@ -1222,13 +1262,14 @@ export class ThreadDb {
     before: number | null,
     reach: number | null = null,
     images: ImageMode = 'refs',
+    digest = false,
   ): ThreadPage | null {
     return this.guard((sql) => {
       const bound = before ?? END
       if (reach !== null && reach < bound) {
         const turn = sql.turnFrom.get(sessionId, reach)?.turn
         const start = turn === undefined || turn === null ? reach : Math.min(Number(turn), reach)
-        return this.pageOf(sql, sessionId, start, bound, images)
+        return this.pageOf(sql, sessionId, start, bound, images, digest)
       }
       const start = sql.pageStart.get(sessionId, bound, PAGE_ENTRIES)?.start
       if (start === null || start === undefined) {
@@ -1236,18 +1277,31 @@ export class ThreadDb {
         if (!head) return null
         const { session, ...rest } = head
         const end = before ?? Number(sql.thread.get(sessionId)?.next_pos ?? 0)
-        return { head: rest, session, entries: [], from: end, older: null, plan: null }
+        return {
+          head: rest,
+          session,
+          entries: [],
+          from: end,
+          older: null,
+          plan: null,
+          ...(digest ? { digested: true as const } : {}),
+        }
       }
       let from = Number(start)
       const floor = sql.pageFloor.get(sessionId, bound, PAGE_LIMIT - 1)?.pos
       if (floor !== undefined && floor !== null && Number(floor) > from) from = Number(floor)
-      return this.pageOf(sql, sessionId, from, bound, images)
+      return this.pageOf(sql, sessionId, from, bound, images, digest)
     }, null)
   }
 
   /** Everything from `from` to the end, for a window the renderer holds already. */
-  tail(sessionId: string, from: number, images: ImageMode = 'refs'): ThreadPage | null {
-    return this.guard((sql) => this.pageOf(sql, sessionId, from, END, images), null)
+  tail(
+    sessionId: string,
+    from: number,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): ThreadPage | null {
+    return this.guard((sql) => this.pageOf(sql, sessionId, from, END, images, digest), null)
   }
 
   /**
@@ -1335,7 +1389,7 @@ export class ThreadDb {
     return this.guard((sql) => {
       const out: IndexedMessage[] = []
       for (const row of sql.messagesIn.all(sessionId, from, to)) {
-        const raw = optionalText(row.json)
+        const raw = decodeStoredEntryJson(row.json)
         if (!raw) continue
         let parsed: unknown
         try {
@@ -1475,8 +1529,13 @@ export class ThreadDb {
       const head = this.headOf(sql, sessionId)
       if (!head) return null
       const rows = sql.range.all(sessionId, 0, END)
+      const decodedRows: (string | null)[] = new Array(rows.length)
       let totalChars = 0
-      for (const row of rows) totalChars += String(row.json).length
+      for (let i = 0; i < rows.length; i++) {
+        const raw = decodeStoredEntryJson(rows[i]!.json)
+        decodedRows[i] = raw
+        if (raw !== null) totalChars += raw.length
+      }
 
       // 暂存区条目通常很少，直接容错解析，确保单条损坏不影响主线程加载。
       const setAside: PositionedEntry[] = []
@@ -1499,7 +1558,11 @@ export class ThreadDb {
       const parts: string[] = ['[']
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i]!
-        const raw = String(row.json)
+        const raw = decodedRows[i]
+        if (raw === null) {
+          this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
+          return null
+        }
         let entryJson = raw
         // 含 `"blob"` 键的条目需查询 SQLite blobs 表完成图片存在性校验或音视频内联还原。
         if (raw.includes('"blob"')) {
@@ -1530,7 +1593,9 @@ export class ThreadDb {
     const out: PositionedEntry[] = []
     for (const row of sql.setAside.all(sessionId)) {
       try {
-        const value: unknown = JSON.parse(String(row.json))
+        const raw = decodeStoredEntryJson(row.json)
+        if (raw === null) continue
+        const value: unknown = JSON.parse(raw)
         if (isThreadEntry(value)) out.push({ pos: Number(row.pos), entry: value })
       } catch {
         // Unreadable, so it names nothing that could be kept.
@@ -1580,7 +1645,7 @@ export class ThreadDb {
       delete moved.data
       return moved
     })
-    return JSON.stringify(stored)
+    return encodeStoredEntryJson(entry, JSON.stringify(stored))
   }
 
   /**
@@ -1686,7 +1751,8 @@ export class ThreadDb {
           sql.deleteOrigins.run(sessionId)
         }
       })
-      db.exec('PRAGMA incremental_vacuum')
+      // 限制单次增量回收页数，防止批量删除会话时全库搬页阻塞 writer worker。
+      db.exec('PRAGMA incremental_vacuum(200)')
     }, undefined)
   }
 
@@ -2084,7 +2150,8 @@ export class ThreadDb {
           hashes.filter((hash) => !sql.named.get(hash)),
         )
       }
-      db.exec('PRAGMA incremental_vacuum')
+      // 限制单次增量回收页数，防止批量删除会话时全库搬页阻塞 writer worker。
+      db.exec('PRAGMA incremental_vacuum(200)')
     })
   }
 
@@ -2524,7 +2591,8 @@ export class ThreadDb {
   routineRemove({ routineId }: RoutineCalls['remove']['params']): null {
     this.guard((sql, db) => {
       this.transaction(db, () => sql.deleteRoutineRuns.run(routineId))
-      db.exec('PRAGMA incremental_vacuum')
+      // 限制单次增量回收页数，防止批量删除会话时全库搬页阻塞 writer worker。
+      db.exec('PRAGMA incremental_vacuum(200)')
     }, undefined)
     return null
   }

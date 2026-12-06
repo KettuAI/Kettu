@@ -57,7 +57,12 @@ import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useUpdatesStore } from '@renderer/stores/updates'
-import { openAgentSettings, openHarnessSettings, openSettingsItem } from '@renderer/stores/view'
+import {
+  openAgentSettings,
+  openHarnessSettings,
+  openSettingsItem,
+  useViewStore,
+} from '@renderer/stores/view'
 import {
   CheckAllUpdatesButton,
   FleetUpdateCard,
@@ -1462,14 +1467,16 @@ export function useHostsSection(): SectionDef {
 
 function useDesktopHostsSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'hosts')
   const status = useHostsStore((s) => s.status)
   const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
-  const discovered = useDiscoveredHosts()
+  const discovered = useDiscoveredHosts(active)
   const cloudOff = useCloudOff()
-  // Read when Settings opens: the computer's model is read only then.
+  // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
   useEffect(() => {
+    if (!active) return
     void loadHosts()
-  }, [])
+  }, [active])
   const hosts = status?.hosts
   const hasRemoteHosts = (hosts?.length ?? 0) > 0
   const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
@@ -1661,14 +1668,15 @@ function usePublishedTitles(some: boolean): ReadonlyMap<string, string> {
 
 export function useSharingSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'sharing')
   const { hostId, sharing } = useHostScope()
   const { useSharingStore } = sharing
   const account = useSharingStore((s) => s.status?.cloudflare ?? null)
   const kettu = useSharingStore((s) => s.status?.kettu.account ?? null)
   const pages = useSharingStore(useShallow((s) => s.status?.published ?? []))
   const blocked = useSharingStore(useShallow((s) => s.status?.auto.blocked ?? []))
-  // Another host's artifacts are not listed here, so its pages go by their addresses.
-  const titles = usePublishedTitles(hostId === null && pages.length > 0)
+  // 仅在分享设置页激活时请求产物标题列表。
+  const titles = usePublishedTitles(active && hostId === null && pages.length > 0)
   const shares = useHostHas('sharing')
   const cloudOff = useCloudOffHere()
   const base = {
@@ -1781,10 +1789,12 @@ export function useSharingSection(): SectionDef {
 /** What the user allowed the artifacts' pages on the host, read again whenever it changes. */
 function useConsents() {
   const { request } = useHostScope()
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
   const [rows, setRows] = useState<ArtifactConsentRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
+    if (!active) return
     let live = true
     const load = (): void => {
       request('artifacts.consents', undefined).then(
@@ -1806,7 +1816,7 @@ function useConsents() {
       live = false
       off()
     }
-  }, [request, attempt])
+  }, [active, request, attempt])
   return { rows, error, retry: () => setAttempt((n) => n + 1) }
 }
 

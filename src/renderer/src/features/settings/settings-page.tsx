@@ -208,8 +208,11 @@ function SettingsLayout({
   const [query, setQuery] = useState('')
   const needle = query.trim()
   const searching = needle.length > 0
-  const hits = sections.map((s) => ({ ...s, rows: s.rows.filter((r) => matches(r, needle)) }))
-  const hitCount = hits.reduce((sum, s) => sum + s.rows.length, 0)
+  // 非搜索态跳过对全部 22 个设置分组的 filter/map 重建。
+  const hits = searching
+    ? sections.map((s) => ({ ...s, rows: s.rows.filter((r) => matches(r, needle)) }))
+    : []
+  const hitCount = searching ? hits.reduce((sum, s) => sum + s.rows.length, 0) : 0
   const shown = useViewStore((s) => s.settings.section)
   const active = shown ?? 'general'
   const phone = usePhoneWindow()

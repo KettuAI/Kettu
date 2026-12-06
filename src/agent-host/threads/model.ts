@@ -295,6 +295,8 @@ export interface ThreadPage {
   older: number | null
   /** The latest plan when it lies before the page, for the plan in the top bar. */
   plan: Extract<ThreadEntry, { kind: 'plan' }> | null
+  /** 标记本页条目已在 reader worker 内完成工具摘要裁剪，宿主线程可直接免重复遍历。 */
+  digested?: true
 }
 
 export interface StoredEntry {

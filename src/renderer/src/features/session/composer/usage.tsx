@@ -207,7 +207,8 @@ export function CacheButton({
   const authoritative = authoritativeExpiry(cache)
   const trayTimed = authoritative ?? (!lastRequest && !turnCache ? timed : null)
   const phase = useCachePhase(trayTimed)
-  const time = useCacheLeft(trayTimed?.expiresAt ?? null, cacheCountdown, true)
+  // 剩余时间大于 5 分钟时按分钟节拍刷新，仅在最后 5 分钟内切秒级倒计时，避免 59 分钟持续每秒重渲染。
+  const time = useCacheLeft(trayTimed?.expiresAt ?? null, cacheCountdown, false)
   const turnHit = turnCacheHitOf(turnCache)
   const lastHit = cacheHitOf(lastRequest)
   const hit = turnHit ?? lastHit
@@ -435,9 +436,7 @@ function CachePart({
           />
         )}
       </span>
-      {hit && (
-        <CacheHitRows hit={hit} lastHit={lastHit} turnRequests={turnRequests} showPercent />
-      )}
+      {hit && <CacheHitRows hit={hit} lastHit={lastHit} turnRequests={turnRequests} showPercent />}
       <span className="kettu-cache__note">
         {expired
           ? t(cache.estimate ? 'usage.cache.ifExpired' : 'usage.cache.costExpired', {

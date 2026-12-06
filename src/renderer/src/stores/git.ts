@@ -905,11 +905,19 @@ export function isReferenceSettled(
   return issue !== undefined && issue.state !== 'open'
 }
 
-// The references on screen, counted once per host for each place that shows one (with board priority).
-const shownReferencesByHost = new Map<
-  string | null,
-  Map<string, { total: number; board: number }>
->()
+// 屏幕中展示的 GitHub 引用按主机计数；引用计数归 0 后保留短暂宽限期，避免侧栏排序微调、
+// 滚动穿越视口或快速切会话引发 <1 items> <-> <0 items> 频繁震荡并抹除后端退避状态。
+const UNWATCH_GRACE_MS = 5_000
+const REFERENCE_SYNC_DEBOUNCE_MS = 300
+
+interface WatchedRefEntry {
+  total: number
+  board: number
+  /** 引用归 0 后等待真正退订的定时器，期间若再次 watch 则取消。 */
+  graceTimer: ReturnType<typeof setTimeout> | null
+}
+
+const shownReferencesByHost = new Map<string | null, Map<string, WatchedRefEntry>>()
 const sentReferencesByHost = new Map<string | null, string>()
 let referenceSync: ReturnType<typeof setTimeout> | null = null
 
@@ -924,10 +932,15 @@ export function watchReference(
     shown = new Map()
     shownReferencesByHost.set(hostId, shown)
   }
-  const prev = shown.get(url) ?? { total: 0, board: 0 }
+  const prev = shown.get(url)
+  if (prev?.graceTimer) {
+    clearTimeout(prev.graceTimer)
+    prev.graceTimer = null
+  }
   shown.set(url, {
-    total: prev.total + 1,
-    board: prev.board + (priority === 'board' ? 1 : 0),
+    total: (prev?.total ?? 0) + 1,
+    board: (prev?.board ?? 0) + (priority === 'board' ? 1 : 0),
+    graceTimer: null,
   })
   scheduleReferenceSync()
   let released = false
@@ -938,30 +951,48 @@ export function watchReference(
     if (!current) return
     const entry = current.get(url)
     if (!entry) return
-    const leftTotal = entry.total - 1
+    const leftTotal = Math.max(0, entry.total - 1)
     const leftBoard = Math.max(0, entry.board - (priority === 'board' ? 1 : 0))
-    if (leftTotal > 0) current.set(url, { total: leftTotal, board: leftBoard })
-    else current.delete(url)
-    if (current.size === 0) shownReferencesByHost.delete(hostId)
-    scheduleReferenceSync()
+    if (leftTotal > 0) {
+      current.set(url, { total: leftTotal, board: leftBoard, graceTimer: null })
+      scheduleReferenceSync()
+      return
+    }
+    const timer = setTimeout(() => {
+      const latestMap = shownReferencesByHost.get(hostId)
+      const latest = latestMap?.get(url)
+      if (!latestMap || !latest || latest.total > 0) return
+      latestMap.delete(url)
+      if (latestMap.size === 0) shownReferencesByHost.delete(hostId)
+      scheduleReferenceSync()
+    }, UNWATCH_GRACE_MS)
+    current.set(url, { total: 0, board: 0, graceTimer: timer })
+    // 若仅 board 优先级降级但仍留在宽限期内，按需在宽限期结束或状态变更时同步。
+    if (entry.board > 0) scheduleReferenceSync()
   }
 }
 
-// Scrolling shows and hides many at once, so one request per host carries the settled set.
+// 使用尾缘防抖合并短时间内的大量挂载/卸载，避免同一批视图变更被拆成多次 RPC。
 function scheduleReferenceSync(): void {
-  if (referenceSync !== null) return
+  if (referenceSync !== null) clearTimeout(referenceSync)
   referenceSync = setTimeout(() => {
     referenceSync = null
     syncReferences(false)
-  }, 300)
+  }, REFERENCE_SYNC_DEBOUNCE_MS)
 }
 
 function syncHostReferences(hostId: string | null, again: boolean): void {
   const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
   const shown = shownReferencesByHost.get(hostId)
-  const urls = visible && shown ? [...shown.keys()] : []
+  // 排序后再序列化去重键，避免集合插入顺序变化引发无意义的重复 git.watchReferences。
+  const urls = visible && shown ? [...shown.keys()].sort() : []
   const boardUrls =
-    visible && shown ? [...shown].filter(([, counts]) => counts.board > 0).map(([url]) => url) : []
+    visible && shown
+      ? [...shown]
+          .filter(([, counts]) => counts.board > 0)
+          .map(([url]) => url)
+          .sort()
+      : []
   const key = boardUrls.length > 0 ? `${urls.join('\n')}\0${boardUrls.join('\n')}` : urls.join('\n')
   const sent = sentReferencesByHost.get(hostId) ?? ''
   if (key === sent && (!again || key === '')) return

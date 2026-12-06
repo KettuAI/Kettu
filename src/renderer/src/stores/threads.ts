@@ -67,9 +67,12 @@ interface ThreadsStore {
 
 export const useThreadsStore = create<ThreadsStore>()(() => ({ replicas: {} }))
 
-/** How many recently viewed sessions stay watched, so switching back to them is instant. */
-const KEEP_WATCHED_DESKTOP = 4
+/** 最近查看并保持观察的会话数：桌面端提升至 8 以覆盖多并发切换，并额外豁免运行中会话（硬上限 12）。 */
+const KEEP_WATCHED_DESKTOP = 8
+const MAX_KEEP_WATCHED_DESKTOP = 12
 const KEEP_WATCHED_WEB = 1
+/** 非置顶且非运行中的后台缓存会话若已向上加载过多历史页，超出该条目数时主动释放以控制渲染端内存。 */
+const MAX_BACKGROUND_REPLICA_ENTRIES = 280
 const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
   (window as { kettu?: { client?: string } }).kettu?.client === 'web'
@@ -550,22 +553,80 @@ export function loadFullEntry(sessionId: string, entryId: string): Promise<void>
   return run
 }
 
-/** Drops the sessions watched only as recent ones past the last few; the layout's stay. */
+function isActiveReplica(replica: Replica | undefined): boolean {
+  const status = replica?.state?.session.status
+  return status === 'running' || status === 'awaiting_permission' || status === 'starting'
+}
+
+/**
+ * 淘汰超出窗口数量的最近观察会话（分屏内置顶会话始终保留）：
+ * - 桌面端优先释放已切至后台、加载了大量历史分页的超长静止会话；
+ * - 其次按 LRU 淘汰静止会话，尽量保留运行中会话（不超过硬上限 MAX_KEEP_WATCHED_DESKTOP）。
+ */
 function dropUnwatched(): void {
+  const web = isWebClient()
+  const replicas = useThreadsStore.getState().replicas
+  const limit = keepWatchedLimit()
   const recent = watched.filter((sessionId) => !pinned.includes(sessionId))
-  const dropped = new Set(recent.slice(0, Math.max(0, recent.length - keepWatchedLimit())))
+  const dropped = new Set<string>()
+
+  if (web) {
+    for (const id of recent.slice(0, Math.max(0, recent.length - limit))) dropped.add(id)
+  } else {
+    const mostRecent = recent.at(-1)
+    // 先释放已经切走（非最新一条）且加载了大量历史页的静止长会话，防止后台多长会话堆内存暴涨。
+    for (const id of recent) {
+      if (id === mostRecent) continue
+      const replica = replicas[id]
+      if (
+        replica?.state &&
+        !isActiveReplica(replica) &&
+        replica.state.order.length > MAX_BACKGROUND_REPLICA_ENTRIES
+      ) {
+        dropped.add(id)
+      }
+    }
+
+    const remaining = recent.filter((id) => !dropped.has(id))
+    let excess = remaining.length - limit
+    if (excess > 0) {
+      // 优先按 LRU 淘汰非运行中的静止会话。
+      for (const id of remaining) {
+        if (excess <= 0) break
+        if (isActiveReplica(replicas[id])) continue
+        dropped.add(id)
+        excess--
+      }
+      // 若仅运行中会话也超出硬上限，再按 LRU 回收最老的会话。
+      const afterIdle = remaining.filter((id) => !dropped.has(id))
+      let hardExcess = afterIdle.length - MAX_KEEP_WATCHED_DESKTOP
+      for (const id of afterIdle) {
+        if (hardExcess <= 0) break
+        dropped.add(id)
+        hardExcess--
+      }
+    }
+  }
+
+  if (dropped.size === 0) return
   for (let i = watched.length - 1; i >= 0; i--) {
     const sessionId = watched[i]!
     if (!dropped.has(sessionId)) continue
     watched.splice(i, 1)
     void host('sessions.unwatch', { sessionId }).catch(() => {})
     clearSessionBuffers(sessionId)
-    useThreadsStore.setState((s) => {
-      const replicas = { ...s.replicas }
-      delete replicas[sessionId]
-      return { replicas }
-    })
   }
+  useThreadsStore.setState((s) => {
+    let changed = false
+    const next = { ...s.replicas }
+    for (const sessionId of dropped) {
+      if (sessionId in next) {
+        delete next[sessionId]
+        changed = true
+      }
+    }
+    return changed ? { replicas: next } : s
+  })
 }
 
 /** Shows a session: watches it, loads its replica if needed, and keeps a few recent ones live. */

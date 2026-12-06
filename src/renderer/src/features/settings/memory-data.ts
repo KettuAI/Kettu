@@ -60,9 +60,9 @@ function useMemoryRead<T>(key: string | null, read: (() => Promise<T>) | null): 
 }
 
 /** Settings › Memory's first read: the switch, global memory and the projects. */
-export function useMemoryOverview(): MemoryRead<MemoryOverview> {
+export function useMemoryOverview(enabled = true): MemoryRead<MemoryOverview> {
   const { request } = useHostScope()
-  return useMemoryRead('overview', () => request('memory.overview', undefined))
+  return useMemoryRead(enabled ? 'overview' : null, () => request('memory.overview', undefined))
 }
 
 /** The entries of a layer, newest first; null scope reads nothing. */

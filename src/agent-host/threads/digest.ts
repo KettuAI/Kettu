@@ -33,10 +33,25 @@ export const DIGEST_DIFF_BYTES = 8 * 1024
 /** The steps comparing a diff's lines may take, a few milliseconds, before its counts are null. */
 export const DIFF_WORK = 2_000_000
 
+/** 标记某个快照/分页对象已经在 worker 侧完成工具摘要，宿主线程直接 O(1) 跳过二次遍历。 */
+const alreadyDigestedPages = new WeakSet<object>()
+
+export function markPageDigested<T extends object>(page: T): T {
+  alreadyDigestedPages.add(page)
+  return page
+}
+
+export function isPageDigested(page: object): boolean {
+  return alreadyDigestedPages.has(page)
+}
+
 /** The entries with each long tool output and input as a digest; the same entries otherwise. */
 export function digestEntries<T extends { entries: ThreadEntry[] }>(
   page: T,
 ): Omit<T, 'entries'> & { entries: DigestedThreadEntry[] } {
+  if (alreadyDigestedPages.has(page)) {
+    return page as unknown as Omit<T, 'entries'> & { entries: DigestedThreadEntry[] }
+  }
   return { ...page, entries: page.entries.map(digestEntry) }
 }
 
@@ -58,7 +73,8 @@ export function digestEntry(entry: ThreadEntry): DigestedThreadEntry {
   return digested
 }
 
-function digestContent(item: ToolContent): ToolContentDigest | null {
+function digestContent(item: ToolContent | ToolContentDigest): ToolContentDigest | null {
+  if (item.type === 'digest') return null
   if (item.type === 'markdown') {
     const size = Buffer.byteLength(item.markdown)
     if (size <= DIGEST_OUTPUT_BYTES) return null

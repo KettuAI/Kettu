@@ -266,6 +266,37 @@ function formatAgentList(names: readonly string[], locale: string): string {
   }
 }
 
+// 共享按 hostId 去重的轻量模型智能体读取，避免设置页内多个控件并发重复发起 agents.lightAgents IPC。
+const lightAgentsCache = new Map<string, { at: number; list: LightAgent[] }>()
+const lightAgentsInFlight = new Map<string, Promise<LightAgent[]>>()
+const LIGHT_AGENTS_TTL_MS = 5_000
+
+function fetchLightAgentsOnce(
+  hostId: string | null,
+  request: ReturnType<typeof useHostScope>['request'],
+  force = false,
+): Promise<LightAgent[]> {
+  const key = hostId ?? ''
+  if (!force) {
+    const cached = lightAgentsCache.get(key)
+    if (cached && Date.now() - cached.at < LIGHT_AGENTS_TTL_MS) {
+      return Promise.resolve(cached.list)
+    }
+    const existing = lightAgentsInFlight.get(key)
+    if (existing) return existing
+  }
+  const run = request('agents.lightAgents', undefined)
+    .then(({ agents }) => {
+      lightAgentsCache.set(key, { at: Date.now(), list: agents })
+      return agents
+    })
+    .finally(() => {
+      if (lightAgentsInFlight.get(key) === run) lightAgentsInFlight.delete(key)
+    })
+  lightAgentsInFlight.set(key, run)
+  return run
+}
+
 /** Loads hidden-capable agents on the scoped host and tracks any filtered-out enabled agents. */
 function useLightModelAgents() {
   const { t, i18n } = useTranslation('settings')
@@ -286,8 +317,8 @@ function useLightModelAgents() {
   const load = useCallback(
     (models: boolean) => {
       const seq = ++loadSeq.current
-      void request('agents.lightAgents', undefined).then(
-        ({ agents: list }) => {
+      void fetchLightAgentsOnce(hostId, request, models).then(
+        (list) => {
           if (loadSeq.current !== seq) return
           setAgentsState({ status: 'loaded', list })
           if (models) for (const agent of list) void readFirstOptions(hostId, agent.agentId)

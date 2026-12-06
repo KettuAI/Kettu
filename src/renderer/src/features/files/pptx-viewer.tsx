@@ -4,6 +4,7 @@
 // from outside the file, and the mapping keeps only embedded data. Loaded when such a file opens.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { parse } from 'pptxtojson/dist/index.js'
@@ -58,7 +59,7 @@ const SHADOW_CSS = `${slidesCss.replace(/^@import[^;]*;/gm, '')}
 `
 
 /** Where each deck was left, as a share of its height, so another tab and back finds the place. */
-const positions = new Map<string, number>()
+const positions = new BoundedMap<string, number>(100)
 
 /** The deck with each picture's path in it replaced by the URL it is shown from. */
 function withPictures(deck: Deck, urls: ReadonlyMap<string, string>): Deck {

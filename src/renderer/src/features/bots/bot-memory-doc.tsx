@@ -44,6 +44,7 @@ import { modLabel } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { closeBotMemoryDoc, type BotMemoryDocTarget } from '@renderer/stores/bot-panel'
+import { useShallow } from 'zustand/react/shallow'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useMemoryChanges } from '@renderer/stores/memory'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -57,18 +58,11 @@ function formatMemoryMarkdown(entry: { title: string; description: string; body:
 /**
  * 在主区居中展示的 720px 纯白文档化记忆编辑器：支持新建、编辑、Markdown 实时预览、复制与删除。
  */
-export function BotMemoryDocPage({
-  bot,
-  target,
-}: {
-  bot: BotView
-  target: BotMemoryDocTarget
-}) {
+export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMemoryDocTarget }) {
   const { t } = useTranslation('bots')
   const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const memoryChanges = useMemoryChanges(home)
-  const requests = useBotsStore((s) => s.requestsById)
-  const summaries = useSessionsStore((s) => s.byId)
+  const botRequests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const now = useNow()
 
   const scope = useMemo<MemoryScope>(() => ({ layer: 'bot', botId: bot.id }), [bot.id])
@@ -201,22 +195,25 @@ export function BotMemoryDocPage({
     }
   }
 
-  // 解析来源对话名称与直达链接
+  // 解析来源对话名称与直达链接，仅细粒度订阅该单条来源会话，避免无关会话心跳引发宽屏文档编辑器整树重渲染。
   const sourceSessionId = entry?.source.sessionId ?? null
+  const sourceSummary = useSessionsStore((s) =>
+    sourceSessionId ? s.byId[sourceSessionId] : undefined,
+  )
   const sourceLabel = useMemo(() => {
     if (!sourceSessionId) return null
     const chats = botChats(bot)
     const chat = chats.find((item) => item.sessionId === sourceSessionId)
     if (chat) return chat.title || t('chats.untitled')
-    const req = requestsOfBot(requests, bot.id).find((item) => item.sessionId === sourceSessionId)
+    const req = botRequests.find((item) => item.sessionId === sourceSessionId)
     if (req) {
       if (req.source.kind === 'channel' && req.source.channelTitle) return req.source.channelTitle
       const from = botRequestChatSession(bot, req)
       const owner = chats.find((item) => item.sessionId === from)
       if (owner) return owner.title || t('chats.untitled')
     }
-    return summaries[sourceSessionId]?.title ?? null
-  }, [bot, requests, sourceSessionId, summaries, t])
+    return sourceSummary?.title ?? null
+  }, [bot, botRequests, sourceSessionId, sourceSummary, t])
 
   const openSource = () => {
     if (!sourceSessionId) return
@@ -226,10 +223,9 @@ export function BotMemoryDocPage({
       openBotChat(bot.id, chat.sessionId)
       return
     }
-    const summary = summaries[sourceSessionId]
-    if (summary) {
+    if (sourceSummary) {
       closeBotMemoryDoc()
-      openSession(summary.id, summary.projectPath)
+      openSession(sourceSummary.id, sourceSummary.projectPath)
     }
   }
 

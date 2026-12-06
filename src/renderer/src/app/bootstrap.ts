@@ -826,6 +826,23 @@ export function bootstrap(): Promise<unknown> {
     refreshShownProject()
     refreshWatchedFiles()
   })
-  document.addEventListener('visibilitychange', () => syncReferences(true))
+  // 窗口短时隐藏时延迟 15s 再向宿主发送空引用列表，避免快速切窗造成 <1 items>/<0 items> 震荡。
+  let hideReferencesTimer: ReturnType<typeof setTimeout> | null = null
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (hideReferencesTimer === null) {
+        hideReferencesTimer = setTimeout(() => {
+          hideReferencesTimer = null
+          if (document.visibilityState === 'hidden') syncReferences(true)
+        }, 15_000)
+      }
+      return
+    }
+    if (hideReferencesTimer !== null) {
+      clearTimeout(hideReferencesTimer)
+      hideReferencesTimer = null
+    }
+    syncReferences(true)
+  })
   return Promise.allSettled([settingsReady, themesReady])
 }

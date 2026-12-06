@@ -609,6 +609,7 @@ import {
 import { turnPhase } from '@shared/turn-phase'
 import { isSubscriptionAccount, type TurnUsage } from '@shared/turn-usage'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
+import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
 import { buildTurnUsage, recordRows } from './usage/record'
@@ -1367,6 +1368,10 @@ interface Live {
   backgroundListed: boolean
   /** What runs on after its turn as its last summary said, in JSON. */
   stillShown: string
+  /** 计划进度缓存是否已失效，仅在计划条目变更、重放或截断时置脏。 */
+  planProgressDirty: boolean
+  /** 缓存的最近一次计划进度，避免每次组装 summary 倒扫整条会话线程。 */
+  cachedPlanProgress: PlanProgress | null
   /** Jobs the agent scheduled to wake the session later, such as cron and /loop wakeups. */
   scheduled: number
   /** Why it last kept its agent while idle, so a change of reason is logged once. */
@@ -2131,6 +2136,15 @@ export class SessionManager {
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
+  /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
+  private readonly childrenByParent = new Map<string, Set<string>>()
+  /** 按 startedBy 维护的增量反向索引，服务于 cascadeDescendants() 与 startedBy() 查询。 */
+  private readonly childrenByStarter = new Map<string, Set<string>>()
+  /** 记录每个已索引会话上一次登记的 parentId/startedBy，用于字段变更或删除时精准摘除旧边。 */
+  private readonly indexedLinks = new Map<
+    string,
+    { parentId: string | null; startedBy: string | null }
+  >()
   // Reports each session got since the user last wrote there; PAUSED once its notice is shown, so
   // a limit raised later lets none through before the user writes. In memory: a restart lets a
   // few more through, which the limit tolerates.
@@ -2374,6 +2388,7 @@ export class SessionManager {
     let hasListed = false
     for (const record of file.sessions) {
       this.records.set(record.id, record)
+      this.indexRecordLinks(record)
       this.atLaunch.add(record.id)
       if (this.isListedOrigin(record.origin)) hasListed = true
     }
@@ -2516,17 +2531,93 @@ export class SessionManager {
     return record?.projectPath ?? null
   }
 
-  private children(parentId: string): SessionRecord[] {
-    const ids = new Set<string>()
-    const out: SessionRecord[] = []
-    for (const record of [
-      ...this.records.values(),
-      ...[...this.live.values()].map((l) => l.record),
-    ]) {
-      if (record.parentId === parentId && !ids.has(record.id)) {
-        ids.add(record.id)
-        out.push(record)
+  /** 同步维护某条会话记录在 parentId/startedBy 反向索引中的边。 */
+  private indexRecordLinks(record: SessionRecord): void {
+    const nextParent = record.parentId ?? null
+    const nextStarter = record.startedBy ?? null
+    const prev = this.indexedLinks.get(record.id)
+    if (prev && prev.parentId === nextParent && prev.startedBy === nextStarter) return
+    if (prev) {
+      if (prev.parentId !== null) {
+        const set = this.childrenByParent.get(prev.parentId)
+        if (set) {
+          set.delete(record.id)
+          if (set.size === 0) this.childrenByParent.delete(prev.parentId)
+        }
       }
+      if (prev.startedBy !== null) {
+        const set = this.childrenByStarter.get(prev.startedBy)
+        if (set) {
+          set.delete(record.id)
+          if (set.size === 0) this.childrenByStarter.delete(prev.startedBy)
+        }
+      }
+    }
+    if (nextParent === null && nextStarter === null) {
+      this.indexedLinks.delete(record.id)
+      return
+    }
+    this.indexedLinks.set(record.id, { parentId: nextParent, startedBy: nextStarter })
+    if (nextParent !== null) {
+      let set = this.childrenByParent.get(nextParent)
+      if (!set) {
+        set = new Set()
+        this.childrenByParent.set(nextParent, set)
+      }
+      set.add(record.id)
+    }
+    if (nextStarter !== null) {
+      let set = this.childrenByStarter.get(nextStarter)
+      if (!set) {
+        set = new Set()
+        this.childrenByStarter.set(nextStarter, set)
+      }
+      set.add(record.id)
+    }
+  }
+
+  /** 会话从 live 或 records 移除时清理反向索引；若另一侧仍持有该会话则以残留记录为准重索引。 */
+  private unindexRecordLinks(sessionId: string): void {
+    const remaining = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (remaining) {
+      this.indexRecordLinks(remaining)
+      return
+    }
+    const prev = this.indexedLinks.get(sessionId)
+    if (!prev) return
+    this.indexedLinks.delete(sessionId)
+    if (prev.parentId !== null) {
+      const set = this.childrenByParent.get(prev.parentId)
+      if (set) {
+        set.delete(sessionId)
+        if (set.size === 0) this.childrenByParent.delete(prev.parentId)
+      }
+    }
+    if (prev.startedBy !== null) {
+      const set = this.childrenByStarter.get(prev.startedBy)
+      if (set) {
+        set.delete(sessionId)
+        if (set.size === 0) this.childrenByStarter.delete(prev.startedBy)
+      }
+    }
+  }
+
+  /** 读取带脏标记缓存的计划进度，避免流式/高频 summary 每次倒扫全量 thread.order。 */
+  private planProgressOf(live: Live): PlanProgress | null {
+    if (live.planProgressDirty) {
+      live.cachedPlanProgress = planProgress(live.thread)
+      live.planProgressDirty = false
+    }
+    return live.cachedPlanProgress
+  }
+
+  private children(parentId: string): SessionRecord[] {
+    const childIds = this.childrenByParent.get(parentId)
+    if (!childIds || childIds.size === 0) return []
+    const out: SessionRecord[] = []
+    for (const id of childIds) {
+      const record = this.live.get(id)?.record ?? this.records.get(id)
+      if (record && record.parentId === parentId) out.push(record)
     }
     return out
   }
@@ -2669,7 +2760,7 @@ export class SessionManager {
       pinnedAt: record.pinnedAt ?? null,
       archivedAt: record.archivedAt ?? null,
       acpSessionId: record.acpSessionId || null,
-      plan: live ? planProgress(live.thread) : null,
+      plan: live ? this.planProgressOf(live) : null,
       turnStartedAt:
         live && !(status === 'running' && live.thread.session.waitingBackground === true)
           ? (live.thread.session.turnStartedAt ?? null)
@@ -3022,8 +3113,9 @@ export class SessionManager {
     return false
   }
 
-  private allRecords(): SessionRecord[] {
-    return [...this.records.values(), ...[...this.live.values()].map((l) => l.record)]
+  private *allRecords(): IterableIterator<SessionRecord> {
+    yield* this.records.values()
+    for (const live of this.live.values()) yield live.record
   }
 
   /** The folder a session works in, for the tools that read its files; null when unknown. */
@@ -3153,7 +3245,7 @@ export class SessionManager {
     this.syncRunningSnapshot()
   }
 
-  private emit(live: Live, patches: readonly Patch[]): void {
+  private emit(live: Live, patches: readonly Patch[], options?: { deferTouch?: boolean }): boolean {
     let plan = false
     let activity = false
     let becameNonEmpty = false
@@ -3207,7 +3299,9 @@ export class SessionManager {
     this.scheduleFlush(live)
     this.scheduleCheckpoint(live)
     // A replay ends with a summary of its own, which carries the plan it brought back.
-    if ((plan || activity || becameNonEmpty) && !live.replaying) this.touch(live.id)
+    const shouldTouch = (plan || activity || becameNonEmpty) && !live.replaying
+    if (shouldTouch && !options?.deferTouch) this.touch(live.id)
+    return shouldTouch
   }
 
   /** Applies one patch and queues it to send; false for one the thread could not take. */
@@ -3239,7 +3333,7 @@ export class SessionManager {
   /** Applies `patch` while maintaining step-to-child session links on plan entries. */
   private applyWithPlanLinks(live: Live, patch: Patch): { applied: boolean; changedPlan: boolean } {
     const normalized = this.enrichPlanPatch(live, patch)
-    if (!this.apply(live, normalized)) return { applied: false, changedPlan: false }
+    if (this.apply(live, normalized) === false) return { applied: false, changedPlan: false }
     let changedPlan = changesPlan(live.thread, normalized)
     if (
       normalized.op === 'entry.add' &&
@@ -3249,6 +3343,7 @@ export class SessionManager {
         changedPlan = true
       }
     }
+    if (changedPlan) live.planProgressDirty = true
     return { applied: true, changedPlan }
   }
 
@@ -8045,18 +8140,19 @@ export class SessionManager {
     sessionId: string,
     from?: number,
     images: ImageMode = 'refs',
+    digest = false,
   ): Promise<SessionSnapshot> {
     const live = this.live.get(sessionId)
     if (live) return this.withBytes(live, images, () => this.liveSnapshot(live, from))
     const record = this.recordOf(sessionId)
     const page = await this.readPage(record, (store) =>
       from === undefined
-        ? store.page(sessionId, null, null, images)
-        : store.tail(sessionId, from, images),
+        ? store.page(sessionId, null, null, images, digest)
+        : store.tail(sessionId, from, images, digest),
     )
     // It went live, or away, while the page was read.
     if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.snapshot(sessionId, from, images)
+      return this.snapshot(sessionId, from, images, digest)
     }
     return this.storedSnapshot(record, await this.hydratePage(sessionId, page))
   }
@@ -8118,7 +8214,7 @@ export class SessionManager {
             cache: { ...page.session.usage.cache, ttl: record.cache.ttl },
           }
         : page?.session.usage
-    return {
+    const snapshot: SessionSnapshot = {
       session: page
         ? {
             ...view,
@@ -8136,6 +8232,7 @@ export class SessionManager {
       older: page?.older ?? null,
       plan: page?.plan ?? null,
     }
+    return page?.digested ? markPageDigested(snapshot) : snapshot
   }
 
   /** The index of the first entry at or after a position. */
@@ -8175,6 +8272,7 @@ export class SessionManager {
     before: number,
     from?: number,
     images: ImageMode = 'refs',
+    digest = false,
   ): Promise<OlderPage> {
     const live = this.live.get(sessionId)
     if (live) {
@@ -8196,15 +8294,15 @@ export class SessionManager {
     }
     const record = this.recordOf(sessionId)
     const page = await this.readPage(record, (store) =>
-      store.page(sessionId, before, from ?? null, images),
+      store.page(sessionId, before, from ?? null, images, digest),
     )
     if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.page(sessionId, before, from, images)
+      return this.page(sessionId, before, from, images, digest)
     }
     const hydrated = await this.hydratePage(sessionId, page)
-    return hydrated
-      ? { entries: hydrated.entries.map(settled), older: hydrated.older }
-      : { entries: [], older: null }
+    if (!hydrated) return { entries: [], older: null }
+    const result: OlderPage = { entries: hydrated.entries.map(settled), older: hydrated.older }
+    return hydrated.digested ? markPageDigested(result) : result
   }
 
   /** One entry of the thread whole, as a device opens a step its page held as a digest. */
@@ -8682,6 +8780,8 @@ export class SessionManager {
       background: false,
       backgroundListed: false,
       stillShown: 'null',
+      planProgressDirty: true,
+      cachedPlanProgress: null,
       scheduled: 0,
       held: null,
       agentTurn: false,
@@ -8738,6 +8838,7 @@ export class SessionManager {
       rewinding: null,
     }
     this.live.set(record.id, live)
+    this.indexRecordLinks(record)
     this.deps.agents.sessionsChanged(record.agentId)
     return live
   }
@@ -9303,6 +9404,7 @@ export class SessionManager {
     this.deps.mcp?.detached(live.id)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
+    this.unindexRecordLinks(live.id)
     this.syncIdleRelease()
     this.updateBusy()
     this.deps.agents.sessionsChanged(live.record.agentId)
@@ -9388,6 +9490,7 @@ export class SessionManager {
       live.record.config = agentValues(session.config)
     }
     this.records.set(live.id, live.record)
+    this.indexRecordLinks(live.record)
     this.saveIndex(live.id)
   }
 
@@ -9395,6 +9498,7 @@ export class SessionManager {
     const added = !this.records.has(live.id)
     live.saved = true
     this.records.set(live.id, live.record)
+    this.indexRecordLinks(live.record)
     this.persist(live)
     if (added) {
       this.writeIndexNow()
@@ -9477,7 +9581,16 @@ export class SessionManager {
     const hadConfigPatch =
       !live.replaying &&
       patches.some((patch) => patch.op === 'session.update' && 'config' in patch.changes)
-    if (patches.length > 0) this.emit(live, patches)
+    // 仅包含纯文本/工具流式增量且无副作用的批次不会改变任何 summary 字段，跳过冗余 touch 避免空转与击穿合批。
+    let summaryRelevant =
+      (output.effects?.length ?? 0) > 0 ||
+      hadUsagePatch ||
+      hadConfigPatch ||
+      patches.some((patch) => patch.op !== 'entry.appendText' && patch.op !== 'entry.appendOutput')
+    if (patches.length > 0) {
+      const emitTouched = this.emit(live, patches, { deferTouch: true })
+      if (emitTouched) summaryRelevant = true
+    }
     if (hadUsagePatch) live.usageVersion++
     if (hadConfigPatch && live.saved) this.persist(live)
     if (hadConfigPatch && live.record.origin !== 'subagent') {
@@ -9562,7 +9675,7 @@ export class SessionManager {
       live.contextRevision++
       this.refreshContext(live, this.timings.contextDebounceMs)
     }
-    this.touch(live.id)
+    if (summaryRelevant) this.touch(live.id)
   }
 
   /** The tool calls these patches finish, as the thread stands before they are applied. */
@@ -12528,22 +12641,29 @@ export class SessionManager {
    * session, loads its history from the agent and stays live. Agent-side failures leave the
    * session live in `failed` or `auth_required`, so the snapshot shows them with Retry.
    */
-  async open(sessionId: string, images: ImageMode = 'refs'): Promise<SessionSnapshot> {
+  async open(
+    sessionId: string,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<SessionSnapshot> {
     const existing = this.live.get(sessionId)
     if (existing) {
       if (existing.opening) await existing.opening
-      return this.snapshot(sessionId, undefined, images)
+      return this.snapshot(sessionId, undefined, images, digest)
     }
     const record = this.recordOf(sessionId)
-    const page = await this.readPage(record, (store) => store.page(sessionId, null, null, images))
-    if (this.live.has(sessionId) || !this.has(sessionId)) return this.open(sessionId, images)
+    const page = await this.readPage(record, (store) =>
+      store.page(sessionId, null, null, images, digest),
+    )
+    if (this.live.has(sessionId) || !this.has(sessionId))
+      return this.open(sessionId, images, digest)
     if (page) {
       if (!isEmptyStoredThread(record, page.entries.length, page.from, page.older)) {
         // A program outside Kettu holds the session or wrote to it: it comes back through its revive.
         if ((await this.outsideState(record)) === 'current')
           return this.storedSnapshot(record, await this.hydratePage(sessionId, page))
         await this.revive(sessionId)
-        return this.snapshot(sessionId, undefined, images)
+        return this.snapshot(sessionId, undefined, images, digest)
       }
     }
     // A removed agent cannot replay a session; show what is stored without entering a retryable
@@ -12554,12 +12674,12 @@ export class SessionManager {
     if (record.origin === 'subagent' && record.parentId) {
       // agy 历史子代理在本地无缓存时，使用一次性独立临时进程单条回放并落盘，避免污染父 agy 进程。
       if (harnessOf(record.agentId) === 'antigravity' && record.acpSessionId !== '') {
-        const standalone = await this.loadAgySubagentStandalone(record, images)
+        const standalone = await this.loadAgySubagentStandalone(record, images, digest)
         if (standalone) return standalone
       }
       // A subagent's thread comes back with its parent's load, which replays the children.
-      await this.open(record.parentId)
-      return this.snapshot(sessionId, undefined, images)
+      await this.open(record.parentId, 'refs', digest)
+      return this.snapshot(sessionId, undefined, images, digest)
     }
     const live = this.makeLive(record, true, 'starting')
     if (page && page.session.config.length > 0) {
@@ -12570,7 +12690,7 @@ export class SessionManager {
       )
     }
     await this.runOpening(live)
-    return this.snapshot(sessionId, undefined, images)
+    return this.snapshot(sessionId, undefined, images, digest)
   }
 
   /**
@@ -12580,6 +12700,7 @@ export class SessionManager {
   private async loadAgySubagentStandalone(
     record: SessionRecord,
     images: ImageMode,
+    digest = false,
   ): Promise<SessionSnapshot | null> {
     let inflight = this.loadingSubagents.get(record.id)
     if (!inflight) {
@@ -12589,9 +12710,11 @@ export class SessionManager {
       this.loadingSubagents.set(record.id, inflight)
     }
     const captured = await inflight
-    if (this.live.has(record.id)) return this.snapshot(record.id, undefined, images)
+    if (this.live.has(record.id)) return this.snapshot(record.id, undefined, images, digest)
     if (this.deps.threads) {
-      const page = await this.readPage(record, (store) => store.page(record.id, null, null, images))
+      const page = await this.readPage(record, (store) =>
+        store.page(record.id, null, null, images, digest),
+      )
       if (page && !isEmptyStoredThread(record, page.entries.length, page.from, page.older)) {
         return this.storedSnapshot(record, await this.hydratePage(record.id, page))
       }
@@ -14302,6 +14425,7 @@ export class SessionManager {
       order,
       byId,
     }
+    live.planProgressDirty = true
     live.lastCompletedRequest = lastRequest
     this.scheduleCheckpoint(live)
   }
@@ -22305,6 +22429,7 @@ export class SessionManager {
     }
     for (const child of left) {
       child.parentId = null
+      this.indexRecordLinks(child)
       this.saveRecord(child.id)
     }
     if (left.length > 0) record.leftSubSessions = left.map((child) => child.id)
@@ -22338,6 +22463,7 @@ export class SessionManager {
       // One deleted since stays gone, and one another tree took stays there.
       if (!child || child.parentId !== null) continue
       child.parentId = record.id
+      this.indexRecordLinks(child)
       // Only a top-level session is pinned.
       delete child.pinnedAt
       this.saveRecord(id)
@@ -22448,12 +22574,12 @@ export class SessionManager {
 
   /** The sessions in the index or in memory that the given session's agent started. */
   startedBy(callerId: string): ToolSession[] {
-    const seen = new Map<string, SessionRecord>()
-    for (const record of this.records.values()) seen.set(record.id, record)
-    for (const live of this.live.values()) seen.set(live.id, live.record)
+    const ids = this.childrenByStarter.get(callerId)
+    if (!ids || ids.size === 0) return []
     const out: ToolSession[] = []
-    for (const record of seen.values()) {
-      if (record.startedBy === callerId) out.push(this.toolSession(record))
+    for (const id of ids) {
+      const record = this.live.get(id)?.record ?? this.records.get(id)
+      if (record && record.startedBy === callerId) out.push(this.toolSession(record))
     }
     return out
   }
@@ -24079,19 +24205,30 @@ export class SessionManager {
    * Every descendant below `sessionId` linked by `parentId` or `startedBy`, deepest first.
    */
   private cascadeDescendants(sessionId: string): SessionRecord[] {
-    const byId = new Map<string, SessionRecord>()
-    for (const record of this.records.values()) byId.set(record.id, record)
-    for (const live of this.live.values()) byId.set(live.id, live.record)
-    const all = [...byId.values()]
     const visited = new Set<string>([sessionId])
     const out: SessionRecord[] = []
     const visit = (parentId: string): void => {
-      for (const record of all) {
-        if (visited.has(record.id)) continue
-        if (record.parentId !== parentId && record.startedBy !== parentId) continue
-        visited.add(record.id)
-        visit(record.id)
-        out.push(record)
+      const byParent = this.childrenByParent.get(parentId)
+      const byStarter = this.childrenByStarter.get(parentId)
+      if (byParent) {
+        for (const id of byParent) {
+          if (visited.has(id)) continue
+          const record = this.live.get(id)?.record ?? this.records.get(id)
+          if (!record || record.parentId !== parentId) continue
+          visited.add(id)
+          visit(id)
+          out.push(record)
+        }
+      }
+      if (byStarter) {
+        for (const id of byStarter) {
+          if (visited.has(id)) continue
+          const record = this.live.get(id)?.record ?? this.records.get(id)
+          if (!record || record.startedBy !== parentId) continue
+          visited.add(id)
+          visit(id)
+          out.push(record)
+        }
       }
     }
     visit(sessionId)
@@ -24703,11 +24840,13 @@ export class SessionManager {
   worktreeUsers(path: string): SessionRecord[] {
     const key = pathKey(path, this.deps.platform)
     const seen = new Set<string>()
-    return this.allRecords().filter((record) => {
-      if (seen.has(record.id) || !record.worktree) return false
+    const out: SessionRecord[] = []
+    for (const record of this.allRecords()) {
+      if (seen.has(record.id) || !record.worktree) continue
       seen.add(record.id)
-      return pathKey(record.worktree.path, this.deps.platform) === key
-    })
+      if (pathKey(record.worktree.path, this.deps.platform) === key) out.push(record)
+    }
+    return out
   }
 
   /**
@@ -25395,6 +25534,7 @@ export class SessionManager {
     void this.discardHeldUnqueued(sessionId)
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const known = this.records.delete(sessionId) || this.lastSummaries.has(sessionId)
+    this.unindexRecordLinks(sessionId)
     this.serializedRecords.delete(sessionId)
     this.dirtySerializedIds.delete(sessionId)
     this.lastSummaries.delete(sessionId)
@@ -25570,7 +25710,10 @@ export class SessionManager {
     // remove it, so the threads go only once the index is written.
     if (!(await this.deps.file.flushWritten())) {
       // Undone, so a later write in this run does not drop them with their threads still stored.
-      for (const record of records) this.records.set(record.id, record)
+      for (const record of records) {
+        this.records.set(record.id, record)
+        this.indexRecordLinks(record)
+      }
       this.emptySessionsRemovedAt = null
       this.saveIndex()
       for (const record of records) this.touch(record.id)
@@ -25847,6 +25990,7 @@ export class SessionManager {
     }
     this.stampConfig(record)
     this.records.set(record.id, record)
+    this.indexRecordLinks(record)
     this.saveIndex(record.id)
     this.writeIndexNow()
     this.touch(record.id)

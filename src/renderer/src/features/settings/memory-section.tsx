@@ -5,7 +5,7 @@ import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useMemoryProject } from '@renderer/stores/memory'
-import { openSettingsItem } from '@renderer/stores/view'
+import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { useMemoryEntries, useMemoryOverview } from './memory-data'
 import { memoryItemKey } from './memory-items'
 import { MemoryEntryPage, ReadFailed } from './memory-page'
@@ -43,7 +43,9 @@ export function useMemorySection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
   const { hostId } = useHostScope()
-  const overview = useMemoryOverview()
+  // 仅在激活记忆设置页时发 memory.overview / memory.list，避免打开通用设置即全盘扫描项目记忆目录。
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'memory')
+  const overview = useMemoryOverview(active)
   const projects = overview.value?.projects ?? []
   const chosen = useMemoryProject(hostId)
   const project =
@@ -53,8 +55,8 @@ export function useMemorySection(): SectionDef {
     null
   const path = project?.path ?? null
   const projectScope = useMemo<MemoryScope | null>(
-    () => (path === null ? null : { layer: 'project', project: path }),
-    [path],
+    () => (active && path !== null ? { layer: 'project', project: path } : null),
+    [active, path],
   )
   const list = useMemoryEntries(projectScope)
   const [query, setQuery] = useState('')

@@ -3,6 +3,7 @@
 // passage carrying the lines of the blocks it lies in.
 
 import '@renderer/viewers/document/reader.css'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import 'katex/dist/katex.min.css'
 import './markdown-reader.css'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
@@ -178,7 +179,7 @@ function passageOf(editor: Editor, text: string, spans: readonly (readonly [numb
   return { lines, text: words, prose: true } satisfies FilePassage
 }
 
-const readerScroll = new Map<string, number>()
+const readerScroll = new BoundedMap<string, number>(100)
 
 export default function MarkdownReader({
   viewKey,

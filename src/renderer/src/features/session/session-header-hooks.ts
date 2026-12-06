@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { SessionBranchesResult, SessionSummary } from '@shared/agent-host'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
-import type { ConfigOption, PlanEntry, PlanItem, SessionStatus, SessionView } from '@shared/thread'
+import type {
+  ConfigOption,
+  PlanEntry,
+  PlanItem,
+  SessionStatus,
+  SessionView,
+  ThreadState,
+} from '@shared/thread'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import {
   compactDisplayPath,
@@ -156,7 +163,8 @@ export function useBranchNavigatorState(
   const blocked = branchSwitchBlockReason(session, summary, archived)
   const acpSessionId = session?.acpSessionId ?? null
   const status = session?.status ?? summary.status
-  const refreshKey = `${summary.id}:${summary.updatedAt}:${acpSessionId ?? ''}:${status}`
+  // 仅随会话、ACP 绑定与状态跃迁刷新分支计数，不再跟随流式心跳的 summary.updatedAt 反复请求 IPC。
+  const refreshKey = `${summary.id}:${acpSessionId ?? ''}:${status}`
 
   // Keep the header chip count fresh as turns complete, without polling while idle.
   useEffect(() => {
@@ -181,14 +189,45 @@ export function useBranchNavigatorState(
     (next: SessionBranchesResult) => setCached({ sessionId: summary.id, data: next }),
     [summary.id],
   )
-  return {
-    supported,
-    data,
-    branchCount: data?.branchCount ?? 0,
-    hasBranches: data?.hasBranches === true,
-    blocked,
-    setData,
+  return useMemo(
+    () => ({
+      supported,
+      data,
+      branchCount: data?.branchCount ?? 0,
+      hasBranches: data?.hasBranches === true,
+      blocked,
+      setData,
+    }),
+    [supported, data, blocked, setData],
+  )
+}
+
+interface CachedPlanLookup {
+  plan: PlanEntry | null
+  ownTurn: boolean
+}
+
+const planLookupCache = new WeakMap<ThreadState, CachedPlanLookup>()
+
+function lookupSessionPlan(state: ThreadState): CachedPlanLookup {
+  const cached = planLookupCache.get(state)
+  if (cached) return cached
+  let plan: PlanEntry | null = null
+  let ownTurn = false
+  let sawUserBeforePlan = false
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'plan') {
+      plan = entry
+      ownTurn = !sawUserBeforePlan
+      break
+    }
+    if (entry.kind === 'user' && !entry.steered) sawUserBeforePlan = true
   }
+  const result = { plan, ownTurn }
+  planLookupCache.set(state, result)
+  return result
 }
 
 export type SessionPlanTone = 'running' | 'waiting' | 'ended'
@@ -213,24 +252,13 @@ export function useSessionPlanState(
     const replica = s.replicas[sessionId]
     const state = replica?.state
     if (!state) return null
-    for (let i = state.order.length - 1; i >= 0; i--) {
-      const entry = state.byId[state.order[i]!]
-      if (entry?.kind === 'plan') return entry
-    }
-    // The latest plan lies on a page not loaded yet.
-    return replica.plan
+    return lookupSessionPlan(state).plan ?? replica.plan
   })
   // A prompt after the plan started a turn the plan is no part of.
   const ownTurn = useThreadsStore((s) => {
     if (!enabled) return false
     const state = s.replicas[sessionId]?.state
-    if (!state) return false
-    for (let i = state.order.length - 1; i >= 0; i--) {
-      const entry = state.byId[state.order[i]!]
-      if (entry?.kind === 'plan') return true
-      if (entry?.kind === 'user' && !entry.steered) return false
-    }
-    return false
+    return state ? lookupSessionPlan(state).ownTurn : false
   })
   const waitingBackground = useThreadsStore(
     (s) => enabled && s.replicas[sessionId]?.state?.session.waitingBackground === true,

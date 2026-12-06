@@ -7,6 +7,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { host } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { setViewerState } from '@renderer/stores/artifact-viewer'
@@ -20,7 +21,7 @@ import { useAuthor, versionNote } from './use-versions'
 const READ_ROWS = 40
 
 /** What a version changed against the one before, read once per artifact and version. */
-const changesRead = new Map<string, Promise<ArtifactChanges | null>>()
+const changesRead = new BoundedMap<string, Promise<ArtifactChanges | null>>(64)
 
 function changesOf(id: string, version: number): Promise<ArtifactChanges | null> {
   const key = `${id}:${version}`

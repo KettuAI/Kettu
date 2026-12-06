@@ -137,9 +137,15 @@ function runPlain(
 ): unknown {
   switch (request.op) {
     case 'page':
-      return db.page(request.sessionId, request.before, request.from, request.images)
+      return db.page(
+        request.sessionId,
+        request.before,
+        request.from,
+        request.images,
+        request.digest,
+      )
     case 'tail':
-      return db.tail(request.sessionId, request.from, request.images)
+      return db.tail(request.sessionId, request.from, request.images, request.digest)
     case 'entry':
       return db.entry(request.sessionId, request.entryId, request.images)
     case 'write': {
