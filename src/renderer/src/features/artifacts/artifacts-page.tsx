@@ -1,10 +1,13 @@
 import {
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactElement,
@@ -53,6 +56,17 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Notice } from '@renderer/features/routines/kit'
+import {
+  buildVirtualGridLayout,
+  computeColumns,
+  estimateCardHeight,
+  findVisibleRange,
+  resolveCardFocusTarget,
+  type FocusMoveKey,
+  type VirtualGroupInput,
+  type VirtualGridLayout,
+  type VisibleRange,
+} from '@renderer/lib/artifacts-virtual'
 import { basename, longAgo } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -80,7 +94,7 @@ import {
   type BatchArtifactTarget,
   type ImportFailure,
 } from '@renderer/stores/artifacts'
-import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { localSharing } from '@renderer/stores/sharing'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -133,8 +147,23 @@ interface SessionInfo {
 
 /** Where the list was scrolled when the viewer opened, for Back. */
 let scrolledTo = 0
+/** 缓存上次测得的网格宽度、视口高度与单卡高度，再次切回产物页时首帧即可精准虚拟化无跳动。 */
+let lastGridWidth = 960
+let lastViewportHeight = 760
+let lastCardHeight: number | null = null
+let lastCardHeightWidth = 0
 
 const EMPTY_SELECTION: ReadonlySet<string> = new Set()
+/** 回收站超过该数量时自动启用虚拟网格，避免大批量删除后展开卡顿。 */
+const TRASH_VIRTUAL_THRESHOLD = 24
+const FOCUS_MOVE_KEYS = new Set<string>([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+])
 
 function toBatchTarget(artifact: ArtifactSummary): BatchArtifactTarget {
   return {
@@ -214,7 +243,21 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const projects = useProjectsStore((s) => s.projects)
   const sessions = useSessionInfo(list, trash)
   const scroller = useRef<HTMLDivElement>(null)
+  const cardsBox = useRef<HTMLDivElement>(null)
+  const pageContent = useRef<HTMLDivElement>(null)
+  const firstRow = useRef<HTMLDivElement | null>(null)
   const bin = useRef<HTMLDivElement>(null)
+  const [initialOpened] = useState(() => useArtifactsStore.getState().opened)
+  const [hasScrolled, setHasScrolled] = useState(() => initialOpened !== null)
+  const [viewport, setViewport] = useState(() => ({
+    width: lastGridWidth,
+    height: lastViewportHeight,
+    listOffset: 0,
+    scrollTop: initialOpened !== null ? scrolledTo : 0,
+  }))
+  const [measuredCardHeight, setMeasuredCardHeight] = useState<number | null>(() =>
+    lastCardHeightWidth === lastGridWidth ? lastCardHeight : null,
+  )
   const [active, setActive] = useState<string | null>(null)
   const [binOpen, setBinOpen] = useState(deleted)
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set())
@@ -222,14 +265,27 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const [rawSelectedIds, setRawSelectedIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION)
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null)
   const [batchBusy, setBatchBusy] = useState(false)
-  const replies = useWaitingCounts()
-  // Published pages change what the filter keeps; this computer's are read here.
-  const published = localSharing.useSharingStore((s) => s.status?.published)
+  const wantsReplies = statusFilter.includes('reply')
+  const wantsPublished = statusFilter.includes('published')
+  // 仅当启用“待回复”或“已发布”状态筛选时才订阅全量映射，避免卡片逐个拉取评论数触发整页级联重渲染。
+  const replies = useWaitingCounts(wantsReplies)
+  const published = localSharing.useSharingStore((s) =>
+    wantsPublished ? s.status?.published : undefined,
+  )
   const shortcutsRef = useRef({
     selecting: false,
     exitSelectMode: () => {},
     selectAll: () => {},
   })
+  const pendingFocusRef = useRef<string | null>(null)
+  const scrollRafRef = useRef(0)
+  const latestVirtualRef = useRef<{
+    layout: VirtualGridLayout<ArtifactSummary>
+    range: VisibleRange
+    overscan: number
+    listOffset: number
+    viewportHeight: number
+  } | null>(null)
 
   useEffect(() => {
     artifactListShown(true)
@@ -307,7 +363,6 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   }, [ready, deleted])
 
   // Needs your reply counts every artifact once it is picked; cards in view count their own.
-  const wantsReplies = statusFilter.includes('reply')
   useEffect(() => {
     if (wantsReplies && list) readWaitingReplies(list.map((a) => a.id))
   }, [wantsReplies, list])
@@ -571,26 +626,285 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     }
   })
 
-  const projectName = (artifact: ArtifactSummary): string =>
-    artifact.scratch
-      ? t('page.noProject')
-      : (findProjectForPath(projects, artifact.project)?.name ?? basename(artifact.project))
-  const sessionName = (id: string): string => {
-    if (id === NO_SESSION) return t('page.imported')
-    const info = sessions.get(id)
-    if (!info) return t('page.deletedSession')
-    return info.title ?? t('common:untitledSession')
-  }
+  // 预先按路径索引项目名称，避免每张卡片渲染时线性扫描 projects 与 folders。
+  const projectNameByPath = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const project of projects) {
+      map.set(project.path, project.name)
+      if (project.folders) {
+        for (const folder of project.folders) {
+          if (!map.has(folder)) map.set(folder, project.name)
+        }
+      }
+    }
+    return map
+  }, [projects])
+  const projectNameForPath = useCallback(
+    (path: string): string => projectNameByPath.get(path) ?? basename(path),
+    [projectNameByPath],
+  )
+  const projectName = useCallback(
+    (artifact: ArtifactSummary): string =>
+      artifact.scratch ? t('page.noProject') : projectNameForPath(artifact.project),
+    [projectNameForPath, t],
+  )
+  const sessionName = useCallback(
+    (id: string): string => {
+      if (id === NO_SESSION) return t('page.imported')
+      const info = sessions.get(id)
+      if (!info) return t('page.deletedSession')
+      return info.title ?? t('common:untitledSession')
+    },
+    [sessions, t],
+  )
   // The time the line ends with: when it was opened here or written, whichever is later.
   const timeOf = (artifact: ArtifactSummary): number => {
     const opened = openedAt[artifact.id] ?? 0
     return opened > artifact.updatedAt ? opened : artifact.updatedAt
   }
   const query = filter.trim()
-  const card = (
+
+  const toggleSelectionRef = useRef(toggleCardSelection)
+  useLayoutEffect(() => {
+    toggleSelectionRef.current = toggleCardSelection
+  })
+  const handleToggleSelection = useCallback(
+    (scope: SelectionScope, id: string, event: MouseEvent<HTMLButtonElement>) => {
+      toggleSelectionRef.current(scope, id, event)
+    },
+    [],
+  )
+
+  // 计算主网格行级虚拟化布局，仅挂载视口及上下缓冲区内的行。
+  const cols = computeColumns(viewport.width)
+  const cardHeight = measuredCardHeight ?? estimateCardHeight(viewport.width, cols)
+  const virtualInputs = useMemo<VirtualGroupInput<ArtifactSummary>[]>(
+    () =>
+      groups.map((g) => ({
+        key: g.key,
+        isAll: g.of.kind === 'all',
+        folded: folded.has(g.key),
+        artifacts: g.artifacts,
+      })),
+    [groups, folded],
+  )
+  const layout = useMemo(
+    () => buildVirtualGridLayout(virtualInputs, cols, cardHeight),
+    [virtualInputs, cols, cardHeight],
+  )
+  const overscanPx = Math.max(480, cardHeight * 2)
+  const baseRange = useMemo(
+    () =>
+      findVisibleRange(
+        layout.rows,
+        Math.max(0, viewport.scrollTop - viewport.listOffset),
+        viewport.height,
+        overscanPx,
+      ),
+    [layout.rows, viewport.scrollTop, viewport.listOffset, viewport.height, overscanPx],
+  )
+  // 若是从查看器返回且目标卡片恰好不在估算窗口内，临时并入该行以保证聚焦与缩回动画精准命中。
+  const extraRowIndex = useMemo(() => {
+    if (!initialOpened) return null
+    const pos = layout.positions.get(initialOpened)
+    if (!pos) return null
+    if (pos.virtualRowIndex >= baseRange.start && pos.virtualRowIndex < baseRange.end) return null
+    return pos.virtualRowIndex
+  }, [initialOpened, layout.positions, baseRange.start, baseRange.end])
+
+  useLayoutEffect(() => {
+    latestVirtualRef.current = {
+      layout,
+      range: baseRange,
+      overscan: overscanPx,
+      listOffset: viewport.listOffset,
+      viewportHeight: viewport.height,
+    }
+  }, [layout, baseRange, overscanPx, viewport.listOffset, viewport.height])
+
+  // 使用单个 ResizeObserver 同步容器宽度、视口高度、列表偏移量与真实首卡高度。
+  const hasLiveCards = list !== null && shown.length > 0 && !(away && !read)
+  useEffect(() => {
+    const view = scroller.current
+    const box = cardsBox.current
+    if (!view || !box || typeof ResizeObserver === 'undefined') return
+
+    const syncMetrics = () => {
+      const nextWidth = Math.round(box.clientWidth)
+      const nextHeight = Math.round(view.clientHeight)
+      const nextOffset = Math.max(
+        0,
+        Math.round(
+          box.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop,
+        ),
+      )
+      if (nextWidth > 0) lastGridWidth = nextWidth
+      if (nextHeight > 0) lastViewportHeight = nextHeight
+      setViewport((prev) => {
+        if (
+          (nextWidth <= 0 || prev.width === nextWidth) &&
+          (nextHeight <= 0 || prev.height === nextHeight) &&
+          Math.abs(prev.listOffset - nextOffset) < 2
+        ) {
+          return prev
+        }
+        return {
+          ...prev,
+          width: nextWidth > 0 ? nextWidth : prev.width,
+          height: nextHeight > 0 ? nextHeight : prev.height,
+          listOffset: nextOffset,
+        }
+      })
+      if (nextWidth > 0 && Math.abs(nextWidth - lastCardHeightWidth) > 1) {
+        setMeasuredCardHeight(null)
+      }
+      const sample = firstRow.current
+      if (sample && sample.isConnected) {
+        const measured = Math.round(sample.offsetHeight)
+        if (measured >= 120) {
+          lastCardHeight = measured
+          lastCardHeightWidth = nextWidth > 0 ? nextWidth : lastGridWidth
+          setMeasuredCardHeight((prev) =>
+            prev !== null && Math.abs(prev - measured) < 1 ? prev : measured,
+          )
+        }
+      }
+    }
+
+    const observer = new ResizeObserver(syncMetrics)
+    observer.observe(view)
+    observer.observe(box)
+    if (pageContent.current) observer.observe(pageContent.current)
+    return () => observer.disconnect()
+  }, [hasLiveCards])
+
+  // 当首张样本卡片切换（例如首行滚出或筛选变化）时补测一次真实高度。
+  const firstVisibleCardRowIdx = useMemo(() => {
+    for (let idx = baseRange.start; idx < baseRange.end; idx++) {
+      if (layout.rows[idx]?.kind === 'card-row') return idx
+    }
+    return -1
+  }, [layout.rows, baseRange.start, baseRange.end])
+  useEffect(() => {
+    const sample = firstRow.current
+    if (!sample || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const measured = Math.round(sample.offsetHeight)
+      if (measured < 120) return
+      lastCardHeight = measured
+      lastCardHeightWidth = lastGridWidth
+      setMeasuredCardHeight((prev) =>
+        prev !== null && Math.abs(prev - measured) < 1 ? prev : measured,
+      )
+    })
+    observer.observe(sample)
+    return () => observer.disconnect()
+  }, [firstVisibleCardRowIdx, viewport.width])
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current)
+    }
+  }, [])
+
+  // 键盘跨行跳转滚入新虚拟行后自动把焦点交给目标卡片。
+  useLayoutEffect(() => {
+    const targetId = pendingFocusRef.current
+    const view = scroller.current
+    if (!targetId || !view) return
+    const card = view.querySelector<HTMLElement>(`[data-artifact-card="${CSS.escape(targetId)}"]`)
+    if (!card) return
+    pendingFocusRef.current = null
+    card.focus({ preventScroll: true })
+  })
+
+  const handleScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget
+    const nextScrollTop = el.scrollTop
+    scrolledTo = nextScrollTop
+    setHasScrolled((prev) => (prev ? prev : true))
+    if (scrollRafRef.current) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0
+      const currentTop = scroller.current?.scrollTop ?? nextScrollTop
+      const snap = latestVirtualRef.current
+      if (!snap) return
+      const nextRange = findVisibleRange(
+        snap.layout.rows,
+        Math.max(0, currentTop - snap.listOffset),
+        snap.viewportHeight,
+        snap.overscan,
+      )
+      // 仅当可见虚拟行区间真正发生变化时才更新状态，同一行内滚动零 React 重渲染。
+      if (nextRange.start !== snap.range.start || nextRange.end !== snap.range.end) {
+        setViewport((prev) =>
+          prev.scrollTop === currentTop ? prev : { ...prev, scrollTop: currentTop },
+        )
+      }
+    })
+  }, [])
+
+  const handleLiveCardsKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
+    const from = event.target as HTMLElement
+    const fromId = from.dataset.artifactCard
+    if (
+      !fromId ||
+      event.altKey ||
+      event.metaKey ||
+      event.ctrlKey ||
+      !FOCUS_MOVE_KEYS.has(event.key)
+    ) {
+      return
+    }
+    const snap = latestVirtualRef.current
+    if (!snap) return
+    const target = resolveCardFocusTarget(snap.layout, fromId, event.key as FocusMoveKey)
+    if (!target) return
+    event.preventDefault()
+    const view = scroller.current
+    if (!view) return
+    const existing = view.querySelector<HTMLElement>(
+      `[data-artifact-card="${CSS.escape(target.id)}"]`,
+    )
+    const rowTopInScroller = snap.listOffset + target.top
+    const rowBottomInScroller = rowTopInScroller + target.height
+    const viewTop = view.scrollTop
+    const viewBottom = viewTop + view.clientHeight
+    let desiredScrollTop = viewTop
+    if (rowTopInScroller < viewTop + 16) {
+      desiredScrollTop = Math.max(0, rowTopInScroller - 16)
+    } else if (rowBottomInScroller > viewBottom - 16) {
+      desiredScrollTop = Math.max(0, rowBottomInScroller - view.clientHeight + 16)
+    }
+    if (existing && desiredScrollTop === viewTop) {
+      existing.focus()
+      return
+    }
+    pendingFocusRef.current = target.id
+    view.scrollTop = desiredScrollTop
+    scrolledTo = desiredScrollTop
+    setViewport((prev) =>
+      prev.scrollTop === desiredScrollTop ? prev : { ...prev, scrollTop: desiredScrollTop },
+    )
+  }, [])
+
+  const handleCardFocus = useCallback((event: FocusEvent<HTMLElement>) => {
+    const id = (event.target as HTMLElement).dataset.artifactCard
+    if (id) setActive(id)
+  }, [])
+
+  const liveCardsProps = {
+    onKeyDown: handleLiveCardsKeyDown,
+    onFocus: handleCardFocus,
+  }
+  const trashCardsProps = {
+    onKeyDown: moveCardFocus,
+    onFocus: handleCardFocus,
+  }
+  const renderTileCell = (
     artifact: ArtifactSummary,
     tabbable: string | null,
-    i: number,
+    enterIndex: number | null,
     scope: SelectionScope,
   ) => {
     const isScopeSelecting = scope === 'live' ? liveSelecting : trashSelecting
@@ -598,65 +912,27 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
       scope === 'live'
         ? activeLiveSelection.has(artifact.id)
         : activeTrashSelection.has(artifact.id)
+    const sessionInfo = sessions.get(artifact.sessionId)
     return (
-      <div
+      <ArtifactTileCell
         key={artifact.id}
-        className="k-arts__cell"
-        style={{ '--i': Math.min(i, 8) } as CSSProperties}
-      >
-        <ArtifactCard
-          id={artifact.id}
-          title={artifact.title}
-          summary={artifact}
-          standing={artifact.deletedAt === null ? 'live' : 'deleted'}
-          form="tile"
-          still={artifact.version}
-          agent={agentOf(artifact.sessionId)}
-          agentHost={hostOfPath(sessions.get(artifact.sessionId)?.projectPath ?? '')}
-          what={[
-            t('card.kindVersion', {
-              kind: t(`page.kinds.${artifactKind(artifact)}`),
-              version: artifact.version,
-            }),
-          ]}
-          at={timeOf(artifact)}
-          host={hostOf(artifact.id)}
-          current
-          onOpen={(at) => openFromPage(artifact.id, { at })}
-          menu={{
-            onOpen: () => openFromPage(artifact.id, {}),
-            onVersionHistory: () => openFromPage(artifact.id, { history: true }),
-          }}
-          selection={
-            away
-              ? undefined
-              : {
-                  active: isScopeSelecting,
-                  selected: isSelected,
-                  onToggle: (event) => toggleCardSelection(scope, artifact.id, event),
-                }
-          }
-          page={{
-            tabbable: artifact.id === tabbable,
-            query,
-            tip: (
-              <>
-                <span>{projectName(artifact)}</span>
-                <span>{sessionName(artifact.sessionId)}</span>
-                <VersionTime artifact={artifact} />
-              </>
-            ),
-          }}
-        />
-      </div>
+        artifact={artifact}
+        agent={sessionInfo?.agentId ?? null}
+        agentHost={hostOfPath(sessionInfo?.projectPath ?? '')}
+        at={timeOf(artifact)}
+        host={hostOf(artifact.id)}
+        projectLabel={projectName(artifact)}
+        sessionLabel={sessionName(artifact.sessionId)}
+        tabbable={artifact.id === tabbable}
+        query={query}
+        away={away}
+        scope={scope}
+        selecting={isScopeSelecting}
+        selected={isSelected}
+        enterIndex={enterIndex}
+        onToggleSelection={handleToggleSelection}
+      />
     )
-  }
-  const cardsProps = {
-    onKeyDown: moveCardFocus,
-    onFocus: (event: React.FocusEvent) => {
-      const id = (event.target as HTMLElement).dataset.artifactCard
-      if (id) setActive(id)
-    },
   }
   const clearFilters = () => {
     setArtifactsFilter('')
@@ -707,8 +983,23 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   }
 
   let body: ReactNode
-  const cards = groups.flatMap((g) => (folded.has(g.key) ? [] : g.artifacts))
-  const tabbable = cards.some((a) => a.id === active) ? active : (cards[0]?.id ?? null)
+  const visibleRowIndices: number[] = []
+  for (let idx = baseRange.start; idx < baseRange.end; idx++) visibleRowIndices.push(idx)
+  if (extraRowIndex !== null) {
+    if (extraRowIndex < baseRange.start) visibleRowIndices.unshift(extraRowIndex)
+    else visibleRowIndices.push(extraRowIndex)
+  }
+  let firstVisibleCardId: string | null = null
+  let activeIsVisible = false
+  for (const idx of visibleRowIndices) {
+    const row = layout.rows[idx]
+    if (!row || row.kind !== 'card-row') continue
+    for (const artifact of row.items) {
+      if (firstVisibleCardId === null) firstVisibleCardId = artifact.id
+      if (artifact.id === active) activeIsVisible = true
+    }
+  }
+  const tabbable = activeIsVisible ? active : firstVisibleCardId
   const any = list !== null && list.length > 0
   const binTabbable = trash?.some((a) => a.id === active) ? active : (trash?.[0]?.id ?? null)
   if (away && !read) body = null
@@ -717,51 +1008,71 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   else if (list.length === 0) body = away ? null : <NoArtifacts />
   else if (shown.length === 0) body = <NoMatch query={filter} onClear={clearFilters} />
   else {
-    let i = 0
     body = (
       <>
         {error && <ListError error={error} />}
-        <div {...cardsProps} className="k-arts__cards">
-          {groups.map((g) => {
-            if (g.of.kind === 'all') {
+        <div
+          ref={cardsBox}
+          {...liveCardsProps}
+          className="k-arts__cards k-arts__cards--virtual"
+          style={{ height: layout.totalHeight }}
+        >
+          {visibleRowIndices.map((rowIdx) => {
+            const row = layout.rows[rowIdx]!
+            if (row.kind === 'group-head') {
+              const g = groups[row.groupIndex]!
+              const groupIds = g.artifacts.map((a) => a.id)
+              const groupSel = liveSelecting
+                ? groupSelectionState(groupIds, activeLiveSelection)
+                : null
               return (
-                <div key={g.key} className="k-arts__grid">
-                  {g.artifacts.map((artifact) => card(artifact, tabbable, i++, 'live'))}
+                <div
+                  key={row.key}
+                  className="k-arts__vrow k-arts__group-vrow"
+                  data-folded={folded.has(g.key) || undefined}
+                  style={{ top: row.top, height: row.height }}
+                >
+                  <GroupHeader
+                    group={g}
+                    info={g.of.kind === 'session' ? sessions.get(g.of.sessionId) : undefined}
+                    projectName={projectNameForPath}
+                    folded={folded.has(g.key)}
+                    onFold={() =>
+                      setFolded((was) => {
+                        const next = new Set(was)
+                        if (next.has(g.key)) next.delete(g.key)
+                        else next.add(g.key)
+                        return next
+                      })
+                    }
+                    selection={
+                      groupSel
+                        ? {
+                            state: groupSel.state,
+                            selectedCount: groupSel.selectedCount,
+                            disabled: batchBusy,
+                            onToggle: () => toggleGroup(groupIds),
+                          }
+                        : undefined
+                    }
+                  />
                 </div>
               )
             }
-            const groupIds = g.artifacts.map((a) => a.id)
-            const groupSel = liveSelecting
-              ? groupSelectionState(groupIds, activeLiveSelection)
-              : null
+            const isSampleRow = rowIdx === firstVisibleCardRowIdx
             return (
-              <GroupView
-                key={g.key}
-                group={g}
-                info={g.of.kind === 'session' ? sessions.get(g.of.sessionId) : undefined}
-                projectName={(path) => findProjectForPath(projects, path)?.name ?? basename(path)}
-                folded={folded.has(g.key)}
-                onFold={() =>
-                  setFolded((was) => {
-                    const next = new Set(was)
-                    if (next.has(g.key)) next.delete(g.key)
-                    else next.add(g.key)
-                    return next
-                  })
-                }
-                selection={
-                  groupSel
-                    ? {
-                        state: groupSel.state,
-                        selectedCount: groupSel.selectedCount,
-                        disabled: batchBusy,
-                        onToggle: () => toggleGroup(groupIds),
-                      }
-                    : undefined
-                }
+              <div
+                key={row.key}
+                ref={isSampleRow ? firstRow : undefined}
+                className="k-arts__vrow k-arts__grid-row"
+                style={{ top: row.top, '--cols': layout.cols } as CSSProperties}
               >
-                {g.artifacts.map((artifact) => card(artifact, tabbable, i++, 'live'))}
-              </GroupView>
+                {row.items.map((artifact, colIdx) => {
+                  const seq = row.startIndex + colIdx
+                  const enterIndex = !hasScrolled && seq < 9 ? seq : null
+                  return renderTileCell(artifact, tabbable, enterIndex, 'live')
+                })}
+              </div>
             )
           })}
         </div>
@@ -779,13 +1090,13 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
 
   return (
     <div className="k-arts-shell">
-      <div
-        ref={scroller}
-        onScroll={(event) => (scrolledTo = event.currentTarget.scrollTop)}
-        className="k-arts-scroll"
-      >
+      <div ref={scroller} onScroll={handleScroll} className="k-arts-scroll">
         <div aria-hidden className="k-arts-drag app-region-drag" />
-        <div className="ui-as-page k-arts" data-bulk-bar={showBulkBar || undefined}>
+        <div
+          ref={pageContent}
+          className="ui-as-page k-arts"
+          data-bulk-bar={showBulkBar || undefined}
+        >
           <h1 className="ui-as-page-title">{t('page.title')}</h1>
           <p className="ui-as-page-sub">
             {!namesHosts
@@ -1029,8 +1340,15 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                       t('page.deletedNote')
                     )}
                   </p>
-                  <div {...cardsProps} className="k-arts__grid">
-                    {trash.map((artifact, i) => card(artifact, binTabbable, i, 'trash'))}
+                  <div {...trashCardsProps} className="k-arts__grid">
+                    {trash.map((artifact, i) =>
+                      renderTileCell(
+                        artifact,
+                        binTabbable,
+                        i < 9 && trash.length <= TRASH_VIRTUAL_THRESHOLD ? i : null,
+                        'trash',
+                      ),
+                    )}
                   </div>
                 </div>
               )}
@@ -1148,15 +1466,129 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   )
 }
 
-/** A project's or a session's heading, which folds its cards, over them. */
-function GroupView({
+/** 稳定的单张产物网格卡片包装器：隔离内联闭包与对象，使 ArtifactCard 的 memo 真正生效。 */
+const ArtifactTileCell = memo(function ArtifactTileCell({
+  artifact,
+  agent,
+  agentHost,
+  at,
+  host,
+  projectLabel,
+  sessionLabel,
+  tabbable,
+  query,
+  away,
+  scope,
+  selecting,
+  selected,
+  enterIndex,
+  onToggleSelection,
+}: {
+  artifact: ArtifactSummary
+  agent: AgentId | null
+  agentHost: string | null
+  at: number
+  host: string | null
+  projectLabel: string
+  sessionLabel: string
+  tabbable: boolean
+  query: string
+  away: boolean
+  scope: SelectionScope
+  selecting: boolean
+  selected: boolean
+  enterIndex: number | null
+  onToggleSelection: (
+    scope: SelectionScope,
+    id: string,
+    event: MouseEvent<HTMLButtonElement>,
+  ) => void
+}) {
+  const { t } = useTranslation('artifacts')
+  const kind = artifactKind(artifact)
+  const what = useMemo(
+    () => [
+      t('card.kindVersion', {
+        kind: t(`page.kinds.${kind}`),
+        version: artifact.version,
+      }),
+    ],
+    [t, kind, artifact.version],
+  )
+  const handleOpen = useCallback(
+    (openAt?: OpenAt) => openFromPage(artifact.id, { at: openAt }),
+    [artifact.id],
+  )
+  const menu = useMemo(
+    () => ({
+      onOpen: () => openFromPage(artifact.id, {}),
+      onVersionHistory: () => openFromPage(artifact.id, { history: true }),
+    }),
+    [artifact.id],
+  )
+  const selection = useMemo(
+    () =>
+      away
+        ? undefined
+        : {
+            active: selecting,
+            selected,
+            onToggle: (event: MouseEvent<HTMLButtonElement>) =>
+              onToggleSelection(scope, artifact.id, event),
+          },
+    [away, selecting, selected, onToggleSelection, scope, artifact.id],
+  )
+  const page = useMemo(
+    () => ({
+      tabbable,
+      query,
+      tip: () => (
+        <>
+          <span>{projectLabel}</span>
+          <span>{sessionLabel}</span>
+          <VersionTime artifact={artifact} />
+        </>
+      ),
+    }),
+    [tabbable, query, projectLabel, sessionLabel, artifact],
+  )
+
+  return (
+    <div
+      className="k-arts__cell"
+      data-enter={enterIndex !== null ? '' : undefined}
+      style={enterIndex !== null ? ({ '--i': enterIndex } as CSSProperties) : undefined}
+    >
+      <ArtifactCard
+        id={artifact.id}
+        title={artifact.title}
+        summary={artifact}
+        standing={artifact.deletedAt === null ? 'live' : 'deleted'}
+        form="tile"
+        still={artifact.version}
+        agent={agent}
+        agentHost={agentHost}
+        what={what}
+        at={at}
+        host={host}
+        current
+        onOpen={handleOpen}
+        menu={menu}
+        selection={selection}
+        page={page}
+      />
+    </div>
+  )
+})
+
+/** 项目或会话分组的虚拟标题行，支持点击折叠与批量勾选。 */
+function GroupHeader({
   group,
   info,
   projectName,
   folded,
   onFold,
   selection,
-  children,
 }: {
   group: Group
   info: SessionInfo | undefined
@@ -1169,7 +1601,6 @@ function GroupView({
     disabled: boolean
     onToggle: () => void
   }
-  children: ReactNode
 }) {
   const { t } = useTranslation(['artifacts', 'common'])
   const of = group.of
@@ -1194,49 +1625,37 @@ function GroupView({
           : t('page.deletedSession')
     where = info ? projectName(info.projectPath) : null
   } else {
-    return children
+    return null
   }
   return (
-    <section aria-label={label} className="k-arts__group" data-folded={folded || undefined}>
-      <div className="k-arts__group-row">
-        {selection && (
-          <Checkbox
-            className="k-arts__group-check"
-            checked={selection.state === 'on'}
-            indeterminate={selection.state === 'mixed'}
-            disabled={selection.disabled}
-            aria-label={t('page.selectGroup', { name: label })}
-            onCheckedChange={selection.onToggle}
-          />
-        )}
-        <button
-          type="button"
-          className="k-arts__group-head"
-          aria-expanded={!folded}
-          onClick={onFold}
-        >
-          {mark}
-          <span className="k-arts__group-name">{label}</span>
-          <small className="k-num">
-            {selection && selection.selectedCount > 0
-              ? t('page.groupSelected', {
-                  selected: selection.selectedCount,
-                  total: group.artifacts.length,
-                })
-              : group.artifacts.length}
-          </small>
-          {where && <small className="k-arts__group-where">{where}</small>}
-          <span className="k-arts__group-fold">
-            <Icon icon={ArrowDown01Icon} size={13} />
-          </span>
-        </button>
-      </div>
-      <div className="k-arts__group-body">
-        <div className="k-arts__group-inner">
-          {!folded && <div className="k-arts__grid">{children}</div>}
-        </div>
-      </div>
-    </section>
+    <div className="k-arts__group-row" role="heading" aria-level={2}>
+      {selection && (
+        <Checkbox
+          className="k-arts__group-check"
+          checked={selection.state === 'on'}
+          indeterminate={selection.state === 'mixed'}
+          disabled={selection.disabled}
+          aria-label={t('page.selectGroup', { name: label })}
+          onCheckedChange={selection.onToggle}
+        />
+      )}
+      <button type="button" className="k-arts__group-head" aria-expanded={!folded} onClick={onFold}>
+        {mark}
+        <span className="k-arts__group-name">{label}</span>
+        <small className="k-num">
+          {selection && selection.selectedCount > 0
+            ? t('page.groupSelected', {
+                selected: selection.selectedCount,
+                total: group.artifacts.length,
+              })
+            : group.artifacts.length}
+        </small>
+        {where && <small className="k-arts__group-where">{where}</small>}
+        <span className="k-arts__group-fold">
+          <Icon icon={ArrowDown01Icon} size={13} />
+        </span>
+      </button>
+    </div>
   )
 }
 
@@ -1325,6 +1744,7 @@ function NoArtifacts() {
           <div
             key={kind}
             className="k-art k-arts__cell"
+            data-enter=""
             data-kind={kind}
             data-form="tile"
             style={{ '--i': i } as CSSProperties}
