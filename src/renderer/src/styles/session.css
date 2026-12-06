@@ -913,9 +913,37 @@
   padding: 0 10px;
   border-radius: 10px;
 }
-.ks-thread .ui-tcc__head:hover {
+.ks-thread .ui-tcc__top[data-has-actions] {
+  border-radius: 10px;
+  transition:
+    background-color 160ms ease,
+    margin-left 260ms var(--ease-out-quint) 40ms;
+}
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top[data-has-actions] {
+  transition:
+    background-color 160ms ease,
+    margin-left 320ms var(--ease-out-quint);
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head {
+  padding-right: 4px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head-end {
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 10px 0 4px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__actions {
+  padding: 0 2px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__actions:last-child {
+  padding-right: 10px;
+}
+.ks-thread .ui-tcc__head:hover,
+.ks-thread .ui-tcc__top[data-has-actions]:hover {
   background: var(--ui-tcc-wash);
 }
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head:hover,
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top[data-has-actions]:hover,
 .ks-thread .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head,
 .ks-thread .ui-tcc__head[data-bodyless]:hover {
   background: none;
@@ -982,15 +1010,21 @@
 }
 
 /* The chevron at a row's end shows on hover, on focus and while the row is open. */
-.ks-thread .ui-tcc__head .ui-tcc__chevron {
+.ks-thread .ui-tcc__head .ui-tcc__chevron,
+.ks-thread .ui-tcc__head-end .ui-tcc__chevron {
   opacity: 0;
   transition:
     opacity var(--duration-fast) ease,
     transform 360ms var(--ui-tcc-ease),
     stroke 160ms ease;
 }
+.ks-thread .ui-tcc__top[data-has-actions]:is(:hover, :focus-within) .ui-tcc__chevron,
 .ks-thread .ui-tcc__head:is(:hover, :focus-visible) .ui-tcc__chevron,
-.ks-thread .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head .ui-tcc__chevron {
+.ks-thread
+  .ui-tcc[data-open]
+  > .ui-tcc__top
+  > :is(.ui-tcc__head, .ui-tcc__head-end)
+  .ui-tcc__chevron {
   opacity: 1;
 }
 

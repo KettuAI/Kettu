@@ -67,6 +67,7 @@ export function Clamp({
   children,
   className,
   buttonClassName,
+  footerExtra,
 }: {
   maxHeight: number
   /** The button's label while clamped; defaults to "Show more". */
@@ -82,6 +83,8 @@ export function Clamp({
   children: ReactNode
   className?: string
   buttonClassName?: string
+  /** 置于「显示更多 / 收起」同一行的附加注脚（如思考译文来源） */
+  footerExtra?: ReactNode
 }) {
   const { t } = useTranslation('session')
   const ref = useRef<HTMLDivElement>(null)
@@ -129,6 +132,18 @@ export function Clamp({
 
   const tall = height > maxHeight + 24
   const clamped = tall && !open
+  const hasFooterExtra = footerExtra != null && footerExtra !== false
+  const toggleButton = tall ? (
+    <Button
+      variant="quiet"
+      size="xs"
+      aria-expanded={open}
+      className={cn('self-start', buttonClassName)}
+      onClick={() => setOpen((o) => !o)}
+    >
+      {open ? (less ?? t('clamp.less')) : (more ?? t('clamp.more'))}
+    </Button>
+  ) : null
   return (
     <>
       <div
@@ -142,16 +157,18 @@ export function Clamp({
       >
         {children}
       </div>
-      {tall && (
-        <Button
-          variant="quiet"
-          size="xs"
-          aria-expanded={open}
-          className={cn('self-start', buttonClassName)}
-          onClick={() => setOpen((o) => !o)}
-        >
-          {open ? (less ?? t('clamp.less')) : (more ?? t('clamp.more'))}
-        </Button>
+      {hasFooterExtra ? (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {toggleButton}
+          {toggleButton && (
+            <span className="text-caption text-tertiary/50 select-none" aria-hidden="true">
+              ·
+            </span>
+          )}
+          {footerExtra}
+        </div>
+      ) : (
+        toggleButton
       )}
     </>
   )

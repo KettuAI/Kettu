@@ -115,6 +115,8 @@ export type ToolCallCardProps = {
   onActivate?: () => void;
   /** Beside the header at its end, outside the toggle, e.g. thumbnails that are buttons themselves */
   trail?: ReactNode;
+  /** 置于标题栏右侧（耗时与收起箭头前）的独立操作区，与折叠按钮平级以避免嵌套 button */
+  headerActions?: ReactNode;
   /** false shows no time, e.g. when it is not known when the call started */
   time?: boolean;
   /** Sweeps a light over the name and summary while running; style its .ui-tcc__glint */
@@ -170,6 +172,7 @@ export function ToolCallCard({
   children,
   onActivate,
   trail,
+  headerActions,
   time = true,
   shine = false,
   labels,
@@ -208,6 +211,36 @@ export function ToolCallCard({
 
   const announce = L.announce(name, status, error);
   const glint = shine && status === "running";
+  // 只要调用方传入了 headerActions（即便当前为 null），就保持三段同构 DOM，避免展开/收起时重建时间与箭头动画
+  const splitEnd = headerActions !== undefined && chevron === "after";
+  const hasActionsSlot = headerActions !== undefined;
+  const toggleHead = () => {
+    if (bodyless) return onActivate?.();
+    setAutoOpened(false);
+    setOpen(!open);
+  };
+  const statusNode = (
+    <span className="ui-tcc__status" key={status}>
+      {status === "running" && <Spinner />}
+      {status === "success" && (
+        <svg className="ui-tcc__ok" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="7" />
+          <path d="M5.1 8.2 7.1 10.1 10.9 6" pathLength={1} />
+        </svg>
+      )}
+      {status === "error" && <ErrorIcon />}
+      {status === "cancelled" && <CancelIcon />}
+      <ToolCardTime
+        status={status}
+        time={time}
+        startedAt={startedAt}
+        duration={duration}
+        measuredRef={measuredRef}
+        failedLabel={L.failed}
+        cancelledLabel={L.cancelled}
+      />
+    </span>
+  );
 
   return (
     <div
@@ -224,7 +257,11 @@ export function ToolCallCard({
         {announce}
       </span>
 
-      <div className="ui-tcc__top">
+      <div
+        className="ui-tcc__top"
+        data-has-actions={hasActionsSlot || undefined}
+        data-actions-visible={(headerActions != null && headerActions !== false) || undefined}
+      >
       <button
         type="button"
         className="ui-tcc__head"
@@ -233,11 +270,7 @@ export function ToolCallCard({
         data-chevron={chevron}
         data-bodyless={inert || undefined}
         tabIndex={inert ? -1 : undefined}
-        onClick={() => {
-          if (bodyless) return onActivate?.();
-          setAutoOpened(false);
-          setOpen(!open);
-        }}
+        onClick={toggleHead}
       >
         {chevron === "before" && <Chevron />}
         <span className="ui-tcc__icon" aria-hidden="true">
@@ -255,28 +288,26 @@ export function ToolCallCard({
             </span>
           )}
         </span>
-        <span className="ui-tcc__status" key={status}>
-          {status === "running" && <Spinner />}
-          {status === "success" && (
-            <svg className="ui-tcc__ok" viewBox="0 0 16 16" aria-hidden="true">
-              <circle cx="8" cy="8" r="7" />
-              <path d="M5.1 8.2 7.1 10.1 10.9 6" pathLength={1} />
-            </svg>
-          )}
-          {status === "error" && <ErrorIcon />}
-          {status === "cancelled" && <CancelIcon />}
-          <ToolCardTime
-            status={status}
-            time={time}
-            startedAt={startedAt}
-            duration={duration}
-            measuredRef={measuredRef}
-            failedLabel={L.failed}
-            cancelledLabel={L.cancelled}
-          />
-        </span>
-        {chevron === "after" && <Chevron />}
+        {!splitEnd && statusNode}
+        {!splitEnd && chevron === "after" && <Chevron />}
       </button>
+      {headerActions != null && headerActions !== false && (
+        <span className="ui-tcc__actions">{headerActions}</span>
+      )}
+      {splitEnd && (
+        <button
+          type="button"
+          className="ui-tcc__head-end"
+          data-chevron={chevron}
+          data-bodyless={inert || undefined}
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={toggleHead}
+        >
+          {statusNode}
+          <Chevron />
+        </button>
+      )}
       {trail != null && <span className="ui-tcc__trail">{trail}</span>}
       </div>
 
@@ -940,8 +971,22 @@ const css = /* css */ `
 .ui-tcc-group__top { display: flex; align-items: center; justify-self: start; max-width: calc(100% + 6px); min-width: 0; margin-left: -6px; }
 .ui-tcc-group__top > .ui-tcc-group__head { min-width: 0; margin-left: 0; }
 .ui-tcc__trail { display: flex; flex: none; align-items: center; gap: 4px; padding: 0 10px 0 2px; }
-.ui-tcc__head[data-bodyless] { cursor: default; }
-.ui-tcc__head[data-bodyless] .ui-tcc__chevron { visibility: hidden; }
+.ui-tcc__actions { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 0 2px; }
+.ui-tcc__head-end {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 14px 0 6px;
+  cursor: pointer;
+}
+.ui-tcc__head[data-bodyless],
+.ui-tcc__head-end[data-bodyless] { cursor: default; }
+.ui-tcc__head[data-bodyless] .ui-tcc__chevron,
+.ui-tcc__head-end[data-bodyless] .ui-tcc__chevron { visibility: hidden; }
 @media (hover: hover) { .ui-tcc__head[data-bodyless]:hover { background: none; } }
 
 /* Header row: icon, name + summary, status, chevron – everything truncates before it overflows */
@@ -972,7 +1017,12 @@ const css = /* css */ `
 }
 @media (hover: hover) {
   .ui-tcc__head:hover { background: var(--ui-tcc-wash-big); }
-  .ui-tcc__head:hover .ui-tcc__chevron { stroke: var(--ui-tcc-ink); }
+  .ui-tcc__head:hover .ui-tcc__chevron,
+  .ui-tcc__head-end:hover .ui-tcc__chevron { stroke: var(--ui-tcc-ink); }
+  .ui-tcc__top[data-has-actions] > .ui-tcc__head:hover { background: none; }
+  .ui-tcc__top[data-has-actions] { border-radius: 10px; transition: background-color 160ms ease; }
+  .ui-tcc__top[data-has-actions]:hover { background: var(--ui-tcc-wash-big); }
+  .ui-tcc[data-open] > .ui-tcc__top[data-has-actions]:hover { background: none; }
   .ui-tcc-group__head:hover { background: var(--ui-tcc-wash); color: var(--ui-tcc-ink); }
   .ui-tcc__copy:hover { background: var(--ui-tcc-wash-big); color: var(--ui-tcc-ink); }
   .ui-tcc__more:hover { color: var(--ui-tcc-ink); }
@@ -1054,7 +1104,7 @@ const css = /* css */ `
   stroke-linejoin: round;
   transition: transform 360ms var(--ui-tcc-ease), stroke 160ms ease;
 }
-.ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head .ui-tcc__chevron,
+.ui-tcc[data-open] > .ui-tcc__top > :is(.ui-tcc__head, .ui-tcc__head-end) .ui-tcc__chevron,
 .ui-tcc-group[data-open] > .ui-tcc-group__top > .ui-tcc-group__head .ui-tcc__chevron { transform: rotate(180deg); }
 /* A leading chevron is bigger, points right while folded and turns down once open */
 :is(.ui-tcc__head, .ui-tcc-group__head)[data-chevron="before"] .ui-tcc__chevron { width: 16px; height: 16px; stroke-width: 1.1; transform: rotate(-90deg); }
@@ -1322,7 +1372,8 @@ const css = /* css */ `
 }
 /* Touch screens: bigger tap targets */
 @media (pointer: coarse) {
-  .ui-tcc__head { min-height: 52px; }
+  .ui-tcc__head,
+  .ui-tcc__head-end { min-height: 52px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-tcc *,
