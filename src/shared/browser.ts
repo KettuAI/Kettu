@@ -915,3 +915,26 @@ export interface ExternalBrowserSessionState {
   privateTabCount: number
   error: string | null
 }
+
+/** 官方浏览器扩展下载页地址（英文 / 简体中文）。 */
+export const BROWSER_EXTENSION_DOWNLOAD_URL = 'https://www.kettu.sh/download/#extension'
+export const BROWSER_EXTENSION_DOWNLOAD_URL_ZH = 'https://www.kettu.sh/zh-CN/download/#extension'
+
+/** 官方浏览器扩展安装与使用指南地址（英文 / 简体中文）。 */
+export const BROWSER_EXTENSION_DOCS_URL = 'https://www.kettu.sh/docs/workbench/browser-extension/'
+export const BROWSER_EXTENSION_DOCS_URL_ZH =
+  'https://www.kettu.sh/zh-CN/docs/workbench/browser-extension/'
+
+/** 按当前界面语言返回对应的官网浏览器扩展下载页地址。 */
+export function browserExtensionDownloadUrl(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? BROWSER_EXTENSION_DOWNLOAD_URL_ZH
+    : BROWSER_EXTENSION_DOWNLOAD_URL
+}
+
+/** 按当前界面语言返回对应的官网浏览器扩展安装指南地址。 */
+export function browserExtensionDocsUrl(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? BROWSER_EXTENSION_DOCS_URL_ZH
+    : BROWSER_EXTENSION_DOCS_URL
+}

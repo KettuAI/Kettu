@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
+  ArrowUpRight01Icon,
   Cancel01Icon,
   Cursor02Icon,
   Globe02Icon,
@@ -16,12 +17,13 @@ import {
   ViewOffIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type {
-  ExternalBrowserSessionState,
-  ExternalChromeTabChoice,
-  SessionBrowserEngine,
+import {
+  browserExtensionDownloadUrl,
+  type ExternalBrowserSessionState,
+  type ExternalChromeTabChoice,
+  type SessionBrowserEngine,
 } from '@shared/browser'
-import { Button } from '@renderer/components/ui/button'
+import { Button, buttonVariants } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -144,7 +146,7 @@ export function ExternalBrowserPanel({
   state: ExternalBrowserSessionState
   onSwitchEngine(next: SessionBrowserEngine): void
 }) {
-  const { t } = useTranslation('browser')
+  const { t, i18n } = useTranslation('browser')
   const [connecting, setConnecting] = useState(false)
   const [chromeTabs, setChromeTabs] = useState<ExternalChromeTabChoice[] | null>(null)
   const [loadingTabs, setLoadingTabs] = useState(false)
@@ -310,6 +312,17 @@ export function ExternalBrowserPanel({
                   t('external.testNow')
                 )}
               </Button>
+              {state.engine === 'extension' && (
+                <a
+                  href={browserExtensionDownloadUrl(i18n.language)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={buttonVariants({ variant: 'secondary', size: 'sm' })}
+                >
+                  <PaneIcon icon={ArrowUpRight01Icon} size={13} />
+                  {t('external.downloadExtension')}
+                </a>
+              )}
               <Button variant="secondary" size="sm" onClick={() => onSwitchEngine('builtin')}>
                 {t('external.switchToBuiltin')}
               </Button>

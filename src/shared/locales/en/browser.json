@@ -242,6 +242,7 @@
     "extensionOfflineHint": "Open Chrome or Edge with Kettu Browser Connector enabled, register the Native Messaging host in settings, or switch back to Kettu’s built-in browser.",
     "kettuGroupBadge": "Kettu group",
     "retryExtension": "Re-check extension",
+    "downloadExtension": "Download extension",
     "testNow": "Connect Chrome",
     "connecting": "Connecting…",
     "kettuTabs": "Kettu tabs",
