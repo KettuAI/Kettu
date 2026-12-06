@@ -2993,6 +2993,8 @@ export class AgentHost {
       projects: () => this.projects.list(),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.agentOptions.get(agentId),
+      refreshAgentLimits: (agentId) =>
+        this.agents.refreshLimits(agentId, { skipCooldown: true, probePlan: false }),
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
         botMainSessions: (botId) => this.sessions.botMainSessions(botId),

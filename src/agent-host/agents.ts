@@ -5094,7 +5094,7 @@ export class AgentManager {
    */
   async refreshLimits(
     agentId: AgentId,
-    options?: { force?: boolean; probePlan?: boolean },
+    options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
   ): Promise<void> {
     if (!this.has(agentId) || this.isDisabled(agentId)) return
     const slot = this.slot(agentId)
@@ -5103,6 +5103,7 @@ export class AgentManager {
     if (!this.hasLimits(agentId)) return
     await this.detectAll()
     const force = options?.force === true
+    const skipCooldown = options?.skipCooldown === true
     const probePlan = options?.probePlan ?? force
     if (force) this.resetLimitsBackoff(slot)
     // A forced read is how a finished sign-in clears "required": the last failure must not stick.
@@ -5123,15 +5124,15 @@ export class AgentManager {
     }
     let now = Date.now()
     let expired = this.hasExpiredLimits(slot, now)
-    // 窗口重置时间已过时使用更短的防抖间隔，避免重置后仍白等完整的常规冷却周期。
+    // 窗口重置时间已过，或调用方（如 Bot 无人值守配额保护核验）要求跳过常规冷却时，改用更短防抖间隔并仍保留忙碌避让保护。
     const minGapOf = (isExpired: boolean): number =>
-      isExpired
+      isExpired || skipCooldown
         ? Math.min(this.timings.limitsMs, EXPIRED_LIMITS_DEBOUNCE_MS)
         : this.timings.limitsMs
     const inCooldown =
       !force &&
       (slot.limitsUnsupported ||
-        this.isLimitsInBackoff(slot, now, expired) ||
+        this.isLimitsInBackoff(slot, now, expired || skipCooldown) ||
         now - slot.limitsReadAt < minGapOf(expired))
     if (inCooldown && slot.def.id === 'antigravity') {
       // Check read-only local files/logs before honoring the cooldown so an external `agy` account
@@ -5145,7 +5146,12 @@ export class AgentManager {
       now = Date.now()
       expired = this.hasExpiredLimits(slot, now)
     }
-    if (!force && (slot.limitsUnsupported || this.isLimitsInBackoff(slot, now, expired))) return
+    if (
+      !force &&
+      (slot.limitsUnsupported || this.isLimitsInBackoff(slot, now, expired || skipCooldown))
+    ) {
+      return
+    }
     if (!force && now - slot.limitsReadAt < minGapOf(expired)) {
       slot.limitsDeferred = false
       return

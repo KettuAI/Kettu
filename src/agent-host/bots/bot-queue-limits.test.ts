@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus, PlanLimit } from '@shared/agent-host'
 import { BOT_KEPT_TRIGGERED_SESSIONS, BOT_QUEUE_MAX, type BotRequest } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
@@ -592,6 +592,294 @@ describe('BotManager line and limits', () => {
         timeLimitMinutes: null,
         maxUnattendedRounds: null,
       })
+    })
+  })
+
+  describe('plan quota safeguard (#4280)', () => {
+    const BASE_NOW = Date.UTC(2026, 11, 6, 15, 45, 0)
+
+    function antigravityAgent(limits: PlanLimit[]): AgentStatus {
+      return {
+        ...fakeAgent(),
+        id: 'antigravity',
+        name: 'Google Antigravity',
+        harnessId: 'antigravity',
+        harnessName: 'Google Antigravity',
+        limits,
+      }
+    }
+
+    function antigravityOptions(defaultModel = 'gemini-4-neon'): AgentOptions {
+      return {
+        agentId: 'antigravity',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: defaultModel,
+            choices: [
+              { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+              { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+            ],
+          },
+        ],
+        levels: {},
+        remembered: {},
+        observedAt: BASE_NOW,
+      }
+    }
+
+    function screenshotLimits(overrides?: {
+      claudeWeeklyUsed?: number
+      claudeWeeklyResetsAt?: number | null
+      claudeWeeklyExtraUsage?: boolean
+    }): PlanLimit[] {
+      const claudeUsed = overrides?.claudeWeeklyUsed ?? 100
+      const claudeResetsAt =
+        overrides && 'claudeWeeklyResetsAt' in overrides
+          ? overrides.claudeWeeklyResetsAt
+          : BASE_NOW + 3 * 24 * 3_600_000
+      return [
+        {
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 1,
+          resetsAt: BASE_NOW + 6 * 24 * 3_600_000,
+          state: 'ok',
+          observedAt: BASE_NOW - 30_000,
+          models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+        },
+        {
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 2,
+          resetsAt: BASE_NOW + 4 * 3_600_000,
+          state: 'ok',
+          observedAt: BASE_NOW - 30_000,
+          models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+        },
+        {
+          window: 'seven_day_claude_and_gpt_models',
+          label: 'Weekly · Claude and GPT models',
+          usedPercent: claudeUsed,
+          resetsAt: claudeResetsAt ?? null,
+          state: claudeUsed >= 100 ? 'reached' : 'ok',
+          observedAt: BASE_NOW - 30_000,
+          models: ['Claude Opus 5.5', 'GPT-OSS 120B'],
+          ...(overrides?.claudeWeeklyExtraUsage ? { extraUsage: true } : {}),
+        },
+        {
+          window: 'five_hour_claude_and_gpt_models',
+          label: '5-hour · Claude and GPT models',
+          usedPercent: 72,
+          resetsAt: BASE_NOW + 2 * 3_600_000,
+          state: 'ok',
+          observedAt: BASE_NOW - 30_000,
+          models: ['Claude Opus 5.5', 'GPT-OSS 120B'],
+        },
+      ]
+    }
+
+    it('never blocks owner-initiated handoff_to_bot or its follow-up project dispatch even when a quota window is at 100%', async () => {
+      const refreshAgentLimits = vi.fn(async () => {})
+      const h = harness({
+        overrides: {
+          now: () => BASE_NOW,
+          agents: () => [antigravityAgent(screenshotLimits())],
+          agentOptions: () => antigravityOptions('claude-opus-5-5'),
+          refreshAgentLimits,
+        },
+      })
+      await h.manager.load()
+      const spark = await h.manager.create({
+        name: 'Spark',
+        handle: 'spark',
+        agentId: 'antigravity',
+        model: 'claude-opus-5-5',
+        grants: [{ kind: 'project', hostId: null, path: APP, level: 'commands' }],
+      })
+
+      // 用户在当前会话当面通过 handoff_to_bot 分配任务给 @spark，不应被无人值守配额保护拦截。
+      const started = await h.manager.handoff({
+        botId: spark.id,
+        sessionId: 'user-session-1',
+        text: '请排查这个构建失败的问题',
+      })
+      expect(started.status).toBe('running')
+      expect(started.botSessionId).toBeTruthy()
+      expect(refreshAgentLimits).not.toHaveBeenCalled()
+
+      // @spark 在该工作区会话内进一步向授权项目派发工作会话时，沿用 owner 溯源同样不拦截。
+      const projectWork = await h.manager.dispatch({
+        botId: spark.id,
+        targetHostId: null,
+        projectPath: APP,
+        title: 'Inspect build logs',
+        prompt: 'Check build failure in app',
+        parentSessionId: started.botSessionId!,
+      })
+      expect(projectWork.status).toBe('running')
+      expect(refreshAgentLimits).not.toHaveBeenCalled()
+    })
+
+    it('filters multi-pool limits by target model so Gemini dispatches are not blocked by Claude/GPT 100%', async () => {
+      const refreshAgentLimits = vi.fn(async () => {})
+      const h = harness({
+        overrides: {
+          now: () => BASE_NOW,
+          agents: () => [antigravityAgent(screenshotLimits())],
+          agentOptions: () => antigravityOptions('gemini-4-neon'),
+          refreshAgentLimits,
+        },
+      })
+      await h.manager.load()
+      const geminiBot = await h.manager.create({
+        name: 'GeminiWorker',
+        handle: 'gemini-worker',
+        agentId: 'antigravity',
+        model: null, // 跟随 Agent 默认模型（gemini-4-neon）
+        grants: [{ kind: 'project', hostId: null, path: APP, level: 'commands' }],
+      })
+
+      // 无人值守 Webhook 使用 Gemini 模型池（1%/2%），不应被同账号的 Claude/GPT 100% 池误拦。
+      const webhookSource = { kind: 'webhook' as const, webhookId: 'hook-1' }
+      const geminiReq = await h.dispatch(geminiBot.id, 'Run on Gemini', {
+        level: 'read',
+        source: webhookSource,
+      })
+      expect(geminiReq.status).toBe('running')
+      expect(refreshAgentLimits).not.toHaveBeenCalled()
+
+      // 显式指定 Claude 模型时命中 Claude/GPT 100% 池，先尝试刷新复核，仍达 90%+ 则准确拦截。
+      await expect(
+        h.manager.dispatch({
+          botId: geminiBot.id,
+          targetHostId: null,
+          projectPath: APP,
+          title: 'Run on Claude',
+          prompt: 'Run on Claude',
+          model: 'claude-opus-5-5',
+          level: 'read',
+          source: webhookSource,
+        }),
+      ).rejects.toThrow(/Weekly · Claude and GPT models: 100%/)
+      expect(refreshAgentLimits).toHaveBeenCalledTimes(1)
+      expect(refreshAgentLimits).toHaveBeenCalledWith('antigravity')
+    })
+
+    it('ignores expired quota windows and extra-usage covered windows on unattended dispatches', async () => {
+      const refreshAgentLimits = vi.fn(async () => {})
+      let limits = screenshotLimits({ claudeWeeklyResetsAt: BASE_NOW - 1_000 })
+      const h = harness({
+        overrides: {
+          now: () => BASE_NOW,
+          agents: () => [antigravityAgent(limits)],
+          agentOptions: () => antigravityOptions('claude-opus-5-5'),
+          refreshAgentLimits,
+        },
+      })
+      await h.manager.load()
+      const bot = await h.manager.create({
+        name: 'Watcher',
+        handle: 'watcher',
+        agentId: 'antigravity',
+        model: 'claude-opus-5-5',
+        grants: [{ kind: 'project', hostId: null, path: APP, level: 'commands' }],
+      })
+
+      // 重置时间已过（resetsAt <= now）的陈旧 100% 缓存不应再拦截。
+      const afterReset = await h.dispatch(bot.id, 'After window reset', {
+        level: 'read',
+        source: { kind: 'routine', routineId: 'r-1' },
+      })
+      expect(afterReset.status).toBe('running')
+      expect(refreshAgentLimits).not.toHaveBeenCalled()
+
+      // 开启按量付费兜底（extraUsage: true）的未过期 100% 窗口同样不应拦截。
+      limits = screenshotLimits({ claudeWeeklyExtraUsage: true })
+      const withExtra = await h.dispatch(bot.id, 'Covered by extra usage', {
+        level: 'read',
+        source: { kind: 'routine', routineId: 'r-2' },
+      })
+      expect(withExtra.status).toBe('running')
+      expect(refreshAgentLimits).not.toHaveBeenCalled()
+    })
+
+    it('refreshes cached limits before blocking unattended dispatch so an official early reset unblocks immediately', async () => {
+      let limits = screenshotLimits({ claudeWeeklyUsed: 100 })
+      const refreshAgentLimits = vi.fn(async () => {
+        // 模拟官方提前重置了周额度，实时刷新后回落至 0%。
+        limits = screenshotLimits({ claudeWeeklyUsed: 0 })
+      })
+      const h = harness({
+        overrides: {
+          now: () => BASE_NOW,
+          agents: () => [antigravityAgent(limits)],
+          agentOptions: () => antigravityOptions('claude-opus-5-5'),
+          refreshAgentLimits,
+        },
+      })
+      await h.manager.load()
+      const bot = await h.manager.create({
+        name: 'AutoBot',
+        handle: 'autobot',
+        agentId: 'antigravity',
+        model: 'claude-opus-5-5',
+        grants: [{ kind: 'project', hostId: null, path: APP, level: 'commands' }],
+      })
+
+      const req = await h.dispatch(bot.id, 'Unattended after official reset', {
+        level: 'read',
+        source: { kind: 'webhook', webhookId: 'hook-reset' },
+      })
+      expect(refreshAgentLimits).toHaveBeenCalledTimes(1)
+      expect(req.status).toBe('running')
+    })
+
+    it('still blocks routine-originated handoffs when the target model pool remains at 90% or more', async () => {
+      const refreshAgentLimits = vi.fn(async () => {})
+      const h = harness({
+        overrides: {
+          now: () => BASE_NOW,
+          agents: () => [antigravityAgent(screenshotLimits())],
+          agentOptions: () => antigravityOptions('claude-opus-5-5'),
+          refreshAgentLimits,
+        },
+      })
+      await h.manager.load()
+      const caller = await h.manager.create({
+        name: 'Caller',
+        handle: 'caller',
+        agentId: 'antigravity',
+        model: 'gemini-4-neon',
+        grants: [{ kind: 'project', hostId: null, path: APP, level: 'commands' }],
+      })
+      const target = await h.manager.create({
+        name: 'Target',
+        handle: 'target',
+        agentId: 'antigravity',
+        model: 'claude-opus-5-5',
+        grants: [{ kind: 'project', hostId: null, path: APP, level: 'commands' }],
+      })
+
+      // 先由定时任务触发 caller（Gemini 池充裕，放行）。
+      const routineJob = await h.dispatch(caller.id, 'Routine job', {
+        level: 'read',
+        source: { kind: 'routine', routineId: 'r-origin' },
+      })
+      expect(routineJob.sessionId).toBeTruthy()
+
+      // caller 的定时任务会话将活转交给使用 Claude 池（100%）的 target 时，仍属于无人值守链路，应拦截。
+      await expect(
+        h.manager.handoff({
+          botId: target.id,
+          sessionId: routineJob.sessionId!,
+          text: '请接手定时巡检任务',
+        }),
+      ).rejects.toThrow(/Weekly · Claude and GPT models: 100%/)
+      expect(refreshAgentLimits).toHaveBeenCalledTimes(1)
     })
   })
 })
