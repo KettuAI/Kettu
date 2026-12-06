@@ -32,3 +32,8 @@ export const remarkPlugins: RemarkPlugins = [
   localImages,
   githubRefs,
 ]
+
+/** 文档型 Markdown 插件集：移除 remarkBreaks，遵循标准 CommonMark 软换行以免 80 列源文件锯齿断行。 */
+export const remarkDocumentPlugins: RemarkPlugins = remarkPlugins.filter(
+  (plugin) => plugin !== remarkBreaks,
+)

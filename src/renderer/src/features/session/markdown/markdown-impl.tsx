@@ -61,7 +61,7 @@ import { bareReferenceNumber } from './github-refs'
 import { preprocessMarkdown } from './preprocess'
 import { useSmoothStream } from './smooth-stream'
 import { rehypePlugins } from './rehype'
-import { cjkPlugin, remarkPlugins } from './remark'
+import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
 import { LiveContext } from './live'
@@ -367,6 +367,7 @@ function MarkdownImpl({
   className,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
+  hardBreaks = true,
 }: MarkdownProps) {
   // 高低 TPS 自适应平滑器：将突发大块熨平为 ~40Hz 均匀水流，消除整段跳行与高速特效脱节。
   const { text: smoothText, draining, pace } = useSmoothStream(markdown, streaming)
@@ -389,6 +390,7 @@ function MarkdownImpl({
             reveal={live && pace === 'normal' && i === chunks.length - 1}
             components={customComponents}
             remarkPlugins={customRemarkPlugins}
+            hardBreaks={hardBreaks}
           />
         ))}
       </NamedMediaContext>
@@ -435,7 +437,8 @@ const Chunk = memo(function Chunk({
   reveal,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
-}: Pick<MarkdownProps, 'components' | 'remarkPlugins'> & {
+  hardBreaks = true,
+}: Pick<MarkdownProps, 'components' | 'remarkPlugins' | 'hardBreaks'> & {
   markdown: string
   live: boolean
   reveal: boolean
@@ -444,9 +447,11 @@ const Chunk = memo(function Chunk({
     () => (customComponents ? { ...components, ...customComponents } : components),
     [customComponents],
   )
+  const baseRemarkPlugins = hardBreaks ? remarkPlugins : remarkDocumentPlugins
   const mergedRemarkPlugins = useMemo(
-    () => (customRemarkPlugins ? [...remarkPlugins, ...customRemarkPlugins] : remarkPlugins),
-    [customRemarkPlugins],
+    () =>
+      customRemarkPlugins ? [...baseRemarkPlugins, ...customRemarkPlugins] : baseRemarkPlugins,
+    [baseRemarkPlugins, customRemarkPlugins],
   )
   const source = useMemo(() => spacedImages(markdown), [markdown])
   const themes = useCodeThemes()
