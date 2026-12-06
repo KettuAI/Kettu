@@ -1,6 +1,7 @@
 // The keyboard shortcuts the dialog lists, and their key caps.
 
 import type { RunningSend } from '@shared/settings'
+import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
 import { formatShortcut, shortcutKeys } from '@renderer/lib/platform'
 
@@ -12,6 +13,7 @@ export type ShortcutAction =
   | 'openProject'
   | 'settings'
   | 'toggleSidebar'
+  | 'toggleAlwaysOnTop'
   | 'back'
   | 'forward'
   | 'history'
@@ -50,6 +52,7 @@ export interface Shortcut {
 export function shortcutList(
   sendKey: 'enter' | 'mod-enter',
   runningSend: RunningSend = 'queue',
+  desktop = true,
 ): Shortcut[] {
   return [
     { group: 'general', action: 'newSession', keys: 'Mod+N' },
@@ -57,6 +60,15 @@ export function shortcutList(
     { group: 'general', action: 'openProject', keys: 'Mod+O' },
     { group: 'general', action: 'settings', keys: 'Mod+,' },
     { group: 'general', action: 'toggleSidebar', keys: 'Mod+B' },
+    ...(desktop
+      ? [
+          {
+            group: 'general' as const,
+            action: 'toggleAlwaysOnTop' as const,
+            keys: ALWAYS_ON_TOP_SHORTCUT,
+          },
+        ]
+      : []),
     { group: 'general', action: 'back', keys: HISTORY_SHORTCUTS.back },
     { group: 'general', action: 'forward', keys: HISTORY_SHORTCUTS.forward },
     { group: 'general', action: 'history', keys: HISTORY_SHORTCUTS.all },

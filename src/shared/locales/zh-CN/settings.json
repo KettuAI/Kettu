@@ -426,6 +426,11 @@
       "always": "始终",
       "descriptionOther": "“跟随系统”遵循操作系统的设置；“始终”会去掉所有动态效果。"
     },
+    "alwaysOnTop": {
+      "name": "窗口置顶",
+      "description": "让 Kettu 主窗口始终悬浮在其他应用之上。按 {{shortcut}} 可随时切换。",
+      "keywords": "窗口置顶 置顶 悬浮 固定 顶层 图钉 always on top pin float window topmost"
+    },
     "sidebarHover": {
       "name": "悬停显示侧边栏",
       "description": "收起侧边栏后，鼠标移到它的按钮上，侧边栏会浮在页面上方显示，鼠标移开后收回。",
@@ -452,6 +457,7 @@
       "appIcon": "应用图标",
       "scale": "缩放与文字",
       "conversation": "会话",
+      "window": "窗口",
       "sidebar": "侧边栏",
       "motion": "动态效果",
       "fonts": "字体",

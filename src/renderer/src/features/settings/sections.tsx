@@ -1172,6 +1172,21 @@ export function EffortControl() {
   )
 }
 
+export function AlwaysOnTop({ label }: { label: string }) {
+  const checked = useSettings().appearance.alwaysOnTop
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { alwaysOnTop: v } })}
+      />
+    </>
+  )
+}
+
 export function SidebarHover({ label }: { label: string }) {
   const checked = useSettings().appearance.sidebarHover
   const [apply, error] = useApply()

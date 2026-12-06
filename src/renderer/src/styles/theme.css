@@ -525,9 +525,16 @@
   --diffs-header-font-family: var(--font-sans);
 }
 
+/* macOS 桌面端左上角在前进按钮后增加 2px 间距与 24px 窗口置顶按钮。 */
+:root[data-client='desktop'][data-platform='darwin'] {
+  --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+}
 /* 调试模式在前进按钮后增加 2px 间距与 24px 调试标记按钮。 */
 :root[data-debug] {
   --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+}
+:root[data-client='desktop'][data-platform='darwin'][data-debug] {
+  --corner-controls: calc(28px + 2px + 2 * 24px + 2 * (2px + 24px) + 16px);
 }
 :root[data-font-ui='system'] {
   --theme-ui-face: var(--face-system);

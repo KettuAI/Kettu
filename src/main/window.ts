@@ -39,6 +39,7 @@ const DEFAULT_SIZE = DEFAULT_WINDOW_SIZE
 const MIN_SIZE = MIN_WINDOW_SIZE
 
 let zoom: ZoomLevel = DEFAULT_SETTINGS.appearance.zoom
+let alwaysOnTop: boolean = DEFAULT_SETTINGS.appearance.alwaysOnTop
 
 // The menu bar panel's window: never the one to talk to, transparent over the system's material,
 // and sized for the menu bar rather than the app's zoom.
@@ -219,6 +220,22 @@ export function applyZoom(factor: ZoomLevel): void {
   }
 }
 
+/** 将指定主窗口的置顶状态同步到系统层级（开启时使用 floating 级，避免压盖托盘面板与系统弹窗）。 */
+function applyAlwaysOnTopToWindow(window: BrowserWindow, enabled: boolean): void {
+  if (window.isDestroyed()) return
+  if (enabled) window.setAlwaysOnTop(true, 'floating')
+  else window.setAlwaysOnTop(false)
+}
+
+/** 切换所有主窗口的置顶状态，并保留供新建或重新显示的主窗口复用。 */
+export function applyAlwaysOnTop(enabled: boolean): void {
+  if (enabled === alwaysOnTop) return
+  alwaysOnTop = enabled
+  for (const window of appWindows()) {
+    applyAlwaysOnTopToWindow(window, enabled)
+  }
+}
+
 export function applyTheme(theme: SettingsFile['appearance']['theme']): void {
   if (nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
 }
@@ -312,6 +329,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     show: false,
+    alwaysOnTop,
     backgroundColor: backgroundColor(),
     autoHideMenuBar: true,
     ...(icon ? { icon } : {}),
@@ -336,6 +354,14 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   })
 
   applyWindowAppIcon(window)
+  if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)
+  // 窗口从隐藏、最小化或全屏恢复显示时重申置顶层级，避免部分系统恢复后丢失置顶状态。
+  const reapplyAlwaysOnTop = (): void => {
+    if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)
+  }
+  window.on('show', reapplyAlwaysOnTop)
+  window.on('restore', reapplyAlwaysOnTop)
+  window.on('leave-full-screen', reapplyAlwaysOnTop)
   // macOS 隐藏或最小化窗口时主动释放 sidebar 毛玻璃合成，恢复显示时重新挂载，显著降低后台 WindowServer 占用。
   if (isMac) {
     if (start === 'hidden') window.setVibrancy(null)

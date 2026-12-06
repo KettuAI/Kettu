@@ -40,6 +40,7 @@
     "window": "窗口",
     "minimize": "最小化",
     "zoom": "缩放",
+    "alwaysOnTop": "窗口置顶",
     "bringAllToFront": "前置全部窗口",
     "help": "帮助",
     "reportProblem": "报告问题…"

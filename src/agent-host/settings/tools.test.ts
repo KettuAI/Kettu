@@ -139,6 +139,22 @@ describe('find_settings', () => {
     expect(file().appearance.closeSidePanelWithLastTab).toBe(true)
   })
 
+  it('finds and toggles appearance.always-on-top in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'always on top' })
+    expect(text(en)).toContain('appearance.always-on-top')
+    expect(text(en)).toContain('value: Off')
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '窗口置顶' })
+    expect(text(zh)).toContain('appearance.always-on-top')
+    expect(text(zh)).toContain('窗口置顶')
+
+    const toggled = await change(tools, [{ id: 'appearance.always-on-top', value: true }])
+    expect(toggled.isError).toBeUndefined()
+    expect(file().appearance.alwaysOnTop).toBe(true)
+  })
+
   it('finds and toggles terminal.ctrl-copy-paste on Windows and Linux and hides it on macOS', async () => {
     for (const platform of ['win32', 'linux'] as const) {
       setLocale('en')
