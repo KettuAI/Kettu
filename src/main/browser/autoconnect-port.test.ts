@@ -63,4 +63,90 @@ describe('findActivePort and detectDesktopBrowsers', () => {
     expect(chrome?.installed).toBe(true)
     expect(chrome?.devToolsActivePortFound).toBe(true)
   })
+
+  it('discovers Vivaldi, Chrome Beta and Chrome Canary DevToolsActivePort on macOS', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-vivaldi-'))
+    dirs.push(home)
+    const vivaldiDir = join(home, 'Library', 'Application Support', 'Vivaldi')
+    const betaDir = join(home, 'Library', 'Application Support', 'Google', 'Chrome Beta')
+    const canaryDir = join(home, 'Library', 'Application Support', 'Google', 'Chrome Canary')
+    await mkdir(vivaldiDir, { recursive: true })
+    await mkdir(betaDir, { recursive: true })
+    await mkdir(canaryDir, { recursive: true })
+    await writeFile(join(vivaldiDir, 'DevToolsActivePort'), '51234\n/devtools/browser/vivaldi-1\n')
+    await writeFile(join(betaDir, 'DevToolsActivePort'), '51235\n/devtools/browser/beta-1\n')
+    await writeFile(join(canaryDir, 'DevToolsActivePort'), '51236\n/devtools/browser/canary-1\n')
+
+    const env = {
+      platform: 'darwin' as const,
+      home,
+      localAppData: null,
+      configHome: null,
+      programFiles: [],
+    }
+    expect(await findActivePort(env, 'vivaldi')).toMatchObject({
+      browserId: 'vivaldi',
+      browserName: 'Vivaldi',
+      port: 51234,
+      wsUrl: 'ws://127.0.0.1:51234/devtools/browser/vivaldi-1',
+    })
+    expect(await findActivePort(env, 'chrome-beta')).toMatchObject({
+      browserId: 'chrome-beta',
+      browserName: 'Google Chrome Beta',
+      port: 51235,
+    })
+    expect(await findActivePort(env, 'chrome-canary')).toMatchObject({
+      browserId: 'chrome-canary',
+      browserName: 'Google Chrome Canary',
+      port: 51236,
+    })
+
+    const detected = await detectDesktopBrowsers(env)
+    expect(detected.map((entry) => entry.id)).toEqual(
+      expect.arrayContaining(['vivaldi', 'chrome-beta', 'chrome-canary']),
+    )
+    expect(detected.find((entry) => entry.id === 'vivaldi')?.devToolsActivePortFound).toBe(true)
+  })
+
+  it('discovers Vivaldi DevToolsActivePort on Windows and Linux', async () => {
+    const winHome = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-win-'))
+    const linuxHome = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-linux-'))
+    dirs.push(winHome, linuxHome)
+
+    const winVivaldi = join(winHome, 'AppData', 'Local', 'Vivaldi', 'User Data')
+    await mkdir(winVivaldi, { recursive: true })
+    await writeFile(join(winVivaldi, 'DevToolsActivePort'), '52222\n/devtools/browser/win-v\n')
+
+    const linuxVivaldi = join(linuxHome, '.config', 'vivaldi')
+    await mkdir(linuxVivaldi, { recursive: true })
+    await writeFile(join(linuxVivaldi, 'DevToolsActivePort'), '53333\n/devtools/browser/lin-v\n')
+
+    expect(
+      await findActivePort({
+        platform: 'win32',
+        home: winHome,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      }),
+    ).toMatchObject({
+      browserId: 'vivaldi',
+      browserName: 'Vivaldi',
+      port: 52222,
+    })
+
+    expect(
+      await findActivePort({
+        platform: 'linux',
+        home: linuxHome,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      }),
+    ).toMatchObject({
+      browserId: 'vivaldi',
+      browserName: 'Vivaldi',
+      port: 53333,
+    })
+  })
 })
