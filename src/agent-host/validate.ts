@@ -2752,6 +2752,12 @@ export function createValidators(platform: Platform): Validators {
       return { ids: [...new Set(ids)] }
     },
     'market.builtinSkills': none,
+    'market.skillTerminal': none,
+    'market.setSkillTerminal': (params) => {
+      const o = fields(params)
+      if (typeof o.on !== 'boolean') throw invalidParams('on must be a boolean')
+      return { agentId: agentId(o), on: o.on }
+    },
     'market.commandsAndRoles': none,
     'settings.answerChange': (params) => {
       const o = fields(params)
@@ -2934,6 +2940,9 @@ export function createValidators(platform: Platform): Validators {
       return { id: listingId(o), message }
     },
     'market.bundlePrepare': (params) => ({ id: listingId(fields(params)) }),
+    'market.bundlePrepareLocal': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
     'market.bundleCommit': (params) => {
       const o = fields(params)
       if (!bundleToken(o.token)) throw invalidParams('token must name a staged bundle')

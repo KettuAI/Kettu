@@ -3,12 +3,13 @@ import { useShallow } from 'zustand/react/shallow'
 import { isAway, shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 import {
-  activitySessions,
+  activityItems,
   countActivitySessions,
   type ActivityCounts,
-  type ActivitySession,
+  type ActivityItem,
 } from './activity-sessions'
 
 /** Stable newline-joined key of session IDs currently visible in front. */
@@ -21,20 +22,28 @@ function activeSessionIdsKey(state: ReturnType<typeof useViewStore.getState>): s
   return ids.join('\n')
 }
 
+/** 当前正处于前台展示的 Workflow 任务 ID（设置弹窗打开时视为未在前台）。 */
+function activeTaskIdKey(state: ReturnType<typeof useViewStore.getState>): string {
+  if (state.settings.open) return ''
+  return state.main.kind === 'task' ? state.main.taskId : ''
+}
+
 interface ActivityOptions {
   projects: ReturnType<typeof useProjectsStore.getState>['projects']
   hosts: (string | null)[] | null
   away: string[]
   activeIds: ReadonlySet<string> | undefined
+  activeTaskIds: ReadonlySet<string> | undefined
 }
 
-/** What the activity list is scoped to: the projects, the visible hosts and the sessions in front. */
+/** What the activity list is scoped to: the projects, the visible hosts and the views in front. */
 function useActivityOptions(): ActivityOptions {
   const projects = useProjectsStore((s) => s.projects)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
   const activeKey = useViewStore(activeSessionIdsKey)
+  const activeTaskKey = useViewStore(activeTaskIdKey)
 
   const hosts = useMemo(
     () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder) : null),
@@ -48,45 +57,79 @@ function useActivityOptions(): ActivityOptions {
     () => (activeKey ? new Set(activeKey.split('\n')) : undefined),
     [activeKey],
   )
-  return useMemo(() => ({ projects, hosts, away, activeIds }), [projects, hosts, away, activeIds])
+  const activeTaskIds = useMemo(
+    () => (activeTaskKey ? new Set([activeTaskKey]) : undefined),
+    [activeTaskKey],
+  )
+  return useMemo(
+    () => ({ projects, hosts, away, activeIds, activeTaskIds }),
+    [projects, hosts, away, activeIds, activeTaskIds],
+  )
 }
 
 /**
- * Active and recently completed unread sessions scoped to the sidebar's visible hosts
- * (this computer plus connected remote hosts), along with bucket counts and multi-host visibility.
+ * Active and recently completed unread sessions & workflow tasks scoped to the sidebar's visible
+ * hosts (this computer plus connected remote hosts), along with unified bucket counts.
  */
 export function useActivitySessions(): {
-  items: ActivitySession[]
+  items: ActivityItem[]
   counts: ActivityCounts
   showHost: boolean
   activeIds: ReadonlySet<string> | undefined
+  activeTaskIds: ReadonlySet<string> | undefined
 } {
   const byId = useSessionsStore((s) => s.byId)
+  const tasks = useTasksStore((s) => s.summaries)
+  const taskHosts = useTasksStore((s) => s.hosts)
   const options = useActivityOptions()
-  const items = useMemo(() => activitySessions(byId, options.projects, options), [byId, options])
+  const items = useMemo(
+    () => activityItems(byId, tasks, options.projects, { ...options, taskHosts }),
+    [byId, tasks, taskHosts, options],
+  )
   const counts = useMemo(() => countActivitySessions(items), [items])
 
-  return { items, counts, showHost: options.hosts !== null, activeIds: options.activeIds }
+  return {
+    items,
+    counts,
+    showHost: options.hosts !== null,
+    activeIds: options.activeIds,
+    activeTaskIds: options.activeTaskIds,
+  }
 }
 
-const counted = new WeakMap<object, { options: ActivityOptions; counts: ActivityCounts }>()
+interface CachedCounts {
+  tasks: object
+  taskHosts: object
+  options: ActivityOptions
+  counts: ActivityCounts
+}
+
+const counted = new WeakMap<object, CachedCounts>()
 
 function activityCounts(
   byId: ReturnType<typeof useSessionsStore.getState>['byId'],
+  tasks: ReturnType<typeof useTasksStore.getState>['summaries'],
+  taskHosts: ReturnType<typeof useTasksStore.getState>['hosts'],
   options: ActivityOptions,
 ): ActivityCounts {
   const kept = counted.get(byId)
-  if (kept?.options === options) return kept.counts
-  const counts = countActivitySessions(activitySessions(byId, options.projects, options))
-  counted.set(byId, { options, counts })
+  if (kept && kept.tasks === tasks && kept.taskHosts === taskHosts && kept.options === options) {
+    return kept.counts
+  }
+  const counts = countActivitySessions(
+    activityItems(byId, tasks, options.projects, { ...options, taskHosts }),
+  )
+  counted.set(byId, { tasks, taskHosts, options, counts })
   return counts
 }
 
 /**
- * The activity counts alone, for the sidebar's head, which shows them on every view: worked out in
- * the selector, so it renders only when a count changes, not on every update of a session.
+ * The unified activity counts (sessions + workflow tasks) for the sidebar's head,
+ * cached across unchanged inputs so the sidebar header only re-renders when counts change.
  */
 export function useActivityCounts(): ActivityCounts {
   const options = useActivityOptions()
-  return useSessionsStore(useShallow((s) => activityCounts(s.byId, options)))
+  const tasks = useTasksStore((s) => s.summaries)
+  const taskHosts = useTasksStore((s) => s.hosts)
+  return useSessionsStore(useShallow((s) => activityCounts(s.byId, tasks, taskHosts, options)))
 }

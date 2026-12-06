@@ -420,6 +420,7 @@ import {
   terminalLedgerFile,
   writeConnectFile,
 } from './marketplace/mcp-terminal'
+import { SkillTerminalService, skillTerminalLedgerFile } from './marketplace/skill-terminal'
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import {
@@ -857,6 +858,8 @@ export class AgentHost {
   private readonly ownPlugins: OwnPluginsService
   /** The skills catalog, the skills Kettu keeps, and what each agent gets of them. */
   private readonly marketSkills: MarketSkillsService
+  /** 按 Agent 可选开启的终端 CLI Skills 目录受管软链同步服务。 */
+  private readonly skillTerminal: SkillTerminalService
   /** The Kettu Marketplace's listings and the downloads of their files. */
   private readonly marketCommunity: MarketCommunityService
   private readonly marketBundles: MarketBundlesService
@@ -1688,6 +1691,18 @@ export class AgentHost {
       }),
       kettuOn: (agentId) => !this.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
+    })
+    this.skillTerminal = new SkillTerminalService({
+      log,
+      ledger: skillTerminalLedgerFile(options.userDataPath, log),
+      platform,
+      home,
+      storeRoot: this.marketSkills.managedStoreRoot(),
+      agents: () => this.agents.ids().filter((id) => !this.settings.disabledAgents.includes(id)),
+      configFolder: (agentId) => this.agents.configFolder(agentId),
+      skills: () => this.settings.marketplace.skills,
+      skillDir: (skill) => this.marketSkills.managedSkillDir(skill),
+      changed: () => this.hub.broadcast({ type: 'market.skillTerminalChanged' }),
     })
     this.attachments = new Attachments({ userDataPath: options.userDataPath, log })
     const contentDir = path.join(options.userDataPath, 'artifacts', 'content')
@@ -3607,6 +3622,7 @@ export class AgentHost {
     host.tasks.startRemote()
     // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
     void host.mcpTerminal.sync()
+    void host.skillTerminal.sync()
     void host.trees.stopLeftovers()
     host.agents.startLimitReads()
     host.agents.startSignInEndReads()
@@ -5187,6 +5203,8 @@ export class AgentHost {
    */
   private async skillsChanged(before: HostSettings['marketplace']['skills']): Promise<void> {
     await this.marketSkills.sync()
+    await this.skillTerminal.sync()
+    this.hub.broadcast({ type: 'market.skillTerminalChanged' })
     const now = this.settings.marketplace.skills
     const of = (skills: typeof now, agentId: AgentId): string =>
       JSON.stringify(skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name]))
@@ -6959,6 +6977,11 @@ export class AgentHost {
       },
       'market.checkSkillUpdates': ({ ids }) => this.marketSkills.checkSkillUpdates(ids),
       'market.builtinSkills': () => this.marketSkills.builtinSkills(),
+      'market.skillTerminal': () => this.skillTerminal.rows(),
+      'market.setSkillTerminal': async ({ agentId, on }) => {
+        const rows = await this.skillTerminal.setEnabled(agentId, on)
+        return rows
+      },
       'market.commandsAndRoles': async () => {
         const [commands, roles] = await Promise.all([
           this.commands.listDetailed(),
@@ -7033,6 +7056,7 @@ export class AgentHost {
         this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
       'market.reportCommunity': ({ id, message }) => this.marketCommunity.report(id, message),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
+      'market.bundlePrepareLocal': ({ path: filePath }) => this.marketBundles.prepareLocal(filePath),
       'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
       'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
       'mcp.retry': async () => {

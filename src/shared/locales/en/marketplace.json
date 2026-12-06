@@ -24,6 +24,8 @@
     "heading": "Add your own",
     "mcp": "An MCP server…",
     "mcpLine": "A command to run, or a URL",
+    "mcpbFile": "An MCP bundle (.mcpb)…",
+    "mcpbFileLine": "Install a local .mcpb package file",
     "skillGithub": "A skill from GitHub…",
     "skillGithubLine": "A repository, or a folder in one",
     "skillFolder": "A skill from a folder…",
@@ -1806,9 +1808,17 @@
       "syncTitle": "Sync to terminal CLI",
       "openTerminalSync": "Terminal & apps",
       "syncNote": "Kettu automatically hands enabled skills to {{count}} ready agents on this host.",
+      "syncSymlinkNote": "Kettu sessions inject enabled skills automatically. Optionally enable managed directory symlinks below for terminal CLIs (Kettu only touches its own symlinks and restores on disable).",
       "syncRowTitle": "Managed skill injection",
       "syncActive": "Active",
-      "syncRowDesc": "Claude Code, Codex, OpenCode, and Pi sessions automatically receive your enabled Kettu skills."
+      "syncRowDesc": "Claude Code, Codex, OpenCode, and Pi sessions automatically receive your enabled Kettu skills.",
+      "symlinkCount": "{{count}} linked",
+      "symlinkSkipped": "{{count}} local kept",
+      "symlinkOnDesc": "Managed symlinks synced to {{dir}} (cleaned up when off)",
+      "symlinkOffDesc": "Optionally symlink enabled skills into {{dir}}",
+      "symlinkSwitchLabel": "Sync managed skill symlinks for {{agent}}",
+      "symlinkEnabledToast": "Synced {{count}} skill symlinks for {{agent}}",
+      "symlinkDisabledToast": "Disabled skill terminal sync and cleaned managed links for {{agent}}"
     }
   },
   "nativePlugins": {

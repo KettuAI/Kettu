@@ -776,6 +776,18 @@ export function registerIpcHandlers({
     return path
   })
 
+  handle('dialog:choose-mcpb-file', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMcpbFile'),
+      filters: [{ name: 'MCP Bundle', extensions: ['mcpb'] }],
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
   handle('dialog:choose-token-file', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseTokenFile'),

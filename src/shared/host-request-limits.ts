@@ -107,6 +107,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.importExternalSkill': AGENT_MS,
   'market.checkSkillUpdates': AGENT_MS,
   'market.builtinSkills': HOST_MS,
+  'market.skillTerminal': AGENT_MS,
+  'market.setSkillTerminal': AGENT_MS,
   'market.commandsAndRoles': HOST_MS,
   // Publish on a first publish sets the publisher name on Kettu's service first.
   'market.answerPublish': AGENT_MS,
@@ -122,6 +124,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.addCommunityWorkflow': NONE,
   'market.reportCommunity': AGENT_MS,
   'market.bundlePrepare': NONE,
+  'market.bundlePrepareLocal': HOST_MS,
   'market.bundleCommit': HOST_MS,
   'market.bundleCancel': HOST_MS,
   'market.account': HOST_MS,

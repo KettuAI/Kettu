@@ -592,6 +592,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
+      chooseMcpbFile: () => Promise.resolve(null),
       chooseTokenFile: async () => {
         const file = await new Promise<File | null>((resolve) => {
           const input = document.createElement('input')

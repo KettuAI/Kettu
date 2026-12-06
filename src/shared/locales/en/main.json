@@ -60,6 +60,7 @@
     "exportUsage": "Export Usage",
     "exportBot": "Export Bot",
     "chooseAgentFolder": "Choose Agent Folder",
+    "chooseMcpbFile": "Choose MCP Bundle (.mcpb)",
     "chooseTokenFile": "Choose Antigravity Token File",
     "chooseEditor": "Choose Editor",
     "chooseSshKey": "Choose SSH Key File"

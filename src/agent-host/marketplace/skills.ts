@@ -11,6 +11,7 @@ import {
   readdir,
   readFile,
   readlink,
+  realpath,
   rename,
   rm,
   stat,
@@ -368,6 +369,16 @@ export class MarketSkillsService {
 
   private get store(): string {
     return path.join(this.root, 'skills')
+  }
+
+  /** 返回托管技能库的磁盘根目录，供终端受管软链同步核验归属使用。 */
+  managedStoreRoot(): string {
+    return this.store
+  }
+
+  /** 返回单个托管技能在磁盘上的真实目录（含 SKILL.md）。 */
+  managedSkillDir(skill: Pick<MarketSkill, 'id' | 'name'>): string {
+    return path.join(this.store, skillFolder(skill.id), skill.name)
   }
 
   /** Where Kettu's own skills are kept. */
@@ -1378,17 +1389,29 @@ export class MarketSkillsService {
     const config = this.deps.configFolder(agentId)
     const { home } = this.deps
     const agents = path.join(home, '.agents', 'skills')
+    const managedRoots = [this.store, this.kettuRoot].map((dir) => path.resolve(dir) + path.sep)
+    const isManagedTarget = async (targetPath: string): Promise<boolean> => {
+      const resolved = path.resolve(targetPath)
+      if (managedRoots.some((dir) => resolved.startsWith(dir))) return true
+      const real = await realpath(targetPath).catch(() => null)
+      return real !== null && managedRoots.some((dir) => path.resolve(real).startsWith(dir))
+    }
     switch (harness) {
       case 'codex': {
         const response = await this.deps.codexSkills(agentId)
         if (!response) return []
-        const kept = [this.store, this.kettuRoot].map((dir) => path.resolve(dir) + path.sep)
-        return codexOwnSkills(response, agentId, (file) =>
-          kept.some((dir) => path.resolve(file).startsWith(dir)),
+        const rawOwn = codexOwnSkills(response, agentId, (file) =>
+          managedRoots.some((dir) => path.resolve(file).startsWith(dir)),
         )
+        const checked = await Promise.all(
+          rawOwn.map(async (item) => ((await isManagedTarget(item.path)) ? null : item)),
+        )
+        return checked.filter((item): item is AgentOwnSkill => item !== null)
       }
       case 'claude-code':
-        return config ? readSkillFolders(agentId, [path.join(config, 'skills')], 1) : []
+        return config
+          ? readSkillFolders(agentId, [path.join(config, 'skills')], 1, isManagedTarget)
+          : []
       case 'opencode':
         return readSkillFolders(
           agentId,
@@ -1398,6 +1421,7 @@ export class MarketSkillsService {
             agents,
           ],
           1,
+          isManagedTarget,
         )
       case 'pi':
         // Pi finds the folders with a SKILL.md at any depth under its own.
@@ -1405,6 +1429,7 @@ export class MarketSkillsService {
           agentId,
           [...(config ? [path.join(config, 'skills')] : []), agents],
           3,
+          isManagedTarget,
         )
       default:
         return []
@@ -1583,6 +1608,7 @@ async function readSkillFolders(
   agentId: AgentId,
   roots: readonly string[],
   depth: number,
+  isManagedTarget?: (folder: string) => Promise<boolean>,
 ): Promise<AgentOwnSkill[]> {
   const out: AgentOwnSkill[] = []
   const seen = new Set<string>()
@@ -1592,6 +1618,8 @@ async function readSkillFolders(
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
       if (entry.name.startsWith('.')) continue
       const folder = path.join(dir, entry.name)
+      // 跳过 Kettu 受管软链同步写入外部目录的软链，防止被 Found elsewhere 重复发现。
+      if (entry.isSymbolicLink() && isManagedTarget && (await isManagedTarget(folder))) continue
       const file = path.join(folder, SKILL_FILE)
       const text = await readText(file)
       if (text !== null) {

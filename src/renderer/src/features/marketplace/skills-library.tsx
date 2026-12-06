@@ -15,12 +15,15 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { displayTitle, type AgentOwnSkill, type BuiltinSkill, type MarketSkill } from '@shared/marketplace'
+import type { SkillTerminalRow } from '@shared/skill-terminal'
 import type { AgentId } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
@@ -336,7 +339,10 @@ export function SkillsLibrary({
   const skillsData = scope.useMarketplaceStore((s) => s.skills)
   const skillsLoading = scope.useMarketplaceStore((s) => s.skillsLoading)
   const updatesLoading = scope.useMarketplaceStore((s) => s.skillUpdatesLoading)
+  const skillTerminal = scope.useMarketplaceStore((s) => s.skillTerminal)
   const allAgents = useChoosableAgents()
+  const agentName = useAgentName()
+  const [syncBusy, setSyncBusy] = useState<Record<string, boolean>>({})
   const [conflict, setConflict] = useState<SkillConflictState | null>(null)
   const [conflictFolder, setConflictFolder] = useState<string | null>(null)
   const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
@@ -344,7 +350,35 @@ export function SkillsLibrary({
   useEffect(() => {
     const store = scope.useMarketplaceStore.getState()
     if (!store.skills && !store.skillsLoading) void store.loadSkills(false, true)
+    void store.loadSkillTerminal()
   }, [scope])
+
+  const toggleSkillTerminal = async (row: SkillTerminalRow, nextOn: boolean) => {
+    setSyncBusy((prev) => ({ ...prev, [row.agentId]: true }))
+    try {
+      const rows = await scope.useMarketplaceStore.getState().setSkillTerminal(row.agentId, nextOn)
+      const updated = rows.find((r) => r.agentId === row.agentId)
+      if (updated?.error) {
+        toast(updated.error, undefined, { tone: 'warning' })
+      } else {
+        toast(
+          nextOn
+            ? t('skills.library.symlinkEnabledToast', {
+                agent: agentName(row.agentId),
+                count: updated?.syncedCount ?? 0,
+              })
+            : t('skills.library.symlinkDisabledToast', { agent: agentName(row.agentId) }),
+          undefined,
+          { tone: 'success' },
+        )
+      }
+      void scope.useMarketplaceStore.getState().loadSkills(false, true)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setSyncBusy((prev) => ({ ...prev, [row.agentId]: false }))
+    }
+  }
 
   const filteredKept = useMemo(
     () =>
@@ -462,7 +496,7 @@ export function SkillsLibrary({
         )}
       </section>
 
-      {/* 第三段：Sync to terminal CLI */}
+      {/* 第三段：Sync to terminal CLI（会话自动注入 + 按 Agent 可选终端目录受管软链同步） */}
       <section className="ui-as-int-section k-mcp-section">
         <div className="k-mcp-section-head">
           <h2 className="ui-as-int-section__title">{t('skills.library.syncTitle')}</h2>
@@ -475,7 +509,7 @@ export function SkillsLibrary({
           </Button>
         </div>
         <p className="k-mkt-section-note">
-          {t('skills.library.syncNote', { count: allAgents.length })}
+          {t('skills.library.syncSymlinkNote', { count: allAgents.length })}
         </p>
         <div className="k-v2-mgmt-list">
           <div className="k-v2-mgmt-row">
@@ -492,6 +526,53 @@ export function SkillsLibrary({
               <span className="k-v2-mgmt-row__desc">{t('skills.library.syncRowDesc')}</span>
             </div>
           </div>
+          {(skillTerminal ?? []).map((row) => {
+            const name = agentName(row.agentId)
+            const busy = Boolean(syncBusy[row.agentId])
+            const dirLabel = homeShort(row.dir)
+            return (
+              <div key={row.agentId} className="k-v2-mgmt-row">
+                <span className="k-mcp-found-icon">
+                  <AgentMark agent={row.agentId} size={20} hostId={scope.hostId} dot={null} />
+                </span>
+                <div className="k-v2-mgmt-row__main">
+                  <span className="k-v2-mgmt-row__top">
+                    <span className="k-v2-mgmt-row__title">{name}</span>
+                    {row.on && (
+                      <span className="k-v2-tag" data-tone="success">
+                        {t('skills.library.symlinkCount', { count: row.syncedCount })}
+                      </span>
+                    )}
+                    {row.conflicts.length > 0 && (
+                      <span
+                        className="k-v2-tag"
+                        data-tone="attention"
+                        title={row.conflicts.join(', ')}
+                      >
+                        {t('skills.library.symlinkSkipped', { count: row.conflicts.length })}
+                      </span>
+                    )}
+                  </span>
+                  <span className="k-v2-mgmt-row__desc" title={row.error ?? row.dir}>
+                    {row.error ??
+                      (row.on
+                        ? t('skills.library.symlinkOnDesc', { dir: dirLabel })
+                        : t('skills.library.symlinkOffDesc', { dir: dirLabel }))}
+                  </span>
+                </div>
+                <div className="k-v2-mgmt-end">
+                  <span className="k-v2-slot-switch">
+                    <SettingSwitch
+                      label={t('skills.library.symlinkSwitchLabel', { agent: name })}
+                      checked={row.on}
+                      disabled={busy}
+                      onChange={(checked) => void toggleSkillTerminal(row, checked)}
+                    />
+                  </span>
+                </div>
+              </div>
+            )
+          })}
         </div>
       </section>
 

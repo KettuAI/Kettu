@@ -3,9 +3,11 @@ import { Activity01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import type { TaskSummary } from '@shared/workflow'
 import { Button } from '@renderer/components/ui/button'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { updateTask } from '@renderer/features/tasks/actions'
 import { errorMessage } from '@renderer/lib/host'
 import {
   dismissInterruptedSession,
@@ -18,13 +20,17 @@ import {
   activityContextText,
   collectInterruptedSessionIds,
   collectUnreadSessionIds,
+  collectUnreadTaskIds,
   unreadIdsForOpen,
+  type ActivityItem,
   type ActivitySession,
+  type ActivityTask,
 } from './activity-sessions'
 import { useHostLabel } from './host-label'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { SessionRow } from './session-row'
+import { TaskRow } from './task-row'
 import { useActivitySessions } from './use-activity-sessions'
 
 const ACTIVITY_WAITING_GROUP = 'activity:waiting'
@@ -38,10 +44,13 @@ const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
  */
 export function ActivityView() {
   const { t } = useTranslation('sidebar')
-  const { items, showHost, activeIds } = useActivitySessions()
-  const shownId = useViewStore((s) =>
-    s.main.kind === 'session' && !s.settings.open ? s.main.sessionId : null,
-  )
+  const { items, showHost, activeIds, activeTaskIds } = useActivitySessions()
+  const shownId = useViewStore((s) => {
+    if (s.settings.open) return null
+    if (s.main.kind === 'session') return s.main.sessionId
+    if (s.main.kind === 'task') return s.main.taskId
+    return null
+  })
 
   const waiting = useMemo(() => items.filter((item) => item.bucket === 'waiting'), [items])
   const interrupted = useMemo(() => items.filter((item) => item.bucket === 'interrupted'), [items])
@@ -53,14 +62,17 @@ export function ActivityView() {
 
   const tabStopId = useMemo(() => {
     if (items.length === 0) return null
-    if (shownId && items.some((item) => item.node.summary.id === shownId)) return shownId
-    return items[0]!.node.summary.id
+    if (shownId && items.some((item) => item.id === shownId)) return shownId
+    return items[0]!.id
   }, [items, shownId])
 
   const handleMarkAllRead = () => {
-    const ids = collectUnreadSessionIds(completed, activeIds)
-    if (ids.length === 0) return
-    void markSessionsRead(ids)
+    const sessionIds = collectUnreadSessionIds(completed, activeIds)
+    if (sessionIds.length > 0) void markSessionsRead(sessionIds)
+    const taskIds = collectUnreadTaskIds(completed, activeTaskIds)
+    for (const taskId of taskIds) {
+      void updateTask(taskId, { unread: false }).catch(() => {})
+    }
   }
 
   const handleDismissAllInterrupted = () => {
@@ -69,10 +81,18 @@ export function ActivityView() {
     void dismissInterruptedSessions(ids)
   }
 
-  const handleOpenCompleted = (item: ActivitySession, opened: SessionSummary) => {
+  const handleOpenCompletedSession = (item: ActivitySession, opened: SessionSummary) => {
     const ids = unreadIdsForOpen(item, opened, activeIds)
     if (ids.length === 0) return
     void markSessionsRead(ids)
+  }
+
+  const handleOpenCompletedTask = (item: ActivityTask, opened: TaskSummary) => {
+    if (opened.unread) {
+      void updateTask(opened.id, { unread: false }).catch(() => {})
+    }
+    const stepSessionIds = collectUnreadSessionIds([item], activeIds)
+    if (stepSessionIds.length > 0) void markSessionsRead(stepSessionIds)
   }
 
   return (
@@ -161,7 +181,8 @@ export function ActivityView() {
               items={completed}
               tabStopId={tabStopId}
               showHost={showHost}
-              onOpenItem={handleOpenCompleted}
+              onOpenSession={handleOpenCompletedSession}
+              onOpenTask={handleOpenCompletedTask}
               action={
                 <button
                   type="button"
@@ -188,16 +209,18 @@ function ActivitySection({
   tabStopId,
   showHost,
   action,
-  onOpenItem,
+  onOpenSession,
+  onOpenTask,
 }: {
   section: 'waiting' | 'interrupted' | 'running' | 'completed'
   scope: string
   label: string
-  items: readonly ActivitySession[]
+  items: readonly ActivityItem[]
   tabStopId: string | null
   showHost: boolean
   action?: ReactNode
-  onOpenItem?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenTask?: (item: ActivityTask, opened: TaskSummary) => void
 }) {
   return (
     <div
@@ -216,20 +239,65 @@ function ActivitySection({
       <ul className="flex flex-col">
         <RenameScope value={scope}>
           <AnimatePresence initial={false}>
-            {items.map((item) => (
-              <ActivitySessionItem
-                key={item.node.summary.id}
-                item={item}
-                tabStopId={tabStopId}
-                showHost={showHost}
-                onOpen={onOpenItem ? (opened) => onOpenItem(item, opened) : undefined}
-              />
-            ))}
+            {items.map((item) =>
+              item.kind === 'task' ? (
+                <ActivityTaskItem
+                  key={`task:${item.id}`}
+                  item={item}
+                  tabStopId={tabStopId}
+                  showHost={showHost}
+                  onOpen={onOpenTask ? (opened) => onOpenTask(item, opened) : undefined}
+                />
+              ) : (
+                <ActivitySessionItem
+                  key={item.id}
+                  item={item}
+                  tabStopId={tabStopId}
+                  showHost={showHost}
+                  onOpen={onOpenSession ? (opened) => onOpenSession(item, opened) : undefined}
+                />
+              ),
+            )}
           </AnimatePresence>
         </RenameScope>
         <GroupRenameHints scope={scope} />
       </ul>
     </div>
+  )
+}
+
+function ActivityTaskItem({
+  item,
+  tabStopId,
+  showHost,
+  onOpen,
+}: {
+  item: ActivityTask
+  tabStopId: string | null
+  showHost: boolean
+  onOpen?: (opened: TaskSummary) => void
+}) {
+  const { t } = useTranslation('sidebar')
+  const hostName = useHostLabel(item.hostId)
+  const context = activityContextText(item, {
+    noProjectLabel: t('project.noProject'),
+    hostName,
+    showHost,
+    separator: t('activity.separator'),
+  })
+  const interruptedStep =
+    item.bucket === 'interrupted'
+      ? item.stepSessions.find((session) => session.interrupted != null)
+      : undefined
+  const footer = interruptedStep ? <InterruptedRowActions summary={interruptedStep} /> : undefined
+  return (
+    <TaskRow
+      task={item.task}
+      tabStopId={tabStopId}
+      context={context}
+      footer={footer}
+      onOpen={onOpen}
+    />
   )
 }
 

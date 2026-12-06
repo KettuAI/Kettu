@@ -3,7 +3,7 @@
 // YAML AST via `@shared/workflow-ast`, preserving comments, key order, `locales`, `when`,
 // `tools`, `role`, parallel `to: [...]` arrays, multi-outcomes, and cross-host declarations.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Add01Icon,
   ArrowLeft02Icon,
@@ -11,9 +11,12 @@ import {
   FlowIcon,
   MinusSignIcon,
   PlayIcon,
+  RedoIcon,
   Shield01Icon,
+  SlidersHorizontalIcon,
   SparklesIcon,
   Tick02Icon,
+  UndoIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
@@ -25,6 +28,7 @@ import {
 import {
   addParallelSplit,
   addWorkflowStep,
+  connectWorkflowSteps,
   defaultWorkflowYaml,
   inspectWorkflowYaml,
   moveWorkflowStep,
@@ -87,6 +91,15 @@ export default function WorkflowEditorPage({
   const [serverProblems, setServerProblems] = useState<WorkflowProblem[]>([])
   const [entry, setEntry] = useState<WireWorkflowEntry | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<string>('plan')
+  const [narrowInspectorOpen, setNarrowInspectorOpen] = useState(false)
+  const [history, setHistory] = useState<{ past: string[]; future: string[] }>({
+    past: [],
+    future: [],
+  })
+  const yamlRef = useRef(yamlText)
+  useEffect(() => {
+    yamlRef.current = yamlText
+  }, [yamlText])
   const [dirty, setDirty] = useState(workflowId === null)
   const [saving, setSaving] = useState(false)
   const loadKey = workflowId ? `${hostId ?? ''}:${workflowId}` : null
@@ -118,6 +131,8 @@ export default function WorkflowEditorPage({
         setServerProblems(res.entry.problems)
         if (res.text) {
           setYamlText(res.text)
+          yamlRef.current = res.text
+          setHistory({ past: [], future: [] })
           const parsed = inspectWorkflowYaml(res.text)
           if (parsed.view) {
             setFallbackView(parsed.view)
@@ -148,10 +163,7 @@ export default function WorkflowEditorPage({
   const isPlugin = entry?.origin?.kind === 'plugin'
   const isCommunity = entry?.origin?.kind === 'community'
 
-  const applyYaml = useCallback((nextText: string, nextSelectedStepId?: string) => {
-    setYamlText(nextText)
-    setServerProblems([])
-    setDirty(true)
+  const syncParsedSelection = useCallback((nextText: string, nextSelectedStepId?: string) => {
     const parsed = inspectWorkflowYaml(nextText)
     if (parsed.view) {
       setFallbackView(parsed.view)
@@ -164,6 +176,117 @@ export default function WorkflowEditorPage({
       }
     }
   }, [])
+
+  const applyYaml = useCallback(
+    (nextText: string, nextSelectedStepId?: string) => {
+      const prevText = yamlRef.current
+      if (nextText !== prevText) {
+        setHistory((h) => ({
+          past: [...h.past.slice(-99), prevText],
+          future: [],
+        }))
+      }
+      yamlRef.current = nextText
+      setYamlText(nextText)
+      setServerProblems([])
+      setDirty(true)
+      syncParsedSelection(nextText, nextSelectedStepId)
+    },
+    [syncParsedSelection],
+  )
+
+  const handleUndo = useCallback(() => {
+    setHistory((h) => {
+      if (h.past.length === 0) return h
+      const previous = h.past[h.past.length - 1]!
+      const current = yamlRef.current
+      yamlRef.current = previous
+      setYamlText(previous)
+      setServerProblems([])
+      setDirty(true)
+      syncParsedSelection(previous)
+      return {
+        past: h.past.slice(0, -1),
+        future: [current, ...h.future.slice(0, 99)],
+      }
+    })
+  }, [syncParsedSelection])
+
+  const handleRedo = useCallback(() => {
+    setHistory((h) => {
+      if (h.future.length === 0) return h
+      const next = h.future[0]!
+      const current = yamlRef.current
+      yamlRef.current = next
+      setYamlText(next)
+      setServerProblems([])
+      setDirty(true)
+      syncParsedSelection(next)
+      return {
+        past: [...h.past.slice(-99), current],
+        future: h.future.slice(1),
+      }
+    })
+  }, [syncParsedSelection])
+
+  // 全局撤销/重做快捷键与窄屏属性面板 Escape 关闭（不抢占输入框与 CodeMirror 原生编辑栈）。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && narrow && narrowInspectorOpen) {
+        event.preventDefault()
+        setNarrowInspectorOpen(false)
+        return
+      }
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('.cm-editor'))
+      ) {
+        return
+      }
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key === 'z' && !event.shiftKey) {
+        event.preventDefault()
+        handleUndo()
+      } else if ((key === 'z' && event.shiftKey) || key === 'y') {
+        event.preventDefault()
+        handleRedo()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [narrow, narrowInspectorOpen, handleUndo, handleRedo])
+
+  const handleSelectStep = useCallback(
+    (stepId: string) => {
+      setSelectedStepId(stepId)
+      if (narrow) setNarrowInspectorOpen(true)
+    },
+    [narrow],
+  )
+
+  const handleConnectSteps = useCallback(
+    (sourceStepId: string, targetNodeId: string) => {
+      const result = connectWorkflowSteps(yamlRef.current, sourceStepId, targetNodeId)
+      if (!result.changed) return
+      applyYaml(result.yaml, sourceStepId)
+      const toastKey =
+        result.kind === 'parallel'
+          ? 'editor.connectedParallel'
+          : result.kind === 'back'
+            ? 'editor.connectedBack'
+            : result.kind === 'end'
+              ? 'editor.connectedEnd'
+              : 'editor.connectedForward'
+      toast(t(toastKey), undefined, { tone: 'success' })
+    },
+    [applyYaml, t],
+  )
 
   const updateMeta = useCallback(
     (patch: WorkflowAstMetaPatch) => {
@@ -315,11 +438,12 @@ export default function WorkflowEditorPage({
       selectedStepId={selectedStep?.id ?? ''}
       localHostLabel={localHostLabel}
       syntaxError={inspection.syntaxError}
-      onSelectStep={setSelectedStepId}
+      onSelectStep={handleSelectStep}
       onMoveStep={moveStep}
       onRemoveStep={removeStep}
       onAddStep={addStep}
       onAddParallelSplit={handleAddParallelSplit}
+      onConnectSteps={handleConnectSteps}
     />
   )
 
@@ -365,6 +489,40 @@ export default function WorkflowEditorPage({
         </NoDrag>
         <span className="flex-1" />
         <NoDrag className="flex shrink-0 items-center gap-1.5">
+          <div className="inline-flex items-center gap-0.5">
+            <Button
+              size="icon-sm"
+              variant="quiet"
+              disabled={history.past.length === 0}
+              aria-label={t('editor.undo')}
+              title={t('editor.undo')}
+              onClick={handleUndo}
+            >
+              <Glyph icon={UndoIcon} size={14} />
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="quiet"
+              disabled={history.future.length === 0}
+              aria-label={t('editor.redo')}
+              title={t('editor.redo')}
+              onClick={handleRedo}
+            >
+              <Glyph icon={RedoIcon} size={14} />
+            </Button>
+          </div>
+          {narrow && selectedStep && (
+            <Button
+              size="sm"
+              variant={narrowInspectorOpen ? 'secondary' : 'outline'}
+              aria-label={t('editor.openInspector')}
+              title={t('editor.openInspector')}
+              onClick={() => setNarrowInspectorOpen((v) => !v)}
+            >
+              <Glyph icon={SlidersHorizontalIcon} size={13} />
+              <span>{t('editor.openInspector')}</span>
+            </Button>
+          )}
           <SegmentedControl<EditorViewMode>
             aria-label={t('editor.modeVisual')}
             variant="tray"
@@ -556,10 +714,22 @@ export default function WorkflowEditorPage({
       localHostLabel={localHostLabel}
       disabled={!!inspection.syntaxError}
       onPatchStep={updateSelectedStep}
+      onClose={narrow ? () => setNarrowInspectorOpen(false) : undefined}
     />
   ) : null
 
-  if (narrow || !rightSheet) return leftSheet
+  if (narrow) {
+    return (
+      <div className="relative flex h-full min-h-0 flex-1">
+        {leftSheet}
+        {narrowInspectorOpen && rightSheet && (
+          <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
+        )}
+      </div>
+    )
+  }
+
+  if (!rightSheet) return leftSheet
 
   return (
     <ResizablePanelGroup
