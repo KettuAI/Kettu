@@ -2,7 +2,13 @@ import { EventEmitter } from 'node:events'
 import type { WebContents, WebFrameMain } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactBlockedEvent, ArtifactStoppedEvent, ForwardedKey } from '@shared/ipc'
-import { guardArtifactFrames, mayNavigate, mayOpenWindow, requestingArtifact } from './guards'
+import {
+  forwardedKey,
+  guardArtifactFrames,
+  mayNavigate,
+  mayOpenWindow,
+  requestingArtifact,
+} from './guards'
 
 const HOST = '0123456789abcdef0123456789'
 const ORIGIN = `kettu-artifact://${HOST}`
@@ -171,5 +177,42 @@ describe('mayOpenWindow', () => {
     expect(mayOpenWindow(web, `${ORIGIN}/`)).toBe(false)
     contents.focusedFrame = frame(contents.mainFrame, ORIGIN, 2)
     expect(mayOpenWindow(web, 'https://github.com/')).toBe(false)
+  })
+})
+
+describe('forwardedKey', () => {
+  const keyInput = (overrides: Partial<Electron.Input>): Electron.Input => ({
+    type: 'keyDown',
+    key: 'P',
+    code: 'KeyP',
+    isAutoRepeat: false,
+    isComposing: false,
+    shift: false,
+    control: false,
+    alt: false,
+    meta: false,
+    location: 0,
+    modifiers: [],
+    ...overrides,
+  })
+
+  it('在 Windows/Linux 转发 Ctrl+Shift+P 置顶快捷键，macOS 交由原生菜单接管', () => {
+    const winKey = keyInput({ control: true, shift: true })
+    expect(forwardedKey(winKey, 'win32')).toMatchObject({
+      key: 'P',
+      code: 'KeyP',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    expect(forwardedKey(winKey, 'linux')).toMatchObject({
+      key: 'P',
+      code: 'KeyP',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    // 普通 Ctrl+P 不作为置顶快捷键转发，避免抢占子页面打印或编辑器行为。
+    expect(forwardedKey(keyInput({ key: 'p', control: true, shift: false }), 'win32')).toBeNull()
+    // macOS 上 Shift+Cmd+P 由系统菜单直接处理，无需通过 app:shortcut 转发。
+    expect(forwardedKey(keyInput({ meta: true, shift: true }), 'darwin')).toBeNull()
   })
 })

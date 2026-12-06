@@ -457,6 +457,7 @@ const SECTION_FIELDS = {
     codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
     zoom: oneOf(...ZOOM_LEVELS),
+    alwaysOnTop: isBoolean,
     sidebarHover: isBoolean,
     closeSidePanelWithLastTab: isBoolean,
     sidebarOrder: isSidebarOrder,

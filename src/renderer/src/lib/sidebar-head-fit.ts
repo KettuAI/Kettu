@@ -1,7 +1,7 @@
 /** 侧边栏默认宽度（px）。 */
 export const SIDEBAR_WIDTH_DEFAULT = 272
 
-/** 侧边栏最小宽度（px），与 AppShell 默认下限对齐，确保 macOS 顶栏五钮恒驻单行。 */
+/** 侧边栏最小宽度（px），与 AppShell 默认下限对齐，确保 macOS 顶栏单行自适应不折行。 */
 export const SIDEBAR_WIDTH_MIN = 220
 
 /** 侧边栏最大宽度（px）。 */
@@ -10,20 +10,20 @@ export const SIDEBAR_WIDTH_MAX = 400
 /** macOS 交通灯在 100% 缩放下的固有宽度（px），与 theme.css 的 `--traffic-lights` 保持一致。 */
 const TRAFFIC_LIGHTS_BASE_PX = 52
 
-/** 标准单行态除交通灯外所需水平宽度（左缘 20 + 间隔 12 + 开关 28 + 2 + 后退 24 + 前进 24 + 中缝 8 + 右侧操作 58 + 右边距 8）。 */
-const NORMAL_OVERHEAD_PX = 184
+/** 标准单行态除交通灯外所需水平宽度（左缘 20 + 间隔 12 + 开关 28 + 2 + 后退 24 + 前进 24 + 2 + 置顶 24 + 中缝 8 + 右侧操作 58 + 右边距 8）。 */
+const NORMAL_OVERHEAD_PX = 210
 
-/** 紧凑单行态除交通灯外所需水平宽度（左缘 20 + 间隔 8 + 开关 26 + 2 + 后退 22 + 前进 22 + 中缝 4 + 右侧操作 52 + 右边距 6）。 */
-const TIGHT_OVERHEAD_PX = 162
+/** 紧凑单行态除交通灯外所需水平宽度（左缘 20 + 间隔 8 + 开关 26 + 2 + 后退 22 + 前进 22 + 置顶 22 + 中缝 4 + 右侧操作 52 + 右边距 6）。 */
+const TIGHT_OVERHEAD_PX = 184
 
 /** Debug 模式额外图标（宽 24 + 左间距 2）占用的水平宽度（px）。 */
 const DEBUG_MARKER_PX = 26
 
 /**
  * 侧边栏顶栏单行自适应挡位：
- * - `null`：标准单行，五钮保持常规间距与宽度
- * - `'tight'`：紧凑单行，收紧间距与按钮盒宽，五钮仍完整显示在同一行
- * - `'overflow'`：极端场景（如开启 Debug 额外图标或 <90% 极低缩放）防撞保护，隐藏前进钮避免重叠
+ * - `null`：标准单行，六钮保持常规间距与宽度
+ * - `'tight'`：紧凑单行，收紧间距与按钮盒宽，六钮仍完整显示在同一行
+ * - `'overflow'`：窄侧栏、Debug 额外图标或低缩放导致物理超限时防撞保护，隐藏前进钮避免重叠
  */
 export type SidebarHeadFit = 'tight' | 'overflow' | null
 
@@ -48,7 +48,8 @@ export function clampSidebarWidth(saved: unknown): number | undefined {
 
 /**
  * 根据侧边栏宽度、页面缩放与 Debug 状态计算 macOS 顶栏的单行紧凑挡位。
- * 在 90% 及以上缩放的非 Debug 场景下，`>= 220px` 始终只返回 `null` 或 `'tight'`，绝不隐藏按钮、绝不换行。
+ * 在默认 272px 宽度下（含 100%/110% 缩放）六钮保持标准宽松单行，缩窄时先切换紧凑态，
+ * 物理超限时自动切换为 overflow 防撞保护，绝不换行或重叠。
  */
 export function computeSidebarHeadFit({
   width,

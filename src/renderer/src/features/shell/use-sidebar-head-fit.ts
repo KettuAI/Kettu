@@ -15,7 +15,7 @@ function applyFitAttribute(el: HTMLElement | null, fit: SidebarHeadFit): void {
 
 /**
  * 监听 macOS 侧边栏实际宽度，在较窄时同步为 `.ui-as-corner` 与 `.ui-as-side` 设置 `data-side-fit`，
- * 使顶栏五个图标按钮始终保持在同一行且永不折行；侧边栏收起时自动还原标准间距以精确对齐主区顶栏。
+ * 使顶栏图标按钮始终保持在同一行且永不折行；侧边栏收起时自动还原标准间距以精确对齐主区顶栏。
  */
 export function useSidebarHeadFit(frame: RefObject<HTMLDivElement | null>): void {
   const collapsed = useViewStore((s) => s.sidebarCollapsed)

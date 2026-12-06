@@ -427,6 +427,11 @@
       "always": "Always",
       "descriptionOther": "System follows your operating system. Always removes movement everywhere."
     },
+    "alwaysOnTop": {
+      "name": "Always on top",
+      "description": "Keep the Kettu window above other apps. {{shortcut}} toggles it from anywhere.",
+      "keywords": "always on top pin float window topmost sticky overlay"
+    },
     "sidebarHover": {
       "name": "Show the sidebar on hover",
       "description": "With the sidebar collapsed, pointing at its button shows it over the page until the pointer leaves.",
@@ -453,6 +458,7 @@
       "appIcon": "App icon",
       "scale": "Zoom and text",
       "conversation": "Conversation",
+      "window": "Window",
       "sidebar": "Sidebar",
       "motion": "Motion",
       "fonts": "Fonts",
