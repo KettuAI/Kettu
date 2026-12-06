@@ -8,7 +8,10 @@ import type { SessionEvent } from './protocol'
 
 const CWD = '/work/app'
 
-function run(events: [string, unknown, number?][]) {
+function run(
+  events: [string, unknown, number?][],
+  options: { turnStartedAt?: number | null } = {},
+) {
   let thread: ThreadState = threadFromSnapshot({
     session: {
       id: 's',
@@ -21,7 +24,7 @@ function run(events: [string, unknown, number?][]) {
       commands: [],
       usage: null,
       error: null,
-      turnStartedAt: null,
+      turnStartedAt: options.turnStartedAt ?? null,
       turnStartUsed: null,
       createdAt: 0,
       updatedAt: 0,
@@ -95,19 +98,22 @@ const result = (callId: string, text: string, extra: Record<string, unknown> = {
 describe('dsh output speed', () => {
   it('times each whole message from when its request went out', () => {
     const usage = (outputTokens: number) => ({ inputTokens: 1_000, outputTokens })
-    const { thread } = run([
-      ['turn/start', { turn: 1 }, 1_000],
-      [...assistant('a', [{ type: 'text', text: 'Reading.' }], usage(200)), 5_000],
-      [...result('c1', 'ok'), 7_000],
-      [...assistant('b', [{ type: 'text', text: 'Done.' }], usage(600)), 11_000],
-    ])
+    const { thread } = run(
+      [
+        ['turn/start', { turn: 1 }, 1_000],
+        [...assistant('a', [{ type: 'text', text: 'Reading.' }], usage(200)), 5_000],
+        [...result('c1', 'ok'), 7_000],
+        [...assistant('b', [{ type: 'text', text: 'Done.' }], usage(600)), 11_000],
+      ],
+      { turnStartedAt: 1_000 },
+    )
     expect(thread.session.speed).toEqual({
       last: { tokens: 600, ms: 4_000, approx: true, firstTokenMs: null },
       recent: [
         { rate: 50, approx: true },
         { rate: 150, approx: true },
       ],
-      turn: { since: null, tokens: 800, ms: 8_000, requests: 2, approx: 2 },
+      turn: { since: 1_000, tokens: 800, ms: 8_000, requests: 2, approx: 2 },
       session: { tokens: 800, ms: 8_000, requests: 2, approx: 2 },
     })
   })
