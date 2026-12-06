@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
-import { SidebarLeftIcon } from '@hugeicons/core-free-icons'
+import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { ALWAYS_ON_TOP_SHORTCUT, toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BackForward } from '@renderer/features/shell/back-forward'
@@ -8,8 +9,9 @@ import { DebugMarker } from '@renderer/features/shell/debug-mode'
 import { HistoryDialog } from '@renderer/features/shell/history-dialog'
 import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
 import { useNotices } from '@renderer/features/sidebar/notices'
-import { formatShortcut, hasBand } from '@renderer/lib/platform'
+import { formatShortcut, hasBand, isMac, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { toggleSidebar, useViewStore } from '@renderer/stores/view'
 import { useCornered } from './corner'
 import { useNarrowWindow } from './narrow'
@@ -51,16 +53,59 @@ export function TitleBand() {
   return <div className="app-region-drag absolute inset-x-0 top-0 h-(--title-bar)" />
 }
 
+/** Windows/Linux 标题带右侧窗口级操作区，位于 AppShell 之后以确保点击不被拖拽区拦截并精准避让系统按钮。 */
+export function TitleBandActions() {
+  if (!hasBand) return null
+  return (
+    <div className="kettu-band-actions">
+      <WindowPinButton />
+    </div>
+  )
+}
+
+/** 桌面端主窗口置顶一键切换按钮（macOS 位于左上角控件组，Windows/Linux 位于标题带右侧系统按钮旁）。 */
+export function WindowPinButton({ className }: { className?: string }) {
+  const { t } = useTranslation('shell')
+  const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
+  if (isWeb) return null
+  const label = pinned ? t('topBar.unpinWindow') : t('topBar.pinWindow')
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-pin-window=""
+            aria-label={label}
+            aria-pressed={pinned}
+            aria-keyshortcuts={isMac ? 'Meta+Shift+P' : 'Control+Shift+P'}
+            onClick={toggleAlwaysOnTop}
+            className={cn(TITLE_BUTTON, className)}
+          />
+        }
+      >
+        <Icon icon={PinIcon} size={16} />
+      </TooltipTrigger>
+      <TooltipContent side="bottom" className="px-2.25 py-1.5">
+        <span>
+          {label} <span className="opacity-60">{formatShortcut(ALWAYS_ON_TOP_SHORTCUT)}</span>
+        </span>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 /**
  * The sidebar toggle, Back and Forward, in the window's top left corner after the traffic lights,
- * where they stay whether the sidebar shows or not; with them the history dialog, and debug mode's
- * mark in a debug run.
+ * where they stay whether the sidebar shows or not; with them the window pin toggle on macOS,
+ * the history dialog, and debug mode's mark in a debug run.
  */
 export function CornerControls() {
   return (
     <>
       <SidebarToggle />
       <BackForward />
+      {!hasBand && <WindowPinButton />}
       <DebugMarker />
       <HistoryDialog />
     </>

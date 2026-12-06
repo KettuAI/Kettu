@@ -26,6 +26,7 @@ import {
 } from '@renderer/stores/view'
 import { focusedPane, paneOrder } from '@renderer/features/split/layout'
 import { newSession, openProjectDialog } from './actions'
+import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
 import { back, forward, historyKey, toggleHistory } from './history'
@@ -44,6 +45,16 @@ export function pageHandlesMenuKeys(platform: string, client: 'desktop' | 'web')
 /** Whether the page zooms on Mod and +, - or 0: not under macOS's menu, nor in a browser's zoom. */
 export function pageHandlesZoomKeys(platform: string, client: 'desktop' | 'web'): boolean {
   return client === 'desktop' && platform !== 'darwin'
+}
+
+/** 渲染进程是否接管窗口置顶快捷键（仅 Windows/Linux 桌面端；macOS 由原生窗口菜单接管，Web 端无此能力）。 */
+export function pageHandlesAlwaysOnTopKey(platform: string, client: 'desktop' | 'web'): boolean {
+  return client === 'desktop' && platform !== 'darwin'
+}
+
+/** 判断按键事件是否为窗口置顶切换快捷键（需已满足 Mod 且未按 Alt）。 */
+export function isAlwaysOnTopKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey'>): boolean {
+  return event.shiftKey && (event.code === 'KeyP' || event.key.toLowerCase() === 'p')
 }
 
 /**
@@ -114,6 +125,13 @@ export function useKeyboardShortcuts(): void {
       if (!isMod(event) || event.altKey) return
       const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
       if (zoom !== null) return run(event, () => zoomBy(zoom))
+      if (pageHandlesAlwaysOnTopKey(platform, client) && isAlwaysOnTopKey(event)) {
+        if (event.repeat) {
+          event.preventDefault()
+          return
+        }
+        return run(event, toggleAlwaysOnTop)
+      }
       if (inTerminal && !isMac) {
         const lower = event.key.toLowerCase()
         const selection = window.getSelection()?.toString() ?? ''

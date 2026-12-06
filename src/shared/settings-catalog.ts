@@ -903,6 +903,18 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'codeBlockExpand', (file) => file.appearance.codeBlockExpand),
   },
+  'appearance.always-on-top': {
+    section: 'appearance',
+    row: 'always-on-top',
+    group: 'appearance.groups.window',
+    name: 'appearance.alwaysOnTop.name',
+    description: 'appearance.alwaysOnTop.description',
+    params: (platform) => ({ shortcut: platform === 'darwin' ? '⇧⌘P' : 'Ctrl+Shift+P' }),
+    keywords: 'appearance.alwaysOnTop.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'alwaysOnTop', (file) => file.appearance.alwaysOnTop),
+  },
   'appearance.sidebar-hover': {
     section: 'appearance',
     row: 'sidebar-hover',

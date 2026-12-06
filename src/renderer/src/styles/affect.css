@@ -229,6 +229,14 @@
   > [data-history] {
   width: 22px;
 }
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-corner[data-side-fit]
+  .ui-as-corner__tools
+  > [data-pin-window] {
+  width: 22px;
+  margin-left: 0;
+}
 /* 仅在 Debug 额外图标或极低缩放导致物理超限时保护性隐藏前进钮，防止与右侧按钮重叠。 */
 :root[data-client='desktop'][data-platform='darwin']
   .kettu-frame.ui-as-app:not(.kettu-band)
@@ -457,6 +465,20 @@
 .ui-as-corner__tools > [data-history] {
   width: 24px;
 }
+.ui-as-corner__tools > [data-pin-window] {
+  width: 24px;
+  margin-left: 2px;
+}
+/* 窗口置顶激活态采用主题强调色与轻底色，方便用户切往其他应用时余光识别。 */
+:is(.ui-as-corner__tools, .kettu-band-actions) > [data-pin-window][aria-pressed='true'] {
+  background: var(--control-on-tint);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--control-on) 30%, transparent);
+  color: var(--control-on);
+}
+:is(.ui-as-corner__tools, .kettu-band-actions) > [data-pin-window][aria-pressed='true']:hover {
+  background: color-mix(in srgb, var(--control-on) 12%, transparent);
+  color: var(--control-on);
+}
 /* 调试模式标记保留待用户处理状态的狐狸橙，悬停时维持同色。 */
 .ui-as-corner__tools > [data-debug-marker],
 .ui-as-corner__tools > [data-debug-marker]:hover {
@@ -534,6 +556,21 @@
 }
 .kettu-frame.kettu-band > .ui-as-resizer {
   top: calc(var(--title-bar) + var(--frame-gap));
+}
+/* Windows 与 Linux 标题带右侧窗口操作区：位于 AppShell 之后以确保 no-drag 点击优先级，并避让系统三钮。 */
+.kettu-band-actions {
+  position: absolute;
+  top: 0;
+  right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 6px);
+  z-index: 21;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--title-bar);
+  -webkit-app-region: no-drag;
+}
+.kettu-band-actions .ui-as-icon-btn {
+  -webkit-app-region: no-drag;
 }
 /* The account row's Settings button marks what needs you there with a fox dot. */
 .ui-as-user-action {

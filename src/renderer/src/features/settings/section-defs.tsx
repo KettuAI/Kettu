@@ -25,6 +25,7 @@ import { originLabel } from '@shared/browser'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
 import { programHere } from '@renderer/features/agents/harness-problem'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -157,6 +158,7 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   AllowedSiteRow,
   AllowedSitesState,
+  AlwaysOnTop,
   AutoCollapseAfterTurn,
   AutoExpandDepthChoice,
   AutoExpandToolsChoice,
@@ -416,6 +418,7 @@ export function useAppearanceSection(): SectionDef {
     card: () => <FontsCard />,
   })
   const conversation = group('conversation', t('appearance.groups.conversation'))
+  const windowGroup = group('window', t('appearance.groups.window'))
   const sidebar = group('sidebar', t('appearance.groups.sidebar'), {
     card: (rows) => <SidebarCard rows={rows} />,
   })
@@ -431,6 +434,9 @@ export function useAppearanceSection(): SectionDef {
   const zoomDescription = t('appearance.zoom.description', {
     zoomIn: zoomKeys[0],
     zoomOut: zoomKeys[1],
+  })
+  const alwaysOnTopDescription = t('appearance.alwaysOnTop.description', {
+    shortcut: formatShortcut(ALWAYS_ON_TOP_SHORTCUT),
   })
   return {
     id: 'appearance',
@@ -516,6 +522,13 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.code-block-expand',
         group: conversation,
         render: () => <CodeBlockExpand label={t('appearance.codeBlockExpand.name')} />,
+      },
+      {
+        id: 'always-on-top',
+        setting: 'appearance.always-on-top',
+        description: alwaysOnTopDescription,
+        group: windowGroup,
+        render: () => <AlwaysOnTop label={t('appearance.alwaysOnTop.name')} />,
       },
       {
         id: 'sidebar-hover',

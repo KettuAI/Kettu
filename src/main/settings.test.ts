@@ -1836,6 +1836,40 @@ describe('closing the side panel with its last tab', () => {
   })
 })
 
+describe('window always on top', () => {
+  it('defaults to false and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)
+    await save({ version: 1, appearance: { alwaysOnTop: true } })
+    expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(true)
+    await save({ version: 1, appearance: { alwaysOnTop: false } })
+    expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, appearance: { alwaysOnTop: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { alwaysOnTop: true } })
+    expect(patch).toEqual({ appearance: { alwaysOnTop: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.alwaysOnTop).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.alwaysOnTop).toBe(
+      true,
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(true)
+
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { alwaysOnTop: bad } })).toThrow()
+    }
+  })
+})
+
 describe('selectable desktop app icon', () => {
   it('defaults to kettu, accepts all six icons and legacy default alias, and falls back on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.appIcon).toBe('kettu')

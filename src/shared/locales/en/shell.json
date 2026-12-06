@@ -29,6 +29,7 @@
     "openProject": "Open project",
     "settings": "Settings",
     "toggleSidebar": "Toggle sidebar",
+    "toggleAlwaysOnTop": "Toggle always on top",
     "back": "Back",
     "forward": "Forward",
     "history": "Show all history",
@@ -68,7 +69,9 @@
     "back": "Back",
     "forward": "Forward",
     "backTo": "Back to <title/>",
-    "forwardTo": "Forward to <title/>"
+    "forwardTo": "Forward to <title/>",
+    "pinWindow": "Pin window on top",
+    "unpinWindow": "Unpin window"
   },
   "history": {
     "title": "History",
