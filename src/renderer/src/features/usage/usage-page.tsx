@@ -2,7 +2,7 @@
 // figures, the trend beside its breakdown, the year's activity beside the time of day, and a line
 // on what the numbers rest on.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -53,13 +53,14 @@ import { openReport } from '@renderer/stores/report'
 import {
   loadUsagePage,
   setUsageFilters,
+  setUsageUi,
   syncUsage,
   usageDayTurned,
   usagePageShown,
   useUsageStore,
   type UsagePage as PageData,
 } from '@renderer/stores/usage'
-import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import {
   useHostName,
   useNamesHosts,
@@ -137,11 +138,66 @@ function Page() {
       s.filters.project !== null,
   )
   const away = useWindowHostAway() !== null
+  const resetSeq = useViewStore((s) => s.sidebarResetSeq.usage)
+  const scroller = useRef<HTMLDivElement>(null)
+  const pendingRestore = useRef<number | null>(null)
+  const prevResetSeqRef = useRef(resetSeq)
+  const hasPage = page !== null
 
   useEffect(() => {
     usagePageShown(true)
     return () => usagePageShown(false)
   }, [])
+
+  // 从其他会话或页面切回用量页时恢复滚动位置，并对异步撑开高度做短暂补位。
+  useLayoutEffect(() => {
+    const view = scroller.current
+    if (!view || !hasPage) return
+    pendingRestore.current = null
+    if (!returnedTo({ kind: 'usage' })) return
+    const savedTop = useUsageStore.getState().ui.scrollTop
+    if (savedTop <= 0) return
+    view.scrollTo({ top: savedTop })
+    if (view.scrollTop >= savedTop - 2) return
+
+    pendingRestore.current = savedTop
+    const stop = () => {
+      pendingRestore.current = null
+      observer?.disconnect()
+      window.clearTimeout(timer)
+      view.removeEventListener('wheel', stop)
+      view.removeEventListener('pointerdown', stop)
+      view.removeEventListener('touchstart', stop)
+      view.removeEventListener('keydown', stop)
+    }
+    const tryRestore = () => {
+      if (pendingRestore.current === null) return
+      view.scrollTo({ top: savedTop })
+      if (view.scrollTop >= savedTop - 2) stop()
+    }
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(tryRestore) : null
+    if (observer) {
+      observer.observe(view)
+      for (const child of view.children) {
+        if (child instanceof HTMLElement) observer.observe(child)
+      }
+    }
+    view.addEventListener('wheel', stop, { passive: true })
+    view.addEventListener('pointerdown', stop, { passive: true })
+    view.addEventListener('touchstart', stop, { passive: true })
+    view.addEventListener('keydown', stop)
+    const timer = window.setTimeout(stop, 1500)
+    return stop
+  }, [hasPage])
+
+  // 在用量页内再次点击侧边栏「用量」入口时滚回顶部（保留已选指标与时间范围筛选）。
+  useEffect(() => {
+    if (resetSeq === prevResetSeqRef.current) return
+    prevResetSeqRef.current = resetSeq
+    pendingRestore.current = null
+    setUsageUi({ scrollTop: 0 })
+    scroller.current?.scrollTo({ top: 0 })
+  }, [resetSeq])
 
   const empty = !!page && page.summary.first === null && !narrowed
   let body: ReactNode
@@ -197,7 +253,15 @@ function Page() {
     )
   }
   return (
-    <div className="k-u">
+    <div
+      ref={scroller}
+      className="k-u"
+      onScroll={(event) => {
+        const top = event.currentTarget.scrollTop
+        if (pendingRestore.current !== null && top < pendingRestore.current - 2) return
+        setUsageUi({ scrollTop: top })
+      }}
+    >
       <h1 className="sr-only">{t('page.title')}</h1>
       {body}
     </div>
@@ -1017,6 +1081,7 @@ function Body({
   waiting: boolean
 }) {
   const filters = useUsageStore((s) => s.filters)
+  const ui = useUsageStore((s) => s.ui)
   const { summary, starts, range } = page
   const { agent, metric, scope } = filters
   const kind = metricKind(metric, scope)
@@ -1075,6 +1140,8 @@ function Body({
         tokensUsed={facts.tokens > 0}
         today={page.today}
         firstDay={page.firstDay}
+        legend={ui.trendLegend}
+        onLegendChange={(trendLegend) => setUsageUi({ trendLegend })}
       />
       <BreakdownCard
         className="k-u-span-4"
@@ -1084,6 +1151,10 @@ function Body({
         metric={metric}
         scope={scope}
         kind={kind}
+        grouping={ui.breakdownGrouping}
+        onGroupingChange={(breakdownGrouping) => setUsageUi({ breakdownGrouping })}
+        expanded={ui.breakdownExpanded}
+        onExpandedChange={(breakdownExpanded) => setUsageUi({ breakdownExpanded })}
         selectedModel={filters.model}
         selectedProject={filters.project}
         onDrillModel={(model) => setUsageFilters({ model })}

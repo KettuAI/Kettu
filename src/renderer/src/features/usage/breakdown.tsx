@@ -67,6 +67,10 @@ export function BreakdownCard({
   metric,
   scope,
   kind,
+  grouping: controlledGrouping,
+  onGroupingChange,
+  expanded: controlledExpanded,
+  onExpandedChange,
   defaultGrouping = 'model',
   defaultExpanded = false,
   selectedModel = null,
@@ -83,6 +87,10 @@ export function BreakdownCard({
   metric: Metric
   scope: UsageScope
   kind: MetricKind
+  grouping?: Grouping
+  onGroupingChange?: (next: Grouping) => void
+  expanded?: boolean
+  onExpandedChange?: (next: boolean) => void
   defaultGrouping?: Grouping
   defaultExpanded?: boolean
   selectedModel?: string | null
@@ -97,9 +105,20 @@ export function BreakdownCard({
   const color = useAgentColor()
   const groupings: Grouping[] =
     agent === 'all' ? ['model', 'project', 'agent', 'type'] : ['model', 'project', 'type']
-  const [chosen, setGrouping] = useState<Grouping>(defaultGrouping)
+  const [innerGrouping, setInnerGrouping] = useState<Grouping>(defaultGrouping)
+  const chosen = controlledGrouping ?? innerGrouping
   const grouping = groupings.includes(chosen) ? chosen : 'model'
-  const [expanded, setExpanded] = useState(defaultExpanded)
+  const [innerExpanded, setInnerExpanded] = useState(defaultExpanded)
+  const expanded = controlledExpanded ?? innerExpanded
+  const setGrouping = (next: Grouping) => {
+    if (onGroupingChange) onGroupingChange(next)
+    else setInnerGrouping(next)
+  }
+  const setExpanded = (next: boolean | ((was: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(expanded) : next
+    if (onExpandedChange) onExpandedChange(resolved)
+    else setInnerExpanded(resolved)
+  }
   const [hover, setHover] = useState<{ key: string; at: DOMRect | null } | null>(null)
   const counted = kind === 'requests' || kind === 'turns'
   const formatCount = (value: number) => tokens(value, tokenUnit)

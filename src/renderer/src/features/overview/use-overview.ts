@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { create } from 'zustand'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
 import { activeOverviewTree, useSessionsStore } from '@renderer/stores/sessions'
@@ -97,3 +98,31 @@ export function useTaskViews(rows: readonly OverviewRow[]): void {
 }
 
 export type StateFilter = OverviewState | 'all'
+
+/** 概览页运行期 UI 状态（筛选、Inbox 选中/折叠与滚动位置，切去其他会话再切回时保留，非持久化）。 */
+interface OverviewUiStore {
+  filter: StateFilter
+  inboxPicked: string | null
+  inboxUnfolded: Record<string, boolean>
+  scrollTop: number
+  setFilter(filter: StateFilter): void
+  setInboxPicked(picked: string | null): void
+  toggleInboxUnfolded(state: string): void
+  setScrollTop(scrollTop: number): void
+  resetSessionView(): void
+}
+
+export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
+  filter: 'all',
+  inboxPicked: null,
+  inboxUnfolded: {},
+  scrollTop: 0,
+  setFilter: (filter) => set({ filter }),
+  setInboxPicked: (inboxPicked) => set({ inboxPicked }),
+  toggleInboxUnfolded: (state) =>
+    set((s) => ({
+      inboxUnfolded: { ...s.inboxUnfolded, [state]: !s.inboxUnfolded[state] },
+    })),
+  setScrollTop: (scrollTop) => set((s) => (s.scrollTop === scrollTop ? s : { scrollTop })),
+  resetSessionView: () => set({ filter: 'all', scrollTop: 0 }),
+}))
