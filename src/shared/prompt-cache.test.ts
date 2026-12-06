@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentAccount } from './agent-host'
+import { addSpeedSample } from './output-speed'
 import {
   CACHE_DROP_MIN_INPUT_TOKENS,
   addTurnCacheSample,
@@ -505,7 +506,14 @@ describe('addTurnCacheSample and turnCacheHitOf', () => {
     // New turn (`since` changes) resets the accumulator.
     const nextTurn = addTurnCacheSample(
       step2,
-      { at: AT + 20_000, input: 1_000, cacheRead: 39_000, cacheWrite: null, output: 200, ms: 1_000 },
+      {
+        at: AT + 20_000,
+        input: 1_000,
+        cacheRead: 39_000,
+        cacheWrite: null,
+        output: 200,
+        ms: 1_000,
+      },
       AT + 20_000,
     )!
     expect(nextTurn.requests).toBe(1)
@@ -839,5 +847,35 @@ describe('detectCacheDrop', () => {
         cacheTtlMs: 5 * MINUTE,
       })?.reason,
     ).toBe('expired')
+  })
+
+  it('当 turnSince 为 null 时不因 null === null 将无关回合合并进同一 turnCache 或 speed.turn', () => {
+    const firstCache = addTurnCacheSample(
+      null,
+      { at: 1_000, input: 8_000, cacheRead: 2_000, cacheWrite: null, output: 200, ms: 3_000 },
+      null,
+    )
+    expect(firstCache).toMatchObject({ since: null, requests: 1, input: 8_000, cacheRead: 2_000 })
+
+    const secondCache = addTurnCacheSample(
+      firstCache,
+      { at: 20_000, input: 100, cacheRead: 9_900, cacheWrite: null, output: 150, ms: 2_000 },
+      null,
+    )
+    expect(secondCache).toMatchObject({ since: null, requests: 1, input: 100, cacheRead: 9_900 })
+
+    const firstSpeed = addSpeedSample(
+      null,
+      { tokens: 200, ms: 3_000, approx: false, firstTokenMs: 500 },
+      null,
+    )
+    expect(firstSpeed?.turn).toMatchObject({ since: null, requests: 1, tokens: 200 })
+
+    const secondSpeed = addSpeedSample(
+      firstSpeed,
+      { tokens: 150, ms: 2_000, approx: false, firstTokenMs: 400 },
+      null,
+    )
+    expect(secondSpeed?.turn).toMatchObject({ since: null, requests: 1, tokens: 150 })
   })
 })

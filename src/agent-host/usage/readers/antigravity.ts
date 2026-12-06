@@ -7,6 +7,7 @@ import { existsSync, realpathSync, type Dirent } from 'node:fs'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import type { AgentId } from '@shared/thread'
 import {
   decodeAgyGenMetadata,
   decodeAgyStepMetadata,
@@ -52,6 +53,7 @@ const TOKEN_NEEDLE = '_tokens"'
 
 interface PendingDb {
   kind: 'db'
+  agentId: AgentId
   file: string
   sessionId: string
   stat: SqliteWalStat
@@ -60,10 +62,21 @@ interface PendingDb {
 
 interface PendingTranscript {
   kind: 'transcript'
+  agentId: AgentId
   file: string
   sessionId: string
   bytes: number
   cursor: FileCursor | null
+}
+
+interface GeminiBaseEntry {
+  agentId: AgentId
+  base: string
+}
+
+interface ProductRoot {
+  agentId: AgentId
+  root: string
 }
 
 type PendingItem = PendingDb | PendingTranscript
@@ -78,21 +91,33 @@ function geminiBaseDir(env: ScanContext['env'], home: string, platform: Platform
   return pathModule(platform).join(home, '.gemini')
 }
 
-function extraGeminiBaseDirs(env: ScanContext['env'], platform: Platform): string[] {
+function extraGeminiBaseDirs(env: ScanContext['env'], platform: Platform): GeminiBaseEntry[] {
   const raw = env[AGY_EXTRA_HOMES_ENV]
   if (!raw) return []
   try {
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
     const p = pathModule(platform)
-    const dirs: string[] = []
+    const entries: GeminiBaseEntry[] = []
     for (const item of parsed) {
-      if (typeof item !== 'string') continue
-      const trimmed = item.trim()
-      if (!trimmed) continue
-      dirs.push(p.join(trimmed, '.gemini'))
+      // 兼容旧版纯路径字符串数组与新版 { agentId, home } 映射对象。
+      if (typeof item === 'string') {
+        const trimmed = item.trim()
+        if (!trimmed) continue
+        entries.push({ agentId: AGENT_ID, base: p.join(trimmed, '.gemini') })
+        continue
+      }
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const record = item as { agentId?: unknown; home?: unknown }
+      const homeDir = typeof record.home === 'string' ? record.home.trim() : ''
+      if (!homeDir) continue
+      const agentId =
+        typeof record.agentId === 'string' && record.agentId.trim().length > 0
+          ? (record.agentId.trim() as AgentId)
+          : AGENT_ID
+      entries.push({ agentId, base: p.join(homeDir, '.gemini') })
     }
-    return dirs
+    return entries
   } catch {
     return []
   }
@@ -102,23 +127,30 @@ function dedupeKey(dir: string, platform: Platform): string {
   return platform === 'win32' ? dir.toLowerCase() : dir
 }
 
-function productRootsSync(env: ScanContext['env'], home: string, platform: Platform): string[] {
+function productRootsSync(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+): ProductRoot[] {
   const p = pathModule(platform)
-  const bases = [geminiBaseDir(env, home, platform), ...extraGeminiBaseDirs(env, platform)]
+  const bases: GeminiBaseEntry[] = [
+    { agentId: AGENT_ID, base: geminiBaseDir(env, home, platform) },
+    ...extraGeminiBaseDirs(env, platform),
+  ]
   const seen = new Set<string>()
-  const roots: string[] = []
-  for (const base of bases) {
+  const roots: ProductRoot[] = []
+  for (const entry of bases) {
     let canonical: string
     try {
-      canonical = realpathSync(base)
+      canonical = realpathSync(entry.base)
     } catch {
-      canonical = p.resolve(base)
+      canonical = p.resolve(entry.base)
     }
     const key = dedupeKey(canonical, platform)
     if (seen.has(key)) continue
     seen.add(key)
     for (const dir of AGY_APP_DATA_DIRS) {
-      roots.push(p.join(base, dir))
+      roots.push({ agentId: entry.agentId, root: p.join(entry.base, dir) })
     }
   }
   return roots
@@ -128,18 +160,21 @@ async function productRoots(
   env: ScanContext['env'],
   home: string,
   platform: Platform,
-): Promise<string[]> {
+): Promise<ProductRoot[]> {
   const p = pathModule(platform)
-  const bases = [geminiBaseDir(env, home, platform), ...extraGeminiBaseDirs(env, platform)]
+  const bases: GeminiBaseEntry[] = [
+    { agentId: AGENT_ID, base: geminiBaseDir(env, home, platform) },
+    ...extraGeminiBaseDirs(env, platform),
+  ]
   const seen = new Set<string>()
-  const roots: string[] = []
-  for (const base of bases) {
-    const canonical = await realpath(base).catch(() => p.resolve(base))
+  const roots: ProductRoot[] = []
+  for (const entry of bases) {
+    const canonical = await realpath(entry.base).catch(() => p.resolve(entry.base))
     const key = dedupeKey(canonical, platform)
     if (seen.has(key)) continue
     seen.add(key)
     for (const dir of AGY_APP_DATA_DIRS) {
-      roots.push(p.join(base, dir))
+      roots.push({ agentId: entry.agentId, root: p.join(entry.base, dir) })
     }
   }
   return roots
@@ -435,6 +470,7 @@ interface ConversationDbReadResult {
  */
 async function readConversationDb(
   file: string,
+  agentId: AgentId,
   sessionId: string,
   project: string | null,
   fallbackAt: number,
@@ -620,6 +656,7 @@ async function readConversationDb(
 
               const built = toUsageRowsWithStats(
                 extracted,
+                agentId,
                 normCid,
                 project,
                 prevState.lastResolvedModel,
@@ -719,7 +756,7 @@ async function readConversationDb(
         })
       }
 
-      const built = toUsageRowsWithStats(extracted, normCid, project, null)
+      const built = toUsageRowsWithStats(extracted, agentId, normCid, project, null)
       const nextState: ConversationCursorState = {
         v: 1,
         lastStepIdx: fullStepMaxIdx,
@@ -744,6 +781,7 @@ function isResolvedUsageModel(model: string | null): model is string {
 
 function toUsageRowsWithStats(
   steps: readonly ExtractedStep[],
+  agentId: AgentId,
   normCid: string,
   project: string | null,
   seedPrevModel: string | null,
@@ -794,7 +832,7 @@ function toUsageRowsWithStats(
   const rows = steps.map((step, i): UsageRow => ({
     key: `antigravity:${normCid}:${step.stepIndex}`,
     source: 'log',
-    agentId: AGENT_ID,
+    agentId,
     sessionId: normCid,
     project,
     model: models[i] ?? '',
@@ -813,10 +851,11 @@ function toUsageRowsWithStats(
 
 function toUsageRows(
   steps: readonly ExtractedStep[],
+  agentId: AgentId,
   normCid: string,
   project: string | null,
 ): UsageRow[] {
-  return toUsageRowsWithStats(steps, normCid, project, null).rows
+  return toUsageRowsWithStats(steps, agentId, normCid, project, null).rows
 }
 
 function nonNegInt(value: unknown): number {
@@ -881,10 +920,10 @@ async function readTranscriptFallback(
   )
 
   return {
-    rows: toUsageRows(extracted, item.sessionId.toLowerCase(), project),
+    rows: toUsageRows(extracted, item.agentId, item.sessionId.toLowerCase(), project),
     cursor: {
       id: item.file,
-      agentId: AGENT_ID,
+      agentId: item.agentId,
       size: log.size,
       mtimeNs: log.mtimeNs,
       offset,
@@ -901,7 +940,7 @@ export const antigravityReader: LogReader = {
     const p = pathModule(process.platform)
     const roots = productRootsSync(env, home, process.platform)
     const existing = roots
-      .map((root) => p.join(root, 'conversations'))
+      .map((entry) => p.join(entry.root, 'conversations'))
       .filter((dir) => existsSync(dir))
     if (existing.length > 0) return existing
     const base = geminiBaseDir(env, home, process.platform)
@@ -918,7 +957,7 @@ export const antigravityReader: LogReader = {
     const readyDbSessions = new Set<string>()
 
     // 1. 收集各产品目录下已就绪的 conversations/*.db 文件。
-    for (const root of roots) {
+    for (const { agentId, root } of roots) {
       const convDir = path.join(root, 'conversations')
       const entries = await safeReaddir(convDir, context.log)
       if (entries !== null) foundAnyRoot = true
@@ -936,13 +975,15 @@ export const antigravityReader: LogReader = {
         const info = await statSqliteWithWal(file)
         if (!info) continue
         const cursor = context.cursor(file)
-        if (unchanged(cursor, info.size, info.mtimeNs)) continue
-        pending.push({ kind: 'db', file, sessionId, stat: info, cursor })
+        // 若目录归属的 agentId 发生变化，忽略旧游标以重新归属历史行。
+        const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
+        if (unchanged(effectiveCursor, info.size, info.mtimeNs)) continue
+        pending.push({ kind: 'db', agentId, file, sessionId, stat: info, cursor: effectiveCursor })
       }
     }
 
     // 2. 对没有可用 `.db` 的会话，检查 brain/<id>/.system_generated/logs/transcript.jsonl 回退源。
-    for (const root of roots) {
+    for (const { agentId, root } of roots) {
       const brainDir = path.join(root, 'brain')
       const entries = await safeReaddir(brainDir, context.log)
       if (entries !== null) foundAnyRoot = true
@@ -971,9 +1012,18 @@ export const antigravityReader: LogReader = {
         const size = Number(info.size)
         if (size <= 0 || size > MAX_TRANSCRIPT_BYTES) continue
         const cursor = context.cursor(file)
-        if (unchanged(cursor, size, info.mtimeNs)) continue
-        const bytes = cursor && cursor.offset <= size ? size - cursor.offset : size
-        pending.push({ kind: 'transcript', file, sessionId, bytes, cursor })
+        const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
+        if (unchanged(effectiveCursor, size, info.mtimeNs)) continue
+        const bytes =
+          effectiveCursor && effectiveCursor.offset <= size ? size - effectiveCursor.offset : size
+        pending.push({
+          kind: 'transcript',
+          agentId,
+          file,
+          sessionId,
+          bytes,
+          cursor: effectiveCursor,
+        })
       }
     }
 
@@ -986,7 +1036,11 @@ export const antigravityReader: LogReader = {
     context.plan(pending.length, totalBytes)
     if (pending.length === 0) return true
 
-    const workspaces = await readWorkspaceMap(roots, context.platform, context.log)
+    const workspaces = await readWorkspaceMap(
+      roots.map((entry) => entry.root),
+      context.platform,
+      context.log,
+    )
 
     for (const item of pending) {
       if (context.signal.aborted) break
@@ -997,6 +1051,7 @@ export const antigravityReader: LogReader = {
           const fallbackAt = Number(item.stat.mtimeNs / 1_000_000n)
           const read = await readConversationDb(
             item.file,
+            item.agentId,
             item.sessionId,
             project,
             fallbackAt,
@@ -1005,7 +1060,7 @@ export const antigravityReader: LogReader = {
           if (read !== null) {
             context.commit(read.rows, {
               id: item.file,
-              agentId: AGENT_ID,
+              agentId: item.agentId,
               size: item.stat.size,
               mtimeNs: item.stat.mtimeNs,
               offset: item.stat.size,
