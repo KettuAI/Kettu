@@ -3,10 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Alert02Icon, File01Icon, Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type {
-  ExternalSkillConflictStrategy,
-  LocalSkillPreview,
-} from '@shared/marketplace'
+import type { ExternalSkillConflictStrategy, LocalSkillPreview } from '@shared/marketplace'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -147,11 +144,12 @@ function LocalSkillPreviewBody({
               </span>
               <div className="k-v2-preview-files">
                 {preview.files.map((file) => (
-                  <div key={file.path}>
-                    <code className="k-mkt-mono">
-                      <Icon icon={File01Icon} size={12} /> {file.path}
-                    </code>
-                    <span>{bytes(file.size)}</span>
+                  <div key={file.path} className="k-v2-preview-files__row">
+                    <span className="k-v2-skill-tree__file" title={file.path}>
+                      <Icon icon={File01Icon} size={12} />
+                      <code className="k-mkt-mono">{file.path}</code>
+                    </span>
+                    <span className="k-v2-skill-tree__size">{bytes(file.size)}</span>
                   </div>
                 ))}
               </div>
@@ -203,13 +201,7 @@ function LocalSkillPreviewBody({
             </SetButton>
           </>
         ) : (
-          <SetButton
-            size="md"
-            variant="primary"
-            type="submit"
-            loading={busy}
-            disabled={!preview}
-          >
+          <SetButton size="md" variant="primary" type="submit" loading={busy} disabled={!preview}>
             {t('install.submit')}
           </SetButton>
         )}
@@ -283,7 +275,9 @@ export function SkillConflictDialog({
               </div>
             </SettingsDialogBody>
             <SettingsDialogFooter>
-              <DialogClose render={<SetButton size="md" variant="ghost" disabled={busy !== null} />}>
+              <DialogClose
+                render={<SetButton size="md" variant="ghost" disabled={busy !== null} />}
+              >
                 {t('common:actions.cancel')}
               </DialogClose>
               <SetButton

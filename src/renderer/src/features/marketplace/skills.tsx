@@ -196,13 +196,7 @@ function stripFrontmatter(md: string): string {
 }
 
 /** 技能 SKILL.md 预览与文件树区（支持已安装、内置与本地缓存目录技能）。 */
-function SkillFilesPreview({
-  id,
-  kind,
-}: {
-  id: string
-  kind: 'installed' | 'builtin'
-}) {
+function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'builtin' }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const requestKey = `${scope.hostId ?? ''}|${kind}|${id}`
@@ -226,7 +220,7 @@ function SkillFilesPreview({
   const settled = state?.key === requestKey
   if (!settled) {
     return (
-      <section>
+      <section className="k-v2-skill-section">
         <h3>{t('skills.files.heading')}</h3>
         <p className="k-pub-checking" role="status">
           <TurnDots phase="working" />
@@ -238,26 +232,30 @@ function SkillFilesPreview({
   const data = state.data
   if (!data) return null
   const body = stripFrontmatter(data.skillMd).trim() || data.skillMd
+  const hasFiles = data.files.length > 0
   return (
-    <section>
+    <section className="k-v2-skill-section">
       <h3>{t('skills.files.heading')}</h3>
-      <div className="k-v2-skill-viewer">
+      <div className="k-v2-skill-viewer" data-single={!hasFiles ? '' : undefined}>
         <div className="k-v2-skill-md">
-          <Markdown markdown={body} />
+          <Markdown markdown={body} className="markdown-compact" hardBreaks={false} />
         </div>
-        <div className="k-v2-skill-tree">
-          <h4>{t('skills.files.treeTitle', { count: data.files.length })}</h4>
-          <ul>
-            {data.files.map((file) => (
-              <li key={file.path}>
-                <code className="k-mkt-mono" title={file.path}>
-                  <Icon icon={File01Icon} size={11} /> {file.path}
-                </code>
-                <span>{bytes(file.size)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+        {hasFiles && (
+          <aside className="k-v2-skill-tree">
+            <h4>{t('skills.files.treeTitle', { count: data.files.length })}</h4>
+            <ul>
+              {data.files.map((file) => (
+                <li key={file.path}>
+                  <span className="k-v2-skill-tree__file" title={file.path}>
+                    <Icon icon={File01Icon} size={13} />
+                    <code className="k-mkt-mono">{file.path}</code>
+                  </span>
+                  <span className="k-v2-skill-tree__size">{bytes(file.size)}</span>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
       </div>
     </section>
   )
@@ -325,12 +323,13 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
         </span>
       </div>
 
-      <div className="k-mkt-body">
+      <div className="k-mkt-body" data-single="">
         <div className="k-mkt-body__main">
           <p className="k-mkt-section-note">{t('skills.builtinNote')}</p>
-          <SkillFilesPreview id={name} kind="builtin" />
         </div>
       </div>
+
+      <SkillFilesPreview id={name} kind="builtin" />
     </ListingFrame>
   )
 }
@@ -424,11 +423,7 @@ function ManagedSkillListing({
         </span>
         <span className="k-mkt-head__act">
           {kept && updateInfo?.hasUpdate && (
-            <Button
-              size="md"
-              loading={busy}
-              onClick={() => void updateManagedSkill(scope, kept)}
-            >
+            <Button size="md" loading={busy} onClick={() => void updateManagedSkill(scope, kept)}>
               {t('skills.updateNow')}
             </Button>
           )}
@@ -493,7 +488,6 @@ function ManagedSkillListing({
               </div>
             </section>
           )}
-          <SkillFilesPreview id={id} kind="installed" />
         </div>
         <aside className="k-mkt-side">
           <dl>
@@ -544,6 +538,8 @@ function ManagedSkillListing({
           </dl>
         </aside>
       </div>
+
+      <SkillFilesPreview id={id} kind="installed" />
 
       {related.length > 0 && (
         <section className="ui-as-int-section">
