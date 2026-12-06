@@ -335,6 +335,9 @@
   width: 16px;
   height: 16px;
 }
+.k-arts__group-head .kettu-project-folder {
+  flex: none;
+}
 .k-arts__group-name {
   min-width: 0;
   overflow: hidden;

@@ -11,6 +11,7 @@ import { cn } from '@renderer/lib/utils'
 import { useGitStore } from '@renderer/stores/git'
 import {
   compactDisplayPath,
+  isProjectRepository,
   mergeRepositoryItems,
   selectHoverCardRepositories,
   statusChangedCount,
@@ -129,7 +130,12 @@ export function ProjectReposCard({
     <div data-project-repos-card={project.path} className="flex flex-col">
       <div className="mb-1 border-b border-subtle px-2 pt-1.5 pb-2">
         <div className="flex items-center gap-1.75 text-row font-semibold text-primary">
-          <ProjectMark icon={project.icon} open={open} />
+          <ProjectMark
+            icon={project.icon}
+            open={open}
+            repo={isProjectRepository(project)}
+            folderSize={18}
+          />
           <span className="min-w-0 truncate">{project.name}</span>
         </div>
         <div

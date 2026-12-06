@@ -549,11 +549,15 @@
   background: var(--attention-dot);
   box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
-/* Project folders: the composer's blue folder at the menu's icon size. */
+/* 侧边栏项目双蓝文件夹：18px 视觉体量与菜单图标均衡，左右 -1px 保持文字与 30px 缩进线严格齐平。 */
 .ui-as-chat-folder > .ui-as-tray-link__folder {
   flex: none;
   width: 16px;
   height: 16px;
+}
+.ui-as-chat-folder > .kettu-project-folder {
+  flex: none;
+  margin-inline: -1px;
 }
 /* Icons and logos stand on their own, with no tile, ring or shadow around them, in a box only as
    big as the mark, so they line up with the text above them. */
@@ -1692,6 +1696,10 @@ li[data-row-exit='dust'] > * {
 .kettu-search .ui-cmc__logo .ui-as-tray-link__folder {
   width: 16px;
   height: 16px;
+}
+.kettu-search .ui-cmc__logo .kettu-project-folder {
+  width: 18px;
+  height: 18px;
 }
 /* A row with a second line, the passage a match was found in, grows to hold it. */
 .kettu-search .ui-cmc__item[data-detail] {

@@ -11,7 +11,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project, ProjectIcon } from '@shared/agent-host'
-import { FolderClosedMark } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -25,6 +24,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@renderer/componen
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -32,6 +32,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
 import {
   compactDisplayPath,
+  isProjectRepository,
   needsRepositorySummaries,
   normalizeRepoPathKey,
 } from '@renderer/stores/project-repos'
@@ -325,6 +326,7 @@ function EditProjectForm({
             <InputGroupAddon className="self-stretch cursor-default p-0 has-[>button]:ml-0">
               <ProjectIconPicker
                 value={icon}
+                repo={isProjectRepository(project)}
                 disabled={saving}
                 onChange={(next) => {
                   setIcon(next)
@@ -393,7 +395,7 @@ function EditProjectForm({
                 data-source-folder={project.path}
               >
                 <span className="shrink-0 text-secondary">
-                  <FolderClosedMark />
+                  <ProjectFolderMark repo={Boolean(primaryMeta?.git)} size={18} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">

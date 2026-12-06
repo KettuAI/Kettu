@@ -17,19 +17,15 @@ import {
   ArrowUp02Icon,
   Cancel01Icon,
   FolderAddIcon,
-  GitBranchIcon,
   HardDriveIcon,
   InformationCircleIcon,
   ReloadIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { normalizeFolderName, validateFolderName } from '@shared/folder-name'
 import type { Platform } from '@shared/platform'
 import type { PathCompletion } from '@shared/remote/host-admin'
-import { FolderClosedMark } from '@renderer/components/affect/app-shell'
-import { FolderMark } from '@renderer/components/affect/assistant-home'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -57,6 +53,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
+import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import { onHost } from '@renderer/lib/host-paths'
@@ -536,7 +533,7 @@ function Browser({
           <Empty className="h-full border-0 p-6">
             <EmptyHeader>
               <EmptyMedia className="size-14 [&_svg]:size-full!">
-                <FolderMark />
+                <ProjectFolderMark size={56} />
               </EmptyMedia>
               <EmptyTitle className="text-control">{t('newSession.hostFolders.empty')}</EmptyTitle>
               <EmptyDescription>{t('newSession.hostFolders.emptyHint')}</EmptyDescription>
@@ -548,7 +545,7 @@ function Browser({
               <div className="mb-1 rounded-lg bg-raised px-2.5 py-1.5 shadow-raised">
                 <div className="flex items-center gap-2">
                   <span className="size-6.5 shrink-0 [&_svg]:size-full!">
-                    <FolderClosedMark />
+                    <ProjectFolderMark size={26} />
                   </span>
                   <input
                     ref={newFolderInput}
@@ -662,6 +659,9 @@ function Browser({
             platform={platform}
             dim={atDrives || !path}
             place={atDrives}
+            repo={Boolean(
+              !atDrives && selected && folders.find((item) => item.path === selected)?.repo,
+            )}
           />
         )}
         <div className="flex shrink-0 gap-1.5">
@@ -695,11 +695,13 @@ function Target({
   platform,
   dim,
   place = false,
+  repo = false,
 }: {
   path: string
   platform: Platform
   dim: boolean
   place?: boolean
+  repo?: boolean
 }) {
   const { t } = useTranslation('session')
   const sep = separator(platform)
@@ -718,7 +720,7 @@ function Target({
         )}
       >
         <span className="size-4.5 shrink-0 [&_svg]:size-full!">
-          <FolderClosedMark />
+          <ProjectFolderMark size={18} repo={repo} />
         </span>
         <span className="min-w-0 truncate text-left [direction:rtl]">
           <bdo dir="ltr">
@@ -765,21 +767,14 @@ function FolderRow({
           drive ? 'grid place-items-center text-secondary' : '[&_svg]:size-full!',
         )}
       >
-        {drive ? <Glyph icon={HardDriveIcon} size={20} /> : <FolderClosedMark />}
-        {entry.repo && (
-          <span
-            role="img"
-            aria-label={t('newSession.hostFolders.repo')}
-            className="absolute top-[62%] left-1/2 -translate-x-1/2 -translate-y-1/2 text-(--on-fill)"
-          >
-            <HugeiconsIcon
-              icon={GitBranchIcon}
-              size={12}
-              strokeWidth={2}
-              color="currentColor"
-              aria-hidden
-            />
-          </span>
+        {drive ? (
+          <Glyph icon={HardDriveIcon} size={20} />
+        ) : (
+          <ProjectFolderMark
+            size={26}
+            repo={entry.repo}
+            label={entry.repo ? t('newSession.hostFolders.repo') : undefined}
+          />
         )}
       </span>
       <span className="min-w-0 flex-1 truncate">{entry.name}</span>

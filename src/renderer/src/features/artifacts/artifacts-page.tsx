@@ -81,6 +81,7 @@ import {
   type ImportFailure,
 } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import { localSharing } from '@renderer/stores/sharing'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openArtifact, setArtifactsView, useViewStore } from '@renderer/stores/view'
@@ -1176,7 +1177,7 @@ function GroupView({
   let label: string
   let where: string | null = null
   if (of.kind === 'project') {
-    mark = <ProjectMark icon={of.icon} />
+    mark = <ProjectMark icon={of.icon} repo={isProjectRepository(of)} folderSize={18} />
     label = of.name
   } else if (of.kind === 'no-project') {
     mark = <Icon icon={NO_PROJECT_ICON} size={16} />
@@ -1529,7 +1530,11 @@ function ImportMenu({
                       key={project.path}
                       onClick={() => void importArtifact(project.path, kind)}
                     >
-                      <ProjectMark icon={project.icon} />
+                      <ProjectMark
+                        icon={project.icon}
+                        repo={isProjectRepository(project)}
+                        folderSize={17}
+                      />
                       <span className="truncate">{project.name}</span>
                     </DropdownMenuItem>
                   ))}
