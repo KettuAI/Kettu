@@ -1,12 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -1653,31 +1645,32 @@ export function BotEmptyComposer({
               !botModeAllowedByCeiling(start.agentId, choice, chatCeiling),
           }
         : {}),
-      foot: chatOutside ? (
-        <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
-          {t('chats.modeNoteGroup', { level: t(`grants.levels.${chatCeiling}`) })}{' '}
-          <button
-            type="button"
-            className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
-            onClick={() => openBotManage(bot.id, 'triggers')}
-          >
-            {t('chats.modeNoteGroupLink')}
-          </button>
-          {t('chats.modeNoteEnd')}
-        </span>
-      ) : (
-        <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
-          {t('chats.modeNote')}{' '}
-          <button
-            type="button"
-            className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
-            onClick={() => openBotManage(bot.id, 'access')}
-          >
-            {t('chats.modeNoteLink')}
-          </button>
-          {t('chats.modeNoteEnd')}
-        </span>
-      ),
+      foot:
+        chatOutside && chatCeiling !== 'full' ? (
+          <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
+            {t('chats.modeNoteGroup', { level: t(`grants.levels.${chatCeiling}`) })}{' '}
+            <button
+              type="button"
+              className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
+              onClick={() => openBotManage(bot.id, 'triggers')}
+            >
+              {t('chats.modeNoteGroupLink')}
+            </button>
+            {t('chats.modeNoteEnd')}
+          </span>
+        ) : (
+          <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
+            {t('chats.modeNote')}{' '}
+            <button
+              type="button"
+              className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
+              onClick={() => openBotManage(bot.id, 'access')}
+            >
+              {t('chats.modeNoteLink')}
+            </button>
+            {t('chats.modeNoteEnd')}
+          </span>
+        ),
     },
   )
 

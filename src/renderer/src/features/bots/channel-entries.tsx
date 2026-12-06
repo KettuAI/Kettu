@@ -91,7 +91,7 @@ import {
   usesChannel,
 } from './channel-view'
 
-const LEVELS = ['read', 'write', 'commands'] as const satisfies readonly BotGrantLevel[]
+const LEVELS = ['read', 'write', 'commands', 'full'] as const satisfies readonly BotGrantLevel[]
 type Level = (typeof LEVELS)[number]
 type T = TFunction<'bots'>
 

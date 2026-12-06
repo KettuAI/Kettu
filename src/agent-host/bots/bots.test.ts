@@ -3684,12 +3684,16 @@ describe('BotManager & BotTools', () => {
     const withCommands = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'commands' })
     expect(withCommands.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'commands' })
 
+    // 允许用户将渠道级别上限放开至 full，并拒绝非法值。
+    const withFull = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'full' })
+    expect(withFull.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+
     await expect(
-      manager.bindChannel(bot.id, channelKey, { maxLevel: 'full' as never }),
+      manager.bindChannel(bot.id, channelKey, { maxLevel: 'bogus' as never }),
     ).rejects.toThrow(/maxLevel/)
     expect((await manager.get(bot.id)).channels?.[channelKey]).toEqual({
       enabled: true,
-      maxLevel: 'commands',
+      maxLevel: 'full',
     })
 
     const reloaded = new BotManager({
@@ -3705,10 +3709,28 @@ describe('BotManager & BotTools', () => {
     })
     expect((await reloaded.get(bot.id)).channels?.[channelKey]).toEqual({
       enabled: true,
-      maxLevel: 'commands',
+      maxLevel: 'full',
     })
     await reloaded.dispose()
 
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Channel full task',
+      prompt: 'Run tests',
+      agentId: 'codex',
+      source: {
+        kind: 'channel',
+        sessionId: 'chan-thread-2',
+        channelKey,
+        channelTitle: 'Telegram',
+      },
+    })
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]?.level).toBe('full')
+
+    // 调回 commands 时派发上限同步收窄为 commands。
+    await manager.bindChannel(bot.id, channelKey, { maxLevel: 'commands' })
     await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
@@ -3718,7 +3740,7 @@ describe('BotManager & BotTools', () => {
       agentId: 'codex',
       source: {
         kind: 'channel',
-        sessionId: 'chan-thread-2',
+        sessionId: 'chan-thread-3',
         channelKey,
         channelTitle: 'Telegram',
       },

@@ -1050,8 +1050,8 @@ function webhookFields(input: Partial<BotWebhookInput>, current: BotWebhook | nu
     )
   }
   const maxLevel = input.maxLevel ?? current?.maxLevel ?? 'read'
-  if (maxLevel !== 'read' && maxLevel !== 'write' && maxLevel !== 'commands') {
-    throw invalidParams('A webhook goes at most to read-write + commands.')
+  if (!isBotGrantLevel(maxLevel)) {
+    throw invalidParams('Webhook maxLevel must be read, write, commands or full.')
   }
   let callbackUrl = current?.callbackUrl ?? null
   if (input.callbackUrl !== undefined) {
@@ -4195,13 +4195,8 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    if (
-      patch.maxLevel !== undefined &&
-      patch.maxLevel !== 'read' &&
-      patch.maxLevel !== 'write' &&
-      patch.maxLevel !== 'commands'
-    ) {
-      throw invalidParams('maxLevel must be read, write or commands')
+    if (patch.maxLevel !== undefined && !isBotGrantLevel(patch.maxLevel)) {
+      throw invalidParams('maxLevel must be read, write, commands or full')
     }
     if (patch.start?.agentId) {
       assertBotAgentUsable(patch.start.agentId, this.deps.agents(), this.deps.settings())
@@ -4212,12 +4207,17 @@ export class BotManager {
     return this.emitBotChanged(next)
   }
 
-  /** Puts the open group chats of an entry back under its ceiling after it changed. */
+  /** 渠道上限变更后，同步调整已打开的外部渠道对话权限级别。 */
   private async recapChannelChats(bot: Bot, channelKey: string): Promise<void> {
     for (const chat of botChats(bot)) {
       if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) continue
       if (chat.channel?.channelKey !== channelKey) continue
-      await this.deps.sessions.setBotChatLevel?.(chat.sessionId, botChatLevel(bot, chat))
+      try {
+        await this.deps.sessions.setBotChatLevel?.(chat.sessionId, botChatLevel(bot, chat))
+      } catch (error) {
+        // 渠道配置已落盘；若对话正处于运行或等待审批中导致无法立刻切换模式（例如 Antigravity 进出完全访问），跳过阻塞。
+        if (!(error instanceof HostError && error.code === 'busy')) throw error
+      }
       this.deps.sessions.markBotContextDirty?.(chat.sessionId)
     }
   }
@@ -6843,11 +6843,11 @@ export class BotManager {
         `Plan usage reached 90% or more on ${high}. Pause unattended dispatches until it resets.`,
       )
     }
-    const level = minGrantLevel(
-      BOT_WORKSPACE_LEVEL,
-      entryCeiling(this.entryOf(bot, params.source, fromMainChat)),
-      params.level,
-    )
+    const entry = this.entryOf(bot, params.source, fromMainChat)
+    const ceiling = entryCeiling(entry)
+    // 外部渠道或 Webhook 在 Bot 工作区运行时，若用户显式设置了 full，则按用户上限放行，不再被工作区默认级别截断。
+    const baseLevel = entry.kind === 'external' ? ceiling : BOT_WORKSPACE_LEVEL
+    const level = minGrantLevel(baseLevel, ceiling, params.level)
     const effort = this.effortFor(bot, agentId, params.effort)
     if (before || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
     const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null

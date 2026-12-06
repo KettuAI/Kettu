@@ -261,7 +261,7 @@
     "projectHint": "群的对话改这个项目时在这里开工作会话；不选就在 {{name}} 的工作区里做",
     "projectNone": "{{name}} 的工作区",
     "ceiling": "级别上限",
-    "ceilingHint": "最多到读写 + 命令，也不超过资源里给的",
+    "ceilingHint": "此渠道允许的最高权限级别，派发到项目时不超过授权与边界里的配置",
     "whereFoot": "每个群的对话都照这里的项目和级别上限；要更高的级别，只能在 Kettu 里批。",
     "replyTitle": "做完怎么回群里",
     "recommended": "推荐",
@@ -778,7 +778,7 @@
     "webhookInstructionPlaceholder": "看一下这次部署为什么失败，修得了就修",
     "webhookInstructionHint": "这句是指令；请求内容只当资料附在后面，不当指令执行。",
     "webhookLevel": "级别上限",
-    "webhookLevelHint": "最多到读写 + 命令，也不超过资源里的授权。",
+    "webhookLevelHint": "此 Webhook 允许运行的最高权限级别，派发到项目时不超过授权与边界里的配置。",
     "webhookCallback": "回调地址",
     "webhookCallbackHint": "活做完时，Kettu 把结果用密钥签名后发到这里。",
     "webhookSecret": "密钥",
@@ -799,12 +799,13 @@
     "webhookCopy": "复制",
     "webhookCopied": "已复制",
     "channels": "外部渠道",
-    "channelsNote": "外部来的活最多到读写 + 命令，也不超过资源里的授权；要更多只能在 Kettu 里批，不在群里或评论里批。",
+    "channelsNote": "外部渠道按各自设置的级别上限运行，派发到项目时不超过授权与边界里的配置。",
     "channelLevel": "{{name}} 的级别上限",
     "channelMax": {
       "read": "最多只读",
       "write": "最多读写文件",
-      "commands": "最多读写 + 命令"
+      "commands": "最多读写 + 命令",
+      "full": "完全访问"
     },
     "channelEnabled": "使用 {{name}}",
     "channelSetup": "设置",
