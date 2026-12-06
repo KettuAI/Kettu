@@ -9,6 +9,7 @@ import {
   patchWorkflowMeta,
   patchWorkflowStep,
   removeWorkflowStep,
+  validateStepIdCandidate,
 } from './workflow-ast'
 
 const COMPLEX_PARALLEL_YAML = `# Leading workflow comment
@@ -290,5 +291,42 @@ describe('workflow-ast lossless editing', () => {
     const withAlias = `format: 1\nname: Test\nanchor: &a foo\nsteps:\n  - id: s1\n    name: *a\n    prompt: hi\n    outcomes:\n      - name: Done\n        end: done\n`
     expect(inspectWorkflowYaml(withAlias).syntaxError).toContain('aliases')
     expect(inspectWorkflowYaml('format: [unclosed').syntaxError).not.toBeNull()
+  })
+
+  it('智能重接串行相邻步骤的上下游连线并清理失效 review_of', () => {
+    // 默认模板为 plan -> implement -> review（review 带 review_of: [implement] 且退回 implement）
+    const movedUp = moveWorkflowStep(defaultWorkflowYaml(), 'implement', -1)
+    const inspectedUp = inspectWorkflowYaml(movedUp)
+    expect(inspectedUp.syntaxError).toBeNull()
+    expect(inspectedUp.view!.problems).toEqual([])
+    expect(inspectedUp.view!.steps.map((s) => s.id)).toEqual(['implement', 'plan', 'review'])
+    expect(inspectedUp.view!.steps[0]!.outcomes[0]!.to).toEqual(['plan'])
+    expect(inspectedUp.view!.steps[1]!.outcomes[0]!.to).toEqual(['review'])
+
+    // 把带 review_of: [implement] 的 review 上移到 implement 之前，应自动重接并剔除失效 review_of
+    const movedReview = moveWorkflowStep(defaultWorkflowYaml(), 'review', -1)
+    const inspectedReview = inspectWorkflowYaml(movedReview)
+    expect(inspectedReview.syntaxError).toBeNull()
+    expect(inspectedReview.view!.problems).toEqual([])
+    expect(inspectedReview.view!.steps.map((s) => s.id)).toEqual(['plan', 'review', 'implement'])
+    const planStep = inspectedReview.view!.steps[0]!
+    const reviewStep = inspectedReview.view!.steps[1]!
+    const implStep = inspectedReview.view!.steps[2]!
+    expect(planStep.outcomes[0]!.to).toEqual(['review'])
+    expect(reviewStep.outcomes[0]!.to).toEqual(['implement'])
+    expect(reviewStep.reviewOf).toEqual([])
+    expect(implStep.outcomes[0]!.end).toBe('done')
+  })
+
+  it('实时校验候选步骤 ID 拦截空值、超长、非法格式与重名冲突', () => {
+    const steps = [{ id: 'drafts' }, { id: 'build' }, { id: 'review' }]
+    expect(validateStepIdCandidate(steps, 'drafts', '')).toBe('empty')
+    expect(validateStepIdCandidate(steps, 'drafts', '   ')).toBe('empty')
+    expect(validateStepIdCandidate(steps, 'drafts', 'a'.repeat(41))).toBe('length')
+    expect(validateStepIdCandidate(steps, 'drafts', 'Pick_Direction!')).toBe('format')
+    expect(validateStepIdCandidate(steps, 'drafts', '123-step')).toBe('format')
+    expect(validateStepIdCandidate(steps, 'drafts', 'build')).toBe('duplicate')
+    expect(validateStepIdCandidate(steps, 'drafts', 'drafts')).toBeNull()
+    expect(validateStepIdCandidate(steps, 'drafts', 'visual-check-2')).toBeNull()
   })
 })

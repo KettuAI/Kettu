@@ -40,7 +40,10 @@ function loadYamlLanguage(): Promise<Extension> {
   if (!cachedYamlLanguage) {
     const desc = languages.find((d) => d.name === 'YAML')
     cachedYamlLanguage = desc
-      ? desc.load().then(yamlAsCodeBlocks).catch(() => [])
+      ? desc
+          .load()
+          .then(yamlAsCodeBlocks)
+          .catch(() => [])
       : Promise.resolve([])
   }
   return cachedYamlLanguage
@@ -107,6 +110,12 @@ function locateIssueLine(yamlText: string, at: string, message: string): number 
   return null
 }
 
+export interface YamlPaneFocusRequest {
+  token: number
+  at: string
+  message: string
+}
+
 export interface YamlPaneProps {
   yamlText: string
   syntaxError: string | null
@@ -114,6 +123,7 @@ export interface YamlPaneProps {
   serverProblems: WorkflowProblem[]
   localesCount: number
   hasComments: boolean
+  focusRequest?: YamlPaneFocusRequest | null
   onChange: (next: string) => void
   onCopy: () => void
 }
@@ -125,6 +135,7 @@ export function YamlPane({
   serverProblems,
   localesCount,
   hasComments,
+  focusRequest,
   onChange,
   onCopy,
 }: YamlPaneProps) {
@@ -224,6 +235,15 @@ export function YamlPane({
     })
     view.focus()
   }
+
+  // 响应顶栏点击错误胶囊发出的定位请求，滚动高亮目标报错行
+  useEffect(() => {
+    if (!focusRequest) return
+    const raf = requestAnimationFrame(() => {
+      jumpToIssue(focusRequest.at, focusRequest.message)
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [focusRequest])
 
   const issues =
     syntaxError !== null

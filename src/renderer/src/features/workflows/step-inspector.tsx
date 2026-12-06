@@ -1,31 +1,44 @@
-// Right-hand property inspector for WorkflowEditorPage.
-// Edits step fields, multi-outcome DAG branches (including parallel `to: [a, b]`),
-// send-back limits, tools (MCP/Skills), role, cross-host declarations, and review gates losslessly.
+// 工作流编排器右侧双 Tab 属性检查器（步骤属性 | 流程设置）。
+// - 「步骤属性」：步骤名称、回车/失焦防断链提交的步骤 ID、执行方式与交付物、提示词、
+//   分组式出口路由（下一步并行多选 / 退回前置步骤 + 禁止误点空目标）、以及可折叠高级区（模型提示、审阅、工具/角色、跨主机）。
+// - 「流程设置」：完整承接原顶栏下方的简介、适用场景 when、全局退回上限、来源与无损多语言保留状态。
 
 import { useState } from 'react'
 import {
   Add01Icon,
+  ArrowDown01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
+  CodeIcon,
+  Copy01Icon,
   Delete02Icon,
   GitForkIcon,
+  MinusSignIcon,
   PlugSocketIcon,
   SparklesIcon,
+  Store01Icon,
   UndoIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { HandIn, TaskEnd, Workflow } from '@shared/workflow'
+import type { HandIn, TaskEnd, WireWorkflowEntry, Workflow } from '@shared/workflow'
 import {
   isDraftBackOutcome,
+  validateStepIdCandidate,
+  type StepIdValidationError,
+  type WorkflowAstMetaPatch,
   type WorkflowAstOutcome,
   type WorkflowAstStep,
 } from '@shared/workflow-ast'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
+import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { NoDrag } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
+
+export type InspectorTab = 'step' | 'workflow'
 
 interface HostChoice {
   id: string
@@ -33,75 +46,181 @@ interface HostChoice {
 }
 
 export interface StepInspectorProps {
-  step: WorkflowAstStep
+  tab: InspectorTab
+  onTabChange: (tab: InspectorTab) => void
+  step: WorkflowAstStep | null
   allSteps: WorkflowAstStep[]
   workflow: Workflow | null
+  workflowName: string
+  workflowDescription: string
+  workflowWhen: string
   globalSendBackLimit: number
+  localesCount: number
+  hasComments: boolean
+  entry: WireWorkflowEntry | null
+  isPlugin: boolean
+  isCommunity: boolean
+  saving: boolean
   otherHosts: readonly HostChoice[]
   localHostLabel: string
   disabled?: boolean
   onPatchStep: (patch: Partial<WorkflowAstStep>) => void
-  /** 窄屏覆盖层模式下的关闭回调，存在时在右上角显示返回/关闭按钮。 */
+  onPatchMeta: (patch: WorkflowAstMetaPatch) => void
+  onSaveAsCopy: () => void
+  onCopyYaml: () => void
   onClose?: () => void
 }
 
+function stepIdErrorKey(
+  err: Exclude<StepIdValidationError, null>,
+):
+  | 'editor.stepIdErrorEmpty'
+  | 'editor.stepIdErrorLength'
+  | 'editor.stepIdErrorFormat'
+  | 'editor.stepIdErrorDuplicate' {
+  if (err === 'empty') return 'editor.stepIdErrorEmpty'
+  if (err === 'length') return 'editor.stepIdErrorLength'
+  if (err === 'duplicate') return 'editor.stepIdErrorDuplicate'
+  return 'editor.stepIdErrorFormat'
+}
+
 export function StepInspector({
+  tab,
+  onTabChange,
   step,
   allSteps,
   workflow,
+  workflowName,
+  workflowDescription,
+  workflowWhen,
   globalSendBackLimit,
+  localesCount,
+  hasComments,
+  entry,
+  isPlugin,
+  isCommunity,
+  saving,
   otherHosts,
   localHostLabel,
   disabled = false,
   onPatchStep,
+  onPatchMeta,
+  onSaveAsCopy,
+  onCopyYaml,
   onClose,
 }: StepInspectorProps) {
   const { t } = useTranslation('tasks')
   const [mcpInput, setMcpInput] = useState('')
   const [skillInput, setSkillInput] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
 
-  const otherSteps = allSteps.filter((s) => s.id !== step.id)
-  const stepIndex = allSteps.findIndex((s) => s.id === step.id)
+  // 用关联 stepId 的草稿对象替代 useEffect 同步，避免 React 19 effect-setState 警告并防止输入中途断链/吞空格。
+  const [idDraftState, setIdDraftState] = useState<{ stepId: string; value: string } | null>(null)
+  const [roleDraftState, setRoleDraftState] = useState<{ stepId: string; value: string } | null>(
+    null,
+  )
+  const [projectDraftState, setProjectDraftState] = useState<{
+    stepId: string
+    value: string
+  } | null>(null)
+
+  const activeIdDraft = step && idDraftState?.stepId === step.id ? idDraftState.value : null
+  const idInputValue = activeIdDraft !== null ? activeIdDraft : (step?.id ?? '')
+  const idValidationError =
+    step && activeIdDraft !== null
+      ? validateStepIdCandidate(allSteps, step.id, activeIdDraft)
+      : null
+
+  const roleInputValue =
+    step && roleDraftState?.stepId === step.id ? roleDraftState.value : (step?.role ?? '')
+  const projectInputValue =
+    step && projectDraftState?.stepId === step.id ? projectDraftState.value : (step?.project ?? '')
+
+  const commitStepId = () => {
+    if (!step || activeIdDraft === null) return
+    const err = validateStepIdCandidate(allSteps, step.id, activeIdDraft)
+    const trimmed = activeIdDraft.trim()
+    if (!err && trimmed !== step.id) {
+      onPatchStep({ id: trimmed })
+      toast(t('editor.stepIdRenamedToast', { id: trimmed }), undefined, { tone: 'success' })
+    }
+    setIdDraftState(null)
+  }
+
+  const commitRole = () => {
+    if (!step || roleDraftState?.stepId !== step.id) return
+    const trimmed = roleDraftState.value.trim()
+    if (trimmed !== step.role) {
+      onPatchStep({ role: trimmed })
+    }
+    setRoleDraftState(null)
+  }
+
+  const commitProject = () => {
+    if (!step || projectDraftState?.stepId !== step.id) return
+    const trimmed = projectDraftState.value.trim()
+    if (trimmed !== step.project) {
+      onPatchStep({ project: trimmed })
+    }
+    setProjectDraftState(null)
+  }
+
+  const otherSteps = step ? allSteps.filter((s) => s.id !== step.id) : []
+  const stepIndex = step ? allSteps.findIndex((s) => s.id === step.id) : -1
+  const forwardCandidates = stepIndex >= 0 ? allSteps.filter((_, ci) => ci > stepIndex) : []
+  const backCandidates = stepIndex >= 0 ? allSteps.filter((_, ci) => ci < stepIndex) : []
 
   const updateOutcome = (index: number, patch: Partial<WorkflowAstOutcome>) => {
+    if (!step) return
     const next = step.outcomes.map((o, i) => (i === index ? { ...o, ...patch } : o))
     onPatchStep({ outcomes: next })
   }
 
   const removeOutcome = (index: number) => {
-    if (step.outcomes.length <= 1) return
+    if (!step || step.outcomes.length <= 1) return
     onPatchStep({ outcomes: step.outcomes.filter((_, i) => i !== index) })
   }
 
   const addOutcome = () => {
+    if (!step) return
     const nextTarget = allSteps[stepIndex + 1]?.id ?? allSteps[0]?.id
     const name = `Branch ${step.outcomes.length + 1}`
-    const outcome: WorkflowAstOutcome = nextTarget
-      ? { name, to: [nextTarget], end: null, limit: null }
-      : { name, to: [], end: 'done', limit: null }
+    const outcome: WorkflowAstOutcome =
+      nextTarget && nextTarget !== step.id
+        ? { name, to: [nextTarget], end: null, limit: null }
+        : { name, to: [], end: 'done', limit: null }
     onPatchStep({ outcomes: [...step.outcomes, outcome] })
   }
 
   const toggleOutcomeTarget = (index: number, targetId: string) => {
+    if (!step) return
     const current = step.outcomes[index]
     if (!current) return
     const targetIdx = allSteps.findIndex((s) => s.id === targetId)
     const isTargetBack = targetIdx !== -1 && targetIdx <= stepIndex
     const has = current.to.includes(targetId)
+
+    // 拦截取消分支最后一个目标，防止产生非法的 `to: []` 空数组报错
+    if (has && current.to.length <= 1) {
+      toast(t('editor.outcomeMinTargetToast'), undefined, { tone: 'warning' })
+      return
+    }
+
     let nextTo: string[]
     if (has) {
       nextTo = current.to.filter((id) => id !== targetId)
     } else if (isTargetBack) {
-      // Back arrows can only target a single step.
+      // 退回分支仅允许指向单个前置步骤
       nextTo = [targetId]
     } else {
-      // Forward edges support multi-target parallel fan-out; drop any previous back target.
+      // 前向分支支持多选形成并行分叉，同时自动清理先前可能存在的退回目标
       const forwardOnly = current.to.filter((id) => {
         const idx = allSteps.findIndex((s) => s.id === id)
         return idx > stepIndex
       })
       nextTo = [...forwardOnly, targetId]
     }
+
     const stillBack = nextTo.some((id) => {
       const idx = allSteps.findIndex((s) => s.id === id)
       return idx !== -1 && idx <= stepIndex
@@ -114,6 +233,7 @@ export function StepInspector({
   }
 
   const addToolTag = (kind: 'mcp' | 'skills', raw: string) => {
+    if (!step) return
     const val = raw.trim()
     if (!val) return
     const existing = step.tools[kind]
@@ -129,6 +249,7 @@ export function StepInspector({
   }
 
   const removeToolTag = (kind: 'mcp' | 'skills', val: string) => {
+    if (!step) return
     onPatchStep({
       tools: {
         ...step.tools,
@@ -137,19 +258,37 @@ export function StepInspector({
     })
   }
 
+  const advancedCount = step
+    ? (step.hint.trim() ? 1 : 0) +
+      (step.youReview ? 1 : 0) +
+      (step.reviewOf.length > 0 ? 1 : 0) +
+      (step.role.trim() ? 1 : 0) +
+      (step.host.trim() ? 1 : 0) +
+      step.tools.mcp.length +
+      step.tools.skills.length
+    : 0
+
   return (
     <aside className={cn(SHEET, 'flex h-full min-h-0 flex-col bg-app')}>
-      <header className="kp-head flex h-(--top-bar) shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) px-3.5 app-region-drag">
-        <NoDrag className="min-w-0 truncate text-ui font-semibold text-primary">
-          {t('editor.propsTitle', { step: step.name || step.id })}
+      {/* 52px 顶栏与左侧 TopBar 严丝合缝对齐：内嵌「步骤属性 | 流程设置」双 Tab 与关闭按钮 */}
+      <header className="kp-head flex h-(--top-bar) shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) px-3 app-region-drag">
+        <NoDrag className="min-w-0">
+          <SegmentedControl<InspectorTab>
+            aria-label={t('editor.inspectorTabsLabel')}
+            variant="tray"
+            size="sm"
+            value={tab}
+            onChange={onTabChange}
+            options={[
+              { value: 'step', label: t('editor.tabStepProps') },
+              { value: 'workflow', label: t('editor.tabWorkflowSettings') },
+            ]}
+          />
         </NoDrag>
-        <NoDrag className="flex shrink-0 items-center gap-1.5">
-          <span className="rounded-full bg-subtle px-2 py-0.5 text-small text-secondary">
-            {step.by === 'you' ? 'by: you' : 'agent'}
-          </span>
-          {onClose && (
+        {onClose && (
+          <NoDrag className="shrink-0">
             <Button
-              size="icon-xs"
+              size="icon-sm"
               variant="quiet"
               aria-label={t('editor.closeInspector')}
               title={t('editor.closeInspector')}
@@ -157,466 +296,733 @@ export function StepInspector({
             >
               <Glyph icon={Cancel01Icon} size={14} />
             </Button>
-          )}
-        </NoDrag>
+          </NoDrag>
+        )}
       </header>
 
       <fieldset
         disabled={disabled}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3.5 disabled:opacity-60"
+        className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-3.5 py-3.5 disabled:opacity-60"
       >
-        <div className="grid grid-cols-2 gap-2">
-          <label className="flex flex-col gap-1">
-            <span className="text-small font-medium text-tertiary">{t('editor.stepName')}</span>
-            <input
-              type="text"
-              value={step.name}
-              onChange={(e) => onPatchStep({ name: e.target.value })}
-              className="h-8 rounded-lg bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-small font-medium text-tertiary">{t('editor.stepId')}</span>
-            <input
-              type="text"
-              value={step.id}
-              onChange={(e) => onPatchStep({ id: e.target.value })}
-              className="h-8 rounded-lg bg-surface px-2.5 font-mono text-small text-primary shadow-(--thread-card-shadow) outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-            />
-          </label>
-        </div>
-
-        <label className="flex flex-col gap-1">
-          <span className="text-small font-medium text-tertiary">{t('editor.handIn')}</span>
-          <select
-            value={step.handIn}
-            disabled={step.by === 'you'}
-            onChange={(e) => onPatchStep({ handIn: e.target.value as HandIn })}
-            className="h-8 rounded-lg bg-surface px-2 text-meta text-primary shadow-(--thread-card-shadow) outline-none disabled:opacity-60 focus:ring-[1.5px] focus:ring-(--focus)"
-          >
-            <option value="document">{t('editor.handInDocument')}</option>
-            <option value="note">{t('editor.handInNote')}</option>
-            <option value="outcome">{t('editor.handInOutcome')}</option>
-          </select>
-        </label>
-
-        <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-2">
-          <div>
-            <div className="text-meta font-medium text-primary">{t('editor.byYouToggle')}</div>
-            <div className="text-small text-tertiary">{t('editor.byYouDesc')}</div>
-          </div>
-          <Switch
-            size="sm"
-            checked={step.by === 'you'}
-            onCheckedChange={(checked) => onPatchStep({ by: checked ? 'you' : 'agent' })}
-          />
-        </div>
-
-        <label className="flex flex-col gap-1">
-          <span className="text-small font-medium text-tertiary">{t('editor.promptLabel')}</span>
-          <textarea
-            rows={4}
-            value={step.prompt}
-            onChange={(e) => onPatchStep({ prompt: e.target.value })}
-            className="resize-y rounded-lg bg-surface p-2.5 text-meta leading-relaxed text-primary shadow-(--thread-card-shadow) outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-          />
-        </label>
-
-        {/* Multi-outcome DAG routing (supports parallel `to: [a, b]`, conditional branches, and send-back limits) */}
-        <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-small font-semibold text-primary">
-              {t('editor.outcomesTitle')}
-            </span>
-            <Button size="xs" variant="outline" onClick={addOutcome}>
-              <Glyph icon={Add01Icon} size={11} />
-              <span>{t('editor.addOutcome')}</span>
-            </Button>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            {step.outcomes.map((outcome, oi) => {
-              const isBack = isDraftBackOutcome(workflow, step.id, outcome)
-              const mode: 'steps' | TaskEnd = outcome.end ?? 'steps'
-              return (
-                <div
-                  key={oi}
-                  className="flex flex-col gap-2 rounded-lg border border-(--border-subtle) bg-app p-2.5"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={outcome.name}
-                      placeholder={t('editor.outcomeNamePlaceholder')}
-                      onChange={(e) => updateOutcome(oi, { name: e.target.value })}
-                      className="h-7 min-w-0 flex-1 rounded-md bg-surface px-2 text-small font-medium text-primary shadow-(--thread-card-shadow) outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-                    />
-                    <select
-                      value={mode}
-                      onChange={(e) => {
-                        const val = e.target.value
-                        if (val === 'done' || val === 'dropped') {
-                          updateOutcome(oi, { end: val, to: [], limit: null })
-                        } else {
-                          const fallback = allSteps[stepIndex + 1]?.id ?? allSteps[0]?.id
-                          updateOutcome(oi, {
-                            end: null,
-                            to: fallback ? [fallback] : [],
-                            limit: null,
-                          })
-                        }
-                      }}
-                      className="h-7 rounded-md bg-surface px-1.5 text-small text-secondary shadow-(--thread-card-shadow) outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-                    >
-                      <option value="steps">{t('editor.outcomeToSteps')}</option>
-                      <option value="done">{t('editor.outcomeEndDone')}</option>
-                      <option value="dropped">{t('editor.outcomeEndDropped')}</option>
-                    </select>
-                    {step.outcomes.length > 1 && (
-                      <button
-                        type="button"
-                        title={t('editor.removeOutcome')}
-                        onClick={() => removeOutcome(oi)}
-                        className="grid size-7 shrink-0 place-items-center rounded-md text-tertiary hover:bg-(--danger-tint) hover:text-danger"
-                      >
-                        <Glyph icon={Delete02Icon} size={12} />
-                      </button>
-                    )}
-                  </div>
-
-                  {mode === 'steps' && (
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex flex-wrap gap-1">
-                        {allSteps.map((candidate, ci) => {
-                          const active = outcome.to.includes(candidate.id)
-                          const backCandidate = ci <= stepIndex
-                          return (
-                            <button
-                              key={candidate.id}
-                              type="button"
-                              onClick={() => toggleOutcomeTarget(oi, candidate.id)}
-                              className={cn(
-                                'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] transition-colors',
-                                active
-                                  ? backCandidate
-                                    ? 'bg-(--warning-tint) font-medium text-warning'
-                                    : 'bg-(--control-on-tint) font-medium text-(--control-on)'
-                                  : 'bg-subtle text-secondary hover:text-primary',
-                              )}
-                            >
-                              {backCandidate && <Glyph icon={UndoIcon} size={10} />}
-                              <span>{candidate.name || candidate.id}</span>
-                            </button>
-                          )
-                        })}
-                      </div>
-
-                      {outcome.to.length > 1 && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-(--control-on)">
-                          <Glyph icon={GitForkIcon} size={11} />
-                          <span>
-                            {t('editor.parallelTargetHint', { count: outcome.to.length })}
-                          </span>
-                        </span>
-                      )}
-
-                      {isBack && (
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="inline-flex items-center gap-1 text-[11px] text-warning">
-                            <Glyph icon={UndoIcon} size={11} />
-                            <span>{t('editor.backLimitLabel')}</span>
-                          </span>
-                          <select
-                            value={outcome.limit ?? ''}
-                            onChange={(e) =>
-                              updateOutcome(oi, {
-                                limit: e.target.value ? Number(e.target.value) : null,
-                              })
-                            }
-                            className="h-6.5 rounded-md bg-surface px-1.5 text-[11px] text-primary shadow-(--thread-card-shadow) outline-none"
-                          >
-                            <option value="">
-                              {t('editor.inheritGlobalLimit', { count: globalSendBackLimit })}
-                            </option>
-                            {[1, 2, 3, 4, 5, 8, 10].map((n) => (
-                              <option key={n} value={n}>
-                                {t('editor.backLimitTimes', { count: n })}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </div>
-
-        {/* Model hint card (portable: never hard-codes personal models into YAML) */}
-        {step.by !== 'you' && (
-          <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-small font-semibold text-primary">
-                {t('editor.modelCardTitle')}
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] px-2 py-0.5 text-[10px] font-medium text-(--agent-violet)">
-                <Glyph icon={SparklesIcon} size={10} />
-                {t('editor.modelAutoPill')}
-              </span>
-            </div>
-            <p className="text-small leading-snug text-secondary">{t('editor.modelCardDesc')}</p>
-            <label className="flex flex-col gap-1">
-              <span className="flex items-center justify-between text-small font-medium text-tertiary">
-                <span>{t('editor.hintLabel')}</span>
-                <span className="font-normal">{t('editor.hintSyncTag')}</span>
-              </span>
-              <input
-                type="text"
-                value={step.hint}
-                placeholder={t('editor.hintPlaceholder')}
-                onChange={(e) => onPatchStep({ hint: e.target.value })}
-                className="h-8 rounded-lg bg-subtle px-2.5 text-meta text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-              />
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['editor.hintStrong', 'editor.hintPresetStrong'],
-                  ['editor.hintBalanced', 'editor.hintPresetBalanced'],
-                  ['editor.hintFast', 'editor.hintPresetFast'],
-                ] as const
-              ).map(([labelKey, presetKey]) => (
-                <button
-                  key={labelKey}
-                  type="button"
-                  onClick={() => onPatchStep({ hint: t(presetKey) })}
-                  className="rounded-full bg-subtle px-2.5 py-0.5 text-small text-secondary transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet)"
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Tools (MCP & Skills) & Role */}
-        {step.by !== 'you' && (
-          <div className="flex flex-col gap-2.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
-            <div className="flex items-center gap-1.5 text-small font-semibold text-primary">
-              <Glyph icon={PlugSocketIcon} size={13} className="text-secondary" />
-              <span>{t('editor.toolsRoleTitle')}</span>
-            </div>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-small text-tertiary">{t('editor.roleLabel')}</span>
-              <input
-                type="text"
-                value={step.role}
-                placeholder={t('editor.rolePlaceholder')}
-                onChange={(e) => onPatchStep({ role: e.target.value })}
-                className="h-8 rounded-lg bg-subtle px-2.5 font-mono text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-              />
-            </label>
-
-            <div className="flex flex-col gap-1.5">
-              <span className="text-small text-tertiary">{t('editor.mcpToolsLabel')}</span>
-              {step.tools.mcp.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {step.tools.mcp.map((name) => (
-                    <span
-                      key={name}
-                      className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 font-mono text-[11px] text-primary"
-                    >
-                      <span>{name}</span>
-                      <button
-                        type="button"
-                        onClick={() => removeToolTag('mcp', name)}
-                        className="text-tertiary hover:text-danger"
-                      >
-                        <Glyph icon={Cancel01Icon} size={10} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={mcpInput}
-                  placeholder={t('editor.mcpPlaceholder')}
-                  onChange={(e) => setMcpInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      addToolTag('mcp', mcpInput)
-                    }
-                  }}
-                  className="h-7.5 min-w-0 flex-1 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-                />
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={!mcpInput.trim()}
-                  onClick={() => addToolTag('mcp', mcpInput)}
-                >
-                  {t('editor.addTag')}
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <span className="text-small text-tertiary">{t('editor.skillsToolsLabel')}</span>
-              {step.tools.skills.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {step.tools.skills.map((name) => (
-                    <span
-                      key={name}
-                      className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 font-mono text-[11px] text-primary"
-                    >
-                      <span>{name}</span>
-                      <button
-                        type="button"
-                        onClick={() => removeToolTag('skills', name)}
-                        className="text-tertiary hover:text-danger"
-                      >
-                        <Glyph icon={Cancel01Icon} size={10} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={skillInput}
-                  placeholder={t('editor.skillsPlaceholder')}
-                  onChange={(e) => setSkillInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      addToolTag('skills', skillInput)
-                    }
-                  }}
-                  className="h-7.5 min-w-0 flex-1 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-                />
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={!skillInput.trim()}
-                  onClick={() => addToolTag('skills', skillInput)}
-                >
-                  {t('editor.addTag')}
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Cross-host declarations */}
-        {step.by !== 'you' && (
-          <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-small font-semibold text-primary">
-                {t('editor.crossHostTitle')}
-              </span>
-              {step.host && (
-                <span className="rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[10px] font-medium text-(--control-on)">
-                  {t('editor.remoteTag')}
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-small text-tertiary">{t('editor.targetHost')}</span>
-                <select
-                  value={step.host}
-                  onChange={(e) => onPatchStep({ host: e.target.value })}
-                  className="h-8 rounded-lg bg-subtle px-2 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
-                >
-                  <option value="">{localHostLabel}</option>
-                  {otherHosts.map((h) => (
-                    <option key={h.id} value={h.name}>
-                      {h.name}
-                    </option>
-                  ))}
-                  {step.host &&
-                    !otherHosts.some((h) => h.name === step.host || h.id === step.host) && (
-                      <option value={step.host}>{step.host}</option>
-                    )}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-small text-tertiary">{t('editor.remoteProject')}</span>
-                <input
-                  type="text"
-                  value={step.project}
-                  disabled={!step.host}
-                  placeholder={t('editor.remoteProjectPlaceholder')}
-                  onChange={(e) => onPatchStep({ project: e.target.value })}
-                  className="h-8 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none disabled:opacity-50 focus:ring-[1.5px] focus:ring-(--focus)"
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
-        {/* Review gate & cross-review */}
-        {step.by !== 'you' && (
+        {tab === 'step' && step ? (
           <>
+            {/* 基础信息：步骤名称 + 回车/失焦安全重命名步骤标识 ID */}
+            <div className="flex flex-col gap-1.5">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-small font-medium text-tertiary">
+                    {t('editor.stepName')}
+                  </span>
+                  <input
+                    type="text"
+                    value={step.name}
+                    onChange={(e) => onPatchStep({ name: e.target.value })}
+                    className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="flex items-center justify-between text-small font-medium text-tertiary">
+                    <span>{t('editor.stepId')}</span>
+                    <span className="text-[10px] font-normal opacity-75">
+                      {t('editor.enterToCommit')}
+                    </span>
+                  </span>
+                  <input
+                    type="text"
+                    value={idInputValue}
+                    aria-invalid={Boolean(idValidationError)}
+                    onChange={(e) => setIdDraftState({ stepId: step.id, value: e.target.value })}
+                    onBlur={commitStepId}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        commitStepId()
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault()
+                        setIdDraftState(null)
+                      }
+                    }}
+                    className={cn(
+                      'h-8 rounded-lg border bg-surface px-2.5 font-mono text-small text-primary shadow-(--thread-card-shadow) outline-none',
+                      idValidationError
+                        ? 'border-(--danger) ring-[2px] ring-(--danger-tint)'
+                        : 'border-(--border-subtle) focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)',
+                    )}
+                  />
+                </label>
+              </div>
+              {idValidationError ? (
+                <p className="text-[11px] text-danger">
+                  {t(stepIdErrorKey(idValidationError), { id: idInputValue.trim() })}
+                </p>
+              ) : activeIdDraft !== null && activeIdDraft.trim() !== step.id ? (
+                <p className="text-[11px] text-tertiary">{t('editor.stepIdCommitHint')}</p>
+              ) : null}
+            </div>
+
+            {/* 人工决策开关 */}
             <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-2">
               <div>
-                <div className="text-meta font-medium text-primary">
-                  {t('editor.youReviewToggle')}
-                </div>
-                <div className="text-small text-tertiary">{t('editor.youReviewDesc')}</div>
+                <div className="text-meta font-medium text-primary">{t('editor.byYouToggle')}</div>
+                <div className="text-small text-tertiary">{t('editor.byYouDesc')}</div>
               </div>
               <Switch
                 size="sm"
-                checked={step.youReview}
-                onCheckedChange={(checked) => onPatchStep({ youReview: checked })}
+                checked={step.by === 'you'}
+                onCheckedChange={(checked) => onPatchStep({ by: checked ? 'you' : 'agent' })}
               />
             </div>
 
-            {otherSteps.filter((s) => s.by !== 'you').length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <span className="text-small font-medium text-tertiary">
-                  {t('editor.reviewOfLabel')}
+            {/* 交付产物 */}
+            {step.by !== 'you' && (
+              <label className="flex flex-col gap-1">
+                <span className="text-small font-medium text-tertiary">{t('editor.handIn')}</span>
+                <select
+                  value={step.handIn}
+                  onChange={(e) => onPatchStep({ handIn: e.target.value as HandIn })}
+                  className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
+                >
+                  <option value="document">{t('editor.handInDocument')}</option>
+                  <option value="note">{t('editor.handInNote')}</option>
+                  <option value="outcome">{t('editor.handInOutcome')}</option>
+                </select>
+              </label>
+            )}
+
+            {/* 步骤提示词 */}
+            <label className="flex flex-col gap-1">
+              <span className="text-small font-medium text-tertiary">
+                {step.by === 'you' ? t('editor.promptLabelHuman') : t('editor.promptLabel')}
+              </span>
+              <textarea
+                rows={4}
+                value={step.prompt}
+                onChange={(e) => onPatchStep({ prompt: e.target.value })}
+                className="min-h-24 resize-y rounded-lg border border-(--border-subtle) bg-surface p-2.5 text-meta leading-relaxed text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
+              />
+            </label>
+
+            {/* 出口与流向：分组展示前向并行与退回目标，彻底消除平铺混乱 */}
+            <div className="flex flex-col gap-2.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-small font-semibold text-primary">
+                  {t('editor.outcomesTitle')}
                 </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {otherSteps
-                    .filter((s) => s.by !== 'you')
-                    .map((other) => {
-                      const on = step.reviewOf.includes(other.id)
-                      return (
-                        <button
-                          key={other.id}
-                          type="button"
-                          onClick={() =>
-                            onPatchStep({
-                              reviewOf: on
-                                ? step.reviewOf.filter((id) => id !== other.id)
-                                : [...step.reviewOf, other.id],
-                            })
-                          }
-                          className={cn(
-                            'inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-small transition-colors',
-                            on
-                              ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
-                              : 'bg-subtle text-secondary hover:text-primary',
-                          )}
+                <Button size="xs" variant="outline" onClick={addOutcome}>
+                  <Glyph icon={Add01Icon} size={11} />
+                  <span>{t('editor.addOutcome')}</span>
+                </Button>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                {step.outcomes.map((outcome, oi) => {
+                  const isBack = isDraftBackOutcome(workflow, step.id, outcome)
+                  const mode: 'steps' | TaskEnd = outcome.end ?? 'steps'
+                  return (
+                    <div
+                      key={oi}
+                      className={cn(
+                        'flex flex-col gap-2 rounded-lg border p-2.5',
+                        isBack
+                          ? 'border-[color-mix(in_srgb,var(--warning)_24%,transparent)] bg-[color-mix(in_srgb,var(--warning-tint)_60%,var(--bg-app))]'
+                          : 'border-(--border-subtle) bg-app',
+                      )}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={outcome.name}
+                          placeholder={t('editor.outcomeNamePlaceholder')}
+                          onChange={(e) => updateOutcome(oi, { name: e.target.value })}
+                          className="h-7 min-w-0 flex-1 rounded-md border border-(--border-subtle) bg-surface px-2 text-small font-medium text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus)"
+                        />
+                        <select
+                          value={mode}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            if (val === 'done' || val === 'dropped') {
+                              updateOutcome(oi, { end: val, to: [], limit: null })
+                            } else {
+                              const fallback =
+                                forwardCandidates[0]?.id ?? backCandidates[0]?.id ?? null
+                              updateOutcome(oi, {
+                                end: null,
+                                to: fallback ? [fallback] : [],
+                                limit: null,
+                              })
+                            }
+                          }}
+                          className="h-7 rounded-md border border-(--border-subtle) bg-surface px-1.5 text-small text-secondary shadow-(--thread-card-shadow) outline-none focus:border-(--focus)"
                         >
-                          {on && <Glyph icon={CheckmarkCircle02Icon} size={11} />}
-                          <span>{other.name || other.id}</span>
-                        </button>
-                      )
-                    })}
-                </div>
+                          <option value="steps">{t('editor.outcomeToSteps')}</option>
+                          <option value="done">{t('editor.outcomeEndDone')}</option>
+                          <option value="dropped">{t('editor.outcomeEndDropped')}</option>
+                        </select>
+                        {step.outcomes.length > 1 && (
+                          <button
+                            type="button"
+                            title={t('editor.removeOutcome')}
+                            onClick={() => removeOutcome(oi)}
+                            className="grid size-7 shrink-0 place-items-center rounded-md text-tertiary hover:bg-(--danger-tint) hover:text-danger"
+                          >
+                            <Glyph icon={Delete02Icon} size={12} />
+                          </button>
+                        )}
+                      </div>
+
+                      {mode === 'steps' && (
+                        <div className="flex flex-col gap-2">
+                          {forwardCandidates.length > 0 && (
+                            <div className="flex flex-col gap-1">
+                              <span className="text-[10.5px] text-tertiary">
+                                {t('editor.outcomeForwardGroup')}
+                              </span>
+                              <div className="flex flex-wrap gap-1">
+                                {forwardCandidates.map((candidate) => {
+                                  const active = outcome.to.includes(candidate.id)
+                                  return (
+                                    <button
+                                      key={candidate.id}
+                                      type="button"
+                                      onClick={() => toggleOutcomeTarget(oi, candidate.id)}
+                                      className={cn(
+                                        'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] transition-colors',
+                                        active
+                                          ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
+                                          : 'bg-subtle text-secondary hover:text-primary',
+                                      )}
+                                    >
+                                      <span>{candidate.name || candidate.id}</span>
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {backCandidates.length > 0 && (
+                            <div className="flex flex-col gap-1">
+                              <span className="text-[10.5px] text-tertiary">
+                                {t('editor.outcomeBackGroup')}
+                              </span>
+                              <div className="flex flex-wrap gap-1">
+                                {backCandidates.map((candidate) => {
+                                  const active = outcome.to.includes(candidate.id)
+                                  return (
+                                    <button
+                                      key={candidate.id}
+                                      type="button"
+                                      onClick={() => toggleOutcomeTarget(oi, candidate.id)}
+                                      className={cn(
+                                        'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] transition-colors',
+                                        active
+                                          ? 'bg-(--warning-tint) font-medium text-warning ring-[0.5px] ring-[color-mix(in_srgb,var(--warning)_24%,transparent)]'
+                                          : 'bg-subtle text-secondary hover:text-primary',
+                                      )}
+                                    >
+                                      <Glyph icon={UndoIcon} size={10} />
+                                      <span>{candidate.name || candidate.id}</span>
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {outcome.to.length > 1 && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-(--control-on)">
+                              <Glyph icon={GitForkIcon} size={11} />
+                              <span>
+                                {t('editor.parallelTargetHint', { count: outcome.to.length })}
+                              </span>
+                            </span>
+                          )}
+
+                          {isBack && (
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              <span className="inline-flex items-center gap-1 text-[11px] text-warning">
+                                <Glyph icon={UndoIcon} size={11} />
+                                <span>{t('editor.backLimitLabel')}</span>
+                              </span>
+                              <select
+                                value={outcome.limit ?? ''}
+                                onChange={(e) =>
+                                  updateOutcome(oi, {
+                                    limit: e.target.value ? Number(e.target.value) : null,
+                                  })
+                                }
+                                className="h-6.5 rounded-md border border-(--border-subtle) bg-surface px-1.5 text-[11px] text-primary shadow-(--thread-card-shadow) outline-none"
+                              >
+                                <option value="">
+                                  {t('editor.inheritGlobalLimit', { count: globalSendBackLimit })}
+                                </option>
+                                {[1, 2, 3, 4, 5, 8, 10].map((n) => (
+                                  <option key={n} value={n}>
+                                    {t('editor.backLimitTimes', { count: n })}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* 可折叠高级配置区：模型偏好提示、人工审阅与交叉审查、工具/角色、跨主机 */}
+            {step.by !== 'you' && (
+              <div className="overflow-hidden rounded-xl bg-surface shadow-(--thread-card-shadow)">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  aria-expanded={advancedOpen}
+                  className="flex h-9.5 w-full items-center justify-between gap-2 px-3 text-left text-small font-semibold text-primary transition-colors hover:bg-hover"
+                >
+                  <span>{t('editor.advancedSectionTitle')}</span>
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-normal text-tertiary">
+                    {advancedCount > 0 ? (
+                      <span className="rounded-md bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] px-1.5 py-0.5 font-medium text-(--agent-violet)">
+                        {t('editor.advancedConfiguredCount', { count: advancedCount })}
+                      </span>
+                    ) : (
+                      <span>{t('editor.advancedDefault')}</span>
+                    )}
+                    <Glyph
+                      icon={ArrowDown01Icon}
+                      size={13}
+                      className={cn('transition-transform', advancedOpen && 'rotate-180')}
+                    />
+                  </span>
+                </button>
+
+                {advancedOpen && (
+                  <div className="flex flex-col gap-3 border-t border-(--border-subtle) p-3">
+                    {/* 模型偏好提示（保持环境无关，不写死具体模型） */}
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-small font-medium text-tertiary">
+                          {t('editor.hintLabel')}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] px-2 py-0.5 text-[10px] font-medium text-(--agent-violet)">
+                          <Glyph icon={SparklesIcon} size={10} />
+                          {t('editor.modelAutoPill')}
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        value={step.hint}
+                        placeholder={t('editor.hintPlaceholder')}
+                        onChange={(e) => onPatchStep({ hint: e.target.value })}
+                        className="h-8 rounded-lg bg-subtle px-2.5 text-meta text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['editor.hintStrong', 'editor.hintPresetStrong'],
+                            ['editor.hintBalanced', 'editor.hintPresetBalanced'],
+                            ['editor.hintFast', 'editor.hintPresetFast'],
+                          ] as const
+                        ).map(([labelKey, presetKey]) => (
+                          <button
+                            key={labelKey}
+                            type="button"
+                            onClick={() => onPatchStep({ hint: t(presetKey) })}
+                            className="rounded-full bg-subtle px-2.5 py-0.5 text-small text-secondary transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet)"
+                          >
+                            {t(labelKey)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 审阅卡点与交叉审查 */}
+                    <div className="flex flex-col gap-2 border-t border-(--border-subtle) pt-3">
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-2">
+                        <div>
+                          <div className="text-meta font-medium text-primary">
+                            {t('editor.youReviewToggle')}
+                          </div>
+                          <div className="text-small text-tertiary">
+                            {t('editor.youReviewDesc')}
+                          </div>
+                        </div>
+                        <Switch
+                          size="sm"
+                          checked={step.youReview}
+                          onCheckedChange={(checked) => onPatchStep({ youReview: checked })}
+                        />
+                      </div>
+
+                      {otherSteps.filter((s) => s.by !== 'you').length > 0 && (
+                        <div className="flex flex-col gap-1.5">
+                          <span className="text-small font-medium text-tertiary">
+                            {t('editor.reviewOfLabel')}
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {otherSteps
+                              .filter((s) => s.by !== 'you')
+                              .map((other) => {
+                                const on = step.reviewOf.includes(other.id)
+                                return (
+                                  <button
+                                    key={other.id}
+                                    type="button"
+                                    onClick={() =>
+                                      onPatchStep({
+                                        reviewOf: on
+                                          ? step.reviewOf.filter((id) => id !== other.id)
+                                          : [...step.reviewOf, other.id],
+                                      })
+                                    }
+                                    className={cn(
+                                      'inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-small transition-colors',
+                                      on
+                                        ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
+                                        : 'bg-subtle text-secondary hover:text-primary',
+                                    )}
+                                  >
+                                    {on && <Glyph icon={CheckmarkCircle02Icon} size={11} />}
+                                    <span>{other.name || other.id}</span>
+                                  </button>
+                                )
+                              })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 工具与角色声明 */}
+                    <div className="flex flex-col gap-2.5 border-t border-(--border-subtle) pt-3">
+                      <div className="flex items-center gap-1.5 text-small font-semibold text-primary">
+                        <Glyph icon={PlugSocketIcon} size={13} className="text-secondary" />
+                        <span>{t('editor.toolsRoleTitle')}</span>
+                      </div>
+
+                      <label className="flex flex-col gap-1">
+                        <span className="text-small text-tertiary">{t('editor.roleLabel')}</span>
+                        <input
+                          type="text"
+                          value={roleInputValue}
+                          placeholder={t('editor.rolePlaceholder')}
+                          onChange={(e) =>
+                            setRoleDraftState({ stepId: step.id, value: e.target.value })
+                          }
+                          onBlur={commitRole}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              commitRole()
+                            }
+                          }}
+                          className="h-8 rounded-lg bg-subtle px-2.5 font-mono text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
+                        />
+                      </label>
+
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-small text-tertiary">
+                          {t('editor.mcpToolsLabel')}
+                        </span>
+                        {step.tools.mcp.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {step.tools.mcp.map((name) => (
+                              <span
+                                key={name}
+                                className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 font-mono text-[11px] text-primary"
+                              >
+                                <span>{name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeToolTag('mcp', name)}
+                                  className="text-tertiary hover:text-danger"
+                                >
+                                  <Glyph icon={Cancel01Icon} size={10} />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={mcpInput}
+                            placeholder={t('editor.mcpPlaceholder')}
+                            onChange={(e) => setMcpInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                addToolTag('mcp', mcpInput)
+                              }
+                            }}
+                            className="h-7.5 min-w-0 flex-1 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
+                          />
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!mcpInput.trim()}
+                            onClick={() => addToolTag('mcp', mcpInput)}
+                          >
+                            {t('editor.addTag')}
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-small text-tertiary">
+                          {t('editor.skillsToolsLabel')}
+                        </span>
+                        {step.tools.skills.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {step.tools.skills.map((name) => (
+                              <span
+                                key={name}
+                                className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 font-mono text-[11px] text-primary"
+                              >
+                                <span>{name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeToolTag('skills', name)}
+                                  className="text-tertiary hover:text-danger"
+                                >
+                                  <Glyph icon={Cancel01Icon} size={10} />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={skillInput}
+                            placeholder={t('editor.skillsPlaceholder')}
+                            onChange={(e) => setSkillInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                addToolTag('skills', skillInput)
+                              }
+                            }}
+                            className="h-7.5 min-w-0 flex-1 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
+                          />
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!skillInput.trim()}
+                            onClick={() => addToolTag('skills', skillInput)}
+                          >
+                            {t('editor.addTag')}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 跨主机声明 */}
+                    <div className="flex flex-col gap-2 border-t border-(--border-subtle) pt-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-small font-semibold text-primary">
+                          {t('editor.crossHostTitle')}
+                        </span>
+                        {step.host && (
+                          <span className="rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[10px] font-medium text-(--control-on)">
+                            {t('editor.remoteTag')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="flex flex-col gap-1">
+                          <span className="text-small text-tertiary">{t('editor.targetHost')}</span>
+                          <select
+                            value={step.host}
+                            onChange={(e) => onPatchStep({ host: e.target.value })}
+                            className="h-8 rounded-lg bg-subtle px-2 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
+                          >
+                            <option value="">{localHostLabel}</option>
+                            {otherHosts.map((h) => (
+                              <option key={h.id} value={h.name}>
+                                {h.name}
+                              </option>
+                            ))}
+                            {step.host &&
+                              !otherHosts.some(
+                                (h) => h.name === step.host || h.id === step.host,
+                              ) && <option value={step.host}>{step.host}</option>}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-small text-tertiary">
+                            {t('editor.remoteProject')}
+                          </span>
+                          <input
+                            type="text"
+                            value={projectInputValue}
+                            disabled={!step.host}
+                            placeholder={t('editor.remoteProjectPlaceholder')}
+                            onChange={(e) =>
+                              setProjectDraftState({ stepId: step.id, value: e.target.value })
+                            }
+                            onBlur={commitProject}
+                            onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                commitProject()
+                              }
+                            }}
+                            className="h-8 rounded-lg bg-subtle px-2 font-mono text-small text-primary outline-none disabled:opacity-50 focus:ring-[1.5px] focus:ring-(--focus)"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
+          </>
+        ) : (
+          /* Tab 2：流程设置（完整收纳简介、when、全局退回上限与来源/无损状态，释放画布顶部空间） */
+          <>
+            <label className="flex flex-col gap-1">
+              <span className="text-small font-medium text-tertiary">
+                {t('editor.workflowNameLabel')}
+              </span>
+              <input
+                type="text"
+                value={workflowName}
+                placeholder={t('editor.namePlaceholder')}
+                onChange={(e) => onPatchMeta({ name: e.target.value })}
+                className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-small font-medium text-tertiary">
+                {t('editor.workflowDescLabel')}
+              </span>
+              <textarea
+                rows={3}
+                value={workflowDescription}
+                placeholder={t('editor.descPlaceholder')}
+                onChange={(e) => onPatchMeta({ description: e.target.value })}
+                className="min-h-20 resize-y rounded-lg border border-(--border-subtle) bg-surface p-2.5 text-meta leading-relaxed text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-small font-medium text-tertiary">
+                {t('editor.workflowWhenLabel')}
+              </span>
+              <input
+                type="text"
+                value={workflowWhen}
+                placeholder={t('editor.workflowWhenPlaceholder')}
+                onChange={(e) => onPatchMeta({ when: e.target.value })}
+                className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
+              />
+            </label>
+
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
+              <div>
+                <div className="text-meta font-medium text-primary">{t('editor.globalLimit')}</div>
+                <div className="text-small text-tertiary">{t('editor.globalLimitDesc')}</div>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-subtle p-0.5">
+                <button
+                  type="button"
+                  aria-label={t('editor.globalLimitDecrease')}
+                  onClick={() =>
+                    onPatchMeta({ sendBackLimit: Math.max(1, globalSendBackLimit - 1) })
+                  }
+                  className="grid size-6 place-items-center rounded text-secondary hover:bg-hover hover:text-primary disabled:opacity-40"
+                >
+                  <Glyph icon={MinusSignIcon} size={11} />
+                </button>
+                <span className="min-w-6 text-center text-small font-semibold tabular-nums">
+                  {globalSendBackLimit}
+                </span>
+                <button
+                  type="button"
+                  aria-label={t('editor.globalLimitIncrease')}
+                  onClick={() =>
+                    onPatchMeta({ sendBackLimit: Math.min(20, globalSendBackLimit + 1) })
+                  }
+                  className="grid size-6 place-items-center rounded text-secondary hover:bg-hover hover:text-primary disabled:opacity-40"
+                >
+                  <Glyph icon={Add01Icon} size={11} />
+                </button>
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-2.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-small font-semibold text-primary">
+                  <Glyph icon={Store01Icon} size={13} className="text-secondary" />
+                  <span>{t('editor.originCardTitle')}</span>
+                </span>
+                <span
+                  className={cn(
+                    'rounded-full px-2 py-0.5 text-[10.5px] font-medium',
+                    isPlugin
+                      ? 'bg-(--warning-tint) text-warning'
+                      : isCommunity
+                        ? 'bg-(--control-on-tint) text-(--control-on)'
+                        : 'bg-subtle text-secondary',
+                  )}
+                >
+                  {isPlugin
+                    ? t('editor.originPlugin')
+                    : isCommunity
+                      ? t('editor.originMarketplace')
+                      : t('editor.originLocal')}
+                </span>
+              </div>
+
+              {(isPlugin || isCommunity) && (
+                <p className="text-small leading-relaxed text-secondary">
+                  {isPlugin ? t('editor.readOnlyPlugin') : t('editor.communityEditNote')}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-1.5">
+                {localesCount > 0 && (
+                  <span className="rounded-md bg-subtle px-2 py-0.5 text-[11px] text-secondary">
+                    {t('editor.preservedLocales', { count: localesCount })}
+                  </span>
+                )}
+                {hasComments && (
+                  <span className="rounded-md bg-subtle px-2 py-0.5 text-[11px] text-secondary">
+                    {t('editor.preservedComments')}
+                  </span>
+                )}
+                {entry?.hash && (
+                  <span className="rounded-md bg-subtle px-2 py-0.5 font-mono text-[11px] text-tertiary">
+                    sha256:{entry.hash.slice(0, 8)}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 pt-0.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="flex-1"
+                  disabled={saving}
+                  onClick={onSaveAsCopy}
+                >
+                  <Glyph icon={Copy01Icon} size={12} />
+                  <span>{t('editor.saveAsCopy')}</span>
+                </Button>
+                <Button size="sm" variant="outline" onClick={onCopyYaml}>
+                  <Glyph icon={CodeIcon} size={12} />
+                  <span>{t('editor.copyYaml')}</span>
+                </Button>
+              </div>
+            </div>
           </>
         )}
       </fieldset>

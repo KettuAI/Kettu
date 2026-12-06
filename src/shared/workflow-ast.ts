@@ -49,6 +49,22 @@ const STEP_ID_MAX = 40
 const OUTCOME_MAX = 60
 const TOOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 
+export type StepIdValidationError = 'empty' | 'length' | 'format' | 'duplicate' | null
+
+/** 实时校验候选步骤 ID 是否合法且不与其他步骤重名，避免逐字符改写时破坏全表引用。 */
+export function validateStepIdCandidate(
+  steps: readonly { id: string }[],
+  currentStepId: string,
+  rawCandidate: string,
+): StepIdValidationError {
+  const candidate = rawCandidate.trim()
+  if (!candidate) return 'empty'
+  if (candidate.length > STEP_ID_MAX) return 'length'
+  if (!STEP_ID_RE.test(candidate)) return 'format'
+  if (candidate !== currentStepId && steps.some((s) => s.id === candidate)) return 'duplicate'
+  return null
+}
+
 const STRINGIFY_OPTS = {
   indent: 2,
   lineWidth: 100,
@@ -1345,14 +1361,157 @@ export function removeWorkflowStep(raw: string, stepId: string): string {
   return doc.toString(STRINGIFY_OPTS)
 }
 
-/** Swaps a step's position in `steps` with its neighbor while preserving all AST fields & comments. */
+/** 读取某个步骤节点的 outcomes YAMLMap 列表。 */
+function outcomeMapsOf(stepMap: YAMLMap): YAMLMap[] {
+  const outPair = pairOf(stepMap, 'outcomes')
+  if (!outPair || !isSeq(outPair.value)) return []
+  return outPair.value.items.filter((item): item is YAMLMap => isMap(item))
+}
+
+/** 读取某个步骤节点的有效交付模式，用于判断是否至少需要 2 条出口。 */
+function requiresMultiOutcomes(stepMap: YAMLMap): boolean {
+  const byVal = pairOf(stepMap, 'by')?.value
+  if (isScalar(byVal) && byVal.value === 'you') return true
+  const handVal = pairOf(stepMap, 'hand_in')?.value
+  return isScalar(handVal) && handVal.value === 'outcome'
+}
+
+/** 从步骤的 review_of 中移除指定的步骤 ID，避免互换位置后审查后续步骤报错。 */
+function removeReviewOfTarget(stepMap: YAMLMap, targetId: string): void {
+  const reviewPair = pairOf(stepMap, 'review_of')
+  if (!reviewPair) return
+  const list = isScalar(reviewPair.value)
+    ? [String(reviewPair.value.value)]
+    : isSeq(reviewPair.value)
+      ? reviewPair.value.items.filter((i): i is Scalar => isScalar(i)).map((i) => String(i.value))
+      : []
+  if (list.includes(targetId)) {
+    setStringList(
+      stepMap,
+      'review_of',
+      list.filter((id) => id !== targetId),
+      { flow: true },
+    )
+  }
+}
+
+/**
+ * 交换相邻步骤的位置，同时保留所有注释、locales 及字段：
+ * - 若两步为并行兄弟（前一步未直接单链指向后一步），仅交换声明顺序，不扰动并行拓扑；
+ * - 若前一步直接单链指向后一步（线性相邻 `A -> B`），自动重接上游与 `A / B` 之间的主前向连线，
+ *   并清理互换后失效的 `review_of` 与重复回指，避免上移/下移节点导致箭头倒置报错。
+ */
 export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): string {
   const { doc } = parseDoc(raw)
   if (!doc || !isMap(doc.contents)) return raw
-  const found = stepMapById(doc.contents, stepId)
+  const root = doc.contents
+  const found = stepMapById(root, stepId)
   if (!found) return raw
   const nextIndex = found.index + dir
   if (nextIndex < 0 || nextIndex >= found.seq.items.length) return raw
+
+  const lo = Math.min(found.index, nextIndex)
+  const hi = lo + 1
+  const ids = existingStepIds(root)
+  const idA = ids[lo]
+  const idB = ids[hi]
+  const mapA = isMap(found.seq.items[lo]) ? (found.seq.items[lo] as YAMLMap) : null
+  const mapB = isMap(found.seq.items[hi]) ? (found.seq.items[hi] as YAMLMap) : null
+
+  if (idA && idB && mapA && mapB) {
+    const outcomesA = outcomeMapsOf(mapA)
+    const outcomesB = outcomeMapsOf(mapB)
+
+    // 仅当 A 存在直接单链前向边 `to: B` 时视为串行相邻互换，需要智能重接线。
+    const directOutA = outcomesA.find((m) => {
+      const t = readOutcomeTargets(m)
+      return t.end === null && t.to.length === 1 && t.to[0] === idB
+    })
+
+    if (directOutA) {
+      // 找 B 的主前向出口（优先指向后置步骤或 end: done）
+      const primaryOutB =
+        outcomesB.find((m) => {
+          const t = readOutcomeTargets(m)
+          if (t.end === 'done') return true
+          return t.to.length > 0 && t.to.every((x) => ids.indexOf(x) > hi)
+        }) ??
+        outcomesB.find((m) => {
+          const t = readOutcomeTargets(m)
+          return t.end !== null
+        })
+
+      const origB = primaryOutB
+        ? readOutcomeTargets(primaryOutB)
+        : { to: [], end: 'done' as TaskEnd }
+      const inheritedTo = origB.to.filter((t) => t !== idA && t !== idB)
+      const inheritedEnd: TaskEnd | null = inheritedTo.length > 0 ? null : (origB.end ?? 'done')
+
+      // 1) 上游节点（位置 < lo）原本指向 A 的前向边改指 B
+      for (let i = 0; i < lo; i++) {
+        const item = found.seq.items[i]
+        if (!isMap(item)) continue
+        for (const outMap of outcomeMapsOf(item)) {
+          const { to, end } = readOutcomeTargets(outMap)
+          if (end !== null || !to.includes(idA)) continue
+          const replaced = [...new Set(to.map((t) => (t === idA ? idB : t)))]
+          setStringList(outMap, 'to', replaced, { singleAsScalar: true, flow: true })
+        }
+      }
+
+      // 2) B 的主前向出口改指 A
+      if (primaryOutB) {
+        deleteKey(primaryOutB, 'end')
+        deleteKey(primaryOutB, 'limit')
+        setStringList(primaryOutB, 'to', [idA], { singleAsScalar: true, flow: true })
+      }
+
+      // 3) A 的主前向出口继承 B 原先的下游目标
+      if (inheritedTo.length > 0) {
+        deleteKey(directOutA, 'end')
+        deleteKey(directOutA, 'limit')
+        setStringList(directOutA, 'to', inheritedTo, { singleAsScalar: true, flow: true })
+      } else {
+        deleteKey(directOutA, 'to')
+        deleteKey(directOutA, 'limit')
+        setScalar(directOutA, 'end', inheritedEnd ?? 'done')
+      }
+
+      // 4) 若 B 原本有退回出口指向 A（现 A 在 B 之后，且主出口已指向 A），将其重定向上游或置为放弃，避免重复出口
+      const outPairB = pairOf(mapB, 'outcomes')
+      if (outPairB && isSeq(outPairB.value)) {
+        const prevUpstreamId = lo > 0 ? ids[lo - 1] : undefined
+        const needMulti = requiresMultiOutcomes(mapB)
+        const nextItems: unknown[] = []
+        for (const rawItem of outPairB.value.items) {
+          if (!isMap(rawItem) || rawItem === primaryOutB) {
+            nextItems.push(rawItem)
+            continue
+          }
+          const t = readOutcomeTargets(rawItem)
+          if (t.end === null && t.to.length === 1 && t.to[0] === idA) {
+            if (prevUpstreamId) {
+              setStringList(rawItem, 'to', [prevUpstreamId], { singleAsScalar: true, flow: true })
+              nextItems.push(rawItem)
+            } else if (needMulti) {
+              deleteKey(rawItem, 'to')
+              deleteKey(rawItem, 'limit')
+              setScalar(rawItem, 'end', 'dropped')
+              nextItems.push(rawItem)
+            }
+            // 普通单出口步骤不再保留重复回指分支
+            continue
+          }
+          nextItems.push(rawItem)
+        }
+        outPairB.value.items = nextItems
+      }
+
+      // 5) 若 B 原本交叉审查 A，交换后 A 位于 B 之后，自动清理失效引用
+      removeReviewOfTarget(mapB, idA)
+    }
+  }
+
   const [moved] = found.seq.items.splice(found.index, 1)
   found.seq.items.splice(nextIndex, 0, moved!)
   return doc.toString(STRINGIFY_OPTS)

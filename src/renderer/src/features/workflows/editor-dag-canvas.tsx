@@ -1,15 +1,8 @@
-// Interactive true DAG canvas for WorkflowEditorPage using @xyflow/react + layoutFlow.
-// Renders parallel splits side-by-side, join dots, multi-outcome branches, and amber send-back lanes.
+// 工作流编排器交互式真 DAG 画布（基于 @xyflow/react + layoutFlow）。
+// 支持并排渲染并行分支、汇合圆点、多出口分支与琥珀退回轨道；
+// 融合左上新增/撤销重做悬浮工具条、右上来源轻角标与右下带缩放百分比的适配栏。
 
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEvent,
-} from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -39,12 +32,15 @@ import {
   GitForkIcon,
   MinusSignIcon,
   PlugSocketIcon,
+  RedoIcon,
   SparklesIcon,
+  Store01Icon,
   Tick02Icon,
+  UndoIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { TaskEnd, Workflow } from '@shared/workflow'
+import type { HandIn, TaskEnd, Workflow } from '@shared/workflow'
 import type { WorkflowAstStep } from '@shared/workflow-ast'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -62,12 +58,12 @@ import { cn } from '@renderer/lib/utils'
 
 const METRICS: FlowMetrics = {
   nodeW: 268,
-  nodeH: 102,
+  nodeH: 96,
   endSize: 28,
-  colGap: 24,
+  colGap: 26,
   rowGap: 42,
   laneStart: 40,
-  laneGap: 24,
+  laneGap: 26,
   labelRoom: 112,
   slot: 16,
   inset: 22,
@@ -75,9 +71,10 @@ const METRICS: FlowMetrics = {
   pad: 24,
 }
 
-const MIN_FIT = 0.62
-const MARGIN = 28
-const TOP = 56
+// 放开自适应缩放下限至 0.35（与 minZoom 对齐），确保长流程图含底部终点节点完整落入视口不裁底。
+const MIN_FIT = 0.35
+const MARGIN = 24
+const TOP = 60
 
 type StepNodeData = {
   step: WorkflowAstStep
@@ -115,17 +112,31 @@ function placement(layout: FlowLayout, size: { width: number; height: number }):
   return { x, y, zoom }
 }
 
+function handInBadgeKey(
+  handIn: HandIn,
+): 'editor.handInBadgeDocument' | 'editor.handInBadgeNote' | 'editor.handInBadgeOutcome' {
+  if (handIn === 'document') return 'editor.handInBadgeDocument'
+  if (handIn === 'outcome') return 'editor.handInBadgeOutcome'
+  return 'editor.handInBadgeNote'
+}
+
 export interface EditorDagCanvasProps {
   workflow: Workflow | null
   steps: WorkflowAstStep[]
   selectedStepId: string
   localHostLabel: string
   syntaxError: string | null
+  canUndo: boolean
+  canRedo: boolean
+  originBadge?: string | null
   onSelectStep: (stepId: string) => void
   onMoveStep: (stepId: string, dir: -1 | 1) => void
   onRemoveStep: (stepId: string) => void
   onAddStep: (by: 'agent' | 'you') => void
   onAddParallelSplit: () => void
+  onUndo: () => void
+  onRedo: () => void
+  onOpenWorkflowSettings?: () => void
   onConnectSteps?: (sourceStepId: string, targetNodeId: string) => void
 }
 
@@ -143,17 +154,24 @@ function CanvasInner({
   selectedStepId,
   localHostLabel,
   syntaxError,
+  canUndo,
+  canRedo,
+  originBadge,
   onSelectStep,
   onMoveStep,
   onRemoveStep,
   onAddStep,
   onAddParallelSplit,
+  onUndo,
+  onRedo,
+  onOpenWorkflowSettings,
   onConnectSteps,
 }: EditorDagCanvasProps) {
   const { t } = useTranslation('tasks')
   const flow = useReactFlow()
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
+  const [zoomPct, setZoomPct] = useState(100)
 
   const drawn = useMemo(() => {
     if (!workflow || workflow.steps.length === 0) return null
@@ -272,7 +290,9 @@ function CanvasInner({
 
   const fit = useCallback(() => {
     if (!layout || size.width <= 0 || size.height <= 0) return
-    void flow.setViewport(placement(layout, size), { duration: 150 })
+    const vp = placement(layout, size)
+    setZoomPct(Math.round(vp.zoom * 100))
+    void flow.setViewport(vp, { duration: 150 })
   }, [flow, layout, size])
 
   useEffect(() => {
@@ -297,10 +317,14 @@ function CanvasInner({
     [onConnectSteps],
   )
 
+  const handleViewportChange = useCallback((vp: Viewport) => {
+    setZoomPct(Math.round(vp.zoom * 100))
+  }, [])
+
   return (
     <div ref={box} className="relative min-h-0 flex-1 overflow-hidden bg-(--thread-card)">
       {syntaxError && (
-        <div className="pointer-events-none absolute inset-x-3 top-12 z-20 flex justify-center">
+        <div className="pointer-events-none absolute inset-x-3 top-14 z-20 flex justify-center">
           <span className="rounded-full border border-(--danger-border) bg-(--danger-tint) px-3 py-1 text-small font-medium text-danger shadow-(--thread-card-shadow)">
             {t('editor.dagStaleYaml', { error: syntaxError })}
           </span>
@@ -322,6 +346,7 @@ function CanvasInner({
           zoomOnDoubleClick={false}
           onNodeClick={handleNodeClick}
           onConnect={handleConnect}
+          onViewportChange={handleViewportChange}
           proOptions={{ hideAttribution: true }}
         >
           <Background
@@ -331,21 +356,23 @@ function CanvasInner({
             color="var(--thread-line-strong)"
           />
 
-          <Panel position="top-left" className="m-3! flex flex-wrap items-center gap-1.5">
+          {/* 左上角悬浮操作胶囊：融合新增节点与撤销/重做，彻底减轻顶栏压力 */}
+          <Panel
+            position="top-left"
+            className="m-3! inline-flex flex-wrap items-center gap-1 rounded-xl border border-(--border-subtle) bg-surface/95 p-1 shadow-(--thread-card-shadow) backdrop-blur-xs"
+          >
             <Button
               size="xs"
-              variant="outline"
-              className="bg-surface/95 shadow-(--thread-card-shadow) backdrop-blur-xs"
+              variant="quiet"
               onClick={() => onAddStep('agent')}
               disabled={!!syntaxError}
             >
               <Glyph icon={Add01Icon} size={11} />
-              <span>{t('editor.addStep')}</span>
+              <span>{t('editor.addStepShort')}</span>
             </Button>
             <Button
               size="xs"
-              variant="outline"
-              className="bg-surface/95 shadow-(--thread-card-shadow) backdrop-blur-xs"
+              variant="quiet"
               onClick={() => onAddStep('you')}
               disabled={!!syntaxError}
             >
@@ -354,16 +381,51 @@ function CanvasInner({
             </Button>
             <Button
               size="xs"
-              variant="outline"
-              className="bg-surface/95 shadow-(--thread-card-shadow) backdrop-blur-xs"
+              variant="quiet"
               onClick={onAddParallelSplit}
               disabled={!!syntaxError || !selectedStepId}
               title={t('editor.addParallelHint')}
             >
               <Glyph icon={GitForkIcon} size={11} />
-              <span>{t('editor.addParallel')}</span>
+              <span>{t('editor.addParallelShort')}</span>
+            </Button>
+            <span aria-hidden className="mx-0.5 h-4 w-px bg-(--border-subtle)" />
+            <Button
+              size="icon-xs"
+              variant="quiet"
+              disabled={!canUndo}
+              aria-label={t('editor.undo')}
+              title={t('editor.undo')}
+              onClick={onUndo}
+            >
+              <Glyph icon={UndoIcon} size={13} />
+            </Button>
+            <Button
+              size="icon-xs"
+              variant="quiet"
+              disabled={!canRedo}
+              aria-label={t('editor.redo')}
+              title={t('editor.redo')}
+              onClick={onRedo}
+            >
+              <Glyph icon={RedoIcon} size={13} />
             </Button>
           </Panel>
+
+          {/* 右上角轻量来源与多语言角标，点击直达右侧「流程设置」Tab */}
+          {originBadge && onOpenWorkflowSettings && (
+            <Panel position="top-right" className="m-3!">
+              <button
+                type="button"
+                onClick={onOpenWorkflowSettings}
+                title={t('editor.openWorkflowSettings')}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full border border-(--border-subtle) bg-surface/92 px-2.5 text-[11px] text-secondary shadow-(--thread-card-shadow) backdrop-blur-xs transition-colors hover:bg-surface hover:text-primary"
+              >
+                <Glyph icon={Store01Icon} size={12} className="shrink-0 text-tertiary" />
+                <span className="max-w-52 truncate">{originBadge}</span>
+              </button>
+            </Panel>
+          )}
 
           <Panel
             position="bottom-right"
@@ -374,27 +436,36 @@ function CanvasInner({
               aria-label={t('flow.zoomOut')}
               title={t('flow.zoomOut')}
               onClick={() => void flow.zoomOut({ duration: 120 })}
-              className="grid size-7 place-items-center rounded-md text-secondary hover:bg-hover hover:text-primary"
+              className="grid size-6.5 place-items-center rounded-md text-secondary hover:bg-hover hover:text-primary"
             >
-              <Glyph icon={MinusSignIcon} size={13} />
-            </button>
-            <button
-              type="button"
-              aria-label={t('flow.zoomIn')}
-              title={t('flow.zoomIn')}
-              onClick={() => void flow.zoomIn({ duration: 120 })}
-              className="grid size-7 place-items-center rounded-md text-secondary hover:bg-hover hover:text-primary"
-            >
-              <Glyph icon={Add01Icon} size={13} />
+              <Glyph icon={MinusSignIcon} size={12} />
             </button>
             <button
               type="button"
               aria-label={t('flow.fit')}
               title={t('flow.fit')}
               onClick={fit}
-              className="grid size-7 place-items-center rounded-md text-secondary hover:bg-hover hover:text-primary"
+              className="h-6.5 min-w-10 rounded-md px-1 text-[11px] font-medium text-secondary tabular-nums hover:bg-hover hover:text-primary"
             >
-              <Glyph icon={ArrowExpand01Icon} size={13} />
+              {zoomPct}%
+            </button>
+            <button
+              type="button"
+              aria-label={t('flow.zoomIn')}
+              title={t('flow.zoomIn')}
+              onClick={() => void flow.zoomIn({ duration: 120 })}
+              className="grid size-6.5 place-items-center rounded-md text-secondary hover:bg-hover hover:text-primary"
+            >
+              <Glyph icon={Add01Icon} size={12} />
+            </button>
+            <button
+              type="button"
+              aria-label={t('flow.fit')}
+              title={t('flow.fit')}
+              onClick={fit}
+              className="grid size-6.5 place-items-center rounded-md text-secondary hover:bg-hover hover:text-primary"
+            >
+              <Glyph icon={ArrowExpand01Icon} size={12} />
             </button>
           </Panel>
         </ReactFlow>
@@ -440,8 +511,8 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
       }}
       style={{ width: METRICS.nodeW, minHeight: METRICS.nodeH }}
       className={cn(
-        // 显式开启 pointer-events-auto，确保画布中节点、连线手柄与操作按钮在所有状态下均可交互。
-        'group/node nodrag nopan pointer-events-auto relative flex cursor-pointer flex-col justify-between gap-1.5 rounded-xl bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) transition-shadow hover:shadow-(--thread-float-shadow)',
+        // 显式开启 pointer-events-auto，确保节点点击、手柄连线与快捷操作在所有状态下均可响应。
+        'group/node pointer-events-auto relative flex cursor-pointer flex-col justify-between gap-1.5 rounded-xl bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) transition-shadow hover:shadow-(--thread-float-shadow)',
         selected && 'ring-[1.5px] ring-(--control-on) shadow-[0_0_0_3.5px_var(--control-on-tint)]',
       )}
     >
@@ -463,7 +534,12 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
       />
 
       <div className="flex items-center gap-1.5">
-        <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-subtle px-1.5 text-[10.5px] font-semibold text-secondary tabular-nums">
+        <span
+          className={cn(
+            'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold tabular-nums',
+            selected ? 'bg-(--control-on-tint) text-(--control-on)' : 'bg-subtle text-secondary',
+          )}
+        >
           {index + 1}
         </span>
         <span className="min-w-0 flex-1 truncate text-ui font-medium text-primary">
@@ -471,17 +547,17 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
         </span>
         {step.youReview && step.by !== 'you' && (
           <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--attention)">
-            you_review
+            {t('editor.badgeYouReview')}
           </span>
         )}
         {step.by === 'you' && (
           <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--attention)">
-            by: you
+            {t('editor.badgeManual')}
           </span>
         )}
         {selected && (
           <span
-            className="inline-flex shrink-0 items-center gap-0.5"
+            className="nodrag nopan inline-flex shrink-0 items-center gap-0.5"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -516,13 +592,13 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
       </div>
 
       <div className="flex flex-wrap items-center gap-1 pl-6 text-[10.5px]">
-        <span className="rounded bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-tertiary">
-          {step.handIn}
+        <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-secondary">
+          {t(handInBadgeKey(step.handIn))}
         </span>
         {step.by === 'you' ? (
           <span className="inline-flex items-center gap-0.5 text-(--attention)">
             <Glyph icon={UserIcon} size={10} />
-            <span>{t('flow.you')}</span>
+            <span>{t('editor.badgeByYou')}</span>
           </span>
         ) : step.host ? (
           <span className="inline-flex max-w-28 items-center gap-0.5 truncate rounded bg-(--control-on-tint) px-1.5 py-0.5 font-medium text-(--control-on)">
@@ -530,7 +606,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
             <span className="truncate">{step.host}</span>
           </span>
         ) : (
-          <span className="inline-flex items-center gap-0.5 text-(--agent-violet)">
+          <span className="inline-flex items-center gap-0.5 rounded bg-[color-mix(in_srgb,var(--agent-violet)_10%,transparent)] px-1.5 py-0.5 text-(--agent-violet)">
             <Glyph icon={SparklesIcon} size={10} />
             <span className="truncate">{localHostLabel}</span>
           </span>
@@ -538,18 +614,18 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
         {parallelCount > 1 && (
           <span className="inline-flex items-center gap-0.5 rounded bg-(--control-on-tint) px-1.5 py-0.5 font-medium text-(--control-on)">
             <Glyph icon={GitForkIcon} size={10} />
-            <span>×{parallelCount}</span>
+            <span>{t('editor.badgeParallel', { count: parallelCount })}</span>
           </span>
         )}
         {toolCount > 0 && (
           <span className="inline-flex items-center gap-0.5 rounded bg-subtle px-1.5 py-0.5 text-secondary">
             <Glyph icon={PlugSocketIcon} size={10} />
-            <span>{toolCount}</span>
+            <span>{t('editor.badgeTools', { count: toolCount })}</span>
           </span>
         )}
         {step.reviewOf.length > 0 && (
-          <span className="rounded bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10px] text-(--agent-violet)">
-            review_of
+          <span className="rounded bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--agent-violet)">
+            {t('editor.badgeCrossReview')}
           </span>
         )}
       </div>
