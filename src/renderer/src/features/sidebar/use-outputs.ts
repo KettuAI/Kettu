@@ -4,11 +4,24 @@ import { host } from '@renderer/lib/host'
 
 const NONE: SessionOutputs = { artifacts: [], references: [], reply: null, turnMs: null }
 
-// The last answer per session, read again only once the session has changed or been invalidated,
-// so hovering a row twice shows its card at once.
+// 最近访问会话的产物摘要缓存，限制上限为 LRU 80 项，防止 500+ 会话下无限增长。
+const MAX_KEPT_OUTPUTS = 80
 const kept = new Map<string, { updatedAt: number; revision: number; outputs: SessionOutputs }>()
 const inFlight = new Map<string, Promise<SessionOutputs>>()
 const revisionBySession = new Map<string, number>()
+
+function rememberOutputs(
+  id: string,
+  entry: { updatedAt: number; revision: number; outputs: SessionOutputs },
+): void {
+  kept.delete(id)
+  kept.set(id, entry)
+  while (kept.size > MAX_KEPT_OUTPUTS) {
+    const oldest = kept.keys().next().value
+    if (oldest === undefined) break
+    kept.delete(oldest)
+  }
+}
 const listeners = new Set<() => void>()
 let cacheEpoch = 0
 
@@ -41,6 +54,12 @@ export function invalidateSessionOutputs(sessionId: string): void {
     if (key.startsWith(prefix)) inFlight.delete(key)
   }
   revisionBySession.set(sessionId, (revisionBySession.get(sessionId) ?? 0) + 1)
+  if (revisionBySession.size > MAX_KEPT_OUTPUTS * 4) {
+    for (const old of revisionBySession.keys()) {
+      if (revisionBySession.size <= MAX_KEPT_OUTPUTS * 2) break
+      if (!kept.has(old)) revisionBySession.delete(old)
+    }
+  }
   notify()
 }
 
@@ -75,7 +94,7 @@ export function prefetchOutputs(
           rev > current.revision ||
           (rev === current.revision && updatedAt >= current.updatedAt)
         ) {
-          kept.set(id, { updatedAt, revision: rev, outputs })
+          rememberOutputs(id, { updatedAt, revision: rev, outputs })
         }
       }
       return outputs

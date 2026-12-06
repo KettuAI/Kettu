@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties, type Ref } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
 import { motion } from 'motion/react'
 import type { ControlPoint } from '@shared/control'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -39,17 +39,32 @@ export function SurfaceLight({
 }) {
   const glow = useRef<HTMLSpanElement>(null)
   const core = useRef<HTMLSpanElement>(null)
+  // 窗口失焦时仅在当前组件根节点打标记暂停旋转，避免改动全局根属性触发整窗样式重算。
+  const [blurred, setBlurred] = useState(() =>
+    typeof document === 'undefined' ? false : !document.hasFocus(),
+  )
+
+  useEffect(() => {
+    const onBlur = (): void => setBlurred(true)
+    const onFocus = (): void => setBlurred(false)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [])
 
   // Each action swells the light for a moment, from where it rests and back.
   useEffect(() => {
-    if (!act || prefersReducedMotion()) return
+    if (!act || blurred || prefersReducedMotion()) return
     for (const part of [glow.current, core.current]) {
       part?.animate([{ opacity: 1, offset: 0.16 }], {
         duration: 1100,
         easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
       })
     }
-  }, [act])
+  }, [act, blurred])
 
   const style = {
     '--ctl-light-r': typeof radius === 'number' ? `${radius}px` : radius,
@@ -61,6 +76,7 @@ export function SurfaceLight({
       aria-hidden
       className="ctl-light"
       data-place={placement}
+      data-paused={blurred || undefined}
       style={style}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.56, ease: [0.22, 1, 0.36, 1] } }}

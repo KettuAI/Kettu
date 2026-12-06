@@ -213,8 +213,13 @@ export function Composer({
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
   const agent = useAgentsStore((s) => agentsOn(s, hostId).byId[session.agentId])
+  // 待切换智能体（或原智能体已移除）时，套餐限额与账号信息跟随即将接手的目标智能体，避免与新模型错配。
+  const limitAgentId = pending?.agentId ?? (mustSwitch ? null : session.agentId)
+  const limitAgent = useAgentsStore((s) =>
+    limitAgentId ? agentsOn(s, hostId).byId[limitAgentId] : undefined,
+  )
   const readings = usePlanReadings()
-  const limits = agent ? newestLimits(readings, agent) : undefined
+  const limits = limitAgent ? newestLimits(readings, limitAgent) : undefined
   const steering = !!agent?.capabilities.steering
   const steerDefault = steering && runningSend === 'steer'
   // A phone has no keys to name.
@@ -457,8 +462,9 @@ export function Composer({
   const modelLimits = limitsForModel(limits ?? [], limitModel)
   const heldLimit = holdingLimit(limits ?? [], limitModel, now)
   const reached = heldLimit?.reached ? heldLimit.limit : undefined
-  // The host carries the session on by itself once the window that stopped it resets.
+  // 待切换智能体或必须切换时，不沿用旧智能体上次回合留下的限额自动续跑倒计时。
   const continuesAt = useSessionsStore((s) => {
+    if (pending || mustSwitch) return undefined
     const turn = s.byId[sessionId]?.lastTurn
     return turn?.reason === 'limit' ? turn.continuesAt : undefined
   })
@@ -1329,6 +1335,7 @@ export function Composer({
                 <ContextButton
                   sessionId={sessionId}
                   agentId={session.agentId}
+                  limitAgentId={limitAgentId}
                   agentName={ownName}
                   idle={!activeRunning && !starting}
                   closed={status === 'closed'}
@@ -1340,7 +1347,7 @@ export function Composer({
                   context={session.context}
                   limits={limits ?? []}
                   holding={modelLimits}
-                  account={agent?.account ?? null}
+                  account={limitAgent?.account ?? null}
                   model={modelName}
                 />
               </AgentMarkHost.Provider>

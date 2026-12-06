@@ -1,6 +1,8 @@
 // What the Files pane's right explorer rail keeps per side panel while another pane takes its
 // place.
 
+import { BoundedMap } from '@renderer/lib/bounded-map'
+
 export type RailScope = 'all' | 'turn'
 export type SearchMode = 'file' | 'content'
 
@@ -20,7 +22,7 @@ export interface Column {
   scroll: number
 }
 
-const columns = new Map<string, Column>()
+const columns = new BoundedMap<string, Column>(100)
 export const NO_PATHS: ReadonlySet<string> = new Set()
 
 export function columnOf(key: string): Column {

@@ -125,21 +125,30 @@ export function syncViewportScrollFollow(
 }
 
 /**
- * Determines whether the viewport is near the start and should render or fetch older history.
- * Skips reading `scrollTop` and `clientHeight` whenever no older items exist or loading is held.
+ * 判断视口是否接近顶部并需要渲染或拉取更早历史。
+ * 无更多历史或加载被暂停时跳过布局读取；刚切入会话且停在底部时仅在内容不足一屏时补齐，
+ * 避免切换长会话瞬间连续级联渲染多批离屏消息。
  */
 export function nearStartAction(
-  viewport: Pick<HTMLElement, 'scrollTop' | 'clientHeight'> | null,
+  viewport: (Pick<HTMLElement, 'scrollTop' | 'clientHeight'> & { scrollHeight?: number }) | null,
   options: {
     held: boolean
     returnPending: boolean
     shownFrom: number
     hasOlder: boolean
+    restingAtBottom?: boolean
   },
 ): 'none' | 'show-more' | 'load-older' {
   if (options.held || options.returnPending) return 'none'
   if (options.shownFrom <= 0 && !options.hasOlder) return 'none'
-  if (!viewport || viewport.scrollTop >= viewport.clientHeight) return 'none'
+  if (!viewport) return 'none'
+  if (options.restingAtBottom) {
+    const scrollHeight = viewport.scrollHeight ?? 0
+    if (scrollHeight > viewport.clientHeight + 80) return 'none'
+  } else {
+    const threshold = Math.min(viewport.clientHeight * 0.85, 720)
+    if (viewport.scrollTop >= threshold) return 'none'
+  }
   return options.shownFrom > 0 ? 'show-more' : 'load-older'
 }
 

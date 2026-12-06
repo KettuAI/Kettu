@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { OFFICE_PREVIEW_LIMIT } from '@shared/media'
 import { readMedia } from '@renderer/lib/media-bytes'
 import { useLinkOpener } from '@renderer/features/session/composer/link-opener'
@@ -20,7 +21,7 @@ const SNAP = 0.05
 const WHEEL_ZOOM = 0.01
 
 /** Where each document was left, at a zoom of 1, so another tab and back finds the place. */
-const positions = new Map<string, { top: number; left: number }>()
+const positions = new BoundedMap<string, { top: number; left: number }>(100)
 
 // Pictures come out as data URLs, which the page's policy allows and which leave nothing to
 // revoke. Embedded fonts stay off: a font face written into a shadow root does not apply, and

@@ -10,6 +10,8 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -26,8 +28,13 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Endpoint {
     #[cfg(unix)]
-    Unix { path: PathBuf },
-    Tcp { port: u16, token: String },
+    Unix {
+        path: PathBuf,
+    },
+    Tcp {
+        port: u16,
+        token: String,
+    },
 }
 
 impl Endpoint {
@@ -135,8 +142,8 @@ fn read_connect_file(path: &Path) -> Result<Endpoint, String> {
             path.display()
         ));
     }
-    let text = fs::read_to_string(path)
-        .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+    let text =
+        fs::read_to_string(path).map_err(|err| format!("cannot read {}: {err}", path.display()))?;
     parse_connect(&text).ok_or_else(|| format!("{} is malformed", path.display()))
 }
 
@@ -254,13 +261,60 @@ where
     Ok(())
 }
 
-fn run_tcp(port: u16, token: &str) -> Result<(), String> {
+fn relay_bidirectional<R, W, F>(
+    reader_stream: R,
+    writer_stream: W,
+    shutdown_stream: F,
+    ipc_label: &str,
+) -> Result<(), String>
+where
+    R: Read + Send + 'static,
+    W: Write,
+    F: FnOnce(),
+{
+    // 区分“浏览器主动关闭 stdin”与“Kettu 服务端断开 IPC socket”，确保仅有一侧触发 host_offline。
+    let shutdown_claimed = Arc::new(AtomicBool::new(false));
+    let reader_claimed = Arc::clone(&shutdown_claimed);
+    let label = ipc_label.to_string();
+
+    let to_stdout = thread::spawn(move || {
+        let sock_res = {
+            let stdout = io::stdout();
+            relay_frames(reader_stream, stdout.lock())
+        };
+        if !reader_claimed.swap(true, Ordering::AcqRel) {
+            // Kettu 服务端先断开连接时，主线程可能仍阻塞在 stdin.read_exact() 上：
+            // 立即写入 host_offline 并退出进程，让扩展触发 onDisconnect 并释放 Windows 文件锁。
+            let reason = match sock_res {
+                Ok(()) => "Kettu desktop closed the IPC connection".to_string(),
+                Err(err) => format!("Kettu desktop IPC connection closed: {err}"),
+            };
+            emit_offline(&label, &reason);
+            std::process::exit(0);
+        }
+    });
+
+    let stdin = io::stdin();
+    let stdin_res = relay_frames(stdin.lock(), writer_stream);
+    let claimed = !shutdown_claimed.swap(true, Ordering::AcqRel);
+    shutdown_stream();
+    let _ = to_stdout.join();
+
+    if claimed {
+        if let Err(err) = stdin_res {
+            return Err(format!("Kettu desktop IPC connection closed: {err}"));
+        }
+    }
+    Ok(())
+}
+
+fn run_tcp(port: u16, token: &str, ipc_label: &str) -> Result<(), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut writer_stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
         .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
     let _ = writer_stream.set_nodelay(true);
 
-    // First frame authenticates this local bridge process to Kettu desktop.
+    // 首帧携带 token 完成本地桥接进程向 Kettu 桌面端的鉴权握手。
     let auth = format!(r#"{{"type":"auth","token":"{}"}}"#, json_escape(token));
     write_frame(&mut writer_stream, auth.as_bytes())
         .map_err(|err| format!("auth handshake failed: {err}"))?;
@@ -270,22 +324,20 @@ fn run_tcp(port: u16, token: &str) -> Result<(), String> {
         .map_err(|err| format!("clone tcp stream failed: {err}"))?;
     let shutdown_handle = writer_stream.try_clone().ok();
 
-    let to_stdout = thread::spawn(move || {
-        let stdout = io::stdout();
-        let _ = relay_frames(reader_stream, stdout.lock());
-    });
-
-    let stdin = io::stdin();
-    let _ = relay_frames(stdin.lock(), writer_stream);
-    if let Some(handle) = shutdown_handle {
-        let _ = handle.shutdown(Shutdown::Both);
-    }
-    let _ = to_stdout.join();
-    Ok(())
+    relay_bidirectional(
+        reader_stream,
+        writer_stream,
+        move || {
+            if let Some(handle) = shutdown_handle {
+                let _ = handle.shutdown(Shutdown::Both);
+            }
+        },
+        ipc_label,
+    )
 }
 
 #[cfg(unix)]
-fn run_unix(path: &Path) -> Result<(), String> {
+fn run_unix(path: &Path, ipc_label: &str) -> Result<(), String> {
     let writer_stream = UnixStream::connect(path)
         .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
     let reader_stream = writer_stream
@@ -293,18 +345,16 @@ fn run_unix(path: &Path) -> Result<(), String> {
         .map_err(|err| format!("clone unix stream failed: {err}"))?;
     let shutdown_handle = writer_stream.try_clone().ok();
 
-    let to_stdout = thread::spawn(move || {
-        let stdout = io::stdout();
-        let _ = relay_frames(reader_stream, stdout.lock());
-    });
-
-    let stdin = io::stdin();
-    let _ = relay_frames(stdin.lock(), writer_stream);
-    if let Some(handle) = shutdown_handle {
-        let _ = handle.shutdown(Shutdown::Both);
-    }
-    let _ = to_stdout.join();
-    Ok(())
+    relay_bidirectional(
+        reader_stream,
+        writer_stream,
+        move || {
+            if let Some(handle) = shutdown_handle {
+                let _ = handle.shutdown(Shutdown::Both);
+            }
+        },
+        ipc_label,
+    )
 }
 
 fn main() -> ExitCode {
@@ -319,8 +369,8 @@ fn main() -> ExitCode {
     let ipc_label = endpoint.display_path();
     let res = match endpoint {
         #[cfg(unix)]
-        Endpoint::Unix { path } => run_unix(&path),
-        Endpoint::Tcp { port, token } => run_tcp(port, &token),
+        Endpoint::Unix { path } => run_unix(&path, &ipc_label),
+        Endpoint::Tcp { port, token } => run_tcp(port, &token, &ipc_label),
     };
 
     if let Err(err) = res {

@@ -82,7 +82,9 @@ export function BoardStatusRow({
 
   useEffect(() => {
     loadReference(reference, !settled, hostId, BOARD_STALE_MS)
-  }, [reference, settled, hostId])
+    // 按原始 URL 与类型作为依赖，避免 status-model 重建 reference 对象引发重复请求。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reference.url, reference.kind, settled, hostId])
 
   useEffect(
     () => (!settled ? watchReference(reference.url, hostId, 'board') : undefined),

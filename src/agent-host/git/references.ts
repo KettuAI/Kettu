@@ -112,6 +112,16 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     timer.unref()
   }
 
+  function pausePolling(): void {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+    // 清理已过期的失败退避记录，保留仍在退避期内的项，防止 1->0->1 切换抹除指数退避。
+    const now = deps.now()
+    for (const [url, entry] of failures) {
+      if (now >= entry.retryAt) failures.delete(url)
+    }
+  }
+
   function stop(): void {
     subscribers.clear()
     failures.clear()
@@ -127,7 +137,7 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
       if (next.length === 0) subscribers.delete(subscriberId)
       else subscribers.set(subscriberId, { all: next, board: cappedBoard })
       if (subscribers.size === 0) {
-        stop()
+        pausePolling()
         return
       }
       arm()
@@ -138,7 +148,7 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     },
     release(subscriberId) {
       if (!subscribers.delete(subscriberId)) return
-      if (subscribers.size === 0) stop()
+      if (subscribers.size === 0) pausePolling()
     },
     stop,
   }

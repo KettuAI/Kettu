@@ -2,18 +2,18 @@
 // its projects, which says whether it is online.
 
 import { useMemo } from 'react'
-import { Alert02Icon, ArrowRight01Icon, ComputerIcon, LaptopIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
-import { deviceShape } from '@renderer/features/settings/remote-text'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { hostPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { useHostsStore, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
+import { useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   findProjectForPath,
@@ -129,9 +129,9 @@ export function HostHeading({
 }) {
   const host = useOtherHost(hostId)
   const name = useHostLabel(hostId)
-  const model = useHostsStore((s) => s.status?.self.model ?? '')
-  const laptop = deviceShape({ kind: 'desktop', model }) === 'laptop'
   const state = host ? <HostStateText host={host} /> : null
+  // 多机分组头中，本机与远端主机统一使用操作系统图标。
+  const platform = hostId === null ? hostPlatform() : (host?.platform ?? 'linux')
   return (
     <button
       ref={handleRef}
@@ -150,11 +150,7 @@ export function HostHeading({
       }}
       className="ui-as-side__label kettu-host-label kettu-side-label"
     >
-      {hostId === null ? (
-        <Glyph icon={laptop ? LaptopIcon : ComputerIcon} size={13} className="shrink-0" />
-      ) : (
-        <HostIcon platform={host?.platform ?? 'linux'} className="size-[13px] shrink-0" />
-      )}
+      <HostIcon platform={platform} className="size-[13px] shrink-0" />
       <span className="kettu-host-label__name">{name}</span>
       <span className="kettu-side-label__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={12} />
@@ -165,8 +161,8 @@ export function HostHeading({
   )
 }
 
-/** Online with its route, connecting, offline since when, or why it is not tried. */
-function HostStateText({ host }: { host: OtherHost }) {
+/** 展示远端主机在线路由、连接中、离线时长或异常停止状态。 */
+export function HostStateText({ host }: { host: OtherHost }) {
   const { t } = useTranslation('settings')
   const now = useNow()
   const { connection } = host

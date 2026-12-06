@@ -643,7 +643,7 @@ function BottomTerminalTab({
             }}
             className="kp-stab__x"
           >
-            <PaneIcon icon={Cancel01Icon} size={12} />
+            <PaneIcon icon={Cancel01Icon} size={11} />
           </button>
         ) : null}
       </ContextMenuTrigger>

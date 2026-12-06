@@ -836,7 +836,8 @@ export function idleDetachMs(mode: BrowserIdleDetachMode): number | null {
   return null
 }
 
-export type ExternalDesktopBrowserId = 'chrome' | 'edge' | 'brave' | 'arc' | 'chromium'
+export type ExternalDesktopBrowserId =
+  'chrome' | 'chrome-beta' | 'chrome-canary' | 'edge' | 'brave' | 'arc' | 'vivaldi' | 'chromium'
 
 export interface DetectedDesktopBrowser {
   id: ExternalDesktopBrowserId

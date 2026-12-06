@@ -111,7 +111,7 @@ import {
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
-import { Glyph } from '@renderer/features/shell/glyph'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { SHEET } from '@renderer/features/shell/sheet'
@@ -1236,28 +1236,28 @@ function ChatChip({
         <ContextMenuSeparator />
         {isEmpty ? (
           <ContextMenuItem disabled={!canDismiss} onClick={onArchive}>
-            <Glyph icon={Cancel01Icon} size={14} />
+            <MenuGlyph icon={Cancel01Icon} />
             <span>{t('chats.closeEmpty')}</span>
           </ContextMenuItem>
         ) : (
           <>
             <ContextMenuItem onClick={onRename}>
-              <Glyph icon={PencilEdit01Icon} size={14} />
+              <MenuGlyph icon={PencilEdit01Icon} />
               <span>{t('chats.rename')}</span>
             </ContextMenuItem>
             {canSetDefault && (
               <ContextMenuItem onClick={onSetDefault}>
-                <Glyph icon={Home01Icon} size={14} />
+                <MenuGlyph icon={Home01Icon} />
                 <span>{t('chats.setDefault')}</span>
               </ContextMenuItem>
             )}
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onArchive}>
-              <Glyph icon={Archive01Icon} size={14} />
+              <MenuGlyph icon={Archive01Icon} />
               <span>{t('chats.archiveThis')}</span>
             </ContextMenuItem>
             <ContextMenuItem variant="destructive" onClick={onRequestDelete}>
-              <Glyph icon={Delete02Icon} size={14} />
+              <Glyph icon={Delete02Icon} size={15} />
               <span>{t('chats.deleteMenu')}</span>
             </ContextMenuItem>
           </>
@@ -1266,7 +1266,7 @@ function ChatChip({
           <>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onArchiveOthers}>
-              <Glyph icon={Archive01Icon} size={14} />
+              <MenuGlyph icon={Archive01Icon} />
               <span>{t('chats.archiveOthers', { count: otherIdleCount })}</span>
             </ContextMenuItem>
           </>
@@ -1464,9 +1464,7 @@ function AllChatsMenu({
         <DropdownMenuSeparator />
         {shownCanDismiss && (
           <DropdownMenuItem onClick={() => onArchive(shown)}>
-            <span className="grid w-4 shrink-0 place-items-center text-(--icon-default)">
-              <Glyph icon={shown.sessionId === null ? Cancel01Icon : Archive01Icon} size={14} />
-            </span>
+            <MenuGlyph icon={shown.sessionId === null ? Cancel01Icon : Archive01Icon} />
             <span className="min-w-0 flex-1 truncate">
               {shown.sessionId === null ? t('chats.closeEmpty') : t('chats.archiveThis')}
             </span>
@@ -1474,17 +1472,13 @@ function AllChatsMenu({
         )}
         {shown.sessionId !== null && (
           <DropdownMenuItem variant="destructive" onClick={() => onRequestDelete(shown)}>
-            <span className="grid w-4 shrink-0 place-items-center">
-              <Glyph icon={Delete02Icon} size={14} />
-            </span>
+            <Glyph icon={Delete02Icon} size={15} />
             <span className="min-w-0 flex-1 truncate">{t('chats.deleteMenu')}</span>
           </DropdownMenuItem>
         )}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger disabled={archived.length === 0}>
-            <span className="grid w-4 shrink-0 place-items-center text-(--icon-default)">
-              <Glyph icon={Archive01Icon} size={14} />
-            </span>
+            <MenuGlyph icon={Archive01Icon} />
             <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
             <span className="text-[11.5px] text-tertiary tabular-nums">{archived.length}</span>
           </DropdownMenuSubTrigger>

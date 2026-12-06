@@ -305,6 +305,7 @@
   position: absolute;
   inset: 0;
   border-radius: var(--ctl-light-r);
+  contain: layout style paint;
 }
 /* A ring drawn as a border, so its inner edge follows the corner's radius. */
 .ctl-light__ring {
@@ -335,15 +336,19 @@
 }
 .ctl-light__glow {
   opacity: var(--control-light-glow);
-  filter: blur(14px);
+  filter: blur(10px);
   mix-blend-mode: var(--control-light-blend);
   --ctl-light-ring: var(--ctl-light-w);
 }
 .ctl-light__core {
   opacity: var(--control-light-core);
-  filter: blur(3px);
+  filter: blur(2.5px);
   mix-blend-mode: var(--control-light-blend);
   --ctl-light-ring: calc(var(--ctl-light-w) * 0.32);
+}
+/* 窗口失焦时保持静态边缘光晕，暂停大尺寸锥形渐变持续旋转以降低后台 GPU 消耗。 */
+.ctl-light[data-paused] .ctl-light__spin {
+  animation-play-state: paused;
 }
 .ctl-light__rim {
   opacity: 0.55;
@@ -364,7 +369,7 @@
 }
 /* Each action: a flare where it lands. */
 .ctl-light__flare {
-  filter: blur(14px);
+  filter: blur(10px);
   mix-blend-mode: var(--control-light-blend);
   animation: ctl-light-flare 1100ms var(--ease-out-quint) both;
   --ctl-light-ring: 22px;
@@ -383,14 +388,14 @@
   inset: -6px;
   border-radius: calc(var(--ctl-light-r) + 6px);
   opacity: 0.95;
-  filter: blur(18px);
+  filter: blur(12px);
   --ctl-light-ring: calc(var(--ctl-light-w) * 2.2);
 }
 .ctl-light[data-place='outside'] .ctl-light__core {
   inset: -2px;
   border-radius: calc(var(--ctl-light-r) + 2px);
   opacity: 0.7;
-  filter: blur(5px);
+  filter: blur(4px);
   --ctl-light-ring: calc(var(--ctl-light-w) * 0.5);
 }
 .ctl-light[data-place='outside'] .ctl-light__rim {

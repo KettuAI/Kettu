@@ -1,6 +1,7 @@
 // The Files pane's editor, CodeMirror 6, in a chunk of its own that loads with the first file.
 
 import { use, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { indentWithTab } from '@codemirror/commands'
 import { LanguageDescription, LanguageSupport, LRLanguage } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
@@ -530,7 +531,7 @@ function rangeAnchorBox(
   return { left, top, right: Math.min(scroller.right - 16, left + 220), bottom }
 }
 
-const viewScroll = new Map<string, ReturnType<EditorView['scrollSnapshot']>>()
+const viewScroll = new BoundedMap<string, ReturnType<EditorView['scrollSnapshot']>>(100)
 
 export default function CodeEditor({
   projectPath,

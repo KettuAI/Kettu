@@ -241,20 +241,25 @@ export interface ProcessControlOptions {
 const LIST_BATCH_MS = 50
 
 interface Listings {
-  /** The listing not yet started, which a listing asked for now joins, by time limit. */
+  /** 尚未发出的批次 Promise（50ms 合批窗口）。 */
   next: Map<number, Promise<ProcessRow[]>>
+  /** 已在途执行中的单飞 Promise，避免 Windows PowerShell WMI 耗时数十秒时反复叠加拉起新进程。 */
+  inFlight: Map<number, Promise<ProcessRow[]>>
   /** When a listing with that limit last timed out. */
   timedOutAt: Map<number, number>
 }
 
 /** The real tool's listings, shared by every control of the process: one `ps` serves them all. */
-const toolListings: Listings = { next: new Map(), timedOutAt: new Map() }
-const toolCommandListings: Listings = { next: new Map(), timedOutAt: new Map() }
+const toolListings: Listings = { next: new Map(), inFlight: new Map(), timedOutAt: new Map() }
+const toolCommandListings: Listings = {
+  next: new Map(),
+  inFlight: new Map(),
+  timedOutAt: new Map(),
+}
 
 /**
- * One run of the tool for the listings asked for within `LIST_BATCH_MS`, such as those of every
- * process of an agent that stops. A listing asked for within its time limit after one timed out
- * fails at once: the tool is that slow now, and a stop should not wait for it again.
+ * 合并 50ms 窗口内与当前在途执行中的进程列表查询：
+ * 若已有同限时的查询在跑，直接复用其在途 Promise，杜绝 Windows 下 PowerShell WMI 并发雪崩。
  */
 function sharedListing(
   listings: Listings,
@@ -270,16 +275,26 @@ function sharedListing(
       }),
     )
   }
+  const running = listings.inFlight.get(limitMs)
+  if (running) return running
   let listing = listings.next.get(limitMs)
   if (!listing) {
     listing = new Promise<void>((resolve) => setTimeout(resolve, batchMs)).then(() => {
       listings.next.delete(limitMs)
-      return read().catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
-          listings.timedOutAt.set(limitMs, Date.now())
-        }
-        throw error
-      })
+      const active = listings.inFlight.get(limitMs)
+      if (active) return active
+      const run = read()
+        .catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
+            listings.timedOutAt.set(limitMs, Date.now())
+          }
+          throw error
+        })
+        .finally(() => {
+          if (listings.inFlight.get(limitMs) === run) listings.inFlight.delete(limitMs)
+        })
+      listings.inFlight.set(limitMs, run)
+      return run
     })
     listings.next.set(limitMs, listing)
   }
@@ -290,9 +305,12 @@ export function processControl(
   platform: Platform,
   { limits = toolLimits(platform), run = runTool }: ProcessControlOptions = {},
 ): ProcessControl {
-  const listings = run === runTool ? toolListings : { next: new Map(), timedOutAt: new Map() }
+  const listings =
+    run === runTool ? toolListings : { next: new Map(), inFlight: new Map(), timedOutAt: new Map() }
   const commandListings =
-    run === runTool ? toolCommandListings : { next: new Map(), timedOutAt: new Map() }
+    run === runTool
+      ? toolCommandListings
+      : { next: new Map(), inFlight: new Map(), timedOutAt: new Map() }
   return {
     platform,
     list({ quitting = false } = {}) {

@@ -34,6 +34,7 @@ function run(
     codexHome?: string
     cwd?: string
     usage?: ThreadState['session']['usage']
+    turnStartedAt?: number | null
   } = {},
 ) {
   let thread: ThreadState = threadFromSnapshot({
@@ -48,7 +49,7 @@ function run(
       commands: [],
       usage: options.usage ?? null,
       error: null,
-      turnStartedAt: null,
+      turnStartedAt: options.turnStartedAt ?? null,
       turnStartUsed: null,
       createdAt: 0,
       updatedAt: 0,
@@ -125,23 +126,26 @@ describe('output speed', () => {
 
   it('times streamed output from its first delta, and hidden reasoning from the request going out', () => {
     const user = { type: 'userMessage', id: 'u', content: [] }
-    const { thread } = run([
-      [...completed(user), 1_000],
-      ['item/agentMessage/delta', { ...at, itemId: 'm', delta: 'Hi' }, 4_000],
-      usage(300, 0, 6_000),
-      [...completed(command), 8_000],
-      ['item/agentMessage/delta', { ...at, itemId: 'm2', delta: 'Done' }, 15_000],
-      usage(1_000, 700, 18_000),
-      // A compaction counts nothing.
-      usage(0, 0, 19_000),
-    ])
+    const { thread } = run(
+      [
+        [...completed(user), 1_000],
+        ['item/agentMessage/delta', { ...at, itemId: 'm', delta: 'Hi' }, 4_000],
+        usage(300, 0, 6_000),
+        [...completed(command), 8_000],
+        ['item/agentMessage/delta', { ...at, itemId: 'm2', delta: 'Done' }, 15_000],
+        usage(1_000, 700, 18_000),
+        // A compaction counts nothing.
+        usage(0, 0, 19_000),
+      ],
+      { turnStartedAt: 1_000 },
+    )
     expect(thread.session.speed).toEqual({
       last: { tokens: 1_000, ms: 10_000, approx: true, firstTokenMs: null },
       recent: [
         { rate: 150, approx: false },
         { rate: 100, approx: true },
       ],
-      turn: { since: null, tokens: 1_300, ms: 12_000, requests: 2, approx: 1 },
+      turn: { since: 1_000, tokens: 1_300, ms: 12_000, requests: 2, approx: 1 },
       session: { tokens: 1_300, ms: 12_000, requests: 2, approx: 1 },
     })
   })

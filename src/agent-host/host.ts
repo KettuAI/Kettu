@@ -2209,9 +2209,10 @@ export class AgentHost {
         await this.env.ready()
         const resolved = this.env.agentEnv(agentId)
         if (agentId !== 'antigravity') return resolved
+        // 携带每个附加 Antigravity 账号的 agentId 与隔离目录，避免其日志被错归到主账号 antigravity。
         const extraHomes = this.settings.addedAgents
           .filter((agent) => harnessOf(agent.id) === 'antigravity')
-          .map((agent) => agent.configDir)
+          .map((agent) => ({ agentId: agent.id, home: agent.configDir }))
         if (extraHomes.length === 0) return resolved
         return { ...resolved, [AGY_EXTRA_HOMES_ENV]: JSON.stringify(extraHomes) }
       },
@@ -7056,7 +7057,8 @@ export class AgentHost {
         this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
       'market.reportCommunity': ({ id, message }) => this.marketCommunity.report(id, message),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
-      'market.bundlePrepareLocal': ({ path: filePath }) => this.marketBundles.prepareLocal(filePath),
+      'market.bundlePrepareLocal': ({ path: filePath }) =>
+        this.marketBundles.prepareLocal(filePath),
       'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
       'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
       'mcp.retry': async () => {
@@ -7154,12 +7156,24 @@ export class AgentHost {
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
-      'sessions.open': async ({ sessionId }, { device }) =>
-        digestsFor(device, await sessions.open(sessionId, imagesFor(device))),
-      'sessions.snapshot': async ({ sessionId, from }, { device }) =>
-        digestsFor(device, await sessions.snapshot(sessionId, from, imagesFor(device))),
-      'sessions.page': async ({ sessionId, before, from }, { device }) =>
-        digestsFor(device, await sessions.page(sessionId, before, from, imagesFor(device))),
+      'sessions.open': async ({ sessionId }, { device }) => {
+        const wantsDigest = !device || device.toolDigests
+        return digestsFor(device, await sessions.open(sessionId, imagesFor(device), wantsDigest))
+      },
+      'sessions.snapshot': async ({ sessionId, from }, { device }) => {
+        const wantsDigest = !device || device.toolDigests
+        return digestsFor(
+          device,
+          await sessions.snapshot(sessionId, from, imagesFor(device), wantsDigest),
+        )
+      },
+      'sessions.page': async ({ sessionId, before, from }, { device }) => {
+        const wantsDigest = !device || device.toolDigests
+        return digestsFor(
+          device,
+          await sessions.page(sessionId, before, from, imagesFor(device), wantsDigest),
+        )
+      },
       'sessions.entry': ({ sessionId, entryId }, { device }) =>
         sessions.entry(sessionId, entryId, imagesFor(device)),
       'sessions.requests': async ({ sessionId }, { device }) => ({

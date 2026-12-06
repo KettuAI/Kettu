@@ -908,6 +908,10 @@ const MAC_AVAILABLE_SCRIPT = `function run(argv) {
 const PURGEABLE_MS = 60_000
 // The battery changes slowly too, and `pmset` costs about as much as the rest of a reading.
 const BATTERY_MS = 10_000
+/** Windows 上通过 powershell.exe 查询 WMI BatteryStatus 开销较大，拉长缓存间隔至 60s。 */
+const WIN_POWER_MS = 60_000
+/** Windows 上 netstat.exe -e 拉起子进程的最小间隔（毫秒），短于此窗口复用上次计数器。 */
+const WIN_NETSTAT_MIN_MS = 5_000
 
 /** Each volume's space available to important files, null where it could not be read. */
 async function macAvailable(paths: string[]): Promise<(number | null)[]> {
@@ -969,6 +973,7 @@ export class SystemReader {
   private raplUnavailable = false
   private winPowerUnavailable = false
   private winPowerRead: { at: number; power: Promise<HostPowerLoad | null> } | null = null
+  private winNetstatRead: { at: number; values: Map<string, [number, number]> | null } | null = null
 
   constructor(private readonly deps: SystemReaderDeps) {
     this.mounts = new Mounts(deps.platform)
@@ -987,6 +992,7 @@ export class SystemReader {
     this.raplUnavailable = false
     this.winPowerUnavailable = false
     this.winPowerRead = null
+    this.winNetstatRead = null
   }
 
   /** The counters now. */
@@ -1102,10 +1108,16 @@ export class SystemReader {
       return parseNetDev(text, physical.size > 0 ? physical : undefined)
     }
     if (platform === 'win32') {
+      const now = Date.now()
+      if (this.winNetstatRead && now - this.winNetstatRead.at < WIN_NETSTAT_MIN_MS) {
+        return this.winNetstatRead.values
+      }
       const system = process.env.SystemRoot ?? 'C:\\Windows'
-      return parseNetstatE(
+      const values = parseNetstatE(
         await this.exec(path.win32.join(system, 'System32', 'netstat.exe'), ['-e']),
       )
+      this.winNetstatRead = { at: Date.now(), values }
+      return values
     }
     return null
   }
@@ -1252,7 +1264,7 @@ export class SystemReader {
   private recentWindowsPower(): Promise<HostPowerLoad | null> {
     if (this.winPowerUnavailable) return Promise.resolve(null)
     const now = Date.now()
-    if (!this.winPowerRead || now - this.winPowerRead.at >= BATTERY_MS) {
+    if (!this.winPowerRead || now - this.winPowerRead.at >= WIN_POWER_MS) {
       this.winPowerRead = { at: now, power: this.windowsPower() }
     }
     return this.winPowerRead.power

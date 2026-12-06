@@ -209,32 +209,51 @@
   align-items: center;
   justify-content: flex-end;
 }
+/* macOS 侧边栏较窄时同步收紧顶栏左右控件间距与按钮盒宽，保证五个按钮恒驻同一行永不折行。 */
 :root[data-client='desktop'][data-platform='darwin']
   .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side {
-  container: kettu-side / inline-size;
+  > .ui-as-corner[data-side-fit] {
+  --corner-gap: 8px;
 }
-/* On macOS desktop, when the sidebar is resized narrower than the corner controls plus the head
-   actions, drop the actions onto a clean row below the corner controls so they never collide. */
-@container kettu-side (max-width: 235px) {
-  :root[data-client='desktop'][data-platform='darwin']
-    .kettu-frame.ui-as-app:not(.kettu-band)
-    > .ui-as-side
-    > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-    height: auto;
-    padding-top: 45px;
-    justify-content: flex-start;
-  }
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-corner[data-side-fit]
+  .ui-as-corner__tools
+  > [data-sidebar-toggle] {
+  width: 26px;
 }
-@container kettu-side (max-width: 269px) {
-  :root[data-debug][data-client='desktop'][data-platform='darwin']
-    .kettu-frame.ui-as-app:not(.kettu-band)
-    > .ui-as-side
-    > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-    height: auto;
-    padding-top: 45px;
-    justify-content: flex-start;
-  }
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-corner[data-side-fit]
+  .ui-as-corner__tools
+  > [data-history] {
+  width: 22px;
+}
+/* 仅在 Debug 额外图标或极低缩放导致物理超限时保护性隐藏前进钮，防止与右侧按钮重叠。 */
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-corner[data-side-fit='overflow']
+  .ui-as-corner__tools
+  > [data-history='forward'] {
+  display: none;
+}
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit] {
+  padding-right: 6px;
+}
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit]
+  .kettu-side-head-actions {
+  gap: 0;
+}
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit]
+  .kettu-side-head-actions
+  .ui-as-icon-btn {
+  width: 26px;
 }
 .kettu-side-head-actions {
   display: inline-flex;
@@ -287,7 +306,7 @@
    dragged sidebar never squeezes the main thread column below a comfortable reading width. */
 @container ui-as (min-width: 760px) {
   .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) {
-    --side-col: min(var(--side-w, 272px), max(200px, calc(100cqi - 440px)));
+    --side-col: min(var(--side-w, 272px), max(220px, calc(100cqi - 440px)));
   }
   .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) > .ui-as-side {
     width: var(--side-col);
@@ -429,13 +448,20 @@
   position: absolute;
   gap: var(--corner-gap);
 }
-.ui-as-corner__tools > [data-sidebar-toggle] {
-  margin-right: 6px;
+.kettu-frame .ui-as-corner__tools {
+  gap: 0;
 }
-/* Debug mode's mark keeps the fox orange that marks what waits on the user, hovered too. */
+.ui-as-corner__tools > [data-sidebar-toggle] {
+  margin-right: 2px;
+}
+.ui-as-corner__tools > [data-history] {
+  width: 24px;
+}
+/* 调试模式标记保留待用户处理状态的狐狸橙，悬停时维持同色。 */
 .ui-as-corner__tools > [data-debug-marker],
 .ui-as-corner__tools > [data-debug-marker]:hover {
-  margin-left: 6px;
+  width: 24px;
+  margin-left: 2px;
   color: var(--attention);
 }
 .ui-as-corner[data-lights='window'] .ui-as-lights {
@@ -950,6 +976,15 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-projects-label.ui-as-side__label {
   justify-content: space-between;
+  gap: 8px;
+}
+/* 单选非在线远端主机时，Projects 标题右侧展示轻量连接态（不显示添加项目按钮）。 */
+.kettu-projects-state {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 1;
+  font-weight: 400;
 }
 .kettu-host-head {
   margin: 16px 0 4px;
@@ -970,32 +1005,28 @@ li[data-row-exit='dust'] > * {
 }
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
-.ui-as-app[data-collapsed] .kettu-bot-density-btn,
+.ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
 .ui-as-app[data-collapsed] .kettu-bot-subchats {
   display: none;
 }
-/* Bots 分区标题栏右侧的 S/M/L 密度缩放切换胶囊。 */
-.kettu-bot-density-btn {
-  display: inline-flex;
+/* Bots 分区标题栏右侧的行尺寸切换按钮，交互与 Pinned 排序按钮一致：平时隐身，悬停或开菜单时浮现。 */
+.kettu-bot-size-tool {
   flex: none;
-  align-items: center;
-  gap: 2px;
-  height: 20px;
-  margin-right: 2px;
-  padding: 0 5px;
-  border-radius: 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--faint);
+  margin: -4px 2px -4px 0;
+  opacity: 0;
   transition:
+    opacity var(--duration-fast) ease,
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-bot-density-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
+.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-bot-size-tool {
+    opacity: 1;
+  }
 }
 /* 多主机视图下 Bot 与下方项目列表的间隔。 */
 .kettu-bots-split {
@@ -1074,6 +1105,15 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
   opacity: 0;
+}
+/* 精细指针桌面端悬停或展开菜单时，对长 Bot 名称头部施加右侧渐隐遮罩，避免文字与工具钮硬撞。 */
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+    mask-image: linear-gradient(to right, black calc(100% - 60px), transparent calc(100% - 48px));
+  }
+  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+    mask-image: linear-gradient(to right, black calc(100% - 36px), transparent calc(100% - 24px));
+  }
 }
 .kettu-bot-row__avatar-wrap {
   display: inline-flex;
@@ -1215,11 +1255,18 @@ li[data-row-exit='dust'] > * {
   flex-direction: column;
   margin: 2px 0 4px calc(6px + var(--bot-avatar-col) + 10px - 7px);
 }
+.kettu-bot-subchat-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
 .kettu-bot-subchat {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
   height: 28px;
   padding: 0 7px;
   border-radius: 8px;
@@ -1231,9 +1278,42 @@ li[data-row-exit='dust'] > * {
     color var(--duration-fast) ease;
 }
 .kettu-bot-subchat:hover,
-.kettu-bot-subchat[aria-current='page'] {
+.kettu-bot-subchat[aria-current='page'],
+.kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat {
   background: var(--hover);
   color: var(--ink);
+}
+.kettu-bot-subchat__tools {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat__tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__end {
+    opacity: 0;
+  }
+  .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__title {
+    mask-image: linear-gradient(to right, black calc(100% - 34px), transparent calc(100% - 20px));
+  }
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-bot-subchat-row > .kettu-bot-subchat {
+    padding-right: 30px;
+  }
+  .kettu-bot-subchat-row > .kettu-bot-subchat__tools {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .kettu-bot-subchat--more {
   font-size: 11.5px;
@@ -1411,8 +1491,51 @@ li[data-row-exit='dust'] > * {
     opacity: 0.35;
   }
 }
+/* 侧边栏左下角账号次行：操作系统图标（含光学尺寸微调）与主机状态小圆点。 */
+.kettu-user-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: currentColor;
+  opacity: 0.88;
+}
+.kettu-user-meta-icon[data-logo='apple'] {
+  transform: translateY(-0.5px);
+}
+.kettu-user-meta-icon svg {
+  width: 12px;
+  height: 12px;
+}
+.kettu-user-meta-icon[data-logo='windows'] svg {
+  width: 10.5px;
+  height: 10.5px;
+}
+.kettu-user-meta-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 1px;
+  border-radius: 50%;
+}
+.kettu-user-meta-dot[data-state='online'] {
+  background: var(--success);
+}
+.kettu-user-meta-dot[data-state='offline'] {
+  background: var(--text-disabled);
+}
+.kettu-user-meta-dot[data-state='connecting'] {
+  background: var(--limit-warn);
+  animation: kettu-host-dot 1.2s ease-in-out infinite;
+}
+.kettu-user-meta-dot[data-state='stopped'] {
+  background: var(--danger);
+}
 @media (prefers-reduced-motion: reduce) {
-  .kettu-host-mark__dot[data-state='connecting'] {
+  .kettu-host-mark__dot[data-state='connecting'],
+  .kettu-user-meta-dot[data-state='connecting'] {
     animation: none;
   }
 }
@@ -1947,7 +2070,7 @@ li[data-row-exit='dust'] > * {
   padding: 0 8px;
 }
 .kp-head--tabs {
-  gap: 6px;
+  gap: 4px;
   padding: 0 10px;
 }
 .kp-head--tabs.kp-head--cornered {
@@ -2044,19 +2167,19 @@ li[data-row-exit='dust'] > * {
   background: var(--bg-selected);
 }
 .kp-head--tabs .kp-head__main {
-  gap: 6px;
+  gap: 4px;
   height: 100%;
 }
 .kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool {
   flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   color: var(--pane-tab-icon);
 }
 .kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool > svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 .kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool:hover {
   background: var(--pane-tab-tool-hover);
@@ -2064,10 +2187,10 @@ li[data-row-exit='dust'] > * {
 }
 .kp-head--tabs .kp-head__tools > .kp-tabcount {
   width: auto;
-  height: 28px;
-  padding: 0 8px 0 10px;
-  border-radius: 8px;
-  font-size: 13px;
+  height: 24px;
+  padding: 0 7px 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
   color: var(--pane-tab-ink);
   background: var(--pane-tab-hover);
 }
@@ -2318,7 +2441,7 @@ li[data-row-exit='dust'] > * {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
   height: 100%;
   margin: 0 -4px;
@@ -2338,10 +2461,10 @@ li[data-row-exit='dust'] > * {
   flex: 0 1 auto;
   align-items: center;
   min-width: 0;
-  max-width: 200px;
-  height: 32px;
-  border-radius: 9px;
-  font-size: 14px;
+  max-width: 180px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 13px;
   font-weight: 400;
   color: var(--pane-tab-ink);
   white-space: nowrap;
@@ -2354,10 +2477,10 @@ li[data-row-exit='dust'] > * {
 }
 /* Long names yield first via --stab-cap; the selected tab keeps its name. */
 .kp-stab:not([data-selected]) {
-  max-width: min(200px, var(--stab-cap, 200px));
+  max-width: min(180px, var(--stab-cap, 180px));
 }
 .kp-stabs[data-measuring] .kp-stab {
-  max-width: 200px;
+  max-width: 180px;
 }
 .kp-stab:not([data-selected]):not([data-dragging]):not([data-editing]):hover {
   background: var(--pane-tab-hover);
@@ -2387,10 +2510,10 @@ li[data-row-exit='dust'] > * {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   height: 100%;
-  padding: 0 13px 0 11px;
+  padding: 0 10px 0 9px;
   border-radius: inherit;
   text-align: left;
   outline: none;
@@ -2398,7 +2521,7 @@ li[data-row-exit='dust'] > * {
 /* Reserve the full right-side close slot on all closable and editing tabs so short names never
    collide with the close button and switching tabs never shifts text horizontally. */
 .kp-stab:is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
-  padding: 0 28px 0 11px;
+  padding: 0 24px 0 9px;
 }
 .kp-stab__btn:focus-visible,
 .kp-stab__x:focus-visible {
@@ -2406,23 +2529,23 @@ li[data-row-exit='dust'] > * {
   outline-offset: -2px;
 }
 /* The kind's icon stays visible and stable on hover and focus; the close button lives on the right.
-   Icons are drawn at any size and set to the row's 16 px here. */
+   Icons are drawn at any size and set to the row's 14 px here. */
 .kp-stab__icon {
   position: relative;
   display: grid;
   flex: none;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   color: var(--pane-tab-icon);
 }
 .kp-stab__icon > :is(svg, img) {
-  width: 16px;
-  height: 16px;
-}
-.kp-stab__icon > [data-turn-dots] {
   width: 14px;
   height: 14px;
+}
+.kp-stab__icon > [data-turn-dots] {
+  width: 12px;
+  height: 12px;
   color: inherit;
 }
 .kp-stab:is([data-selected], :hover) .kp-stab__icon {
@@ -2444,7 +2567,7 @@ li[data-row-exit='dust'] > * {
 }
 .kp-stab__code {
   flex: none;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -2461,14 +2584,14 @@ li[data-row-exit='dust'] > * {
 .kp-stab__dot,
 .kp-stab__badge {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
 }
 .kp-stab__badge {
   position: absolute;
-  top: 0;
-  right: -1px;
+  top: -1px;
+  right: -2px;
   display: none;
   box-shadow: 0 0 0 1.5px var(--bg-app);
 }
@@ -2495,7 +2618,7 @@ li[data-row-exit='dust'] > * {
   inset: 0;
   display: flex;
   align-items: center;
-  padding: 0 10px 0 37px;
+  padding: 0 8px 0 31px;
 }
 .kp-stab__rename input {
   flex: 1;
@@ -2513,13 +2636,13 @@ li[data-row-exit='dust'] > * {
 .kp-stab__x {
   position: absolute;
   top: 50%;
-  right: 5px;
+  right: 4px;
   z-index: 2;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
   color: var(--text-tertiary);
   opacity: 0;
   visibility: hidden;
@@ -2532,6 +2655,10 @@ li[data-row-exit='dust'] > * {
     visibility 0s linear var(--stab-out),
     background-color 120ms ease,
     color 120ms ease;
+}
+.kp-stab__x > svg {
+  width: 11px;
+  height: 11px;
 }
 .kp-stab[data-selected]:not([data-editing], [data-dragging]):not(:has(.kp-stab__dot)) .kp-stab__x {
   opacity: 0.54;
@@ -2579,12 +2706,12 @@ li[data-row-exit='dust'] > * {
    hover, so a click anywhere on them still chooses them. */
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) {
   flex: none;
-  min-width: 32px;
-  max-width: 32px;
+  min-width: 28px;
+  max-width: 28px;
 }
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__btn {
   justify-content: center;
-  padding: 0 7px;
+  padding: 0 6px;
 }
 .kp-stabs[data-tight]:not([data-measuring])
   .kp-stab:not([data-selected])
@@ -2597,7 +2724,7 @@ li[data-row-exit='dust'] > * {
 /* The selected tab keeps its name, cut short only when even the icons leave it too little room. */
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab[data-selected] {
   flex: 0 1 auto;
-  min-width: 96px;
+  min-width: 88px;
 }
 
 /* Who uses the tab: its icon and close take the color, a tab in the background a tint with its

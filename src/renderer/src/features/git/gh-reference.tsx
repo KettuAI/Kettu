@@ -186,6 +186,35 @@ function clip(title: string): string {
   return chars.length > TITLE_CHARS ? chars.slice(0, TITLE_CHARS - 1).join('') + '…' : title
 }
 
+// 所有 GitHub 引用共享同一个带 200px 缓冲区的 IntersectionObserver，减少每个链接的 observer 分配与边界抖动。
+const sharedRefCallbacks = new Map<Element, (intersecting: boolean) => void>()
+let sharedRefObserver: IntersectionObserver | null = null
+
+function observeSharedReference(
+  el: Element,
+  callback: (intersecting: boolean) => void,
+): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {}
+  sharedRefCallbacks.set(el, callback)
+  sharedRefObserver ??= new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        sharedRefCallbacks.get(entry.target)?.(entry.isIntersecting)
+      }
+    },
+    { rootMargin: '200px 0px' },
+  )
+  sharedRefObserver.observe(el)
+  return () => {
+    sharedRefCallbacks.delete(el)
+    sharedRefObserver?.unobserve(el)
+    if (sharedRefCallbacks.size === 0 && sharedRefObserver) {
+      sharedRefObserver.disconnect()
+      sharedRefObserver = null
+    }
+  }
+}
+
 /**
  * Loads a reference's details the first time it scrolls into view, and has the host keep an open
  * one current for as long as it stays in view.
@@ -198,14 +227,10 @@ function useReferenceOnScreen(ref: GitHubReference, hostId: string | null) {
   useEffect(() => {
     const el = target.current
     if (!el) return
-    const observer = new IntersectionObserver((entries) => {
-      const latest = entries.at(-1)
-      if (!latest) return
-      setInView(latest.isIntersecting)
-      if (latest.isIntersecting) setSeen(true)
+    return observeSharedReference(el, (intersecting) => {
+      setInView(intersecting)
+      if (intersecting) setSeen(true)
     })
-    observer.observe(el)
-    return () => observer.disconnect()
   }, [])
   useEffect(() => {
     if (seen) loadReference(ref, false, hostId)

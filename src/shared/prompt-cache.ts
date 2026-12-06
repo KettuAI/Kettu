@@ -255,7 +255,12 @@ export function addTurnCacheSample(
     cacheRead: hit.cacheRead,
     cacheWrite: hit.cacheWrite,
   }
-  const sameTurn = previous !== null && previous !== undefined && previous.since === turnSince
+  // 仅当 turnSince 非空且与前序统计相同时才归入同一回合，避免 null === null 误合并无关回合。
+  const sameTurn =
+    previous !== null &&
+    previous !== undefined &&
+    turnSince !== null &&
+    previous.since === turnSince
   if (!sameTurn) {
     return {
       since: turnSince,
