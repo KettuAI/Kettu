@@ -109,6 +109,8 @@ import { EditProjectDialog } from './edit-project'
 import { BotsGroup, HostBots } from './bot-group'
 import { HostEmpty, HostHeading, HostStateText, NeedsYouGroup } from './host-groups'
 import { useHostLabel } from './host-label'
+import { RemoteHostPill } from './host-pill'
+import { resolveRemoteHostPill, showsHostAcrossHosts } from './host-pill-model'
 import { ImportSessionsDialog } from './import-sessions'
 import { InsecureCard } from './insecure-card'
 import { RemoteOfferCard } from './remote-offer-card'
@@ -597,7 +599,14 @@ function ProjectGroup({
     () => (project ? projectNameHints(visibleProjects).get(project.path) : undefined),
     [visibleProjects, project],
   )
-  const hostName = useHostLabel(hostId)
+  const remoteHost = useOtherHost(hostId)
+  // 多机置顶项目与置顶会话保持一致：本机免标，仅远端展示 OS 图标轻胶囊。
+  const remoteHostPill = resolveRemoteHostPill({
+    showHost,
+    hostId,
+    remoteHost,
+    away,
+  })
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const allShown = useViewStore((s) => !!s.allRowsShown[key])
   const shownId = useViewStore((s) =>
@@ -705,7 +714,7 @@ function ProjectGroup({
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
   const canStart = !project?.missing && !away
   const hasEndContent =
-    showHost ||
+    Boolean(remoteHostPill) ||
     (multiRepo && Boolean(project)) ||
     Boolean(folderSummary && hasSessionIndicator(folderSummary.row, null))
 
@@ -758,14 +767,15 @@ function ProjectGroup({
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
       <RowEnd empty={!hasEndContent}>
-        {showHost && (
-          <span className="max-w-24 truncate text-[12px] font-normal text-(--faint)">
-            {hostName}
-          </span>
-        )}
+        {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {multiRepo && project && <ProjectRepoSummaryBadge project={project} />}
         {folderSummary && (
-          <SessionIndicator status={folderSummary.row} expiring={null} label={folderLabel} />
+          <SessionIndicator
+            status={folderSummary.row}
+            expiring={null}
+            label={folderLabel}
+            collapseEmpty={Boolean(remoteHostPill) || (multiRepo && Boolean(project))}
+          />
         )}
       </RowEnd>
     </button>
@@ -1195,6 +1205,7 @@ function PinnedGroup({
     [folders, localNoProject?.pinnedProjectOrder],
   )
   if (rows.length === 0 && folders.length === 0) return null
+  const showHost = showsHostAcrossHosts(hosts)
   const toggle = () => toggleGroup(PINNED_GROUP)
   const tabStopId = stop?.kind === 'session' ? stop.id : null
   const showSortControl = canSort && rows.length > 0
@@ -1291,7 +1302,7 @@ function PinnedGroup({
                         onRemove={onRemove}
                         hostId={hostId}
                         away={hostId !== null && away?.includes(hostId)}
-                        showHost={!!hosts}
+                        showHost={showHost}
                         handleRef={handleRef}
                       />
                     )}
@@ -1308,7 +1319,7 @@ function PinnedGroup({
                     key={row.id}
                     row={row}
                     tabStopId={tabStopId}
-                    showHost={!!hosts}
+                    showHost={showHost}
                     sortGroupKey={canSort && rows.length > 1 ? PINNED_GROUP : undefined}
                   />
                 ))}

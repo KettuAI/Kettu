@@ -33,6 +33,7 @@ import {
 } from '@renderer/stores/sessions'
 import { needingTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useHostLabel } from './host-label'
+import { showsHostAcrossHosts } from './host-pill-model'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { SessionRow } from './session-row'
@@ -85,6 +86,8 @@ export function NeedsYouGroup({
     [summaries, hosts, away, tasks, projects],
   )
   if (rows.length === 0) return null
+  // 仅当多台电脑同时显示时才在行尾标注远端来源主机；单选单台主机时隐藏冗余主机标。
+  const showHost = showsHostAcrossHosts(hosts)
   return (
     <section aria-label={t('needsYou.label')} className="ui-as-side__group">
       <div className="ui-as-side__label kettu-host-label">
@@ -96,9 +99,15 @@ export function NeedsYouGroup({
           <AnimatePresence initial={false}>
             {rows.map((row) =>
               row.kind === 'session' ? (
-                <SessionRow key={row.id} node={row.node} tabStopId={null} showHost asBot />
+                <SessionRow
+                  key={row.id}
+                  node={row.node}
+                  tabStopId={null}
+                  showHost={showHost}
+                  asBot
+                />
               ) : (
-                <TaskRow key={row.id} task={row.task} tabStopId={null} showHost flat />
+                <TaskRow key={row.id} task={row.task} tabStopId={null} showHost={showHost} flat />
               ),
             )}
           </AnimatePresence>

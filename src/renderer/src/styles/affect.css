@@ -854,6 +854,11 @@
     .kettu-row-body {
     mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
   }
+  /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
+  .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-host-pill {
+    opacity: 0;
+    transition: none;
+  }
   /* The tools go in the frame the row is left, so no tool shows over the title coming back. */
   .ui-as-chat-row > .ui-as-chat-row__tools {
     transition: none;
@@ -871,6 +876,7 @@
   .ui-as-chat-folder-row > .ui-as-chat-row__tools,
   .ui-as-chat-folder-row .ui-as-chat-row__tool,
   .ui-as-chat-folder__arrow,
+  .kettu-host-pill,
   .kettu-side-label__arrow {
     transition: none !important;
   }
@@ -885,6 +891,7 @@
     .ui-as-chat-folder-row > .ui-as-chat-row__tools,
     .ui-as-chat-folder-row .ui-as-chat-row__tool,
     .ui-as-chat-folder__arrow,
+    .kettu-host-pill,
     .kettu-side-label__arrow
   ) {
   transition: none !important;
@@ -952,6 +959,57 @@ li[data-row-exit='dust'] > * {
   padding: 0;
   list-style: none;
 }
+/* 侧边栏跨主机列表行尾的远端主机轻胶囊（方案 A：本机免标，仅远端展示 OS 图标 + 机器名）。 */
+.kettu-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  max-width: 96px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+.kettu-host-pill--remote {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  color: var(--muted);
+}
+.ui-as-chat-row__link[aria-current='page'] .kettu-host-pill--remote {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.kettu-host-pill--away {
+  opacity: 0.62;
+}
+.kettu-host-pill__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  opacity: 0.78;
+}
+.kettu-host-pill__icon[data-logo='apple'] {
+  transform: translateY(-0.5px);
+}
+.kettu-host-pill__icon[data-logo='windows'] svg {
+  width: 9.5px;
+  height: 9.5px;
+}
+.kettu-host-pill__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* A host's title over its projects, as a group's: its mark, name and state; it folds them. */
 .kettu-host-label.ui-as-side__label {
   display: flex;
