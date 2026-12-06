@@ -536,6 +536,7 @@ const LIMIT_METER = { ok: 'mid', warn: 'high', bad: 'full' } as const
 export function ContextButton({
   sessionId,
   agentId,
+  limitAgentId,
   agentName,
   idle,
   closed,
@@ -553,6 +554,8 @@ export function ContextButton({
 }: {
   sessionId: string
   agentId: AgentId
+  /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
+  limitAgentId?: AgentId | null
   /** Display name of the current agent, used in context estimate notes. */
   agentName?: string
   /** No turn runs. */
@@ -609,9 +612,12 @@ export function ContextButton({
   const onOpenChange = (next: boolean) => {
     setOpen(next)
     if (!next) return
-    refreshLimits(agentId, sessionHost(sessionId)).catch((error: unknown) =>
-      console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
-    )
+    const targetLimitAgentId = limitAgentId === undefined ? agentId : limitAgentId
+    if (targetLimitAgentId) {
+      refreshLimits(targetLimitAgentId, sessionHost(sessionId)).catch((error: unknown) =>
+        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
+      )
+    }
     if (pending) return
     const own = closed ? read : context
     const stale =
@@ -1122,6 +1128,8 @@ function ContextPart({
 }: {
   sessionId: string
   agentId: AgentId
+  /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
+  limitAgentId?: AgentId | null
   /** Display name of the current agent, used in context estimate notes. */
   agentName?: string
   usage: SessionUsage
