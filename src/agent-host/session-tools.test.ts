@@ -2171,6 +2171,137 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
     )
   })
 
+  it('forwards after and retry_of from bot_main start_session into botDispatch (#4205)', async () => {
+    const botMain = { ...session('bot-main-after', null), origin: 'bot_main' as const }
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+      requestId: 'req-next',
+      sessionId: 'work-next',
+      status: 'pending',
+      targetHostName: 'MacBook',
+      projectName: 'api',
+      branch: null,
+      error: null,
+    }))
+    const t = new SessionTools({
+      info: (id: string) => (id === 'bot-main-after' ? botMain : null),
+      botIdOfSession: (id: string) => (id === 'bot-main-after' ? 'bot-1' : null),
+      botDispatch,
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'MacBook',
+            platform: 'darwin',
+            online: true,
+            self: true,
+            projects: [{ path: '/repo/api', name: 'api' }],
+            agents: [],
+            load: null,
+          },
+        ],
+        resolveHost: async () => ({
+          hostId: null,
+          name: 'MacBook',
+          platform: 'darwin',
+          online: true,
+          self: true,
+          projects: [{ path: '/repo/api', name: 'api' }],
+          agents: [],
+          load: null,
+        }),
+        resolveProject: () => ({ path: '/repo/api', name: 'api' }),
+      },
+    } as unknown as SessionToolsDeps)
+
+    // 校验 MCP 入口同时放行 after 与 retry_of 并透传至 botDispatch。
+    const out = await t.call(
+      { sessionId: 'bot-main-after', project: '/scratch' },
+      'start_session',
+      {
+        project: 'api',
+        prompt: 'Review the changes from the previous task',
+        after: 'req_prev_1',
+        retry_of: 'req_old_2',
+      },
+    )
+    expect(out.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        after: 'req_prev_1',
+        retryOf: 'req_old_2',
+      }),
+    )
+  })
+
+  it('rejects after and retry_of for non-Bot callers with an explicit Bot-only message (#4205)', async () => {
+    const t = new SessionTools({
+      info: (id: string) => (id === 'starter' ? session('starter', null) : null),
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: { id: 'gpt-5.4', name: 'GPT-5.4' }, effort: null }),
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => ({ id: 'agent-full-access', name: 'Full access' }),
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      agents: () => [],
+    } as unknown as SessionToolsDeps)
+
+    // 非 Bot 会话传入 after / retry_of 应命中下游明确报错，而不是被入口白名单误拒为 Unknown argument。
+    const afterOut = await t.call(caller, 'start_session', {
+      prompt: 'Wait for previous task',
+      after: 'req_123',
+    })
+    expect(afterOut.isError).toBe(true)
+    expect(afterOut.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(JSON.stringify(afterOut.content)).toContain('after applies only to work a Bot starts.')
+
+    const retryOut = await t.call(caller, 'start_session', {
+      prompt: 'Retry failed task',
+      retry_of: 'req_123',
+    })
+    expect(retryOut.isError).toBe(true)
+    expect(retryOut.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(JSON.stringify(retryOut.content)).toContain(
+      'retry_of applies only to work a Bot starts.',
+    )
+  })
+
+  it('accepts every inputSchema property across SESSION_TOOLS without throwing Unknown argument (#4205)', async () => {
+    // 构造全量 schema 字段一致性守卫：防止新增 inputSchema 属性却漏加 run() 白名单。
+    const t = new SessionTools({
+      info: () => null,
+      agents: () => [],
+      list: () => [],
+      roles: async () => [],
+      agentOptions: () => null,
+      starterRank: () => 4,
+      agentName: () => 'Codex',
+    } as unknown as SessionToolsDeps)
+
+    for (const tool of SESSION_TOOLS) {
+      const schema = tool.inputSchema as { properties?: Record<string, unknown> }
+      const properties = Object.keys(schema.properties ?? {})
+      const payload: Record<string, unknown> = {}
+      for (const key of properties) {
+        payload[key] = undefined
+      }
+      const out = await t.call(caller, tool.name, payload)
+      expect(JSON.stringify(out.content)).not.toContain('Unknown argument')
+
+      // 反向自检：传入未声明字段必须被白名单拦截，确保守卫测试真实经过 args() 校验。
+      const probeOut = await t.call(caller, tool.name, { __unknown_probe__: true })
+      expect(probeOut.isError).toBe(true)
+      expect(JSON.stringify(probeOut.content)).toContain('Unknown argument __unknown_probe__.')
+    }
+  })
+
   it('lists Bot extra_folders with access in list_targets and resolves extra folders by path or name in start_session (#3472)', async () => {
     const botMain = { ...session('bot-main-extra', null), origin: 'bot_main' as const }
     const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async (args) => ({
