@@ -7,9 +7,11 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { findCommand } from '../find-command'
 import {
+  EnvironmentService,
   parseRegistryEnvironment,
   resolveShellEnvironment,
   type RegistryEnvironment,
+  type ResolveOptions,
 } from '../shell-env'
 import {
   DEFAULT_WINDOWS_TOOLCHAIN_FS,
@@ -86,7 +88,11 @@ const REGISTRY: RegistryEnvironment = {
 function reread(
   registry: RegistryEnvironment | Error,
   again = true,
-  options: { baseEnv?: Record<string, string>; toolchainFs?: WindowsToolchainFs } = {},
+  options: {
+    baseEnv?: Record<string, string>
+    toolchainFs?: WindowsToolchainFs
+    readRegistryOnStart?: boolean
+  } = {},
 ) {
   const asked: number[] = []
   const result = resolveShellEnvironment({
@@ -94,6 +100,7 @@ function reread(
     nodeRuntime: { command: 'C:\\Kettu\\Kettu.exe', env: {} },
     baseEnv: { ...(options.baseEnv ?? BASE), ELECTRON_RUN_AS_NODE: '1' },
     again,
+    ...(options.readRegistryOnStart ? { readRegistryOnStart: true } : {}),
     toolchainFs: options.toolchainFs ?? EMPTY_FS,
     readRegistry: async () => {
       asked.push(1)
@@ -210,7 +217,7 @@ describe('Windows 版本管理器与工具链 PATH 探测', () => {
     expect(found).toEqual(['C:\\Users\\me\\AppData\\Local\\fnm\\aliases\\lts-latest\\installation'])
   })
 
-  it('可同时探测 nvm-windows、Volta、mise、proto、Scoop 与常见全局 CLI 目录', async () => {
+  it('可同时探测 nvm-windows、Volta、mise、proto、Scoop、Chocolatey 与常见全局 CLI 目录', async () => {
     const fs = virtualFs({
       files: ['D:\\nvm4w\\nodejs\\node.exe'],
       dirs: [
@@ -219,9 +226,13 @@ describe('Windows 版本管理器与工具链 PATH 探测', () => {
         'C:\\Users\\me\\.proto\\shims',
         'C:\\Users\\me\\.proto\\bin',
         'C:\\Users\\me\\scoop\\shims',
+        'D:\\ProgramData\\chocolatey\\bin',
         'C:\\Users\\me\\AppData\\Roaming\\npm',
         'C:\\Users\\me\\AppData\\Local\\pnpm',
+        'C:\\Users\\me\\AppData\\Local\\Yarn\\bin',
         'C:\\Users\\me\\.bun\\bin',
+        'C:\\Users\\me\\.cargo\\bin',
+        'C:\\Users\\me\\go\\bin',
         'C:\\Users\\me\\.local\\bin',
         'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Links',
       ],
@@ -234,12 +245,79 @@ describe('Windows 版本管理器与工具链 PATH 探测', () => {
       'C:\\Users\\me\\.proto\\shims',
       'C:\\Users\\me\\.proto\\bin',
       'C:\\Users\\me\\scoop\\shims',
+      'D:\\ProgramData\\chocolatey\\bin',
       'C:\\Users\\me\\AppData\\Roaming\\npm',
       'C:\\Users\\me\\AppData\\Local\\pnpm',
+      'C:\\Users\\me\\AppData\\Local\\Yarn\\bin',
       'C:\\Users\\me\\.bun\\bin',
+      'C:\\Users\\me\\.cargo\\bin',
+      'C:\\Users\\me\\go\\bin',
       'C:\\Users\\me\\.local\\bin',
       'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Links',
     ])
+  })
+
+  it('未设置 NVM_HOME 与 NVM_SYMLINK 时，老版 nvm-windows 可回退至 APPDATA\\nvm 最新版本', async () => {
+    const fs = virtualFs({
+      files: [
+        'C:\\Users\\me\\AppData\\Roaming\\nvm\\v18.20.0\\node.exe',
+        'C:\\Users\\me\\AppData\\Roaming\\nvm\\v22.15.0\\node.exe',
+      ],
+    })
+    const found = await discoverWindowsToolchainPaths(MINIMAL_BASE, fs)
+    expect(found).toEqual(['C:\\Users\\me\\AppData\\Roaming\\nvm\\v22.15.0'])
+  })
+
+  it('ChocolateyInstall、CARGO_HOME 与 GOPATH 自定义目录优先于默认目录', async () => {
+    const fs = virtualFs({
+      dirs: ['E:\\choco\\bin', 'C:\\ProgramData\\chocolatey\\bin', 'E:\\cargo\\bin', 'E:\\go\\bin'],
+    })
+    const found = await discoverWindowsToolchainPaths(
+      {
+        ...MINIMAL_BASE,
+        ChocolateyInstall: 'E:\\choco',
+        CARGO_HOME: 'E:\\cargo',
+        GOPATH: 'E:\\go',
+      },
+      fs,
+    )
+    expect(found).toEqual(['E:\\choco\\bin', 'E:\\cargo\\bin', 'E:\\go\\bin'])
+  })
+
+  it('全新安装首次启动（readRegistryOnStart）自动读一次注册表 PATH 与工具链变量', async () => {
+    const fnmDefault = 'E:\\fnm\\aliases\\default'
+    const registry: RegistryEnvironment = {
+      system: [{ name: 'Path', value: '%SystemRoot%\\system32;C:\\CustomCli\\bin', expand: true }],
+      user: [{ name: 'FNM_DIR', value: 'E:\\fnm', expand: false }],
+    }
+    const fs = virtualFs({ files: [`${fnmDefault}\\node.exe`] })
+    const { result, asked } = reread(registry, false, {
+      baseEnv: MINIMAL_BASE,
+      toolchainFs: fs,
+      readRegistryOnStart: true,
+    })
+    const { env } = await result
+    expect(asked).toEqual([1])
+    expect(env.Path).toBe(`C:\\Windows\\system32;C:\\CustomCli\\bin;${fnmDefault}`)
+
+    const calls: ResolveOptions[] = []
+    const service = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime: { command: 'C:\\Kettu\\Kettu.exe', env: {} },
+      baseEnv: MINIMAL_BASE,
+      readRegistryOnStart: true,
+      resolve: async (opts) => {
+        calls.push(opts)
+        return { env: MINIMAL_BASE, source: 'inherited', shell: null, durationMs: 0, warning: null }
+      },
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    await service.ready()
+    await service.reload()
+    expect(calls[0]?.readRegistryOnStart).toBe(true)
+    expect(calls[0]?.again).toBeUndefined()
+    expect(calls[1]?.again).toBe(true)
+    expect(calls[1]?.readRegistryOnStart).toBeUndefined()
   })
 
   it('nvm-windows 未激活符号链接时可回退至 NVM_HOME 下最新版本', async () => {

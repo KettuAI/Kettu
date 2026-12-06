@@ -186,6 +186,8 @@ export interface ResolveOptions {
    * system's PATH are read from the registry, where an installer leaves its changes.
    */
   again?: boolean
+  /** Windows 首次全新安装启动时读取一次注册表 PATH，避免从旧进程安装器拉起时继承过时 PATH。 */
+  readRegistryOnStart?: boolean
   /** The registry's environment values; read through PowerShell when not given. */
   readRegistry?(env: Env, timeoutMs: number): Promise<RegistryEnvironment>
   /** Windows 工具链目录探测所用的文件系统实现，默认读取本机磁盘，供测试注入。 */
@@ -377,8 +379,8 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
       durationMs: Date.now() - started,
       warning,
     })
-    // 启动时直接沿用继承环境，同时低优先级补齐 fnm 等版本管理器及常见工具链目录。
-    if (!options.again) {
+    // 日常冷启动直接沿用继承环境；刷新或全新安装首次启动时读取注册表最新 PATH，再低优先级补齐工具链目录。
+    if (!options.again && !options.readRegistryOnStart) {
       const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
       return result(env, { key: 'environment.inherited' })
     }
@@ -473,6 +475,8 @@ export interface EnvironmentServiceDeps {
   platform: Platform
   nodeRuntime: NodeRuntime
   baseEnv: Env
+  /** Windows 首次全新安装启动时读取注册表最新 PATH，确保不遗漏刚写入系统/用户环境的 CLI。 */
+  readRegistryOnStart?: boolean
   resolve?: (options: ResolveOptions) => Promise<ShellEnvironment>
   probe?: (env: Env, platform: Platform) => Promise<NodeProbe>
 }
@@ -515,6 +519,7 @@ export class EnvironmentService {
       nodeRuntime: this.deps.nodeRuntime,
       baseEnv: this.deps.baseEnv,
       ...(again ? { again } : {}),
+      ...(!again && this.deps.readRegistryOnStart ? { readRegistryOnStart: true } : {}),
     })
     this.node = await (this.deps.probe ?? probeNode)(this.resolved.env, this.deps.platform)
     this.resolvedAt = Date.now()
