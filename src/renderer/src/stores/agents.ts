@@ -180,7 +180,8 @@ function listOf(statuses: AgentStatus[]): HostAgents {
   }
 }
 
-const NO_AGENTS: HostAgents = { byId: {}, order: [] }
+/** 远端主机智能体列表尚未就绪或未选中目标主机时复用的稳定空快照，避免触发 React #185。 */
+export const NO_AGENTS: HostAgents = { byId: {}, order: [] }
 
 /** The agents of a host's list that menus and pages show: added ones that are not turned off. */
 export function listedAgents(agents: HostAgents): AgentStatus[] {
