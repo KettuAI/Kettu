@@ -87,7 +87,6 @@
 .kb-proj__name-track {
   display: inline-block;
   white-space: nowrap;
-  will-change: transform;
 }
 
 .kb-proj__name[data-overflow='true'] {
@@ -107,6 +106,7 @@
 
 .kb-project-trigger:hover .kb-proj__name[data-overflow='true'] .kb-proj__name-track,
 .kb-project-trigger:focus-visible .kb-proj__name[data-overflow='true'] .kb-proj__name-track {
+  will-change: transform;
   animation: kb-name-pan var(--kb-name-pan-dur, 4.5s) var(--ease-standard) infinite;
 }
 

@@ -6,6 +6,8 @@ import {
   DIGEST_OUTPUT_BYTES,
   digestEntries,
   digestEntry,
+  isPageDigested,
+  markPageDigested,
 } from './digest'
 
 const tool = (changes: Partial<ToolEntry> = {}): ToolEntry => ({
@@ -127,6 +129,15 @@ describe('tool digests', () => {
     expect(digested.older).toBe(3)
     expect(digested.entries[0]).toHaveProperty('rawInputDigest')
     expect(page.entries[0]).toBe(long)
+  })
+
+  it('skips redundant host-side digest traversal when marked digested by reader worker', () => {
+    const long = tool({ rawInput: 'x'.repeat(DIGEST_INPUT_BYTES + 1) })
+    const preDigested = markPageDigested({ entries: [digestEntry(long)], older: 5 })
+    expect(isPageDigested(preDigested)).toBe(true)
+    expect(digestEntries(preDigested as unknown as { entries: ThreadEntry[]; older: number })).toBe(
+      preDigested,
+    )
   })
 
   it('keeps workflow suggestion and create_workflow entries whole across all harness title formats', () => {

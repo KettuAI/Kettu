@@ -392,13 +392,11 @@ function MarkdownImpl({
 }
 
 /**
- * affectUI's answer: streamed words rise out of a soft blur. A short stagger and backlog keep the
- * words up with an agent's pace; Streamdown's 40 ms per word falls behind any real stream. Its
- * 4 ms floor per word is patched out, so text that arrives at once all starts within the backlog
- * instead of leaving the rest blank for seconds (each CJK character is a word).
+ * 流式输出采用纯 opacity 渐显（fadeIn），替代带高斯模糊的 blurIn，
+ * 避免中文逐字/英文逐词流式输出时持续创建 filter 合成层并反复触发 GPU 光栅化。
  */
 const REVEAL = {
-  animation: 'blurIn',
+  animation: 'fadeIn',
   duration: 280,
   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
   sep: 'word',

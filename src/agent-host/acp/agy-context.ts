@@ -30,7 +30,7 @@ import {
   type AgyContextTokenGroup,
   type AgyProtoGenMetadata,
 } from './agy-proto'
-import { withAgySqliteReadOnly } from './agy-sqlite'
+import { sqliteWalStatSignature, statSqliteWithWal, withAgySqliteReadOnly } from './agy-sqlite'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
 
 const UTF8_BYTES_PER_TOKEN = 4
@@ -423,6 +423,21 @@ function inspectAgyStepsGuard(db: DatabaseSync): AgyStepsGuard {
   return { compactedWithoutReply: false, floorGenIdx, laggingGenIdx }
 }
 
+const AGY_CONTEXT_CACHE_LIMIT = 64
+/** 按会话 SQLite+WAL 文件签名缓存 maxGenIdx 与上下文快照，避免高并发会话反复同步开库和解码 protobuf。 */
+const agyMaxGenIdxCache = new Map<string, { sig: string; value: number | null }>()
+const agyContextSnapshotCache = new Map<string, { sig: string; value: AgyContextSnapshot }>()
+
+function setBoundedAgyCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  cache.delete(key)
+  cache.set(key, value)
+  while (cache.size > AGY_CONTEXT_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
 /** Reads the newest valid `gen_metadata.idx` currently persisted for an agy conversation. */
 export async function readAgyMaxGenIdx(
   sessionId: string,
@@ -432,7 +447,20 @@ export async function readAgyMaxGenIdx(
   const dbFile = agyConversationDbFile(sessionId, home, appDataDir)
   if (!dbFile) return null
   try {
-    return await withAgySqliteReadOnly(dbFile, (db) => readMaxGenMetadataIdx(db))
+    const dbStat = await statSqliteWithWal(dbFile)
+    if (!dbStat) {
+      agyMaxGenIdxCache.delete(dbFile)
+      return null
+    }
+    const sig = sqliteWalStatSignature(dbStat)
+    const cached = agyMaxGenIdxCache.get(dbFile)
+    if (cached && cached.sig === sig) {
+      setBoundedAgyCache(agyMaxGenIdxCache, dbFile, cached)
+      return cached.value
+    }
+    const value = await withAgySqliteReadOnly(dbFile, (db) => readMaxGenMetadataIdx(db))
+    setBoundedAgyCache(agyMaxGenIdxCache, dbFile, { sig, value })
+    return value
   } catch {
     return null
   }
@@ -452,39 +480,49 @@ export async function readAgyContextSnapshot(
 ): Promise<AgyContextSnapshot> {
   const dbFile = agyConversationDbFile(sessionId, home, appDataDir)
   if (!dbFile) return { breakdown: null, maxGenIdx: null }
+  const cacheKey = `${dbFile}\0${options.minGenIdx ?? ''}`
   try {
-    return (
-      (await withAgySqliteReadOnly(dbFile, (db) => {
-        const maxGenIdx = readMaxGenMetadataIdx(db)
-        const guard = inspectAgyStepsGuard(db)
-        if (guard.compactedWithoutReply) return { breakdown: null, maxGenIdx }
-        if (
-          guard.laggingGenIdx !== null &&
-          (maxGenIdx === null || maxGenIdx < guard.laggingGenIdx)
-        ) {
-          return { breakdown: null, maxGenIdx }
-        }
-        const floor = maxOptionalInt(guard.floorGenIdx, options.minGenIdx ?? null)
-        if (floor !== null && (maxGenIdx === null || maxGenIdx < floor)) {
-          return { breakdown: null, maxGenIdx }
-        }
-        const rows = db
-          .prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 8')
-          .all() as {
-          idx?: unknown
-          data?: unknown
-        }[]
-        for (const row of rows) {
-          if (floor !== null && typeof row.idx === 'number' && row.idx < floor) break
-          if (!row.data) continue
-          const gen = decodeAgyGenMetadata(row.data, { includeContext: true })
-          if (!gen) continue
-          const breakdown = mapAgyContextBreakdown(gen, now)
-          if (breakdown) return { breakdown, maxGenIdx }
-        }
+    const dbStat = await statSqliteWithWal(dbFile)
+    if (!dbStat) {
+      agyContextSnapshotCache.delete(cacheKey)
+      return { breakdown: null, maxGenIdx: null }
+    }
+    const sig = sqliteWalStatSignature(dbStat)
+    const cached = agyContextSnapshotCache.get(cacheKey)
+    if (cached && cached.sig === sig) {
+      setBoundedAgyCache(agyContextSnapshotCache, cacheKey, cached)
+      const { breakdown, maxGenIdx } = cached.value
+      return breakdown ? { breakdown: { ...breakdown, observedAt: now }, maxGenIdx } : cached.value
+    }
+    const snapshot = (await withAgySqliteReadOnly(dbFile, (db) => {
+      const maxGenIdx = readMaxGenMetadataIdx(db)
+      const guard = inspectAgyStepsGuard(db)
+      if (guard.compactedWithoutReply) return { breakdown: null, maxGenIdx }
+      if (guard.laggingGenIdx !== null && (maxGenIdx === null || maxGenIdx < guard.laggingGenIdx)) {
         return { breakdown: null, maxGenIdx }
-      })) ?? { breakdown: null, maxGenIdx: null }
-    )
+      }
+      const floor = maxOptionalInt(guard.floorGenIdx, options.minGenIdx ?? null)
+      if (floor !== null && (maxGenIdx === null || maxGenIdx < floor)) {
+        return { breakdown: null, maxGenIdx }
+      }
+      const rows = db
+        .prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 8')
+        .all() as {
+        idx?: unknown
+        data?: unknown
+      }[]
+      for (const row of rows) {
+        if (floor !== null && typeof row.idx === 'number' && row.idx < floor) break
+        if (!row.data) continue
+        const gen = decodeAgyGenMetadata(row.data, { includeContext: true })
+        if (!gen) continue
+        const breakdown = mapAgyContextBreakdown(gen, now)
+        if (breakdown) return { breakdown, maxGenIdx }
+      }
+      return { breakdown: null, maxGenIdx }
+    })) ?? { breakdown: null, maxGenIdx: null }
+    setBoundedAgyCache(agyContextSnapshotCache, cacheKey, { sig, value: snapshot })
+    return snapshot
   } catch {
     return { breakdown: null, maxGenIdx: null }
   }

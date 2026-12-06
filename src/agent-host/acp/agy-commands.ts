@@ -369,20 +369,28 @@ export class AgyCommands {
       }
     }
 
-    const text = updateTexts(update)
-    const extractedTaskId = extractTaskId(update)
-    if (extractedTaskId && !known.taskId) known.taskId = extractedTaskId
-    const extractedLogPath = extractAgyTaskLogPath(text)
-    if (extractedLogPath && !known.logPath) known.logPath = extractedLogPath
+    if (!known.taskId) {
+      const extractedTaskId = extractTaskId(update)
+      if (extractedTaskId) known.taskId = extractedTaskId
+    }
 
     const status = fromAgy(update).status
+    const statusChanged = Boolean(status) && (status !== known.call || created)
+    // 高频流式工具更新且状态未变、logPath 也已提取时，跳过全量 updateTexts 拼接与正则扫描。
+    let text: string | null = null
+    if (!known.logPath) {
+      text = updateTexts(update)
+      const extractedLogPath = extractAgyTaskLogPath(text)
+      if (extractedLogPath) known.logPath = extractedLogPath
+    }
+
     if (!status) return false
 
     const wasVisible = known.carried || known.shownInWait
-    if (status === known.call && !created) return false
+    if (!statusChanged) return false
 
     if (known.entryKind === 'schedule') {
-      return this.updateScheduleStatus(known, status, text, now, wasVisible)
+      return this.updateScheduleStatus(known, status, text ?? updateTexts(update), now, wasVisible)
     }
 
     const ended = status === 'completed' || status === 'failed'

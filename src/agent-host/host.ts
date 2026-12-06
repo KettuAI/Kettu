@@ -7056,7 +7056,8 @@ export class AgentHost {
         this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
       'market.reportCommunity': ({ id, message }) => this.marketCommunity.report(id, message),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
-      'market.bundlePrepareLocal': ({ path: filePath }) => this.marketBundles.prepareLocal(filePath),
+      'market.bundlePrepareLocal': ({ path: filePath }) =>
+        this.marketBundles.prepareLocal(filePath),
       'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
       'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
       'mcp.retry': async () => {
@@ -7154,12 +7155,24 @@ export class AgentHost {
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
-      'sessions.open': async ({ sessionId }, { device }) =>
-        digestsFor(device, await sessions.open(sessionId, imagesFor(device))),
-      'sessions.snapshot': async ({ sessionId, from }, { device }) =>
-        digestsFor(device, await sessions.snapshot(sessionId, from, imagesFor(device))),
-      'sessions.page': async ({ sessionId, before, from }, { device }) =>
-        digestsFor(device, await sessions.page(sessionId, before, from, imagesFor(device))),
+      'sessions.open': async ({ sessionId }, { device }) => {
+        const wantsDigest = !device || device.toolDigests
+        return digestsFor(device, await sessions.open(sessionId, imagesFor(device), wantsDigest))
+      },
+      'sessions.snapshot': async ({ sessionId, from }, { device }) => {
+        const wantsDigest = !device || device.toolDigests
+        return digestsFor(
+          device,
+          await sessions.snapshot(sessionId, from, imagesFor(device), wantsDigest),
+        )
+      },
+      'sessions.page': async ({ sessionId, before, from }, { device }) => {
+        const wantsDigest = !device || device.toolDigests
+        return digestsFor(
+          device,
+          await sessions.page(sessionId, before, from, imagesFor(device), wantsDigest),
+        )
+      },
       'sessions.entry': ({ sessionId, entryId }, { device }) =>
         sessions.entry(sessionId, entryId, imagesFor(device)),
       'sessions.requests': async ({ sessionId }, { device }) => ({

@@ -342,7 +342,8 @@ describe('host-scoped GitHub gh routing in git store (#2699)', () => {
       urls: [remoteAUrl],
     })
 
-    // Switch from remote-A session to a local + remote-B session: remote-A unsubscribes.
+    // Switch from remote-A session to a local + remote-B session:
+    // 短暂释放后先进入退订宽限期，不立即发空列表以防滚动/重排引起 1->0->1 震荡；宽限期结束后才真正退订 remote-A。
     releaseA()
     // Calling release twice is a no-op and never underflows counts.
     releaseA()
@@ -350,11 +351,15 @@ describe('host-scoped GitHub gh routing in git store (#2699)', () => {
     const releaseB = git.watchReference(remoteBUrl, REMOTE_B)
     await vi.advanceTimersByTimeAsync(300)
 
-    expect(env.remoteRequest).toHaveBeenCalledWith(REMOTE_A, 'git.watchReferences', { urls: [] })
     expect(env.localRequest).toHaveBeenCalledWith('git.watchReferences', { urls: [localUrl] })
     expect(env.remoteRequest).toHaveBeenCalledWith(REMOTE_B, 'git.watchReferences', {
       urls: [remoteBUrl],
     })
+    expect(env.remoteRequest).not.toHaveBeenCalledWith(REMOTE_A, 'git.watchReferences', {
+      urls: [],
+    })
+    await vi.advanceTimersByTimeAsync(5_300)
+    expect(env.remoteRequest).toHaveBeenCalledWith(REMOTE_A, 'git.watchReferences', { urls: [] })
 
     // Window hidden pauses watches on all active hosts; visible resumes them.
     env.localRequest.mockClear()
@@ -410,9 +415,18 @@ describe('host-scoped GitHub gh routing in git store (#2699)', () => {
     })
     releaseSharedDefault()
 
+    // 宽限期内重新 watch 同一 URL 应吸收抖动，不产生 <0 items> -> <1 items> 震荡。
+    env.localRequest.mockClear()
+    env.remoteRequest.mockClear()
     releaseLocal()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const releaseLocalAgain = git.watchReference(localUrl, null)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(env.localRequest).not.toHaveBeenCalledWith('git.watchReferences', { urls: [] })
+
+    releaseLocalAgain()
     releaseB()
-    await vi.advanceTimersByTimeAsync(300)
+    await vi.advanceTimersByTimeAsync(5_300)
     expect(env.localRequest).toHaveBeenCalledWith('git.watchReferences', { urls: [] })
     expect(env.remoteRequest).toHaveBeenCalledWith(REMOTE_B, 'git.watchReferences', { urls: [] })
   })

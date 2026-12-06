@@ -12,7 +12,7 @@ const SIGNED_OUT: DiscoveredHosts = { state: 'signed_out' }
  * Reads the account's hosts on mount, and again when the paired hosts or the account change.
  * Signed out, or with Kettu's cloud off, there is nothing to ask.
  */
-export function useDiscoveredHosts(): DiscoveredHosts | null {
+export function useDiscoveredHosts(enabled = true): DiscoveredHosts | null {
   // Re-read when paired hosts are added, removed or renamed so account computers stay in sync.
   const hostKey = useHostsStore(
     (s) =>
@@ -24,8 +24,8 @@ export function useDiscoveredHosts(): DiscoveredHosts | null {
   const cloudOff = useCloudOff()
   const signedOut = account === 'signed-out' || cloudOff
   useEffect(() => {
-    if (!signedOut) void loadDiscovered()
-  }, [hostKey, account, signedOut])
+    if (enabled && !signedOut) void loadDiscovered()
+  }, [enabled, hostKey, account, signedOut])
   const discovered = useHostsStore((s) => s.discovered)
   return signedOut ? SIGNED_OUT : discovered
 }

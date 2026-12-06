@@ -2634,4 +2634,67 @@ describe("the thread database's token counts", () => {
     expect(out?.outputs.references[49]).toBe('https://github.com/KettuAI/Kettu/pull/31')
     db.close()
   })
+
+  it('transparently compresses large text-only tool entries as KTGZ blobs while reading back losslessly across all paths', () => {
+    const file = tempFile()
+    const db = open(file)
+    const bigLog = 'BUILD_LOG_TOKEN compiling module alpha-beta-gamma\n'.repeat(1_800)
+    const bigTool: ThreadEntry = {
+      ...(tool('tool-big') as Extract<ThreadEntry, { kind: 'tool' }>),
+      title: 'Run full build',
+      toolKind: 'execute',
+      rawInput: 'pnpm build',
+      content: [{ type: 'markdown', markdown: bigLog }],
+    }
+    const bigReply: ThreadEntry = {
+      kind: 'agent',
+      id: 'reply-big',
+      markdown: 'Summary sentence.\n'.repeat(1_200),
+      attachments: [],
+      streaming: false,
+    }
+    db.write('s-gz', {
+      head,
+      entries: [
+        { pos: 0, entry: bigTool },
+        { pos: 1, entry: bigReply },
+      ],
+    })
+
+    // 所有读取接口与搜索提取均可透明无损还原
+    expect(db.page('s-gz', null)?.entries).toEqual([bigTool, bigReply])
+    expect(db.entry('s-gz', 'tool-big')?.entry).toEqual(bigTool)
+    expect(db.load('s-gz')?.entries.map((item) => item.entry)).toEqual([bigTool, bigReply])
+    const digested = db.page('s-gz', null, null, 'refs', true)
+    expect(digested?.digested).toBe(true)
+    expect(
+      (digested?.entries[0] as Extract<ThreadEntry, { kind: 'tool' }>).content[0],
+    ).toMatchObject({ type: 'digest', of: 'markdown' })
+    const encoded = db.loadEncoded('s-gz')
+    expect(encoded?.kind).toBe('raw')
+    if (encoded?.kind === 'raw') {
+      const parsed = JSON.parse(
+        new TextDecoder().decode(encoded.payload.entriesJson),
+      ) as PositionedEntry[]
+      expect(parsed.map((item) => item.entry)).toEqual([bigTool, bigReply])
+    }
+    const indexed = db.messagesIn('s-gz', 0, 10)
+    expect(
+      indexed.some((m) => m.entryId === 'tool-big' && m.text.includes('BUILD_LOG_TOKEN')),
+    ).toBe(true)
+    db.close()
+
+    // 底层 SQLite 验证：超大纯文本 tool 条目存为 KTGZ: 压缩文本且体积显著缩减，agent 条目保持明文 JSON 以兼容 SQL json_extract
+    const raw = new DatabaseSync(file)
+    const rawTool = raw.prepare("SELECT json FROM entries WHERE entry_id = 'tool-big'").get()!.json
+    const rawReply = raw.prepare("SELECT json FROM entries WHERE entry_id = 'reply-big'").get()!
+      .json
+    raw.close()
+    expect(typeof rawTool).toBe('string')
+    const compressedTool = rawTool as string
+    expect(compressedTool.startsWith('KTGZ:')).toBe(true)
+    expect(compressedTool.length).toBeLessThan(bigLog.length * 0.15)
+    expect(typeof rawReply).toBe('string')
+    expect((rawReply as string).startsWith('{')).toBe(true)
+  })
 })

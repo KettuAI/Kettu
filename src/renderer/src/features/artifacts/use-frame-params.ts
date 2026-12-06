@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import { paramsRange, parseParams, type PageParam } from '@shared/artifact-params'
 import type { CanvasPage } from '@shared/canvas-doc'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import { host } from '@renderer/lib/host'
 
 /** The most frames whose files are read for their parameters at once. */
 const READ_FRAMES = 60
 
 /** Each version's files are fixed, so what one declares is read once. */
-const read = new Map<string, Promise<PageParam[]>>()
+const read = new BoundedMap<string, Promise<PageParam[]>>(80)
 
 function paramsOf(artifactId: string, version: number, file: string): Promise<PageParam[]> {
   const key = `${artifactId}:${version}:${file}`

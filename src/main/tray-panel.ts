@@ -154,6 +154,8 @@ export class TrayPanel {
     const window = this.alive()
     if (window) {
       if (window.isVisible()) window.hide()
+      // 隐藏面板后立即释放 macOS 毛玻璃合成层，避免 60s 保活期间 WindowServer 持续高占 CPU/GPU。
+      if (process.platform === 'darwin') window.setVibrancy(null)
       limitBroadcasts(window.webContents, [])
       window.webContents.send('tray:hidden', null)
       this.closing = setTimeout(() => {
@@ -240,6 +242,7 @@ export class TrayPanel {
     const { workArea } = screen.getDisplayMatching(this.icon)
     window.setBounds(panelBounds(this.icon, this.height, workArea))
     if (!window.isVisible()) {
+      if (process.platform === 'darwin') window.setVibrancy('popover')
       window.show()
       window.focus()
     }
@@ -264,7 +267,8 @@ export class TrayPanel {
       alwaysOnTop: true,
       transparent: true,
       vibrancy: 'popover',
-      visualEffectState: 'active',
+      // 跟随窗口活跃态合成，配合显隐动态挂载/卸载 vibrancy，彻底消除隐藏态 WindowServer 常驻开销。
+      visualEffectState: 'followWindow',
       roundedCorners: true,
       hasShadow: true,
       webPreferences: {

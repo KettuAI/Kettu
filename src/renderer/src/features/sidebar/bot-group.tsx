@@ -2,7 +2,7 @@
 // Each Bot is a flat two-line row like a session row: the avatar as tall as its two lines at every
 // density (S/M/L), the many-chats control at the end of the second line.
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
@@ -49,7 +49,12 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
-import { botWorkTrees, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  botWorkTrees,
+  sessionTitle,
+  useSessionsStore,
+  type SessionNode,
+} from '@renderer/stores/sessions'
 import {
   cycleBotDensity,
   openBot,
@@ -237,12 +242,36 @@ function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   )
 }
 
+const EMPTY_BOT_TREES: SessionNode[] = []
+
+/** 独立时间叶子组件，避免每 30 秒时钟刷新带动整张 Bot 卡片重渲染。 */
+const BotRowTime = memo(function BotRowTime({
+  away,
+  running,
+  lastActivityAt,
+}: {
+  away: boolean
+  running: boolean
+  lastActivityAt: number | null
+}) {
+  const { t } = useTranslation('bots')
+  const now = useNow()
+  if (away) return null
+  const text = running
+    ? t('sidebar.activeNow')
+    : lastActivityAt
+      ? shortAgo(lastActivityAt, now)
+      : null
+  if (!text) return null
+  return <span className="kettu-bot-row__time">{text}</span>
+})
+
 /**
  * One Bot in the sidebar, flat like a session row:
  * line 1 is the name, agent mark (model in its tooltip), private lock, time and status;
  * line 2 is the status or latest message, ending in the many-chats control.
  */
-function BotRow({
+const BotRow = memo(function BotRow({
   bot,
   away,
   density,
@@ -292,7 +321,9 @@ function BotRow({
       return map
     }),
   )
-  const tree = useSessionsStore(useShallow((s) => botWorkTrees(s.byId).get(bot.id) ?? []))
+  const tree = useSessionsStore(
+    useShallow((s) => botWorkTrees(s.byId).get(bot.id) ?? EMPTY_BOT_TREES),
+  )
   const channels = useBotChannels(bot.id)
 
   const modelChoices = useAgentOptionsStore(
@@ -322,12 +353,6 @@ function BotRow({
     () => botLastActivityAt(bot, openChats, chatSummaries, requests),
     [bot, openChats, chatSummaries, requests],
   )
-  const now = useNow()
-  const timeText = useMemo(() => {
-    if (away) return null
-    if (status.running) return t('bots:sidebar.activeNow')
-    return lastActivityAt ? shortAgo(lastActivityAt, now) : null
-  }, [away, status.running, lastActivityAt, now, t])
 
   const [moreOpen, setMoreOpen] = useState(false)
   const setPaused = (paused: boolean) =>
@@ -416,7 +441,7 @@ function BotRow({
                 </span>
               )}
               <span className="kettu-bot-row__top-end">
-                {timeText && <span className="kettu-bot-row__time">{timeText}</span>}
+                <BotRowTime away={away} running={status.running} lastActivityAt={lastActivityAt} />
                 <RowEnd empty={!hasSessionIndicator(status, null)}>
                   <SessionIndicator status={status} expiring={null} />
                 </RowEnd>
@@ -518,12 +543,11 @@ function BotRow({
           channels={channels}
           viewing={viewing}
           unreadChatIds={unreadState.unreadChatIds}
-          now={now}
         />
       )}
     </div>
   )
-}
+})
 
 /** 卡片第二行：高可读实时状态、最新消息预览或职责摘要。 */
 function BotRowSub({
@@ -676,7 +700,6 @@ function BotSubChats({
   channels,
   viewing,
   unreadChatIds,
-  now,
 }: {
   bot: BotView
   openChats: readonly BotChat[]
@@ -687,9 +710,9 @@ function BotSubChats({
   channels: readonly BotChannelView[]
   viewing: boolean
   unreadChatIds: ReadonlySet<string>
-  now: number
 }) {
   const { t } = useTranslation('bots')
+  const now = useNow()
   const defaultChat = botDefaultChat(bot)
   const visible = ordered.slice(0, MAX_EXPANDED_CHATS)
   const hiddenCount = ordered.length - visible.length

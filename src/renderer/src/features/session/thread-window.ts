@@ -28,10 +28,10 @@ export interface ThreadWindowConfig {
 }
 
 export const DESKTOP_WINDOW_CONFIG: ThreadWindowConfig = {
-  windowThreshold: 320,
-  overscanItems: 90,
-  expandBufferItems: 30,
-  hardCapMounted: 420,
+  windowThreshold: 120,
+  overscanItems: 40,
+  expandBufferItems: 20,
+  hardCapMounted: 180,
   pinTail: 10,
   hysteresis: 8,
   idleEvictMs: 350,
@@ -50,6 +50,71 @@ export const WEB_WINDOW_CONFIG: ThreadWindowConfig = {
 export interface IndexRange {
   start: number
   end: number
+}
+
+/**
+ * 计算从底部打开会话时的初始渲染起点：按预估高度一次覆盖约 1.4 屏，
+ * 避免首屏过矮时在切换瞬间连续触发多轮渐进 showFrom 与提前拉取历史页。
+ */
+export function computeInitialShownFrom<T>(
+  items: readonly T[],
+  estimate: (item: T) => number,
+  viewportHeight: number,
+  minItems: number,
+  maxItems: number,
+): number {
+  const total = items.length
+  if (total <= minItems) return 0
+  const targetHeight = Math.max(viewportHeight * 1.4, 1200)
+  const floor = Math.max(0, total - Math.max(minItems, maxItems))
+  let height = 0
+  let start = total
+  while (start > floor) {
+    start--
+    height += Math.max(20, estimate(items[start]!))
+    const count = total - start
+    if (count >= minItems && height >= targetHeight) break
+  }
+  return start
+}
+
+export type GapViewportDecision =
+  | { kind: 'keep' }
+  | { kind: 'advance'; nextStart: number }
+  | { kind: 'clear' }
+  | { kind: 'window'; start: number; end: number }
+
+/**
+ * 按当前视口位置决定是否需要展开返回/跳转留下的离屏占位区间（gap）：
+ * - 视口远离 gapStart 时完全不展开，避免后台持续挂载数百个不可见项拉爆 CPU；
+ * - 视口向下接近 gapStart 时仅展开即将进入视口的一小段；
+ * - 用户直接大幅拖进 gap 深处时交由双向虚拟化窗口接管，跳过沿途所有离屏项。
+ */
+export function advanceGapForViewport(
+  gapStart: number,
+  gapEnd: number,
+  visible: IndexRange,
+  shownFrom: number,
+  totalItems: number,
+  config: ThreadWindowConfig,
+  nextWindowEnd: number,
+): GapViewportDecision {
+  if (gapStart < 0 || gapStart >= gapEnd) return { kind: 'clear' }
+  if (visible.end + config.expandBufferItems < gapStart) return { kind: 'keep' }
+
+  // 用户快速滚动直接跨入 gap 深处，改用双向虚拟化窗口仅挂载目标视口附近。
+  if (visible.start > gapStart + config.overscanItems) {
+    const lastIndex = totalItems - 1
+    const start = Math.max(shownFrom, visible.start - config.overscanItems)
+    const end = Math.min(lastIndex, visible.end + config.overscanItems)
+    return { kind: 'window', start, end }
+  }
+
+  const nextStart = Math.min(
+    gapEnd,
+    Math.max(visible.end + config.expandBufferItems + 1, nextWindowEnd),
+  )
+  return nextStart >= gapEnd ? { kind: 'clear' } : { kind: 'advance', nextStart }
 }
 
 /**
