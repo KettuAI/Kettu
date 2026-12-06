@@ -839,11 +839,6 @@
         "keywords": "external browser tabs privacy isolate share private chrome",
         "warning": "Lets agents list all open tabs in your desktop Chrome window (they still ask before using one)."
       },
-      "autoTakeOver": {
-        "name": "Auto take over when you click in Chrome",
-        "description": "Automatically pauses the agent and hands control back as soon as you click or type in the Chrome tab.",
-        "keywords": "external browser takeover click pause hand back control chrome"
-      },
       "idleDetach": {
         "name": "Auto-detach debugging when idle",
         "description": "Releases the CDP attachment after a turn finishes so Chrome clears its debugging indicator.",

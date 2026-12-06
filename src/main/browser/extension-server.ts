@@ -450,7 +450,7 @@ export class ExtensionServer {
             ownedTabIds: [],
             sharedTabIds: [],
             isolateTabs: true,
-            autoTakeOverOnInteract: true,
+            autoTakeOverOnInteract: false,
             idleDetachMs: 60_000,
           }
           conn.sendMessage({

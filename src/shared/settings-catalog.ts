@@ -1327,17 +1327,6 @@ const ENTRIES = {
     warning: 'browser.externalSafety.isolateTabs.warning',
     ...flag('browser', 'isolateTabs', (file) => file.browser.isolateTabs),
   },
-  'browser.auto-takeover': {
-    section: 'browser',
-    row: 'auto-takeover',
-    group: 'browser.groups.externalSafety',
-    name: 'browser.externalSafety.autoTakeOver.name',
-    description: 'browser.externalSafety.autoTakeOver.description',
-    keywords: 'browser.externalSafety.autoTakeOver.keywords',
-    part: 'desktop',
-    access: 'change',
-    ...flag('browser', 'autoTakeOverOnInteract', (file) => file.browser.autoTakeOverOnInteract),
-  },
   'browser.idle-detach': {
     section: 'browser',
     row: 'idle-detach',

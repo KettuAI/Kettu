@@ -44,7 +44,6 @@ import {
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
 import {
-  BrowserAutoTakeOver,
   BrowserDefaultEngine,
   BrowserExternalConnectionRow,
   BrowserIdleDetach,
@@ -1154,14 +1153,6 @@ export function useBrowserSection(): SectionDef {
           setting: 'browser.isolate-tabs',
           group: externalSafetyGroup,
           render: () => <BrowserIsolateTabs label={t('browser.externalSafety.isolateTabs.name')} />,
-        },
-        {
-          id: 'auto-takeover',
-          setting: 'browser.auto-takeover',
-          group: externalSafetyGroup,
-          render: () => (
-            <BrowserAutoTakeOver label={t('browser.externalSafety.autoTakeOver.name')} />
-          ),
         },
         {
           id: 'idle-detach',
