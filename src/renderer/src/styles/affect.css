@@ -970,32 +970,28 @@ li[data-row-exit='dust'] > * {
 }
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
-.ui-as-app[data-collapsed] .kettu-bot-density-btn,
+.ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
 .ui-as-app[data-collapsed] .kettu-bot-subchats {
   display: none;
 }
-/* Bots 分区标题栏右侧的 S/M/L 密度缩放切换胶囊。 */
-.kettu-bot-density-btn {
-  display: inline-flex;
+/* Bots 分区标题栏右侧的行尺寸切换按钮，交互与 Pinned 排序按钮一致：平时隐身，悬停或开菜单时浮现。 */
+.kettu-bot-size-tool {
   flex: none;
-  align-items: center;
-  gap: 2px;
-  height: 20px;
-  margin-right: 2px;
-  padding: 0 5px;
-  border-radius: 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--faint);
+  margin: -4px 2px -4px 0;
+  opacity: 0;
   transition:
+    opacity var(--duration-fast) ease,
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-bot-density-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
+.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-bot-size-tool {
+    opacity: 1;
+  }
 }
 /* 多主机视图下 Bot 与下方项目列表的间隔。 */
 .kettu-bots-split {
@@ -1074,6 +1070,15 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
   opacity: 0;
+}
+/* 精细指针桌面端悬停或展开菜单时，对长 Bot 名称头部施加右侧渐隐遮罩，避免文字与工具钮硬撞。 */
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+    mask-image: linear-gradient(to right, black calc(100% - 60px), transparent calc(100% - 48px));
+  }
+  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+    mask-image: linear-gradient(to right, black calc(100% - 36px), transparent calc(100% - 24px));
+  }
 }
 .kettu-bot-row__avatar-wrap {
   display: inline-flex;
@@ -1215,11 +1220,18 @@ li[data-row-exit='dust'] > * {
   flex-direction: column;
   margin: 2px 0 4px calc(6px + var(--bot-avatar-col) + 10px - 7px);
 }
+.kettu-bot-subchat-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
 .kettu-bot-subchat {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
   height: 28px;
   padding: 0 7px;
   border-radius: 8px;
@@ -1231,9 +1243,42 @@ li[data-row-exit='dust'] > * {
     color var(--duration-fast) ease;
 }
 .kettu-bot-subchat:hover,
-.kettu-bot-subchat[aria-current='page'] {
+.kettu-bot-subchat[aria-current='page'],
+.kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat {
   background: var(--hover);
   color: var(--ink);
+}
+.kettu-bot-subchat__tools {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat__tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__end {
+    opacity: 0;
+  }
+  .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__title {
+    mask-image: linear-gradient(to right, black calc(100% - 34px), transparent calc(100% - 20px));
+  }
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-bot-subchat-row > .kettu-bot-subchat {
+    padding-right: 30px;
+  }
+  .kettu-bot-subchat-row > .kettu-bot-subchat__tools {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .kettu-bot-subchat--more {
   font-size: 11.5px;
