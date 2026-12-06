@@ -1317,4 +1317,96 @@ describe('Google Antigravity plan limits', () => {
     expect(runProgram.mock.calls.length).toBeGreaterThanOrEqual(2)
     expect(launch).not.toHaveBeenCalled()
   })
+
+  it('refreshes inside normal cooldown with skipCooldown: true while still deferring when default Antigravity is busy', async () => {
+    let remaining = 0
+    const { agents, runProgram } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      timings: { limitsMs: 60_000 },
+    })
+    managers.push(agents)
+
+    runProgram.mockImplementation(async () => {
+      const stdout = JSON.stringify({
+        conversation_id: '',
+        status: 'SUCCESS',
+        duration_seconds: 0,
+        num_turns: 0,
+        command: {
+          name: 'usage',
+          data: {
+            groups: [
+              {
+                name: 'Claude and GPT models',
+                description: 'Models within this group: Claude Opus 5.5',
+                buckets: [
+                  {
+                    id: '3p-weekly',
+                    window: 'weekly',
+                    remaining_fraction: remaining,
+                    reset_time: new Date(Date.now() + 3 * 24 * 3_600_000).toISOString(),
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      })
+      const output = new TextRing(16 * 1024)
+      output.push(stdout)
+      return {
+        code: 0,
+        signal: null,
+        stdout,
+        output,
+        timedOut: false,
+        aborted: false,
+      }
+    })
+
+    let busy = 0
+    agents.hooks = {
+      ...agents.hooks,
+      busySessions: () => busy,
+    }
+
+    // 首次读取命中 100% 用尽（尚未到 resetsAt）。
+    await agents.refreshLimits('antigravity')
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(100)
+
+    // 模拟 15 秒前已读过缓存（处于常规 60s 冷却内，但超过 10s 短防抖）且官方提前重置额度为 0% 已用。
+    remaining = 1
+    const restoredAt = Date.now() - 15_000
+    agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: { kind: 'account', label: 'Google AI Pro', email: 'me@example.com' },
+          limits: [
+            {
+              window: 'seven_day_claude_and_gpt_models',
+              label: 'Weekly · Claude and GPT models',
+              usedPercent: 100,
+              resetsAt: Date.now() + 3 * 24 * 3_600_000,
+              state: 'reached',
+              observedAt: restoredAt,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+
+    // 活跃会话忙碌期间，skipCooldown 仍遵守忙碌避让，不强行拉起 agy 干扰会话。
+    busy = 1
+    await agents.refreshLimits('antigravity', { skipCooldown: true, probePlan: false })
+    expect(runProgram).toHaveBeenCalledTimes(1)
+
+    // 会话空闲后，即使未满 60s 常规冷却，skipCooldown 也能立即读回官方重置后的 0% 额度。
+    busy = 0
+    await agents.refreshLimits('antigravity', { skipCooldown: true, probePlan: false })
+    expect(runProgram).toHaveBeenCalledTimes(2)
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(0)
+  })
 })
