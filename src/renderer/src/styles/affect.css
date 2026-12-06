@@ -733,7 +733,7 @@
   background: var(--hover);
 }
 .kettu-activity-interrupted-actions__btn--primary:hover:not(:disabled) {
-  background: var(--active);
+  background: var(--chip-hover);
 }
 .kettu-activity-interrupted-actions__btn:disabled {
   opacity: 0.6;
