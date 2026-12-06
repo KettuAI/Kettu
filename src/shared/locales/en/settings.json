@@ -1736,16 +1736,17 @@
     },
     "bots": {
       "group": "Bots",
-      "note": "Limits apply across every Bot on this computer.",
+      "note": "Optional guardrails apply across every Bot on this computer.",
       "keywords": "bot bots coordinator dispatch concurrent handoff",
-      "invalid": "Enter a whole number from {{min}} to {{max}}.",
+      "unlimited": "Unlimited",
+      "invalid": "Leave empty for unlimited, or enter a whole number from {{min}} to {{max}}.",
       "manage": {
         "name": "Your Bots",
         "description": "Create persistent Bots to coordinate projects and connect Telegram, Feishu, GitHub or Routines."
       },
       "maxConcurrent": {
         "name": "Bot sessions working at once",
-        "description": "Maximum active work sessions across all Bots on this computer at the same time."
+        "description": "Optional cap on active work sessions across all Bots on this computer at the same time (leave empty for unlimited)."
       },
       "allowHandoff": {
         "name": "Agents can hand off to Bots",
@@ -3421,6 +3422,7 @@
     "system": "System",
     "set": "Set",
     "notSet": "Not set",
+    "unlimited": "Unlimited",
     "agent": {
       "account": "Signed in",
       "followAgent": "Follow the agent",

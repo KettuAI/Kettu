@@ -515,12 +515,13 @@ const SECTION_FIELDS = {
   },
   bots: {
     maxConcurrent: (value: unknown, path: string): string | null =>
-      typeof value === 'number' &&
-      Number.isInteger(value) &&
-      value >= BOT_GLOBAL_CONCURRENT_MIN &&
-      value <= BOT_GLOBAL_CONCURRENT_MAX
+      value === null ||
+      (typeof value === 'number' &&
+        Number.isInteger(value) &&
+        value >= BOT_GLOBAL_CONCURRENT_MIN &&
+        value <= BOT_GLOBAL_CONCURRENT_MAX)
         ? null
-        : `${path} must be an integer between ${BOT_GLOBAL_CONCURRENT_MIN} and ${BOT_GLOBAL_CONCURRENT_MAX}`,
+        : `${path} must be null or an integer between ${BOT_GLOBAL_CONCURRENT_MIN} and ${BOT_GLOBAL_CONCURRENT_MAX}`,
     allowAgentHandoff: isBoolean,
   },
   computerUse: {

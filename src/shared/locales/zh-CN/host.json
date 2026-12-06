@@ -2169,7 +2169,8 @@
           "running": "在做",
           "idle": "空闲",
           "work": "在做：{{active}} 件活、{{chats}} 段对话 · 等你：{{waiting}} 件",
-          "today": "今天：{{count}}/{{max}} 件"
+          "today": "今天：{{count}}/{{max}} 件",
+          "todayUnlimited": "今天：{{count}} 件"
         }
       },
       "groupGone": "这个群已经不在名单上了。",

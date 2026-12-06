@@ -522,6 +522,22 @@ describe('change_settings', () => {
     expect(asked[0]!.items.map((item) => item.warning !== undefined)).toEqual([false, true])
   })
 
+  it('allows tightening nullable bots.maxConcurrent in Full access but asks when clearing it back to unlimited', async () => {
+    const { tools, asked, file } = harness({ fullAccess: true })
+    // 默认值为 null（无限制），Full access 收紧为有限值无需弹卡。
+    expect(file().bots.maxConcurrent).toBeNull()
+    const tightened = await change(tools, [{ id: 'agents.bots-max-concurrent', value: 4 }])
+    expect(tightened.isError).toBeUndefined()
+    expect(asked).toEqual([])
+    expect(file().bots.maxConcurrent).toBe(4)
+
+    // 从有限值解除回无限制（null）属于放宽上限，即使 Full access 也必须弹卡确认。
+    void change(tools, [{ id: 'agents.bots-max-concurrent', value: null }])
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    expect(asked[0]!.items[0]!.to).toEqual({ value: null, text: 'Unlimited' })
+    expect(asked[0]!.items[0]!.warning).toBeDefined()
+  })
+
   it('never changes secrets, paths or actions', async () => {
     const { tools, applied, asked } = harness({ fullAccess: true })
     for (const id of [

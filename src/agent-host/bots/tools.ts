@@ -268,25 +268,25 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
       'servers, skills, network and the browser are not grants.',
   },
   maxConcurrent: {
-    type: 'integer',
+    type: ['integer', 'null'],
     minimum: BOT_MAX_CONCURRENT_MIN,
     maximum: BOT_MAX_CONCURRENT_MAX,
     description:
-      'Max concurrent work sessions for this Bot (flat top-level integer 1-20; do not nest under limits).',
+      'Optional concurrent work session guardrail for this Bot (flat top-level integer 1-20, or null for unlimited; omit unless the user explicitly asks for a cap; do not nest under limits).',
   },
   maxDaily: {
-    type: 'integer',
+    type: ['integer', 'null'],
     minimum: BOT_MAX_DAILY_MIN,
     maximum: BOT_MAX_DAILY_MAX,
     description:
-      'Max daily dispatches for this Bot (flat top-level integer 1-500; do not nest under limits).',
+      'Optional daily unattended dispatch guardrail for this Bot (flat top-level integer 1-500, or null for unlimited; omit unless the user explicitly asks for a cap; do not nest under limits).',
   },
   timeLimitMinutes: {
-    type: 'integer',
-    enum: [...TIME_LIMITS],
+    type: ['integer', 'null'],
+    enum: [...TIME_LIMITS, null],
     description:
-      `Per-session time limit in minutes (flat top-level integer: ${TIME_LIMITS.join(', ')}; ` +
-      'do not nest under limits).',
+      `Optional per-session time limit in minutes for triggered work (flat top-level integer: ${TIME_LIMITS.join(', ')}, or null for unlimited; ` +
+      'omit unless the user explicitly asks for a timeout; do not nest under limits).',
   },
   roleMarkdown: {
     type: 'string',
@@ -519,8 +519,8 @@ export const BOT_TOOLS: Tool[] = [
       'for one, for a recurring role (run one-off work in a work session instead). Works only ' +
       "in a turn started by the user's own message in a Bot's main chat or a top-level user " +
       'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
-      'call it. New Bots start with every entry off. Pass what it may touch as grants, and limits ' +
-      'as flat top-level arguments: maxConcurrent, maxDaily and timeLimitMinutes (not nested ' +
+      'call it. New Bots start with every entry off and all limits unlimited by default. Pass what it may touch as grants, and optional guardrails ' +
+      'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily and timeLimitMinutes (null for unlimited; not nested ' +
       `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
     inputSchema: {
       type: 'object',
@@ -1034,33 +1034,35 @@ function parseLimitsOverrideArgs(o: Record<string, unknown>): Partial<BotLimits>
   const out: Partial<BotLimits> = {}
   if (o.maxConcurrent !== undefined) {
     if (
-      typeof o.maxConcurrent !== 'number' ||
-      !Number.isInteger(o.maxConcurrent) ||
-      o.maxConcurrent < BOT_MAX_CONCURRENT_MIN ||
-      o.maxConcurrent > BOT_MAX_CONCURRENT_MAX
+      o.maxConcurrent !== null &&
+      (typeof o.maxConcurrent !== 'number' ||
+        !Number.isInteger(o.maxConcurrent) ||
+        o.maxConcurrent < BOT_MAX_CONCURRENT_MIN ||
+        o.maxConcurrent > BOT_MAX_CONCURRENT_MAX)
     ) {
       throw new Refusal(
-        `maxConcurrent must be an integer from ${BOT_MAX_CONCURRENT_MIN} to ${BOT_MAX_CONCURRENT_MAX}.`,
+        `maxConcurrent must be null or an integer from ${BOT_MAX_CONCURRENT_MIN} to ${BOT_MAX_CONCURRENT_MAX}.`,
       )
     }
     out.maxConcurrent = o.maxConcurrent
   }
   if (o.maxDaily !== undefined) {
     if (
-      typeof o.maxDaily !== 'number' ||
-      !Number.isInteger(o.maxDaily) ||
-      o.maxDaily < BOT_MAX_DAILY_MIN ||
-      o.maxDaily > BOT_MAX_DAILY_MAX
+      o.maxDaily !== null &&
+      (typeof o.maxDaily !== 'number' ||
+        !Number.isInteger(o.maxDaily) ||
+        o.maxDaily < BOT_MAX_DAILY_MIN ||
+        o.maxDaily > BOT_MAX_DAILY_MAX)
     ) {
       throw new Refusal(
-        `maxDaily must be an integer from ${BOT_MAX_DAILY_MIN} to ${BOT_MAX_DAILY_MAX}.`,
+        `maxDaily must be null or an integer from ${BOT_MAX_DAILY_MIN} to ${BOT_MAX_DAILY_MAX}.`,
       )
     }
     out.maxDaily = o.maxDaily
   }
   if (o.timeLimitMinutes !== undefined) {
-    if (!isTimeLimit(o.timeLimitMinutes)) {
-      throw new Refusal(`timeLimitMinutes must be one of: ${TIME_LIMITS.join(', ')}.`)
+    if (o.timeLimitMinutes !== null && !isTimeLimit(o.timeLimitMinutes)) {
+      throw new Refusal(`timeLimitMinutes must be null or one of: ${TIME_LIMITS.join(', ')}.`)
     }
     out.timeLimitMinutes = o.timeLimitMinutes
   }
