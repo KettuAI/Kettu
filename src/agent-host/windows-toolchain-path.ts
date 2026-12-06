@@ -143,31 +143,39 @@ async function detectFnmDir(env: Env, fs: WindowsToolchainFs): Promise<string[]>
   return []
 }
 
-/** 探测 nvm-windows 的激活符号链接目录，未激活时回退检查 NVM_HOME 下最新版本。 */
+/** 解析 Windows 系统盘根目录（优先 SystemDrive，其次 SystemRoot 盘符，默认 C:\）。 */
+function systemDriveRoot(env: Env): string {
+  const drive = getEnv(env, 'SystemDrive', 'win32')?.trim()
+  if (drive && /^[A-Za-z]:$/.test(drive)) return `${drive}\\`
+  const systemRoot = envDir(env, 'SystemRoot')
+  return systemRoot ? path.win32.parse(systemRoot).root : 'C:\\'
+}
+
+/** 探测 nvm-windows 的激活符号链接目录，未激活时依次回退检查 NVM_HOME 与常见默认目录下的最新版本。 */
 async function detectNvmDir(env: Env, fs: WindowsToolchainFs): Promise<string[]> {
   const nvmSymlink = envDir(env, 'NVM_SYMLINK')
   const nvmHome = envDir(env, 'NVM_HOME')
-  const systemRoot = envDir(env, 'SystemRoot')
-  const drive = getEnv(env, 'SystemDrive', 'win32')?.trim()
-  const rootDrive =
-    drive && /^[A-Za-z]:$/.test(drive)
-      ? `${drive}\\`
-      : systemRoot
-        ? path.win32.parse(systemRoot).root
-        : 'C:\\'
+  const appData = envDir(env, 'APPDATA')
+  const localAppData = envDir(env, 'LOCALAPPDATA')
   const direct = await firstNodeDir(
-    uniqueDirs([nvmSymlink, path.win32.join(rootDrive, 'nvm4w', 'nodejs')]),
+    uniqueDirs([nvmSymlink, path.win32.join(systemDriveRoot(env), 'nvm4w', 'nodejs')]),
     fs,
   )
   if (direct) return [direct]
 
-  if (!nvmHome) return []
-  const entries = (await fs.readDir(nvmHome))
-    .filter((name) => normalizeVersion(name) !== null)
-    .sort((a, b) => compareVersions(b, a))
-  for (const version of entries) {
-    const candidate = path.win32.join(nvmHome, version)
-    if (await hasNodeExe(candidate, fs)) return [candidate]
+  const nvmRoots = uniqueDirs([
+    nvmHome,
+    appData ? path.win32.join(appData, 'nvm') : null,
+    localAppData ? path.win32.join(localAppData, 'nvm') : null,
+  ])
+  for (const root of nvmRoots) {
+    const entries = (await fs.readDir(root))
+      .filter((name) => normalizeVersion(name) !== null)
+      .sort((a, b) => compareVersions(b, a))
+    for (const version of entries) {
+      const candidate = path.win32.join(root, version)
+      if (await hasNodeExe(candidate, fs)) return [candidate]
+    }
   }
   return []
 }
@@ -228,19 +236,41 @@ async function detectScoopDir(env: Env, fs: WindowsToolchainFs): Promise<string[
   return found ? [found] : []
 }
 
-/** 探测 npm、pnpm、bun、用户 .local\bin 与 WinGet Links 等常见全局 CLI 目录。 */
+/** 探测 Chocolatey 的 bin 目录。 */
+async function detectChocolateyDir(env: Env, fs: WindowsToolchainFs): Promise<string[]> {
+  const choco = envDir(env, 'ChocolateyInstall')
+  const programData =
+    envDir(env, 'ProgramData') ?? path.win32.join(systemDriveRoot(env), 'ProgramData')
+  const found = await firstExistingDir(
+    uniqueDirs([
+      choco ? path.win32.join(choco, 'bin') : null,
+      path.win32.join(programData, 'chocolatey', 'bin'),
+    ]),
+    fs,
+  )
+  return found ? [found] : []
+}
+
+/** 探测 npm、pnpm、Yarn、bun、Cargo、Go、用户 .local\bin 与 WinGet Links 等常见全局 CLI 目录。 */
 async function detectUserToolDirs(env: Env, fs: WindowsToolchainFs): Promise<string[]> {
   const appData = envDir(env, 'APPDATA')
   const localAppData = envDir(env, 'LOCALAPPDATA')
   const userProfile = envDir(env, 'USERPROFILE')
   const pnpmHome = envDir(env, 'PNPM_HOME')
   const bunInstall = envDir(env, 'BUN_INSTALL')
+  const cargoHome = envDir(env, 'CARGO_HOME')
+  const goPath = envDir(env, 'GOPATH')
   const candidates = uniqueDirs([
     appData ? path.win32.join(appData, 'npm') : null,
     pnpmHome,
     localAppData ? path.win32.join(localAppData, 'pnpm') : null,
+    localAppData ? path.win32.join(localAppData, 'Yarn', 'bin') : null,
     bunInstall ? path.win32.join(bunInstall, 'bin') : null,
     userProfile ? path.win32.join(userProfile, '.bun', 'bin') : null,
+    cargoHome ? path.win32.join(cargoHome, 'bin') : null,
+    userProfile ? path.win32.join(userProfile, '.cargo', 'bin') : null,
+    goPath ? path.win32.join(goPath, 'bin') : null,
+    userProfile ? path.win32.join(userProfile, 'go', 'bin') : null,
     userProfile ? path.win32.join(userProfile, '.local', 'bin') : null,
     localAppData ? path.win32.join(localAppData, 'Microsoft', 'WinGet', 'Links') : null,
   ])
@@ -262,6 +292,7 @@ export async function discoverWindowsToolchainPaths(
     detectMiseDir(env, fs),
     detectProtoDirs(env, fs),
     detectScoopDir(env, fs),
+    detectChocolateyDir(env, fs),
     detectUserToolDirs(env, fs),
   ])
   return uniqueDirs(groups.flat())

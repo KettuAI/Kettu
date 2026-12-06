@@ -101,31 +101,71 @@ export function parseCliVersion(output: string): string | null {
   return FIRST_VERSION.exec(output)?.[1] ?? null
 }
 
+const RUNTIME_BIN_RE = /^(?:node|bun)(?:\.exe)?$/i
+const MAX_SHIM_DEPTH = 3
+
+/** 检查脚本是否包含除常规 shim 临时变量外的自定义 SET 赋值，避免误拆解带环境变量逻辑的自定义 wrapper。 */
+function hasCustomSet(lines: readonly string[]): boolean {
+  for (const raw of lines) {
+    const line = raw.trim()
+    const match = /^@?set\s+"?([A-Za-z_][A-Za-z0-9_]*)\s*=/i.exec(line)
+    if (!match) continue
+    const name = match[1]!.toUpperCase()
+    if (name !== 'DP0' && name !== '_PROG' && name !== 'PATHEXT') return true
+  }
+  return false
+}
+
 /**
- * The program an npm or pnpm `.cmd` shim starts: the last path it quotes after `%dp0%\` or
- * `%~dp0\`, other than Node.js itself, taken from the shim's folder. Null for any other script.
+ * 解析 Windows `.cmd` / `.bat` shim 指向的目标文件：
+ * 1. 优先识别 npm / pnpm 常见的 `%dp0%\...` 与 `%~dp0\...` 相对路径；
+ * 2. 若未命中且不含自定义 SET 环境赋值，再识别 Yarn Classic / Scoop 等通过绝对路径透传 `%*` 的转发脚本。
  */
 export function shimTarget(text: string, shim: string): string | null {
   const quoted = [...text.matchAll(/"%~?dp0%?\\([^"%]+)"/g)].map((match) => match[1] ?? '')
-  const target = quoted
-    .filter((file) => !/^node(?:\.exe)?$/i.test(path.win32.basename(file)))
+  const relativeTarget = quoted
+    .filter((file) => !RUNTIME_BIN_RE.test(path.win32.basename(file)))
     .at(-1)
-  return target ? path.win32.resolve(path.win32.dirname(shim), target) : null
+  if (relativeTarget) return path.win32.resolve(path.win32.dirname(shim), relativeTarget)
+
+  const lines = text.split(/\r?\n/)
+  if (hasCustomSet(lines)) return null
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim()
+    if (!line || /^@?rem\b/i.test(line) || line.startsWith('::')) continue
+    if (!line.includes('%*')) continue
+    const absMatches = [...line.matchAll(/"([A-Za-z]:\\[^"%]+)"/g)].map((match) => match[1] ?? '')
+    const absTarget = absMatches
+      .filter((file) => !RUNTIME_BIN_RE.test(path.win32.basename(file)))
+      .at(-1)
+    if (absTarget) return path.win32.normalize(absTarget)
+  }
+  return null
 }
 
-/** On Windows, an `.exe` as found or the target of a shim; elsewhere the path as found. */
+/** Windows 下返回可直接启动的 `.exe`/`.com` 或展开最多 3 层 `.cmd`/`.bat` shim 后的目标文件；其他平台原样返回。 */
 async function startable(
   found: string,
   platform: Platform,
   files: CliFiles,
 ): Promise<string | null> {
   if (platform !== 'win32') return found
-  const ext = path.win32.extname(found).toLowerCase()
-  if (ext === '.exe' || ext === '.com') return found
-  if (ext !== '.cmd' && ext !== '.bat') return null
-  const text = await files.readText(found, SHIM_LIMIT).catch(() => null)
-  const target = text === null ? null : shimTarget(text, found)
-  return target && (await files.isFile(target)) ? target : null
+  let current = found
+  const visited = new Set<string>()
+  for (let depth = 0; depth <= MAX_SHIM_DEPTH; depth++) {
+    const ext = path.win32.extname(current).toLowerCase()
+    if (ext === '.exe' || ext === '.com') return current
+    if (ext !== '.cmd' && ext !== '.bat') return depth > 0 ? current : null
+    if (depth === MAX_SHIM_DEPTH) return null
+    const key = current.toLowerCase()
+    if (visited.has(key)) return null
+    visited.add(key)
+    const text = await files.readText(current, SHIM_LIMIT).catch(() => null)
+    const target = text === null ? null : shimTarget(text, current)
+    if (!target || !(await files.isFile(target))) return null
+    current = target
+  }
+  return null
 }
 
 function isWindowsProgram(file: string): boolean {
@@ -240,9 +280,12 @@ export const OPENCODE_CLI: AdapterCli = {
   pinsVersion: false,
   oldest: '2.0.32',
   resolve: async (found) => ({ path: found, env: {} }),
-  // Its install script adds the folder to PATH in the shell profiles, which only new shells read.
+  // 官方安装脚本默认将 opencode 安装到用户主目录下的 .opencode/bin，Windows 同样补充兜底探测。
   installedAt: (env, platform) => {
-    if (platform === 'win32') return []
+    if (platform === 'win32') {
+      const profile = getEnv(env, 'USERPROFILE', platform)
+      return profile ? [path.win32.join(profile, '.opencode', 'bin', 'opencode')] : []
+    }
     const home = getEnv(env, 'HOME', platform) ?? os.homedir()
     return [path.posix.join(home, '.opencode', 'bin', 'opencode')]
   },
@@ -270,8 +313,13 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
     },
     ...(installedAt.length > 0
       ? {
+          // 官方脚本默认安装路径在 Windows 上以 USERPROFILE 为根拼接，避免未刷新 PATH 时漏检。
           installedAt: (env: Env, platform: Platform) => {
-            if (platform === 'win32') return []
+            if (platform === 'win32') {
+              const profile = getEnv(env, 'USERPROFILE', platform)
+              if (!profile) return []
+              return installedAt.map((file) => path.win32.join(profile, ...file.split('/')))
+            }
             const home = getEnv(env, 'HOME', platform) ?? os.homedir()
             return installedAt.map((file) => path.posix.join(home, file))
           },

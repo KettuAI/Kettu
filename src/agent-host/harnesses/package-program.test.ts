@@ -11,6 +11,7 @@ import { CODEBUDDY } from '../agents/codebuddy'
 import { DEEPAGENTS } from '../agents/deepagents'
 import { DEEPSEEK } from '../agents/deepseek'
 import { KIMI } from '../agents/kimi'
+import { OPENCODE } from '../agents/opencode'
 import { detectAgent, type AgentDefinition, type DetectContext } from '../catalog'
 import type { Env } from '../find-command'
 import type { HarnessRule } from '../harness-manifest'
@@ -341,13 +342,122 @@ describe('the user program on Windows', () => {
         ...windows,
         env: { Path: path.win32.dirname(wrapper) },
         programs: { [wrapper]: '0.2.2-rc.3' },
-        files: { readText: async () => '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n' },
+        files: {
+          readText: async () =>
+            '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"E:\\Softw\\dsh\\app.exe" %*\r\n',
+        },
       }),
     )
     expect(found).toMatchObject({
       state: 'available',
       spec: null,
       unused: { installed: { path: wrapper }, why: { kind: 'unusable' } },
+    })
+  })
+
+  it('可展开 Yarn Classic 双层绝对路径 .cmd shim 并在用户 Node.js 上运行', async () => {
+    const yarnBin = 'C:\\Users\\me\\AppData\\Local\\Yarn\\bin'
+    const outerShim = path.win32.join(yarnBin, 'dsh.cmd')
+    const innerDir = 'C:\\Users\\me\\AppData\\Local\\Yarn\\Data\\global\\node_modules\\.bin'
+    const innerShim = path.win32.join(innerDir, 'dsh.cmd')
+    const yarnScript =
+      'C:\\Users\\me\\AppData\\Local\\Yarn\\Data\\global\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js'
+    const texts: Record<string, string> = {
+      [outerShim]: `@"${innerShim}" %*\r\n`,
+      [innerShim]: `@"%_prog%" "%dp0%\\..\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n`,
+    }
+    const found = await detectAgent(
+      DEEPSEEK,
+      context(DEEPSEEK, {
+        ...windows,
+        env: { Path: yarnBin, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+        programs: {
+          [outerShim]: '0.2.2-rc.3',
+          [innerShim]: '0.2.2-rc.3',
+          [yarnScript]: '0.2.2-rc.3',
+        },
+        files: { readText: async (file) => texts[file] ?? '' },
+      }),
+    )
+    expect(found).toMatchObject({
+      state: 'available',
+      spec: { command: 'C:\\node\\node.exe', args: [yarnScript], shell: false },
+      cli: { path: yarnScript, version: '0.2.2-rc.3' },
+    })
+  })
+
+  it('可解析 Scoop 绝对路径 .cmd shim 指向的 exe（如 Claude Code）并拦截循环 shim', async () => {
+    const scoopShims = 'C:\\Users\\me\\scoop\\shims'
+    const claudeShim = path.win32.join(scoopShims, 'claude.cmd')
+    const claudeExe = 'C:\\Users\\me\\scoop\\apps\\claude\\current\\claude.exe'
+    const scoopText = `@rem ${claudeExe}\r\n@"${claudeExe}" %*\r\n`
+    const foundClaude = await detectAgent(
+      CLAUDE_CODE,
+      context(CLAUDE_CODE, {
+        ...windows,
+        env: { Path: scoopShims, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+        versions: { wanted: '0.3.400', floor: true },
+        programs: { [claudeShim]: '2.1.400', [claudeExe]: '2.1.400' },
+        files: { readText: async (file) => (file === claudeShim ? scoopText : '') },
+      }),
+    )
+    expect(foundClaude).toMatchObject({
+      state: 'available',
+      cli: { path: claudeExe, version: '2.1.400', problem: null },
+    })
+
+    const loopA = path.win32.join(scoopShims, 'dsh.cmd')
+    const loopB = path.win32.join(scoopShims, 'dsh-next.cmd')
+    const loopTexts: Record<string, string> = {
+      [loopA]: `@"${loopB}" %*\r\n`,
+      [loopB]: `@"${loopA}" %*\r\n`,
+    }
+    const foundLoop = await detectAgent(
+      DEEPSEEK,
+      context(DEEPSEEK, {
+        ...windows,
+        env: { Path: scoopShims, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+        programs: { [loopA]: '0.2.2-rc.3', [loopB]: '0.2.2-rc.3' },
+        files: { readText: async (file) => loopTexts[file] ?? '' },
+      }),
+    )
+    expect(foundLoop).toMatchObject({
+      state: 'available',
+      spec: null,
+      unused: { installed: { path: loopA }, why: { kind: 'unusable' } },
+    })
+  })
+
+  it('Windows 上 OpenCode 与 packageCli（Kimi）在未加入 PATH 时可命中 USERPROFILE 默认安装目录', async () => {
+    const opencodeExe = 'C:\\Users\\me\\.opencode\\bin\\opencode.exe'
+    const foundOpenCode = await detectAgent(
+      OPENCODE,
+      context(OPENCODE, {
+        ...windows,
+        env: { Path: 'C:\\Windows\\system32', USERPROFILE: 'C:\\Users\\me' },
+        programs: { [opencodeExe]: '2.3.5' },
+      }),
+    )
+    expect(foundOpenCode).toMatchObject({
+      state: 'available',
+      spec: { command: opencodeExe, args: ['acp'] },
+      cli: { path: opencodeExe, version: '2.3.5', problem: null },
+    })
+
+    const kimiExe = 'C:\\Users\\me\\.kimi-code\\bin\\kimi.exe'
+    const foundKimi = await detectAgent(
+      KIMI,
+      context(KIMI, {
+        ...windows,
+        env: { Path: 'C:\\Windows\\system32', USERPROFILE: 'C:\\Users\\me' },
+        programs: { [kimiExe]: '2.7.2' },
+        node: NO_NODE,
+      }),
+    )
+    expect(foundKimi).toMatchObject({
+      state: 'available',
+      spec: { command: kimiExe, args: ['acp'] },
+      cli: { path: kimiExe, version: '2.7.2', problem: null },
     })
   })
 })
