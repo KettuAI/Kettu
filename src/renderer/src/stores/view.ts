@@ -118,6 +118,9 @@ type PageView =
 /** A session as a place to return to. */
 export type SessionView = Extract<PaneView, { kind: 'session' }>
 
+/** 市场页面的完整视图状态（空间页签、子页签、详情项、钉住主机与来源会话）。 */
+export type MarketplaceView = Extract<PageView, { kind: 'marketplace' }>
+
 /** The Marketplace directory's tabs. */
 export type MarketplaceTab =
   'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'installed' | 'published'
@@ -334,6 +337,8 @@ export type SidePanelFallback = SidePane | { docKey: string } | null
 interface ViewStore {
   /** The regular New session draft's choices, kept while another view replaces its pane. */
   newSessionDraft: Extract<PaneView, { kind: 'new' }> | null
+  /** 最近一次停留的市场视图状态；从其他页面或会话切回市场时用于恢复原位（非持久化）。 */
+  lastMarketplaceView: MarketplaceView | null
   projectPath: string | null
   main: MainView
   /** Columns of panes, and the pane in focus; the pane's view mirrors `main`. */
@@ -505,6 +510,7 @@ export const lastSessionId = saved.lastSessionId ?? null
 
 export const useViewStore = create<ViewStore>()(() => ({
   newSessionDraft: null,
+  lastMarketplaceView: null,
   projectPath: saved.projectPath ?? null,
   main: { kind: 'launch' },
   layout: readLayout(saved.layout) ?? createLayout(),
@@ -1841,66 +1847,121 @@ export function openBotEditor(
 }
 
 /**
- * The Marketplace: its directory on `tab`, All unless given, or the listing of `item`. A tab
- * changes the page shown in place, so Back leaves the Marketplace rather than its tabs. When
- * `hostId` is given (null being this computer), the page opens on that host rather than the
- * window's host; navigating to a listing from a pinned Marketplace view keeps its host until a
- * directory is opened without one or the window switches hosts. A listing opened `from` a session
- * returns there on its Back.
+ * 打开市场页面：
+ * - 显式传入目标参数（`item`、`tab`、`subtab`、`hostId`、`from`）时，直接导航到目标位置并记录为最近状态；
+ * - 无参调用（如点击侧边栏「市场」或命令面板入口）时：
+ *   - 若当前在其他会话/页面，恢复离开前最后停留的市场视图（并标记恢复滚动位置）；
+ *   - 若当前仅被设置浮层遮挡，关闭设置并保持底层市场页面原样；
+ *   - 若当前已停留在市场页内，再次点击则回到市场首页（保留当前显式选中的主机，已在首页则不变）。
  */
-export function openMarketplace({
-  item,
-  tab,
-  subtab,
-  hostId,
-  from,
-}: {
-  item?: string
-  tab?: MarketplaceTab
-  subtab?: MarketplaceInstalledTab
-  hostId?: string | null
-  from?: SessionView
-} = {}): void {
+export function openMarketplace(
+  options?: {
+    item?: string
+    tab?: MarketplaceTab
+    subtab?: MarketplaceInstalledTab
+    hostId?: string | null
+    from?: SessionView
+    /** 返回目录页时是否恢复离开前的滚动位置。 */
+    restoreScroll?: boolean
+  },
+): void {
+  const hasExplicitTarget =
+    options !== undefined &&
+    (options.item !== undefined ||
+      options.tab !== undefined ||
+      options.subtab !== undefined ||
+      options.hostId !== undefined ||
+      options.from !== undefined)
+
+  let scrollRestoreView: MarketplaceView | null = null
+
   useViewStore.setState((s) => {
+    if (!hasExplicitTarget) {
+      // 当前已经在市场页且未被设置浮层遮挡时，再次点击市场入口回到市场首页。
+      if (s.main.kind === 'marketplace' && !s.settings.open) {
+        const alreadyHome =
+          !s.main.item &&
+          (!s.main.tab || s.main.tab === 'all') &&
+          !s.main.subtab &&
+          !s.main.from
+        if (alreadyHome) {
+          return s.lastMarketplaceView === s.main ? s : { lastMarketplaceView: s.main }
+        }
+        const home = marketplaceView(undefined, undefined, s.main.hostId, undefined)
+        return { main: home, lastMarketplaceView: home }
+      }
+
+      // 从设置浮层切回底层市场页，或从其他会话/页面切回上次停留的市场位置。
+      const target =
+        s.main.kind === 'marketplace'
+          ? s.main
+          : (s.lastMarketplaceView ?? marketplaceView(undefined, undefined, undefined, undefined))
+      if (s.main.kind !== 'marketplace' && s.lastMarketplaceView !== null) {
+        scrollRestoreView = target
+      }
+      return {
+        main: target,
+        lastMarketplaceView: target,
+        settings: { ...s.settings, open: false },
+      }
+    }
+
+    const { item, tab, subtab, hostId, from, restoreScroll } = options
     const keptHost =
       hostId !== undefined
         ? hostId
         : item && s.main.kind === 'marketplace'
           ? s.main.hostId
           : undefined
+    // 在 Installed 某个二级子页签下点进详情页时，自动继承当前子页签，便于返回原分类。
+    const keptSubtab =
+      subtab !== undefined
+        ? subtab
+        : item &&
+            s.main.kind === 'marketplace' &&
+            (tab ?? s.main.tab) === 'installed' &&
+            s.main.tab === 'installed'
+          ? s.main.subtab
+          : undefined
+    const next: MarketplaceView = {
+      ...marketplaceView(item, tab, keptHost, keptSubtab),
+      ...(item && from ? { from } : {}),
+    }
+    if (restoreScroll) scrollRestoreView = next
     return {
-      main: {
-        ...marketplaceView(item, tab, keptHost, subtab),
-        ...(item && from ? { from } : {}),
-      },
+      main: next,
+      lastMarketplaceView: next,
       settings: { ...s.settings, open: false },
     }
   })
+
+  // 在历史订阅执行完后登记恢复标记，让目录页与详情页能够恢复离开前的滚动位置并跳过入场动画。
+  if (scrollRestoreView) {
+    returned.add(viewKey(scrollRestoreView))
+  }
 }
 
 /** Shows another tab of the Marketplace's directory in place, as the same step of the history. */
 export function setMarketplaceTab(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
-  useViewStore.setState((s) =>
-    s.main.kind === 'marketplace' && !s.main.item
-      ? {
-          main: marketplaceView(
-            undefined,
-            tab,
-            s.main.hostId,
-            tab === 'installed' ? (subtab ?? s.main.subtab) : undefined,
-          ),
-        }
-      : s,
-  )
+  useViewStore.setState((s) => {
+    if (s.main.kind !== 'marketplace' || s.main.item) return s
+    const next = marketplaceView(
+      undefined,
+      tab,
+      s.main.hostId,
+      tab === 'installed' ? (subtab ?? s.main.subtab) : undefined,
+    )
+    return { main: next, lastMarketplaceView: next }
+  })
 }
 
 /** 在 Installed 空间内切换二级分类，保持历史栈不新增条目。 */
 export function setMarketplaceSubtab(subtab: MarketplaceInstalledTab): void {
-  useViewStore.setState((s) =>
-    s.main.kind === 'marketplace' && !s.main.item
-      ? { main: marketplaceView(undefined, 'installed', s.main.hostId, subtab) }
-      : s,
-  )
+  useViewStore.setState((s) => {
+    if (s.main.kind !== 'marketplace' || s.main.item) return s
+    const next = marketplaceView(undefined, 'installed', s.main.hostId, subtab)
+    return { main: next, lastMarketplaceView: next }
+  })
 }
 
 /** 在 Marketplace 顶栏显性切换目标主机（#3845），原地更新当前页作用域。 */
@@ -1908,28 +1969,45 @@ export function setMarketplaceHost(hostId: string | null): void {
   inPlace(() =>
     useViewStore.setState((s) => {
       if (s.main.kind !== 'marketplace') return s
-      return {
-        main: {
-          ...marketplaceView(s.main.item, s.main.tab, hostId, s.main.subtab),
-          ...(s.main.from ? { from: s.main.from } : {}),
-        },
+      const next: MarketplaceView = {
+        ...marketplaceView(s.main.item, s.main.tab, hostId, s.main.subtab),
+        ...(s.main.from ? { from: s.main.from } : {}),
       }
+      return { main: next, lastMarketplaceView: next }
     }),
   )
 }
 
-/** Lets a Marketplace page pinned to another host follow the window's host again, in place. */
+/** 取消市场页对特定主机的钉住状态，使其重新跟随全局窗口主机（包含后台记忆的市场视图）。 */
 export function unpinMarketplaceHost(): void {
-  const main = useViewStore.getState().main
-  if (main.kind !== 'marketplace' || main.hostId === undefined) return
+  const { main, lastMarketplaceView } = useViewStore.getState()
+  const pinMain = main.kind === 'marketplace' && main.hostId !== undefined
+  const pinLast = lastMarketplaceView !== null && lastMarketplaceView.hostId !== undefined
+  if (!pinMain && !pinLast) return
   inPlace(() =>
     useViewStore.setState((s) => {
-      if (s.main.kind !== 'marketplace' || s.main.hostId === undefined) return s
+      const nextMain =
+        s.main.kind === 'marketplace' && s.main.hostId !== undefined
+          ? {
+              ...marketplaceView(s.main.item, s.main.tab, undefined, s.main.subtab),
+              ...(s.main.from ? { from: s.main.from } : {}),
+            }
+          : s.main
+      const nextLast =
+        s.lastMarketplaceView !== null && s.lastMarketplaceView.hostId !== undefined
+          ? {
+              ...marketplaceView(
+                s.lastMarketplaceView.item,
+                s.lastMarketplaceView.tab,
+                undefined,
+                s.lastMarketplaceView.subtab,
+              ),
+              ...(s.lastMarketplaceView.from ? { from: s.lastMarketplaceView.from } : {}),
+            }
+          : s.lastMarketplaceView
       return {
-        main: {
-          ...marketplaceView(s.main.item, s.main.tab, undefined, s.main.subtab),
-          ...(s.main.from ? { from: s.main.from } : {}),
-        },
+        ...(nextMain !== s.main ? { main: nextMain } : {}),
+        ...(nextLast !== s.lastMarketplaceView ? { lastMarketplaceView: nextLast } : {}),
       }
     }),
   )
@@ -1940,7 +2018,7 @@ function marketplaceView(
   tab: MarketplaceTab | undefined,
   hostId?: string | null,
   subtab?: MarketplaceInstalledTab,
-): MainView {
+): MarketplaceView {
   return {
     kind: 'marketplace',
     ...(item ? { item } : {}),
@@ -3607,6 +3685,7 @@ function applyStep(s: ViewStore, step: Step): Partial<ViewStore> {
         layout,
         main: step.page,
         retainedSidePanel: nextRetainedSidePanel(s, layout, s.projectPath),
+        ...(step.page.kind === 'marketplace' ? { lastMarketplaceView: step.page } : {}),
       }
     : withLayout(s, layout, true)
   const settings = step.settings ?? (s.settings.open ? { ...s.settings, open: false } : s.settings)

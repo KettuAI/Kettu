@@ -31,6 +31,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import {
   openMarketplace,
   openSession,
+  type MarketplaceInstalledTab,
   type MarketplaceTab,
   type SessionView,
 } from '@renderer/stores/view'
@@ -78,15 +79,26 @@ function publisherOf(listing: Listing): string | null {
   return listing.source === 'manual' ? i18n.t('marketplace:listing.addedByYou') : null
 }
 
-/** The listing's Back: to the directory on the tab and host it was opened from. */
-function leave(tab: MarketplaceTab, hostId?: string | null): void {
+/** 详情页返回按钮：回到来源目录页（保留原 tab、subtab 与主机作用域，并恢复目录滚动位置）。 */
+function leave(
+  tab: MarketplaceTab,
+  hostId?: string | null,
+  subtab?: MarketplaceInstalledTab,
+): void {
   backTo(
     {
       kind: 'marketplace',
       ...(tab !== 'all' ? { tab } : {}),
+      ...(tab === 'installed' && subtab && subtab !== 'overview' ? { subtab } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
     },
-    () => openMarketplace({ tab, hostId }),
+    () =>
+      openMarketplace({
+        tab,
+        hostId,
+        ...(tab === 'installed' ? { subtab } : {}),
+        restoreScroll: true,
+      }),
   )
 }
 
@@ -102,17 +114,19 @@ function returnTo(session: SessionView): void {
 export function ListingPage({
   item,
   tab,
+  subtab,
   hostId,
   from,
 }: {
   item: string
   tab: MarketplaceTab
+  subtab?: MarketplaceInstalledTab
   hostId?: string | null
   from?: SessionView
 }) {
   const { t } = useTranslation('marketplace')
   const ref = parseItem(item)
-  const back = () => leave(tab, hostId)
+  const back = () => leave(tab, hostId, subtab)
   if (item === KETTU_ITEM) return <BuiltinServerPage tab={tab} back={back} />
   const publishedId = publishedIdOf(item)
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />

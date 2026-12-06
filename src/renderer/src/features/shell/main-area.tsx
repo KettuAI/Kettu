@@ -64,7 +64,7 @@ function mainResetKey(main: MainView): string {
     case 'artifacts':
       return `artifacts:${main.deleted ? '1' : '0'}`
     case 'marketplace':
-      return `marketplace:${main.hostId ?? ''}:${main.tab ?? ''}:${main.item ?? ''}`
+      return `marketplace:${main.hostId ?? ''}:${main.tab ?? ''}:${main.subtab ?? ''}:${main.item ?? ''}`
     case 'task':
       return `task:${main.taskId}:${main.flow ? '1' : '0'}`
     case 'workflow-editor':
