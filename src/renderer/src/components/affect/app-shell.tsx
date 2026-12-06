@@ -205,7 +205,20 @@ export type AppShellProps = {
   workspaceMeta?: string;
   /** The account at the bottom – its menu shows the email under the name (made up from the name when left out) */
   /** `meta` is a second line under the name, such as the computer in use */
-  user?: { name: string; avatar?: string; email?: string; meta?: string; /** Your own picture in place of the avatar or initials */ mark?: ReactNode };
+  user?: {
+    name: string;
+    avatar?: string;
+    email?: string;
+    meta?: string;
+    /** 次行悬停提示文本，未传时回退为 meta */
+    metaTitle?: string;
+    /** 次行前缀图标，如操作系统或全部主机图标 */
+    metaIcon?: ReactNode;
+    /** 次行末尾附属元素，如主机在线/离线状态圆点 */
+    metaEnd?: ReactNode;
+    /** Your own picture in place of the avatar or initials */
+    mark?: ReactNode;
+  };
   /** "mac": the window's traffic lights in the top left corner, the sidebar toggle, Back and Forward right after them, all
    * staying put whether the sidebar shows or not; the sidebar's head only leaves them room */
   chrome?: "mac";
@@ -572,7 +585,15 @@ export function AppShell({
           <span className="ui-as-user__name" title={userName || undefined}>
             {userName || labels?.account || "Account"}
           </span>
-          <small title={user.meta}>{user.meta}</small>
+          {user.metaIcon || user.metaEnd ? (
+            <small className="ui-as-user__meta" title={user.metaTitle ?? user.meta}>
+              {user.metaIcon}
+              <span className="ui-as-user__meta-label">{user.meta}</span>
+              {user.metaEnd}
+            </small>
+          ) : (
+            <small title={user.metaTitle ?? user.meta}>{user.meta}</small>
+          )}
         </span>
       ) : (
         <span className="ui-as-user__name" title={userName || undefined}>
@@ -3185,6 +3206,8 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 .ui-as-user:has(> .ui-as-user__text) { height: 40px; }
 .ui-as-user__text { display: grid; min-width: 0; text-align: left; line-height: 16px; }
 .ui-as-user__text small { overflow: hidden; font-size: 12px; font-weight: 400; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+.ui-as-user__text small.ui-as-user__meta { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.ui-as-user__meta-label { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* macOS: the window's title bar. The traffic lights sit 20px from the window's left edge and the tools from 80px,
    level with the main area's 52px head; the sidebar's head only keeps their room */
 .ui-as-side__head[data-chrome="mac"] { height: 50px; margin-bottom: 6px; }

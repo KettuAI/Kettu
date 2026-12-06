@@ -26,6 +26,7 @@ import {
   TitleBand,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH } from '@renderer/features/shell/narrow'
+import { useSidebarHeadFit } from '@renderer/features/shell/use-sidebar-head-fit'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
 import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
@@ -48,6 +49,12 @@ import { SignInsDialog } from '@renderer/features/browser/sign-ins-dialog'
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { formatShortcut, hasBand, isWeb } from '@renderer/lib/platform'
+import {
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  clampSidebarWidth,
+} from '@renderer/lib/sidebar-head-fit'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -196,10 +203,11 @@ function Workbench() {
   const peek = useViewStore((s) => s.sidebarPeek)
   const frame = useRef<HTMLDivElement>(null)
   useSidebarPeek(frame)
+  useSidebarHeadFit(frame)
   useMobilePanelSwipe(frame)
   // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
   useOverlayPresence(!isWeb && drawer, { dismissible: true })
-  const [initial] = useState(() => readJson(SIDEBAR_WIDTH, 0) || undefined)
+  const [initial] = useState(() => clampSidebarWidth(readJson(SIDEBAR_WIDTH, 0)))
   const save = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(save.current), [])
   // Opening a place, Settings or Search from the drawer puts the drawer away, as App Shell's own
@@ -242,7 +250,12 @@ function Workbench() {
         drawer={drawer}
         onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
         peek={peek !== null}
-        sidebarWidth={{ default: 272, min: 200, max: 400, initial }}
+        sidebarWidth={{
+          default: SIDEBAR_WIDTH_DEFAULT,
+          min: SIDEBAR_WIDTH_MIN,
+          max: SIDEBAR_WIDTH_MAX,
+          initial,
+        }}
         onSidebarWidthChange={(width) => {
           clearTimeout(save.current)
           save.current = setTimeout(() => writeJson(SIDEBAR_WIDTH, width), 300)

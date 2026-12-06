@@ -76,6 +76,20 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
         supportsAutoConnect: true,
       },
       {
+        id: 'chrome-beta',
+        name: 'Google Chrome Beta',
+        userDataDirs: [join(support, 'Google', 'Chrome Beta')],
+        apps: apps('Google Chrome Beta.app'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'chrome-canary',
+        name: 'Google Chrome Canary',
+        userDataDirs: [join(support, 'Google', 'Chrome Canary')],
+        apps: apps('Google Chrome Canary.app'),
+        supportsAutoConnect: true,
+      },
+      {
         id: 'edge',
         name: 'Microsoft Edge',
         userDataDirs: [join(support, 'Microsoft Edge')],
@@ -95,6 +109,13 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
         userDataDirs: [join(support, 'Arc', 'User Data')],
         apps: apps('Arc.app'),
         supportsAutoConnect: false,
+      },
+      {
+        id: 'vivaldi',
+        name: 'Vivaldi',
+        userDataDirs: [join(support, 'Vivaldi')],
+        apps: apps('Vivaldi.app'),
+        supportsAutoConnect: true,
       },
       {
         id: 'chromium',
@@ -134,6 +155,13 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
         supportsAutoConnect: true,
       },
       {
+        id: 'vivaldi',
+        name: 'Vivaldi',
+        userDataDirs: [join(local, 'Vivaldi', 'User Data')],
+        apps: programs('Vivaldi', 'Application', 'vivaldi.exe'),
+        supportsAutoConnect: true,
+      },
+      {
         id: 'chromium',
         name: 'Chromium',
         userDataDirs: [join(local, 'Chromium', 'User Data')],
@@ -152,6 +180,13 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
       supportsAutoConnect: true,
     },
     {
+      id: 'chrome-beta',
+      name: 'Google Chrome Beta',
+      userDataDirs: [join(config, 'google-chrome-beta')],
+      apps: ['/usr/bin/google-chrome-beta'],
+      supportsAutoConnect: true,
+    },
+    {
       id: 'edge',
       name: 'Microsoft Edge',
       userDataDirs: [join(config, 'microsoft-edge')],
@@ -163,6 +198,13 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
       name: 'Brave',
       userDataDirs: [join(config, 'BraveSoftware', 'Brave-Browser')],
       apps: ['/usr/bin/brave-browser', '/usr/bin/brave'],
+      supportsAutoConnect: true,
+    },
+    {
+      id: 'vivaldi',
+      name: 'Vivaldi',
+      userDataDirs: [join(config, 'vivaldi')],
+      apps: ['/usr/bin/vivaldi', '/usr/bin/vivaldi-stable'],
       supportsAutoConnect: true,
     },
     {

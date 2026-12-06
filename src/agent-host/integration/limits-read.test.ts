@@ -905,7 +905,10 @@ describe('Google Antigravity plan limits', () => {
     // Once all sessions become idle, the deferred refresh flushes automatically.
     busy = 0
     agents.sessionActivityChanged('antigravity')
-    await waitFor(() => runProgram.mock.calls.length >= 1)
+    // 需等待 runProgram 返回后的身份同步与配额写入完成，避免高负载下抢在回写前断言旧状态。
+    await waitFor(
+      () => runProgram.mock.calls.length >= 1 && agents.status('antigravity').limits.length === 2,
+    )
     expect(runProgram.mock.calls[0]![0].args).toEqual(['-p', '/usage', '--output-format', 'json'])
     expect(agents.status('antigravity').limits.map((l) => l.window)).toEqual([
       'five_hour_gemini_models',
@@ -1244,7 +1247,10 @@ describe('Google Antigravity plan limits', () => {
     // 未曾被 5 分钟后台定时撞上延后，但对话结束转为空闲且距上次读已超 60 秒，应立即补刷。
     busy = 0
     agents.sessionActivityChanged('antigravity')
-    await waitFor(() => runProgram.mock.calls.length === 1)
+    // 需等待后台刷新将最新配额回写至状态，避免仅检测到 runProgram 调用就提前断言。
+    await waitFor(
+      () => runProgram.mock.calls.length === 1 && agents.status('antigravity').limits.length === 2,
+    )
     expect(agents.status('antigravity').limits).toHaveLength(2)
   })
 
@@ -1277,7 +1283,13 @@ describe('Google Antigravity plan limits', () => {
       },
     })
     agents.startLimitReads()
-    await waitFor(() => runProgram.mock.calls.length >= 1)
+    // 先等待首次后台刷新把新配额写回状态，再等 in-flight limitsRun 彻底结算清空，
+    // 防止高负载下后续 restore / refreshLimits 撞上仍在收尾的首次请求而被复用或覆写。
+    await waitFor(
+      () =>
+        runProgram.mock.calls.length >= 1 && agents.status('antigravity~work').limits.length === 2,
+    )
+    await agents.refreshLimits('antigravity~work')
     expect(launch).not.toHaveBeenCalled()
 
     // 再次写入一个刚刚过期（15 秒前观测、5 秒前重置）的窗口，验证即使未满 60 秒常规冷却也能立刻补刷且不拉起 ACP 进程。

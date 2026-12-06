@@ -71,21 +71,37 @@ export class AgentTrees {
    * detached: Node puts a child it starts without `detached` in a job object that ends with it, so
    * that child ends with the agent and nothing links the agent to what the child started.
    */
+  private notingBatch: Promise<void> | null = null
+
   active(root: ProcessId): void {
     const key = keyOf(root)
     if (!this.running.has(key)) return
     this.talking.add(key)
-    if (this.talkingTimer) return
+    if (this.talkingTimer || this.notingBatch) return
+    this.scheduleTalkingFlush()
+  }
+
+  private scheduleTalkingFlush(): void {
+    if (this.talkingTimer || this.closed || this.talking.size === 0) return
+    // Windows 下 PowerShell WMI 查询开销显著高于 macOS/Linux，适当拉长默认周期并等待上轮完成后再计时。
+    const delayMs =
+      this.options.noteMs ?? (this.options.control.platform === 'win32' ? 30_000 : 10_000)
     this.talkingTimer = setTimeout(() => {
       this.talkingTimer = null
       const keys = [...this.talking]
       this.talking.clear()
+      const tasks: Promise<void>[] = []
       // Together, so that one listing serves them all.
       for (const key of keys) {
         const running = this.running.get(key)
-        if (running) void this.note(running.root)
+        if (running) tasks.push(this.note(running.root))
       }
-    }, this.options.noteMs ?? 10_000)
+      if (tasks.length === 0) return
+      this.notingBatch = Promise.allSettled(tasks).then(() => {
+        this.notingBatch = null
+        if (this.talking.size > 0) this.scheduleTalkingFlush()
+      })
+    }, delayMs)
     this.talkingTimer.unref?.()
   }
 

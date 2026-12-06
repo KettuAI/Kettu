@@ -44,6 +44,16 @@
 .kd-prose ::selection {
   background: var(--selection);
 }
+/* 覆盖 TipTap 运行时注入在 <head> 末尾的 .ProseMirror-hideselection 透明选区规则，
+   避免只读预览（MarkdownReader / DocumentViewer）划选文字时选区高亮消失。 */
+.kd-doc[data-mode='view'] .kd-prose.ProseMirror-hideselection ::selection,
+.kd-doc[data-mode='view'] .kd-prose.ProseMirror-hideselection *::selection {
+  background: var(--selection);
+}
+.kd-doc[data-mode='view'] .kd-prose.ProseMirror-hideselection ::-moz-selection,
+.kd-doc[data-mode='view'] .kd-prose.ProseMirror-hideselection *::-moz-selection {
+  background: var(--selection);
+}
 .kd-prose p {
   margin: 0 0 1em;
 }

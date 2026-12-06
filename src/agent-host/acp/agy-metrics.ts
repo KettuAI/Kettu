@@ -10,12 +10,8 @@ import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { LastRequest } from '@shared/model-requests'
-import {
-  addSpeedSample,
-  buildSpeedSample,
-  latestTime,
-  timeRequest,
-} from '@shared/output-speed'
+import { addSpeedSample, buildSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
+import { addTurnCacheSample } from '@shared/prompt-cache'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../prompt-cache'
 import {
@@ -73,11 +69,15 @@ interface StepSnapshot {
   sentAt: number | null
   firstOutputAt: number | null
   endedAt: number
+  /** 在同步阶段捕获的本步所属回合起点，避免异步落盘晚于 endTurn() 清空 turnStartedAt 时丢失。 */
+  turnStartedAt: number | null
 }
 
 interface SessionState {
   /** 当前模型请求的发出时间（毫秒）。 */
   sentAt: number | null
+  /** 当前回合开始时间（毫秒），在同步阶段记录供本回合各步捕获复用。 */
+  turnStartedAt: number | null
   /** 当前模型请求首个流式输出到达时间（毫秒）。 */
   firstOutputAt: number | null
   /** 当前模型请求输出完结并开始发起首个工具调用的时间，用于剔除工具执行耗时。 */
@@ -499,6 +499,7 @@ export class AgyMetrics {
     if (!state) {
       state = {
         sentAt: null,
+        turnStartedAt: null,
         firstOutputAt: null,
         firstToolAt: null,
         openTools: new Set(),
@@ -521,6 +522,7 @@ export class AgyMetrics {
     state.lastStepIndex = -1
     state.baseline = null
     state.captureSeq = 0
+    state.turnStartedAt = null
     state.pendingContextRefreshStep = null
   }
 
@@ -550,6 +552,8 @@ export class AgyMetrics {
     const now = this.now()
     state.captureSeq++
     state.sentAt = now
+    state.turnStartedAt =
+      this.host.target(sessionId)?.context().thread.session.turnStartedAt ?? null
     state.firstOutputAt = null
     state.firstToolAt = null
     state.openTools.clear()
@@ -595,10 +599,14 @@ export class AgyMetrics {
         return
       }
       case 'usage_update': {
+        const turnStartedAt =
+          this.host.target(sessionId)?.context().thread.session.turnStartedAt ?? state.turnStartedAt
+        if (turnStartedAt !== null) state.turnStartedAt = turnStartedAt
         const snapshot: StepSnapshot = {
           sentAt: state.sentAt,
           firstOutputAt: state.firstOutputAt,
           endedAt: state.firstToolAt ?? now,
+          turnStartedAt,
         }
         // 本步已采样，准备进入下一步计时。
         state.captureSeq++
@@ -622,6 +630,7 @@ export class AgyMetrics {
       state.captureSeq++
       state.pendingContextRefreshStep = null
       state.sentAt = null
+      state.turnStartedAt = null
       state.firstOutputAt = null
       state.firstToolAt = null
       state.openTools.clear()
@@ -630,18 +639,24 @@ export class AgyMetrics {
     }
     if (stopReason === 'end_turn' && (state.firstOutputAt !== null || state.firstToolAt !== null)) {
       const now = this.now()
+      const turnStartedAt =
+        this.host.target(sessionId)?.context().thread.session.turnStartedAt ?? state.turnStartedAt
       const snapshot: StepSnapshot = {
         sentAt: state.sentAt,
         firstOutputAt: state.firstOutputAt,
         endedAt: state.firstToolAt ?? now,
+        turnStartedAt,
       }
       state.captureSeq++
       const seq = state.captureSeq
       state.sentAt = now
+      state.turnStartedAt = null
       state.firstOutputAt = null
       state.firstToolAt = null
       state.nextSentAt = null
       this.enqueueCapture(sessionId, state, snapshot, seq)
+    } else if (stopReason === 'end_turn') {
+      state.turnStartedAt = null
     }
   }
 
@@ -742,7 +757,9 @@ export class AgyMetrics {
       })
       return
     }
-    const sentAt = latestTime(snapshot.sentAt, session.turnStartedAt)
+    // 优先使用同步阶段捕获的 turnStartedAt，避免 endTurn() 提前清空后把尾步归入 null 回合。
+    const turnSince = snapshot.turnStartedAt ?? session.turnStartedAt
+    const sentAt = latestTime(snapshot.sentAt, turnSince)
     const nativeStreamMs =
       typeof step.streamingMs === 'number' && step.streamingMs > 0 ? step.streamingMs : null
     const nativeTtftMs = typeof step.ttftMs === 'number' && step.ttftMs >= 0 ? step.ttftMs : null
@@ -758,7 +775,7 @@ export class AgyMetrics {
             totalMs: nativeTotalMs ?? observedTotalMs,
           })
         : timeRequest(step.output, sentAt, snapshot.firstOutputAt, snapshot.endedAt)
-    const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
+    const speed = sample && addSpeedSample(session.speed, sample, turnSince)
     const lastRequest: LastRequest = {
       at: sentAt ?? step.createdAt ?? snapshot.endedAt,
       input: step.input,
@@ -769,13 +786,18 @@ export class AgyMetrics {
         nativeTotalMs ??
         (sentAt !== null && snapshot.endedAt >= sentAt ? snapshot.endedAt - sentAt : null),
     }
+    const turnCache = addTurnCacheSample(session.turnCache, lastRequest, turnSince)
     const latestSeq = state.captureSeq === seq
     state.pendingContextRefreshStep = latestSeq ? null : step.stepIndex
     target.apply({
       patches: [
         {
           op: 'session.update',
-          changes: { ...(speed ? { speed } : {}), lastRequest },
+          changes: {
+            ...(speed ? { speed } : {}),
+            lastRequest,
+            ...(turnCache ? { turnCache } : {}),
+          },
         },
       ],
       effects: latestSeq ? [{ kind: 'contextRefresh' }] : [],

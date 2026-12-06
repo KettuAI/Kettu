@@ -55,6 +55,7 @@
     "subNeedsYou": "{{count}} waiting for you",
     "subWorking": "{{count}} working",
     "newOn": "New Bot…",
+    "newChatIn": "New chat with {{name}}",
     "assign": "Give {{name}} a job",
     "activeNow": "Active",
     "density": {
@@ -62,8 +63,14 @@
       "comfortable": "Comfortable (M)",
       "detailed": "Detailed (L)"
     },
-    "densityToggle": "Bot list size: {{mode}} · Click to switch",
-    "switchDensityTo": "Switch size to {{mode}}",
+    "menu": {
+      "edit": "Edit Bot…",
+      "rowSize": "Row size",
+      "showIn": "Show in {{name}}",
+      "export": "Export Bot…",
+      "exportedToast": "Exported {{name}}",
+      "delete": "Delete Bot…"
+    },
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
     "toggleChats": "Show or hide {{count}} chats of {{name}}",

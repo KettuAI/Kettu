@@ -337,7 +337,12 @@ function WelcomeHeading() {
   )
   // Self-hosted, there is no account to name.
   const name = cloudOff ? null : account
-  const lastStarted = useSessionsStore((s) => (s.loaded ? lastStartedAt(s.byId) : undefined))
+  // 仅在会话列表首次加载完成时计算一次 lastStartedAt，不跟随每次后台心跳全表扫描数百会话。
+  const loaded = useSessionsStore((s) => s.loaded)
+  const lastStarted = useMemo(
+    () => (loaded ? lastStartedAt(useSessionsStore.getState().byId) : undefined),
+    [loaded],
+  )
   // A primitive, so the heading re-renders only when the period or the moment changes.
   const key = useClock(
     (now) => `${greetingPeriod(new Date(now))}:${greetingMoment(now, lastStarted)}`,
@@ -1512,20 +1517,28 @@ function StartList({ hidden }: { hidden: boolean }) {
  */
 function PickUp({ hidden }: { hidden: boolean }) {
   const { t } = useTranslation('session')
-  const byId = useSessionsStore((s) => s.byId)
+  // 用户开始输入隐藏该区块后停止订阅 s.byId，避免后台并发心跳反复触发 O(N) 过滤排序，同时保留旧节点完成淡出动画。
+  const byId = useSessionsStore((s) => (hidden ? null : s.byId))
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const projects = useProjectsStore((s) => s.projects)
-  const sessions = useMemo(
+  const liveSessions = useMemo(
     () =>
-      pickupSessions(
-        byId,
-        others.length > 0 ? shownHosts(others, hostFilter) : null,
-        undefined,
-        projects,
-      ),
+      byId === null
+        ? null
+        : pickupSessions(
+            byId,
+            others.length > 0 ? shownHosts(others, hostFilter) : null,
+            undefined,
+            projects,
+          ),
     [byId, others, hostFilter, projects],
   )
+  const [cachedSessions, setCachedSessions] = useState<SessionSummary[]>([])
+  if (liveSessions !== null && liveSessions !== cachedSessions) {
+    setCachedSessions(liveSessions)
+  }
+  const sessions = liveSessions ?? cachedSessions
   const now = useNow()
   if (sessions.length === 0) return null
   return (

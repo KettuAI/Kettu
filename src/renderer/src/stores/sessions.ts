@@ -1655,6 +1655,11 @@ export function hostGroup(hostId: string | null): string {
   return `host:${hostId ?? THIS_COMPUTER}`
 }
 
+/** 仅在多机分组视图（展示 2 台及以上主机）时渲染可折叠的主机分组头。 */
+function hasHostHeadings(view: SidebarView): boolean {
+  return (view.hosts?.length ?? 0) > 1
+}
+
 /** The list's one Tab stop: a row by its id, as `visibleOrder` names it, or a group's header. */
 export type SidebarTabStop = { kind: 'session'; id: string } | { kind: 'group'; key: string }
 
@@ -1749,7 +1754,7 @@ export function visibleOrder(
           ),
         ]),
     ...hosts.flatMap((hostId) =>
-      view.collapsedProjects[hostGroup(hostId)]
+      hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]
         ? []
         : [
             ...(noProjectPinned(noProjects, hostId) ? [] : noProjectRows(hostId)),
@@ -1790,14 +1795,14 @@ function isFastVisibleSession(
   if (s.scratch) {
     const pinned = noProjectPinned(noProjects, hostId)
     if (pinned && view.collapsedProjects[PINNED_GROUP]) return false
-    if (!pinned && view.collapsedProjects[hostGroup(hostId)]) return false
+    if (!pinned && hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) return false
     return !view.collapsedProjects[noProjectGroup(hostId)]
   }
   const project = findProjectForSession(projects, s)
   if (!project || isProjectArchived(project)) return false
   if (project.pinnedAt != null) {
     if (view.collapsedProjects[PINNED_GROUP]) return false
-  } else if (view.collapsedProjects[hostGroup(hostId)]) {
+  } else if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
     return false
   }
   return !view.collapsedProjects[project.path]
@@ -1851,7 +1856,7 @@ export function sidebarTabStop(
   }
   let firstProject: Project | undefined
   for (const hostId of hosts) {
-    if (view.hosts && view.collapsedProjects[hostGroup(hostId)]) {
+    if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
       return { kind: 'group', key: hostGroup(hostId) }
     }
     if (!noProjectPinned(noProjects, hostId) && sessionTree(byId, null, hostId).length > 0) {

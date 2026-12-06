@@ -207,7 +207,8 @@ export function CacheButton({
   const authoritative = authoritativeExpiry(cache)
   const trayTimed = authoritative ?? (!lastRequest && !turnCache ? timed : null)
   const phase = useCachePhase(trayTimed)
-  const time = useCacheLeft(trayTimed?.expiresAt ?? null, cacheCountdown, true)
+  // 剩余时间大于 5 分钟时按分钟节拍刷新，仅在最后 5 分钟内切秒级倒计时，避免 59 分钟持续每秒重渲染。
+  const time = useCacheLeft(trayTimed?.expiresAt ?? null, cacheCountdown, false)
   const turnHit = turnCacheHitOf(turnCache)
   const lastHit = cacheHitOf(lastRequest)
   const hit = turnHit ?? lastHit
@@ -435,9 +436,7 @@ function CachePart({
           />
         )}
       </span>
-      {hit && (
-        <CacheHitRows hit={hit} lastHit={lastHit} turnRequests={turnRequests} showPercent />
-      )}
+      {hit && <CacheHitRows hit={hit} lastHit={lastHit} turnRequests={turnRequests} showPercent />}
       <span className="kettu-cache__note">
         {expired
           ? t(cache.estimate ? 'usage.cache.ifExpired' : 'usage.cache.costExpired', {
@@ -537,6 +536,7 @@ const LIMIT_METER = { ok: 'mid', warn: 'high', bad: 'full' } as const
 export function ContextButton({
   sessionId,
   agentId,
+  limitAgentId,
   agentName,
   idle,
   closed,
@@ -554,6 +554,8 @@ export function ContextButton({
 }: {
   sessionId: string
   agentId: AgentId
+  /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
+  limitAgentId?: AgentId | null
   /** Display name of the current agent, used in context estimate notes. */
   agentName?: string
   /** No turn runs. */
@@ -610,9 +612,12 @@ export function ContextButton({
   const onOpenChange = (next: boolean) => {
     setOpen(next)
     if (!next) return
-    refreshLimits(agentId, sessionHost(sessionId)).catch((error: unknown) =>
-      console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
-    )
+    const targetLimitAgentId = limitAgentId === undefined ? agentId : limitAgentId
+    if (targetLimitAgentId) {
+      refreshLimits(targetLimitAgentId, sessionHost(sessionId)).catch((error: unknown) =>
+        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
+      )
+    }
     if (pending) return
     const own = closed ? read : context
     const stale =
@@ -1123,6 +1128,8 @@ function ContextPart({
 }: {
   sessionId: string
   agentId: AgentId
+  /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
+  limitAgentId?: AgentId | null
   /** Display name of the current agent, used in context estimate notes. */
   agentName?: string
   usage: SessionUsage

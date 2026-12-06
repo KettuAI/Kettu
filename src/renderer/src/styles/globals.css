@@ -593,8 +593,18 @@
   & .ui-shm-text__glint::after,
   & .ui-shm-text__glint > span,
   & .kettu-host-mark__dot[data-state='connecting'],
+  & .kettu-user-meta-dot[data-state='connecting'],
   & .kettu-limit__wave-front,
   & .kettu-limit__wave-back,
+  & .ctl-light__spin,
+  & .kp-spin,
+  & .kp-load::after,
+  & .kp-device-state > span[data-live],
+  & .ks-genui__wait-dot,
+  & .kb-icon-spin,
+  & .kb-trail-btn--autofix.is-fixing,
+  & .kb-proj__name-track,
+  & .command-run-state__dot::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before,
   & .ks-jump[data-mark='waiting'] circle[data-cell='4'] {
     animation-play-state: paused !important;
@@ -622,16 +632,13 @@
   transition: flex-grow var(--duration-slow) var(--ease-out-quart);
 }
 
-/* Override Streamdown's sd-blurIn end frame to filter: none so Chromium releases the filter effect
-   layer immediately once a streamed token finishes revealing instead of retaining blur(0). */
+/* 覆盖 Streamdown 的 sd-blurIn 为纯 opacity 淡入，彻底消除流式文本滤镜合成层光栅化开销。 */
 @keyframes sd-blurIn {
   from {
     opacity: 0;
-    filter: blur(4px);
   }
   to {
     opacity: 1;
-    filter: none;
   }
 }
 

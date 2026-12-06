@@ -1,3 +1,4 @@
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import {
   lazy,
   Suspense,
@@ -1043,7 +1044,7 @@ function BinaryFile({
 }
 
 /** The passage last selected in each file's reading view, by project and file. */
-const readerPassages = new Map<string, FilePassage>()
+const readerPassages = new BoundedMap<string, FilePassage>(100)
 const readerKey = (projectPath: string, path: string) => `${projectPath}\0${path}`
 
 /**

@@ -5746,12 +5746,15 @@ export class AgentManager {
 
   /**
    * 判断当前槽位读取 `agy usage --json` 是否需要因活跃会话而延后：
-   * - 独立文件 Token 账号运行在不含 conversations 的专用探针目录内，不会触发上游 #1884，可随时刷新；
+   * - 独立文件 Token 账号运行在不含 conversations 的专用探针目录内，不会触发上游 #1884，但自身高并发（>=3 个忙碌会话）时同样延后以避免子进程争抢 CPU/IO；
    * - 默认账号走系统钥匙串，仍共用用户主目录，因此活跃会话运行期间延后并在空闲时立刻补刷。
    */
   private antigravityUsageBusy(slot: Slot): boolean {
     if (slot.def.id !== 'antigravity') return false
-    if (this.ownHome(slot)) return false
+    if (this.ownHome(slot)) {
+      const busyOf = this.hooks.busySessions ?? this.hooks.liveSessions
+      return busyOf(slot.id) >= 3
+    }
     return this.antigravityBusy(slot)
   }
 
@@ -5824,10 +5827,12 @@ export class AgentManager {
           peer.limitsDeferred = false
           continue
         }
+        const expiredCooldownMs = Math.min(this.timings.limitsMs, 15_000)
         const freshDue =
           shouldTriggerFresh &&
           this.canReadAntigravityInBackground(peer) &&
-          (expired || now - peer.limitsReadAt >= this.timings.limitsMs)
+          ((expired && now - peer.limitsReadAt >= expiredCooldownMs) ||
+            now - peer.limitsReadAt >= this.timings.limitsMs)
         if (!peer.limitsDeferred && !freshDue) continue
         this.refreshLimits(peer.id).catch((error: unknown) => {
           const message = (error as Error).message

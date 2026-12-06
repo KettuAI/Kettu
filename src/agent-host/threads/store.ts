@@ -383,13 +383,25 @@ export class ThreadStore {
     before: number | null = null,
     from: number | null = null,
     images: ImageMode = 'refs',
+    digest = false,
   ): Promise<ThreadPage | null> {
-    return this.read({ op: 'page', sessionId, before, from, images }, sessionId)
+    return this.read(
+      { op: 'page', sessionId, before, from, images, ...(digest ? { digest: true } : {}) },
+      sessionId,
+    )
   }
 
   /** Everything from `from` on; null when the session has no thread. */
-  tail(sessionId: string, from: number, images: ImageMode = 'refs'): Promise<ThreadPage | null> {
-    return this.read({ op: 'tail', sessionId, from, images }, sessionId)
+  tail(
+    sessionId: string,
+    from: number,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<ThreadPage | null> {
+    return this.read(
+      { op: 'tail', sessionId, from, images, ...(digest ? { digest: true } : {}) },
+      sessionId,
+    )
   }
 
   /** One entry by its id; null when the session has no thread, or the thread no such entry. */

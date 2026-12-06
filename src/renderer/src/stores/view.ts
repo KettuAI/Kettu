@@ -124,13 +124,7 @@ export type MarketplaceTab =
 
 /** Installed 空间下的二级子页签。 */
 export type MarketplaceInstalledTab =
-  | 'overview'
-  | 'plugins'
-  | 'mcp'
-  | 'skills'
-  | 'workflows'
-  | 'commands'
-  | 'builtin'
+  'overview' | 'plugins' | 'mcp' | 'skills' | 'workflows' | 'commands' | 'builtin'
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
 // opens it with its version history.
@@ -806,7 +800,40 @@ function remembered<T>(panels: Record<string, T>): Record<string, T> {
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 let lastSavedViewJson = ''
-useViewStore.subscribe((state) => {
+useViewStore.subscribe((state, previous) => {
+  // 仅当真正需要持久化的字段发生变化时才调度 300ms 序列化，避免悬停/面板瞬时状态反复触发 JSON.stringify。
+  if (
+    state.projectPath === previous.projectPath &&
+    state.main === previous.main &&
+    state.sidebarCollapsed === previous.sidebarCollapsed &&
+    state.collapsedProjects === previous.collapsedProjects &&
+    state.hostFilter === previous.hostFilter &&
+    state.hostOrder === previous.hostOrder &&
+    state.botOrder === previous.botOrder &&
+    state.botDensity === previous.botDensity &&
+    state.expandedBots === previous.expandedBots &&
+    state.expandedParents === previous.expandedParents &&
+    state.showFinishedSubagents === previous.showFinishedSubagents &&
+    state.sidePane === previous.sidePane &&
+    state.sideLast === previous.sideLast &&
+    state.sideTabs === previous.sideTabs &&
+    state.sideOrder === previous.sideOrder &&
+    state.sideDocs === previous.sideDocs &&
+    state.sideDoc === previous.sideDoc &&
+    state.sideFile === previous.sideFile &&
+    state.seededBotPanels === previous.seededBotPanels &&
+    state.seededBots === previous.seededBots &&
+    state.terminalPlacement === previous.terminalPlacement &&
+    state.bottomTerminalOpen === previous.bottomTerminalOpen &&
+    state.boardPlacement === previous.boardPlacement &&
+    state.newSessionBoardMode === previous.newSessionBoardMode &&
+    state.boardLastOpen === previous.boardLastOpen &&
+    state.floatingBoardOpen === previous.floatingBoardOpen &&
+    state.layout === previous.layout &&
+    state.artifactsView === previous.artifactsView
+  ) {
+    return
+  }
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
     const persisted: Persisted = {
@@ -819,7 +846,8 @@ useViewStore.subscribe((state) => {
       botOrder: state.botOrder,
       botDensity: state.botDensity,
       expandedBots: state.expandedBots,
-      expandedParents: state.expandedParents,
+      // 限制持久化展开的父会话数量，防止 500+ 父会话下 localStorage 体积持续膨胀。
+      expandedParents: remembered(state.expandedParents),
       showFinishedSubagents: state.showFinishedSubagents,
       sidePanes: remembered(state.sidePane),
       sideLast: remembered(state.sideLast),

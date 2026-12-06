@@ -272,4 +272,23 @@ describe('search message extraction for plan and tool entries', () => {
     expect(messageText(hugeTool)).not.toContain('TAIL_OUTSIDE_CAP')
     expect(messageText(hugePlan)).toContain('PLAN_TAIL_PRESERVED')
   })
+
+  it('skips in_progress ordinary tool outputs during streaming and indexes once completed', () => {
+    const streamingBash = makeTool({
+      id: 'bash-stream',
+      title: 'Run build',
+      toolKind: 'execute',
+      status: 'in_progress',
+      rawInput: 'pnpm build',
+      content: [{ type: 'markdown', markdown: 'Compiling chunk 1...' }],
+    })
+    expect(messageChanges([{ pos: 20, entry: streamingBash }])).toEqual({
+      upserts: [],
+      removed: [],
+    })
+    const completedBash = { ...streamingBash, status: 'completed' as const }
+    const done = messageChanges([{ pos: 20, entry: completedBash }])
+    expect(done.upserts).toHaveLength(1)
+    expect(done.upserts[0]!.text).toContain('Compiling chunk 1')
+  })
 })

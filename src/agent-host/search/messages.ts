@@ -376,6 +376,15 @@ export function indexedMessage(
   ) {
     return null
   }
+  // 流式执行中的普通工具（如持续刷日志的命令）暂不写 FTS5 索引，等执行完成或失败时一次性入库；全局计划/提问卡仍即时可搜。
+  if (
+    !options.includeStreaming &&
+    entry.kind === 'tool' &&
+    (entry.status === 'pending' || entry.status === 'in_progress') &&
+    !isGlobalToolCard(entry)
+  ) {
+    return null
+  }
   const text = messageText(entry)
   if (!text) return null
   const role: 'user' | 'agent' = entry.kind === 'user' ? 'user' : 'agent'
@@ -402,6 +411,13 @@ export function messageChanges(entries: readonly { pos: number; entry: ThreadEnt
   for (const { pos, entry } of entries) {
     if (!isSearchableKind(entry.kind)) continue
     if ((entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming) continue
+    if (
+      entry.kind === 'tool' &&
+      (entry.status === 'pending' || entry.status === 'in_progress') &&
+      !isGlobalToolCard(entry)
+    ) {
+      continue
+    }
     const indexed = indexedMessage(pos, entry)
     if (indexed) upserts.push(indexed)
     else removed.push(pos)

@@ -18,11 +18,11 @@ import { t } from '../i18n'
 import { arr, emptyTokens, num, obj, preview, str, summarizeActions } from './claude-transcript'
 import { foldAll, type ModelRequestsReader } from './reader'
 
-/** What one session keeps, oldest dropped first. */
+/** 单会话保留的最近消息上限（超出按最旧淘汰）。 */
 export const SESSION_MESSAGES = 2_000
-export const SESSION_BYTES = 8 << 20
-/** How many sessions keep messages, the least recently active dropped first. */
-export const SESSIONS = 50
+/** 单会话内存预算收敛至 2 MiB（最多保留 20 会话，总计不超过 40 MiB，避免原 400 MiB 常驻压力）。 */
+export const SESSION_BYTES = 2 << 20
+export const SESSIONS = 20
 /** A message longer than this is kept with its long strings folded. */
 const MESSAGE_CHARS = 256 * 1024
 
@@ -33,12 +33,85 @@ export interface StoredMessage {
   at: number
   direction: 'in' | 'out'
   method: string | null
-  /** The message as JSON text. */
-  text: string
+  /** 原始 JSON 文本，按需惰性序列化。 */
+  readonly text: string
+}
+
+/** 轻量估算 JSON 体积，采用零数组分配遍历避免流式热路径产生 GC 压力。 */
+function estimateMessageBytes(value: unknown, depth = 0): number {
+  if (value === null || value === undefined) return 4
+  if (typeof value === 'string') return value.length + 2
+  if (typeof value === 'number' || typeof value === 'boolean') return 8
+  if (depth >= 6) return 64
+  if (Array.isArray(value)) {
+    let sum = 2
+    const limit = Math.min(value.length, 64)
+    for (let i = 0; i < limit; i++) sum += estimateMessageBytes(value[i], depth + 1) + 1
+    if (value.length > limit) sum += (value.length - limit) * 32
+    return sum
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>
+    let sum = 2
+    let count = 0
+    for (const k in rec) {
+      if (!Object.prototype.hasOwnProperty.call(rec, k)) continue
+      sum += k.length + 4 + estimateMessageBytes(rec[k], depth + 1)
+      if (++count >= 64) break
+    }
+    return sum
+  }
+  return 16
+}
+
+/** 将 `get text()` 置于原型链，确保 V8 走单态快速对象分配并延迟序列化。 */
+class LazyStoredMessage implements StoredMessage {
+  seq: number
+  at: number
+  direction: 'in' | 'out'
+  method: string | null
+  raw: Rec | null
+  serialized: string | null
+  estimatedBytes: number
+
+  constructor(
+    seq: number,
+    at: number,
+    direction: 'in' | 'out',
+    method: string | null,
+    raw: Rec | null,
+    serialized: string | null,
+    estimatedBytes: number,
+  ) {
+    this.seq = seq
+    this.at = at
+    this.direction = direction
+    this.method = method
+    this.raw = raw
+    this.serialized = serialized
+    this.estimatedBytes = estimatedBytes
+  }
+
+  get text(): string {
+    if (this.serialized !== null) return this.serialized
+    const raw = this.raw
+    this.raw = null
+    if (!raw) {
+      this.serialized = '{}'
+      return this.serialized
+    }
+    let text = JSON.stringify(raw)
+    if (text.length > MESSAGE_CHARS) text = JSON.stringify(foldLongStrings(raw).value)
+    this.serialized = text
+    this.estimatedBytes = text.length
+    return text
+  }
 }
 
 interface SessionLog {
-  messages: StoredMessage[]
+  messages: LazyStoredMessage[]
+  /** 环形/头指针，避免超过上限时每次 Array.shift() 触发 O(N) 搬移。 */
+  head: number
   bytes: number
 }
 
@@ -66,25 +139,51 @@ export class AcpMessages {
       if (this.pending.size > 10_000) this.pending.delete(this.pending.keys().next().value!)
     }
     if (!sessionId) return
-    let text = JSON.stringify(m)
-    if (text.length > MESSAGE_CHARS) text = JSON.stringify(foldLongStrings(m).value)
+    const estimated = estimateMessageBytes(m)
+    // 超大单条消息立刻折叠释放大字符串引用，普通流式 chunk 延迟到读取时再序列化。
+    let raw: Rec | null = m
+    let serialized: string | null = null
+    let byteLen = estimated
+    if (estimated > MESSAGE_CHARS) {
+      let text = JSON.stringify(m)
+      if (text.length > MESSAGE_CHARS) text = JSON.stringify(foldLongStrings(m).value)
+      serialized = text
+      raw = null
+      byteLen = text.length
+    }
+    const entry = new LazyStoredMessage(
+      ++this.seq,
+      this.now(),
+      direction,
+      method,
+      raw,
+      serialized,
+      byteLen,
+    )
     const key = `${agentId}\n${sessionId}`
-    const log = this.sessions.get(key) ?? { messages: [], bytes: 0 }
+    const log = this.sessions.get(key) ?? { messages: [], head: 0, bytes: 0 }
     this.sessions.delete(key)
     this.sessions.set(key, log)
-    log.messages.push({ seq: ++this.seq, at: this.now(), direction, method, text })
-    log.bytes += text.length
+    log.messages.push(entry)
+    log.bytes += byteLen
     while (
-      log.messages.length > SESSION_MESSAGES ||
-      (log.bytes > SESSION_BYTES && log.messages.length > 1)
+      log.messages.length - log.head > SESSION_MESSAGES ||
+      (log.bytes > SESSION_BYTES && log.messages.length - log.head > 1)
     ) {
-      log.bytes -= log.messages.shift()!.text.length
+      const dropped = log.messages[log.head++]!
+      log.bytes -= dropped.estimatedBytes
+    }
+    if (log.head >= 256 && log.head * 2 >= log.messages.length) {
+      log.messages = log.messages.slice(log.head)
+      log.head = 0
     }
     while (this.sessions.size > SESSIONS) this.sessions.delete(this.sessions.keys().next().value!)
   }
 
   of(agentId: AgentId, sessionId: string): readonly StoredMessage[] {
-    return this.sessions.get(`${agentId}\n${sessionId}`)?.messages ?? []
+    const log = this.sessions.get(`${agentId}\n${sessionId}`)
+    if (!log) return []
+    return log.head === 0 ? log.messages : log.messages.slice(log.head)
   }
 }
 

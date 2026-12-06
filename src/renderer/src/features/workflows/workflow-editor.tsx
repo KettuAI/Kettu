@@ -3,7 +3,7 @@
 // YAML AST via `@shared/workflow-ast`, preserving comments, key order, `locales`, `when`,
 // `tools`, `role`, parallel `to: [...]` arrays, multi-outcomes, and cross-host declarations.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Add01Icon,
   ArrowLeft02Icon,
@@ -117,7 +117,9 @@ export default function WorkflowEditorPage({
     storage: layoutStorage,
   })
 
-  const inspection = useMemo(() => inspectWorkflowYaml(yamlText), [yamlText])
+  // 延迟同步 YAML 解析与 DAG 布局重算，避免代码编辑击键被同步 AST 解析和流程图重排阻塞。
+  const deferredYamlText = useDeferredValue(yamlText)
+  const inspection = useMemo(() => inspectWorkflowYaml(deferredYamlText), [deferredYamlText])
   const activeView = inspection.view ?? fallbackView
   const steps = useMemo(() => activeView?.steps ?? [], [activeView])
 

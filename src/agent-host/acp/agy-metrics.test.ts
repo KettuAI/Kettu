@@ -796,4 +796,152 @@ describe('readAgyDbStepSupplement and agyStepReader DB matching', () => {
       db.close()
     }
   })
+
+  it('异步 capture 晚于 endTurn 清空 turnStartedAt 落盘时，仍保留多步回合统计且不合并相邻单步回合', async () => {
+    let clock = 1_000
+    let latest: AgyStepUsage | null = null
+    let releaseRead: (() => void) | null = null
+    const { target, session } = createTarget(1_000)
+
+    const setTurnStartedAt = (turnStartedAt: number | null) => {
+      target.apply({
+        patches: [{ op: 'session.update', changes: { turnStartedAt } }],
+        effects: [],
+      })
+    }
+
+    const metrics = new AgyMetrics(
+      async () => {
+        if (releaseRead) {
+          await new Promise<void>((resolve) => {
+            const done = releaseRead
+            releaseRead = () => {
+              done?.()
+              resolve()
+            }
+          })
+        }
+        return latest
+      },
+      { target: (id) => (id === 'conv-1' ? target : undefined), now: () => clock },
+      [0],
+    )
+
+    metrics.onNewSession('conv-1')
+    // Turn 1 Step 1：回合进行中（turnStartedAt=1000）通过 mid-turn usage_update 落盘。
+    await metrics.preparePrompt('conv-1')
+    clock = 2_000
+    metrics.onUpdate(
+      'conv-1',
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'step1' } },
+      false,
+    )
+    clock = 5_000
+    latest = {
+      stepIndex: 1,
+      model: 'gemini-4-neon',
+      createdAt: 5_000,
+      input: 8_000,
+      cacheRead: 2_000,
+      cacheWrite: null,
+      output: 200,
+      streamingMs: 3_000,
+      ttftMs: 500,
+    }
+    metrics.onUpdate(
+      'conv-1',
+      { sessionUpdate: 'usage_update', used: 10_000, size: 200_000 },
+      false,
+    )
+    await flush()
+
+    expect(session().turnCache).toMatchObject({
+      since: 1_000,
+      requests: 1,
+      input: 8_000,
+      cacheRead: 2_000,
+    })
+    expect(session().speed?.turn).toMatchObject({ since: 1_000, requests: 1, tokens: 200 })
+
+    // Turn 1 Step 2：onPromptEnd 入队后，endTurn() 立刻同步把 turnStartedAt 清空为 null，随后异步 capture 完成。
+    clock = 6_000
+    metrics.onUpdate(
+      'conv-1',
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'step2' } },
+      false,
+    )
+    clock = 9_000
+    latest = {
+      stepIndex: 2,
+      model: 'gemini-4-neon',
+      createdAt: 9_000,
+      input: 100,
+      cacheRead: 9_900,
+      cacheWrite: null,
+      output: 150,
+      streamingMs: 2_000,
+      ttftMs: 400,
+    }
+    releaseRead = () => {}
+    metrics.onPromptEnd('conv-1', 'end_turn')
+    setTurnStartedAt(null)
+    await flush()
+    releaseRead?.()
+    releaseRead = null
+    await flush()
+
+    expect(session().turnCache).toMatchObject({
+      since: 1_000,
+      requests: 2,
+      input: 8_100,
+      cacheRead: 11_900,
+    })
+    expect(session().speed?.turn).toMatchObject({
+      since: 1_000,
+      requests: 2,
+      tokens: 350,
+    })
+
+    // Turn 2（独立单步回合）：同样在 endTurn() 清空 turnStartedAt 后异步落盘，不得合并到 Turn 1。
+    clock = 20_000
+    setTurnStartedAt(20_000)
+    await metrics.preparePrompt('conv-1')
+    clock = 21_000
+    metrics.onUpdate(
+      'conv-1',
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn2' } },
+      false,
+    )
+    clock = 24_000
+    latest = {
+      stepIndex: 3,
+      model: 'gemini-4-neon',
+      createdAt: 24_000,
+      input: 500,
+      cacheRead: 4_500,
+      cacheWrite: null,
+      output: 120,
+      streamingMs: 1_500,
+      ttftMs: 300,
+    }
+    releaseRead = () => {}
+    metrics.onPromptEnd('conv-1', 'end_turn')
+    setTurnStartedAt(null)
+    await flush()
+    releaseRead?.()
+    releaseRead = null
+    await flush()
+
+    expect(session().turnCache).toMatchObject({
+      since: 20_000,
+      requests: 1,
+      input: 500,
+      cacheRead: 4_500,
+    })
+    expect(session().speed?.turn).toMatchObject({
+      since: 20_000,
+      requests: 1,
+      tokens: 120,
+    })
+  })
 })

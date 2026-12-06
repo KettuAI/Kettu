@@ -60,12 +60,12 @@ const REFS_ENTRIES: ReadonlySet<string> = new Set([
   'config',
 ])
 
-/** objects 与 logs 每次 git 命令都会改动，但不会影响展示状态。 */
+/** objects、logs 与子 worktrees 私有状态不应唤醒主仓或兄弟 worktree 重复全量刷新。 */
 export function shouldIgnore(filename: string | null): boolean {
   if (filename === null || filename === '') return false
   const segments = filename.split(/[\\/]/).filter(Boolean)
   const first = segments[0]
-  if (first === 'objects' || first === 'logs') return true
+  if (first === 'objects' || first === 'logs' || first === 'worktrees') return true
   return (segments[segments.length - 1] ?? '').endsWith('.lock')
 }
 

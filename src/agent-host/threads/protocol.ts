@@ -55,8 +55,16 @@ export type ThreadRequest =
       before: number | null
       from: number | null
       images?: ImageMode
+      digest?: boolean
     }
-  | { id: number; op: 'tail'; sessionId: string; from: number; images?: ImageMode }
+  | {
+      id: number
+      op: 'tail'
+      sessionId: string
+      from: number
+      images?: ImageMode
+      digest?: boolean
+    }
   | { id: number; op: 'entry'; sessionId: string; entryId: string; images?: ImageMode }
   | { id: number; op: 'load'; sessionId: string }
   | { id: number; op: 'write'; sessionId: string; change: ThreadWrite }

@@ -1,3 +1,4 @@
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import {
   useCallback,
   useEffect,
@@ -46,7 +47,7 @@ const ROW_CHUNK = 24
 const COL_CHUNK = 4
 
 /** Where each sheet was left, so another tab and back finds the place it was at. */
-const positions = new Map<string, { top: number; left: number }>()
+const positions = new BoundedMap<string, { top: number; left: number }>(100)
 
 /**
  * A workbook's visible sheets, one tab each, drawn as a grid of the cells' shown text. The file
