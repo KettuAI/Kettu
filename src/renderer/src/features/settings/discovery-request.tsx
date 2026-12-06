@@ -23,6 +23,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { countdown } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -202,12 +203,7 @@ export function DiscoveryRequestDialog() {
     >
       <SettingsDialogContent ref={popup} initialFocus={popup} className="sm:max-w-110">
         {/* Asked over any screen, so it brings the settings sheets its parts are drawn with. */}
-        <style href="ui-settings-general" precedence="default">
-          {generalCss}
-        </style>
-        <style href="ui-settings-security" precedence="default">
-          {securityCss}
-        </style>
+        {shown && <DiscoveryStyles />}
         {shown && (
           <DiscoveryConfirm
             key={shownKey}
@@ -228,6 +224,16 @@ export function DiscoveryRequestDialog() {
       </SettingsDialogContent>
     </Dialog>
   )
+}
+
+const DISCOVERY_STYLES: readonly PersistentStyleSheet[] = [
+  { id: 'ui-settings-general', css: generalCss },
+  { id: 'ui-settings-security', css: securityCss },
+]
+
+function DiscoveryStyles() {
+  usePersistentStyles(DISCOVERY_STYLES)
+  return null
 }
 
 function DiscoveryConfirm({

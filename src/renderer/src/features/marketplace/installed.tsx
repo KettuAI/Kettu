@@ -12,11 +12,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  displayTitle,
-  type AgentOwnPlugin,
-  type AgentOwnSkill,
-} from '@shared/marketplace'
+import { displayTitle, type AgentOwnPlugin, type AgentOwnSkill } from '@shared/marketplace'
 import {
   formatNativePluginBytes,
   nativePluginLocaleText,
@@ -38,14 +34,8 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceInstalledTab } from '@renderer/stores/view'
 import { useAgentName, useAttentionSummary, useKeptServers } from './hooks'
 import { McpLibrary } from './mcp-library'
-import {
-  homeShort,
-  matchesText,
-  parentPath,
-  pluginName,
-  scopeLine,
-} from './model'
-import { NativePluginIcon } from './native-plugin-home'
+import { homeShort, matchesText, parentPath, pluginName, scopeLine } from './model'
+import { NativePluginIcon } from './native-plugin-icon'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { pluginDescription, pluginTitle } from './plugin-model'
@@ -95,7 +85,7 @@ export function InstalledView({
   useOwnPluginsRead()
   useSkillsRead()
   useEffect(() => {
-    void useMarketplaceStore.getState().loadCommandsAndRoles()
+    useMarketplaceStore.getState().visitAuxiliary({ installed: true })
   }, [useMarketplaceStore])
 
   const attention = useAttentionSummary()
@@ -112,14 +102,18 @@ export function InstalledView({
         if (item.installState === 'not-installed') return false
         const texts = nativePluginLocaleText(item.manifest, locale)
         return matchesText(
-          [item.manifest.name, texts.title, texts.description, item.platformLabel, item.manifest.publisher],
+          [
+            item.manifest.name,
+            texts.title,
+            texts.description,
+            item.platformLabel,
+            item.manifest.publisher,
+          ],
           query,
         )
       })
     : []
-  const workflows = useWorkflows().entries.filter((entry) =>
-    workflowMatches(entry, query, locale),
-  )
+  const workflows = useWorkflows().entries.filter((entry) => workflowMatches(entry, query, locale))
   const commandsAndRoles = useMarketplaceStore((s) => s.commandsAndRoles)
   const cmdRoleCount =
     (commandsAndRoles?.commands.length ?? 0) + (commandsAndRoles?.roles.length ?? 0)
@@ -170,7 +164,12 @@ export function InstalledView({
             <span>{t('v2.attentionBar', { count: attention.total })}</span>
           </span>
           <span className="k-v2-attn__actions">
-            {attention.mcpSignIn + attention.mcpError + attention.mcpToolChanges + attention.mcpDiscovered + attention.mcpDrift > 0 && (
+            {attention.mcpSignIn +
+              attention.mcpError +
+              attention.mcpToolChanges +
+              attention.mcpDiscovered +
+              attention.mcpDrift >
+              0 && (
               <Button size="sm" variant="secondary" onClick={() => onSubtabChange('mcp')}>
                 {t('v2.attentionMcp', {
                   count:
@@ -336,7 +335,10 @@ function CommandsAndRolesSection({ query }: { query: string }) {
         ) : (
           <div className="k-v2-mgmt-list">
             {commands.map((cmd) => (
-              <div key={`${cmd.origin}:${cmd.pluginId ?? ''}:${cmd.name}`} className="k-v2-mgmt-row">
+              <div
+                key={`${cmd.origin}:${cmd.pluginId ?? ''}:${cmd.name}`}
+                className="k-v2-mgmt-row"
+              >
                 <span className="k-mcp-found-icon">
                   <Icon icon={CommandLineIcon} size={18} />
                 </span>
@@ -351,7 +353,9 @@ function CommandsAndRolesSection({ query }: { query: string }) {
                     <code className="k-mkt-mono">{homeShort(cmd.file)}</code>
                     {cmd.inputHint && <span>{cmd.inputHint}</span>}
                   </span>
-                  {cmd.description && <span className="k-v2-mgmt-row__desc">{cmd.description}</span>}
+                  {cmd.description && (
+                    <span className="k-v2-mgmt-row__desc">{cmd.description}</span>
+                  )}
                 </div>
                 {!isWeb && (
                   <div className="k-v2-mgmt-end">
@@ -367,8 +371,7 @@ function CommandsAndRolesSection({ query }: { query: string }) {
       <section className="ui-as-int-section k-mcp-section">
         <div className="k-mcp-section-head">
           <h2 className="ui-as-int-section__title">
-            {t('v2.roles.title')}{' '}
-            <span className="text-muted-foreground">{roles.length}</span>
+            {t('v2.roles.title')} <span className="text-muted-foreground">{roles.length}</span>
           </h2>
           {data?.rolesDir && !isWeb && (
             <Button
@@ -387,7 +390,10 @@ function CommandsAndRolesSection({ query }: { query: string }) {
         ) : (
           <div className="k-v2-mgmt-list">
             {roles.map((role) => (
-              <div key={`${role.origin}:${role.pluginId ?? ''}:${role.name}`} className="k-v2-mgmt-row">
+              <div
+                key={`${role.origin}:${role.pluginId ?? ''}:${role.name}`}
+                className="k-v2-mgmt-row"
+              >
                 <span className="k-mcp-found-icon">
                   <Icon icon={UserMultiple02Icon} size={18} />
                 </span>
@@ -616,12 +622,17 @@ function NativePluginInstalledRow({ plugin }: { plugin: NativePluginRecord }) {
   }
 
   return (
-    <div className="k-v2-mgmt-row" data-dim={!plugin.enabled && plugin.installState === 'installed' ? '' : undefined}>
+    <div
+      className="k-v2-mgmt-row"
+      data-dim={!plugin.enabled && plugin.installState === 'installed' ? '' : undefined}
+    >
       <NativePluginIcon id={plugin.id} size="row" />
       <button type="button" className="k-v2-mgmt-row__main" onClick={open}>
         <span className="k-v2-mgmt-row__top">
           <span className="k-v2-mgmt-row__title">{texts.title}</span>
-          <span className="k-v2-tag">{t('nativePlugins.tag', { platform: plugin.platformLabel })}</span>
+          <span className="k-v2-tag">
+            {t('nativePlugins.tag', { platform: plugin.platformLabel })}
+          </span>
           {plugin.manifest.official && (
             <span className="k-v2-tag" data-tone="accent">
               {t('nativePlugins.official')}

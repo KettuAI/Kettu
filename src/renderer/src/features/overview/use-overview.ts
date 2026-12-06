@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
+import { createConcurrencyQueue, type QueueTask } from '@renderer/lib/async-queue'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
 import { activeOverviewTree, useSessionsStore } from '@renderer/stores/sessions'
@@ -87,13 +88,32 @@ export function useOverviewPrefs(): [Prefs, (change: Partial<Prefs>) => void] {
   ]
 }
 
+// 限制总览页批量预取任务详情的并发数，避免任务较多时一次性扇出过多 IPC。
+const taskViewQueue = createConcurrencyQueue(4)
+
 /** Reads the full view of each listed task once, for its documents and its workflow's names. */
 export function useTaskViews(rows: readonly OverviewRow[]): void {
   const ids = rows.flatMap((row) => (row.kind === 'task' ? [row.task.id] : [])).join('\n')
   useEffect(() => {
     if (!ids) return
     const { views, read } = useTasksStore.getState()
-    for (const id of ids.split('\n')) if (!views[id]) void read(id).catch(() => undefined)
+    const queued: QueueTask<void>[] = []
+    for (const id of ids.split('\n')) {
+      if (views[id]) continue
+      queued.push(
+        taskViewQueue.enqueue(
+          () =>
+            read(id).then(
+              () => undefined,
+              () => undefined,
+            ),
+          { hasFallback: true, fallback: undefined },
+        ),
+      )
+    }
+    return () => {
+      for (const task of queued) task.cancelIfQueued()
+    }
   }, [ids])
 }
 

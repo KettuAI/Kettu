@@ -1,30 +1,5 @@
-/* Tier 3 客户端原生插件单一家园样式（1:1 还原 08-plugin-home-island.html，全量使用主题令牌，零硬编码色值）。 */
-
-/* 头部原生图标磁贴（深色实体圆角，贴合 macOS 刘海硬件视觉语言） */
-.k-native-tile {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  background: var(--ink);
-  color: var(--bg-surface);
-  box-shadow: inset 0 0 0 0.5px var(--line);
-}
-.k-native-tile[data-size='big'] {
-  width: 64px;
-  height: 64px;
-  border-radius: 17px;
-}
-.k-native-tile[data-size='row'] {
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-}
-.k-native-tile[data-size='small'] {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-}
+/* Tier 3 客户端原生插件单一家园样式（1:1 还原 08-plugin-home-island.html，全量使用主题令牌，零硬编码色值）。
+   .k-native-tile 基础样式已拆至 native-plugin-icon.css 供目录页与已安装页轻量化复用。 */
 
 /* Native · macOS 专属档位标签 */
 .k-native-tag {

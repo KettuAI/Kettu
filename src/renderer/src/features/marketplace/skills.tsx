@@ -1,7 +1,7 @@
 // Skills Kettu keeps on the host and hands to the agents it is given to: their rows, the install
 // form and their listing.
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
   Delete02Icon,
@@ -49,8 +49,11 @@ import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks
 import { AgentPicker } from './install'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton, Missing } from './parts'
-import { PublishFolderDialog } from './publish-dialogs'
 import type { FolderChoice } from './published-hooks'
+
+const PublishFolderDialog = lazy(() =>
+  import('./publish-dialogs').then((module) => ({ default: module.PublishFolderDialog })),
+)
 import { AddControl, ItemRow, KindTag, OfficialBadge, Publisher } from './rows'
 import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -658,7 +661,11 @@ export function KeptSkillControls({
         open={dialog === 'agents'}
         onOpenChange={(open) => !open && setDialog(null)}
       />
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+      {publishChoice !== null && (
+        <Suspense fallback={null}>
+          <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+        </Suspense>
+      )}
       <ConfirmDialog
         open={dialog === 'remove'}
         onOpenChange={(open) => !open && setDialog(null)}
