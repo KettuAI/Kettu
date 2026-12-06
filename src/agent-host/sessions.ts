@@ -16505,17 +16505,18 @@ export class SessionManager {
     }
     this.persist(live)
     this.touch(live.id)
-    const steeredByUser = !item.approval && !item.kettu && !item.from
-    this.skipQuestions(live, steeredByUser)
+    this.skipQuestions(live)
     return true
   }
 
   /**
    * 清理已由新消息承接的待答提问卡：
    * - 阻塞型提问卡在任意消息进入当前回合时立即跳过，避免卡住智能体读取新消息；
-   * - 当用户亲自发送文字消息（`includeNonBlocking = true`）时，一并结案未提交的非阻塞异步提问卡
-   *   （如 Codex `request_user_input_async`），避免旧卡片滞留 `live.permissions` 阻塞工作流 `report_step`（#4270）；
-   * - 审批卡片自身触发的 `approval` 回传消息保持 `includeNonBlocking = false`，不影响同回合其余未答异步卡。
+   * - 当用户开启新一轮对话（空闲态 `sendPrompt` 或等待态 `autoSteer`，`includeNonBlocking = true`）时，
+   *   一并结案上一回合遗留的非阻塞异步提问卡（如 Codex `request_user_input_async`），避免滞留 `live.permissions`
+   *   阻塞工作流 `report_step`（#4270）；
+   * - 同一运行回合内的 `steer` 插话以及卡片自身触发的 `approval` 回传保持 `includeNonBlocking = false`，
+   *   不误清当前回合尚未作答的非阻塞异步卡。
    */
   private skipQuestions(live: Live, includeNonBlocking = false): void {
     for (const [requestId, pending] of [...live.permissions]) {

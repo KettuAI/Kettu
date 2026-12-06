@@ -238,7 +238,7 @@ describe('Workflow async question card settlement (#4270)', () => {
     h.finishTurn()
   })
 
-  it('审批卡片自身触发的 approval 回传消息不会误清同回合另一张未答异步确认卡，用户 steer 文字消息才会结案', async () => {
+  it('同回合 steer 与审批卡片 approval 回传均保留未答异步卡，回合结束后用户新消息才结案遗留异步卡', async () => {
     const h = createHarness()
     const { summary, target } = await startTaskStep(h)
 
@@ -269,9 +269,25 @@ describe('Workflow async question card settlement (#4270)', () => {
     // 第二张确认卡尚未回答，不应被第一张卡的 approval 自动回传误清。
     expect(h.sessions.hasPending(summary.id)).toBe(true)
 
-    // 随后用户在运行中亲自发消息并立即发送（steer），应结案剩余的第二张确认卡并解除等待。
-    const queued = await h.sessions.queue(summary.id, [{ type: 'text', text: '其余按默认继续' }])
+    // 同一运行回合内用户 steer 插话也保持既有契约，不强行跳过当前回合的非阻塞异步卡。
+    const queued = await h.sessions.queue(summary.id, [{ type: 'text', text: '补充一句说明' }])
     if (queued.itemId) await h.sessions.sendNow(summary.id, queued.itemId)
+    await vi.waitFor(() => expect(h.steered).toHaveLength(2))
+    expect(h.sessions.hasPending(summary.id)).toBe(true)
+
+    // 回合结束进入空闲态后，由卡片触发的 approval 新回合消息仍不应误清剩余异步卡。
+    h.finishTurn()
+    await vi.waitFor(() => expect(h.sessions.summary(summary.id).status).toBe('ready'))
+    target.send('<send_user_message_question_reply>late</send_user_message_question_reply>', {
+      approval: true,
+    })
+    await vi.waitFor(() => expect(h.getPromptCount()).toBe(2))
+    expect(h.sessions.hasPending(summary.id)).toBe(true)
+
+    // 再次进入空闲态后，用户亲自发文字消息开启新回合，才结案遗留的第二张确认卡并解除工作流等待。
+    h.finishTurn()
+    await vi.waitFor(() => expect(h.sessions.summary(summary.id).status).toBe('ready'))
+    await h.sessions.queue(summary.id, [{ type: 'text', text: '其余按默认继续提交规格' }])
     await expect(p2).resolves.toEqual({ answers: [] })
     expect(h.sessions.hasPending(summary.id)).toBe(false)
     expect(h.waitingCalls.at(-1)).toEqual({ sessionId: summary.id, waiting: false })
