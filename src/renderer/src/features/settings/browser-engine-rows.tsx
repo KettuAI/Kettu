@@ -60,10 +60,20 @@ function toSignInBrowserId(idOrName: string): SignInBrowserId | null {
 
 function browserIdMatches(name: string, id: ExternalDesktopBrowserId): boolean {
   const lower = name.toLowerCase()
-  if (id === 'chrome') return lower.includes('chrome') && !lower.includes('chromium')
+  if (id === 'chrome-beta') return lower.includes('chrome') && lower.includes('beta')
+  if (id === 'chrome-canary') return lower.includes('chrome') && lower.includes('canary')
+  if (id === 'chrome') {
+    return (
+      lower.includes('chrome') &&
+      !lower.includes('chromium') &&
+      !lower.includes('beta') &&
+      !lower.includes('canary')
+    )
+  }
   if (id === 'edge') return lower.includes('edge')
   if (id === 'brave') return lower.includes('brave')
   if (id === 'arc') return lower.includes('arc')
+  if (id === 'vivaldi') return lower.includes('vivaldi')
   if (id === 'chromium') return lower.includes('chromium')
   return false
 }
