@@ -6,6 +6,8 @@ import {
   MCP_RUN_DEFAULTS,
   serverName,
   type CatalogServer,
+  type ExternalSkillConflictStrategy,
+  type ExternalSkillImportResult,
   type MarketConnection,
   type MarketServer,
   type MarketSkill,
@@ -283,6 +285,114 @@ export async function removeSkill(scope: HostScope, id: string): Promise<void> {
   if (!skill) return
   await editSkills(scope, { remove: [id] })
   toast(t('toast.uninstalled', { name: skill.name }), undefined, { tone: 'success' })
+}
+
+/** 切换内置 kettu-* 技能的启用状态（#3002），直接影响向 Agent 注入的内置技能集合。 */
+export async function setBuiltinSkillOn(
+  scope: HostScope,
+  name: string,
+  enabled: boolean,
+): Promise<void> {
+  const current = scope.useSettingsStore.getState().settings.marketplace.disabledBuiltinSkills ?? []
+  const next = enabled ? current.filter((item) => item !== name) : [...new Set([...current, name])]
+  try {
+    await scope.useSettingsStore.getState().update({
+      marketplace: { disabledBuiltinSkills: next },
+    })
+    void scope.useMarketplaceStore.getState().loadSkills(false, true)
+    void scope.useMarketplaceStore.getState().loadBuiltinSkills()
+  } catch (e) {
+    warn(t('toast.changeFailed', { name, error: errorMessage(e) }))
+  }
+}
+
+/** 重新读取本地或托管技能的 SKILL.md 元数据与文件内容并更新。 */
+export async function reloadKeptSkill(scope: HostScope, skill: MarketSkill): Promise<boolean> {
+  const busy = busyKey('skill', skill.id)
+  const market = scope.useMarketplaceStore
+  if (market.getState().busy.includes(busy)) return false
+  setBusy(market, busy, true)
+  try {
+    await scope.request('market.reloadSkill', { id: skill.id })
+    toast(t('skills.reloaded', { name: skill.name }), undefined, { tone: 'success' })
+    return true
+  } catch (e) {
+    warn(t('toast.changeFailed', { name: skill.name, error: errorMessage(e) }))
+    return false
+  } finally {
+    setBusy(market, busy, false)
+  }
+}
+
+/** 将外部 Agent 目录中的技能导入到 Kettu 托管库（支持 check/replace/rename 冲突策略）。 */
+export async function importExternalSkillAction(
+  scope: HostScope,
+  params: {
+    path: string
+    agents?: AgentChoice
+    conflict?: ExternalSkillConflictStrategy
+    newName?: string
+  },
+): Promise<ExternalSkillImportResult | null> {
+  const busy = busyKey('skill', `import:${params.path}`)
+  const market = scope.useMarketplaceStore
+  if (market.getState().busy.includes(busy)) return null
+  setBusy(market, busy, true)
+  try {
+    const res = await scope.request('market.importExternalSkill', params)
+    if (res.status === 'imported') {
+      readyToast(scope, res.skill.name, res.skill.agents)
+      void market.getState().loadSkills(false, true)
+    }
+    return res
+  } catch (e) {
+    warn(t('toast.skillFailed', { error: errorMessage(e) }))
+    return null
+  } finally {
+    setBusy(market, busy, false)
+  }
+}
+
+/** 将 catalog 或 github 来源的技能更新至上游最新版本，保留既有开关与 Agent 分配。 */
+export async function updateManagedSkill(scope: HostScope, kept: MarketSkill): Promise<void> {
+  if (kept.source === 'kettu') return updateCommunitySkill(scope, kept)
+  const source: SkillSource | null =
+    kept.source === 'catalog'
+      ? { kind: 'catalog', id: kept.id }
+      : kept.source === 'github'
+        ? { kind: 'github', url: kept.origin }
+        : null
+  if (!source) return
+  const busy = busyKey('skill', kept.id)
+  const market = scope.useMarketplaceStore
+  if (market.getState().busy.includes(busy)) return
+  setBusy(market, busy, true)
+  try {
+    if (kept.source === 'catalog') {
+      const repoId = kept.id.split(':')[0]
+      if (repoId) await market.getState().loadSkillRepository(repoId, true)
+    }
+    const fresh = await scope.request('market.addSkill', { source })
+    const current = keptSkills(scope).find((s) => s.id === kept.id)
+    if (current) {
+      await editSkills(scope, { put: [{ ...fresh, agents: current.agents, on: current.on }] })
+    }
+    market.setState((s) => {
+      const next = { ...s.skillUpdates }
+      delete next[kept.id]
+      return { skillUpdates: next }
+    })
+    toast(t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }), undefined, {
+      tone: 'success',
+    })
+  } catch (e) {
+    warnRetry(
+      t('toast.updateFailed', { name: kept.name, error: errorMessage(e) }),
+      () => void updateManagedSkill(scope, kept),
+    )
+  } finally {
+    setBusy(market, busy, false)
+  }
 }
 
 /** How long a Connect waits for the sign-in at the service before it gives up. */

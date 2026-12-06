@@ -1,138 +1,471 @@
-// Marketplace › Installed, in the directory's rows: Kettu's own server, the MCP servers and skills
-// Kettu keeps, its own skills among them, then what the agents keep themselves, which Kettu only
-// shows: their skills, their plugins and their MCP configuration.
+// Marketplace › Installed 管理空间（v2）：
+// 提供二级子导航（Overview / Plugins / MCP / Skills / Workflows / Commands & Roles / Built-in & External）
+// 与顶部克制的单行 Needs attention 收敛条；彻底移除旧版两列阉割 MCP 列表，
+// MCP 归位单一控制中心（McpLibrary），Skills 归位单一托管库（SkillsLibrary）。
 
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import { RefreshIcon } from '@hugeicons/core-free-icons'
+import {
+  ArrowRight01Icon,
+  CommandLineIcon,
+  Folder01Icon,
+  RefreshIcon,
+  UserMultiple02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   displayTitle,
-  specRuns,
   type AgentOwnPlugin,
   type AgentOwnSkill,
-  type BuiltinSkill,
-  type MarketServer,
-  type MarketSkill,
 } from '@shared/marketplace'
+import {
+  formatNativePluginBytes,
+  nativePluginLocaleText,
+  type NativePluginRecord,
+} from '@shared/native-plugins'
 import type { AgentId } from '@shared/thread'
 import type { InstalledKettuPlugin } from '@shared/plugins'
-import { EmptyState, Icon, Popover } from '@renderer/components/affect/app-shell'
+import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
+import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
 import { PlaceAction } from '@renderer/features/settings/places'
+import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { openMarketplace } from '@renderer/stores/view'
-import { setServerOn, setSkillOn } from './actions'
-import { ConnectionControls } from './connect'
-import {
-  useAgentName,
-  useCommunityLine,
-  useConnection,
-  useConnectionText,
-  useKettuSwitches,
-  useKeptServers,
-} from './hooks'
+import { openMarketplace, type MarketplaceInstalledTab } from '@renderer/stores/view'
+import { useAgentName, useAttentionSummary, useKeptServers } from './hooks'
+import { McpLibrary } from './mcp-library'
 import {
   homeShort,
-  keptItemKey,
   matchesText,
-  oauthFlow,
   parentPath,
   pluginName,
   scopeLine,
-  skillMatches,
-  type Listing,
 } from './model'
+import { NativePluginIcon } from './native-plugin-home'
+import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
+import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
+import { pluginDescription, pluginTitle } from './plugin-model'
+import { PluginInstalledRow } from './plugin-ui'
 import { KETTU_ITEM } from './published-keys'
 import { ItemRow, MoreButton, QuietNote, SkeletonRows } from './rows'
-import { workflowMatches } from './workflow-model'
+import { SkillsLibrary } from './skills-library'
+import { pluginSubject, skillSubject } from './tile-art'
 import { useWorkflows } from './workflow-actions'
+import { workflowMatches } from './workflow-model'
 import { InstalledWorkflows } from './workflows'
-import { pluginSubject, serverSubject, skillSubject } from './tile-art'
-import { isPluginItem, pluginDescription, pluginTitle } from './plugin-model'
-import { useInstalledPlugins, usePluginItemOff, usePluginPublisher } from './plugin-hooks'
-import { FromPlugin, PluginInstalledRow } from './plugin-ui'
 
-/** Rows a group of the agents' own skills shows before "and N more". */
 const GROUP_ROWS = 6
 
-export function InstalledView({ query }: { query: string }) {
+const INSTALLED_SUBTABS: readonly MarketplaceInstalledTab[] = [
+  'overview',
+  'plugins',
+  'mcp',
+  'skills',
+  'workflows',
+  'commands',
+  'builtin',
+]
+
+export function InstalledView({
+  query,
+  subtab,
+  onSubtabChange,
+  onAddServer,
+  onAddLocalSkill,
+  onAddGithubSkill,
+}: {
+  query: string
+  subtab: MarketplaceInstalledTab
+  onSubtabChange: (next: MarketplaceInstalledTab) => void
+  onAddServer?: () => void
+  onAddLocalSkill?: () => void
+  onAddGithubSkill?: () => void
+}) {
   const { t } = useTranslation('marketplace')
-  const { useMcpStore } = useHostScope()
-  const load = useMcpStore((s) => s.load)
-  // Read each time the tab shows, as an agent's file may have been created since.
+  const scope = useHostScope()
+  const { useMcpStore, useMarketplaceStore } = scope
+  const loadMcp = useMcpStore((s) => s.load)
   useEffect(() => {
-    void load()
-  }, [load])
+    void loadMcp()
+  }, [loadMcp])
   useOwnPluginsRead()
   useSkillsRead()
+  useEffect(() => {
+    void useMarketplaceStore.getState().loadCommandsAndRoles()
+  }, [useMarketplaceStore])
+
+  const attention = useAttentionSummary()
   const servers = useKeptServers(query)
-  const skills = useKeptSkills(query)
-  const builtIn = useBuiltinSkills(query)
+  const keptSkills = scope.useSettingsStore((s) => s.settings.marketplace.skills)
+  const skillsData = useMarketplaceStore((s) => s.skills)
   const own = useOwn(query)
   const plugins = useKeptPlugins(query)
+  const localDesktop = scope.hostId === null && !isWeb
+  const nativeAll = useNativePlugins()
+  const locale = currentLocale()
+  const nativeInstalled = localDesktop
+    ? nativeAll.plugins.filter((item) => {
+        if (item.installState === 'not-installed') return false
+        const texts = nativePluginLocaleText(item.manifest, locale)
+        return matchesText(
+          [item.manifest.name, texts.title, texts.description, item.platformLabel, item.manifest.publisher],
+          query,
+        )
+      })
+    : []
   const workflows = useWorkflows().entries.filter((entry) =>
-    workflowMatches(entry, query, currentLocale()),
+    workflowMatches(entry, query, locale),
   )
-  const searching = query.trim() !== ''
-  const nothing =
-    searching &&
-    !matchesText(['Kettu'], query) &&
-    plugins.list.length + servers.length + builtIn.length + skills.length + workflows.length ===
-      0 &&
-    own.folders.length + own.plugins.length === 0
-  if (nothing) {
-    return (
-      <section className="ui-as-int-section">
-        <EmptyState title={t('search.noneTitle')} text={t('installed.noMatch', { query })} />
-      </section>
-    )
+  const commandsAndRoles = useMarketplaceStore((s) => s.commandsAndRoles)
+  const cmdRoleCount =
+    (commandsAndRoles?.commands.length ?? 0) + (commandsAndRoles?.roles.length ?? 0)
+  const builtinCount =
+    1 +
+    (skillsData?.builtIn?.length ?? 0) +
+    own.folders.reduce((n, g) => n + g.skills.length, 0) +
+    own.plugins.length
+
+  const counts: Partial<Record<MarketplaceInstalledTab, number>> = {
+    plugins: plugins.list.length + nativeInstalled.length,
+    mcp: servers.length + 1,
+    skills: keptSkills.length + (skillsData?.builtIn?.length ?? 0),
+    workflows: workflows.length,
+    commands: cmdRoleCount,
+    builtin: builtinCount,
   }
+
   return (
     <>
-      {(!searching || matchesText(['Kettu'], query)) && <KettuSection />}
-      <PluginsSection plugins={plugins} searching={searching} />
-      <Section title={t('installed.kept')} count={servers.length} index={2} hide={searching}>
-        {servers.length === 0 ? (
-          <p className="k-mkt-section-note">{t('installed.noServers')}</p>
+      {/* Installed 二级胶囊导航 */}
+      <div className="k-v2-subbar">
+        <div className="k-v2-pills" role="tablist" aria-label={t('v2.installedFilter')}>
+          {INSTALLED_SUBTABS.map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={subtab === id}
+              data-active={subtab === id ? '' : undefined}
+              className="k-v2-pill"
+              onClick={() => onSubtabChange(id)}
+            >
+              <span>{t(`v2.installedTabs.${id}`)}</span>
+              {counts[id] !== undefined && counts[id]! > 0 && (
+                <span className="k-v2-pill__n">{counts[id]}</span>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 顶部克制单行 Needs attention 收敛条（仅在有待办时出现） */}
+      {attention.total > 0 && (
+        <div className="k-v2-attn" role="status">
+          <span className="k-v2-attn__lead">
+            <span className="k-v2-attn__dot" aria-hidden />
+            <span>{t('v2.attentionBar', { count: attention.total })}</span>
+          </span>
+          <span className="k-v2-attn__actions">
+            {attention.mcpSignIn + attention.mcpError + attention.mcpToolChanges + attention.mcpDiscovered + attention.mcpDrift > 0 && (
+              <Button size="sm" variant="secondary" onClick={() => onSubtabChange('mcp')}>
+                {t('v2.attentionMcp', {
+                  count:
+                    attention.mcpSignIn +
+                    attention.mcpError +
+                    attention.mcpToolChanges +
+                    attention.mcpDiscovered +
+                    attention.mcpDrift,
+                })}
+              </Button>
+            )}
+            {attention.skillsUpdates > 0 && (
+              <Button size="sm" variant="secondary" onClick={() => onSubtabChange('skills')}>
+                {t('v2.attentionSkills', { count: attention.skillsUpdates })}
+              </Button>
+            )}
+            {attention.pluginsUpdates > 0 && (
+              <Button size="sm" variant="secondary" onClick={() => onSubtabChange('plugins')}>
+                {t('v2.attentionPlugins', { count: attention.pluginsUpdates })}
+              </Button>
+            )}
+          </span>
+        </div>
+      )}
+
+      {subtab === 'mcp' ? (
+        <McpLibrary query={query} showSections onAddServer={onAddServer} />
+      ) : subtab === 'skills' ? (
+        <SkillsLibrary
+          query={query}
+          onAddLocalSkill={onAddLocalSkill}
+          onAddGithubSkill={onAddGithubSkill}
+        />
+      ) : subtab === 'plugins' ? (
+        <PluginsSection
+          plugins={plugins}
+          nativePlugins={nativeInstalled}
+          showThisComputer={localDesktop}
+          searching={query.trim() !== ''}
+        />
+      ) : subtab === 'workflows' ? (
+        <InstalledWorkflows query={query} index={0} />
+      ) : subtab === 'commands' ? (
+        <CommandsAndRolesSection query={query} />
+      ) : subtab === 'builtin' ? (
+        <BuiltinAndExternalSection own={own} searching={query.trim() !== ''} />
+      ) : (
+        <OverviewSection
+          counts={{
+            plugins: plugins.list.length + nativeInstalled.length,
+            mcp: servers.length + 1,
+            skills: keptSkills.length + (skillsData?.builtIn?.length ?? 0),
+            workflows: workflows.length,
+            commands: cmdRoleCount,
+            builtin: builtinCount,
+          }}
+          onJump={onSubtabChange}
+          plugins={plugins}
+          nativePlugins={nativeInstalled}
+          showThisComputer={localDesktop}
+          query={query}
+        />
+      )}
+    </>
+  )
+}
+
+/** Installed › Overview：总览各品类计数卡片 + 快捷入口 + 已装插件与工作流速览。 */
+function OverviewSection({
+  counts,
+  onJump,
+  plugins,
+  nativePlugins,
+  showThisComputer,
+  query,
+}: {
+  counts: Record<Exclude<MarketplaceInstalledTab, 'overview'>, number>
+  onJump: (next: MarketplaceInstalledTab) => void
+  plugins: KeptPlugins
+  nativePlugins: NativePluginRecord[]
+  showThisComputer: boolean
+  query: string
+}) {
+  const { t } = useTranslation('marketplace')
+  const searching = query.trim() !== ''
+  const cards: { id: Exclude<MarketplaceInstalledTab, 'overview'>; sub: string }[] = [
+    { id: 'plugins', sub: t('v2.overviewSub.plugins') },
+    { id: 'mcp', sub: t('v2.overviewSub.mcp') },
+    { id: 'skills', sub: t('v2.overviewSub.skills') },
+    { id: 'workflows', sub: t('v2.overviewSub.workflows') },
+    { id: 'commands', sub: t('v2.overviewSub.commands') },
+    { id: 'builtin', sub: t('v2.overviewSub.builtin') },
+  ]
+  return (
+    <>
+      {!searching && (
+        <div className="k-v2-overview-grid">
+          {cards.map((card) => (
+            <button
+              key={card.id}
+              type="button"
+              className="k-v2-stat-tile"
+              onClick={() => onJump(card.id)}
+            >
+              <span className="k-v2-stat-tile__head">
+                <span>{t(`v2.installedTabs.${card.id}`)}</span>
+                <Icon icon={ArrowRight01Icon} size={13} />
+              </span>
+              <span className="k-v2-stat-tile__num">{counts[card.id]}</span>
+              <span className="k-v2-stat-tile__sub">{card.sub}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <PluginsSection
+        plugins={plugins}
+        nativePlugins={nativePlugins}
+        showThisComputer={showThisComputer}
+        searching={searching}
+      />
+      <InstalledWorkflows query={query} index={2} />
+    </>
+  )
+}
+
+/** Installed › Commands & Roles：展示主机扫描到的自定义斜杠命令与角色。 */
+function CommandsAndRolesSection({ query }: { query: string }) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const data = scope.useMarketplaceStore((s) => s.commandsAndRoles)
+  const loading = scope.useMarketplaceStore((s) => s.commandsAndRolesLoading)
+
+  if (!data && loading) return <SkeletonRows rows={3} />
+  const commands = (data?.commands ?? []).filter((item) =>
+    matchesText([item.name, item.description, item.file], query),
+  )
+  const roles = (data?.roles ?? []).filter((item) =>
+    matchesText([item.name, item.title, item.description, item.file], query),
+  )
+
+  return (
+    <>
+      <section className="ui-as-int-section k-mcp-section">
+        <div className="k-mcp-section-head">
+          <h2 className="ui-as-int-section__title">
+            {t('v2.commands.title')}{' '}
+            <span className="text-muted-foreground">{commands.length}</span>
+          </h2>
+          {data?.commandsDir && !isWeb && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Icon icon={Folder01Icon} size={13} />}
+              onClick={() => void scope.api.showItem(data.commandsDir)}
+            >
+              {t('v2.commands.openFolder')}
+            </Button>
+          )}
+        </div>
+        <p className="k-mkt-section-note">{t('v2.commands.note')}</p>
+        {commands.length === 0 ? (
+          <p className="k-mkt-section-note">{t('v2.commands.empty')}</p>
         ) : (
-          <div className="ui-as-int-grid">
-            {servers.map(({ server, listing }) => (
-              <KeptRow key={server.id} server={server} listing={listing} />
+          <div className="k-v2-mgmt-list">
+            {commands.map((cmd) => (
+              <div key={`${cmd.origin}:${cmd.pluginId ?? ''}:${cmd.name}`} className="k-v2-mgmt-row">
+                <span className="k-mcp-found-icon">
+                  <Icon icon={CommandLineIcon} size={18} />
+                </span>
+                <div className="k-v2-mgmt-row__main">
+                  <span className="k-v2-mgmt-row__top">
+                    <span className="k-v2-mgmt-row__title">/{cmd.name}</span>
+                    {cmd.origin === 'plugin' && (
+                      <span className="k-v2-tag">{t('plugin.from.source')}</span>
+                    )}
+                  </span>
+                  <span className="k-v2-mgmt-row__facts">
+                    <code className="k-mkt-mono">{homeShort(cmd.file)}</code>
+                    {cmd.inputHint && <span>{cmd.inputHint}</span>}
+                  </span>
+                  {cmd.description && <span className="k-v2-mgmt-row__desc">{cmd.description}</span>}
+                </div>
+                {!isWeb && (
+                  <div className="k-v2-mgmt-end">
+                    <PlaceAction path={cmd.file} icon />
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         )}
-      </Section>
-      <Section
-        title={t('installed.skills')}
-        count={builtIn.length + skills.length}
-        index={3}
-        hide={searching}
-      >
-        {builtIn.length + skills.length === 0 ? (
-          <p className="k-mkt-section-note">{t('installed.noSkills')}</p>
+      </section>
+
+      <section className="ui-as-int-section k-mcp-section">
+        <div className="k-mcp-section-head">
+          <h2 className="ui-as-int-section__title">
+            {t('v2.roles.title')}{' '}
+            <span className="text-muted-foreground">{roles.length}</span>
+          </h2>
+          {data?.rolesDir && !isWeb && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Icon icon={Folder01Icon} size={13} />}
+              onClick={() => void scope.api.showItem(data.rolesDir)}
+            >
+              {t('v2.roles.openFolder')}
+            </Button>
+          )}
+        </div>
+        <p className="k-mkt-section-note">{t('v2.roles.note')}</p>
+        {roles.length === 0 ? (
+          <p className="k-mkt-section-note">{t('v2.roles.empty')}</p>
         ) : (
-          <div className="ui-as-int-grid">
-            {builtIn.map((skill) => (
-              <BuiltinSkillRow key={skill.name} skill={skill} />
-            ))}
-            {skills.map((skill) => (
-              <KeptSkillRow key={skill.id} skill={skill} />
+          <div className="k-v2-mgmt-list">
+            {roles.map((role) => (
+              <div key={`${role.origin}:${role.pluginId ?? ''}:${role.name}`} className="k-v2-mgmt-row">
+                <span className="k-mcp-found-icon">
+                  <Icon icon={UserMultiple02Icon} size={18} />
+                </span>
+                <div className="k-v2-mgmt-row__main">
+                  <span className="k-v2-mgmt-row__top">
+                    <span className="k-v2-mgmt-row__title">{role.title}</span>
+                    {role.origin === 'plugin' && (
+                      <span className="k-v2-tag">{t('plugin.from.source')}</span>
+                    )}
+                  </span>
+                  <span className="k-v2-mgmt-row__facts">
+                    <code className="k-mkt-mono">{role.name}</code>
+                    <code className="k-mkt-mono">{homeShort(role.file)}</code>
+                  </span>
+                  {role.description && (
+                    <span className="k-v2-mgmt-row__desc">{role.description}</span>
+                  )}
+                </div>
+                {!isWeb && (
+                  <div className="k-v2-mgmt-end">
+                    <PlaceAction path={role.file} icon />
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         )}
-      </Section>
-      <InstalledWorkflows query={query} index={4} />
+      </section>
+    </>
+  )
+}
+
+/** Installed › Built-in & External：展示 Kettu 内置服务入口与各 Agent 自有只读插件/技能。 */
+function BuiltinAndExternalSection({ own, searching }: { own: Own; searching: boolean }) {
+  const { t } = useTranslation('marketplace')
+  const { useMcpStore } = useHostScope()
+  const status = useMcpStore((s) => s.status)
+  const server = status?.servers.find((s) => s.builtIn) ?? null
+  return (
+    <>
+      {server && (
+        <section className="ui-as-int-section k-mcp-section">
+          <h2 className="ui-as-int-section__title">{t('installed.builtIn')}</h2>
+          <div className="k-v2-mgmt-list">
+            <div className="k-v2-mgmt-row">
+              <BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />
+              <button
+                type="button"
+                className="k-v2-mgmt-row__main"
+                onClick={() => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })}
+              >
+                <span className="k-v2-mgmt-row__top">
+                  <span className="k-v2-mgmt-row__title">{server.title}</span>
+                  <Pill>{t('kettu.builtIn')}</Pill>
+                </span>
+                <span className="k-v2-mgmt-row__facts">
+                  <span>{server.running ? t('kettu.running') : t('kettu.notRunning')}</span>
+                  <span>{t('kettu.tools', { count: server.tools.length })}</span>
+                </span>
+              </button>
+              <div className="k-v2-mgmt-end">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })}
+                >
+                  <Icon icon={ArrowRight01Icon} size={15} />
+                </Button>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
       <OwnSection own={own} searching={searching} />
     </>
   )
 }
 
-/** A section's title with its count; while searching, a section with nothing found is left out. */
 function Section({
   title,
   count,
@@ -144,7 +477,6 @@ function Section({
   title: string
   count: number | null
   index: number
-  /** Leave the section out when it has nothing. */
   hide?: boolean
   note?: string
   children: ReactNode
@@ -162,145 +494,7 @@ function Section({
   )
 }
 
-/** Kettu's own server: one row, whether it runs, and whose sessions get it from a popover. */
-function KettuSection() {
-  const { t } = useTranslation('marketplace')
-  const { useMcpStore } = useHostScope()
-  const status = useMcpStore((s) => s.status)
-  const error = useMcpStore((s) => s.error)
-  const server = status?.servers.find((s) => s.builtIn) ?? null
-  return (
-    <section className="ui-as-int-section ui-as-rise" aria-label={t('installed.builtIn')}>
-      <h2 className="ui-as-int-section__title">{t('installed.builtIn')}</h2>
-      {server ? (
-        <>
-          <div className="ui-as-int-grid">
-            <ItemRow
-              title={server.title}
-              icon={<BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />}
-              tag={<Pill>{t('kettu.builtIn')}</Pill>}
-              line={[
-                server.running ? t('kettu.running') : t('kettu.notRunning'),
-                t('kettu.tools', { count: server.tools.length }),
-              ].join(' · ')}
-              lineTitle={t('kettu.note')}
-              onOpen={() => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })}
-              end={<AgentsButton />}
-            />
-          </div>
-          {!server.running && (
-            <ProblemNote
-              title={t('kettu.notRunningTitle')}
-              body={t('kettu.notRunningBody')}
-              error={server.error}
-            />
-          )}
-        </>
-      ) : error ? (
-        <ProblemNote title={t('kettu.readFailed')} error={error} />
-      ) : (
-        <SkeletonRows rows={1} />
-      )}
-    </section>
-  )
-}
-
-/** Why Kettu's server does not listen, or why its status could not be read, with Retry. */
-function ProblemNote({
-  title,
-  body,
-  error,
-}: {
-  title: string
-  body?: string
-  error: string | null
-}) {
-  return (
-    <div className="k-mkt-problem-note" role="alert">
-      <span>
-        <b>{title}</b>
-        {body && <small>{body}</small>}
-        {error && (
-          <small className="k-mkt-mono k-mkt-error" data-selectable="">
-            {error}
-          </small>
-        )}
-      </span>
-      <RetryButton />
-    </div>
-  )
-}
-
-function RetryButton() {
-  const { t } = useTranslation('common')
-  const { useMcpStore } = useHostScope()
-  const retry = useMcpStore((s) => s.retry)
-  const [busy, setBusy] = useState(false)
-  return (
-    <Button
-      size="md"
-      variant="secondary"
-      loading={busy}
-      icon={<Icon icon={RefreshIcon} size={14} />}
-      onClick={() => {
-        setBusy(true)
-        void retry().finally(() => setBusy(false))
-      }}
-    >
-      {t('actions.retry')}
-    </Button>
-  )
-}
-
-/** "5 agents", or "3 of 5 agents", opening a switch per agent: whether it gets Kettu's tools. */
-function AgentsButton() {
-  const { t } = useTranslation('marketplace')
-  const { agents, off, error, set } = useKettuSwitches()
-  const [open, setOpen] = useState(false)
-  const on = agents.filter((agent) => !off.includes(agent.id)).length
-  return (
-    <span className="ui-as-anchor">
-      <Button
-        size="md"
-        variant="secondary"
-        aria-expanded={open}
-        aria-label={t('kettu.agentsLabel')}
-        onClick={() => setOpen((o) => !o)}
-      >
-        {on === agents.length
-          ? t('kettu.agents', { count: agents.length })
-          : t('kettu.agentsSome', { on, count: agents.length })}
-      </Button>
-      <Popover
-        open={open}
-        onClose={() => setOpen(false)}
-        align="end"
-        className="ui-as-menu k-mkt-install-pop"
-      >
-        <div className="k-mkt-install">
-          <b>{t('kettu.agentsTitle')}</b>
-          <span>{t('kettu.note')}</span>
-          {error && (
-            <p role="alert" className="k-mkt-error">
-              {error}
-            </p>
-          )}
-          <div className="k-mkt-switches">
-            {agents.map((agent) => (
-              <AgentSwitchRow
-                key={agent.id}
-                agentId={agent.id}
-                off={off.includes(agent.id)}
-                set={set}
-              />
-            ))}
-          </div>
-        </div>
-      </Popover>
-    </span>
-  )
-}
-
+/** 供 builtin.tsx 复用的单个 Agent 开关行（保持完全向后兼容）。 */
 export function AgentSwitchRow({
   agentId,
   off,
@@ -340,197 +534,225 @@ export function AgentSwitchRow({
   )
 }
 
-/** A kept item's state under its name: where it stands, who gets it, whether it is off. */
-function Facts({ facts }: { facts: (string | null | undefined)[] }) {
-  const shown = facts.filter((fact): fact is string => !!fact)
-  if (shown.length === 0) return null
-  return (
-    <>
-      {shown.map((fact) => (
-        <span key={fact}>{fact}</span>
-      ))}
-    </>
-  )
-}
-
-/** The servers Kettu keeps, from the registry or added by hand, matching the search. */
-function KeptRow({ server, listing }: { server: MarketServer; listing: Listing }) {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const oauth = oauthFlow(server.spec) !== null
-  const pluginOff = usePluginItemOff(server.id)
-  const connection = useConnection(server.id)
-  const connectionText = useConnectionText()
-  const agents = server.agents === 'all' ? null : server.agents
-  const standing = useCommunityLine(server.id, server.version)
-  const state = [
-    standing,
-    oauth ? connectionText(connection) : null,
-    server.on ? null : t('installed.off'),
-    agents ? t('installed.forAgents', { count: agents.length }) : null,
-  ]
-  return (
-    <ItemRow
-      title={listing.title}
-      subject={serverSubject({ ...listing, spec: server.spec })}
-      meta={<Facts facts={[listing.publisher, ...state]} />}
-      line={listing.description ?? specRuns(server.spec)}
-      oneLine={!listing.description}
-      onOpen={() => openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed' })}
-      end={
-        oauth ? (
-          <ConnectionControls server={server} compact />
-        ) : (
-          <>
-            {isPluginItem(server.id) && <FromPlugin itemId={server.id} />}
-            <SettingSwitch
-              label={t('listing.switch', { name: server.title })}
-              checked={server.on}
-              disabled={pluginOff}
-              onChange={(on) => void setServerOn(scope, server.id, on)}
-            />
-          </>
-        )
-      }
-    />
-  )
-}
-
-/** The Kettu plugins installed here, matching the search; null while the host has not answered. */
-function useKeptPlugins(query: string): {
+interface KeptPlugins {
   list: InstalledKettuPlugin[]
   loading: boolean
-  failure: string | null
-} {
+  error: string | null
+}
+
+function useKeptPlugins(query: string): KeptPlugins {
   const { useMarketplaceStore } = useHostScope()
   const plugins = useInstalledPlugins()
-  const failure = useMarketplaceStore((s) => s.pluginsError)
-  const locale = currentLocale()
+  const error = useMarketplaceStore((s) => s.pluginsError)
   const publisher = usePluginPublisher()
+  const locale = currentLocale()
   const list = (plugins ?? []).filter((plugin) =>
     matchesText(
       [
         pluginTitle(plugin.contents, locale),
-        plugin.contents.name,
         pluginDescription(plugin.contents, locale),
+        plugin.contents.name,
         publisher(plugin),
       ],
       query,
     ),
   )
-  return { list, loading: plugins === null && !failure, failure: plugins === null ? failure : null }
+  return { list, loading: plugins === null && !error, error }
 }
 
-/** Kettu's own plugins, after Kettu's server: each with its switch, and an update that asks for more. */
+/** 本机 Tier 3 客户端原生插件管理行（仅在本地桌面端显示，远程主机自动隐藏）。 */
+function NativePluginInstalledRow({ plugin }: { plugin: NativePluginRecord }) {
+  const { t } = useTranslation('marketplace')
+  const locale = currentLocale()
+  const [busy, setBusy] = useState(false)
+  const texts = nativePluginLocaleText(plugin.manifest, locale)
+  const open = () =>
+    openMarketplace({
+      item: nativePluginItemKey(plugin.id),
+      tab: 'installed',
+      hostId: null,
+    })
+  const sizeLabel = formatNativePluginBytes(plugin.diskBytes ?? plugin.manifest.sizeBytes)
+  const runLabel =
+    plugin.installState === 'downloading'
+      ? t('nativePlugins.downloading', { percent: plugin.installProgress?.percent ?? 0 })
+      : plugin.installState === 'verifying'
+        ? t('nativePlugins.verifying')
+        : plugin.runState.state === 'running'
+          ? t('nativePlugins.state.running')
+          : plugin.runState.state === 'starting'
+            ? t('nativePlugins.state.starting')
+            : plugin.runState.state === 'failed'
+              ? t('nativePlugins.state.failed')
+              : t('nativePlugins.state.off')
+
+  const toggle = async (next: boolean) => {
+    setBusy(true)
+    try {
+      await window.kettu.nativePlugins.setEnabled(plugin.id, next)
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const restart = async () => {
+    setBusy(true)
+    try {
+      await window.kettu.nativePlugins.restart(plugin.id)
+      toast(t('nativePlugins.toast.restarted', { name: texts.title }), undefined, {
+        tone: 'success',
+      })
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="k-v2-mgmt-row" data-dim={!plugin.enabled && plugin.installState === 'installed' ? '' : undefined}>
+      <NativePluginIcon id={plugin.id} size="row" />
+      <button type="button" className="k-v2-mgmt-row__main" onClick={open}>
+        <span className="k-v2-mgmt-row__top">
+          <span className="k-v2-mgmt-row__title">{texts.title}</span>
+          <span className="k-v2-tag">{t('nativePlugins.tag', { platform: plugin.platformLabel })}</span>
+          {plugin.manifest.official && (
+            <span className="k-v2-tag" data-tone="accent">
+              {t('nativePlugins.official')}
+            </span>
+          )}
+        </span>
+        <span className="k-v2-mgmt-row__facts">
+          <span>{runLabel}</span>
+          {plugin.installedVersion && <code className="k-mkt-mono">{plugin.installedVersion}</code>}
+          <span>{sizeLabel}</span>
+        </span>
+        {(texts.summary || texts.description) && (
+          <span className="k-v2-mgmt-row__desc">{texts.summary ?? texts.description}</span>
+        )}
+      </button>
+      <div className="k-v2-mgmt-end">
+        <div className="k-v2-slot-act">
+          {plugin.runState.state === 'failed' && (
+            <Button size="sm" variant="secondary" loading={busy} onClick={() => void restart()}>
+              {t('nativePlugins.restart')}
+            </Button>
+          )}
+        </div>
+        <span className="k-v2-slot-switch">
+          <SettingSwitch
+            label={t('listing.switch', { name: texts.title })}
+            checked={plugin.enabled}
+            disabled={busy || plugin.installState !== 'installed'}
+            onChange={(next) => void toggle(next)}
+          />
+        </span>
+        <span className="k-v2-slot-chev">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t('mcp.openNamed', { name: texts.title })}
+            onClick={open}
+          >
+            <Icon icon={ArrowRight01Icon} size={15} />
+          </Button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
 function PluginsSection({
   plugins,
+  nativePlugins,
+  showThisComputer,
   searching,
 }: {
-  plugins: ReturnType<typeof useKeptPlugins>
+  plugins: KeptPlugins
+  nativePlugins: NativePluginRecord[]
+  showThisComputer: boolean
   searching: boolean
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const { useMarketplaceStore } = useHostScope()
-  const { list, loading, failure } = plugins
+  if (searching && plugins.list.length === 0 && nativePlugins.length === 0 && !plugins.error) {
+    return null
+  }
   return (
-    <Section
-      title={t('installed.kettuPlugins')}
-      count={loading ? null : list.length}
-      index={1}
-      hide={searching}
-    >
-      {failure ? (
-        <QuietNote
-          action={
-            <Button
-              size="md"
-              variant="ghost"
-              icon={<Icon icon={RefreshIcon} size={14} />}
-              onClick={() => void useMarketplaceStore.getState().loadPlugins()}
-            >
-              {t('common:actions.retry')}
-            </Button>
-          }
+    <>
+      {showThisComputer && nativePlugins.length > 0 && (
+        <Section
+          title={t('v2.plugins.thisComputer')}
+          count={nativePlugins.length}
+          index={0}
+          note={t('v2.plugins.thisComputerNote')}
         >
-          {t('notes.plugins', { error: failure })}
-        </QuietNote>
-      ) : loading ? (
-        <SkeletonRows rows={1} />
-      ) : list.length === 0 ? (
-        <p className="k-mkt-section-note">
-          {t(isWeb ? 'installed.noPluginsWeb' : 'installed.noPlugins')}
-        </p>
-      ) : (
-        <div className="ui-as-int-grid k-plug-grid">
-          {list.map((plugin) => (
-            <PluginInstalledRow key={plugin.id} plugin={plugin} />
-          ))}
-        </div>
+          <div className="k-v2-mgmt-list">
+            {nativePlugins.map((item) => (
+              <NativePluginInstalledRow key={item.id} plugin={item} />
+            ))}
+          </div>
+        </Section>
       )}
-    </Section>
+      <Section
+        title={
+          showThisComputer && nativePlugins.length > 0
+            ? t('v2.plugins.workspaceAndAgent')
+            : t('installed.kettuPlugins')
+        }
+        count={plugins.loading ? null : plugins.list.length}
+        index={1}
+      >
+        {plugins.error && (
+          <QuietNote
+            action={
+              <Button
+                size="md"
+                variant="ghost"
+                icon={<Icon icon={RefreshIcon} size={14} />}
+                onClick={() => void useMarketplaceStore.getState().loadPlugins()}
+              >
+                {t('common:actions.retry')}
+              </Button>
+            }
+          >
+            {t('notes.plugins', { error: plugins.error })}
+          </QuietNote>
+        )}
+        {plugins.loading ? (
+          <SkeletonRows rows={2} />
+        ) : plugins.list.length === 0 ? (
+          <p className="k-mkt-section-note">{t('installed.noPlugins')}</p>
+        ) : (
+          <div className="ui-as-int-grid">
+            {plugins.list.map((plugin) => (
+              <PluginInstalledRow key={plugin.id} plugin={plugin} />
+            ))}
+          </div>
+        )}
+      </Section>
+    </>
   )
 }
 
-/** Kettu's own skills, matching the search; none from a host older than them. */
-function useBuiltinSkills(query: string): BuiltinSkill[] {
-  const { useMarketplaceStore } = useHostScope()
-  const builtIn = useMarketplaceStore((s) => s.skills?.builtIn ?? null)
-  return (builtIn ?? []).filter((skill) => matchesText([skill.name, skill.description], query))
-}
-
-/** A skill Kettu ships, which comes with its own server: built in, with nothing to turn off. */
-function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
-  const { t } = useTranslation('marketplace')
+function Facts({ facts }: { facts: (string | null | undefined)[] }) {
+  const shown = facts.filter((fact): fact is string => Boolean(fact))
+  if (shown.length === 0) return null
   return (
-    <ItemRow
-      title={displayTitle(skill.name)}
-      icon={<BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />}
-      tag={<Pill>{t('kettu.builtIn')}</Pill>}
-      line={skill.description}
-    />
+    <>
+      {shown.map((fact, i) => (
+        <span key={i}>{fact}</span>
+      ))}
+    </>
   )
 }
 
-/** The skills Kettu keeps, matching the search. */
-function useKeptSkills(query: string): MarketSkill[] {
-  const { useSettingsStore } = useHostScope()
-  const kept = useSettingsStore((s) => s.settings.marketplace.skills)
-  return kept.filter((skill) => skillMatches(skill, query))
-}
-
-function KeptSkillRow({ skill }: { skill: MarketSkill }) {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const standing = useCommunityLine(skill.id, skill.version)
-  const pluginOff = usePluginItemOff(skill.id)
-  const state = [
-    standing,
-    skill.on ? null : t('installed.off'),
-    skill.agents === 'all' ? null : t('installed.forAgents', { count: skill.agents.length }),
-  ]
-  return (
-    <ItemRow
-      title={displayTitle(skill.name)}
-      subject={skillSubject(skill.name)}
-      meta={<Facts facts={state} />}
-      line={skill.description || null}
-      onOpen={() => openMarketplace({ item: keptItemKey('skill', skill.id), tab: 'installed' })}
-      end={
-        <>
-          {isPluginItem(skill.id) && <FromPlugin itemId={skill.id} />}
-          <SettingSwitch
-            label={t('listing.switch', { name: skill.name })}
-            checked={skill.on}
-            disabled={pluginOff}
-            onChange={(on) => void setSkillOn(scope, skill.id, on)}
-          />
-        </>
-      }
-    />
-  )
-}
-
-/** Read each time the tab shows, as a plugin may have been installed in the agent since. */
 function useOwnPluginsRead(): void {
   const { useMarketplaceStore } = useHostScope()
   useEffect(() => {
@@ -547,7 +769,6 @@ function useSkillsRead(): void {
   }, [useMarketplaceStore])
 }
 
-/** One skill folder an agent reads, with the skills in it, each once. */
 interface SkillFolder {
   folder: string
   agents: AgentId[]
@@ -558,14 +779,9 @@ interface OwnSkill {
   path: string
   name: string
   description: string | null
-  /** The agents that turned it off; it is on for the others. */
   offIn: AgentId[]
 }
 
-/**
- * The agents' own skills by the folder they are in, so a folder several agents read shows once.
- * A plugin's skills come with the plugin and are left out.
- */
 function skillFolders(own: AgentOwnSkill[]): SkillFolder[] {
   const folders = new Map<string, SkillFolder>()
   const skills = new Map<string, OwnSkill>()
@@ -620,7 +836,6 @@ function useOwn(query: string): Own {
   }
 }
 
-/** What each agent keeps itself, read only: its skills by folder, its plugins, then its MCP configuration. */
 function OwnSection({ own, searching }: { own: Own; searching: boolean }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const { useMarketplaceStore } = useHostScope()
@@ -629,13 +844,17 @@ function OwnSection({ own, searching }: { own: Own; searching: boolean }) {
   const count = own.folders.reduce((n, group) => n + group.skills.length, 0) + own.plugins.length
   if (searching && count === 0) return null
   if (!own.loading && count === 0 && !own.failure && !pluginErrors?.length) {
-    return null
+    return (
+      <section className="ui-as-int-section">
+        <EmptyState title={t('installed.own')} text={t('installed.ownNote')} />
+      </section>
+    )
   }
   return (
     <Section
       title={t('installed.own')}
       count={own.loading ? null : count}
-      index={5}
+      index={2}
       note={t('installed.ownNote')}
     >
       {own.failure && (
@@ -681,7 +900,6 @@ function OwnSection({ own, searching }: { own: Own; searching: boolean }) {
   )
 }
 
-/** A folder's path and the agents that read it, over its skills: six, then "and N more". */
 function FolderGroup({ group, searching }: { group: SkillFolder; searching: boolean }) {
   const agentName = useAgentName()
   const [open, setOpen] = useState(false)
@@ -740,7 +958,6 @@ function OwnSkillRow({ skill, fresh }: { skill: OwnSkill; fresh: boolean }) {
   )
 }
 
-/** A plugin in an agent's own configuration: whose it is, where, its version and whether it is off. */
 function OwnPluginRow({ plugin }: { plugin: AgentOwnPlugin }) {
   const { t } = useTranslation('marketplace')
   const agentName = useAgentName()

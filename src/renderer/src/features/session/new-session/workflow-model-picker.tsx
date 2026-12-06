@@ -68,8 +68,6 @@ export function WorkflowModelPicker({
     setOpen(false)
   }
 
-  const manualName = agentId ? agentName(agentId, hostId) : null
-
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -93,9 +91,9 @@ export function WorkflowModelPicker({
           </>
         ) : (
           <>
-            {agentId && <AgentMark agent={agentId} size={13} hostId={hostId} />}
+            <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-(--thread-done)" />
             <span className="kettu-tray-link__text">
-              {manualName ?? t('newSession.chooseAgent')}
+              {t('newSession.workflow.followSessionTrigger', { defaultValue: 'Follow' })}
             </span>
           </>
         )}

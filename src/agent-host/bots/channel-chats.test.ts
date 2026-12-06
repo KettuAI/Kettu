@@ -201,7 +201,7 @@ describe('a channel chat level and its stored entry', () => {
     channel: { channelKey: TG_KEY, chatId: 'dm-1', direct: true },
   }
 
-  it("keeps a group's chat under its entry's cap, read-only by default, never full access", () => {
+  it('keeps a group chat under its entry cap (read-only by default, up to full access when configured)', () => {
     expect(botChatLevel({ chatLevel: 'full' }, group)).toBe('read')
     const wide = {
       chatLevel: 'full' as const,
@@ -211,6 +211,13 @@ describe('a channel chat level and its stored entry', () => {
     expect(botChatLevel(wide, group)).toBe('commands')
     expect(botChatLevel(wide, { ...group, level: 'full' })).toBe('commands')
     expect(botChatLevel(wide, { ...group, level: 'read' })).toBe('read')
+    // 渠道上限设为 full 时不再被框架截断到 commands。
+    const fullChannel = {
+      chatLevel: 'read' as const,
+      channels: { [TG_KEY]: { enabled: true, maxLevel: 'full' as const } },
+    }
+    expect(botChatCeiling(fullChannel, group)).toBe('full')
+    expect(botChatLevel(fullChannel, group)).toBe('full')
     // The owner's private chat follows the Bot, up to full access.
     expect(botChatCeiling(wide, direct)).toBe('full')
     expect(botChatLevel(wide, direct)).toBe('full')

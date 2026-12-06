@@ -4,6 +4,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { KettuCommand } from '@shared/agent-host'
+import type { MarketCommandItem } from '@shared/marketplace'
 import { PLUGIN_ITEM_NAME, type PluginResource } from '@shared/plugins'
 import { commandQualifier, type CommandOrigin, type CommandRun } from '@shared/thread'
 import { HostError } from '../errors'
@@ -46,6 +47,8 @@ interface Entry {
   name: string
   origin: CommandOrigin
   definition: CommandDefinition
+  /** 命令定义所在的绝对文件路径。 */
+  file: string
 }
 
 export class CommandsService {
@@ -84,9 +87,10 @@ export class CommandsService {
       if (!file.endsWith('.md') || file.startsWith('.')) continue
       const name = file.slice(0, -'.md'.length)
       if (!PLUGIN_ITEM_NAME.test(name)) continue
-      const text = await this.readFile(path.join(this.userDir, file))
+      const filePath = path.join(this.userDir, file)
+      const text = await this.readFile(filePath)
       const definition = text === null ? null : this.read(text, file)
-      if (definition) out.push({ name, origin: { kind: 'user' }, definition })
+      if (definition) out.push({ name, origin: { kind: 'user' }, definition, file: filePath })
     }
     return out
   }
@@ -110,6 +114,7 @@ export class CommandsService {
           title: resource.plugin,
         },
         definition,
+        file: resource.file,
       })
     }
     return out
@@ -138,6 +143,21 @@ export class CommandsService {
         description: definition.description,
         ...(hint === undefined ? {} : { inputHint: hint }),
         origin,
+      }
+    })
+  }
+
+  /** 为 Marketplace 返回包含来源与本地文件路径的自定义命令列表。 */
+  async listDetailed(): Promise<MarketCommandItem[]> {
+    return (await this.entries()).map(({ name, origin, definition, file }) => {
+      const hint = inputHint(definition)
+      return {
+        name,
+        description: definition.description,
+        ...(hint === undefined ? {} : { inputHint: hint }),
+        origin: origin.kind === 'plugin' ? 'plugin' : 'user',
+        ...(origin.kind === 'plugin' ? { pluginId: origin.id } : {}),
+        file,
       }
     })
   }

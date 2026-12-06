@@ -108,7 +108,13 @@ import {
   type MemoryDraft,
   type MemoryScope,
 } from '@shared/memory'
-import { catalogSkillId, skillRepositoryId, type SkillSource } from '@shared/marketplace'
+import {
+  catalogSkillId,
+  SKILL_NAME,
+  skillRepositoryId,
+  type ExternalSkillConflictStrategy,
+  type SkillSource,
+} from '@shared/marketplace'
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
@@ -123,6 +129,8 @@ import {
   VERSION,
   type ListingChange,
   type ListingVisibility,
+  type MarketDirectorySort,
+  type MarketRuntimeTier,
 } from '@shared/market-publish'
 import {
   GIT_GRAPH_MAX_LIMIT,
@@ -2664,6 +2672,93 @@ export function createValidators(platform: Platform): Validators {
       return { id, ...(refresh === undefined ? {} : { refresh }) }
     },
     'market.addSkill': (params) => ({ source: skillSource(fields(params).source, platform) }),
+    'market.skillFiles': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', ID_CHARS)
+      const kind = o.kind
+      if (
+        kind !== undefined &&
+        kind !== 'installed' &&
+        kind !== 'builtin' &&
+        kind !== 'local'
+      ) {
+        throw invalidParams('kind must be installed, builtin or local')
+      }
+      const path =
+        o.path !== undefined ? absolutePath(o, 'path', platform) : undefined
+      return {
+        id,
+        ...(kind !== undefined ? { kind } : {}),
+        ...(path !== undefined ? { path } : {}),
+      }
+    },
+    'market.reloadSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.previewLocalSkill': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
+    'market.importExternalSkill': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      let agents: 'all' | AgentId[] | undefined
+      if (o.agents !== undefined) {
+        if (o.agents === 'all') {
+          agents = 'all'
+        } else if (Array.isArray(o.agents) && o.agents.length <= 64) {
+          const list: AgentId[] = []
+          for (const item of o.agents) {
+            if (typeof item !== 'string' || !isAgentId(item)) {
+              throw invalidParams('agents must contain known agent ids')
+            }
+            list.push(item)
+          }
+          agents = [...new Set(list)]
+        } else {
+          throw invalidParams('agents must be "all" or a list of agent ids')
+        }
+      }
+      const conflict = o.conflict
+      if (
+        conflict !== undefined &&
+        conflict !== 'check' &&
+        conflict !== 'replace' &&
+        conflict !== 'rename'
+      ) {
+        throw invalidParams('conflict must be check, replace or rename')
+      }
+      const newName = optionalString(o, 'newName', 64)
+      if (newName !== undefined && !SKILL_NAME.test(newName)) {
+        throw invalidParams('newName must be a valid skill name')
+      }
+      return {
+        path,
+        ...(agents !== undefined ? { agents } : {}),
+        ...(conflict !== undefined ? { conflict: conflict as ExternalSkillConflictStrategy } : {}),
+        ...(newName !== undefined ? { newName } : {}),
+      }
+    },
+    'market.checkSkillUpdates': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      if (o.ids === undefined) return {}
+      if (!Array.isArray(o.ids) || o.ids.length > 200) {
+        throw invalidParams('ids must be a list of at most 200 skill ids')
+      }
+      const ids: string[] = []
+      for (const raw of o.ids) {
+        if (typeof raw !== 'string' || raw.length === 0 || raw.length > ID_CHARS) {
+          throw invalidParams('ids must contain valid skill ids')
+        }
+        ids.push(raw)
+      }
+      return { ids: [...new Set(ids)] }
+    },
+    'market.builtinSkills': none,
+    'market.skillTerminal': none,
+    'market.setSkillTerminal': (params) => {
+      const o = fields(params)
+      if (typeof o.on !== 'boolean') throw invalidParams('on must be a boolean')
+      return { agentId: agentId(o), on: o.on }
+    },
+    'market.commandsAndRoles': none,
     'settings.answerChange': (params) => {
       const o = fields(params)
       if (o.decision !== 'change' && o.decision !== 'keep') {
@@ -2786,10 +2881,40 @@ export function createValidators(platform: Platform): Validators {
       if (cursor !== undefined && !DIRECTORY_CURSOR.test(cursor)) {
         throw invalidParams('cursor must be one the directory gave')
       }
+      const category = optionalString(o, 'category', 64)?.trim()
+      if (category !== undefined && !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(category)) {
+        throw invalidParams('category must be letters, digits, hyphens or underscores')
+      }
+      const publisher = optionalString(o, 'publisher', 64)?.trim()
+      if (publisher !== undefined && !HANDLE.test(publisher)) {
+        throw invalidParams('publisher must be a valid publisher handle')
+      }
+      const sort = o.sort
+      if (
+        sort !== undefined &&
+        sort !== 'popular' &&
+        sort !== 'recent' &&
+        sort !== 'official'
+      ) {
+        throw invalidParams('sort must be popular, recent or official')
+      }
+      const runtimeTier = o.runtimeTier
+      if (
+        runtimeTier !== undefined &&
+        runtimeTier !== 1 &&
+        runtimeTier !== 2 &&
+        runtimeTier !== 3
+      ) {
+        throw invalidParams('runtimeTier must be 1, 2 or 3')
+      }
       const refresh = optionalFlag(o, 'refresh')
       return {
         ...(q ? { q } : {}),
         ...(kind !== undefined ? { kind } : {}),
+        ...(category ? { category } : {}),
+        ...(publisher ? { publisher } : {}),
+        ...(sort !== undefined ? { sort: sort as MarketDirectorySort } : {}),
+        ...(runtimeTier !== undefined ? { runtimeTier: runtimeTier as MarketRuntimeTier } : {}),
         ...(cursor ? { cursor } : {}),
         ...(refresh !== undefined ? { refresh } : {}),
       }
@@ -2803,7 +2928,11 @@ export function createValidators(platform: Platform): Validators {
       )
       return refresh === undefined ? {} : { refresh }
     },
-    'market.addCommunityWorkflow': (params) => ({ id: listingId(fields(params)) }),
+    'market.addCommunityWorkflow': (params) => {
+      const o = fields(params)
+      const approve = optionalFlag(o, 'approve')
+      return { id: listingId(o), ...(approve !== undefined ? { approve } : {}) }
+    },
     'market.reportCommunity': (params) => {
       const o = fields(params)
       const message = string(o, 'message', REPORT_CHARS).trim()
@@ -2811,6 +2940,9 @@ export function createValidators(platform: Platform): Validators {
       return { id: listingId(o), message }
     },
     'market.bundlePrepare': (params) => ({ id: listingId(fields(params)) }),
+    'market.bundlePrepareLocal': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
     'market.bundleCommit': (params) => {
       const o = fields(params)
       if (!bundleToken(o.token)) throw invalidParams('token must name a staged bundle')
@@ -4472,6 +4604,10 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { workflowId: workflowId(o), stepId: stepId(o), pick: stepPickOf(o.pick ?? null) }
     },
+    'workflows.setEnabled': (params) => {
+      const o = fields(params)
+      return { workflowId: workflowId(o), enabled: flag(o, 'enabled') }
+    },
     'workflows.settings': none,
     'workflows.setSettings': workflowSettingsChange,
     'workflows.suggestions': (params) => ({ sessionId: sessionId(fields(params)) }),
@@ -4505,6 +4641,27 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
       return { taskId: taskId(o), stepId: stepId(o), ...(note === undefined ? {} : { note }) }
+    },
+    'tasks.clearAsking': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), roundId: string(o, 'roundId', 64) }
+    },
+    'tasks.reopenRound': (params) => {
+      const o = fields(params)
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        roundId: string(o, 'roundId', 64),
+        ...(note === undefined ? {} : { note }),
+      }
+    },
+    'tasks.runLocal': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), stepId: stepId(o) }
+    },
+    'tasks.extendSendBackLimit': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), stepId: stepId(o) }
     },
     'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),

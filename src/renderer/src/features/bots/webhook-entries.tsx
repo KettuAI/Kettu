@@ -65,7 +65,7 @@ import { closeBotManage, openSession } from '@renderer/stores/view'
 import { Crumb, Fact, PlainRow, Section } from './channel-entries'
 import { grantedProjects, projectKey } from './channel-view'
 
-const LEVELS = ['read', 'write', 'commands'] as const
+const LEVELS = ['read', 'write', 'commands', 'full'] as const
 type Level = (typeof LEVELS)[number]
 
 /** A secret just made, with the address it signs calls to. */

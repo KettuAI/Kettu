@@ -91,6 +91,7 @@ describe('the skills catalog file', () => {
         publisher: 'Acme',
         official: false,
         trust: 'verified',
+        category: 'documents',
         repository: 'https://github.com/acme/skills',
         path: 'skills/pdf',
         version: COMMIT,
@@ -378,5 +379,85 @@ describe("Kettu's own skills", () => {
     expect(text).not.toContain('suggest_workflow')
     await withOwn(['codex'], [], [], () => now).sync()
     expect(await readdir(own())).toEqual([path.basename(after!)])
+  })
+
+  it('支持关闭指定内置技能（#3002）且真正过滤 Agent 注入目录', async () => {
+    const disabledFlags: GuideFlags = { ...flags, disabledSkills: ['kettu-workflows'] }
+    const skills = withOwn(['codex'], [], [], () => disabledFlags)
+    await skills.sync()
+    const [rootDir] = (await skills.sessionOptions('codex', true)).skillRoots!
+    const dirs = await readdir(rootDir!)
+    expect(dirs).not.toContain('kettu-workflows')
+    // builtinSkills 仍返回全量内置技能并标明 enabled=false，供界面重新打开。
+    const info = skills.builtinSkills()
+    const wf = info.skills.find((s) => s.name === 'kettu-workflows')
+    expect(wf).toBeDefined()
+    expect(wf?.enabled).toBe(false)
+    expect(wf?.skillMd).toContain('name: kettu-workflows')
+  })
+
+  it('支持本地技能预检、SKILL.md 读取、重载与外部导入冲突处理（check/replace/rename）', async () => {
+    const kept: MarketSkill[] = []
+    const skills = new MarketSkillsService({
+      userDataPath: root,
+      file: skillsCatalogFile(root, log),
+      log,
+      platform: process.platform,
+      home: root,
+      settings: () => kept,
+      agents: () => [],
+      configFolder: () => null,
+      codexSkills: () => Promise.resolve(null),
+      kettu: () => Promise.reject(new Error('not used')),
+      repositories: [],
+    })
+    const localDir = path.join(root, 'my-local-skill')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(path.join(localDir, 'SKILL.md'), skillMd('demo-skill'))
+    await writeFile(path.join(localDir, 'guide.md'), '# Guide\n')
+
+    // 1. 预检不落盘
+    const preview = await skills.previewLocalSkill(localDir)
+    expect(preview.name).toBe('demo-skill')
+    expect(preview.conflict).toBeNull()
+    expect(preview.files.map((f) => f.path)).toEqual(['guide.md', 'SKILL.md'])
+
+    // 2. 首次导入成功
+    const firstImport = await skills.importExternalSkill({ path: localDir, conflict: 'check' })
+    expect(firstImport.status).toBe('imported')
+    if (firstImport.status !== 'imported') throw new Error('expected imported')
+    kept.push(firstImport.skill)
+
+    // 3. 读取已安装技能文件树与 SKILL.md
+    const files = await skills.skillFiles({ id: firstImport.skill.id })
+    expect(files.name).toBe('demo-skill')
+    expect(files.skillMd).toContain('Does demo-skill.')
+    expect(files.files.map((f) => f.path)).toEqual(['guide.md', 'SKILL.md'])
+
+    // 4. 修改本地源文件后执行 reloadSkill
+    await writeFile(
+      path.join(localDir, 'SKILL.md'),
+      '---\nname: demo-skill\ndescription: Updated description.\n---\nBody\n',
+    )
+    const reloaded = await skills.reloadSkill(firstImport.skill.id)
+    expect(reloaded.description).toBe('Updated description.')
+    kept[0] = reloaded
+
+    // 5. 外部同名导入触发冲突预览（check），随后支持 rename 和 replace
+    const conflict = await skills.importExternalSkill({ path: localDir, conflict: 'check' })
+    expect(conflict.status).toBe('conflict')
+
+    const renamed = await skills.importExternalSkill({ path: localDir, conflict: 'rename' })
+    expect(renamed.status).toBe('imported')
+    if (renamed.status === 'imported') {
+      expect(renamed.skill.name).toBe('demo-skill-2')
+      kept.push(renamed.skill)
+    }
+
+    const replaced = await skills.importExternalSkill({ path: localDir, conflict: 'replace' })
+    expect(replaced.status).toBe('imported')
+    if (replaced.status === 'imported') {
+      expect(replaced.replacedId).toBe(firstImport.skill.id)
+    }
   })
 })

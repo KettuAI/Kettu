@@ -658,10 +658,22 @@
       "description": "What needs you comes out of the Dynamic Island at the top of the screen, where you can answer it. While it is on, those kinds come there instead of as notifications.",
       "keywords": "notch menu bar",
       "retry": "Try again",
+      "manage": "Manage in Marketplace",
+      "install": "Install in Marketplace",
+      "openAria": "Manage Dynamic Island in Marketplace",
+      "installAria": "Open Marketplace to install Dynamic Island",
+      "status": {
+        "running": "Running · Replaces system notifications while active",
+        "starting": "Starting · System notifications stay active until ready",
+        "off": "Off · System notifications are active",
+        "notInstalled": "Not installed · Available in Marketplace › Discover › Plugins",
+        "failed": "Stopped · System notifications are active"
+      },
       "failed": {
         "crashed": "The Dynamic Island stopped after it quit three times within a minute. Notifications show as before.",
         "protocol": "This build’s Dynamic Island does not match Kettu. Notifications show as before.",
-        "missing": "This build has no Dynamic Island. Notifications show as before."
+        "missing": "This build has no Dynamic Island. Notifications show as before.",
+        "untrusted": "The Dynamic Island binary failed signature verification. Notifications show as before."
       }
     },
     "alsoSent": {
@@ -765,13 +777,19 @@
       "defaultDescription": "Built-in by default; switch to your desktop browser in any session.",
       "connectionName": "Desktop browser connection",
       "connectionDescription": "Connect through the official Kettu browser extension (Native Messaging) or Chrome 144+ direct remote debugging.",
-      "keywords": "browser engine external chrome edge brave arc extension autoconnect remote debugging cdp native messaging",
+      "keywords": "browser engine external chrome edge brave arc extension download website install autoconnect remote debugging cdp native messaging",
       "warning": "Allows agents in new sessions to use your desktop browser instead of Kettu’s isolated built-in browser.",
       "modes": {
         "builtin": "Kettu built-in",
         "extension": "Desktop extension",
         "autoconnect": "Chrome direct"
       },
+      "extensionDownloadTitle": "Kettu browser extension",
+      "extensionDownloadHint": "Download the official Chrome & Edge package from kettu.sh with setup steps.",
+      "extensionDownloadConnectedHint": "Get the latest package from kettu.sh for another browser or read the setup guide.",
+      "extensionDownloadAutoconnectHint": "Want orange Kettu tab groups or Edge support? Download the official extension from kettu.sh.",
+      "downloadExtension": "Download",
+      "extensionSetupGuide": "Setup guide",
       "defaultExternalTarget": "Default target",
       "setDefault": "Set default",
       "ping": "Test",
@@ -1661,7 +1679,11 @@
     },
     "workflow": {
       "group": "Workflows",
-      "keywords": "Workflow suggest auto pick steps tasks flow",
+      "keywords": "Workflow suggest auto pick steps tasks flow custom model",
+      "enabled": {
+        "name": "Enable Workflows",
+        "description": "Show workflow triggers, tools and the built-in kettu-workflows skill in regular sessions. Turning this off keeps existing tasks readable while hiding workflow suggestions."
+      },
       "suggest": {
         "name": "Agents can suggest a workflow",
         "description": "In a regular session, an agent offers a workflow when it thinks the work needs one, and it starts only when you click Start. Turned off, agents don’t see the feature."
@@ -1673,15 +1695,31 @@
       "defaultStepAgent": {
         "name": "Default step agent",
         "description": "Applies to workflow steps without an explicit pin or role. Steps with a pinned agent or role still follow their own configuration.",
-        "keywords": "workflow step default agent model auto follow starting session pinned inherit",
+        "keywords": "workflow step default agent model auto follow starting session pinned inherit custom",
         "auto": "Auto",
         "autoHint": "Pick automatically from the allowed list below",
         "session": "Follow starting session",
-        "sessionHint": "Use the starting session’s agent, model and reasoning effort",
+        "sessionHint": "Use the starting session’s agent, model (including custom models) and effort",
         "pinned": "A specific model",
+        "customModelPlaceholder": "Enter custom model ID (e.g. relay/gpt-5.4)…",
+        "effortPlaceholder": "Effort (optional, e.g. high)",
+        "applyCustom": "Use custom",
         "noStepAgents": "No enabled agent available",
         "unavailableAgent": "{{agent}} is unavailable — falls back to Auto",
         "unavailableModel": "{{model}} is unavailable on {{agent}} — falls back to Auto"
+      },
+      "customModels": {
+        "name": "Custom & gateway models",
+        "description": "Save custom model IDs per agent so they appear in model pickers and can be labeled with Fast / Balanced / Strong tiers for Auto mode.",
+        "placeholder": "Model ID (e.g. xingchiapi/gpt-6.1-sol)",
+        "add": "Add",
+        "empty": "No custom models saved yet.",
+        "remove": "Remove",
+        "tier": {
+          "fast": "Fast",
+          "balanced": "Balanced",
+          "strong": "Strong"
+        }
       },
       "auto": {
         "group": "Agents Auto can pick",

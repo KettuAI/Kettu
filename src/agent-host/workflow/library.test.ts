@@ -574,4 +574,91 @@ describe('the workflow library', () => {
       lib.saveUserWorkflow({ workflowId: pluginId, text: updatedText, approve: true }),
     ).rejects.toThrow(HostError)
   })
+
+  it('支持通过 setEnabled 启停工作流并同步影响 usableWorkflow（#2853）', async () => {
+    const { lib } = library()
+    await lib.load()
+    const created = await lib.saveUserWorkflow({ text: TEXT, approve: true })
+    expect(created.entry.enabled).toBe(true)
+    expect(usableWorkflow(created.entry)).toBe(true)
+
+    const disabled = await lib.setEnabled(created.entry.id, false)
+    expect(disabled.enabled).toBe(false)
+    expect(usableWorkflow(disabled)).toBe(false)
+
+    const reenabled = await lib.setEnabled(created.entry.id, true)
+    expect(reenabled.enabled).toBe(true)
+    expect(usableWorkflow(reenabled)).toBe(true)
+  })
+
+  it('preserves local step pins across Marketplace upgrades and only prunes removed steps on approval', async () => {
+    const { lib, saved } = library()
+    await lib.load()
+    const v1 = `format: 1
+name: Release Flow
+steps:
+  - id: build
+    name: Build
+    prompt: Build v1.
+    outcomes:
+      - name: Done
+        to: verify
+  - id: verify
+    name: Verify
+    prompt: Verify v1.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const v2 = `format: 1
+name: Release Flow
+steps:
+  - id: build
+    name: Build
+    prompt: Build v2 with extra checks.
+    outcomes:
+      - name: Done
+        to: audit
+  - id: audit
+    name: Audit
+    prompt: Audit v2.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const originV1 = {
+      kind: 'community',
+      listingId: 'abcdefgh23',
+      version: '1.0.0',
+      handle: 'kettu-labs',
+      slug: 'release-flow',
+      official: true,
+    } as const
+    const { entry: installed } = await lib.installListing(v1, originV1)
+    await lib.approve(installed.id, installed.hash)
+
+    const buildPin = { agentId: 'claude-code' as const, model: 'custom/sonnet', effort: 'high' }
+    const verifyPin = { agentId: 'codex' as const, model: 'gpt-5.4', effort: 'medium' }
+    await lib.setPin(installed.id, 'build', buildPin)
+    await lib.setPin(installed.id, 'verify', verifyPin)
+
+    // Upgrade listing to v2 (removes `verify`, keeps `build`, adds `audit`).
+    const { entry: upgraded, updated } = await lib.installListing(v2, {
+      ...originV1,
+      version: '1.1.0',
+    })
+    expect(updated).toBe(true)
+    expect(upgraded.approval).toBe('changed')
+
+    // Before approval, both pins stay intact so the diff card can report kept vs dropped pins.
+    const pendingRead = await lib.read(installed.id)
+    expect(pendingRead.entry.pins).toEqual({ build: buildPin, verify: verifyPin })
+    expect(saved().pins[installed.id]).toEqual({ build: buildPin, verify: verifyPin })
+
+    // Approving v2 preserves `build`'s local pin and prunes the removed `verify` pin.
+    const approvedV2 = await lib.approve(installed.id, pendingRead.entry.hash)
+    expect(approvedV2.approval).toBe('approved')
+    expect(approvedV2.pins).toEqual({ build: buildPin })
+    expect(saved().pins[installed.id]).toEqual({ build: buildPin })
+  })
 })

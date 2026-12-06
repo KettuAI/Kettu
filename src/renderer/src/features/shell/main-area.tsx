@@ -339,6 +339,7 @@ function MainAreaContent() {
           <MarketplacePage
             item={main.item ?? null}
             tab={main.tab ?? 'all'}
+            subtab={main.subtab}
             hostId={main.hostId}
             from={main.from}
           />

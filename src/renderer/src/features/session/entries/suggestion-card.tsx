@@ -87,14 +87,21 @@ export function SuggestionCard({
       <div
         role={status === 'error' ? 'alert' : 'status'}
         className={cn(
-          'flex min-w-0 flex-col gap-1.5 rounded-card bg-card py-2.5 pr-3.5 pl-4 text-ui',
+          'flex min-w-0 flex-col gap-1.5 rounded-card bg-card px-3.5 py-2.5 text-ui',
           status === 'error'
-            ? 'shadow-[inset_3px_0_0_var(--color-danger),var(--card-ring)]'
+            ? 'shadow-[0_0_0_1px_var(--workflow-bad-edge),var(--card-ring)]'
             : 'shadow-card',
         )}
       >
         <div className="flex min-w-0 items-center gap-1.75">
-          <Glyph icon={WORKFLOW_ICON} size={14} className="shrink-0 text-icon" />
+          <span
+            className={cn(
+              'grid size-5 shrink-0 place-items-center rounded-md',
+              status === 'error' ? 'bg-danger-tint text-danger' : 'text-icon',
+            )}
+          >
+            <Glyph icon={WORKFLOW_ICON} size={13} />
+          </span>
           <span className="min-w-0 truncate font-medium text-primary">
             {status === 'loading'
               ? t('workflow.card.reading')

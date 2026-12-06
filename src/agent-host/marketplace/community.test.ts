@@ -360,11 +360,42 @@ describe('MarketCommunityService', () => {
     expect(pages()).toBe(5)
   })
 
-  it('lists nothing while signed out, and asks the service nothing', async () => {
-    const f = fake()
+  it('未登录时允许读取公开目录，但不请求个人私密列表', async () => {
+    const f = fake({ directory: [listing({ visibility: 'public' })] })
     const result = await service(f, { account: null }).directory({})
     expect(result.signedIn).toBe(false)
-    expect(f.calls).toEqual([])
+    expect(result.items).toHaveLength(1)
+    expect(result.yours).toEqual([])
+    expect(f.calls).toEqual([{ kind: 'directory' }])
+  })
+
+  it('已安装状态优先使用批量 standings，旧云端 404 时优雅降级逐条查询', async () => {
+    const f = fake({
+      listings: { abcdefgh23: listing({ id: 'abcdefgh23', version: '2.0.0' }) },
+    })
+    const calls: string[] = []
+    const community = new MarketCommunityService({
+      userDataPath: root,
+      log,
+      account: () => ACCOUNT,
+      kept: () => ['abcdefgh23'],
+      call: (async (call: MarketCall) => {
+        calls.push(call.kind)
+        if (call.kind === 'standings') {
+          throw new MarketCallError({ code: 'not_found', status: 404, message: 'Not found' })
+        }
+        if (call.kind === 'listing') return f.listings[call.id]
+        throw new Error(`unexpected ${call.kind}`)
+      }) as never,
+      installWorkflow: () => Promise.reject(new Error('not used')),
+    })
+    const installed = await community.installed()
+    expect(calls).toEqual(['standings', 'listing'])
+    expect(installed.standings.abcdefgh23).toEqual({
+      state: 'listed',
+      current: '2.0.0',
+      versions: ['1.0.0'],
+    })
   })
 
   it('never offers another account’s Only me listing', async () => {
@@ -492,17 +523,17 @@ steps:
         tools.call({ sessionId: 'chat', project: '/test' }, 'list_workflows', input)
     }
 
-    it('lists approved library workflows and explains why the signed-out host cannot list the Marketplace', async () => {
-      const f = published()
+    it('未登录时仍可列出公开市场工作流；若云端返回 signed_out 则提示登录', async () => {
+      const f = published({
+        directory: [workflowListing({ id: 'publicwf23', visibility: 'public' })],
+      })
       const list = await listTool(service(f, { account: null }))
       const response = await list()
       expect(response.structuredContent).toMatchObject({
         library: [{ id: 'release-notes', name: 'Release notes' }],
-        marketplace: [],
-        marketplace_status: 'signed_out',
+        marketplace_status: 'available',
       })
-      expect(response.content[0]).toMatchObject({ text: expect.stringContaining('Sign in') })
-      expect(f.calls).toEqual([])
+      expect((response.structuredContent as { marketplace: unknown[] }).marketplace).toHaveLength(1)
     })
 
     it('lists both groups in the interface language without sending any search or user text', async () => {

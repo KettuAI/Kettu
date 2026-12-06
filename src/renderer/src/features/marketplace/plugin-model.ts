@@ -147,6 +147,8 @@ export function pluginDescription(contents: PluginContents, locale: string): str
 /** One line of a plugin's page: what an item is, and a sentence about it. */
 export interface PluginItemRow {
   kind: PluginItemKind
+  /** 原始条目名称，用于在已安装插件详情页跳转至对应管理页面。 */
+  name?: string
   title: string
   /** The sentence under the title, when the package gives one. */
   line: string | null
@@ -164,10 +166,16 @@ function serverRuns(server: PluginServer): PluginItemRow['runs'] {
 export function contentsRows(contents: PluginContents): PluginItemRow[] {
   const rows: PluginItemRow[] = []
   for (const skill of contents.skills) {
-    rows.push({ kind: 'skill', title: skill.name, line: skill.description || null })
+    rows.push({ kind: 'skill', name: skill.name, title: skill.name, line: skill.description || null })
   }
   for (const server of contents.servers) {
-    rows.push({ kind: 'server', title: server.name, line: null, runs: serverRuns(server) })
+    rows.push({
+      kind: 'server',
+      name: server.name,
+      title: server.name,
+      line: null,
+      runs: serverRuns(server),
+    })
   }
   for (const [kind, items] of [
     ['command', contents.commands],
@@ -179,6 +187,7 @@ export function contentsRows(contents: PluginContents): PluginItemRow[] {
     for (const item of items) {
       rows.push({
         kind,
+        name: item.name,
         title: kind === 'command' ? `/${item.name}` : (item.title ?? item.name),
         line: item.description || null,
       })

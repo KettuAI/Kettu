@@ -64,21 +64,31 @@ const toolRef: TopicRef = (topic) => `${GUIDE_TOOL} topic \`${topic}\``
 
 const on = (spec: SkillSpec, flags: GuideFlags): boolean => spec.on?.(flags) ?? true
 
+function buildSkill(spec: SkillSpec, flags: GuideFlags): KettuSkill {
+  const description = spec.description(flags)
+  const front = `---\nname: ${spec.name}\ndescription: ${JSON.stringify(description)}\n---\n\n`
+  return {
+    name: spec.name,
+    description,
+    text: `${front}${spec.body(flags, skillRef)}\n`,
+    files: (spec.parts ?? []).map((topic) => ({
+      name: `${topic}.md`,
+      text: `${partText(topic, skillRef)}\n`,
+    })),
+  }
+}
+
+/** 当前功能开关下的全量内置技能（忽略用户单独关闭项），供 Marketplace 管理页展示与开关。 */
+export function allKettuSkills(flags: GuideFlags): KettuSkill[] {
+  return SKILL_SPECS.filter((spec) => on(spec, flags)).map((spec) => buildSkill(spec, flags))
+}
+
 /** The skills an agent that reaches Kettu's server gets, for the features that are on. */
 export function kettuSkills(flags: GuideFlags): KettuSkill[] {
-  return SKILL_SPECS.filter((spec) => on(spec, flags)).map((spec) => {
-    const description = spec.description(flags)
-    const front = `---\nname: ${spec.name}\ndescription: ${JSON.stringify(description)}\n---\n\n`
-    return {
-      name: spec.name,
-      description,
-      text: `${front}${spec.body(flags, skillRef)}\n`,
-      files: (spec.parts ?? []).map((topic) => ({
-        name: `${topic}.md`,
-        text: `${partText(topic, skillRef)}\n`,
-      })),
-    }
-  })
+  const disabled = flags.disabledSkills?.length ? new Set(flags.disabledSkills) : null
+  return SKILL_SPECS.filter(
+    (spec) => on(spec, flags) && (!disabled || !disabled.has(spec.name)),
+  ).map((spec) => buildSkill(spec, flags))
 }
 
 /**

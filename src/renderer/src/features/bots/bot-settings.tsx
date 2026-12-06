@@ -1,5 +1,4 @@
-// A Bot's settings, shown in the main area in place of its chat: Role, Resources, Collaboration,
-// Entries and Advanced, each change applied as it is made.
+// Bot 四栏配置中心（主区展示）：角色与大脑 / 授权与边界 / 入口与触发 / 运行与系统，所改即保存。
 
 import {
   useCallback,
@@ -13,12 +12,19 @@ import {
 import {
   Add01Icon,
   ArrowLeft01Icon,
+  ArrowRight01Icon,
+  ArrowUpRight01Icon,
   BubbleChatIcon,
   Cancel01Icon,
   Clock01Icon,
   Edit02Icon,
   FolderOpenIcon,
+  Idea01Icon,
   LaptopIcon,
+  Search01Icon,
+  Shield01Icon,
+  SquareLock01Icon,
+  UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ExtraProps } from 'streamdown'
@@ -26,19 +32,19 @@ import {
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
-  DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_LIMITS,
   normalizeBotCollab,
   normalizeBotNotify,
   type BotAvatar as BotAvatarSpec,
   type BotChanges,
   type BotGrant,
-  type BotGrantLevel,
   type BotHandoffView,
   type BotHostTarget,
+  type BotMemoryProposal,
   type BotNotify,
   type BotView,
 } from '@shared/bots'
+import type { MemoryEntry, MemoryScope } from '@shared/memory'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import {
@@ -58,20 +64,29 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, host } from '@renderer/lib/host'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
+import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
+import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
+import { openBotMemoryDoc } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useMemoryChanges } from '@renderer/stores/memory'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
+  botPanel,
   closeBotManage,
+  normalizeBotManagePage,
   openBotManage,
   openMarketplace,
   openNewSession,
   openRoutine,
+  openSettings,
+  openSingleTab,
   type BotManagePage,
+  type BotManageTab,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
@@ -99,7 +114,8 @@ import {
 } from './webhook-entries'
 import './bot-pages.css'
 
-const PAGES: BotManagePage[] = ['role', 'resources', 'collab', 'entries', 'advanced']
+const PAGES: BotManageTab[] = ['brain', 'access', 'triggers', 'system']
+const NO_PROPOSALS: BotMemoryProposal[] = []
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -108,21 +124,28 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 /**
- * A Bot's settings in the main area, in its page's place under its top bar: back to the chat, the
- * Bot's identity edited in place, and Role, Resources, Collaboration, Entries and Advanced as line
- * tabs. Each change is applied as it is made.
+ * Bot 四栏配置中心：顶部可就地编辑身份并快捷暂停/恢复，下方按「角色与大脑 / 授权与边界 /
+ * 入口与触发 / 运行与系统」组织全部配置，所改即保存。
  */
-export default function BotSettings({ botId, page }: { botId: string; page: BotManagePage }) {
+export default function BotSettings({
+  botId,
+  page,
+  panel,
+}: {
+  botId: string
+  page: BotManagePage
+  panel?: string
+}) {
   const { t } = useTranslation('bots')
   const bot = useBotsStore((s) => s.byId[botId])
   const home = useBotsStore((s) => s.homes[botId] ?? null)
+  const proposals = useBotsStore((s) => s.memoryProposals[botId] ?? NO_PROPOSALS)
   const homeName = useHomeName(botId)
-  // The home host's computers, so grants name them and the add popover lists them.
   const targets = useBotTargets(home)
   const entryCount = useEntryCount(bot)
+  const activeTab = normalizeBotManagePage(page)
 
-  // Esc goes back to the chat, unless a field is being typed in or a menu, popover or dialog is
-  // open; a tooltip does not count.
+  // 按 Esc 返回对话（输入中或存在浮层/弹窗时不拦截）。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || isEditable(event.target)) return
@@ -144,10 +167,11 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
       </div>
     )
   }
+  const resolvedPanel = panel ?? bot.mainSessionId ?? botPanel(bot.id)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
-  const counts: Partial<Record<BotManagePage, number>> = {
-    resources: grants.length,
-    entries: entryCount,
+  const counts: Partial<Record<BotManageTab, number>> = {
+    access: grants.length,
+    triggers: entryCount,
   }
   return (
     <div className="kbs-scroll">
@@ -159,23 +183,34 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
             {t('manage.backToChat')}
           </button>
           <BotIdentity bot={bot} homeName={homeName} />
-          <Tabs value={page} onValueChange={(next) => openBotManage(botId, next as BotManagePage)}>
+          <Tabs
+            value={activeTab}
+            onValueChange={(next) => openBotManage(botId, next as BotManageTab)}
+          >
             <div className="kbs-tabbar">
               <TabsList variant="line" aria-label={t('manage.title', { name: bot.name })}>
                 {PAGES.map((id) => (
                   <TabsTrigger key={id} value={id}>
                     {t(`manage.pages.${id}`)}
+                    {id === 'brain' && proposals.length > 0 && (
+                      <span aria-hidden className="kbs-tabs__dot" />
+                    )}
                     {(counts[id] ?? 0) > 0 && <span className="kbs-tabs__count">{counts[id]}</span>}
                   </TabsTrigger>
                 ))}
               </TabsList>
             </div>
-            <TabsContent value={page} key={page}>
-              {page === 'role' && <RolePage bot={bot} />}
-              {page === 'resources' && <ResourcesPage bot={bot} home={home} targets={targets} />}
-              {page === 'collab' && <CollabPage bot={bot} />}
-              {page === 'entries' && <EntriesPage bot={bot} homeName={homeName} />}
-              {page === 'advanced' && <AdvancedPage bot={bot} home={home} homeName={homeName} />}
+            <TabsContent value={activeTab} key={activeTab}>
+              {activeTab === 'brain' && (
+                <BrainPage bot={bot} home={home} proposals={proposals} />
+              )}
+              {activeTab === 'access' && (
+                <AccessPage bot={bot} home={home} targets={targets} panel={resolvedPanel} />
+              )}
+              {activeTab === 'triggers' && <TriggersPage bot={bot} homeName={homeName} />}
+              {activeTab === 'system' && (
+                <SystemPage bot={bot} home={home} homeName={homeName} />
+              )}
             </TabsContent>
           </Tabs>
         </div>
@@ -184,9 +219,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   )
 }
 
-const CHAT_LEVELS: readonly BotGrantLevel[] = ['read', 'write', 'commands', 'full']
-
-/** Applies a change to the Bot, telling the user when it fails. */
+/** 立即提交单项修改到 Bot，失败时以 Toast 提示。 */
 function useSave(botId: string) {
   const update = useBotsStore((s) => s.update)
   return async (changes: BotChanges): Promise<boolean> => {
@@ -208,7 +241,7 @@ function useHomeName(botId: string): string {
   return local ?? (home === null ? t('thisComputer') : '')
 }
 
-/** The Routines that name a Bot. */
+/** 归属于当前 Bot 的定时任务列表。 */
 function useBotRoutines(botId: string | undefined) {
   const routinesById = useRoutinesStore((s) => s.byId)
   return useMemo(
@@ -217,7 +250,7 @@ function useBotRoutines(botId: string | undefined) {
   )
 }
 
-/** What Entries counts on its tab: outside channels, webhooks and Routines, not the owner's own. */
+/** 「入口与触发」标签角标统计：已接入外部渠道 + Webhook + 定时任务。 */
 function useEntryCount(bot: BotView | undefined): number {
   const channels = useBotChannels(bot?.id ?? '')
   const routines = useBotRoutines(bot?.id)
@@ -228,12 +261,12 @@ function useEntryCount(bot: BotView | undefined): number {
   return outside + (bot.webhooks?.length ?? 0) + routines.length
 }
 
-/** A page's one line under the tabs, in place of its own title. */
+/** 标签页下方一行概要引导文案。 */
 function Lede({ children }: { children: ReactNode }) {
   return <p className="ui-as-page-sub k-page-sub kbs-lede">{children}</p>
 }
 
-/** How much the Bot is doing now, as its header says it. */
+/** Bot 实时工作状态标。 */
 function BotState({ bot }: { bot: BotView }) {
   const { t } = useTranslation('bots')
   const running = useBotsStore(
@@ -257,14 +290,13 @@ function BotState({ bot }: { bot: BotView }) {
 }
 
 /**
- * The Bot's identity, as New Bot shows it, on every tab: the avatar, whose pencil opens the avatar
- * picker, the name large and the handle, each edited in place, the computer it lives on and how
- * much it is doing.
+ * 配置页顶部身份头：就地编辑头像、名称与 @代号，展示所在主机、实时状态及快捷暂停/恢复按钮。
  */
 function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   const { t, i18n } = useTranslation('bots')
   const save = useSave(bot.id)
   const botsById = useBotsStore((s) => s.byId)
+  const setPaused = useBotsStore((s) => s.setPaused)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const [name, setName] = useState(bot.name)
   const [handle, setHandle] = useState(bot.handle)
@@ -388,12 +420,24 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
             )}
           </div>
         </div>
+        <div className="kbs-ident__acts">
+          <SetButton
+            variant={bot.paused ? 'primary' : 'secondary'}
+            onClick={() =>
+              void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
+                toast(errorMessage(error), undefined, { tone: 'warning' }),
+              )
+            }
+          >
+            {bot.paused ? t('resume') : t('pause')}
+          </SetButton>
+        </div>
       </div>
     </div>
   )
 }
 
-// ---------- Role ----------
+// ---------- 1. 角色与大脑 (Brain) ----------
 
 const DELIVERY_HEADING = /交付|deliver/i
 
@@ -403,7 +447,7 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
-/** A heading of the role; the one about delivery is marked, since delivery follows it. */
+/** 识别 ROLE.md 中的交付规则标题，标记蓝色「交付规则」胶囊。 */
 function RoleHeading({
   as: Tag,
   slot,
@@ -445,9 +489,27 @@ const ROLE_COMPONENTS = {
   ),
 }
 
-function RolePage({ bot }: { bot: BotView }) {
+/**
+ * 角色与大脑页：
+ * 1. 前置默认对话引擎（Agent 与模型，彻底移除残留 chatLevel）；
+ * 2. ROLE.md 职责卡片（保留交付规则自动识别与就地编辑）；
+ * 3. Bot 记忆中心（待审外部提案就地审批 + 记忆列表直达 720px 文档化编辑器）。
+ */
+function BrainPage({
+  bot,
+  home,
+  proposals,
+}: {
+  bot: BotView
+  home: string | null
+  proposals: BotMemoryProposal[]
+}) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
+  const answer = useBotsStore((s) => s.answerMemoryProposal)
+  const memoryChanges = useMemoryChanges(home)
+
+  // ROLE.md 编辑态
   const currentRole = bot.roleMarkdown ?? ''
   const [editing, setEditing] = useState(false)
   const [role, setRole] = useState(currentRole)
@@ -460,10 +522,82 @@ function RolePage({ bot }: { bot: BotView }) {
     ...(bot.roleChangedAt ? [t('manage.roleChanged', { when: mediumAgo(bot.roleChangedAt) })] : []),
     t('manage.roleLines', { count: lines }),
   ].join(' · ')
+
+  // Bot 记忆列表
+  const scope = useMemo<MemoryScope>(() => ({ layer: 'bot', botId: bot.id }), [bot.id])
+  const [entries, setEntries] = useState<MemoryEntry[] | null>(null)
+  const [memQuery, setMemQuery] = useState('')
+  const [busyProposal, setBusyProposal] = useState<string | null>(null)
+
+  useEffect(() => {
+    let stale = false
+    host('memory.list', { scope })
+      .then((list) => {
+        if (!stale) setEntries(list)
+      })
+      .catch(() => {
+        if (!stale) setEntries([])
+      })
+    return () => {
+      stale = true
+    }
+  }, [scope, home, memoryChanges])
+
+  const sortedEntries = useMemo(
+    () => [...(entries ?? [])].sort((a, b) => b.updatedAt - a.updatedAt),
+    [entries],
+  )
+  const visibleEntries = useMemo(() => {
+    const q = memQuery.trim().toLowerCase()
+    if (!q) return sortedEntries
+    return sortedEntries.filter((entry) =>
+      [entry.title, entry.description, entry.body].some((text) => text.toLowerCase().includes(q)),
+    )
+  }, [sortedEntries, memQuery])
+
+  const reloadMemory = async () => {
+    const list = await host('memory.list', { scope }).catch(() => entries ?? [])
+    setEntries(list)
+    await useBotsStore
+      .getState()
+      .load(home)
+      .catch(() => {})
+  }
+
+  const decideProposal = async (proposal: BotMemoryProposal, decision: 'remember' | 'skip') => {
+    setBusyProposal(proposal.entryId)
+    try {
+      await answer(bot.id, proposal, decision)
+      if (decision === 'remember') await reloadMemory()
+    } catch (error) {
+      toast(memoryErrorText(error), undefined, { tone: 'warning' })
+    } finally {
+      setBusyProposal(null)
+    }
+  }
+
+  const memCount = entries?.length ?? bot.memoryCount
+
   return (
     <>
-      <Lede>{t('manage.roleSub', { name: bot.name })}</Lede>
+      <Lede>{t('manage.brainSub', { name: bot.name })}</Lede>
       <div className="k-groups">
+        {/* 1. 默认对话引擎（无残留 chatLevel） */}
+        <Section label={t('manage.brainEngine')} foot={t('manage.brainModeFoot')}>
+          <PlainRow name={t('manage.agentAndModel')} line={t('manage.chatAgentHint')}>
+            <AgentModelPicker
+              hostId={home}
+              owner={bot.name}
+              value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
+              onChange={(next) => void save(next)}
+              side="bottom"
+              align="end"
+              className="kbs-agent-field"
+            />
+          </PlainRow>
+        </Section>
+
+        {/* 2. ROLE.md 职责 */}
         <section aria-label="ROLE.md" className="k-group">
           <GroupLabel
             group={{
@@ -519,21 +653,190 @@ function RolePage({ bot }: { bot: BotView }) {
           )}
           <GroupNote>{t('manage.roleFoot')}</GroupNote>
         </section>
+
+        {/* 3. Bot 记忆中心（点击直接进入 720px 文档编辑器） */}
+        <section aria-label={t('manage.brainMemory')} className="k-group">
+          <GroupLabel
+            group={{
+              id: 'bot-memory',
+              label: t('manage.brainMemory'),
+              description: t('memory.countShared', { count: memCount }),
+              actions: (
+                <SetButton
+                  icon={<Icon icon={Add01Icon} size={14} />}
+                  onClick={() =>
+                    openBotMemoryDoc({ botId: bot.id, mode: 'create', from: 'settings' })
+                  }
+                >
+                  {t('memory.addOne')}
+                </SetButton>
+              ),
+            }}
+          />
+
+          {proposals.length > 0 && (
+            <RowGroup>
+              {proposals.map((proposal) => (
+                <div key={`${proposal.sessionId}:${proposal.entryId}`} className="k-row kbs-mprop">
+                  <div className="kbs-mprop__body">
+                    <div className="kbs-mprop__title">
+                      <span aria-hidden className="kbm-sec__dot" />
+                      <span>{proposal.title}</span>
+                    </div>
+                    {proposal.description && (
+                      <div className="kbs-mprop__desc">{proposal.description}</div>
+                    )}
+                    <div className="kbs-mprop__hint">{t('memory.proposalNote')}</div>
+                  </div>
+                  <div className="kbs-mprop__acts">
+                    <SetButton
+                      variant="primary"
+                      disabled={busyProposal === proposal.entryId}
+                      onClick={() => void decideProposal(proposal, 'remember')}
+                    >
+                      {t('memory.remember')}
+                    </SetButton>
+                    <SetButton
+                      variant="ghost"
+                      disabled={busyProposal === proposal.entryId}
+                      onClick={() => void decideProposal(proposal, 'skip')}
+                    >
+                      {t('memory.skip')}
+                    </SetButton>
+                  </div>
+                </div>
+              ))}
+            </RowGroup>
+          )}
+
+          <RowGroup>
+            {sortedEntries.length >= 4 && (
+              <div className="k-row kbs-msearch-row">
+                <label className="kbp-search kbs-msearch">
+                  <Icon icon={Search01Icon} size={13} />
+                  <input
+                    type="search"
+                    value={memQuery}
+                    onChange={(event) => setMemQuery(event.target.value)}
+                    placeholder={t('memory.searchPlaceholder', { name: bot.name })}
+                  />
+                  {memQuery && (
+                    <button
+                      type="button"
+                      className="kbm-search__clear"
+                      aria-label={t('memory.clearSearch')}
+                      onClick={() => setMemQuery('')}
+                    >
+                      <Icon icon={Cancel01Icon} size={12} />
+                    </button>
+                  )}
+                </label>
+              </div>
+            )}
+
+            {entries !== null && sortedEntries.length === 0 ? (
+              <div className="k-row">
+                <EmptyRow
+                  title={t('memory.emptyTitle')}
+                  hint={t('memory.empty')}
+                  action={
+                    <SetButton
+                      variant="primary"
+                      icon={<Icon icon={Add01Icon} size={14} />}
+                      onClick={() =>
+                        openBotMemoryDoc({ botId: bot.id, mode: 'create', from: 'settings' })
+                      }
+                    >
+                      {t('memory.addFirst')}
+                    </SetButton>
+                  }
+                />
+              </div>
+            ) : visibleEntries.length === 0 && memQuery.trim() ? (
+              <div className="k-row">
+                <EmptyRow
+                  title={t('memory.noMatchQuery', { query: memQuery.trim() })}
+                  action={
+                    <SetButton variant="ghost" onClick={() => setMemQuery('')}>
+                      {t('memory.clearSearch')}
+                    </SetButton>
+                  }
+                />
+              </div>
+            ) : (
+              visibleEntries.map((entry) => {
+                const byUser = entry.source.agentId === null && entry.source.sessionId === null
+                const writer =
+                  entry.source.agentId !== null
+                    ? agentName(entry.source.agentId, home)
+                    : t('memory.byYou')
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className="k-row kbs-mrow"
+                    onClick={() =>
+                      openBotMemoryDoc({
+                        botId: bot.id,
+                        mode: 'edit',
+                        entryId: entry.id,
+                        from: 'settings',
+                      })
+                    }
+                  >
+                    <span className="kbs-mrow__ico" aria-hidden>
+                      <Icon icon={Idea01Icon} size={15} />
+                    </span>
+                    <div className="kbs-mrow__main">
+                      <div className="kbs-mrow__title">{entry.title}</div>
+                      {entry.description && (
+                        <div className="kbs-mrow__desc">{entry.description}</div>
+                      )}
+                      <div className="kbs-mrow__meta">
+                        <Icon icon={byUser ? UserIcon : BubbleChatIcon} size={12} />
+                        <span>{writer}</span>
+                        <span aria-hidden>·</span>
+                        <span>{mediumAgo(entry.updatedAt)}</span>
+                      </div>
+                    </div>
+                    <span className="kbs-mrow__chev" aria-hidden>
+                      <Icon icon={ArrowRight01Icon} size={14} />
+                    </span>
+                  </button>
+                )
+              })
+            )}
+          </RowGroup>
+
+          <div className="kbs-mem-foot">
+            <span className="ui-sg-hint">{t('manage.brainMemoryLayers')}</span>
+            <button
+              type="button"
+              className="kbs-mem-foot__link"
+              onClick={() => openSettings('memory')}
+            >
+              <span>{t('memory.manageAll')}</span>
+              <Icon icon={ArrowUpRight01Icon} size={12} />
+            </button>
+          </div>
+        </section>
       </div>
     </>
   )
 }
 
-// ---------- Resources ----------
+// ---------- 2. 授权与边界 (Access) ----------
 
-function ResourcesPage({
+function AccessPage({
   bot,
   home,
   targets,
+  panel,
 }: {
   bot: BotView
   home: string | null
   targets: BotHostTarget[]
+  panel: string
 }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
@@ -581,31 +884,20 @@ function ResourcesPage({
       onAdd={(added) => setGrants(mergeGrants(grants, added))}
     />
   )
+
   return (
     <>
       <Lede>{t('manage.resourcesSub', { name: bot.name })}</Lede>
+      <div className="kbs-callout">
+        <span className="kbs-callout__ico" aria-hidden>
+          <Icon icon={Shield01Icon} size={15} />
+        </span>
+        <div className="kbs-callout__body">
+          <div className="kbs-callout__title">{t('manage.twoLayerTitle')}</div>
+          <p className="kbs-callout__desc">{t('manage.twoLayerDesc')}</p>
+        </div>
+      </div>
       <div className="k-groups">
-        <Section label={t('manage.space')} description={t('manage.spaceNote')}>
-          <PlainRow
-            lead={<Icon icon={FolderOpenIcon} size={16} />}
-            name={t('manage.spaceName', { name: bot.name })}
-            line={[t('manage.spaceHolds'), ...(bytes === null ? [] : [storageBytes(bytes)])].join(
-              ' · ',
-            )}
-          >
-            {home === null && !isWeb && (
-              <SetButton
-                onClick={() =>
-                  void revealWorkspace(bot.id).catch((error: unknown) =>
-                    toast(errorMessage(error), undefined, { tone: 'warning' }),
-                  )
-                }
-              >
-                {t('manage.showIn', { name: fileManagerName() })}
-              </SetButton>
-            )}
-          </PlainRow>
-        </Section>
         <Section label={t('manage.projectsAndComputers')} count={places.length || undefined}>
           <GrantsCard>
             {places.length === 0 && (
@@ -635,14 +927,46 @@ function ResourcesPage({
             {add(['ssh', 'projects'], t('grants.addSsh'))}
           </GrantsCard>
         </Section>
+        <Section label={t('manage.space')} description={t('manage.spaceNote')}>
+          <PlainRow
+            lead={<Icon icon={FolderOpenIcon} size={16} />}
+            name={t('manage.spaceName', { name: bot.name })}
+            line={[t('manage.spaceHolds'), ...(bytes === null ? [] : [storageBytes(bytes)])].join(
+              ' · ',
+            )}
+          >
+            <div className="kbs-space-acts">
+              <SetButton
+                onClick={() => {
+                  closeBotManage()
+                  openSingleTab(panel, 'botWorkspace')
+                }}
+              >
+                {t('manage.openSpaceInSide')}
+              </SetButton>
+              {home === null && !isWeb && (
+                <SetButton
+                  variant="ghost"
+                  onClick={() =>
+                    void revealWorkspace(bot.id).catch((error: unknown) =>
+                      toast(errorMessage(error), undefined, { tone: 'warning' }),
+                    )
+                  }
+                >
+                  {t('manage.showIn', { name: fileManagerName() })}
+                </SetButton>
+              )}
+            </div>
+          </PlainRow>
+        </Section>
       </div>
     </>
   )
 }
 
-// ---------- Collaboration ----------
+// ---------- 3. 入口与触发 (Triggers — 含同页联动的私密与 Bot 协作) ----------
 
-/** One pair of Bots that handed each other work, newest job first. */
+/** 一对彼此交活过的 Bot 记录，按最近一次排前。 */
 interface HandoffPair {
   key: string
   fromBotId: string
@@ -651,7 +975,7 @@ interface HandoffPair {
   last: BotHandoffView
 }
 
-/** The Bots that handed `bot` work, or that it handed work to, as pairs, the latest first. */
+/** 归并当前 Bot 与其他 Bot 的协作对。 */
 function handoffPairs(bot: BotView): HandoffPair[] {
   const pairs = new Map<string, HandoffPair>()
   for (const handoff of bot.handoffs ?? []) {
@@ -669,18 +993,32 @@ function handoffPairs(bot: BotView): HandoffPair[] {
   return [...pairs.values()].sort((a, b) => b.last.createdAt - a.last.createdAt)
 }
 
-/**
- * Who else works with the Bot: whether other Bots may hand it work, whether it is private and
- * which Bots are its exceptions, and the Bots it recently worked with.
- */
-function CollabPage({ bot }: { bot: BotView }) {
+type EntryView =
+  | { kind: 'list' }
+  | { kind: 'channel'; key: string }
+  | { kind: 'hook'; id: string }
+  | { kind: 'new-hook' }
+
+function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const botsById = useBotsStore((s) => s.byId)
   const home = useBotsStore((s) => s.homes[bot.id] ?? null)
   const homes = useBotsStore((s) => s.homes)
+  const routines = useBotRoutines(bot.id)
+  const channels = useBotChannels(bot.id)
+  const [view, setView] = useState<EntryView>({ kind: 'list' })
+  const [made, setMade] = useState<MadeSecret | null>(null)
+  const back = useCallback(() => setView({ kind: 'list' }), [])
+  const openChannel = useCallback((key: string) => setView({ kind: 'channel', key }), [])
+  const outside = channels.filter(
+    (channel) => usesChannel(bot, channel) && !isPrivateEntry(bot, channel),
+  ).length
+  const hooks = bot.webhooks ?? []
+
+  // 私密与 Bot 协作状态（同页实时联动上方外部渠道与 Webhook）
   const collab = normalizeBotCollab(bot.collab)
-  // Only Bots on the same computer can hand it work.
+  const isPrivate = collab.private
   const others = Object.values(botsById)
     .filter((other) => other.id !== bot.id && (homes[other.id] ?? null) === home)
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -695,162 +1033,6 @@ function CollabPage({ bot }: { bot: BotView }) {
     .slice(0, 2)
     .map((other) => other.name)
     .join(t('manage.listSep'))
-
-  return (
-    <div className="k-groups" data-bot-collab="">
-      {!collab.private && (
-        <Section label={t('collab.fromOthers', { name: bot.name })} foot={t('collab.outsideFoot')}>
-          <PlainRow
-            name={t('collab.accept')}
-            line={
-              sample
-                ? t('collab.acceptHint', { name: bot.name, bots: sample })
-                : t('collab.acceptHintAny', { name: bot.name })
-            }
-          >
-            <SettingSwitch
-              label={t('collab.accept')}
-              checked={collab.acceptHandoffs}
-              onChange={(on) => void save({ collab: { acceptHandoffs: on } })}
-            />
-          </PlainRow>
-        </Section>
-      )}
-      <Section
-        label={t('collab.private')}
-        foot={collab.private ? t('collab.privateFoot', { name: bot.name }) : undefined}
-      >
-        <PlainRow
-          name={t('collab.privateSwitch')}
-          line={t('collab.privateHint', { name: bot.name })}
-        >
-          <SettingSwitch
-            label={t('collab.privateSwitch')}
-            checked={collab.private}
-            onChange={(on) => void save({ collab: { private: on } })}
-          />
-        </PlainRow>
-        {collab.private && (
-          <PlainRow
-            name={t('collab.exceptions')}
-            line={t('collab.exceptionsHint', { name: bot.name })}
-          >
-            <span className="kbm-chips">
-              {exceptions.map((other) => (
-                <span key={other.id} className="kbm-chip">
-                  <BotAvatar avatar={other.avatar} name={other.name} botId={other.id} size={16} />
-                  {other.name}
-                  <button
-                    type="button"
-                    className="kbm-chip__x"
-                    aria-label={t('collab.removeException', { name: other.name })}
-                    onClick={() =>
-                      void save({
-                        collab: {
-                          exceptions: collab.exceptions.filter((id) => id !== other.id),
-                        },
-                      })
-                    }
-                  >
-                    <Icon icon={Cancel01Icon} size={11} />
-                  </button>
-                </span>
-              ))}
-              <Dropdown
-                align="end"
-                title={t('collab.addException')}
-                items={
-                  addable.length > 0
-                    ? addable.map((other) => ({
-                        label: other.name,
-                        description: `@${other.handle}`,
-                        logo: (
-                          <BotAvatar
-                            avatar={other.avatar}
-                            name={other.name}
-                            botId={other.id}
-                            size={16}
-                          />
-                        ),
-                        onSelect: () =>
-                          void save({ collab: { exceptions: [...collab.exceptions, other.id] } }),
-                      }))
-                    : [{ label: t('collab.noOtherBots'), disabled: true }]
-                }
-                trigger={({ open, toggle }) => (
-                  <SetButton
-                    variant="ghost"
-                    icon={<Icon icon={Add01Icon} size={14} />}
-                    aria-label={t('collab.addException')}
-                    title={t('collab.addException')}
-                    aria-haspopup="menu"
-                    aria-expanded={open}
-                    onClick={toggle}
-                  />
-                )}
-              />
-            </span>
-          </PlainRow>
-        )}
-      </Section>
-      <Section label={t('collab.recent')}>
-        {pairs.length === 0 ? (
-          <div className="k-row">
-            <EmptyRow title={t('collab.noRecent')} hint={t('collab.noRecentHint')} />
-          </div>
-        ) : (
-          pairs.map((pair) => {
-            const other = pair.fromBotId === bot.id ? pair.toBotId : pair.fromBotId
-            const known = botsById[other]
-            return (
-              <PlainRow
-                key={pair.key}
-                lead={
-                  <BotAvatar
-                    avatar={known?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
-                    name={nameOf(other)}
-                    botId={other}
-                    size={20}
-                  />
-                }
-                name={t('collab.pair', { from: nameOf(pair.fromBotId), to: nameOf(pair.toBotId) })}
-                line={[
-                  t('collab.pairCount', { count: pair.count }),
-                  t('collab.pairLast', {
-                    when: mediumAgo(pair.last.createdAt),
-                    title: pair.last.title,
-                  }),
-                  t(`collab.outcome.${pair.last.status}`),
-                ].join(' · ')}
-              />
-            )
-          })
-        )}
-      </Section>
-    </div>
-  )
-}
-
-// ---------- Entries ----------
-
-type EntryView =
-  | { kind: 'list' }
-  | { kind: 'channel'; key: string }
-  | { kind: 'hook'; id: string }
-  | { kind: 'new-hook' }
-
-function EntriesPage({ bot, homeName }: { bot: BotView; homeName: string }) {
-  const { t } = useTranslation('bots')
-  const routines = useBotRoutines(bot.id)
-  const channels = useBotChannels(bot.id)
-  const [view, setView] = useState<EntryView>({ kind: 'list' })
-  const [made, setMade] = useState<MadeSecret | null>(null)
-  const back = useCallback(() => setView({ kind: 'list' }), [])
-  const openChannel = useCallback((key: string) => setView({ kind: 'channel', key }), [])
-  const outside = channels.filter(
-    (channel) => usesChannel(bot, channel) && !isPrivateEntry(bot, channel),
-  ).length
-  const hooks = bot.webhooks ?? []
 
   const secret = <WebhookSecretDialog made={made} onClose={() => setMade(null)} />
   if (view.kind === 'channel') {
@@ -883,10 +1065,25 @@ function EntriesPage({ bot, homeName }: { bot: BotView; homeName: string }) {
       />
     )
   }
+
   return (
     <>
-      <Lede>{t('manage.entriesSub')}</Lede>
-      <div className="k-groups">
+      <Lede>{t('manage.triggersSub')}</Lede>
+      {isPrivate && (
+        <div className="kbs-callout kbs-callout--lock">
+          <span className="kbs-callout__ico" aria-hidden>
+            <Icon icon={SquareLock01Icon} size={15} />
+          </span>
+          <div className="kbs-callout__body">
+            <div className="kbs-callout__title">{t('manage.privateActiveTitle')}</div>
+            <p className="kbs-callout__desc">
+              {t('manage.privateActiveDesc', { name: bot.name })}
+            </p>
+          </div>
+        </div>
+      )}
+      <div className="k-groups" data-bot-collab="">
+        {/* 1. 你的直达入口 */}
         <Section label={t('manage.you')}>
           <PlainRow
             lead={<Icon icon={BubbleChatIcon} size={16} />}
@@ -897,8 +1094,18 @@ function EntriesPage({ bot, homeName }: { bot: BotView; homeName: string }) {
           </PlainRow>
           <ChannelEntryRows bot={bot} homeName={homeName} part="private" onOpen={openChannel} />
         </Section>
-        <section aria-label={t('manage.channels')} className="k-group">
-          <SectionHead label={t('manage.channels')} count={outside} />
+
+        {/* 2. 外部渠道与群聊（私密模式下同页实时灰显） */}
+        <section
+          aria-label={t('manage.channels')}
+          className="k-group kbs-dimmable"
+          data-dimmed={isPrivate ? '' : undefined}
+        >
+          <SectionHead
+            label={t('manage.channels')}
+            count={outside}
+            badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
+          />
           {channels.length === 0 ? (
             <RowGroup>
               <div className="k-row">
@@ -923,14 +1130,26 @@ function EntriesPage({ bot, homeName }: { bot: BotView; homeName: string }) {
           )}
           <p className="ui-sg-hint">{t('manage.channelsNote')}</p>
         </section>
-        <section aria-label={t('manage.webhooks')} className="k-group">
-          <SectionHead label={t('manage.webhooks')} count={hooks.length} />
+
+        {/* 3. Webhooks（私密模式下同页实时灰显） */}
+        <section
+          aria-label={t('manage.webhooks')}
+          className="k-group kbs-dimmable"
+          data-dimmed={isPrivate ? '' : undefined}
+        >
+          <SectionHead
+            label={t('manage.webhooks')}
+            count={hooks.length}
+            badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
+          />
           <WebhookRows
             bot={bot}
             onOpen={(id) => setView({ kind: 'hook', id })}
             onNew={() => setView({ kind: 'new-hook' })}
           />
         </section>
+
+        {/* 4. 定时任务 Routines */}
         <Section label={t('manage.routines')} count={routines.length || undefined}>
           {routines.map((routine) => (
             <PlainRow
@@ -967,25 +1186,175 @@ function EntriesPage({ bot, homeName }: { bot: BotView; homeName: string }) {
             </button>
           </div>
         </Section>
+
+        {/* 5. 私密模式与 Bot 间协作（原独立 Collab Tab 合并至此，同页实时联动） */}
+        <Section
+          label={t('manage.privateAndCollab')}
+          foot={
+            isPrivate ? t('collab.privateFoot', { name: bot.name }) : t('collab.outsideFoot')
+          }
+        >
+          <PlainRow
+            name={t('collab.privateSwitch')}
+            line={t('collab.privateHint', { name: bot.name })}
+          >
+            <SettingSwitch
+              label={t('collab.privateSwitch')}
+              checked={isPrivate}
+              onChange={(on) => void save({ collab: { private: on } })}
+            />
+          </PlainRow>
+          {isPrivate ? (
+            <PlainRow
+              name={t('collab.exceptions')}
+              line={t('collab.exceptionsHint', { name: bot.name })}
+            >
+              <span className="kbm-chips">
+                {exceptions.map((other) => (
+                  <span key={other.id} className="kbm-chip">
+                    <BotAvatar
+                      avatar={other.avatar}
+                      name={other.name}
+                      botId={other.id}
+                      size={16}
+                    />
+                    {other.name}
+                    <button
+                      type="button"
+                      className="kbm-chip__x"
+                      aria-label={t('collab.removeException', { name: other.name })}
+                      onClick={() =>
+                        void save({
+                          collab: {
+                            exceptions: collab.exceptions.filter((id) => id !== other.id),
+                          },
+                        })
+                      }
+                    >
+                      <Icon icon={Cancel01Icon} size={11} />
+                    </button>
+                  </span>
+                ))}
+                <Dropdown
+                  align="end"
+                  title={t('collab.addException')}
+                  items={
+                    addable.length > 0
+                      ? addable.map((other) => ({
+                          label: other.name,
+                          description: `@${other.handle}`,
+                          logo: (
+                            <BotAvatar
+                              avatar={other.avatar}
+                              name={other.name}
+                              botId={other.id}
+                              size={16}
+                            />
+                          ),
+                          onSelect: () =>
+                            void save({
+                              collab: { exceptions: [...collab.exceptions, other.id] },
+                            }),
+                        }))
+                      : [{ label: t('collab.noOtherBots'), disabled: true }]
+                  }
+                  trigger={({ open, toggle }) => (
+                    <SetButton
+                      variant="ghost"
+                      icon={<Icon icon={Add01Icon} size={14} />}
+                      aria-label={t('collab.addException')}
+                      title={t('collab.addException')}
+                      aria-haspopup="menu"
+                      aria-expanded={open}
+                      onClick={toggle}
+                    />
+                  )}
+                />
+              </span>
+            </PlainRow>
+          ) : (
+            <PlainRow
+              name={t('collab.accept')}
+              line={
+                sample
+                  ? t('collab.acceptHint', { name: bot.name, bots: sample })
+                  : t('collab.acceptHintAny', { name: bot.name })
+              }
+            >
+              <SettingSwitch
+                label={t('collab.accept')}
+                checked={collab.acceptHandoffs}
+                onChange={(on) => void save({ collab: { acceptHandoffs: on } })}
+              />
+            </PlainRow>
+          )}
+        </Section>
+
+        <Section label={t('collab.recent')}>
+          {pairs.length === 0 ? (
+            <div className="k-row">
+              <EmptyRow title={t('collab.noRecent')} hint={t('collab.noRecentHint')} />
+            </div>
+          ) : (
+            pairs.map((pair) => {
+              const other = pair.fromBotId === bot.id ? pair.toBotId : pair.fromBotId
+              const known = botsById[other]
+              return (
+                <PlainRow
+                  key={pair.key}
+                  lead={
+                    <BotAvatar
+                      avatar={known?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
+                      name={nameOf(other)}
+                      botId={other}
+                      size={20}
+                    />
+                  }
+                  name={t('collab.pair', {
+                    from: nameOf(pair.fromBotId),
+                    to: nameOf(pair.toBotId),
+                  })}
+                  line={[
+                    t('collab.pairCount', { count: pair.count }),
+                    t('collab.pairLast', {
+                      when: mediumAgo(pair.last.createdAt),
+                      title: pair.last.title,
+                    }),
+                    t(`collab.outcome.${pair.last.status}`),
+                  ].join(' · ')}
+                />
+              )
+            })
+          )}
+        </Section>
       </div>
       {secret}
     </>
   )
 }
 
-/** A group's head when its card is drawn by another component. */
-function SectionHead({ label, count }: { label: string; count: number }) {
+/** 自定义分组标题头（用于卡片由外部组件渲染的分组）。 */
+function SectionHead({
+  label,
+  count,
+  badge,
+}: {
+  label: string
+  count: number
+  badge?: string
+}) {
   return (
     <header className="ui-sg-head">
       <h2>
         {label}
         {count > 0 && <span className="k-num">· {count}</span>}
+        {badge && <span className="kbs-head-badge">{badge}</span>}
       </h2>
     </header>
   )
 }
 
-// ---------- Advanced ----------
+// ---------- 4. 运行与系统 (System) ----------
 
 const CONCURRENT_CHOICES = [1, 2, 3, 4, 5, 6, 8, 10]
 const DAILY_CHOICES = [10, 20, 50, 100, 200, 500]
@@ -996,7 +1365,7 @@ function withCurrent(choices: readonly number[], current: number): string[] {
   return all.map(String)
 }
 
-function AdvancedPage({
+function SystemPage({
   bot,
   home,
   homeName,
@@ -1056,29 +1425,8 @@ function AdvancedPage({
 
   return (
     <>
+      <Lede>{t('manage.systemSub')}</Lede>
       <div className="k-groups">
-        <Section label={t('manage.chatsGroup')}>
-          <PlainRow name={t('manage.agentAndModel')} line={t('manage.chatAgentHint')}>
-            <AgentModelPicker
-              hostId={home}
-              owner={bot.name}
-              value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
-              onChange={(next) => void save(next)}
-              side="bottom"
-              align="end"
-              className="kbs-agent-field"
-            />
-          </PlainRow>
-          <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
-            <LevelMenu
-              label={t('manage.chatLevel')}
-              value={bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL}
-              levels={CHAT_LEVELS}
-              words={(level) => t(`grants.levels.${level}`)}
-              onChange={(chatLevel) => void save({ chatLevel })}
-            />
-          </PlainRow>
-        </Section>
         <Section label={t('manage.home')}>
           <PlainRow lead={<Icon icon={LaptopIcon} size={16} />} name={homeName} line={homeLine}>
             <Dropdown

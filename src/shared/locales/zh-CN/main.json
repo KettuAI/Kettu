@@ -60,6 +60,7 @@
     "exportUsage": "导出用量",
     "exportBot": "导出 Bot",
     "chooseAgentFolder": "选择智能体的配置目录",
+    "chooseMcpbFile": "选择本地 MCP 包（.mcpb）",
     "chooseTokenFile": "选择 Antigravity 令牌文件",
     "chooseEditor": "选择编辑器",
     "chooseSshKey": "选择 SSH 密钥文件"

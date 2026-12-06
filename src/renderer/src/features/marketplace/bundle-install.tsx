@@ -466,3 +466,55 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
     </span>
   )
 }
+
+/** 从本机 `.mcpb` 文件安装 MCP 服务器时的确认与参数填写弹窗，复用与社区包相同的安全校验与安装闭环。 */
+export function LocalBundleInstallDialog({
+  plan,
+  onClose,
+  onInstalled,
+}: {
+  plan: BundlePlan | null
+  onClose: () => void
+  onInstalled?: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const finish = async (
+    staged: BundlePlan,
+    agents: AgentChoice,
+    values: Record<string, string>,
+  ) => {
+    const done = await commit(scope, staged, values)
+    if (done) {
+      await installServer(scope, done.server, agents, done.env)
+      onInstalled?.()
+    }
+  }
+  return (
+    <McpConfirmation
+      open={plan !== null}
+      onOpenChange={(open) => {
+        if (open) return
+        cancel(scope, plan)
+        onClose()
+      }}
+      title={plan ? t('install.title', { name: plan.name }) : ''}
+    >
+      {plan && (
+        <div className="kettu-sd__body">
+          {plan.blocked ? (
+            <Blocked plan={plan} />
+          ) : (
+            <BundleForm
+              plan={plan}
+              onDone={(agents, values) => {
+                onClose()
+                void finish(plan, agents, values)
+              }}
+            />
+          )}
+        </div>
+      )}
+    </McpConfirmation>
+  )
+}

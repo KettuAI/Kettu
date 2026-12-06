@@ -125,7 +125,8 @@
   "asking": {
     "title": "{{step}} 的 {{agent}} 在问你",
     "body": "它的会话在等一个授权或回答。",
-    "open": "打开会话"
+    "open": "打开会话",
+    "clearAndResume": "清除失效提问并续跑"
   },
   "blocked": {
     "title": "{{step}} 开不了工",
@@ -146,7 +147,8 @@
     "picking": "它在等前一步选人。",
     "hostOffline": "主机“{{host}}”当前离线，重新连上后自动开始。",
     "hostUnknown": "主机“{{host}}”未与这台电脑配对，请先配对或固定到其他主机。",
-    "pin": "固定别的智能体…"
+    "pin": "切换智能体 / 自定义模型…",
+    "runLocal": "转到本机续跑"
   },
   "stuckTitle": "{{step}} 卡住了",
   "stuck": {
@@ -156,7 +158,10 @@
     "picks_refused": "连续三次选人都不成立。",
     "session_gone": "它的会话被删除了。",
     "start_failed": "它的会话启动失败。",
-    "merge_failed": "汇合时合并分支失败。"
+    "merge_failed": "汇合时合并分支失败。",
+    "extendLimit": "允许再退回 1 轮",
+    "reopenRound": "重开此轮次",
+    "switchModel": "切换模型…"
   },
   "merge": {
     "title": "结束时需求的分支没能合并",
@@ -175,7 +180,9 @@
     "onlySteps": "这个智能体不能执行工作流步骤。",
     "notYet": "已固定，但 {{agent}} 现在还接不了这一步。",
     "host": "主机",
-    "thisComputer": "这台电脑"
+    "thisComputer": "这台电脑",
+    "customModelPlaceholder": "或手填自定义模型 ID（如 xingchiapi/gpt-6.1-sol）…",
+    "saveCustom": "保存到常用自定义模型"
   },
   "flow": {
     "auto": "Auto",
@@ -263,9 +270,20 @@
     "namePlaceholder": "输入工作流名称",
     "descPlaceholder": "输入工作流简介（何时使用、做什么）…",
     "valid": "校验通过",
+    "validLossless": "校验通过 · 无损 YAML",
     "errorCount": "{{count}} 处错误",
     "modeVisual": "画布",
+    "modeSplit": "分屏",
     "modeYaml": "YAML",
+    "undo": "撤销",
+    "redo": "重做",
+    "openInspector": "步骤属性",
+    "closeInspector": "关闭属性面板",
+    "connectedForward": "已连接到后续步骤",
+    "connectedParallel": "已追加并行分支",
+    "connectedBack": "已新增退回分支",
+    "connectedEnd": "已连接到结束节点",
+    "saveAsCopy": "另存为副本",
     "saveApprove": "保存并批准",
     "savedApproved": "已保存并批准",
     "saving": "保存中…",
@@ -273,9 +291,33 @@
     "globalLimit": "全局退回上限",
     "addStep": "普通步骤",
     "addHuman": "人工决策",
+    "addParallel": "并行分叉",
+    "addParallelHint": "从当前选中步骤分出并行分支并自动在下游汇合",
+    "dagStaleYaml": "YAML 语法有误，暂显示最近一次有效流程图：{{error}}",
+    "emptyDag": "请添加步骤或在 YAML 中编写有效步骤以预览 DAG 流程图。",
     "copyYaml": "复制 YAML",
     "copiedYaml": "已复制 YAML 源码",
-    "yamlSyncHint": "format: 1 标准 YAML · 与画布实时双向同步",
+    "yamlSyncHint": "format: 1 标准 YAML · AST 无损双向同步",
+    "preservedLocales": "已无损保留 {{count}} 套多语言",
+    "preservedComments": "已保留注释",
+    "outcomesTitle": "出口分支与 DAG 路由（outcomes）",
+    "addOutcome": "新增分支",
+    "removeOutcome": "删除分支",
+    "outcomeNamePlaceholder": "分支名称（如 Done）",
+    "outcomeToSteps": "流转到步骤",
+    "outcomeEndDone": "结束 · 完成",
+    "outcomeEndDropped": "结束 · 放弃",
+    "parallelTargetHint": "同时并行执行 {{count}} 个分支并在下游汇合",
+    "inheritGlobalLimit": "跟随全局（{{count}} 次）",
+    "toolsRoleTitle": "工具与角色声明（tools / role）",
+    "roleLabel": "角色引用（role）",
+    "rolePlaceholder": "可选角色名，如 reviewer",
+    "mcpToolsLabel": "MCP 服务器（tools.mcp）",
+    "mcpPlaceholder": "服务器名或 kettu:… 标识",
+    "skillsToolsLabel": "技能（tools.skills）",
+    "skillsPlaceholder": "技能名或目录标识",
+    "addTag": "添加",
+    "communityEditNote": "该工作流来自市场：保存会修改本地版本（后续升级将提示对比重新批准），也可点「另存为副本」独立定制。",
     "aiBarLabel": "AI 改写：",
     "aiPresetReview": "开启人工审阅卡点",
     "aiPresetCross": "追加换人代码审查步",

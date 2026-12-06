@@ -137,6 +137,9 @@
       "artifact": "产物",
       "plugins": "插件",
       "artifacts": "产物",
+      "botTasks": "任务",
+      "botMemory": "记忆",
+      "botWorkspace": "工作区",
       "open": "已打开",
       "live": "正在用",
       "off": {

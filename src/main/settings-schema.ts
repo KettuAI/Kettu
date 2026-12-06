@@ -97,7 +97,12 @@ import {
 } from '@shared/remote/relay-regions'
 import { isStartedLimit, STARTED_LIMIT_MAX, STARTED_LIMIT_MIN } from '@shared/started-sessions'
 import { THEME_ID } from '@shared/themes'
-import { canRunWorkflowSteps, WORKING_STEP_LIMITS } from '@shared/workflow'
+import {
+  canRunWorkflowSteps,
+  CUSTOM_MODEL_TIERS,
+  DEFAULT_WORKFLOW_STEP_AGENT,
+  WORKING_STEP_LIMITS,
+} from '@shared/workflow'
 import { isAbsolutePath } from '../agent-host/paths'
 import {
   AUTO_AGENT_HARNESSES,
@@ -192,27 +197,79 @@ const isThinkingTranslationModel: Check = (value, path) => {
     : problem
 }
 
-/** Auto, follow the originating session, or a pinned step-capable agent and model. */
+/** Auto, follow the originating session, or a pinned step-capable agent, model and optional effort. */
 const isWorkflowDefaultStepAgent: Check = (value, path) => {
   const problem = `"${path}" must be {"mode":"auto"}, {"mode":"session"} or a pinned step-capable agent and model`
   if (!isRecord(value)) return problem
   const keys = Object.keys(value)
   if (value.mode === 'auto' || value.mode === 'session') return keys.length === 1 ? null : problem
+  const allowedKeys = new Set(['mode', 'agentId', 'model', 'effort'])
   if (
     value.mode !== 'pinned' ||
-    keys.length !== 3 ||
+    keys.length < 3 ||
+    keys.length > 4 ||
+    keys.some((k) => !allowedKeys.has(k)) ||
     !isAgentId(value.agentId) ||
     !canRunWorkflowSteps(value.agentId)
   ) {
     return problem
   }
-  const { model } = value
-  return typeof model === 'string' &&
-    model.trim() !== '' &&
-    model.length <= LIGHT_MODEL_CHARS &&
-    !model.includes('\0')
-    ? null
-    : problem
+  const { model, effort } = value
+  if (
+    typeof model !== 'string' ||
+    model.trim() === '' ||
+    model.length > LIGHT_MODEL_CHARS ||
+    model.includes('\0')
+  ) {
+    return problem
+  }
+  if (
+    effort !== undefined &&
+    effort !== null &&
+    (typeof effort !== 'string' ||
+      effort.trim() === '' ||
+      effort.length > 64 ||
+      effort.includes('\0'))
+  ) {
+    return problem
+  }
+  return null
+}
+
+/** 校验各 Agent 持久化的自定义/中转模型 ID 列表。 */
+const isWorkflowCustomModels: Check = (value, path) => {
+  if (!isRecord(value)) return `"${path}" must be an object of custom model lists`
+  for (const [agentId, list] of Object.entries(value)) {
+    if (!isAgentId(agentId)) return `"${path}.${agentId}" is not a valid agent id`
+    if (!Array.isArray(list) || list.length > 100) {
+      return `"${path}.${agentId}" must be a list of at most 100 model ids`
+    }
+    for (const item of list) {
+      if (
+        typeof item !== 'string' ||
+        item.trim() === '' ||
+        item.length > LIGHT_MODEL_CHARS ||
+        item.includes('\0')
+      ) {
+        return `"${path}.${agentId}" contains an invalid model id`
+      }
+    }
+  }
+  return null
+}
+
+/** 校验自定义模型的能力档位映射（fast / balanced / strong）。 */
+const isWorkflowCustomModelTiers: Check = (value, path) => {
+  if (!isRecord(value)) return `"${path}" must be an object of model tiers`
+  for (const [key, tier] of Object.entries(value)) {
+    if (key.trim() === '' || key.length > 260 || key.includes('\0')) {
+      return `"${path}" contains an invalid model key`
+    }
+    if (typeof tier !== 'string' || !(CUSTOM_MODEL_TIERS as readonly string[]).includes(tier)) {
+      return `"${path}.${key}" must be one of ${CUSTOM_MODEL_TIERS.join(', ')}`
+    }
+  }
+  return null
 }
 
 const isHostName: Check = (value, path) =>
@@ -445,8 +502,11 @@ const SECTION_FIELDS = {
     limit: oneOf(...IDLE_LIMITS),
   },
   workflow: {
+    enabled: isBoolean,
     maxWorkingSteps: oneOf(...WORKING_STEP_LIMITS),
     defaultStepAgent: isWorkflowDefaultStepAgent,
+    customModels: isWorkflowCustomModels,
+    customModelTiers: isWorkflowCustomModelTiers,
   },
   startedSessions: {
     working: isStartedLimitValue,
@@ -1185,6 +1245,26 @@ function checkMarketEdit<T extends { id: string; name: string }>(
   return checked
 }
 
+function checkDisabledBuiltinSkills(value: unknown, path: string): string[] | string {
+  if (!Array.isArray(value)) return `"${path}" must be an array`
+  if (value.length > MAX_MARKET_SKILLS) {
+    return `"${path}" must hold at most ${MAX_MARKET_SKILLS} entries`
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i]
+    if (typeof item !== 'string' || !SKILL_NAME.test(item)) {
+      return `"${path}[${i}]" must be a valid skill name`
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
+}
+
 /**
  * `marketplace` in a patch: each list it holds replaces the stored one whole, then its edit
  * changes the list as it stands.
@@ -1194,7 +1274,12 @@ function checkMarketplace(
   path: string,
 ): NonNullable<SettingsPatch['marketplace']> | string {
   if (!isRecord(value)) return `"${path}" must be an object`
-  const extra = extraKey(value, ['mcp', 'skills', 'mcpEdit', 'skillsEdit'], path, true)
+  const extra = extraKey(
+    value,
+    ['mcp', 'skills', 'mcpEdit', 'skillsEdit', 'disabledBuiltinSkills'],
+    path,
+    true,
+  )
   if (extra) return extra
   const checked: NonNullable<SettingsPatch['marketplace']> = {}
   if (value.mcp !== undefined) {
@@ -1240,6 +1325,14 @@ function checkMarketplace(
     )
     if (typeof edit === 'string') return edit
     checked.skillsEdit = edit
+  }
+  if (value.disabledBuiltinSkills !== undefined) {
+    const disabled = checkDisabledBuiltinSkills(
+      value.disabledBuiltinSkills,
+      `${path}.disabledBuiltinSkills`,
+    )
+    if (typeof disabled === 'string') return disabled
+    checked.disabledBuiltinSkills = disabled
   }
   return checked
 }
@@ -1653,6 +1746,13 @@ export function mergeSettings(
       own,
     )
   }
+  if (patch.marketplace?.disabledBuiltinSkills !== undefined) {
+    if (patch.marketplace.disabledBuiltinSkills.length > 0) {
+      next.marketplace.disabledBuiltinSkills = [...patch.marketplace.disabledBuiltinSkills]
+    } else {
+      delete next.marketplace.disabledBuiltinSkills
+    }
+  }
   if (patch.disabledAgents) next.disabledAgents = [...patch.disabledAgents]
   if (patch.startModes) {
     for (const [id, mode] of Object.entries(patch.startModes) as [AgentId, string | null][]) {
@@ -1916,7 +2016,16 @@ export function withMovedAgent(
     next.workflow.defaultStepAgent.mode === 'pinned' &&
     next.workflow.defaultStepAgent.agentId === agentId
   ) {
-    next.workflow.defaultStepAgent = { mode: 'auto' }
+    next.workflow.defaultStepAgent = { ...DEFAULT_WORKFLOW_STEP_AGENT }
+  }
+  if (next.workflow.customModels && agentId in next.workflow.customModels) {
+    delete next.workflow.customModels[agentId]
+  }
+  if (next.workflow.customModelTiers) {
+    const prefix = `${agentId}:`
+    for (const key of Object.keys(next.workflow.customModelTiers)) {
+      if (key.startsWith(prefix)) delete next.workflow.customModelTiers[key]
+    }
   }
   return next
 }
@@ -2269,6 +2378,22 @@ function readMarketplace(raw: unknown, problems: string[]): SettingsFile['market
     problems.push('"marketplace" must be an object')
     return { mcp: [], skills: [] }
   }
+  let disabledBuiltinSkills: string[] | undefined
+  if (raw.disabledBuiltinSkills !== undefined) {
+    if (!Array.isArray(raw.disabledBuiltinSkills)) {
+      problems.push('"marketplace.disabledBuiltinSkills" must be an array')
+    } else {
+      const seen = new Set<string>()
+      const valid: string[] = []
+      for (const item of raw.disabledBuiltinSkills) {
+        if (typeof item === 'string' && SKILL_NAME.test(item) && !seen.has(item)) {
+          seen.add(item)
+          valid.push(item)
+        }
+      }
+      if (valid.length > 0) disabledBuiltinSkills = valid
+    }
+  }
   return {
     mcp: readMarketList(
       raw.mcp,
@@ -2286,6 +2411,7 @@ function readMarketplace(raw: unknown, problems: string[]): SettingsFile['market
       'skill',
       problems,
     ),
+    ...(disabledBuiltinSkills ? { disabledBuiltinSkills } : {}),
   }
 }
 

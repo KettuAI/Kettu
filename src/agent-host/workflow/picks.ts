@@ -9,6 +9,7 @@ import {
   WORKFLOW_STEP_HARNESSES,
   type BlockedReason,
   type CheckLine,
+  type CustomModelTier,
   type Pace,
   type PickCheck,
   type WorkflowStep,
@@ -29,6 +30,10 @@ export interface WorkflowModel {
   note: ModelNote | null
   /** The efforts it offers; null when it offers none or they are not known. */
   efforts: string[] | null
+  /** 是否为用户手填保存的自定义/中转模型。 */
+  custom?: boolean
+  /** 用户给自定义模型标注的能力档位，供 Auto 模式按复杂度挑选用。 */
+  tier?: CustomModelTier
 }
 
 /** An agent as the engine sees it when it checks or offers it. */
@@ -127,21 +132,28 @@ export function reachedLimit(limits: readonly PlanLimit[], now: number): PlanLim
   )
 }
 
+/** 判断某模型是否为未出现在官方静态目录中的自定义/中转透传模型。 */
+function isCustomPassthroughModel(agent: WorkflowAgent | undefined, model: string | null): boolean {
+  if (!model || model.trim() === '') return false
+  if (!agent || agent.models === null) return true
+  const found = agent.models.find((m) => m.value === model)
+  return !found || found.custom === true
+}
+
 export function effortsOf(agent: WorkflowAgent, model: string | null): string[] | null {
   if (agent.models === null || model === null) return agent.efforts
-  return agent.models.find((m) => m.value === model)?.efforts ?? agent.efforts
+  const entry = agent.models.find((m) => m.value === model)
+  if (!entry || entry.custom) return agent.efforts
+  return entry.efforts ?? agent.efforts
 }
 
 /**
- * Resolves a step pick against the task's inherited main/starting pick and target agent:
- * - Explicit step model overrides (`pick.model !== null`) are always preserved.
- * - Omitted models (`pick.model === null`) inherit `inherited.model` on the same agent (when not
- *   known to be missing from its model list) or on another agent that explicitly lists that model
- *   (avoiding cross-harness `default` collisions); otherwise they stay `null` so the target agent
- *   safely falls back to its own configured/default model.
- * - Omitted efforts (`pick.effort === null`) inherit `inherited.effort` when the step runs on the
- *   inherited model (on a compatible agent) and the target model offers that effort or a nearest
- *   lower level via `carriedEffort`. Never attaches an effort level the target model lacks.
+ * 解析步骤的最终选模型配置（相对发起会话继承值与目标 Agent）：
+ * - 步骤显式指定的模型（`pick.model !== null`，含自定义/中转模型 ID）始终原样保留；
+ * - 未指定模型（`pick.model === null`）时：同 Agent 直接继承 `inherited.model`（包含自定义/中转模型，
+ *   不再因不在静态目录里被丢弃）；跨 Agent 时仅当目标目录显式列出该模型（避免跨 harness 的 `default` 冲突）才继承；
+ * - 未指定思考深度（`pick.effort === null`）且沿用继承模型时：已知目录模型按 `carriedEffort` 兼容映射，
+ *   自定义透传模型或尚未读取目录时直接保留 `inherited.effort`。
  */
 export function resolveStepPick(
   pick: StepPick,
@@ -154,16 +166,11 @@ export function resolveStepPick(
 
   let model = pick.model
   let inheritedModelApplied = false
-  if (model === null && inherited.model !== null) {
+  if (model === null && inherited.model !== null && inherited.model.trim() !== '') {
     if (sameAgent) {
-      if (
-        !agent ||
-        agent.models === null ||
-        agent.models.some((m) => m.value === inherited.model)
-      ) {
-        model = inherited.model
-        inheritedModelApplied = true
-      }
+      // 同 Agent 无条件继承发起会话模型（含自定义/中转模型 ID）。
+      model = inherited.model
+      inheritedModelApplied = true
     } else if (
       agent?.models !== null &&
       agent?.models !== undefined &&
@@ -181,10 +188,14 @@ export function resolveStepPick(
     (sameAgent && inherited.model !== null && model === inherited.model) ||
     (sameAgent && inherited.model === null && model === null)
   if (effort === null && inherited.effort !== null && matchesInheritedModel) {
+    const passthrough = isCustomPassthroughModel(agent, model)
     const offeredEfforts = agent ? effortsOf(agent, model) : null
-    if (offeredEfforts !== null && offeredEfforts.length > 0) {
+    if (!passthrough && offeredEfforts !== null && offeredEfforts.length > 0) {
       effort = carriedEffort(offeredEfforts, inherited.effort)
-    } else if (sameAgent && (!agent || (agent.models === null && agent.efforts === null))) {
+    } else if (
+      sameAgent &&
+      (passthrough || !agent || (agent.models === null && agent.efforts === null))
+    ) {
       effort = inherited.effort
     }
   }
@@ -198,7 +209,7 @@ export function resolveStepPick(
   }
 }
 
-/** Why a person cannot do a step now, or null when they can. */
+/** 校验给定选模型方案当前是否被阻塞（返回 null 表示可直接运行）。 */
 export function blockedFor(
   agent: WorkflowAgent | undefined,
   pick: StepPick,
@@ -215,12 +226,14 @@ export function blockedFor(
   if (!STEP_HARNESSES.has(agent.harness)) return unusable('harness')
   const missing = missingTools(agent, step.tools)
   if (missing.length > 0) return { kind: 'tools', missing }
-  if (agent.models !== null && pick.model !== null) {
-    if (!agent.models.some((m) => m.value === pick.model)) return unusable('model')
-  }
-  const efforts = effortsOf(agent, pick.model)
-  if (efforts !== null && pick.effort !== null && !efforts.includes(pick.effort)) {
-    return unusable('effort')
+  // 非空自定义/中转模型 ID 全链路透传放行，仅拦截空白非法值。
+  if (pick.model !== null && pick.model.trim() === '') return unusable('model')
+  const passthrough = isCustomPassthroughModel(agent, pick.model)
+  if (!passthrough) {
+    const efforts = effortsOf(agent, pick.model)
+    if (efforts !== null && pick.effort !== null && !efforts.includes(pick.effort)) {
+      return unusable('effort')
+    }
   }
   const reached = reachedLimit(agent.limits(pick.model), now)
   if (reached) return { kind: 'limit', agentId: pick.agentId, resetsAt: reached.resetsAt }
@@ -283,18 +296,16 @@ export function checkPick(
   line('agent', true)
   line('allowed', allowed(agent), `The user does not let Auto pick ${agent.name}.`)
   const resolved = resolveStepPick(raw, inherited, agent)
+  const matchesInherited =
+    inherited !== null && agent.id === inherited.agentId && pick.model === inherited.model
   if (pick.model === null) {
-    // Leaving model out inherits the main/starting session's model when offered, or falls back to
-    // the chosen agent's configured/default model.
+    // 省略 model 时继承发起会话模型（含自定义模型），否则回退到目标 Agent 自身默认模型。
+    line('model', true)
+  } else if (matchesInherited) {
+    // 允许 Auto 显式复用发起会话的自定义/中转模型。
     line('model', true)
   } else if (agent.models === null) {
-    const matchesInherited =
-      inherited !== null && agent.id === inherited.agentId && pick.model === inherited.model
-    line(
-      'model',
-      matchesInherited,
-      `Kettu does not know ${agent.name}'s models yet; leave model out.`,
-    )
+    line('model', false, `Kettu does not know ${agent.name}'s models yet; leave model out.`)
   } else {
     const listed = agent.models.map((m) => m.value)
     line(
@@ -303,9 +314,10 @@ export function checkPick(
       `${agent.name} lists these models: ${listed.join(', ')}.`,
     )
   }
+  const passthrough = isCustomPassthroughModel(agent, resolved.model)
   const efforts = effortsOf(agent, resolved.model)
-  if (pick.effort === null) {
-    // Omitted effort inherits a compatible level or leaves the model's own default.
+  if (pick.effort === null || passthrough) {
+    // 省略 effort 或使用自定义透传模型时直接放行，由目标 Harness 自行应用。
     line('effort', true)
   } else if (efforts === null || efforts.length === 0) {
     line('effort', false, `${agent.name} offers no effort here; leave effort out.`)
@@ -454,14 +466,22 @@ export function factsFor(
       account: agent.account
         ? [agent.account.label, agent.account.tier].filter(Boolean).join(' ')
         : null,
-      models: (agent.models ?? []).map((model) => ({
-        value: model.value,
-        name: model.name,
-        rank: model.note?.rank ?? null,
-        price: model.note?.price ?? null,
-        note: model.note?.note ?? null,
-        efforts: model.efforts,
-      })),
+      models: (agent.models ?? []).map((model) => {
+        const tierNote = model.tier
+          ? `Custom model (${model.tier} tier)`
+          : model.custom
+            ? 'Custom model'
+            : null
+        const note = [model.note?.note ?? null, tierNote].filter(Boolean).join(' · ') || null
+        return {
+          value: model.value,
+          name: model.name,
+          rank: model.note?.rank ?? null,
+          price: model.note?.price ?? null,
+          note,
+          efforts: model.efforts,
+        }
+      }),
       efforts: agent.efforts,
       limits: agent.limits(null).map((limit) => ({
         label: limit.label,

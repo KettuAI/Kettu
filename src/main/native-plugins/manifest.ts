@@ -1,0 +1,993 @@
+// 客户端原生插件（Tier 3）的签名发版清单验签、双线路下载、SHA-256 核验、
+// 原子落盘（按版本隔离目录）与版本回滚模块。
+// 遵循 on-demand.md 约束：验签或哈希校验不通过时严格拒绝写盘与执行。
+
+import {
+  createHash,
+  createPublicKey,
+  randomBytes,
+  sign as cryptoSign,
+  timingSafeEqual,
+  type KeyObject,
+} from 'node:crypto'
+import { constants as fsConstants, createReadStream, createWriteStream } from 'node:fs'
+import { access, chmod, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import {
+  isNativePluginId,
+  isSafeNativeBinaryName,
+  type NativePluginArch,
+  type NativePluginDownloadUrls,
+  type NativePluginInstallProgress,
+  type NativePluginLocaleText,
+  type NativePluginManifestEntry,
+  type NativePluginPlatform,
+  type SignedReleaseManifest,
+} from '@shared/native-plugins'
+import {
+  DOWNLOADS_URL,
+  GITHUB_SOURCE,
+  RELEASE_KEYS,
+  releaseFileUrl,
+  updateFileMessage,
+  updaterUserAgent,
+  verifySignature,
+  type SourceChoice,
+  type UpdateSource,
+} from '../update-sources'
+
+/** 随 Kettu 发版上传到下载服务与 GitHub Release 的原生插件清单文件名。 */
+export const NATIVE_PLUGINS_MANIFEST_FILE = 'native-plugins-manifest.json'
+
+/** 清单签名域分隔前缀，防止跨用途签名重放。 */
+const MANIFEST_SIGNING_DOMAIN = 'kettu-native-plugins-manifest-v1\n'
+
+/** 单个原生插件二进制最大允许体积（256 MiB）。 */
+export const MAX_NATIVE_BINARY_BYTES = 256 * 1024 * 1024
+
+/** 清单文件最大允许文本字节数（512 KiB）。 */
+const MAX_MANIFEST_BYTES = 512 * 1024
+
+/** 单个清单最多包含的插件条目数量。 */
+const MAX_MANIFEST_PLUGINS = 64
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+const SAFE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
+const VALID_PLATFORMS = new Set<NativePluginPlatform>(['darwin', 'win32', 'linux'])
+const VALID_ARCHES = new Set<NativePluginArch>(['arm64', 'x64'])
+
+export type NativePluginErrorCode =
+  | 'untrusted'
+  | 'integrity'
+  | 'network'
+  | 'invalid'
+  | 'not_found'
+  | 'io'
+
+/** 原生插件分发与校验阶段的显式错误类型。 */
+export class NativePluginError extends Error {
+  constructor(
+    readonly code: NativePluginErrorCode,
+    message: string,
+    readonly cause?: unknown,
+  ) {
+    super(message)
+    this.name = 'NativePluginError'
+  }
+}
+
+/** 最小化可注入 HTTP 响应抽象，便于在无网络单元测试中模拟双线路与流式进度。 */
+export interface NativePluginFetchResponse {
+  ok: boolean
+  status: number
+  headers?: { get(name: string): string | null }
+  arrayBuffer(): Promise<ArrayBuffer>
+  text(): Promise<string>
+  body?: ReadableStream<Uint8Array> | null
+}
+
+/** 可注入的 HTTP 请求函数类型（默认使用运行时的 globalThis.fetch）。 */
+export type NativePluginFetcher = (
+  url: string,
+  init?: { headers?: Record<string, string>; signal?: AbortSignal },
+) => Promise<NativePluginFetchResponse>
+
+/** 下载线路偏好配置，严格遵循设置里的下载源与云服务开关。 */
+export interface DownloadRouteOptions {
+  /** `auto` 优先走下载服务镜像再回退 GitHub；`github` 仅走 GitHub。 */
+  downloadSource: SourceChoice
+  /** 关闭云服务（本地自托管模式）时禁止触达 Kettu 下载服务，只走 GitHub。 */
+  cloudEnabled: boolean
+  /** 可选自定义镜像基地址列表（默认使用 `download.kettu.sh`）。 */
+  mirrorSources?: readonly UpdateSource[]
+}
+
+/** 清单验签可选项。 */
+export interface VerifyManifestOptions {
+  /** 允许的 Ed25519 公钥列表（原始 32 字节 base64 编码），默认使用 Kettu 发布公钥。 */
+  keys?: readonly string[]
+  /** 指定时仅接受与当前 Kettu 应用版本匹配的清单。 */
+  expectedKettuVersion?: string
+}
+
+export type ManifestVerifyResult =
+  | { ok: true; manifest: SignedReleaseManifest }
+  | { ok: false; reason: 'untrusted' | 'invalid' | 'version_mismatch'; message: string }
+
+/** 已完成校验并原子落盘的安装结果。 */
+export interface InstalledBinaryResult {
+  version: string
+  binaryPath: string
+  sizeBytes: number
+  sha256: string
+  source: 'mirror' | 'github' | 'direct' | 'bundled'
+}
+
+export interface InstallBinaryOptions {
+  /** 原生插件受管根目录（通常为 `<userData>/native-plugins`）。 */
+  baseDir: string
+  route: DownloadRouteOptions
+  /** 应用版本号，用于请求头标识。 */
+  appVersion: string
+  platform?: NodeJS.Platform
+  arch?: string
+  /** 可选验证条目级签名所用公钥列表，默认使用 Kettu 发布公钥。 */
+  keys?: readonly string[]
+  /** 可选保留的上一可用版本号，清理冗余旧版时绝不删除它。 */
+  keepPreviousVersion?: string | null
+  /** 可选本地随包 / 开发产物路径（如 `out/helpers/kettu-island` 或 `resources/helpers/kettu-island`）。 */
+  bundledSourcePath?: string | null
+  /**
+   * 仅用于本地开发期动态生成的内置条目：当从受信任随包目录安装且清单没有远端签名哈希时，
+   * 允许以本地随包文件的实测 SHA-256 与体积装入受管目录。网络下载永远不会启用此开关。
+   */
+  trustBundledDigest?: boolean
+  /** 优先使用本地随包文件安装（离线或本地随包模式）；若为 false 则优先走网络下载，失败再回退随包。 */
+  preferBundled?: boolean
+  fetcher?: NativePluginFetcher
+  signal?: AbortSignal
+  onProgress?: (progress: NativePluginInstallProgress) => void
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 安全校验版本号路径段，拒绝空值、分隔符与路径穿越。 */
+export function isSafeVersionSegment(version: unknown): version is string {
+  return typeof version === 'string' && SAFE_VERSION_RE.test(version) && !version.includes('..')
+}
+
+/** 校验下载链接是否为不含凭据与控制字符的 HTTPS 地址。 */
+export function isSafeHttpsUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return false
+  if (/[\s\\\p{Cc}]/u.test(value)) return false
+  const parsed = URL.parse(value)
+  if (!parsed || parsed.protocol !== 'https:' || !parsed.hostname) return false
+  if (parsed.username || parsed.password) return false
+  return true
+}
+
+/** 解码 64 字节 Ed25519 签名，兼容 standard base64 与 base64url。 */
+export function decodeEd25519Signature(encoded: string): Buffer | null {
+  const trimmed = encoded.trim()
+  if (!trimmed || trimmed.length > 128) return null
+  if (/^[A-Za-z0-9+/]+=*$/.test(trimmed)) {
+    const buf = Buffer.from(trimmed, 'base64')
+    return buf.length === 64 ? buf : null
+  }
+  if (/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+    const buf = Buffer.from(trimmed, 'base64url')
+    return buf.length === 64 ? buf : null
+  }
+  return null
+}
+
+/** 递归按字典序规范化序列化 JSON，确保签名字节在任意运行环境下完全一致。 */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries
+    .map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJson(entryValue)}`)
+    .join(',')}}`
+}
+
+/** 构造发版清单的 Ed25519 签名原始字节载荷。 */
+export function manifestSigningBytes(
+  unsigned: Omit<SignedReleaseManifest, 'signature'>,
+): Buffer {
+  return Buffer.concat([
+    Buffer.from(MANIFEST_SIGNING_DOMAIN, 'utf8'),
+    Buffer.from(canonicalJson(unsigned), 'utf8'),
+  ])
+}
+
+/** 使用 Ed25519 私钥对原生插件发版清单签名（供发版工具与单测使用）。 */
+export function signReleaseManifest(
+  unsigned: Omit<SignedReleaseManifest, 'signature'>,
+  privateKey: KeyObject | string,
+): SignedReleaseManifest {
+  const payload = manifestSigningBytes(unsigned)
+  const signature = cryptoSign(null, payload, privateKey).toString('base64')
+  return { ...unsigned, signature }
+}
+
+/** 从 Ed25519 公钥对象导出与 `update-keys.json` 一致的 32 字节原始 base64 公钥字符串。 */
+export function exportRawEd25519PublicKey(publicKey: KeyObject | string): string {
+  const keyObj = typeof publicKey === 'string' ? createPublicKey(publicKey) : publicKey
+  const jwk = keyObj.export({ format: 'jwk' }) as { x?: string }
+  if (!jwk.x) throw new Error('无效的 Ed25519 公钥')
+  return Buffer.from(jwk.x, 'base64url').toString('base64')
+}
+
+/** 校验单个原生插件二进制文件的 Ed25519 签名（按 `binaryName\n + bytes` 签名规则）。 */
+export function verifyEntryBinarySignature(
+  binaryName: string,
+  bytes: Uint8Array,
+  signature: string,
+  keys: readonly string[] = RELEASE_KEYS,
+): boolean {
+  const sigBytes = decodeEd25519Signature(signature)
+  if (!sigBytes) return false
+  return verifySignature(updateFileMessage(binaryName, bytes), sigBytes, keys)
+}
+
+function parseLocales(raw: unknown): Record<string, NativePluginLocaleText> | undefined | null {
+  if (raw === undefined) return undefined
+  if (!isRecord(raw)) return null
+  const out: Record<string, NativePluginLocaleText> = {}
+  for (const [lang, item] of Object.entries(raw)) {
+    if (!/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(lang) || !isRecord(item)) return null
+    if (typeof item.title !== 'string' || typeof item.description !== 'string') return null
+    if (item.summary !== undefined && typeof item.summary !== 'string') return null
+    out[lang] = {
+      title: item.title,
+      description: item.description,
+      ...(item.summary !== undefined ? { summary: item.summary } : {}),
+    }
+  }
+  return out
+}
+
+function parseDownloadUrls(raw: unknown): NativePluginDownloadUrls | null {
+  if (!isRecord(raw)) return null
+  const out: NativePluginDownloadUrls = {}
+  for (const key of ['mirror', 'github', 'direct'] as const) {
+    const val = raw[key]
+    if (val === undefined) continue
+    if (!isSafeHttpsUrl(val)) return null
+    out[key] = val
+  }
+  if (!out.mirror && !out.github && !out.direct) return null
+  return out
+}
+
+function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
+  if (!isRecord(raw)) return null
+  if (!isNativePluginId(raw.id)) return null
+  if (typeof raw.name !== 'string' || raw.name.trim() === '') return null
+  if (!isSafeVersionSegment(raw.version)) return null
+  if (typeof raw.publisher !== 'string' || raw.publisher.trim() === '') return null
+  if (typeof raw.official !== 'boolean') return null
+  if (raw.runtimeTier !== 3) return null
+  if (typeof raw.category !== 'string' || raw.category.trim() === '') return null
+  if (
+    !Array.isArray(raw.platforms) ||
+    raw.platforms.length === 0 ||
+    !raw.platforms.every((p) => VALID_PLATFORMS.has(p as NativePluginPlatform))
+  ) {
+    return null
+  }
+  let arches: NativePluginArch[] | undefined
+  if (raw.arches !== undefined) {
+    if (
+      !Array.isArray(raw.arches) ||
+      raw.arches.length === 0 ||
+      !raw.arches.every((a) => VALID_ARCHES.has(a as NativePluginArch))
+    ) {
+      return null
+    }
+    arches = [...new Set(raw.arches as NativePluginArch[])]
+  }
+  if (!isSafeNativeBinaryName(raw.binaryName)) return null
+  if (
+    typeof raw.sizeBytes !== 'number' ||
+    !Number.isSafeInteger(raw.sizeBytes) ||
+    raw.sizeBytes <= 0 ||
+    raw.sizeBytes > MAX_NATIVE_BINARY_BYTES
+  ) {
+    return null
+  }
+  if (typeof raw.sha256 !== 'string' || !SHA256_HEX_RE.test(raw.sha256)) return null
+  const urls = parseDownloadUrls(raw.urls)
+  if (!urls) return null
+  if (
+    typeof raw.minProtocolVersion !== 'number' ||
+    !Number.isInteger(raw.minProtocolVersion) ||
+    raw.minProtocolVersion < 1 ||
+    typeof raw.maxProtocolVersion !== 'number' ||
+    !Number.isInteger(raw.maxProtocolVersion) ||
+    raw.maxProtocolVersion < raw.minProtocolVersion
+  ) {
+    return null
+  }
+  if (raw.signature !== undefined) {
+    if (typeof raw.signature !== 'string' || !decodeEd25519Signature(raw.signature)) return null
+  }
+  if (raw.signingIdentity !== undefined && typeof raw.signingIdentity !== 'string') return null
+  if (raw.license !== undefined && typeof raw.license !== 'string') return null
+  if (raw.notarized !== undefined && typeof raw.notarized !== 'boolean') return null
+  const locales = parseLocales(raw.locales)
+  if (locales === null) return null
+
+  return {
+    id: raw.id,
+    name: raw.name,
+    version: raw.version,
+    publisher: raw.publisher,
+    official: raw.official,
+    runtimeTier: 3,
+    category: raw.category,
+    platforms: [...new Set(raw.platforms as NativePluginPlatform[])],
+    ...(arches ? { arches } : {}),
+    binaryName: raw.binaryName,
+    sizeBytes: raw.sizeBytes,
+    sha256: raw.sha256,
+    urls,
+    minProtocolVersion: raw.minProtocolVersion,
+    maxProtocolVersion: raw.maxProtocolVersion,
+    ...(raw.signature !== undefined ? { signature: raw.signature } : {}),
+    ...(raw.signingIdentity !== undefined ? { signingIdentity: raw.signingIdentity } : {}),
+    ...(raw.license !== undefined ? { license: raw.license } : {}),
+    ...(raw.notarized !== undefined ? { notarized: raw.notarized } : {}),
+    ...(locales !== undefined ? { locales } : {}),
+  }
+}
+
+/**
+ * 校验发版清单的结构合法性与 Ed25519 签名。
+ * 验签不通过时返回 `reason: 'untrusted'`，调用方必须严格拒绝写盘或启动任何二进制。
+ */
+export function verifyReleaseManifest(
+  raw: unknown,
+  options: VerifyManifestOptions = {},
+): ManifestVerifyResult {
+  if (!isRecord(raw)) {
+    return { ok: false, reason: 'invalid', message: '清单格式无效：根节点不是对象' }
+  }
+  if (!isSafeVersionSegment(raw.kettuVersion)) {
+    return { ok: false, reason: 'invalid', message: '清单缺少合法的 kettuVersion' }
+  }
+  if (typeof raw.releasedAt !== 'string' || raw.releasedAt.trim() === '') {
+    return { ok: false, reason: 'invalid', message: '清单缺少合法的 releasedAt' }
+  }
+  if (typeof raw.signature !== 'string') {
+    return { ok: false, reason: 'untrusted', message: '清单缺少 Ed25519 签名' }
+  }
+  const sigBytes = decodeEd25519Signature(raw.signature)
+  if (!sigBytes) {
+    return { ok: false, reason: 'untrusted', message: '清单 Ed25519 签名格式无效' }
+  }
+  if (!Array.isArray(raw.plugins) || raw.plugins.length > MAX_MANIFEST_PLUGINS) {
+    return { ok: false, reason: 'invalid', message: '清单 plugins 字段无效或超过数量上限' }
+  }
+
+  // 先基于原始未修改的字段执行 Ed25519 验签，防止解析归一化遮蔽篡改。
+  const { signature: rawSignature, ...rawUnsigned } = raw
+  const keys = options.keys ?? RELEASE_KEYS
+  const validSig = verifySignature(
+    manifestSigningBytes(rawUnsigned as Omit<SignedReleaseManifest, 'signature'>),
+    sigBytes,
+    keys,
+  )
+  if (!validSig) {
+    return { ok: false, reason: 'untrusted', message: '清单 Ed25519 签名校验失败，已拒绝信任' }
+  }
+
+  const seenIds = new Set<string>()
+  const plugins: NativePluginManifestEntry[] = []
+  for (const item of raw.plugins) {
+    const parsed = parseManifestEntry(item)
+    if (!parsed) {
+      return { ok: false, reason: 'invalid', message: '清单中存在字段不合法的原生插件条目' }
+    }
+    if (seenIds.has(parsed.id)) {
+      return { ok: false, reason: 'invalid', message: `清单中存在重复的插件 ID: ${parsed.id}` }
+    }
+    seenIds.add(parsed.id)
+    plugins.push(parsed)
+  }
+
+  if (options.expectedKettuVersion && raw.kettuVersion !== options.expectedKettuVersion) {
+    return {
+      ok: false,
+      reason: 'version_mismatch',
+      message: `清单版本 ${raw.kettuVersion} 与当前 Kettu 版本 ${options.expectedKettuVersion} 不匹配`,
+    }
+  }
+
+  return {
+    ok: true,
+    manifest: {
+      kettuVersion: raw.kettuVersion,
+      releasedAt: raw.releasedAt,
+      plugins,
+      signature: rawSignature,
+    },
+  }
+}
+
+/** 按设置中的下载源与云服务状态解析发版清单的尝试顺序。 */
+export function resolveManifestUrls(
+  kettuVersion: string,
+  route: DownloadRouteOptions,
+): { source: 'mirror' | 'github'; url: string }[] {
+  const githubOnly = route.downloadSource === 'github' || !route.cloudEnabled
+  const github = {
+    source: 'github' as const,
+    url: releaseFileUrl(GITHUB_SOURCE, kettuVersion, NATIVE_PLUGINS_MANIFEST_FILE),
+  }
+  if (githubOnly) return [github]
+  const mirrors =
+    route.mirrorSources && route.mirrorSources.length > 0
+      ? route.mirrorSources
+      : [{ id: 'kettu', url: DOWNLOADS_URL }]
+  const out: { source: 'mirror' | 'github'; url: string }[] = []
+  const seen = new Set<string>()
+  for (const mirror of mirrors) {
+    if (mirror.url === GITHUB_SOURCE.url) continue
+    const url = releaseFileUrl(mirror, kettuVersion, NATIVE_PLUGINS_MANIFEST_FILE)
+    if (!seen.has(url)) {
+      seen.add(url)
+      out.push({ source: 'mirror', url })
+    }
+  }
+  if (!seen.has(github.url)) out.push(github)
+  return out
+}
+
+/** 按设置中的下载源与云服务状态解析单个二进制的尝试 URL 顺序。 */
+export function resolveBinaryUrls(
+  entry: Pick<NativePluginManifestEntry, 'urls'>,
+  route: DownloadRouteOptions,
+): { source: 'mirror' | 'github' | 'direct'; url: string }[] {
+  const githubOnly = route.downloadSource === 'github' || !route.cloudEnabled
+  const order: ('mirror' | 'github' | 'direct')[] = githubOnly
+    ? ['github', 'direct']
+    : ['mirror', 'github', 'direct']
+  const out: { source: 'mirror' | 'github' | 'direct'; url: string }[] = []
+  const seen = new Set<string>()
+  for (const kind of order) {
+    const url = entry.urls[kind]
+    if (url && isSafeHttpsUrl(url) && !seen.has(url)) {
+      seen.add(url)
+      out.push({ source: kind, url })
+    }
+  }
+  return out
+}
+
+/** 按双线路策略拉取并严格验签原生插件发版清单。 */
+export async function fetchSignedReleaseManifest(options: {
+  kettuVersion: string
+  route: DownloadRouteOptions
+  keys?: readonly string[]
+  platform?: NodeJS.Platform
+  arch?: string
+  fetcher?: NativePluginFetcher
+  signal?: AbortSignal
+}): Promise<{ manifest: SignedReleaseManifest; source: 'mirror' | 'github' }> {
+  const fetcher: NativePluginFetcher = options.fetcher ?? ((url, init) => fetch(url, init))
+  const candidates = resolveManifestUrls(options.kettuVersion, options.route)
+  const headers = {
+    'User-Agent': updaterUserAgent(
+      options.kettuVersion,
+      options.platform ?? process.platform,
+      options.arch ?? process.arch,
+    ),
+    Accept: 'application/json',
+  }
+
+  let untrustedError: NativePluginError | null = null
+  let lastError: unknown = null
+
+  for (const candidate of candidates) {
+    try {
+      const response = await fetcher(candidate.url, { headers, signal: options.signal })
+      if (!response.ok) {
+        lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
+        continue
+      }
+      const text = await response.text()
+      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
+        lastError = new NativePluginError('invalid', '发版清单体积超过上限')
+        continue
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(text)
+      } catch (error) {
+        lastError = new NativePluginError('invalid', '发版清单不是合法的 JSON', error)
+        continue
+      }
+      const verified = verifyReleaseManifest(parsed, {
+        keys: options.keys,
+        expectedKettuVersion: options.kettuVersion,
+      })
+      if (!verified.ok) {
+        if (verified.reason === 'untrusted') {
+          untrustedError = new NativePluginError('untrusted', verified.message)
+        } else {
+          lastError = new NativePluginError('invalid', verified.message)
+        }
+        continue
+      }
+      return { manifest: verified.manifest, source: candidate.source }
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      lastError = error
+    }
+  }
+
+  if (untrustedError) throw untrustedError
+  throw new NativePluginError(
+    'network',
+    `无法获取原生插件发版清单: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    lastError,
+  )
+}
+
+/** 返回单个插件在受管根目录下的文件夹路径。 */
+export function pluginRootDir(baseDir: string, pluginId: string): string {
+  if (!isNativePluginId(pluginId)) {
+    throw new NativePluginError('invalid', `非法的原生插件 ID: ${pluginId}`)
+  }
+  return join(baseDir, pluginId)
+}
+
+/** 返回单个插件指定版本的隔离存放目录路径。 */
+export function pluginVersionDir(baseDir: string, pluginId: string, version: string): string {
+  if (!isSafeVersionSegment(version)) {
+    throw new NativePluginError('invalid', `非法的版本号: ${version}`)
+  }
+  return join(pluginRootDir(baseDir, pluginId), version)
+}
+
+/** 返回单个插件指定版本的受管二进制绝对路径。 */
+export function pluginBinaryPath(
+  baseDir: string,
+  pluginId: string,
+  version: string,
+  binaryName: string,
+): string {
+  if (!isSafeNativeBinaryName(binaryName)) {
+    throw new NativePluginError('invalid', `非法的二进制文件名: ${binaryName}`)
+  }
+  return join(pluginVersionDir(baseDir, pluginId, version), binaryName)
+}
+
+/** 计算本地文件的 SHA-256（小写 hex）与精确字节数。 */
+export async function hashFileSha256(filePath: string): Promise<{ sha256: string; sizeBytes: number }> {
+  const hash = createHash('sha256')
+  let sizeBytes = 0
+  await new Promise<void>((resolve, reject) => {
+    const stream = createReadStream(filePath)
+    stream.on('data', (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      sizeBytes += buf.length
+      hash.update(buf)
+    })
+    stream.on('error', reject)
+    stream.on('end', () => resolve())
+  })
+  return { sha256: hash.digest('hex'), sizeBytes }
+}
+
+/** 常量时间比较两个 64 位小写 SHA-256 十六进制字符串。 */
+function sha256Equals(actual: string, expected: string): boolean {
+  if (!SHA256_HEX_RE.test(actual) || !SHA256_HEX_RE.test(expected)) return false
+  return timingSafeEqual(Buffer.from(actual, 'utf8'), Buffer.from(expected, 'utf8'))
+}
+
+/** 核验已落盘二进制是否存在、可执行（如需要）且与预期 SHA-256 / 体积完全一致。 */
+export async function verifyInstalledBinary(
+  filePath: string,
+  expectedSha256?: string | null,
+  expectedSizeBytes?: number | null,
+): Promise<{ ok: true; sha256: string; sizeBytes: number } | { ok: false; reason: string }> {
+  try {
+    const info = await stat(filePath)
+    if (!info.isFile()) return { ok: false, reason: '目标路径不是普通文件' }
+    if (expectedSizeBytes != null && info.size !== expectedSizeBytes) {
+      return { ok: false, reason: `文件大小不匹配（实际 ${info.size}，预期 ${expectedSizeBytes}）` }
+    }
+    const digest = await hashFileSha256(filePath)
+    if (expectedSha256 && !sha256Equals(digest.sha256, expectedSha256.toLowerCase())) {
+      return { ok: false, reason: '文件 SHA-256 校验不匹配' }
+    }
+    return { ok: true, ...digest }
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** 检查路径是否可读取（开发/随包回退探测）。 */
+async function canReadFile(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath, fsConstants.R_OK)
+    const info = await stat(filePath)
+    return info.isFile() && info.size > 0
+  } catch {
+    return false
+  }
+}
+
+/** 将 HTTP 响应流式写入临时文件，同时实时计算 SHA-256 并执行体积上限保护。 */
+async function downloadToTempFile(
+  response: NativePluginFetchResponse,
+  tempFilePath: string,
+  expectedSizeBytes: number,
+  pluginId: string,
+  onProgress?: (progress: NativePluginInstallProgress) => void,
+): Promise<{ sha256: string; sizeBytes: number }> {
+  await mkdir(dirname(tempFilePath), { recursive: true })
+  const hash = createHash('sha256')
+  let receivedBytes = 0
+  const maxAllowed = Math.min(expectedSizeBytes, MAX_NATIVE_BINARY_BYTES)
+
+  const report = (): void => {
+    const percent =
+      expectedSizeBytes > 0 ? Math.min(99, Math.floor((receivedBytes / expectedSizeBytes) * 100)) : 0
+    onProgress?.({
+      id: pluginId,
+      stage: 'downloading',
+      receivedBytes,
+      totalBytes: expectedSizeBytes,
+      percent,
+    })
+  }
+
+  report()
+
+  if (response.body) {
+    const reader = response.body.getReader()
+    const out = createWriteStream(tempFilePath, { mode: 0o600 })
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        receivedBytes += value.byteLength
+        if (receivedBytes > maxAllowed) {
+          throw new NativePluginError(
+            'integrity',
+            `下载体积超出清单声明上限（已接收 ${receivedBytes}，声明 ${expectedSizeBytes}）`,
+          )
+        }
+        hash.update(value)
+        if (!out.write(value)) {
+          await new Promise<void>((resolve, reject) => {
+            out.once('drain', resolve)
+            out.once('error', reject)
+          })
+        }
+        report()
+      }
+      await new Promise<void>((resolve, reject) => {
+        out.once('finish', resolve)
+        out.once('error', reject)
+        out.end()
+      })
+    } catch (error) {
+      out.destroy()
+      await reader.cancel().catch(() => {})
+      throw error
+    }
+  } else {
+    const buf = Buffer.from(await response.arrayBuffer())
+    receivedBytes = buf.byteLength
+    if (receivedBytes > maxAllowed) {
+      throw new NativePluginError(
+        'integrity',
+        `下载体积超出清单声明上限（已接收 ${receivedBytes}，声明 ${expectedSizeBytes}）`,
+      )
+    }
+    hash.update(buf)
+    await new Promise<void>((resolve, reject) => {
+      const out = createWriteStream(tempFilePath, { mode: 0o600 })
+      out.once('finish', resolve)
+      out.once('error', reject)
+      out.end(buf)
+    })
+    report()
+  }
+
+  return { sha256: hash.digest('hex'), sizeBytes: receivedBytes }
+}
+
+/** 将本地随包文件复制到临时文件并计算 SHA-256 与字节数。 */
+async function copyFileToTemp(
+  sourcePath: string,
+  tempFilePath: string,
+  pluginId: string,
+  onProgress?: (progress: NativePluginInstallProgress) => void,
+): Promise<{ sha256: string; sizeBytes: number }> {
+  await mkdir(dirname(tempFilePath), { recursive: true })
+  const info = await stat(sourcePath)
+  if (!info.isFile() || info.size <= 0 || info.size > MAX_NATIVE_BINARY_BYTES) {
+    throw new NativePluginError('integrity', `本地随包文件体积异常: ${sourcePath}`)
+  }
+  const hash = createHash('sha256')
+  let receivedBytes = 0
+  await new Promise<void>((resolve, reject) => {
+    const input = createReadStream(sourcePath)
+    const output = createWriteStream(tempFilePath, { mode: 0o600 })
+    input.on('data', (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      receivedBytes += buf.length
+      hash.update(buf)
+      const percent = Math.min(99, Math.floor((receivedBytes / info.size) * 100))
+      onProgress?.({
+        id: pluginId,
+        stage: 'downloading',
+        receivedBytes,
+        totalBytes: info.size,
+        percent,
+      })
+    })
+    input.on('error', reject)
+    output.on('error', reject)
+    output.on('finish', () => resolve())
+    input.pipe(output)
+  })
+  return { sha256: hash.digest('hex'), sizeBytes: receivedBytes }
+}
+
+/** 原子将临时目录替换为版本目标目录，失败时恢复旧目录，绝不留下半成品。 */
+async function commitVersionDirectoryAtomically(
+  stagingDir: string,
+  targetDir: string,
+): Promise<void> {
+  await mkdir(dirname(targetDir), { recursive: true })
+  const backupDir = `${targetDir}.backup-${randomBytes(4).toString('hex')}`
+  let backedUp = false
+  try {
+    try {
+      await rename(targetDir, backupDir)
+      backedUp = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    await rename(stagingDir, targetDir)
+    if (backedUp) {
+      await rm(backupDir, { recursive: true, force: true }).catch(() => {})
+    }
+  } catch (error) {
+    if (backedUp) {
+      await rename(backupDir, targetDir).catch(() => {})
+    }
+    throw error
+  }
+}
+
+/** 清理冗余历史版本目录，仅保留当前生效版本与上一个可用于回滚的版本。 */
+async function pruneOldVersions(
+  baseDir: string,
+  pluginId: string,
+  keepVersions: readonly (string | null | undefined)[],
+): Promise<void> {
+  const keep = new Set(keepVersions.filter((v): v is string => Boolean(v)))
+  const root = pluginRootDir(baseDir, pluginId)
+  let entries: string[]
+  try {
+    entries = await readdir(root)
+  } catch {
+    return
+  }
+  for (const name of entries) {
+    if (keep.has(name) || name.startsWith('.')) continue
+    await rm(join(root, name), { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/**
+ * 原子安装客户端原生插件二进制：
+ * 1. 先写入受管临时目录；
+ * 2. 严格校验精确字节数、SHA-256 哈希与可选 Ed25519 条目签名；
+ * 3. 在 POSIX 平台设置 `0o755` 可执行权限；
+ * 4. 原子挪入 `<baseDir>/<pluginId>/<version>/<binaryName>` 并保留上一个可用版本用于回滚；
+ * 5. 任意步骤失败均立即清理临时文件，绝不污染受管目录。
+ */
+export async function installNativePluginBinary(
+  entry: NativePluginManifestEntry,
+  options: InstallBinaryOptions,
+): Promise<InstalledBinaryResult> {
+  if (!isNativePluginId(entry.id) || !isSafeVersionSegment(entry.version)) {
+    throw new NativePluginError('invalid', '原生插件条目 ID 或版本号非法')
+  }
+  if (!isSafeNativeBinaryName(entry.binaryName)) {
+    throw new NativePluginError('invalid', '原生插件条目 binaryName 非法')
+  }
+
+  const platform = options.platform ?? process.platform
+  const arch = options.arch ?? process.arch
+  const tmpRoot = join(options.baseDir, '.tmp')
+  const targetDir = pluginVersionDir(options.baseDir, entry.id, entry.version)
+  const targetBinary = join(targetDir, entry.binaryName)
+
+  const finalizeTempBinary = async (
+    stagingDir: string,
+    tempBinary: string,
+    actual: { sha256: string; sizeBytes: number },
+    source: InstalledBinaryResult['source'],
+    skipDigestCheck: boolean,
+  ): Promise<InstalledBinaryResult> => {
+    options.onProgress?.({
+      id: entry.id,
+      stage: 'verifying',
+      receivedBytes: actual.sizeBytes,
+      totalBytes: actual.sizeBytes,
+      percent: 100,
+    })
+
+    if (!skipDigestCheck) {
+      if (actual.sizeBytes !== entry.sizeBytes) {
+        throw new NativePluginError(
+          'integrity',
+          `文件大小校验失败：实际 ${actual.sizeBytes} 字节，预期 ${entry.sizeBytes} 字节`,
+        )
+      }
+      if (!sha256Equals(actual.sha256, entry.sha256.toLowerCase())) {
+        throw new NativePluginError('integrity', '文件 SHA-256 校验失败，已拒绝安装')
+      }
+      if (entry.signature) {
+        const bytes = await readFile(tempBinary)
+        const ok = verifyEntryBinarySignature(
+          entry.binaryName,
+          bytes,
+          entry.signature,
+          options.keys ?? RELEASE_KEYS,
+        )
+        if (!ok) {
+          throw new NativePluginError('untrusted', '原生插件二进制 Ed25519 签名校验失败')
+        }
+      }
+    }
+
+    if (platform !== 'win32') {
+      await chmod(tempBinary, 0o755)
+    }
+
+    await commitVersionDirectoryAtomically(stagingDir, targetDir)
+    await pruneOldVersions(options.baseDir, entry.id, [
+      entry.version,
+      options.keepPreviousVersion,
+    ])
+
+    return {
+      version: entry.version,
+      binaryPath: targetBinary,
+      sizeBytes: actual.sizeBytes,
+      sha256: actual.sha256,
+      source,
+    }
+  }
+
+  const tryInstallFromBundled = async (): Promise<InstalledBinaryResult | null> => {
+    if (!options.bundledSourcePath || !(await canReadFile(options.bundledSourcePath))) {
+      return null
+    }
+    const stagingDir = join(tmpRoot, `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`)
+    const tempBinary = join(stagingDir, entry.binaryName)
+    try {
+      const actual = await copyFileToTemp(
+        options.bundledSourcePath,
+        tempBinary,
+        entry.id,
+        options.onProgress,
+      )
+      return await finalizeTempBinary(
+        stagingDir,
+        tempBinary,
+        actual,
+        'bundled',
+        Boolean(options.trustBundledDigest),
+      )
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  if (options.preferBundled) {
+    const bundled = await tryInstallFromBundled()
+    if (bundled) return bundled
+  }
+
+  const candidates = resolveBinaryUrls(entry, options.route)
+  const fetcher: NativePluginFetcher = options.fetcher ?? ((url, init) => fetch(url, init))
+  const headers = {
+    'User-Agent': updaterUserAgent(options.appVersion, platform, arch),
+  }
+
+  let integrityOrTrustError: NativePluginError | null = null
+  let lastError: unknown = null
+
+  for (const candidate of candidates) {
+    const stagingDir = join(tmpRoot, `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`)
+    const tempBinary = join(stagingDir, entry.binaryName)
+    try {
+      const response = await fetcher(candidate.url, { headers, signal: options.signal })
+      if (!response.ok) {
+        lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
+        continue
+      }
+      const actual = await downloadToTempFile(
+        response,
+        tempBinary,
+        entry.sizeBytes,
+        entry.id,
+        options.onProgress,
+      )
+      return await finalizeTempBinary(stagingDir, tempBinary, actual, candidate.source, false)
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      if (
+        error instanceof NativePluginError &&
+        (error.code === 'integrity' || error.code === 'untrusted')
+      ) {
+        integrityOrTrustError = error
+      } else {
+        lastError = error
+      }
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  // 若网络均不可达（非签名或哈希篡改失败），允许开发/离线环境回退至本地受信任随包文件。
+  if (!integrityOrTrustError && !options.preferBundled) {
+    const bundled = await tryInstallFromBundled()
+    if (bundled) return bundled
+  }
+
+  if (integrityOrTrustError) throw integrityOrTrustError
+  throw new NativePluginError(
+    'network',
+    `下载原生插件 ${entry.id} 失败: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    lastError,
+  )
+}
+
+/** 回滚到上一个已保留的可用版本，回滚前校验磁盘文件存在且完整性无损。 */
+export async function rollbackNativePluginVersion(options: {
+  baseDir: string
+  pluginId: string
+  previousVersion: string
+  binaryName: string
+  expectedSha256?: string | null
+  expectedSizeBytes?: number | null
+}): Promise<{ version: string; binaryPath: string; sizeBytes: number; sha256: string }> {
+  const binaryPath = pluginBinaryPath(
+    options.baseDir,
+    options.pluginId,
+    options.previousVersion,
+    options.binaryName,
+  )
+  const verified = await verifyInstalledBinary(
+    binaryPath,
+    options.expectedSha256,
+    options.expectedSizeBytes,
+  )
+  if (!verified.ok) {
+    throw new NativePluginError('integrity', `无法回滚至版本 ${options.previousVersion}: ${verified.reason}`)
+  }
+  return {
+    version: options.previousVersion,
+    binaryPath,
+    sizeBytes: verified.sizeBytes,
+    sha256: verified.sha256,
+  }
+}

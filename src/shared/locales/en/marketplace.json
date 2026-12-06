@@ -24,6 +24,8 @@
     "heading": "Add your own",
     "mcp": "An MCP server…",
     "mcpLine": "A command to run, or a URL",
+    "mcpbFile": "An MCP bundle (.mcpb)…",
+    "mcpbFileLine": "Install a local .mcpb package file",
     "skillGithub": "A skill from GitHub…",
     "skillGithubLine": "A repository, or a folder in one",
     "skillFolder": "A skill from a folder…",
@@ -60,7 +62,8 @@
       "verified": "Verified publisher",
       "community": "Community"
     },
-    "plugins": "Plugins"
+    "plugins": "Plugins",
+    "officialPlugins": "Official plugins"
   },
   "row": {
     "install": "Install",
@@ -122,7 +125,10 @@
     "reported": "Report sent to the Kettu Marketplace",
     "listingFailed": "Couldn’t read the listing: {{error}}",
     "workflowAdded": "Added {{name}}. Approve it to start tasks with it.",
-    "workflowUpdated": "{{name}} updated to {{version}}. Approve the new version to use it."
+    "workflowUpdated": "{{name}} updated to {{version}}. Approve the new version to use it.",
+    "workflowInstalledApproved": "{{name}} installed and ready to run.",
+    "workflowDuplicated": "Created copy {{name}}.",
+    "duplicateFailed": "Couldn’t duplicate workflow: {{error}}"
   },
   "listing": {
     "back": "Marketplace",
@@ -191,7 +197,7 @@
     "noServers": "Kettu keeps no MCP servers yet. Install one from MCP servers.",
     "noWorkflows": "Kettu has no workflows yet. Add one from Workflows.",
     "own": "From your agents",
-    "ownNote": "The skills, plugins and MCP servers each agent keeps itself. Kettu shows them; change them in the agent.",
+    "ownNote": "The skills and agent-native plugins each agent keeps itself. Kettu shows them; change them in the agent.",
     "mcpConfig": "MCP configuration",
     "offIn": "Off in {{agents}}",
     "notCreated": "{{path}} · not created yet",
@@ -531,7 +537,8 @@
       "role": "Role",
       "workflow": "Workflow",
       "theme": "Theme",
-      "template": "Template"
+      "template": "Template",
+      "open": "Manage"
     },
     "row": {
       "asksForMore": "{{version}} asks for more",
@@ -606,7 +613,10 @@
       "agents_other": "{{count}} agents",
       "noAgent": "No agent",
       "chooseAgents": "Choose the agents that get {{name}}’s tools",
-      "openInSession": "Open in the last session"
+      "openInSession": "Open in the last session",
+      "bots": "Bots",
+      "botChannelNote": "Connect a Bot to this channel in Bot settings.",
+      "openBots": "Open Bots"
     },
     "secret": {
       "set": "Set",
@@ -635,7 +645,10 @@
     "remove": "Remove…",
     "tools": "Lets the agent use these tools without asking",
     "toolsShort": "Uses without asking",
-    "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove it first: an agent keeps only one of two skills with the same name."
+    "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove it first: an agent keeps only one of two skills with the same name.",
+    "facts": {
+      "license": "License"
+    }
   },
   "connect": {
     "title": "Connect {{name}}",
@@ -696,6 +709,7 @@
     },
     "yoursEmpty": "None yet. Create a workflow in the composer, or ask an agent in any session to write one.",
     "editButton": "Edit",
+    "editCopyButton": "Edit a copy",
     "create": {
       "rowTitle": "Create a workflow",
       "rowLine": "Author steps visually or in YAML with the dual-mode composer",
@@ -765,7 +779,18 @@
       "changedWhileShown": "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
       "failed": "Couldn’t approve it: {{error}}",
       "communityText": "Added from {{publisher}} on the Kettu Marketplace, version {{version}}.",
-      "missingTools": "It names MCP servers or Skills that aren’t installed in Kettu on this computer: {{tools}}. Install them before it can start a task."
+      "missingTools": "It names MCP servers or Skills that aren’t installed in Kettu on this computer: {{tools}}. Install them before it can start a task.",
+      "diffSummaryLabel": "Structured security summary",
+      "diffStepsAdded": "+{{count}} step(s) added",
+      "diffStepsRemoved": "-{{count}} step(s) removed",
+      "diffStepsModified": "~{{count}} step(s) modified",
+      "diffMetaOnly": "Metadata changed",
+      "diffNewTools": "New tools requested: {{tools}}",
+      "diffNoNewTools": "No new tool permissions",
+      "diffReviewGateRemoved": "Human review gate removed",
+      "diffRemoteHostChanged": "Remote host target changed",
+      "diffPinsKept": "{{count}} local pin(s) kept",
+      "diffPinsDropped": "{{count}} pin(s) dropped ({{steps}})"
     },
     "file": {
       "title": "File",
@@ -838,7 +863,9 @@
       "titlePending": "Once approved, it lets agents",
       "work": "Edit files and run commands in the task’s folder",
       "tools": "Use these MCP servers and Skills",
-      "wait": "Stop and wait for you"
+      "wait": "Stop and wait for you",
+      "missingBadge": "Not installed",
+      "installDep": "Install"
     },
     "side": {
       "none": "None",
@@ -870,7 +897,12 @@
       "none": "The flow can’t be drawn here, and this listing names no steps.",
       "reason": "Why: {{reason}}",
       "readOnly": "Read-only preview"
-    }
+    },
+    "installAndApprove": "Install & Approve",
+    "addForReview": "Add for review",
+    "duplicateAndEdit": "Duplicate & edit",
+    "copySuffix": "(Copy)",
+    "toggleFailed": "Couldn’t update workflow state: {{error}}"
   },
   "community": {
     "skillNote": "Kettu downloads it from the Kettu Marketplace, checks every file, keeps it on this computer and hands it to these agents when a session starts.",
@@ -950,7 +982,9 @@
       "editProfile": "Edit profile",
       "published": "Published",
       "installs": "Installs",
-      "week": "Last 7 days"
+      "week": "Last 7 days",
+      "storage": "Private storage: {{used}} / {{limit}}",
+      "storageTitle": "Private package storage used by your Only me listings"
     },
     "needs": {
       "title": "Needs you",
@@ -966,7 +1000,7 @@
       "checkAgain": "Check again"
     },
     "review": {
-      "waiting": "Waiting for review",
+      "waiting": "In review",
       "refused": "Not approved",
       "heldLine": "{{version}} isn’t listed until it’s been reviewed.",
       "refusedLine": "{{version}} wasn’t approved: {{reason}}",
@@ -1174,6 +1208,10 @@
         "title": "Size"
       },
       "skipped": "Skipped: {{note}}"
+    },
+    "signedOut": {
+      "title": "Sign in to publish to Kettu Marketplace",
+      "text": "Share your plugins, skills, MCP servers, and workflows with everyone or keep them private across your own computers."
     }
   },
   "builtin": {
@@ -1628,6 +1666,244 @@
       "accept_other": "Accept {{count}}",
       "failed": "Could not accept the changes: {{error}}",
       "readFailed": "Could not read the changes: {{error}}"
+    },
+    "addServer": "Add server",
+    "addHeader": "Add header",
+    "removeHeader": "Remove",
+    "managedByPlugin": "Provided by a plugin. Uninstall the plugin from its page to remove this server."
+  },
+  "v2": {
+    "spaces": {
+      "discover": "Discover",
+      "installed": "Installed",
+      "published": "Published"
+    },
+    "viewAll": "View all",
+    "hostMenuHeading": "Manage host",
+    "hostOffline": "Offline",
+    "switchHost": "Switch host",
+    "cloudOffShort": "Kettu services are off",
+    "guestBrowsing": "Browsing public catalog",
+    "attentionCount": "{{count}} items need attention",
+    "attentionBar": "{{count}} items need attention on this host",
+    "attentionMcp": "MCP ({{count}})",
+    "attentionSkills": "Skills ({{count}})",
+    "attentionPlugins": "Plugins ({{count}})",
+    "searchInstalled": "Filter installed items",
+    "discoverFilter": "Browse by category",
+    "installedFilter": "Installed categories",
+    "installedTabs": {
+      "overview": "Overview",
+      "plugins": "Plugins",
+      "mcp": "MCP",
+      "skills": "Skills",
+      "workflows": "Workflows",
+      "commands": "Commands & Roles",
+      "builtin": "Built-in & External"
+    },
+    "overviewSub": {
+      "plugins": "Installed Kettu plugins",
+      "mcp": "Kettu built-in and managed servers",
+      "skills": "Managed and built-in skills",
+      "workflows": "Library workflows & approvals",
+      "commands": "Custom slash commands and roles",
+      "builtin": "Built-in tools and agent-owned items"
+    },
+    "commands": {
+      "title": "Slash commands",
+      "openFolder": "Open folder",
+      "note": "Markdown command files from your Kettu commands folder and installed plugins.",
+      "empty": "No custom commands found on this host yet."
+    },
+    "roles": {
+      "title": "Roles",
+      "openFolder": "Open folder",
+      "note": "Reusable session roles from your Kettu roles folder and installed plugins.",
+      "empty": "No custom roles found on this host yet."
+    },
+    "publishHere": "Publish…",
+    "plugins": {
+      "thisComputer": "This computer",
+      "thisComputerNote": "Native desktop features running locally on this computer.",
+      "workspaceAndAgent": "Workspace & Agent",
+      "runtime": {
+        "all": "All runtimes",
+        "native": "This computer (Native)",
+        "workspace": "Workspace & Agent",
+        "content": "Content only"
+      },
+      "sort": {
+        "official": "Official first",
+        "popular": "Most popular",
+        "recent": "Recently updated"
+      },
+      "scenarios": {
+        "desktop-ui": "Desktop & UI",
+        "bots": "Communication & Bots",
+        "devops": "Issue Trackers & DevOps",
+        "productivity": "Productivity & Utilities"
+      }
+    },
+    "workflows": {
+      "importButton": "Import…",
+      "scenarios": {
+        "development": "Development & Delivery",
+        "review": "Review & Quality",
+        "research": "Research & Design",
+        "operations": "Operations & Docs"
+      }
+    }
+  },
+  "skills": {
+    "categories": {
+      "documents": "Docs & Office",
+      "frontend": "Frontend & Mobile",
+      "backend": "Backend & Data",
+      "cloud": "Cloud & Infra",
+      "development": "Dev Craft",
+      "design": "Design & UI",
+      "security": "Security & Audit",
+      "research": "Research",
+      "automation": "Automation"
+    },
+    "filter": {
+      "publisher": "Publisher",
+      "allPublishers": "All publishers",
+      "officialOnly": "Official only"
+    },
+    "files": {
+      "heading": "SKILL.md & files",
+      "loading": "Reading skill files…",
+      "treeTitle": "Files ({{count}})"
+    },
+    "builtinNote": "Built into Kettu. Turning it off stops handing this skill to new agent sessions.",
+    "updateAvailable": "Update available",
+    "updateNow": "Update",
+    "reload": "Reload",
+    "reloaded": "Reloaded {{name}}.",
+    "checkUpdates": "Check for updates",
+    "rescan": "Rescan",
+    "importToKettu": "Import to Kettu",
+    "localPreview": {
+      "title": "Add skill from folder",
+      "checking": "Checking folder and SKILL.md…",
+      "files": "Files to copy ({{count}})"
+    },
+    "conflict": {
+      "title": "{{name}} already exists in Kettu",
+      "summary": "A managed skill named {{name}} already exists (from {{from}}). Choose how to proceed.",
+      "existing": "Existing in Kettu",
+      "incoming": "Incoming skill",
+      "keepBoth": "Keep both (rename)",
+      "replace": "Replace existing",
+      "sameNameTag": "Same name",
+      "compare": "Compare"
+    },
+    "library": {
+      "yourSkills": "Your skills",
+      "yourSkillsNote": "Skills managed by Kettu and built-in Kettu skills handed to your agents.",
+      "foundElsewhere": "Found elsewhere",
+      "foundElsewhereNote": "Skills discovered in external agent folders such as ~/.claude/skills and ~/.agents/skills. Import them into Kettu to manage once across all agents.",
+      "noneElsewhere": "No external skills found outside Kettu.",
+      "syncTitle": "Sync to terminal CLI",
+      "openTerminalSync": "Terminal & apps",
+      "syncNote": "Kettu automatically hands enabled skills to {{count}} ready agents on this host.",
+      "syncSymlinkNote": "Kettu sessions inject enabled skills automatically. Optionally enable managed directory symlinks below for terminal CLIs (Kettu only touches its own symlinks and restores on disable).",
+      "syncRowTitle": "Managed skill injection",
+      "syncActive": "Active",
+      "syncRowDesc": "Claude Code, Codex, OpenCode, and Pi sessions automatically receive your enabled Kettu skills.",
+      "symlinkCount": "{{count}} linked",
+      "symlinkSkipped": "{{count}} local kept",
+      "symlinkOnDesc": "Managed symlinks synced to {{dir}} (cleaned up when off)",
+      "symlinkOffDesc": "Optionally symlink enabled skills into {{dir}}",
+      "symlinkSwitchLabel": "Sync managed skill symlinks for {{agent}}",
+      "symlinkEnabledToast": "Synced {{count}} skill symlinks for {{agent}}",
+      "symlinkDisabledToast": "Disabled skill terminal sync and cleaned managed links for {{agent}}"
+    }
+  },
+  "nativePlugins": {
+    "backLabel": "Installed · Plugins",
+    "tag": "Native · {{platform}}",
+    "official": "Official",
+    "install": "Install",
+    "reinstall": "Reinstall",
+    "downloading": "Downloading… {{percent}}%",
+    "verifying": "Verifying SHA-256 & signature…",
+    "restart": "Restart",
+    "retry": "Try again",
+    "uninstall": "Uninstall…",
+    "uninstallHint": "Uninstalling removes the {{size}} native binary from This computer and automatically re-enables system notifications.",
+    "uninstallHintGeneric": "Uninstalling stops the native process and removes the {{size}} binary from This computer.",
+    "state": {
+      "running": "Running on Built-in Display",
+      "runningGeneric": "Running on This computer",
+      "starting": "Starting…",
+      "off": "Off",
+      "notInstalled": "Not installed",
+      "failed": "Stopped"
+    },
+    "failure": {
+      "crashedTitle": "Stopped after repeated crashes",
+      "crashedBody": "This native plugin exited 3 times within a minute and was automatically disabled. System notifications have taken over so you will not miss alerts.",
+      "protocolTitle": "Protocol version mismatch",
+      "protocolBody": "The installed native binary speaks a different IPC protocol than this version of Kettu. Reinstall to fetch the matching build.",
+      "missingTitle": "Native binary missing",
+      "missingBody": "The managed binary could not be found on disk. Reinstall to restore it; system notifications remain active.",
+      "untrustedTitle": "Signature verification failed",
+      "untrustedBody": "Kettu refused to run this binary because its Ed25519 signature or SHA-256 checksum could not be verified.",
+      "installErrorTitle": "Installation failed"
+    },
+    "sections": {
+      "settings": "Settings",
+      "where": "Where it shows up",
+      "permissions": "Native process & permissions"
+    },
+    "badge": {
+      "active": "Active",
+      "off": "Off",
+      "automatic": "Automatic",
+      "notarized": "Apple Notarized",
+      "sha256Verified": "SHA-256 Verified",
+      "builtin": "Built-in"
+    },
+    "islandSettings": {
+      "replaceNotifications": "Replace system notifications while active",
+      "replaceNotificationsDesc": "Suppresses duplicate macOS banners while Dynamic Island is running; system notifications resume automatically if turned off or uninstalled.",
+      "remoteHosts": "Include paired remote hosts",
+      "remoteHostsDesc": "Show waiting approvals and turns from linked servers alongside This Mac.",
+      "updateAlerts": "App update alerts",
+      "updateAlertsDesc": "Expand briefly when a Kettu update is downloaded or needs action.",
+      "quotaAlerts": "Plan quota warnings",
+      "quotaAlertsDesc": "Expand briefly when a plan limit window hits 90%, runs out, or resets.",
+      "stuckThreshold": "Stuck tool threshold",
+      "stuckThresholdDesc": "Highlight a turn when a tool call waits without output.",
+      "stuckMinutes": "{{minutes}} minutes"
+    },
+    "side": {
+      "runtimeTier": "Runtime tier",
+      "runtimeTierValue": "Tier 3 · Native Client Plugin",
+      "scope": "Scope",
+      "scopeValue": "This computer ({{platform}})",
+      "publisher": "Publisher",
+      "version": "Version",
+      "versionSynced": "{{version}} (synced with Kettu)",
+      "diskSize": "Disk size",
+      "signing": "Signing",
+      "license": "License",
+      "verification": "Integrity",
+      "verified": "SHA-256 verified"
+    },
+    "remove": {
+      "title": "Uninstall {{name}}?",
+      "bodyIsland": "This stops Dynamic Island immediately, deletes the {{size}} native binary from This computer, and automatically restores macOS system notifications.",
+      "bodyGeneric": "This stops {{name}} immediately and deletes the {{size}} native binary from This computer.",
+      "confirm": "Uninstall"
+    },
+    "toast": {
+      "installed": "{{name}} installed and ready",
+      "uninstalled": "{{name}} uninstalled and binary removed",
+      "restarted": "{{name}} restarted",
+      "failed": "Action failed: {{error}}"
     }
   }
 }

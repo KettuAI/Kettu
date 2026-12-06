@@ -1641,6 +1641,8 @@ export class SessionTools {
             'mode',
             'role',
             'report',
+            'retry_of',
+            'after',
           ]),
         )
       case 'send_message':

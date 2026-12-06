@@ -5,7 +5,12 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // and so are its direct connections.
 
 import type { HostEvent } from '@shared/agent-host'
-import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
+import {
+  lastTurnError,
+  type BotAccountContextData,
+  type BotRemoteAnswer,
+  type BotRemoteCall,
+} from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TerminalCall } from '@shared/terminal-agent'
@@ -1459,13 +1464,11 @@ export class Hosts {
       const accessToken = this.options.accessToken
         ? await this.options.accessToken().catch(() => null)
         : null
-      return {
-        ok: true,
-        data: {
-          hostId: this.hostName() || this.options.hostName,
-          accessToken,
-        },
+      const data: BotAccountContextData = {
+        hostId: this.hostName() || this.options.hostName,
+        accessToken,
       }
+      return { ok: true, data }
     }
     const open = new Set(this.hostPool.openHosts())
     if (call.kind === 'list_targets') {

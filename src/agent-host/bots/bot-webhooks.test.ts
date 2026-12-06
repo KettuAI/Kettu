@@ -209,7 +209,7 @@ describe('Bot webhook entries', () => {
   })
 
   async function botWithEntry(
-    webhook: { maxLevel?: 'read' | 'write' | 'commands'; callbackUrl?: string } = {},
+    webhook: { maxLevel?: 'read' | 'write' | 'commands' | 'full'; callbackUrl?: string } = {},
     limits?: { maxDaily: number },
   ) {
     const bot = await manager.create({
@@ -281,19 +281,30 @@ describe('Bot webhook entries', () => {
     expect(prompt.slice(dataAt)).toContain('"run":42')
   })
 
-  it('holds a session to the entry ceiling, never above read-write + commands', async () => {
+  it('holds a session to the entry ceiling, supports full access when configured, and rejects invalid levels', async () => {
     const { bot, webhookId, secret } = await botWithEntry({ maxLevel: 'commands' })
     await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))
     expect(sessions.created[0]?.level).toBe('commands')
 
-    await expect(
-      manager.updateWebhook(bot.id, webhookId, { maxLevel: 'full' as never }),
-    ).rejects.toThrow(/at most/)
-    expect(entryCeiling({ kind: 'external', maxLevel: 'full' as never })).toBe('commands')
-    const [edited] = normalizeBotWebhooks([
+    // 允许用户将 Webhook 级别上限放开到 full，并在触发时以 full 运行。
+    await manager.updateWebhook(bot.id, webhookId, { maxLevel: 'full' })
+    expect(entryCeiling({ kind: 'external', maxLevel: 'full' })).toBe('full')
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 2 }))
+    expect(sessions.created[1]?.level).toBe('full')
+
+    const [normalizedFull] = normalizeBotWebhooks([
       { id: webhookId, name: 'CI', instruction: 'Check it.', maxLevel: 'full' },
     ])
-    expect(edited?.maxLevel).toBe('read')
+    expect(normalizedFull?.maxLevel).toBe('full')
+
+    // 非法级别仍被拒绝，反序列化时回退为 read。
+    await expect(
+      manager.updateWebhook(bot.id, webhookId, { maxLevel: 'bogus' as never }),
+    ).rejects.toThrow(/maxLevel/)
+    const [invalid] = normalizeBotWebhooks([
+      { id: webhookId, name: 'CI', instruction: 'Check it.', maxLevel: 'bogus' },
+    ])
+    expect(invalid?.maxLevel).toBe('read')
   })
 
   it('joins the open session of a call with the same key, and opens a new one otherwise', async () => {

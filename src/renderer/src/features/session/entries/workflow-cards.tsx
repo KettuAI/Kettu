@@ -396,16 +396,17 @@ function PickCard({
   )
 }
 
-/** The card's frame, with a bar on its left in the outcome's color. */
+/** 工作流卡片外壳：以整卡 1px 状态描边和标题图标色块呈现结果，避免左侧内阴影顺圆角弯折。 */
 function CardShell({ tone, children }: { tone: 'good' | 'bad' | 'quiet'; children: ReactNode }) {
   return (
     <div
+      data-tone={tone}
       className={cn(
-        'flex min-w-0 flex-col gap-1.5 rounded-card bg-card py-2.5 pr-3.5 pl-4 text-ui',
+        'group/shell flex min-w-0 flex-col gap-1.5 rounded-card bg-card px-3.5 py-2.5 text-ui',
         tone === 'good'
-          ? 'shadow-[inset_3px_0_0_var(--color-success),var(--card-ring)]'
+          ? 'shadow-[0_0_0_1px_var(--workflow-good-edge),var(--card-ring)]'
           : tone === 'bad'
-            ? 'shadow-[inset_3px_0_0_var(--color-danger),var(--card-ring)]'
+            ? 'shadow-[0_0_0_1px_var(--workflow-bad-edge),var(--card-ring)]'
             : 'shadow-card',
       )}
     >
@@ -429,7 +430,9 @@ function CardHead({
   const { t } = useTranslation('session')
   return (
     <div className="flex min-w-0 items-center gap-1.75">
-      <Glyph icon={icon} size={14} className="shrink-0 text-icon" />
+      <span className="grid size-5 shrink-0 place-items-center rounded-md text-icon group-data-[tone=bad]/shell:bg-danger-tint group-data-[tone=bad]/shell:text-danger group-data-[tone=good]/shell:bg-success-tint group-data-[tone=good]/shell:text-success">
+        <Glyph icon={icon} size={13} />
+      </span>
       <span className="min-w-0 truncate font-medium text-primary">{title}</span>
       {badge !== null && (
         <span
@@ -527,6 +530,9 @@ function NextLine({
         break
       case 'retry':
         text = t(`workflow.check.next.${retry}`, { agent })
+        break
+      case 'stop':
+        text = t('workflow.check.next.stop')
         break
       case 'stuck':
         text = t('workflow.check.next.stuck')

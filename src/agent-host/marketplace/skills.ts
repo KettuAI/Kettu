@@ -11,6 +11,7 @@ import {
   readdir,
   readFile,
   readlink,
+  realpath,
   rename,
   rm,
   stat,
@@ -24,12 +25,21 @@ import {
   catalogSkillId,
   skillRepositoryId,
   type AgentOwnSkill,
+  type BuiltinSkillInfo,
+  type BuiltinSkillsResult,
   type CatalogSkill,
+  type ExternalSkillConflictStrategy,
+  type ExternalSkillImportResult,
+  type LocalSkillPreview,
   type MarketSkill,
   type MarketSkillRepository,
   type MarketSkills,
+  type SkillFileEntry,
+  type SkillFilesResult,
   type SkillRepository,
   type SkillSource,
+  type SkillUpdateInfo,
+  type SkillUpdatesResult,
 } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import { harnessOf, type AgentId } from '@shared/thread'
@@ -37,11 +47,11 @@ import type { SkillsListResponse } from '../codex/protocol'
 import type { SessionOptions } from '../connection'
 import { HostError } from '../errors'
 import type { Env } from '../find-command'
-import { kettuSkills, type GuideFlags } from '../guide/guide'
+import { allKettuSkills, type GuideFlags } from '../guide/guide'
 import { kettuSkillDirs, kettuSkillRoot, writeKettuSkills } from '../guide/skill-files'
 import { t } from '../i18n'
 import { JsonFile, type LogFn } from '../storage'
-import { kettuId } from '@shared/market-community'
+import { kettuId, listingIdOf } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { skillRoute, type SessionSkill } from './skill-tools'
 import { modeOf, type DownloadedFile } from './community'
@@ -51,10 +61,13 @@ import {
   SKILL_FILE,
   SKILL_MD_BYTES,
   SKILL_REPOSITORIES,
+  allowedTools,
+  inferSkillCategory,
   repositoryId,
   repositorySkills,
   repositoryUrl,
   skillFields,
+  skillLicense,
   type CatalogEntry,
   type SkillRepositorySpec,
 } from './skill-catalog'
@@ -299,6 +312,8 @@ export interface SkillsDeps {
   codexSkills(agentId: AgentId): Promise<SkillsListResponse | null>
   /** A skill listing of the Kettu Marketplace, its current version downloaded and checked. */
   kettu(id: string): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
+  /** 查询云端社区技能的当前最新版本，用于批量更新检查；未提供时跳过社区更新检查。 */
+  kettuLatestVersion?(listingId: string): Promise<string | null>
   /**
    * The features that decide which of Kettu's own skills an agent that reaches Kettu's server is
    * handed; without it, none.
@@ -356,6 +371,16 @@ export class MarketSkillsService {
     return path.join(this.root, 'skills')
   }
 
+  /** 返回托管技能库的磁盘根目录，供终端受管软链同步核验归属使用。 */
+  managedStoreRoot(): string {
+    return this.store
+  }
+
+  /** 返回单个托管技能在磁盘上的真实目录（含 SKILL.md）。 */
+  managedSkillDir(skill: Pick<MarketSkill, 'id' | 'name'>): string {
+    return path.join(this.store, skillFolder(skill.id), skill.name)
+  }
+
   /** Where Kettu's own skills are kept. */
   private get kettuRoot(): string {
     return path.join(this.root, 'kettu-skills')
@@ -387,10 +412,388 @@ export class MarketSkillsService {
       failed.length === 0 ? null : failed.map((r) => `${r.id}: ${r.error ?? ''}`).join('; ')
     const stale = states.some((state) => state.stale || !state.read)
     const flags = this.deps.ownSkills?.()
+    const disabled = new Set(flags?.disabledSkills ?? [])
     const builtIn = flags
-      ? kettuSkills(flags).map(({ name, description }) => ({ name, description }))
+      ? allKettuSkills(flags).map(({ name, description }) => ({
+          name,
+          description,
+          enabled: !disabled.has(name),
+        }))
       : []
     return { catalog, own, error, ...(cached && { stale }), repositories, builtIn }
+  }
+
+  /** 返回当前功能配置下全部内置 kettu-* 技能的元数据、开关状态及文件内容。 */
+  builtinSkills(): BuiltinSkillsResult {
+    const flags = this.deps.ownSkills?.()
+    if (!flags) return { skills: [] }
+    const disabled = new Set(flags.disabledSkills ?? [])
+    const skills: BuiltinSkillInfo[] = allKettuSkills(flags).map((skill) => ({
+      name: skill.name,
+      description: skill.description,
+      enabled: !disabled.has(skill.name),
+      skillMd: skill.text,
+      files: [
+        { path: SKILL_FILE, size: Buffer.byteLength(skill.text, 'utf8') },
+        ...skill.files.map((file) => ({
+          path: file.name,
+          size: Buffer.byteLength(file.text, 'utf8'),
+        })),
+      ],
+    }))
+    return { skills }
+  }
+
+  /**
+   * 读取已安装托管技能、内置技能或本地目录技能的 SKILL.md 与文件树。
+   * 限制文件数量与 SKILL.md 读取字节数，拒绝路径穿越。
+   */
+  async skillFiles(params: {
+    id: string
+    kind?: 'installed' | 'builtin' | 'local'
+    path?: string
+  }): Promise<SkillFilesResult> {
+    // 1. 内置技能优先匹配
+    const flags = this.deps.ownSkills?.()
+    if (params.kind === 'builtin' || (!params.kind && flags)) {
+      const builtin = flags ? allKettuSkills(flags).find((item) => item.name === params.id) : null
+      if (builtin) {
+        return {
+          name: builtin.name,
+          description: builtin.description,
+          skillMd: builtin.text,
+          files: [
+            { path: SKILL_FILE, size: Buffer.byteLength(builtin.text, 'utf8') },
+            ...builtin.files.map((file) => ({
+              path: file.name,
+              size: Buffer.byteLength(file.text, 'utf8'),
+            })),
+          ],
+        }
+      }
+      if (params.kind === 'builtin') {
+        throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: params.id }))
+      }
+    }
+
+    // 2. 本地或外部 Agent 路径预览
+    if (params.kind === 'local' || params.path) {
+      const targetPath = params.path ?? params.id
+      const folder = await resolveSkillFolder(targetPath)
+      return readSkillTree(folder)
+    }
+
+    // 3. 已安装托管技能目录
+    const kept = this.deps.settings().find((skill) => skill.id === params.id)
+    if (kept) {
+      const dir = path.join(this.store, skillFolder(kept.id), kept.name)
+      const exists = await stat(dir).catch(() => null)
+      if (exists?.isDirectory()) {
+        return readSkillTree(dir)
+      }
+    }
+
+    // 4. 若尚未安装，但 id 命中本地已缓存的目录技能，同样支持预览其 SKILL.md 与文件树
+    const parsed = catalogSkillId(params.id)
+    if (parsed) {
+      const spec = this.specs.find((item) => repositoryId(item) === parsed.repository)
+      const copy = (await this.load()).repositories[parsed.repository]
+      if (spec && copy?.dir) {
+        const dir = path.join(this.catalogDir(spec, copy.dir), parsed.name)
+        const exists = await stat(dir).catch(() => null)
+        if (exists?.isDirectory()) {
+          return readSkillTree(dir)
+        }
+      }
+    }
+
+    throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: params.id }))
+  }
+
+  /**
+   * 预检本地文件夹（修复 #4027）：解析 SKILL.md 元数据、文件清单及同名冲突，绝不提前落盘。
+   */
+  async previewLocalSkill(folderInput: string): Promise<LocalSkillPreview> {
+    const folder = await resolveSkillFolder(folderInput)
+    const files = await readFolder(folder)
+    if (!files.some((file) => file.path === SKILL_FILE)) {
+      throw new HostError(
+        'invalid_params',
+        t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
+      )
+    }
+    const text = skillText(files)
+    const info = skillInfo(text, path.basename(folder))
+    const license = skillLicense(text, files, null)
+    const tools = allowedTools(text)
+    const existing = this.deps.settings().find((skill) => skill.name === info.name) ?? null
+    let conflict: LocalSkillPreview['conflict'] = null
+    if (existing) {
+      const existingText =
+        (await readText(
+          path.join(this.store, skillFolder(existing.id), existing.name, SKILL_FILE),
+        )) ?? ''
+      conflict = {
+        id: existing.id,
+        name: existing.name,
+        origin: existing.origin,
+        description: existing.description,
+        skillMd: existingText,
+      }
+    }
+    return {
+      path: folder,
+      name: info.name,
+      description: info.description,
+      license,
+      allowedTools: tools,
+      skillMd: text,
+      files: files
+        .map((file) => ({ path: file.path, size: file.data.byteLength }))
+        .sort((a, b) => a.path.localeCompare(b.path)),
+      conflict,
+    }
+  }
+
+  /**
+   * 重新读取本地或托管技能的 SKILL.md 并刷新托管库副本：
+   * - 对 `source === 'local'` 优先重新从原目录 `origin` 同步最新文件与元数据；
+   * - 对其他托管技能从当前托管目录重读最新 SKILL.md 元数据。
+   */
+  async reloadSkill(id: string): Promise<MarketSkill> {
+    const current = this.deps.settings().find((skill) => skill.id === id)
+    if (!current) {
+      throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
+    }
+    let files: SkillFiles
+    let fallbackName = current.name
+    if (current.source === 'local') {
+      const originInfo = await stat(current.origin).catch(() => null)
+      if (originInfo?.isDirectory()) {
+        files = await readFolder(current.origin)
+        fallbackName = path.basename(current.origin)
+      } else {
+        const storedDir = path.join(this.store, skillFolder(current.id), current.name)
+        files = await readFolder(storedDir)
+      }
+    } else {
+      const storedDir = path.join(this.store, skillFolder(current.id), current.name)
+      files = await readFolder(storedDir)
+    }
+    if (!files.some((file) => file.path === SKILL_FILE)) {
+      throw new HostError('invalid_params', t('marketSkills.noFile', { file: SKILL_FILE }))
+    }
+    const info = skillInfo(skillText(files), fallbackName)
+    await this.keep(current.id, info.name, files)
+    return {
+      ...current,
+      name: info.name,
+      description: info.description,
+    }
+  }
+
+  /**
+   * 将外部 Agent 目录中发现的技能（如 `~/.claude/skills`、`~/.agents/skills`）一键复制到 Kettu 托管库。
+   * 支持冲突预检（check）、覆盖已有（replace）与改名导入（rename）。
+   */
+  async importExternalSkill(params: {
+    path: string
+    agents?: 'all' | AgentId[]
+    conflict?: ExternalSkillConflictStrategy
+    newName?: string
+  }): Promise<ExternalSkillImportResult> {
+    const folder = await resolveSkillFolder(params.path)
+    const files = await readFolder(folder)
+    if (!files.some((file) => file.path === SKILL_FILE)) {
+      throw new HostError(
+        'invalid_params',
+        t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
+      )
+    }
+    const rawMd = skillText(files)
+    const incoming = skillInfo(rawMd, path.basename(folder))
+    const strategy: ExternalSkillConflictStrategy = params.conflict ?? 'check'
+    const kept = this.deps.settings()
+    const existing = kept.find((skill) => skill.name === incoming.name) ?? null
+
+    if (existing && strategy === 'check') {
+      const existingMd =
+        (await readText(
+          path.join(this.store, skillFolder(existing.id), existing.name, SKILL_FILE),
+        )) ?? ''
+      return {
+        status: 'conflict',
+        existing: {
+          id: existing.id,
+          name: existing.name,
+          description: existing.description,
+          origin: existing.origin,
+          skillMd: existingMd,
+        },
+        incoming: {
+          name: incoming.name,
+          description: incoming.description,
+          path: folder,
+          skillMd: rawMd,
+        },
+      }
+    }
+
+    if (existing && strategy === 'replace') {
+      await this.keep(existing.id, incoming.name, files)
+      return {
+        status: 'imported',
+        replacedId: existing.id,
+        skill: {
+          ...existing,
+          name: incoming.name,
+          description: incoming.description,
+          source: 'local',
+          origin: folder,
+          version: null,
+          agents: params.agents ?? existing.agents,
+          on: true,
+        },
+      }
+    }
+
+    // 无冲突或采用 rename 策略：生成最终技能名，并同步改写 SKILL.md 的 name 字段。
+    let targetName = incoming.name
+    if (strategy === 'rename') {
+      targetName = params.newName ?? uniqueSkillName(incoming.name, kept)
+    }
+    const finalFiles =
+      targetName === incoming.name ? files : rewriteSkillName(files, targetName)
+    const id = `local:${randomUUID()}`
+    await this.keep(id, targetName, finalFiles)
+    return {
+      status: 'imported',
+      skill: {
+        id,
+        name: targetName,
+        description: incoming.description,
+        source: 'local',
+        origin: folder,
+        version: null,
+        agents: params.agents ?? 'all',
+        on: true,
+      },
+    }
+  }
+
+  /**
+   * 批量检查已安装托管技能的上游更新（catalog / github / kettu）。
+   */
+  async checkSkillUpdates(ids?: readonly string[]): Promise<SkillUpdatesResult> {
+    const kept = this.deps.settings()
+    const wanted = ids?.length ? kept.filter((skill) => ids.includes(skill.id)) : [...kept]
+    const updates: Record<string, SkillUpdateInfo> = {}
+    // 同一仓库只请求一次 GitHub HEAD，避免触发 API 限流。
+    const repoHeads = new Map<string, Promise<{ commit: string | null; error?: string }>>()
+    const headFor = (owner: string, repo: string, branch: string) => {
+      const key = `${owner}/${repo}@${branch}`
+      let task = repoHeads.get(key)
+      if (!task) {
+        task = branchHead({ owner, repo, branch }, null, this.deps.fetch)
+          .then((answer) =>
+            answer.kind === 'commit'
+              ? { commit: answer.commit }
+              : { commit: null, error: answer.kind === 'unknown' ? answer.reason : undefined },
+          )
+          .catch((error: unknown) => ({ commit: null, error: (error as Error).message }))
+        repoHeads.set(key, task)
+      }
+      return task
+    }
+
+    await Promise.all(
+      wanted.map(async (skill) => {
+        if (skill.source === 'catalog') {
+          const parsed = catalogSkillId(skill.id)
+          const spec = parsed
+            ? this.specs.find((item) => repositoryId(item) === parsed.repository)
+            : undefined
+          if (!spec) {
+            updates[skill.id] = {
+              id: skill.id,
+              current: skill.version,
+              latest: null,
+              hasUpdate: false,
+            }
+            return
+          }
+          const head = await headFor(spec.owner, spec.repo, spec.branch)
+          updates[skill.id] = {
+            id: skill.id,
+            current: skill.version,
+            latest: head.commit,
+            hasUpdate:
+              head.commit !== null && skill.version !== null && head.commit !== skill.version,
+            ...(head.error ? { error: head.error } : {}),
+          }
+          return
+        }
+        if (skill.source === 'github') {
+          const source = githubSource(skill.origin)
+          if (!source) {
+            updates[skill.id] = {
+              id: skill.id,
+              current: skill.version,
+              latest: null,
+              hasUpdate: false,
+            }
+            return
+          }
+          const head = await headFor(source.owner, source.repo, source.ref ?? 'main')
+          updates[skill.id] = {
+            id: skill.id,
+            current: skill.version,
+            latest: head.commit,
+            hasUpdate:
+              head.commit !== null && skill.version !== null && head.commit !== skill.version,
+            ...(head.error ? { error: head.error } : {}),
+          }
+          return
+        }
+        if (skill.source === 'kettu') {
+          const listingId = listingIdOf(skill.id)
+          if (!listingId || !this.deps.kettuLatestVersion) {
+            updates[skill.id] = {
+              id: skill.id,
+              current: skill.version,
+              latest: null,
+              hasUpdate: false,
+            }
+            return
+          }
+          try {
+            const latest = await this.deps.kettuLatestVersion(listingId)
+            updates[skill.id] = {
+              id: skill.id,
+              current: skill.version,
+              latest,
+              hasUpdate: latest !== null && skill.version !== null && latest !== skill.version,
+            }
+          } catch (error) {
+            updates[skill.id] = {
+              id: skill.id,
+              current: skill.version,
+              latest: null,
+              hasUpdate: false,
+              error: (error as Error).message,
+            }
+          }
+          return
+        }
+        updates[skill.id] = {
+          id: skill.id,
+          current: skill.version,
+          latest: null,
+          hasUpdate: false,
+        }
+      }),
+    )
+    return { updates }
   }
 
   /** One repository of the catalog, read as `skills` reads each. */
@@ -408,6 +811,7 @@ export class MarketSkillsService {
       id,
       publisher: spec.publisher,
       trust: spec.trust,
+      category: spec.category,
       url: repositoryUrl(spec),
       read: state.read,
       error: this.failures.get(id) ?? null,
@@ -429,6 +833,7 @@ export class MarketSkillsService {
       publisher: spec.publisher,
       official: spec.trust === 'official',
       trust: spec.trust,
+      category: inferSkillCategory(skill.name, skill.description, spec.category),
       repository: repositoryUrl(spec),
       path: skill.path,
       version: copy.commit,
@@ -984,17 +1389,29 @@ export class MarketSkillsService {
     const config = this.deps.configFolder(agentId)
     const { home } = this.deps
     const agents = path.join(home, '.agents', 'skills')
+    const managedRoots = [this.store, this.kettuRoot].map((dir) => path.resolve(dir) + path.sep)
+    const isManagedTarget = async (targetPath: string): Promise<boolean> => {
+      const resolved = path.resolve(targetPath)
+      if (managedRoots.some((dir) => resolved.startsWith(dir))) return true
+      const real = await realpath(targetPath).catch(() => null)
+      return real !== null && managedRoots.some((dir) => path.resolve(real).startsWith(dir))
+    }
     switch (harness) {
       case 'codex': {
         const response = await this.deps.codexSkills(agentId)
         if (!response) return []
-        const kept = [this.store, this.kettuRoot].map((dir) => path.resolve(dir) + path.sep)
-        return codexOwnSkills(response, agentId, (file) =>
-          kept.some((dir) => path.resolve(file).startsWith(dir)),
+        const rawOwn = codexOwnSkills(response, agentId, (file) =>
+          managedRoots.some((dir) => path.resolve(file).startsWith(dir)),
         )
+        const checked = await Promise.all(
+          rawOwn.map(async (item) => ((await isManagedTarget(item.path)) ? null : item)),
+        )
+        return checked.filter((item): item is AgentOwnSkill => item !== null)
       }
       case 'claude-code':
-        return config ? readSkillFolders(agentId, [path.join(config, 'skills')], 1) : []
+        return config
+          ? readSkillFolders(agentId, [path.join(config, 'skills')], 1, isManagedTarget)
+          : []
       case 'opencode':
         return readSkillFolders(
           agentId,
@@ -1004,6 +1421,7 @@ export class MarketSkillsService {
             agents,
           ],
           1,
+          isManagedTarget,
         )
       case 'pi':
         // Pi finds the folders with a SKILL.md at any depth under its own.
@@ -1011,6 +1429,7 @@ export class MarketSkillsService {
           agentId,
           [...(config ? [path.join(config, 'skills')] : []), agents],
           3,
+          isManagedTarget,
         )
       default:
         return []
@@ -1036,6 +1455,102 @@ function skillText(files: SkillFiles): string {
     throw new HostError('invalid_params', t('marketSkills.noFile', { file: SKILL_FILE }))
   }
   return file.data.subarray(0, SKILL_MD_BYTES).toString('utf8')
+}
+
+const MAX_TREE_FILES = 500
+
+/** 若传入路径指向 SKILL.md 文件，则自动解析其父目录；校验目录必须存在。 */
+async function resolveSkillFolder(inputPath: string): Promise<string> {
+  const info = await stat(inputPath).catch(() => null)
+  if (!info) {
+    throw new HostError('not_found', t('marketSkills.notFolder', { folder: inputPath }))
+  }
+  if (info.isFile() && path.basename(inputPath) === SKILL_FILE) {
+    return path.dirname(inputPath)
+  }
+  if (!info.isDirectory()) {
+    throw new HostError('not_found', t('marketSkills.notFolder', { folder: inputPath }))
+  }
+  return inputPath
+}
+
+/** 安全读取技能目录下的 SKILL.md 与文件清单，跳过符号链接并限制最大遍历文件数。 */
+async function readSkillTree(folder: string): Promise<SkillFilesResult> {
+  const files: SkillFileEntry[] = []
+  let truncated = false
+  const root = path.resolve(folder)
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (files.length >= MAX_TREE_FILES) {
+        truncated = true
+        return
+      }
+      if (entry.isSymbolicLink()) continue
+      const full = path.resolve(dir, entry.name)
+      if (!full.startsWith(root + path.sep)) continue
+      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (entry.isDirectory()) {
+        await walk(full, relative)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const info = await lstat(full).catch(() => null)
+      if (!info) continue
+      files.push({ path: relative, size: info.size })
+    }
+  }
+  await walk(root, '')
+  files.sort((a, b) => a.path.localeCompare(b.path))
+  const skillMd = await readText(path.join(root, SKILL_FILE))
+  if (skillMd === null) {
+    throw new HostError(
+      'invalid_params',
+      t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
+    )
+  }
+  const fields = frontmatter(skillMd)
+  const name = (fields.name ?? path.basename(root)).trim() || path.basename(root)
+  const description = (fields.description ?? '').replace(/\s+/g, ' ').trim()
+  return {
+    name,
+    description,
+    skillMd,
+    files,
+    ...(truncated ? { truncated: true } : {}),
+  }
+}
+
+/** 生成不与托管库冲突的新技能名称，遵循 Agent Skills 命名规范。 */
+function uniqueSkillName(base: string, kept: readonly MarketSkill[]): string {
+  const taken = new Set(kept.map((skill) => skill.name))
+  if (!taken.has(base)) return base
+  for (let n = 2; n < 1000; n++) {
+    const suffix = `-${n}`
+    const candidate = `${base.slice(0, 64 - suffix.length).replace(/-+$/, '')}${suffix}`
+    if (SKILL_NAME.test(candidate) && !taken.has(candidate)) return candidate
+  }
+  return `${base.slice(0, 55)}-${Date.now().toString(36).slice(-6)}`
+}
+
+/** 重命名导入技能时，同步更新 SKILL.md 头部 frontmatter 中的 `name` 字段。 */
+function rewriteSkillName(files: SkillFiles, nextName: string): SkillFiles {
+  return files.map((file) => {
+    if (file.path !== SKILL_FILE) return file
+    const text = file.data.toString('utf8')
+    const match = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(text)
+    if (!match) {
+      const updated = `---\nname: ${nextName}\n---\n\n${text}`
+      return { ...file, data: Buffer.from(updated, 'utf8') }
+    }
+    const header = match[1]!
+    const hasName = /^name\s*:/m.test(header)
+    const nextHeader = hasName
+      ? header.replace(/^name\s*:.*$/m, `name: ${nextName}`)
+      : `name: ${nextName}\n${header}`
+    const updated = `---\n${nextHeader}\n---${match[2]}${text.slice(match[0].length)}`
+    return { ...file, data: Buffer.from(updated, 'utf8') }
+  })
 }
 
 async function writeFiles(dir: string, files: SkillFiles): Promise<void> {
@@ -1093,6 +1608,7 @@ async function readSkillFolders(
   agentId: AgentId,
   roots: readonly string[],
   depth: number,
+  isManagedTarget?: (folder: string) => Promise<boolean>,
 ): Promise<AgentOwnSkill[]> {
   const out: AgentOwnSkill[] = []
   const seen = new Set<string>()
@@ -1102,6 +1618,8 @@ async function readSkillFolders(
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
       if (entry.name.startsWith('.')) continue
       const folder = path.join(dir, entry.name)
+      // 跳过 Kettu 受管软链同步写入外部目录的软链，防止被 Found elsewhere 重复发现。
+      if (entry.isSymbolicLink() && isManagedTarget && (await isManagedTarget(folder))) continue
       const file = path.join(folder, SKILL_FILE)
       const text = await readText(file)
       if (text !== null) {

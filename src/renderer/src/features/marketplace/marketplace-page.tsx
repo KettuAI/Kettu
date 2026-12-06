@@ -8,7 +8,12 @@ import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { HostScopeContext } from '@renderer/stores/host-scope'
-import { returnedTo, type MarketplaceTab, type SessionView } from '@renderer/stores/view'
+import {
+  returnedTo,
+  type MarketplaceInstalledTab,
+  type MarketplaceTab,
+  type SessionView,
+} from '@renderer/stores/view'
 import { useHostAway, useMarketplaceScope } from '@renderer/stores/window-host'
 import { Directory } from './directory'
 import { ListingPage } from './listing'
@@ -31,11 +36,13 @@ function rememberScroll(key: string, top: number): void {
 export default function MarketplacePage({
   item,
   tab,
+  subtab,
   hostId,
   from,
 }: {
   item: string | null
   tab: MarketplaceTab
+  subtab?: MarketplaceInstalledTab
   hostId?: string | null
   from?: SessionView
 }) {
@@ -53,14 +60,17 @@ export default function MarketplacePage({
     void store.loadKeys()
     void store.loadConnections()
     void store.loadDiscovery()
+    void store.loadTerminal()
+    void store.loadSkillTerminal()
     void store.loadMcpChecks()
     void store.loadMcpToolChanges()
+    void store.loadCommandsAndRoles()
   }, [useMarketplaceStore, away])
   // What shows may be the host's old copy while a newer one is read behind it.
   const reading = useMarketplaceStore((s) => s.catalogLoading || s.skillsLoading)
 
   const directoryKey = (): string =>
-    `${scope.hostId ?? ''}|${tab}|${useMarketplaceStore.getState().query}`
+    `${scope.hostId ?? ''}|${tab}|${subtab ?? ''}|${useMarketplaceStore.getState().query}`
 
   // A listing and the directory share the page's scroll, which starts at the top for each. The
   // directory reached by Back or Forward returns to where it was, without its entrance.
@@ -111,7 +121,7 @@ export default function MarketplacePage({
               from={from}
             />
           ) : (
-            <Directory key={scope.hostId ?? 'local'} tab={tab} />
+            <Directory key={scope.hostId ?? 'local'} tab={tab} subtab={subtab ?? 'overview'} />
           )}
         </div>
       </AgentMarkHost.Provider>

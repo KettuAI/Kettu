@@ -204,7 +204,7 @@ export function BotChatLevelMenu({
           <button
             type="button"
             className="text-secondary underline decoration-(--border-strong) underline-offset-2"
-            onClick={() => openBotManage(botId, 'advanced')}
+            onClick={() => openBotManage(botId, 'access')}
           >
             {t('chats.levelNoteLink')}
           </button>

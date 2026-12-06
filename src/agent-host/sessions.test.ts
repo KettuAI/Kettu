@@ -10967,7 +10967,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       expect((await sessions.toolMode(ownerChild))?.id).toBe('agent-full-access'),
     )
 
-    // External channel bot_work never reaches full access and ignores the requested mode.
+    // 外部渠道 bot_work 完全按用户授权与渠道上限决定的 level 运行（含 full）并支持子会话继承。
     const externalWork = await sessions.createBotWorkSession({
       projectPath: repo,
       agentId: 'claude-code',
@@ -10988,7 +10988,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       },
     })
     await vi.waitFor(async () =>
-      expect((await sessions.toolMode(externalWork.sessionId))?.id).toBe('default'),
+      expect((await sessions.toolMode(externalWork.sessionId))?.id).toBe('bypassPermissions'),
     )
 
     const externalChild = await sessions.startFromTool(externalWork.sessionId, {
@@ -10999,7 +10999,31 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       report: false,
     })
     await vi.waitFor(async () =>
-      expect((await sessions.toolMode(externalChild))?.id).toBe('default'),
+      expect((await sessions.toolMode(externalChild))?.id).toBe('bypassPermissions'),
+    )
+
+    // 当用户将渠道上限设为较低档位（如 commands）时，仍严格遵循该上限不越权。
+    const cappedExternalWork = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'capped external channel dispatch',
+      title: 'Capped Channel Work',
+      level: 'commands',
+      mode: 'bypassPermissions',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-chan-capped',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'channel',
+      },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(cappedExternalWork.sessionId))?.id).toBe('default'),
     )
 
     await sessions.flush()

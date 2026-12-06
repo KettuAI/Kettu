@@ -8,6 +8,7 @@ import type {
   McpTerminalRow,
   McpTerminalTarget,
 } from './mcp-terminal'
+import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
 import type { CodebuddyShellOverride, CodebuddySite, PromptCacheTtl } from './agents'
@@ -107,8 +108,13 @@ export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-i
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
   AgentOwnPlugins,
+  BuiltinSkillsResult,
   CatalogServer,
+  CommandsAndRolesResult,
   ConnectStart,
+  ExternalSkillConflictStrategy,
+  ExternalSkillImportResult,
+  LocalSkillPreview,
   MarketCatalog,
   MarketConnection,
   MarketConnections,
@@ -118,14 +124,18 @@ import type {
   MarketSkillRepository,
   MarketSkills,
   McpOAuth,
+  SkillFilesResult,
   SkillSource,
+  SkillUpdatesResult,
 } from './marketplace'
 import type {
   ListingChange,
   MarketAccount,
+  MarketDirectorySort,
   MarketProblem,
   MarketPublished,
   MarketPublisher,
+  MarketRuntimeTier,
   MarketVersionFiles,
   MineListing,
   PublishDraft,
@@ -1786,6 +1796,35 @@ export interface HostContract {
   }
   // Copies a skill's files onto the host; the caller then adds the entry to settings.marketplace.skills.
   'market.addSkill': { params: { source: SkillSource }; result: MarketSkill }
+  // 读取已安装、内置或本地技能的 SKILL.md 正文与文件树（限大小并防路径穿越）。
+  'market.skillFiles': {
+    params: { id: string; kind?: 'installed' | 'builtin' | 'local'; path?: string }
+    result: SkillFilesResult
+  }
+  // 从原始本地目录或托管目录重新读取 SKILL.md 元数据并写回更新。
+  'market.reloadSkill': { params: { id: string }; result: MarketSkill }
+  // 预检本地技能文件夹（解析 SKILL.md、文件清单与同名冲突），不落盘。
+  'market.previewLocalSkill': { params: { path: string }; result: LocalSkillPreview }
+  // 从外部 Agent 目录一键导入技能到 Kettu 托管库，支持同名冲突检查、覆盖或重命名。
+  'market.importExternalSkill': {
+    params: {
+      path: string
+      agents?: 'all' | AgentId[]
+      conflict?: ExternalSkillConflictStrategy
+      newName?: string
+    }
+    result: ExternalSkillImportResult
+  }
+  // 批量检查已安装托管技能（catalog / github / kettu）的上游更新。
+  'market.checkSkillUpdates': { params: { ids?: string[] }; result: SkillUpdatesResult }
+  // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
+  'market.builtinSkills': { params: void; result: BuiltinSkillsResult }
+  // 列出当前主机各 Agent 终端 CLI 目录的受管 Skills 软链同步状态。
+  'market.skillTerminal': { params: void; result: SkillTerminalRow[] }
+  // 开启或关闭指定 Agent 的终端 Skills 目录受管软链同步（关闭即精准移除受管软链）。
+  'market.setSkillTerminal': { params: { agentId: AgentId; on: boolean }; result: SkillTerminalRow[] }
+  // 扫描并返回当前主机已安装的自定义 Commands 与 Roles（含来源与文件路径）。
+  'market.commandsAndRoles': { params: void; result: CommandsAndRolesResult }
   // Any window's or device's answer to a Marketplace card: Publish (or Unlist) or Not now; the
   // first counts. On a first publish, Publish carries the publisher name, which is set before
   // anything else and refused with the reason when the service does not take it.
@@ -1815,7 +1854,16 @@ export interface HostContract {
   // The Kettu Marketplace's public listings and the account's own Only me ones, matching `q` and
   // of `kind` when given, read again after a few minutes or on `refresh`. Reads no file of any.
   'market.community': {
-    params: { q?: string; kind?: PublishKind; cursor?: string; refresh?: boolean }
+    params: {
+      q?: string
+      kind?: PublishKind
+      category?: string
+      publisher?: string
+      sort?: MarketDirectorySort
+      runtimeTier?: MarketRuntimeTier
+      cursor?: string
+      refresh?: boolean
+    }
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
@@ -1825,13 +1873,18 @@ export interface HostContract {
   // Where every item installed from the Kettu Marketplace stands with its listing.
   'market.communityInstalled': { params: { refresh?: boolean }; result: CommunityInstalled }
   // Downloads a workflow listing's current version, checks every file and the workflow, and writes
-  // it into the workflow library unapproved, in place of the version it has of the listing.
-  'market.addCommunityWorkflow': { params: { id: string }; result: WireWorkflowEntry }
+  // it into the workflow library; approve=true 时直接一步完成批准。
+  'market.addCommunityWorkflow': {
+    params: { id: string; approve?: boolean }
+    result: WireWorkflowEntry
+  }
   'market.reportCommunity': { params: { id: string; message: string }; result: void }
   // A server listing's MCP bundle, in two steps: prepare downloads, checks and stages it and says
   // what it runs and asks for, running nothing; commit moves it into place with the values its
   // arguments take and gives the server to keep; cancel removes what was staged.
   'market.bundlePrepare': { params: { id: string }; result: BundlePlan }
+  // 校验并暂存本机磁盘上的 .mcpb 包，不启动进程；用户确认后走 market.bundleCommit 安装。
+  'market.bundlePrepareLocal': { params: { path: string }; result: BundlePlan }
   'market.bundleCommit': {
     params: { token: string; values: Record<string, string> }
     result: CatalogServer
@@ -2379,6 +2432,11 @@ export interface HostContract {
     params: { workflowId: string; stepId: string; pick: StepPick | null }
     result: WireWorkflowEntry
   }
+  // 切换工作流启用或隐藏状态；关闭后新建会话与 Agent 建议自动过滤该工作流。
+  'workflows.setEnabled': {
+    params: { workflowId: string; enabled: boolean }
+    result: WireWorkflowEntry
+  }
   'workflows.settings': { params: void; result: WorkflowSettings }
   'workflows.setSettings': { params: WorkflowSettingsChange; result: WorkflowSettings }
   // The cards the workflow tools leave in a session: a suggestion to run a requirement through a
@@ -2421,6 +2479,17 @@ export interface HostContract {
   }
   // Lets a step that waits for the user go on.
   'tasks.retry': { params: { taskId: string; stepId: string; note?: string }; result: TaskView }
+  // 清除失效或卡死的异步待答标志并唤醒当前步骤续报（兜底 KR-P4SZS2）。
+  'tasks.clearAsking': { params: { taskId: string; roundId: string }; result: TaskView }
+  // 从失步/异常停止的轮次原地重开该步骤继续执行（兜底 KR-N4KHC3）。
+  'tasks.reopenRound': {
+    params: { taskId: string; roundId: string; note?: string }
+    result: TaskView
+  }
+  // 远端主机离线时将该步骤降级切回本机继续执行。
+  'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 退回达到上限后单次追加 +1 轮上限并继续推进。
+  'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -3602,6 +3671,15 @@ export const HOST_METHODS = [
   'market.skills',
   'market.skillRepository',
   'market.addSkill',
+  'market.skillFiles',
+  'market.reloadSkill',
+  'market.previewLocalSkill',
+  'market.importExternalSkill',
+  'market.checkSkillUpdates',
+  'market.builtinSkills',
+  'market.skillTerminal',
+  'market.setSkillTerminal',
+  'market.commandsAndRoles',
   'market.answerPublish',
   'settings.answerChange',
   'settings.undoChange',
@@ -3614,6 +3692,7 @@ export const HOST_METHODS = [
   'market.addCommunityWorkflow',
   'market.reportCommunity',
   'market.bundlePrepare',
+  'market.bundlePrepareLocal',
   'market.bundleCommit',
   'market.bundleCancel',
   'market.account',
@@ -3851,6 +3930,7 @@ export const HOST_METHODS = [
   'workflows.approve',
   'workflows.remove',
   'workflows.pin',
+  'workflows.setEnabled',
   'workflows.settings',
   'workflows.setSettings',
   'workflows.suggestions',
@@ -3863,6 +3943,10 @@ export const HOST_METHODS = [
   'tasks.review',
   'tasks.answer',
   'tasks.retry',
+  'tasks.clearAsking',
+  'tasks.reopenRound',
+  'tasks.runLocal',
+  'tasks.extendSendBackLimit',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',
@@ -4066,6 +4150,7 @@ export type HostEvent =
   | { type: 'star.changed'; state: GitHubStarState }
   | { type: 'usage.changed' } // the figures changed; a page showing them reads again
   | { type: 'market.discoveryChanged' }
+  | { type: 'market.skillTerminalChanged' }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again

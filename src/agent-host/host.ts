@@ -62,6 +62,7 @@ import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   lastTurnError,
+  parseBotAccountContext,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
@@ -419,6 +420,7 @@ import {
   terminalLedgerFile,
   writeConnectFile,
 } from './marketplace/mcp-terminal'
+import { SkillTerminalService, skillTerminalLedgerFile } from './marketplace/skill-terminal'
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import {
@@ -856,6 +858,8 @@ export class AgentHost {
   private readonly ownPlugins: OwnPluginsService
   /** The skills catalog, the skills Kettu keeps, and what each agent gets of them. */
   private readonly marketSkills: MarketSkillsService
+  /** 按 Agent 可选开启的终端 CLI Skills 目录受管软链同步服务。 */
+  private readonly skillTerminal: SkillTerminalService
   /** The Kettu Marketplace's listings and the downloads of their files. */
   private readonly marketCommunity: MarketCommunityService
   private readonly marketBundles: MarketBundlesService
@@ -990,15 +994,11 @@ export class AgentHost {
       connector: {
         session: async () => {
           const res = await this.botRemoteCall({ kind: 'account_context' })
-          const token =
-            res.ok && res.data && typeof res.data === 'object'
-              ? (res.data as { accessToken?: unknown }).accessToken
-              : null
-          const accessToken = typeof token === 'string' && token.length > 0 ? token : null
+          const { hostId, accessToken } = parseBotAccountContext(res, os.hostname())
           return {
             signedIn: accessToken !== null,
             connectorUrl: connectorUrl(),
-            hostId: os.hostname(),
+            hostId,
             accessToken,
           }
         },
@@ -1645,6 +1645,7 @@ export class AgentHost {
         ...this.workflowLibrary.listingIds(),
       ],
       installWorkflow: (text, origin) => this.workflowLibrary.installListing(text, origin),
+      approveWorkflow: (id, hash) => this.workflowLibrary.approve(id, hash),
       icon: (icon) => marketIcons.waited(icon),
     })
     this.marketBundles = new MarketBundlesService({
@@ -1680,9 +1681,28 @@ export class AgentHost {
         return (await this.appServer(agentId))<SkillsListResponse>('skills/list', { cwds: [home] })
       },
       kettu: (id) => this.marketCommunity.download(id, 'skill'),
-      ownSkills: () => this.artifactService.guideFlags,
+      kettuLatestVersion: async (listingId) => {
+        const result = await this.marketCommunity.listing(listingId)
+        return result.state === 'listed' ? result.listing.version : null
+      },
+      ownSkills: () => ({
+        ...this.artifactService.guideFlags,
+        disabledSkills: this.settings.marketplace.disabledBuiltinSkills,
+      }),
       kettuOn: (agentId) => !this.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
+    })
+    this.skillTerminal = new SkillTerminalService({
+      log,
+      ledger: skillTerminalLedgerFile(options.userDataPath, log),
+      platform,
+      home,
+      storeRoot: this.marketSkills.managedStoreRoot(),
+      agents: () => this.agents.ids().filter((id) => !this.settings.disabledAgents.includes(id)),
+      configFolder: (agentId) => this.agents.configFolder(agentId),
+      skills: () => this.settings.marketplace.skills,
+      skillDir: (skill) => this.marketSkills.managedSkillDir(skill),
+      changed: () => this.hub.broadcast({ type: 'market.skillTerminalChanged' }),
     })
     this.attachments = new Attachments({ userDataPath: options.userDataPath, log })
     const contentDir = path.join(options.userDataPath, 'artifacts', 'content')
@@ -1926,6 +1946,7 @@ export class AgentHost {
         },
         isStep: (sessionId) => this.tasks.refOf(sessionId) !== null,
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
+        enabled: () => this.settings.workflow.enabled !== false,
       },
       data: this.artifactData,
       store: this.artifacts,
@@ -2739,6 +2760,7 @@ export class AgentHost {
         this.bots?.workContext(botId, sessionId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
           log(
@@ -3177,11 +3199,7 @@ export class AgentHost {
       },
       token: async () => {
         const res = await this.botRemoteCall({ kind: 'account_context' })
-        const token =
-          res.ok && res.data && typeof res.data === 'object'
-            ? (res.data as { accessToken?: unknown }).accessToken
-            : null
-        return typeof token === 'string' && token.length > 0 ? token : null
+        return parseBotAccountContext(res, os.hostname()).accessToken
       },
       entryIds: () => this.bots.webhookIds(),
       onCall: (call) => this.bots.handleWebhookCall(call),
@@ -3236,6 +3254,7 @@ export class AgentHost {
           await this.sessions.cancel(sessionId)
         },
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
+        hasPending: (sessionId) => this.sessions.hasPending(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
@@ -3281,6 +3300,8 @@ export class AgentHost {
           options: (agentId) => this.agentOptions.get(agentId),
           catalog: this.catalog,
           marketplace: this.settings.marketplace,
+          customModels: this.settings.workflow.customModels,
+          customModelTiers: this.settings.workflow.customModelTiers,
         }),
       roleHint: async (ref) => {
         const role = await this.roles.get(ref)
@@ -3601,6 +3622,7 @@ export class AgentHost {
     host.tasks.startRemote()
     // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
     void host.mcpTerminal.sync()
+    void host.skillTerminal.sync()
     void host.trees.stopLeftovers()
     host.agents.startLimitReads()
     host.agents.startSignInEndReads()
@@ -4021,12 +4043,19 @@ export class AgentHost {
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
     }
+    if (previous.workflow.enabled !== next.workflow.enabled) {
+      void this.ownSkillsChanged()
+    }
     if (previous.workflow.maxWorkingSteps !== next.workflow.maxWorkingSteps) {
       this.tasks.limitChanged()
     }
     if (
       JSON.stringify(previous.workflow.defaultStepAgent) !==
-      JSON.stringify(next.workflow.defaultStepAgent)
+        JSON.stringify(next.workflow.defaultStepAgent) ||
+      JSON.stringify(previous.workflow.customModels) !==
+        JSON.stringify(next.workflow.customModels) ||
+      JSON.stringify(previous.workflow.customModelTiers) !==
+        JSON.stringify(next.workflow.customModelTiers)
     ) {
       this.tasks.recheck()
     }
@@ -4046,6 +4075,12 @@ export class AgentHost {
     }
     if (JSON.stringify(previous.marketplace.skills) !== JSON.stringify(next.marketplace.skills)) {
       void this.skillsChanged(previous.marketplace.skills)
+    }
+    if (
+      JSON.stringify(previous.marketplace.disabledBuiltinSkills ?? []) !==
+      JSON.stringify(next.marketplace.disabledBuiltinSkills ?? [])
+    ) {
+      void this.ownSkillsChanged()
     }
     this.countCommunity(previous.marketplace, next.marketplace)
     const removed = await this.agents.settingsChanged(previous, next)
@@ -5168,6 +5203,8 @@ export class AgentHost {
    */
   private async skillsChanged(before: HostSettings['marketplace']['skills']): Promise<void> {
     await this.marketSkills.sync()
+    await this.skillTerminal.sync()
+    this.hub.broadcast({ type: 'market.skillTerminalChanged' })
     const now = this.settings.marketplace.skills
     const of = (skills: typeof now, agentId: AgentId): string =>
       JSON.stringify(skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name]))
@@ -6918,6 +6955,45 @@ export class AgentHost {
       'market.skillRepository': ({ id, refresh }) =>
         this.marketSkills.repository(id, refresh === true),
       'market.addSkill': ({ source }) => this.marketSkills.add(source),
+      'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
+      'market.reloadSkill': async ({ id }) => {
+        const updated = await this.marketSkills.reloadSkill(id)
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { put: [updated] } } },
+        })
+        return updated
+      },
+      'market.previewLocalSkill': ({ path: folder }) => this.marketSkills.previewLocalSkill(folder),
+      'market.importExternalSkill': async (params) => {
+        const result = await this.marketSkills.importExternalSkill(params)
+        if (result.status === 'imported') {
+          await this.settingsCall({
+            kind: 'change',
+            patch: { marketplace: { skillsEdit: { put: [result.skill] } } },
+          })
+        }
+        return result
+      },
+      'market.checkSkillUpdates': ({ ids }) => this.marketSkills.checkSkillUpdates(ids),
+      'market.builtinSkills': () => this.marketSkills.builtinSkills(),
+      'market.skillTerminal': () => this.skillTerminal.rows(),
+      'market.setSkillTerminal': async ({ agentId, on }) => {
+        const rows = await this.skillTerminal.setEnabled(agentId, on)
+        return rows
+      },
+      'market.commandsAndRoles': async () => {
+        const [commands, roles] = await Promise.all([
+          this.commands.listDetailed(),
+          this.roles.listDetailed(),
+        ])
+        return {
+          commands,
+          roles,
+          commandsDir: this.commands.userDir,
+          rolesDir: this.roles.userDir,
+        }
+      },
       'settings.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerSettings(sessionId, entryId, decision, fromDevice(device)),
       'settings.undoChange': ({ sessionId, entryId }) => this.undoSettings(sessionId, entryId),
@@ -6976,9 +7052,11 @@ export class AgentHost {
       'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
         this.marketCommunity.installed(refresh === true),
-      'market.addCommunityWorkflow': ({ id }) => this.marketCommunity.installWorkflow(id),
+      'market.addCommunityWorkflow': ({ id, approve }) =>
+        this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
       'market.reportCommunity': ({ id, message }) => this.marketCommunity.report(id, message),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
+      'market.bundlePrepareLocal': ({ path: filePath }) => this.marketBundles.prepareLocal(filePath),
       'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
       'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
       'mcp.retry': async () => {
@@ -7692,6 +7770,11 @@ export class AgentHost {
         this.tasks.recheck()
         return entry
       },
+      'workflows.setEnabled': async ({ workflowId, enabled }) => {
+        const entry = await this.workflowLibrary.setEnabled(workflowId, enabled)
+        this.tasks.recheck()
+        return entry
+      },
       'workflows.settings': () => this.workflowSettings(),
       'workflows.setSettings': (change) => {
         const suggested = this.workflowLibrary.suggest
@@ -7716,6 +7799,12 @@ export class AgentHost {
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
       'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
+      'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
+      'tasks.reopenRound': ({ taskId, roundId, note }) =>
+        this.tasks.reopenRound(taskId, roundId, note ?? null),
+      'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
+      'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
+        this.tasks.extendSendBackLimit(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
       'tasks.delete': ({ taskId }) => this.tasks.delete(taskId),
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),

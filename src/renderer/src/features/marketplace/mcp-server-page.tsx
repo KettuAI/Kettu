@@ -1,12 +1,13 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMcpCommand, splitCommand } from '@shared/mcp-command'
-import { specInputs, type MarketServer, type McpSpec } from '@shared/marketplace'
+import { specInputs, type MarketServer, type McpSpec, type McpValue } from '@shared/marketplace'
 import { Button } from '@renderer/components/affect/button'
 import { TextField } from '@renderer/components/affect/text-field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
+import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { changeServer, disconnectServer } from './actions'
+import { changeServer, disconnectServer, setServerOn } from './actions'
 import { KeysDialog, UninstallDialog } from './dialogs'
 import {
   useAgentName,
@@ -19,8 +20,40 @@ import {
 import { McpCheckButton, McpSignIn, McpState } from './mcp-library'
 import { homeShort, type Listing } from './model'
 import { ExternalLink } from './parts'
+import { usePluginItemOff } from './plugin-hooks'
+import { isPluginItem } from './plugin-model'
+import { FromPlugin } from './plugin-ui'
 import { RunSettings } from './run-settings'
 import { McpCallsTab, McpLogsTab, McpRunning, McpToolsTab, McpWhoGets } from './mcp-server-tabs'
+
+/**
+ * 已安装 MCP 5-Tab 详情页的统一页头操作区（listing.tsx 与 community.tsx 共用），
+ * 消除两处页头重复按钮，仅保留插件来源标识、可选更新按钮与单一总开关。
+ */
+export function McpInstalledHeaderActions({
+  server,
+  extra,
+}: {
+  server: MarketServer
+  extra?: ReactNode
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const fromPlugin = isPluginItem(server.id) || server.source === 'plugin'
+  const pluginOff = usePluginItemOff(server.id)
+  return (
+    <>
+      {extra}
+      {fromPlugin && <FromPlugin itemId={server.id} />}
+      <SettingSwitch
+        label={t('listing.switch', { name: server.title })}
+        checked={server.on}
+        disabled={pluginOff}
+        onChange={(on) => void setServerOn(scope, server.id, on)}
+      />
+    </>
+  )
+}
 
 export function McpServerPageBody({
   server,
@@ -182,6 +215,15 @@ export function McpServerPageBody({
   )
 }
 
+function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value.trim())
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
 function McpServerSettings({ server, back }: { server: MarketServer; back(): void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -190,17 +232,50 @@ function McpServerSettings({ server, back }: { server: MarketServer; back(): voi
   const [keysOpen, setKeysOpen] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
   const { spec } = server
+  const fromPlugin = isPluginItem(server.id) || server.source === 'plugin'
+  const canEditHttp = spec.type === 'http' && server.source === 'manual'
   const initial = spec.type === 'stdio' ? formatMcpCommand(spec.command, spec.args) : spec.url
   const [text, setText] = useState(initial)
+  // 手动添加的 HTTP 服务器支持编辑非密钥静态 headers，同时保留原有密钥 input 项。
+  const initialStaticHeaders =
+    spec.type === 'http'
+      ? spec.headers
+          .filter((h): h is { name: string; value: string } => !('input' in h))
+          .map((h) => ({ name: h.name, value: h.value }))
+      : []
+  const [headers, setHeaders] = useState<{ name: string; value: string }[]>(initialStaticHeaders)
   const [busy, setBusy] = useState(false)
+
   let replacement: McpSpec | null = null
   if (spec.type === 'stdio') {
     const words = splitCommand(text)
     if (words?.[0]) replacement = { ...spec, command: words[0], args: words.slice(1) }
-  } else replacement = spec
+  } else if (canEditHttp) {
+    const trimmedUrl = text.trim()
+    const cleanHeaders = headers
+      .map((h) => ({ name: h.name.trim(), value: h.value }))
+      .filter((h) => h.name !== '')
+    const headersValid = cleanHeaders.every(
+      (h) => /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(h.name) && !/[\r\n]/.test(h.value),
+    )
+    if (isHttpUrl(trimmedUrl) && headersValid) {
+      const inputHeaders: McpValue[] = spec.headers.filter((h) => 'input' in h)
+      replacement = {
+        ...spec,
+        url: trimmedUrl,
+        headers: [...inputHeaders, ...cleanHeaders],
+      }
+    }
+  } else {
+    replacement = spec
+  }
+
   const valid = replacement !== null
-  const changed = text !== initial
+  const headersChanged =
+    canEditHttp && JSON.stringify(headers) !== JSON.stringify(initialStaticHeaders)
+  const changed = text !== initial || headersChanged
   const values = spec.type === 'stdio' ? spec.env : spec.headers
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!valid || !replacement) return
@@ -211,6 +286,7 @@ function McpServerSettings({ server, back }: { server: MarketServer; back(): voi
         ...current,
         spec: next,
       }))
+      void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
     } finally {
       setBusy(false)
     }
@@ -223,7 +299,7 @@ function McpServerSettings({ server, back }: { server: MarketServer; back(): voi
           value={text}
           onChange={(event) => setText(event.target.value)}
           spellCheck={false}
-          readOnly={spec.type === 'http'}
+          readOnly={spec.type === 'http' && !canEditHttp}
         />
         {spec.type === 'http' && (
           <>
@@ -243,34 +319,90 @@ function McpServerSettings({ server, back }: { server: MarketServer; back(): voi
             </div>
           </>
         )}
-        {values.length > 0 && (
+        {canEditHttp ? (
           <div>
-            <h2>{t(spec.type === 'stdio' ? 'mcp.environment' : 'mcp.headers')}</h2>
-            <ul className="k-mcp-values">
-              {values.map((value) => (
-                <li key={value.name}>
-                  <code className="k-mkt-mono">{value.name}</code>
-                  {'input' in value ? (
-                    <>
-                      <span>
-                        {t(
-                          keys?.includes(value.name) ? 'listing.input.set' : 'listing.input.notSet',
-                        )}
-                      </span>
-                      <Button size="sm" variant="ghost" onClick={() => setKeysOpen(true)}>
-                        {t('mcp.change')}
-                      </Button>
-                    </>
-                  ) : (
-                    <span>
-                      <code>{value.value}</code>
-                      {value.value.includes('${') && <> · {t('mcp.loginShell')}</>}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <div className="k-mcp-section-head">
+              <h2>{t('mcp.headers')}</h2>
+              <Button
+                size="sm"
+                variant="ghost"
+                type="button"
+                onClick={() => setHeaders((list) => [...list, { name: '', value: '' }])}
+              >
+                {t('mcp.addHeader')}
+              </Button>
+            </div>
+            {headers.length > 0 && (
+              <ul className="k-mcp-values">
+                {headers.map((header, idx) => (
+                  <li key={idx}>
+                    <input
+                      type="text"
+                      className="k-mkt-mono"
+                      placeholder="Header-Name"
+                      value={header.name}
+                      onChange={(e) =>
+                        setHeaders((list) =>
+                          list.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
+                        )
+                      }
+                    />
+                    <input
+                      type="text"
+                      className="k-mkt-mono"
+                      placeholder="Value"
+                      value={header.value}
+                      onChange={(e) =>
+                        setHeaders((list) =>
+                          list.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+                        )
+                      }
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      type="button"
+                      onClick={() => setHeaders((list) => list.filter((_, i) => i !== idx))}
+                    >
+                      {t('mcp.removeHeader')}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
+        ) : (
+          values.length > 0 && (
+            <div>
+              <h2>{t(spec.type === 'stdio' ? 'mcp.environment' : 'mcp.headers')}</h2>
+              <ul className="k-mcp-values">
+                {values.map((value) => (
+                  <li key={value.name}>
+                    <code className="k-mkt-mono">{value.name}</code>
+                    {'input' in value ? (
+                      <>
+                        <span>
+                          {t(
+                            keys?.includes(value.name)
+                              ? 'listing.input.set'
+                              : 'listing.input.notSet',
+                          )}
+                        </span>
+                        <Button size="sm" variant="ghost" onClick={() => setKeysOpen(true)}>
+                          {t('mcp.change')}
+                        </Button>
+                      </>
+                    ) : (
+                      <span>
+                        <code>{value.value}</code>
+                        {value.value.includes('${') && <> · {t('mcp.loginShell')}</>}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
         )}
         <div className="k-mcp-settings-actions">
           <Button size="sm" type="submit" disabled={!valid || !changed || busy} loading={busy}>
@@ -279,20 +411,30 @@ function McpServerSettings({ server, back }: { server: MarketServer; back(): voi
         </div>
       </form>
       <RunSettings server={server} />
+      {/* 插件附带的 MCP 禁止单独删除，统一引导前往所属插件主页卸载整套插件 */}
       <section className="k-mcp-server-card k-mcp-remove">
-        <Button size="sm" variant="secondary" onClick={() => setRemoveOpen(true)}>
-          {t('mcp.remove')}
-        </Button>
+        {fromPlugin ? (
+          <div className="k-mcp-section-head">
+            <span className="k-mcp-muted">{t('mcp.managedByPlugin')}</span>
+            <FromPlugin itemId={server.id} />
+          </div>
+        ) : (
+          <Button size="sm" variant="secondary" onClick={() => setRemoveOpen(true)}>
+            {t('mcp.remove')}
+          </Button>
+        )}
       </section>
       {specInputs(spec).length > 0 && (
         <KeysDialog server={server} open={keysOpen} onOpenChange={setKeysOpen} />
       )}
-      <UninstallDialog
-        server={server}
-        open={removeOpen}
-        onOpenChange={setRemoveOpen}
-        onUninstalled={back}
-      />
+      {!fromPlugin && (
+        <UninstallDialog
+          server={server}
+          open={removeOpen}
+          onOpenChange={setRemoveOpen}
+          onUninstalled={back}
+        />
+      )}
     </>
   )
 }

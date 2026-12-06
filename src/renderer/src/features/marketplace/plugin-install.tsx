@@ -82,12 +82,14 @@ export function Line({
   note,
   risk,
   tag,
+  end,
 }: {
   icon: IconSvgElement
   title: ReactNode
   note?: ReactNode
   risk?: 'high'
   tag?: ReactNode
+  end?: ReactNode
 }) {
   return (
     <div className="k-mkt-item k-plug-line" data-risk={risk}>
@@ -99,6 +101,7 @@ export function Line({
         </b>
         {note && <small>{note}</small>}
       </span>
+      {end && <span className="k-plug-line__end">{end}</span>}
     </div>
   )
 }

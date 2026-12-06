@@ -1078,10 +1078,17 @@ const css = /* css */ `
   .ui-apc__expires {
     padding-left: 8px;
   }
-  /* Equal widths – unless a long label needs more, then it takes a row of its own */
+  /* 窄审批卡（#4111）：长标签按钮自动折行不裁切，绝不溢出面板边界。 */
   .ui-apc__actions .ui-apc__btn {
-    flex: 1 1 0;
-    padding: 0 10px;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 30px;
+    padding: 5px 10px;
+    white-space: normal;
+    line-height: 1.3;
+    text-align: center;
   }
   .ui-apc__kbd {
     display: none;

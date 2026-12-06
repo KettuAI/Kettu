@@ -40,12 +40,16 @@ export interface GuideFlags {
   market: boolean
   /** The user lets agents suggest workflows. */
   suggest: boolean
+  /** Workflow 功能总开关（#2853 / #3002）；省略或为 true 时注入 kettu-workflows 技能。 */
+  workflows?: boolean
   /** Kettu's memory is on. */
   memory: boolean
   /** The user lets agents type passwords and codes. */
   passwords: boolean
   /** Managed SSH servers are enabled and configured on this host. */
   ssh?: boolean
+  /** 用户在 Marketplace 中主动关闭的内置 kettu-* 技能名称列表。 */
+  disabledSkills?: readonly string[]
 }
 
 /** How a text points at another topic: a file or skill beside it, or the guide tool's topic. */
@@ -595,6 +599,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
   {
     name: 'kettu-workflows',
     topic: 'workflows',
+    on: ({ workflows }) => workflows !== false,
     description: (flags) =>
       flags.suggest
         ? 'Load before you read code or build when the user wants work carried through stages, ' +

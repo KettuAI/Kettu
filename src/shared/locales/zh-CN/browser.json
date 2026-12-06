@@ -242,6 +242,7 @@
     "extensionOfflineHint": "请确认 Chrome 或 Edge 已启用 Kettu 浏览器连接器扩展，并在设置中注册 Native Messaging 宿主，或先切回 Kettu 内置浏览器。",
     "kettuGroupBadge": "Kettu 标签组",
     "retryExtension": "重新检测扩展",
+    "downloadExtension": "下载扩展",
     "testNow": "连接 Chrome",
     "connecting": "正在连接…",
     "kettuTabs": "Kettu 标签",

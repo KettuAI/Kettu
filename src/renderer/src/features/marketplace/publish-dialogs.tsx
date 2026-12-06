@@ -21,7 +21,7 @@ import { isAgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Spinner } from '@renderer/components/ui/spinner'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { toast } from '@renderer/components/ui/toast'
 import { PublishForm } from '@renderer/features/session/entries/market-publish-entry'
 import { Segmented, SetButton } from '@renderer/features/settings/controls'
@@ -36,6 +36,7 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { publishedStore } from '@renderer/stores/market-published'
 import { ConfirmDialog } from './dialogs'
@@ -95,8 +96,25 @@ function PublishFolderForm({ choice, onDone }: { choice: FolderChoice; onDone: (
   const { t } = useTranslation(['marketplace', 'session', 'common'])
   const scope = useHostScope()
   const store = useStore()
+  const account = useAccountStore((s) => s.status)
+  const publishedAccount = store((s) => s.account)
   const agentName = useAgentName()
   const fieldId = useId()
+  // 当服务端未提供 suggested handle 时，自动从当前登录账号生成合规默认发布者标识。
+  const derivedHandle = (() => {
+    const raw =
+      publishedAccount?.name?.trim() ||
+      (account?.state === 'signed-in' ? account.account.name?.trim() : '') ||
+      publishedAccount?.email?.split('@')[0] ||
+      (account?.state === 'signed-in' ? account.account.email?.split('@')[0] : '') ||
+      ''
+    const clean = raw
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32)
+    return HANDLE.test(clean) ? clean : ''
+  })()
   const [plan, setPlan] = useState<PublishPlan | null>(null)
   const [checkError, setCheckError] = useState<string | null>(null)
   const [checking, setChecking] = useState(true)
@@ -130,7 +148,7 @@ function PublishFolderForm({ choice, onDone }: { choice: FolderChoice; onDone: (
           if (next.ask) {
             setVisibility(next.ask.visibility === 'private' ? 'private' : 'public')
             setNotes(next.ask.notes ?? '')
-            setHandle((h) => h || next.ask?.publisher?.suggested || '')
+            setHandle((h) => h || next.ask?.publisher?.suggested || derivedHandle)
           }
         },
         (error: unknown) => live && setCheckError(errorMessage(error)),
@@ -139,7 +157,7 @@ function PublishFolderForm({ choice, onDone }: { choice: FolderChoice; onDone: (
     return () => {
       live = false
     }
-  }, [scope, choice.draftId, target, attempt])
+  }, [scope, choice.draftId, target, attempt, derivedHandle])
 
   const checkAgain = () => {
     setChecking(true)
@@ -223,7 +241,7 @@ function PublishFolderForm({ choice, onDone }: { choice: FolderChoice; onDone: (
       <SettingsDialogBody className="k-pub-body">
         {checking && !plan ? (
           <p className="k-pub-checking" role="status">
-            <Spinner className="size-4" />
+            <TurnDots phase="working" />
             {t('published.dialogs.folder.checking', { folder })}
           </p>
         ) : checkError ? (

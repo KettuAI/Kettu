@@ -20,6 +20,7 @@ import type { UserFonts } from './user-fonts'
 import {
   DEFAULT_WORKING_STEPS,
   DEFAULT_WORKFLOW_STEP_AGENT,
+  type CustomModelTier,
   type WorkingStepLimit,
   type WorkflowDefaultStepAgent,
 } from './workflow'
@@ -241,15 +242,22 @@ export interface SettingsFile {
   git: { backgroundFetch: boolean; worktreeRoot: string | null; autoFixMaxFailures: number }
   mcp: { kettu: { off: AgentId[] } } // the agents whose sessions get no Kettu MCP server
   // What the Marketplace installed that Kettu keeps and hands to agents; keys live apart.
-  marketplace: { mcp: MarketServer[]; skills: MarketSkill[] }
+  // disabledBuiltinSkills 记录用户主动关闭的内置 kettu-* 技能名，关闭后不注入 Agent。
+  marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
   // The permission mode each agent's new sessions start in; an agent with none starts as its own.
   startModes: Partial<Record<AgentId, string>>
   // When idle Claude Code sessions let their agent go; outOfView and inView in minutes.
   idleSessions: IdleSessionsSettings
-  // Host-level workflow limits and default agent strategy for unpinned steps.
+  // 宿主级 Workflow 总开关、并发上限、默认选模型策略与用户自定义模型目录。
   workflow: {
+    /** 总开关：关闭后对普通会话隐藏 Workflow 入口与工具（#2853）。 */
+    enabled: boolean
     maxWorkingSteps: WorkingStepLimit
     defaultStepAgent: WorkflowDefaultStepAgent // replaced whole
+    /** 用户手填并保存的各 Agent 自定义/中转模型 ID 列表。 */
+    customModels: Partial<Record<AgentId, string[]>>
+    /** 用户为自定义模型标注的能力档位（键格式：`${agentId}:${model}`），供 Auto 模式参考。 */
+    customModelTiers: Record<string, CustomModelTier>
   }
   // How far a session's agent may go starting sessions through Kettu's session tools.
   startedSessions: StartedSessionLimits
@@ -586,8 +594,11 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   startModes: {},
   idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },
   workflow: {
+    enabled: true,
     maxWorkingSteps: DEFAULT_WORKING_STEPS,
     defaultStepAgent: DEFAULT_WORKFLOW_STEP_AGENT,
+    customModels: {},
+    customModelTiers: {},
   },
   startedSessions: { ...DEFAULT_STARTED_LIMITS },
   bots: { ...DEFAULT_BOT_GLOBAL_SETTINGS },
@@ -687,6 +698,7 @@ export interface SettingsPatch {
     skills?: MarketSkill[]
     mcpEdit?: ListEdit<MarketServer>
     skillsEdit?: ListEdit<MarketSkill>
+    disabledBuiltinSkills?: string[]
   }
   disabledAgents?: AgentId[] // replaced whole
   startModes?: Partial<Record<AgentId, string | null>> // merged by agent; null clears one

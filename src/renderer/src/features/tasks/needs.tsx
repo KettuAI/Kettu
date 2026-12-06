@@ -233,7 +233,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   )
 }
 
-/** A step's agent asks you something in its session, which opens there. */
+/** A step's agent asks you something in its session, which opens there; also offers KR-P4SZS2 stale-prompt escape hatch. */
 function AskingCard({
   view,
   need,
@@ -249,13 +249,25 @@ function AskingCard({
   const hostId = stepHostId ?? hostOfPath(view.projectPath)
   const agent = round?.by ? agentName(round.by.agentId, hostId) : ''
   const canOpen = Boolean(session || stepHostId)
+  const { busy, error, run } = useTaskRequest(view.id)
   return (
     <Card
       icon={HelpCircleIcon}
       title={t('asking.title', { agent, step: stepTitle(view.workflow, need.stepId) })}
       body={t('asking.body')}
+      error={error}
     >
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() =>
+            void run(() => host('tasks.clearAsking', { taskId: view.id, roundId: need.roundId }))
+          }
+        >
+          {t('asking.clearAndResume')}
+        </Button>
         <Button
           size="sm"
           disabled={!canOpen}
@@ -272,8 +284,8 @@ function AskingCard({
 }
 
 /**
- * A step that cannot start, or whose work a used-up plan limit stopped, in words; Retry, or pin
- * someone else for it.
+ * A step that cannot start, or whose work a used-up plan limit stopped, in words; Retry, pin
+ * another/custom model, or fall back to running locally when a remote host is offline.
  */
 function BlockedCard({
   view,
@@ -285,9 +297,11 @@ function BlockedCard({
   const { t } = useTranslation('tasks')
   const now = useNow()
   const [pinning, setPinning] = useState(false)
+  const { busy, error, run } = useTaskRequest(view.id)
   const hostId = hostOfPath(view.projectPath)
   const step = stepTitle(view.workflow, need.stepId)
   const held = heldRound(view, need.stepId)
+  const isRemoteBlocked = need.reason.kind === 'host_offline' || need.reason.kind === 'host_unknown'
   // A step that reported and only picks who goes next is not taken over.
   const canPin =
     view.workflow.steps.find((s) => s.id === need.stepId)?.by === 'agent' &&
@@ -298,6 +312,7 @@ function BlockedCard({
       tone="warning"
       title={t(held ? 'blocked.heldTitle' : 'blocked.title', { step })}
       body={blockedText(need.reason, hostId, now, held !== undefined)}
+      error={error}
     >
       {pinning ? (
         <PinEditor view={view} stepId={need.stepId} onDone={() => setPinning(false)} />
@@ -306,11 +321,25 @@ function BlockedCard({
           view={view}
           stepId={need.stepId}
           extra={
-            canPin && (
-              <Button size="sm" variant="outline" onClick={() => setPinning(true)}>
-                {t('blocked.pin')}
-              </Button>
-            )
+            <>
+              {isRemoteBlocked && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(() => host('tasks.runLocal', { taskId: view.id, stepId: need.stepId }))
+                  }
+                >
+                  {t('blocked.runLocal')}
+                </Button>
+              )}
+              {canPin && (
+                <Button size="sm" variant="outline" onClick={() => setPinning(true)}>
+                  {t('blocked.pin')}
+                </Button>
+              )}
+            </>
           }
         />
       )}
@@ -318,18 +347,22 @@ function BlockedCard({
   )
 }
 
-/** A step that stopped and waits for you: what happened, then Retry with a note. */
+/** A step that stopped and waits for you: 6-class standardized escape hatches (reopen, switch model, extend limit). */
 function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { kind: 'stuck' }> }) {
   const { t } = useTranslation('tasks')
+  const [pinning, setPinning] = useState(false)
+  const { busy, error, run } = useTaskRequest(view.id)
   const round = view.rounds.find((r) => r.id === need.roundId)
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
   const canOpen = Boolean(session || (round?.sessionId && round.hostId))
+  const canPin = view.workflow.steps.find((s) => s.id === need.stepId)?.by === 'agent'
   const step = stepTitle(view.workflow, need.stepId)
   return (
     <Card
       icon={Alert02Icon}
       tone="danger"
       title={t('stuckTitle', { step })}
+      error={error}
       body={
         <>
           <span>{stuckText(need.reason, step)}</span>
@@ -341,24 +374,67 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
         </>
       }
     >
-      <RetryRow
-        view={view}
-        stepId={need.stepId}
-        extra={
-          canOpen &&
-          round?.sessionId && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                openStepSession(round.sessionId!, view.projectPath, round.hostId, round.projectPath)
-              }
-            >
-              {t('asking.open')}
-            </Button>
-          )
-        }
-      />
+      {pinning ? (
+        <PinEditor view={view} stepId={need.stepId} onDone={() => setPinning(false)} />
+      ) : (
+        <RetryRow
+          view={view}
+          stepId={need.stepId}
+          extra={
+            <>
+              {need.reason === 'send_back_limit' && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(() =>
+                      host('tasks.extendSendBackLimit', { taskId: view.id, stepId: need.stepId }),
+                    )
+                  }
+                >
+                  {t('stuck.extendLimit')}
+                </Button>
+              )}
+              {need.reason !== 'send_back_limit' && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(() =>
+                      host('tasks.reopenRound', { taskId: view.id, roundId: need.roundId }),
+                    )
+                  }
+                >
+                  {t('stuck.reopenRound')}
+                </Button>
+              )}
+              {canPin && (
+                <Button size="sm" variant="outline" onClick={() => setPinning(true)}>
+                  {t('stuck.switchModel')}
+                </Button>
+              )}
+              {canOpen && round?.sessionId && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    openStepSession(
+                      round.sessionId!,
+                      view.projectPath,
+                      round.hostId,
+                      round.projectPath,
+                    )
+                  }
+                >
+                  {t('asking.open')}
+                </Button>
+              )}
+            </>
+          }
+        />
+      )}
     </Card>
   )
 }

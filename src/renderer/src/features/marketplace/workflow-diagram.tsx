@@ -3,7 +3,7 @@
 // chart the suggestion card and the task page draw, read-only and smaller, sized to the flow: a
 // small one shows whole at full size, a large one is shrunk to fit and can be panned and zoomed.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -85,9 +85,6 @@ const CONTROLS_ROOM = 36
 type StepData = { step: WorkflowStep; name: string; line: string; pick: StepPick | null }
 type EndData = { end: TaskEnd }
 type ArrowData = { edge: FlowEdge; label: string | null; dashed: boolean }
-
-const NODE_TYPES = { step: StepNode, end: EndNode }
-const EDGE_TYPES = { flow: FlowArrow }
 
 /**
  * The flow of `workflow` as a chart. `pins` are the agents the user fixed for its steps, which
@@ -214,10 +211,18 @@ function Canvas({ workflow, pins }: { workflow: Workflow; pins?: Record<string, 
   useEffect(() => {
     const el = box.current
     if (!el) return
-    setWidth(el.clientWidth)
-    const observer = new ResizeObserver(() => setWidth(el.clientWidth))
+    let raf = 0
+    const read = () => setWidth((prev) => (prev === el.clientWidth ? prev : el.clientWidth))
+    read()
+    const observer = new ResizeObserver(() => {
+      if (raf) cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(read)
+    })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
   }, [])
   // Placed again when the chart or its room changes; a pan or zoom stays until then.
   useEffect(fit, [fit])
@@ -279,7 +284,7 @@ function ZoomControls({ onFit, quiet }: { onFit: () => void; quiet: boolean }) {
   )
 }
 
-function FlowArrow({ data }: EdgeProps) {
+const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   const { edge, label, dashed } = data as ArrowData
   // Into a join the arrow stops at its dot.
   const { points, dot } = edge.join ? intoJoin(edge.points) : { points: edge.points, dot: null }
@@ -305,9 +310,9 @@ function FlowArrow({ data }: EdgeProps) {
       )}
     </>
   )
-}
+})
 
-function EndNode({ data }: NodeProps) {
+const EndNode = memo(function EndNode({ data }: NodeProps) {
   const { end } = data as EndData
   const { t } = useTranslation('marketplace')
   return (
@@ -317,7 +322,7 @@ function EndNode({ data }: NodeProps) {
       <small>{t(`workflow.end.${end}`)}</small>
     </div>
   )
-}
+})
 
 /** Who does a step: the person, the agent pinned for it, or Auto's spark. */
 function Who({ step, pick }: { step: WorkflowStep; pick: StepPick | null }) {
@@ -350,12 +355,12 @@ function stepLine(
   return t('workflow.diagram.agentStep')
 }
 
-function StepNode({ data }: NodeProps) {
+const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { step, name, line, pick } = data as StepData
   const { t } = useTranslation('marketplace')
   return (
     <div
-      className="k-flow__step"
+      className="k-flow__step pointer-events-auto"
       data-you={step.by === 'you' ? '' : undefined}
       title={`${name}\n${line}`}
     >
@@ -376,7 +381,10 @@ function StepNode({ data }: NodeProps) {
       )}
     </div>
   )
-}
+})
+
+const NODE_TYPES = { step: StepNode, end: EndNode }
+const EDGE_TYPES = { flow: FlowArrow }
 
 /** What the marks and lines mean, only those this flow has. */
 function Legend({ workflow }: { workflow: Workflow }) {

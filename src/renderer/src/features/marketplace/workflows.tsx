@@ -3,20 +3,23 @@
 // library, not the catalogs, but for the Community group's listings not added yet.
 
 import {
-  Fragment,
   useId,
   useState,
   type CSSProperties,
   type FormEvent,
-  type ReactNode,
 } from 'react'
-import { Add01Icon, File02Icon, GithubIcon } from '@hugeicons/core-free-icons'
+import {
+  ArrowRight01Icon,
+  File02Icon,
+  MoreHorizontalIcon,
+  Upload04Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { stepName, type WireWorkflowEntry } from '@shared/workflow'
-import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { SetButton } from '@renderer/features/settings/controls'
+import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
@@ -27,15 +30,19 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
-import { openMarketplace, openWorkflowEditor, type MarketplaceTab } from '@renderer/stores/view'
+import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useBusy } from './hooks'
-import { itemKey } from './model'
+import { itemKey, parentPath } from './model'
+import { PublishFolderDialog } from './publish-dialogs'
+import type { FolderChoice } from './published-hooks'
 import {
   addCommunityWorkflow,
   addWorkflowFile,
   retryWorkflows,
+  setWorkflowEnabled,
   showAdded,
   useWorkflowStanding,
   useWorkflows,
@@ -58,15 +65,13 @@ import {
   listingOrigin,
   waitsForYou,
   workflowDescription,
-  workflowGroup,
   workflowMatches,
   workflowName,
   workflowState,
-  type WorkflowGroup,
   type WorkflowState,
 } from './workflow-model'
 import { workflowSubject } from './tile-art'
-import { PlainTile } from './tiles'
+import { ItemTile } from './tiles'
 import { PluginByline } from './plugin-ui'
 
 /**
@@ -122,12 +127,10 @@ export function WorkflowRow({
   entry,
   tab,
   fresh,
-  card,
 }: {
   entry: WireWorkflowEntry
   tab: MarketplaceTab
   fresh?: boolean
-  card?: boolean
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
@@ -172,7 +175,6 @@ export function WorkflowRow({
         ) : undefined
       }
       fresh={fresh}
-      card={card}
       onOpen={open}
       end={
         update ? (
@@ -225,150 +227,125 @@ export function WorkflowUpdateButton({
   )
 }
 
-const GROUPS: readonly WorkflowGroup[] = ['community', 'added', 'yours']
-
-/**
- * The workflow tab: what a workflow is, then Community, Added from GitHub and Yours.
- * `community` is the Community group, drawn by the directory since it pages through the Kettu
- * Marketplace; null when it has nothing to show for the query.
- */
-export function WorkflowSections({
-  query,
-  community,
+/** Installed › Workflows 管理行：支持就地启用/隐藏开关（#2853）与本地工作流发布入口。 */
+function InstalledWorkflowRow({
+  entry,
+  onPublish,
 }: {
-  query: string
-  community: ReactNode | null
+  entry: WireWorkflowEntry
+  onPublish: (choice: FolderChoice) => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { entries, loaded, error } = useWorkflows()
-  const locale = currentLocale()
-  const searching = query.trim() !== ''
-  const [adding, setAdding] = useState(false)
+  const locale = i18n.language
+  const name = workflowName(entry, locale)
+  const state = workflowState(entry)
+  const workflow = entry.workflow
+  const { update, takenDown } = useWorkflowStanding(entry)
+  const enabled = entry.enabled !== false
+  const [toggling, setToggling] = useState(false)
+  const open = () => openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'installed' })
+  const canPublish =
+    !isWeb &&
+    Boolean(entry.file) &&
+    entry.origin?.kind !== 'community' &&
+    entry.origin?.kind !== 'plugin'
 
-  if (!loaded) {
-    return (
-      <>
-        <p className="k-workflow-intro">{t('workflow.intro')}</p>
-        {GROUPS.filter((group) => group !== 'community').map((group) => (
-          <section key={group} className="ui-as-int-section" aria-busy>
-            <h2 className="ui-as-int-section__title">{t(`workflow.groups.${group}`)}</h2>
-            <SkeletonRows rows={2} />
-          </section>
-        ))}
-      </>
-    )
+  const standing = update
+    ? t('workflow.newVersion', { version: update })
+    : takenDown
+      ? t('community.takenDownLine')
+      : null
+  const desc = [standing, workflow ? workflowDescription(entry, locale) : rowLine(entry)]
+    .filter(Boolean)
+    .join(' · ')
+
+  const toggle = async (next: boolean) => {
+    setToggling(true)
+    try {
+      await setWorkflowEnabled(scope, entry.id, next)
+    } finally {
+      setToggling(false)
+    }
   }
-  const shown = entries.filter((entry) => workflowMatches(entry, query, locale))
-  const note = error && (
-    <div className="k-mkt-notes">
-      <QuietNote action={<RetryButton onRetry={() => retryWorkflows(scope)} />}>
-        {t('workflow.readFailed', { error })}
-      </QuietNote>
+
+  return (
+    <div className="k-v2-mgmt-row" data-dim={!enabled ? '' : undefined}>
+      <ItemTile subject={workflowSubject(entry)} />
+      <button type="button" className="k-v2-mgmt-row__main" onClick={open}>
+        <span className="k-v2-mgmt-row__top">
+          <span className="k-v2-mgmt-row__title">{name}</span>
+          {state !== 'ready' && <WorkflowStateBadge state={state} />}
+          {update && (
+            <span className="k-v2-tag" data-tone="attention">
+              {t('workflow.newVersion', { version: update })}
+            </span>
+          )}
+        </span>
+        <span className="k-v2-mgmt-row__facts">
+          <WorkflowByline entry={entry} />
+          {workflow && <StepsCount count={workflow.steps.length} />}
+          {!enabled && <span>{t('installed.off')}</span>}
+        </span>
+        {desc && <span className="k-v2-mgmt-row__desc">{desc}</span>}
+      </button>
+      <div className="k-v2-mgmt-end">
+        <div className="k-v2-slot-act">
+          {update && <WorkflowUpdateButton entry={entry} name={name} tab="installed" size="md" />}
+          {canPublish && (
+            <Dropdown
+              align="end"
+              items={[
+                {
+                  label: t('v2.publishHere'),
+                  icon: Upload04Icon,
+                  onSelect: () => onPublish({ path: parentPath(entry.file!), draftId: null }),
+                },
+              ]}
+              trigger={({ open: menuOpen, toggle: toggleMenu }) => (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t('listing.more', { name })}
+                  aria-expanded={menuOpen}
+                  onClick={toggleMenu}
+                >
+                  <Icon icon={MoreHorizontalIcon} size={15} />
+                </Button>
+              )}
+            />
+          )}
+        </div>
+        <span className="k-v2-slot-switch">
+          <SettingSwitch
+            label={t('listing.switch', { name })}
+            checked={enabled}
+            disabled={toggling}
+            onChange={(next) => void toggle(next)}
+          />
+        </span>
+        <span className="k-v2-slot-chev">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t('mcp.openNamed', { name })}
+            onClick={open}
+          >
+            <Icon icon={ArrowRight01Icon} size={15} />
+          </Button>
+        </span>
+      </div>
     </div>
   )
-  if (searching && shown.length === 0 && !community) {
-    return (
-      <>
-        {note}
-        <div className="ui-as-rise ui-as-int-empty">
-          <EmptyState title={t('search.noneTitle')} text={t('search.none', { query })} />
-        </div>
-      </>
-    )
-  }
-  const added = shown.filter((entry) => workflowGroup(entry) === 'added')
-  const title = (group: WorkflowGroup): string =>
-    group === 'added' && added.some((entry) => entry.source === 'file')
-      ? t('workflow.groups.addedOrFile')
-      : t(`workflow.groups.${group}`)
-  return (
-    <>
-      {!searching && <p className="k-workflow-intro">{t('workflow.intro')}</p>}
-      {note}
-      {GROUPS.map((group, index) => {
-        if (group === 'community') return <Fragment key={group}>{community}</Fragment>
-        const rows = shown.filter((entry) => workflowGroup(entry) === group)
-        if (searching && rows.length === 0) return null
-        return (
-          <section
-            key={group}
-            className="ui-as-int-section ui-as-rise"
-            style={{ '--i': index } as CSSProperties}
-          >
-            <h2 className="ui-as-int-section__title">{title(group)}</h2>
-            {rows.length === 0 && group === 'yours' && searching && (
-              <p className="k-mkt-section-note">{t('workflow.yoursEmpty')}</p>
-            )}
-            {(rows.length > 0 || group === 'added' || (group === 'yours' && !searching)) && (
-              <div className="ui-as-int-grid">
-                {rows.map((entry) => (
-                  <WorkflowRow key={entry.id} entry={entry} tab="workflow" />
-                ))}
-                {group === 'yours' && !searching && (
-                  <CreateWorkflowRow onCreate={() => openWorkflowEditor(null, scope.hostId)} />
-                )}
-                {group === 'added' && !searching && (
-                  <AddWorkflowRow onAdd={() => setAdding(true)} />
-                )}
-              </div>
-            )}
-          </section>
-        )
-      })}
-      <AddWorkflowDialog open={adding} onOpenChange={setAdding} />
-    </>
-  )
 }
 
-/** The last row of Yours: opens the dual-mode workflow composer to author a new workflow. */
-function CreateWorkflowRow({ onCreate }: { onCreate: () => void }) {
-  const { t } = useTranslation('marketplace')
-  return (
-    <ItemRow
-      title={t('workflow.create.rowTitle')}
-      icon={
-        <PlainTile>
-          <Icon icon={Add01Icon} />
-        </PlainTile>
-      }
-      line={t('workflow.create.rowLine')}
-      end={
-        <Button size="md" variant="secondary" onClick={onCreate}>
-          {t('workflow.create.rowButton')}
-        </Button>
-      }
-    />
-  )
-}
-
-/** The last row of Added from GitHub: where a workflow someone shared comes in. */
-function AddWorkflowRow({ onAdd }: { onAdd: () => void }) {
-  const { t } = useTranslation('marketplace')
-  return (
-    <ItemRow
-      title={t('workflow.add.rowTitle')}
-      icon={
-        <PlainTile>
-          <Icon icon={GithubIcon} />
-        </PlainTile>
-      }
-      line={t('workflow.add.rowLine')}
-      end={
-        <Button size="md" variant="secondary" onClick={onAdd}>
-          {t('workflow.add.rowButton')}
-        </Button>
-      }
-    />
-  )
-}
-
-/** Installed's workflow section: every workflow the host keeps. */
+/** Installed's workflow section: every workflow the host keeps, with enable/hide switches (B-5). */
 export function InstalledWorkflows({ query, index }: { query: string; index: number }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const { entries, loaded, error } = useWorkflows()
   const locale = currentLocale()
+  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   const shown = entries.filter((entry) => workflowMatches(entry, query, locale))
   if (loaded && query.trim() && shown.length === 0) return null
   return (
@@ -386,12 +363,17 @@ export function InstalledWorkflows({ query, index }: { query: string; index: num
       ) : entries.length === 0 ? (
         <p className="k-mkt-section-note">{t('installed.noWorkflows')}</p>
       ) : (
-        <div className="ui-as-int-grid">
+        <div className="k-v2-mgmt-list">
           {shown.map((entry) => (
-            <WorkflowRow key={entry.id} entry={entry} tab="installed" />
+            <InstalledWorkflowRow
+              key={entry.id}
+              entry={entry}
+              onPublish={setPublishChoice}
+            />
           ))}
         </div>
       )}
+      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
     </section>
   )
 }
