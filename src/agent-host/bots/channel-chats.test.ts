@@ -726,6 +726,8 @@ describe('channel chats of a Bot', () => {
     manager = makeManager({ minuteMs: 1 })
     await manager.load()
     const { botId, chat } = await joinedGroup()
+    // 显式开启可选超时护栏后，外部群聊派出的工作会话到点应被中止。
+    await manager.update(botId, { limits: { timeLimitMinutes: 15 } })
     const work = await manager.dispatch({
       botId,
       targetHostId: null,

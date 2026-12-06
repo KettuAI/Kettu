@@ -2181,7 +2181,8 @@
           "running": "Working",
           "idle": "Idle",
           "work": "Working: {{active}} jobs, {{chats}} chats · Waiting for you: {{waiting}}",
-          "today": "Today: {{count}}/{{max}}"
+          "today": "Today: {{count}}/{{max}}",
+          "todayUnlimited": "Today: {{count}}"
         }
       },
       "groupGone": "This group is no longer on the list.",

@@ -2,7 +2,7 @@
 // source can show; a request expires after a day in line; the owner moves one to the front; a
 // folder without a worktree takes one change at a time; only the latest triggered sessions stay.
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -197,7 +197,12 @@ describe('BotManager line and limits', () => {
       dispatch(
         botId: string,
         title: string,
-        more: { projectPath?: string; level?: 'read' | 'write' | 'commands'; after?: string } = {},
+        more: {
+          projectPath?: string
+          level?: 'read' | 'write' | 'commands'
+          after?: string
+          source?: BotRequest['source']
+        } = {},
       ): Promise<BotRequest> {
         return h.manager.dispatch({
           botId,
@@ -207,6 +212,7 @@ describe('BotManager line and limits', () => {
           prompt: title,
           ...(more.level ? { level: more.level } : {}),
           ...(more.after ? { after: more.after } : {}),
+          ...(more.source ? { source: more.source } : {}),
         })
       },
       async statusOf(botId: string, requestId: string) {
@@ -380,20 +386,58 @@ describe('BotManager line and limits', () => {
       const h = harness()
       const bot = await h.setup(1)
       await h.manager.update(bot.id, { limits: { maxDaily: 2 } })
-      const running = await h.dispatch(bot.id, 'Running', { level: 'read' })
-      const queued = await h.dispatch(bot.id, 'Queued', { level: 'read' })
+      const routineSource = { kind: 'routine' as const, routineId: 'r-1' }
+      const running = await h.dispatch(bot.id, 'Running', { level: 'read', source: routineSource })
+      const queued = await h.dispatch(bot.id, 'Queued', { level: 'read', source: routineSource })
       expect((await h.manager.get(bot.id)).todayCount).toBe(2)
-      await expect(h.dispatch(bot.id, 'Over', { level: 'read' })).rejects.toMatchObject({
+      // 无人值守来源触及可选每日上限时拦截，用户当面主对话派活永不拦截。
+      await expect(
+        h.dispatch(bot.id, 'Over', { level: 'read', source: routineSource }),
+      ).rejects.toMatchObject({
         code: 'conflict',
       })
+      const ownerDirect = await h.dispatch(bot.id, 'Owner direct', { level: 'read' })
+      expect(ownerDirect.status).toBe('queued')
+      await h.manager.cancelRequest(ownerDirect.id)
 
       await h.manager.cancelRequest(queued.id)
       expect((await h.manager.get(bot.id)).todayCount).toBe(1)
       // Work that ran and was cancelled still counts.
       await h.manager.cancelRequest(running.id)
       expect((await h.manager.get(bot.id)).todayCount).toBe(1)
-      expect((await h.dispatch(bot.id, 'Now taken', { level: 'read' })).status).toBe('running')
+      expect(
+        (await h.dispatch(bot.id, 'Now taken', { level: 'read', source: routineSource })).status,
+      ).toBe('running')
       expect((await h.manager.get(bot.id)).todayCount).toBe(2)
+    })
+
+    it('defaults all Bot limits to unlimited and drains queued work when concurrency cap is cleared', async () => {
+      const h = harness()
+      await h.manager.load()
+      const unlimitedBot = await h.manager.create({
+        name: 'Free',
+        handle: 'free',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: APP, level: 'commands' }],
+      })
+      expect(unlimitedBot.limits).toEqual({
+        maxConcurrent: null,
+        maxDaily: null,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      })
+
+      // 显式设并发 1 时后续任务排队；将 maxConcurrent 清空为 null 后立即放行排队任务。
+      await h.manager.update(unlimitedBot.id, { limits: { maxConcurrent: 1 } })
+      const first = await h.dispatch(unlimitedBot.id, 'First', { level: 'read' })
+      const second = await h.dispatch(unlimitedBot.id, 'Second', { level: 'read' })
+      expect(first.status).toBe('running')
+      expect(second.status).toBe('queued')
+
+      await h.manager.update(unlimitedBot.id, { limits: { maxConcurrent: null } })
+      await vi.waitFor(async () => {
+        expect((await h.statusOf(unlimitedBot.id, second.id))?.status).toBe('running')
+      })
     })
   })
 
@@ -510,6 +554,44 @@ describe('BotManager line and limits', () => {
       expect(work.find((r) => r.id === 'req_hook_2')).toMatchObject({ sessionId: null })
       expect(work.find((r) => r.id === 'req_hook_0')?.sessionId).toBe('hook-session-0')
       expect(work.find((r) => r.id === 'req_owner')?.sessionId).toBe('owner-session')
+    })
+  })
+
+  describe('legacy limits migration', () => {
+    it('migrates pre-v2 bot.json hard caps to unlimited once and preserves explicit user caps afterwards', async () => {
+      const h = harness()
+      const bot = await h.setup(3)
+      await h.manager.dispose()
+
+      // 模拟旧版强制设限时期写入的 bot.json（不含 limitsVersion，且含 60 / 3 / 30 硬限额）。
+      const file = path.join(tmpDir, 'bots', bot.id, 'bot.json')
+      const raw = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+      delete raw.limitsVersion
+      raw.limits = { maxConcurrent: 3, maxDaily: 60, timeLimitMinutes: 30, maxUnattendedRounds: 10 }
+      await writeFile(file, `${JSON.stringify(raw, null, 2)}\n`, 'utf8')
+
+      await h.restart()
+      const migrated = await h.manager.get(bot.id)
+      expect(migrated.limits).toEqual({
+        maxConcurrent: null,
+        maxDaily: null,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      })
+
+      // 磁盘已回写 limitsVersion: 2，后续用户主动开启防跑飞限额重启后应保持不变。
+      const persisted = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+      expect(persisted.limitsVersion).toBe(2)
+
+      await h.manager.update(bot.id, { limits: { maxDaily: 25, maxConcurrent: 2 } })
+      await h.restart()
+      const reloaded = await h.manager.get(bot.id)
+      expect(reloaded.limits).toEqual({
+        maxConcurrent: 2,
+        maxDaily: 25,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      })
     })
   })
 })

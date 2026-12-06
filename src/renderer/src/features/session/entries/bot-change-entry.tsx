@@ -118,12 +118,22 @@ function BotChangeCard({
       .join(' · ')
   const grantLabel = (grant: BotGrant): string =>
     `${grantName(grant, homeHostLabel)} · ${levelName(grant, t)}`
-  const limitsLabel = (value: BotLimits): string =>
-    t('bots:changeCard.limitsValue', {
-      concurrent: value.maxConcurrent,
-      daily: value.maxDaily,
-      minutes: value.timeLimitMinutes,
-    })
+  const limitsLabel = (value: BotLimits): string => {
+    const parts: string[] = []
+    if (value.maxConcurrent !== null) {
+      parts.push(t('bots:changeCard.limitConcurrent', { count: value.maxConcurrent }))
+    }
+    if (value.maxDaily !== null) {
+      parts.push(t('bots:changeCard.limitDaily', { count: value.maxDaily }))
+    }
+    if (value.timeLimitMinutes !== null) {
+      parts.push(t('bots:changeCard.limitMinutes', { count: value.timeLimitMinutes }))
+    }
+    if (value.maxUnattendedRounds !== null) {
+      parts.push(t('bots:changeCard.limitRounds', { count: value.maxUnattendedRounds }))
+    }
+    return parts.length > 0 ? parts.join(' · ') : t('bots:changeCard.limitsUnlimited')
+  }
 
   const proposedGrants = entry.bot.grants ?? []
   const widerGrantIndices = new Set(entry.proposer?.widerGrantIndices ?? [])

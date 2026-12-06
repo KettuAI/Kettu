@@ -589,31 +589,31 @@ export interface BotTargetRef {
   projectName?: string
 }
 
-/** Per-Bot configurable runtime guardrails. */
+/** 单个 Bot 可选的防跑飞运行限额；各项为 null 表示无限制。 */
 export interface BotLimits {
-  /** Maximum concurrent in-flight work sessions for this Bot. */
-  maxConcurrent: number
-  /** Maximum work sessions this Bot can dispatch per local calendar day. */
-  maxDaily: number
-  /** Single work session timeout in minutes. */
-  timeLimitMinutes: TimeLimitMinutes
-  /** Maximum unattended back-and-forth wakeups before pausing for the user. */
-  maxUnattendedRounds: number
+  /** 该 Bot 最多同时运行的工作会话数；null 表示无限制。 */
+  maxConcurrent: number | null
+  /** 该 Bot 每日最多派发的无人值守工作会话数；null 表示无限制。 */
+  maxDaily: number | null
+  /** 触发类工作会话的单次运行时长上限（分钟）；null 表示无限制。 */
+  timeLimitMinutes: TimeLimitMinutes | null
+  /** 无人值守来回唤醒次数上限；null 表示无限制。 */
+  maxUnattendedRounds: number | null
 }
 
-/** Host-wide Bot settings persisted in SettingsFile.bots. */
+/** 持久化在 SettingsFile.bots 中的整机全局 Bot 配置。 */
 export interface BotGlobalSettings {
-  /** Combined concurrency cap across all Bots on this host. */
-  maxConcurrent: number
-  /** Whether agents inside normal sessions may invoke handoff_to_bot. */
+  /** 本机所有 Bot 合起来最多同时运行的工作会话数；null 表示无限制。 */
+  maxConcurrent: number | null
+  /** 普通会话中的智能体是否允许调用 handoff_to_bot。 */
   allowAgentHandoff: boolean
 }
 
 export const DEFAULT_BOT_LIMITS: Readonly<BotLimits> = {
-  maxConcurrent: 3,
-  maxDaily: 50,
-  timeLimitMinutes: 60,
-  maxUnattendedRounds: 10,
+  maxConcurrent: null,
+  maxDaily: null,
+  timeLimitMinutes: null,
+  maxUnattendedRounds: null,
 }
 
 /** Which of a Bot's moments show a notification: waiting for the user, done, or not done. */
@@ -721,7 +721,7 @@ export function botHandoffTitle(title: string | null | undefined, text: string):
 }
 
 export const DEFAULT_BOT_GLOBAL_SETTINGS: Readonly<BotGlobalSettings> = {
-  maxConcurrent: 6,
+  maxConcurrent: null,
   allowAgentHandoff: true,
 }
 
@@ -2023,21 +2023,21 @@ export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
     defaultHandle: 'dev',
     avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     scope: { level: 'commands', web: true },
-    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+    limits: { ...DEFAULT_BOT_LIMITS },
   },
   {
     id: 'pr-reviewer',
     defaultHandle: 'reviewer',
     avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
     scope: { level: 'read', web: false },
-    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 3 },
+    limits: { ...DEFAULT_BOT_LIMITS },
   },
   {
     id: 'ci-oncall',
     defaultHandle: 'oncall',
     avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
     scope: { level: 'commands', web: true },
-    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2, timeLimitMinutes: 30 },
+    limits: { ...DEFAULT_BOT_LIMITS },
   },
 ]
 
@@ -3509,20 +3509,13 @@ export function resolveOfflineBotProject(
 export function isBotLimits(value: unknown): value is BotLimits {
   if (typeof value !== 'object' || value === null) return false
   const o = value as Record<string, unknown>
+  const validIntOrNull = (v: unknown, min: number, max: number): boolean =>
+    v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
   return (
-    typeof o.maxConcurrent === 'number' &&
-    Number.isInteger(o.maxConcurrent) &&
-    o.maxConcurrent >= BOT_MAX_CONCURRENT_MIN &&
-    o.maxConcurrent <= BOT_MAX_CONCURRENT_MAX &&
-    typeof o.maxDaily === 'number' &&
-    Number.isInteger(o.maxDaily) &&
-    o.maxDaily >= BOT_MAX_DAILY_MIN &&
-    o.maxDaily <= BOT_MAX_DAILY_MAX &&
-    isTimeLimit(o.timeLimitMinutes) &&
-    typeof o.maxUnattendedRounds === 'number' &&
-    Number.isInteger(o.maxUnattendedRounds) &&
-    o.maxUnattendedRounds >= BOT_MAX_ROUNDS_MIN &&
-    o.maxUnattendedRounds <= BOT_MAX_ROUNDS_MAX
+    validIntOrNull(o.maxConcurrent, BOT_MAX_CONCURRENT_MIN, BOT_MAX_CONCURRENT_MAX) &&
+    validIntOrNull(o.maxDaily, BOT_MAX_DAILY_MIN, BOT_MAX_DAILY_MAX) &&
+    (o.timeLimitMinutes === null || isTimeLimit(o.timeLimitMinutes)) &&
+    validIntOrNull(o.maxUnattendedRounds, BOT_MAX_ROUNDS_MIN, BOT_MAX_ROUNDS_MAX)
   )
 }
 
@@ -3530,10 +3523,11 @@ export function isBotGlobalSettings(value: unknown): value is BotGlobalSettings 
   if (typeof value !== 'object' || value === null) return false
   const o = value as Record<string, unknown>
   return (
-    typeof o.maxConcurrent === 'number' &&
-    Number.isInteger(o.maxConcurrent) &&
-    o.maxConcurrent >= BOT_GLOBAL_CONCURRENT_MIN &&
-    o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX &&
+    (o.maxConcurrent === null ||
+      (typeof o.maxConcurrent === 'number' &&
+        Number.isInteger(o.maxConcurrent) &&
+        o.maxConcurrent >= BOT_GLOBAL_CONCURRENT_MIN &&
+        o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX)) &&
     typeof o.allowAgentHandoff === 'boolean'
   )
 }
@@ -3665,12 +3659,20 @@ export function computeBotStatus(
   return 'idle'
 }
 
-/** Clamps and fills missing fields in a partial BotLimits object. */
+/** 归一化并裁剪部分传入的 BotLimits；显式传 null 或缺省均表示无限制。 */
 export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
-  const clamp = (value: unknown, min: number, max: number, fallback: number): number =>
-    typeof value === 'number' && Number.isInteger(value)
-      ? Math.min(max, Math.max(min, value))
-      : fallback
+  const clamp = (
+    value: unknown,
+    min: number,
+    max: number,
+    fallback: number | null,
+  ): number | null => {
+    if (value === null) return null
+    if (typeof value === 'number' && Number.isInteger(value)) {
+      return Math.min(max, Math.max(min, value))
+    }
+    return fallback
+  }
   return {
     maxConcurrent: clamp(
       partial?.maxConcurrent,
@@ -3684,9 +3686,12 @@ export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
       BOT_MAX_DAILY_MAX,
       DEFAULT_BOT_LIMITS.maxDaily,
     ),
-    timeLimitMinutes: isTimeLimit(partial?.timeLimitMinutes)
-      ? partial.timeLimitMinutes
-      : DEFAULT_BOT_LIMITS.timeLimitMinutes,
+    timeLimitMinutes:
+      partial?.timeLimitMinutes === null
+        ? null
+        : isTimeLimit(partial?.timeLimitMinutes)
+          ? partial.timeLimitMinutes
+          : DEFAULT_BOT_LIMITS.timeLimitMinutes,
     maxUnattendedRounds: clamp(
       partial?.maxUnattendedRounds,
       BOT_MAX_ROUNDS_MIN,

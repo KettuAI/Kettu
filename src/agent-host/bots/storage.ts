@@ -99,12 +99,17 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType> = {
   '.jpeg': 'image/jpeg',
 }
 
+/** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
+const BOT_LIMITS_VERSION = 2
+
 /** Single Bot record persisted on disk. */
 export interface StoredBot {
   bot: Bot
   roleMarkdown: string
   /** Saved before chats existed: its earlier topics are still to become chats. */
   legacyTopics?: true
+  /** 旧版强制设限时期写入的 bot.json，加载后需迁移为默认无限制并回写标记。 */
+  legacyLimits?: true
 }
 
 /** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
@@ -659,7 +664,17 @@ function parseBotJson(raw: unknown): Bot | null {
   const grants = safeGrants(
     Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
   )
-  const limits = isBotLimits(o.limits) ? o.limits : normalizeBotLimits(DEFAULT_BOT_LIMITS)
+  // 旧版未标记 limitsVersion: 2 的 bot.json 采用当时强制默认上限，升级后统一迁移为无限制。
+  const limits =
+    o.limitsVersion === BOT_LIMITS_VERSION
+      ? isBotLimits(o.limits)
+        ? o.limits
+        : normalizeBotLimits(
+            typeof o.limits === 'object' && o.limits !== null && !Array.isArray(o.limits)
+              ? (o.limits as Partial<Bot['limits']>)
+              : undefined,
+          )
+      : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
   const webhooks = normalizeBotWebhooks(o.webhooks)
   const createdAt =
@@ -721,8 +736,10 @@ const LEGACY_BOT_KEYS = [
 ] as const
 
 /** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
-function storedBot(bot: Bot): Bot {
-  const copy = { ...bot } as Bot & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
+function storedBot(bot: Bot): Bot & { limitsVersion: number } {
+  const copy = { ...bot, limitsVersion: BOT_LIMITS_VERSION } as Bot & {
+    limitsVersion: number
+  } & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
   const chats = botChats(bot)
   const def = botDefaultChat({ ...bot, chats })
@@ -1416,6 +1433,9 @@ export class BotStorage {
           ...(Array.isArray((raw as { chats?: unknown }).chats)
             ? {}
             : { legacyTopics: true as const }),
+          ...((raw as { limitsVersion?: unknown }).limitsVersion === BOT_LIMITS_VERSION
+            ? {}
+            : { legacyLimits: true as const }),
         })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)

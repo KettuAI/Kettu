@@ -1726,16 +1726,17 @@
     },
     "bots": {
       "group": "Bots",
-      "note": "限额对这台电脑上所有 Bot 共同生效。",
+      "note": "可选防跑飞限额对这台电脑上所有 Bot 共同生效。",
       "keywords": "bot bots 协调 派发 并发 交接",
-      "invalid": "填 {{min}} 到 {{max}} 之间的整数。",
+      "unlimited": "无限制",
+      "invalid": "留空表示无限制，或填 {{min}} 到 {{max}} 之间的整数。",
       "manage": {
         "name": "管理 Bots",
         "description": "创建常驻 Bot 统筹项目，并接入 Telegram、飞书、GitHub 与定时任务。"
       },
       "maxConcurrent": {
         "name": "同时工作的 Bot 会话",
-        "description": "这台电脑上所有 Bot 合起来最多同时运行多少个工作会话。"
+        "description": "这台电脑上所有 Bot 合起来最多同时运行多少个工作会话（留空表示无限制）。"
       },
       "allowHandoff": {
         "name": "智能体能把活交接给 Bot",
@@ -3372,6 +3373,7 @@
     "system": "跟随系统",
     "set": "已设置",
     "notSet": "未设置",
+    "unlimited": "无限制",
     "agent": {
       "account": "登录",
       "followAgent": "跟随智能体",

@@ -142,7 +142,9 @@ export function BotWorkRecord({ bot, homeName }: { bot: BotView; homeName: strin
                     count={list.length}
                     actions={
                       <span className="kbr-dayfacts">
-                        {t('record.dayFacts', { count: list.length, max, minutes })}
+                        {max !== null
+                          ? t('record.dayFacts', { count: list.length, max, minutes })
+                          : t('record.dayFactsUnlimited', { count: list.length, minutes })}
                       </span>
                     }
                     note={

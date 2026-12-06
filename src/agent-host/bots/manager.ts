@@ -1330,6 +1330,23 @@ export class BotManager {
       storedBots.filter((item) => item.legacyTopics).map((item) => item.bot.id),
     )
     if (this.disposed) return
+    // 将旧版强制设限的存量 Bot 一次性回写为 limitsVersion: 2（默认无限制）。
+    for (const item of storedBots) {
+      if (!item.legacyLimits) continue
+      const current = this.bots.get(item.bot.id)
+      if (!current) continue
+      const role = this.roles.get(item.bot.id) ?? ''
+      await this.writeBot(item.bot.id, () => this.storage.saveBot(current, role)).catch(
+        (error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not persist migrated limits for Bot ${item.bot.id}: ${String(error)}`,
+          )
+        },
+      )
+      if (this.disposed) return
+    }
+    if (this.disposed) return
     await this.reconcileLoadedHandoffs()
     if (this.disposed) return
     this.syncRemoteEventsNeeded()
@@ -2884,15 +2901,18 @@ export class BotManager {
     if (clock) return
     const bot = this.bots.get(request.botId)
     if (!bot) return
-    const limitMs = bot.limits.timeLimitMinutes * (this.deps.minuteMs ?? 60_000)
-    const left = limitMs - (request.workedMs ?? 0)
     const next: { since: number; timer: ReturnType<typeof setTimeout> | null } = {
       since: this.now(),
       timer: null,
     }
     this.clocks.set(request.id, next)
-    next.timer = setTimeout(() => void this.reachTimeLimit(request.id), Math.max(0, left))
-    next.timer.unref?.()
+    // 仅当用户显式开启了触发会话时长上限时才挂载超时定时器；默认无限制仅累计工作时长。
+    if (bot.limits.timeLimitMinutes !== null) {
+      const limitMs = bot.limits.timeLimitMinutes * (this.deps.minuteMs ?? 60_000)
+      const left = limitMs - (request.workedMs ?? 0)
+      next.timer = setTimeout(() => void this.reachTimeLimit(request.id), Math.max(0, left))
+      next.timer.unref?.()
+    }
   }
 
   /** Stops time-limited work that used up its working time, and records why. */
@@ -2900,7 +2920,9 @@ export class BotManager {
     if (this.disposed) return
     const request = this.requests.get(requestId)
     const bot = request ? this.bots.get(request.botId) : undefined
-    if (!request || !bot || request.status !== 'running') return
+    if (!request || !bot || request.status !== 'running' || bot.limits.timeLimitMinutes === null) {
+      return
+    }
     const prevStatus = request.status
     request.status = 'failed'
     request.error = `Stopped at the ${bot.limits.timeLimitMinutes}-minute time limit.`
@@ -3252,7 +3274,12 @@ export class BotManager {
       }
     }
     await this.channels.syncAll()
-    return this.emitBotChanged(next)
+    const view = await this.emitBotChanged(next)
+    // 当用户放宽或解除并发上限时，立即尝试放行排队中的任务。
+    if (changes.limits !== undefined) {
+      void this.drainQueue(botId)
+    }
+    return view
   }
 
   /** Notes a channel message or webhook call turned down while the Bot is paused. */
@@ -3729,7 +3756,10 @@ export class BotManager {
     this.workPermissions.set(key, tracked)
 
     const rounds = this.unattendedRounds.get(bot.id) ?? 0
-    if (bot.paused || rounds >= bot.limits.maxUnattendedRounds) {
+    if (
+      bot.paused ||
+      (bot.limits.maxUnattendedRounds !== null && rounds >= bot.limits.maxUnattendedRounds)
+    ) {
       await this.escalateTrackedPermission(tracked)
       return
     }
@@ -6555,10 +6585,11 @@ export class BotManager {
     )
     const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
-    // Step 4: daily limit and 90% plan-quota safeguards.
+    // Step 4: 可选每日防跑飞上限（仅约束无人值守/外部触发，用户当面对话派活永不拦截）与 90% 套餐保护。
     const now = this.now()
     const todayCount = this.todayCount(bot.id, now)
-    if (todayCount >= bot.limits.maxDaily) {
+    const isOwnerDirect = fromMain && !this.outsideChatOf(bot, source?.sessionId)
+    if (bot.limits.maxDaily !== null && !isOwnerDirect && todayCount >= bot.limits.maxDaily) {
       throw new HostError(
         'conflict',
         `Bot "${bot.name}" reached its daily dispatch limit (${bot.limits.maxDaily}).`,
@@ -6829,7 +6860,8 @@ export class BotManager {
     const fromMainChat = fromMain && this.isMainChatSource(bot, params.source)
     const now = this.now()
     const todayCount = this.todayCount(bot.id, now)
-    if (todayCount >= bot.limits.maxDaily) {
+    const isOwnerDirect = fromMain && !this.outsideChatOf(bot, params.source?.sessionId)
+    if (bot.limits.maxDaily !== null && !isOwnerDirect && todayCount >= bot.limits.maxDaily) {
       throw new HostError(
         'conflict',
         `Bot "${bot.name}" reached its daily dispatch limit (${bot.limits.maxDaily}).`,
@@ -7160,6 +7192,9 @@ export class BotManager {
   }
 
   private hasConcurrencySlot(bot: Bot): boolean {
+    const botLimit = bot.limits.maxConcurrent
+    const globalLimit = this.globalSettings().maxConcurrent
+    if (botLimit === null && globalLimit === null) return true
     let botRunning = 0
     let globalRunning = 0
     for (const r of this.requests.values()) {
@@ -7168,8 +7203,10 @@ export class BotManager {
         if (r.botId === bot.id) botRunning++
       }
     }
-    const globalLimit = this.globalSettings().maxConcurrent
-    return botRunning < bot.limits.maxConcurrent && globalRunning < globalLimit
+    return (
+      (botLimit === null || botRunning < botLimit) &&
+      (globalLimit === null || globalRunning < globalLimit)
+    )
   }
 
   /** 重启或重新发起任务前，清空旧尝试残留的终态、归档与中断字段，避免脏状态污染新会话。 */
@@ -8943,7 +8980,9 @@ export class BotManager {
     return [
       t(`bot.channel.reply.status.${state}`),
       t('bot.channel.reply.status.work', { active, chats: chatsRunning, waiting }),
-      t('bot.channel.reply.status.today', { count: today, max: bot.limits.maxDaily }),
+      bot.limits.maxDaily !== null
+        ? t('bot.channel.reply.status.today', { count: today, max: bot.limits.maxDaily })
+        : t('bot.channel.reply.status.todayUnlimited', { count: today }),
     ].join('\n')
   }
 
@@ -11257,7 +11296,7 @@ export class BotManager {
     }
 
     const rounds = this.unattendedRounds.get(botId) ?? 0
-    if (rounds >= bot.limits.maxUnattendedRounds) {
+    if (bot.limits.maxUnattendedRounds !== null && rounds >= bot.limits.maxUnattendedRounds) {
       this.deps.log(
         'warn',
         `Bot ${bot.id} reached unattended report limit (${bot.limits.maxUnattendedRounds}); waiting for user input.`,
@@ -11352,7 +11391,7 @@ export class BotManager {
     items: readonly BotRequest[],
   ): Promise<void> {
     const rounds = this.unattendedRounds.get(bot.id) ?? 0
-    if (rounds >= bot.limits.maxUnattendedRounds) {
+    if (bot.limits.maxUnattendedRounds !== null && rounds >= bot.limits.maxUnattendedRounds) {
       this.deps.sessions.refreshRelease?.(chatSessionId)
       return
     }

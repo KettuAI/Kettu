@@ -132,13 +132,7 @@ function focusPage(focus: BotTaskFocus | null): TasksPage | null {
 /**
  * 嵌入原生 SidePanelArea「任务」标签内的纯净任务视图（无重复标题栏，保留紧凑摘要/对话筛选栏与全量任务流）。
  */
-export function BotTasksPane({
-  bot,
-  offlineHost,
-}: {
-  bot: BotView
-  offlineHost: string | null
-}) {
+export function BotTasksPane({ bot, offlineHost }: { bot: BotView; offlineHost: string | null }) {
   const { t } = useTranslation('bots')
   const focus = useBotPanelStore((s) => (s.focus?.botId === bot.id ? s.focus : null))
   const [page, setPage] = useState<TasksPage>(() => focusPage(focus) ?? { kind: 'list' })
@@ -495,20 +489,20 @@ function TasksView({
   }
 
   const working = requests.filter(holdsBotSlot).length
+  const maxDaily = bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily
+  const maxConcurrent = bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent
   const foot = offline ? null : (
     <div className="kbp-foot">
       <span>
-        {t('tasks.today', {
-          count: bot.todayCount,
-          max: bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily,
-        })}
+        {maxDaily !== null
+          ? t('tasks.today', { count: bot.todayCount, max: maxDaily })
+          : t('tasks.todayUnlimited', { count: bot.todayCount })}
       </span>
       <span className="kbp-dotsep">·</span>
       <span>
-        {t('tasks.concurrent', {
-          count: working,
-          max: bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent,
-        })}
+        {maxConcurrent !== null
+          ? t('tasks.concurrent', { count: working, max: maxConcurrent })
+          : t('tasks.concurrentUnlimited', { count: working })}
       </span>
       <button type="button" className="kbp-foot__end" onClick={() => setBotRecord(bot.id, true)}>
         {t('tasks.record')}
