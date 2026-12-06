@@ -72,7 +72,13 @@ function InputGroupAddon({
       data-align={align}
       className={cn(inputGroupAddonVariants({ align }), className)}
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest('button')) {
+        const target = e.target as HTMLElement
+        // React Portal（如弹层中的搜索框/Emoji 输入框）事件会沿 React 树冒泡，但目标不在当前 DOM 子树内；
+        // 同时排除交互式控件，避免点选 addon 内或弹层内输入框时焦点被抢回主输入框。
+        if (
+          !e.currentTarget.contains(target) ||
+          target.closest('button, input, textarea, select, [contenteditable="true"]')
+        ) {
           return
         }
         e.currentTarget.parentElement?.querySelector('input')?.focus()
