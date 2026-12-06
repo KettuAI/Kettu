@@ -1,6 +1,6 @@
 // The Artifacts page's list: the filters, then the groups and their order.
 
-import type { ProjectIcon } from '@shared/agent-host'
+import type { ProjectIcon, ProjectRepository } from '@shared/agent-host'
 import {
   ARTIFACT_KEEP_DELETED_MS,
   type ArtifactSession,
@@ -115,7 +115,13 @@ export interface ListFilter {
 
 /** A group's heading; the page names it. */
 export type GroupKind =
-  | { kind: 'project'; path: string; name: string; icon?: ProjectIcon }
+  | {
+      kind: 'project'
+      path: string
+      name: string
+      icon?: ProjectIcon
+      repositories?: ProjectRepository[]
+    }
   | { kind: 'no-project' }
   | { kind: 'session'; sessionId: string }
   | { kind: 'all' }
@@ -128,7 +134,12 @@ export interface Group {
 
 export interface ListContext {
   /** The sidebar's projects, in its order. */
-  projects: readonly { path: string; name: string; icon?: ProjectIcon }[]
+  projects: readonly {
+    path: string
+    name: string
+    icon?: ProjectIcon
+    repositories?: ProjectRepository[]
+  }[]
   /** Names in the interface language, with numbers in numeric order. */
   collator: Intl.Collator
   opened: OpenedTimes

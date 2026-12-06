@@ -32,10 +32,13 @@ type PickerTab = 'icons' | 'emoji'
 export function ProjectIconPicker({
   value,
   onChange,
+  repo = false,
   disabled = false,
 }: {
   value: ProjectIcon | null
   onChange: (next: ProjectIcon | null) => void
+  /** 是否为 Git 仓库，用于默认文件夹预览时同步显示白色 Git 分支徽章。 */
+  repo?: boolean
   disabled?: boolean
 }) {
   const { t } = useTranslation('sidebar')
@@ -137,7 +140,7 @@ export function ProjectIconPicker({
             />
           }
         >
-          <ProjectMark icon={value} size={16} />
+          <ProjectMark icon={value} repo={repo} size={16} folderSize={18} />
         </TooltipTrigger>
         <TooltipContent side="bottom">{t('project.edit.iconButton')}</TooltipContent>
       </Tooltip>

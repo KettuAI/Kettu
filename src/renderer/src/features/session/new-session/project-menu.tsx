@@ -27,6 +27,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { isAway, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import {
   activeProjects,
   noProjectKey,
@@ -198,6 +199,8 @@ export function ProjectMenu({
           <ProjectMark
             icon={project?.icon}
             open={chip}
+            repo={isProjectRepository(project)}
+            folderSize={17}
             fallback={chip ? 'folder-mark' : 'folder-glyph'}
           />
         )}
@@ -270,7 +273,11 @@ export function ProjectMenu({
                             title={hostPath(path)}
                           >
                             <span className="kettu-menu-mark">
-                              <ProjectMark icon={p.icon} />
+                              <ProjectMark
+                                icon={p.icon}
+                                repo={isProjectRepository(p)}
+                                folderSize={17}
+                              />
                             </span>
                             <ProjectName name={p.name} hint={hints.get(path)} />
                             {p.missing && (
@@ -384,7 +391,7 @@ function HostProjects({
                   title={hostPath(path)}
                 >
                   <span className="kettu-menu-mark">
-                    <ProjectMark icon={p.icon} />
+                    <ProjectMark icon={p.icon} repo={isProjectRepository(p)} folderSize={17} />
                   </span>
                   <ProjectName name={p.name} hint={hints.get(path)} />
                   {p.missing && (

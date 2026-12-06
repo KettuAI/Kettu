@@ -33,6 +33,7 @@ import {
   projectFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import {
   hostOfSession,
   sessionArchived,
@@ -443,6 +444,7 @@ function useProjectEntries(): SearchEntry[] {
           at: project.lastOpenedAt,
           path: project.path,
           ...(project.icon ? { icon: project.icon } : {}),
+          ...(isProjectRepository(project) ? { repo: true } : {}),
         }
       })
   }, [projects, byId, others, unknown, t, only])

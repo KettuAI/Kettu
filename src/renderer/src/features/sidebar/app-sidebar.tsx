@@ -45,7 +45,7 @@ import { cn } from '@renderer/lib/utils'
 import { useSameList } from '@renderer/lib/use-same-list'
 import { useFleetSidebarSummary } from '@renderer/stores/fleet-updates'
 import { loadProjectRepositories } from '@renderer/stores/git'
-import { isMultiRepoProject } from '@renderer/stores/project-repos'
+import { isMultiRepoProject, isProjectRepository } from '@renderer/stores/project-repos'
 import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import {
@@ -739,7 +739,12 @@ function ProjectGroup({
       {!project ? (
         <Glyph icon={NO_PROJECT_ICON} />
       ) : (
-        <ProjectMark icon={project.icon} open={open} />
+        <ProjectMark
+          icon={project.icon}
+          open={open}
+          repo={isProjectRepository(project)}
+          folderSize={18}
+        />
       )}
       <span className="ui-as-side__text">
         {name}

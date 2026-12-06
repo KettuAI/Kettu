@@ -17,7 +17,6 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
 import { branchProblem } from '@shared/branch-name'
 import type { BranchList, GitStatus } from '@shared/git'
-import { FolderMark } from '@renderer/components/affect/assistant-home'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -38,6 +37,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { glide } from '@renderer/lib/motion'
@@ -564,7 +564,7 @@ function Home({
         value={where}
         onChange={onChangeWhere}
         options={[
-          { value: 'local', label: t('worktree.local'), icon: <FolderMark /> },
+          { value: 'local', label: t('worktree.local'), icon: <ProjectFolderMark size={16} /> },
           {
             value: 'worktree',
             label: t('worktree.new'),

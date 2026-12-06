@@ -1903,7 +1903,7 @@ export function BotEmptyComposer({
             <span className="kettu-tray__group">
               <HostChip hostId={hostId} />
               <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                <ProjectMark open />
+                <ProjectMark open folderSize={17} />
                 <span className="kettu-tray-link__text">{t('workbench.space')}</span>
               </span>
             </span>

@@ -72,7 +72,11 @@ import {
   usePlanReadings,
 } from '@renderer/stores/agents'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
-import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
+import {
+  isProjectRepository,
+  needsRepositorySummaries,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
@@ -1461,7 +1465,12 @@ function ParentProject({ project, scratch }: { project: Project | null; scratch:
         {scratch ? (
           <Glyph icon={NO_PROJECT_ICON} size={14} />
         ) : (
-          <ProjectMark icon={project?.icon} open />
+          <ProjectMark
+            icon={project?.icon}
+            open
+            repo={isProjectRepository(project)}
+            folderSize={17}
+          />
         )}
         <span className="kettu-tray-link__text">
           {scratch ? t('newSession.noProject') : project?.name}
