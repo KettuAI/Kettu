@@ -15416,6 +15416,8 @@ export class SessionManager {
       channel,
     )
     this.startTurn(live, content, now, entryId, portId, interSession === true)
+    // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
+    if (live.userTurn) this.skipQuestions(live, true)
   }
 
   /**
@@ -16271,7 +16273,7 @@ export class SessionManager {
       })
       this.persist(live)
       this.touch(live.id)
-      this.skipQuestions(live)
+      this.skipQuestions(live, live.userTurn)
       return { itemId: null }
     } catch (error) {
       if (isContextOverflowError(error)) {
@@ -16508,13 +16510,17 @@ export class SessionManager {
   }
 
   /**
-   * Skips the questions that wait for an answer once a message went into the turn: the agent holds
-   * the turn on them and would not read the message, which is the user's answer in words. One the
-   * agent does not wait for holds nothing and stays.
+   * 清理已由新消息承接的待答提问卡：
+   * - 阻塞型提问卡在任意消息进入当前回合时立即跳过，避免卡住智能体读取新消息；
+   * - 当用户开启新一轮对话（空闲态 `sendPrompt` 或等待态 `autoSteer`，`includeNonBlocking = true`）时，
+   *   一并结案上一回合遗留的非阻塞异步提问卡（如 Codex `request_user_input_async`），避免滞留 `live.permissions`
+   *   阻塞工作流 `report_step`（#4270）；
+   * - 同一运行回合内的 `steer` 插话以及卡片自身触发的 `approval` 回传保持 `includeNonBlocking = false`，
+   *   不误清当前回合尚未作答的非阻塞异步卡。
    */
-  private skipQuestions(live: Live): void {
+  private skipQuestions(live: Live, includeNonBlocking = false): void {
     for (const [requestId, pending] of [...live.permissions]) {
-      if (pending.questions && !pending.nonBlocking) {
+      if (pending.questions && (includeNonBlocking || !pending.nonBlocking)) {
         this.respond(live.id, requestId, { answers: [] })
       }
     }
