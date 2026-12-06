@@ -59,6 +59,8 @@ import {
   type CommunityPages,
   type CommunityScope,
   type MarketSearchState,
+  type PluginRuntimeFilter,
+  type PluginSortOrder,
 } from '@renderer/stores/marketplace'
 import {
   openMarketplace,
@@ -143,8 +145,6 @@ const SKILL_CATEGORY_ORDER: readonly SkillCategory[] = [
 ]
 
 type TopSpace = 'discover' | 'installed' | 'published'
-type PluginRuntimeFilter = 'all' | 'native' | 'workspace' | 'content'
-type PluginSortOrder = 'official' | 'popular' | 'recent'
 type PluginScenario = 'desktop-ui' | 'bots' | 'devops' | 'productivity'
 type WorkflowScenario = 'development' | 'review' | 'research' | 'operations'
 
@@ -1044,13 +1044,19 @@ export function Directory({
   const scope = useHostScope()
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
+  const skillPublisher = useMarketplaceStore((s) => s.skillPublisher)
+  const pluginRuntime = useMarketplaceStore((s) => s.pluginRuntime)
+  const pluginSort = useMarketplaceStore((s) => s.pluginSort)
   const skillsData = useMarketplaceStore((s) => s.skills)
   const [dialog, setDialog] = useState<'mcp' | 'skill' | 'workflow' | 'plugin' | null>(null)
   const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
-  const [skillPublisher, setSkillPublisher] = useState<string>('all')
-  const [pluginRuntime, setPluginRuntime] = useState<PluginRuntimeFilter>('all')
-  const [pluginSort, setPluginSort] = useState<PluginSortOrder>('official')
+  const setSkillPublisher = (next: string) =>
+    useMarketplaceStore.setState({ skillPublisher: next })
+  const setPluginRuntime = (next: PluginRuntimeFilter) =>
+    useMarketplaceStore.setState({ pluginRuntime: next })
+  const setPluginSort = (next: PluginSortOrder) =>
+    useMarketplaceStore.setState({ pluginSort: next })
   const pluginInstall = usePluginInstall()
   const namesHosts = useNamesHosts()
   const windowHost = useWindowHost()
@@ -1081,8 +1087,15 @@ export function Directory({
 
   useEffect(() => {
     const store = useMarketplaceStore.getState()
-    if (registry === null) store.clearSearch()
-    else void store.find(registry)
+    if (registry === null) {
+      store.clearSearch()
+      return
+    }
+    // 从其他会话切回市场时，若已有同词搜索结果或正在请求中，直接复用避免闪烁重拉。
+    if (store.search?.query === registry && (store.search.result !== null || store.search.loading)) {
+      return
+    }
+    void store.find(registry)
   }, [registry, useMarketplaceStore])
 
   const lists = space === 'discover'

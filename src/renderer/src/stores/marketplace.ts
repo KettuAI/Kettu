@@ -83,6 +83,15 @@ export interface CommunityListingState {
 export const SEARCH_MIN = 3
 export const SEARCH_MAX = 100
 
+/** Discover › Plugins 的运行形态筛选值。 */
+export type PluginRuntimeFilter = 'all' | 'native' | 'workspace' | 'content'
+
+/** Discover › Plugins 的排序方式。 */
+export type PluginSortOrder = 'official' | 'popular' | 'recent'
+
+/** 已安装 MCP 详情页的内部标签键。 */
+export type McpServerTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings'
+
   /** A search of the registry: the query it was for, then its answer or why there is none. */
 export interface MarketSearchState {
   query: string
@@ -168,6 +177,14 @@ export interface MarketplaceStore {
   busy: string[]
   /** What the directory's search field holds, kept while a listing shows. */
   query: string
+  /** Discover › Skills 当前选中的发布者筛选（默认 all），切离市场页后保留。 */
+  skillPublisher: string
+  /** Discover › Plugins 当前选中的运行形态筛选（默认 all），切离市场页后保留。 */
+  pluginRuntime: PluginRuntimeFilter
+  /** Discover › Plugins 当前选中的排序方式（默认 official），切离市场页后保留。 */
+  pluginSort: PluginSortOrder
+  /** 已安装 MCP 详情页各自停留的内部标签，按 server.id 索引。 */
+  mcpServerTab: Record<string, McpServerTab>
   /** How many rows each section shows past its first six, by tab and section. */
   more: Record<string, number>
   /**
@@ -354,6 +371,10 @@ export function createMarketplaceStore(
     communityInstalled: null,
     busy: [],
     query: '',
+    skillPublisher: 'all',
+    pluginRuntime: 'all',
+    pluginSort: 'official',
+    mcpServerTab: {},
     more: {},
     visit() {
       const s = get()

@@ -395,7 +395,7 @@ export function CommunityPreviewPage({ id, tab }: { id: string; tab: Marketplace
   const page = useCommunityListing(id, true)
   const own = () =>
     backTo({ kind: 'marketplace', item: publishedItem(id), tab: 'published' }, () =>
-      openMarketplace({ item: publishedItem(id), tab: 'published' }),
+      openMarketplace({ item: publishedItem(id), tab: 'published', restoreScroll: true }),
     )
   const frame = (line: string | null, children: ReactNode) => (
     <ListingFrame back={own} banner={<PreviewBar line={line} back={own} />} rise>

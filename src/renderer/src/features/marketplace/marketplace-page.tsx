@@ -12,6 +12,7 @@ import {
   returnedTo,
   type MarketplaceInstalledTab,
   type MarketplaceTab,
+  type MarketplaceView,
   type SessionView,
 } from '@renderer/stores/view'
 import { useHostAway, useMarketplaceScope } from '@renderer/stores/window-host'
@@ -20,17 +21,16 @@ import { ListingPage } from './listing'
 import './marketplace.css'
 import './plugins.css'
 
-/** How many places of the directory keep their scroll; the most recently scrolled win. */
+/** 最多记住多少个市场页面（目录或详情）的滚动位置，按最近访问淘汰。 */
 const REMEMBERED = 50
 
-// The directory's scroll per host, tab and search, for Back to return to.
-const directoryScroll = new Map<string, number>()
+// 记录每个市场目录视图与详情页的滚动位置，供历史返回或从其他会话切回时恢复。
+const pageScroll = new Map<string, number>()
 
 function rememberScroll(key: string, top: number): void {
-  directoryScroll.delete(key)
-  directoryScroll.set(key, top)
-  if (directoryScroll.size > REMEMBERED)
-    directoryScroll.delete(directoryScroll.keys().next().value!)
+  pageScroll.delete(key)
+  pageScroll.set(key, top)
+  if (pageScroll.size > REMEMBERED) pageScroll.delete(pageScroll.keys().next().value!)
 }
 
 export default function MarketplacePage({
@@ -47,6 +47,7 @@ export default function MarketplacePage({
   from?: SessionView
 }) {
   const scroller = useRef<HTMLDivElement>(null)
+  const pendingRestore = useRef<{ key: string; top: number } | null>(null)
   const scope = useMarketplaceScope(hostId)
   const away = useHostAway(scope.hostId) !== null
   const { useMarketplaceStore } = scope
@@ -69,25 +70,84 @@ export default function MarketplacePage({
   // What shows may be the host's old copy while a newer one is read behind it.
   const reading = useMarketplaceStore((s) => s.catalogLoading || s.skillsLoading)
 
-  const directoryKey = (): string =>
-    `${scope.hostId ?? ''}|${tab}|${subtab ?? ''}|${useMarketplaceStore.getState().query}`
+  const scrollKey = (): string => {
+    if (item) return `${scope.hostId ?? ''}|item|${item}`
+    const { query, skillPublisher, pluginRuntime, pluginSort } = useMarketplaceStore.getState()
+    return `${scope.hostId ?? ''}|dir|${tab}|${subtab ?? ''}|${query}|${skillPublisher}|${pluginRuntime}|${pluginSort}`
+  }
 
-  // A listing and the directory share the page's scroll, which starts at the top for each. The
-  // directory reached by Back or Forward returns to where it was, without its entrance.
+  // 目录页与详情页共用同一个滚动容器：新进入页面回到顶部，通过历史返回或切回市场时恢复原滚动位置并跳过入场动画。
   useLayoutEffect(() => {
     const view = scroller.current
     if (!view) return
-    const back =
-      !item &&
-      returnedTo(hostId === undefined ? { kind: 'marketplace' } : { kind: 'marketplace', hostId })
-    view.scrollTo({ top: back ? (directoryScroll.get(directoryKey()) ?? 0) : 0 })
-    if (!back) return
-    for (const animation of view.getAnimations({ subtree: true })) {
+    const currentView: MarketplaceView = {
+      kind: 'marketplace',
+      ...(item ? { item } : {}),
+      ...(tab !== 'all' ? { tab } : {}),
+      ...(tab === 'installed' && subtab && subtab !== 'overview' ? { subtab } : {}),
+      ...(hostId !== undefined ? { hostId } : {}),
+    }
+    const key = scrollKey()
+    const restore = returnedTo(currentView)
+    const savedTop = restore ? (pageScroll.get(key) ?? 0) : 0
+    pendingRestore.current = null
+    view.scrollTo({ top: savedTop })
+    if (!restore) return
+    for (const animation of view.getAnimations?.({ subtree: true }) ?? []) {
       if (animation instanceof CSSAnimation && animation.animationName === 'ui-as-rise') {
         animation.finish()
       }
     }
-    // The tab and search are read on arrival; changing them later moves no scroll.
+    if (savedTop <= 0 || view.scrollTop >= savedTop - 2) return
+
+    // 异步内容（如技能文档或远端详情）尚未撑开高度时，在用户主动滚动前监听高度变化并补齐滚动位置。
+    pendingRestore.current = { key, top: savedTop }
+    const stop = () => {
+      if (pendingRestore.current?.key === key) pendingRestore.current = null
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+      window.clearTimeout(timer)
+      view.removeEventListener('wheel', stop)
+      view.removeEventListener('pointerdown', stop)
+      view.removeEventListener('touchstart', stop)
+      view.removeEventListener('keydown', stop)
+    }
+    const tryRestore = () => {
+      if (pendingRestore.current?.key !== key) return
+      view.scrollTo({ top: savedTop })
+      if (view.scrollTop >= savedTop - 2) stop()
+    }
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(tryRestore) : null
+    const observeContentChildren = () => {
+      if (!resizeObserver) return
+      resizeObserver.observe(view)
+      for (const child of view.children) {
+        if (
+          child instanceof HTMLElement &&
+          child.tagName !== 'STYLE' &&
+          !child.classList.contains('k-mkt-drag')
+        ) {
+          resizeObserver.observe(child)
+        }
+      }
+    }
+    observeContentChildren()
+    const mutationObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            observeContentChildren()
+            tryRestore()
+          })
+        : null
+    mutationObserver?.observe(view, { childList: true })
+    view.addEventListener('wheel', stop, { passive: true })
+    view.addEventListener('pointerdown', stop, { passive: true })
+    view.addEventListener('touchstart', stop, { passive: true })
+    view.addEventListener('keydown', stop)
+    const timer = window.setTimeout(stop, 1500)
+    return stop
+    // 仅在切换详情项或主机作用域（以及重新挂载）时执行恢复；目录内切换页签或筛选不主动跳滚动条。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item, scope])
 
@@ -99,7 +159,12 @@ export default function MarketplacePage({
           aria-busy={reading || undefined}
           className="k-mkt-scroll"
           onScroll={(event) => {
-            if (!item) rememberScroll(directoryKey(), event.currentTarget.scrollTop)
+            const key = scrollKey()
+            const top = event.currentTarget.scrollTop
+            // 正在等待异步内容撑开以补位原滚动位置时，避免被临时较小的 scrollTop 覆写记忆值。
+            const pending = pendingRestore.current
+            if (pending && pending.key === key && top < pending.top - 2) return
+            rememberScroll(key, top)
           }}
         >
           <style href="ui-screen-integrations" precedence="default">
@@ -117,6 +182,7 @@ export default function MarketplacePage({
               key={`${scope.hostId}|${item}`}
               item={item}
               tab={tab}
+              subtab={subtab}
               hostId={hostId}
               from={from}
             />
