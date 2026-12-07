@@ -538,4 +538,86 @@ describe("A Bot main chat's permissions in its workspace", () => {
       expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: expected })
     }
   })
+
+  it('starterRank 准确识别 Bot 主对话的 Kettu 作用域级别与持久化原生 Full access 模式 (#4327)', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+    const claude = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+      botMainScope: () => ({ level: 'commands', web: true }),
+      botChatLevel: () => 'commands',
+    })
+    await claude.sessions.load()
+    const claudeBot = makeBot({ agentId: 'claude-code' })
+    const { sessionId: claudeMain } = await claude.sessions.createBotMainSession({
+      bot: claudeBot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'Claude main',
+      level: 'commands',
+    })
+    // Claude Code 在 Kettu 作用域把关的默认 commands 级别下，虽然原生模式停留在 default，starterRank 应返回 3 而非 1。
+    expect(claude.sessions.starterRank(claudeMain)).toBe(3)
+
+    // 用户在主对话主动切换到原生 Full access 后，starterRank 立即变为 4。
+    await claude.sessions.setConfigOption(claudeMain, 'mode', 'bypassPermissions')
+    expect(claude.sessions.starterRank(claudeMain)).toBe(4)
+
+    // Antigravity 主对话切换到 Full access 并在重启/关闭后未唤醒时，仍应通过持久化的 record.config 识别为 rank 4。
+    const agyMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+        { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+      ],
+    }
+    const agy = createHarness({
+      agentId: 'antigravity',
+      initialConfig: [agyMode],
+      botChatLevel: () => 'commands',
+    })
+    await agy.sessions.load()
+    const agyBot = makeBot({ id: 'bot-agy-112233', agentId: 'antigravity' })
+    const { sessionId: agyMain } = await agy.sessions.createBotMainSession({
+      bot: agyBot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'Agy main',
+      level: 'commands',
+    })
+    expect(agy.sessions.starterRank(agyMain)).toBe(3)
+
+    await agy.sessions.setConfigOption(agyMain, 'mode', ANTIGRAVITY_FULL_ACCESS)
+    expect(agy.sessions.starterRank(agyMain)).toBe(4)
+    agy.sessions.shutdown()
+    await agy.sessions.flush()
+
+    // 模拟宿主重启后重新加载索引（此时 agyMain 未进入 live 内存），仍可从持久化 record.config 读出 Full access (rank 4)。
+    const agyReloaded = createHarness({
+      agentId: 'antigravity',
+      initialConfig: [agyMode],
+      botChatLevel: () => 'commands',
+    })
+    await agyReloaded.sessions.load()
+    expect(agyReloaded.sessions.starterRank(agyMain)).toBe(4)
+  })
 })

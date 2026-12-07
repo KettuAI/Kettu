@@ -169,7 +169,7 @@ import {
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
-import type { ModeRank } from '@shared/permission-modes'
+import { FULL_ACCESS_RANK, type ModeRank } from '@shared/permission-modes'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import {
@@ -2279,6 +2279,40 @@ export class BotManager {
   private chatLevelOf(bot: Bot, sessionId: string | null | undefined): BotGrantLevel {
     const chat = botChatOfSession(bot, sessionId) ?? botChats(bot)[0]!
     return botChatLevel(bot, chat)
+  }
+
+  /** 安全读取会话当前或持久化的权限模式等级；会话不存在或桥接未提供时返回 null。 */
+  private safeStarterRank(sessionId: string | null | undefined): ModeRank | null {
+    if (!sessionId || !this.deps.sessions.starterRank) return null
+    try {
+      return this.deps.sessions.starterRank(sessionId) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /** 将会话原生权限等级映射为 Bot 工作区四档权限级别（1→read, 2→write, 3→commands, 4→full）。 */
+  private grantLevelOfModeRank(rank: ModeRank): BotGrantLevel {
+    if (rank === FULL_ACCESS_RANK) return 'full'
+    if (rank === 3) return 'commands'
+    if (rank === 2) return 'write'
+    return 'read'
+  }
+
+  /**
+   * 解析 Bot 对话在自身工作区允许的基准权限级别：
+   * - 若对应对话会话存在且可读取实时或持久化原生权限等级，则按该实际等级计算；
+   * - 否则回退到该对话或 Bot 的配置级别（`chat.level` / `bot.chatLevel` / `DEFAULT_BOT_CHAT_LEVEL`）；
+   * - 始终不超过该对话自身的入口上限（`botChatCeiling`）。
+   */
+  private workspaceBaseLevel(bot: Bot, chatSessionId: string | null | undefined): BotGrantLevel {
+    const resolvedChat =
+      botChatOfSession(bot, chatSessionId) ?? botDefaultChat(bot) ?? botChats(bot)[0]
+    const ceiling = botChatCeiling(bot, resolvedChat)
+    const sessionId = chatSessionId ?? resolvedChat?.sessionId ?? bot.mainSessionId
+    const rank = this.safeStarterRank(sessionId)
+    const level = rank !== null ? this.grantLevelOfModeRank(rank) : botChatLevel(bot, resolvedChat)
+    return minGrantLevel(level, ceiling)
   }
 
   /**
@@ -6135,11 +6169,12 @@ export class BotManager {
     }
     // A Bot whose line is full takes no more work, from another Bot or session alike.
     this.assertQueueRoom(bot)
-    const callerLevel: BotGrantLevel = sourceMainBotId
-      ? 'full'
+    const sourceMainBot = sourceMainBotId ? this.bots.get(sourceMainBotId) : undefined
+    const callerLevel: BotGrantLevel = sourceMainBot
+      ? this.workspaceBaseLevel(sourceMainBot, params.sessionId)
       : sourceWorkRequest
         ? (sourceWorkRequest.level ?? grantLevelOfScope(sourceWorkRequest.scope.level))
-        : callerLevelOfRank(this.deps.sessions.starterRank?.(params.sessionId) ?? null)
+        : callerLevelOfRank(this.safeStarterRank(params.sessionId))
     const title = botHandoffTitle(params.title, params.text)
     // An agent's hand-off is a job of its own; only the user's own @handle goes to the main chat.
     if (!params.byUser) {
@@ -6995,8 +7030,8 @@ export class BotManager {
   }
 
   /**
-   * Starts work that names no project in the Bot's own folder on its home computer, at the
-   * folder's level or the entry's ceiling, whichever is lower.
+   * 在 Bot 自身工作区启动无需项目授权的工作会话：按目标 Bot 对话/配置级别（或外部入口上限）与发起方上限取较小值，
+   * 双方均允许 full 时继承 Full access，并遵循显式降级的 level / mode 约束。
    */
   private async dispatchToWorkspace(
     bot: Bot,
@@ -7011,7 +7046,8 @@ export class BotManager {
     const fromMainChat = fromMain && this.isMainChatSource(bot, params.source)
     const now = this.now()
     const todayCount = this.todayCount(bot.id, now)
-    const isOwnerDirect = fromMain && !this.outsideChatOf(bot, params.source?.sessionId)
+    const outsideChat = this.outsideChatOf(bot, params.source?.sessionId)
+    const isOwnerDirect = fromMain && !outsideChat
     if (bot.limits.maxDaily !== null && !isOwnerDirect && todayCount >= bot.limits.maxDaily) {
       throw new HostError(
         'conflict',
@@ -7023,9 +7059,24 @@ export class BotManager {
     await this.assertUnattendedPlanQuota(bot, agentId, model, params.source, fromMain, parent)
     const entry = this.entryOf(bot, params.source, fromMainChat)
     const ceiling = entryCeiling(entry)
-    // 外部渠道或 Webhook 在 Bot 工作区运行时，若用户显式设置了 full，则按用户上限放行，不再被工作区默认级别截断。
-    const baseLevel = entry.kind === 'external' ? ceiling : BOT_WORKSPACE_LEVEL
+    // 外部渠道与 Webhook 按用户配置的入口上限运行（若源自外部群聊对话，则同时不高于该对话自身级别）；
+    // 主对话与交接入口按目标 Bot 主对话/配置级别运行，不再硬编码截断为 BOT_WORKSPACE_LEVEL，
+    // 最终仍通过 minGrantLevel 严格受限于发起方 ceiling 与显式 params.level。
+    const targetChatSessionId = fromMain
+      ? (params.source?.sessionId ?? bot.mainSessionId)
+      : (botDefaultChat(bot)?.sessionId ?? bot.mainSessionId)
+    const baseLevel =
+      entry.kind === 'external'
+        ? outsideChat
+          ? minGrantLevel(ceiling, this.workspaceBaseLevel(bot, outsideChat.sessionId))
+          : ceiling
+        : this.workspaceBaseLevel(bot, targetChatSessionId)
     const level = minGrantLevel(baseLevel, ceiling, params.level)
+    // 仅个人主对话派发允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
+    const requestedMode =
+      fromMain && !outsideChat && typeof params.mode === 'string' && params.mode.trim() !== ''
+        ? params.mode.trim()
+        : null
     const effort = this.effortFor(bot, agentId, params.effort)
     if (before || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
     const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
@@ -7058,6 +7109,7 @@ export class BotManager {
       ...(effort ? { effort } : {}),
       scope: scopeOfLevel(level === 'full' ? 'commands' : level),
       level,
+      ...(requestedMode ? { requestedMode } : {}),
       worktree: false,
       branch: null,
       sessionId: null,
