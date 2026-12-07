@@ -47,6 +47,34 @@ interface RunGroupProps {
   agentName: string
   /** The last thing in a thread whose turn still runs. */
   latest: boolean
+  /** A finished turn's work folded into this one line; see {@link RunFold}. */
+  fold?: RunFold
+}
+
+/**
+ * A finished turn folded into one run: its open state is the turn's, entries that keep their own
+ * look stand among the steps, and the line counts what is not a step.
+ */
+export interface RunFold {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** Rows that are not steps, such as the agent's words, each before the step with this id. */
+  rows: readonly {
+    key: string
+    before: string | null
+    /** The agent's words get a hollow dot on the rail; other rows none. */
+    kind: 'message' | 'other'
+    node: ReactNode
+  }[]
+  /** Steps drawn by a node of their own instead of a step card, such as answered requests. */
+  own: ReadonlyMap<string, ReactNode>
+  /** Words after the line's own, such as how many messages the fold holds. */
+  extra: readonly string[]
+}
+
+/** Carries a step's status to the group's line, which reads it off its children. */
+function OwnStep({ children }: { status: StepFacts['status']; children: ReactNode }) {
+  return <div className="ks-fold-row">{children}</div>
 }
 
 // What an agent's own label for a run names, so the counts after it leave these out.
@@ -158,6 +186,7 @@ export const RunGroup = memo(function RunGroup({
   entryIds,
   projectPath,
   latest,
+  fold,
 }: RunGroupProps) {
   const { t } = useTranslation('session')
   const labels = useToolCallLabels()
@@ -167,13 +196,25 @@ export const RunGroup = memo(function RunGroup({
   useDiffStats(snapshot.diffs)
   const prefs = useThreadExpandPrefs()
   const revealNonce = useFindRevealGroupNonce(sessionId, entryIds)
-  const autoOpen = snapshot.items.length > 1 && shouldAutoExpandRun(snapshot.items, prefs)
-  const {
-    open: groupOpen,
-    opened,
-    onOpenChange,
-    opening,
-  } = useAutoExpand(autoOpen, expandPrefsKey(prefs), revealNonce)
+  const hasRows = (fold?.rows.length ?? 0) > 0
+  const grouped = snapshot.items.length > 1 || (hasRows && snapshot.items.length > 0)
+  const autoOpen = !fold && grouped && shouldAutoExpandRun(snapshot.items, prefs)
+  const auto = useAutoExpand(autoOpen, expandPrefsKey(prefs), revealNonce)
+  const { opening } = auto
+  const groupOpen = fold ? fold.open : auto.open
+  // Steps stay mounted once shown, so a fold restored open still animates when it closes.
+  const [shown, setShown] = useState(groupOpen)
+  if (groupOpen && !shown) setShown(true)
+  const opened = auto.opened || shown
+  const foldOpenChange = fold?.onOpenChange
+  const autoOpenChange = auto.onOpenChange
+  const onOpenChange = useCallback(
+    (next: boolean) => {
+      autoOpenChange(next)
+      foldOpenChange?.(next)
+    },
+    [autoOpenChange, foldOpenChange],
+  )
   // A first open mounts the steps a window can show, with their entrance; the rest follow in a
   // transition, without one. Search reveals mount all steps immediately so the target renders now.
   const [shownSteps, setShownSteps] = useState(Number.POSITIVE_INFINITY)
@@ -203,7 +244,7 @@ export const RunGroup = memo(function RunGroup({
   }, [shownSteps])
 
   const computed = useMemo(() => {
-    if (snapshot.items.length <= 1) return null
+    if (!grouped) return null
     const steps: RunStep[] = []
     for (const item of snapshot.items) {
       if (item.step) steps.push(item.step)
@@ -250,7 +291,7 @@ export const RunGroup = memo(function RunGroup({
     }
 
     return { summary, parts, total, known, icons }
-  }, [snapshot])
+  }, [snapshot, grouped])
 
   const trail = useMemo(
     () =>
@@ -264,6 +305,14 @@ export const RunGroup = memo(function RunGroup({
     const { facts } = item
     if (!facts) return null
     const { glyph, ...rest } = facts
+    const own = fold?.own.get(item.id)
+    if (own !== undefined) {
+      return (
+        <OwnStep key={item.id} status={rest.status}>
+          {folded ? null : own}
+        </OwnStep>
+      )
+    }
     if (folded) return <StepStub key={item.id} {...rest} icon={<Icon icon={glyph} size={14} />} />
     return (
       <OpenedStep
@@ -274,13 +323,13 @@ export const RunGroup = memo(function RunGroup({
         entryId={item.id}
         projectPath={projectPath}
         labels={labels}
-        rail={snapshot.items.length > 1}
+        rail={grouped}
         late={index >= lateFrom}
       />
     )
   }
 
-  if (snapshot.items.length === 1) {
+  if (!grouped && snapshot.items.length === 1) {
     return <div className={cn('min-w-0', animation)}>{card(snapshot.items[0]!, 0, false)}</div>
   }
 
@@ -293,7 +342,30 @@ export const RunGroup = memo(function RunGroup({
       : part.text
   })
   if (snapshot.lastThoughtTitle) texts.push(snapshot.lastThoughtTitle)
+  if (fold) texts.push(...fold.extra)
   const label = texts.join(t('summary.separator'))
+
+  // The fold's rows go before the step they came before; one whose step is gone goes last.
+  const rowsBefore = new Map<string | null, ReactNode[]>()
+  if (fold && opened) {
+    const ids = new Set(snapshot.items.map((item) => item.id))
+    for (const row of fold.rows) {
+      const at = row.before !== null && ids.has(row.before) ? row.before : null
+      const list = rowsBefore.get(at) ?? []
+      list.push(
+        <div key={`row:${row.key}`} className="ks-fold-note" data-kind={row.kind}>
+          {row.node}
+        </div>,
+      )
+      rowsBefore.set(at, list)
+    }
+  }
+  const children: ReactNode[] = []
+  snapshot.items.forEach((item, index) => {
+    children.push(...(rowsBefore.get(item.id) ?? []))
+    children.push(card(item, index, !opened || index >= shownSteps))
+  })
+  children.push(...(rowsBefore.get(null) ?? []))
 
   return (
     <ToolCallGroup
@@ -309,7 +381,7 @@ export const RunGroup = memo(function RunGroup({
       open={groupOpen}
       onOpenChange={open}
     >
-      {snapshot.items.map((item, index) => card(item, index, !opened || index >= shownSteps))}
+      {children}
     </ToolCallGroup>
   )
 }, sameRun)
@@ -322,6 +394,7 @@ function sameRun(a: RunGroupProps, b: RunGroupProps): boolean {
     a.projectPath === b.projectPath &&
     a.agentName === b.agentName &&
     a.latest === b.latest &&
+    a.fold === b.fold &&
     a.entryIds.length === b.entryIds.length &&
     a.entryIds.every((id, i) => id === b.entryIds[i])
   )
