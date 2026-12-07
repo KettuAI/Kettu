@@ -103,15 +103,24 @@ function run(
 ): RunResult {
   switch (request.op) {
     case 'load': {
-      // 大线程条目以原始 JSON UTF-8 + Transferable 零拷贝回传，避免 worker 解析与 Structured Clone 双重编解码。
+      // 大线程条目以分片原始 JSON UTF-8 + Transferable 零拷贝回传，避免 worker 解析、巨型单块拼接与 Structured Clone 双重编解码。
       const loaded = db.loadEncoded(request.sessionId)
       if (!loaded) return { value: null }
       if (loaded.kind === 'parsed') return { value: loaded.thread }
-      const { view, transfer } = prepareTransferable(loaded.payload.entriesJson)
+      const transfers: ArrayBuffer[] = []
+      const seen = new Set<ArrayBuffer>()
+      const entryChunks = loaded.payload.entryChunks.map((chunk) => {
+        const { view, transfer } = prepareTransferable(chunk)
+        if (transfer && !seen.has(transfer)) {
+          seen.add(transfer)
+          transfers.push(transfer)
+        }
+        return view
+      })
       return {
-        value: transfer ? { ...loaded.payload, entriesJson: view } : loaded.payload,
+        value: { ...loaded.payload, entryChunks },
         encoding: 'thread-load',
-        ...(transfer ? { transfer: [transfer] } : {}),
+        ...(transfers.length > 0 ? { transfer: transfers } : {}),
       }
     }
     case 'blob': {
@@ -148,6 +157,12 @@ function runPlain(
       return db.tail(request.sessionId, request.from, request.images, request.digest)
     case 'entry':
       return db.entry(request.sessionId, request.entryId, request.images)
+    case 'head':
+      return db.head(request.sessionId)
+    case 'latestTurnReply':
+      return db.latestTurnReply(request.sessionId)
+    case 'titleEntries':
+      return db.titleEntries(request.sessionId)
     case 'write': {
       const before = indexer?.markBefore(request.sessionId) ?? null
       db.write(request.sessionId, request.change)

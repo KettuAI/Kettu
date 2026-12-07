@@ -2673,9 +2673,10 @@ describe("the thread database's token counts", () => {
     const encoded = db.loadEncoded('s-gz')
     expect(encoded?.kind).toBe('raw')
     if (encoded?.kind === 'raw') {
-      const parsed = JSON.parse(
-        new TextDecoder().decode(encoded.payload.entriesJson),
-      ) as PositionedEntry[]
+      const decoder = new TextDecoder()
+      const parsed = encoded.payload.entryChunks.flatMap(
+        (chunk) => JSON.parse(decoder.decode(chunk)) as PositionedEntry[],
+      )
       expect(parsed.map((item) => item.entry)).toEqual([bigTool, bigReply])
     }
     const indexed = db.messagesIn('s-gz', 0, 10)
@@ -2696,5 +2697,215 @@ describe("the thread database's token counts", () => {
     expect(compressedTool.length).toBeLessThan(bigLog.length * 0.15)
     expect(typeof rawReply).toBe('string')
     expect((rawReply as string).startsWith('{')).toBe(true)
+  })
+
+  it('流式分块 loadEncoded 支持多分片切分、单条超大独立成片及混合 KTGZ/明文无损还原', () => {
+    const file = tempFile()
+    const db = ThreadDb.open(file, () => {})
+    try {
+      const entries: PositionedEntry[] = []
+      for (let i = 0; i < 6; i++) {
+        entries.push({
+          pos: i,
+          entry: {
+            kind: 'agent',
+            id: `a-${i}`,
+            markdown: `第 ${i} 条包含中文与代码块的回复：${'性能排查样本-'.repeat(400)}`,
+            attachments: [],
+            streaming: false,
+          },
+        })
+      }
+      // 写入一条远超单分片阈值的超大条目，验证它独立成片而不丢数据。
+      entries.push({
+        pos: 6,
+        entry: {
+          kind: 'tool',
+          id: 't-huge',
+          title: 'Big command',
+          toolKind: 'other',
+          status: 'completed',
+          content: [{ type: 'markdown', markdown: `${'HUGE_LINE_中文\n'.repeat(1500)}END_MARKER` }],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      })
+      db.write('s-chunked', { head, entries })
+
+      // 使用较小的 8 KiB 分片阈值强迫切分为多个分片。
+      const encoded = db.loadEncoded('s-chunked', 8 * 1024)
+      expect(encoded?.kind).toBe('raw')
+      if (encoded?.kind === 'raw') {
+        expect(encoded.payload.entryCount).toBe(entries.length)
+        expect(encoded.payload.entryChunks.length).toBeGreaterThan(2)
+        const decoder = new TextDecoder()
+        const restored = encoded.payload.entryChunks.flatMap(
+          (chunk) => JSON.parse(decoder.decode(chunk)) as PositionedEntry[],
+        )
+        expect(restored).toEqual(entries)
+      }
+    } finally {
+      db.close()
+    }
+  })
+
+  it('head、latestTurnReply 与 titleEntries 轻量查询与全量加载语义一致', () => {
+    const file = tempFile()
+    const db = ThreadDb.open(file, () => {})
+    try {
+      const entries: PositionedEntry[] = [
+        {
+          pos: 0,
+          entry: { kind: 'user', id: 'u-0', content: [{ type: 'text', text: '开场问题' }] },
+        },
+        {
+          pos: 1,
+          entry: {
+            kind: 'agent',
+            id: 'a-0',
+            markdown: '开场回答',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        {
+          pos: 2,
+          entry: {
+            kind: 'tool',
+            id: 't-0',
+            title: 'Heavy tool',
+            toolKind: 'other',
+            status: 'completed',
+            content: [{ type: 'markdown', markdown: 'tool-noise-'.repeat(3000) }],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+          },
+        },
+        {
+          pos: 3,
+          entry: { kind: 'user', id: 'u-1', content: [{ type: 'text', text: '最新追问' }] },
+        },
+        {
+          pos: 4,
+          entry: {
+            kind: 'agent',
+            id: 'a-1',
+            markdown: '第一段答复',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        { pos: 5, entry: { kind: 'thought', id: 'th-1', markdown: '中间思考', streaming: false } },
+        {
+          pos: 6,
+          entry: {
+            kind: 'agent',
+            id: 'a-2',
+            markdown: '第二段答复',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ]
+      db.write('s-light', { head, entries })
+
+      expect(db.head('s-light')).toMatchObject({
+        agentId: head.agentId,
+        acpSessionId: head.acpSessionId,
+      })
+      expect(db.latestTurnReply('s-light')).toEqual({
+        head,
+        reply: '第一段答复\n\n第二段答复',
+      })
+      const titled = db.titleEntries('s-light')
+      expect(titled?.entries.map((e) => e.id)).toEqual(['u-0', 'a-0', 'u-1', 'a-1', 'a-2'])
+
+      // 最新一轮仅有新用户消息和工具而尚无回复时，必须返回 null（不回落到上一轮答复）。
+      db.write('s-light', {
+        head,
+        entries: [
+          { pos: 7, entry: { kind: 'user', id: 'u-2', content: [{ type: 'text', text: '继续' }] } },
+          {
+            pos: 8,
+            entry: {
+              kind: 'tool',
+              id: 't-2',
+              title: 'Run',
+              toolKind: 'other',
+              status: 'completed',
+              content: [],
+              locations: [],
+              permission: null,
+              permissionResult: null,
+            },
+          },
+        ],
+      })
+      expect(db.latestTurnReply('s-light')?.reply).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
+
+  it('outputs 链接缓存按 updated_at 失效，mentions 倒序与含特殊字符路径均可准确命中', () => {
+    const file = tempFile()
+    const clock = 1_000
+    const db = ThreadDb.open(
+      file,
+      () => {},
+      () => clock,
+    )
+    try {
+      db.write('s-opt', {
+        head,
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'agent',
+              id: 'a-0',
+              markdown: 'PR https://github.com/KettuAI/Kettu/pull/4423 and C:\\shots\\win.png',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+      const first = db.outputs('s-opt')
+      expect(first?.outputs.references).toEqual(['https://github.com/KettuAI/Kettu/pull/4423'])
+      // 二次查询命中缓存并保持一致
+      expect(db.outputs('s-opt')?.outputs.references).toEqual([
+        'https://github.com/KettuAI/Kettu/pull/4423',
+      ])
+      // 含反斜杠路径走 mentions 兜底路径、普通路径走 mentionsFast 均应准确命中
+      expect(db.mentions('s-opt', 'C:\\shots\\win.png')).toBe(true)
+      expect(db.mentions('s-opt', 'github.com/KettuAI/Kettu/pull/4423')).toBe(true)
+      expect(db.mentions('s-opt', 'not-mentioned-anywhere')).toBe(false)
+
+      // 写入新链接后（即便同毫秒 clock 不变，write 也会清缓存）立即看到最新链接
+      db.write('s-opt', {
+        head,
+        entries: [
+          {
+            pos: 1,
+            entry: {
+              kind: 'agent',
+              id: 'a-1',
+              markdown: 'Issue https://github.com/KettuAI/Kettu/issues/4424',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+      expect(db.outputs('s-opt')?.outputs.references).toEqual([
+        'https://github.com/KettuAI/Kettu/issues/4424',
+        'https://github.com/KettuAI/Kettu/pull/4423',
+      ])
+    } finally {
+      db.close()
+    }
   })
 })

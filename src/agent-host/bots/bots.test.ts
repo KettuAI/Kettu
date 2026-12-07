@@ -9522,4 +9522,92 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       answer: { optionId: 'allow-once' },
     })
   })
+
+  it('caches Bot memoryCount across repeated list() calls and clips oversized request fields in client projections', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-perf-'))
+    const sessions = makeFakeSessionBridge()
+    let memoryReads = 0
+    let currentMemories = 3
+    const emitted: HostEvent[] = []
+    const manager = new BotManager({
+      userDataPath: dir,
+      platform: 'darwin',
+      hostName: () => 'My Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: true } }),
+      sessions: sessions.bridge,
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      memoryCount: async () => {
+        memoryReads++
+        return currentMemories
+      },
+      emit: (e) => emitted.push(e),
+      notify: () => {},
+      log: () => {},
+    })
+    try {
+      await manager.load()
+
+      const bot = await manager.create({
+        name: 'PerfBot',
+        handle: 'perf-bot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'write' }],
+      })
+      // create() 触发一次 toView 读取记忆计数
+      const readsAfterCreate = memoryReads
+      expect(readsAfterCreate).toBe(1)
+
+      // 连续多次 list() 必须直接命中 memoryCount 缓存，零额外扫盘
+      const firstList = await manager.list()
+      const secondList = await manager.list()
+      expect(firstList.bots[0]?.memoryCount).toBe(3)
+      expect(secondList.bots[0]?.memoryCount).toBe(3)
+      expect(memoryReads).toBe(readsAfterCreate)
+
+      // 记忆发生变更后缓存失效并重算
+      currentMemories = 5
+      await manager.onBotMemoryChanged(bot.id)
+      expect(memoryReads).toBe(readsAfterCreate + 1)
+      expect((await manager.list()).bots[0]?.memoryCount).toBe(5)
+
+      // 超长 prompt / summary 在下发给客户端的 list() 与 bot.request 事件中被裁剪为预览，宿主内部仍保留原文
+      const hugePrompt = `PROMPT_HEAD_${'P'.repeat(2500)}_PROMPT_TAIL`
+      const hugeSummary = `SUMMARY_HEAD_${'S'.repeat(3000)}_SUMMARY_TAIL`
+      const req = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Huge payload task',
+        prompt: hugePrompt,
+      })
+      sessions.repliesBySession.set(req.sessionId!, hugeSummary)
+      await manager.onLocalSessionUpdate({
+        sessionId: req.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+
+      const listedReq = (await manager.list()).requests.find((item) => item.id === req.id)
+      expect(listedReq).toBeDefined()
+      expect(listedReq!.prompt.length).toBeLessThanOrEqual(512)
+      expect(listedReq!.prompt.startsWith('PROMPT_HEAD_')).toBe(true)
+      expect(listedReq!.prompt.endsWith('…')).toBe(true)
+      expect(listedReq!.summary!.length).toBeLessThanOrEqual(1024)
+      expect(listedReq!.summary!.endsWith('…')).toBe(true)
+
+      const broadcastReq = emitted
+        .filter((e): e is Extract<HostEvent, { type: 'bot.request' }> => e.type === 'bot.request')
+        .at(-1)?.request
+      expect(broadcastReq?.prompt.length).toBeLessThanOrEqual(512)
+      expect((broadcastReq?.summary ?? '').length).toBeLessThanOrEqual(1024)
+
+      // 通过 readRequestReply 读取仍能完整取回未经裁剪的答复原文
+      const fullReply = await manager.readRequestReply(bot.id, req.id)
+      expect(fullReply).toBe(hugeSummary)
+    } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

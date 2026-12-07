@@ -355,7 +355,7 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     expect(conn.sent[1]!.message).toEqual({ kind: 'json', value: { type: 'resync' } })
   })
 
-  it('keeps only the latest queued browser.tabs event per session on overflow while keeping distinct sessions separate', async () => {
+  it('keeps only the latest queued browser.tabs event per session on enqueue without overflowing while keeping distinct sessions separate', async () => {
     const conn = fakeConnection(0)
     const dropped: number[] = []
     const outbox = new Outbox({
@@ -416,13 +416,59 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     await outbox.push({ kind: 'json', value: s1First })
     await outbox.push({ kind: 'json', value: s2Event })
     await outbox.push({ kind: 'json', value: s1Latest })
-    expect(dropped).toEqual([1])
+    // 入队时已对同 stateKey 去重，队列始终不超出上限、不触发 overflow 丢弃告警。
+    expect(dropped).toEqual([])
 
     outbox.ack(1)
     outbox.ack(2)
     expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
       { kind: 'json', value: s2Event },
       { kind: 'json', value: s1Latest },
+    ])
+  })
+
+  it('coalesces repeated queued session.summary updates by stateKey while preserving newer causal order', async () => {
+    const conn = fakeConnection(0)
+    const dropped: number[] = []
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1, queued: 64 },
+      dropped: (count) => dropped.push(count),
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    // 占满唯一的 inFlight 槽位
+    await outbox.push({ kind: 'json', value: { type: 'response', id: 1, result: null } })
+
+    const sumA1 = {
+      type: 'event',
+      event: { type: 'session.summary', summary: { id: 'sA', status: 'running', updatedAt: 1 } },
+    }
+    const sumB1 = {
+      type: 'event',
+      event: { type: 'session.summary', summary: { id: 'sB', status: 'running', updatedAt: 2 } },
+    }
+    const sumA2 = {
+      type: 'event',
+      event: { type: 'session.summary', summary: { id: 'sA', status: 'running', updatedAt: 3 } },
+    }
+    const sumA3 = {
+      type: 'event',
+      event: { type: 'session.summary', summary: { id: 'sA', status: 'ready', updatedAt: 4 } },
+    }
+
+    await outbox.push({ kind: 'json', value: sumA1 })
+    await outbox.push({ kind: 'json', value: sumB1 })
+    await outbox.push({ kind: 'json', value: sumA2 })
+    await outbox.push({ kind: 'json', value: sumA3 })
+    expect(dropped).toEqual([])
+
+    outbox.ack(1)
+    outbox.ack(2)
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
+      { kind: 'json', value: sumB1 },
+      { kind: 'json', value: sumA3 },
     ])
   })
 })

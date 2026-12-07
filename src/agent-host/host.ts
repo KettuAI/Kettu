@@ -2352,6 +2352,7 @@ export class AgentHost {
       scratch: this.scratch,
       worktrees: this.worktrees,
       artifactAccount: () => this.artifacts.account(),
+      onThreadHistoryChanged: (sessionId) => this.media.forgetSession(sessionId),
       artifactWrite: (sessionId, write) =>
         this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
       file: sessionsFile(options.userDataPath, log),

@@ -560,4 +560,52 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     }
     expect(await store.load('big-session')).toBeNull()
   })
+
+  it('只读 artifact.list 在 writer 被长 load 阻塞时走 reader 立即返回，且写后读保持强一致', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-thread-store-art-'))
+    dirs.push(dir)
+    let releaseLoad = (): void => {}
+    const heldLoad = new Promise<void>((resolve) => {
+      releaseLoad = resolve
+    })
+    const store = new ThreadStore({
+      file: path.join(dir, 'threads.db'),
+      contentDir: path.join(dir, 'content'),
+      createWorker: (data) => busy(inThreadWorker(data), heldLoad),
+      log: () => {},
+    })
+    stores.push(store)
+    await store.ready
+
+    await store.write('s-big', change('u0'))
+    await store.artifact('create', {
+      id: 'art_read_split_1',
+      project: '/p',
+      sessionId: 's-big',
+      title: 'Demo',
+      files: [{ path: 'index.html', data: new TextEncoder().encode('<h1>ok</h1>') }],
+      pages: 1,
+      note: null,
+      at: 1_000,
+      type: null,
+    })
+
+    // 写后立即读必须看到刚创建的 artifact（域级写后读屏障）。
+    const before = await store.artifact('list', { project: null, deleted: false })
+    expect(before.map((item) => item.id)).toContain('art_read_split_1')
+
+    // 占住 writer 执行长 load，期间 artifact.list 走 reader 必须立即返回而不被阻塞。
+    const slowLoad = store.load('s-big')
+    const listed = await Promise.race([
+      store.artifact('list', { project: null, deleted: false }),
+      new Promise<'waited'>((resolve) => setTimeout(() => resolve('waited'), 2_000)),
+    ])
+    expect(listed).not.toBe('waited')
+    expect(Array.isArray(listed) && listed.some((item) => item.id === 'art_read_split_1')).toBe(
+      true,
+    )
+
+    releaseLoad()
+    expect((await slowLoad)?.entries).toHaveLength(1)
+  })
 })

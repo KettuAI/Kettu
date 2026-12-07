@@ -4152,6 +4152,7 @@ describe('next-message suggestion clearing on send (#2903)', () => {
       }
       const threads: Partial<ThreadStore> = {
         load: async (id) => db.load(id),
+        latestTurnReply: async (id) => db.latestTurnReply(id),
         write: async (id, change) => {
           db.write(id, change)
         },

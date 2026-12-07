@@ -592,7 +592,9 @@ import {
   type StoredBlob,
   type StoredEntry,
   type StoredOutline,
+  type StoredSession,
   type StoredThread,
+  type ThreadHead,
   type ThreadPage,
   type ThreadWrite,
 } from './threads/model'
@@ -916,6 +918,8 @@ export interface SessionManagerDeps {
   threads: ThreadStore | null
   /** Active Kettu account id for filtering account-owned artifacts out of session outputs. */
   artifactAccount?(): string | null
+  /** 当会话存储历史被删除、截断或重写时通知外部缓存（例如媒体路径授权正缓存）失效。 */
+  onThreadHistoryChanged?(sessionId: string): void
   /**
    * The text of a file a session's agent keeps for it, read only from that session's own folder;
    * null when it cannot be read. Without it no such file is read.
@@ -1286,6 +1290,10 @@ interface Live {
   rewrite: boolean
   /** Checkpoints sent to the thread store, which the writes that fail compare. */
   writes: number
+  /** 当前仍在 writer worker 执行中的 checkpoint 写入计数，用于对非 final 落盘做单飞背压合并。 */
+  inFlightWrites: number
+  /** 在途写入期间累积了新脏数据，待当前写入结束后立即合并补写一次。 */
+  checkpointPending: boolean
   /** 最近一次持久化写入的结果 Promise，用于子代理卸载前确认落盘完成。 */
   lastWrite: Promise<boolean>
   /** Writes that failed in a row, and when the next may go; 0 while they succeed. */
@@ -2139,6 +2147,8 @@ export class SessionManager {
   private readonly mcpWaits = new Map<string, (answer: McpAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
+  /** 同会话并发 `sessions.outputs` 请求单飞去重表，避免短时间内重复穿透全表扫描。 */
+  private readonly outputsInFlight = new Map<string, Promise<SessionOutputs>>()
   /** 待决的 Bot 目标授权卡片等待者，按 `${sessionId}\n${entryId}` 索引避免跨会话冲突。 */
   private readonly botTargetWaits = new Map<string, BotTargetWait>()
   /** 正在将 SQLite 中未结算的历史 `bot_target_access` 卡片写回终态的去重任务表。 */
@@ -6666,11 +6676,8 @@ export class SessionManager {
       const record = this.records.get(sessionId)
       // Skip deleted or archived source sessions without unarchiving or spawning an agent.
       if (!record || record.archivedAt !== undefined) return
-      const stored = await this.readThread(record)
-      const hasEntry = stored?.entries.some(
-        (item) => item.entry.id === entryId && item.entry.kind === 'bot_handoff',
-      )
-      if (!hasEntry) return
+      const storedEntry = await this.readEntry(record, entryId)
+      if (storedEntry?.entry.kind !== 'bot_handoff') return
       try {
         live = await this.revive(sessionId)
       } catch {
@@ -8440,11 +8447,19 @@ export class SessionManager {
       return
     }
     if (!live.record.acpSessionId || !this.hasChanges(live)) return
+    if (!final && live.inFlightWrites > 0) {
+      // 上一笔写入尚未落盘时不再重复向 writer 排队，待其完成后合并写入最新脏集。
+      live.checkpointPending = true
+      return
+    }
     if (!final && live.retryAt > this.now()) {
       this.scheduleCheckpoint(live)
       return
     }
     const replace = live.rewrite
+    if (replace || live.cutAt !== null) {
+      this.deps.onThreadHistoryChanged?.(live.id)
+    }
     const rawEntries: PositionedEntry[] = []
     for (const id of replace ? live.thread.order : live.dirty) {
       const entry = live.thread.byId[id]
@@ -8478,6 +8493,17 @@ export class SessionManager {
     live.cutAt = null
     live.setAsideDirty = false
     const write = ++live.writes
+    live.inFlightWrites++
+    live.checkpointPending = false
+    const drainPending = (): void => {
+      live.inFlightWrites = Math.max(0, live.inFlightWrites - 1)
+      if (live.inFlightWrites === 0 && live.checkpointPending) {
+        live.checkpointPending = false
+        if (this.live.get(live.id) === live && !this.stopped && this.hasChanges(live)) {
+          this.checkpoint(live)
+        }
+      }
+    }
     const pending = store.write(live.id, change).then(
       () => {
         live.writeFailures = 0
@@ -8492,10 +8518,12 @@ export class SessionManager {
             downgradeSetAsideImages(live.setAside, setAsidePrepared.downgrades)
           }
         }
+        drainPending()
         return true
       },
       (error: unknown) => {
         this.writeFailed(live, change, write, error)
+        drainPending()
         return false
       },
     )
@@ -8678,6 +8706,49 @@ export class SessionManager {
         ...page.session,
         config: this.deps.agents.restoreConfig(record.agentId, page.session.config, record),
       },
+    }
+  }
+
+  /** 仅读取单条会话头与 StoredSession（走 reader 单行查表），避免为配置或存在性判断加载整段长会话。 */
+  private async readHead(
+    record: SessionRecord,
+  ): Promise<(ThreadHead & { session: StoredSession }) | null> {
+    const store = this.deps.threads
+    if (!store || !record.acpSessionId) return null
+    if (typeof store.head !== 'function') {
+      const full = await this.readThread(record)
+      return full ? { ...full.head, session: full.session } : null
+    }
+    try {
+      const stored = await store.head(record.id)
+      return stored && this.isCurrent(record, stored) ? stored : null
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read the thread head of session ${record.id}: ${(error as Error).message}`,
+      )
+      return null
+    }
+  }
+
+  /** 仅按唯一索引读取单条条目（走 reader），用于精确校验某条目是否存在而无需加载整条会话。 */
+  private async readEntry(record: SessionRecord, entryId: string): Promise<StoredEntry | null> {
+    const store = this.deps.threads
+    if (!store || !record.acpSessionId) return null
+    if (typeof store.entry !== 'function') {
+      const full = await this.readThread(record)
+      const hit = full?.entries.find((item) => item.entry.id === entryId)
+      return full && hit ? { head: full.head, entry: hit.entry } : null
+    }
+    try {
+      const stored = await store.entry(record.id, entryId)
+      return stored && this.isCurrent(record, stored.head) ? stored : null
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read entry ${entryId} of session ${record.id}: ${(error as Error).message}`,
+      )
+      return null
     }
   }
 
@@ -9147,13 +9218,34 @@ export class SessionManager {
    * The user messages with their text and titles, and the session's model: from memory while it
    * is live, with the titles stored, and from the thread store otherwise.
    */
+  /** 判断活跃会话是否包含会影响大纲视图的未落盘变更，避免流式工具/回复输出触发无效强刷。 */
+  private hasOutlineChanges(live: Live): boolean {
+    if (live.rewrite || live.cutAt !== null) return true
+    for (const id of live.dirty) {
+      if (live.thread.byId[id]?.kind === 'user') return true
+    }
+    return false
+  }
+
+  /** 判断活跃会话是否包含会影响侧栏产物/链接/末轮回复视图的未落盘变更。 */
+  private hasOutputsChanges(live: Live): boolean {
+    if (live.rewrite || live.cutAt !== null || live.sessionDirty) return true
+    for (const id of live.dirty) {
+      const kind = live.thread.byId[id]?.kind
+      if (kind === 'artifact' || kind === 'agent' || kind === 'plan' || kind === 'turn_end') {
+        return true
+      }
+    }
+    return false
+  }
+
   private async outlineRows(
     sessionId: string,
   ): Promise<{ rows: OutlineRow[]; model: string | null }> {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
-    // The store gets the pending entries first, so it holds the thread titles are kept with.
-    if (live) this.checkpoint(live)
+    // 仅当存在会影响大纲行的脏变更时先触发落盘，流式工具/回复输出期间不强刷 writer。
+    if (live && this.hasOutlineChanges(live)) this.checkpoint(live)
     const stored = await this.readOutline(record)
     const current = this.live.get(sessionId)
     if (!current) {
@@ -9190,7 +9282,8 @@ export class SessionManager {
   async outputs(sessionId: string): Promise<SessionOutputs> {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
-    if (live) this.checkpoint(live)
+    const flushed = Boolean(live && this.hasOutputsChanges(live))
+    if (live && flushed) this.checkpoint(live)
     const store = this.deps.threads
     const none: SessionOutputs = {
       artifacts: [],
@@ -9200,25 +9293,40 @@ export class SessionManager {
       turnStartedAt: live?.thread.session.turnStartedAt ?? null,
     }
     if (!store || !record.acpSessionId) return none
-    try {
-      const stored = await store.outputs(record.id, this.deps.artifactAccount?.() ?? null)
-      if (!stored || !this.isCurrent(record, stored.head)) return none
-      const dismissed = dismissedReferenceKeys(record)
-      const references =
-        dismissed.size === 0
-          ? stored.outputs.references
-          : stored.outputs.references.filter((url) => {
-              const key = githubReferenceKey(url)
-              return !key || !dismissed.has(key)
-            })
-      return { ...stored.outputs, references, turnStartedAt: none.turnStartedAt }
-    } catch (error) {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not read what session ${record.id} made: ${(error as Error).message}`,
-      )
-      return none
+    const accountId = this.deps.artifactAccount?.() ?? null
+    const flightKey = `${record.id}\0${accountId ?? ''}\0${record.acpSessionId}`
+    // 当本次未触发新落盘且同一会话已有相同查询在途时，直接复用并发请求结果。
+    if (!flushed) {
+      const existing = this.outputsInFlight.get(flightKey)
+      if (existing) return existing
     }
+    const run = (async (): Promise<SessionOutputs> => {
+      try {
+        const stored = await store.outputs(record.id, accountId)
+        if (!stored || !this.isCurrent(record, stored.head)) return none
+        const dismissed = dismissedReferenceKeys(record)
+        const references =
+          dismissed.size === 0
+            ? stored.outputs.references
+            : stored.outputs.references.filter((url) => {
+                const key = githubReferenceKey(url)
+                return !key || !dismissed.has(key)
+              })
+        return { ...stored.outputs, references, turnStartedAt: none.turnStartedAt }
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not read what session ${record.id} made: ${(error as Error).message}`,
+        )
+        return none
+      }
+    })()
+    this.outputsInFlight.set(flightKey, run)
+    const cleanup = (): void => {
+      if (this.outputsInFlight.get(flightKey) === run) this.outputsInFlight.delete(flightKey)
+    }
+    run.then(cleanup, cleanup)
+    return run
   }
 
   private async readOutline(record: SessionRecord): Promise<StoredOutline | null> {
@@ -9411,6 +9519,8 @@ export class SessionManager {
       sessionDirty: false,
       rewrite: false,
       writes: 0,
+      inFlightWrites: 0,
+      checkpointPending: false,
       lastWrite: Promise.resolve(true),
       writeFailures: 0,
       retryAt: 0,
@@ -17792,9 +17902,14 @@ export class SessionManager {
     if (live) {
       this.flushPatches(live)
       entries = threadEntries(live.thread)
-    } else {
-      const stored = await this.readThread(record)
-      if (stored) entries = stored.entries.map((item) => item.entry)
+    } else if (this.deps.threads && record.acpSessionId) {
+      if (typeof this.deps.threads.titleEntries === 'function') {
+        const stored = await this.deps.threads.titleEntries(record.id).catch(() => null)
+        if (stored && this.isCurrent(record, stored.head)) entries = stored.entries
+      } else {
+        const stored = await this.readThread(record)
+        if (stored) entries = stored.entries.map((item) => item.entry)
+      }
     }
     const fallbackTitle =
       record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title)
@@ -23623,7 +23738,7 @@ export class SessionManager {
     const live = this.live.get(record.id)
     const config = live
       ? live.thread.session.config
-      : ((await this.readThread(record))?.session.config ?? [])
+      : ((await this.readHead(record))?.session.config ?? [])
     if (config.length > 0 && !isSyntheticOnlyConfig(config)) return config
     if (!record.config) return config
     const cached = this.deps.options?.get(record.agentId)?.config ?? []
@@ -23675,9 +23790,23 @@ export class SessionManager {
       return latestTurnReply(threadEntries(live.thread))
     }
     const record = this.recordOf(sessionId)
-    const stored = await this.readThread(record)
-    if (!stored) return null
-    return latestTurnReply(stored.entries.map((item) => item.entry))
+    const store = this.deps.threads
+    if (!store || !record.acpSessionId) return null
+    if (typeof store.latestTurnReply !== 'function') {
+      const stored = await this.readThread(record)
+      return stored ? latestTurnReply(stored.entries.map((item) => item.entry)) : null
+    }
+    try {
+      const stored = await store.latestTurnReply(record.id)
+      if (!stored || !this.isCurrent(record, stored.head)) return null
+      return stored.reply
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read the latest reply of session ${record.id}: ${(error as Error).message}`,
+      )
+      return null
+    }
   }
 
   /**
@@ -23802,7 +23931,7 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     // A session that is not in memory gets its stored thread back, so the notice stays with it.
     if (!this.live.has(sessionId) && this.deps.threads) {
-      const stored = await this.readThread(record).catch(() => null)
+      const stored = await this.readHead(record).catch(() => null)
       if (stored) await this.revive(sessionId)
     }
     this.archiveNotice(sessionId, byAgent)
@@ -26453,6 +26582,7 @@ export class SessionManager {
 
   private removeThreads(sessionIds: string[]): void {
     if (sessionIds.length === 0) return
+    for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
     this.deps.threads?.remove(sessionIds).catch((error: unknown) => {
       this.deps.diagnostics.log(
         'warn',
