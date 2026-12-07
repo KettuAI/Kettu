@@ -1716,6 +1716,9 @@
       "customModels": {
         "name": "Custom & gateway models",
         "description": "Save custom model IDs per agent so they appear in model pickers and can be labeled with Fast / Balanced / Strong tiers for Auto mode.",
+        "agentLabel": "Agent",
+        "modelLabel": "Custom model ID",
+        "tierLabel": "Capability tier for {{model}}",
         "placeholder": "Model ID (e.g. xingchiapi/gpt-6.1-sol)",
         "add": "Add",
         "empty": "No custom models saved yet.",
