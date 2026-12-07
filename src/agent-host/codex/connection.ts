@@ -52,7 +52,13 @@ import {
 } from '../session-updates'
 import { SIDE_INSTRUCTIONS, sideTurnText } from '../side-chat'
 import { projectRoots } from '../project-settings'
-import { mapAccount, mapRateLimits } from './account'
+import {
+  chatGptPlanLabel,
+  mapAccount,
+  mapRateLimits,
+  planName,
+  rateLimitsPlanType,
+} from './account'
 import { isAsyncQuestion, type AsyncQuestionItem } from './async-questions'
 import {
   asyncQuestionApproval,
@@ -122,6 +128,7 @@ import type {
   McpServerStatus,
   Model,
   ModelListResponse,
+  PlanType,
   RateLimitSnapshot,
   RequestId,
   ReviewStartResponse,
@@ -648,6 +655,12 @@ export class CodexConnection implements AgentConnection {
   /** The skill folders last set on app-server, as JSON. */
   private skillRoots: string | null = null
   private account: AgentAccount | null = null
+  /** 最近一次 `account/read` 读到的 ChatGPT 账号原始套餐，用于识别 JWT 是否已刷新或切换。 */
+  private lastAuthChatGptPlan: { email: string | null; planType: string } | null = null
+  /** 限额接口实时返回的较新套餐标签，防止后续 `refreshToken: false` 读旧 JWT 时倒退覆盖。 */
+  private limitPlanOverride: { email: string | null; label: string } | null = null
+  /** 已针对某 `(email, label)` 触发过后台令牌刷新的去重键，避免轮询反复刷 OAuth token。 */
+  private tokenRefreshAttemptedKey: string | null = null
   /** 首轮 initialize 发起的账号查询，供启动阶段 readAuthStatus 复用，避免重复发 RPC。 */
   private initialAccountRead: Promise<AgentAccount | null> | null = null
   /** 递增序号，防止并发 account/read 乱序返回时用旧结果覆盖新结果。 */
@@ -831,14 +844,24 @@ export class CodexConnection implements AgentConnection {
     const failure = programFailure('codex logout', run, timeoutMs)
     if (failure) throw new AgentRequestError('agent_error', failure)
     this.initialAccountRead = null
+    this.limitPlanOverride = null
+    this.tokenRefreshAttemptedKey = null
     void this.refreshAccount()
   }
 
   /**
    * 主动向运行中的 app-server 读取最新认证状态：外部终端运行 `codex login` 写入 auth.json 后
-   * app-server 不会主动推送 `account/updated`，必须显式发一次 `account/read` 重载凭据。
+   * app-server 不会主动推送 `account/updated`，必须显式发一次 `account/read` 重载凭据；
+   * 显式强制刷新时传 `refreshToken: true` 以同步订阅套餐变更。
    */
-  async readAuthStatus(): Promise<void> {
+  async readAuthStatus(options?: { force?: boolean }): Promise<void> {
+    if (options?.force) {
+      this.initialAccountRead = null
+      this.limitPlanOverride = null
+      this.tokenRefreshAttemptedKey = null
+      await this.refreshAccount({ refreshToken: true })
+      return
+    }
     const initial = this.initialAccountRead
     if (initial) {
       this.initialAccountRead = null
@@ -848,25 +871,99 @@ export class CodexConnection implements AgentConnection {
     await this.refreshAccount()
   }
 
-  private async refreshAccount(): Promise<AgentAccount | null> {
-    const seq = ++this.accountReadSeq
+  /** 执行 `account/read`；开启令牌刷新失败时自动回退到缓存凭据，避免断网或外置凭据时丢失账号态。 */
+  private async readAccountRpc(refreshToken: boolean): Promise<GetAccountResponse> {
+    if (!refreshToken) {
+      return this.call<GetAccountResponse>('account/read', { refreshToken: false })
+    }
     try {
-      const account = mapAccount(
-        await this.call<GetAccountResponse>('account/read', { refreshToken: false }),
-      )
-      if (seq !== this.accountReadSeq) return this.account
-      const prev = this.account
-      this.account = account
-      this.hooks.account(account)
-      // 账号登录态或身份发生变化时失效模型缓存，重新拉取新账号对应的模型与档位。
-      if (
-        prev !== null &&
-        (prev.kind !== account.kind || prev.label !== account.label || prev.email !== account.email)
-      ) {
-        this.modelsReadAt = null
-        void this.readModels()
+      return await this.call<GetAccountResponse>('account/read', { refreshToken: true })
+    } catch (error) {
+      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
+        throw error
       }
-      return account
+      this.hooks.log(
+        'warn',
+        `Could not refresh the Codex token during account/read, falling back to cached auth: ${(error as Error).message}`,
+      )
+      return this.call<GetAccountResponse>('account/read', { refreshToken: false })
+    }
+  }
+
+  /** 将 `account/read` 响应合并到当前账号状态，并在身份或套餐变化时失效模型缓存。 */
+  private applyAccountResponse(response: GetAccountResponse): AgentAccount {
+    let account = mapAccount(response)
+    const raw = response.account
+    if (raw?.type === 'chatgpt') {
+      const normalizedPlan = raw.planType.trim().toLowerCase()
+      const prevAuth = this.lastAuthChatGptPlan
+      const sameUnrefreshedJwt =
+        prevAuth !== null && prevAuth.email === raw.email && prevAuth.planType === normalizedPlan
+      this.lastAuthChatGptPlan = { email: raw.email, planType: normalizedPlan }
+      if (
+        sameUnrefreshedJwt &&
+        this.limitPlanOverride !== null &&
+        this.limitPlanOverride.email === raw.email
+      ) {
+        // 本地 JWT 中的套餐未变时，保留服务端限额接口已确认的最新套餐标签。
+        account = { ...account, label: this.limitPlanOverride.label }
+      } else {
+        this.limitPlanOverride = null
+      }
+    } else {
+      this.lastAuthChatGptPlan = null
+      this.limitPlanOverride = null
+      this.tokenRefreshAttemptedKey = null
+    }
+    const prev = this.account
+    this.account = account
+    this.hooks.account(account)
+    // 账号登录态、邮箱或订阅套餐发生变化时失效模型缓存，重新拉取新账号/套餐对应的模型与档位。
+    if (
+      prev !== null &&
+      (prev.kind !== account.kind || prev.label !== account.label || prev.email !== account.email)
+    ) {
+      this.modelsReadAt = null
+      void this.readModels()
+    }
+    return account
+  }
+
+  /** 用限额接口实时返回的 `planType` 同步 ChatGPT 套餐名，并在发生变化时后台刷新一次本地令牌。 */
+  private syncPlanFromLimits(planType: PlanType | null | undefined): void {
+    if (this.account?.kind !== 'account') return
+    if (planName(planType) === null) return
+    const nextLabel = chatGptPlanLabel(planType)
+    if (nextLabel === this.account.label) {
+      if (
+        this.lastAuthChatGptPlan &&
+        chatGptPlanLabel(this.lastAuthChatGptPlan.planType) === nextLabel
+      ) {
+        this.limitPlanOverride = null
+      }
+      return
+    }
+    const next: AgentAccount = { ...this.account, label: nextLabel }
+    this.account = next
+    this.limitPlanOverride = { email: next.email, label: nextLabel }
+    this.hooks.account(next)
+    this.modelsReadAt = null
+    void this.readModels()
+    const refreshKey = `${next.email ?? ''}\n${nextLabel}`
+    if (this.tokenRefreshAttemptedKey !== refreshKey) {
+      this.tokenRefreshAttemptedKey = refreshKey
+      void this.refreshAccount({ refreshToken: true })
+    }
+  }
+
+  private async refreshAccount(options?: { refreshToken?: boolean }): Promise<AgentAccount | null> {
+    const seq = ++this.accountReadSeq
+    const shouldRefreshToken =
+      options?.refreshToken === true && (this.account === null || this.account.kind === 'account')
+    try {
+      const response = await this.readAccountRpc(shouldRefreshToken)
+      if (seq !== this.accountReadSeq) return this.account
+      return this.applyAccountResponse(response)
     } catch (error) {
       if (!this.isClosed) {
         this.hooks.log('warn', `Could not read the Codex account: ${(error as Error).message}`)
@@ -888,8 +985,7 @@ export class CodexConnection implements AgentConnection {
       return
     }
     if (seq === this.accountReadSeq) {
-      this.account = mapAccount(response)
-      this.hooks.account(this.account)
+      this.applyAccountResponse(response)
     }
     if (response.requiresOpenaiAuth && !response.account) {
       throw new AgentRequestError('auth_required', t('codex.signInNeeded'))
@@ -1730,6 +1826,8 @@ export class CodexConnection implements AgentConnection {
         return
       case 'account/updated':
         this.initialAccountRead = null
+        this.limitPlanOverride = null
+        this.tokenRefreshAttemptedKey = null
         void this.refreshAccount()
         this.modelsReadAt = null
         void this.readModels()
@@ -2091,6 +2189,7 @@ export class CodexConnection implements AgentConnection {
 
   private pushLimits(snapshot: RateLimitSnapshot | undefined): void {
     if (!snapshot) return
+    this.syncPlanFromLimits(snapshot.planType)
     const limits = mapRateLimits(snapshot, Date.now())
     if (limits.length === 0) return
     // The limits are the account's, so any session can carry them; one with a turn first.
@@ -2871,6 +2970,7 @@ export class CodexConnection implements AgentConnection {
 
   async readLimits(): Promise<PlanLimit[]> {
     const response = await this.call<GetAccountRateLimitsResponse>('account/rateLimits/read')
+    this.syncPlanFromLimits(rateLimitsPlanType(response))
     const now = Date.now()
     const byId = response.rateLimitsByLimitId
       ? Object.values(response.rateLimitsByLimitId).filter((s) => s !== undefined)

@@ -576,7 +576,7 @@ export interface AgentConnection {
 
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>
   authenticate(methodId: string, client?: SignInClient): Promise<void>
-  readAuthStatus?(): Promise<void>
+  readAuthStatus?(options?: { force?: boolean }): Promise<void>
   logout(): Promise<void>
 
   /**
