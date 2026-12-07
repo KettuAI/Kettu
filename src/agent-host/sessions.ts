@@ -368,6 +368,7 @@ import {
   type PermissionRequest,
   type ProjectHooksGate,
   type PromptBlock,
+  type PromptResult,
   type ListedSession,
   type OpenedSession,
   type SessionMemory,
@@ -666,6 +667,11 @@ export interface SessionTimings {
   diskFullCooldownMs: number
   /** Heartbeat interval for refreshing the persisted running-sessions snapshot while turns are active. */
   runningHeartbeatMs: number
+  /**
+   * Bot 主会话（含其下各对话）收到工作汇报/系统唤醒后，在完全零流式输出、零工具活动且无交互等待时
+   * 判定为静默卡死的保守超时时长（毫秒）。
+   */
+  botReportSilentStallMs: number
 }
 
 /** The longest a thread's write waits after writes that failed. */
@@ -700,6 +706,31 @@ export const SESSION_TIMINGS: SessionTimings = {
   contextDebounceMs: 500,
   diskFullCooldownMs: 60_000,
   runningHeartbeatMs: 30_000,
+  botReportSilentStallMs: 120_000,
+}
+
+/** Bot 汇报/唤醒回合命中静默超时后允许自动执行的最多安全唤醒重试次数。 */
+const MAX_BOT_REPORT_SILENT_STALL_RETRIES = 1
+
+/** Bot 主会话收到工作汇报后静默超时、且自动唤醒重试仍无有效响应时抛出的显式失败错误。 */
+class BotReportStallError extends HostError {
+  constructor(
+    readonly noticeTitle: string,
+    readonly noticeDescription: string,
+  ) {
+    super('agent_error', `${noticeTitle}: ${noticeDescription}`)
+  }
+}
+
+/** Bot 汇报/唤醒回合的保守型静默超时监测状态。 */
+interface SilentStallState {
+  timer: ReturnType<typeof setTimeout> | null
+  /** 当前发送尝试是否已观测到真实流式输出、思考、工具调用、权限请求或后台活动。 */
+  active: boolean
+  /** 本回合已执行的静默唤醒重试次数（上限为 1 次）。 */
+  retries: number
+  /** 唤醒 `runTurn` 中 `Promise.race` 的静默触发回调。 */
+  onStall: (() => void) | null
 }
 
 export interface SessionEvents {
@@ -1113,6 +1144,8 @@ interface Turn {
   ended: boolean
   cancelRequested: boolean
   fallback: ReturnType<typeof setTimeout> | null
+  /** Bot 汇报/唤醒回合的保守型静默超时探针状态；普通回合或未启用时为 null。 */
+  silentStall: SilentStallState | null
   /** The agent reported a request of the session's thread during the turn. */
   requested: boolean
   /** The agent started it between the host's turns, with no message, and says when it ends. */
@@ -1872,6 +1905,69 @@ const NON_TURN_OUTPUT_KINDS: ReadonlySet<ThreadEntry['kind']> = new Set([
   'takeover',
   'session_message',
 ])
+
+/** 计入回合真实流式/工具活动的条目类型（排除用户消息、被动通知卡片与会话元信息）。 */
+const TURN_STREAM_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
+  'agent',
+  'thought',
+  'tool',
+  'plan',
+  'compaction',
+  'subagent',
+  'session_started',
+])
+
+/**
+ * 判断一批代理输出是否包含真实流式响应、思考增量、工具调用/输出或后台执行进展。
+ * 故意忽略 `session.update`（如 commands/config/title/usage）与普通 `notice`，避免元信息掩盖彻底静默卡死。
+ */
+function hasTurnStreamActivity(
+  thread: Pick<ThreadState, 'byId'>,
+  patches: readonly Patch[],
+  effects: readonly MapperEffect[],
+): boolean {
+  for (const patch of patches) {
+    if (patch.op === 'entry.add') {
+      if (TURN_STREAM_ACTIVITY_ENTRY_KINDS.has(patch.entry.kind)) return true
+    } else if (patch.op === 'entry.appendText' && patch.text !== '') {
+      const kind = thread.byId[patch.id]?.kind
+      if (kind === 'agent' || kind === 'thought') return true
+    } else if (patch.op === 'entry.appendOutput' && patch.text !== '') {
+      if (thread.byId[patch.id]?.kind === 'tool') return true
+    } else if (patch.op === 'entry.update') {
+      const kind = thread.byId[patch.id]?.kind
+      if (kind !== undefined && TURN_STREAM_ACTIVITY_ENTRY_KINDS.has(kind)) return true
+    }
+  }
+  for (const effect of effects) {
+    switch (effect.kind) {
+      case 'tool':
+      case 'subagent':
+      case 'artifactWrite':
+      case 'agentTurn':
+      case 'background':
+        return true
+      case 'backgroundRunning':
+        if (effect.running) return true
+        break
+      case 'tasks':
+        if (effect.tasks.length > 0) return true
+        break
+      case 'scheduled':
+        if (effect.jobs > 0) return true
+        break
+      case 'waitingBackground':
+        if (effect.waiting) return true
+        break
+      case 'interruptibleWait':
+        if (effect.active) return true
+        break
+      default:
+        break
+    }
+  }
+  return false
+}
 
 /** Whether a patch applied during a turn adds visible output, work, or steered input to it. */
 function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
@@ -10196,6 +10292,7 @@ export class SessionManager {
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
+    if (live.turn) this.disarmSilentStall(live.turn)
     live.connection?.unregister(live.record.acpSessionId, live.target, options)
     this.deps.mcp?.detached(live.id)
     this.seqs.set(live.id, live.seq)
@@ -10386,6 +10483,14 @@ export class SessionManager {
     if (patches.length > 0) {
       const emitTouched = this.emit(live, patches, { deferTouch: true })
       if (emitTouched) summaryRelevant = true
+    }
+    if (
+      !live.replaying &&
+      live.turn &&
+      !live.turn.ended &&
+      hasTurnStreamActivity(live.thread, patches, output.effects)
+    ) {
+      this.noteTurnStreamActivity(live.turn)
     }
     if (hadUsagePatch) live.usageVersion++
     if (hadConfigPatch && live.saved) this.persist(live)
@@ -17100,6 +17205,11 @@ export class SessionManager {
         live.turn.waitingTurnEndId = null
         live.turn.hadOutput = false
         live.turn.markReadOnEnd = false
+        if (this.isBotWakeupTurn(live, live.turn)) {
+          this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
+        } else {
+          this.disarmSilentStall(live.turn)
+        }
       }
       live.userTurn = !item.approval && !item.kettu && !item.from
       if (live.userTurn) this.deps.onUserPrompt?.(live.id)
@@ -17320,6 +17430,14 @@ export class SessionManager {
       live.turn.hadOutput = false
       live.userTurn = !item.approval && !item.kettu && !item.from
       if (live.userTurn) this.deps.onUserPrompt?.(live.id)
+      if (this.isBotWakeupTurn(live, live.turn)) {
+        this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
+      } else {
+        this.disarmSilentStall(live.turn)
+      }
+    } else if (!item.approval && !item.kettu && !item.from && live.turn && !live.turn.ended) {
+      // 用户主动向运行中的回合插话接管时，解除自动汇报静默探测，避免误中断用户对话。
+      this.disarmSilentStall(live.turn)
     }
     const rest = queue.filter((i) => i.id !== itemId)
     this.stopSuggesting(live.id)
@@ -17559,6 +17677,7 @@ export class SessionManager {
       ended: false,
       cancelRequested: false,
       fallback: null,
+      silentStall: null,
       requested: false,
       byAgent,
       interSession,
@@ -18429,6 +18548,181 @@ export class SessionManager {
     return this.summary(live.id)
   }
 
+  /**
+   * 判断当前回合是否属于 Bot 主会话（含其下各对话）由工作汇报/系统唤醒触发的执行回合。
+   * 仅在此类自动唤醒路径启用保守型静默超时探测，不影响普通用户手动消息与系统压缩回合。
+   */
+  private isBotWakeupTurn(
+    live: Live,
+    turn: Pick<Turn, 'entryId' | 'interSession' | 'byAgent' | 'autoCompact'>,
+  ): boolean {
+    if (live.record.origin !== 'bot_main') return false
+    if (turn.byAgent || turn.autoCompact !== undefined) return false
+    if (turn.interSession) return true
+    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+    return entry?.kind === 'user' && (entry.from !== undefined || entry.kettu === true)
+  }
+
+  /** 判断当前会话是否正处于合法的交互审批、后台等待或工具/子代理运行中，命中时绝不判定为静默卡死。 */
+  private hasSilentStallBlockingActivity(live: Live): boolean {
+    return (
+      live.thread.session.status === 'awaiting_permission' ||
+      live.thread.session.waitingBackground === true ||
+      live.permissions.size > 0 ||
+      live.origins.size > 0 ||
+      live.apps.size > 0 ||
+      live.setups.size > 0 ||
+      live.ask !== null ||
+      live.workRequests.size > 0 ||
+      live.activity.current(live.thread) !== null ||
+      this.workingSubagents(live).length > 0
+    )
+  }
+
+  /** 武装保守型静默超时计时器；仅在超时全过程保持零流式/工具/交互活动时触发唤醒回调。 */
+  private armSilentStall(
+    live: Live,
+    turn: Turn,
+    onStall?: () => void,
+    options?: { resetRetries?: boolean },
+  ): void {
+    const existing = turn.silentStall
+    const callback = onStall ?? existing?.onStall ?? null
+    if (existing?.timer) {
+      clearTimeout(existing.timer)
+      existing.timer = null
+    }
+    const state: SilentStallState = {
+      timer: null,
+      active: false,
+      retries: options?.resetRetries ? 0 : (existing?.retries ?? 0),
+      onStall: callback,
+    }
+    turn.silentStall = state
+    const timeoutMs = this.timings.botReportSilentStallMs
+    if (!callback || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return
+    const timer = setTimeout(() => {
+      if (state.timer !== timer) return
+      state.timer = null
+      if (
+        this.stopped ||
+        live.closing ||
+        live.removing ||
+        turn.ended ||
+        live.turn !== turn ||
+        turn.cancelRequested ||
+        state.active
+      ) {
+        return
+      }
+      if (this.hasSilentStallBlockingActivity(live)) {
+        state.active = true
+        return
+      }
+      state.onStall?.()
+    }, timeoutMs)
+    timer.unref?.()
+    state.timer = timer
+  }
+
+  /** 记录当前回合已产生真实流式输出、工具调用或交互审批活动，并立即解除静默超时监控。 */
+  private noteTurnStreamActivity(turn: Turn | null): void {
+    const state = turn?.silentStall
+    if (!state) return
+    state.active = true
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+  }
+
+  /** 清理静默超时计时器（保留 `retries` 与状态，供回合内切换尝试或收尾使用）。 */
+  private disarmSilentStallTimer(turn: Turn): void {
+    const state = turn.silentStall
+    if (!state?.timer) return
+    clearTimeout(state.timer)
+    state.timer = null
+  }
+
+  /** 彻底解除当前回合的静默超时监控并清理计时器，防止取消/关闭/用户接管后残留触发。 */
+  private disarmSilentStall(turn: Turn): void {
+    const state = turn.silentStall
+    if (!state) return
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+    state.active = true
+    state.onStall = null
+  }
+
+  /** 构造 Bot 工作汇报静默超时并重试失败后的标准化可重试错误。 */
+  private botReportStallError(live: Live): BotReportStallError {
+    const agent = this.deps.agents.name(live.record.agentId)
+    return new BotReportStallError(
+      t('notice.botReportStalled.title', { agent }),
+      t('notice.botReportStalled.description'),
+    )
+  }
+
+  /**
+   * 取消已命中静默超时的底层请求并在支持时释放僵死会话连接，确保不留幽灵事件或重复通知。
+   * 若会话仍有后台工作或不支持 `closeSession`/`resume`，则仅取消当前请求并按需登记 `unansweredCancel`。
+   */
+  private async abortStalledAttempt(
+    live: Live,
+    turn: Turn,
+    connection: AgentConnection,
+    sending: Promise<PromptResult>,
+  ): Promise<{ settled: boolean; detached: boolean }> {
+    const sendingSettled = sending.then(
+      () => true,
+      () => true,
+    )
+    let settled = false
+    if (live.connection === connection && !connection.isClosed) {
+      void connection.cancel(live.record.acpSessionId).catch(() => {})
+      let cancelTimer: ReturnType<typeof setTimeout> | null = null
+      let onTurnEnded: (() => void) | null = null
+      try {
+        const waitEnded = new Promise<boolean>((resolve) => {
+          onTurnEnded = () => resolve(false)
+          turn.ends.push(onTurnEnded)
+        })
+        const waitTimeout = new Promise<boolean>((resolve) => {
+          cancelTimer = setTimeout(() => resolve(false), this.timings.cancelFallbackMs)
+          cancelTimer.unref?.()
+        })
+        settled = await Promise.race([sendingSettled, waitEnded, waitTimeout])
+      } finally {
+        if (cancelTimer) clearTimeout(cancelTimer)
+        if (onTurnEnded) {
+          const idx = turn.ends.indexOf(onTurnEnded)
+          if (idx >= 0) turn.ends.splice(idx, 1)
+        }
+      }
+    }
+    if (turn.ended || live.turn !== turn || live.closing || live.removing || turn.cancelRequested) {
+      return { settled, detached: live.connection === null }
+    }
+    const runtime = this.deps.agents.runtime(live.record.agentId)
+    const canDetach =
+      live.connection === connection &&
+      runtime?.init.capabilities.closeSession === true &&
+      this.canReopen(live) &&
+      !live.background &&
+      live.scheduled === 0 &&
+      this.workingSubagents(live).length === 0
+    if (canDetach) {
+      await this.detachStale(live)
+      return { settled, detached: true }
+    }
+    if (!settled) {
+      live.unansweredCancel = turn
+    }
+    return { settled, detached: false }
+  }
+
   private async runTurn(live: Live, turn: Turn): Promise<void> {
     if (live.record.rewound) {
       // An edit waits to be sent: the agent's session is cut there before the message goes.
@@ -18440,108 +18734,233 @@ export class SessionManager {
       }
       if (turn.ended) return
     }
-    let connection: AgentConnection
-    try {
-      if (
-        live.releaseAfterIdle !== null &&
-        live.connection !== null &&
-        !live.background &&
-        live.scheduled === 0 &&
-        this.workingSubagents(live).length === 0 &&
-        this.canReopen(live)
-      ) {
-        const why = live.releaseAfterIdle
-        live.releaseAfterIdle = null
-        this.deps.diagnostics.event(live.record.agentId, 'session released', `${live.id}: ${why}`)
-        await this.detachStale(live)
-        if (turn.ended) return
-      }
-      connection = await this.connect(live)
-    } catch (error) {
-      if (!turn.ended) this.failConnect(live, turn, error)
-      return
-    }
-    if (turn.ended) return
-    try {
-      const resolved = await this.resolveAttachments(live, turn.content)
-      if (turn.ended) return
-      // A message given back goes to a composer, which sends an image with its bytes.
-      turn.written = resolved.written
-      if (resolved.ids.length > 0) {
-        const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
-        if (entry?.kind === 'user') {
-          this.emit(live, [
-            { op: 'entry.update', id: entry.id, changes: { content: resolved.shown } },
-          ])
-        }
-      }
-      const carry = live.record.carry
-      const carried = carry
-        ? await this.withCarried(live, connection, carry, resolved.wire, turn.entryId)
-        : resolved.wire
-      // A slash command must open the prompt to be one, so what goes ahead waits for the next.
-      const slash = opensWithCommand(resolved.wire)
-      const ahead = slash ? null : await this.aheadText(live, connection)
-      if (turn.ended) return
-      let wire = carried
-      if (ahead) {
-        live.record.memorySentTo = live.record.acpSessionId
+    let attempt = 0
+    for (;;) {
+      let connection: AgentConnection
+      try {
         if (
-          harnessOf(live.record.agentId) === 'antigravity' &&
-          live.record.origin !== 'subagent' &&
-          live.record.suggestRoute === undefined
+          live.releaseAfterIdle !== null &&
+          live.connection !== null &&
+          !live.background &&
+          live.scheduled === 0 &&
+          this.workingSubagents(live).length === 0 &&
+          this.canReopen(live)
         ) {
-          live.record.suggestRoute = this.deps.settings().promptSuggestions
-            ? agySuggestMode()
-            : 'off'
+          const why = live.releaseAfterIdle
+          live.releaseAfterIdle = null
+          this.deps.diagnostics.event(live.record.agentId, 'session released', `${live.id}: ${why}`)
+          await this.detachStale(live)
+          if (turn.ended) return
         }
-        if (turn.entryId) live.record.memorySentAt = turn.entryId
-        else delete live.record.memorySentAt
-        this.dirtyBotContextSessions.delete(live.id)
-        this.persist(live)
-        wire = [{ type: 'text', text: `${ahead}\n\n` }, ...carried]
-      } else if (!slash && this.dirtyBotContextSessions.has(live.id)) {
-        const botContext = await this.botMainContextFor(live.id, live.record)
+        connection = await this.connect(live)
+      } catch (error) {
+        if (!turn.ended) {
+          if (attempt > 0) this.failTurn(live, turn, error)
+          else this.failConnect(live, turn, error)
+        }
+        return
+      }
+      if (turn.ended) return
+      try {
+        const resolved = await this.resolveAttachments(live, turn.content)
         if (turn.ended) return
-        this.dirtyBotContextSessions.delete(live.id)
-        if (botContext) {
-          wire = [{ type: 'text', text: `${botContext}\n\n` }, ...carried]
+        if (attempt === 0) {
+          // A message given back goes to a composer, which sends an image with its bytes.
+          turn.written = resolved.written
+          if (resolved.ids.length > 0) {
+            const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+            if (entry?.kind === 'user') {
+              this.emit(live, [
+                { op: 'entry.update', id: entry.id, changes: { content: resolved.shown } },
+              ])
+            }
+          }
         }
+        const carry = live.record.carry
+        const carried = carry
+          ? await this.withCarried(live, connection, carry, resolved.wire, turn.entryId)
+          : resolved.wire
+        // A slash command must open the prompt to be one, so what goes ahead waits for the next.
+        const slash = opensWithCommand(resolved.wire)
+        const ahead = slash ? null : await this.aheadText(live, connection)
+        if (turn.ended) return
+        let wire = carried
+        if (ahead) {
+          live.record.memorySentTo = live.record.acpSessionId
+          if (
+            harnessOf(live.record.agentId) === 'antigravity' &&
+            live.record.origin !== 'subagent' &&
+            live.record.suggestRoute === undefined
+          ) {
+            live.record.suggestRoute = this.deps.settings().promptSuggestions
+              ? agySuggestMode()
+              : 'off'
+          }
+          if (turn.entryId) live.record.memorySentAt = turn.entryId
+          else delete live.record.memorySentAt
+          this.dirtyBotContextSessions.delete(live.id)
+          this.persist(live)
+          wire = [{ type: 'text', text: `${ahead}\n\n` }, ...carried]
+        } else if (!slash && this.dirtyBotContextSessions.has(live.id)) {
+          const botContext = await this.botMainContextFor(live.id, live.record)
+          if (turn.ended) return
+          this.dirtyBotContextSessions.delete(live.id)
+          if (botContext) {
+            wire = [{ type: 'text', text: `${botContext}\n\n` }, ...carried]
+          }
+        }
+        const attached =
+          attempt === 0 ? await this.pluginAttachments(live, turn, resolved.wire) : []
+        if (turn.ended) return
+        if (attached.length > 0) wire = [...wire, ...attached]
+        const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+        // Someone else's message the owner replied to in a chat channel goes as data after theirs.
+        if (opening?.kind === 'user' && opening.channel?.quoted) {
+          wire = [...wire, { type: 'text', text: quotedDataBlock(opening.channel.quoted) }]
+        }
+        const entryId = turn.entryId
+        const sent = (ref: string): void => {
+          if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return
+          this.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
+        }
+        let triggerStall: (() => void) | null = null
+        const stalledPromise =
+          live.record.origin === 'bot_main' && !turn.byAgent && turn.autoCompact === undefined
+            ? new Promise<'stalled'>((resolve) => {
+                triggerStall = () => resolve('stalled')
+              })
+            : null
+        if (triggerStall && (attempt > 0 || this.isBotWakeupTurn(live, turn))) {
+          // 必须在调用 connection.prompt 前武装，防止同步流式事件被后置状态覆盖。
+          this.armSilentStall(live, turn, triggerStall)
+        } else if (triggerStall) {
+          // 非汇报首段暂不启动计时，仅保留回调供后续后台等待态被汇报 steer 唤醒时接管监测。
+          turn.silentStall = {
+            timer: null,
+            active: true,
+            retries: turn.silentStall?.retries ?? 0,
+            onStall: triggerStall,
+          }
+        }
+        const sending = (
+          turn.interSession
+            ? connection.prompt(live.record.acpSessionId, wire, sent, { interSession: true })
+            : connection.prompt(live.record.acpSessionId, wire, sent)
+        ).finally(() => {
+          if (live.unansweredCancel === turn) live.unansweredCancel = null
+        })
+        this.refreshContext(live)
+        if (attempt === 0) {
+          // Sent: a retry after a failed sign-in sends what the thread shows, and the records stay
+          // until the turn ends, in case its message is given back.
+          this.commitAttachments(live, resolved)
+          turn.attachments = resolved.ids
+          turn.content = resolved.shown
+        }
+        let result: PromptResult
+        if (stalledPromise) {
+          const outcome = await Promise.race([
+            sending.then((value) => ({ kind: 'result' as const, result: value })),
+            stalledPromise.then(() => ({ kind: 'stalled' as const })),
+          ])
+          if (outcome.kind === 'stalled') {
+            // 吸收被放弃请求的延迟拒绝，避免产生未捕获异常。
+            void sending.catch(() => {})
+            this.disarmSilentStallTimer(turn)
+            if (turn.ended || live.turn !== turn || live.closing || live.removing) return
+            if (turn.cancelRequested) {
+              await sending.then(
+                () => {
+                  if (!turn.ended && live.turn === turn) {
+                    this.endTurn(live, turn, 'cancelled', null)
+                  }
+                },
+                (error: unknown) => {
+                  if (!turn.ended && live.turn === turn) {
+                    this.failTurn(live, turn, error)
+                  }
+                },
+              )
+              return
+            }
+            const aborted = await this.abortStalledAttempt(live, turn, connection, sending)
+            if (turn.ended || live.turn !== turn || live.closing || live.removing) return
+            if (turn.cancelRequested) {
+              if (aborted.settled || aborted.detached || !live.connection) {
+                this.endTurn(live, turn, 'cancelled', null)
+              } else {
+                await sending.then(
+                  () => {
+                    if (!turn.ended && live.turn === turn) {
+                      this.endTurn(live, turn, 'cancelled', null)
+                    }
+                  },
+                  (error: unknown) => {
+                    if (!turn.ended && live.turn === turn) {
+                      this.failTurn(live, turn, error)
+                    }
+                  },
+                )
+              }
+              return
+            }
+            const retries = turn.silentStall?.retries ?? 0
+            if (retries < MAX_BOT_REPORT_SILENT_STALL_RETRIES) {
+              if (turn.silentStall) turn.silentStall.retries = retries + 1
+              attempt++
+              this.deps.diagnostics.log(
+                'warn',
+                `Bot main session ${live.id} (${live.record.agentId}) stalled silently after report wakeup; retrying once`,
+              )
+              this.deps.diagnostics.event(
+                live.record.agentId,
+                'bot report stall retry',
+                `${live.id}: attempt=${attempt}`,
+              )
+              continue
+            }
+            this.deps.diagnostics.log(
+              'warn',
+              `Bot main session ${live.id} (${live.record.agentId}) stayed silent after wakeup retry; failing turn`,
+            )
+            this.deps.diagnostics.event(
+              live.record.agentId,
+              'bot report stall failed',
+              `${live.id}: retries=${retries}`,
+            )
+            this.failTurn(live, turn, this.botReportStallError(live))
+            return
+          }
+          result = outcome.result
+        } else {
+          result = await sending
+        }
+        this.disarmSilentStallTimer(turn)
+        if (turn.ended || live.turn !== turn) return
+        if (
+          (turn.silentStall?.retries ?? 0) > 0 &&
+          result.stopReason === 'end_turn' &&
+          !turn.hadOutput &&
+          turn.silentStall?.active !== true
+        ) {
+          // 经历过静默唤醒重试后若依然空返回无任何输出或活动，必须显式收敛为失败可重试态。
+          this.deps.diagnostics.log(
+            'warn',
+            `Bot main session ${live.id} (${live.record.agentId}) ended without output after silent-stall wakeup retry; failing turn`,
+          )
+          this.failTurn(live, turn, this.botReportStallError(live))
+          return
+        }
+        turn.markerSuggestion = result.markerSuggestion ?? null
+        this.deps.agents.signedIn(live.record.agentId)
+        this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
+        return
+      } catch (error) {
+        this.disarmSilentStallTimer(turn)
+        if (turn.ended || live.turn !== turn) return
+        this.failTurn(live, turn, error)
+        return
       }
-      const attached = await this.pluginAttachments(live, turn, resolved.wire)
-      if (turn.ended) return
-      if (attached.length > 0) wire = [...wire, ...attached]
-      const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
-      // Someone else's message the owner replied to in a chat channel goes as data after theirs.
-      if (opening?.kind === 'user' && opening.channel?.quoted) {
-        wire = [...wire, { type: 'text', text: quotedDataBlock(opening.channel.quoted) }]
-      }
-      const entryId = turn.entryId
-      const sent = (ref: string): void => {
-        if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return
-        this.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
-      }
-      const sending = (
-        turn.interSession
-          ? connection.prompt(live.record.acpSessionId, wire, sent, { interSession: true })
-          : connection.prompt(live.record.acpSessionId, wire, sent)
-      ).finally(() => {
-        if (live.unansweredCancel === turn) live.unansweredCancel = null
-      })
-      this.refreshContext(live)
-      // Sent: a retry after a failed sign-in sends what the thread shows, and the records stay
-      // until the turn ends, in case its message is given back.
-      this.commitAttachments(live, resolved)
-      turn.attachments = resolved.ids
-      turn.content = resolved.shown
-      const result = await sending
-      if (turn.ended) return
-      turn.markerSuggestion = result.markerSuggestion ?? null
-      this.deps.agents.signedIn(live.record.agentId)
-      this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
-    } catch (error) {
-      if (turn.ended) return
-      this.failTurn(live, turn, error)
     }
   }
 
@@ -19206,6 +19625,7 @@ export class SessionManager {
     for (const ended of turn.ends.splice(0)) ended()
     if (turn.fallback) clearTimeout(turn.fallback)
     turn.fallback = null
+    this.disarmSilentStall(turn)
     if (live.turn === turn) live.turn = null
     // 父回合结束后，重新为暂缓卸载的已结束子代理（如等待 Claude resized() 的子代理）排期落盘卸载。
     for (const desc of this.descendants(live.id, 'subagent')) {
@@ -20279,12 +20699,18 @@ export class SessionManager {
                 detail: mapped.message,
                 retryable: !turn.byAgent && !autoCompact && !options.forceContextOverflow,
               })
-            : {
-                title: t('notice.turnFailed'),
-                description: mapped.message,
-                // A turn of a message has Retry, which sends it again; the agent's own has none.
-                ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
-              }
+            : error instanceof BotReportStallError
+              ? {
+                  title: error.noticeTitle,
+                  description: error.noticeDescription,
+                  ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+                }
+              : {
+                  title: t('notice.turnFailed'),
+                  description: mapped.message,
+                  // A turn of a message has Retry, which sends it again; the agent's own has none.
+                  ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+                }
     this.emit(live, [
       reuseNotice
         ? {
@@ -21065,6 +21491,7 @@ export class SessionManager {
     const turn = live.turn
     if (!turn || turn.ended || turn.cancelRequested) return
     turn.cancelRequested = true
+    this.disarmSilentStall(turn)
     // Exclude user-cancelled turns from the persisted running snapshot immediately.
     this.syncRunningSnapshot()
     if (!live.connection) {
@@ -22001,6 +22428,7 @@ export class SessionManager {
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
     this.applyOutput(live, request.output)
+    if (live.turn && !live.turn.ended) this.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.
     if (live.closing || live.turn?.cancelRequested) return Promise.resolve('cancelled')
     return this.pluginCheck(live, request, signal) ?? this.askPermission(live, request, signal)
@@ -24764,6 +25192,9 @@ export class SessionManager {
       live.turn.waitingTurnEndId = null
       live.turn.hadOutput = false
       live.userTurn = false
+      if (this.isBotWakeupTurn(live, live.turn)) {
+        this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
+      }
     }
     this.stopSuggesting(live.id)
     this.update(live, {
@@ -27662,6 +28093,7 @@ export class SessionManager {
         clearTimeout(live.turn.fallback)
         live.turn.fallback = null
       }
+      if (live.turn) this.disarmSilentStall(live.turn)
       if (live.releaseTimer) {
         clearTimeout(live.releaseTimer)
         live.releaseTimer = null

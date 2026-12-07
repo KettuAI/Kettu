@@ -253,6 +253,10 @@
       "title": "{{agent}} 没有确认取消",
       "description": "Kettu 已在 {{seconds}} 秒后结束本轮对话，智能体可能仍在后台完成工作。"
     },
+    "botReportStalled": {
+      "title": "{{agent}} 未响应工作汇报",
+      "description": "唤醒 Bot 并自动重试一次后仍未收到任何输出或工具活动。可点击重试或发送消息继续。"
+    },
     "lostValues": {
       "fork": {
         "title": "这个副本没能沿用全部设置",

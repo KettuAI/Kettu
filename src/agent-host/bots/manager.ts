@@ -1152,6 +1152,8 @@ export class BotManager {
     this.saveRuntimeSoon(),
   )
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
+  private readonly flushingReports = new Map<string, number>()
   /** The queue pass running per Bot, and the Bots whose queue changed during it. */
   private readonly draining = new Map<string, Promise<void>>()
   private readonly drainAgain = new Set<string>()
@@ -1643,6 +1645,7 @@ export class BotManager {
     this.heldAnswers.clear()
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
+    this.flushingReports.clear()
     for (const cancel of this.retryCancels) cancel()
     this.retryCancels.clear()
     if (flushRuntime) {
@@ -2211,6 +2214,7 @@ export class BotManager {
     // A chat stays loaded while the work it handed out runs or waits to report back to it.
     const ofChat = (req: BotRequest) => this.chatSessionOfRequest(bot, req) === sessionId
     if ((this.pendingReports.get(bot.id) ?? []).some(ofChat)) return true
+    if ((this.flushingReports.get(bot.id) ?? 0) > 0) return true
     if (this.reportTimers.has(bot.id) && sessionId === bot.mainSessionId) return true
     for (const handoff of this.handoffs.values()) {
       if (handoff.sourceSessionId === sessionId) return true
@@ -10061,6 +10065,7 @@ export class BotManager {
       sessionId: string
       status: string
       permissionCount?: number
+      error?: string | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
     },
     turnEnded: boolean,
@@ -10094,7 +10099,8 @@ export class BotManager {
     const turn = this.deps.sessions.chatTurn?.(sessionId) ?? null
     if (!turn || turn.origin.kind === 'kettu' || update.lastTurnReason === 'cancelled') return
     await this.replyToChannel(bot, chat, sessionId, turn.origin, {
-      failed: update.status === 'failed',
+      failed:
+        update.status === 'failed' || update.lastTurnReason === 'failed' || Boolean(update.error),
       text: turn.reply?.trim() ?? '',
     })
   }
@@ -11618,6 +11624,22 @@ export class BotManager {
 
   private async flushMainReports(botId: string): Promise<void> {
     if (this.disposed) return
+    const touched = new Set<string>()
+    this.flushingReports.set(botId, (this.flushingReports.get(botId) ?? 0) + 1)
+    try {
+      await this.flushMainReportsInner(botId, touched)
+    } finally {
+      const left = (this.flushingReports.get(botId) ?? 1) - 1
+      if (left <= 0) this.flushingReports.delete(botId)
+      else this.flushingReports.set(botId, left)
+      for (const sessionId of touched) {
+        this.deps.sessions.refreshRelease?.(sessionId)
+      }
+    }
+  }
+
+  private async flushMainReportsInner(botId: string, touched: Set<string>): Promise<void> {
+    if (this.disposed) return
     const rawItems = this.pendingReports.get(botId)
     this.pendingReports.delete(botId)
     if (!rawItems || rawItems.length === 0) return
@@ -11663,11 +11685,12 @@ export class BotManager {
       }
       for (const [chatSessionId, chatItems] of byChat) {
         if (this.disposed) return
+        touched.add(chatSessionId)
         await this.reportToChat(bot, chatSessionId, chatItems)
       }
     }
     if (items.length === 0) {
-      if (bot?.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
+      if (bot?.mainSessionId) touched.add(bot.mainSessionId)
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
@@ -11675,12 +11698,13 @@ export class BotManager {
     }
 
     if (!bot || !bot.mainSessionId || bot.paused) {
-      if (bot?.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
+      if (bot?.mainSessionId) touched.add(bot.mainSessionId)
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
       return
     }
+    touched.add(bot.mainSessionId)
 
     const rounds = this.unattendedRounds.get(botId) ?? 0
     if (bot.limits.maxUnattendedRounds !== null && rounds >= bot.limits.maxUnattendedRounds) {
@@ -11706,7 +11730,6 @@ export class BotManager {
           )
         }
       }
-      this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
@@ -11743,9 +11766,13 @@ export class BotManager {
         if (this.disposed) return
         this.deps.log('warn', `Failed to deliver report to bot ${bot.id}: ${String(error)}`)
         this.removeHandoffFromMainQueue(bot.id, exclusiveHandoff.id)
+        if (
+          (this.mainTurnQueues.get(bot.id)?.length ?? 0) === 0 &&
+          !this.deps.sessions.isSessionRunning(bot.mainSessionId)
+        ) {
+          this.mainTurnArmed.delete(bot.id)
+        }
         await this.settleHandoffFromRequests(exclusiveHandoff)
-      } finally {
-        this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       }
       return
     }
@@ -11758,7 +11785,7 @@ export class BotManager {
     }
 
     if (this.disposed) return
-    this.enqueueMainTurn(bot.id, bot.mainSessionId, { kind: 'other' })
+    const pushedOther = this.enqueueMainTurn(bot.id, bot.mainSessionId, { kind: 'other' })
     this.mainTurnArmed.add(bot.id)
     await this.deps.sessions
       .sendMessage(bot.mainSessionId, [{ type: 'text', text: reportText }], {
@@ -11767,8 +11794,21 @@ export class BotManager {
       })
       .catch((error: unknown) => {
         this.deps.log('warn', `Failed to deliver report to bot ${bot.id}: ${String(error)}`)
+        if (pushedOther) {
+          const queue = this.mainTurnQueues.get(bot.id)
+          if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
+            queue.pop()
+            if (queue.length === 0) this.mainTurnQueues.delete(bot.id)
+            else this.mainTurnQueues.set(bot.id, queue)
+          }
+        }
+        if (
+          (this.mainTurnQueues.get(bot.id)?.length ?? 0) === 0 &&
+          !this.deps.sessions.isSessionRunning(bot.mainSessionId!)
+        ) {
+          this.mainTurnArmed.delete(bot.id)
+        }
       })
-    this.deps.sessions.refreshRelease?.(bot.mainSessionId)
   }
 
   /** Wakes a chat other than the main one with the outcome of work it handed out. */
@@ -11980,21 +12020,27 @@ export class BotManager {
   // Persistent @Bot handoff state machine
   // ---------------------------------------------------------------------------
 
-  private enqueueMainTurn(botId: string, mainSessionId: string | null, slot: MainTurnSlot): void {
+  private enqueueMainTurn(
+    botId: string,
+    mainSessionId: string | null,
+    slot: MainTurnSlot,
+  ): boolean {
     const queue = this.mainTurnQueues.get(botId) ?? []
     const mainRunning = mainSessionId !== null && this.deps.sessions.isSessionRunning(mainSessionId)
     if (slot.kind === 'other') {
       if (queue.length > 0 || mainRunning) {
         queue.push(slot)
         this.mainTurnQueues.set(botId, queue)
+        return true
       }
-      return
+      return false
     }
     if (queue.length === 0 && mainRunning) {
       queue.push({ kind: 'other' })
     }
     queue.push(slot)
     this.mainTurnQueues.set(botId, queue)
+    return true
   }
 
   private activeMainTurn(botId: string): MainTurnSlot | null {

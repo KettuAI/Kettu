@@ -254,6 +254,10 @@
       "title": "{{agent}} did not confirm the cancellation",
       "description": "Kettu ended the turn after {{seconds}} seconds. The agent may still be finishing work in the background."
     },
+    "botReportStalled": {
+      "title": "{{agent}} did not respond to the work report",
+      "description": "No output or tool activity arrived after waking the Bot and retrying once. Click Retry or send a message to continue."
+    },
     "lostValues": {
       "fork": {
         "title": "This fork could not keep all of its settings",
