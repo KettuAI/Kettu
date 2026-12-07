@@ -90,6 +90,7 @@ import { useFileDrop } from '@renderer/features/session/attachments/use-file-dro
 import { useAddMenu } from '@renderer/features/session/composer/add-menu'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { attachmentsBlock } from '@renderer/features/session/composer/attachments'
+import { COMPOSER_EDITOR_SIZE } from '@renderer/features/session/composer/box-height'
 import { botDraftId, hasMessage } from '@renderer/features/session/composer/drafts'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
@@ -1936,11 +1937,7 @@ export function BotEmptyComposer({
             commands={commands}
             placeholder={placeholder}
             label={placeholder}
-            size={{
-              minHeight: 'calc(2 * var(--prose-size) + 14px)',
-              padding: '0',
-              lineHeight: 'calc(var(--prose-size) + 7px)',
-            }}
+            size={COMPOSER_EDITOR_SIZE}
             onKeyDown={onKeyDown}
           />
         }

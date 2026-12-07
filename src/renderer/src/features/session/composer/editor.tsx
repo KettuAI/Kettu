@@ -121,8 +121,8 @@ function attributes(label: string, popover: PopoverAria | null): Extension {
   })
 }
 
-// The box's type, as the thread's prose, and the Markdown styles of the thread's `.markdown`.
-// A height the user dragged to, `--box-height`, fixes the box; without one it grows with the text.
+// 输入框正文与会话区 .ks-thread 统一使用 --thread-prose-size，并与 .markdown 样式保持一致。
+// 用户拖拽后通过 --box-height 固定高度；未拖拽时随内容自动撑高。
 const theme = EditorView.theme({
   '&': {
     height: 'var(--box-height, auto)',
@@ -133,13 +133,13 @@ const theme = EditorView.theme({
   '.cm-scroller': {
     overflow: 'auto',
     fontFamily: 'var(--font-sans)',
-    lineHeight: 'var(--box-line-height, 24px)',
+    lineHeight: 'var(--box-line-height, 1.55)',
   },
   '.cm-content': {
     padding: 'var(--box-padding)',
     // Fills a fixed box, so a press anywhere in it lands in the text.
     minHeight: 'var(--box-height, var(--box-min-height))',
-    fontSize: 'var(--prose-size)',
+    fontSize: 'var(--thread-prose-size, 14px)',
     caretColor: 'var(--control-on)',
     // Otherwise the content grows to its longest line, and the placeholder's 100% would be its
     // own text, which runs under the buttons beside the box.
@@ -258,7 +258,7 @@ export function ComposerEditor({
   disabled: boolean
   /** What the chips resolve against, and what they report. */
   chipContext: ChipHooks
-  /** The text's least height, its padding and its line height, as CSS lengths. */
+  /** 文本区最小高度、内边距与行高（支持 CSS 长度或无单位行高比例）。 */
   size: { minHeight: string; padding: string; lineHeight?: string }
   popover: PopoverAria | null
   /** Typing changed the text; setText does not call it. */

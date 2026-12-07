@@ -8530,16 +8530,31 @@ body[data-composer-menu-open] .kettu-toasts {
   line-height: 1.5;
   color: var(--composer-muted);
 }
-/* Kettu's editor in the Chat Composer's type: the size of the message it sends, its caret blue. */
+/* 主输入框正文（含占位提示）与会话正文统一使用 --thread-prose-size，避免发送前后字号跳变。 */
+.kettu-prompt {
+  --prose-size: var(--thread-prose-size, 14px);
+  --text-prose: var(--thread-prose-size, 14px);
+}
 .kettu-prompt .cm-editor {
   color: var(--ui-ccc-strong);
 }
 .kettu-prompt .cm-editor .cm-content {
-  font-size: var(--prose-size);
+  font-size: var(--thread-prose-size, 14px);
   caret-color: var(--ui-ccc-accent);
 }
 .kettu-prompt .cm-editor .cm-placeholder {
   color: var(--ui-ccc-hint);
+}
+/* 任务页等基于原生 textarea 的主输入框，同步对齐 --thread-prose-size、自适应比例行高与自动撑高。 */
+.kettu-composer .ui-ccc__message {
+  height: auto;
+  font-size: var(--thread-prose-size, 14px);
+  line-height: 1.55;
+}
+/* 加载态与禁用态主输入框占位容器，与主输入框共享同一字号基线，不影响外层会话列宽。 */
+[data-slot='input-group'][data-variant='composer'] {
+  --prose-size: var(--thread-prose-size, 14px);
+  --text-prose: var(--thread-prose-size, 14px);
 }
 .kettu-prompt[data-disabled] {
   cursor: default;

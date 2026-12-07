@@ -127,6 +127,7 @@ import {
 } from './composer/drafts'
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
+import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
@@ -1069,11 +1070,7 @@ function DraftComposer({
                     : t('newSession.describeTask')
               }
               label={name ? t('newSession.messageAgent', { agent: name }) : t('newSession.message')}
-              size={{
-                minHeight: 'calc(2 * var(--prose-size) + 14px)',
-                padding: '0',
-                lineHeight: 'calc(var(--prose-size) + 7px)',
-              }}
+              size={COMPOSER_EDITOR_SIZE}
               onKeyDown={onKeyDown}
             />
           }
