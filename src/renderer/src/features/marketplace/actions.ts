@@ -557,19 +557,26 @@ async function failConnect(
   })
 }
 
+/** 当前运行环境是否为独立 Web 客户端（无本地桌面主进程）。 */
+function isWebClient(): boolean {
+  return typeof window !== 'undefined' && window.kettu?.client === 'web'
+}
+
 /**
- * Whether a Connect can finish from this window: a browser sign-in comes back to a loopback port
- * of the host, which a browser on this device cannot reach when the host is another computer.
+ * 是否应由目标宿主机侧直接唤起浏览器完成 OAuth：
+ * 连接远端主机（`hostId !== null`）或运行在 Web 客户端时，本地浏览器无法触达目标宿主机的 loopback 回调，
+ * 需要传 `openOnHost: true` 让目标宿主机自行打开浏览器。
  */
-export function connectsHere(scope: HostScope, spec: McpSpec): boolean {
-  return scope.hostId === null || oauthFlow(spec) !== 'browser'
+export function opensBrowserOnHost(scope: Pick<HostScope, 'hostId'>, spec?: McpSpec): boolean {
+  return (scope.hostId !== null || isWebClient()) && (!spec || oauthFlow(spec) === 'browser')
 }
 
 /**
  * Connects a server that signs in with OAuth. A catalog server is installed for `agents` first,
- * since connecting is installing; a kept one only signs in again. The browser page opens at once;
- * the device code shows in the popover. A Connect that fails, is cancelled or takes longer than
- * five minutes takes a server it added out again.
+ * since connecting is installing; a kept one only signs in again. The browser page opens at once
+ * (locally for this desktop, or on the target host when connecting remotely); the device code
+ * shows in the popover. A Connect that fails, is cancelled or takes longer than five minutes takes
+ * a server it added out again.
  */
 export async function connectServer(
   scope: HostScope,
@@ -579,16 +586,7 @@ export async function connectServer(
   const serverId = server.id
   const current = flowOf(scope, serverId)
   if (current && current.phase !== 'failed') return
-  if (!connectsHere(scope, server.spec)) {
-    setConnectFlow(scope.useMarketplaceStore, serverId, {
-      serverId,
-      fresh: false,
-      phase: 'failed',
-      start: null,
-      error: t('connect.browserOnHost'),
-    })
-    return
-  }
+  const openOnHost = opensBrowserOnHost(scope, server.spec)
   setConnectFlow(scope.useMarketplaceStore, serverId, {
     serverId,
     fresh: false,
@@ -635,7 +633,10 @@ export async function connectServer(
 
   let start
   try {
-    start = await scope.request('market.connect', { serverId })
+    start = await scope.request(
+      'market.connect',
+      openOnHost ? { serverId, openOnHost: true } : { serverId },
+    )
   } catch (e) {
     return failConnect(scope, serverId, server.title, errorMessage(e))
   }
@@ -643,7 +644,8 @@ export async function connectServer(
   // Cancelled while the host was asked: the sign-in it began is let go at once.
   if (!flow || flow.phase !== 'starting') return cancelLogin(scope, start.loginId)
   setConnectFlow(scope.useMarketplaceStore, serverId, { ...flow, phase: 'waiting', start })
-  if (start.kind === 'browser') openPage(start.url)
+  // 仅本机桌面直连由当前窗口打开授权页；远端主机由宿主机直接打开或降级为复制链接。
+  if (start.kind === 'browser' && !openOnHost) openPage(start.url)
 
   const end = await waitForLogin(start.loginId, LOGIN_TIMEOUT_MS)
   // Cancelled, or another Connect began meanwhile.
@@ -659,6 +661,39 @@ export async function connectServer(
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
   toast(t('toast.connected', { name: server.title }), undefined, { tone: 'success' })
   void scope.request('market.checkMcp', { serverId }).catch(() => {})
+}
+
+/**
+ * 重新打开当前等待中的浏览器 OAuth 登录页：
+ * 本机桌面直接在本机浏览器打开；远端主机经 `market.openConnect` 请求宿主重开，
+ * 若宿主打开失败或旧版主机不支持该接口，则把等待态标记为 `openedOnHost: false` 以切换复制链接引导。
+ */
+export async function reopenConnect(scope: HostScope, serverId: string): Promise<boolean> {
+  const flow = flowOf(scope, serverId)
+  if (flow?.phase !== 'waiting' || flow.start?.kind !== 'browser') return false
+  if (!opensBrowserOnHost(scope)) {
+    openPage(flow.start.url)
+    return true
+  }
+  const { loginId } = flow.start
+  try {
+    const { opened } = await scope.request('market.openConnect', { loginId })
+    if (opened) return true
+  } catch {
+    // 旧版主机可能未实现 market.openConnect 或登录已失效，静默降级为复制链接提示。
+  }
+  const latest = flowOf(scope, serverId)
+  if (
+    latest?.phase === 'waiting' &&
+    latest.start?.kind === 'browser' &&
+    latest.start.loginId === loginId
+  ) {
+    setConnectFlow(scope.useMarketplaceStore, serverId, {
+      ...latest,
+      start: { ...latest.start, openedOnHost: false },
+    })
+  }
+  return false
 }
 
 function cancelLogin(scope: HostScope, loginId: string): void {

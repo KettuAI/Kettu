@@ -1800,7 +1800,10 @@ export interface HostContract {
   'market.mcpChecks': { params: void; result: Record<string, McpCheck> }
   // Signs in to a server Kettu keeps that uses OAuth; it must already be in the settings. The window
   // opens the browser page or shows the code; `market.connectionChanged` tells how it ended.
-  'market.connect': { params: { serverId: string }; result: ConnectStart }
+  // 当远程设备或远端桌面传入 `openOnHost: true` 时，由宿主机尝试在本地浏览器打开授权页并返回 `openedOnHost`。
+  'market.connect': { params: { serverId: string; openOnHost?: boolean }; result: ConnectStart }
+  // 重新在宿主机浏览器中打开进行中的 OAuth 浏览器登录页（仅允许按活跃 loginId 查询，不接受外部 URL）。
+  'market.openConnect': { params: { loginId: string }; result: { opened: boolean } }
   // How a URL the user is adding by hand signs in, asked with the headers they typed: an OAuth flow
   // Kettu can do, or null when it needs none or offers none Kettu can do.
   'market.detectSignIn': {
@@ -3842,6 +3845,7 @@ export const HOST_METHODS = [
   'market.checkMcp',
   'market.mcpChecks',
   'market.connect',
+  'market.openConnect',
   'market.detectSignIn',
   'market.cancelConnect',
   'market.disconnect',

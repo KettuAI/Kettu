@@ -326,11 +326,30 @@ describe('createValidators', () => {
     expect(posix['market.connect']({ serverId: 'app.linear/linear' })).toEqual({
       serverId: 'app.linear/linear',
     })
+    expect(posix['market.connect']({ serverId: 'app.linear/linear', openOnHost: true })).toEqual({
+      serverId: 'app.linear/linear',
+      openOnHost: true,
+    })
+    expect(posix['market.connect']({ serverId: 'app.linear/linear', openOnHost: false })).toEqual({
+      serverId: 'app.linear/linear',
+      openOnHost: false,
+    })
+    rejects(() => posix['market.connect']({ serverId: 'app.linear/linear', openOnHost: 'yes' }))
+    rejects(() => posix['market.connect']({ serverId: 'app.linear/linear', openOnHost: 1 }))
+    rejects(() => posix['market.connect']({ serverId: 'app.linear/linear', openOnHost: null }))
     expect(
       posix['market.disconnect']({ serverId: 'manual:0f8fad5b-d9cb-469f-a165-70867728950e' }),
     ).toEqual({ serverId: 'manual:0f8fad5b-d9cb-469f-a165-70867728950e' })
     rejects(() => posix['market.connect']({ serverId: 'no slash' }))
     rejects(() => posix['market.connect']({}))
+    expect(
+      posix['market.openConnect']({
+        loginId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+        url: 'https://evil.example.com',
+      }),
+    ).toEqual({ loginId: '0f8fad5b-d9cb-469f-a165-70867728950e' })
+    rejects(() => posix['market.openConnect']({ loginId: 'anything' }))
+    rejects(() => posix['market.openConnect']({}))
     expect(
       posix['market.cancelConnect']({ loginId: '0f8fad5b-d9cb-469f-a165-70867728950e' }),
     ).toEqual({ loginId: '0f8fad5b-d9cb-469f-a165-70867728950e' })

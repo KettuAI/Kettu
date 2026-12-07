@@ -75,6 +75,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/stores/files.test.ts',
   'src/renderer/src/stores/fleet-updates.test.ts',
   'src/renderer/src/stores/git.test.ts',
+  'src/renderer/src/stores/marketplace-connect.test.ts',
   'src/renderer/src/stores/marketplace-visit.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/sidebar-pages-state.test.ts',

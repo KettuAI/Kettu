@@ -2638,7 +2638,19 @@ export function createValidators(platform: Platform): Validators {
     'market.addMcp': mcpChoices,
     'market.checkMcp': (params) => ({ serverId: marketServerId(fields(params)) }),
     'market.mcpChecks': none,
-    'market.connect': (params) => ({ serverId: marketServerId(fields(params)) }),
+    'market.connect': (params) => {
+      const o = fields(params)
+      const openOnHost = optionalFlag(o, 'openOnHost')
+      return {
+        serverId: marketServerId(o),
+        ...(openOnHost === undefined ? {} : { openOnHost }),
+      }
+    },
+    'market.openConnect': (params) => {
+      const loginId = string(fields(params), 'loginId', ID_CHARS)
+      if (!/^[0-9a-f-]{36}$/.test(loginId)) throw invalidParams('loginId is not a login of Connect')
+      return { loginId }
+    },
     'market.detectSignIn': (params) => {
       const o = fields(params)
       return { url: serverUrl(o), headers: probeHeaders(o.headers) }

@@ -624,6 +624,8 @@ export interface HostOptions {
   computer?: ComputerHostOptions | null
   /** 可选：测试或宿主注入的本地文件管理器定位回调；默认经 `host:reveal-path` 发往主进程。 */
   revealPath?: (targetPath: string, isDirectory: boolean) => Promise<boolean>
+  /** 可选：测试或宿主注入的系统默认浏览器打开回调；默认经 `host:open-browser` 发往主进程。 */
+  openBrowser?: (url: string) => Promise<boolean>
   /** What the host's requests to Kettu's download service say they are: the app or the daemon. */
   userAgent?: string
   /** Initial active Kettu account id for artifact ownership and isolation; null when signed out. */
@@ -923,6 +925,9 @@ export class AgentHost {
   /** Pending reveal-path requests awaiting main's answer. */
   private readonly revealCalls = new Map<number, (ok: boolean) => void>()
   private nextRevealCall = 1
+  /** 等待主进程或 daemon 应答的宿主机浏览器打开请求。 */
+  private readonly openBrowserCalls = new Map<number, (ok: boolean) => void>()
+  private nextOpenBrowserCall = 1
   /** Pending offscreen PNG renders for decision card previews awaiting main's answer. */
   private readonly decisionRenderCalls = new Map<
     number,
@@ -1622,6 +1627,7 @@ export class AgentHost {
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
         this.connectionChanged(serverId, connection, loginId, error),
+      openBrowser: (url) => this.openBrowser(url),
       fetch: net,
     })
     const signsIn = (server: MarketServer): boolean =>
@@ -4653,6 +4659,36 @@ export class AgentHost {
     resolve(ok)
   }
 
+  /** 请求主进程在宿主机系统默认浏览器中打开 http(s) 登录链接；无响应或超时时安全返回 false。 */
+  private async openBrowser(url: string): Promise<boolean> {
+    const parsed = URL.parse(url)
+    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return false
+    if (this.options.openBrowser) {
+      return this.options.openBrowser(url).catch(() => false)
+    }
+    const callId = this.nextOpenBrowserCall++
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.openBrowserCalls.delete(callId)) return
+        resolve(false)
+      }, 5_000)
+      timer.unref?.()
+      this.openBrowserCalls.set(callId, (ok) => {
+        clearTimeout(timer)
+        resolve(ok)
+      })
+      this.options.send({ type: 'host:open-browser', callId, url })
+    })
+  }
+
+  /** `open-browser-result`：接收主进程或无头 daemon 对宿主机打开浏览器请求的应答。 */
+  openBrowserResult(callId: number, ok: boolean): void {
+    const resolve = this.openBrowserCalls.get(callId)
+    if (!resolve) return
+    this.openBrowserCalls.delete(callId)
+    resolve(ok)
+  }
+
   private async resolveDecisionArtifactFrame(
     projectPath: string,
     artifactId: string,
@@ -7162,6 +7198,8 @@ export class AgentHost {
     this.trashCalls.clear()
     for (const resolve of this.revealCalls.values()) resolve(false)
     this.revealCalls.clear()
+    for (const resolve of this.openBrowserCalls.values()) resolve(false)
+    this.openBrowserCalls.clear()
     for (const resolve of this.decisionRenderCalls.values()) resolve(null)
     this.decisionRenderCalls.clear()
     for (const resolve of this.proxyCalls.values()) resolve(null)
@@ -7646,7 +7684,12 @@ export class AgentHost {
         void this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map())
       },
       'market.mcpChecks': () => Object.fromEntries(this.mcpCheckStates),
-      'market.connect': ({ serverId }) => this.marketConnections.connect(serverId),
+      'market.connect': ({ serverId, openOnHost }) =>
+        this.marketConnections.connect(
+          serverId,
+          openOnHost === undefined ? undefined : { openOnHost },
+        ),
+      'market.openConnect': ({ loginId }) => this.marketConnections.openConnect(loginId),
       'market.detectSignIn': async ({ url, headers }) => ({
         oauth: await this.marketConnections.detect(
           url,

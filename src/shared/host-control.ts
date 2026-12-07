@@ -259,6 +259,8 @@ export type MainToHost =
   | { type: 'trash-result'; callId: number; error: string | null }
   // The answer to a host:reveal-path: whether the parent revealed or opened the path.
   | { type: 'reveal-path-result'; callId: number; ok: boolean }
+  // `host:open-browser` 的应答：主进程是否成功在宿主机系统默认浏览器中打开链接。
+  | { type: 'open-browser-result'; callId: number; ok: boolean }
   // The answer to a host:resolve-proxy: PAC proxy string from the OS/Chromium proxy stack, or null.
   | { type: 'proxy-result'; callId: number; proxy: string | null }
   // The answer to a host:settings-call.
@@ -615,6 +617,8 @@ export type HostToMain =
   | { type: 'host:trash-call'; callId: number; paths: string[] }
   // Ask main to reveal or open a local path in the system file manager; answered by reveal-path-result.
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
+  // 请求主进程在宿主机系统默认浏览器中打开受信任的 http(s) 登录链接；由 open-browser-result 应答。
+  | { type: 'host:open-browser'; callId: number; url: string }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
   | { type: 'host:resolve-proxy'; callId: number; url: string }
   // Keeps a plugin's secret in the key store, or with a null value clears it; with a null key it

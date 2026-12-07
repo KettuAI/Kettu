@@ -64,7 +64,13 @@ export type MarketConnections = Record<string, MarketConnection>
 
 /** What Connect starts: a page to open in the browser, or a code to enter at the service. */
 export type ConnectStart =
-  | { loginId: string; kind: 'browser'; url: string }
+  | {
+      loginId: string
+      kind: 'browser'
+      url: string
+      /** 当调用方传入 `openOnHost: true` 时返回：宿主机是否成功唤起本地浏览器。 */
+      openedOnHost?: boolean
+    }
   | {
       loginId: string
       kind: 'device'
