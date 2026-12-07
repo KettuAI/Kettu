@@ -666,6 +666,37 @@ export class Projects {
     return undefined
   }
 
+  /** 返回所有包含 `value` 作为已发现或已记住子仓库的已注册项目记录，用于检测多项目归属冲突。 */
+  async matchRepositories(value: string): Promise<ProjectRecord[]> {
+    if (!isAbsolutePath(value, this.deps.platform)) return []
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const key = this.key(value)
+    const matched: ProjectRecord[] = []
+    for (const record of this.records) {
+      const hasRemembered = (record.rememberedRepositories?.length ?? 0) > 0
+      if (isInside(value, record.path, this.deps.platform)) {
+        const depth = api.relative(record.path, value).split(/[\\/]/).length
+        if (depth > 2 && !hasRemembered) continue
+        const scan = await this.repositories.get(record.path, this.scanRequest(record))
+        const found = [...scan.discovery.repositories, ...scan.remembered.inProject].some(
+          (relative) => this.key(api.join(record.path, ...relative.split('/'))) === key,
+        )
+        if (found) matched.push(record)
+        continue
+      }
+      if (
+        hasRemembered &&
+        record.folders?.some((folder) => isInside(value, folder, this.deps.platform))
+      ) {
+        const scan = await this.repositories.get(record.path, this.scanRequest(record))
+        if (scan.remembered.inFolders.some((folder) => this.key(folder) === key)) {
+          matched.push(record)
+        }
+      }
+    }
+    return matched
+  }
+
   /**
    * The project a canonical folder may be opened for: one of its own folders, or a repository
    * found inside its folder. Throws `not_found` for any other folder.

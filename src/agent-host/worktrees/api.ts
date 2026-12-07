@@ -93,6 +93,30 @@ export interface CopyResult {
   skipped: { path: string; reason: string }[]
 }
 
+/** 经真实 Git 元数据校验目标目录是否为有效 linked worktree 的结果。 */
+export type LinkedWorktreeResolution =
+  | { kind: 'not_linked_worktree' }
+  | { kind: 'invalid'; reason: string }
+  | {
+      kind: 'linked_worktree'
+      /** 主工作树根目录（bare 仓时为 bare 仓根目录），已规范化。 */
+      mainRepoPath: string
+      /** 该 linked worktree 的根目录，已规范化。 */
+      worktreePath: string
+      /** 请求校验的目标目录规范化路径（等于 worktreePath 或其内部子目录）。 */
+      requestedPath: string
+      /** 当前检出的本地分支名；处于 detached HEAD 时为 null。 */
+      branch: string | null
+      /** 当前 worktree 的 HEAD 提交 SHA；未出生分支时为 null。 */
+      headOid: string | null
+      /** 推断的基线分支名（如默认分支或 HEAD）。 */
+      base: string
+      /** 推断的基线提交 SHA（优先 merge-base，其次默认基线或 headOid）。 */
+      baseOid: string | null
+      /** 主仓是否为 bare 仓库。 */
+      bareMain: boolean
+    }
+
 export interface WorktreeGit {
   /** Where worktrees go for a project: `root`, or beside it, or `~/.kettu/worktrees`. */
   rootFor(projectPath: string, root: string | null): Promise<string>
@@ -101,6 +125,8 @@ export interface WorktreeGit {
    * `main`, then `master`, falling back to `HEAD`), or `null` outside a committed Git repository.
    */
   defaultBase(projectPath: string): Promise<string | null>
+  /** 经真实 Git 元数据校验目标目录是否为有效 linked worktree 及其所属主仓。 */
+  resolveLinkedWorktree(targetPath: string): Promise<LinkedWorktreeResolution>
   /** Creates the branch and the worktree; rejects with `invalid_params` on a bad name or base. */
   create(request: WorktreeRequest): Promise<WorktreeRecord>
   /**
