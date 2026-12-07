@@ -190,8 +190,8 @@
     },
     "autoCollapseAfterTurn": {
       "name": "Auto-collapse intermediate steps after turn",
-      "description": "Steps still expand according to the rules above while running. Once a turn finishes, intermediate thinking, tool calls and step groups collapse into one summary row above the final reply.",
-      "keywords": "auto collapse intermediate steps after turn finished fold summary final reply thinking tools groups"
+      "description": "Steps still expand according to the rules above while running. Once a turn finishes, intermediate thinking, progress notes, tool calls and step groups collapse into one summary row above the final reply.",
+      "keywords": "auto collapse intermediate steps after turn finished fold summary final reply thinking progress notes narration tools groups"
     },
     "webLinkPreviews": {
       "name": "Automatic web link previews",
