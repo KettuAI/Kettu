@@ -3549,6 +3549,7 @@
       "export": "Export JSONL",
       "exported": "Exported SSH audit log.",
       "searchPlaceholder": "Filter by server, command, path, or agent…",
+      "actionFilterLabel": "Action type",
       "loading": "Loading audit records…",
       "empty": "No SSH audit records match this filter.",
       "approvedBy": "Approved on {{device}}",

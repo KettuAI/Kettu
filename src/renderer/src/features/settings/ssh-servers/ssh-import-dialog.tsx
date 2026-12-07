@@ -3,7 +3,7 @@
 //   2. Manual (create or edit a single host, jump host, groups, tier, credential & note)
 //   3. Batch CSV (paste multi-line CSV with live preview & validation)
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import {
   Alert02Icon,
   CheckmarkCircle02Icon,
@@ -36,6 +36,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { SshSelect, type SshSelectOption } from './ssh-select'
 
 type ImportTab = 'ssh-config' | 'manual' | 'csv'
 
@@ -89,6 +90,7 @@ function SshImportDialogContent({
 }) {
   const { t } = useTranslation('settings')
   const { api } = useHostScope()
+  const fieldIdPrefix = useId()
 
   const defaultCred = credentials[0]?.id ?? ''
   const [tab, setTab] = useState<ImportTab>(editing ? 'manual' : 'ssh-config')
@@ -161,6 +163,27 @@ function SshImportDialogContent({
   }, [editing, api])
 
   const jumpOptions = useMemo(() => servers.filter((s) => s.id !== editing?.id), [servers, editing])
+  const tierOptions = useMemo<SshSelectOption<SshServerTier>[]>(
+    () => [
+      { value: 'standard', label: t('sshServers.tier.standard') },
+      { value: 'production', label: t('sshServers.tier.production') },
+    ],
+    [t],
+  )
+  const credentialOptions = useMemo<SshSelectOption[]>(
+    () => [
+      { value: '', label: t('sshServers.fields.unboundCredential') },
+      ...credentials.map((cred) => ({ value: cred.id, label: cred.name })),
+    ],
+    [credentials, t],
+  )
+  const jumpHostOptions = useMemo<SshSelectOption[]>(
+    () => [
+      { value: '', label: t('sshServers.fields.noJumpHost') },
+      ...jumpOptions.map((srv) => ({ value: srv.id, label: `${srv.alias} (${srv.host})` })),
+    ],
+    [jumpOptions, t],
+  )
 
   const toggleAlias = (name: string): void => {
     setSelectedAliases((prev) => {
@@ -367,36 +390,40 @@ function SshImportDialogContent({
                       className="h-8 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
                     />
                   </label>
-                  <label className="flex flex-col gap-1 text-hint">
-                    <span className="font-medium text-secondary">
+                  <div className="flex min-w-0 flex-col gap-1 text-hint">
+                    <label
+                      htmlFor={`${fieldIdPrefix}-batch-tier`}
+                      className="font-medium text-secondary"
+                    >
                       {t('sshServers.fields.tier')}
-                    </span>
-                    <select
+                    </label>
+                    <SshSelect
+                      id={`${fieldIdPrefix}-batch-tier`}
                       value={batchTier}
-                      onChange={(e) => setBatchTier(e.target.value as SshServerTier)}
-                      className="h-8 rounded-lg border border-border-default bg-surface px-2 text-ui text-foreground outline-none focus:border-(--focus)"
+                      options={tierOptions}
+                      onValueChange={setBatchTier}
+                      ariaLabel={t('sshServers.fields.tier')}
+                      disabled={saving}
+                      triggerClassName="w-full text-ui text-foreground"
+                    />
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-1 text-hint">
+                    <label
+                      htmlFor={`${fieldIdPrefix}-batch-cred`}
+                      className="font-medium text-secondary"
                     >
-                      <option value="standard">{t('sshServers.tier.standard')}</option>
-                      <option value="production">{t('sshServers.tier.production')}</option>
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-1 text-hint">
-                    <span className="font-medium text-secondary">
                       {t('sshServers.fields.credential')}
-                    </span>
-                    <select
+                    </label>
+                    <SshSelect
+                      id={`${fieldIdPrefix}-batch-cred`}
                       value={batchCredentialId}
-                      onChange={(e) => setBatchCredentialId(e.target.value)}
-                      className="h-8 rounded-lg border border-border-default bg-surface px-2 text-ui text-foreground outline-none focus:border-(--focus)"
-                    >
-                      <option value="">{t('sshServers.fields.unboundCredential')}</option>
-                      {credentials.map((cred) => (
-                        <option key={cred.id} value={cred.id}>
-                          {cred.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      options={credentialOptions}
+                      onValueChange={setBatchCredentialId}
+                      ariaLabel={t('sshServers.fields.credential')}
+                      disabled={saving}
+                      triggerClassName="w-full text-ui text-foreground"
+                    />
+                  </div>
                 </div>
               </>
             )}
@@ -451,40 +478,40 @@ function SshImportDialogContent({
                   className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground tabular-nums outline-none focus:border-(--focus)"
                 />
               </label>
-              <label className="flex flex-col gap-1 text-hint">
-                <span className="font-medium text-secondary">
+              <div className="flex min-w-0 flex-col gap-1 text-hint">
+                <label
+                  htmlFor={`${fieldIdPrefix}-manual-cred`}
+                  className="font-medium text-secondary"
+                >
                   {t('sshServers.fields.credential')}
-                </span>
-                <select
+                </label>
+                <SshSelect
+                  id={`${fieldIdPrefix}-manual-cred`}
                   value={credentialId}
-                  onChange={(e) => setCredentialId(e.target.value)}
-                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
+                  options={credentialOptions}
+                  onValueChange={setCredentialId}
+                  ariaLabel={t('sshServers.fields.credential')}
+                  disabled={saving}
+                  triggerClassName="w-full data-[size=default]:h-8.5 text-ui text-foreground"
+                />
+              </div>
+              <div className="flex min-w-0 flex-col gap-1 text-hint">
+                <label
+                  htmlFor={`${fieldIdPrefix}-manual-jump`}
+                  className="font-medium text-secondary"
                 >
-                  <option value="">{t('sshServers.fields.unboundCredential')}</option>
-                  {credentials.map((cred) => (
-                    <option key={cred.id} value={cred.id}>
-                      {cred.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-hint">
-                <span className="font-medium text-secondary">
                   {t('sshServers.fields.jumpHost')}
-                </span>
-                <select
+                </label>
+                <SshSelect
+                  id={`${fieldIdPrefix}-manual-jump`}
                   value={jumpServerId}
-                  onChange={(e) => setJumpServerId(e.target.value)}
-                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
-                >
-                  <option value="">{t('sshServers.fields.noJumpHost')}</option>
-                  {jumpOptions.map((srv) => (
-                    <option key={srv.id} value={srv.id}>
-                      {srv.alias} ({srv.host})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={jumpHostOptions}
+                  onValueChange={setJumpServerId}
+                  ariaLabel={t('sshServers.fields.jumpHost')}
+                  disabled={saving}
+                  triggerClassName="w-full data-[size=default]:h-8.5 text-ui text-foreground"
+                />
+              </div>
             </div>
 
             <div className="flex flex-col gap-1.5 text-hint">
@@ -566,23 +593,20 @@ function SshImportDialogContent({
               />
             </div>
 
-            <label className="flex flex-col gap-1 text-hint">
-              <span className="font-medium text-secondary">
+            <div className="flex min-w-0 flex-col gap-1 text-hint">
+              <label htmlFor={`${fieldIdPrefix}-csv-cred`} className="font-medium text-secondary">
                 {t('sshServers.dialog.csvBindCredential')}
-              </span>
-              <select
+              </label>
+              <SshSelect
+                id={`${fieldIdPrefix}-csv-cred`}
                 value={csvCredentialId}
-                onChange={(e) => setCsvCredentialId(e.target.value)}
-                className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
-              >
-                <option value="">{t('sshServers.fields.unboundCredential')}</option>
-                {credentials.map((cred) => (
-                  <option key={cred.id} value={cred.id}>
-                    {cred.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={credentialOptions}
+                onValueChange={setCsvCredentialId}
+                ariaLabel={t('sshServers.dialog.csvBindCredential')}
+                disabled={saving}
+                triggerClassName="w-full data-[size=default]:h-8.5 text-ui text-foreground"
+              />
+            </div>
 
             {csvParsed.errors.length > 0 && (
               <div className="rounded-xl border border-(--danger-border) bg-(--danger-tint) p-2.5 text-[12px] text-(--danger)">
