@@ -6016,6 +6016,29 @@ li[data-row-exit='dust'] > * {
   color: var(--faint);
 }
 
+/* 设置页与全应用复用的 .ui-ss-switch 开关：轨道使用透明 2px 边框承载四边留白，
+   滑块以 height: 100% + aspect-ratio: 1 随内容区自适应。非整数 DPI（125% / 175% 等）下
+   Chromium 对四边 border 统一向下取整且无视纵坐标亚像素相位，从而彻底消除同列开关滑块
+   上下翻转以及开启态右侧贴边；双类名选择器确保稳定压过组件内联样式表。 */
+.ui-ss-switch.ui-ss-switch {
+  box-sizing: border-box;
+  padding: 0;
+  border: 2px solid transparent;
+  background-clip: border-box;
+}
+/* 保持原 44 × 32 触控热区（加 2px 边框后绝对定位包含块向内缩进 2px，故外扩至 -8px） */
+.ui-ss-switch.ui-ss-switch::before {
+  inset: -8px;
+}
+.ui-ss-switch.ui-ss-switch::after {
+  top: 0;
+  left: 0;
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1;
+  background: var(--switch-thumb);
+}
+
 /* States */
 :is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='warn'] {
   background: var(--settings-warn-bg);
@@ -8371,6 +8394,8 @@ li[data-row-exit='dust'] > * {
 @media (prefers-reduced-motion: reduce) {
   .kettu-settings-scrim,
   .kettu-settings.ui-as,
+  .ui-ss-switch.ui-ss-switch,
+  .ui-ss-switch.ui-ss-switch::after,
   :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
   :is(.kettu-settings, .kettu-sd) :is(.k-sound-timing, .k-sound-select, .k-sound-play),
   .kettu-sd .kettu-sd__output-toggle > svg {
@@ -8393,7 +8418,8 @@ li[data-row-exit='dust'] > * {
   :is(.kettu-settings, .kettu-sd)
   :is(.k-sound-timing, .k-sound-select, .k-sound-play),
 :root[data-reduce-motion='always'] .kettu-sd .kettu-sd__output-toggle > svg,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-ss-switch::after,
+:root[data-reduce-motion='always'] .ui-ss-switch.ui-ss-switch,
+:root[data-reduce-motion='always'] .ui-ss-switch.ui-ss-switch::after,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-provider__head > svg,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-models,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *,
@@ -10556,6 +10582,38 @@ button.kettu-ctx__part-row:focus-visible {
     transform 280ms var(--ui-mdpc-ease),
     width 280ms var(--ui-mdpc-ease),
     height 280ms var(--ui-mdpc-ease);
+}
+/* 模型选择器内 26 × 16 开关同样采用透明 2px 边框 + 自适应正方形滑块与贴边定位，
+   避免非整数 DPI 下 26px 轨道宽度与 12px 滑块取整不一致导致上下偏移或右侧不对称 */
+.ui-mdpc__switch.ui-mdpc__switch {
+  box-sizing: border-box;
+  padding: 0;
+  border: 2px solid transparent;
+  background-clip: border-box;
+}
+.ui-mdpc__switch.ui-mdpc__switch::after {
+  top: 0;
+  left: 0;
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1;
+  transition:
+    left 280ms var(--ui-mdpc-ease),
+    transform 280ms var(--ui-mdpc-ease);
+}
+.ui-mdpc__toggle[aria-checked='true'] .ui-mdpc__switch.ui-mdpc__switch::after {
+  left: 100%;
+  transform: translateX(-100%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-mdpc__switch.ui-mdpc__switch,
+  .ui-mdpc__switch.ui-mdpc__switch::after {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .ui-mdpc__switch.ui-mdpc__switch,
+:root[data-reduce-motion='always'] .ui-mdpc__switch.ui-mdpc__switch::after {
+  transition: none !important;
 }
 .kettu-model-picker .ui-mdpc__badge {
   display: inline-flex;
