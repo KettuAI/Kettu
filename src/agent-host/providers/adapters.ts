@@ -1,7 +1,7 @@
 // Harness-specific adapters for model providers:
 // 1) Session launch overrides (gateway URL + per-process session token, never the real key)
 // 2) "Also write to terminal config" writers, gateway port updates, and clean removal
-// 3) External config file discovery, secret extraction on import, and optional cleanup
+// 3) Read-only external config file discovery and secret extraction on import
 
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -23,13 +23,13 @@ import {
   isOfficialOpenAIEndpoint,
   resolveCodexHome,
 } from '../codex/originator'
+import type { SealedConfigBackups } from '../config-backup'
 import { getEnv, type Env } from '../find-command'
 import { openCodeUserConfigFiles } from '../opencode/config-fingerprint'
 import { piAgentDir } from '../pi/session-files'
-import { isObject, readSettings, writeTextAtomic } from '../settings-file'
+import { isObject, readSettings } from '../settings-file'
 import {
   detectLocalSignature,
-  ensureConfigBackup,
   hostLabelOf,
   isKettuGatewayUrl,
   managedProviderKey,
@@ -129,10 +129,14 @@ export interface TerminalWriteParams extends TerminalConfigContext {
   baseUrl: string
   /** Gateway key (gateway mode) or provider API key (direct mode); null for key-free local gateway. */
   token: string | null
+  /** Encrypted per-agent backup store used before modifying the file. */
+  backups: SealedConfigBackups
 }
 
 export interface TerminalClearParams extends TerminalConfigContext {
   providerId: string
+  /** Encrypted per-agent backup store used before modifying the file. */
+  backups: SealedConfigBackups
 }
 
 export interface DiscoverContext extends TerminalConfigContext {
@@ -480,11 +484,11 @@ function applyJsoncChanges(
 
 /**
  * Writes the provider binding into the harness's terminal config file so running the CLI
- * directly in a terminal uses this provider. Always creates a one-time backup first.
+ * directly in a terminal uses this provider. Always saves an encrypted backup before writing.
  */
 export async function writeTerminalProviderConfig(
   params: TerminalWriteParams,
-): Promise<{ file: string; backedUp: boolean }> {
+): Promise<{ file: string; backupId: string | null }> {
   const file = terminalConfigPath(params)
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
@@ -500,316 +504,321 @@ export async function writeTerminalProviderConfig(
   const contextWindow = resolveBindingContextWindow(params.provider, params.binding, model)
   const providerKey = managedProviderKey(params.provider.id)
 
-  const backedUp = await ensureConfigBackup(file)
-
-  switch (params.harnessId) {
-    case 'claude-code': {
-      const text = await readTextOrEmpty(file)
-      parseJsoncObject(file, text)
-      const changes: { path: string[]; value: unknown }[] = [
-        { path: ['env', 'ANTHROPIC_BASE_URL'], value: baseUrl },
-        { path: ['env', 'ANTHROPIC_API_KEY'], value: undefined },
-        { path: ['env', 'ANTHROPIC_AUTH_TOKEN'], value: token ?? undefined },
-        { path: ['env', 'ANTHROPIC_MODEL'], value: model },
-        { path: ['env', 'ANTHROPIC_SMALL_FAST_MODEL'], value: fastModel },
-        { path: ['env', 'CLAUDE_CODE_SUBAGENT_MODEL'], value: subagentModel },
-        {
-          path: ['env', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'],
-          value: contextWindow ? String(contextWindow) : undefined,
-        },
-      ]
-      const next = applyJsoncChanges(text, changes)
-      await writeTextAtomic(file, next)
-      return { file, backedUp }
-    }
-
-    case 'codex': {
-      const text = await readTextOrEmpty(file)
-      const parsed: unknown = text.trim() === '' ? {} : parseToml(text)
-      if (!isObject(parsed)) {
-        throw new Error(`Cannot parse TOML configuration file: ${file}`)
-      }
-      const nextObj: Record<string, unknown> = { ...parsed }
-      const providers = isObject(nextObj.model_providers)
-        ? { ...(nextObj.model_providers as Record<string, unknown>) }
-        : {}
-      providers[providerKey] = {
-        name: params.provider.name,
-        base_url: baseUrl,
-        wire_api: 'responses',
-        ...(token ? { experimental_bearer_token: token } : {}),
-        requires_openai_auth: false,
-      }
-      nextObj.model_providers = providers
-      nextObj.model_provider = providerKey
-      nextObj.model = model
-      if (contextWindow) nextObj.model_context_window = contextWindow
-      const next = text.trim() === '' ? stringifyToml(nextObj) : patchToml(text, nextObj)
-      await writeTextAtomic(file, next.endsWith('\n') ? next : `${next}\n`)
-      return { file, backedUp }
-    }
-
-    case 'opencode': {
-      const text = await readTextOrEmpty(file)
-      parseJsoncObject(file, text)
-      const modelsRecord: Record<string, unknown> = {}
-      const listed =
-        params.provider.models.length > 0
-          ? params.provider.models
-          : [{ id: model, name: model, contextWindow: contextWindow ?? undefined }]
-      for (const m of listed) {
-        const limit =
-          m.id === model && contextWindow
-            ? { context: contextWindow }
-            : m.contextWindow
-              ? { context: m.contextWindow }
-              : undefined
-        modelsRecord[m.id] = {
-          name: m.name ?? m.id,
-          ...(limit ? { limit } : {}),
+  const { backupId } = await params.backups.writeFile({
+    agentId: params.agentId,
+    file,
+    reason: 'write',
+    nextText: (before) => {
+      const text = before ?? ''
+      switch (params.harnessId) {
+        case 'claude-code': {
+          parseJsoncObject(file, text)
+          const changes: { path: string[]; value: unknown }[] = [
+            { path: ['env', 'ANTHROPIC_BASE_URL'], value: baseUrl },
+            { path: ['env', 'ANTHROPIC_API_KEY'], value: undefined },
+            { path: ['env', 'ANTHROPIC_AUTH_TOKEN'], value: token ?? undefined },
+            { path: ['env', 'ANTHROPIC_MODEL'], value: model },
+            { path: ['env', 'ANTHROPIC_SMALL_FAST_MODEL'], value: fastModel },
+            { path: ['env', 'CLAUDE_CODE_SUBAGENT_MODEL'], value: subagentModel },
+            {
+              path: ['env', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'],
+              value: contextWindow ? String(contextWindow) : undefined,
+            },
+          ]
+          return applyJsoncChanges(text, changes)
         }
-      }
-      const providerEntry = {
-        npm: openCodeNpmForProtocol(params.protocol),
-        name: params.provider.name,
-        options: {
-          baseURL: baseUrl,
-          ...(token ? { apiKey: token } : {}),
-        },
-        models: modelsRecord,
-      }
-      const changes: { path: string[]; value: unknown }[] = [
-        { path: ['provider', providerKey], value: providerEntry },
-        { path: ['model'], value: `${providerKey}/${model}` },
-        ...(fastModel !== model
-          ? [{ path: ['small_model'], value: `${providerKey}/${fastModel}` }]
-          : []),
-      ]
-      const next = applyJsoncChanges(text, changes)
-      await writeTextAtomic(file, next)
-      return { file, backedUp }
-    }
 
-    case 'pi': {
-      const text = await readTextOrEmpty(file)
-      parseJsoncObject(file, text)
-      const listed =
-        params.provider.models.length > 0
-          ? params.provider.models
-          : [
-              {
-                id: model,
-                name: model,
-                contextWindow: contextWindow ?? undefined,
-                reasoning: false,
-              },
-            ]
-      const piModels = listed.map((m) => {
-        const ctx = (m.id === model ? contextWindow : null) ?? m.contextWindow ?? 128_000
-        return {
-          id: m.id,
-          name: m.name ?? m.id,
-          reasoning: m.reasoning === true,
-          input: ['text', 'image'],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: ctx,
-          maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
+        case 'codex': {
+          const parsed: unknown = text.trim() === '' ? {} : parseToml(text)
+          if (!isObject(parsed)) {
+            throw new Error(`Cannot parse TOML configuration file: ${file}`)
+          }
+          const nextObj: Record<string, unknown> = { ...parsed }
+          const providers = isObject(nextObj.model_providers)
+            ? { ...(nextObj.model_providers as Record<string, unknown>) }
+            : {}
+          providers[providerKey] = {
+            name: params.provider.name,
+            base_url: baseUrl,
+            wire_api: 'responses',
+            ...(token ? { experimental_bearer_token: token } : {}),
+            requires_openai_auth: false,
+          }
+          nextObj.model_providers = providers
+          nextObj.model_provider = providerKey
+          nextObj.model = model
+          if (contextWindow) nextObj.model_context_window = contextWindow
+          const next = text.trim() === '' ? stringifyToml(nextObj) : patchToml(text, nextObj)
+          return next.endsWith('\n') ? next : `${next}\n`
         }
-      })
-      const providerEntry = {
-        baseUrl,
-        ...(token ? { apiKey: token } : {}),
-        api: piApiForProtocol(params.protocol),
-        models: piModels,
-      }
-      const next = applyJsoncChanges(text, [
-        { path: ['providers', providerKey], value: providerEntry },
-      ])
-      await writeTextAtomic(file, next)
-      return { file, backedUp }
-    }
 
-    default:
-      throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
-  }
+        case 'opencode': {
+          parseJsoncObject(file, text)
+          const modelsRecord: Record<string, unknown> = {}
+          const listed =
+            params.provider.models.length > 0
+              ? params.provider.models
+              : [{ id: model, name: model, contextWindow: contextWindow ?? undefined }]
+          for (const m of listed) {
+            const limit =
+              m.id === model && contextWindow
+                ? { context: contextWindow }
+                : m.contextWindow
+                  ? { context: m.contextWindow }
+                  : undefined
+            modelsRecord[m.id] = {
+              name: m.name ?? m.id,
+              ...(limit ? { limit } : {}),
+            }
+          }
+          const providerEntry = {
+            npm: openCodeNpmForProtocol(params.protocol),
+            name: params.provider.name,
+            options: {
+              baseURL: baseUrl,
+              ...(token ? { apiKey: token } : {}),
+            },
+            models: modelsRecord,
+          }
+          const changes: { path: string[]; value: unknown }[] = [
+            { path: ['provider', providerKey], value: providerEntry },
+            { path: ['model'], value: `${providerKey}/${model}` },
+            ...(fastModel !== model
+              ? [{ path: ['small_model'], value: `${providerKey}/${fastModel}` }]
+              : []),
+          ]
+          return applyJsoncChanges(text, changes)
+        }
+
+        case 'pi': {
+          parseJsoncObject(file, text)
+          const listed =
+            params.provider.models.length > 0
+              ? params.provider.models
+              : [
+                  {
+                    id: model,
+                    name: model,
+                    contextWindow: contextWindow ?? undefined,
+                    reasoning: false,
+                  },
+                ]
+          const piModels = listed.map((m) => {
+            const ctx = (m.id === model ? contextWindow : null) ?? m.contextWindow ?? 128_000
+            return {
+              id: m.id,
+              name: m.name ?? m.id,
+              reasoning: m.reasoning === true,
+              input: ['text', 'image'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: ctx,
+              maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
+            }
+          })
+          const providerEntry = {
+            baseUrl,
+            ...(token ? { apiKey: token } : {}),
+            api: piApiForProtocol(params.protocol),
+            models: piModels,
+          }
+          return applyJsoncChanges(text, [
+            { path: ['providers', providerKey], value: providerEntry },
+          ])
+        }
+
+        default:
+          throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
+      }
+    },
+  })
+
+  return { file, backupId }
 }
 
 /**
  * Removes only the lines Kettu wrote for a terminal provider binding, leaving the user's
- * other settings and comments intact. Used when toggling off or revoking the gateway key.
+ * other settings and comments intact. Saves an encrypted backup before writing.
  */
 export async function clearTerminalProviderConfig(params: TerminalClearParams): Promise<boolean> {
   const file = terminalConfigPath(params)
   if (!file) return false
-  const text = await readTextOrEmpty(file)
-  if (text.trim() === '') return false
   const providerKey = managedProviderKey(params.providerId)
 
-  switch (params.harnessId) {
-    case 'claude-code': {
-      const parsed = parseJsoncObject(file, text)
-      if (!isObject(parsed.env)) return false
-      const managedKeys = [
-        'ANTHROPIC_BASE_URL',
-        'ANTHROPIC_AUTH_TOKEN',
-        'ANTHROPIC_MODEL',
-        'ANTHROPIC_SMALL_FAST_MODEL',
-        'CLAUDE_CODE_SUBAGENT_MODEL',
-        'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
-      ]
-      if (!managedKeys.some((k) => k in (parsed.env as Record<string, unknown>))) return false
-      const remaining = Object.keys(parsed.env).filter((k) => !managedKeys.includes(k))
-      const changes: { path: string[]; value: unknown }[] =
-        remaining.length === 0
-          ? [{ path: ['env'], value: undefined }]
-          : managedKeys.map((k) => ({ path: ['env', k], value: undefined }))
-      await writeTextAtomic(file, applyJsoncChanges(text, changes))
-      return true
-    }
+  const { written } = await params.backups.writeFile({
+    agentId: params.agentId,
+    file,
+    reason: 'clear',
+    nextText: (before) => {
+      if (!before || before.trim() === '') return null
+      switch (params.harnessId) {
+        case 'claude-code': {
+          const parsed = parseJsoncObject(file, before)
+          if (!isObject(parsed.env)) return null
+          const managedKeys = [
+            'ANTHROPIC_BASE_URL',
+            'ANTHROPIC_AUTH_TOKEN',
+            'ANTHROPIC_MODEL',
+            'ANTHROPIC_SMALL_FAST_MODEL',
+            'CLAUDE_CODE_SUBAGENT_MODEL',
+            'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
+          ]
+          if (!managedKeys.some((k) => k in (parsed.env as Record<string, unknown>))) return null
+          const remaining = Object.keys(parsed.env).filter((k) => !managedKeys.includes(k))
+          const changes: { path: string[]; value: unknown }[] =
+            remaining.length === 0
+              ? [{ path: ['env'], value: undefined }]
+              : managedKeys.map((k) => ({ path: ['env', k], value: undefined }))
+          return applyJsoncChanges(before, changes)
+        }
 
-    case 'codex': {
-      const parsed: unknown = parseToml(text)
-      if (!isObject(parsed)) return false
-      const nextObj: Record<string, unknown> = { ...parsed }
-      let changed = false
-      if (isObject(nextObj.model_providers) && providerKey in nextObj.model_providers) {
-        const providers = { ...(nextObj.model_providers as Record<string, unknown>) }
-        delete providers[providerKey]
-        if (Object.keys(providers).length === 0) delete nextObj.model_providers
-        else nextObj.model_providers = providers
-        changed = true
-      }
-      if (nextObj.model_provider === providerKey) {
-        delete nextObj.model_provider
-        delete nextObj.model
-        delete nextObj.model_context_window
-        changed = true
-      }
-      if (!changed) return false
-      const next = patchToml(text, nextObj)
-      await writeTextAtomic(file, next.endsWith('\n') ? next : `${next}\n`)
-      return true
-    }
+        case 'codex': {
+          const parsed: unknown = parseToml(before)
+          if (!isObject(parsed)) return null
+          const nextObj: Record<string, unknown> = { ...parsed }
+          let changed = false
+          if (isObject(nextObj.model_providers) && providerKey in nextObj.model_providers) {
+            const providers = { ...(nextObj.model_providers as Record<string, unknown>) }
+            delete providers[providerKey]
+            if (Object.keys(providers).length === 0) delete nextObj.model_providers
+            else nextObj.model_providers = providers
+            changed = true
+          }
+          if (nextObj.model_provider === providerKey) {
+            delete nextObj.model_provider
+            delete nextObj.model
+            delete nextObj.model_context_window
+            changed = true
+          }
+          if (!changed) return null
+          const next = patchToml(before, nextObj)
+          return next.endsWith('\n') ? next : `${next}\n`
+        }
 
-    case 'opencode': {
-      const parsed = parseJsoncObject(file, text)
-      const providerMap = isObject(parsed.provider) ? parsed.provider : null
-      if (!providerMap || !(providerKey in providerMap)) return false
-      const changes: { path: string[]; value: unknown }[] = []
-      const remaining = Object.keys(providerMap).filter((k) => k !== providerKey)
-      if (remaining.length === 0) {
-        changes.push({ path: ['provider'], value: undefined })
-      } else {
-        changes.push({ path: ['provider', providerKey], value: undefined })
-      }
-      if (typeof parsed.model === 'string' && parsed.model.startsWith(`${providerKey}/`)) {
-        changes.push({ path: ['model'], value: undefined })
-      }
-      if (
-        typeof parsed.small_model === 'string' &&
-        parsed.small_model.startsWith(`${providerKey}/`)
-      ) {
-        changes.push({ path: ['small_model'], value: undefined })
-      }
-      await writeTextAtomic(file, applyJsoncChanges(text, changes))
-      return true
-    }
+        case 'opencode': {
+          const parsed = parseJsoncObject(file, before)
+          const providerMap = isObject(parsed.provider) ? parsed.provider : null
+          if (!providerMap || !(providerKey in providerMap)) return null
+          const changes: { path: string[]; value: unknown }[] = []
+          const remaining = Object.keys(providerMap).filter((k) => k !== providerKey)
+          if (remaining.length === 0) {
+            changes.push({ path: ['provider'], value: undefined })
+          } else {
+            changes.push({ path: ['provider', providerKey], value: undefined })
+          }
+          if (typeof parsed.model === 'string' && parsed.model.startsWith(`${providerKey}/`)) {
+            changes.push({ path: ['model'], value: undefined })
+          }
+          if (
+            typeof parsed.small_model === 'string' &&
+            parsed.small_model.startsWith(`${providerKey}/`)
+          ) {
+            changes.push({ path: ['small_model'], value: undefined })
+          }
+          return applyJsoncChanges(before, changes)
+        }
 
-    case 'pi': {
-      const parsed = parseJsoncObject(file, text)
-      const providers = isObject(parsed.providers) ? parsed.providers : null
-      if (!providers || !(providerKey in providers)) return false
-      const remaining = Object.keys(providers).filter((k) => k !== providerKey)
-      const changes: { path: string[]; value: unknown }[] =
-        remaining.length === 0
-          ? [{ path: ['providers'], value: undefined }]
-          : [{ path: ['providers', providerKey], value: undefined }]
-      await writeTextAtomic(file, applyJsoncChanges(text, changes))
-      return true
-    }
+        case 'pi': {
+          const parsed = parseJsoncObject(file, before)
+          const providers = isObject(parsed.providers) ? parsed.providers : null
+          if (!providers || !(providerKey in providers)) return null
+          const remaining = Object.keys(providers).filter((k) => k !== providerKey)
+          const changes: { path: string[]; value: unknown }[] =
+            remaining.length === 0
+              ? [{ path: ['providers'], value: undefined }]
+              : [{ path: ['providers', providerKey], value: undefined }]
+          return applyJsoncChanges(before, changes)
+        }
 
-    default:
-      return false
-  }
+        default:
+          return null
+      }
+    },
+  })
+
+  return written
 }
 
 /**
  * Updates only the gateway URL in a Kettu-managed terminal config when the gateway changes ports.
+ * Saves an encrypted backup before writing.
  */
 export async function updateTerminalGatewayUrl(
   params: TerminalConfigContext & {
     providerId: string
     protocol: ProviderProtocol
     newGatewayBaseUrl: string
+    backups: SealedConfigBackups
   },
 ): Promise<boolean> {
   const file = terminalConfigPath(params)
   if (!file) return false
-  const text = await readTextOrEmpty(file)
-  if (text.trim() === '') return false
   const nextUrl = validateBaseUrl(gatewayProtocolBaseUrl(params.newGatewayBaseUrl, params.protocol))
   const providerKey = managedProviderKey(params.providerId)
 
-  switch (params.harnessId) {
-    case 'claude-code': {
-      const parsed = parseJsoncObject(file, text)
-      if (!isObject(parsed.env) || typeof parsed.env.ANTHROPIC_BASE_URL !== 'string') return false
-      if (!isLoopbackUrl(parsed.env.ANTHROPIC_BASE_URL)) return false
-      if (parsed.env.ANTHROPIC_BASE_URL === nextUrl) return false
-      await writeTextAtomic(
-        file,
-        applyJsoncChanges(text, [{ path: ['env', 'ANTHROPIC_BASE_URL'], value: nextUrl }]),
-      )
-      return true
-    }
+  const { written } = await params.backups.writeFile({
+    agentId: params.agentId,
+    file,
+    reason: 'update',
+    nextText: (before) => {
+      if (!before || before.trim() === '') return null
+      switch (params.harnessId) {
+        case 'claude-code': {
+          const parsed = parseJsoncObject(file, before)
+          if (!isObject(parsed.env) || typeof parsed.env.ANTHROPIC_BASE_URL !== 'string') {
+            return null
+          }
+          if (!isLoopbackUrl(parsed.env.ANTHROPIC_BASE_URL)) return null
+          if (parsed.env.ANTHROPIC_BASE_URL === nextUrl) return null
+          return applyJsoncChanges(before, [
+            { path: ['env', 'ANTHROPIC_BASE_URL'], value: nextUrl },
+          ])
+        }
 
-    case 'codex': {
-      const parsed: unknown = parseToml(text)
-      if (!isObject(parsed) || !isObject(parsed.model_providers)) return false
-      const entry = (parsed.model_providers as Record<string, unknown>)[providerKey]
-      if (!isObject(entry) || entry.base_url === nextUrl) return false
-      const nextObj: Record<string, unknown> = {
-        ...parsed,
-        model_providers: {
-          ...(parsed.model_providers as Record<string, unknown>),
-          [providerKey]: { ...entry, base_url: nextUrl },
-        },
+        case 'codex': {
+          const parsed: unknown = parseToml(before)
+          if (!isObject(parsed) || !isObject(parsed.model_providers)) return null
+          const entry = (parsed.model_providers as Record<string, unknown>)[providerKey]
+          if (!isObject(entry) || entry.base_url === nextUrl) return null
+          const nextObj: Record<string, unknown> = {
+            ...parsed,
+            model_providers: {
+              ...(parsed.model_providers as Record<string, unknown>),
+              [providerKey]: { ...entry, base_url: nextUrl },
+            },
+          }
+          const next = patchToml(before, nextObj)
+          return next.endsWith('\n') ? next : `${next}\n`
+        }
+
+        case 'opencode': {
+          const parsed = parseJsoncObject(file, before)
+          const providerMap = isObject(parsed.provider) ? parsed.provider : null
+          const entry =
+            providerMap && isObject(providerMap[providerKey]) ? providerMap[providerKey] : null
+          if (!entry || !isObject(entry.options) || entry.options.baseURL === nextUrl) return null
+          return applyJsoncChanges(before, [
+            { path: ['provider', providerKey, 'options', 'baseURL'], value: nextUrl },
+          ])
+        }
+
+        case 'pi': {
+          const parsed = parseJsoncObject(file, before)
+          const providers = isObject(parsed.providers) ? parsed.providers : null
+          const entry =
+            providers && isObject(providers[providerKey]) ? providers[providerKey] : null
+          if (!entry || entry.baseUrl === nextUrl) return null
+          return applyJsoncChanges(before, [
+            { path: ['providers', providerKey, 'baseUrl'], value: nextUrl },
+          ])
+        }
+
+        default:
+          return null
       }
-      const next = patchToml(text, nextObj)
-      await writeTextAtomic(file, next.endsWith('\n') ? next : `${next}\n`)
-      return true
-    }
+    },
+  })
 
-    case 'opencode': {
-      const parsed = parseJsoncObject(file, text)
-      const providerMap = isObject(parsed.provider) ? parsed.provider : null
-      const entry =
-        providerMap && isObject(providerMap[providerKey]) ? providerMap[providerKey] : null
-      if (!entry || !isObject(entry.options) || entry.options.baseURL === nextUrl) return false
-      await writeTextAtomic(
-        file,
-        applyJsoncChanges(text, [
-          { path: ['provider', providerKey, 'options', 'baseURL'], value: nextUrl },
-        ]),
-      )
-      return true
-    }
-
-    case 'pi': {
-      const parsed = parseJsoncObject(file, text)
-      const providers = isObject(parsed.providers) ? parsed.providers : null
-      const entry = providers && isObject(providers[providerKey]) ? providers[providerKey] : null
-      if (!entry || entry.baseUrl === nextUrl) return false
-      await writeTextAtomic(
-        file,
-        applyJsoncChanges(text, [{ path: ['providers', providerKey, 'baseUrl'], value: nextUrl }]),
-      )
-      return true
-    }
-
-    default:
-      return false
-  }
+  return written
 }
 
 // --- External config file discovery & import ---
@@ -1117,101 +1126,6 @@ export async function discoverConfigProviders(
 ): Promise<DiscoveredConfigProvider[]> {
   const entries = await scanDiscoveredProvidersWithSecrets(ctx)
   return entries.map((entry) => entry.discovered)
-}
-
-/**
- * Removes the imported entries from the harness's config file after creating a one-time backup.
- * Only touches the fields belonging to the discovered provider entry.
- */
-export async function removeDiscoveredConfigEntry(
-  discovered: DiscoveredConfigProvider,
-): Promise<{ removed: boolean; backedUp: boolean }> {
-  const file = discovered.sourceFile
-  const text = await readTextOrEmpty(file)
-  if (text.trim() === '') return { removed: false, backedUp: false }
-
-  switch (discovered.harnessId) {
-    case 'claude-code': {
-      const parsed = parseJsoncObject(file, text)
-      if (!isObject(parsed.env)) return { removed: false, backedUp: false }
-      const keys = CLAUDE_PROVIDER_ENV_KEYS.filter(
-        (key) => key in (parsed.env as Record<string, unknown>),
-      )
-      if (keys.length === 0) return { removed: false, backedUp: false }
-      const backedUp = await ensureConfigBackup(file)
-      const remaining = Object.keys(parsed.env).filter(
-        (k) => !(CLAUDE_PROVIDER_ENV_KEYS as readonly string[]).includes(k),
-      )
-      const changes: { path: string[]; value: unknown }[] =
-        remaining.length === 0
-          ? [{ path: ['env'], value: undefined }]
-          : keys.map((k) => ({ path: ['env', k], value: undefined }))
-      await writeTextAtomic(file, applyJsoncChanges(text, changes))
-      return { removed: true, backedUp }
-    }
-
-    case 'codex': {
-      const configKey = discovered.configKey
-      if (!configKey) return { removed: false, backedUp: false }
-      const parsed: unknown = parseToml(text)
-      if (!isObject(parsed) || !isObject(parsed.model_providers)) {
-        return { removed: false, backedUp: false }
-      }
-      if (!(configKey in parsed.model_providers)) return { removed: false, backedUp: false }
-      const backedUp = await ensureConfigBackup(file)
-      const nextObj: Record<string, unknown> = { ...parsed }
-      const providers = { ...(nextObj.model_providers as Record<string, unknown>) }
-      delete providers[configKey]
-      if (Object.keys(providers).length === 0) delete nextObj.model_providers
-      else nextObj.model_providers = providers
-      if (nextObj.model_provider === configKey) {
-        delete nextObj.model_provider
-        delete nextObj.model
-        delete nextObj.model_context_window
-      }
-      const next = patchToml(text, nextObj)
-      await writeTextAtomic(file, next.endsWith('\n') ? next : `${next}\n`)
-      return { removed: true, backedUp }
-    }
-
-    case 'opencode': {
-      const configKey = discovered.configKey
-      if (!configKey) return { removed: false, backedUp: false }
-      const parsed = parseJsoncObject(file, text)
-      const providers = isObject(parsed.provider) ? parsed.provider : null
-      if (!providers || !(configKey in providers)) return { removed: false, backedUp: false }
-      const backedUp = await ensureConfigBackup(file)
-      const remaining = Object.keys(providers).filter((k) => k !== configKey)
-      const changes: { path: string[]; value: unknown }[] =
-        remaining.length === 0
-          ? [{ path: ['provider'], value: undefined }]
-          : [{ path: ['provider', configKey], value: undefined }]
-      if (typeof parsed.model === 'string' && parsed.model.startsWith(`${configKey}/`)) {
-        changes.push({ path: ['model'], value: undefined })
-      }
-      await writeTextAtomic(file, applyJsoncChanges(text, changes))
-      return { removed: true, backedUp }
-    }
-
-    case 'pi': {
-      const configKey = discovered.configKey
-      if (!configKey) return { removed: false, backedUp: false }
-      const parsed = parseJsoncObject(file, text)
-      const providers = isObject(parsed.providers) ? parsed.providers : null
-      if (!providers || !(configKey in providers)) return { removed: false, backedUp: false }
-      const backedUp = await ensureConfigBackup(file)
-      const remaining = Object.keys(providers).filter((k) => k !== configKey)
-      const changes: { path: string[]; value: unknown }[] =
-        remaining.length === 0
-          ? [{ path: ['providers'], value: undefined }]
-          : [{ path: ['providers', configKey], value: undefined }]
-      await writeTextAtomic(file, applyJsoncChanges(text, changes))
-      return { removed: true, backedUp }
-    }
-
-    default:
-      return { removed: false, backedUp: false }
-  }
 }
 
 /** Resolves the protocol to use for an agent and provider, throwing if incompatible. */

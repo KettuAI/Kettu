@@ -1,17 +1,17 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentProviderBinding } from '@shared/agent-providers'
 import type { GatewayStatus } from '@shared/gateway'
 import type { ModelProvider } from '@shared/providers'
+import { providerTerminalBackupsFile, SealedConfigBackups } from '../config-backup'
 import {
   buildOfficialClaudeIsolationEnv,
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
   discoverConfigProviders,
   mergeOpenCodeConfigContent,
-  removeDiscoveredConfigEntry,
   scanDiscoveredProvidersWithSecrets,
   updateTerminalGatewayUrl,
   writeTerminalProviderConfig,
@@ -25,6 +25,16 @@ async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-providers-test-'))
   temps.push(dir)
   return dir
+}
+
+function makeBackups(root: string, key: Buffer | null = Buffer.alloc(32, 7)): SealedConfigBackups {
+  const dataPath = path.join(root, 'data')
+  return new SealedConfigBackups({
+    folder: path.join(dataPath, 'provider-terminal-backups'),
+    ledger: providerTerminalBackupsFile(dataPath, () => {}),
+    log: () => {},
+    key: () => key,
+  })
 }
 
 afterEach(async () => {
@@ -258,13 +268,21 @@ describe('harness provider session launch adapters', () => {
   })
 })
 
-describe('terminal config write, backup, port update and cleanup', () => {
-  it('backs up Claude settings.json, writes managed env keys, updates port, and removes only managed keys', async () => {
-    const home = await makeTempDir()
+describe('terminal config write, encrypted backup, port update and cleanup', () => {
+  it('seals encrypted backups on every edit, never creates plaintext .kettu-backup, updates port, clears managed keys, and restores original', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const backups = makeBackups(root)
+    const backupFolder = path.join(root, 'data', 'provider-terminal-backups')
     const claudeDir = path.join(home, '.claude')
     await mkdir(claudeDir, { recursive: true })
     const file = path.join(claudeDir, 'settings.json')
-    const original = JSON.stringify({ theme: 'dark', env: { USER_CUSTOM: 'keep-me' } }, null, 2)
+    const originalSecret = 'sk-user-original-secret-7777'
+    const original = JSON.stringify(
+      { theme: 'dark', env: { USER_CUSTOM: 'keep-me', EXISTING_KEY: originalSecret } },
+      null,
+      2,
+    )
     await writeFile(file, original, 'utf8')
 
     const binding: AgentProviderBinding = {
@@ -284,9 +302,11 @@ describe('terminal config write, backup, port update and cleanup', () => {
       protocol: 'anthropic',
       baseUrl: 'http://127.0.0.1:7425',
       token: 'kgw_test_key_001',
+      backups,
     })
-    expect(writeRes.backedUp).toBe(true)
-    expect(await readFile(`${file}.kettu-backup`, 'utf8')).toBe(original)
+    expect(writeRes.backupId).toBeTruthy()
+    // Security boundary: never write a plaintext sidecar backup next to the config file.
+    await expect(stat(`${file}.kettu-backup`)).rejects.toThrow()
 
     const written = JSON.parse(await readFile(file, 'utf8'))
     expect(written.theme).toBe('dark')
@@ -295,7 +315,7 @@ describe('terminal config write, backup, port update and cleanup', () => {
     expect(written.env.ANTHROPIC_AUTH_TOKEN).toBe('kgw_test_key_001')
     expect(written.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('128000')
 
-    // Port update changes only the URL.
+    // Port update changes only the URL and creates a new encrypted backup snapshot.
     const moved = await updateTerminalGatewayUrl({
       agentId: 'claude-code',
       harnessId: 'claude-code',
@@ -305,13 +325,14 @@ describe('terminal config write, backup, port update and cleanup', () => {
       providerId: 'deepseek',
       protocol: 'anthropic',
       newGatewayBaseUrl: 'http://127.0.0.1:8899',
+      backups,
     })
     expect(moved).toBe(true)
     expect(JSON.parse(await readFile(file, 'utf8')).env.ANTHROPIC_BASE_URL).toBe(
       'http://127.0.0.1:8899',
     )
 
-    // Cleanup removes managed keys while preserving unrelated keys.
+    // Cleanup removes managed keys while preserving unrelated keys and recording a backup first.
     const cleared = await clearTerminalProviderConfig({
       agentId: 'claude-code',
       harnessId: 'claude-code',
@@ -319,14 +340,67 @@ describe('terminal config write, backup, port update and cleanup', () => {
       platform: 'darwin',
       home,
       providerId: 'deepseek',
+      backups,
     })
     expect(cleared).toBe(true)
     const afterClear = JSON.parse(await readFile(file, 'utf8'))
-    expect(afterClear).toEqual({ theme: 'dark', env: { USER_CUSTOM: 'keep-me' } })
+    expect(afterClear).toEqual({
+      theme: 'dark',
+      env: { USER_CUSTOM: 'keep-me', EXISTING_KEY: originalSecret },
+    })
+
+    // Every edit produced its own encrypted backup record, with no plaintext secrets in blobs.
+    const history = await backups.list('claude-code')
+    expect(history).toHaveLength(3)
+    expect(history.map((item) => item.reason)).toEqual(['clear', 'update', 'write'])
+    const first = history.find((item) => item.first)
+    expect(first?.id).toBe(writeRes.backupId)
+
+    const blobs = (await readdir(backupFolder)).filter((name) => name.endsWith('.bin'))
+    expect(blobs).toHaveLength(3)
+    for (const blob of blobs) {
+      const content = (await readFile(path.join(backupFolder, blob))).toString('utf8')
+      expect(content).not.toContain(originalSecret)
+      expect(content).not.toContain('kgw_test_key_001')
+    }
+
+    // Restoring the initial backup brings back the exact original bytes.
+    await backups.restore('claude-code', first!.id)
+    expect(await readFile(file, 'utf8')).toBe(original)
+  })
+
+  it('refuses to write terminal config when no backup key is available', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const backups = makeBackups(root, null)
+    const claudeDir = path.join(home, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const file = path.join(claudeDir, 'settings.json')
+    const original = JSON.stringify({ theme: 'light' })
+    await writeFile(file, original, 'utf8')
+
+    await expect(
+      writeTerminalProviderConfig({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home,
+        provider: DEEPSEEK,
+        binding: { providerId: 'deepseek', mainModel: 'deepseek-reasoner' },
+        protocol: 'anthropic',
+        baseUrl: 'http://127.0.0.1:7425',
+        token: 'kgw_test_key_001',
+        backups,
+      }),
+    ).rejects.toThrow(/sealed backup/)
+    expect(await readFile(file, 'utf8')).toBe(original)
   })
 
   it('preserves comments in Codex config.toml when writing and clearing a managed provider', async () => {
-    const home = await makeTempDir()
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const backups = makeBackups(root)
     const codexDir = path.join(home, '.codex')
     await mkdir(codexDir, { recursive: true })
     const file = path.join(codexDir, 'config.toml')
@@ -344,6 +418,7 @@ describe('terminal config write, backup, port update and cleanup', () => {
       protocol: 'responses',
       baseUrl: 'http://127.0.0.1:7425/v1',
       token: 'kgw_codex_123',
+      backups,
     })
 
     const text = await readFile(file, 'utf8')
@@ -351,6 +426,7 @@ describe('terminal config write, backup, port update and cleanup', () => {
     expect(text).toContain('approval_policy = "on-request"')
     expect(text).toContain('http://127.0.0.1:7425/v1')
     expect(text).toContain('wire_api = "responses"')
+    await expect(stat(`${file}.kettu-backup`)).rejects.toThrow()
 
     await clearTerminalProviderConfig({
       agentId: 'codex',
@@ -359,32 +435,37 @@ describe('terminal config write, backup, port update and cleanup', () => {
       platform: 'darwin',
       home,
       providerId: 'openai-custom',
+      backups,
     })
     const cleaned = await readFile(file, 'utf8')
     expect(cleaned).toContain('# User comment')
     expect(cleaned).not.toContain('kgw_codex_123')
     expect(cleaned).not.toContain('kettu_openai-custom')
+    expect(await backups.list('codex')).toHaveLength(2)
   })
 })
 
-describe('external config discovery, redaction and revocation linkage', () => {
-  it('discovers third-party Claude settings without leaking raw keys in the public view', async () => {
-    const home = await makeTempDir()
+describe('external config discovery, read-only import, redaction and revocation linkage', () => {
+  it('discovers and imports third-party Claude settings read-only without mutating the source file or leaking raw keys', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const backups = makeBackups(root)
     const claudeDir = path.join(home, '.claude')
     await mkdir(claudeDir, { recursive: true })
     const file = path.join(claudeDir, 'settings.json')
-    await writeFile(
-      file,
-      JSON.stringify({
+    const original = JSON.stringify(
+      {
         env: {
           ANTHROPIC_BASE_URL: 'https://open.bigmodel.cn/api/anthropic',
           ANTHROPIC_AUTH_TOKEN: 'sk-super-secret-token-9b21',
           ANTHROPIC_MODEL: 'glm-4.6',
           KEEP_ME: '1',
         },
-      }),
-      'utf8',
+      },
+      null,
+      2,
     )
+    await writeFile(file, original, 'utf8')
 
     const discovered = await discoverConfigProviders({
       agentId: 'claude-code',
@@ -429,14 +510,106 @@ describe('external config discovery, redaction and revocation linkage', () => {
     })
     expect(withSecrets[0]?.key).toBe('sk-super-secret-token-9b21')
 
-    // Removing the imported entries backs up the file and leaves KEEP_ME intact.
-    const removed = await removeDiscoveredConfigEntry(discovered[0]!)
-    expect(removed).toEqual({ removed: true, backedUp: true })
-    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ env: { KEEP_ME: '1' } })
+    // Importing via AgentProviderManager must leave the original config file completely untouched.
+    const importedProviders: ModelProvider[] = []
+    const store: Record<string, { bindings: AgentProviderBinding[] }> = {}
+    const port: ProviderLibraryPort = {
+      async listProviders() {
+        return importedProviders
+      },
+      async getProvider(id) {
+        return importedProviders.find((p) => p.id === id) ?? null
+      },
+      async listPresets() {
+        return [
+          {
+            id: 'zhipu',
+            name: 'Zhipu GLM',
+            endpoints: { anthropic: 'https://open.bigmodel.cn/api/anthropic' },
+          },
+        ]
+      },
+      async readProviderKey() {
+        return null
+      },
+      gatewayStatus() {
+        return RUNNING_GATEWAY
+      },
+      async issueSessionToken() {
+        return { token: 'sess_tok', gatewayUrl: 'http://127.0.0.1:7425' }
+      },
+      async revokeSessionToken() {},
+      async createTerminalGatewayKey() {
+        throw new Error('unused')
+      },
+      async revokeGatewayKey() {},
+      async importProvider(input) {
+        const created: ModelProvider = {
+          ...DEEPSEEK,
+          id: 'zhipu',
+          name: input.name,
+          presetId: input.presetId ?? null,
+          endpoints: input.endpoints,
+          key: { set: Boolean(input.key), last4: input.key ? input.key.slice(-4) : null },
+          models: (input.models ?? []).map((m) => ({
+            id: m.id,
+            name: m.name,
+            contextWindow: m.contextWindow ?? null,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          })),
+        }
+        importedProviders.push(created)
+        return created
+      },
+      onGatewayKeyRevoked() {
+        return () => {}
+      },
+      onGatewayPortChanged() {
+        return () => {}
+      },
+    }
+
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: () => 'claude-code',
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => store[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          store[id] = cfg
+        },
+        readAll: () => store,
+      },
+      platform: 'darwin',
+      home,
+      port,
+      backups,
+    })
+
+    const result = await manager.importDiscoveredProvider({
+      agentId: 'claude-code',
+      discoveredId: discovered[0]!.id,
+      name: 'Zhipu GLM',
+    })
+    expect(result.provider.id).toBe('zhipu')
+    expect(result.config.bindings).toHaveLength(1)
+    // Original file bytes are completely unchanged and no backups were triggered.
+    expect(await readFile(file, 'utf8')).toBe(original)
+    await expect(stat(`${file}.kettu-backup`)).rejects.toThrow()
+    expect(await backups.list('claude-code')).toEqual([])
+    manager.dispose()
   })
 
   it('turns off terminal config and clears written lines when its gateway key is revoked', async () => {
-    const home = await makeTempDir()
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const backups = makeBackups(root)
     const claudeDir = path.join(home, '.claude')
     await mkdir(claudeDir, { recursive: true })
     const file = path.join(claudeDir, 'settings.json')
@@ -508,6 +681,7 @@ describe('external config discovery, redaction and revocation linkage', () => {
       platform: 'darwin',
       home,
       port,
+      backups,
     })
 
     await manager.updateBinding('claude-code', {
@@ -534,6 +708,7 @@ describe('external config discovery, redaction and revocation linkage', () => {
     expect(store['claude-code']?.bindings[0]?.terminal?.gatewayKeyId).toBeNull()
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ env: { OTHER: 'yes' } })
     expect(revokedKeys).toEqual([])
+    expect(await manager.listTerminalBackups('claude-code')).toHaveLength(2)
     manager.dispose()
   })
 })

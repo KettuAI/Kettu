@@ -6,18 +6,8 @@
 // Backups and the entries an agent had before are sealed with a key kept in the key store, since
 // they may hold the keys the file had written in it.
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
-import {
-  chmod,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  rmdir,
-  stat,
-  writeFile,
-} from 'node:fs/promises'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { chmod, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentId, HarnessId } from '@shared/agents'
 import { MARKET_NAME, serverFor, type MarketServer } from '@shared/marketplace'
@@ -37,6 +27,18 @@ import {
   type McpTerminalTarget,
 } from '@shared/mcp-terminal'
 import { addLogSecret } from '@shared/log/process-log'
+import {
+  backupKey,
+  BLOB_ID_RE,
+  MAX_CONFIG_BACKUPS,
+  pruneSealedBackups,
+  readTextIfExists,
+  seal,
+  SealedBlobStore,
+  unseal,
+  withClaudeLock,
+  writeInPlace,
+} from '../config-backup'
 import { JsonFile, type LogFn } from '../storage'
 import {
   configuredMcp,
@@ -68,14 +70,7 @@ import { endpointOf } from './servers'
 
 type Dictionary = Record<string, unknown>
 
-/** Backups kept per agent besides the one from before the takeover. */
-const MAX_BACKUPS = 20
-const KEY_BYTES = 32
-const IV_BYTES = 12
-const TAG_BYTES = 16
-/** Claude Code treats its config lock as stale past this, as proper-lockfile does by default. */
-const CLAUDE_LOCK_STALE_MS = 10_000
-const CLAUDE_LOCK_WAIT_MS = 5_000
+export { backupKey, seal, unseal, withClaudeLock }
 
 /** An agent, or an app installed on this computer, whose file a takeover changes. */
 export type TerminalOwner =
@@ -149,8 +144,6 @@ function isEntries(value: unknown): value is Record<string, Entry> {
   )
 }
 
-const BLOB = /^[0-9a-f-]{36}$/
-
 function isBackup(value: unknown): value is BackupRecord {
   return (
     isRecord(value) &&
@@ -164,7 +157,7 @@ function isBackup(value: unknown): value is BackupRecord {
       (file) =>
         isRecord(file) &&
         typeof file.path === 'string' &&
-        (file.blob === null || (typeof file.blob === 'string' && BLOB.test(file.blob))),
+        (file.blob === null || (typeof file.blob === 'string' && BLOB_ID_RE.test(file.blob))),
     ) &&
     isEntries(value.entries) &&
     strings(value.tools) &&
@@ -182,7 +175,7 @@ function isTarget(value: unknown): value is Target {
     strings(value.kept) &&
     strings(value.tools) &&
     (value.originals === null ||
-      (typeof value.originals === 'string' && BLOB.test(value.originals))) &&
+      (typeof value.originals === 'string' && BLOB_ID_RE.test(value.originals))) &&
     Array.isArray(value.backups) &&
     value.backups.every(isBackup)
   )
@@ -200,91 +193,6 @@ export function terminalLedgerFile(dataPath: string, log: LogFn): JsonFile<Ledge
         ? { version: 1, agents: agents as Record<string, Target> }
         : 'invalid agents',
   })
-}
-
-/** AES-256-GCM with the key store's backup key: what a backup or an original holds stays sealed. */
-export function seal(key: Buffer, text: string): Buffer {
-  const iv = randomBytes(IV_BYTES)
-  const cipher = createCipheriv('aes-256-gcm', key, iv)
-  const body = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
-  return Buffer.concat([iv, cipher.getAuthTag(), body])
-}
-
-export function unseal(key: Buffer, sealed: Buffer): string {
-  if (sealed.length < IV_BYTES + TAG_BYTES) throw new Error('A sealed copy is too short')
-  const decipher = createDecipheriv('aes-256-gcm', key, sealed.subarray(0, IV_BYTES))
-  decipher.setAuthTag(sealed.subarray(IV_BYTES, IV_BYTES + TAG_BYTES))
-  return Buffer.concat([
-    decipher.update(sealed.subarray(IV_BYTES + TAG_BYTES)),
-    decipher.final(),
-  ]).toString('utf8')
-}
-
-/** The backup key from the key store's text, or null when it is not one. */
-export function backupKey(text: unknown): Buffer | null {
-  if (typeof text !== 'string') return null
-  const key = Buffer.from(text, 'base64')
-  return key.length === KEY_BYTES ? key : null
-}
-
-/** A text file written whole: to its real place when it is a link, keeping its mode. */
-async function writeInPlace(file: string, text: string): Promise<void> {
-  const target = await realpath(file).catch(() => file)
-  const mode = await stat(target).then(
-    (info) => info.mode & 0o777,
-    () => 0o600,
-  )
-  await mkdir(path.dirname(target), { recursive: true })
-  const temp = `${target}.kettu-${process.pid}-${randomBytes(4).toString('hex')}.tmp`
-  try {
-    await writeFile(temp, text, { mode })
-    await chmod(temp, mode)
-    await rename(temp, target)
-  } catch (error) {
-    await rm(temp, { force: true })
-    throw error
-  }
-}
-
-async function readText(file: string): Promise<string | null> {
-  try {
-    return await readFile(file, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
-  }
-}
-
-/**
- * Claude Code's own lock on its config file: proper-lockfile's, a folder `<file>.lock` made with
- * mkdir and stale after 10 s, as Claude Code 2.1.332 takes it (`lockfilePath: <file>.lock`,
- * `realpath: false`) around each save of `~/.claude.json`.
- */
-export async function withClaudeLock<T>(file: string, run: () => Promise<T>): Promise<T> {
-  const lock = `${file}.lock`
-  const until = Date.now() + CLAUDE_LOCK_WAIT_MS
-  for (;;) {
-    try {
-      await mkdir(lock)
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const held = await stat(lock).catch(() => null)
-      if (held && Date.now() - held.mtimeMs > CLAUDE_LOCK_STALE_MS) {
-        await rmdir(lock).catch(() => {})
-        continue
-      }
-      if (Date.now() > until) {
-        throw new Error('Claude Code is writing its file; try again', { cause: error })
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    }
-  }
-  try {
-    return await run()
-  } finally {
-    await rmdir(lock).catch(() => {})
-  }
 }
 
 /** What an entry runs or connects to, for the dialogs; values written in it masked. */
@@ -385,10 +293,13 @@ interface ToolSetting {
 export class McpTerminalStale extends Error {}
 
 export class McpTerminal {
+  private readonly blobs: SealedBlobStore
   private ledger: Ledger | null = null
   private queue: Promise<unknown> = Promise.resolve()
 
-  constructor(private readonly deps: McpTerminalDeps) {}
+  constructor(private readonly deps: McpTerminalDeps) {
+    this.blobs = new SealedBlobStore(path.join(deps.dataPath, 'mcp-terminal'), () => deps.key())
+  }
 
   private run<T>(task: () => Promise<T>): Promise<T> {
     const next = this.queue.then(task, task)
@@ -442,7 +353,7 @@ export class McpTerminal {
     if (!file) throw new McpConfigError('unreadable')
     const format = terminalFormat(file.layout)
     if (!format) throw new McpConfigError('unreadable')
-    const read = await readText(file.path)
+    const read = await readTextIfExists(file.path)
     const text = read ?? ''
     const config = parseTerminalText(text, format)
     const container = serversKey(config, file.layout)
@@ -642,7 +553,7 @@ export class McpTerminal {
     ours: readonly string[],
     text?: string,
   ): Promise<{ text: string; before: string; existed: boolean } | null> {
-    const read = text ?? (await readText(setting.file))
+    const read = text ?? (await readTextIfExists(setting.file))
     const before = read ?? ''
     const config = parseTerminalText(before, 'json')
     const current = valueAt(config, setting.key)
@@ -658,25 +569,16 @@ export class McpTerminal {
     return { text: editKey(before, setting.key, value), before, existed: read !== null }
   }
 
-  private async sealText(text: string): Promise<string> {
-    const key = this.deps.key()
-    if (!key) throw new Error('Kettu cannot keep a sealed backup on this computer now')
-    const id = randomUUID()
-    const folder = path.join(this.deps.dataPath, 'mcp-terminal')
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-    await writeFile(path.join(folder, `${id}.bin`), seal(key, text), { mode: 0o600 })
-    return id
+  private sealText(text: string): Promise<string> {
+    return this.blobs.sealText(text)
   }
 
-  private async unsealText(id: string): Promise<string> {
-    const key = this.deps.key()
-    if (!key) throw new Error('Kettu cannot open its sealed backups on this computer now')
-    return unseal(key, await readFile(path.join(this.deps.dataPath, 'mcp-terminal', `${id}.bin`)))
+  private unsealText(id: string): Promise<string> {
+    return this.blobs.unsealText(id)
   }
 
-  private async dropBlob(id: string | null): Promise<void> {
-    if (!id) return
-    await rm(path.join(this.deps.dataPath, 'mcp-terminal', `${id}.bin`), { force: true })
+  private dropBlob(id: string | null): Promise<void> {
+    return this.blobs.drop(id)
   }
 
   private async originals(target: Target): Promise<Dictionary> {
@@ -726,12 +628,8 @@ export class McpTerminal {
         for (const file of files) await this.dropBlob(file.blob)
         throw error
       }
-      const backups = [...next.backups, record]
-      const first = backups.filter((backup) => backup.first).slice(-1)
-      const rest = backups.filter((backup) => !backup.first)
-      const dropped = rest.slice(0, Math.max(0, rest.length - MAX_BACKUPS))
-      const kept = [...first, ...rest.slice(dropped.length)]
-      for (const old of [...dropped, ...backups.filter((b) => b.first && !first.includes(b))]) {
+      const { kept, dropped } = pruneSealedBackups([...next.backups, record], MAX_CONFIG_BACKUPS)
+      for (const old of dropped) {
         for (const file of old.files) await this.dropBlob(file.blob)
       }
       next = { ...next, backups: kept }
@@ -932,7 +830,7 @@ export class McpTerminal {
         return (server?.toolsOff ?? []).map((tool) => setting.item(name, tool))
       })
       if (ours.length > 0) {
-        const text = await readText(setting.file)
+        const text = await readTextIfExists(setting.file)
         const current = valueAt(parseTerminalText(text ?? '', 'json'), setting.key)
         const merged =
           setting.kind === 'list' ? mergeList(current, [], ours) : mergeToolMap(current, [], ours)
@@ -1260,7 +1158,7 @@ export class McpTerminal {
       if (!target || !backup) throw new Error('No such backup')
       const writes: Parameters<McpTerminal['write']>[3] = []
       for (const file of backup.files) {
-        const now = await readText(file.path)
+        const now = await readTextIfExists(file.path)
         const text = file.blob ? await this.unsealText(file.blob) : ''
         writes.push({
           path: file.path,
