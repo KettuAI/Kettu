@@ -1843,6 +1843,63 @@ describe('comment and direct edit requests', () => {
     rejects(() => posix['usage.summary']({ ...base, model: 'bad\0model' }))
     rejects(() => posix['usage.summary']({ ...base, project: null }))
     rejects(() => posix['usage.summary']({ ...base, project: '/bad\0path' }))
+    expect(posix['usage.summary']({ ...base, provider: 'deepseek' })).toEqual({
+      ...base,
+      provider: 'deepseek',
+    })
+    rejects(() => posix['usage.summary']({ ...base, provider: 'bad\0id' }))
+
+    expect(
+      posix['usage.providersOverview']({
+        monthFrom: 0,
+        monthTo: 900_000,
+        todayFrom: 0,
+        todayTo: 900_000,
+      }),
+    ).toEqual({ monthFrom: 0, monthTo: 900_000, todayFrom: 0, todayTo: 900_000 })
+    rejects(() =>
+      posix['usage.providersOverview']({
+        monthFrom: 900_000,
+        monthTo: 0,
+        todayFrom: 0,
+        todayTo: 900_000,
+      }),
+    )
+
+    expect(
+      posix['usage.gatewaySummary']({
+        dayStarts: [0, 900_000],
+        from: 0,
+        to: 900_000,
+        provider: 'deepseek',
+        sourceKey: 'key:k1',
+      }),
+    ).toEqual({
+      dayStarts: [0, 900_000],
+      from: 0,
+      to: 900_000,
+      provider: 'deepseek',
+      sourceKey: 'key:k1',
+    })
+    rejects(() =>
+      posix['usage.gatewaySummary']({
+        dayStarts: [0, 900_000],
+        from: 0,
+        to: 900_000,
+        compareFrom: 0,
+      }),
+    )
+
+    expect(
+      posix['usage.gatewayRequests']({
+        from: 0,
+        to: 900_000,
+        errorsOnly: true,
+        limit: 50,
+      }),
+    ).toEqual({ from: 0, to: 900_000, errorsOnly: true, limit: 50 })
+    rejects(() => posix['usage.gatewayRequests']({ from: 0, to: 900_000, limit: 0 }))
+    rejects(() => posix['usage.gatewayRequests']({ from: 0, to: 900_000, limit: 201 }))
   })
 })
 

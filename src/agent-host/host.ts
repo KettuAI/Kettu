@@ -415,6 +415,7 @@ import { digestEntries } from './threads/digest'
 import type { ImageMode } from './threads/model'
 import { ThreadStore, type ThreadWorkerFactory } from './threads/store'
 import { UsageManager, type UsageTimings } from './usage/manager'
+import { providerPricingFromModels } from './usage/provider-pricing'
 import type { LogReader } from './usage/model'
 import { consumeUpdateResume } from './update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
@@ -2334,11 +2335,19 @@ export class AgentHost {
       },
       isScratch: (folder) => this.scratch.contains(folder),
       worktreeProject: (folder) => this.sessions.worktreeProject(folder),
+      gatewayDir: this.gateway.requestsDir(),
+      gatewayKeyName: (keyId) => this.gateway.listKeys().find((k) => k.id === keyId)?.name ?? null,
       log,
       changed: () => this.hub.broadcast({ type: 'usage.changed' }),
       status: (status) => this.hub.broadcast({ type: 'usage.status', status }),
       ...(options.usageTimings ? { timings: options.usageTimings } : {}),
     })
+    const syncProviderPricing = () => {
+      this.usage.setProviderPricing(providerPricingFromModels(this.providers.list()))
+    }
+    this.providers.onChange(syncProviderPricing)
+    this.gateway.onRequestStart((req) => this.usage.recordGatewayStart(req))
+    this.gateway.onRequestEnd((record) => this.usage.recordGatewayEnd(record))
     const adaptersDir = harnessesFolder(options)
     this.agents = new AgentManager({
       catalog,
@@ -3692,6 +3701,7 @@ export class AgentHost {
       host.providerLibrary.load(),
       host.gatewaySupervisor.load(),
     ])
+    host.usage.setProviderPricing(providerPricingFromModels(host.providers.list()))
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
     // so every client sees them immediately without auto-rerunning any turn.
     const interruptedIds = await host.sessions
@@ -8594,15 +8604,21 @@ export class AgentHost {
         await this.assertOpenFolder(root)
         return this.media.authorize(root, path, sessionId ?? null)
       },
-      'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }) =>
+      'usage.summary': ({ dayStarts, from, to, scope, clock, model, project, provider }) =>
         this.usage.summary(
           dayStarts,
           from,
           to,
           scope,
           clock,
-          model === undefined && project === undefined ? undefined : { model, project },
+          model === undefined && project === undefined && provider === undefined
+            ? undefined
+            : { model, project, provider },
         ),
+      'usage.providersOverview': ({ monthFrom, monthTo, todayFrom, todayTo }) =>
+        this.usage.providersOverview(monthFrom, monthTo, todayFrom, todayTo),
+      'usage.gatewaySummary': (params) => this.usage.gatewaySummary(params),
+      'usage.gatewayRequests': (params) => this.usage.gatewayRequests(params),
       'usage.total': ({ from, to }) => this.usage.total(from, to),
       'usage.status': () => this.usage.status(),
       'usage.sync': () => this.usage.sync(),

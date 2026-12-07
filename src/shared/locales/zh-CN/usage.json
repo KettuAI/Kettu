@@ -46,6 +46,13 @@
     "importingNote": "日志读完后，页面就会填满。",
     "loading": "正在载入用量",
     "allAgents": "全部智能体",
+    "providers": "服务商",
+    "allProviders": "全部服务商",
+    "viewSwitch": "用量视图",
+    "views": {
+      "usage": "用量",
+      "gateway": "Kettu 网关"
+    },
     "scopeNotes": {
       "computer": "Kettu 和各智能体自己的日志",
       "kettu": "只算 Kettu 运行的轮次"
@@ -97,6 +104,9 @@
       "requests": "每次请求 <b>{{value}}</b>",
       "turns": "每轮 <b>{{value}}</b>"
     },
+    "costSplit": "网关 <b>{{gateway}}</b> · 订阅 <b>{{subscription}}</b>",
+    "noFxNote": "不同币种分开合计，不换汇",
+    "unpricedProvider": "{{provider}} {{tokens}} 没有价格，未计入",
     "unpricedShort": "{{tokens}} 没有价格",
     "noPrice": "用到的模型都没有价格",
     "saved": "按 API 价格<ok>节省 {{cost}}</ok>",
@@ -437,11 +447,148 @@
       "already_redeemed": "这张重置卡已经用过了。"
     }
   },
+  "providers": {
+    "title": "服务商",
+    "count_other": "{{count}} 个",
+    "thisMonth": "本月",
+    "today": "今天",
+    "balanceRead": "余额{{ago}}读取",
+    "passedKey": "较深的轨道：本月已过去的时间",
+    "apiTier": "API",
+    "localTier": "本机网关",
+    "budgetPace": "{{percent}}% · 按现在月底 {{projected}}",
+    "budgetShare": "已用 {{percent}}%",
+    "tokensAndRequests": "{{tokens}} token · {{requests}} 次",
+    "requestsNoPrice": "{{requests}} 次请求 · 无价格",
+    "tokensCount": "{{tokens}} token",
+    "requestsCount": "{{requests}} 次请求",
+    "daysLeft_other": "{{count}} 天",
+    "untilMonthEnd": "到月底",
+    "balance": "余额",
+    "noPriceShort": "无价格"
+  },
+  "gateway": {
+    "title": "Kettu 网关",
+    "settings": "网关设置",
+    "sourceFilter": "来源",
+    "allSources": "全部来源",
+    "keysGroup": "网关密钥",
+    "runningHint": "本机只监听回环地址，只记元数据",
+    "stoppedHint": "数据停在停止之前",
+    "readAt": "{{time}} 读到的",
+    "status": {
+      "running": "运行中",
+      "starting": "启动中",
+      "stopped": "已停止"
+    },
+    "stoppedNoticeTitle": "Kettu 网关已停止",
+    "stoppedNoticeBody": "本地网关进程已停止。使用自定义服务商的智能体会连不上模型；订阅账号不受影响。",
+    "stoppedNoticeBodyWithReason": "{{reason}} 使用自定义服务商的智能体会连不上模型；订阅账号不受影响。",
+    "errorKinds": {
+      "rate_limit": "限流",
+      "timeout": "超时",
+      "balance": "余额不足",
+      "auth": "密钥无效",
+      "upstream": "上游错误",
+      "cancelled": "已取消"
+    },
+    "figures": {
+      "cacheHit": "缓存命中 <b>{{rate}}</b>",
+      "ioSplit": "输入 <b>{{input}}</b> · 输出 <b>{{output}}</b>",
+      "currenciesCount_other": "{{count}} 种币种",
+      "noFxCurrencies": "{{currencies}}不换汇",
+      "providerPrices": "按服务商和 API 价格估算",
+      "errors": "出错",
+      "errorRate": "出错率",
+      "noErrors": "这段时间没有出错",
+      "ttftSummary": "首字中位 <b>{{p50}}</b> · p95 <b>{{p95}}</b>"
+    },
+    "trend": {
+      "legend": "图表中显示的服务商",
+      "keepOne": "图表中至少保留一个服务商",
+      "dominantKey": "{{when}} 主要来自 <b>{{key}}</b>"
+    },
+    "breakdown": {
+      "source": "来源",
+      "acrossSource_other": "{{count}} 个来源",
+      "sessions_other": "{{count}} 个会话",
+      "keyTag": "密钥"
+    },
+    "providerTable": {
+      "provider": "服务商",
+      "requests": "请求",
+      "tokens": "Token",
+      "cacheHit": "缓存命中",
+      "cost": "费用",
+      "errors": "出错",
+      "ttft": "首字",
+      "balance": "余额"
+    },
+    "log": {
+      "title": "请求日志",
+      "filterLabel": "筛选请求日志",
+      "all": "全部",
+      "errors": "出错",
+      "count_other": "{{count}} 条",
+      "errorCount_other": "{{count}} 条出错",
+      "retention": "最近 90 天",
+      "empty": "这段时间没有经网关发出的请求。",
+      "emptyErrors": "这段时间没有出错的请求。",
+      "inFlight": "进行中",
+      "sessionFallback": "会话",
+      "cols": {
+        "time": "时间",
+        "source": "来源",
+        "model": "模型",
+        "status": "状态",
+        "input": "输入",
+        "output": "输出",
+        "cache": "缓存",
+        "timing": "首字 · 共",
+        "cost": "费用"
+      },
+      "stream": "流式",
+      "stopReason": "结束原因",
+      "retryAttempt_other": "第 {{count}} 次尝试",
+      "upstreamResponse": "服务商返回",
+      "first2kb": "前 2 KB，密钥已脱敏",
+      "copy": "复制",
+      "copied": "已复制",
+      "after": "之后",
+      "retrySucceeded": "第 {{attempt}} 次重试成功（{{status}}）",
+      "retryFailed": "第 {{attempt}} 次重试失败（{{status}}）",
+      "ttftInline": "首字 {{value}}",
+      "reasoningInline": "含推理 {{tokens}}",
+      "timing": {
+        "queue": "排队",
+        "ttft": "首字",
+        "generate": "生成",
+        "speed": "输出速度"
+      },
+      "errorMessages": {
+        "rate_limit": "{{provider}} 触发限流（{{status}}），智能体稍后会自动重试。",
+        "timeout": "等待 {{provider}} 响应超时，连接已断开。",
+        "balance": "{{provider}} 返回余额不足（{{status}}），请检查服务商账户余额。",
+        "auth": "{{provider}} 拒绝了认证（{{status}}），请检查服务商 API 密钥。",
+        "upstream": "{{provider}} 上游返回错误（{{status}}）。",
+        "cancelled": "请求在完成前已取消。"
+      },
+      "noContentNote": "网关只记元数据，不存提示词和回复。",
+      "openSessionRequests": "打开会话的每次请求",
+      "showMore_other": "再显示 {{count}} 条"
+    },
+    "foot": {
+      "pricing": "费用优先按服务商价格计算，其余按 {{date}} 的价格表估算，不同币种不换汇",
+      "retention": "请求明细保留 90 天，按时段汇总永久保留"
+    }
+  },
   "foot": {
     "prices": "费用按 {{date}} 的 API 价格估算",
+    "pricesWithProviders": "费用优先按服务商价格计算，订阅按 {{date}} 的 API 价格估算，不同币种不换汇",
     "unpriced": "{{tokens}} token 没有价格，未计入",
     "logs": "{{agents}} 按自己的日志统计",
     "kettu": "{{agents}} 按 Kettu 的记录统计",
+    "gateway": "自定义服务商按 Kettu 网关记录统计",
     "zone": "时间按 {{zone}}"
   }
 }

@@ -3,8 +3,16 @@
 
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
-import type { ClockRequest, ScanProgress } from '@shared/usage'
-import type { DbSummaryFilter, SourceMap, UsageDbStatus } from './db'
+import type { ClockRequest, ScanProgress, UsageScope } from '@shared/usage'
+import type {
+  DbSummaryFilter,
+  GatewayRequestsQuery,
+  GatewaySummaryParams,
+  SourceMap,
+  UsageDbStatus,
+} from './db'
+import type { GatewayRequestRecord } from '@shared/gateway'
+import type { ProviderPricingInfo } from './provider-pricing'
 import type { UsageRow } from './model'
 
 export interface ScanRequest {
@@ -13,6 +21,8 @@ export interface ScanRequest {
   envs: Partial<Record<AgentId, Record<string, string | undefined>>>
   home: string
   platform: Platform
+  /** Optional local gateway directory (`<userData>/gateway`) to scan alongside agent logs. */
+  gatewayDir?: string | null
 }
 
 /** How one agent's part of a scan went; `found` is false when its logs are not there. */
@@ -24,6 +34,9 @@ export interface ScanResult {
 
 export type UsageRequest =
   | { id: number; op: 'write'; rows: UsageRow[] }
+  | { id: number; op: 'writeGateway'; records: GatewayRequestRecord[] }
+  | { id: number; op: 'setProviderPricing'; providers: ProviderPricingInfo[] }
+  | { id: number; op: 'scanGateway'; gatewayDir: string }
   | {
       id: number
       op: 'summary'
@@ -31,9 +44,20 @@ export type UsageRequest =
       from: number
       to: number
       sources: SourceMap
+      scope?: UsageScope
       clock?: ClockRequest
       filter?: DbSummaryFilter
     }
+  | {
+      id: number
+      op: 'providersOverview'
+      monthFrom: number
+      monthTo: number
+      todayFrom: number
+      todayTo: number
+    }
+  | ({ id: number; op: 'gatewaySummary' } & GatewaySummaryParams)
+  | ({ id: number; op: 'gatewayRequests' } & GatewayRequestsQuery)
   | { id: number; op: 'projects' }
   | { id: number; op: 'totals'; from: number; to: number; sources: SourceMap }
   | { id: number; op: 'sessionTurnUsage'; sessionId: string; turnEntryIds?: string[] }

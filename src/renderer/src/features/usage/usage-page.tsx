@@ -17,6 +17,7 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   ChartLineData01Icon,
+  CloudServerIcon,
   CodeIcon,
   ComputerIcon,
   CpuIcon,
@@ -26,12 +27,13 @@ import {
   Folder01Icon,
   GridTableIcon,
   InformationCircleIcon,
+  Key01Icon,
   Layers01Icon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import type { UsageScope, UsageSource } from '@shared/usage'
+import type { UsageAgentId, UsageScope, UsageSource } from '@shared/usage'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -66,6 +68,7 @@ import {
   usageDayTurned,
   usagePageShown,
   useUsageStore,
+  type GatewayPage,
   type UsagePage as PageData,
 } from '@renderer/stores/usage'
 import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
@@ -79,6 +82,7 @@ import { Activity } from './activity'
 import { BreakdownCard } from './breakdown'
 import type { UsageExportFormat } from './export'
 import { FigureCards, type HourTotals } from './figures'
+import { GatewayView } from './gateway-view'
 import {
   addDays,
   clocksChange,
@@ -97,11 +101,21 @@ import {
   type AgentFilter,
   type DayTotal,
   type Metric,
+  type ProviderFilter,
   type RangeKind,
   type TrendBar,
   type TrendUnit,
+  type UsageViewMode,
 } from './model'
 import { PlanLimits } from './plan-limits'
+import { ProviderCards } from './provider-cards'
+import { ProviderMark } from './provider-mark'
+import {
+  resolveProviderMeta,
+  useGatewayKeyNames,
+  useProvidersCatalog,
+  type ProviderMeta,
+} from './provider-meta'
 import { usageAgentName } from './series'
 import { TimeOfDay } from './time-of-day'
 import { TrendCard } from './trend'
@@ -189,7 +203,9 @@ function Page() {
     (s) =>
       (s.filters.scope === 'kettu' && fromComputer) ||
       s.filters.model !== null ||
-      s.filters.project !== null,
+      s.filters.project !== null ||
+      s.filters.provider !== 'all' ||
+      s.filters.view === 'gateway',
   )
   const away = useWindowHostAway() !== null
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.usage)
@@ -337,12 +353,16 @@ const LOADING_AFTER_MS = 200
  */
 function Head({
   page,
+  gatewayPage,
+  catalog,
   used,
   bare = false,
   away = false,
   waiting = false,
 }: {
   page: PageData | null
+  gatewayPage?: GatewayPage | null
+  catalog?: ReadonlyMap<string, ProviderMeta>
   used: ReadonlySet<number>
   /** Only the title and the computers, with nothing to filter yet. */
   bare?: boolean
@@ -353,6 +373,15 @@ function Head({
 }) {
   const { t } = useTranslation('usage')
   const cornered = useCornered()
+  const view = useUsageStore((s) => s.filters.view)
+  const keyNames = useGatewayKeyNames()
+  const providersCatalog = catalog ?? EMPTY_CATALOG
+  const showGatewaySwitch =
+    view === 'gateway' ||
+    Boolean(page?.summary.hasGatewayTraffic) ||
+    (page?.providerCards.length ?? 0) > 0 ||
+    Boolean(gatewayPage?.summary.hasTraffic)
+
   return (
     <header className="k-u__head" data-cornered={cornered || undefined}>
       <div className="k-u__bar app-region-drag">
@@ -361,11 +390,44 @@ function Head({
           <span aria-hidden className="k-u__title">
             {t('page.title')}
           </span>
+          {!bare && showGatewaySwitch && (
+            <SegmentedControl<UsageViewMode>
+              aria-label={t('page.viewSwitch')}
+              variant="tray"
+              size="sm"
+              className="app-region-no-drag"
+              value={view}
+              onChange={(next) => setUsageFilters({ view: next })}
+              options={[
+                { value: 'usage', label: t('page.views.usage') },
+                { value: 'gateway', label: t('page.views.gateway') },
+              ]}
+            />
+          )}
           {waiting && <Spinner className="k-u__wait" />}
         </span>
         <span className="k-u__actions">
           {bare ? (
             <ComputerPicker />
+          ) : view === 'gateway' ? (
+            <>
+              <span className="k-u__group">
+                <span
+                  className="k-u__group"
+                  inert={away || undefined}
+                  data-away={away || undefined}
+                >
+                  <ProviderPicker
+                    page={page}
+                    gatewayPage={gatewayPage ?? null}
+                    catalog={providersCatalog}
+                  />
+                  <GatewaySourcePicker gatewayPage={gatewayPage ?? null} keyNames={keyNames} />
+                </span>
+                <ComputerPicker />
+              </span>
+              <SyncButton away={away} />
+            </>
           ) : (
             <>
               <span className="k-u__group">
@@ -375,6 +437,11 @@ function Head({
                   data-away={away || undefined}
                 >
                   <AgentPicker page={page} />
+                  <ProviderPicker
+                    page={page}
+                    gatewayPage={gatewayPage ?? null}
+                    catalog={providersCatalog}
+                  />
                 </span>
                 <ComputerPicker />
                 <span
@@ -398,15 +465,17 @@ function Head({
               <span className="k-u__group">
                 <RangeChoice page={page} used={used} />
               </span>
-              <ExportMenu page={page} waiting={waiting} />
+              {view === 'usage' && <ExportMenu page={page} waiting={waiting} />}
             </span>
           </div>
-          <DrillFilterBar away={away} />
+          {view === 'usage' && <DrillFilterBar away={away} />}
         </>
       )}
     </header>
   )
 }
+
+const EMPTY_CATALOG: ReadonlyMap<string, ProviderMeta> = new Map()
 
 /** A filter's button, sized to its active choice with ellipsis for very long labels. */
 function Picker<T extends string>({
@@ -485,7 +554,7 @@ function PickerTrigger({
 function AgentPicker({ page }: { page: PageData | null }) {
   const { t } = useTranslation('usage')
   const agent = useUsageStore((s) => s.filters.agent)
-  const agents = page?.summary.agents ?? []
+  const agents: UsageAgentId[] = page?.summary.agents ?? []
   // A chosen agent stays a choice once its usage is gone, as after clearing the record.
   const choices = agent === 'all' || agents.includes(agent) ? agents : [...agents, agent]
   if (choices.length <= 1) return null
@@ -499,11 +568,119 @@ function AgentPicker({ page }: { page: PageData | null }) {
         ...choices.map((id, i) => ({
           value: id,
           label: usageAgentName(id),
-          logo: <AgentMark agent={id} size={16} />,
+          logo:
+            id === '' ? (
+              <Icon icon={Key01Icon} size={15} />
+            ) : (
+              <AgentMark agent={id as AgentId} size={16} />
+            ),
           divider: i === 0,
         })),
       ]}
       onChange={(next) => setUsageFilters({ agent: next })}
+    />
+  )
+}
+
+/** Providers seen in gateway usage; hidden until the host has any provider traffic. */
+function ProviderPicker({
+  page,
+  gatewayPage,
+  catalog,
+}: {
+  page: PageData | null
+  gatewayPage: GatewayPage | null
+  catalog: ReadonlyMap<string, ProviderMeta>
+}) {
+  const { t } = useTranslation('usage')
+  const provider = useUsageStore((s) => s.filters.provider)
+  const raw = new Set<string>([
+    ...(page?.summary.providers ?? []),
+    ...(page?.providerCards.map((p) => p.provider) ?? []),
+    ...(gatewayPage?.summary.providers ?? []),
+  ])
+  if (provider !== 'all') raw.add(provider)
+  const list = [...raw].filter(Boolean).sort()
+  if (list.length === 0) return null
+  return (
+    <Picker<ProviderFilter>
+      icon={CloudServerIcon}
+      label={t('page.providers')}
+      value={provider}
+      choices={[
+        { value: 'all', label: t('page.allProviders') },
+        ...list.map((id, i) => {
+          const meta = resolveProviderMeta(id, catalog)
+          return {
+            value: id,
+            label: meta.name,
+            logo: (
+              <ProviderMark
+                provider={meta.id}
+                icon={meta.icon}
+                local={meta.local}
+                size={15}
+                boxSize={16}
+              />
+            ),
+            divider: i === 0,
+          }
+        }),
+      ]}
+      onChange={(next) => setUsageFilters({ provider: next })}
+    />
+  )
+}
+
+/** Gateway request sources (sessions by agent and gateway keys) for the Kettu gateway view. */
+function GatewaySourcePicker({
+  gatewayPage,
+  keyNames,
+}: {
+  gatewayPage: GatewayPage | null
+  keyNames: ReadonlyMap<string, string>
+}) {
+  const { t } = useTranslation('usage')
+  const source = useUsageStore((s) => s.filters.gatewaySource)
+  const sources = gatewayPage?.summary.sources ?? []
+  if (sources.length === 0 && source === 'all') return null
+  const items = sources.map((opt, i) => {
+    const label =
+      opt.kind === 'session'
+        ? opt.agentId
+          ? usageAgentName(opt.agentId)
+          : t('gateway.log.sessionFallback')
+        : ((opt.keyId ? keyNames.get(opt.keyId) : null) ??
+          opt.keyName ??
+          opt.keyId ??
+          t('gateway.keysGroup'))
+    return {
+      value: opt.key,
+      label,
+      logo:
+        opt.kind === 'session' && opt.agentId ? (
+          <AgentMark agent={opt.agentId as AgentId} size={15} />
+        ) : (
+          <Icon icon={Key01Icon} size={14} />
+        ),
+      divider: i === 0,
+    }
+  })
+  if (source !== 'all' && !items.some((i) => i.value === source)) {
+    items.push({
+      value: source,
+      label: source,
+      logo: <Icon icon={Key01Icon} size={14} />,
+      divider: items.length === 0,
+    })
+  }
+  return (
+    <Picker<string>
+      icon={FilterIcon}
+      label={t('gateway.sourceFilter')}
+      value={source}
+      choices={[{ value: 'all', label: t('gateway.allSources') }, ...items]}
+      onChange={(next) => setUsageFilters({ gatewaySource: next })}
     />
   )
 }
@@ -572,7 +749,10 @@ function SourcePicker() {
 
 function MetricSwitch() {
   const { t } = useTranslation('usage')
-  const metric = useUsageStore((s) => s.filters.metric)
+  const view = useUsageStore((s) => s.filters.view)
+  const metric = useUsageStore((s) =>
+    s.filters.view === 'gateway' ? s.filters.gatewayMetric : s.filters.metric,
+  )
   const scope = useUsageStore((s) => s.filters.scope)
   return (
     <SegmentedControl<Metric>
@@ -580,10 +760,15 @@ function MetricSwitch() {
       variant="tray"
       size="md"
       value={metric}
-      onChange={(next) => setUsageFilters({ metric: next })}
+      onChange={(next) =>
+        setUsageFilters(view === 'gateway' ? { gatewayMetric: next } : { metric: next })
+      }
       options={[
         { value: 'tokens', label: t('metrics.tokens') },
-        { value: 'requests', label: t(`metrics.${metricKind('requests', scope)}`) },
+        {
+          value: 'requests',
+          label: t(`metrics.${view === 'gateway' ? 'requests' : metricKind('requests', scope)}`),
+        },
         { value: 'cost', label: t('metrics.cost') },
       ]}
     />
@@ -705,7 +890,8 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
     page.filters.range !== filters.range ||
     page.filters.scope !== filters.scope ||
     page.filters.model !== filters.model ||
-    page.filters.project !== filters.project
+    page.filters.project !== filters.project ||
+    page.filters.provider !== filters.provider
   const disabled = stale || waiting
 
   const hostLabel = useMemo(() => {
@@ -1093,6 +1279,10 @@ function Dashboard({
   /** What was last read from the window's host while it is away. */
   away?: boolean
 }) {
+  const view = useUsageStore((s) => s.filters.view)
+  const provider = useUsageStore((s) => s.filters.provider)
+  const gatewayPage = useUsageStore((s) => s.gatewayPage)
+  const catalog = useProvidersCatalog()
   const allDays = useMemo(
     () => (page ? dayTotals(page.summary, page.starts, 'all') : NO_TOTALS),
     [page],
@@ -1104,19 +1294,38 @@ function Dashboard({
   const waiting = useWaiting(page) && !away
   return (
     <>
-      <Head page={page} used={used} away={away} waiting={waiting} />
+      <Head
+        page={page}
+        gatewayPage={gatewayPage}
+        catalog={catalog}
+        used={used}
+        away={away}
+        waiting={waiting}
+      />
       <div className="k-u__content">
         {away && <WindowHostAway read />}
         {notice}
         <AwayContent away={away}>
-          <div className="k-u__stack">
-            <PlanLimits used={page?.used ?? NO_USED} />
-            {page ? (
-              <Body page={page} allDays={allDays} waiting={waiting} />
-            ) : (
-              loading && <LoadingState />
-            )}
-          </div>
+          {view === 'gateway' ? (
+            <GatewayView catalog={catalog} away={away} />
+          ) : (
+            <div className="k-u__stack">
+              <PlanLimits used={page?.used ?? NO_USED} />
+              {page && page.providerCards.length > 0 && (
+                <ProviderCards
+                  stats={page.providerCards}
+                  catalog={catalog}
+                  selectedProvider={provider}
+                  onSelectProvider={(next) => setUsageFilters({ provider: next })}
+                />
+              )}
+              {page ? (
+                <Body page={page} allDays={allDays} waiting={waiting} catalog={catalog} />
+              ) : (
+                loading && <LoadingState />
+              )}
+            </div>
+          )}
         </AwayContent>
       </div>
     </>
@@ -1130,13 +1339,17 @@ function Dashboard({
 function useWaiting(page: PageData | null): boolean {
   const filters = useUsageStore((s) => s.filters)
   const failed = useUsageStore((s) => s.error !== null)
+  const gatewayLoading = useUsageStore((s) => s.gatewayLoading)
   const other =
-    !!page &&
-    !failed &&
-    (page.filters.range !== filters.range ||
-      page.filters.scope !== filters.scope ||
-      page.filters.model !== filters.model ||
-      page.filters.project !== filters.project)
+    filters.view === 'gateway'
+      ? gatewayLoading
+      : !!page &&
+        !failed &&
+        (page.filters.range !== filters.range ||
+          page.filters.scope !== filters.scope ||
+          page.filters.model !== filters.model ||
+          page.filters.project !== filters.project ||
+          page.filters.provider !== filters.provider)
   const [late, setLate] = useState<object | null>(null)
   useEffect(() => {
     if (!other) return
@@ -1151,10 +1364,12 @@ function Body({
   page,
   allDays,
   waiting,
+  catalog,
 }: {
   page: PageData
   allDays: DayTotal[]
   waiting: boolean
+  catalog: ReadonlyMap<string, ProviderMeta>
 }) {
   const filters = useUsageStore((s) => s.filters)
   const ui = useUsageStore((s) => s.ui)
@@ -1204,6 +1419,7 @@ function Body({
         begun={begun}
         agent={agent}
         scope={scope}
+        providers={catalog}
       />
       <TrendCard
         className="k-u-span-8"
@@ -1297,8 +1513,11 @@ function Footnote({
   const { t, i18n } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
   const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
-  const bySource = new Map<UsageSource, AgentId[]>()
-  for (const [id, source] of Object.entries(page.summary.sources) as [AgentId, UsageSource][]) {
+  const bySource = new Map<UsageSource, UsageAgentId[]>()
+  for (const [id, source] of Object.entries(page.summary.sources) as [
+    UsageAgentId,
+    UsageSource,
+  ][]) {
     if (agent !== 'all' && id !== agent) continue
     bySource.set(source, [...(bySource.get(source) ?? []), id])
   }
@@ -1308,12 +1527,19 @@ function Footnote({
     const agents = list.format(ids.map((id) => usageAgentName(id)))
     return [t(source === 'log' ? 'foot.logs' : 'foot.kettu', { agents, count: ids.length })]
   })
+  if (page.summary.hasGatewayTraffic) {
+    sources.push(t('foot.gateway'))
+  }
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   return (
     <footer className="k-u-note k-u-span-12">
       <Icon icon={InformationCircleIcon} size={13} />
       <span>
-        {t('foot.prices', { date: priceDate(page.summary.pricesAsOf, i18n.language) })}
+        {page.summary.hasGatewayTraffic
+          ? t('foot.pricesWithProviders', {
+              date: priceDate(page.summary.pricesAsOf, i18n.language),
+            })
+          : t('foot.prices', { date: priceDate(page.summary.pricesAsOf, i18n.language) })}
         {unpriced > 0 && ` · ${t('foot.unpriced', { tokens: tokens(unpriced, tokenUnit) })}`}
       </span>
       <span className="k-u-note__end" title={zone}>

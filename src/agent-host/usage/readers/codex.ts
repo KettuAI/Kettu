@@ -30,6 +30,7 @@ type ParentResolution =
 
 interface PendingUsage {
   key: string
+  responseId?: string | null
   usage: Tokens
   at: number
   model: string
@@ -38,6 +39,7 @@ interface PendingUsage {
 /** A committed billable row whose model was still unknown before the first turn_context arrived. */
 interface UnmodeledRow {
   key: string
+  responseId?: string | null
   delta: Tokens
   at: number
 }
@@ -104,6 +106,7 @@ interface TokenEvent {
   model: string
   at: number
   replay: boolean
+  responseId: string | null
 }
 
 interface UsageEvent {
@@ -113,6 +116,7 @@ interface UsageEvent {
   at: number
   /** The token count that released it, which a fork may replay. */
   trigger: number
+  responseId: string | null
 }
 
 /** A rollout that cannot be read correctly yet; it is tried again at a later scan. */
@@ -414,7 +418,18 @@ async function readRollout(file: Rollout, scan: Scan): Promise<void> {
   // Backfill rows committed in an earlier scan once the rollout reports its first model name.
   if (state.model && state.unmodeled && state.unmodeled.length > 0) {
     for (const item of state.unmodeled) {
-      rows.push(toRow(item.key, { delta: item.delta, model: state.model, at: item.at }, session))
+      rows.push(
+        toRow(
+          item.key,
+          {
+            delta: item.delta,
+            model: state.model,
+            at: item.at,
+            responseId: item.responseId ?? null,
+          },
+          session,
+        ),
+      )
     }
     delete state.unmodeled
   }
@@ -423,14 +438,28 @@ async function readRollout(file: Rollout, scan: Scan): Promise<void> {
     if (event.n !== null && !event.replay) {
       const key = `codex:${file.rolloutId}:${event.n}`
       rows.push(toRow(key, event, session))
-      if (!event.model) stillUnmodeled.push({ key, delta: event.delta, at: event.at })
+      if (!event.model) {
+        stillUnmodeled.push({
+          key,
+          ...(event.responseId ? { responseId: event.responseId } : {}),
+          delta: event.delta,
+          at: event.at,
+        })
+      }
     }
   }
   // A replayed record without a response id has a key of this file's own; the parent counts it.
   for (const event of usage) {
     if (!tokens[event.trigger]?.replay) {
       rows.push(toRow(event.key, event, session))
-      if (!event.model) stillUnmodeled.push({ key: event.key, delta: event.delta, at: event.at })
+      if (!event.model) {
+        stillUnmodeled.push({
+          key: event.key,
+          ...(event.responseId ? { responseId: event.responseId } : {}),
+          delta: event.delta,
+          at: event.at,
+        })
+      }
     }
   }
   if (stillUnmodeled.length > 0) state.unmodeled = stillUnmodeled
@@ -448,7 +477,7 @@ async function readRollout(file: Rollout, scan: Scan): Promise<void> {
 
 function toRow(
   key: string,
-  event: { delta: Tokens; model: string; at: number },
+  event: { delta: Tokens; model: string; at: number; responseId?: string | null },
   session: { sessionId: string; project: string | null },
 ): UsageRow {
   const { input, cached, cacheWrite, output } = event.delta
@@ -456,6 +485,7 @@ function toRow(
     key,
     source: 'log',
     agentId: 'codex',
+    responseId: event.responseId ?? null,
     ...session,
     model: event.model,
     at: event.at,
@@ -549,11 +579,20 @@ async function readRecords(
         state.pending = null
         const used = payload && readTokens(payload.usage)
         if (!used || isZero(used)) break
-        const responseId = typeof payload.response_id === 'string' ? payload.response_id : ''
+        const responseId =
+          typeof payload.response_id === 'string' && payload.response_id.trim()
+            ? payload.response_id.trim()
+            : ''
         const key = responseId
           ? `codex:usage:${responseId}`
           : `codex:usage:${file.rolloutId}:${end}`
-        state.pending = { key, usage: used, at, model: state.model }
+        state.pending = {
+          key,
+          responseId: responseId || null,
+          usage: used,
+          at,
+          model: state.model,
+        }
         break
       }
       case 'event_msg': {
@@ -578,7 +617,14 @@ async function readRecords(
           const delta = clampTokens(pending.usage)
           if (counts(delta)) {
             const trigger = tokens.length
-            usage.push({ key: pending.key, delta, model: pending.model, at: pending.at, trigger })
+            usage.push({
+              key: pending.key,
+              delta,
+              model: pending.model,
+              at: pending.at,
+              trigger,
+              responseId: pending.responseId ?? null,
+            })
           }
         }
         if (!total && !last) break
@@ -604,6 +650,12 @@ async function readRecords(
         const clamped = clampTokens(delta)
         const counted = counts(clamped)
         if (counted) state.n += 1
+        // Carry forward response_id from the immediately preceding token_usage_record when its
+        // token counts match this token_count delta.
+        const matchedResponseId =
+          counted && pending?.responseId && sameTokens(clampTokens(pending.usage), clamped)
+            ? pending.responseId
+            : null
         tokens.push({
           sig,
           delta: clamped,
@@ -611,6 +663,7 @@ async function readRecords(
           model: state.model,
           at,
           replay: false,
+          responseId: matchedResponseId,
         })
         break
       }
@@ -960,6 +1013,15 @@ function signature(info: Json): string | null {
 
 function isZero(tokens: Tokens): boolean {
   return tokens.input === 0 && tokens.cached === 0 && tokens.cacheWrite === 0 && tokens.output === 0
+}
+
+function sameTokens(a: Tokens, b: Tokens): boolean {
+  return (
+    a.input === b.input &&
+    a.cached === b.cached &&
+    a.cacheWrite === b.cacheWrite &&
+    a.output === b.output
+  )
 }
 
 /** Whether an event counts as a request; cc-switch leaves cache writes out of this test. */

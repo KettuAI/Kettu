@@ -192,6 +192,7 @@ function readLine(json: string, messages: Map<string, Message>, fallbackAt: numb
       key: `claude:${id}`,
       source: 'log',
       agentId: AGENT_ID,
+      responseId: id,
       sessionId: text(line.sessionId),
       project: text(line.cwd),
       model: normalizeModel(text(message.model)),
