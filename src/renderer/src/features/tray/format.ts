@@ -55,13 +55,23 @@ export function agoText(at: number, now: number): string {
   return t('ago.minutes', { count: Math.max(1, Math.floor(past / MINUTE)) })
 }
 
-/** An amount of money, or of a unit of the provider's own. */
+/** 安全格式化托盘金额或自定义计费单位，对非法或空货币码自动回退，避免抛出 RangeError。 */
 export function amountText(amount: number, currency: string): string {
-  if (/^[A-Z]{3}$/.test(currency)) {
-    return new Intl.NumberFormat(locale(), { style: 'currency', currency }).format(amount)
+  const loc = locale()
+  const trimmed = typeof currency === 'string' ? currency.trim() : ''
+  const formatPlain = (): string =>
+    new Intl.NumberFormat(loc, { maximumFractionDigits: 2 }).format(amount)
+  if (!trimmed) return formatPlain()
+
+  const upper = trimmed.toUpperCase()
+  if (/^[A-Z]{3}$/.test(upper)) {
+    try {
+      return new Intl.NumberFormat(loc, { style: 'currency', currency: upper }).format(amount)
+    } catch {
+      return `${formatPlain()} ${upper}`
+    }
   }
-  const number = new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(amount)
-  return `${number} ${currency}`
+  return `${formatPlain()} ${trimmed}`
 }
 
 const kmbCompact = new Intl.NumberFormat('en-US', {

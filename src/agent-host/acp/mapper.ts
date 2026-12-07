@@ -651,6 +651,26 @@ function parseTime(value: string | null | undefined, fallback: number): number {
 }
 
 /**
+ * 规范化 ACP `usage_update.cost` 字段：
+ * - `undefined` 沿用已有费用，避免上下文帧与结算帧互相覆盖；
+ * - `null` 显式清空费用；
+ * - 对象仅在 `amount` 为有限数值且 `currency` 去除首尾空白后非空时生效，否则忽略脏数据并保留原值。
+ */
+export function normalizeUsageCost(
+  incoming: { amount: number; currency: string } | null | undefined,
+  previous: { amount: number; currency: string } | null | undefined,
+): { amount: number; currency: string } | null {
+  if (incoming === undefined) return previous ?? null
+  if (incoming === null) return null
+  if (typeof incoming.amount !== 'number' || !Number.isFinite(incoming.amount)) {
+    return previous ?? null
+  }
+  const currency = typeof incoming.currency === 'string' ? incoming.currency.trim() : ''
+  if (currency.length === 0) return previous ?? null
+  return { amount: incoming.amount, currency }
+}
+
+/**
  * Whether a `usage_update` reports a request of the session's own thread: each request reports
  * the context it read, so one that repeats the last count asked the model nothing. claude-agent-acp
  * repeats it with each turn's result, which comes after the stopped work on a cancel and after the
@@ -1071,12 +1091,7 @@ export function mapSessionUpdate(
         : request
           ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
           : previous?.cache
-      const cost =
-        update.cost !== undefined
-          ? update.cost
-            ? { amount: update.cost.amount, currency: update.cost.currency }
-            : null
-          : (previous?.cost ?? null)
+      const cost = normalizeUsageCost(update.cost, previous?.cost)
       out.patches.push({
         op: 'session.update',
         changes: {
