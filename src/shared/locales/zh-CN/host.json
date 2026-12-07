@@ -1327,8 +1327,8 @@
     },
     "auth": {
       "terminal": "在终端里启动 pi",
-      "terminalDescription": "在终端里启动 pi，用 /login 添加 API key 或登录模型供应商",
-      "required": "请配置 API key，或用 OAuth 登录一个模型供应商。"
+      "terminalDescription": "在终端里启动 pi，用 /login 登录模型厂商或添加 API key",
+      "required": "请配置 API key，或用 OAuth 登录一个模型厂商。"
     },
     "start": {
       "failed": "Pi 还没应答就退出了",

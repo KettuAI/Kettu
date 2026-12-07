@@ -16,6 +16,7 @@ import {
   type PickerToggle,
 } from '@renderer/components/affect/model-picker'
 import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { FAVORITE_MODELS_ROW, openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -274,7 +275,13 @@ export function ModelMenu({
         open={isOpen}
         onOpenChange={changeOpen}
         triggerLead={outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined}
-        hideTriggerGlyph={isMultiVendorAgent(agentId)}
+        // 多厂商 Agent（如 Pi / OpenCode）在触发器上固定显示当前 Agent 自身图标，避免选跨厂商模型时误导，
+        // 同时保持视觉完整；展开后的下拉列表仍按模型展示对应厂商图标。
+        triggerGlyph={
+          isMultiVendorAgent(agentId) ? (
+            <AgentMark agent={agentId} size={14} hostId={hostId} />
+          ) : undefined
+        }
         triggerLabel={outOfCredit ? t('controls.modelOutOfCredit') : undefined}
         labels={{
           model: t('controls.model'),

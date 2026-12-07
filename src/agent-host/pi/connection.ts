@@ -116,7 +116,7 @@ const CHANGELOG_CHARS = 20_000
 const BEFORE_BYTES = 1024 * 1024
 const RESOURCE_NOT_FOUND = -32002
 const MAX_TIMER_MS = 2 ** 31 - 1
-const SIGN_IN_METHOD = 'pi_terminal_login'
+export const PI_SIGN_IN_METHOD = 'pi_terminal_login'
 /** The first pi with `clear_queue`, without which a queued message cannot be taken back. */
 const STEERING_SINCE = '0.84.4'
 /** Pi's words when its model has no credentials, which a sign-in settles. */
@@ -414,7 +414,7 @@ export class PiConnection implements AgentConnection {
       // Pi signs in to its model providers in its own terminal UI, with `/login`.
       authMethods: [
         {
-          id: SIGN_IN_METHOD,
+          id: PI_SIGN_IN_METHOD,
           name: t('pi.auth.terminal'),
           description: t('pi.auth.terminalDescription'),
           type: 'terminal',

@@ -1098,6 +1098,7 @@
     "signOut": "退出登录",
     "needsSignIn": "{{name}} 需要你先登录。",
     "signInTitle": "登录 {{name}} 后才能使用",
+    "addProviderTitle": "为 {{name}} 配置模型厂商后才能使用",
     "signInOnComputer": "{{method}}会在 {{name}} 所在的电脑上打开浏览器，请到那台电脑上登录。",
     "launch": "启动命令",
     "copyLaunch": "复制启动命令",
@@ -1540,7 +1541,9 @@
       "envSet": "已设置。Kettu 保存它，只在 {{name}} 启动时交给它。"
     },
     "needsSignInLine": "需要你登录",
+    "needsProviderLine": "未配置模型厂商",
     "signInPill": "登录",
+    "addProviderPill": "配置厂商",
     "notCreatedLine": "尚未创建。",
     "createdByKettu": "由 Kettu 创建",
     "chosenInKettu": "在 Kettu 中选定",

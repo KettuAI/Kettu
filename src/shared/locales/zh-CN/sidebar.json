@@ -490,8 +490,10 @@
   },
   "footer": {
     "signInOne": "{{name}} 需要登录",
+    "signInProviderOne": "{{name}} 需要配置模型厂商",
     "signInMany": "{{count}} 个智能体需要登录",
     "signInDetail": "打开「设置 › 智能体」进行登录",
+    "signInProviderDetail": "打开「设置 › 智能体」添加模型厂商",
     "noticesName": "通知：{{list}}",
     "listSeparator": "，"
   },

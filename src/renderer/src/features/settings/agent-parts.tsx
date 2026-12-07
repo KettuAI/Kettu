@@ -15,6 +15,7 @@ import type { AgentStatus, AgentTask, PlanLimit } from '@shared/agent-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-problem'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
@@ -277,10 +278,13 @@ export function SignInNotice({
     !first && others.length === 0
       ? status.authMethods.find((m) => m.type === 'env' && m.description)
       : undefined
+  const modelProviders = usesModelProviders(status)
   return (
     <Notice
       variant="warning"
-      title={t('agents.signInTitle', { name: status.name })}
+      title={t(modelProviders ? 'agents.addProviderTitle' : 'agents.signInTitle', {
+        name: status.name,
+      })}
       action={
         first?.command &&
         onTerminal && (
@@ -289,7 +293,7 @@ export function SignInNotice({
             icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
             onClick={() => onTerminal(first.command!)}
           >
-            {t('session:signIn.inTerminal')}
+            {t(modelProviders ? 'session:signIn.configureInTerminal' : 'session:signIn.inTerminal')}
           </SetButton>
         )
       }

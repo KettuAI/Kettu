@@ -39,6 +39,13 @@ export function readiness(status: AgentStatus): AgentReadiness {
   }
 }
 
+/** 是否由智能体自行管理底层模型厂商（如 Pi），本身没有独立账号。 */
+export function usesModelProviders(
+  status: Pick<AgentStatus, 'modelProviders'> | null | undefined,
+): boolean {
+  return status?.modelProviders !== undefined
+}
+
 /**
  * Listed under Installed: it can run now. A package agent whose adapter is not installed yet is
  * listed with the agents to install, since installing is one click away. Claude Code's SDK is no
