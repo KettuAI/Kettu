@@ -274,13 +274,45 @@ function keepDraftOptions(current: PreparedState | null, keepMode = true): void 
 }
 
 /**
+ * 发起 `sessions.create` 前，将即将由后端接管（adopt）的预热会话句柄从前端释放。
+ * 不向后端发送 `sessions.discard`，从而允许用户立即切回新建会话页并发起新的预热，
+ * 避免并发创建多个新会话时复用或误删同一个预热会话。
+ */
+export function claimPreparedForCreate(
+  hostId: string | null,
+  agentId: AgentId,
+  preparedId: string | null,
+): void {
+  const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
+  if (!current) return
+  if (preparedId !== null ? current.summary?.id !== preparedId : !current.opening) return
+  prepareToken += 1
+  setPrepared(null)
+}
+
+/**
  * A session started from New session: if it adopted the prepared session, drop our handle without
  * discarding it; otherwise discard any prepared session held for that agent without copying its
  * one-off options (such as permission mode) into picks for the next session.
+ * 若传入了 `expectedPreparedId`，则仅在当前预热句柄仍属于本次启动请求时才清理，避免误删并发新开的预热会话。
  */
-export function sessionStarted(hostId: string | null, agentId: AgentId, sessionId: string): void {
+export function sessionStarted(
+  hostId: string | null,
+  agentId: AgentId,
+  sessionId: string,
+  expectedPreparedId?: string | null,
+): void {
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
   if (!current) return
+  if (expectedPreparedId !== undefined) {
+    const currentId = current.summary?.id ?? null
+    if (
+      currentId !== sessionId &&
+      (expectedPreparedId === null || currentId !== expectedPreparedId)
+    ) {
+      return
+    }
+  }
   prepareToken += 1
   setPrepared(null)
   if (current.summary && current.summary.id !== sessionId) {
