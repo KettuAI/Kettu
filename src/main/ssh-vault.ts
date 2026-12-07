@@ -2,19 +2,22 @@
 // secrets isolated in `SshSecretsStore` and emits safe snapshots to clients and agent-host.
 
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import {
+  isValidSshAgentProvider,
   isValidSshAlias,
   isValidSshHost,
   isValidSshPort,
   isValidSshUsername,
   MAX_MANAGED_SSH_SERVERS,
   MAX_SSH_CREDENTIALS,
+  normalizeSshAgentSocketPath,
   normalizeSshGroups,
   sshAliasErrorMessage,
   validateJumpChain,
   validateSshAlias,
   type ManagedSshServer,
+  type SshAgentProvider,
   type SshBatchImportOptions,
   type SshBulkUpdatePatch,
   type SshCredentialMeta,
@@ -27,7 +30,11 @@ import {
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import { listSshConfigHosts, type Resolve } from './ssh-config'
-import { deriveSshKeyFingerprint, type SshSecretsStore } from './ssh-secrets'
+import {
+  deriveSshKeyFingerprint,
+  parseSshPublicKeyFilter,
+  type SshSecretsStore,
+} from './ssh-secrets'
 
 const VERSION = 1
 const MAX_NOTE_CHARS = 240
@@ -46,6 +53,26 @@ export function sshVaultFile(dataPath: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Windows 命名管道正则，同时兼容反斜杠（\\.\pipe\...）与 OpenSSH 配置常见正斜杠（//./pipe/...）写法。 */
+const WINDOWS_AGENT_PIPE_RE = /^[/\\][/\\]\.[/\\]pipe[/\\][^/\\]+$/i
+
+/** 校验 SSH Agent 本地套接字或命名管道路径格式是否符合当前主机平台要求。 */
+export function isSshAgentSocketPath(
+  path: unknown,
+  platform: NodeJS.Platform = process.platform,
+): path is string {
+  if (
+    typeof path !== 'string' ||
+    path.length === 0 ||
+    path.length > 4096 ||
+    /[\0\r\n]/.test(path)
+  ) {
+    return false
+  }
+  if (platform === 'win32') return WINDOWS_AGENT_PIPE_RE.test(path)
+  return isAbsolute(path) || path.startsWith('~/')
 }
 
 function parseVaultFile(raw: unknown): VaultFile | null {
@@ -82,7 +109,12 @@ function isValidStoredCredential(raw: unknown): raw is SshCredentialMeta {
     typeof raw.name === 'string' &&
     (raw.authType === 'managed_key' ||
       raw.authType === 'managed_password' ||
-      raw.authType === 'key_file') &&
+      raw.authType === 'key_file' ||
+      (raw.authType === 'ssh_agent' &&
+        (raw.agentProvider === undefined || isValidSshAgentProvider(raw.agentProvider)) &&
+        (raw.agentSocketPath === undefined || isSshAgentSocketPath(raw.agentSocketPath)) &&
+        (raw.agentPublicKey === undefined ||
+          (typeof raw.agentPublicKey === 'string' && raw.agentPublicKey.length <= 16_384)))) &&
     typeof raw.updatedAt === 'number'
   )
 }
@@ -348,6 +380,9 @@ export class SshVault {
     let keyFingerprint = existing?.keyFingerprint
     let hasPassphrase = existing?.hasPassphrase
     let keyFilePath: string | undefined
+    let agentProvider: SshAgentProvider | undefined
+    let agentSocketPath: string | undefined
+    let agentPublicKey: string | undefined
 
     if (input.authType === 'managed_key') {
       const keyPem = input.privateKey?.trim()
@@ -360,21 +395,21 @@ export class SshVault {
           privateKey: keyPem,
           ...(input.passphrase ? { passphrase: input.passphrase } : {}),
         })
-      } else if (!existing || !this.secrets.has(id)) {
+      } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
         throw new Error('Private key PEM is required.')
       }
       keyFilePath = undefined
     } else if (input.authType === 'managed_password') {
       if (input.password) {
         await this.secrets.set(id, { password: input.password })
-      } else if (!existing || !this.secrets.has(id)) {
+      } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
         throw new Error('Password is required.')
       }
       keyAlgorithm = undefined
       keyFingerprint = undefined
       hasPassphrase = undefined
       keyFilePath = undefined
-    } else {
+    } else if (input.authType === 'key_file') {
       const path = input.keyFilePath?.trim()
       if (!path) throw new Error('Key file path is required.')
       keyFilePath = path
@@ -386,6 +421,47 @@ export class SshVault {
       } else {
         await this.secrets.delete(id)
       }
+    } else if (input.authType === 'ssh_agent') {
+      const provider: SshAgentProvider = input.agentProvider ?? '1password'
+      if (!isValidSshAgentProvider(provider)) {
+        throw new Error('Unsupported SSH agent provider.')
+      }
+      const normalizedSocket = input.agentSocketPath
+        ? normalizeSshAgentSocketPath(input.agentSocketPath)
+        : ''
+      if (provider === 'custom') {
+        if (!normalizedSocket || !isSshAgentSocketPath(normalizedSocket)) {
+          throw new Error(
+            'Enter an absolute SSH agent socket path, a path starting with ~/, or a Windows named pipe.',
+          )
+        }
+        agentSocketPath = normalizedSocket
+      } else if (provider === '1password' && normalizedSocket) {
+        if (!isSshAgentSocketPath(normalizedSocket)) {
+          throw new Error(
+            'Enter an absolute SSH agent socket path, a path starting with ~/, or a Windows named pipe.',
+          )
+        }
+        agentSocketPath = normalizedSocket
+      }
+
+      // 校验可选公钥过滤项（先完成所有校验再删除旧凭据密钥，避免校验失败导致原密钥丢失）。
+      const rawPublicKey = input.agentPublicKey?.trim()
+      if (rawPublicKey) {
+        const parsedFilter = parseSshPublicKeyFilter(rawPublicKey)
+        agentPublicKey = parsedFilter.normalized
+        keyAlgorithm = parsedFilter.algorithm
+        keyFingerprint = parsedFilter.fingerprint
+      } else {
+        keyAlgorithm = undefined
+        keyFingerprint = undefined
+      }
+      agentProvider = provider
+      hasPassphrase = undefined
+      keyFilePath = undefined
+      await this.secrets.delete(id)
+    } else {
+      throw new Error('Unsupported SSH credential type.')
     }
 
     const meta: SshCredentialMeta = {
@@ -396,6 +472,9 @@ export class SshVault {
       ...(keyFingerprint ? { keyFingerprint } : {}),
       ...(hasPassphrase !== undefined ? { hasPassphrase } : {}),
       ...(keyFilePath ? { keyFilePath } : {}),
+      ...(agentProvider ? { agentProvider } : {}),
+      ...(agentSocketPath ? { agentSocketPath } : {}),
+      ...(agentPublicKey ? { agentPublicKey } : {}),
       updatedAt: now,
     }
 

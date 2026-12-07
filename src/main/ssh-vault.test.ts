@@ -6,8 +6,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createLogger } from './log'
 import type { IdentityCipher } from './remote-identity'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
-import { SshSecretsStore, deriveSshKeyFingerprint, sshSecretsFile } from './ssh-secrets'
-import { SshVault, sshVaultFile } from './ssh-vault'
+import {
+  SshSecretsStore,
+  deriveSshKeyFingerprint,
+  parseSshPublicKeyFilter,
+  sshSecretsFile,
+} from './ssh-secrets'
+import { SshVault, isSshAgentSocketPath, sshVaultFile } from './ssh-vault'
+import { utils as sshUtils } from 'ssh2'
 
 function fakeCipher(): IdentityCipher {
   return {
@@ -118,6 +124,141 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     // Deleting bastion clears dangling jumpServerId on web.
     await vault.deleteServers([bastion.id])
     expect(vault.snapshot().servers.find((s) => s.id === web.id)?.jumpServerId).toBeUndefined()
+  })
+
+  it('validates SSH agent socket paths across platforms and parses public key filters safely', () => {
+    expect(
+      isSshAgentSocketPath(
+        '~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock',
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(isSshAgentSocketPath('/run/user/1000/ssh-agent.sock', 'linux')).toBe(true)
+    expect(isSshAgentSocketPath('relative.sock', 'linux')).toBe(false)
+    expect(isSshAgentSocketPath('/tmp/a\0b.sock', 'linux')).toBe(false)
+    expect(isSshAgentSocketPath(String.raw`\\.\pipe\openssh-ssh-agent`, 'win32')).toBe(true)
+    expect(isSshAgentSocketPath('//./pipe/openssh-ssh-agent', 'win32')).toBe(true)
+    expect(isSshAgentSocketPath('/tmp/agent.sock', 'win32')).toBe(false)
+
+    // 支持 OpenSSH 公钥与 SHA256 指纹，并拒绝误贴私钥 PEM。
+    const pair = sshUtils.generateKeyPairSync('ed25519')
+    const parsedFromPub = parseSshPublicKeyFilter(pair.public)
+    expect(parsedFromPub.algorithm).toBe('ssh-ed25519')
+    expect(parsedFromPub.fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]{43}$/)
+
+    const parsedFromFp = parseSshPublicKeyFilter(`sha256:${parsedFromPub.fingerprint.slice(7)}=`)
+    expect(parsedFromFp).toEqual({
+      normalized: parsedFromPub.fingerprint,
+      fingerprint: parsedFromPub.fingerprint,
+    })
+
+    expect(() => parseSshPublicKeyFilter(pair.private)).toThrow(/not a private key/i)
+    expect(() => parseSshPublicKeyFilter('SHA256:short')).toThrow(/Invalid SHA256/i)
+    expect(() => parseSshPublicKeyFilter('not-a-valid-key')).toThrow(/Invalid SSH public key/i)
+  })
+
+  it('persists SSH agent credentials with presets, quoted paths, optional public key pinning, and secret cleanup', async () => {
+    const secrets = await SshSecretsStore.load({
+      file: sshSecretsFile(dir),
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-test'),
+    })
+    const options = {
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-test'),
+    }
+    const vault = await SshVault.load(options)
+    const { id } = await vault.upsertCredential({
+      name: 'deploy',
+      authType: 'managed_password',
+      password: 'test-password',
+    })
+
+    // 自定义路径非法或误贴私钥时，校验失败且不清理原有密文。
+    await expect(
+      vault.upsertCredential({
+        id,
+        name: 'deploy',
+        authType: 'ssh_agent',
+        agentProvider: 'custom',
+        agentSocketPath: 'relative.sock',
+      }),
+    ).rejects.toThrow(/SSH agent socket path/i)
+    expect(secrets.has(id)).toBe(true)
+
+    const pair = sshUtils.generateKeyPairSync('ed25519')
+    await expect(
+      vault.upsertCredential({
+        id,
+        name: 'deploy',
+        authType: 'ssh_agent',
+        agentProvider: '1password',
+        agentPublicKey: pair.private,
+      }),
+    ).rejects.toThrow(/not a private key/i)
+    expect(secrets.has(id)).toBe(true)
+
+    // 切换到自定义 SSH Agent 并带双引号路径和限定公钥：自动剥离引号并删除旧密码密文。
+    const rawQuotedPath =
+      process.platform === 'win32'
+        ? `"//./pipe/kettu-test"`
+        : `"~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"`
+    const expectedPath =
+      process.platform === 'win32'
+        ? '//./pipe/kettu-test'
+        : '~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'
+    const customAgent = await vault.upsertCredential({
+      id,
+      name: 'deploy',
+      authType: 'ssh_agent',
+      agentProvider: 'custom',
+      agentSocketPath: rawQuotedPath,
+      agentPublicKey: pair.public,
+    })
+    expect(secrets.has(id)).toBe(false)
+    expect(customAgent.agentProvider).toBe('custom')
+    expect(customAgent.agentSocketPath).toBe(expectedPath)
+    expect(customAgent.keyAlgorithm).toBe('ssh-ed25519')
+    expect(customAgent.keyFingerprint).toMatch(/^SHA256:/)
+    expect(customAgent.hasPassphrase).toBeUndefined()
+    expect((await SshVault.load(options)).snapshot().credentials).toEqual([customAgent])
+
+    // 切回 1Password 默认模式并清空限定公钥与路径。
+    const opAgent = await vault.upsertCredential({
+      id,
+      name: '1Password',
+      authType: 'ssh_agent',
+      agentProvider: '1password',
+      agentSocketPath: '',
+      agentPublicKey: '',
+    })
+    expect(opAgent.agentProvider).toBe('1password')
+    expect(opAgent.agentSocketPath).toBeUndefined()
+    expect(opAgent.agentPublicKey).toBeUndefined()
+    expect(opAgent.keyFingerprint).toBeUndefined()
+
+    // 切换到系统代理时忽略显式路径。
+    const sysAgent = await vault.upsertCredential({
+      id,
+      name: 'System Agent',
+      authType: 'ssh_agent',
+      agentProvider: 'system',
+      agentSocketPath: '/tmp/ignored.sock',
+    })
+    expect(sysAgent.agentProvider).toBe('system')
+    expect(sysAgent.agentSocketPath).toBeUndefined()
+
+    // 从 ssh_agent 切回 managed_key 时若未提供私钥，必须拒绝保存。
+    await expect(
+      vault.upsertCredential({
+        id,
+        name: 'System Agent',
+        authType: 'managed_key',
+      }),
+    ).rejects.toThrow(/Private key PEM is required/i)
   })
 
   it('persists Unicode SSH usernames across upsert, ssh-config discovery and batch import while rejecting unsafe ones', async () => {

@@ -1,6 +1,5 @@
-// Shared SSH Credentials sub-page inside Settings › SSH Servers.
-// Supports managed private keys (PEM paste or file import), managed passwords, and local key file
-// references with clear isolation indicators. Secret values are write-only and never returned.
+// 共享 SSH 凭据子页面（Settings › SSH Servers）。
+// 支持托管私钥（PEM 粘贴或文件导入）、托管密码、本地密钥文件以及 SSH Agent（含 1Password 预设与可选公钥过滤）。
 
 import { useState, type ChangeEvent } from 'react'
 import {
@@ -17,7 +16,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { SshAuthType, SshCredentialMeta, SshCredentialUpsertInput } from '@shared/ssh-vault'
+import type {
+  SshAgentProvider,
+  SshAuthType,
+  SshCredentialMeta,
+  SshCredentialUpsertInput,
+} from '@shared/ssh-vault'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -33,6 +37,15 @@ import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { settingsBack } from '@renderer/stores/view'
+
+const AUTH_TYPES: readonly SshAuthType[] = [
+  'managed_key',
+  'managed_password',
+  'key_file',
+  'ssh_agent',
+]
+
+const AGENT_PROVIDERS: readonly SshAgentProvider[] = ['1password', 'system', 'custom']
 
 export function SshCredentialsPage() {
   const { t } = useTranslation('settings')
@@ -50,6 +63,9 @@ export function SshCredentialsPage() {
   const [passphrase, setPassphrase] = useState('')
   const [password, setPassword] = useState('')
   const [keyFilePath, setKeyFilePath] = useState('')
+  const [agentProvider, setAgentProvider] = useState<SshAgentProvider>('1password')
+  const [agentSocketPath, setAgentSocketPath] = useState('')
+  const [agentPublicKey, setAgentPublicKey] = useState('')
   const [saving, setSaving] = useState(false)
 
   const openNew = (): void => {
@@ -60,6 +76,9 @@ export function SshCredentialsPage() {
     setPassphrase('')
     setPassword('')
     setKeyFilePath('')
+    setAgentProvider('1password')
+    setAgentSocketPath('')
+    setAgentPublicKey('')
     setDialogOpen(true)
   }
 
@@ -71,6 +90,9 @@ export function SshCredentialsPage() {
     setPassphrase('')
     setPassword('')
     setKeyFilePath(cred.keyFilePath ?? '')
+    setAgentProvider(cred.agentProvider ?? '1password')
+    setAgentSocketPath(cred.agentSocketPath ?? '')
+    setAgentPublicKey(cred.agentPublicKey ?? '')
     setDialogOpen(true)
   }
 
@@ -106,10 +128,16 @@ export function SshCredentialsPage() {
             }
           : authType === 'managed_password'
             ? { ...(password ? { password } : {}) }
-            : {
-                keyFilePath: keyFilePath.trim(),
-                ...(passphrase ? { passphrase } : {}),
-              }),
+            : authType === 'key_file'
+              ? {
+                  keyFilePath: keyFilePath.trim(),
+                  ...(passphrase ? { passphrase } : {}),
+                }
+              : {
+                  agentProvider,
+                  agentSocketPath: agentProvider === 'system' ? '' : agentSocketPath.trim(),
+                  agentPublicKey: agentPublicKey.trim(),
+                }),
       }
       await scope.api.sshVault.upsertCredential(input)
       toast(
@@ -138,10 +166,12 @@ export function SshCredentialsPage() {
     !saving &&
     name.trim().length > 0 &&
     (authType === 'managed_key'
-      ? Boolean(editing || privateKey.trim())
+      ? Boolean(editing?.authType === authType || privateKey.trim())
       : authType === 'managed_password'
-        ? Boolean(editing || password)
-        : keyFilePath.trim().length > 0)
+        ? Boolean(editing?.authType === authType || password)
+        : authType === 'key_file'
+          ? keyFilePath.trim().length > 0
+          : agentProvider !== 'custom' || agentSocketPath.trim().length > 0)
 
   return (
     <div className="flex flex-col gap-5">
@@ -202,12 +232,36 @@ export function SshCredentialsPage() {
           {credentials.map((cred) => {
             const boundCount = servers.filter((s) => s.credentialId === cred.id).length
             const isIsolated = cred.authType !== 'key_file'
+            const effectiveAgentProvider: SshAgentProvider = cred.agentProvider ?? '1password'
+            const storageLabel =
+              cred.authType === 'ssh_agent'
+                ? effectiveAgentProvider === '1password'
+                  ? t('sshServers.credentials.badgeAgent1Password')
+                  : effectiveAgentProvider === 'system'
+                    ? t('sshServers.credentials.badgeAgentSystem')
+                    : t('sshServers.credentials.badgeAgentCustom')
+                : !isIsolated
+                  ? t('sshServers.credentials.badgeLocalFile')
+                  : plainTextSecrets
+                    ? t('sshServers.credentials.badgeFile0600')
+                    : t('sshServers.credentials.badgeKeychain')
+            const agentEndpointText =
+              effectiveAgentProvider === 'system'
+                ? 'SSH_AUTH_SOCK'
+                : effectiveAgentProvider === 'custom'
+                  ? (cred.agentSocketPath ?? '')
+                  : (cred.agentSocketPath ?? t('sshServers.credentials.agentDefaultEndpoint'))
+            const agentPinText = cred.keyFingerprint
+              ? `${cred.keyAlgorithm ? `${cred.keyAlgorithm} ` : ''}${cred.keyFingerprint}`
+              : ''
             const detailText =
               cred.authType === 'managed_key'
                 ? `${cred.keyAlgorithm ?? 'key'} · ${cred.keyFingerprint ?? ''}`
                 : cred.authType === 'managed_password'
                   ? t('sshServers.credentials.passwordMasked')
-                  : (cred.keyFilePath ?? '')
+                  : cred.authType === 'key_file'
+                    ? (cred.keyFilePath ?? '')
+                    : [agentEndpointText, agentPinText].filter(Boolean).join(' · ')
             return (
               <div key={cred.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
                 <div className="flex min-w-0 flex-[1_1_15rem] items-start gap-3">
@@ -240,29 +294,31 @@ export function SshCredentialsPage() {
                           strokeWidth={1.9}
                           className="shrink-0"
                         />
-                        {isIsolated
-                          ? plainTextSecrets
-                            ? t('sshServers.credentials.badgeFile0600')
-                            : t('sshServers.credentials.badgeKeychain')
-                          : t('sshServers.credentials.badgeLocalFile')}
+                        {storageLabel}
                       </span>
                       <span className="shrink-0 text-[12px] text-tertiary">
                         {t('sshServers.credentials.usedBy', { count: boundCount })}
                       </span>
                     </div>
-                    <p
-                      title={detailText || undefined}
-                      className="mt-0.5 truncate font-mono text-[11px] text-secondary"
-                    >
-                      {detailText}
-                    </p>
+                    {detailText && (
+                      <p
+                        title={detailText}
+                        className="mt-0.5 truncate font-mono text-[11px] text-secondary"
+                      >
+                        {detailText}
+                      </p>
+                    )}
                   </div>
                 </div>
 
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
                   <Button type="button" variant="outline" size="xs" onClick={() => openEdit(cred)}>
                     <HugeiconsIcon icon={Edit02Icon} size={13} strokeWidth={1.8} />
-                    <span>{t('sshServers.credentials.rotate')}</span>
+                    <span>
+                      {cred.authType === 'ssh_agent'
+                        ? t('sshServers.actions.edit')
+                        : t('sshServers.credentials.rotate')}
+                    </span>
                   </Button>
                   <Button
                     type="button"
@@ -300,19 +356,26 @@ export function SshCredentialsPage() {
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="prod-deploy-ed25519"
+                placeholder={
+                  authType === 'ssh_agent'
+                    ? agentProvider === '1password'
+                      ? '1Password SSH'
+                      : 'local-ssh-agent'
+                    : 'prod-deploy-ed25519'
+                }
                 className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
               />
             </label>
 
-            <div className="inline-grid grid-cols-3 rounded-xl bg-subtle p-1 text-hint font-medium">
-              {(['managed_key', 'managed_password', 'key_file'] as const).map((kind) => (
+            <div className="inline-grid grid-cols-2 rounded-xl bg-subtle p-1 text-hint font-medium sm:grid-cols-4">
+              {AUTH_TYPES.map((kind) => (
                 <button
                   key={kind}
                   type="button"
+                  aria-pressed={authType === kind}
                   onClick={() => setAuthType(kind)}
                   className={cn(
-                    'rounded-lg px-2 py-1.5 transition-colors',
+                    'whitespace-nowrap rounded-lg px-2 py-1.5 transition-colors',
                     authType === kind
                       ? 'bg-surface text-foreground shadow-sm'
                       : 'text-secondary hover:text-foreground',
@@ -341,7 +404,7 @@ export function SshCredentialsPage() {
                     value={privateKey}
                     onChange={(e) => setPrivateKey(e.target.value)}
                     placeholder={
-                      editing
+                      editing?.authType === authType
                         ? t('sshServers.credentials.keepExistingPlaceholder')
                         : '-----BEGIN OPENSSH PRIVATE KEY-----\n...'
                     }
@@ -372,7 +435,11 @@ export function SshCredentialsPage() {
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={editing ? t('sshServers.credentials.keepExistingPlaceholder') : ''}
+                  placeholder={
+                    editing?.authType === authType
+                      ? t('sshServers.credentials.keepExistingPlaceholder')
+                      : ''
+                  }
                   className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
                 />
               </label>
@@ -412,6 +479,77 @@ export function SshCredentialsPage() {
                     placeholder={t('sshServers.credentials.optional')}
                     className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
                   />
+                </label>
+              </>
+            )}
+
+            {authType === 'ssh_agent' && (
+              <>
+                <div className="flex flex-col gap-1 text-hint">
+                  <span className="font-medium text-secondary">
+                    {t('sshServers.credentials.agentProviderLabel')}
+                  </span>
+                  <div className="inline-grid grid-cols-3 rounded-xl bg-subtle p-1 text-hint font-medium">
+                    {AGENT_PROVIDERS.map((provider) => (
+                      <button
+                        key={provider}
+                        type="button"
+                        aria-pressed={agentProvider === provider}
+                        onClick={() => setAgentProvider(provider)}
+                        className={cn(
+                          'whitespace-nowrap rounded-lg px-2 py-1.5 transition-colors',
+                          agentProvider === provider
+                            ? 'bg-surface text-foreground shadow-sm'
+                            : 'text-secondary hover:text-foreground',
+                        )}
+                      >
+                        {t(`sshServers.credentials.agentProviders.${provider}`)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {agentProvider !== 'custom' && (
+                  <div className="rounded-xl border border-border-subtle bg-subtle p-2.5 text-[12px] text-secondary">
+                    {agentProvider === '1password'
+                      ? t('sshServers.credentials.agentHint1Password')
+                      : t('sshServers.credentials.agentHintSystem')}
+                  </div>
+                )}
+
+                {(agentProvider === 'custom' ||
+                  (agentProvider === '1password' && agentSocketPath.trim().length > 0)) && (
+                  <label className="flex flex-col gap-1 text-hint">
+                    <span className="font-medium text-secondary">
+                      {t('sshServers.credentials.agentSocketPathLabel')}
+                    </span>
+                    <input
+                      type="text"
+                      value={agentSocketPath}
+                      onChange={(e) => setAgentSocketPath(e.target.value)}
+                      placeholder={t('sshServers.credentials.agentSocketPathPlaceholder')}
+                      className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
+                    />
+                    <span className="text-[12px] text-secondary">
+                      {t('sshServers.credentials.agentHintCustom')}
+                    </span>
+                  </label>
+                )}
+
+                <label className="flex flex-col gap-1 text-hint">
+                  <span className="font-medium text-secondary">
+                    {t('sshServers.credentials.agentPublicKeyLabel')}
+                  </span>
+                  <input
+                    type="text"
+                    value={agentPublicKey}
+                    onChange={(e) => setAgentPublicKey(e.target.value)}
+                    placeholder={t('sshServers.credentials.agentPublicKeyPlaceholder')}
+                    className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
+                  />
+                  <span className="text-[12px] text-secondary">
+                    {t('sshServers.credentials.agentPublicKeyHint')}
+                  </span>
                 </label>
               </>
             )}

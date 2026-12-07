@@ -174,7 +174,7 @@ import {
 import { buildGenUiStandaloneArtifactHtml } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
-import { probeManagedSshServer } from './ssh/client-pool'
+import { probeManagedSshServers } from './ssh/client-pool'
 import { SshTools } from './ssh/tools'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
@@ -8535,12 +8535,7 @@ export class AgentHost {
         const targets = serverIds
           .map((id) => snap.servers.find((s) => s.id === id))
           .filter((s): s is NonNullable<typeof s> => Boolean(s))
-        const results = await Promise.all(
-          targets.map((server) =>
-            probeManagedSshServer(server, snap.servers, snap.credentials, this.sshSecrets),
-          ),
-        )
-        return results
+        return probeManagedSshServers(targets, snap.servers, snap.credentials, this.sshSecrets)
       },
       'memory.overview': () => memoryCall(() => memory.overview()),
       'memory.list': ({ scope }) => memoryCall(() => memory.list(scope)),
