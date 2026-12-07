@@ -35,8 +35,8 @@ import './bot-cards.css'
 const dayStart = (now: number): number => new Date(now).setHours(0, 0, 0, 0)
 
 /**
- * A message another session's agent sent: a quoted card on the agent's side of the thread, so the
- * user's own bubble at the right stays the only one. Its title opens the sender.
+ * A message another session's agent sent: a right-aligned quoted card on the input side of the
+ * thread, distinguished from the user's own bubble by its sender header. Its title opens the sender.
  */
 export function FromSessionCard({ from, children }: { from: FromSession; children: ReactNode }) {
   useTranslation('session')
@@ -109,7 +109,7 @@ export function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNo
 
 /**
  * A message Kettu itself wrote to the agent, such as a workflow step's prompt or reminder: the same
- * quoted card on the agent's side, headed by Kettu's own mark, since the user never wrote it.
+ * right-aligned quoted card on the input side, headed by Kettu's own mark.
  */
 export function KettuCard({ children }: { children: ReactNode }) {
   const { t } = useTranslation('session')
