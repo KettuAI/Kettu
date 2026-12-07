@@ -25,7 +25,8 @@ import {
   RenewalRefused,
   renew,
   timedFetch,
-  type Login,
+  type BrowserLogin,
+  type DeviceLogin,
   type SignIn,
 } from './oauth'
 
@@ -51,6 +52,19 @@ export interface ConnectionsDeps {
   now?: () => number
   /** Waits between device flow polls. */
   sleep?: (ms: number) => Promise<void>
+  /** 可选：在宿主机本地浏览器打开 http(s) 授权页，成功返回 true，无头环境或失败返回 false。 */
+  openBrowser?: (url: string) => Promise<boolean>
+}
+
+/** 进行中的登录会话记录，仅允许浏览器 OAuth 会话响应宿主机重开请求。 */
+type ActiveLogin =
+  | { serverId: string; kind: 'browser'; url: string; login: BrowserLogin }
+  | { serverId: string; kind: 'device'; login: DeviceLogin }
+
+/** 仅允许通过系统默认浏览器打开 http/https 协议的授权链接。 */
+function isHttpUrl(url: string): boolean {
+  const parsed = URL.parse(url)
+  return parsed !== null && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
 }
 
 /** A server that signs in with OAuth. */
@@ -73,7 +87,7 @@ export class MarketConnectionsService {
   /** Sign-ins cleared here that main may not have dropped yet, by when. */
   private readonly cleared = new Map<string, number>()
   private readonly errors = new Map<string, string>()
-  private readonly logins = new Map<string, { serverId: string; login: Login }>()
+  private readonly logins = new Map<string, ActiveLogin>()
   private readonly renewing = new Map<string, Promise<string | null>>()
   /** When a renewal that failed on the way may be tried again, by server id. */
   private readonly retryAt = new Map<string, number>()
@@ -145,7 +159,7 @@ export class MarketConnectionsService {
   }
 
   /** Starts signing in to a server of the settings; a sign-in already on its way for it ends. */
-  async connect(serverId: string): Promise<ConnectStart> {
+  async connect(serverId: string, options?: { openOnHost?: boolean }): Promise<ConnectStart> {
     const server = oauthServer(this.deps.servers().find((item) => item.id === serverId))
     if (!server) throw new HostError('not_found', t('marketConnect.noServer'))
     for (const [loginId, held] of this.logins) {
@@ -162,7 +176,7 @@ export class MarketConnectionsService {
           now: this.now,
           ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
         })
-        this.follow(serverId, loginId, login)
+        this.follow(loginId, { serverId, kind: 'device', login })
         const { userCode, verificationUri, expiresAt } = login
         return { loginId, kind: 'device', userCode, verificationUri, expiresAt }
       }
@@ -174,13 +188,41 @@ export class MarketConnectionsService {
         return { loginId, kind: 'open' }
       }
       const login = await browserLogin({ url, probe: asked, fetch: fetcher, now: this.now })
-      this.follow(serverId, loginId, login)
+      this.follow(loginId, { serverId, kind: 'browser', url: login.url, login })
+      if (options?.openOnHost === true) {
+        const openedOnHost = await this.tryOpenBrowser(login.url)
+        return { loginId, kind: 'browser', url: login.url, openedOnHost }
+      }
       return { loginId, kind: 'browser', url: login.url }
     } catch (error) {
       const message = (error as Error).message
       this.errors.set(serverId, message)
       this.deps.changed(serverId, this.connection(server))
       throw new HostError('unavailable', message)
+    }
+  }
+
+  /**
+   * 仅按当前活跃的浏览器 OAuth `loginId` 在宿主机本地浏览器重新打开授权页；
+   * 绝不接受客户端传入任意 URL，对未知、已结束或非浏览器登录返回 `not_found`。
+   */
+  async openConnect(loginId: string): Promise<{ opened: boolean }> {
+    const held = this.logins.get(loginId)
+    if (!held || held.kind !== 'browser') {
+      throw new HostError('not_found', t('marketConnect.noLogin'))
+    }
+    const opened = await this.tryOpenBrowser(held.url)
+    return { opened }
+  }
+
+  /** 校验 http/https 后尝试通过宿主机回调打开浏览器，失败时记日志并返回 false 而不中断登录。 */
+  private async tryOpenBrowser(url: string): Promise<boolean> {
+    if (!this.deps.openBrowser || !isHttpUrl(url)) return false
+    try {
+      return (await this.deps.openBrowser(url)) === true
+    } catch (error) {
+      this.deps.log('warn', `Could not open sign-in URL in host browser: ${failure(error)}`)
+      return false
     }
   }
 
@@ -272,8 +314,9 @@ export class MarketConnectionsService {
     }
   }
 
-  private follow(serverId: string, loginId: string, login: Login): void {
-    this.logins.set(loginId, { serverId, login })
+  private follow(loginId: string, entry: ActiveLogin): void {
+    const { serverId, login } = entry
+    this.logins.set(loginId, entry)
     login.done.then(
       (sign) => {
         if (!this.logins.delete(loginId)) return

@@ -878,6 +878,7 @@ async function start(): Promise<void> {
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
+    openBrowser: (url) => shell.openExternal(url),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(

@@ -250,6 +250,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.revealPathResult(message.callId, message.ok))
         }
         break
+      case 'open-browser-result':
+        if (Number.isSafeInteger(message.callId) && typeof message.ok === 'boolean') {
+          withCreatedHost((h) => h.openBrowserResult(message.callId, message.ok))
+        }
+        break
       case 'decision-render-result':
         if (
           Number.isSafeInteger(message.callId) &&

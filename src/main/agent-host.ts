@@ -119,6 +119,26 @@ async function revealLocalPath(target: unknown, isDirectory: unknown): Promise<b
   }
 }
 
+/** 在系统默认浏览器中安全打开受信任的 http/https 链接；协议非法或失败时返回 false。 */
+async function openExternalHttpUrl(
+  target: unknown,
+  openBrowser: (url: string) => Promise<void> = (url) => shell.openExternal(url),
+): Promise<boolean> {
+  if (typeof target !== 'string' || target.length === 0 || target.length > 16_384) {
+    return false
+  }
+  const parsed = URL.parse(target)
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+    return false
+  }
+  try {
+    await openBrowser(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface AgentHostDeps {
   settings(): HostSettings
   /** The only events a page's port takes, as the menu bar panel's; undefined for every event. */
@@ -147,6 +167,8 @@ export interface AgentHostDeps {
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
   /** Resolves the OS system proxy PAC string for an http(s) URL via Electron's proxy stack. */
   resolveSystemProxy?: (url: string) => Promise<string | null>
+  /** 在宿主机系统默认浏览器中打开经 http/https 校验的 OAuth 登录页（默认 `shell.openExternal`）。 */
+  openBrowser?: (url: string) => Promise<void>
   /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
   renderDecisionPreview?: (
     target:
@@ -1085,6 +1107,14 @@ export class AgentHost {
         if (!Number.isSafeInteger(callId)) break
         void revealLocalPath(targetPath, isDirectory).then((ok) =>
           this.host.post({ type: 'reveal-path-result', callId, ok }),
+        )
+        break
+      }
+      case 'host:open-browser': {
+        const { callId, url } = message
+        if (!Number.isSafeInteger(callId)) break
+        void openExternalHttpUrl(url, this.deps.openBrowser).then((ok) =>
+          this.host.post({ type: 'open-browser-result', callId, ok }),
         )
         break
       }

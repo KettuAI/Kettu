@@ -83,6 +83,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.checkMcp': HOST_MS,
   'market.mcpChecks': HOST_MS,
   'market.connect': NONE,
+  'market.openConnect': HOST_MS,
   'market.detectSignIn': AGENT_MS,
   'market.cancelConnect': HOST_MS,
   'market.disconnect': AGENT_MS,

@@ -180,6 +180,8 @@ export interface HostsOptions {
   onSshAudit?(record: SshAuditRecord): void
   /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
   marketOAuth?(serverId: unknown, state: unknown): void
+  /** 可选：宿主外部浏览器打开回调；无头 daemon 默认不提供并返回 false。 */
+  openBrowser?(url: string): Promise<boolean>
   /** The Kettu account the Marketplace tools publish with, which follows the agent host's init. */
   marketAccount(): MarketAccount | null
   /** Makes a Marketplace API call of the agent host's with the account's access token. */
@@ -1889,6 +1891,22 @@ export class Hosts {
             callId: message.callId,
             ok: false,
           })
+        }
+        break
+      case 'host:open-browser':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId, url } = message
+          const run = this.options.openBrowser
+          // 无头 daemon 环境没有图形浏览器，默认安全返回 false，由客户端回退到复制链接。
+          void (
+            run && typeof url === 'string' ? run(url).catch(() => false) : Promise.resolve(false)
+          ).then((ok) =>
+            this.agent.post({
+              type: 'open-browser-result',
+              callId,
+              ok: ok === true,
+            }),
+          )
         }
         break
       case 'host:decision-render':
