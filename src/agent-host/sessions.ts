@@ -16731,10 +16731,37 @@ export class SessionManager {
 
   /** The session's turns as the history tool reads them, numbered over the whole thread. */
   async historyTurns(sessionId: string): Promise<RenderedTurn[]> {
+    const name = (id: AgentId): string => this.deps.agents.name(id)
+    if (!this.live.has(sessionId)) {
+      const record = this.recordOf(sessionId)
+      const entries = await this.storedHistory(record)
+      if (entries) return threadTurns(entries, this.firstAgentOf(record), name)
+    }
     const live = await this.revive(sessionId)
-    return threadTurns(threadEntries(live.thread), this.firstAgentOf(live.record), (id) =>
-      this.deps.agents.name(id),
-    )
+    return threadTurns(threadEntries(live.thread), this.firstAgentOf(live.record), name)
+  }
+
+  /**
+   * A stopped session's entries as a revive would show them, read without reviving it, so reading
+   * a long session's history never keeps its whole thread in memory. Null when only a revive can
+   * tell: nothing is stored, or a program outside Kettu wrote to the session since.
+   */
+  private async storedHistory(record: SessionRecord): Promise<ThreadEntry[] | null> {
+    const stored = await this.readThread(record)
+    if (
+      !stored ||
+      isEmptyStoredThread(record, stored.entries.length, 0, null, stored.setAside.length) ||
+      (await this.writtenOutside(record))
+    ) {
+      return null
+    }
+    let entries = stored.entries.map((item) => item.entry)
+    const rewound = record.rewound
+    const cutAt = rewound ? entries.findIndex((entry) => entry.id === rewound.entryId) : -1
+    if (cutAt >= 0) entries = entries.slice(0, cutAt)
+    entries = splitLinks(entries) ?? entries
+    const now = this.now()
+    return entries.map((entry) => settled(entry, now))
   }
 
   /**
