@@ -176,6 +176,43 @@ describe('threads store performance and digests', () => {
     expect(snapCalls).toHaveLength(1)
   })
 
+  it('applies batches of replicas no pane shows on a timer, without asking for a frame', async () => {
+    // Only timers: the stubbed requestAnimationFrame above must stay in place.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      hostMock.mockImplementation((method: string, params: { sessionId: string }) => {
+        if (method === 'sessions.watch') return Promise.resolve()
+        if (method === 'sessions.open') return Promise.resolve(snapshot(params.sessionId, [], 1))
+        return Promise.resolve()
+      })
+      const { focusSession, keepWatched, receiveBatch, useThreadsStore } = await import('./threads')
+      await focusSession('s1')
+      await focusSession('s2')
+      keepWatched(['s2'])
+      rafQueue.length = 0
+
+      receiveBatch({
+        sessionId: 's1',
+        seq: 2,
+        patches: [{ op: 'session.update', changes: { title: 'background' } }],
+      })
+      expect(rafQueue).toHaveLength(0)
+      vi.advanceTimersByTime(16)
+      expect(useThreadsStore.getState().replicas.s1?.state?.session.title).toBe('background')
+
+      receiveBatch({
+        sessionId: 's2',
+        seq: 2,
+        patches: [{ op: 'session.update', changes: { title: 'shown' } }],
+      })
+      expect(rafQueue).toHaveLength(1)
+      for (const cb of rafQueue.splice(0)) cb(performance.now())
+      expect(useThreadsStore.getState().replicas.s2?.state?.session.title).toBe('shown')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps at most 1 recent unwatched session in the web client', async () => {
     vi.stubGlobal('window', { kettu: { client: 'web' } })
     hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
