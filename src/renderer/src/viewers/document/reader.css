@@ -254,12 +254,12 @@
   margin: 0;
   border-collapse: collapse;
   font-size: 0.906em;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 .kd-prose th {
   padding: 0 20px 9px 0;
   border-bottom: 1px solid var(--border-strong);
-  font: 600 12.5px/1.4 var(--font-sans);
+  font: 600 12.5px/1.45 var(--font-sans);
   text-align: left;
   vertical-align: bottom;
   color: var(--text-secondary);
@@ -269,6 +269,25 @@
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: top;
 }
+.kd-prose th,
+.kd-prose td {
+  position: relative;
+  overflow-wrap: break-word;
+}
+/* 4 列及以上宽表在屏幕预览下为各列保留可读最小宽度，含行内代码的列再适当放宽并允许超长代码折行，避免把中文列压成窄竖条或将常规代码片段劈断。 */
+html:not([data-print]) .kd-prose .tableWrapper:has(col:nth-child(4)) :is(th, td) {
+  min-width: 7em;
+}
+html:not([data-print]) .kd-prose .tableWrapper:has(col:nth-child(4)) :is(th, td):has(code) {
+  min-width: 12.5em;
+}
+.kd-prose :is(th, td) code {
+  display: inline-block;
+  max-width: 100%;
+  line-height: 1.4;
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
 .kd-prose th:last-child,
 .kd-prose td:last-child {
   padding-right: 0;
@@ -276,10 +295,6 @@
 .kd-prose th > p,
 .kd-prose td > p {
   margin: 0;
-}
-.kd-prose td,
-.kd-prose th {
-  position: relative;
 }
 .kd-prose .selectedCell::after {
   content: '';
