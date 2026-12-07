@@ -475,6 +475,8 @@ export interface RateLimitWindow {
 export interface RateLimitSnapshot {
   limitId: string | null
   limitName: string | null
+  /** ChatGPT 后端实时返回的订阅套餐标识，可能缺失或为 null。 */
+  planType?: PlanType | null
   primary: RateLimitWindow | null
   secondary: RateLimitWindow | null
 }

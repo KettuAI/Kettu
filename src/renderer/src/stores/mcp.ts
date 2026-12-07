@@ -10,6 +10,7 @@ export interface McpStore {
   reading: boolean
   load(): Promise<void>
   retry(): Promise<void>
+  rotateExternalToken(): Promise<void>
 }
 
 export type McpStoreHook = UseBoundStore<StoreApi<McpStore>>
@@ -19,7 +20,7 @@ export function createMcpStore(request: HostRequest): McpStoreHook {
   let latest = 0
   const read = async (
     set: (state: Partial<McpStore>) => void,
-    method: 'mcp.status' | 'mcp.retry',
+    method: 'mcp.status' | 'mcp.retry' | 'mcp.rotateExternalToken',
   ): Promise<void> => {
     const id = ++latest
     set({ reading: true, error: null })
@@ -36,6 +37,7 @@ export function createMcpStore(request: HostRequest): McpStoreHook {
     reading: false,
     load: () => read(set, 'mcp.status'),
     retry: () => read(set, 'mcp.retry'),
+    rotateExternalToken: () => read(set, 'mcp.rotateExternalToken'),
   }))
 }
 

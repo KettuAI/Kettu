@@ -103,16 +103,28 @@ export function inferSkillCategory(
   ) {
     return 'frontend'
   }
-  if (/\b(cloudflare|workers?|wrangler|r2|d1|kv|durable-objects|vercel|deploy|docker|kubernetes|aws|gcp|azure|cloud|terraform)\b/.test(text)) {
+  if (
+    /\b(cloudflare|workers?|wrangler|r2|d1|kv|durable-objects|vercel|deploy|docker|kubernetes|aws|gcp|azure|cloud|terraform)\b/.test(
+      text,
+    )
+  ) {
     return 'cloud'
   }
-  if (/\b(supabase|prisma|postgres|postgresql|mysql|sqlite|sql|database|schema|migration|graphql|backend|api|server|mcp-builder)\b/.test(text)) {
+  if (
+    /\b(supabase|prisma|postgres|postgresql|mysql|sqlite|sql|database|schema|migration|graphql|backend|api|server|mcp-builder)\b/.test(
+      text,
+    )
+  ) {
     return 'backend'
   }
   if (/\b(research|scrape|crawl|search|literature|paper|analysis|benchmark)\b/.test(text)) {
     return 'research'
   }
-  if (/\b(automation|workflow|cron|schedule|playwright|webapp-testing|browser|ci-cd|github-actions)\b/.test(text)) {
+  if (
+    /\b(automation|workflow|cron|schedule|playwright|webapp-testing|browser|ci-cd|github-actions)\b/.test(
+      text,
+    )
+  ) {
     return 'automation'
   }
   return fallback

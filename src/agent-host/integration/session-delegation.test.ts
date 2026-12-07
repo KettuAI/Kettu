@@ -155,7 +155,7 @@ describe('manual agent delegation over host RPC', () => {
   })
 
   it('resets paused report counters when the user manually delegates a new task', async () => {
-    const host = await startTestHost({ startedSessions: { working: 3, daily: 10, reports: 1 } })
+    const host = await startTestHost({ startedSessions: { working: 3, reports: 1 } })
     hosts.push(host)
     const window = host.connect()
 
@@ -414,7 +414,7 @@ describe('manual delegation #2727 permission inheritance and safety boundaries',
       settings: () =>
         ({
           startModes: { 'claude-code': 'default', codex: 'read-only' },
-          startedSessions: { working: 3, daily: 10, reports: 10 },
+          startedSessions: { working: 3, reports: 10 },
         }) as never,
       timings: { flushMs: 0, checkpointMs: 10 },
     })

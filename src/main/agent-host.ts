@@ -69,6 +69,7 @@ import { isUpdateResumeSession, type UpdateResumeSession } from '@shared/update-
 import agentHostPath from '../agent-host/index?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
 import clineHostPath from '../agent-host/cline/cline-host?modulePath'
+import { gatewayHelperFile } from '@shared/gateway'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import sessionRouterPath from '../agent-host/session-router/router?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
@@ -146,6 +147,12 @@ export interface AgentHostDeps {
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
   /** Resolves the OS system proxy PAC string for an http(s) URL via Electron's proxy stack. */
   resolveSystemProxy?: (url: string) => Promise<string | null>
+  /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
+  renderDecisionPreview?: (
+    target:
+      | { kind: 'html'; html: string; width: number; height: number }
+      | { kind: 'artifact'; artifactId: string; version: number; frame: string },
+  ) => Promise<{ png: Buffer; width: number; height: number } | null>
   /** An agent's settings tool reads or changes the settings. */
   settingsCall?: (call: unknown) => SettingsCallAnswer
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
@@ -156,6 +163,8 @@ export interface AgentHostDeps {
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   botChannelSecret?: (connectionId: unknown, values: unknown) => Promise<string | null>
+  /** Keeps a model provider's API key in the key store, or clears it; null once stored. */
+  providerKey?: (providerId: unknown, value: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
@@ -185,7 +194,7 @@ export interface AgentHostDeps {
   /** The host stopped or crashed; it may start again, and `onReady` says when. */
   onDown?(): void
   /** The artifacts service's port, which the browser's pages must never reach. */
-  onServicePort?(port: number | null): void
+  onServicePort?(port: number | null, externalPort?: number | null): void
   /**
    * A browser tool call for main to run on the session's page. Set after construction, since the
    * pages need the host to send their state.
@@ -484,6 +493,9 @@ export class AgentHost {
         mcpBridgePath: app.isPackaged
           ? join(process.resourcesPath, 'helpers', mcpBridgeFile(process.platform))
           : join(app.getAppPath(), 'out', 'helpers', mcpBridgeFile(process.platform)),
+        gatewayPath: app.isPackaged
+          ? join(process.resourcesPath, 'helpers', gatewayHelperFile(process.platform))
+          : join(app.getAppPath(), 'out', 'helpers', gatewayHelperFile(process.platform)),
         settings: deps.settings(),
         computer: computerHostOptions(),
         userAgent: updaterUserAgent(app.getVersion(), process.platform, process.arch),
@@ -1076,6 +1088,20 @@ export class AgentHost {
         )
         break
       }
+      case 'host:decision-render': {
+        const { callId, target } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.renderDecisionPreview
+        void (run ? run(target).catch(() => null) : Promise.resolve(null)).then((rendered) =>
+          this.host.post({
+            type: 'decision-render-result',
+            callId,
+            pngBase64: rendered ? rendered.png.toString('base64') : null,
+            ...(rendered ? { width: rendered.width, height: rendered.height } : {}),
+          }),
+        )
+        break
+      }
       case 'host:resolve-proxy': {
         const { callId, url } = message
         if (!Number.isSafeInteger(callId)) break
@@ -1139,6 +1165,17 @@ export class AgentHost {
             ? run(message.connectionId, message.values)
             : Promise.resolve('This build keeps no credentials for Bot channels.')
         ).then((error) => this.host.post({ type: 'bot-channel-secret-result', callId, error }))
+        break
+      }
+      case 'host:provider-key': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.providerKey
+        void (
+          run
+            ? run(message.providerId, message.value)
+            : Promise.resolve('This build keeps no API keys for model providers.')
+        ).then((error) => this.host.post({ type: 'provider-key-result', callId, error }))
         break
       }
       case 'host:settings-call': {
@@ -1365,14 +1402,18 @@ export class AgentHost {
         }
         break
       case 'host:service-port': {
-        const port = message.port
+        const validPort = (value: unknown): number | null =>
+          typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value < 65_536
+            ? value
+            : null
         this.deps.onServicePort?.(
-          typeof port === 'number' && Number.isSafeInteger(port) && port > 0 && port < 65_536
-            ? port
-            : null,
+          validPort(message.port),
+          message.externalPort === undefined ? undefined : validPort(message.externalPort),
         )
         break
       }
+      case 'host:external-mcp-status':
+        break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
     }
@@ -1469,7 +1510,7 @@ export class AgentHost {
     }
     this.runtimeRequests.clear()
     this.deps.onMediaRevoke(null)
-    this.deps.onServicePort?.(null)
+    this.deps.onServicePort?.(null, null)
     this.deps.onRoutinesWorking(false)
     this.deps.onBotWorkWorking(false)
     this.deps.onBadge(0)

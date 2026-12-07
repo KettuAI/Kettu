@@ -2,8 +2,9 @@ import { Switch as SwitchPrimitive } from '@base-ui/react/switch'
 import { cn } from 'cn'
 
 /**
- * App Shell's soft square switch, blue when on: `default` and `md` are 32 x 20 for settings and
- * list rows, `sm` 26 x 16 inside menus; each keeps its thumb 2 px inside the track.
+ * 应用壳层风格的柔和圆角开关（开启态为蓝色）：`default` / `md` 为 32 × 20（设置与列表行），
+ * `sm` 为 26 × 16（菜单内部）。轨道通过透明 2px 边框承载留白，滑块按内容区高度保持 1:1
+ * 正方形，确保在 125% / 175% 等非整数 DPI 缩放下四边对称且不随纵坐标相位上下跳动。
  */
 function Switch({
   className,
@@ -12,19 +13,26 @@ function Switch({
 }: SwitchPrimitive.Root.Props & {
   size?: 'sm' | 'md' | 'default'
 }) {
+  const isSm = size === 'sm'
   return (
     <SwitchPrimitive.Root
       data-slot="switch"
       data-size={size}
       className={cn(
-        'peer group/switch relative inline-flex h-5 w-8 shrink-0 items-center rounded-[6px] px-0.5 transition-colors duration-(--duration-base) outline-none focus-ring after:absolute after:-inset-x-3 after:-inset-y-2 aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-[size=sm]:h-4 data-[size=sm]:w-6.5 data-[size=sm]:rounded-[5px] data-checked:bg-(--shell-switch-on) data-unchecked:bg-(--shell-toggle-off) data-disabled:cursor-not-allowed data-disabled:opacity-45',
+        'peer group/switch relative inline-flex shrink-0 border-2 border-transparent bg-clip-border p-0 transition-colors duration-(--duration-base) outline-none focus-ring after:absolute after:-inset-x-3.5 after:-inset-y-2.5 aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-checked:bg-(--shell-switch-on) data-unchecked:bg-(--shell-toggle-off) data-disabled:cursor-not-allowed data-disabled:opacity-45 motion-reduce:transition-none',
+        isSm ? 'h-4 w-6.5 rounded-[5px]' : 'h-5 w-8 rounded-[6px]',
         className,
       )}
       {...props}
     >
       <SwitchPrimitive.Thumb
         data-slot="switch-thumb"
-        className="pointer-events-none block size-4 rounded-[4.5px] bg-switch-thumb shadow-thumb transition-[translate] duration-(--duration-slow) ease-standard group-data-[size=sm]/switch:size-3 group-data-[size=sm]/switch:rounded-[3.5px] data-checked:translate-x-3 data-unchecked:translate-x-0 group-data-[size=sm]/switch:data-checked:translate-x-2.5 motion-reduce:transition-none"
+        className={cn(
+          'pointer-events-none absolute top-0 left-0 block aspect-square h-full w-auto bg-switch-thumb shadow-thumb duration-(--duration-slow) ease-standard data-unchecked:translate-x-0 motion-reduce:transition-none',
+          isSm
+            ? 'rounded-[3.5px] transition-[left,translate] data-unchecked:left-0 data-checked:left-full data-checked:-translate-x-full'
+            : 'rounded-[4.5px] transition-[translate] data-checked:translate-x-3',
+        )}
       />
     </SwitchPrimitive.Root>
   )

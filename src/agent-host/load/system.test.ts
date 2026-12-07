@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   coresSample,
   counterRates,
@@ -24,6 +24,7 @@ import {
   type RaplFs,
   type RaplSample,
 } from './system'
+import type { WindowsNetworkAdapter } from './windows-network'
 
 describe('parsePmset', () => {
   it('reads a battery that drains', () => {
@@ -767,5 +768,316 @@ describe('SystemReader power integration', () => {
     const second = await reader.read(from, to)
     expect('power' in second).toBe(false)
     expect(readCommand).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('SystemReader Windows network integration', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('代理开启时仅统计物理网卡流量，排除 Clash TUN / WSL / Loopback 不翻倍', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+
+    const frames: WindowsNetworkAdapter[][] = [
+      [
+        {
+          id: '{ETH-1}',
+          name: '以太网',
+          description: 'Realtek PCIe 2.5GbE Family Controller',
+          status: 'Up',
+          interfaceType: 6,
+          hardwareInterface: true,
+          virtual: false,
+          pnpDeviceId: 'PCI\\VEN_10EC&DEV_8125',
+          receivedBytes: 100_000_000,
+          sentBytes: 20_000_000,
+        },
+        {
+          id: '{CLASH-TUN}',
+          name: 'Mihomo',
+          description: 'Wintun Userspace Tunnel',
+          status: 'Up',
+          interfaceType: 53,
+          hardwareInterface: false,
+          virtual: false,
+          pnpDeviceId: 'SWD\\Wintun\\1',
+          receivedBytes: 100_000_000,
+          sentBytes: 20_000_000,
+        },
+        {
+          id: '{WSL-VETH}',
+          name: 'vEthernet (WSL)',
+          description: 'Hyper-V Virtual Ethernet Adapter',
+          status: 'Up',
+          interfaceType: 6,
+          hardwareInterface: false,
+          virtual: true,
+          pnpDeviceId: 'ROOT\\VMS_MP\\0001',
+          receivedBytes: 50_000_000,
+          sentBytes: 10_000_000,
+        },
+        {
+          id: '{LO}',
+          name: 'Loopback Pseudo-Interface 1',
+          description: 'Software Loopback Interface 1',
+          status: 'Up',
+          interfaceType: 24,
+          receivedBytes: 500_000_000,
+          sentBytes: 500_000_000,
+        },
+      ],
+      [
+        {
+          id: '{ETH-1}',
+          name: '以太网',
+          description: 'Realtek PCIe 2.5GbE Family Controller',
+          status: 'Up',
+          interfaceType: 6,
+          hardwareInterface: true,
+          virtual: false,
+          pnpDeviceId: 'PCI\\VEN_10EC&DEV_8125',
+          receivedBytes: 120_000_000, // +20 MB / 2s = 10 MB/s
+          sentBytes: 24_000_000, // +4 MB / 2s = 2 MB/s
+        },
+        {
+          id: '{CLASH-TUN}',
+          name: 'Mihomo',
+          description: 'Wintun Userspace Tunnel',
+          status: 'Up',
+          interfaceType: 53,
+          hardwareInterface: false,
+          virtual: false,
+          pnpDeviceId: 'SWD\\Wintun\\1',
+          receivedBytes: 120_000_000,
+          sentBytes: 24_000_000,
+        },
+        {
+          id: '{WSL-VETH}',
+          name: 'vEthernet (WSL)',
+          description: 'Hyper-V Virtual Ethernet Adapter',
+          status: 'Up',
+          interfaceType: 6,
+          hardwareInterface: false,
+          virtual: true,
+          pnpDeviceId: 'ROOT\\VMS_MP\\0001',
+          receivedBytes: 60_000_000,
+          sentBytes: 12_000_000,
+        },
+        {
+          id: '{LO}',
+          name: 'Loopback Pseudo-Interface 1',
+          description: 'Software Loopback Interface 1',
+          status: 'Up',
+          interfaceType: 24,
+          receivedBytes: 520_000_000,
+          sentBytes: 520_000_000,
+        },
+      ],
+    ]
+    let idx = 0
+    const reader = new SystemReader({
+      platform: 'win32',
+      folders: () => [],
+      onBattery: () => false,
+      readMemory: async () => ({ state: 'plenty', available: 70 }),
+      readCommand: async () => '',
+      readWindowsNetwork: async () => frames[idx++] ?? null,
+      log: () => {},
+    })
+
+    const from = await reader.sample()
+    vi.advanceTimersByTime(2_000)
+    const to = await reader.sample()
+    const load = await reader.read(from, to)
+    expect(load.network).toEqual({
+      receivePerSecond: 10_000_000,
+      sendPerSecond: 2_000_000,
+    })
+  })
+
+  it('单张物理网卡重置回绕时将负差值钳制为 0，并保留其他正常物理网卡速率', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+
+    const frames: WindowsNetworkAdapter[][] = [
+      [
+        {
+          id: '{ETH}',
+          name: '以太网',
+          description: 'Realtek PCIe GbE',
+          status: 'Up',
+          interfaceType: 6,
+          hardwareInterface: true,
+          virtual: false,
+          receivedBytes: 1_000_000,
+          sentBytes: 200_000,
+        },
+        {
+          id: '{WIFI}',
+          name: 'WLAN',
+          description: 'Intel Wi-Fi 6E',
+          status: 'Up',
+          interfaceType: 71,
+          hardwareInterface: true,
+          virtual: false,
+          receivedBytes: 4_294_967_000,
+          sentBytes: 1_000_000,
+        },
+      ],
+      [
+        {
+          id: '{ETH}',
+          name: '以太网',
+          description: 'Realtek PCIe GbE',
+          status: 'Up',
+          interfaceType: 6,
+          hardwareInterface: true,
+          virtual: false,
+          receivedBytes: 5_000_000, // +4 MB / 2s = 2 MB/s
+          sentBytes: 600_000, // +400 KB / 2s = 200 KB/s
+        },
+        {
+          id: '{WIFI}',
+          name: 'WLAN',
+          description: 'Intel Wi-Fi 6E',
+          status: 'Up',
+          interfaceType: 71,
+          hardwareInterface: true,
+          virtual: false,
+          receivedBytes: 500, // 计数器重置，delta < 0 -> 钳制为 0
+          sentBytes: 100,
+        },
+      ],
+    ]
+    let idx = 0
+    const reader = new SystemReader({
+      platform: 'win32',
+      folders: () => [],
+      onBattery: () => false,
+      readMemory: async () => ({ state: 'plenty', available: 70 }),
+      readCommand: async () => '',
+      readWindowsNetwork: async () => frames[idx++] ?? null,
+      log: () => {},
+    })
+
+    const from = await reader.sample()
+    vi.advanceTimersByTime(2_000)
+    const to = await reader.sample()
+    const load = await reader.read(from, to)
+    expect(load.network).toEqual({
+      receivePerSecond: 2_000_000,
+      sendPerSecond: 200_000,
+    })
+  })
+
+  it('PowerShell 采样失败后进入冷却并安全降级到中文 netstat -e，节流期间不产生 3x 速率尖峰，forget() 后恢复尝试', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+
+    let psCalls = 0
+    let netstatCalls = 0
+    let failPs = true
+    let netstatRx = 0
+    let netstatTx = 0
+
+    const readCommand = vi.fn(async (file: string, args: string[]) => {
+      if (file.toLowerCase().endsWith('powershell.exe')) {
+        // 区分电源查询与网络查询
+        if (args.some((arg) => arg.includes('BatteryStatus'))) return ''
+        psCalls++
+        if (failPs) throw new Error('PowerShell blocked')
+        return JSON.stringify({
+          items: [
+            {
+              id: '{ETH}',
+              name: '以太网',
+              description: 'Realtek PCIe GbE',
+              status: 'Up',
+              interfaceType: 6,
+              hardwareInterface: true,
+              virtual: false,
+              receivedBytes: psCalls * 10_000,
+              sentBytes: psCalls * 2_000,
+            },
+          ],
+        })
+      }
+      if (file.toLowerCase().endsWith('netstat.exe')) {
+        netstatCalls++
+        return [
+          '接口统计',
+          '',
+          '                           接收的            发送的',
+          '',
+          `字节                    ${netstatRx}      ${netstatTx}`,
+        ].join('\r\n')
+      }
+      return ''
+    })
+
+    const reader = new SystemReader({
+      platform: 'win32',
+      folders: () => [],
+      onBattery: () => false,
+      readMemory: async () => ({ state: 'plenty', available: 70 }),
+      readCommand,
+      log: () => {},
+    })
+
+    // 模拟恒定下载速率 10_000 B/s、上传 2_000 B/s
+    // t=0: PowerShell 失败 -> 冷却并降级 netstat -e
+    const s0 = await reader.sample()
+    expect(psCalls).toBe(1)
+    expect(netstatCalls).toBe(1)
+
+    // t=250ms（首帧）：处于冷却期不重复拉起 PowerShell，允许 netstat 产出首帧速率
+    vi.advanceTimersByTime(250)
+    netstatRx += 2_500
+    netstatTx += 500
+    const s1 = await reader.sample()
+    expect(psCalls).toBe(1)
+    expect(netstatCalls).toBe(2)
+    const load1 = await reader.read(s0, s1)
+    expect(load1.network).toEqual({ receivePerSecond: 10_000, sendPerSecond: 2_000 })
+
+    // t=2_250ms（2s 后，仍在 5s 节流窗内）：复用 s1 及其真实时间戳，不新起 netstat，沿用上次有效速率
+    vi.advanceTimersByTime(2_000)
+    netstatRx += 20_000
+    netstatTx += 4_000
+    const s2 = await reader.sample()
+    expect(netstatCalls).toBe(2)
+    const load2 = await reader.read(s1, s2)
+    expect(load2.network).toEqual({ receivePerSecond: 10_000, sendPerSecond: 2_000 })
+
+    // t=4_250ms（4s 后，仍在 5s 节流窗内）：依然平滑沿用
+    vi.advanceTimersByTime(2_000)
+    netstatRx += 20_000
+    netstatTx += 4_000
+    const s3 = await reader.sample()
+    expect(netstatCalls).toBe(2)
+    const load3 = await reader.read(s2, s3)
+    expect(load3.network).toEqual({ receivePerSecond: 10_000, sendPerSecond: 2_000 })
+
+    // t=6_250ms（距 s1 已 6s >= 5s 节流窗）：重新执行 netstat -e，分母应是真实 6s 而非 2s（绝不产生 3x 尖峰！）
+    vi.advanceTimersByTime(2_000)
+    netstatRx += 20_000
+    netstatTx += 4_000
+    const s4 = await reader.sample()
+    expect(netstatCalls).toBe(3)
+    const load4 = await reader.read(s3, s4)
+    expect(load4.network).toEqual({ receivePerSecond: 10_000, sendPerSecond: 2_000 })
+
+    // forget() 清空冷却后，PowerShell 恢复即可重新切回物理网卡采集
+    failPs = false
+    reader.forget()
+    const s5 = await reader.sample()
+    expect(psCalls).toBe(2)
+    vi.advanceTimersByTime(2_000)
+    const s6 = await reader.sample()
+    expect(psCalls).toBe(3)
+    const load6 = await reader.read(s5, s6)
+    expect(load6.network).toEqual({ receivePerSecond: 5_000, sendPerSecond: 1_000 })
   })
 })

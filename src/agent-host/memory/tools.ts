@@ -36,6 +36,16 @@ export const MEMORY_TOOL_NAMES = [
   FORGET_MEMORY_TOOL,
 ] as const
 
+/**
+ * 只作用于已有条目的工具：会话开始时索引一条也没有，就不必让预先加载工具的 agent 每次请求都
+ * 带上它们的 schema，改为按需加载；remember 仍预先加载。
+ */
+export const ENTRY_MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  READ_MEMORY_TOOL,
+  UPDATE_MEMORY_TOOL,
+  FORGET_MEMORY_TOOL,
+])
+
 /** Entries per layer in one list_memories call: a page fits any harness's tool output. */
 export const LIST_PAGE = 100
 /** The longest query list_memories takes. */
@@ -78,6 +88,9 @@ const BODY = {
 // them without their schema unless they are listed from the start.
 const LISTED = { 'anthropic/alwaysLoad': true }
 
+// 以下四个工具在 Claude Code 中每次请求都完整发送，而何时读、存什么、如何维护等规则已由会话
+// 开头的记忆索引给出，所以描述只写工具做什么与参数要点，另留下没有索引的子 agent 也需要的底线。
+
 export const MEMORY_TOOLS: Tool[] = [
   {
     name: LIST_MEMORIES_TOOL,
@@ -112,10 +125,8 @@ export const MEMORY_TOOLS: Tool[] = [
     name: READ_MEMORY_TOOL,
     title: 'Read a memory',
     description:
-      "Reads an entry of Kettu's memory in full, when its line in the index bears on the task. " +
-      'Give both layer (the heading it is listed under: project, bot or global) and id (the text ' +
-      'in brackets before its line, such as {"layer": "project", "id": "relay"}); there is no ' +
-      'slug or name argument.',
+      "Reads an entry of Kettu's memory in full by layer (the heading it is listed under) and id " +
+      '(the text in brackets before its line); there is no slug or name argument.',
     inputSchema: {
       type: 'object',
       properties: { layer: LAYER, id: ID },
@@ -129,13 +140,9 @@ export const MEMORY_TOOLS: Tool[] = [
     name: REMEMBER_TOOL,
     title: 'Remember',
     description:
-      'Saves one fact that will help a later session: a preference or correction of the user, or ' +
-      'a decision or non-obvious fact about the project that its files do not show, not a log ' +
-      'of finished work. When an entry already covers the fact, change that one with ' +
-      'update_memory instead. Project memory is saved at once and the user can undo it. Global ' +
-      'memory is only for things about the user that hold in every project; it is proposed to ' +
-      'the user, who decides. Never save secrets or what the repository, its git history, issues ' +
-      'or pull requests already record.',
+      "Saves one fact that will help a later session, by the rules that come with Kettu's memory " +
+      'index; never secrets or a log of finished work. Project memory is saved at once; a global ' +
+      'write is proposed to the user, who decides.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -154,11 +161,8 @@ export const MEMORY_TOOLS: Tool[] = [
     name: UPDATE_MEMORY_TOOL,
     title: 'Update a memory',
     description:
-      "Changes an entry of Kettu's memory: to correct it once it turned out wrong or out of " +
-      'date, to merge another entry on the same fact into it (then forget that one), or rather ' +
-      'than adding a near copy. Only for the fact the entry is about; a different fact gets an ' +
-      'entry of its own. Give only the fields that change. A global entry is changed only once ' +
-      'the user accepts.',
+      "Changes an entry of Kettu's memory, only with the fact it is about: give only the fields " +
+      'that change. A global entry is changed only once the user accepts.',
     inputSchema: {
       type: 'object',
       properties: { layer: LAYER, id: ID, title: TITLE, description: DESCRIPTION, body: BODY },
@@ -172,10 +176,8 @@ export const MEMORY_TOOLS: Tool[] = [
     name: FORGET_MEMORY_TOOL,
     title: 'Forget a memory',
     description:
-      "Removes an entry of Kettu's memory that turned out wrong, no longer holds (a plan " +
-      'changed, drafts were picked, the work is done) or that another entry now covers. A ' +
-      'project entry can be undone by the user; a global one is removed only once the user ' +
-      'accepts.',
+      "Removes an entry of Kettu's memory that no longer holds or that another entry covers; a " +
+      'global one is removed only once the user accepts.',
     inputSchema: {
       type: 'object',
       properties: { layer: LAYER, id: ID },
@@ -511,6 +513,12 @@ export class MemoryTools {
       draft: MemoryDraft | null
     },
   ): CallToolResult {
+    if (caller.external) {
+      throw new MemoryError(
+        'invalid',
+        'Writing to global memory requires confirmation in a Kettu session. Use layer "project" instead.',
+      )
+    }
     const outcome = this.deps.proposed(caller.sessionId, proposal)
     if (outcome === 'closed') {
       throw new MemoryError('not_found', 'This session is not open, so it cannot propose a write.')

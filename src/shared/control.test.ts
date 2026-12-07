@@ -79,6 +79,12 @@ describe('SurfaceControls', () => {
     expect(controls.handBack('s')).toBe(false)
   })
 
+  it('keeps CONTROL_WAIT_MS within the 30 s MCP transport timeout safety budget', () => {
+    // 需严格低于最短 30 s MCP 传输超时，为 IPC 往返与快照截取预留充裕余量。
+    expect(CONTROL_WAIT_MS).toBeGreaterThanOrEqual(15_000)
+    expect(CONTROL_WAIT_MS).toBeLessThanOrEqual(25_000)
+  })
+
   it('makes a call during a takeover wait, then go on after Hand back', async () => {
     const { controls, deadline } = setup()
     ;(await controls.begin('s', { deadline: deadline() }))()
@@ -87,7 +93,7 @@ describe('SurfaceControls', () => {
     const call = track(controls.begin('s', { deadline: deadline(), waiting }))
     expect(await settled(call)).toBe('pending')
     expect(waiting).toHaveBeenLastCalledWith(true)
-    await vi.advanceTimersByTimeAsync(20_000)
+    await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS / 2)
     controls.handBack('s')
     const result = await settled(call)
     expect(result).not.toBe('pending')
@@ -104,12 +110,17 @@ describe('SurfaceControls', () => {
     const ended = await settled(first)
     expect(ended).toEqual({ error: new ControlWait('held') })
     expect((ended as { error: ControlWait }).error.reason).toBe('held')
-    // Called again: it waits on, and a takeover longer than 60 s goes on after Hand back.
+    // 再次调用后继续分段等待，即使总接管时长超过 30 s 也能在 Hand back 后正常继续。
     const second = track(controls.begin('s', { deadline: deadline() }))
-    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS / 2)
     expect(await settled(second)).toBe('pending')
+    await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS / 2)
+    expect(await settled(second)).toEqual({ error: new ControlWait('held') })
+    const third = track(controls.begin('s', { deadline: deadline() }))
+    await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS / 2)
+    expect(await settled(third)).toBe('pending')
     controls.handBack('s')
-    expect(await settled(second)).not.toBe('pending')
+    expect(await settled(third)).not.toBe('pending')
   })
 
   it('ends a waiting call when the turn ends', async () => {

@@ -3,7 +3,12 @@
 
 import type { Worker } from 'node:worker_threads'
 import type { OutlineTitle } from '@shared/agent-host'
-import { isThreadEntry, stripLegacyBotContextFromEntry, type SessionUsage } from '@shared/thread'
+import {
+  isThreadEntry,
+  stripLegacyBotContextFromEntry,
+  type SessionUsage,
+  type ThreadEntry,
+} from '@shared/thread'
 import type { ArtifactState } from '@shared/artifacts'
 import type { ArtifactCall, ArtifactCallName, ArtifactCalls } from '../artifacts/model'
 import type { RuntimeCall, RuntimeCallName, RuntimeCalls } from '../artifacts/runtime/calls'
@@ -19,9 +24,13 @@ import type {
   PositionedEntry,
   StoredBlob,
   StoredEntry,
+  StoredHistory,
   StoredOutline,
   StoredOutputs,
+  StoredSession,
   StoredThread,
+  StoredWindow,
+  ThreadHead,
   ThreadPage,
   ThreadWrite,
 } from './model'
@@ -95,40 +104,86 @@ type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type Request = WithoutId<ThreadRequest>
 
 const utf8Decoder = new TextDecoder()
+const EMPTY_CHUNK = new Uint8Array(0)
 
-/** 将 worker 通过 Transferable 零拷贝传回的大线程原始 JSON UTF-8 载荷在宿主侧单次解析并校验。 */
-function decodeThreadLoad(payload: EncodedThreadLoad, log: LogFn): StoredThread | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(utf8Decoder.decode(payload.entriesJson))
-  } catch {
-    log('error', `Thread database: Entries of session ${payload.sessionId} do not parse`)
-    return null
-  }
-  if (!Array.isArray(parsed) || parsed.length !== payload.entryCount) {
-    log('error', `Thread database: Entries of session ${payload.sessionId} do not parse`)
-    return null
-  }
-  const entries = parsed as PositionedEntry[]
-  for (let i = 0; i < entries.length; i++) {
-    const item = entries[i] as Partial<PositionedEntry> | null | undefined
-    if (!item || typeof item.pos !== 'number' || !isThreadEntry(item.entry)) {
-      log(
-        'error',
-        `Thread database: Entry ${String(item?.pos ?? i)} of session ${payload.sessionId} does not parse`,
-      )
+const yieldToLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
+/**
+ * Parses and checks a whole thread the worker sent as UTF-8 JSON chunks, releasing each chunk once
+ * parsed. It yields between chunks, so a long thread never holds the host's event loop at once.
+ */
+export async function decodeThreadLoad(
+  payload: EncodedThreadLoad,
+  log: LogFn,
+): Promise<StoredThread | null> {
+  const entries: PositionedEntry[] = []
+  const chunks = payload.entryChunks
+  for (let c = 0; c < chunks.length; c++) {
+    if (c > 0) await yieldToLoop()
+    const chunk = chunks[c]!
+    chunks[c] = EMPTY_CHUNK
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(utf8Decoder.decode(chunk))
+    } catch {
+      log('error', `Thread database: Entries of session ${payload.sessionId} do not parse`)
       return null
     }
-    const cleaned = stripLegacyBotContextFromEntry(item.entry)
-    if (cleaned !== item.entry) entries[i] = { pos: item.pos, entry: cleaned }
+    if (!Array.isArray(parsed)) {
+      log('error', `Thread database: Entries of session ${payload.sessionId} do not parse`)
+      return null
+    }
+    for (let i = 0; i < parsed.length; i++) {
+      const item = parsed[i] as Partial<PositionedEntry> | null | undefined
+      if (!item || typeof item.pos !== 'number' || !isThreadEntry(item.entry)) {
+        log(
+          'error',
+          `Thread database: Entry ${String(item?.pos ?? entries.length)} of session ${payload.sessionId} does not parse`,
+        )
+        return null
+      }
+      const cleaned = stripLegacyBotContextFromEntry(item.entry)
+      entries.push(
+        cleaned !== item.entry ? { pos: item.pos, entry: cleaned } : (item as PositionedEntry),
+      )
+    }
+  }
+  if (entries.length !== payload.entryCount) {
+    log('error', `Thread database: Entries of session ${payload.sessionId} do not parse`)
+    return null
   }
   return {
+    ...payload.window,
     head: payload.head,
     session: payload.session,
     entries,
     setAside: payload.setAside,
   }
 }
+
+/** 属于纯只读查询的各域操作集合，可安全路由至 reader worker（需等待对应域在途写入完成）。 */
+const ARTIFACT_READ_OPS: ReadonlySet<ArtifactCallName> = new Set([
+  'list',
+  'get',
+  'versions',
+  'threads',
+  'hiddenIds',
+  'briefs',
+])
+const RUNTIME_READ_OPS: ReadonlySet<RuntimeCallName> = new Set([
+  'declaration',
+  'dataGet',
+  'dataList',
+  'dataQuery',
+  'dataCollections',
+  'consentOf',
+  'consents',
+])
+const ROUTINE_READ_OPS: ReadonlySet<RoutineCallName> = new Set(['page', 'stats', 'active'])
+const TASK_READ_OPS: ReadonlySet<TaskCallName> = new Set(['all'])
+const AUTOFIX_READ_OPS: ReadonlySet<AutoFixCallName> = new Set(['get', 'all', 'active'])
+
+type DomainKind = 'artifact' | 'runtime' | 'routine' | 'task' | 'autofix'
 
 /** A worker that stops more often than this within a minute is not started again. */
 const MAX_RESTARTS = 3
@@ -164,6 +219,8 @@ export class ThreadStore {
   private readonly inflight = new Set<Promise<unknown>>()
   /** Each session's writes in flight, which a read of the session waits for. */
   private readonly writes = new Map<string, Set<Promise<unknown>>>()
+  /** 非会话表各域的在途写集合，用于保证只读查询分流至 reader 时的写后读一致性。 */
+  private readonly domainWrites = new Map<DomainKind, Set<Promise<unknown>>>()
   private nextId = 1
   /** Why requests fail at once: the writer stopped for good, or the store closed. */
   private stopped: string | null = null
@@ -200,11 +257,15 @@ export class ThreadStore {
           this.options.log(reply.level, `Thread database: ${reply.message}`)
           break
         case 'result': {
-          const value =
-            reply.encoding === 'thread-load'
-              ? decodeThreadLoad(reply.value as EncodedThreadLoad, this.options.log)
-              : reply.value
-          this.settle(slot, reply.id)?.resolve(value)
+          const pending = this.settle(slot, reply.id)
+          if (reply.encoding === 'thread-load') {
+            decodeThreadLoad(reply.value as EncodedThreadLoad, this.options.log).then(
+              (thread) => pending?.resolve(thread),
+              (error: unknown) => pending?.reject(error as Error),
+            )
+          } else {
+            pending?.resolve(reply.value)
+          }
           break
         }
         case 'error':
@@ -341,6 +402,33 @@ export class ThreadStore {
     return promise
   }
 
+  /** 记录指定非会话域的在途写操作，使同域后续只读请求仅等待本域写完成而不被全库写入阻塞。 */
+  private domainWrite<T>(domain: DomainKind, request: Request): Promise<T> {
+    const promise = this.request<T>(request)
+    let writes = this.domainWrites.get(domain)
+    if (!writes) this.domainWrites.set(domain, (writes = new Set()))
+    writes.add(promise)
+    const done = (): void => {
+      const current = this.domainWrites.get(domain)
+      current?.delete(promise)
+      if (current?.size === 0) this.domainWrites.delete(domain)
+    }
+    promise.then(done, done)
+    return promise
+  }
+
+  /** 将非会话域只读查询分流至 reader，仅等待依赖域上的在途写操作完成。 */
+  private readDomain<T>(domains: readonly DomainKind[], request: Request): Promise<T> {
+    let writes: Set<Promise<unknown>> | undefined
+    for (const domain of domains) {
+      const pending = this.domainWrites.get(domain)
+      if (!pending || pending.size === 0) continue
+      writes ??= new Set()
+      for (const write of pending) writes.add(write)
+    }
+    return this.readAfter(request, writes)
+  }
+
   /** A read of a session, by the reader after the session's writes in flight. */
   private read<T>(request: Request, sessionId: string): Promise<T> {
     return this.readAfter(request, this.writes.get(sessionId))
@@ -413,9 +501,50 @@ export class ThreadStore {
     return this.read({ op: 'entry', sessionId, entryId, images }, sessionId)
   }
 
+  /** 仅读取单条会话头与 StoredSession（走 reader 单行查询），避免全量 load。 */
+  head(sessionId: string): Promise<(ThreadHead & { session: StoredSession }) | null> {
+    return this.read({ op: 'head', sessionId }, sessionId)
+  }
+
+  /** 仅倒序读取最新一轮非空回复（走 reader），避免全量 load。 */
+  latestTurnReply(sessionId: string): Promise<{ head: ThreadHead; reply: string | null } | null> {
+    return this.read({ op: 'latestTurnReply', sessionId }, sessionId)
+  }
+
+  /** 仅读取用于重新生成标题的首轮与最近若干轮对话条目（走 reader），跳过工具输出。 */
+  titleEntries(sessionId: string): Promise<{ head: ThreadHead; entries: ThreadEntry[] } | null> {
+    return this.read({ op: 'titleEntries', sessionId }, sessionId)
+  }
+
+  /** A session's entries of one kind, newest first, without the rest of the thread. */
+  byKind(
+    sessionId: string,
+    kind: ThreadEntry['kind'],
+  ): Promise<{ head: ThreadHead; entries: PositionedEntry[] } | null> {
+    return this.read({ op: 'byKind', sessionId, kind }, sessionId)
+  }
+
+  /** `limit` turns ending before turn `before`, read without the rest of the thread. */
+  history(
+    sessionId: string,
+    before: number | null,
+    limit: number,
+    cutAt: string | null = null,
+  ): Promise<StoredHistory | null> {
+    return this.read({ op: 'history', sessionId, before, limit, cutAt }, sessionId)
+  }
+
   /** The whole thread; null when the session has none, or part of it does not parse. */
   load(sessionId: string): Promise<StoredThread | null> {
     return this.request({ op: 'load', sessionId })
+  }
+
+  /**
+   * The thread from where its recent turns start, with only the small entries before that, read
+   * by the reader; null when the session has none, or part of what is read does not parse.
+   */
+  window(sessionId: string, linkless = false): Promise<StoredWindow | null> {
+    return this.read({ op: 'window', sessionId, linkless }, sessionId)
   }
 
   write(sessionId: string, change: ThreadWrite): Promise<void> {
@@ -498,7 +627,10 @@ export class ThreadStore {
     params: ArtifactCalls[K]['params'],
   ): Promise<ArtifactCalls[K]['result']> {
     // TypeScript cannot pair a generic name with its params inside the union.
-    return this.request({ op: 'artifact', call: { name, params } as ArtifactCall })
+    const request: Request = { op: 'artifact', call: { name, params } as ArtifactCall }
+    return ARTIFACT_READ_OPS.has(name)
+      ? this.readDomain(['artifact'], request)
+      : this.domainWrite('artifact', request)
   }
 
   /** A call on the artifacts' declarations, data and consents, which share the database. */
@@ -506,7 +638,11 @@ export class ThreadStore {
     name: K,
     params: RuntimeCalls[K]['params'],
   ): Promise<RuntimeCalls[K]['result']> {
-    return this.request({ op: 'runtime', call: { name, params } as RuntimeCall })
+    const request: Request = { op: 'runtime', call: { name, params } as RuntimeCall }
+    // artifact 的 create/write/restore/delete/erase/purge 也会同步写入或级联删除 runtime 表，故只读需等待两域在途写。
+    return RUNTIME_READ_OPS.has(name)
+      ? this.readDomain(['runtime', 'artifact'], request)
+      : this.domainWrite('runtime', request)
   }
 
   /** A call on the routine runs, which share the database. */
@@ -514,7 +650,10 @@ export class ThreadStore {
     name: K,
     params: RoutineCalls[K]['params'],
   ): Promise<RoutineCalls[K]['result']> {
-    return this.request({ op: 'routine', call: { name, params } as RoutineCall })
+    const request: Request = { op: 'routine', call: { name, params } as RoutineCall }
+    return ROUTINE_READ_OPS.has(name)
+      ? this.readDomain(['routine'], request)
+      : this.domainWrite('routine', request)
   }
 
   /** A call on the workflow tasks, which share the database. */
@@ -522,7 +661,10 @@ export class ThreadStore {
     name: K,
     params: TaskCalls[K]['params'],
   ): Promise<TaskCalls[K]['result']> {
-    return this.request({ op: 'task', call: { name, params } as TaskCall })
+    const request: Request = { op: 'task', call: { name, params } as TaskCall }
+    return TASK_READ_OPS.has(name)
+      ? this.readDomain(['task'], request)
+      : this.domainWrite('task', request)
   }
 
   /** A call on the PR AutoFix watch table, which shares the database. */
@@ -530,7 +672,10 @@ export class ThreadStore {
     name: K,
     params: AutoFixCalls[K]['params'],
   ): Promise<AutoFixCalls[K]['result']> {
-    return this.request({ op: 'autofix', call: { name, params } as AutoFixCall })
+    const request: Request = { op: 'autofix', call: { name, params } as AutoFixCall }
+    return AUTOFIX_READ_OPS.has(name)
+      ? this.readDomain(['autofix'], request)
+      : this.domainWrite('autofix', request)
   }
 
   /** Settles once every request made so far is answered, whatever the answer. */

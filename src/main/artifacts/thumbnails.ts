@@ -374,6 +374,48 @@ export class Thumbnails {
     return run
   }
 
+  /** Renders one canvas frame of an artifact version as a PNG for a decision card preview. */
+  framePng(
+    id: string,
+    version: number,
+    frameId: string,
+  ): Promise<{ png: Buffer; width: number; height: number } | null> {
+    const run = this.exports.then(async () => {
+      const found = await this.deps.content(id, version)
+      if (found.kind !== 'found' || !HASH.test(found.key)) return null
+      if (!found.files.every((file) => isStored(this.deps.source, id, file.file))) return null
+      const ready = this.deps.source.ready
+        ? (paths: readonly string[]) =>
+            withTimeout(
+              this.deps.source.ready!(id, found.version, paths),
+              REMOTE_CONTENT_WAIT_MS,
+              `Host did not send files of ${id} version ${found.version} within ${REMOTE_CONTENT_WAIT_MS} ms`,
+            )
+        : undefined
+      const plan = await partPlan(found, { frame: frameId }, app.getVersion(), ready).catch(
+        () => null,
+      )
+      if (!plan || plan.kind !== 'frame') return null
+      const size: Size = {
+        width: Math.min(plan.size.width, 1_600),
+        height: Math.min(plan.size.height, plan.size.width * FRAME_ASPECT, 2_400),
+      }
+      const document = pageDocument(
+        this.deps.serve(id),
+        version,
+        { group: 0, index: 1, file: plan.file },
+        size,
+      )
+      const captured = await this.capture(document, size, false, 1)
+      if (!captured) return null
+      const png = await encodeNativeImageToPng(captured)
+      const out = captured.getSize()
+      return { png, width: out.width, height: out.height }
+    })
+    this.exports = run.catch(() => {})
+    return run
+  }
+
   private async make(
     id: string,
     version: number,

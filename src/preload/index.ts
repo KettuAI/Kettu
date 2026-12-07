@@ -19,6 +19,8 @@ const agents = new PortClient<HostEvent>({
   limitMs: hostRequestLimit,
 })
 
+const requestHost = agents.request.bind(agents) as AgentsApi['request']
+
 const otherHosts = new HostsClient({
   requestPort: () => ipcRenderer.send('host-sessions:connect'),
   onPort: (listener) => {
@@ -75,6 +77,22 @@ ipcRenderer.on('app:command', (_, command: AppCommand) => {
     return
   }
   for (const listener of commandListeners) listener(command)
+})
+
+// 缓存最近一次主窗口原生全屏态，避免 did-finish-load 早于页面订阅时丢失初始状态。
+const fullScreenListeners = new Set<(fullScreen: boolean) => void>()
+let lastFullScreen: boolean | null = null
+ipcRenderer.on('window:fullscreen', (_, fullScreen: boolean) => {
+  lastFullScreen = Boolean(fullScreen)
+  for (const listener of fullScreenListeners) listener(lastFullScreen)
+})
+
+// Kept for a listener that subscribes after the load's first report.
+const focusListeners = new Set<(focused: boolean) => void>()
+let lastFocused: boolean | null = null
+ipcRenderer.on('window:focus', (_, focused: boolean) => {
+  lastFocused = Boolean(focused)
+  for (const listener of focusListeners) listener(lastFocused)
 })
 
 const onSettingsChanged = subscribe('settings:changed')
@@ -156,6 +174,20 @@ const api: KettuApi = {
       for (const command of held) listener(command)
       return () => {
         commandListeners.delete(listener)
+      }
+    },
+    onFullScreen: (listener) => {
+      fullScreenListeners.add(listener)
+      if (lastFullScreen !== null) listener(lastFullScreen)
+      return () => {
+        fullScreenListeners.delete(listener)
+      }
+    },
+    onWindowFocus: (listener) => {
+      focusListeners.add(listener)
+      if (lastFocused !== null) listener(lastFocused)
+      return () => {
+        focusListeners.delete(listener)
       }
     },
     onAttention,
@@ -500,6 +532,68 @@ const api: KettuApi = {
     onConnection: (listener) => agents.onConnection(listener),
     restart: () => invoke('agent-host:restart'),
   } as AgentsApi,
+  providers: {
+    list: () => requestHost('providers.list', undefined),
+    get: (providerId) => requestHost('providers.get', { providerId }),
+    presets: (options) => requestHost('providers.presets', options),
+    create: (input) => requestHost('providers.create', input),
+    update: (providerId, patch) => requestHost('providers.update', { providerId, patch }),
+    setKey: (providerId, apiKey) => requestHost('providers.setKey', { providerId, apiKey }),
+    clearKey: (providerId) => requestHost('providers.clearKey', { providerId }),
+    remove: (providerId) => requestHost('providers.remove', { providerId }),
+    test: (input) => requestHost('providers.test', input),
+    refreshBalance: (providerId) => requestHost('providers.refreshBalance', { providerId }),
+    syncModels: (providerId) => requestHost('providers.syncModels', { providerId }),
+    applyModelSync: (input) => requestHost('providers.applyModelSync', input),
+    discover: (input) => requestHost('providers.discover', input),
+    import: (input) => requestHost('providers.import', input),
+    onChanged: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'providers.changed') listener()
+      }),
+  },
+  gateway: {
+    status: () => requestHost('gateway.status', undefined),
+    retry: () => requestHost('gateway.retry', undefined),
+    activeRequests: () => requestHost('gateway.activeRequests', undefined),
+    listKeys: () => requestHost('gateway.listKeys', undefined),
+    createKey: (input) => requestHost('gateway.createKey', input),
+    updateKey: (patch) => requestHost('gateway.updateKey', patch),
+    revokeKey: (keyId) => requestHost('gateway.revokeKey', { keyId }),
+    onStatus: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'gateway.status') listener(event.status)
+      }),
+    onKeysChanged: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'gateway.keysChanged') listener()
+      }),
+    onRequestStart: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'gateway.requestStart') listener(event.request)
+      }),
+    onRequestEnd: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'gateway.requestEnd') listener(event.record)
+      }),
+  },
+  agentProviders: {
+    listAll: () => requestHost('agentProviders.listAll', undefined),
+    get: (agentId) => requestHost('agentProviders.get', { agentId }),
+    setSelected: (agentId, selections) =>
+      requestHost('agentProviders.setSelected', { agentId, selections }),
+    updateBinding: (agentId, binding) =>
+      requestHost('agentProviders.updateBinding', { agentId, binding }),
+    disconnect: (agentId, providerId) =>
+      requestHost('agentProviders.disconnect', { agentId, providerId }),
+    setDefault: (agentId, choice) => requestHost('agentProviders.setDefault', { agentId, choice }),
+    discover: (agentId) => requestHost('agentProviders.discover', { agentId }),
+    importDiscovered: (input) => requestHost('agentProviders.import', input),
+    onChanged: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'agentProviders.changed') listener(event.agentId)
+      }),
+  },
   terminals: {
     request: (method, params) => terminals.request(method, params),
     notify: (method, params) => terminals.notify(method, params),

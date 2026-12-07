@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   detectHighRiskSshCommand,
   isLikelySecretFile,
+  isValidSshAgentProvider,
   isValidSshAlias,
   isValidSshUsername,
   MAX_SSH_ALIAS_CHARS,
+  normalizeSshAgentSocketPath,
   parseSshCsvBatch,
   resolveSshTargets,
   sshAliasErrorMessage,
@@ -253,5 +255,21 @@ describe('ssh-vault shared helpers', () => {
     expect(resolved.matched.map((s) => s.id)).toEqual(['1', '2'])
     expect(resolved.missing).toEqual(['missing-box'])
     expect(resolved.groupLabels).toEqual(['prod-web'])
+  })
+
+  it('normalizes SSH agent socket paths and validates providers', () => {
+    expect(isValidSshAgentProvider('1password')).toBe(true)
+    expect(isValidSshAgentProvider('system')).toBe(true)
+    expect(isValidSshAgentProvider('custom')).toBe(true)
+    expect(isValidSshAgentProvider('unknown')).toBe(false)
+
+    // 剥离从 ~/.ssh/config 复制 IdentityAgent 时携带的首尾成对引号。
+    expect(
+      normalizeSshAgentSocketPath(
+        '  "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"  ',
+      ),
+    ).toBe('~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock')
+    expect(normalizeSshAgentSocketPath("'~/.1password/agent.sock'")).toBe('~/.1password/agent.sock')
+    expect(normalizeSshAgentSocketPath('~/.1password/agent.sock')).toBe('~/.1password/agent.sock')
   })
 })

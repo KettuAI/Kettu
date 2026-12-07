@@ -8,6 +8,7 @@ import type { HostMessage } from '../i18n'
 import type { RoutineCall } from '../routines/calls'
 import type { TaskCall } from '../workflow/model'
 import type { AutoFixCall } from '../autofix/calls'
+import type { ThreadEntry } from '@shared/thread'
 import type { ImageMode, PositionedEntry, StoredSession, ThreadHead, ThreadWrite } from './model'
 import type { StoredOrigin } from './origins'
 
@@ -66,7 +67,20 @@ export type ThreadRequest =
       digest?: boolean
     }
   | { id: number; op: 'entry'; sessionId: string; entryId: string; images?: ImageMode }
+  | { id: number; op: 'head'; sessionId: string }
+  | { id: number; op: 'latestTurnReply'; sessionId: string }
+  | { id: number; op: 'titleEntries'; sessionId: string }
+  | { id: number; op: 'byKind'; sessionId: string; kind: ThreadEntry['kind'] }
+  | {
+      id: number
+      op: 'history'
+      sessionId: string
+      before: number | null
+      limit: number
+      cutAt: string | null
+    }
   | { id: number; op: 'load'; sessionId: string }
+  | { id: number; op: 'window'; sessionId: string; linkless: boolean }
   | { id: number; op: 'write'; sessionId: string; change: ThreadWrite }
   | { id: number; op: 'remove'; sessionIds: string[] }
   | { id: number; op: 'blob'; sessionId: string; hash: string }
@@ -87,14 +101,17 @@ export type ThreadRequest =
   | { id: number; op: 'autofix'; call: AutoFixCall }
   | { id: number; op: 'close' }
 
-/** 大线程 `load` 响应的原始 UTF-8 JSON 传输载荷，经 Transferable 零拷贝回传后在宿主侧单次解析。 */
+/** 大线程 `load` 响应的分片原始 UTF-8 JSON 数组载荷，经 Transferable 零拷贝回传后在宿主侧逐片解析。 */
 export interface EncodedThreadLoad {
   sessionId: string
   head: ThreadHead
   session: StoredSession
-  entriesJson: Uint8Array
+  /** 每片均为合法 JSON 数组 `[PositionedEntry, ...]` 的独立 UTF-8 字节缓冲，避免单块巨型字符串导致 V8 OOM。 */
+  entryChunks: Uint8Array[]
   entryCount: number
   setAside: PositionedEntry[]
+  /** For a window read: where it starts, and the entries before that left out. */
+  window?: { from: number; left: [string, number][] }
 }
 
 export type ThreadReply =

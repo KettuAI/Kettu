@@ -23,6 +23,7 @@ import {
 } from '@renderer/components/ui/empty'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { CopyButton } from '@renderer/features/git/branch-popover'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -53,9 +54,9 @@ export function SignIn({
   onRetry: () => void
 }) {
   const { t } = useTranslation(['session', 'common'])
-  const declared = useAgentsStore(
-    (s) => agentsOn(s, hostId).byId[agentId]?.authMethods ?? NO_METHODS,
-  )
+  const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId])
+  const declared = agentStatus?.authMethods ?? NO_METHODS
+  const modelProviders = usesModelProviders(agentStatus)
   const name = agentName(agentId, hostId)
   // An agent that signs in only with its key declares no method; its key is set on its page.
   const keyOnly = signsInWithKeyOnly(agentId)
@@ -114,12 +115,16 @@ export function SignIn({
         <EmptyMedia>
           <AgentTile agent={agentId} hostId={hostId} />
         </EmptyMedia>
-        <EmptyTitle>{t('signIn.title', { agent: name })}</EmptyTitle>
+        <EmptyTitle>
+          {t(modelProviders ? 'signIn.providerTitle' : 'signIn.title', { agent: name })}
+        </EmptyTitle>
         <EmptyDescription>
           {t(
-            methods.some((method) => method.type === 'env')
-              ? 'signIn.descriptionWithKey'
-              : 'signIn.description',
+            modelProviders
+              ? 'signIn.providerDescription'
+              : methods.some((method) => method.type === 'env')
+                ? 'signIn.descriptionWithKey'
+                : 'signIn.description',
             { agent: name },
           )}
         </EmptyDescription>
@@ -198,7 +203,7 @@ export function SignIn({
                       aria-hidden
                       data-icon="inline-start"
                     />
-                    {t('signIn.inTerminal')}
+                    {t(modelProviders ? 'signIn.configureInTerminal' : 'signIn.inTerminal')}
                   </Button>
                 )}
                 <Button variant="outline" size="compact" onClick={onRetry}>
@@ -208,7 +213,7 @@ export function SignIn({
                     aria-hidden
                     data-icon="inline-start"
                   />
-                  {t('signIn.signedIn')}
+                  {t(modelProviders ? 'signIn.providerConfigured' : 'signIn.signedIn')}
                 </Button>
               </div>
             </div>

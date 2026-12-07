@@ -97,6 +97,8 @@
     "comments_other": "{{count}} 条评论",
     "installGh": "安装 <cli>GitHub CLI</cli> 后即可查看它的状态和作者。",
     "signInGh": "登录 GitHub CLI 后即可查看它的状态和作者：",
+    "notFound": "此仓库中未找到 #{{number}}。",
+    "networkFailed": "暂时无法连接到 GitHub。",
     "unreadable": "Kettu 读不到它。它可能是 GitHub CLI 没登录的账号下的私有内容，或者已被删除。",
     "autofix": {
       "isolated": "Worktree 隔离",

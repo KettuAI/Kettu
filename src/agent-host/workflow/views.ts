@@ -316,14 +316,19 @@ export function heldWorking(round: RoundRecord): boolean {
 }
 
 /**
- * Whether a step's agent may be pinned for this task: it has not started, waits blocked, or its
- * work waits for a plan limit.
+ * 判断某步骤当前是否允许重新固定或切换执行者：
+ * 仅限 agent 步骤，且不存在除限额挂起（`heldWorking`）与卡死（`stuck`）之外的其他活跃轮次；
+ * 正在排队、启动、普通运行、选人或人工审核中的步骤继续受保护。
  */
 export function canPinStep(task: TaskRecord, stepId: string): boolean {
   const step = stepOf(task.workflow, stepId)
   if (step?.by !== 'agent') return false
   return !task.rounds.some(
-    (round) => round.stepId === stepId && LIVE.has(round.state) && !heldWorking(round),
+    (round) =>
+      round.stepId === stepId &&
+      LIVE.has(round.state) &&
+      !heldWorking(round) &&
+      round.state !== 'stuck',
   )
 }
 

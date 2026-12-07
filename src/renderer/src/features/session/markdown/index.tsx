@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react'
+import type { DiffHunk } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
 import { loadedMarkdown, loadMarkdown } from './preload'
 
@@ -44,6 +45,20 @@ export interface DiffProps {
   path: string
   oldText: string | null
   newText: string
+  /** 单 Hunk 内联时的 1-based 修改前起始行号（与 `newStart` 成对出现，与 `hunks` 互斥）。 */
+  oldStart?: number
+  /** 单 Hunk 内联时的 1-based 修改后起始行号（与 `oldStart` 成对出现，与 `hunks` 互斥）。 */
+  newStart?: number
+  /** 单 Hunk 内联时是否紧贴文件首行。 */
+  atStart?: boolean
+  /** 单 Hunk 内联时是否紧贴文件尾行。 */
+  atEnd?: boolean
+  /** 多 Hunk 结构化列表（`length >= 2`）；存在时优先按结构化 unified patch 渲染。 */
+  hunks?: DiffHunk[]
+  /** 归一化前修改前文件的总行数（可选）。 */
+  oldLineCount?: number
+  /** 归一化前修改后文件的总行数（可选）。 */
+  newLineCount?: number
   /** How long lines behave; defaults to wrapping, as in a session reply. */
   overflow?: 'wrap' | 'scroll'
   /** Keeps the diff in a single unified column even inside a wide container. */

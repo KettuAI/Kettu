@@ -337,6 +337,44 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
       )
     })
 
+    // Host A 消费完远端后台启动的会话结果后，通过 mark_session_read 跨机清除 Host B 上的未读提醒并验证幂等。
+    const listBeforeMark = await portB.request('sessions.list', {})
+    expect(listBeforeMark.find((s) => s.id === startedData.id)?.attention).toBe('unread')
+    const markedB = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'mark_session_read',
+      {
+        host: REMOTE_HOST_ID,
+        id: startedData.id,
+      },
+    )
+    expect(markedB.isError).toBeUndefined()
+    expect(markedB.structuredContent).toEqual({
+      id: startedData.id,
+      cleared: true,
+      attention: 'none',
+      when: 'now',
+    })
+    const listAfterMark = await portB.request('sessions.list', {})
+    expect(listAfterMark.find((s) => s.id === startedData.id)?.attention).toBe('none')
+
+    const markedBAgain = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'mark_session_read',
+      { host: REMOTE_HOST_ID, id: startedData.id },
+    )
+    expect(markedBAgain.isError).toBeUndefined()
+    expect(markedBAgain.structuredContent).toEqual({
+      id: startedData.id,
+      cleared: false,
+      attention: 'none',
+      when: 'now',
+    })
+
     const stoppedB = await callSessionMcpTool(hostA, originA.id, hostA.project, 'stop_session', {
       host: REMOTE_HOST_ID,
       id: existingB.id,

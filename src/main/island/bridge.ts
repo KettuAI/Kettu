@@ -115,6 +115,7 @@ export interface IslandBridgeDeps {
 
 export type IslandTarget =
   | { kind: 'session'; hostKey: string; sessionId: string }
+  | { kind: 'overview-request'; hostKey: string; sessionId: string; entryId: string }
   | { kind: 'task'; hostKey: string; taskId: string }
   | { kind: 'new-session' }
 
@@ -678,7 +679,14 @@ export class IslandBridge {
     this.deps.open(
       owner.taskId !== undefined
         ? { kind: 'task', hostKey: owner.hostKey, taskId: owner.taskId }
-        : { kind: 'session', hostKey: owner.hostKey, sessionId: owner.sessionId },
+        : owner.decisionEntryId !== undefined
+          ? {
+              kind: 'overview-request',
+              hostKey: owner.hostKey,
+              sessionId: owner.sessionId,
+              entryId: owner.decisionEntryId,
+            }
+          : { kind: 'session', hostKey: owner.hostKey, sessionId: owner.sessionId },
     )
   }
 
@@ -821,6 +829,7 @@ export class IslandBridge {
       options: feed.options,
       requests: feed.requests,
       tasks: feed.tasks,
+      botNames: feed.botNames,
     }))
   }
 

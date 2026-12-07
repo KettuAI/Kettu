@@ -6,6 +6,7 @@ import type { ScanProgress } from '@shared/usage'
 import { UsageDb } from './db'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
+import { scanGatewayLogs } from './readers/gateway'
 
 /** How often progress notices go out while a scan writes. */
 export const NOTICE_MS = 200
@@ -112,6 +113,9 @@ export function startUsageService(
           results.push({ agentId, found: true, error: message })
         }
       }
+      if (!cancelled && request.gatewayDir) {
+        await runGatewayScan(store, request.gatewayDir, controller.signal)
+      }
     } finally {
       scanning = null
       progress = null
@@ -120,6 +124,31 @@ export function startUsageService(
       progressed.flush()
     }
     return { results, cancelled }
+  }
+
+  async function runGatewayScan(
+    store: UsageDb,
+    gatewayDir: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    let found = false
+    try {
+      found = await scanGatewayLogs({
+        gatewayDir,
+        signal,
+        cursor: (id) => store.cursor(id),
+        commit: (records, cursor) => {
+          if (store.writeGateway(records, cursor) > 0) changed.call()
+        },
+        log: (level, message) => log(level, `gateway: ${message}`),
+      })
+      store.pruneGatewayRequests()
+    } catch (error) {
+      if (signal.aborted) return found
+      log('warn', `Reading gateway logs failed: ${(error as Error).message}`)
+    }
+    changed.flush()
+    return found
   }
 
   return (request) => {
@@ -146,16 +175,19 @@ export function startUsageService(
     const store = db
     switch (request.op) {
       case 'scan':
+      case 'scanGateway':
       case 'removeLogs': {
-        // Both wait for the scan in progress, so a re-import never races the reader it resets.
-        const run =
+        // Queue scans and log removals so they never race each other.
+        const run: () => Promise<unknown> =
           request.op === 'scan'
             ? () => scan(store, request)
-            : async () => {
-                store.removeLogs(request.agentId)
-                changed.call()
-                return null
-              }
+            : request.op === 'scanGateway'
+              ? () => runGatewayScan(store, request.gatewayDir, new AbortController().signal)
+              : async () => {
+                  store.removeLogs(request.agentId)
+                  changed.call()
+                  return null
+                }
         queue = queue.then(run, run).then(
           (value) => reply({ type: 'result', id: request.id, value }),
           (error: unknown) =>
@@ -170,6 +202,20 @@ export function startUsageService(
           return count
         })
         return
+      case 'writeGateway':
+        answer(() => {
+          const count = store.writeGateway(request.records)
+          if (count > 0) changed.call()
+          return count
+        })
+        return
+      case 'setProviderPricing':
+        answer(() => {
+          store.setProviderPricing(request.providers)
+          changed.call()
+          return null
+        })
+        return
       case 'summary':
         answer(() =>
           store.summary(
@@ -179,8 +225,25 @@ export function startUsageService(
             request.sources,
             request.clock,
             request.filter,
+            request.scope,
           ),
         )
+        return
+      case 'providersOverview':
+        answer(() =>
+          store.providersOverview(
+            request.monthFrom,
+            request.monthTo,
+            request.todayFrom,
+            request.todayTo,
+          ),
+        )
+        return
+      case 'gatewaySummary':
+        answer(() => store.gatewaySummary(request))
+        return
+      case 'gatewayRequests':
+        answer(() => store.gatewayRequests(request))
         return
       case 'projects':
         answer(() => store.projects())

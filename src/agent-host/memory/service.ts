@@ -664,17 +664,29 @@ export class MemoryService {
    * The text a session starts with; project null for a session without one. tools=false when the
    * agent has no Kettu MCP service, so the text does not point at tools it lacks. It does not look
    * at the switch: a session of memory that is off is given none.
+   * botMemory：会话在本文本之外还能看到 Bot 的记忆，此时即使索引为空也保留读取与维护说明。
    */
-  async index(project: string | null, tools: boolean): Promise<string> {
+  async index(project: string | null, tools: boolean, botMemory = false): Promise<string> {
     const global = await this.list({ layer: 'global' })
-    if (project === null) return indexText({ project: null, global, tools })
+    if (project === null) return indexText({ project: null, global, tools, botMemory })
     const known = this.knownProject(project)
     if (!known) {
       this.deps.log('warn', `Memory has no project at ${project}; the session gets global memory`)
-      return indexText({ project: null, global, tools })
+      return indexText({ project: null, global, tools, botMemory })
     }
     const entries = await this.readLayer(this.projectLayer(known))
-    return indexText({ project: { name: known.name, entries }, global, tools })
+    return indexText({ project: { name: known.name, entries }, global, tools, botMemory })
+  }
+
+  /**
+   * index 会列出的项目层（已知项目时）与全局层是否都没有条目；读取的层与 index 一致，
+   * 供服务端决定空索引时哪些记忆工具无需预先加载。
+   */
+  async listsNothing(project: string | null): Promise<boolean> {
+    if ((await this.list({ layer: 'global' })).length > 0) return false
+    const known = project === null ? null : this.knownProject(project)
+    if (!known) return true
+    return (await this.readLayer(this.projectLayer(known))).length === 0
   }
 
   /** Builds the Layer 3 Bot memory index injected into the Bot's main conversation. */

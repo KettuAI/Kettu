@@ -60,7 +60,80 @@
     "earlier": "早于这段时间"
   },
   "inbox": {
-    "clear": "现在没有需要你处理的。"
+    "clear": "现在没有需要你处理的。",
+    "filterNone": "这一类下没有等你处理的请求。",
+    "subBoth": "{{waiting}} 件事等你处理 · {{ready}} 个可交付",
+    "subWaiting_other": "{{count}} 件事等你处理",
+    "subReady_other": "{{count}} 个可交付",
+    "waitingFor": "等了 {{time}}",
+    "justNow": "刚刚",
+    "itJustSaid": "它刚才说",
+    "destructiveHint": "破坏性操作不能批量允许。",
+    "loadingCard": "正在读取请求…",
+    "loadFailed": "未能读取这条请求。",
+    "retry": "重试",
+    "kinds": {
+      "all": "全部",
+      "permission": "授权",
+      "decision": "方案",
+      "question": "提问",
+      "plan": "计划",
+      "form": "表单",
+      "workflow": "工作流",
+      "task": "任务"
+    },
+    "rowKind": {
+      "permission": "授权",
+      "permissionRisky": "授权 · 有风险",
+      "permissionDestructive": "授权 · 破坏性",
+      "decision": "方案",
+      "question": "提问",
+      "plan": "计划",
+      "form": "表单",
+      "workflow": "工作流",
+      "access": "访问",
+      "step": "步骤",
+      "task": "任务"
+    },
+    "keys": {
+      "move": "上下",
+      "primary": "主操作",
+      "enlarge": "放大对比",
+      "open": "打开会话"
+    },
+    "batch": {
+      "selectAllSafe": "选择所有安全的授权",
+      "clearSelection": "取消选择",
+      "label": "批量处理",
+      "title_other": "选了 {{count}} 个授权",
+      "why": "都没有标成有风险或破坏性。每个会话收到的回答和你在它对话里点「允许一次」一样。",
+      "remove": "不选这个",
+      "skipDestructive": "{{command}} 是破坏性操作，不能和别的一起允许，要单独看。有风险的授权、提问和计划也只能一条条答。",
+      "skipOther": "有风险或破坏性的授权、提问、计划和其他请求只能一条条答。",
+      "notEligible": "需要单独处理",
+      "denyAll": "全部拒绝",
+      "allowAllOnce": "全部允许一次",
+      "partialError": "有 {{count}} 个授权未能发送回答。"
+    },
+    "answered": {
+      "allowed": "已允许一次",
+      "denied": "已拒绝",
+      "answered": "已回答",
+      "batchAllowed_other": "已批量允许 {{count}} 个授权",
+      "batchDenied_other": "已批量拒绝 {{count}} 个授权",
+      "sentTo": "已经发回「{{session}}」，{{agent}} 开始做了",
+      "batchSent_other": "已经发回 {{count}} 个会话",
+      "undo": "撤回",
+      "next": "下一条",
+      "hint": "答完停 1.2 秒给你看结果，再跳到下一条；在这 1.2 秒里按 {{key}} 撤回。",
+      "undoneToast": "已撤回，已通知 Agent 先别做",
+      "undoFailed": "未能发送撤回通知",
+      "undoPrompt": "先别做，我撤回了刚才的批准，请暂停该操作并等待我下一步指示。"
+    }
+  },
+  "badge": {
+    "waiting_other": "{{count}} 件事等你处理",
+    "ready_other": "{{count}} 个可交付"
   },
   "detail": {
     "outputs": "可以收的",

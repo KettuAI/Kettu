@@ -345,11 +345,24 @@ function isMissing(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR'
 }
 
+/** 后端会话提及正缓存容量上限：按会话 LRU 淘汰，避免同会话重复 `media.open` 反复穿透 SQLite `mentions()`。 */
+const NAMED_CACHE_MAX_SESSIONS = 64
+const NAMED_CACHE_MAX_PER_SESSION = 256
+
 export class MediaService {
   private readonly paths: path.PlatformPath
+  /** 仅缓存已确认被会话提及的 `(sessionId -> Set<text>)`，在会话历史裁剪/删除时通过 `forgetSession` 清除。 */
+  private readonly namedCache = new Map<string, Set<string>>()
+  /** 并发同 `(sessionId, text)` 查询单飞去重，避免单秒突发多图打开重复扫描同一路径或目录。 */
+  private readonly inFlightNamed = new Map<string, Promise<boolean>>()
 
   constructor(private readonly deps: MediaServiceDeps) {
     this.paths = deps.platform === 'win32' ? path.win32 : path.posix
+  }
+
+  /** 会话被删除、截断或重写时清理其已缓存的媒体路径提及授权记录。 */
+  forgetSession(sessionId: string): void {
+    this.namedCache.delete(sessionId)
   }
 
   /**
@@ -433,12 +446,57 @@ export class MediaService {
     return { kind: 'found', real, info }
   }
 
+  /** 带会话正缓存与并发单飞去重的底层提及查询。 */
+  private checkNames(sessionId: string, text: string): Promise<boolean> {
+    const cached = this.namedCache.get(sessionId)
+    if (cached?.has(text)) {
+      this.namedCache.delete(sessionId)
+      this.namedCache.set(sessionId, cached)
+      return Promise.resolve(true)
+    }
+    const flightKey = `${sessionId}\0${text}`
+    const existing = this.inFlightNamed.get(flightKey)
+    if (existing) return existing
+    const pending = this.deps.names(sessionId, text).then(
+      (hit) => {
+        this.inFlightNamed.delete(flightKey)
+        if (hit) this.rememberNamed(sessionId, text)
+        return hit
+      },
+      (error) => {
+        this.inFlightNamed.delete(flightKey)
+        throw error
+      },
+    )
+    this.inFlightNamed.set(flightKey, pending)
+    return pending
+  }
+
+  private rememberNamed(sessionId: string, text: string): void {
+    let set = this.namedCache.get(sessionId)
+    if (set) {
+      this.namedCache.delete(sessionId)
+    } else {
+      set = new Set()
+    }
+    set.add(text)
+    if (set.size > NAMED_CACHE_MAX_PER_SESSION) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
+    }
+    this.namedCache.set(sessionId, set)
+    if (this.namedCache.size > NAMED_CACHE_MAX_SESSIONS) {
+      const oldestSession = this.namedCache.keys().next().value
+      if (oldestSession !== undefined) this.namedCache.delete(oldestSession)
+    }
+  }
+
   /**
    * Whether the session's thread names `written`: in full, or as a folder, written with its
    * closing separator, and the file's name apart, as in "saved in `/tmp/shots/`: `a.png`".
    */
   private async named(sessionId: string, written: string): Promise<boolean> {
-    if (await this.deps.names(sessionId, written)) return true
+    if (await this.checkNames(sessionId, written)) return true
     if (/^file:/i.test(written)) return false
     const windows = this.deps.platform === 'win32'
     const cut = Math.max(written.lastIndexOf('/'), windows ? written.lastIndexOf('\\') : -1) + 1
@@ -446,7 +504,10 @@ export class MediaService {
     const name = written.slice(cut)
     // A lone separator is in every thread.
     if (folder.length < 2 || name === '') return false
-    return (await this.deps.names(sessionId, folder)) && (await this.deps.names(sessionId, name))
+    const matched =
+      (await this.checkNames(sessionId, folder)) && (await this.checkNames(sessionId, name))
+    if (matched) this.rememberNamed(sessionId, written)
+    return matched
   }
 
   /**

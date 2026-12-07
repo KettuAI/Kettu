@@ -1,10 +1,11 @@
-import { McpInstalledHeaderActions, McpServerPageBody } from './mcp-server-page'
+import { McpInstalledPage } from './mcp-server-page'
 // A server's listing: what it is and who publishes it, Install or its controls once installed,
 // the facts, what it runs and the values it needs, its links, and a few servers like it.
 
 import { useState } from 'react'
 import {
   CommandLineIcon,
+  Copy01Icon,
   Delete02Icon,
   Key01Icon,
   LinkSquare02Icon,
@@ -15,18 +16,14 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  specInputs,
-  type CatalogServer,
-  type MarketServer,
-  type McpSpec,
-} from '@shared/marketplace'
+import { specInputs, specRuns, type MarketServer, type McpSpec } from '@shared/marketplace'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Button } from '@renderer/components/affect/button'
+import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { mediumAgo } from '@renderer/lib/format'
-import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { i18n } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   openMarketplace,
@@ -35,28 +32,31 @@ import {
   type MarketplaceTab,
   type SessionView,
 } from '@renderer/stores/view'
-import { setServerOn } from './actions'
+import { installServer, setServerOn } from './actions'
 import { CommunityListingPage, CommunityPreviewPage } from './community'
-import { ConnectButton } from './connect'
 import { AgentsDialog, KeysDialog, UninstallDialog } from './dialogs'
+import { useConnectFlow, useConnectionText, useInstalling, useMatchedServer } from './hooks'
+import { McpInstallDialog } from './install-dialogs'
+import { backLabelForTab, mcpNeedsFromSpec, mcpRunsSummary } from './item-page-model'
 import {
-  useAgentName,
-  useChoosableAgents,
-  useConnectFlow,
-  useConnectionText,
-  useMatchedServer,
-} from './hooks'
-import { InstallButton } from './install'
+  BeforeYouInstallBox,
+  ItemFactsStrip,
+  ItemHero,
+  PublisherBox,
+  WorksWithValue,
+} from './item-page-parts'
+import { McpDiscoverCard } from './market-card'
+import { requestQuickAgents } from './quick-agents'
 import {
+  asksFirst,
   catalogEntry,
   findListing,
-  itemKey,
   oauthFlow,
   parseItem,
   relatedServers,
   type Listing,
 } from './model'
-import { ExternalLink, ListingFrame, ListingSkeleton, Missing } from './parts'
+import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { BuiltinServerPage } from './builtin'
 import { NativePluginHome } from './native-plugin-home'
 import { parseNativePluginItemKey } from './native-plugin-hooks'
@@ -65,8 +65,8 @@ import { PluginHome } from './plugin-home'
 import { usePluginItemOff, usePluginOfListing } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { PublishedListingPage } from './published-listing'
-import { KETTU_ITEM, previewIdOf, publishedIdOf } from './published-keys'
-import { AddButton, ItemRow, KindTag, OfficialBadge, Publisher } from './rows'
+import { PublisherPage } from './publisher-page'
+import { KETTU_ITEM, previewIdOf, publishedIdOf, publisherHandleOf } from './published-keys'
 import { SkillListing } from './skills'
 import { useListingWorkflow } from './workflow-actions'
 import { WorkflowListing } from './workflow-listing'
@@ -132,6 +132,8 @@ export function ListingPage({
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
   const previewId = previewIdOf(item)
   if (previewId) return <CommunityPreviewPage id={previewId} tab={tab} />
+  const pubHandle = publisherHandleOf(item)
+  if (pubHandle) return <PublisherPage handle={pubHandle} tab={tab} back={back} />
   const nativeId = parseNativePluginItemKey(item)
   if (nativeId) return <NativePluginHome id={nativeId} back={back} />
   if (ref?.kind === 'plugin') {
@@ -174,111 +176,167 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const scope = useHostScope()
   const { useMarketplaceStore, useSettingsStore } = scope
   const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
-  // Read again whenever the catalog or a search answers, since either may hold the entry.
   const catalog = useMarketplaceStore((s) => s.catalog)
   useMarketplaceStore((s) => s.search)
   const loading = useMarketplaceStore((s) => s.catalogLoading || (!s.catalog && !s.catalogError))
   const listing = findListing(scope, id, kept)
   const entry = catalogEntry(scope, id)
-  // 按 id 或 mcpFingerprint 同源匹配已安装服务器（#4024），确保手动/外部导入项打开即进入 5-Tab 管理体。
   const server = useMatchedServer(id, entry?.spec)
   const installing = useConnectFlow(server?.id ?? id)
+  const busy = useInstalling(id)
+  const [installOpen, setInstallOpen] = useState(false)
+  const backLabel = backLabelForTab(tab, t)
 
   if (!listing) {
     return (
-      <ListingFrame back={back}>
+      <ListingFrame back={back} label={backLabel}>
         {loading ? <ListingSkeleton /> : <Missing back={back} />}
       </ListingFrame>
     )
   }
 
-  const related = relatedServers(id, catalog)
+  const isInstalled = Boolean(server && !installing?.fresh)
+  if (isInstalled && server) {
+    return (
+      <ListingFrame back={back} label={backLabel} rise>
+        <McpInstalledPage server={server} listing={listing} back={back} />
+      </ListingFrame>
+    )
+  }
+
+  const related = relatedServers(id, catalog, 3)
+  const needsDialog = Boolean(entry && (oauthFlow(entry.spec) || asksFirst(entry.spec)))
+  const updated = listing.updated ? Date.parse(listing.updated) : NaN
+  const publisherName = publisherOf(listing) ?? t('listing.registry')
+  const facts = [
+    { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
+    { label: t('redesign.item.runs'), value: mcpRunsSummary(listing.spec, t) },
+    ...(listing.version
+      ? [
+          {
+            label: t('listing.facts.version'),
+            value: <span className="mx-mono">{listing.version}</span>,
+          },
+        ]
+      : []),
+    ...(!Number.isNaN(updated)
+      ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+      : []),
+  ]
+
+  const onInstall = () => {
+    if (!entry) return
+    if (needsDialog) {
+      setInstallOpen(true)
+      return
+    }
+    void installServer(
+      scope,
+      entry,
+      'all',
+      {},
+      {
+        changeAgents: () => requestQuickAgents({ kind: 'mcp', id: entry.id, hostId: scope.hostId }),
+      },
+    )
+  }
+
+  const moreItems = [
+    {
+      label: t('redesign.item.copyEndpoint'),
+      icon: Copy01Icon,
+      onSelect: () => {
+        void navigator.clipboard.writeText(specRuns(listing.spec)).then(() => {
+          toast(t('connect.copied'), undefined, { tone: 'success' })
+        })
+      },
+    },
+  ]
+
   return (
-    <ListingFrame back={back} rise>
-      <header className="k-mkt-head">
-        <ItemTile subject={serverSubject(listing)} size="big" />
-        <span className="k-mkt-head__title">
-          <span className="k-mkt-head__name">
-            <h1>{listing.title}</h1>
-            <span className="k-mkt-kind">{t('listing.kind')}</span>
-          </span>
-          <span className="k-mkt-head__pub">
-            {publisherOf(listing)}
-            {listing.official && (
-              <>
-                <OfficialBadge />
-                <span className="k-mkt-head__trust" aria-hidden>
-                  {t('listing.official')}
-                </span>
-              </>
+    <ListingFrame back={back} label={backLabel} rise>
+      <ItemHero
+        tile={<ItemTile subject={serverSubject(listing)} size="big" />}
+        name={listing.title}
+        publisher={publisherName}
+        verified={listing.official}
+        kindLabel={t('kind.mcp')}
+        description={listing.description}
+        actions={
+          <>
+            {entry && (
+              <Button
+                size="md"
+                variant="primary"
+                loading={busy || Boolean(installing && installing.phase !== 'failed')}
+                onClick={onInstall}
+              >
+                {t('row.install')}
+              </Button>
             )}
-          </span>
-          {listing.description && <span className="k-mkt-head__line">{listing.description}</span>}
-        </span>
-        <span className="k-mkt-head__act">
-          {entry && oauthFlow(entry.spec) && (!server || installing?.fresh) ? (
-            <ConnectButton server={entry} big />
-          ) : server ? (
-            <McpInstalledHeaderActions server={server} />
-          ) : entry ? (
-            oauthFlow(entry.spec) ? (
-              <ConnectButton server={entry} big />
-            ) : (
-              <InstallButton server={entry} />
-            )
-          ) : null}
-        </span>
-      </header>
+            <Dropdown
+              align="end"
+              items={moreItems}
+              trigger={({ open, toggle }) => (
+                <Button
+                  size="md"
+                  variant="ghost"
+                  icon={<Icon icon={MoreHorizontalIcon} size={16} />}
+                  aria-label={t('listing.more', { name: listing.title })}
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  onClick={toggle}
+                />
+              )}
+            />
+          </>
+        }
+      />
 
-      {server ? (
-        <McpServerPageBody server={server} listing={listing} back={back} />
-      ) : (
-        <>
-          <Facts listing={listing} server={null} />
+      <ItemFactsStrip facts={facts} />
 
-          <div className="k-mkt-body">
-            <div className="k-mkt-body__main">
-              <Runs spec={listing.spec} serverId={null} service={listing.title} />
-            </div>
-            <Side listing={listing} />
-          </div>
-
-          {related.items.length > 0 && (
-            <section className="ui-as-int-section">
-              <h2 className="ui-as-int-section__title">
-                {related.byPublisher && listing.publisher
-                  ? t('listing.relatedFrom', { publisher: listing.publisher })
-                  : t('listing.related')}
-              </h2>
-              <div className="ui-as-int-grid">
-                {related.items.map((item) => (
-                  <RelatedRow key={item.id} server={item} tab={tab} />
-                ))}
-              </div>
-            </section>
+      <div className="mx-cols">
+        <div className="mx-main">
+          {listing.description && (
+            <>
+              <h2>{t('redesign.item.about')}</h2>
+              <p className="mx-prose">{listing.description}</p>
+            </>
           )}
-        </>
+          <div style={{ marginTop: listing.description ? 24 : 0 }}>
+            <Runs spec={listing.spec} serverId={null} service={listing.title} />
+          </div>
+        </div>
+
+        <aside className="mx-side">
+          <BeforeYouInstallBox items={mcpNeedsFromSpec(listing.spec, listing.title, t)} />
+          <PublisherBox
+            name={publisherName}
+            verified={listing.official}
+            subtitle={listing.source === 'registry' ? listing.id : null}
+            website={listing.website}
+            repository={listing.repository}
+          />
+        </aside>
+      </div>
+
+      {related.items.length > 0 && (
+        <section className="mx-sec">
+          <div className="mx-sec__head">
+            <h2>{t('redesign.item.oftenInstalled')}</h2>
+          </div>
+          <div className="mx-grid">
+            {related.items.map((item) => (
+              <McpDiscoverCard key={item.id} server={item} tab={tab} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {entry && needsDialog && (
+        <McpInstallDialog server={entry} open={installOpen} onOpenChange={setInstallOpen} />
       )}
     </ListingFrame>
-  )
-}
-
-function RelatedRow({ server, tab }: { server: CatalogServer; tab: MarketplaceTab }) {
-  const open = () => openMarketplace({ item: itemKey({ kind: 'mcp', id: server.id }), tab })
-  return (
-    <ItemRow
-      title={server.title}
-      subject={serverSubject(server)}
-      meta={
-        <>
-          <KindTag kind="mcp" />
-          {server.publisher && <Publisher name={server.publisher} />}
-        </>
-      }
-      line={server.description || null}
-      onOpen={open}
-      end={<AddButton server={server} onOpen={open} tab={tab} />}
-    />
   )
 }
 
@@ -364,57 +422,6 @@ export function KeptControls({
         onUninstalled={onUninstalled}
       />
     </>
-  )
-}
-
-/** Works with, where it comes from, its version and when it last changed. */
-function Facts({ listing, server }: { listing: Listing; server: MarketServer | null }) {
-  const { t } = useTranslation('marketplace')
-  const agents = useChoosableAgents()
-  const agentName = useAgentName()
-  const chosen = server && server.agents !== 'all' ? server.agents : null
-  const marks = chosen ?? agents.map((agent) => agent.id)
-  const updated = listing.updated ? Date.parse(listing.updated) : NaN
-  return (
-    <div className="k-mkt-facts">
-      <span>
-        <small>{t('listing.facts.worksWith')}</small>
-        <b className="k-mkt-facts__agents">
-          {marks.slice(0, 6).map((id) => (
-            <AgentMark key={id} agent={id} size={15} />
-          ))}
-          <span className="k-mkt-facts__text">
-            {chosen
-              ? new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
-                  chosen.map((id) => agentName(id)),
-                )
-              : t('listing.everyAgent')}
-          </span>
-        </b>
-      </span>
-      <span>
-        <small>{t('listing.facts.source')}</small>
-        <b>
-          {listing.source === 'manual'
-            ? t('listing.manual')
-            : listing.source === 'plugin'
-              ? t('plugin.from.source')
-              : t('listing.registry')}
-        </b>
-      </span>
-      {listing.version && (
-        <span>
-          <small>{t('listing.facts.version')}</small>
-          <b className="k-mkt-mono">{listing.version}</b>
-        </span>
-      )}
-      {!Number.isNaN(updated) && (
-        <span>
-          <small>{t('listing.facts.updated')}</small>
-          <b>{mediumAgo(updated)}</b>
-        </span>
-      )}
-    </div>
   )
 }
 
@@ -507,54 +514,5 @@ export function Runs({
         ))}
       </div>
     </section>
-  )
-}
-
-/** Who publishes it, its registry name, and its links, which open in the system browser. */
-function Side({ listing }: { listing: Listing }) {
-  const { t } = useTranslation('marketplace')
-  return (
-    <aside className="k-mkt-side">
-      <dl>
-        <dt>{t('listing.side.publisher')}</dt>
-        <dd>
-          {publisherOf(listing) ??
-            (listing.source === 'plugin' ? t('plugin.from.source') : t('listing.registry'))}
-          {listing.official && <OfficialBadge />}
-        </dd>
-        {listing.source === 'registry' && (
-          <>
-            <dt>{t('listing.side.name')}</dt>
-            <dd className="k-mkt-mono" data-selectable="">
-              {listing.id}
-            </dd>
-          </>
-        )}
-        {listing.repository && (
-          <>
-            <dt>{t('listing.side.repository')}</dt>
-            <dd>
-              <ExternalLink href={listing.repository} />
-            </dd>
-          </>
-        )}
-        {listing.website && (
-          <>
-            <dt>{t('listing.side.website')}</dt>
-            <dd>
-              <ExternalLink href={listing.website} />
-            </dd>
-          </>
-        )}
-        <dt>{t('listing.side.listedIn')}</dt>
-        <dd>
-          {listing.source === 'manual'
-            ? t('listing.manual')
-            : listing.source === 'plugin'
-              ? t('plugin.from.source')
-              : t('listing.registry')}
-        </dd>
-      </dl>
-    </aside>
   )
 }

@@ -1248,7 +1248,8 @@ struct RequestCard: View {
 
   @ViewBuilder private var buttons: some View {
     if request.options.isEmpty {
-      ActionButton(label: model.text("answerInKettu") + " ↗", style: "open") {
+      let label = model.text(request.kind == "decision" ? "viewInKettu" : "answerInKettu")
+      ActionButton(label: label + " ↗", style: "open") {
         model.open(request: request)
       }
     } else {
@@ -1271,11 +1272,15 @@ struct RequestCard: View {
     let more = model.requests.count - 1
     HStack(spacing: 0) {
       if more > 0 {
-        Text(model.counted("moreWaiting", more) + " · ").foregroundColor(Theme.tertiary)
+        Text(
+          model.counted("moreWaiting", more) + (request.kind == "decision" ? "" : " · ")
+        ).foregroundColor(Theme.tertiary)
       }
-      Button(model.text("openInKettu")) { model.open(request: request) }
-        .buttonStyle(.plain)
-        .foregroundColor(Theme.secondary)
+      if request.kind != "decision" {
+        Button(model.text("openInKettu")) { model.open(request: request) }
+          .buttonStyle(.plain)
+          .foregroundColor(Theme.secondary)
+      }
     }
     .font(Fonts.ui(11.5))
     .lineLimit(1)

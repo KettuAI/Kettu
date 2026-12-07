@@ -17,7 +17,9 @@ import {
 } from '@shared/started-sessions'
 import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
-import { threadTurns, type RenderedTurn } from './carried-context'
+import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
+import { HostError, invalidParams } from './errors'
+import { SessionDispatcher } from './session-dispatcher'
 import {
   canStop,
   reportText,
@@ -30,6 +32,7 @@ import {
   type ToolDelivery,
   type ToolMode,
   type ToolSession,
+  type ToolSessionOrigin,
   type ToolStopResult,
 } from './session-tools'
 import type { ModeRank, StartedScope } from './started-mode'
@@ -148,6 +151,169 @@ describe("send_message to a Bot's job", () => {
     // Not a job this session handed over: the ordinary path.
     await t.call(caller, 'send_message', { id: 'job-2', text: 'Hello' })
     expect(send).toHaveBeenCalledWith('job-2', 'Hello', expect.anything(), false)
+  })
+
+  it('在向本地或跨主机 bot_work 发送返工消息前调用 rearmBotWork，并在投递失败时执行回滚', async () => {
+    const order: string[] = []
+    const rollback = vi.fn(async () => {
+      order.push('rollback')
+    })
+    const rearmBotWork = vi.fn<NonNullable<SessionToolsDeps['rearmBotWork']>>(
+      async (hostId, sessionId) => {
+        order.push(`rearm:${hostId ?? 'local'}:${sessionId}`)
+        return { rollback }
+      },
+    )
+    const handoffFollowUp = vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
+      async (_caller, target) => (target === 'job-handoff' ? true : null),
+    )
+    const send = vi.fn<SessionToolsDeps['send']>(async (sessionId) => {
+      order.push(`send:${sessionId}`)
+      return { delivered: 'sent' }
+    })
+    const sendFromBot = vi.fn<NonNullable<SessionToolsDeps['sendFromBot']>>(async () => ({
+      delivered: 'sent',
+    }))
+    const sendRemoteFromTool = vi.fn(async (params: { targetSessionId: string }) => {
+      order.push(`remoteSend:${params.targetSessionId}`)
+      return { delivered: 'sent' as const }
+    })
+
+    const sessions: ToolSession[] = [
+      { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-a' },
+      { ...session('starter', null), origin: 'user' },
+      { ...session('job-own', null), origin: 'bot_work', botId: 'bot-a' },
+      { ...session('job-other', null), origin: 'bot_work', botId: 'bot-b' },
+      { ...session('job-handoff', null), origin: 'bot_work', botId: 'bot-a' },
+      { ...session('user-chat', null), origin: 'user', projectPath: '/granted' },
+    ]
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'devbox',
+      name: 'DevBox',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/granted', name: 'granted' }],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+    }
+    const inspectRemoteSession = vi.fn(async (_hostId: string, sessionId: string) => ({
+      summary: {
+        id: sessionId,
+        title: sessionId,
+        agentId: 'codex' as const,
+        status: 'ready' as const,
+        attention: 'none' as const,
+        permissionCount: 0,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: (sessionId.startsWith('remote-user') ? 'user' : 'bot_work') as ToolSessionOrigin,
+        routine: null,
+        bot:
+          sessionId === 'remote-own'
+            ? { botId: 'bot-a', role: 'work' as const, requestId: 'req-r1', homeHostId: null }
+            : sessionId === 'remote-other'
+              ? { botId: 'bot-b', role: 'work' as const, requestId: 'req-r2', homeHostId: null }
+              : null,
+        description: null,
+        missing: false,
+        projectPath: '/granted',
+        archivedAt: null,
+        worktree: null,
+      },
+      mode: null,
+      choices: { model: null, effort: null },
+    }))
+
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: (id: string) => id,
+      send,
+      sendFromBot,
+      handoffFollowUp,
+      rearmBotWork,
+      starterRank: () => null,
+      botIdOfSession: (id: string) => sessions.find((item) => item.id === id)?.botId ?? null,
+      botUserSessionLevel: (_caller: string, target: { projectPath: string }) =>
+        target.projectPath === '/granted' ? 'commands' : null,
+      botSender: () => ({ name: 'Dev Bot' }),
+      dispatcher: {
+        resolveHost: async (ref: string) => (ref === 'devbox' ? remoteHost : null),
+        inspectRemoteSession,
+        isRemoteStartedBy: () => false,
+        sendRemoteFromTool,
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botCaller: Caller = { sessionId: 'bot-main', project: '/repo' }
+
+    // 1. 本地 bot_work：在 send 前触发 rearmBotWork(null, 'job-own')。
+    const localOk = await t.call(botCaller, 'send_message', { id: 'job-own', text: 'Rework' })
+    expect(localOk.isError).toBeUndefined()
+    expect(order).toEqual(['rearm:local:job-own', 'send:job-own'])
+    expect(rollback).not.toHaveBeenCalled()
+
+    // 2. 本地 handoffFollowUp 命中路径不重复触发 rearmBotWork。
+    order.length = 0
+    const handoffOk = await t.call(caller, 'send_message', { id: 'job-handoff', text: 'Follow up' })
+    expect(handoffOk.isError).toBeUndefined()
+    expect(order).toEqual([])
+
+    // 3. 本地鉴权拒绝（跨 Bot 访问）与非 bot_work（普通用户会话 / sendFromBot）不触发 rearmBotWork。
+    order.length = 0
+    const deniedLocal = await t.call(botCaller, 'send_message', { id: 'job-other', text: 'No' })
+    expect(deniedLocal.isError).toBe(true)
+    const userViaBot = await t.call(botCaller, 'send_message', { id: 'user-chat', text: 'Ping' })
+    expect(userViaBot.isError).toBeUndefined()
+    const userToUser = await t.call(caller, 'send_message', { id: 'user-chat', text: 'Hi' })
+    expect(userToUser.isError).toBeUndefined()
+    expect(order).toEqual(['send:user-chat'])
+
+    // 4. 本地发送失败时立即调用 rollback 并向上抛出错误。
+    order.length = 0
+    send.mockRejectedValueOnce(new Error('local send boom'))
+    await expect(
+      t.call(botCaller, 'send_message', { id: 'job-own', text: 'Fail me' }),
+    ).rejects.toThrow('local send boom')
+    expect(order).toEqual(['rearm:local:job-own', 'rollback'])
+
+    // 5. 跨主机 bot_work：鉴权通过后在 sendRemoteFromTool 前触发 rearmBotWork('devbox', 'remote-own')。
+    order.length = 0
+    const remoteOk = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-own',
+      text: 'Rework remote',
+    })
+    expect(remoteOk.isError).toBeUndefined()
+    expect(order).toEqual(['rearm:devbox:remote-own', 'remoteSend:remote-own'])
+
+    // 6. 跨主机鉴权拒绝或 Bot 发给远端普通用户会话时不触发 rearmBotWork。
+    order.length = 0
+    const remoteDenied = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-other',
+      text: 'Nope',
+    })
+    expect(remoteDenied.isError).toBe(true)
+    const remoteUserViaBot = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-user-1',
+      text: 'Status check',
+    })
+    expect(remoteUserViaBot.isError).toBeUndefined()
+    expect(order).toEqual(['remoteSend:remote-user-1'])
+
+    // 7. 跨主机发送失败时调用 rollback 并按 mapHostError 返回工具错误。
+    order.length = 0
+    sendRemoteFromTool.mockRejectedValueOnce(new HostError('unavailable', 'Remote offline'))
+    const remoteFail = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-own',
+      text: 'Fail remote',
+    })
+    expect(remoteFail.isError).toBe(true)
+    expect(order).toEqual(['rearm:devbox:remote-own', 'rollback'])
   })
 })
 
@@ -431,19 +597,12 @@ describe('start_session limits', () => {
     expect(raised.start).toHaveBeenCalled()
   })
 
-  it('stops at the number a day the settings set, until midnight', async () => {
-    const held = starting({ started: today(20), limits: limits({ daily: 20 }) })
-    const out = await held.tools.call(caller, 'start_session', { prompt: 'x' })
-    expect(out.isError).toBe(true)
-    expect(text(out)).toContain('You started 20 sessions today, the most in a local day.')
-    expect(text(out)).toContain('after midnight')
-    expect(held.start).not.toHaveBeenCalled()
-
-    const lowered = starting({ started: today(2), limits: limits({ daily: 2 }) })
-    expect((await lowered.tools.call(caller, 'start_session', { prompt: 'x' })).isError).toBe(true)
-    const raised = starting({ started: today(20), limits: limits({ daily: 21 }) })
-    const ok = await raised.tools.call(caller, 'start_session', { prompt: 'x' })
+  it('does not impose a daily cap once finished child sessions are archived', async () => {
+    const manyArchivedToday = today(50)
+    const allowed = starting({ started: manyArchivedToday, limits: limits({ working: 3 }) })
+    const ok = await allowed.tools.call(caller, 'start_session', { prompt: 'x' })
     expect(ok.isError).toBeUndefined()
+    expect(allowed.start).toHaveBeenCalled()
   })
 
   it('caps unarchived child sessions at the default limit and returns idle summaries with context usage', async () => {
@@ -645,9 +804,9 @@ describe('start_session limits', () => {
     const eightIdle = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
       child(`i${i}`),
     )
-    expect(startLimit('starter', eightIdle, NOW, DEFAULT_STARTED_LIMITS)).toBeNull()
+    expect(startLimit('starter', eightIdle, DEFAULT_STARTED_LIMITS)).toBeNull()
     expect(
-      startLimit('starter', eightIdle, NOW, {
+      startLimit('starter', eightIdle, {
         ...DEFAULT_STARTED_LIMITS,
         unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
       }),
@@ -1157,7 +1316,10 @@ function reading(opts: { lastReply?: string | null; history?: RenderedTurn[] } =
     info: (id: string) => sessions.find((item) => item.id === id) ?? null,
     list: () => sessions,
     lastReply: vi.fn(async () => opts.lastReply ?? null),
-    history: vi.fn(async () => opts.history ?? []),
+    history: vi.fn(async (_id: string, before: number | undefined, limit: number) => {
+      const all = opts.history ?? []
+      return { turns: historyPage(all, before, limit), total: all.length }
+    }),
     mode: async () => null,
     choices: async () => ({ model: null, effort: null }),
     agentLabel: () => 'Codex',
@@ -1398,7 +1560,7 @@ describe('content text fallback for clients that ignore structuredContent', () =
       info: (id: string) => sessions.find((item) => item.id === id) ?? null,
       list: () => sessions,
       lastReply: async () => null,
-      history: async () => [],
+      history: async () => ({ turns: [], total: 0 }),
       mode: async () => null,
       choices: async () => ({ model: null, effort: null }),
       agentLabel: () => 'Codex',
@@ -1727,6 +1889,7 @@ describe('stop_session', () => {
       work: () => [],
       archiveAfterTurn: () => {},
       archiveNow: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
       start: async () => 'x',
       carried: () => ({}),
       agentOptions: () => null,
@@ -1747,7 +1910,7 @@ describe('stop_session', () => {
       agents: () => [],
       roles: async () => [],
       role: async () => null,
-      history: async () => [],
+      history: async () => ({ turns: [], total: 0 }),
       mode: async () => null,
       starterRank: () => null,
       startMode: () => undefined,
@@ -2549,6 +2712,27 @@ describe('unranked target modes, service_tier, and Routine subsession guard', ()
     expect(badTier.structuredContent).toMatchObject({ code: 'invalid' })
   })
 
+  // 预先加载的工具每次请求都发送完整 schema，只对 Bot 生效的参数不该出现在其他会话里。
+  it('declares the Bot-only start_session arguments only where a Bot may use them', () => {
+    const startArgs = (origin: ToolSessionOrigin | null) => {
+      const tool = sessionToolsForRole({
+        origin,
+        isDerived: false,
+        routineAllowSubsessions: true,
+      }).find((item) => item.name === 'start_session')
+      return Object.keys(tool?.inputSchema.properties ?? {})
+    }
+    for (const origin of ['user', 'task', 'routine', 'subagent'] as const) {
+      const keys = startArgs(origin)
+      expect(keys).toContain('prompt')
+      expect(keys).not.toContain('retry_of')
+      expect(keys).not.toContain('after')
+    }
+    for (const origin of ['bot_main', 'bot_work', null] as const) {
+      expect(startArgs(origin)).toEqual(expect.arrayContaining(['prompt', 'retry_of', 'after']))
+    }
+  })
+
   it('hides and blocks start_session for routines unless allowSubsessions is explicitly enabled (#2885)', async () => {
     const restrictedTools = sessionToolsForRole({
       origin: 'routine',
@@ -2676,6 +2860,7 @@ describe("a Bot's reach into the user's sessions", () => {
       starterRank: () => 4,
       send,
       stop,
+      markRead: () => ({ cleared: true, attention: 'none', when: 'now' }),
       sendFromBot,
       requestBotGrant,
       botIdOfSession: (id: string) => info(id)?.botId ?? null,
@@ -2736,6 +2921,7 @@ describe("a Bot's reach into the user's sessions", () => {
       ['stop_session', { id: 'user-a' }],
       ['archive_session', { id: 'user-a' }],
       ['rename_session', { id: 'user-a', title: 'mine now' }],
+      ['mark_session_read', { id: 'user-a' }],
     ] as const) {
       const out = await t.call(botCaller, name, input)
       expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
@@ -2744,6 +2930,14 @@ describe("a Bot's reach into the user's sessions", () => {
     const own = await t.call(botCaller, 'stop_session', { id: 'sub' })
     expect(own.isError).toBeUndefined()
     expect(stop).toHaveBeenCalledWith('sub', expect.any(Boolean))
+    const ownRead = await t.call(botCaller, 'mark_session_read', { id: 'sub' })
+    expect(ownRead.isError).toBeUndefined()
+    expect(ownRead.structuredContent).toMatchObject({
+      id: 'sub',
+      cleared: true,
+      attention: 'none',
+      when: 'now',
+    })
   })
 
   it('lists only its own sessions and the user sessions of granted projects', async () => {
@@ -3015,14 +3209,10 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       info: (id: string) => allSessions.find((s) => s.id === id) ?? null,
       list: () => allSessions,
       lastReply: async (id: string) => lastReplies.get(id) ?? null,
-      history: async (): Promise<RenderedTurn[]> => [
-        {
-          number: 1,
-          agentId: 'codex',
-          user: 'hello',
-          assistant: 'world',
-        },
-      ],
+      history: async () => ({
+        turns: [{ number: 1, agentId: 'codex', user: 'hello', assistant: 'world' }],
+        total: 1,
+      }),
       rename: (id: string, nextTitle: string) => {
         const target = allSessions.find((s) => s.id === id)
         if (target) target.title = nextTitle
@@ -3030,6 +3220,11 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       work: () => [],
       archiveAfterTurn: () => {},
       archiveNow: async () => {},
+      markRead: (id: string, options?: { deferIfRunning?: boolean }) => ({
+        cleared: id === 'child-1',
+        attention: 'none',
+        when: options?.deferIfRunning ? 'after_turn' : 'now',
+      }),
       start: async () => 'child-1',
       carried: () => ({}),
       agentOptions: () => null,
@@ -3085,6 +3280,15 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     )
     expectValidOutput('archive_session', await t.call(caller, 'archive_session', {}))
     expectValidOutput('archive_session', await t.call(caller, 'archive_session', { id: 'child-1' }))
+    expectValidOutput('mark_session_read', await t.call(caller, 'mark_session_read', {}))
+    expectValidOutput(
+      'mark_session_read',
+      await t.call(caller, 'mark_session_read', { id: 'child-1' }),
+    )
+    expectValidOutput(
+      'mark_session_read',
+      await t.call(caller, 'mark_session_read', { id: 'missing-session' }),
+    )
     expectValidOutput('start_session', await t.call(caller, 'start_session', { prompt: 'work' }))
     expectValidOutput(
       'read_session_history',
@@ -3108,5 +3312,373 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     const limitErr = await limited.call(caller, 'start_session', { prompt: 'another' })
     expect(limitErr.isError).toBe(true)
     expectValidOutput('start_session', limitErr)
+  })
+})
+
+describe('start_session existing worktree error mapping and Windows path resolution (#4259)', () => {
+  it('maps HostError invalid_params from local start() into a structured invalid tool error even without role', async () => {
+    const start = vi.fn<SessionToolsDeps['start']>(async () => {
+      throw invalidParams('Target path points to an invalid or unregistered Git worktree.')
+    })
+    const t = new SessionTools({
+      info: (id: string) => (id === 'starter' ? session('starter', null) : null),
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      agents: () => [],
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      startMode: () => undefined,
+      role: async () => null,
+      start,
+    } as unknown as SessionToolsDeps)
+
+    const out = await t.call(caller, 'start_session', {
+      project: '/repo-worktrees/broken',
+      prompt: 'continue work',
+    })
+    expect(out.isError).toBe(true)
+    expect(out.structuredContent).toEqual({
+      code: 'invalid',
+      message: 'Target path points to an invalid or unregistered Git worktree.',
+    })
+  })
+
+  it('normalizes Windows casing, separators, and trailing slashes in SessionDispatcher.resolveProject', () => {
+    const dispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/unused',
+      platform: 'win32',
+      hostId: () => 'local-win',
+      hostName: () => 'Windows Box',
+      projects: () => [],
+      agents: () => [],
+      localWorkingSessions: () => 0,
+      sessionTitle: () => 'Session',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unused')
+      },
+      log: () => {},
+    })
+    const winHost: HostBridgeTarget = {
+      hostId: null,
+      name: 'Windows Box',
+      platform: 'win32',
+      online: true,
+      self: true,
+      projects: [{ path: 'D:\\work\\sample', name: 'sample' }],
+      agents: [],
+      load: null,
+    }
+
+    // 大小写、斜杠与尾斜杠不同的已注册项目路径应直接命中已注册项目。
+    expect(dispatcher.resolveProject(winHost, 'd:/Work/Sample/', null)).toEqual({
+      path: 'D:\\work\\sample',
+      name: 'sample',
+    })
+    expect(dispatcher.resolveProject(winHost, undefined, 'd:\\WORK\\SAMPLE\\')).toEqual({
+      path: 'D:\\work\\sample',
+      name: 'sample',
+    })
+    // 未注册的 worktree 绝对路径应原样透传给后端 Git 元数据校验，不被 basename 误匹配。
+    expect(
+      dispatcher.resolveProject(winHost, 'd:/work/sample-worktrees/kettu-task/', null),
+    ).toEqual({
+      path: 'd:/work/sample-worktrees/kettu-task/',
+      name: 'kettu-task',
+    })
+  })
+})
+
+describe('mark_session_read (#4309)', () => {
+  const remoteTarget: HostBridgeTarget = {
+    hostId: 'remote-linux',
+    name: 'Build Linux',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [{ path: '/srv/app', name: 'app' }],
+    agents: [],
+    load: null,
+  }
+
+  function setup(options?: {
+    sessions?: ToolSession[]
+    markRead?: SessionToolsDeps['markRead']
+    dispatcher?: Partial<SessionDispatcher>
+    botIdOfSession?: SessionToolsDeps['botIdOfSession']
+    botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
+  }) {
+    const list: ToolSession[] = options?.sessions ?? [
+      { ...session('starter', null), status: 'running' },
+      { ...session('child-unread', 'starter'), status: 'ready', title: 'Child unread' },
+      { ...session('child-read', 'starter'), status: 'ready', title: 'Child read' },
+      {
+        ...session('child-waiting', 'starter'),
+        status: 'awaiting_permission',
+        title: 'Child waiting',
+      },
+      { ...session('child-error', 'starter'), status: 'failed', title: 'Child failed' },
+      { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-1', title: 'Bot main' },
+      { ...session('bot-work', null), origin: 'bot_work', botId: 'bot-1', title: 'Bot work' },
+      { ...session('other-user', null), origin: 'user', botId: null, title: 'Other user' },
+    ]
+    const markRead = vi.fn<SessionToolsDeps['markRead']>(
+      options?.markRead ??
+        ((sessionId, opts) => {
+          if (sessionId === 'child-waiting') {
+            throw new HostError(
+              'conflict',
+              '"Child waiting" is waiting for user input or permission and cannot be marked as read.',
+            )
+          }
+          if (sessionId === 'child-error') {
+            throw new HostError(
+              'restricted',
+              '"Child failed" has an error requiring user attention and cannot be marked as read.',
+            )
+          }
+          if (opts?.deferIfRunning) {
+            return { cleared: false, attention: 'none', when: 'after_turn' }
+          }
+          if (sessionId === 'child-unread') {
+            return { cleared: true, attention: 'none', when: 'now' }
+          }
+          return { cleared: false, attention: 'none', when: 'now' }
+        }),
+    )
+    const deps = {
+      info: (id: string) => list.find((item) => item.id === id) ?? null,
+      list: () => list,
+      markRead,
+      ...(options?.dispatcher ? { dispatcher: options.dispatcher as SessionDispatcher } : {}),
+      ...(options?.botIdOfSession ? { botIdOfSession: options.botIdOfSession } : {}),
+      ...(options?.botUserSessionLevel ? { botUserSessionLevel: options.botUserSessionLevel } : {}),
+    } as unknown as SessionToolsDeps
+    return { tools: new SessionTools(deps), markRead }
+  }
+
+  it('清除指定子会话未读状态，并在已读时保持幂等', async () => {
+    const { tools, markRead } = setup()
+    const cleared = await tools.call(caller, 'mark_session_read', { id: 'child-unread' })
+    expect(cleared.isError).toBeUndefined()
+    expect(cleared.structuredContent).toEqual({
+      id: 'child-unread',
+      cleared: true,
+      attention: 'none',
+      when: 'now',
+    })
+    expect(text(cleared)).toContain('Marked "Child unread" (id: child-unread) as read.')
+    expect(markRead).toHaveBeenCalledWith('child-unread', { deferIfRunning: false })
+
+    const idempotent = await tools.call(caller, 'mark_session_read', { id: 'child-read' })
+    expect(idempotent.isError).toBeUndefined()
+    expect(idempotent.structuredContent).toEqual({
+      id: 'child-read',
+      cleared: false,
+      attention: 'none',
+      when: 'now',
+    })
+    expect(text(idempotent)).toContain('already read')
+  })
+
+  it('省略 id 时预约当前运行会话在本轮正常结束后保持已读', async () => {
+    const { tools, markRead } = setup()
+    const out = await tools.call(caller, 'mark_session_read', {})
+    expect(out.isError).toBeUndefined()
+    expect(out.structuredContent).toEqual({
+      id: 'starter',
+      cleared: false,
+      attention: 'none',
+      when: 'after_turn',
+    })
+    expect(text(out)).toContain('will stay marked as read when its turn ends')
+    expect(markRead).toHaveBeenCalledWith('starter', { deferIfRunning: true })
+  })
+
+  it('严禁清除等待审批（waiting）或错误提醒状态，并对未知会话返回 not_found', async () => {
+    const { tools } = setup()
+    const waiting = await tools.call(caller, 'mark_session_read', { id: 'child-waiting' })
+    expect(waiting.isError).toBe(true)
+    expect(waiting.structuredContent).toMatchObject({ code: 'busy' })
+
+    const errored = await tools.call(caller, 'mark_session_read', { id: 'child-error' })
+    expect(errored.isError).toBe(true)
+    expect(errored.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const missing = await tools.call(caller, 'mark_session_read', { id: 'unknown-id' })
+    expect(missing.isError).toBe(true)
+    expect(missing.structuredContent).toMatchObject({ code: 'not_found' })
+  })
+
+  it('强制执行权限边界：拦截派生子会话、祖先会话、他人 Bot 主会话及 Bot 越权操作用户会话', async () => {
+    const { tools, markRead } = setup({
+      sessions: [
+        { ...session('root', null), status: 'running', origin: 'user' },
+        { ...session('leaf-child', 'root'), status: 'running', origin: 'user' },
+        { ...session('sibling', 'root'), status: 'ready', origin: 'user' },
+        { ...session('bot-main', null), status: 'running', origin: 'bot_main', botId: 'bot-1' },
+        {
+          ...session('bot-work', null),
+          parentId: 'bot-main',
+          startedBy: 'bot-main',
+          status: 'running',
+          origin: 'bot_work',
+          botId: 'bot-1',
+        },
+        { ...session('user-other', null), status: 'ready', origin: 'user', botId: null },
+      ],
+      botIdOfSession: (id) => (id === 'bot-main' || id === 'bot-work' ? 'bot-1' : null),
+      botUserSessionLevel: () => 'commands',
+    })
+
+    // 派生叶节点子会话不允许调用 mark_session_read（无论是标父会话、兄弟会话还是自己）。
+    const leafCaller: Caller = { sessionId: 'leaf-child', project: '/repo' }
+    for (const args of [{ id: 'root' }, { id: 'sibling' }, {}]) {
+      const denied = await tools.call(leafCaller, 'mark_session_read', args)
+      expect(denied.isError).toBe(true)
+      expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+
+    // 普通会话不能标记他人的 bot_main 会话。
+    const rootCaller: Caller = { sessionId: 'root', project: '/repo' }
+    const deniedBotMain = await tools.call(rootCaller, 'mark_session_read', { id: 'bot-main' })
+    expect(deniedBotMain.isError).toBe(true)
+    expect(deniedBotMain.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // Bot 主会话可以标记自己，但不能标记用户的会话。
+    const botMainCaller: Caller = { sessionId: 'bot-main', project: '/repo' }
+    const botSelf = await tools.call(botMainCaller, 'mark_session_read', {})
+    expect(botSelf.isError).toBeUndefined()
+    const botOnUser = await tools.call(botMainCaller, 'mark_session_read', { id: 'user-other' })
+    expect(botOnUser.isError).toBe(true)
+    expect(botOnUser.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // Bot work 会话不能标记其祖先 bot-main 会话。
+    const botWorkCaller: Caller = { sessionId: 'bot-work', project: '/repo' }
+    const botWorkOnAncestor = await tools.call(botWorkCaller, 'mark_session_read', {
+      id: 'bot-main',
+    })
+    expect(botWorkOnAncestor.isError).toBe(true)
+    expect(botWorkOnAncestor.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // 仅有合法的 botSelf 调用触发了底层 markRead。
+    expect(markRead).toHaveBeenCalledTimes(1)
+    expect(markRead).toHaveBeenCalledWith('bot-main', { deferIfRunning: true })
+  })
+
+  it('支持已配对远端主机调用，校验 host 权限、离线状态、必填 id 以及远端 conflict 映射', async () => {
+    const markRemoteSessionRead = vi.fn(async (_hostId: string, sessionId: string) => {
+      if (sessionId === 'remote-waiting') {
+        throw new HostError('conflict', 'Remote session is waiting for permission.')
+      }
+      if (sessionId === 'remote-read') {
+        return { cleared: false, attention: 'none' as const, when: 'now' as const }
+      }
+      return { cleared: true, attention: 'none' as const, when: 'now' as const }
+    })
+    const inspectRemoteSession = vi.fn(async (_hostId: string, sessionId: string) => ({
+      summary: {
+        id: sessionId,
+        agentId: 'codex',
+        projectPath: '/srv/app',
+        title: 'Remote user session',
+        status: 'ready',
+        attention: 'unread',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 2,
+        parentId: null,
+        origin: 'user',
+        bot: null,
+        archivedAt: null,
+      },
+      lastReply: null,
+      mode: null,
+      choices: { model: null, effort: null },
+      held: false,
+    }))
+    const resolveHost = vi.fn(async (host: string) => {
+      if (host === 'offline-box') {
+        return { ...remoteTarget, hostId: 'offline-box', name: 'Offline Box', online: false }
+      }
+      if (host === 'unknown-box') {
+        throw new HostError('not_found', 'Unknown host "unknown-box".')
+      }
+      return remoteTarget
+    })
+    const { tools } = setup({
+      dispatcher: {
+        resolveHost,
+        markRemoteSessionRead,
+        inspectRemoteSession:
+          inspectRemoteSession as unknown as SessionDispatcher['inspectRemoteSession'],
+        isRemoteStartedBy: () => false,
+      },
+      botIdOfSession: (id) => (id === 'bot-main' ? 'bot-1' : null),
+      botUserSessionLevel: () => 'commands',
+    })
+
+    // 正常跨机清除未读。
+    const ok = await tools.call(caller, 'mark_session_read', {
+      host: 'remote-linux',
+      id: 'remote-unread',
+    })
+    expect(ok.isError).toBeUndefined()
+    expect(ok.structuredContent).toEqual({
+      id: 'remote-unread',
+      cleared: true,
+      attention: 'none',
+      when: 'now',
+    })
+    expect(text(ok)).toContain('Build Linux')
+
+    // 跨机已读幂等。
+    const idempotent = await tools.call(caller, 'mark_session_read', {
+      host: 'remote-linux',
+      id: 'remote-read',
+    })
+    expect(idempotent.isError).toBeUndefined()
+    expect(idempotent.structuredContent).toMatchObject({ cleared: false, attention: 'none' })
+
+    // 跨机缺少 id 时报 invalid。
+    const missingId = await tools.call(caller, 'mark_session_read', { host: 'remote-linux' })
+    expect(missingId.isError).toBe(true)
+    expect(missingId.structuredContent).toMatchObject({ code: 'invalid' })
+
+    // 远端等待审批 conflict 映射为 busy。
+    const waiting = await tools.call(caller, 'mark_session_read', {
+      host: 'remote-linux',
+      id: 'remote-waiting',
+    })
+    expect(waiting.isError).toBe(true)
+    expect(waiting.structuredContent).toMatchObject({ code: 'busy' })
+
+    // 离线主机与未配对主机被拒绝。
+    const offline = await tools.call(caller, 'mark_session_read', {
+      host: 'offline-box',
+      id: 'remote-unread',
+    })
+    expect(offline.isError).toBe(true)
+    expect(offline.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const unauth = await tools.call(caller, 'mark_session_read', {
+      host: 'unknown-box',
+      id: 'remote-unread',
+    })
+    expect(unauth.isError).toBe(true)
+    expect(unauth.structuredContent).toMatchObject({ code: 'not_found' })
+
+    // Bot 跨机尝试标记远端用户会话时被 guardBot 拦截，不发远端标记 RPC。
+    markRemoteSessionRead.mockClear()
+    const botRemoteDenied = await tools.call(
+      { sessionId: 'bot-main', project: '/repo' },
+      'mark_session_read',
+      { host: 'remote-linux', id: 'remote-user-1' },
+    )
+    expect(botRemoteDenied.isError).toBe(true)
+    expect(botRemoteDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(markRemoteSessionRead).not.toHaveBeenCalled()
   })
 })

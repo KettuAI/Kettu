@@ -1,7 +1,12 @@
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { AcpMessages, SESSION_MESSAGES, SESSIONS, acpModelRequests, acpTurns } from './acp-messages'
 
 const AGENT = 'pi' as const
+
+setFlagsFromString('--expose-gc')
+const gc = runInNewContext('gc') as () => void
 
 function feed(
   store: AcpMessages,
@@ -225,6 +230,25 @@ describe('AcpMessages', () => {
       })
     }
     expect(store.of(AGENT, 's1')).toHaveLength(0)
+  })
+
+  it('lets a dropped message be collected before its log compacts', async () => {
+    const store = new AcpMessages()
+    const update = (text: string) => ({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', text } },
+    })
+    const ref = ((first: object) => {
+      store.add(AGENT, 'in', first)
+      return new WeakRef(first)
+    })(update('first'))
+    for (let i = 0; i < SESSION_MESSAGES; i++) store.add(AGENT, 'in', update(`chunk ${i}`))
+    // A WeakRef holds its target until the job that made it ends.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    gc()
+    expect(ref.deref()).toBeUndefined()
+    expect(store.of(AGENT, 's1')).toHaveLength(SESSION_MESSAGES)
   })
 
   it('reads a turn back as the messages Kettu exchanged', async () => {

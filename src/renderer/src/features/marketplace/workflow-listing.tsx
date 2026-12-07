@@ -1299,7 +1299,8 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
 
   const openMissingSkill = (name: string) => {
     const match = (skillsData?.catalog ?? []).find(
-      (sk) => sk.name.toLowerCase() === name.toLowerCase() || sk.id.toLowerCase() === name.toLowerCase(),
+      (sk) =>
+        sk.name.toLowerCase() === name.toLowerCase() || sk.id.toLowerCase() === name.toLowerCase(),
     )
     if (match) {
       openMarketplace({ item: itemKey({ kind: 'skill', id: match.id }), tab: 'skills' })
@@ -1325,7 +1326,8 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
           </div>
         )}
         {mcp.map((toolName) => {
-          const hasIt = toolName.toLowerCase() === 'kettu' || installedMcpNames.has(toolName.toLowerCase())
+          const hasIt =
+            toolName.toLowerCase() === 'kettu' || installedMcpNames.has(toolName.toLowerCase())
           return (
             <div key={`mcp:${toolName}`} className="k-mkt-item k-plug-line">
               <Icon icon={PlugSocketIcon} size={15} />

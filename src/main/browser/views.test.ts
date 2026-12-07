@@ -11,7 +11,7 @@ import {
   type BrowserFindResult,
   type BrowserState,
 } from '@shared/browser'
-import { IDLE_CONTROL, type SurfaceControl } from '@shared/control'
+import { CONTROL_WAIT_MS, IDLE_CONTROL, type SurfaceControl } from '@shared/control'
 
 interface SentCommand {
   method: string
@@ -2040,7 +2040,7 @@ describe('Browser screenshot timeout recovery and tab isolation (#3176)', () => 
         return undefined
       }
 
-      // 1) User takes over: screenshot waits for 20 s (> 8.5 s timeout, < 45 s CONTROL_WAIT_MS).
+      // 1) User takes over: screenshot waits for 15 s (> 8.5 s timeout, < 20 s CONTROL_WAIT_MS).
       tools.takeOver('s1')
       const { promise: heldShot, enteredWait } = startWaitingCall(
         tools,
@@ -2055,7 +2055,7 @@ describe('Browser screenshot timeout recovery and tab isolation (#3176)', () => 
       void heldShot.then(() => {
         shotSettled = true
       })
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(15_000)
       expect(shotSettled).toBe(false)
 
       tools.handBack('s1')
@@ -2154,7 +2154,7 @@ describe('Browser screenshot timeout recovery and tab isolation (#3176)', () => 
       // User takes over mid-call before Page.captureScreenshot starts; gate() pauses timeout.
       tools.takeOver('s1')
       resolveDpr({ result: { value: 2 } })
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(15_000)
 
       let settled = false
       void shotPromise.then(() => {
@@ -3368,5 +3368,86 @@ describe('BrowserViews steady/uncover 零重复 Readback 生命周期', () => {
     views.setHtmlFullscreen(fakeWindow as never, false)
     expect(pageView.visible).toBe(true)
     expect(dtView.visible).toBe(true)
+  })
+
+  it('browser_ask_user 在 30 s 安全预算内干净返回分段提示，并保持重试幂等与间隙确认', async () => {
+    vi.useFakeTimers()
+    try {
+      const { views, tools } = makeToolsHarness()
+      const navPromise = tools.call(1, 's1', 'browser_navigate', {
+        url: 'http://localhost:3000/sign-in',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await navPromise
+
+      // 首次发起交互登录提示，推进 CONTROL_WAIT_MS（< 30 s）后应干净返回 user_has_control。
+      const firstAsk = tools.call(2, 's1', 'browser_ask_user', {
+        step: 'sign_in',
+        reason: 'Please sign in to continue.',
+      })
+      await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS - 1)
+      const stateDuringFirst = tools.control('s1')
+      expect(stateDuringFirst.kind).toBe('asks')
+      const askId = stateDuringFirst.kind === 'asks' ? stateDuringFirst.ask.id : -1
+
+      await vi.advanceTimersByTimeAsync(1)
+      const firstResult = await firstAsk
+      expect(firstResult).toEqual({
+        error: {
+          code: 'user_has_control',
+          message:
+            'The user is still doing the step you asked for in the browser; call browser_ask_user again to keep waiting.',
+        },
+      })
+      // 分段超时后仍维持原交互步骤，不丢失或重置卡片。
+      expect(tools.control('s1')).toMatchObject({ kind: 'asks', ask: { id: askId } })
+
+      // 再次调用 browser_ask_user 复用同一个 ask.id，不会重复创建新步骤。
+      const secondAsk = tools.call(3, 's1', 'browser_ask_user', {
+        step: 'sign_in',
+        reason: 'Please sign in to continue.',
+      })
+      await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS)
+      expect(tools.control('s1')).toMatchObject({ kind: 'asks', ask: { id: askId } })
+      expect(await secondAsk).toMatchObject({ error: { code: 'user_has_control' } })
+
+      // 用户在两次重试间隙点击 Done，下一次调用立即消费结果并返回页面快照。
+      tools.answerAsk('s1', 'done')
+      const thirdAsk = tools.call(4, 's1', 'browser_ask_user', {
+        step: 'sign_in',
+        reason: 'Please sign in to continue.',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      const thirdResult = await thirdAsk
+      expect('result' in thirdResult).toBe(true)
+      if ('result' in thirdResult) {
+        expect(thirdResult.result.value).toMatchObject({
+          outcome: 'done',
+          url: 'http://localhost:3000/sign-in',
+        })
+      }
+      expect(tools.control('s1').kind).toBe('agent')
+
+      // 前置 readyAgentTab 耗时应计入 CONTROL_WAIT_MS 总预算，避免叠加突破 30 s。
+      const originalReady = views.readyAgentTab.bind(views)
+      vi.spyOn(views, 'readyAgentTab').mockImplementationOnce(async (sessionId) => {
+        await new Promise((resolve) => setTimeout(resolve, 4_000))
+        return originalReady(sessionId)
+      })
+      const delayedAsk = tools.call(5, 's1', 'browser_ask_user', {
+        step: 'code',
+        reason: 'Enter verification code.',
+      })
+      let delayedSettled = false
+      void delayedAsk.then(() => {
+        delayedSettled = true
+      })
+      await vi.advanceTimersByTimeAsync(CONTROL_WAIT_MS - 1)
+      expect(delayedSettled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await delayedAsk).toMatchObject({ error: { code: 'user_has_control' } })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -57,12 +57,7 @@ const VALID_PLATFORMS = new Set<NativePluginPlatform>(['darwin', 'win32', 'linux
 const VALID_ARCHES = new Set<NativePluginArch>(['arm64', 'x64'])
 
 export type NativePluginErrorCode =
-  | 'untrusted'
-  | 'integrity'
-  | 'network'
-  | 'invalid'
-  | 'not_found'
-  | 'io'
+  'untrusted' | 'integrity' | 'network' | 'invalid' | 'not_found' | 'io'
 
 /** 原生插件分发与校验阶段的显式错误类型。 */
 export class NativePluginError extends Error {
@@ -196,9 +191,7 @@ export function canonicalJson(value: unknown): string {
 }
 
 /** 构造发版清单的 Ed25519 签名原始字节载荷。 */
-export function manifestSigningBytes(
-  unsigned: Omit<SignedReleaseManifest, 'signature'>,
-): Buffer {
+export function manifestSigningBytes(unsigned: Omit<SignedReleaseManifest, 'signature'>): Buffer {
   return Buffer.concat([
     Buffer.from(MANIFEST_SIGNING_DOMAIN, 'utf8'),
     Buffer.from(canonicalJson(unsigned), 'utf8'),
@@ -570,7 +563,9 @@ export function pluginBinaryPath(
 }
 
 /** 计算本地文件的 SHA-256（小写 hex）与精确字节数。 */
-export async function hashFileSha256(filePath: string): Promise<{ sha256: string; sizeBytes: number }> {
+export async function hashFileSha256(
+  filePath: string,
+): Promise<{ sha256: string; sizeBytes: number }> {
   const hash = createHash('sha256')
   let sizeBytes = 0
   await new Promise<void>((resolve, reject) => {
@@ -640,7 +635,9 @@ async function downloadToTempFile(
 
   const report = (): void => {
     const percent =
-      expectedSizeBytes > 0 ? Math.min(99, Math.floor((receivedBytes / expectedSizeBytes) * 100)) : 0
+      expectedSizeBytes > 0
+        ? Math.min(99, Math.floor((receivedBytes / expectedSizeBytes) * 100))
+        : 0
     onProgress?.({
       id: pluginId,
       stage: 'downloading',
@@ -862,10 +859,7 @@ export async function installNativePluginBinary(
     }
 
     await commitVersionDirectoryAtomically(stagingDir, targetDir)
-    await pruneOldVersions(options.baseDir, entry.id, [
-      entry.version,
-      options.keepPreviousVersion,
-    ])
+    await pruneOldVersions(options.baseDir, entry.id, [entry.version, options.keepPreviousVersion])
 
     return {
       version: entry.version,
@@ -880,7 +874,10 @@ export async function installNativePluginBinary(
     if (!options.bundledSourcePath || !(await canReadFile(options.bundledSourcePath))) {
       return null
     }
-    const stagingDir = join(tmpRoot, `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`)
+    const stagingDir = join(
+      tmpRoot,
+      `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`,
+    )
     const tempBinary = join(stagingDir, entry.binaryName)
     try {
       const actual = await copyFileToTemp(
@@ -916,7 +913,10 @@ export async function installNativePluginBinary(
   let lastError: unknown = null
 
   for (const candidate of candidates) {
-    const stagingDir = join(tmpRoot, `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`)
+    const stagingDir = join(
+      tmpRoot,
+      `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`,
+    )
     const tempBinary = join(stagingDir, entry.binaryName)
     try {
       const response = await fetcher(candidate.url, { headers, signal: options.signal })
@@ -982,7 +982,10 @@ export async function rollbackNativePluginVersion(options: {
     options.expectedSizeBytes,
   )
   if (!verified.ok) {
-    throw new NativePluginError('integrity', `无法回滚至版本 ${options.previousVersion}: ${verified.reason}`)
+    throw new NativePluginError(
+      'integrity',
+      `无法回滚至版本 ${options.previousVersion}: ${verified.reason}`,
+    )
   }
   return {
     version: options.previousVersion,

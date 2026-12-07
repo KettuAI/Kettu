@@ -23,6 +23,16 @@ function answerKind(entry: ToolEntry): string | null {
 
 /** The revision `entryId` holds, from the plan entries before it; a new entry counts at the end. */
 export function planRevision(thread: ThreadState, entryId: string): PlanRevision {
+  const { version, previous } = countPlans(thread, entryId)
+  return { version, previous }
+}
+
+/** Whether counting the plans before `entryId` reaches an approved one in `thread`. */
+export function reachesApprovedPlan(thread: ThreadState, entryId: string): boolean {
+  return countPlans(thread, entryId).approved
+}
+
+function countPlans(thread: ThreadState, entryId: string): PlanRevision & { approved: boolean } {
   const at = thread.order.indexOf(entryId)
   let version = 1
   let previous: string | null = null
@@ -31,7 +41,8 @@ export function planRevision(thread: ThreadState, entryId: string): PlanRevision
     const entry = thread.byId[thread.order[i]!]
     if (entry?.kind !== 'tool' || entry.planVersion === undefined) continue
     const kind = answerKind(entry)
-    if (kind === 'allow_once' || kind === 'allow_always') break
+    if (kind === 'allow_once' || kind === 'allow_always')
+      return { version, previous, approved: true }
     // Kept planning: the user sent it back with the option that keeps planning.
     if (latest && (kind === 'reject_once' || kind === 'reject_always')) {
       previous = planMarkdown(entry)
@@ -39,5 +50,5 @@ export function planRevision(thread: ThreadState, entryId: string): PlanRevision
     latest = false
     version++
   }
-  return { version, previous }
+  return { version, previous, approved: false }
 }

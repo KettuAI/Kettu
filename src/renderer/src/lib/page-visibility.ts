@@ -58,3 +58,13 @@ export function followPageVisibility(onChange?: (hidden: boolean) => void): () =
   sync(isPageHidden())
   return subscribePageVisibility(sync)
 }
+
+/**
+ * Mirrors the window's system focus onto `<html data-window-blurred="">`, which pauses the same
+ * decorative loops: while any loop runs the compositor draws every vsync, even at a lower rate.
+ */
+export function setWindowBlurred(blurred: boolean): void {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.toggleAttribute('data-window-blurred', blurred)
+  }
+}

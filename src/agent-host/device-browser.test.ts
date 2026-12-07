@@ -102,9 +102,10 @@ describe('browserTarget fallback', () => {
       deviceOf: (portId: string) => (portId === 'port-a' ? desktopDevice : null),
       browserPort: () => null,
     }
-    expect(
-      browserTarget({ portId: 'port-a', device: desktopDevice }, ports, true),
-    ).toEqual({ kind: 'device', portId: 'port-a' })
+    expect(browserTarget({ portId: 'port-a', device: desktopDevice }, ports, true)).toEqual({
+      kind: 'device',
+      portId: 'port-a',
+    })
   })
 
   it('falls back to main on a desktop host when the remote desktop client disconnects', () => {
@@ -129,9 +130,9 @@ describe('browserTarget fallback', () => {
 
   it('routes mobile devices and turns without a sender directly to main', () => {
     const emptyPorts = { deviceOf: () => null, browserPort: () => null }
-    expect(
-      browserTarget({ portId: 'port-phone', device: phoneDevice }, emptyPorts, false),
-    ).toEqual({ kind: 'main' })
+    expect(browserTarget({ portId: 'port-phone', device: phoneDevice }, emptyPorts, false)).toEqual(
+      { kind: 'main' },
+    )
     expect(browserTarget(null, emptyPorts, false)).toEqual({ kind: 'main' })
   })
 })

@@ -1,0 +1,56 @@
+/* User-authored Commands & Roles controls in Settings > Agents */
+
+.k-user-cr {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.k-user-cr__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.k-user-cr__list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+.k-user-cr__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+.k-user-cr__item + .k-user-cr__item {
+  border-top: 0.5px solid var(--border-subtle);
+}
+.k-user-cr__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.k-user-cr__text code {
+  font-family: var(--code-face, ui-monospace, monospace);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.k-user-cr__text b {
+  font-weight: 500;
+  color: var(--ink);
+}
+.k-user-cr__text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}

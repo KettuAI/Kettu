@@ -46,6 +46,14 @@ export type PickerModel = {
   pricePerM?: number;
   /** Kettu: the heading More models shows the model under, such as its provider */
   group?: string;
+  /** Kettu: trailing status or balance shown on the right of a grouped list heading */
+  groupMeta?: string;
+  /** Kettu: warning tone for `groupMeta` (e.g. a local gateway that is not running) */
+  groupMetaTone?: "warn";
+  /** Kettu: extra notice line under the description (e.g. cross-provider handoff warning) */
+  note?: ReactNode;
+  /** Kettu: custom footer caption shown while this model row is hovered or focused */
+  caption?: string;
   /** Kettu: the name its row shows; the trigger and the row's tooltip keep `name` */
   short?: string;
 };
@@ -189,6 +197,8 @@ export type ModelPickerProps = {
   moreNote?: ReactNode;
   /** Kettu: something before the glyph on the trigger, such as a warning dot */
   triggerLead?: ReactNode;
+  /** Kettu: 触发器上覆盖已选模型图标的自定义图标（如多厂商 Agent 固定展示自身标志），下拉列表仍保留各模型图标 */
+  triggerGlyph?: ReactNode;
   /** Kettu: omit the chosen model's glyph on the trigger while keeping glyphs inside the menu */
   hideTriggerGlyph?: boolean;
   /** Kettu: the trigger's accessible name in place of "Model: …" */
@@ -203,6 +213,8 @@ export type ModelPickerProps = {
   busy?: string;
   /** Kettu: what the last row says while no row or control is pointed at */
   idleCaption?: string;
+  /** Kettu: render inline provider group headers in the main model list */
+  grouped?: boolean;
   labels?: Partial<PickerLabels>;
 };
 
@@ -398,6 +410,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
       aria-selected={selected}
       aria-label={`${m.name}${m.description ? `, ${m.description}` : ""}${rated ? `. ${labels.speed} ${clamp(m.speed ?? 0)}/5, ${labels.quality} ${clamp(m.quality ?? 0)}/5, ${labels.cost} ${clamp(m.cost ?? 0)}/5` : ""}`}
       className="ui-mdpc__option"
+      data-opt-index={i}
       data-active={active ? "" : undefined}
       data-lit={lit ? "" : undefined}
       onPointerEnter={(e) => {
@@ -419,6 +432,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
             {m.description}
           </span>
         )}
+        {m.note && <span className="kp-optnote">{m.note}</span>}
       </span>
       {rated ? (
         <span className="ui-mdpc__bars" aria-hidden="true">
@@ -592,6 +606,7 @@ export function ModelPicker({
   selects,
   actions,
   triggerLead,
+  triggerGlyph,
   hideTriggerGlyph = false,
   triggerLabel,
   trigger,
@@ -599,6 +614,7 @@ export function ModelPicker({
   head,
   busy,
   idleCaption,
+  grouped = false,
   labels: ownLabels,
   more = [],
   moreFilter,
@@ -870,7 +886,7 @@ export function ModelPicker({
   // A long list scrolls – the row the arrows are on stays in view
   useEffect(() => {
     const list = listRef.current;
-    const row = list?.children[active] as HTMLElement | undefined;
+    const row = list?.querySelector<HTMLElement>(`[data-opt-index="${active}"]`) ?? undefined;
     if (!isOpen || !list || !row) return;
     if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
@@ -992,7 +1008,7 @@ export function ModelPicker({
     captionKey = `idle-${idleCaption}`;
     spoken = idleCaption;
   } else if (!hasStats) {
-    caption = lit?.description ?? lit?.name ?? "";
+    caption = lit?.caption ?? lit?.description ?? lit?.name ?? "";
     captionKey = `plain-${lit?.id}`;
     spoken = `${lit?.name ?? ""}: ${caption as string}`;
   } else {
@@ -1056,7 +1072,16 @@ export function ModelPicker({
         {triggerLead}
         {trigger ?? (
           <>
-            {!hideTriggerGlyph && chosen && <Glyph model={chosen} />}
+            {!hideTriggerGlyph &&
+              (triggerGlyph !== undefined ? (
+                triggerGlyph && (
+                  <span className="ui-mdpc__glyph" aria-hidden="true">
+                    {triggerGlyph}
+                  </span>
+                )
+              ) : (
+                chosen && <Glyph model={chosen} />
+              ))}
             <span className="ui-mdpc__name" title={chosen?.name}>
               <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
             </span>
@@ -1135,17 +1160,19 @@ export function ModelPicker({
           </div>
         )}
         <div className="ui-mdpc__card">
-          <div className="ui-mdpc__head" aria-hidden="true">
-            {head ?? <span>{labels.model}</span>}
-            {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
-            {!head && anyRated && (
-              <span className="ui-mdpc__cols">
-                {STRENGTHS.map((s) => (
-                  <span key={s.key}>{labels[s.key]}</span>
-                ))}
-              </span>
-            )}
-          </div>
+          {!grouped && (
+            <div className="ui-mdpc__head" aria-hidden="true">
+              {head ?? <span>{labels.model}</span>}
+              {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
+              {!head && anyRated && (
+                <span className="ui-mdpc__cols">
+                  {STRENGTHS.map((s) => (
+                    <span key={s.key}>{labels[s.key]}</span>
+                  ))}
+                </span>
+              )}
+            </div>
+          )}
 
           {models.length === 0 && !busy && <div className="ui-mdpc__empty">{labels.noModels}</div>}
           {/* Kettu: placeholders in the rows' place while the models are read */}
@@ -1175,20 +1202,38 @@ export function ModelPicker({
             onPointerLeave={() => setPointing(false)}
             onPointerEnter={() => flyOpen && closeFlySoon()}
           >
-            {models.map((m, i) => (
-              <Option
-                key={m.id}
-                model={m}
-                index={i}
-                optionId={`${uid}-opt-${i}`}
-                selected={i === chosenIndex}
-                active={i === active}
-                lit={m.id === lit?.id}
-                labels={labels}
-                onPoint={onPoint}
-                onPick={onPick}
-              />
-            ))}
+            {models.map((m, i) => {
+              const showGroup = grouped && m.group && (i === 0 || models[i - 1]?.group !== m.group);
+              return (
+                <Fragment key={m.id}>
+                  {showGroup && (
+                    <div className="ui-mdpc__head kp-mhead" aria-hidden="true">
+                      <span>{m.group}</span>
+                      {m.groupMeta && (
+                        <span
+                          className={
+                            m.groupMetaTone === "warn" ? "kp-mhead__meta kp-warn" : "kp-mhead__meta"
+                          }
+                        >
+                          {m.groupMeta}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <Option
+                    model={m}
+                    index={i}
+                    optionId={`${uid}-opt-${i}`}
+                    selected={i === chosenIndex}
+                    active={i === active}
+                    lit={m.id === lit?.id}
+                    labels={labels}
+                    onPoint={onPoint}
+                    onPick={onPick}
+                  />
+                </Fragment>
+              );
+            })}
           </div>
           {more.length > 0 && (
             <div ref={moreRef} className="ui-mdpc__more">

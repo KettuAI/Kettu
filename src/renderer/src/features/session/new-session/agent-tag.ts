@@ -2,15 +2,29 @@
 // starting a session now, or would soon.
 
 import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import { holdingLimit } from '@shared/plan-limits'
+import { holdingLimit, windowParts } from '@shared/plan-limits'
 import type { ConfigOption } from '@shared/thread'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { agentSignInEnd, signInEndSentence } from '@renderer/features/agents/sign-in-end'
-import { limitPhrase, limitShort, limitShortScope, resetDay, resetTime } from '@renderer/lib/format'
+import {
+  limitPhrase,
+  limitShort,
+  limitShortScope,
+  limitWindowName,
+  resetDay,
+  resetTime,
+} from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
 import { agentNeed } from './start-options'
 import type { LineTone } from './picker'
+
+export interface TagScopeSplit {
+  before: string
+  name: string
+  after: string
+}
 
 export interface AgentTag {
   text: string
@@ -21,7 +35,13 @@ export interface AgentTag {
    * `text` split around the model, group or pool of a window, the one part that gives way when the
    * row is tight; null where the tag names none.
    */
-  scope: { before: string; name: string; after: string } | null
+  scope: TagScopeSplit | null
+  /** 仅套餐限额类标签提供：第一行右侧展示的紧凑核心状态（如「剩 8%」/「8% left」/「已用完」）。 */
+  compact: string | null
+  /** 仅套餐限额类标签提供：第二行展示的完整窗口与模型池明细（如「5 小时 · Gemini」）。 */
+  detail: string | null
+  /** 第二行明细中围绕模型池名称的分段信息，极窄宽度下优先收缩模型池名而保留周期与重置时间。 */
+  detailScope: TagScopeSplit | null
 }
 
 const tag = (text: string, tone: LineTone, title: string | null): AgentTag => ({
@@ -29,24 +49,34 @@ const tag = (text: string, tone: LineTone, title: string | null): AgentTag => ({
   tone,
   title,
   scope: null,
+  compact: null,
+  detail: null,
+  detailScope: null,
 })
 
-/** A window's tag, with its model, group or pool marked off in the text. */
-function windowTag(
-  text: string,
-  tone: LineTone,
-  title: string,
-  window: string,
-  scope: string | null,
-): AgentTag {
-  const end = text.indexOf(window) + window.length
-  if (!scope || end < window.length) return tag(text, tone, title)
+/** 在完整文案中定位模型/模型池分段，便于窄宽度下仅截断模型池名称而保留前后周期与状态。 */
+function splitScope(text: string, anchor: string, scope: string | null): TagScopeSplit | null {
+  if (!scope) return null
+  const start = text.indexOf(anchor)
+  if (start < 0) return null
+  const end = start + anchor.length
+  const scopeStart = end - scope.length
+  if (scopeStart < start || text.slice(scopeStart, end) !== scope) return null
   return {
-    text,
-    tone,
-    title,
-    scope: { before: text.slice(0, end - scope.length), name: scope, after: text.slice(end) },
+    before: text.slice(0, scopeStart),
+    name: scope,
+    after: text.slice(end),
   }
+}
+
+/** 构造第二行展示的套餐限额窗口与模型池明细基底文案。 */
+function limitDetailBase(limit: PlanLimit, scope: string | null): string {
+  const parts = windowParts(limit)
+  if (!parts.kind) return limit.label
+  const win = limitWindowName(limit)
+  return scope
+    ? i18n.t('common:planWindow.scoped', { window: win, scope })
+    : i18n.t('session:newSession.picker.tag.limitWindow', { window: win })
 }
 
 /** A window without its OpenCode provider, whose models are the only ones it holds back. */
@@ -159,10 +189,19 @@ export function agentTag(
     )
   }
   if (need === 'sign-in') {
+    const modelProviders = usesModelProviders(status)
     return tag(
-      t('session:newSession.picker.tag.signIn'),
+      t(
+        modelProviders
+          ? 'session:newSession.picker.tag.addProvider'
+          : 'session:newSession.picker.tag.signIn',
+      ),
       'attention',
-      t('session:newSession.picker.signedOut'),
+      t(
+        modelProviders
+          ? 'session:newSession.picker.noProvider'
+          : 'session:newSession.picker.signedOut',
+      ),
     )
   }
   if (need === 'installing')
@@ -195,37 +234,91 @@ export function agentTag(
   const window = limitShort(limit)
   const scope = limitShortScope(limit)
   const phrase = limitPhrase(limit)
+  const detailBase = limitDetailBase(limit, scope)
   if (held.reached && limit.extraUsage) {
-    return tag(
-      t('session:newSession.picker.tag.extraUsage'),
-      'attention',
-      t('session:newSession.picker.limitExtraUsage', { limit: phrase }),
-    )
+    const label = t('session:newSession.picker.tag.extraUsage')
+    return {
+      text: label,
+      tone: 'attention',
+      title: t('session:newSession.picker.limitExtraUsage', { limit: phrase }),
+      scope: null,
+      compact: label,
+      detail: detailBase,
+      detailScope: splitScope(detailBase, detailBase, scope),
+    }
   }
   if (held.reached) {
     const at = limit.resetsAt
-    return windowTag(
-      at === null
+    const time = at === null ? null : resetDay(at, now)
+    const text =
+      time === null
         ? t('session:newSession.picker.tag.usedUp', { window })
-        : t('session:newSession.picker.tag.resets', { window, time: resetDay(at, now) }),
-      'danger',
-      at === null
-        ? t('session:newSession.picker.limitUsedUp', { limit: phrase })
-        : t('session:newSession.picker.limitReachedResets', {
-            limit: phrase,
-            time: resetTime(at, now),
-          }),
-      window,
-      scope,
-    )
+        : t('session:newSession.picker.tag.resets', { window, time })
+    const detail =
+      time === null
+        ? detailBase
+        : t('session:newSession.picker.tag.resets', { window: detailBase, time })
+    return {
+      text,
+      tone: 'danger',
+      title:
+        at === null
+          ? t('session:newSession.picker.limitUsedUp', { limit: phrase })
+          : t('session:newSession.picker.limitReachedResets', {
+              limit: phrase,
+              time: resetTime(at, now),
+            }),
+      scope: splitScope(text, window, scope),
+      compact: t('session:newSession.picker.tag.compactUsedUp'),
+      detail,
+      detailScope: splitScope(detail, detailBase, scope),
+    }
   }
   const percent = limitPercent(limit, view)
   const key = view === 'left' ? 'left' : 'used'
-  return windowTag(
-    t(`session:newSession.picker.tag.${key}`, { window, percent }),
-    'attention',
-    t(`session:newSession.picker.limit.${key}`, { limit: phrase, percent }),
-    window,
-    scope,
-  )
+  const compactKey = view === 'left' ? 'compactLeft' : 'compactUsed'
+  const text = t(`session:newSession.picker.tag.${key}`, { window, percent })
+  return {
+    text,
+    tone: 'attention',
+    title: t(`session:newSession.picker.limit.${key}`, { limit: phrase, percent }),
+    scope: splitScope(text, window, scope),
+    compact: t(`session:newSession.picker.tag.${compactKey}`, { percent }),
+    detail: detailBase,
+    detailScope: splitScope(detailBase, detailBase, scope),
+  }
+}
+
+export interface AgentPickerRowModel {
+  /** 是否启用主副双行布局（仅当存在账号徽章或限额窗口明细时启用，单账号无预警保持紧凑单行）。 */
+  multiline: boolean
+  /** 第二行展示的账号徽章文案；单账号或与智能体名称重名时为 null。 */
+  accountLabel: string | null
+  /** 第一行右侧展示的状态文案（限额类取紧凑百分比/已用完，其余取完整短标签）；无状态时为 null。 */
+  primaryTagText: string | null
+  /** 第二行展示的完整限额窗口与模型池明细；无明细时为 null。 */
+  detailText: string | null
+}
+
+/** 计算智能体选择下拉项的单/双行分层布局数据。 */
+export function agentPickerRowModel(
+  status: Pick<AgentStatus, 'name' | 'harnessId' | 'account'>,
+  harnessCount: number,
+  tag: AgentTag | null,
+): AgentPickerRowModel {
+  const multiAccount = harnessCount > 1
+  const rawAccount =
+    multiAccount && status.account?.kind !== 'none' ? status.account?.label?.trim() || null : null
+  const accountLabel =
+    rawAccount !== null && rawAccount.toLowerCase() !== status.name.trim().toLowerCase()
+      ? rawAccount
+      : null
+  const primaryTagText = tag ? (tag.compact ?? tag.text) : null
+  const detailText = tag?.detail ?? null
+  return {
+    multiline: accountLabel !== null || detailText !== null,
+    accountLabel,
+    primaryTagText,
+    detailText,
+  }
 }

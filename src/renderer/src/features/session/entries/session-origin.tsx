@@ -3,12 +3,14 @@ import {
   AlertCircleIcon,
   ArrowTurnBackwardIcon,
   ArrowUpRight01Icon,
+  CancelCircleIcon,
   CheckmarkCircle02Icon,
   HelpCircleIcon,
   RefreshIcon,
   SquareLock02Icon,
   StopCircleIcon,
   Task01Icon,
+  Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -35,8 +37,8 @@ import './bot-cards.css'
 const dayStart = (now: number): number => new Date(now).setHours(0, 0, 0, 0)
 
 /**
- * A message another session's agent sent: a quoted card on the agent's side of the thread, so the
- * user's own bubble at the right stays the only one. Its title opens the sender.
+ * A message another session's agent sent: a right-aligned quoted card on the input side of the
+ * thread, distinguished from the user's own bubble by its sender header. Its title opens the sender.
  */
 export function FromSessionCard({ from, children }: { from: FromSession; children: ReactNode }) {
   useTranslation('session')
@@ -109,7 +111,7 @@ export function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNo
 
 /**
  * A message Kettu itself wrote to the agent, such as a workflow step's prompt or reminder: the same
- * quoted card on the agent's side, headed by Kettu's own mark, since the user never wrote it.
+ * right-aligned quoted card on the input side, headed by Kettu's own mark.
  */
 export function KettuCard({ children }: { children: ReactNode }) {
   const { t } = useTranslation('session')
@@ -145,6 +147,47 @@ export function KettuEventLine({
       <div className={cn('ks-botevent', className)} data-selectable="">
         <HugeiconsIcon icon={RefreshIcon} strokeWidth={1.9} aria-hidden className="size-3.5" />
         <span className="min-w-0 truncate">{t(`kettuEvent.resumed.${event.reason}`)}</span>
+      </div>
+    )
+  }
+  if (event.kind === 'decision_answer') {
+    const icon =
+      event.answer === 'pick'
+        ? CheckmarkCircle02Icon
+        : event.answer === 'revise'
+          ? RefreshIcon
+          : CancelCircleIcon
+    const text =
+      event.answer === 'pick'
+        ? event.note
+          ? t('kettuEvent.decisionAnswer.pickWithNote', {
+              label: event.optionLabel ?? event.optionId ?? '',
+              note: event.note,
+            })
+          : t('kettuEvent.decisionAnswer.pick', {
+              label: event.optionLabel ?? event.optionId ?? '',
+            })
+        : event.answer === 'revise'
+          ? event.note
+            ? t('kettuEvent.decisionAnswer.revise', { note: event.note })
+            : t('kettuEvent.decisionAnswer.reviseBare')
+          : event.note
+            ? t('kettuEvent.decisionAnswer.noneWithNote', { note: event.note })
+            : t('kettuEvent.decisionAnswer.none')
+    return (
+      <div className={cn('ks-botevent', className)} data-selectable="">
+        <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
+        <span className="min-w-0 truncate" title={text}>
+          {text}
+        </span>
+      </div>
+    )
+  }
+  if (event.kind === 'decision_undo') {
+    return (
+      <div className={cn('ks-botevent', className)} data-selectable="">
+        <HugeiconsIcon icon={Undo02Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
+        <span className="min-w-0 truncate">{t('kettuEvent.decisionUndo')}</span>
       </div>
     )
   }

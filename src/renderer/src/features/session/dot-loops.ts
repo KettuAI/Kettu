@@ -3,8 +3,8 @@ import type { DotAnimation } from './turn-dot-patterns'
 
 // The dots' loops are Web Animations, not CSS animations: CSS animations on staggered delays had
 // the renderer restyle them on every frame, which these avoid. Like the CSS loops they replace,
-// they hold their frame with reduced motion, chosen in the system or in Settings, and while the
-// window is hidden. 额外配合共享 IntersectionObserver 暂停滚出视口的九点动画，并在窗口失焦时降低播放速率以节省 GPU。
+// they hold their frame with reduced motion, chosen in the system or in Settings, while the
+// window is hidden or another app has the focus, and while scrolled out of view.
 interface Loop {
   animations: Animation[]
   paused: boolean
@@ -15,13 +15,12 @@ const loops = new Set<Loop>()
 const observedLoops = new WeakMap<Element, Loop>()
 let visibilityObserver: IntersectionObserver | null = null
 let following = false
-let windowFocused = true
-const BLURRED_PLAYBACK_RATE = 0.45
 
 function held(): boolean {
   const root = document.documentElement
   return (
     root.hasAttribute('data-page-hidden') ||
+    root.hasAttribute('data-window-blurred') ||
     root.dataset.reduceMotion === 'always' ||
     (typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -29,9 +28,7 @@ function held(): boolean {
 }
 
 function apply(loop: Loop, hold: boolean): void {
-  const rate = windowFocused ? 1 : BLURRED_PLAYBACK_RATE
   for (const animation of loop.animations) {
-    if (animation.playbackRate !== rate) animation.playbackRate = rate
     if (hold || loop.paused || !loop.visible) animation.pause()
     else animation.play()
   }
@@ -64,24 +61,13 @@ function getVisibilityObserver(): IntersectionObserver | null {
 function follow(): void {
   if (following) return
   following = true
-  windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true
   new MutationObserver(holdOrPlay).observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ['data-page-hidden', 'data-reduce-motion'],
+    attributeFilter: ['data-page-hidden', 'data-window-blurred', 'data-reduce-motion'],
   })
   if (typeof window.matchMedia === 'function') {
     window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', holdOrPlay)
   }
-  window.addEventListener('blur', () => {
-    if (!windowFocused) return
-    windowFocused = false
-    holdOrPlay()
-  })
-  window.addEventListener('focus', () => {
-    if (windowFocused) return
-    windowFocused = true
-    holdOrPlay()
-  })
 }
 
 /**

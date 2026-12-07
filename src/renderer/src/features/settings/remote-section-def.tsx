@@ -209,19 +209,20 @@ export function useRemoteSection(): SectionDef {
       layout: 'block',
       render: (text) => <OwnAddresses text={text} />,
     },
-    ...(cloudOff
-      ? []
-      : [
-          {
-            id: 'discoverable',
-            setting: 'remote.discoverable',
-            params: onHost,
-            // Only the Kettu relay names this computer to the account; dimmed when off.
-            description: !officialRelay ? t('remote.relay.onlyKettu') : undefined,
-            group: permissions,
-            render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
-          } satisfies RowDef,
-        ]),
+    {
+      id: 'discoverable',
+      setting: 'remote.discoverable',
+      params: onHost,
+      // 官方中继（云服务开启时）或自建中继任一开启时均可被发现；全关时禁用并提示。
+      description:
+        (!cloudOff && officialRelay) || ownRelayEnabled
+          ? !cloudOff && officialRelay
+            ? undefined
+            : t('remote.discoverable.ownDescription', onHost)
+          : t('remote.relay.needAnyRelay'),
+      group: permissions,
+      render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
+    } satisfies RowDef,
   ]
   if (!readOnly && resettable !== false) {
     rows.push({

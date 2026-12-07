@@ -376,6 +376,7 @@ export class ExternalBrowserManager {
         return {
           instanceId: conn.instanceId,
           profileName: conn.profileName,
+          browserId: conn.browserId,
           browserName: conn.browserName,
           browserVersion: conn.browserVersion,
           extensionVersion: conn.extensionVersion,

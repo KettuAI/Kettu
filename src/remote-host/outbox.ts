@@ -342,6 +342,9 @@ export class Outbox {
 
   private enqueue(entry: Entry): void {
     if (entry.batch && this.merge(entry.batch, entry.size, entry.trace)) return this.pump()
+    // 对带 stateKey 的全量状态覆盖类事件（如 session.summary / browser.tabs / git.changed）在入队时即移除同 key 旧状态，
+    // 防止在触发 8 MiB overflow 前长期积压几十条过时状态。
+    if (entry.key !== null) this.coalesceQueuedState(entry)
     this.queued.push(entry)
     this.queuedBytes += entry.size
     if (!entry.batch) this.queuedOther++
@@ -353,6 +356,26 @@ export class Outbox {
       return this.options.overflowed()
     }
     this.pump()
+  }
+
+  /**
+   * 从队列尾部向前查找同 `stateKey` 的旧排队状态并移除，保留新状态排在队尾以维持与中间响应/补丁的因果顺序；
+   * 遇到 `resync` 屏障即停，不跨屏障修改。
+   */
+  private coalesceQueuedState(incoming: Entry): void {
+    const key = incoming.key
+    if (key === null) return
+    for (let i = this.queued.length - 1; i >= 0; i--) {
+      const waiting = this.queued[i]!
+      if (waiting.resync) break
+      if (waiting.key !== key) continue
+      this.queued.splice(i, 1)
+      this.queuedBytes = Math.max(0, this.queuedBytes - waiting.size)
+      if (!waiting.batch) this.queuedOther = Math.max(0, this.queuedOther - 1)
+      if (waiting.stream) this.streamBytes = Math.max(0, this.streamBytes - waiting.size)
+      incoming.merged += waiting.merged
+      break
+    }
   }
 
   /**

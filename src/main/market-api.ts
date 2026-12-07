@@ -279,7 +279,9 @@ export function parseMineListing(value: unknown): MineListing {
 
 function parseTags(value: unknown): { tags?: string[] } {
   if (!Array.isArray(value)) return {}
-  const tags = value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+  const tags = value.filter(
+    (item): item is string => typeof item === 'string' && item.trim() !== '',
+  )
   return tags.length > 0 ? { tags } : {}
 }
 

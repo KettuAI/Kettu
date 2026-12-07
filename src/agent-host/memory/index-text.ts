@@ -39,22 +39,45 @@ const READ_HOW =
   'only layer, query and offset, all optional; query keeps the entries that hold every word of ' +
   'it, such as {"query": "relay node"}.'
 
-const WITH_PROJECT =
-  `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task; ${READ_HOW} Save what will help ` +
-  `a later session with ${REMEMBER_TOOL}: the user's preferences and corrections, and decisions ` +
-  'and non-obvious facts about the project that its files do not show; not a log of finished ' +
-  'work, which the repository, its issues and pull requests record. Keep one fact per entry, and ' +
-  `change an existing entry with ${UPDATE_MEMORY_TOOL} rather than adding a near copy. ` +
-  `${MAINTAIN} Write to project memory by default; use global memory only for things about the ` +
-  'user that hold in every project, and the user must approve each global write. Never save ' +
-  'secrets.'
+const NO_PROJECT = 'This session has no project, so it has only global memory.'
 
-const WITHOUT_PROJECT =
-  'This session has no project, so it has only global memory. Read an entry in full with ' +
-  `${READ_MEMORY_TOOL}; ${READ_HOW} Save with ${REMEMBER_TOOL} only things about the user that hold in every ` +
-  'project, such as their preferences and corrections; the user must approve each global write. ' +
+const SAVE_WITH_PROJECT =
+  `Save what will help a later session with ${REMEMBER_TOOL}: the user's preferences and ` +
+  'corrections, and decisions and non-obvious facts about the project that its files do not ' +
+  'show; not a log of finished work, which the repository, its issues and pull requests record. ' +
   `Keep one fact per entry, and change an existing entry with ${UPDATE_MEMORY_TOOL} rather than ` +
-  `adding a near copy. ${MAINTAIN} Never save secrets.`
+  'adding a near copy.'
+
+const SCOPE_WITH_PROJECT =
+  'Write to project memory by default; use global memory only for things about the user that ' +
+  'hold in every project, and the user must approve each global write. Never save secrets.'
+
+const SAVE_WITHOUT_PROJECT =
+  `Save with ${REMEMBER_TOOL} only things about the user that hold in every project, such as ` +
+  'their preferences and corrections; the user must approve each global write. Keep one fact ' +
+  `per entry, and change an existing entry with ${UPDATE_MEMORY_TOOL} rather than adding a near ` +
+  'copy.'
+
+const WITH_PROJECT = [
+  `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task; ${READ_HOW}`,
+  SAVE_WITH_PROJECT,
+  MAINTAIN,
+  SCOPE_WITH_PROJECT,
+].join(' ')
+
+const WITHOUT_PROJECT = [
+  NO_PROJECT,
+  `Read an entry in full with ${READ_MEMORY_TOOL}; ${READ_HOW}`,
+  SAVE_WITHOUT_PROJECT,
+  MAINTAIN,
+  'Never save secrets.',
+].join(' ')
+
+// 索引里一条记忆都没有时，读取、合并与腾空间的说明都用不上，只留下如何保存，
+// 每次请求省下约一半的尾注；有了条目后的下一个会话会重新拿到完整说明。
+const EMPTY_WITH_PROJECT = `${SAVE_WITH_PROJECT} ${SCOPE_WITH_PROJECT}`
+
+const EMPTY_WITHOUT_PROJECT = `${NO_PROJECT} ${SAVE_WITHOUT_PROJECT} Never save secrets.`
 
 const READ_ONLY =
   'This session can read this index only: it cannot read entries in full or change memory.'
@@ -103,9 +126,11 @@ export interface IndexInput {
   global: MemoryEntry[]
   /** Whether the session has the memory tools. */
   tools: boolean
+  /** 会话在本块之外还能看到 Bot 的记忆，此时即使本块为空也要保留读取与维护说明。 */
+  botMemory?: boolean
 }
 
-export function indexText({ project, global, tools }: IndexInput): string {
+export function indexText({ project, global, tools, botMemory = false }: IndexInput): string {
   const projectLines = (project?.entries ?? []).map(line)
   const globalLines = global.map(line)
   // Each layer is sure of half the budget, and takes what the other leaves.
@@ -134,6 +159,16 @@ export function indexText({ project, global, tools }: IndexInput): string {
       tools,
     ),
   )
-  out.push('', tools ? (project ? WITH_PROJECT : WITHOUT_PROJECT) : READ_ONLY, '</kettu-memory>')
+  const empty = projectLines.length === 0 && globalLines.length === 0 && !botMemory
+  const how = !tools
+    ? READ_ONLY
+    : project
+      ? empty
+        ? EMPTY_WITH_PROJECT
+        : WITH_PROJECT
+      : empty
+        ? EMPTY_WITHOUT_PROJECT
+        : WITHOUT_PROJECT
+  out.push('', how, '</kettu-memory>')
   return out.join('\n')
 }

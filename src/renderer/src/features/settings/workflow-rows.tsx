@@ -1,6 +1,6 @@
 // The rows of Settings › Agents › workflow.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentId } from '@shared/thread'
@@ -35,8 +35,16 @@ import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agen
 import { agentName, menuAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { workflowsKey, useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
-import { ControlError, SelectFace, SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
-import { ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
+import {
+  ControlError,
+  SelectFace,
+  SetButton,
+  SetInput,
+  SettingSelect,
+  SettingSwitch,
+  Skel,
+} from './controls'
+import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
@@ -287,7 +295,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
 }
 
 /** 集中管理各 Agent 自定义/中转模型 ID 及 Auto 能力档位（Fast / Balanced / Strong）。 */
-export function CustomModelsManager() {
+export function CustomModelsManager({ text }: { text: ReactNode }) {
   const { t } = useTranslation('settings')
   const { hostId, useSettingsStore, useAgentsStore } = useHostScope()
   const customModels = useSettingsStore(
@@ -356,28 +364,42 @@ export function CustomModelsManager() {
     })
   }
 
+  // 无可用智能体时展示禁用的占位选项，避免触发器显示空白。
+  const agentOptions =
+    stepAgents.length > 0
+      ? stepAgents.map((agent) => ({
+          value: agent.id as string,
+          label: agent.name,
+          icon: <AgentMark agent={agent.id} size={14} hostId={hostId} />,
+        }))
+      : [
+          {
+            value: '',
+            label: t('agents.workflow.defaultStepAgent.noStepAgents'),
+            disabled: true,
+          },
+        ]
+
   return (
-    <div className="flex flex-col gap-2.5 py-2">
-      <ControlError error={error} />
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="Agent"
+    <>
+      <BlockLine text={text}>{error && <ControlError error={error} />}</BlockLine>
+      <div className="k-custom-models__form">
+        <SettingSelect
+          label={t('agents.workflow.customModels.agentLabel')}
+          align="start"
+          className="k-custom-models__agent"
           value={activeAgent ?? ''}
-          onChange={(event) => setSelectedAgent(event.target.value as AgentId)}
           disabled={stepAgents.length === 0}
-          className="h-8 rounded-lg border border-border bg-(--bg-surface) px-2 text-small text-foreground outline-none"
-        >
-          {stepAgents.map((agent) => (
-            <option key={agent.id} value={agent.id}>
-              {agent.name}
-            </option>
-          ))}
-        </select>
-        <input
+          options={agentOptions}
+          onChange={(next) => setSelectedAgent(next as AgentId)}
+        />
+        <SetInput
           type="text"
+          aria-label={t('agents.workflow.customModels.modelLabel')}
           value={modelInput}
           onChange={(event) => setModelInput(event.target.value)}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
             if (event.key === 'Enter') {
               event.preventDefault()
               addModel()
@@ -385,52 +407,48 @@ export function CustomModelsManager() {
           }}
           placeholder={t('agents.workflow.customModels.placeholder')}
           spellCheck={false}
-          className="h-8 min-w-52 flex-1 rounded-lg border border-border bg-(--bg-surface) px-2.5 font-mono text-code text-foreground outline-none focus-visible:ring-1 focus-visible:ring-(--focus)"
+          autoComplete="off"
+          className="k-mono k-custom-models__input"
         />
-        <SetButton disabled={!activeAgent || modelInput.trim() === ''} onClick={addModel}>
+        <SetButton size="lg" disabled={!activeAgent || modelInput.trim() === ''} onClick={addModel}>
           {t('agents.workflow.customModels.add')}
         </SetButton>
       </div>
       {entries.length === 0 ? (
-        <p className="text-hint text-tertiary">{t('agents.workflow.customModels.empty')}</p>
+        <p className="k-block-note">{t('agents.workflow.customModels.empty')}</p>
       ) : (
-        <div className="flex flex-col gap-1.5">
+        <ul className="k-inset k-list k-custom-models__list">
           {entries.map((item) => (
-            <div
-              key={`${item.agentId}:${item.model}`}
-              className="flex items-center justify-between gap-2 rounded-lg border border-border bg-(--bg-surface) px-2.5 py-1.5"
-            >
-              <div className="flex min-w-0 items-center gap-2">
+            <li key={`${item.agentId}:${item.model}`} className="k-list__row k-custom-models__item">
+              <div className="k-custom-models__meta">
                 <AgentMark agent={item.agentId} size={14} hostId={hostId} />
-                <span className="shrink-0 text-hint text-tertiary">
+                <span className="k-custom-models__agent-name">
                   {agentName(item.agentId, hostId)}
                 </span>
-                <span className="truncate font-mono text-code text-foreground">{item.model}</span>
+                <span className="k-list__name k-mono" title={item.model}>
+                  {item.model}
+                </span>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <select
-                  aria-label={`${item.model} tier`}
+              <div className="k-custom-models__actions">
+                <SettingSelect<CustomModelTier>
+                  label={t('agents.workflow.customModels.tierLabel', { model: item.model })}
+                  className="k-custom-models__tier"
                   value={item.tier}
-                  onChange={(event) =>
-                    setTier(item.agentId, item.model, event.target.value as CustomModelTier)
-                  }
-                  className="h-6 rounded-md border border-border bg-transparent px-1.5 text-hint text-foreground outline-none"
-                >
-                  {CUSTOM_MODEL_TIERS.map((tier) => (
-                    <option key={tier} value={tier}>
-                      {t(`agents.workflow.customModels.tier.${tier}`)}
-                    </option>
-                  ))}
-                </select>
+                  options={CUSTOM_MODEL_TIERS.map((tier) => ({
+                    value: tier,
+                    label: t(`agents.workflow.customModels.tier.${tier}`),
+                  }))}
+                  onChange={(tier) => setTier(item.agentId, item.model, tier)}
+                />
                 <SetButton onClick={() => removeModel(item.agentId, item.model)}>
                   {t('agents.workflow.customModels.remove')}
                 </SetButton>
               </div>
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
-    </div>
+    </>
   )
 }
 

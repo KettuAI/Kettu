@@ -59,11 +59,10 @@ export const IDLE_CONTROL: SurfaceControl = { kind: 'idle' }
 export type ActiveControl = Exclude<SurfaceControl, { kind: 'idle' }>
 
 /**
- * The longest a call waits on the user before it returns and asks the agent to call again. Under
- * the shortest tool time limit of the harnesses, Codex's 60 s for an MCP call, with room for the
- * round trip.
+ * 单次调用等待用户的最长时间分片，到期后干净返回并提示 Agent 再次调用以继续等待。
+ * 必须严格低于最短 MCP 传输超时（30 s），同时为往返、快照截取与收尾留出安全余量。
  */
-export const CONTROL_WAIT_MS = 45_000
+export const CONTROL_WAIT_MS = 20_000
 
 /** The user's answer when an agent asks to use a terminal they opened. */
 export type SurfaceAccessDecision = 'allow' | 'deny'

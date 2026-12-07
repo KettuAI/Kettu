@@ -9,6 +9,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type { BotWorkSessionState } from '@shared/bots'
+import type { ModeRank } from '@shared/permission-modes'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession, UserContent } from '@shared/thread'
 import type { BotWorkPermissionSnapshot } from '../sessions'
@@ -119,6 +120,7 @@ describe('Hand-offs a Bot takes through the tools', () => {
     const reports: { sessionId: string; text: string; from: FromSession }[] = []
     const replies = new Map<string, string>()
     const workStates = new Map<string, BotWorkSessionState>()
+    const ranks = new Map<string, ModeRank | null>()
     const cards: { sessionId: string; entryId: string; status: string; summary: string | null }[] =
       []
     const textOf = (content: UserContent[]) =>
@@ -139,6 +141,7 @@ describe('Hand-offs a Bot takes through the tools', () => {
       }),
       readLatestReply: vi.fn(async (sessionId) => replies.get(sessionId) ?? null),
       workState: (sessionId) => workStates.get(sessionId) ?? null,
+      starterRank: (sessionId) => ranks.get(sessionId) ?? null,
       archiveSession: vi.fn(async () => {}),
       deleteSession: vi.fn(async () => {}),
       stopSession: vi.fn(async () => {}),
@@ -208,7 +211,7 @@ describe('Hand-offs a Bot takes through the tools', () => {
       await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
     }
 
-    return { manager, bridge, sent, reports, replies, workStates, cards, setup, endTurn }
+    return { manager, bridge, sent, reports, replies, workStates, ranks, cards, setup, endTurn }
   }
 
   it('runs each hand-off in a session of its own, never the receiving main chat', async () => {
@@ -327,7 +330,7 @@ describe('Hand-offs a Bot takes through the tools', () => {
       sessionId: devMain,
       text: 'Review it',
     })
-    // Dev's chat runs at full access; Reviewer's space goes no wider than read-write + commands.
+    // 默认配置下 Dev 与 Reviewer 主对话均处于 commands 级别，交接工作会话运行在 commands。
     expect((await h.manager.workOf(reviewer.id))[0]?.level).toBe('commands')
 
     // Never back along the chain, from the hand-off's session.
@@ -364,6 +367,306 @@ describe('Hand-offs a Bot takes through the tools', () => {
     expect(h.cards[0]).toMatchObject({ status: 'failed' })
     expect(h.reports).toEqual([])
     expect((await h.manager.get(reviewer.id)).handoffs?.[0]).toMatchObject({ status: 'failed' })
+  })
+
+  it('在发起方与目标 Bot 均允许 Full access 时继承 full，不再截断为 commands (#4327)', async () => {
+    const h = harness()
+    await h.manager.load()
+    const fullProjectGrants = [
+      { kind: 'project' as const, hostId: null, path: '/Users/dev/app', level: 'full' as const },
+    ]
+    const dev = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: fullProjectGrants,
+    })
+    const ops = await h.manager.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: fullProjectGrants,
+    })
+    const configFullBot = await h.manager.create({
+      name: 'Release',
+      handle: 'release',
+      agentId: 'claude-code',
+      chatLevel: 'full',
+      grants: fullProjectGrants,
+    })
+    const devMain = await h.manager.ensureMainSession(dev.id)
+    const opsMain = await h.manager.ensureMainSession(ops.id)
+
+    // 1. 普通用户会话 Full access (rank 4) -> 目标 Bot 主对话原生 Full access (rank 4，未显式设置 chatLevel)。
+    h.ranks.set('user-full', 4)
+    h.ranks.set(opsMain, 4)
+    const fromUser = await h.manager.handoff({
+      botId: ops.id,
+      sessionId: 'user-full',
+      text: 'Inspect PRs with gh api in workspace',
+      title: 'Inspect PRs',
+    })
+    const userWork = (await h.manager.workOf(ops.id)).find((r) => r.id === fromUser.requestId)
+    expect(userWork).toMatchObject({ workspace: true, level: 'full' })
+    expect(vi.mocked(h.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      level: 'full',
+      worktree: false,
+    })
+
+    // 由该 Full access 工作区会话继续派发到具有 full 授权的项目，也应保留 full。
+    const projectChild = await h.manager.dispatch({
+      botId: ops.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Run release script',
+      prompt: 'Run release script',
+      parentSessionId: fromUser.botSessionId!,
+    })
+    expect(projectChild.level).toBe('full')
+
+    // 2. Bot 主对话 Full access (rank 4) -> 另一 Bot 主对话 Full access (rank 4)。
+    h.ranks.set(devMain, 4)
+    const fromBot = await h.manager.handoff({
+      botId: ops.id,
+      sessionId: devMain,
+      text: 'Coordinate deploy',
+      title: 'Coordinate deploy',
+    })
+    const botWork = (await h.manager.workOf(ops.id)).find((r) => r.id === fromBot.requestId)
+    expect(botWork).toMatchObject({ workspace: true, level: 'full' })
+
+    // 3. 普通会话 Full access (rank 4) -> 目标 Bot 尚未打开主对话但配置了 chatLevel: full。
+    const toConfigFull = await h.manager.handoff({
+      botId: configFullBot.id,
+      sessionId: 'user-full',
+      text: 'Prepare changelog',
+      title: 'Prepare changelog',
+    })
+    const configWork = (await h.manager.workOf(configFullBot.id)).find(
+      (r) => r.id === toConfigFull.requestId,
+    )
+    expect(configWork).toMatchObject({ workspace: true, level: 'full' })
+  })
+
+  it('对低权限调用方与低级别目标 Bot 严格维持 minGrantLevel 安全边界 (#4327)', async () => {
+    const h = harness()
+    await h.manager.load()
+    const fullTarget = await h.manager.create({
+      name: 'FullOps',
+      handle: 'full-ops',
+      agentId: 'claude-code',
+    })
+    const callerBot = await h.manager.create({
+      name: 'Caller',
+      handle: 'caller',
+      agentId: 'claude-code',
+    })
+    const narrowedTarget = await h.manager.create({
+      name: 'NarrowOps',
+      handle: 'narrow-ops',
+      agentId: 'claude-code',
+      chatLevel: 'write',
+    })
+    const fullTargetMain = await h.manager.ensureMainSession(fullTarget.id)
+    const callerMain = await h.manager.ensureMainSession(callerBot.id)
+    const narrowedMain = await h.manager.ensureMainSession(narrowedTarget.id)
+
+    h.ranks.set(fullTargetMain, 4)
+    h.ranks.set('user-full', 4)
+    h.ranks.set('user-auto', 3)
+    h.ranks.set('user-ask', 1)
+
+    // 1. 低权限普通会话（Ask / Auto）handoff 到 Full access 目标 Bot：严格受限于发起方上限。
+    const fromAsk = await h.manager.handoff({
+      botId: fullTarget.id,
+      sessionId: 'user-ask',
+      text: 'Check status',
+    })
+    const fromAuto = await h.manager.handoff({
+      botId: fullTarget.id,
+      sessionId: 'user-auto',
+      text: 'Run diagnostics',
+    })
+    expect(
+      (await h.manager.workOf(fullTarget.id)).find((r) => r.id === fromAsk.requestId)?.level,
+    ).toBe('read')
+    expect(
+      (await h.manager.workOf(fullTarget.id)).find((r) => r.id === fromAuto.requestId)?.level,
+    ).toBe('commands')
+    await h.endTurn(fromAsk.botSessionId!, 'done')
+    await h.endTurn(fromAuto.botSessionId!, 'done')
+
+    // 2. 低权限 Bot 主对话（Auto / Accept edits / Ask）handoff 到 Full access 目标 Bot：不放宽权限。
+    for (const [rank, expected] of [
+      [3, 'commands'],
+      [2, 'write'],
+      [1, 'read'],
+    ] as const) {
+      h.ranks.set(callerMain, rank)
+      const job = await h.manager.handoff({
+        botId: fullTarget.id,
+        sessionId: callerMain,
+        text: `Handoff at rank ${rank}`,
+      })
+      expect(
+        (await h.manager.workOf(fullTarget.id)).find((r) => r.id === job.requestId)?.level,
+      ).toBe(expected)
+      await h.endTurn(job.botSessionId!, 'done')
+    }
+
+    // 3. 低权限 Bot 工作会话（write）交接给 Full access 目标 Bot：保持 write，不提权。
+    h.ranks.set(callerMain, 4)
+    const writeWork = await h.manager.dispatch({
+      botId: callerBot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      level: 'write',
+      title: 'Edit notes',
+      prompt: 'Edit notes',
+      source: { kind: 'main', sessionId: callerMain, hostId: null },
+    })
+    expect(writeWork.level).toBe('write')
+    const fromWriteWork = await h.manager.handoff({
+      botId: fullTarget.id,
+      sessionId: writeWork.sessionId!,
+      text: 'Continue editing',
+    })
+    expect(
+      (await h.manager.workOf(fullTarget.id)).find((r) => r.id === fromWriteWork.requestId)?.level,
+    ).toBe('write')
+
+    // 4. Full access 发起方 handoff 到低级别目标 Bot（chatLevel: write 或原生 Auto/Ask）：按目标 Bot 级别收窄。
+    const toWriteConfig = await h.manager.handoff({
+      botId: narrowedTarget.id,
+      sessionId: 'user-full',
+      text: 'Target configured as write',
+    })
+    expect(
+      (await h.manager.workOf(narrowedTarget.id)).find((r) => r.id === toWriteConfig.requestId)
+        ?.level,
+    ).toBe('write')
+
+    h.ranks.set(narrowedMain, 3)
+    const toAutoLive = await h.manager.handoff({
+      botId: narrowedTarget.id,
+      sessionId: 'user-full',
+      text: 'Target live at auto',
+    })
+    expect(
+      (await h.manager.workOf(narrowedTarget.id)).find((r) => r.id === toAutoLive.requestId)?.level,
+    ).toBe('commands')
+
+    h.ranks.set(narrowedMain, 1)
+    const toAskLive = await h.manager.handoff({
+      botId: narrowedTarget.id,
+      sessionId: 'user-full',
+      text: 'Target live at ask',
+    })
+    expect(
+      (await h.manager.workOf(narrowedTarget.id)).find((r) => r.id === toAskLive.requestId)?.level,
+    ).toBe('read')
+  })
+
+  it('主对话派发自身工作区按权限继承并遵循显式降级 level/mode，外部渠道严格受限于入口上限 (#4327)', async () => {
+    const h = harness()
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'FullOps',
+      handle: 'full-ops',
+      agentId: 'claude-code',
+      channels: {
+        'plugin:tg:default': { enabled: true },
+        'plugin:tg:write': { enabled: true, maxLevel: 'write' },
+        'plugin:tg:cmd': { enabled: true, maxLevel: 'commands' },
+      },
+    })
+    const mainId = await h.manager.ensureMainSession(bot.id)
+    h.ranks.set(mainId, 4)
+
+    // 1. 主对话在 Full access 下直接派发自身工作区，继承 full。
+    const mainFullWork = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Full workspace task',
+      prompt: 'Do full work',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    expect(mainFullWork).toMatchObject({ status: 'running', level: 'full' })
+    expect(vi.mocked(h.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      level: 'full',
+    })
+
+    // 2. 主对话显式降级 level 与原生 mode 时，严格按较小值与更窄模式启动。
+    const mainLoweredLevel = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      level: 'write',
+      title: 'Narrowed level task',
+      prompt: 'Only edit workspace notes',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    expect(mainLoweredLevel).toMatchObject({ status: 'running', level: 'write' })
+
+    const mainLoweredMode = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      mode: 'auto',
+      title: 'Narrowed mode task',
+      prompt: 'Run in auto',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    expect(mainLoweredMode).toMatchObject({
+      status: 'running',
+      level: 'full',
+      requestedMode: 'auto',
+    })
+    expect(vi.mocked(h.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      level: 'full',
+      mode: 'auto',
+    })
+
+    // 3. 主对话自身降级为 Auto (rank 3) 后，派发工作区同步受限于 commands。
+    h.ranks.set(mainId, 3)
+    const mainAutoWork = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Auto workspace task',
+      prompt: 'Run in commands',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    expect(mainAutoWork).toMatchObject({ status: 'running', level: 'commands' })
+
+    // 4. 即使主对话切回 Full access，受限外部渠道派发工作区仍严格遵守渠道 maxLevel。
+    h.ranks.set(mainId, 4)
+    for (const [channelKey, expected] of [
+      ['plugin:tg:default', 'read'],
+      ['plugin:tg:write', 'write'],
+      ['plugin:tg:cmd', 'commands'],
+    ] as const) {
+      const extWork = await h.manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: `Ext ${expected}`,
+        prompt: 'Handle external message',
+        source: {
+          kind: 'channel',
+          channelKey,
+          channelTitle: 'Telegram',
+        },
+      })
+      expect(extWork.level).toBe(expected)
+    }
   })
 })
 

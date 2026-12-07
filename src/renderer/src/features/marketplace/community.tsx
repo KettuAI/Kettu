@@ -1,4 +1,4 @@
-import { McpInstalledHeaderActions, McpServerPageBody } from './mcp-server-page'
+import { McpInstalledHeaderActions, McpInstalledPage } from './mcp-server-page'
 // The Kettu Marketplace in the directory: what people published, at the Community trust level,
 // and the account's own Only me items. Their rows, install forms and listing, which install and
 // keep each item like the other sources' and offer the listing's newer version as an update; a
@@ -6,31 +6,27 @@ import { McpInstalledHeaderActions, McpServerPageBody } from './mcp-server-page'
 
 import { useEffect, useState, type ReactNode } from 'react'
 import {
-  AiBrain01Icon,
-  Alert02Icon,
   ArrowLeft01Icon,
-  CodeIcon,
-  CommandLineIcon,
+  File02Icon,
   Flag02Icon,
   InformationCircleIcon,
+  MoreHorizontalIcon,
   PlugSocketIcon,
   RefreshIcon,
-  SparklesIcon,
+  Tick02Icon,
+  UserMultiple02Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { kettuId, type BundleRef, type CommunityWorkflow } from '@shared/market-community'
 import type { MarketListing, PublishAdds, PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer } from '@shared/marketplace'
-import type { AgentId } from '@shared/thread'
-import { Icon, Popover } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { backTo } from '@renderer/app/history'
-import { count, mediumAgo } from '@renderer/lib/format'
+import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
@@ -45,33 +41,48 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { RunSettings } from './run-settings'
-import { updateCommunityServer, updateCommunitySkill } from './actions'
-import { ConnectButton, ConnectionControls } from './connect'
-import { useBusy, useChoosableAgents } from './hooks'
+import { installServer, installSkill, updateCommunityServer, updateCommunitySkill } from './actions'
+import { ConnectionControls } from './connect'
+import { formatPublisherLabel } from './discover-model'
+import { useBusy, useInstallsLabel } from './hooks'
 import { BundleInstallButton, BundleNote, BundleUpdateButton } from './bundle-install'
-import { CommunityRow, CommunitySkillForm } from './community-row'
-import { InstallButton } from './install'
+import { CommunityRow } from './community-row'
+import { McpInstallDialog } from './install-dialogs'
+import {
+  backLabelForTab,
+  mcpNeedsFromSpec,
+  mcpRunsSummary,
+  pluginSandboxNeeds,
+  type NeedItem,
+} from './item-page-model'
+import {
+  BeforeYouInstallBox,
+  CheckCapabilityList,
+  ItemFactsStrip,
+  ItemHero,
+  PublisherBox,
+  WorkflowStepsStrip,
+  WorksWithValue,
+  type FactItem,
+} from './item-page-parts'
 import { KeptControls, Runs } from './listing'
-import { fromKept, oauthFlow, updateFor } from './model'
+import { CommunityDiscoverCard } from './market-card'
+import { requestQuickAgents } from './quick-agents'
+import { asksFirst, fromKept, oauthFlow, updateFor } from './model'
 import { ListingFrame, ListingSkeleton } from './parts'
 import { usePublishedStore } from './published-hooks'
-import { publishedItem } from './published-keys'
+import { publishedItem, publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
-import { KettuMark, KindTag, QuietNote, type ItemKind } from './rows'
+import { QuietNote, type ItemKind } from './rows'
 import { KeptSkillControls } from './skills'
-import {
-  PluginFacts,
-  PluginListingAction,
-  PluginControls,
-  PluginListingBody,
-  PluginSideExtra,
-} from './plugin-ui'
+import { PluginListingAction, PluginControls } from './plugin-ui'
 import { usePluginOfListing } from './plugin-hooks'
 import { addsTags, pluginTitle } from './plugin-model'
 import { communitySubject } from './tile-art'
 import { ItemTile } from './tiles'
-import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
-import { FlowChart, FlowSkeleton, StepsOutline } from './workflow-flow'
+import { addCommunityWorkflow } from './workflow-actions'
+import { FlowSkeleton } from './workflow-flow'
+import { waitsForYou } from './workflow-model'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 
@@ -84,8 +95,6 @@ const KIND = {
   'mcp-server': 'mcp',
   'agent-plugin': 'plugin',
 } as const satisfies Record<PublishKind, ItemKind>
-
-const SkillForm = CommunitySkillForm
 
 /** A listing's page as the host gave it; `fresh` reads it again even when one was read before. */
 function useCommunityListing(id: string, fresh = false) {
@@ -184,11 +193,11 @@ export function CommunityListingPage({
 }) {
   const { t } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
-  // A page opened shows the listing as it is now, since a new version may have come since.
   const page = useCommunityListing(id, true)
+  const backLabel = backLabelForTab(tab, t)
   if (!page.listing) {
     return (
-      <ListingFrame back={back}>
+      <ListingFrame back={back} label={backLabel}>
         {page.error ? (
           <ListingProblem
             title={t('community.readFailed')}
@@ -203,13 +212,13 @@ export function CommunityListingPage({
   }
   if (page.listing.state !== 'listed') {
     return (
-      <ListingFrame back={back}>
+      <ListingFrame back={back} label={backLabel}>
         <Unlisted id={id} takenDown={page.listing.state === 'taken-down'} back={back} />
       </ListingFrame>
     )
   }
   return (
-    <ListingFrame back={back} rise>
+    <ListingFrame back={back} label={backLabel} rise>
       <Listed
         listing={page.listing.listing}
         server={page.listing.server}
@@ -411,6 +420,27 @@ function Unlisted({ id, takenDown, back }: { id: string; takenDown: boolean; bac
   )
 }
 
+function pluginAddsList(
+  adds: PublishAdds[] | undefined,
+  t: ReturnType<typeof useTranslation<'marketplace'>>['t'],
+): { title: string; detail: string }[] {
+  const known = new Set([
+    'skills',
+    'servers',
+    'commands',
+    'roles',
+    'workflows',
+    'themes',
+    'templates',
+  ])
+  return (adds ?? [])
+    .filter((group) => group.items.length > 0 && known.has(group.label))
+    .map((group) => ({
+      title: t(`redesign.adds.${group.label as 'skills'}`),
+      detail: group.items.join(', '),
+    }))
+}
+
 function Listed({
   listing,
   server,
@@ -431,146 +461,324 @@ function Listed({
   preview?: boolean
 }) {
   const { t } = useTranslation('marketplace')
+  const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
   const scope = useHostScope()
   const id = kettuId(listing.id)
   const keptMcp = scope.useSettingsStore((state) =>
-    state.settings.marketplace.mcp.find((server) => server.id === id),
+    state.settings.marketplace.mcp.find((s) => s.id === id),
   )
   const connecting = scope.useMarketplaceStore((state) => state.connecting[id])
   const keptPage = !preview && !connecting?.fresh ? keptMcp : undefined
-  const installedHere = useInstalledHere(listing)
-  const installed = preview ? false : installedHere
+  const busy = useBusy(busyKey('community', listing.id))
+
+  // Load workflow YAML preview when viewing a workflow listing so Facts & Flow stay in sync.
+  const workflowPreview = useListingFlow(listing, listing.kind === 'workflow')
+
+  if (keptPage) {
+    const standing = {
+      state: 'listed' as const,
+      current: listing.version,
+      versions: listing.versions,
+    }
+    const update = updateFor(standing, keptPage.version)
+    const updateAction =
+      update && !server && bundle ? (
+        <BundleUpdateButton kept={keptPage} version={update} />
+      ) : update && server ? (
+        <UpdateButton
+          version={update}
+          busy={busy}
+          onClick={() => void updateCommunityServer(scope, keptPage, server)}
+        />
+      ) : undefined
+    return (
+      <McpInstalledPage
+        server={keptPage}
+        listing={fromKept(keptPage)}
+        tile={<ItemTile subject={communitySubject({ ...listing, icon })} size="big" />}
+        publisherLabel={formatPublisherLabel(listing.handle, listing.official)}
+        verified={listing.official}
+        extraAction={updateAction}
+        back={back}
+      />
+    )
+  }
+
+  const publisherName = formatPublisherLabel(listing.handle, listing.official)
+  const kindKey = KIND[listing.kind]
+  const installsText =
+    listing.visibility === 'private'
+      ? null
+      : listing.installs > 0
+        ? installsLabel(listing.installs)
+        : null
+  const updated = Date.parse(listing.updatedAt)
+
+  const ofAdds = (label: string) =>
+    listing.adds?.find((group) => group.label === label)?.items ?? []
+  const pluginHasScript = addsTags(listing.adds).some((tag) => tag.kind === 'script')
+  const pluginScriptPerms = ofAdds('script')
+  const pluginAddItems = pluginAddsList(listing.adds, t)
+
+  const wf = workflowPreview.flow?.workflow ?? null
+  const wfStepCount = wf ? wf.steps.length : ofAdds('steps').length
+  const wfWaitCount = wf ? wf.steps.filter(waitsForYou).length : ofAdds('waits').length
+  const wfTools = [...ofAdds('servers'), ...ofAdds('skills')]
+
+  const facts: FactItem[] = (() => {
+    if (listing.kind === 'workflow') {
+      const items: FactItem[] = []
+      if (wfStepCount > 0) {
+        items.push({
+          label: t('redesign.workflow.steps'),
+          value: t('workflow.row.steps', { count: wfStepCount }),
+        })
+      }
+      items.push({
+        label: t('redesign.workflow.youDecide'),
+        value:
+          wfWaitCount === 0
+            ? t('redesign.workflow.decideNone')
+            : wfWaitCount === 1
+              ? t('redesign.workflow.decideOnce')
+              : t('redesign.workflow.decideMany', { count: wfWaitCount }),
+      })
+      items.push({
+        label: t('listing.facts.version'),
+        value: <span className="mx-mono">{listing.version}</span>,
+      })
+      if (!Number.isNaN(updated)) {
+        items.push({ label: t('listing.facts.updated'), value: mediumAgo(updated) })
+      }
+      return items
+    }
+
+    if (listing.kind === 'agent-plugin') {
+      const summary = pluginAddItems
+        .map((i) => i.title)
+        .slice(0, 3)
+        .join(', ')
+      return [
+        { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
+        ...(summary ? [{ label: t('redesign.plugin.addsToKettu'), value: summary }] : []),
+        {
+          label: t('listing.facts.version'),
+          value: <span className="mx-mono">{listing.version}</span>,
+        },
+        ...(!Number.isNaN(updated)
+          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          : []),
+      ]
+    }
+
+    if (listing.kind === 'skill') {
+      return [
+        { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
+        { label: t('redesign.item.runs'), value: t('redesign.skill.textOnly') },
+        {
+          label: t('listing.facts.version'),
+          value: <span className="mx-mono">{listing.version}</span>,
+        },
+        ...(!Number.isNaN(updated)
+          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          : []),
+      ]
+    }
+
+    return [
+      { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
+      ...(server
+        ? [{ label: t('redesign.item.runs'), value: mcpRunsSummary(server.spec, t) }]
+        : []),
+      {
+        label: t('listing.facts.version'),
+        value: <span className="mx-mono">{listing.version}</span>,
+      },
+      ...(!Number.isNaN(updated)
+        ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+        : []),
+    ]
+  })()
+
+  const needs: NeedItem[] = (() => {
+    if (listing.kind === 'workflow') {
+      const list: NeedItem[] = [
+        {
+          icon: Tick02Icon,
+          title: t('redesign.needs.nothingToSetUp'),
+          detail: t('redesign.workflow.runsOnPick'),
+          tone: 'ok',
+        },
+      ]
+      if (wf && wf.steps.length > 1) {
+        list.push({
+          icon: UserMultiple02Icon,
+          title: t('redesign.workflow.usesAgents'),
+          detail: t('redesign.workflow.usesAgentsDetail'),
+        })
+      }
+      if (wfTools.length > 0) {
+        list.push({
+          icon: PlugSocketIcon,
+          title: t('workflow.needs.tools'),
+          detail: wfTools.join(', '),
+        })
+      }
+      return list
+    }
+    if (listing.kind === 'agent-plugin') {
+      return pluginSandboxNeeds(pluginHasScript, pluginScriptPerms, t)
+    }
+    if (listing.kind === 'skill') {
+      return [
+        {
+          icon: Tick02Icon,
+          title: t('redesign.needs.nothingToSetUp'),
+          detail: t('redesign.needs.noSignInDetail'),
+          tone: 'ok',
+        },
+        {
+          icon: File02Icon,
+          title: t('redesign.needs.instructionsOnly'),
+          detail: t('redesign.needs.instructionsOnlyDetail'),
+        },
+      ]
+    }
+    if (server) return mcpNeedsFromSpec(server.spec, listing.name, t)
+    return []
+  })()
+
+  const overflowItems = [
+    ...(listing.kind === 'workflow' && !preview
+      ? [
+          {
+            label: t('workflow.addForReview'),
+            icon: ViewIcon,
+            disabled: busy,
+            onSelect: () => !busy && void addCommunityWorkflow(scope, listing, { tab, stay: true }),
+          },
+        ]
+      : []),
+    ...(preview || !listing.mine
+      ? [
+          {
+            label: t('redesign.item.reportProblem'),
+            icon: Flag02Icon,
+            disabled: preview,
+            onSelect: () => setReporting(true),
+          },
+        ]
+      : []),
+  ]
+
   return (
     <>
-      <header className="k-mkt-head">
-        <ItemTile subject={communitySubject({ ...listing, icon })} size="big" />
-        <span className="k-mkt-head__title">
-          <span className="k-mkt-head__name">
-            <h1>{listing.name}</h1>
-            <KindTag kind={KIND[listing.kind]} />
-          </span>
-          <span className="k-mkt-head__pub">
-            {listing.mine && !preview
-              ? t('community.byYou', { handle: listing.handle })
-              : listing.handle}
-            {listing.official && <KettuMark />}
-            <span className="k-mkt-head__trust">
-              {listing.official ? t('listing.official') : t('community.trust')}
-            </span>
-          </span>
-          {listing.description && <span className="k-mkt-head__line">{listing.description}</span>}
-        </span>
-        <span className="k-mkt-head__act">
-          {preview ? (
-            <PreviewInstall listing={listing} />
-          ) : (
-            <Actions listing={listing} server={server} bundle={bundle} tab={tab} back={back} />
-          )}
-        </span>
-      </header>
-
-      {keptPage ? (
-        <McpServerPageBody server={keptPage} listing={fromKept(keptPage)} back={back} />
-      ) : (
-        <>
-          {listing.kind === 'agent-plugin' ? (
-            <PluginFacts
-              version={listing.version}
-              updated={Date.parse(listing.updatedAt)}
-              script={addsTags(listing.adds).some((tag) => tag.kind === 'script')}
-            />
-          ) : (
-            <Facts listing={listing} />
-          )}
-
-          <div className="k-mkt-body">
-            <div className="k-mkt-body__main">
-              {listing.about && <p className="k-mkt-about k-mkt-about--text">{listing.about}</p>}
-              {listing.kind === 'workflow' ? (
-                <WorkflowFlow listing={listing} />
-              ) : listing.kind === 'agent-plugin' ? (
-                <PluginListingBody listing={listing} preview={preview} />
-              ) : (
-                <Adds adds={listing.adds} kind={listing.kind} installed={installed} />
-              )}
-              {listing.kind === 'mcp-server' &&
-                (server ? (
-                  <ServerRuns listing={listing} server={server} />
-                ) : bundle ? (
-                  <BundleRuns listing={listing} bundle={bundle} />
-                ) : (
-                  <p className="k-mkt-section-note">{t('community.cannotRun')}</p>
-                ))}
-            </div>
-            <aside className="k-mkt-side">
-              <dl>
-                <dt>{t('listing.side.publisher')}</dt>
-                <dd>
-                  {listing.handle}
-                  {listing.official && <KettuMark />}
-                </dd>
-                <dt>{t('community.side.trust')}</dt>
-                <dd>{listing.official ? t('listing.official') : t('community.trust')}</dd>
-                <dt>{t('plugin.facts.installs')}</dt>
-                <dd>
-                  {listing.visibility === 'private'
-                    ? t('community.onlyMe')
-                    : count(listing.installs)}
-                </dd>
-                <dt>{t('community.side.kind')}</dt>
-                <dd>{t(`community.kinds.${KIND[listing.kind]}`)}</dd>
-                <dt>{t('community.side.name')}</dt>
-                <dd className="k-mkt-mono" data-selectable="">
-                  @{listing.handle}/{listing.slug}
-                </dd>
-                <dt>{t('listing.side.listedIn')}</dt>
-                <dd>{t('community.source')}</dd>
-                {listing.kind === 'agent-plugin' && !preview && (
-                  <PluginSideExtra listingId={listing.id} />
+      <ItemHero
+        tile={<ItemTile subject={communitySubject({ ...listing, icon })} size="big" />}
+        name={listing.name}
+        publisher={publisherName}
+        verified={listing.official}
+        kindLabel={t(`kind.${kindKey}`)}
+        installs={installsText}
+        description={listing.description || null}
+        actions={
+          <>
+            {preview ? (
+              <PreviewInstall listing={listing} />
+            ) : (
+              <Actions listing={listing} server={server} bundle={bundle} tab={tab} back={back} />
+            )}
+            {overflowItems.length > 0 && (
+              <Dropdown
+                align="end"
+                items={overflowItems}
+                trigger={({ open, toggle }) => (
+                  <Button
+                    size="md"
+                    variant="ghost"
+                    icon={<Icon icon={MoreHorizontalIcon} size={16} />}
+                    aria-label={t('listing.more', { name: listing.name })}
+                    aria-haspopup="menu"
+                    aria-expanded={open}
+                    onClick={toggle}
+                  />
                 )}
-              </dl>
-              {/* No one reports their own listing; the preview draws it where others see it, off. */}
-              {(preview || !listing.mine) && (
-                <button
-                  type="button"
-                  className="k-mkt-report"
-                  disabled={preview}
-                  onClick={() => setReporting(true)}
-                >
-                  <Icon icon={Flag02Icon} size={13} />
-                  {t('community.report')}
-                </button>
-              )}
-            </aside>
-          </div>
-          {!preview && (
-            <ReportDialog listing={listing} open={reporting} onOpenChange={setReporting} />
+              />
+            )}
+          </>
+        }
+      />
+
+      <ItemFactsStrip facts={facts} />
+
+      <div className="mx-cols">
+        <div className="mx-main">
+          {listing.kind === 'workflow' && (
+            <WorkflowFlowSection
+              listing={listing}
+              flow={workflowPreview.flow}
+              error={workflowPreview.error}
+              retry={workflowPreview.retry}
+            />
           )}
-          <Related listing={listing} tab={tab} />
-        </>
-      )}
+
+          {listing.kind === 'agent-plugin' && (
+            <CheckCapabilityList heading={t('redesign.plugin.whatItAdds')} items={pluginAddItems} />
+          )}
+
+          {listing.kind === 'skill' && (
+            <>
+              <h2>{t('redesign.skill.whenAgentsUse')}</h2>
+              <p className="mx-prose">{t('skill.howItWorks')}</p>
+            </>
+          )}
+
+          {listing.about && (
+            <>
+              <h2>{t('redesign.item.about')}</h2>
+              <p className="mx-prose mx-prose--pre">{listing.about}</p>
+            </>
+          )}
+
+          {listing.kind === 'mcp-server' &&
+            (server ? (
+              <div style={{ marginTop: listing.about ? 24 : 0 }}>
+                <ServerRuns listing={listing} server={server} />
+              </div>
+            ) : bundle ? (
+              <div style={{ marginTop: listing.about ? 24 : 0 }}>
+                <BundleRuns listing={listing} bundle={bundle} />
+              </div>
+            ) : (
+              <p className="k-mkt-section-note">{t('community.cannotRun')}</p>
+            ))}
+        </div>
+
+        <aside className="mx-side">
+          <BeforeYouInstallBox items={needs} />
+          <PublisherBox
+            name={publisherName}
+            verified={listing.official}
+            subtitle={`@${listing.handle}`}
+            onOpenPublisher={
+              preview
+                ? undefined
+                : () => openMarketplace({ item: publisherItem(listing.handle), tab })
+            }
+            onReport={preview || !listing.mine ? () => setReporting(true) : undefined}
+            reportDisabled={preview}
+          />
+        </aside>
+      </div>
+
+      {!preview && <ReportDialog listing={listing} open={reporting} onOpenChange={setReporting} />}
+      <Related listing={listing} tab={tab} />
     </>
   )
 }
 
-/**
- * Whether this host has the listing: its skill or server kept, or its workflow in the library.
- */
-function useInstalledHere(listing: MarketListing): boolean {
-  const { useSettingsStore } = useHostScope()
-  const id = kettuId(listing.id)
-  const kept = useSettingsStore(
-    (s) =>
-      s.settings.marketplace.skills.some((x) => x.id === id) ||
-      s.settings.marketplace.mcp.some((x) => x.id === id),
-  )
-  const workflow = useListingWorkflow(listing.id)
-  const plugin = usePluginOfListing(listing.id)
-  return kept || workflow !== null || plugin !== null
-}
-
-/** Others of the same publisher, else of the same kind, from the directory. */
+/** Others of the same publisher, else of the same kind, rendered with the unified 3-column card. */
 function Related({ listing, tab }: { listing: MarketListing; tab: MarketplaceTab }) {
   const { t } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
@@ -581,100 +789,16 @@ function Related({ listing, tab }: { listing: MarketListing; tab: MarketplaceTab
   const same = others.filter((item) => item.handle === listing.handle)
   const shown = (
     same.length > 0 ? same : others.filter((item) => item.kind === listing.kind)
-  ).slice(0, 4)
+  ).slice(0, 3)
   if (shown.length === 0) return null
   return (
-    <section className="ui-as-int-section">
-      <h2 className="ui-as-int-section__title">
-        {same.length > 0
-          ? t('listing.relatedFrom', { publisher: listing.handle })
-          : t('listing.related')}
-      </h2>
-      <div className="ui-as-int-grid">
-        {shown.map((item) => (
-          <CommunityRow key={item.id} item={item} tab={tab} />
-        ))}
+    <section className="mx-sec">
+      <div className="mx-sec__head">
+        <h2>{t('redesign.item.oftenInstalled')}</h2>
       </div>
-    </section>
-  )
-}
-
-/** Works with, where it comes from, its version and when it changed. */
-function Facts({ listing }: { listing: MarketListing }) {
-  const { t } = useTranslation('marketplace')
-  const agents = useChoosableAgents()
-  const updated = Date.parse(listing.updatedAt)
-  const steps = listing.kind === 'workflow'
-  const marks: AgentId[] = agents.slice(0, 6).map((agent) => agent.id)
-  return (
-    <div className="k-mkt-facts">
-      <span>
-        <small>{steps ? t('workflow.facts.runBy') : t('listing.facts.worksWith')}</small>
-        <b className="k-mkt-facts__agents">
-          {marks.map((agent) => (
-            <AgentMark key={agent} agent={agent} size={15} />
-          ))}
-          <span className="k-mkt-facts__text">{t('listing.everyAgent')}</span>
-        </b>
-      </span>
-      <span>
-        <small>{t('listing.facts.source')}</small>
-        <b>{t('community.source')}</b>
-      </span>
-      <span>
-        <small>{t('listing.facts.version')}</small>
-        <b className="k-mkt-mono">{listing.version}</b>
-      </span>
-      {!Number.isNaN(updated) && (
-        <span>
-          <small>{t('listing.facts.updated')}</small>
-          <b>{mediumAgo(updated)}</b>
-        </span>
-      )}
-    </div>
-  )
-}
-
-const ADDS: Record<string, IconSvgElement> = {
-  skills: SparklesIcon,
-  commands: CommandLineIcon,
-  agents: AiBrain01Icon,
-  hooks: CodeIcon,
-  servers: PlugSocketIcon,
-}
-
-/** What an install adds, as the publisher's check listed it; hooks with their warning. */
-function Adds({
-  adds,
-  kind,
-  installed,
-}: {
-  adds: PublishAdds[] | undefined
-  kind: PublishKind
-  installed: boolean
-}) {
-  const { t } = useTranslation('marketplace')
-  const groups = (adds ?? []).filter((group) => group.items.length > 0 && group.label in ADDS)
-  // A server adds itself, which its Runs and needs says.
-  if (groups.length === 0 || kind === 'mcp-server') return null
-  return (
-    <section>
-      <h3>{installed ? t('plugin.adds') : t('plugin.willAdd')}</h3>
-      <div className="k-mkt-list">
-        {groups.map((group) => (
-          <div key={group.label} className="k-mkt-item">
-            <Icon icon={ADDS[group.label]!} size={15} />
-            <span>
-              <b>{t(`community.adds.${group.label as 'skills'}`)}</b>
-              <small className="k-mkt-mono">{group.items.join(', ')}</small>
-              {group.label === 'hooks' && (
-                <em className="k-mkt-warn">
-                  <Icon icon={Alert02Icon} size={12} />
-                  {t('plugin.hooksWarning')}
-                </em>
-              )}
-            </span>
-          </div>
+      <div className="mx-grid">
+        {shown.map((item) => (
+          <CommunityDiscoverCard key={item.id} item={item} tab={tab} />
         ))}
       </div>
     </section>
@@ -682,7 +806,7 @@ function Adds({
 }
 
 /** A workflow listing's flow as the host read it from its current version, or why it has none. */
-function useListingFlow(listing: MarketListing) {
+function useListingFlow(listing: MarketListing, enabled: boolean) {
   const scope = useHostScope()
   const [read, setRead] = useState<{
     key: string
@@ -693,6 +817,7 @@ function useListingFlow(listing: MarketListing) {
   const { id, version } = listing
   const key = `${id}|${version}|${attempt}`
   useEffect(() => {
+    if (!enabled) return
     let live = true
     scope
       .request('market.communityWorkflow', { id })
@@ -703,8 +828,7 @@ function useListingFlow(listing: MarketListing) {
     return () => {
       live = false
     }
-  }, [scope, id, key])
-  // An answer to an earlier listing, version or try is not this one's.
+  }, [scope, id, key, enabled])
   const current = read?.key === key ? read : null
   return {
     flow: current?.flow ?? null,
@@ -713,63 +837,45 @@ function useListingFlow(listing: MarketListing) {
   }
 }
 
-/**
- * What a workflow listing does, before it is added: its flow drawn from the version's own file,
- * with each step in words under it. When the file cannot be read here, the step names its
- * publisher's check listed, in order, and a line that says what they leave out.
- */
-function WorkflowFlow({ listing }: { listing: MarketListing }) {
-  const { t } = useTranslation(['marketplace', 'common'])
-  const { flow, error, retry } = useListingFlow(listing)
+function WorkflowFlowSection({
+  listing,
+  flow,
+  error,
+  retry,
+}: {
+  listing: MarketListing
+  flow: CommunityWorkflow | null
+  error: string | null
+  retry: () => void
+}) {
+  const { t } = useTranslation('marketplace')
   const of = (label: string) => listing.adds?.find((group) => group.label === label)?.items ?? []
-  const tools = [...of('servers'), ...of('skills')]
   const workflow = flow?.workflow ?? null
   const waiting = flow === null && error === null
-  return (
-    <>
+
+  if (waiting) {
+    return (
       <section>
-        <h3 className="k-workflow-h3">
-          {t('workflow.flow.title')}
-          {workflow && (
-            <small className="k-workflow-h3__note">{t('workflow.preview.readOnly')}</small>
-          )}
-        </h3>
-        {waiting ? (
-          <div className="k-flow-card" aria-busy>
-            <FlowSkeleton />
-          </div>
-        ) : workflow ? (
-          <FlowChart workflow={workflow} />
-        ) : (
-          <ListedSteps
-            steps={of('steps')}
-            waits={of('waits')}
-            reason={error ?? flow?.problem ?? ''}
-            retry={error ? retry : undefined}
-          />
-        )}
+        <h2>{t('redesign.workflow.howItRuns')}</h2>
+        <div className="k-flow-card" aria-busy>
+          <FlowSkeleton />
+        </div>
       </section>
-      {workflow && (
-        <section>
-          <h3>{t('workflow.steps.title')}</h3>
-          <StepsOutline workflow={workflow} />
-        </section>
-      )}
-      {tools.length > 0 && (
-        <section>
-          <h3>{t('workflow.needs.tools')}</h3>
-          <div className="k-mkt-list">
-            <div className="k-mkt-item">
-              <Icon icon={PlugSocketIcon} size={15} />
-              <span>
-                <b className="k-mkt-mono">{tools.join(', ')}</b>
-                <small>{t('community.workflowTools')}</small>
-              </span>
-            </div>
-          </div>
-        </section>
-      )}
-    </>
+    )
+  }
+  if (workflow) {
+    return <WorkflowStepsStrip workflow={workflow} />
+  }
+  return (
+    <section>
+      <h2>{t('redesign.workflow.howItRuns')}</h2>
+      <ListedSteps
+        steps={of('steps')}
+        waits={of('waits')}
+        reason={error ?? flow?.problem ?? ''}
+        retry={error ? retry : undefined}
+      />
+    </section>
   )
 }
 
@@ -882,7 +988,8 @@ function Actions({
   const kept = useSettingsStore((s) => s.settings.marketplace.mcp.find((x) => x.id === id))
   const busy = useBusy(busyKey('community', listing.id))
   const skillBusy = useBusy(busyKey('skill', id))
-  const [open, setOpen] = useState(false)
+  const mcpBusy = useBusy(busyKey('mcp', id))
+  const [mcpDialogOpen, setMcpDialogOpen] = useState(false)
   const standing = {
     state: 'listed' as const,
     current: listing.version,
@@ -905,47 +1012,35 @@ function Actions({
         <KeptSkillControls skill={skill} onRemoved={back} compact={!!update} />
       </>
     ) : (
-      <span className="ui-as-anchor">
-        <Button
-          loading={skillBusy}
-          aria-expanded={open}
-          onClick={() => !skillBusy && setOpen((o) => !o)}
-        >
-          {skillBusy ? t('install.installing') : t('row.add')}
-        </Button>
-        <Popover
-          open={open}
-          onClose={() => setOpen(false)}
-          align="end"
-          className="ui-as-menu k-mkt-install-pop"
-        >
-          <SkillForm item={listing} onDone={() => setOpen(false)} />
-        </Popover>
-      </span>
+      <Button
+        size="md"
+        variant="primary"
+        loading={skillBusy}
+        onClick={() =>
+          !skillBusy &&
+          void installSkill(scope, { kind: 'kettu', id: listing.id }, 'all', id, {
+            changeAgents: (installedId) =>
+              requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
+          })
+        }
+      >
+        {skillBusy ? t('install.installing') : t('row.install')}
+      </Button>
     )
   }
 
   if (listing.kind === 'workflow') {
-    // 详情页已完整展示流程图与工具依赖，主按钮提供一步“安装并批准”，次按钮保留仅添加待审。
     return (
-      <>
-        <Button
-          size="md"
-          variant="secondary"
-          disabled={busy}
-          onClick={() => !busy && void addCommunityWorkflow(scope, listing, { tab, stay: true })}
-        >
-          {t('workflow.addForReview')}
-        </Button>
-        <Button
-          loading={busy}
-          onClick={() =>
-            !busy && void addCommunityWorkflow(scope, listing, { tab, stay: true, approve: true })
-          }
-        >
-          {busy ? t('install.installing') : t('workflow.installAndApprove')}
-        </Button>
-      </>
+      <Button
+        size="md"
+        variant="primary"
+        loading={busy}
+        onClick={() =>
+          !busy && void addCommunityWorkflow(scope, listing, { tab, stay: true, approve: true })
+        }
+      >
+        {busy ? t('install.installing') : t('row.install')}
+      </Button>
     )
   }
 
@@ -960,12 +1055,39 @@ function Actions({
     )
   }
   if (!server) return null
-  if (!kept)
-    return oauthFlow(server.spec) ? (
-      <ConnectButton server={server} big />
-    ) : (
-      <InstallButton server={server} />
+  if (!kept) {
+    const needsDialog = Boolean(oauthFlow(server.spec) || asksFirst(server.spec))
+    return (
+      <>
+        <Button
+          size="md"
+          variant="primary"
+          loading={mcpBusy}
+          onClick={() => {
+            if (needsDialog) {
+              setMcpDialogOpen(true)
+              return
+            }
+            void installServer(
+              scope,
+              server,
+              'all',
+              {},
+              {
+                changeAgents: () =>
+                  requestQuickAgents({ kind: 'mcp', id: server.id, hostId: scope.hostId }),
+              },
+            )
+          }}
+        >
+          {t('row.install')}
+        </Button>
+        {needsDialog && (
+          <McpInstallDialog server={server} open={mcpDialogOpen} onOpenChange={setMcpDialogOpen} />
+        )}
+      </>
     )
+  }
   const update = updateFor(standing, kept.version)
   return (
     <McpInstalledHeaderActions

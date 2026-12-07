@@ -266,6 +266,8 @@ export type AppShellProps = {
   corner?: ReactNode;
   /** With chrome="mac": false leaves the traffic lights' room empty, for a window that draws its own */
   lights?: boolean;
+  /** With chrome="mac": your own control in the workspace's place under the head, such as a switcher of what the app works on */
+  switcher?: ReactNode;
   /** Words the shell shows, for translation */
   labels?: { search?: string; searchKey?: string; menu?: string; resize?: string; account?: string; openSidebar?: string };
   /** Tasks behind "Getting started" */
@@ -330,6 +332,7 @@ export function AppShell({
   sidebarActions,
   corner,
   lights = true,
+  switcher,
   labels,
   chrome,
   workspacePlacement = "head",
@@ -786,7 +789,7 @@ export function AppShell({
             <header className="ui-as-side__head" data-chrome="mac" data-has-actions={sidebarActions ? "" : undefined}>
               {sidebarActions}
             </header>
-            {backLink && <div className="ui-as-side__ws">{backLink}</div>}
+            {(backLink || switcher) && <div className="ui-as-side__ws">{backLink || switcher}</div>}
           </>
         ) : (
           <header className="ui-as-side__head" data-has-actions={sidebarActions ? "" : undefined}>

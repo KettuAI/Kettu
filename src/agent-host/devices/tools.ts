@@ -312,6 +312,8 @@ export interface DeviceToolDeps {
   used?(sessionId: string, name: string): void
   /** The user referenced the device in a message to the session, which allows it. */
   shared?(sessionId: string, deviceId: string): boolean
+  /** 主机上是否找到了设备工具；还不知道时为 true，为 false 时服务不列 device_* 工具。 */
+  found?(): boolean
 }
 
 export class DeviceArgsError extends Error {}
@@ -539,6 +541,11 @@ export class DeviceTools {
   /** Forgets the user's allow for this session; a device always allowed stays so. */
   revoke(sessionId: string, deviceId: string): void {
     this.allowed.get(sessionId)?.delete(deviceId)
+  }
+
+  /** 会话或外部连接断开时清空内存中的设备临时授权记录。 */
+  forget(sessionId: string): void {
+    this.allowed.delete(sessionId)
   }
 
   /**

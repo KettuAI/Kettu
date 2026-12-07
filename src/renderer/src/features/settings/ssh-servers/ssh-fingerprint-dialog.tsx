@@ -36,7 +36,9 @@ export function SshFingerprintDialog({
   results: SshTestResult[]
   saving: boolean
   onOpenChange: (open: boolean) => void
-  onTrust: (entries: { serverId: string; algorithm: string; fingerprint: string }[]) => Promise<void>
+  onTrust: (
+    entries: { serverId: string; algorithm: string; fingerprint: string }[],
+  ) => Promise<void>
 }) {
   const { t } = useTranslation('settings')
   const unverified = useMemo(
@@ -221,7 +223,9 @@ export function SshFingerprintDialog({
               <div className="rounded-xl border border-border-subtle bg-(--success-tint) px-3 py-2.5">
                 <div className="flex items-center gap-2 text-hint font-medium text-(--success)">
                   <HugeiconsIcon icon={CheckmarkCircle02Icon} size={15} strokeWidth={1.9} />
-                  <span>{t('sshServers.fingerprint.verifiedSummary', { count: verified.length })}</span>
+                  <span>
+                    {t('sshServers.fingerprint.verifiedSummary', { count: verified.length })}
+                  </span>
                 </div>
                 <div className="mt-1 flex flex-wrap gap-1.5">
                   {verified.map((item) => (

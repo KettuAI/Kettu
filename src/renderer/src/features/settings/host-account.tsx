@@ -25,6 +25,7 @@ import { Pill, SetButton } from './controls'
 import { Added } from './host-added'
 import { platformName } from './host-text'
 import { closeRequest } from './pair-close'
+import { relayHostName } from './relay-text'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { useRereadDiscovered } from './use-discovered'
 import { EmptyRow, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
@@ -50,7 +51,12 @@ export function AccountHostRow({ host }: { host: DiscoveredHost }) {
         }
       >
         <ItemLine>
-          {[platformName(host.platform), t('hosts.account.discoveredViaOfficial')]
+          {[
+            platformName(host.platform),
+            host.ownRelay
+              ? t('hosts.account.discoveredViaOwn', { relay: relayHostName(host.ownRelay) })
+              : t('hosts.account.discoveredViaOfficial'),
+          ]
             .filter(Boolean)
             .join(' \u00b7 ')}
         </ItemLine>

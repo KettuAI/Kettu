@@ -795,6 +795,178 @@
   color: var(--ink);
 }
 
+/* 对外开放内置 MCP 配置卡片 */
+.k-ext-mcp {
+  margin: 18px 0 20px;
+}
+.k-ext-mcp__card {
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  overflow: hidden;
+}
+.k-ext-mcp__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+}
+.k-ext-mcp__head-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.k-ext-mcp__head-text > b {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.k-ext-mcp__head-text > small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+}
+.k-ext-mcp__error {
+  margin: 0 15px 12px;
+}
+.k-ext-mcp__body {
+  display: grid;
+  gap: 12px;
+  padding: 12px 15px 14px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-ext-mcp__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.k-ext-mcp__block {
+  display: grid;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.k-ext-mcp__block-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.k-ext-mcp__block-head > div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.k-ext-mcp__block-head b {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.k-ext-mcp__block-head small {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.k-ext-mcp__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+}
+.k-ext-mcp__btn {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.k-ext-mcp__btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5%, var(--card));
+}
+.k-ext-mcp__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.k-ext-mcp__code {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--ink);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.k-ext-mcp__http {
+  display: grid;
+  gap: 8px;
+  padding-top: 4px;
+}
+.k-ext-mcp__port-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.k-ext-mcp__port-row label {
+  flex: none;
+}
+.k-ext-mcp__input {
+  width: 110px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  color: var(--ink);
+  font-size: 12px;
+}
+.k-ext-mcp__kv {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.k-ext-mcp__kv > span {
+  color: var(--muted);
+}
+.k-ext-mcp__kv > code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.k-ext-mcp__http-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+.k-ext-mcp__note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--faint);
+}
+
 /* Dialogs: a folder's check and confirmation, the publisher name and a version's files */
 .k-pub-dialog.kettu-sd {
   max-width: min(600px, calc(100% - 64px));
@@ -871,6 +1043,275 @@
   color: var(--ink);
 }
 
+/* 内置 Kettu MCP 两级能力组与单工具开关布局 */
+.k-pub-head-act {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+.k-pub-saved-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--success-tint);
+  color: var(--success);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.k-pub-controls-section {
+  display: grid;
+  gap: 10px;
+}
+.k-pub-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.k-pub-presets__left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.k-pub-presets__label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.k-pub-preset-btn {
+  height: 25px;
+  padding: 0 10px;
+  border: var(--hairline) solid var(--line-strong);
+  border-radius: 99px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+.k-pub-preset-btn:hover {
+  background: var(--hover);
+}
+.k-pub-preset-btn[data-active] {
+  background: var(--fill-ink);
+  color: var(--bg-app);
+  border-color: transparent;
+}
+.k-pub-budget {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.k-pub-empty {
+  margin: 0;
+  padding: 20px 14px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+}
+.k-pub-group--interactive {
+  padding: 0;
+  transition: background 180ms ease;
+}
+.k-pub-group--interactive[data-focused] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.k-pub-group--interactive > .k-pub-group__head {
+  padding: 10px 12px;
+  gap: 8px;
+}
+.k-pub-group--interactive[data-state='off'] .k-pub-group__title-btn,
+.k-pub-group--interactive[data-state='off'] .k-pub-group__cost,
+.k-pub-group--interactive[data-state='off'] > .k-pub-group__head > svg {
+  opacity: 0.58;
+}
+.k-pub-group__toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.k-pub-group__toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.k-pub-group__title-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.k-pub-group__title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.k-pub-group__title-line > b {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.k-pub-group__hint {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.k-pub-count[data-partial] {
+  background: var(--attention-tint, var(--bg-code-inline));
+  color: var(--attention);
+}
+.k-pub-group__cost {
+  flex: none;
+  margin-left: auto;
+  margin-right: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.k-pub-group__drawer {
+  padding: 2px 12px 12px 44px;
+  border-top: var(--hairline) solid var(--line);
+  background: color-mix(in srgb, var(--bg-subtle) 55%, transparent);
+}
+.k-pub-group__drawer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 2px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.k-pub-tools--interactive {
+  margin: 0;
+}
+.k-pub-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+}
+.k-pub-tool-row + .k-pub-tool-row {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-pub-tool-row[data-off] .k-pub-tool-row__main,
+.k-pub-tool-row[data-off] .k-pub-tool-row__tags,
+.k-pub-tool-row[data-off] .k-pub-tool-row__bytes {
+  opacity: 0.52;
+}
+.k-pub-tool-row__spacer {
+  width: 30px;
+  flex: none;
+}
+.k-pub-tool-row__main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.k-pub-tool-row__main code {
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.k-pub-tool-row__main small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-pub-tool-row__tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.k-pub-tool-row__bytes {
+  min-width: 48px;
+  flex: none;
+  text-align: right;
+  font-family: var(--code-face);
+  font-size: 11.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.k-pub-infra-note {
+  margin: 2px 2px 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--faint);
+}
+/* 覆盖 .k-mkt-side dl 默认的两列 grid 与 anywhere 断词，确保上下文估算按行两端对齐展示。 */
+.k-mkt-side dl.k-pub-cost-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+.k-mkt-side dl.k-pub-cost-list > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.k-mkt-side dl.k-pub-cost-list dt {
+  margin: 0;
+  min-width: 0;
+  color: var(--muted);
+}
+.k-mkt-side dl.k-pub-cost-list dd {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  flex: none;
+  margin: 0;
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.k-pub-cost-saved {
+  margin-left: 4px;
+  font-style: normal;
+  color: var(--success);
+}
+.k-pub-cost-action {
+  width: 100%;
+  justify-content: center;
+}
+
 @container ui-as-main (max-width: 760px) {
   .k-pub-me {
     flex-wrap: wrap;
@@ -889,5 +1330,11 @@
   .k-mkt-facts.k-pub-facts {
     grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .k-pub-group__drawer {
+    padding-left: 14px;
+  }
+  .k-pub-tool-row__tags {
+    display: none;
   }
 }

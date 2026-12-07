@@ -48,6 +48,7 @@ import { drawMark } from './agent-cursor'
 import { useSource } from '../common/use-source'
 import { caretBlock, caretMarks, runCommand, type CommandUi } from './commands'
 import {
+  codeBlockHeads,
   codeHighlight,
   DocMarks,
   NO_MARKS,
@@ -64,7 +65,7 @@ import { CALLOUT_KINDS, documentExtensions, type CalloutKind } from './schema'
 import { slashMenu, slashOpen, type BlockCommand } from './slash'
 import { SlashMenu } from './slash-menu'
 import { TableBar } from './table-bar'
-import { report, useDrive } from './use-drive'
+import { copyThroughWindow, report, useDrive } from './use-drive'
 
 // One codec for the page: its Markdown parser is set up once.
 const codec = new DocumentCodec()
@@ -409,6 +410,11 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       }),
       DocMarks,
       codeHighlight(highlight),
+      codeBlockHeads({
+        label: t('document.code.copy'),
+        copiedLabel: t('document.code.copied'),
+        write: copyThroughWindow,
+      }),
       pictures(drawDiagram, () => document.documentElement.dataset.theme ?? 'light'),
       slashMenu(ui, label),
       Extension.create({
@@ -957,6 +963,8 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   const onClick = (event: React.MouseEvent): void => {
     if (!state || mode !== 'comment' || !editor) return
     const target = event.target as Element
+    // A code block's copy button copies; it does not pick the block.
+    if (target.closest('.kd-code-copy')) return
     if (target.closest('a')) event.preventDefault()
     let index: number
     try {

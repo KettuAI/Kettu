@@ -27,6 +27,7 @@ import {
   isThreadEntry,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
+  type AgentId,
   type SessionUsage,
   type ThreadEntry,
 } from '@shared/thread'
@@ -67,6 +68,7 @@ import {
   type PositionedEntry,
   type StoredBlob,
   type StoredEntry,
+  type StoredHistory,
   type StoredOutline,
   type StoredOutputs,
   type StoredSession,
@@ -74,6 +76,7 @@ import {
   type ThreadHead,
   type ThreadPage,
   type ThreadWrite,
+  WINDOW_TURNS,
 } from './model'
 import { originOf, type MessageOrigin, type StoredOrigin } from './origins'
 import type { HostMessage } from '../i18n'
@@ -494,7 +497,81 @@ function githubLinks(markdown: string): string[] {
 // The content refs that carry bytes, which a large one keeps in the blobs table.
 const CARRIED_KINDS: ReadonlySet<string> = new Set(['image', 'audio', 'video'])
 
-const utf8Encoder = new TextEncoder()
+/** `loadEncoded()` 单个分片的目标字节上限（2 MiB）：流式按片封口为独立 JSON 数组，避免 worker 与宿主侧出现巨型连续字符串。 */
+const LOAD_CHUNK_TARGET_BYTES = 2 * 1024 * 1024
+/** Threads last written before this may still hold the artifact links of #156. */
+const LINKS_BEFORE = Date.UTC(2026, 11, 1)
+
+type EncodedLoad =
+  { kind: 'raw'; payload: EncodedThreadLoad } | { kind: 'parsed'; thread: StoredThread }
+
+/**
+ * Where a window starts, from the `turn` of each row, newest first: the start of the turn that
+ * holds the PAGE_LIMIT-th entry back, or of the WINDOW_TURNS-th turn back, whichever is earlier;
+ * 0 when the thread is not longer than that.
+ */
+function windowStart(rows: Iterable<Row>): number {
+  let count = 0
+  let turns = 0
+  let last: number | null = null
+  let start = Infinity
+  for (const row of rows) {
+    const turn = Number(row.turn)
+    if (turn !== last) {
+      turns++
+      last = turn
+    }
+    count++
+    start = Math.min(start, turn)
+    if (count >= PAGE_LIMIT && turns >= WINDOW_TURNS) return start
+  }
+  return 0
+}
+const OPEN_BRACKET_BYTES = Buffer.from('[', 'utf8')
+const CLOSE_BRACKET_BYTES = Buffer.from(']', 'utf8')
+const COMMA_BYTES = Buffer.from(',', 'utf8')
+const utf8Decoder = new TextDecoder()
+
+/** 将多个字节片段合并为独占底层 `ArrayBuffer` 的 `Uint8Array`，便于零拷贝 Transferable 传输。 */
+function sealUtf8Chunk(parts: readonly Uint8Array[], totalBytes: number): Uint8Array {
+  const out = new Uint8Array(totalBytes)
+  let offset = 0
+  for (const part of parts) {
+    out.set(part, offset)
+    offset += part.byteLength
+  }
+  return out
+}
+
+/** 解析单个 JSON 数组分片并执行条目校验与历史 Bot 上下文清洗。 */
+function parseEncodedChunkEntries(
+  chunk: Uint8Array,
+  sessionId: string,
+  log: ThreadDbLog,
+): PositionedEntry[] | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(utf8Decoder.decode(chunk))
+  } catch {
+    log('error', `Entries of session ${sessionId} do not parse`)
+    return null
+  }
+  if (!Array.isArray(parsed)) {
+    log('error', `Entries of session ${sessionId} do not parse`)
+    return null
+  }
+  const out: PositionedEntry[] = []
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i] as Partial<PositionedEntry> | null | undefined
+    if (!item || typeof item.pos !== 'number' || !isThreadEntry(item.entry)) {
+      log('error', `Entry ${String(item?.pos ?? i)} of session ${sessionId} does not parse`)
+      return null
+    }
+    const cleaned = stripLegacyBotContextFromEntry(item.entry)
+    out.push(cleaned !== item.entry ? { pos: item.pos, entry: cleaned } : (item as PositionedEntry))
+  }
+  return out
+}
 
 export type ThreadDbLog = (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -624,7 +701,7 @@ function prepareAll(db: DatabaseSync) {
   const sql = (text: string): StatementSync => db.prepare(text)
   return {
     thread: sql(
-      'SELECT agent_id, acp_session_id, session_json, next_pos FROM threads WHERE session_id = ?',
+      'SELECT agent_id, acp_session_id, session_json, next_pos, updated_at FROM threads WHERE session_id = ?',
     ),
     pageStart: sql(`
       SELECT MIN(turn) AS start FROM (
@@ -634,6 +711,29 @@ function prepareAll(db: DatabaseSync) {
     ),
     range: sql(
       'SELECT pos, json FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos',
+    ),
+    tailTurns: sql('SELECT turn FROM entries WHERE session_id = ? ORDER BY pos DESC'),
+    lightBefore: sql(
+      "SELECT pos, json FROM entries WHERE session_id = ? AND pos < ? AND kind NOT IN ('agent', 'thought', 'tool') ORDER BY pos",
+    ),
+    idsBefore: sql(
+      'SELECT entry_id, pos FROM entries INDEXED BY entries_by_id WHERE session_id = ?',
+    ),
+    reverseKinds: sql('SELECT pos, kind, json FROM entries WHERE session_id = ? ORDER BY pos DESC'),
+    ofKind: sql(
+      'SELECT pos, json FROM entries WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
+    ),
+    turnStarts: sql(
+      "SELECT pos, json FROM entries WHERE session_id = ? AND kind IN ('user', 'takeover') ORDER BY pos",
+    ),
+    firstConversationTurn: sql(
+      "SELECT turn FROM entries WHERE session_id = ? AND kind IN ('user', 'agent') ORDER BY pos ASC LIMIT 1",
+    ),
+    recentConversationTurns: sql(
+      "SELECT DISTINCT turn FROM entries WHERE session_id = ? AND kind IN ('user', 'agent') ORDER BY pos DESC LIMIT ?",
+    ),
+    conversationInTurn: sql(
+      "SELECT pos, json FROM entries WHERE session_id = ? AND turn = ? AND kind IN ('user', 'agent') ORDER BY pos ASC",
     ),
     previous: sql(
       'SELECT pos, kind, turn FROM entries WHERE session_id = ? AND pos < ? ORDER BY pos DESC LIMIT 1',
@@ -673,7 +773,7 @@ function prepareAll(db: DatabaseSync) {
     messagesIn: sql(`
       SELECT pos, json FROM entries
       WHERE session_id = ? AND pos >= ? AND pos < ?
-        AND kind IN ('user', 'agent', 'tool', 'thought', 'genui')
+        AND kind IN ('user', 'agent', 'tool', 'thought', 'genui', 'decision')
       ORDER BY pos`),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
     threadMarks: sql('SELECT session_id, updated_at FROM threads'),
@@ -738,6 +838,16 @@ function prepareAll(db: DatabaseSync) {
     blob: sql('SELECT mime, data FROM blobs WHERE session_id = ? AND hash = ?'),
     hasBlob: sql('SELECT 1 AS found FROM blobs WHERE session_id = ? AND hash = ?'),
     // `entries.json`, since json_each has a hidden column of that name.
+    // 倒序扫描（最新消息优先命中），对不含 JSON 转义字符的查询先用 instr(entries.json, ?) 短路，跳过海量不匹配行的 JSON 解析。
+    mentionsFast:
+      sql(`SELECT 1 FROM entries WHERE session_id = ? AND instr(entries.json, ?) > 0 AND (
+      (kind = 'agent' AND instr(json_extract(json, '$.markdown'), ?) > 0)
+      OR (kind = 'user' AND EXISTS (
+        SELECT 1 FROM json_each(entries.json, '$.content') AS part
+        WHERE json_extract(part.value, '$.type') = 'text'
+          AND instr(json_extract(part.value, '$.text'), ?) > 0
+      ))
+    ) ORDER BY pos DESC LIMIT 1`),
     mentions: sql(`SELECT 1 FROM entries WHERE session_id = ? AND (
       (kind = 'agent' AND instr(json_extract(json, '$.markdown'), ?) > 0)
       OR (kind = 'user' AND EXISTS (
@@ -745,7 +855,7 @@ function prepareAll(db: DatabaseSync) {
         WHERE json_extract(part.value, '$.type') = 'text'
           AND instr(json_extract(part.value, '$.text'), ?) > 0
       ))
-    ) LIMIT 1`),
+    ) ORDER BY pos DESC LIMIT 1`),
     artifact: sql(
       'SELECT id, project, title, head, session_id, created_at, updated_at, deleted_at, seen, owner_account_id FROM artifacts WHERE id = ?',
     ),
@@ -933,10 +1043,27 @@ function prepareAll(db: DatabaseSync) {
 
 type Statements = ReturnType<typeof prepareAll>
 
+/** SQLite 连接统一页缓存（32 MiB）与内存临时表，显著降低超长会话反复扫盘抖动。 */
+const THREAD_DB_CACHE_PRAGMAS = 'PRAGMA cache_size = -32000; PRAGMA temp_store = MEMORY;'
+/** 只读内存映射上限（256 MiB），平台不支持时静默忽略。 */
+const THREAD_DB_MMAP_PRAGMA = 'PRAGMA mmap_size = 268435456;'
+/** `outputs()` 链接扫描结果有界 LRU 容量，按 `(sessionId, updated_at)` 强一致命中。 */
+const OUTPUTS_REF_CACHE_MAX = 128
+/** 判断文本是否不含 JSON 字符串转义字符（`"`、`\` 或控制字符 `< 0x20`），为真时可用 `instr(entries.json, ?)` 做无漏报前置短路。 */
+function isJsonLiteralSafe(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x20 || code === 0x22 || code === 0x5c) return false
+  }
+  return true
+}
+
 export class ThreadDb {
   private db: DatabaseSync | null = null
   private sql: Statements | null = null
   private runtimeSql: { db: DatabaseSync; sql: RuntimeStatements } | null = null
+  /** 按会话缓存 `linkingReplies` 提取结果，仅当 `threads.updated_at` 未变化时命中。 */
+  private readonly outputsRefCache = new Map<string, { updatedAt: number; references: string[] }>()
   status: ThreadDbStatus = 'ok'
   /** False once the content folder could not follow a damaged database aside. */
   private sweeps = true
@@ -988,7 +1115,12 @@ export class ThreadDb {
           `${path.basename(file)} is at schema version ${version}, not ${SCHEMA_VERSION}`,
         )
       }
-      db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;')
+      db.exec(`PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; ${THREAD_DB_CACHE_PRAGMAS}`)
+      try {
+        db.exec(THREAD_DB_MMAP_PRAGMA)
+      } catch {
+        // 受限文件系统不支持 mmap 时自动回退到普通页缓存。
+      }
       store.sql = prepareAll(db)
       store.db = db
     } catch (error) {
@@ -1026,8 +1158,13 @@ export class ThreadDb {
         this.log('info', `Migrated ${path.basename(this.file)} from schema version ${version}`)
       }
       db.exec(
-        'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
+        `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; ${THREAD_DB_CACHE_PRAGMAS}`,
       )
+      try {
+        db.exec(THREAD_DB_MMAP_PRAGMA)
+      } catch {
+        // 受限文件系统不支持 mmap 时自动回退到普通页缓存。
+      }
       this.sql = prepareAll(db)
       this.db = db
     } catch (error) {
@@ -1132,10 +1269,10 @@ export class ThreadDb {
 
   // Reading.
 
-  private headOf(
+  private headOfWithMark(
     sql: Statements,
     sessionId: string,
-  ): (ThreadHead & { session: StoredSession }) | null {
+  ): (ThreadHead & { session: StoredSession; updatedAt: number }) | null {
     const row = sql.thread.get(sessionId)
     if (!row) return null
     let session: StoredSession | null = null
@@ -1152,6 +1289,20 @@ export class ThreadDb {
       agentId: String(row.agent_id) as ThreadHead['agentId'],
       acpSessionId: String(row.acp_session_id),
       session,
+      updatedAt: Number(row.updated_at ?? 0),
+    }
+  }
+
+  private headOf(
+    sql: Statements,
+    sessionId: string,
+  ): (ThreadHead & { session: StoredSession }) | null {
+    const head = this.headOfWithMark(sql, sessionId)
+    if (!head) return null
+    return {
+      agentId: head.agentId,
+      acpSessionId: head.acpSessionId,
+      session: head.session,
     }
   }
 
@@ -1408,7 +1559,7 @@ export class ThreadDb {
   /** What the session made, from its stored thread; null without one. */
   outputs(sessionId: string, accountId: string | null = null): StoredOutputs | null {
     return this.guard((sql) => {
-      const stored = this.headOf(sql, sessionId)
+      const stored = this.headOfWithMark(sql, sessionId)
       if (!stored) return null
       const artifacts: SessionOutputs['artifacts'] = []
       const seen = new Set<string>()
@@ -1423,19 +1574,37 @@ export class ThreadDb {
         // The latest write decides: a deleted artifact is gone even if earlier turns wrote it.
         if (row.action !== 'delete') artifacts.push({ id, title: optionalText(row.title) ?? '' })
       }
-      // 使用游标迭代边扫边收，集满上限（50 条）立即终止扫描，避免将整段会话回复全部拉入内存。
-      const references: string[] = []
-      const seenRefs = new Set<string>()
-      for (const row of sql.linkingReplies.iterate(sessionId)) {
-        const links = githubLinks(optionalText(row.markdown) ?? '')
-        for (let i = links.length - 1; i >= 0; i--) {
-          const link = links[i]!
-          if (seenRefs.has(link)) continue
-          seenRefs.add(link)
-          references.push(link)
+      // 按 (sessionId, updated_at) 复用已扫描的 GitHub 链接结果，未变更会话 0 毫秒命中，避免反复全表扫超长历史。
+      const cached = this.outputsRefCache.get(sessionId)
+      let references: string[]
+      if (cached && cached.updatedAt === stored.updatedAt) {
+        this.outputsRefCache.delete(sessionId)
+        this.outputsRefCache.set(sessionId, cached)
+        references = [...cached.references]
+      } else {
+        // 使用游标迭代边扫边收，集满上限（50 条）立即终止扫描，避免将整段会话回复全部拉入内存。
+        references = []
+        const seenRefs = new Set<string>()
+        for (const row of sql.linkingReplies.iterate(sessionId)) {
+          const links = githubLinks(optionalText(row.markdown) ?? '')
+          for (let i = links.length - 1; i >= 0; i--) {
+            const link = links[i]!
+            if (seenRefs.has(link)) continue
+            seenRefs.add(link)
+            references.push(link)
+            if (references.length >= OUTPUT_REFERENCES) break
+          }
           if (references.length >= OUTPUT_REFERENCES) break
         }
-        if (references.length >= OUTPUT_REFERENCES) break
+        this.outputsRefCache.delete(sessionId)
+        this.outputsRefCache.set(sessionId, {
+          updatedAt: stored.updatedAt,
+          references: [...references],
+        })
+        if (this.outputsRefCache.size > OUTPUTS_REF_CACHE_MAX) {
+          const oldest = this.outputsRefCache.keys().next().value
+          if (oldest !== undefined) this.outputsRefCache.delete(oldest)
+        }
       }
       const reply = optionalText(sql.lastReply.get(OUTPUT_REPLY, sessionId)?.markdown)
       const ms = sql.lastTurnMs.get(sessionId)?.ms
@@ -1494,6 +1663,145 @@ export class ThreadDb {
     )
   }
 
+  /** 仅读取单条会话头与 `StoredSession`（单行查询），供只需配置或存在性判断的调用方避免全量 `load`。 */
+  head(sessionId: string): (ThreadHead & { session: StoredSession }) | null {
+    return this.guard((sql) => this.headOf(sql, sessionId), null)
+  }
+
+  /**
+   * 仅倒序扫描最新一轮的非空 agent 回复，语义与 `latestTurnReply(entries)` 完全等价，
+   * 跳过中间 `tool` 等非对话条目且遇界即停，避免为读取末轮回复加载整段长会话。
+   */
+  latestTurnReply(sessionId: string): { head: ThreadHead; reply: string | null } | null {
+    return this.guard((sql) => {
+      const stored = this.headOf(sql, sessionId)
+      if (!stored) return null
+      const parts: string[] = []
+      for (const row of sql.reverseKinds.iterate(sessionId)) {
+        const kind = String(row.kind)
+        if (kind === 'agent') {
+          const entry = this.entryOf(sql, sessionId, row, 'refs')
+          if (entry?.kind === 'agent' && entry.markdown.trim() !== '') {
+            parts.unshift(entry.markdown)
+          }
+          continue
+        }
+        if (parts.length > 0) {
+          if (kind === 'thought') continue
+          break
+        }
+        if (kind === 'user') {
+          const entry = this.entryOf(sql, sessionId, row, 'refs')
+          if (entry?.kind === 'user' && !entry.steered) {
+            return {
+              head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId },
+              reply: null,
+            }
+          }
+        }
+      }
+      return {
+        head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId },
+        reply: parts.length > 0 ? parts.join('\n\n') : null,
+      }
+    }, null)
+  }
+
+  /**
+   * 仅读取用于重新生成会话标题的首轮与最近若干轮 `user`/`agent` 条目，
+   * 彻底跳过占绝大多数体积的 `tool`/`thought` 条目与中间历史轮次。
+   */
+  titleEntries(
+    sessionId: string,
+    maxRecentTurns = 12,
+  ): { head: ThreadHead; entries: ThreadEntry[] } | null {
+    return this.guard((sql) => {
+      const stored = this.headOf(sql, sessionId)
+      if (!stored) return null
+      const turnSet = new Set<number>()
+      const first = sql.firstConversationTurn.get(sessionId)
+      if (first && first.turn !== null && first.turn !== undefined) {
+        turnSet.add(Number(first.turn))
+      }
+      for (const row of sql.recentConversationTurns.all(sessionId, maxRecentTurns)) {
+        if (row.turn !== null && row.turn !== undefined) turnSet.add(Number(row.turn))
+      }
+      const turns = [...turnSet].sort((a, b) => a - b)
+      const entries: ThreadEntry[] = []
+      for (const turn of turns) {
+        for (const row of sql.conversationInTurn.all(sessionId, turn)) {
+          const entry = this.entryOf(sql, sessionId, row, 'refs')
+          if (entry) entries.push(entry)
+        }
+      }
+      return {
+        head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId },
+        entries,
+      }
+    }, null)
+  }
+
+  /** A session's entries of one kind, newest first, read through the kind index alone. */
+  byKind(
+    sessionId: string,
+    kind: ThreadEntry['kind'],
+  ): { head: ThreadHead; entries: PositionedEntry[] } | null {
+    return this.guard((sql) => {
+      const stored = this.headOf(sql, sessionId)
+      if (!stored) return null
+      const entries: PositionedEntry[] = []
+      for (const row of sql.ofKind.iterate(sessionId, kind)) {
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (entry) entries.push({ pos: Number(row.pos), entry })
+      }
+      return { head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId }, entries }
+    }, null)
+  }
+
+  /**
+   * `limit` turns ending before turn `before`, numbered from 1 by the non-steered user messages
+   * that open them, as the session's history counts its turns. Only those turns' entries are read,
+   * so a few turns of a long session cost what they hold. Entries from `cutAt` on, an edit's cut
+   * that was not stored, are left out as when the session opens.
+   */
+  history(
+    sessionId: string,
+    before: number | null,
+    limit: number,
+    cutAt: string | null = null,
+  ): StoredHistory | null {
+    return this.guard((sql) => {
+      const stored = this.headOf(sql, sessionId)
+      if (!stored) return null
+      const head = { agentId: stored.agentId, acpSessionId: stored.acpSessionId }
+      const cutRow = cutAt === null ? undefined : sql.byId.get(sessionId, cutAt)
+      const end = cutRow ? Number(cutRow.pos) : END
+      const starts: number[] = []
+      const takeovers: { pos: number; agentId: AgentId }[] = []
+      for (const row of sql.turnStarts.iterate(sessionId)) {
+        const pos = Number(row.pos)
+        if (pos >= end) break
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (entry?.kind === 'takeover') takeovers.push({ pos, agentId: entry.agentId })
+        else if (entry?.kind === 'user' && !entry.steered) starts.push(pos)
+      }
+      const total = starts.length
+      const last = before === null ? total : Math.min(total, before - 1)
+      const first = Math.max(0, last - limit)
+      if (first >= last) return { head, total, first: first + 1, agentId: null, entries: [] }
+      const from = starts[first]!
+      const to = last < total ? starts[last]! : end
+      let agentId: AgentId | null = null
+      for (const takeover of takeovers) if (takeover.pos < from) agentId = takeover.agentId
+      const entries: PositionedEntry[] = []
+      for (const row of sql.range.iterate(sessionId, from, to)) {
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (entry) entries.push({ pos: Number(row.pos), entry })
+      }
+      return { head, total, first: first + 1, agentId, entries }
+    }, null)
+  }
+
   /** The whole thread, for a session whose agent connects, its images as references. */
   load(sessionId: string): StoredThread | null {
     return this.guard((sql) => {
@@ -1517,75 +1825,161 @@ export class ThreadDb {
   }
 
   /**
-   * 面向 worker -> host 的 `load` 读取：
-   * - 小线程（原始 JSON < 16KB）：直接解析返回对象；
-   * - 大线程（>= 16KB）：跳过不含 blob 引用的条目的 worker 侧 `JSON.parse`，将所有条目直接拼接为
-   *   原始 UTF-8 `Uint8Array`，供 worker 以 Transferable 零拷贝传回宿主侧一次性 `JSON.parse`。
+   * 面向 worker -> host 的流式分块 `load` 读取：
+   * - 使用 SQLite 游标 `iterate()` 逐行读取并直接编码为 UTF-8 字节，按 ~2 MiB 切分为多个合法 JSON 数组分片；
+   * - 彻底避免同时持有 `rows` + `decodedRows` + `parts` 及 `parts.join('')` 巨型 UTF-16 字符串导致的 Worker OOM；
+   * - 小线程（总 UTF-8 字节 < 16KB）：直接解析返回对象；
+   * - 大线程（>= 16KB）：返回独立独占分片 `entryChunks`，供 worker 以 Transferable 零拷贝传回宿主侧逐片解析。
    */
-  loadEncoded(
-    sessionId: string,
-  ): { kind: 'raw'; payload: EncodedThreadLoad } | { kind: 'parsed'; thread: StoredThread } | null {
+  loadEncoded(sessionId: string, chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES): EncodedLoad | null {
     return this.guard((sql) => {
       const head = this.headOf(sql, sessionId)
       if (!head) return null
-      const rows = sql.range.all(sessionId, 0, END)
-      const decodedRows: (string | null)[] = new Array(rows.length)
-      let totalChars = 0
-      for (let i = 0; i < rows.length; i++) {
-        const raw = decodeStoredEntryJson(rows[i]!.json)
-        decodedRows[i] = raw
-        if (raw !== null) totalChars += raw.length
-      }
-
-      // 暂存区条目通常很少，直接容错解析，确保单条损坏不影响主线程加载。
-      const setAside: PositionedEntry[] = []
-      for (const row of sql.setAside.all(sessionId)) {
-        const entry = this.entryOf(sql, sessionId, row, 'refs')
-        if (entry) setAside.push({ pos: Number(row.pos), entry })
-      }
-      const { session, ...rest } = head
-
-      if (totalChars < TRANSFER_THRESHOLD_BYTES) {
-        const entries: PositionedEntry[] = []
-        for (const row of rows) {
-          const entry = this.entryOf(sql, sessionId, row, 'refs')
-          if (!entry) return null
-          entries.push({ pos: Number(row.pos), entry })
-        }
-        return { kind: 'parsed', thread: { head: rest, session, entries, setAside } }
-      }
-
-      const parts: string[] = ['[']
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i]!
-        const raw = decodedRows[i]
-        if (raw === null) {
-          this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
-          return null
-        }
-        let entryJson = raw
-        // 含 `"blob"` 键的条目需查询 SQLite blobs 表完成图片存在性校验或音视频内联还原。
-        if (raw.includes('"blob"')) {
-          const entry = this.entryOf(sql, sessionId, row, 'refs')
-          if (!entry) return null
-          entryJson = JSON.stringify(entry)
-        }
-        parts.push(`${i > 0 ? ',' : ''}{"pos":${Number(row.pos)},"entry":${entryJson}}`)
-      }
-      parts.push(']')
-      const entriesJson = utf8Encoder.encode(parts.join(''))
-      return {
-        kind: 'raw',
-        payload: {
-          sessionId,
-          head: rest,
-          session,
-          entriesJson,
-          entryCount: rows.length,
-          setAside,
-        },
-      }
+      return this.encodeRows(
+        sql,
+        sessionId,
+        head,
+        sql.range.iterate(sessionId, 0, END),
+        chunkTargetBytes,
+      )
     }, null)
+  }
+
+  /**
+   * The thread from where its recent turns start, encoded as `loadEncoded` encodes it: at least
+   * PAGE_LIMIT entries and WINDOW_TURNS turns back, to the start of a turn. Before that only the
+   * small entries are read, and the agent, thought and tool entries are named by id and position.
+   * The whole thread when it is shorter, or when it may hold the artifact links of #156, which
+   * only a whole read splits, unless the caller knows it holds none (`linkless`).
+   */
+  windowEncoded(
+    sessionId: string,
+    linkless: boolean,
+    chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES,
+  ): EncodedLoad | null {
+    return this.guard((sql) => {
+      const marked = this.headOfWithMark(sql, sessionId)
+      if (!marked) return null
+      const { updatedAt, ...head } = marked
+      const from =
+        linkless || updatedAt >= LINKS_BEFORE ? windowStart(sql.tailTurns.iterate(sessionId)) : 0
+      const light = new Set<number>()
+      const rows = function* (): Generator<Row> {
+        if (from > 0) {
+          for (const row of sql.lightBefore.iterate(sessionId, from)) {
+            light.add(Number(row.pos))
+            yield row
+          }
+        }
+        yield* sql.range.iterate(sessionId, from, END)
+      }
+      const encoded = this.encodeRows(sql, sessionId, head, rows(), chunkTargetBytes)
+      if (!encoded) return null
+      const left: [string, number][] = []
+      if (from > 0) {
+        for (const row of sql.idsBefore.iterate(sessionId)) {
+          const pos = Number(row.pos)
+          if (pos < from && !light.has(pos)) left.push([String(row.entry_id), pos])
+        }
+        left.sort((a, b) => a[1] - b[1])
+      }
+      const window = { from, left }
+      return encoded.kind === 'parsed'
+        ? { kind: 'parsed', thread: { ...encoded.thread, ...window } }
+        : { kind: 'raw', payload: { ...encoded.payload, window } }
+    }, null)
+  }
+
+  /** Encodes a thread's rows in chunks of about `chunkTargetBytes` for the host to parse. */
+  private encodeRows(
+    sql: Statements,
+    sessionId: string,
+    head: ThreadHead & { session: StoredSession },
+    rows: Iterable<Row>,
+    chunkTargetBytes: number,
+  ): EncodedLoad | null {
+    // 暂存区条目通常很少，直接容错解析，确保单条损坏不影响主线程加载。
+    const setAside: PositionedEntry[] = []
+    for (const row of sql.setAside.all(sessionId)) {
+      const entry = this.entryOf(sql, sessionId, row, 'refs')
+      if (entry) setAside.push({ pos: Number(row.pos), entry })
+    }
+    const { session, ...rest } = head
+
+    const targetBytes = Math.max(1024, chunkTargetBytes)
+    const entryChunks: Uint8Array[] = []
+    let chunkParts: Uint8Array[] = [OPEN_BRACKET_BYTES]
+    let chunkBytes = OPEN_BRACKET_BYTES.byteLength
+    let chunkItemCount = 0
+    let entryCount = 0
+    let totalBytes = 0
+
+    const flushChunk = (): void => {
+      if (chunkItemCount === 0) return
+      chunkParts.push(CLOSE_BRACKET_BYTES)
+      chunkBytes += CLOSE_BRACKET_BYTES.byteLength
+      entryChunks.push(sealUtf8Chunk(chunkParts, chunkBytes))
+      chunkParts = [OPEN_BRACKET_BYTES]
+      chunkBytes = OPEN_BRACKET_BYTES.byteLength
+      chunkItemCount = 0
+    }
+
+    for (const row of rows) {
+      const raw = decodeStoredEntryJson(row.json)
+      if (raw === null) {
+        this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
+        return null
+      }
+      let entryJson = raw
+      // 含 `"blob"` 键的条目需查询 SQLite blobs 表完成图片存在性校验或音视频内联还原。
+      if (raw.includes('"blob"')) {
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (!entry) return null
+        entryJson = JSON.stringify(entry)
+      }
+      const itemText = `{"pos":${Number(row.pos)},"entry":${entryJson}}`
+      const itemBytes = Buffer.from(itemText, 'utf8')
+      const sepBytes = chunkItemCount > 0 ? 1 : 0
+      // 当前分片已有条目且追加本条会超出目标大小时，先封口当前分片再起新片（单条超大条目则独立成片）。
+      if (
+        chunkItemCount > 0 &&
+        chunkBytes + sepBytes + itemBytes.byteLength + CLOSE_BRACKET_BYTES.byteLength > targetBytes
+      ) {
+        flushChunk()
+      }
+      if (chunkItemCount > 0) {
+        chunkParts.push(COMMA_BYTES)
+        chunkBytes += 1
+      }
+      chunkParts.push(itemBytes)
+      chunkBytes += itemBytes.byteLength
+      chunkItemCount++
+      entryCount++
+      totalBytes += itemBytes.byteLength
+    }
+    flushChunk()
+
+    if (entryCount === 0) {
+      return { kind: 'parsed', thread: { head: rest, session, entries: [], setAside } }
+    }
+
+    if (totalBytes < TRANSFER_THRESHOLD_BYTES && entryChunks.length === 1) {
+      const entries = parseEncodedChunkEntries(entryChunks[0]!, sessionId, this.log)
+      if (!entries || entries.length !== entryCount) return null
+      return { kind: 'parsed', thread: { head: rest, session, entries, setAside } }
+    }
+
+    return {
+      kind: 'raw',
+      payload: {
+        sessionId,
+        head: rest,
+        session,
+        entryChunks,
+        entryCount,
+        setAside,
+      },
+    }
   }
 
   /** The entries an edit set aside as stored, parsed only for the bytes they name. */
@@ -1654,6 +2048,7 @@ export class ThreadDb {
    * write fails with `conflict`.
    */
   write(sessionId: string, change: ThreadWrite): void {
+    this.outputsRefCache.delete(sessionId)
     this.guard((sql, db) => {
       this.transaction(db, () => {
         // Writing whole drops the session's bytes with its rows; those its entries name stay.
@@ -1739,11 +2134,19 @@ export class ThreadDb {
    * live thread tells it (`entryHolds`).
    */
   mentions(sessionId: string, text: string): boolean {
-    return this.guard((sql) => sql.mentions.get(sessionId, text, text) !== undefined, false)
+    if (text === '') return false
+    return this.guard(
+      (sql) =>
+        (isJsonLiteralSafe(text)
+          ? sql.mentionsFast.get(sessionId, text, text, text)
+          : sql.mentions.get(sessionId, text, text)) !== undefined,
+      false,
+    )
   }
 
   /** Drops the threads of these sessions, with their images, and returns the space. */
   remove(sessionIds: readonly string[]): void {
+    for (const sessionId of sessionIds) this.outputsRefCache.delete(sessionId)
     this.guard((sql, db) => {
       this.transaction(db, () => {
         for (const sessionId of sessionIds) {

@@ -2,11 +2,30 @@
 
 import type { Worker } from 'node:worker_threads'
 import type { AgentId, TurnUsage } from '@shared/thread'
-import type { ClockRequest, ScanProgress, TokenParts } from '@shared/usage'
+import type {
+  ClockRequest,
+  GatewayRequestLogPage,
+  GatewayUsageSummary,
+  ProviderUsageCardStats,
+  ScanProgress,
+  TokenParts,
+  UsageAgentId,
+  UsageScope,
+} from '@shared/usage'
 import { isDiskFullText } from '../disk-full'
 import { t } from '../i18n'
 import { notifyStorageWrite, type LogFn } from '../storage'
-import type { DbSummary, DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
+import type {
+  DbSummary,
+  DbSummaryFilter,
+  GatewayRequestsQuery,
+  GatewaySummaryParams,
+  SourceMap,
+  SourceStats,
+  UsageDbStatus,
+} from './db'
+import type { GatewayRequestRecord } from '@shared/gateway'
+import type { ProviderPricingInfo } from './provider-pricing'
 import type { UsageRow } from './model'
 import type { ScanRequest, UsageReply, UsageRequest } from './protocol'
 import type { ScanOutcome } from './service'
@@ -70,6 +89,7 @@ export class UsageStore {
   private nextId = 1
   private stopped: string | null = null
   private closing: Promise<void> | null = null
+  private lastPricing: ProviderPricingInfo[] | null = null
 
   constructor(private readonly options: UsageStoreOptions) {
     this.ready = new Promise((resolve) => {
@@ -84,6 +104,9 @@ export class UsageStore {
     worker.onMessage((reply) => {
       switch (reply.type) {
         case 'ready':
+          if (this.lastPricing && reply.status !== 'newer' && reply.status !== 'unavailable') {
+            void this.setProviderPricing(this.lastPricing).catch(() => {})
+          }
           if (this.restarts > 0) options.onStatus(reply.status)
           this.settleReady(reply.status)
           break
@@ -166,6 +189,19 @@ export class UsageStore {
     return this.request({ op: 'write', rows })
   }
 
+  writeGateway(records: GatewayRequestRecord[]): Promise<number> {
+    return this.request({ op: 'writeGateway', records })
+  }
+
+  setProviderPricing(providers: ProviderPricingInfo[]): Promise<void> {
+    this.lastPricing = providers
+    return this.request({ op: 'setProviderPricing', providers })
+  }
+
+  scanGateway(gatewayDir: string): Promise<boolean> {
+    return this.request({ op: 'scanGateway', gatewayDir })
+  }
+
   summary(
     dayStarts: number[],
     from: number,
@@ -173,8 +209,26 @@ export class UsageStore {
     sources: SourceMap,
     clock?: ClockRequest,
     filter?: DbSummaryFilter,
+    scope?: UsageScope,
   ): Promise<DbSummary> {
-    return this.request({ op: 'summary', dayStarts, from, to, sources, clock, filter })
+    return this.request({ op: 'summary', dayStarts, from, to, sources, scope, clock, filter })
+  }
+
+  providersOverview(
+    monthFrom: number,
+    monthTo: number,
+    todayFrom: number,
+    todayTo: number,
+  ): Promise<ProviderUsageCardStats[]> {
+    return this.request({ op: 'providersOverview', monthFrom, monthTo, todayFrom, todayTo })
+  }
+
+  gatewaySummary(params: GatewaySummaryParams): Promise<GatewayUsageSummary> {
+    return this.request({ op: 'gatewaySummary', ...params })
+  }
+
+  gatewayRequests(query: GatewayRequestsQuery): Promise<GatewayRequestLogPage> {
+    return this.request({ op: 'gatewayRequests', ...query })
   }
 
   projects(): Promise<string[]> {
@@ -185,7 +239,7 @@ export class UsageStore {
     from: number,
     to: number,
     sources: SourceMap,
-  ): Promise<(TokenParts & { agentId: AgentId })[]> {
+  ): Promise<(TokenParts & { agentId: UsageAgentId })[]> {
     return this.request({ op: 'totals', from, to, sources })
   }
 

@@ -2,21 +2,18 @@
 // a host's setting, which the user can raise or lower in Settings › Agents.
 
 /**
- * By one caller: how many sessions it started may work at once, how many it may start in a local
- * day, and how many reports may wake it since the user last wrote there.
+ * 单个发起会话的子会话上限：同时工作的个数，以及用户上次发言后回报可唤醒该会话的次数。
  */
 export interface StartedSessionLimits {
   working: number
-  daily: number
   reports: number
 }
 
-export const STARTED_LIMIT_KEYS = ['working', 'daily', 'reports'] as const
+export const STARTED_LIMIT_KEYS = ['working', 'reports'] as const
 export type StartedLimitKey = (typeof STARTED_LIMIT_KEYS)[number]
 
 export const DEFAULT_STARTED_LIMITS: Readonly<StartedSessionLimits> = {
   working: 3,
-  daily: 10,
   reports: 10,
 }
 

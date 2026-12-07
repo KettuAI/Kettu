@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  buildCopilotConnectParams,
   copilotRpcArgs,
   parseCopilotAuth,
   parseCopilotQuota,
@@ -30,6 +31,14 @@ const argsPath = process.env.MOCK_ARGS_PATH
 if (argsPath) {
   writeFileSync(argsPath, JSON.stringify(process.argv.slice(2)))
 }
+const requestsPath = process.env.MOCK_REQUESTS_PATH
+const recordedRequests = []
+function recordRequest(req) {
+  recordedRequests.push({ method: req.method, params: req.params })
+  if (requestsPath) {
+    writeFileSync(requestsPath, JSON.stringify(recordedRequests))
+  }
+}
 
 function send(msg) {
   const body = Buffer.from(JSON.stringify(msg), 'utf8')
@@ -51,6 +60,7 @@ process.stdin.on('data', (chunk) => {
     const raw = buf.subarray(boundary + 4, boundary + 4 + len).toString('utf8')
     buf = buf.subarray(boundary + 4 + len)
     const req = JSON.parse(raw)
+    recordRequest(req)
     handle(req, send)
   }
 })
@@ -78,6 +88,25 @@ describe('copilotRpcArgs', () => {
       '--headless',
       '--no-auto-update',
     ])
+  })
+})
+
+describe('buildCopilotConnectParams', () => {
+  it('生成符合新版 Copilot CLI 协议的 editorName / editorVersion 参数', () => {
+    expect(buildCopilotConnectParams('0.1.55')).toEqual({
+      clientInfo: { editorName: 'Kettu', editorVersion: '0.1.55' },
+      supportedTaskKinds: ['agent'],
+    })
+  })
+
+  it('未传入版本号时省略 editorVersion，不注入假版本号或旧版 name 字段', () => {
+    const params = buildCopilotConnectParams()
+    expect(params).toEqual({
+      clientInfo: { editorName: 'Kettu' },
+      supportedTaskKinds: ['agent'],
+    })
+    expect(params.clientInfo).not.toHaveProperty('name')
+    expect(params.clientInfo).not.toHaveProperty('version')
   })
 })
 
@@ -217,13 +246,31 @@ describe('parseCopilotQuota', () => {
 })
 
 describe('readCopilotStatus', () => {
-  it('使用 --headless --no-auto-update --stdio 在单次连接内同时读取账号与 camelCase 配额', async () => {
+  it('使用新版 connect clientInfo schema 与 --headless --no-auto-update --stdio 在单次连接内同时读取账号与 camelCase 配额', async () => {
     const dir = makeTempDir()
     const argsPath = path.join(dir, 'args.json')
+    const requestsPath = path.join(dir, 'requests.json')
     const cli = writeMockCopilotCli(
       dir,
       `(req, send) => {
         if (req.method === 'connect') {
+          const allowed = new Set(['editorName', 'editorVersion', 'extensionName', 'extensionVersion'])
+          const info = req.params?.clientInfo
+          if (info && typeof info === 'object') {
+            for (const key of Object.keys(info)) {
+              if (!allowed.has(key)) {
+                send({
+                  jsonrpc: '2.0',
+                  id: req.id,
+                  error: {
+                    code: -32602,
+                    message: \`Invalid connect request: unknown field '\${key}', expected one of 'editorName', 'editorVersion', 'extensionName', 'extensionVersion'\`,
+                  },
+                })
+                return
+              }
+            }
+          }
           send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 3 } })
         } else if (req.method === 'account.getCurrentAuth') {
           send({
@@ -233,8 +280,8 @@ describe('readCopilotStatus', () => {
               authInfo: {
                 type: 'user',
                 host: 'https://github.com',
-                login: 'amigoer',
-                copilotUser: { login: 'amigoer', copilot_plan: 'pro_plus' },
+                login: 'octocat',
+                copilotUser: { login: 'octocat', copilot_plan: 'pro_plus' },
               },
             },
           })
@@ -261,8 +308,9 @@ describe('readCopilotStatus', () => {
     const status = await readCopilotStatus(
       process.execPath,
       [cli, '--acp'],
-      { ...process.env, MOCK_ARGS_PATH: argsPath },
+      { ...process.env, MOCK_ARGS_PATH: argsPath, MOCK_REQUESTS_PATH: requestsPath },
       5000,
+      { appVersion: '0.1.55' },
     )
 
     expect(JSON.parse(readFileSync(argsPath, 'utf8'))).toEqual([
@@ -270,11 +318,22 @@ describe('readCopilotStatus', () => {
       '--no-auto-update',
       '--stdio',
     ])
+    expect(JSON.parse(readFileSync(requestsPath, 'utf8'))).toEqual([
+      {
+        method: 'connect',
+        params: {
+          clientInfo: { editorName: 'Kettu', editorVersion: '0.1.55' },
+          supportedTaskKinds: ['agent'],
+        },
+      },
+      { method: 'account.getCurrentAuth', params: {} },
+      { method: 'account.getQuota', params: {} },
+    ])
     expect(status.signedOut).toBe(false)
     expect(status.quotaError).toBeNull()
     expect(status.account).toEqual({
       kind: 'account',
-      label: 'Copilot Pro+ · @amigoer',
+      label: 'Copilot Pro+ · @octocat',
       email: null,
     })
     expect(status.usage?.limits[0]).toMatchObject({
@@ -285,8 +344,199 @@ describe('readCopilotStatus', () => {
     })
   })
 
-  it('connect 返回 Method not found 时自动回退 ping 并继续读取账号和配额', async () => {
+  it('旧版 CLI 拒绝 editorName 仅接受旧版 clientInfo.name/version 时自动回退并成功读取', async () => {
     const dir = makeTempDir()
+    const requestsPath = path.join(dir, 'requests.json')
+    const cli = writeMockCopilotCli(
+      dir,
+      `(req, send) => {
+        if (req.method === 'connect') {
+          const info = req.params?.clientInfo
+          if (info && 'editorName' in info) {
+            send({
+              jsonrpc: '2.0',
+              id: req.id,
+              error: {
+                code: -32602,
+                message: "Invalid connect request: unknown field 'editorName', expected one of 'name', 'version'",
+              },
+            })
+            return
+          }
+          if (info && info.name === 'Kettu') {
+            send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 3 } })
+            return
+          }
+          send({ jsonrpc: '2.0', id: req.id, error: { code: -32602, message: 'Invalid params' } })
+        } else if (req.method === 'account.getCurrentAuth') {
+          send({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              authInfo: {
+                type: 'user',
+                host: 'https://github.com',
+                login: 'octocat',
+                copilotUser: { login: 'octocat', copilot_plan: 'individual' },
+              },
+            },
+          })
+        } else if (req.method === 'account.getQuota') {
+          send({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              quotaSnapshots: {
+                premium_interactions: {
+                  isUnlimitedEntitlement: false,
+                  entitlementRequests: 300,
+                  usedRequests: 30,
+                  remainingPercentage: 90,
+                },
+              },
+            },
+          })
+        }
+      }`,
+    )
+
+    const status = await readCopilotStatus(
+      process.execPath,
+      [cli],
+      { ...process.env, MOCK_REQUESTS_PATH: requestsPath },
+      100,
+      { appVersion: '0.1.55' },
+    )
+
+    expect(JSON.parse(readFileSync(requestsPath, 'utf8'))).toEqual([
+      {
+        method: 'connect',
+        params: {
+          clientInfo: { editorName: 'Kettu', editorVersion: '0.1.55' },
+          supportedTaskKinds: ['agent'],
+        },
+      },
+      {
+        method: 'connect',
+        params: {
+          clientInfo: { name: 'Kettu', version: '0.1.55' },
+          supportedTaskKinds: ['agent'],
+        },
+      },
+      { method: 'account.getCurrentAuth', params: {} },
+      { method: 'account.getQuota', params: {} },
+    ])
+    expect(status.account).toEqual({
+      kind: 'account',
+      label: 'Copilot Pro · @octocat',
+      email: null,
+    })
+    expect(status.usage?.limits[0].amount).toEqual({ used: 30, total: 300, unit: 'requests' })
+  })
+
+  it('connect 拒绝所有带字段 schema 但接受空对象时回退到空参 connect', async () => {
+    const dir = makeTempDir()
+    const requestsPath = path.join(dir, 'requests.json')
+    const cli = writeMockCopilotCli(
+      dir,
+      `(req, send) => {
+        if (req.method === 'connect') {
+          if (req.params && Object.keys(req.params).length > 0) {
+            send({
+              jsonrpc: '2.0',
+              id: req.id,
+              error: { code: -32602, message: "Invalid connect request: unknown field 'supportedTaskKinds'" },
+            })
+            return
+          }
+          send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 3 } })
+        } else if (req.method === 'account.getCurrentAuth') {
+          send({ jsonrpc: '2.0', id: req.id, result: { authInfo: { type: 'user', login: 'octocat' } } })
+        } else if (req.method === 'account.getQuota') {
+          send({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              quotaSnapshots: {
+                premium_interactions: { entitlementRequests: 300, usedRequests: 15, remainingPercentage: 95 },
+              },
+            },
+          })
+        }
+      }`,
+    )
+
+    const status = await readCopilotStatus(
+      process.execPath,
+      [cli],
+      { ...process.env, MOCK_REQUESTS_PATH: requestsPath },
+      100,
+    )
+
+    expect(
+      (JSON.parse(readFileSync(requestsPath, 'utf8')) as Array<{ method: string }>).map(
+        (item) => item.method,
+      ),
+    ).toEqual(['connect', 'connect', 'connect', 'account.getCurrentAuth', 'account.getQuota'])
+    expect(status.usage?.limits[0].amount).toEqual({ used: 15, total: 300, unit: 'requests' })
+  })
+
+  it('connect 全部参数变体均校验失败时最终回退 ping 并继续读取配额', async () => {
+    const dir = makeTempDir()
+    const requestsPath = path.join(dir, 'requests.json')
+    const cli = writeMockCopilotCli(
+      dir,
+      `(req, send) => {
+        if (req.method === 'connect') {
+          send({
+            jsonrpc: '2.0',
+            id: req.id,
+            error: { code: -32602, message: 'Invalid params' },
+          })
+        } else if (req.method === 'ping') {
+          send({ jsonrpc: '2.0', id: req.id, result: { message: 'pong', protocolVersion: 2 } })
+        } else if (req.method === 'account.getCurrentAuth') {
+          send({ jsonrpc: '2.0', id: req.id, result: { authInfo: { type: 'user', login: 'octocat' } } })
+        } else if (req.method === 'account.getQuota') {
+          send({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              quotaSnapshots: {
+                premium_interactions: { entitlementRequests: 300, usedRequests: 90, remainingPercentage: 70 },
+              },
+            },
+          })
+        }
+      }`,
+    )
+
+    const status = await readCopilotStatus(
+      process.execPath,
+      [cli],
+      { ...process.env, MOCK_REQUESTS_PATH: requestsPath },
+      42,
+    )
+
+    expect(
+      (JSON.parse(readFileSync(requestsPath, 'utf8')) as Array<{ method: string }>).map(
+        (item) => item.method,
+      ),
+    ).toEqual([
+      'connect',
+      'connect',
+      'connect',
+      'ping',
+      'account.getCurrentAuth',
+      'account.getQuota',
+    ])
+    expect(status.account).toEqual({ kind: 'external', label: 'GitHub · @octocat', email: null })
+    expect(status.usage?.limits[0].amount).toEqual({ used: 90, total: 300, unit: 'requests' })
+  })
+
+  it('connect 返回 Method not found 时直接回退 ping（不重复尝试其他 connect 参数）并继续读取账号和配额', async () => {
+    const dir = makeTempDir()
+    const requestsPath = path.join(dir, 'requests.json')
     const cli = writeMockCopilotCli(
       dir,
       `(req, send) => {
@@ -310,8 +560,58 @@ describe('readCopilotStatus', () => {
       }`,
     )
 
-    const usage = await readCopilotQuota(process.execPath, [cli], process.env, 42)
+    const usage = await readCopilotQuota(
+      process.execPath,
+      [cli],
+      { ...process.env, MOCK_REQUESTS_PATH: requestsPath },
+      42,
+    )
+    expect(
+      (JSON.parse(readFileSync(requestsPath, 'utf8')) as Array<{ method: string }>).map(
+        (item) => item.method,
+      ),
+    ).toEqual(['connect', 'ping', 'account.getCurrentAuth', 'account.getQuota'])
     expect(usage?.limits[0].amount).toEqual({ used: 60, total: 300, unit: 'requests' })
+  })
+
+  it('connect 返回认证或服务端内部错误时不回退也不吞错，直接抛出 StdioRpcError', async () => {
+    const dir = makeTempDir()
+    const requestsPath = path.join(dir, 'requests.json')
+    const cli = writeMockCopilotCli(
+      dir,
+      `(req, send) => {
+        if (req.method === 'connect') {
+          process.stderr.write('unauthorized handshake\\n')
+          send({
+            jsonrpc: '2.0',
+            id: req.id,
+            error: { code: -32001, message: 'Invalid connection token' },
+          })
+        }
+      }`,
+    )
+
+    let caught: unknown = null
+    try {
+      await readCopilotStatus(
+        process.execPath,
+        [cli],
+        { ...process.env, MOCK_REQUESTS_PATH: requestsPath },
+        100,
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(StdioRpcError)
+    expect((caught as StdioRpcError).code).toBe(-32001)
+    expect((caught as StdioRpcError).message).toBe('Invalid connection token')
+    expect((caught as StdioRpcError).stderr).toContain('unauthorized handshake')
+    expect(
+      (JSON.parse(readFileSync(requestsPath, 'utf8')) as Array<{ method: string }>).map(
+        (item) => item.method,
+      ),
+    ).toEqual(['connect'])
   })
 
   it('配额查询失败时保留已读取的账号信息并透传 quotaError', async () => {

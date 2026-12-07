@@ -9,6 +9,7 @@ import {
   safeStorage,
   session,
   shell,
+  systemPreferences,
   webContents,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
@@ -56,25 +57,12 @@ import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
+import { renderDecisionHtmlPng } from './genui/render-png'
 import { AppStateStore } from './app-state'
 import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
-import {
-  archiveRemoteBotSession,
-  checkRemoteBotFolder,
-  copyRemoteBotWorkSession,
-  deleteRemoteBotSession,
-  detachRemoteBotSession,
-  dispatchRemoteBotSession,
-  listRemoteBotTargets,
-  readRemoteBotSessionState,
-  readRemoteBotWorkRequests,
-  remoteBotWorkDelivery,
-  respondRemoteBotPermission,
-  sendRemoteBotSession,
-  stopRemoteBotSession,
-} from './bot-remote-dispatch'
+import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
@@ -97,15 +85,9 @@ import { broadcast, sendCommand } from './events'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
-import {
-  lastTurnError,
-  type BotAccountContextData,
-  type BotRemoteAnswer,
-  type BotRemoteCall,
-} from '@shared/bots'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
-import type { SessionSnapshot } from '@shared/thread'
 import { DYNAMIC_ISLAND_PLUGIN_ID } from '@shared/native-plugins'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
@@ -224,12 +206,15 @@ import {
   createHiddenBrowserHostWindow,
   createMainWindow,
   currentWindow,
+  isAppHidden,
   isDevToolsWindow,
   isHiddenBrowserHostWindow,
+  isHiddenOnClose,
   isOverlayWindow,
   setBeforeShowWindow,
   showMainWindow,
   watchTheme,
+  watchWindowVisibility,
   WindowStateStore,
 } from './window'
 
@@ -623,8 +608,9 @@ async function start(): Promise<void> {
     log: (level, message) => log[level](`browser: ${message}`),
     waiting: (callId, waiting) => hostRef.current?.browserWaiting(callId, waiting),
   })
-  // Local artifacts service port; browser forwards never bind directly onto it.
+  // Local artifacts service port (and optional external MCP HTTP port); browser forwards never bind onto them.
   let localServicePort: number | null = null
+  let externalServicePort: number | null = null
   // Other hosts' agents drive the pages of the turns this computer sends them.
   const remoteBrowser = new RemoteBrowser({
     run: (callId, sessionId, tool, args, projectPath, waiting, allowTab) =>
@@ -634,7 +620,12 @@ async function start(): Promise<void> {
         hostId,
         sessionId,
         forward,
-        localServicePort === null ? undefined : [localServicePort],
+        (() => {
+          const blocked = [localServicePort, externalServicePort].filter(
+            (port): port is number => port !== null,
+          )
+          return blocked.length > 0 ? blocked : undefined
+        })(),
       ),
     closeForwards: (hostId, sessionId) => remoteHost.closeForwards(hostId, sessionId),
     answerOrigin: (sessionId, requestId, decision) =>
@@ -674,6 +665,13 @@ async function start(): Promise<void> {
   // Set once the sharing service exists; the host reports ready only after that, at each start.
   let reconcileSharing: (() => void) | null = null
   let sharingArtifactsChanged: (() => void) | null = null
+  let renderArtifactFrame:
+    | ((
+        id: string,
+        version: number,
+        frame: string,
+      ) => Promise<{ png: Buffer; width: number; height: number } | null>)
+    | null = null
   const identityCipher: IdentityCipher = {
     available: () => safeStorage.isAsyncEncryptionAvailable(),
     encrypt: (text) => safeStorage.encryptStringAsync(text),
@@ -776,6 +774,14 @@ async function start(): Promise<void> {
     open: (target) => {
       if (target?.kind === 'task') {
         sendCommand({ kind: 'open-task', taskId: target.taskId })
+        return
+      }
+      if (target?.kind === 'overview-request') {
+        sendCommand({
+          kind: 'open-overview-request',
+          sessionId: target.sessionId,
+          entryId: target.entryId,
+        })
         return
       }
       openTrayTarget(
@@ -893,6 +899,11 @@ async function start(): Promise<void> {
         () => null,
         (error: unknown) => (error as Error).message,
       ),
+    providerKey: (providerId, value) =>
+      marketKeys.setProviderKey(providerId, value).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
     onFirstStart: (harnesses) => settings.firstStart(harnesses),
     onPluginThemes: () =>
       void themes.refresh().catch((error: unknown) => {
@@ -957,9 +968,10 @@ async function start(): Promise<void> {
     onBrowserAskAnswer: (sessionId, outcome) => {
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.answerAsk(sessionId, outcome)
     },
-    onServicePort: (port) => {
+    onServicePort: (port, externalPort) => {
       localServicePort = port
-      browserViews.setServicePort(port)
+      if (externalPort !== undefined) externalServicePort = externalPort
+      browserViews.setServicePort(port, externalPort)
     },
     onOriginDecided: (sessionId, requestId, decision) =>
       browserViews.answerOrigin(sessionId, requestId, decision),
@@ -992,6 +1004,12 @@ async function start(): Promise<void> {
     resolveSystemProxy: async (url) => {
       await systemProxyReady
       return systemProxySession.resolveProxy(url)
+    },
+    renderDecisionPreview: async (target) => {
+      if (target.kind === 'html') {
+        return renderDecisionHtmlPng(target.html, target.width, target.height)
+      }
+      return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
     },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
@@ -1270,22 +1288,7 @@ async function start(): Promise<void> {
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
-          agentHost.pushBotRemoteEvent({
-            kind: 'session_update',
-            hostId,
-            sessionId: s.id,
-            status: s.status,
-            permissionCount: s.permissionCount,
-            error: lastTurnError(s.lastTurn),
-            title: s.title,
-            branch: s.branch,
-            archivedAt: s.archivedAt,
-            workPending: s.workPending === true,
-            lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
-            lastTurnReason: s.lastTurn?.reason ?? null,
-            ...(s.interrupted ? { interrupted: s.interrupted } : {}),
-            ...(s.botDeliveryAt !== undefined ? { deliveryAt: s.botDeliveryAt } : {}),
-          })
+          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s))
         }
         if (wantsBridge) {
           agentHost.pushHostBridgeEvent({
@@ -1325,125 +1328,19 @@ async function start(): Promise<void> {
     })
   }
   botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-    if (call.kind === 'account_context') {
-      const current = accountInUse() ? await account.currentToken().catch(() => null) : null
-      const data: BotAccountContextData = {
-        hostId: hostName() || hostname(),
-        accessToken: current?.token ?? null,
-      }
-      return { ok: true, data }
-    }
-    const open = new Set(hostSessions.openHosts())
-    if (call.kind === 'list_targets') {
-      const targets = await listRemoteBotTargets({
-        hosts: remoteHost.hosts ?? [],
-        openHostIds: open,
-        callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-      })
-      return { ok: true, data: targets }
-    }
-    if (!open.has(call.hostId)) {
-      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
-    }
-    try {
-      if (call.kind === 'dispatch_session') {
-        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
-        return await dispatchRemoteBotSession({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'check_folder') {
-        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
-        return await checkRemoteBotFolder({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'send_session') {
-        return await sendRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'stop_session') {
-        return await stopRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'move_bot') {
-        await hostSessions.call(call.hostId, 'bots.moveIn', call.bundle)
-        return { ok: true, data: null }
-      }
-      if (call.kind === 'session_state') {
-        return await readRemoteBotSessionState({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_work_requests') {
-        return await readRemoteBotWorkRequests({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'respond_permission') {
-        return await respondRemoteBotPermission({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'work_delivery') {
-        return await remoteBotWorkDelivery({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'copy_work_session') {
-        return await copyRemoteBotWorkSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'archive_session') {
-        return await archiveRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'delete_session') {
-        return await deleteRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'detach_session') {
-        return await detachRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_session_reply') {
-        const snap = (await hostSessions.call(call.hostId, 'sessions.snapshot', {
-          sessionId: call.sessionId,
-        })) as SessionSnapshot
-        const lastAgent = [...(snap.entries ?? [])]
-          .reverse()
-          .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
+    return handleBotRemoteCall({
+      call,
+      hosts: remoteHost.hosts ?? [],
+      openHostIds: new Set(hostSessions.openHosts()),
+      getAccountContext: async () => {
+        const current = accountInUse() ? await account.currentToken().catch(() => null) : null
         return {
-          ok: true,
-          data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
+          hostId: hostName() || hostname(),
+          accessToken: current?.token ?? null,
         }
-      }
-      return { ok: false, code: 'failed', message: 'Unknown remote Bot call' }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
-      return { ok: false, code: offline ? 'offline' : 'failed', message }
-    }
+      },
+      callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+    })
   }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
@@ -1628,6 +1525,7 @@ async function start(): Promise<void> {
     },
   })
   await artifacts.install(session.defaultSession)
+  renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
   const genUiFrames = new GenUiFrames()
   serveGenUiFrames(session.defaultSession, genUiFrames)
   artifactsAccountChanged = () => artifacts.accountChanged()
@@ -2102,7 +2000,11 @@ async function start(): Promise<void> {
     onSessionEnd: handleSystemShutdown,
     onSessionEndCancelled: handleSessionEndCancelled,
   })
+  // 延迟绑定退出清理，在应用退出前注销 macOS 应用级隐藏通知订阅。
+  let stopWindowVisibilityWatch: (() => void) | null = null
   app.on('will-quit', () => {
+    stopWindowVisibilityWatch?.()
+    stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
     void externalBrowser.shutdown()
@@ -2114,6 +2016,7 @@ async function start(): Promise<void> {
   const isWindowVisible = (window: BrowserWindow, appHidden: boolean): boolean =>
     !appHidden &&
     !window.isDestroyed() &&
+    !isHiddenOnClose(window) &&
     window.isVisible() &&
     !window.isMinimized() &&
     pageHiddenByWindow.get(window.id) !== true
@@ -2124,7 +2027,7 @@ async function start(): Promise<void> {
     remoteHost.setWindowPace(window.id, pace)
   }
   const syncAllWindowPaces = (): void => {
-    const appHidden = process.platform === 'darwin' && app.isHidden()
+    const appHidden = isAppHidden()
     const windows = appWindows()
     let anyVisible = false
     for (const w of windows) {
@@ -2143,10 +2046,12 @@ async function start(): Promise<void> {
     agentHost.setWindowPace(window.id, 0)
     remoteHost.setWindowPace(window.id, 0)
   })
-  if (process.platform === 'darwin') {
-    app.on('did-resign-active', syncAllWindowPaces)
-    app.on('did-become-active', syncAllWindowPaces)
-  }
+  // 统一挂载应用级隐藏/恢复监听，同时同步渲染进程 window-hidden/window-shown 与推流节拍。
+  stopWindowVisibilityWatch = watchWindowVisibility({
+    app,
+    systemPreferences,
+    onChange: syncAllWindowPaces,
+  })
 
   app.on('browser-window-created', (_, window) => {
     // 跳过离屏缩略图窗口、Computer use 悬浮覆盖层及后台内置浏览器隐藏宿主窗口
@@ -2203,7 +2108,7 @@ async function start(): Promise<void> {
     window.on('minimize', syncAllWindowPaces)
     window.on('restore', wakeWindow)
     // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
-    syncWindowPace(window, process.platform === 'darwin' && app.isHidden())
+    syncWindowPace(window, isAppHidden())
     window.on('closed', () => {
       browserViews.setHtmlFullscreen(window, false)
       pageHiddenByWindow.delete(window.id)

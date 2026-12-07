@@ -13,7 +13,9 @@
 @import './session.css';
 @import './control.css';
 @import './composer-tray.css';
+@import './providers.css';
 @import './genui.css';
+@import './decision.css';
 @import './theme.css';
 
 /* Streamdown and its code plugin style their elements with Tailwind classes. */
@@ -90,6 +92,63 @@
   textarea,
   [contenteditable] {
     caret-color: var(--control-on);
+  }
+  /* 多行文本框右下角缩放手柄与滚动条角落：消除 Chromium/WebKit 深色模式原生浅色直角方框，
+     复用主题语义色绘制内缩双斜线，适配明暗/自定义/高对比度主题，并在 10px–15px 角落盒与圆角下避免裁切。 */
+  textarea {
+    --textarea-resizer-color: color-mix(in srgb, var(--icon-default) 46%, transparent);
+    --textarea-resizer-angle: 135deg;
+  }
+  textarea:not(:disabled):hover,
+  textarea:not(:disabled):focus {
+    --textarea-resizer-color: color-mix(in srgb, var(--icon-default) 74%, transparent);
+  }
+  textarea:disabled {
+    --textarea-resizer-color: color-mix(in srgb, var(--text-disabled) 40%, transparent);
+  }
+  textarea::-webkit-scrollbar-corner {
+    border: 0;
+    background: transparent;
+  }
+  textarea::-webkit-resizer {
+    border: 0;
+    outline: 0;
+    box-shadow: none;
+    background-color: transparent;
+    background-image: linear-gradient(
+      var(--textarea-resizer-angle),
+      transparent 0 calc(50% - 0.65px),
+      var(--textarea-resizer-color) calc(50% - 0.4px) calc(50% + 0.4px),
+      transparent calc(50% + 0.65px) calc(50% + 2.35px),
+      var(--textarea-resizer-color) calc(50% + 2.6px) calc(50% + 3.4px),
+      transparent calc(50% + 3.65px)
+    );
+    background-repeat: no-repeat;
+    background-position: right 3px bottom 3px;
+    background-size: 7px 7px;
+  }
+  textarea:dir(rtl) {
+    --textarea-resizer-angle: 225deg;
+  }
+  textarea:dir(rtl)::-webkit-resizer {
+    background-position: left 3px bottom 3px;
+  }
+  @media (prefers-contrast: more) {
+    textarea:not(:disabled) {
+      --textarea-resizer-color: var(--icon-default);
+    }
+    textarea:not(:disabled):hover,
+    textarea:not(:disabled):focus {
+      --textarea-resizer-color: var(--text-primary);
+    }
+  }
+  @media (forced-colors: active) {
+    textarea::-webkit-resizer {
+      --textarea-resizer-color: CanvasText;
+    }
+    textarea:disabled::-webkit-resizer {
+      --textarea-resizer-color: GrayText;
+    }
   }
   /* Keyboard focus only: a pointer never shows the ring. */
   :focus-visible {
@@ -549,9 +608,12 @@
   }
 }
 
-/* Pause infinite decorative animations while the page is hidden (minimized / another Space / hidden panel). */
-:root[data-page-hidden] {
+/* Pause infinite decorative animations while the page is hidden (minimized / another Space / hidden
+   panel) or another app has the focus. */
+:root:is([data-page-hidden], [data-window-blurred]) {
   & .animate-pulse,
+  & .motion-safe\:animate-pulse,
+  & .motion-safe\:animate-ping,
   & .animate-spin,
   & .animate-attention,
   & .animate-breathe,
@@ -593,7 +655,6 @@
   & .ui-shm-text__glint::after,
   & .ui-shm-text__glint > span,
   & .kettu-host-mark__dot[data-state='connecting'],
-  & .kettu-user-meta-dot[data-state='connecting'],
   & .kettu-limit__wave-front,
   & .kettu-limit__wave-back,
   & .ctl-light__spin,
@@ -1005,8 +1066,8 @@
   }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) {
     border: 0;
-    padding: 9px 14px 9px 0;
-    line-height: calc(var(--prose-size) + 3px);
+    padding: 9px 18px 9px 0;
+    line-height: calc(var(--prose-size) + 6px);
     white-space: nowrap;
     text-align: left;
     vertical-align: top;
@@ -1020,32 +1081,53 @@
     color: var(--text-tertiary);
     font-size: calc(var(--prose-size) - 2.5px);
     font-weight: var(--font-weight-medium);
-    line-height: calc(var(--prose-size) - 1px);
+    line-height: calc(var(--prose-size) + 2px);
+    vertical-align: bottom;
   }
   & [data-streamdown='table-cell'] {
     color: var(--text-primary);
     font-size: calc(var(--prose-size) - 1.5px);
     vertical-align: top;
   }
-  /* Prose and long code columns wrap cleanly while holding a readable minimum measure so multi-
-     column tables scroll horizontally rather than collapsing into narrow vertical strips. */
-  & [data-streamdown='table-cell'][data-prose] {
-    min-width: 12em;
+  /* 正文与表头共享同一套折行规则和内容感知最小宽度，避免含行内代码/文件引用的列被压成窄竖条或表头错位。 */
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-prose] {
+    min-width: var(--table-col-min, 12em);
     white-space: normal;
     overflow-wrap: anywhere;
     text-wrap: pretty;
   }
-  & [data-streamdown='table-cell'][data-prose='wide'] {
-    min-width: 17em;
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-prose='wide'] {
+    min-width: var(--table-col-min, 18em);
+  }
+  /* 正文为短标签/数字但表头自身较长时，仅允许表头柔和换行并保持基本可读宽，不强行撑宽正文列也不压成单字竖柱。 */
+  & [data-streamdown='table-header-cell'][data-header-wrap] {
+    min-width: 10em;
+    white-space: normal;
+    overflow-wrap: break-word;
+    text-wrap: pretty;
   }
   &
-    [data-streamdown='table-cell'][data-prose]
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-prose]
     :is([data-streamdown='inline-code'], [data-file-ref]) {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-prose]
+    [data-streamdown='inline-code'] {
+    display: inline-block;
+    max-width: 100%;
+    line-height: 1.4;
+    text-align: left;
+    vertical-align: baseline;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-file-ref] {
+    max-width: 100%;
+    text-align: left;
+    vertical-align: baseline;
+  }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric] {
-    padding-left: 14px;
+    padding-left: 16px;
     text-align: right;
   }
   &
@@ -1070,8 +1152,11 @@
   & [data-streamdown='table-body'] > [data-streamdown='table-row']:hover {
     background: var(--bg-hover);
   }
-  & [data-streamdown='table-cell'] [data-streamdown='inline-code'] {
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    [data-streamdown='inline-code'] {
     font-size: calc(var(--prose-size) - 3px + var(--code-size-offset));
+    box-decoration-break: clone;
   }
   & [data-table-tools] {
     display: flex;

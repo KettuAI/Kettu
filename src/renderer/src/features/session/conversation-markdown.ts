@@ -162,6 +162,10 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
         if (text) items.push({ kind: 'reply', text })
         break
       }
+      case 'decision': {
+        if (entry.fallbackMarkdown) items.push({ kind: 'reply', text: entry.fallbackMarkdown })
+        break
+      }
       case 'tool':
         items.push({ kind: 'step', text: stepText(entry, context) })
         break

@@ -7,22 +7,30 @@ import {
   browserExtensionDocsUrl,
   browserExtensionDownloadUrl,
   canonicalBrowserUrl,
+  canonicalExternalBrowserName,
   desktopViewportFor,
+  extensionInstanceMatchesBrowser,
+  filterRemainingInstalledBrowsers,
   fitPageViewport,
   fitViewport,
+  inferExternalBrowserIdFromName,
   isFixedFrameViewport,
+  isGenericChromeBrowserName,
   isUsableBrowserFrame,
   MAX_DESKTOP_VIEWPORT_HEIGHT,
   MIN_BROWSER_FRAME_SIDE,
+  normalizeExternalExtensionBrowserId,
   PAGE_SIZES,
   pageSizeOf,
   parseSessionBrowserTabs,
+  resolveExtensionBrowserIdentity,
   sameBrowserUrl,
   samePageSize,
   sameSessionBrowserTabs,
   sessionBrowserTabsOf,
   SIZE_LINE_ROOM,
   type BrowserBounds,
+  type DetectedDesktopBrowser,
   type PageSize,
 } from './browser'
 
@@ -372,5 +380,201 @@ describe('browserExtensionDownloadUrl & browserExtensionDocsUrl', () => {
     expect(browserExtensionDocsUrl('zh-CN')).toBe(BROWSER_EXTENSION_DOCS_URL_ZH)
     expect(browserExtensionDocsUrl('zh-Hans')).toBe(BROWSER_EXTENSION_DOCS_URL_ZH)
     expect(browserExtensionDocsUrl('en')).toBe(BROWSER_EXTENSION_DOCS_URL)
+  })
+})
+
+describe('external browser extension identity resolution & dedupe (#4265)', () => {
+  const detected = (
+    id: DetectedDesktopBrowser['id'],
+    name: string,
+    installed = true,
+  ): DetectedDesktopBrowser => ({
+    id,
+    name,
+    installed,
+    userDataDir: installed ? `/mock/${id}` : null,
+    devToolsActivePortFound: false,
+    supportsAutoConnect: id !== 'arc',
+  })
+
+  it('仅接受白名单规范 browserId，过滤非法值与路径字符串', () => {
+    expect(normalizeExternalExtensionBrowserId('Vivaldi')).toBe('vivaldi')
+    expect(normalizeExternalExtensionBrowserId(' chrome-beta ')).toBe('chrome-beta')
+    expect(normalizeExternalExtensionBrowserId('unknown')).toBe('unknown')
+    expect(normalizeExternalExtensionBrowserId('/Applications/Vivaldi.app')).toBeNull()
+    expect(normalizeExternalExtensionBrowserId('')).toBeNull()
+    expect(normalizeExternalExtensionBrowserId(null)).toBeNull()
+    expect(canonicalExternalBrowserName('vivaldi')).toBe('Vivaldi')
+    expect(canonicalExternalBrowserName('chrome-canary')).toBe('Google Chrome Canary')
+  })
+
+  it('宿主识别的已知 browserId 优先覆盖旧版扩展泛化错报的 Google Chrome', () => {
+    expect(
+      resolveExtensionBrowserIdentity({
+        hostBrowserId: 'vivaldi',
+        reportedBrowserName: 'Google Chrome',
+      }),
+    ).toEqual({
+      browserId: 'vivaldi',
+      browserName: 'Vivaldi',
+    })
+
+    expect(
+      resolveExtensionBrowserIdentity({
+        hostBrowserId: 'arc',
+        reportedBrowserName: 'Google Chrome',
+      }),
+    ).toEqual({
+      browserId: 'arc',
+      browserName: 'Arc',
+    })
+
+    expect(
+      resolveExtensionBrowserIdentity({
+        hostBrowserId: 'chrome-beta',
+        reportedBrowserId: 'chrome',
+        reportedBrowserName: 'Google Chrome',
+      }),
+    ).toEqual({
+      browserId: 'chrome-beta',
+      browserName: 'Google Chrome Beta',
+    })
+
+    expect(
+      resolveExtensionBrowserIdentity({
+        hostBrowserId: 'opera',
+        reportedBrowserName: 'Google Chrome',
+      }),
+    ).toEqual({
+      browserId: 'opera',
+      browserName: 'Opera',
+    })
+  })
+
+  it('宿主明确识别为 unknown 时避免误标 Google Chrome，并保留扩展非泛化品牌', () => {
+    expect(
+      resolveExtensionBrowserIdentity({
+        hostBrowserId: 'unknown',
+        reportedBrowserName: 'Google Chrome',
+      }),
+    ).toEqual({
+      browserId: 'unknown',
+      browserName: 'Chromium',
+    })
+
+    expect(
+      resolveExtensionBrowserIdentity({
+        hostBrowserId: 'unknown',
+        reportedBrowserName: 'Chrome',
+      }),
+    ).toEqual({
+      browserId: 'unknown',
+      browserName: 'Chromium',
+    })
+
+    // 若扩展自报非泛化品牌名，保留显示名且不将其误归为 chrome/chromium。
+    expect(
+      resolveExtensionBrowserIdentity({
+        hostBrowserId: 'unknown',
+        reportedBrowserName: 'Yandex Browser',
+      }),
+    ).toEqual({
+      browserId: 'unknown',
+      browserName: 'Yandex Browser',
+    })
+
+    expect(
+      resolveExtensionBrowserIdentity({
+        hostBrowserId: 'unknown',
+        reportedBrowserId: 'opera',
+        reportedBrowserName: 'Opera',
+      }),
+    ).toEqual({
+      browserId: 'opera',
+      browserName: 'Opera',
+    })
+  })
+
+  it('无 hostBrowserId 时向后兼容旧版宿主，并按名称或扩展 browserId 推断', () => {
+    expect(
+      resolveExtensionBrowserIdentity({
+        reportedBrowserName: 'Microsoft Edge',
+      }),
+    ).toEqual({
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+    })
+
+    expect(
+      resolveExtensionBrowserIdentity({
+        reportedBrowserId: 'vivaldi',
+        reportedBrowserName: 'Google Chrome',
+      }),
+    ).toEqual({
+      browserId: 'vivaldi',
+      browserName: 'Vivaldi',
+    })
+
+    expect(inferExternalBrowserIdFromName('SearchBrowser')).toBeNull()
+    expect(inferExternalBrowserIdFromName('Arc')).toBe('arc')
+    expect(inferExternalBrowserIdFromName('Google Chrome Beta')).toBe('chrome-beta')
+    expect(inferExternalBrowserIdFromName('Google Chrome')).toBe('chrome')
+    expect(isGenericChromeBrowserName('Google Chrome')).toBe(true)
+    expect(isGenericChromeBrowserName('Vivaldi')).toBe(false)
+  })
+
+  it('已安装列表去重优先使用结构化 browserId，支持多 Profile 且不误吞未知浏览器', () => {
+    const installed = [
+      detected('chrome', 'Google Chrome', true),
+      detected('chrome-beta', 'Google Chrome Beta', true),
+      detected('vivaldi', 'Vivaldi', true),
+      detected('chromium', 'Chromium', true),
+      detected('edge', 'Microsoft Edge', false),
+    ]
+
+    // 单个或多个 Vivaldi Profile 连接时，均仅隐藏下方 Vivaldi「未连接」行，保留未连接的 Chrome / Beta / Chromium。
+    const remainingAfterVivaldi = filterRemainingInstalledBrowsers(
+      installed,
+      [
+        { browserId: 'vivaldi', browserName: 'Vivaldi' },
+        { browserId: 'vivaldi', browserName: 'Vivaldi' },
+      ],
+      true,
+    )
+    expect(remainingAfterVivaldi.map((b) => b.id)).toEqual(['chrome', 'chrome-beta', 'chromium'])
+
+    // 未知浏览器（browserId: 'unknown', browserName: 'Chromium'）不会错误去重已安装的 Chromium 或 Chrome。
+    const remainingAfterUnknown = filterRemainingInstalledBrowsers(
+      installed,
+      [{ browserId: 'unknown', browserName: 'Chromium' }],
+      true,
+    )
+    expect(remainingAfterUnknown.map((b) => b.id)).toEqual([
+      'chrome',
+      'chrome-beta',
+      'vivaldi',
+      'chromium',
+    ])
+
+    // 旧版无结构化 browserId 的实例继续回退名称匹配。
+    expect(
+      extensionInstanceMatchesBrowser({ browserName: 'Google Chrome Beta' }, 'chrome-beta'),
+    ).toBe(true)
+    expect(extensionInstanceMatchesBrowser({ browserName: 'Google Chrome Beta' }, 'chrome')).toBe(
+      false,
+    )
+
+    // autoconnect 模式下不按扩展实例去重。
+    const remainingAutoconnect = filterRemainingInstalledBrowsers(
+      installed,
+      [{ browserId: 'vivaldi', browserName: 'Vivaldi' }],
+      false,
+    )
+    expect(remainingAutoconnect.map((b) => b.id)).toEqual([
+      'chrome',
+      'chrome-beta',
+      'vivaldi',
+      'chromium',
+    ])
   })
 })

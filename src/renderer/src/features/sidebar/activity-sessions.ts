@@ -217,7 +217,9 @@ export function classifyActivityTask(
 
   // 已结束任务：若当前正在查看任务页则直接收尾，否则有未读时归入刚完成。
   if (activeTaskIds?.has(task.id)) return null
-  const hasUnreadStep = stepSessions.some((s) => isUnreadCompletedSummary(s, undefined, activeSessionIds))
+  const hasUnreadStep = stepSessions.some((s) =>
+    isUnreadCompletedSummary(s, undefined, activeSessionIds),
+  )
   if (task.unread || hasUnreadStep) {
     return { bucket: 'completed', status }
   }

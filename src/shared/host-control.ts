@@ -17,6 +17,7 @@ import type {
   SessionBrowserTab,
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
+import type { ExternalMcpStatus } from './external-mcp'
 import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
@@ -131,6 +132,8 @@ export type MainToHost =
       clineHostPath: string
       // The MCP bridge among the helpers, where the build has one; absent from older mains.
       mcpBridgePath?: string | null
+      // The local model gateway helper among the helpers, where the build has one.
+      gatewayPath?: string | null
       // The daemon's own `kettu`, which its entries in agents' files run; absent in the desktop app.
       mcpCommandPath?: string | null
       settings: HostSettings
@@ -171,6 +174,10 @@ export type MainToHost =
       botChannelSecrets?: Record<string, Record<string, string>>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
+      // Model provider API keys by provider id; kept in agent-host memory only.
+      providerKeys?: Record<string, string>
+      // True when provider keys are kept in an unencrypted owner-only file (such as on the daemon).
+      providerKeysPlainText?: boolean
     }
   // Host-local Managed SSH Servers metadata and secret pushes (secrets go to agent-host memory only).
   | { type: 'host:ssh-vault'; vault: SshVaultSnapshot }
@@ -178,6 +185,8 @@ export type MainToHost =
   | { type: 'mcp-install-result'; callId: number; error: string | null }
   | { type: 'mcp-backup-key-result'; callId: number; error: string | null }
   | { type: 'host:busy-request'; requestId: number }
+  // Daemon CLI 查询对外开放 Kettu MCP 的实时状态，或轮换本地 HTTP 令牌。
+  | { type: 'host:external-mcp-status-request'; requestId: number; rotateToken?: boolean }
   // User sessions currently interrupted by an immediate update restart; answered by host:update-resume.
   | { type: 'host:update-resume-request'; requestId: number }
   // A problem report's bundle, answered by host:report. The parent adds its own part; the host
@@ -260,6 +269,8 @@ export type MainToHost =
   | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
   // The answer to a host:bot-channel-secret: null once the key store holds the change, else why not.
   | { type: 'bot-channel-secret-result'; callId: number; error: string | null }
+  // The answer to a host:provider-key: null once the key store holds the change, else why not.
+  | { type: 'provider-key-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -292,6 +303,14 @@ export type MainToHost =
   // 通用跨机调度桥的远端主机与会话事件（主进程推送给 AgentHost）。
   | { type: 'host:bridge-event'; event: HostBridgeEvent }
   | { type: 'host:window-pace'; windowId: number; paceMs: number }
+  // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
+  | {
+      type: 'decision-render-result'
+      callId: number
+      pngBase64: string | null
+      width?: number
+      height?: number
+    }
   | { type: 'host:shutdown' }
 
 /**
@@ -538,6 +557,8 @@ export type HostToMain =
   // Bot work runs on this host, which keeps the computer from idle sleep.
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
+  // 回传对外开放 Kettu MCP 的最新实时状态给 daemon CLI。
+  | { type: 'host:external-mcp-status'; requestId: number; status: ExternalMcpStatus }
   | { type: 'host:update-resume'; requestId: number; sessions: UpdateResumeSession[] }
   | { type: 'host:report'; requestId: number; result: ReportBuildResult }
   | { type: 'host:granted'; requestId: number }
@@ -616,11 +637,19 @@ export type HostToMain =
       connectionId: string
       values: Record<string, string> | null
     }
+  // Keeps a model provider's API key in the key store, or clears it with null.
+  // Answered by provider-key-result, after host:market-keys.
+  | {
+      type: 'host:provider-key'
+      callId: number
+      providerId: string
+      value: string | null
+    }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }
-  // The artifacts service's port, which the browser's pages must never reach; null when it is down.
-  | { type: 'host:service-port'; port: number | null }
+  // The artifacts service's port (and optional external HTTP MCP port), which browser pages must never reach.
+  | { type: 'host:service-port'; port: number | null; externalPort?: number | null }
   // A session's card allowed an app always: main keeps it in the settings, which come back.
   | { type: 'host:computer-app-allow'; app: ComputerApp }
   // The session holding the computer took it, changed app, window or control, acted, or let go.
@@ -633,6 +662,14 @@ export type HostToMain =
   | { type: 'host:plugin-themes' }
   // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
+  // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.
+  | {
+      type: 'host:decision-render'
+      callId: number
+      target:
+        | { kind: 'html'; html: string; width: number; height: number }
+        | { kind: 'artifact'; artifactId: string; version: number; frame: string }
+    }
   | { type: 'host:stopped' }
 
 export type MainToTerminalHost =

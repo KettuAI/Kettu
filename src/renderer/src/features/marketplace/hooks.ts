@@ -14,6 +14,7 @@ import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { count } from '@renderer/lib/format'
 import { listingIdOf } from '@shared/market-community'
+import { missingSettings, pluginState } from '@shared/plugins'
 import { errorMessage } from '@renderer/lib/host'
 import {
   catalogEntry,
@@ -69,6 +70,8 @@ export function useMatchedServer(
  */
 export interface AttentionSummary {
   total: number
+  /** Count of actionable problems shown on the Installed segment badge. */
+  needsAttention: number
   mcpSignIn: number
   mcpError: number
   mcpToolChanges: number
@@ -77,6 +80,8 @@ export interface AttentionSummary {
   skillsUpdates: number
   skillsExternal: number
   pluginsUpdates: number
+  pluginsNeedsSetup: number
+  pluginsError: number
 }
 
 export function useAttentionSummary(): AttentionSummary {
@@ -123,6 +128,18 @@ export function useAttentionSummary(): AttentionSummary {
     )
     const skillsExternal = externalPaths.size
     const pluginsUpdates = (plugins ?? []).filter((p) => p.held !== null).length
+    const pluginsNeedsSetup = (plugins ?? []).filter(
+      (p) => p.enabled && missingSettings(p).length > 0,
+    ).length
+    const pluginsError = (plugins ?? []).filter((p) => pluginState(p) === 'error').length
+    const needsAttention =
+      mcpSignIn +
+      mcpError +
+      mcpToolChanges +
+      mcpDrift +
+      pluginsNeedsSetup +
+      pluginsUpdates +
+      pluginsError
     const total =
       mcpSignIn +
       mcpError +
@@ -130,10 +147,13 @@ export function useAttentionSummary(): AttentionSummary {
       mcpDiscovered +
       mcpDrift +
       skillsUpdates +
-      pluginsUpdates
+      pluginsUpdates +
+      pluginsNeedsSetup +
+      pluginsError
 
     return {
       total,
+      needsAttention,
       mcpSignIn,
       mcpError,
       mcpToolChanges,
@@ -142,6 +162,8 @@ export function useAttentionSummary(): AttentionSummary {
       skillsUpdates,
       skillsExternal,
       pluginsUpdates,
+      pluginsNeedsSetup,
+      pluginsError,
     }
   }, [
     servers,

@@ -3,6 +3,7 @@
     "title": "在这个浏览器里用 Kettu",
     "intro": "在电脑上的 Kettu 里，或在已经添加到它的设备上，打开 设置 › 远程访问 › 添加设备，选“浏览器”，用这台设备的相机扫它的二维码，或者把它的链接粘贴到这里。",
     "introHosted": "选一台登录了同一个 Kettu 账号的电脑，或输入“添加设备” / `kettu pair` 显示的 8 位配对码或链接。",
+    "introOwnRelay": "输入这台自建中继的访问密钥即可免账号发现所有在线电脑，也可以改用配对链接。",
     "linkLabel": "配对链接或 8 位配对码",
     "linkPlaceholder": "http://…/pair#…",
     "linkPlaceholderHosted": "K7M9-P4X2 或 https://kettu.sh/pair#…",
@@ -57,6 +58,30 @@
         "signed_out": "登录状态已失效，请重新登录后再连接。",
         "update_client": "这个页面比 {{name}} 上的 Kettu 旧，刷新一下页面。",
         "update_host": "{{name}} 上的 Kettu 太旧了，更新 {{name}} 上的 Kettu。"
+      }
+    },
+    "ownRelay": {
+      "heading": "这台中继上的电脑",
+      "keyLabel": "中继访问密钥或链接",
+      "keyPlaceholder": "krk_… 或 https://relay.example.com#key=krk_…",
+      "keyHint": "仅保存在当前浏览器标签页会话中，用于列出这台自建中继上的在线电脑。",
+      "find": "查找电脑",
+      "changeKey": "更换密钥",
+      "error": {
+        "invalid": "请输入这台中继的访问密钥（krk_…）或 `kettu-relay link` 打印的完整链接。",
+        "other_relay": "这个链接指向的是另一台中继，请输入当前中继的访问密钥。"
+      },
+      "keyRefused": {
+        "title": "访问密钥被拒绝",
+        "body": "密钥不匹配或已被重置。请在服务器运行 `kettu-relay link` 获取最新密钥后重新输入。"
+      },
+      "unavailable": {
+        "title": "连不上这台中继",
+        "body": "中继恢复后，你的电脑会显示在这里。"
+      },
+      "empty": {
+        "title": "暂无可发现的在线电脑",
+        "body": "电脑连上这台自建中继并开启远程访问与“可被发现”后，会显示在这里。"
       }
     },
     "failed": {

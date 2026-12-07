@@ -47,7 +47,8 @@ import type { SkillsListResponse } from '../codex/protocol'
 import type { SessionOptions } from '../connection'
 import { HostError } from '../errors'
 import type { Env } from '../find-command'
-import { allKettuSkills, type GuideFlags } from '../guide/guide'
+import { BUILTIN_SKILL_GROUP } from '@shared/kettu-builtin'
+import { allKettuSkills, isSkillDisabledByGroup, type GuideFlags } from '../guide/guide'
 import { kettuSkillDirs, kettuSkillRoot, writeKettuSkills } from '../guide/skill-files'
 import { t } from '../i18n'
 import { JsonFile, type LogFn } from '../storage'
@@ -414,11 +415,17 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     const disabled = new Set(flags?.disabledSkills ?? [])
     const builtIn = flags
-      ? allKettuSkills(flags).map(({ name, description }) => ({
-          name,
-          description,
-          enabled: !disabled.has(name),
-        }))
+      ? allKettuSkills(flags).map(({ name, description }) => {
+          const group = BUILTIN_SKILL_GROUP[name]
+          const disabledByGroup = isSkillDisabledByGroup(name, flags)
+          return {
+            name,
+            description,
+            enabled: !disabledByGroup && !disabled.has(name),
+            ...(group ? { group } : {}),
+            ...(disabledByGroup ? { disabledByGroup: true } : {}),
+          }
+        })
       : []
     return { catalog, own, error, ...(cached && { stale }), repositories, builtIn }
   }
@@ -428,19 +435,25 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     if (!flags) return { skills: [] }
     const disabled = new Set(flags.disabledSkills ?? [])
-    const skills: BuiltinSkillInfo[] = allKettuSkills(flags).map((skill) => ({
-      name: skill.name,
-      description: skill.description,
-      enabled: !disabled.has(skill.name),
-      skillMd: skill.text,
-      files: [
-        { path: SKILL_FILE, size: Buffer.byteLength(skill.text, 'utf8') },
-        ...skill.files.map((file) => ({
-          path: file.name,
-          size: Buffer.byteLength(file.text, 'utf8'),
-        })),
-      ],
-    }))
+    const skills: BuiltinSkillInfo[] = allKettuSkills(flags).map((skill) => {
+      const group = BUILTIN_SKILL_GROUP[skill.name]
+      const disabledByGroup = isSkillDisabledByGroup(skill.name, flags)
+      return {
+        name: skill.name,
+        description: skill.description,
+        enabled: !disabledByGroup && !disabled.has(skill.name),
+        ...(group ? { group } : {}),
+        ...(disabledByGroup ? { disabledByGroup: true } : {}),
+        skillMd: skill.text,
+        files: [
+          { path: SKILL_FILE, size: Buffer.byteLength(skill.text, 'utf8') },
+          ...skill.files.map((file) => ({
+            path: file.name,
+            size: Buffer.byteLength(file.text, 'utf8'),
+          })),
+        ],
+      }
+    })
     return { skills }
   }
 
@@ -662,8 +675,7 @@ export class MarketSkillsService {
     if (strategy === 'rename') {
       targetName = params.newName ?? uniqueSkillName(incoming.name, kept)
     }
-    const finalFiles =
-      targetName === incoming.name ? files : rewriteSkillName(files, targetName)
+    const finalFiles = targetName === incoming.name ? files : rewriteSkillName(files, targetName)
     const id = `local:${randomUUID()}`
     await this.keep(id, targetName, finalFiles)
     return {
@@ -901,6 +913,18 @@ export class MarketSkillsService {
       description: skill.description,
       dir: path.join(this.store, skillFolder(skill.id), skill.name),
     }))
+  }
+
+  /** 返回所有已启用且已落盘的用户安装技能，供外部 MCP 客户端读取。 */
+  externalSkills(): SessionSkill[] {
+    return this.deps
+      .settings()
+      .filter((skill) => skill.on && this.present.has(skillFolder(skill.id)))
+      .map((skill) => ({
+        name: skill.name,
+        description: skill.description,
+        dir: path.join(this.store, skillFolder(skill.id), skill.name),
+      }))
   }
 
   /**

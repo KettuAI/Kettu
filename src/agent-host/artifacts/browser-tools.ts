@@ -801,9 +801,9 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
   return { tool: name, args }
 }
 
-/** How long a call may take, by the tool and its arguments. */
+/** 按工具类型与参数计算单次调用在 agent-host 侧的兜底超时时长。 */
 export function timeoutFor(tool: BrowserToolName, args: Args): number {
-  // It returns once the user answers, or to be called again before the harness's own limit.
+  // 在最短 MCP 传输超时（30 s）内留出安全余量：主进程于 CONTROL_WAIT_MS 返回分段等待，此处多留 WAIT_EXTRA_MS 兜底。
   if (tool === 'browser_ask_user') return CONTROL_WAIT_MS + WAIT_EXTRA_MS
   // Selecting a released tab loads its page again.
   if (
@@ -1050,6 +1050,15 @@ export class BrowserTools {
     const timeout = new Promise<BrowserCallAnswer>((done) => (resolve = done))
     settle()
     const waiting = (on: boolean): void => {
+      if (request.tool === 'browser_ask_user') {
+        // `browser_ask_user` 自身超时已覆盖 CONTROL_WAIT_MS 分片，不再放大到 ORIGIN_WAIT_MS，避免异常无响应时突破 30 s MCP 传输超时。
+        if (!on) {
+          // 用户点击 Done 后主进程会紧接着截取页面快照，等待结束时切回常规动作超时预算。
+          limit = ACTION_TIMEOUT_MS
+          settle()
+        }
+        return
+      }
       limit = on ? Math.max(ms, ORIGIN_WAIT_MS + WAIT_EXTRA_MS) : ms
       settle()
     }

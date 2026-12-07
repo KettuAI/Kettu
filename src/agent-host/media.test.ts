@@ -56,6 +56,43 @@ describe('MediaService.open', () => {
     expect((await service().open(root, folder + 'before.png', 's')).kind).toBe('granted')
   })
 
+  it('缓存已命中的提及查询、合并同路径并发单飞，并在 forgetSession 后重新鉴权', async () => {
+    const fileA = path.join(outside, 'before.png')
+    const fileB = path.join(outside, 'second.png')
+    await writeFile(fileB, PNG)
+    const folder = outside + path.sep
+    thread = `Saved in \`${folder}\`: \`before.png\`, \`second.png\`.`
+
+    let calls = 0
+    const svc = new MediaService({
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      homeDir: base,
+      names: async (_sessionId, text) => {
+        calls++
+        await Promise.resolve()
+        return thread.includes(text)
+      },
+      grant: () => {},
+    })
+
+    // 并发打开同目录下两张图，共享的 folder 查询应单飞去重，不重复穿透。
+    const [r1, r2] = await Promise.all([svc.open(root, fileA, 's1'), svc.open(root, fileB, 's1')])
+    expect(r1.kind).toBe('granted')
+    expect(r2.kind).toBe('granted')
+    const afterFirst = calls
+
+    // 再次打开同一对文件时完全命中正缓存，零新增 names 查询。
+    expect((await svc.open(root, fileA, 's1')).kind).toBe('granted')
+    expect((await svc.open(root, fileB, 's1')).kind).toBe('granted')
+    expect(calls).toBe(afterFirst)
+
+    // 历史被裁剪/删除后调用 forgetSession，再打开时重新鉴权并拒绝未提及文件。
+    thread = ''
+    svc.forgetSession('s1')
+    expect((await svc.open(root, fileA, 's1')).kind).toBe('forbidden')
+    expect(calls).toBeGreaterThan(afterFirst)
+  })
+
   it('refuses a file whose folder the thread names without its name', async () => {
     const folder = outside + path.sep
     thread = `Saved in \`${folder}\`.`

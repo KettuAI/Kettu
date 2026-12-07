@@ -31,14 +31,14 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
         run: |
           labels="$(gh issue view "$NUMBER" --json labels \
-            --jq '[.labels[].name | select(IN("needs-info", "needs-decision", "needs-design", "blocked", "ready", "in-progress"))] | join(",")')"
+            --jq '[.labels[].name | select(IN("needs-info", "needs-decision", "needs-design", "blocked", "ready", "in-progress", "in-dev"))] | join(",")')"
           if [ -n "$labels" ]; then
             gh issue edit "$NUMBER" --remove-label "$labels"
           fi
       - name: From every closed issue, a label at a time
         if: github.event_name == 'workflow_dispatch'
         run: |
-          for label in needs-info needs-decision needs-design blocked ready in-progress; do
+          for label in needs-info needs-decision needs-design blocked ready in-progress in-dev; do
             gh issue list --state closed --label "$label" --limit 1000 --json number \
               --jq '.[].number' |
               while read -r number; do

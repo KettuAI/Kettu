@@ -9,7 +9,7 @@ import type { Platform } from '@shared/platform'
 import { pluginStarter } from '@shared/plugins'
 import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import type { AgentId } from '@shared/thread'
-import { cutStart, historyPage, trimTurnAssistant, type RenderedTurn } from '../carried-context'
+import { cutStart, trimTurnAssistant, type HistoryPage } from '../carried-context'
 import { samePath } from '../paths'
 import {
   LIST_DEFAULT,
@@ -32,8 +32,8 @@ const TURN_BYTES = 24 * 1024
 export interface PluginSessionsDeps {
   /** The sessions the sidebar lists, newest first. */
   list(): SessionSummary[]
-  /** A session's turns, numbered from its first. */
-  turns(sessionId: string): Promise<RenderedTurn[]>
+  /** `limit` of a session's turns ending before turn `before`, numbered from its first. */
+  turns(sessionId: string, before: number | undefined, limit: number): Promise<HistoryPage>
   /** The session as the tools see it; null for one Kettu does not list. */
   info(sessionId: string): ToolSession | null
   /** The summary of a session that exists. */
@@ -122,22 +122,15 @@ function whole(o: Args, key: string, min: number, max: number, fallback: number)
 }
 
 /**
- * A plugin's own sessions run out at an agent's default limits; the limits the user sets in
- * Settings are for agents.
+ * 插件启动的会话使用默认并发上限；设置里的限额仅作用于普通智能体。
  */
 function refuseOverLimit(pluginId: string, deps: PluginSessionsDeps): void {
   const starter = pluginStarter(pluginId)
-  const limit = startLimit(starter, deps.startedBy(starter), deps.now(), DEFAULT_STARTED_LIMITS)
+  const limit = startLimit(starter, deps.startedBy(starter), DEFAULT_STARTED_LIMITS)
   if (limit?.kind === 'working') {
     throw new Error(
       `This plugin has ${limit.limit} sessions working, the most at once. ` +
         'It can start another when one of them ends.',
-    )
-  }
-  if (limit?.kind === 'day') {
-    throw new Error(
-      `This plugin started ${limit.limit} sessions today, the most in a local day. ` +
-        'It can start another after midnight.',
     )
   }
 }
@@ -210,11 +203,10 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
         const before = o.before === undefined ? undefined : whole(o, 'before', 1, 1e9, 1)
         const limit = whole(o, 'limit', 1, READ_LIMIT, READ_DEFAULT)
         if (!deps.info(id)) throw new Error(`No session ${id}`)
-        const all = await deps.turns(id)
-        const page = historyPage(all, before, limit)
+        const { turns: page, total } = await deps.turns(id, before, limit)
         const first = page[0]?.number ?? null
         return {
-          total: all.length,
+          total,
           turns: page.map((turn) => ({
             number: turn.number,
             agent: turn.agentId,

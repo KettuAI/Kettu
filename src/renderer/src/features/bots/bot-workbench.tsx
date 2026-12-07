@@ -90,6 +90,7 @@ import { useFileDrop } from '@renderer/features/session/attachments/use-file-dro
 import { useAddMenu } from '@renderer/features/session/composer/add-menu'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { attachmentsBlock } from '@renderer/features/session/composer/attachments'
+import { COMPOSER_EDITOR_SIZE } from '@renderer/features/session/composer/box-height'
 import { botDraftId, hasMessage } from '@renderer/features/session/composer/drafts'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
@@ -119,6 +120,7 @@ import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { botHost, errorMessage, hostAt } from '@renderer/lib/host'
+import { planBotChatStrip } from '@renderer/lib/bot-chat-strip'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -489,7 +491,7 @@ export function BotTopBar({
 
   return (
     <TopBar>
-      <NoDrag className="min-w-0">
+      <NoDrag className="kbw-ident-wrap min-w-0">
         <button
           type="button"
           className="kbw-ident"
@@ -651,11 +653,13 @@ function useNewChat(botId: string): { busy: boolean; open: () => void } {
   return { busy, open }
 }
 
-/** How many chats the strip shows beside the main one; the rest are under All. */
-const STRIP_CHATS = 4
+/** 缓存最近一次测得的对话条容器宽度，避免切换对话重挂载时首帧闪回默认数量。 */
+let lastMeasuredChatStripWidth: number | null = null
 
 /** 单个对话的实时状态，用于对话条与全部对话菜单中的状态标与说明。 */
 interface ChatState {
+  /** 对话解析后的真实展示标题，用于按文本宽度规划对话条容量。 */
+  title: string
   running: boolean
   waiting: boolean
   /** 该对话存在未读回复（由其对应会话的 unread 注意力标记推导）。 */
@@ -668,6 +672,8 @@ interface ChatState {
 }
 
 function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, ChatState> {
+  const { t } = useTranslation('bots')
+  const untitled = t('chats.untitled')
   const sessionIds = chats.map((chat) => chat.sessionId ?? '')
   const summaries = useSessionsStore(
     useShallow((s) => sessionIds.map((id) => (id ? s.byId[id] : undefined))),
@@ -684,6 +690,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
     chats.forEach((chat, index) => {
       const summary = summaries[index]
       states[chat.id] = {
+        title: chatTitleText(chat, summary, untitled),
         running:
           summary?.status === 'running' ||
           summary?.status === 'starting' ||
@@ -715,7 +722,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
       }
     }
     return states
-  }, [bot, chats, summaries, requests])
+  }, [bot, chats, summaries, requests, untitled])
 }
 
 /** 按对话自身标题或对应会话标题解析展示名称（所有对话平权，不再硬编码「主对话」）。 */
@@ -878,6 +885,43 @@ function ChatStripRow({
   const [renaming, setRenaming] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<BotChat | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const stripRef = useRef<HTMLDivElement>(null)
+  const [stripWidth, setStripWidth] = useState<number | null>(() => lastMeasuredChatStripWidth)
+
+  // 通过 ResizeObserver 实时感知对话条可用宽度：首次回调立即同步避免首帧闪烁，
+  // 后续拖拽窗口或侧栏时通过 rAF 合并并忽略 < 2px 亚像素波动，防止临界宽度频繁抖动。
+  useEffect(() => {
+    const el = stripRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+
+    let frameId: number | null = null
+    let initialized = false
+    const commitWidth = (rawWidth: number) => {
+      const nextWidth = Math.floor(rawWidth)
+      if (nextWidth <= 0) return
+      lastMeasuredChatStripWidth = nextWidth
+      setStripWidth((prev) => (prev !== null && Math.abs(prev - nextWidth) < 2 ? prev : nextWidth))
+    }
+
+    const observer = new ResizeObserver(([entry]) => {
+      const measured = entry?.borderBoxSize?.[0]?.inlineSize ?? el.clientWidth
+      if (!initialized) {
+        initialized = true
+        commitWidth(measured)
+        return
+      }
+      if (frameId !== null) cancelAnimationFrame(frameId)
+      frameId = requestAnimationFrame(() => {
+        frameId = null
+        commitWidth(measured)
+      })
+    })
+    observer.observe(el)
+    return () => {
+      if (frameId !== null) cancelAnimationFrame(frameId)
+      observer.disconnect()
+    }
+  }, [])
 
   const fail = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
   const titleOf = (target: BotChat): string => {
@@ -986,50 +1030,72 @@ function ChatStripRow({
   }
 
   const defaultChat = botDefaultChat(bot)
-  const lead = defaultChat && chats.some((c) => c.id === defaultChat.id) ? defaultChat : chats[0]!
-  const others = chats.filter((chat) => chat.id !== lead.id)
-  const recent = [...others].sort((a, b) => (states[b.id]?.at ?? 0) - (states[a.id]?.at ?? 0))
-  let strip = recent.slice(0, STRIP_CHATS)
-  if (shown.id !== lead.id && !strip.some((chat) => chat.id === shown.id)) {
-    strip = [...strip.slice(0, STRIP_CHATS - 1), shown]
-  }
-  const visibleChats = [lead, ...strip]
+  const defaultChatId = defaultChat?.id ?? null
+  const untitled = t('chats.untitled')
+  const stripItems = useMemo(
+    () =>
+      chats.map((chat) => ({
+        id: chat.id,
+        chat,
+        title: states[chat.id]?.title ?? chat.title ?? untitled,
+        activityAt: states[chat.id]?.at ?? chat.updatedAt,
+        hasLeadIcon: defaultChatId === chat.id || Boolean(chat.channel),
+      })),
+    [chats, states, defaultChatId, untitled],
+  )
+  const stripPlan = useMemo(
+    () =>
+      planBotChatStrip({
+        chats: stripItems,
+        defaultChatId,
+        shownChatId: shown.id,
+        containerWidth: stripWidth,
+      }),
+    [stripItems, defaultChatId, shown.id, stripWidth],
+  )
 
   return (
     <>
-      <div className="kbw-chats" role="tablist" aria-label={t('chats.strip')}>
-        {visibleChats.map((chat) => {
-          const otherIdleCount = chats.filter(
-            (item) => item.id !== chat.id && isIdleChat(states[item.id]),
-          ).length
-          return (
-            <ChatChip
-              key={chat.id}
-              chat={chat}
-              bot={bot}
-              state={states[chat.id]}
-              selected={chat.id === shown.id}
-              isDefault={defaultChat?.id === chat.id}
-              canDismiss={chat.sessionId !== null || chats.length > 1}
-              otherIdleCount={otherIdleCount}
-              onSelect={() => {
-                closeBotManage()
-                showChat(bot.id, chat.id)
-              }}
-              onArchive={() => void handleArchive(chat)}
-              onRename={() => openRename(chat)}
-              onSetDefault={() => void handleSetDefault(chat)}
-              onRequestDelete={() => setDeleteTarget(chat)}
-              onArchiveOthers={() => void handleArchiveOthers(chat)}
-            />
-          )
-        })}
+      <div
+        ref={stripRef}
+        className="kbw-chats"
+        data-compact-end={stripPlan.compactEnd ? '' : undefined}
+      >
+        <div className="kbw-chats__tabs" role="tablist" aria-label={t('chats.strip')}>
+          {stripPlan.visible.map(({ chat }) => {
+            const otherIdleCount = chats.filter(
+              (item) => item.id !== chat.id && isIdleChat(states[item.id]),
+            ).length
+            return (
+              <ChatChip
+                key={chat.id}
+                chat={chat}
+                bot={bot}
+                state={states[chat.id]}
+                selected={chat.id === shown.id}
+                isDefault={defaultChatId === chat.id}
+                canDismiss={chat.sessionId !== null || chats.length > 1}
+                otherIdleCount={otherIdleCount}
+                onSelect={() => {
+                  closeBotManage()
+                  showChat(bot.id, chat.id)
+                }}
+                onArchive={() => void handleArchive(chat)}
+                onRename={() => openRename(chat)}
+                onSetDefault={() => void handleSetDefault(chat)}
+                onRequestDelete={() => setDeleteTarget(chat)}
+                onArchiveOthers={() => void handleArchiveOthers(chat)}
+              />
+            )
+          })}
+        </div>
         <AllChatsMenu
           bot={bot}
           chats={chats}
           shown={shown}
           states={states}
-          defaultChatId={defaultChat?.id ?? null}
+          defaultChatId={defaultChatId}
+          hiddenCount={stripPlan.hiddenCount}
           onArchive={(target) => void handleArchive(target)}
           onRequestDelete={(target) => setDeleteTarget(target)}
         />
@@ -1317,6 +1383,7 @@ function AllChatsMenu({
   states,
   defaultChatId,
   compact = false,
+  hiddenCount = 0,
   onArchive,
   onRequestDelete,
 }: {
@@ -1326,6 +1393,8 @@ function AllChatsMenu({
   states: Record<string, ChatState>
   defaultChatId: string | null
   compact?: boolean
+  /** 当前因容器宽度限制而收进溢出菜单的开放对话数量。 */
+  hiddenCount?: number
   onArchive: (chat: BotChat) => void
   onRequestDelete: (chat: BotChat) => void
 }) {
@@ -1375,6 +1444,11 @@ function AllChatsMenu({
     return t('chats.idle')
   }
   const shownCanDismiss = shown.sessionId !== null || chats.length > 1
+  const hasOverflow = hiddenCount > 0
+  const allLabel = t('chats.all', { count: chats.length })
+  const overflowLabel = hasOverflow
+    ? t('chats.allOverflowLabel', { hidden: hiddenCount, total: chats.length })
+    : allLabel
 
   return (
     <DropdownMenu>
@@ -1392,13 +1466,39 @@ function AllChatsMenu({
           <Glyph icon={Clock01Icon} size={15} />
         </DropdownMenuTrigger>
       ) : (
-        <DropdownMenuTrigger render={<button type="button" className="kbw-chats__end" />}>
-          <Glyph icon={Clock01Icon} size={13} />
-          <span>{t('chats.all', { count: chats.length })}</span>
+        <DropdownMenuTrigger
+          render={
+            <button
+              type="button"
+              className="kbw-chats__end"
+              data-overflow={hasOverflow ? '' : undefined}
+              aria-label={overflowLabel}
+              title={hasOverflow ? overflowLabel : undefined}
+            />
+          }
+        >
+          {hasOverflow ? (
+            <>
+              <span className="kbw-chats__more">+{hiddenCount}</span>
+              <span aria-hidden className="kbw-chats__sep">
+                ·
+              </span>
+              <span className="kbw-chats__all">{allLabel}</span>
+            </>
+          ) : (
+            <>
+              <Glyph icon={Clock01Icon} size={13} />
+              <span className="kbw-chats__all">{allLabel}</span>
+            </>
+          )}
           <Glyph icon={ArrowDown01Icon} size={12} />
         </DropdownMenuTrigger>
       )}
-      <DropdownMenuContent align="end" sideOffset={6} className="w-[340px]">
+      <DropdownMenuContent
+        align="end"
+        sideOffset={6}
+        className="w-[340px] max-w-[calc(100vw-16px)]"
+      >
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center gap-1.5">
             <span>{t('chats.menuTitle', { name: bot.name })}</span>
@@ -1837,11 +1937,7 @@ export function BotEmptyComposer({
             commands={commands}
             placeholder={placeholder}
             label={placeholder}
-            size={{
-              minHeight: 'calc(2 * var(--prose-size) + 14px)',
-              padding: '0',
-              lineHeight: 'calc(var(--prose-size) + 7px)',
-            }}
+            size={COMPOSER_EDITOR_SIZE}
             onKeyDown={onKeyDown}
           />
         }

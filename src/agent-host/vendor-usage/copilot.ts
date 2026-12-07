@@ -1,9 +1,12 @@
 import type { AgentAccount } from '@shared/agent-host'
 import { amountLimit, number, object, percentLimit, time, type VendorUsage } from './common'
-import { requestBatchOverStdio } from './stdio-rpc'
+import { isInvalidParamsError, isMethodNotFoundError, requestBatchOverStdio } from './stdio-rpc'
 
 /** 官方 Copilot SDK 启动 stdio JSON-RPC 服务所需的无头参数。 */
 export const COPILOT_RPC_ARGS = ['--headless', '--no-auto-update', '--stdio'] as const
+
+const DEFAULT_COPILOT_TIMEOUT_MS = 20_000
+const COPILOT_CLIENT_NAME = 'Kettu'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const STDERR_SECRET_PATTERN =
@@ -30,6 +33,49 @@ export interface CopilotStatusRead {
   signedOut: boolean
   quotaError: string | null
   stderr: string
+}
+
+export interface CopilotStatusOptions {
+  timeoutMs?: number
+  appVersion?: string
+}
+
+function resolveCopilotOptions(timeoutOrOptions?: number | CopilotStatusOptions): {
+  timeoutMs: number
+  appVersion?: string
+} {
+  if (typeof timeoutOrOptions === 'number') {
+    return { timeoutMs: timeoutOrOptions }
+  }
+  return {
+    timeoutMs: timeoutOrOptions?.timeoutMs ?? DEFAULT_COPILOT_TIMEOUT_MS,
+    appVersion: timeoutOrOptions?.appVersion,
+  }
+}
+
+/**
+ * 构造新版 GitHub Copilot CLI（1.0.112+ / 1.0.121+）`connect` 握手请求参数。
+ * 官方协议仅接受 `editorName` / `editorVersion` / `extensionName` / `extensionVersion`。
+ */
+export function buildCopilotConnectParams(appVersion?: string): Record<string, unknown> {
+  const version = nonEmptyString(appVersion)
+  const clientInfo: Record<string, string> = { editorName: COPILOT_CLIENT_NAME }
+  if (version) clientInfo.editorVersion = version
+  return {
+    clientInfo,
+    supportedTaskKinds: ['agent'],
+  }
+}
+
+/** 构造旧版 `clientInfo: { name, version }` 结构的兼容回退参数。 */
+function buildLegacyCopilotConnectParams(appVersion?: string): Record<string, unknown> {
+  const version = nonEmptyString(appVersion)
+  const clientInfo: Record<string, string> = { name: COPILOT_CLIENT_NAME }
+  if (version) clientInfo.version = version
+  return {
+    clientInfo,
+    supportedTaskKinds: ['agent'],
+  }
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -240,8 +286,9 @@ export async function readCopilotStatus(
   args: string[],
   env: NodeJS.ProcessEnv,
   now: number,
-  timeoutMs = 20_000,
+  timeoutOrOptions?: number | CopilotStatusOptions,
 ): Promise<CopilotStatusRead> {
+  const { timeoutMs, appVersion } = resolveCopilotOptions(timeoutOrOptions)
   const { results, stderr } = await requestBatchOverStdio(
     command,
     copilotRpcArgs(args),
@@ -249,8 +296,24 @@ export async function readCopilotStatus(
     [
       {
         method: 'connect',
-        params: { clientInfo: { name: 'Kettu', version: '0.1.0' }, supportedTaskKinds: ['agent'] },
-        fallbackOnMethodNotFound: { method: 'ping', params: {} },
+        params: buildCopilotConnectParams(appVersion),
+        fallbacks: [
+          {
+            method: 'connect',
+            params: buildLegacyCopilotConnectParams(appVersion),
+            when: isInvalidParamsError,
+          },
+          {
+            method: 'connect',
+            params: {},
+            when: isInvalidParamsError,
+          },
+          {
+            method: 'ping',
+            params: {},
+            when: (error) => isMethodNotFoundError(error) || isInvalidParamsError(error),
+          },
+        ],
       },
       { method: 'account.getCurrentAuth', params: {}, optional: true },
       { method: 'account.getQuota', params: {}, optional: true },
@@ -294,9 +357,9 @@ export async function readCopilotQuota(
   args: string[],
   env: NodeJS.ProcessEnv,
   now: number,
-  timeoutMs = 20_000,
+  timeoutOrOptions?: number | CopilotStatusOptions,
 ): Promise<VendorUsage | null> {
-  const status = await readCopilotStatus(command, args, env, now, timeoutMs)
+  const status = await readCopilotStatus(command, args, env, now, timeoutOrOptions)
   if (status.usage) return status.usage
   if (status.quotaError) throw new Error(status.quotaError)
   return null

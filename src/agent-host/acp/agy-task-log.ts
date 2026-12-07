@@ -40,6 +40,13 @@ const TASK_DESC_IN_TEXT = /^Task Description:\s*(.+)$/m
 /** 从 transcript 记录文本中提取 `task id:`。 */
 const TASK_ID_IN_TEXT = /task id:\s*([^\s"'`]+)/i
 
+/** 从 transcript 后台任务完成消息中提取已结束的任务 ID。 */
+const TASK_FINISHED_IN_TEXT = /Task id\s+"([^"]+)"\s+finished with result:/i
+
+/** 从 transcript 完成消息中提取命令退出码或信号终止行。 */
+const TASK_EXIT_LINE =
+  /^(Command exited with code (-?\d+)\.|Command was terminated by signal or canceled\.)$/m
+
 /** transcript 匹配允许的时间窗（命令启动前 5 分钟至启动后 30 分钟）。 */
 const MATCH_BEFORE_MS = 5 * 60 * 1000
 const MATCH_AFTER_MS = 30 * 60 * 1000
@@ -200,6 +207,96 @@ export async function findAgyTaskLogFromTranscript(
   }
 
   return fallbackCandidate
+}
+
+export interface AgyTaskTranscriptCompletion {
+  status: 'completed' | 'failed' | 'stopped'
+  summary: string | null
+}
+
+/** 从日志文件名（如 `.../task-88.log`）或完整 taskId 提取短任务 ID（如 `task-88`）。 */
+function extractShortTaskId(
+  taskId: string | null | undefined,
+  logPath: string | null | undefined,
+): string | null {
+  if (taskId) {
+    const trimmed = taskId.trim()
+    if (trimmed) {
+      const slash = trimmed.lastIndexOf('/')
+      return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+    }
+  }
+  if (logPath) {
+    const base = path.basename(logPath)
+    if (SAFE_TASK_LOG_NAME.test(base)) return base.slice(0, -'.log'.length)
+  }
+  return null
+}
+
+/**
+ * 倒序扫描同会话 `transcript.jsonl` 尾部，核实指定后台任务是否已被 agy 记录为已结束。
+ * 仅在精确匹配 taskId / 短任务 ID 并观测到 `finished with result:` 记录时返回结束态，绝不猜测。
+ */
+export async function findAgyTaskCompletionFromTranscript(
+  sessionId: string,
+  taskId: string | null | undefined,
+  logPath: string | null | undefined,
+  home = os.homedir(),
+  appDataDir = DEFAULT_AGY_APP_DATA_DIR,
+): Promise<AgyTaskTranscriptCompletion | null> {
+  const shortId = extractShortTaskId(taskId, logPath)
+  if (!shortId) return null
+  const transcriptPath = agyTranscriptFile(sessionId, home, appDataDir)
+  if (!transcriptPath) return null
+
+  const normalizedFullId = taskId?.trim() || null
+  let found: AgyTaskTranscriptCompletion | null = null
+  try {
+    await scanBackwards(
+      transcriptPath,
+      (lineBuf) => {
+        const trimmed = lineBuf.toString('utf8').trim()
+        if (!trimmed.startsWith('{')) return false
+        let parsed: Record<string, unknown>
+        try {
+          parsed = JSON.parse(trimmed) as Record<string, unknown>
+        } catch {
+          return false
+        }
+        const content = typeof parsed.content === 'string' ? parsed.content : ''
+        if (!content) return false
+        const finishedMatch = TASK_FINISHED_IN_TEXT.exec(content)
+        if (!finishedMatch?.[1]) return false
+        const finishedId = finishedMatch[1].trim()
+        const finishedShort = extractShortTaskId(finishedId, null)
+        const idMatches =
+          (normalizedFullId !== null && finishedId === normalizedFullId) ||
+          finishedShort === shortId
+        if (!idMatches) return false
+
+        const exitMatch = TASK_EXIT_LINE.exec(content)
+        if (!exitMatch) {
+          found = { status: 'completed', summary: null }
+          return true
+        }
+        const summary = exitMatch[1]!
+        if (exitMatch[2] === undefined) {
+          found = { status: 'stopped', summary }
+          return true
+        }
+        const code = Number(exitMatch[2])
+        found = {
+          status: code === 0 ? 'completed' : 'failed',
+          summary,
+        }
+        return true
+      },
+      { limit: TRANSCRIPT_TAIL_BYTES },
+    )
+  } catch {
+    return null
+  }
+  return found
 }
 
 /** 限制单次请求的字节窗口在合法安全区间内。 */

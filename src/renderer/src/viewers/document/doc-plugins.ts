@@ -1,12 +1,20 @@
 // What the editor draws over the document's own nodes and never writes: the window's marks (what
 // changed, the block a comment is on, the room for that comment, the section an agent is writing),
-// colored code, drawn diagrams and the captions under pictures. It also keeps the section an agent
+// colored code, code blocks' heads, drawn diagrams and the captions under pictures. It also keeps the section an agent
 // is writing from being typed in.
 
+import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { Extension } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
-import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import {
+  Decoration,
+  DecorationSet,
+  type EditorView,
+  type NodeView,
+  type ViewMutationRecord,
+} from '@tiptap/pm/view'
 import { wordDiff } from './word-diff'
 import { plainLines } from './agent-cursor'
 
@@ -510,4 +518,141 @@ export function pictures(draw: DrawDiagram, theme: () => string): Extension {
 /** Draws the pictures again, as after the theme or editing changed. */
 export function redrawPictures(view: EditorView): void {
   view.dispatch(view.state.tr.setMeta(pictureKey, true).setMeta('addToHistory', false))
+}
+
+/** What a code block's copy button says, and how the window that shows it writes the clipboard. */
+export interface CodeCopy {
+  label: string
+  copiedLabel: string
+  /** Resolves once the code is on the clipboard; rejects when it could not be written. */
+  write: (text: string) => Promise<void>
+}
+
+const COPIED_MS = 1500
+const SVG = 'http://www.w3.org/2000/svg'
+
+/** A Hugeicons icon drawn at the 1.9 stroke the app's icon buttons use. */
+function glyph(icon: IconSvgElement): SVGSVGElement {
+  const svg = document.createElementNS(SVG, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('aria-hidden', 'true')
+  for (const [tag, attrs] of icon as unknown as [string, Record<string, string | number>][]) {
+    const part = document.createElementNS(SVG, tag)
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === 'key') continue
+      part.setAttribute(
+        key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`),
+        key === 'strokeWidth' ? '1.9' : String(value),
+      )
+    }
+    svg.append(part)
+  }
+  return svg
+}
+
+/**
+ * A code block with a head above its scrolling code: the language as written and a copy button.
+ * The head is the editor's alone; the Markdown and the code's text never see it.
+ */
+class CodeBlockView implements NodeView {
+  readonly dom: HTMLElement
+  readonly contentDOM: HTMLElement
+  private readonly head: HTMLElement
+  private readonly language: HTMLElement
+  private readonly button: HTMLButtonElement
+  private node: PMNode
+  private timer: ReturnType<typeof setTimeout> | undefined
+
+  constructor(
+    node: PMNode,
+    private readonly copy: CodeCopy,
+  ) {
+    this.node = node
+    this.dom = document.createElement('div')
+    this.dom.className = 'kd-code-block'
+    this.head = document.createElement('div')
+    this.head.className = 'kd-code-head'
+    this.head.contentEditable = 'false'
+    this.language = document.createElement('span')
+    this.language.className = 'kd-code-lang'
+    this.button = document.createElement('button')
+    this.button.type = 'button'
+    this.button.className = 'kd-code-copy'
+    this.show(false)
+    // Keeps the selection, and the passage it reads, where it was.
+    this.button.addEventListener('mousedown', (event) => event.preventDefault())
+    this.button.addEventListener('click', () => this.write())
+    this.head.append(this.language, this.button)
+    const pre = document.createElement('pre')
+    this.contentDOM = document.createElement('code')
+    pre.append(this.contentDOM)
+    this.dom.append(this.head, pre)
+    this.render()
+  }
+
+  private render(): void {
+    const language = String(this.node.attrs.language ?? '')
+    this.language.textContent = language
+    if (language) this.dom.dataset.language = language
+    else delete this.dom.dataset.language
+    this.contentDOM.className = language ? `language-${language}` : ''
+  }
+
+  private show(copied: boolean): void {
+    const label = copied ? this.copy.copiedLabel : this.copy.label
+    this.button.setAttribute('aria-label', label)
+    this.button.title = label
+    this.button.toggleAttribute('data-copied', copied)
+    this.button.replaceChildren(glyph(copied ? Tick02Icon : Copy01Icon))
+  }
+
+  private write(): void {
+    // The tick shows only once the clipboard holds the code.
+    const text = this.node.textContent
+    void Promise.resolve()
+      .then(() => this.copy.write(text))
+      .then(
+        () => {
+          clearTimeout(this.timer)
+          this.show(true)
+          this.timer = setTimeout(() => this.show(false), COPIED_MS)
+        },
+        () => {},
+      )
+  }
+
+  update(node: PMNode): boolean {
+    if (node.type !== this.node.type) return false
+    this.node = node
+    this.render()
+    return true
+  }
+
+  stopEvent(event: Event): boolean {
+    return event.target instanceof Node && this.head.contains(event.target)
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    return mutation.type !== 'selection' && !this.contentDOM.contains(mutation.target)
+  }
+
+  destroy(): void {
+    clearTimeout(this.timer)
+  }
+}
+
+/** Gives code blocks a head with their language and a button that copies their code. */
+export function codeBlockHeads(copy: CodeCopy): Extension {
+  return Extension.create({
+    name: 'kdCodeHeads',
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          key: new PluginKey('kdCodeHeads'),
+          props: { nodeViews: { codeBlock: (node) => new CodeBlockView(node, copy) } },
+        }),
+      ]
+    },
+  })
 }

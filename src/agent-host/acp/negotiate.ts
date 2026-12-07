@@ -579,9 +579,9 @@ export class DualAcpConnection implements AgentConnection {
     return this.requireDelegate().authenticate(methodId, client)
   }
 
-  readAuthStatus(): Promise<void> {
+  readAuthStatus(options?: { force?: boolean }): Promise<void> {
     const d = this.requireDelegate()
-    return d.readAuthStatus ? d.readAuthStatus() : Promise.resolve()
+    return d.readAuthStatus ? d.readAuthStatus(options) : Promise.resolve()
   }
 
   logout(): Promise<void> {

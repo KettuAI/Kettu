@@ -2,6 +2,9 @@
 // Speaks Chrome's 4-byte little-endian length-prefixed framing on stdin/stdout and relays frames
 // verbatim over Kettu desktop's local IPC endpoint. Standard library only.
 
+mod browser_identity;
+
+use browser_identity::{HostBrowserDetection, detect_host_browser};
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -236,6 +239,20 @@ fn json_escape(input: &str) -> String {
     out
 }
 
+fn build_host_info_frame(detection: HostBrowserDetection) -> String {
+    match detection.wire_browser_id() {
+        Some(browser_id) => format!(
+            r#"{{"type":"hostInfo","hostVersion":"{}","hostBrowserId":"{}"}}"#,
+            json_escape(HOST_VERSION),
+            json_escape(browser_id),
+        ),
+        None => format!(
+            r#"{{"type":"hostInfo","hostVersion":"{}"}}"#,
+            json_escape(HOST_VERSION),
+        ),
+    }
+}
+
 fn emit_offline(ipc_path: &str, error: &str) {
     let msg = format!(
         r#"{{"type":"host_offline","hostVersion":"{}","ipcPath":"{}","error":"{}"}}"#,
@@ -308,7 +325,12 @@ where
     Ok(())
 }
 
-fn run_tcp(port: u16, token: &str, ipc_label: &str) -> Result<(), String> {
+fn run_tcp(
+    port: u16,
+    token: &str,
+    ipc_label: &str,
+    host_browser: HostBrowserDetection,
+) -> Result<(), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut writer_stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
         .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
@@ -318,6 +340,11 @@ fn run_tcp(port: u16, token: &str, ipc_label: &str) -> Result<(), String> {
     let auth = format!(r#"{{"type":"auth","token":"{}"}}"#, json_escape(token));
     write_frame(&mut writer_stream, auth.as_bytes())
         .map_err(|err| format!("auth handshake failed: {err}"))?;
+
+    // 上报本地规范化后的宿主浏览器枚举标识（向后兼容旧版桌面端，不包含本机路径）。
+    let host_info = build_host_info_frame(host_browser);
+    write_frame(&mut writer_stream, host_info.as_bytes())
+        .map_err(|err| format!("hostInfo handshake failed: {err}"))?;
 
     let reader_stream = writer_stream
         .try_clone()
@@ -337,9 +364,19 @@ fn run_tcp(port: u16, token: &str, ipc_label: &str) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn run_unix(path: &Path, ipc_label: &str) -> Result<(), String> {
-    let writer_stream = UnixStream::connect(path)
+fn run_unix(
+    path: &Path,
+    ipc_label: &str,
+    host_browser: HostBrowserDetection,
+) -> Result<(), String> {
+    let mut writer_stream = UnixStream::connect(path)
         .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
+
+    // 上报本地规范化后的宿主浏览器枚举标识（向后兼容旧版桌面端，不包含本机路径）。
+    let host_info = build_host_info_frame(host_browser);
+    write_frame(&mut writer_stream, host_info.as_bytes())
+        .map_err(|err| format!("hostInfo handshake failed: {err}"))?;
+
     let reader_stream = writer_stream
         .try_clone()
         .map_err(|err| format!("clone unix stream failed: {err}"))?;
@@ -358,6 +395,7 @@ fn run_unix(path: &Path, ipc_label: &str) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    let host_browser = detect_host_browser();
     let endpoint = match resolve_endpoint() {
         Ok(ep) => ep,
         Err((ipc_path, err)) => {
@@ -369,8 +407,8 @@ fn main() -> ExitCode {
     let ipc_label = endpoint.display_path();
     let res = match endpoint {
         #[cfg(unix)]
-        Endpoint::Unix { path } => run_unix(&path, &ipc_label),
-        Endpoint::Tcp { port, token } => run_tcp(port, &token, &ipc_label),
+        Endpoint::Unix { path } => run_unix(&path, &ipc_label, host_browser),
+        Endpoint::Tcp { port, token } => run_tcp(port, &token, &ipc_label, host_browser),
     };
 
     if let Err(err) = res {
@@ -420,6 +458,28 @@ mod tests {
         let too_big = ((MAX_FRAME_BYTES as u32) + 1).to_le_bytes();
         let mut bad = Cursor::new(too_big.to_vec());
         assert!(read_frame(&mut bad).is_err());
+    }
+
+    #[test]
+    fn builds_sanitized_host_info_frames() {
+        assert_eq!(
+            build_host_info_frame(HostBrowserDetection::Known(
+                browser_identity::BrowserId::Vivaldi
+            )),
+            format!(
+                r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}","hostBrowserId":"vivaldi"}}"#
+            )
+        );
+        assert_eq!(
+            build_host_info_frame(HostBrowserDetection::Unknown),
+            format!(
+                r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}","hostBrowserId":"unknown"}}"#
+            )
+        );
+        assert_eq!(
+            build_host_info_frame(HostBrowserDetection::Unavailable),
+            format!(r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}"}}"#)
+        );
     }
 
     #[test]

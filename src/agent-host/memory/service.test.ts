@@ -392,6 +392,43 @@ describe('MemoryService index', () => {
     const text = await memory.index(null, true)
     expect(text.match(/<\/kettu-memory>/g)).toHaveLength(1)
   })
+
+  it('lists nothing until the project or global memory holds an entry, as the index reads them', async () => {
+    const memory = service()
+    expect(await memory.listsNothing(project)).toBe(true)
+    expect(await memory.listsNothing(null)).toBe(true)
+    await memory.save(scopeOf(), null, draft('Hosts'), BY)
+    expect(await memory.listsNothing(project)).toBe(false)
+    expect(await memory.listsNothing(null)).toBe(true)
+    await memory.save(GLOBAL, null, draft('Tone'), USER)
+    expect(await memory.listsNothing(null)).toBe(false)
+  })
+
+  // 空索引每次请求都会发送，读取与维护已有条目的说明此时用不上。
+  it('tells a session with no entries only how to save, unless a Bot memory is in view', async () => {
+    const memory = service()
+    for (const at of [project, null]) {
+      const empty = await memory.index(at, true)
+      expect(empty).toContain('remember')
+      expect(empty).toContain('Never save secrets.')
+      expect(empty).toContain('the user must approve each global write')
+      expect(empty).not.toContain('read_memory')
+      expect(empty).not.toContain('list_memories')
+      expect(empty).not.toContain('forget_memory')
+
+      const withBot = await memory.index(at, true, true)
+      expect(withBot).toContain('read_memory {"layer": "project", "id": "<id>"}')
+      expect(withBot).toContain('forget_memory')
+      expect(withBot.length).toBeGreaterThan(empty.length)
+    }
+
+    await memory.save(GLOBAL, null, draft('Tone'), USER)
+    for (const at of [project, null]) {
+      const text = await memory.index(at, true)
+      expect(text).toContain('read_memory {"layer": "project", "id": "<id>"}')
+      expect(text).toContain('forget_memory')
+    }
+  })
 })
 
 describe('MemoryService import', () => {

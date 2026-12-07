@@ -1,7 +1,7 @@
 // Cross-session and cross-host dispatch types: bridge calls between the agent host and main,
 // remote targets and catalogs, remote session reads and manual delegation parameters.
 
-import type { SessionSummary } from './agent-host'
+import type { SessionAttention, SessionSummary } from './agent-host'
 import type { AgentId, HarnessId } from './agents'
 import type { Platform } from './platform'
 import type { FromSession, SessionStatus, UserContent } from './thread'
@@ -127,6 +127,13 @@ export interface RemoteToolStopResult {
   alreadyIdle: boolean
 }
 
+/** 跨机或本机会话安全标记已读的返回结果（对应 `sessions.toolMarkRead`）。 */
+export interface RemoteToolMarkReadResult {
+  cleared: boolean
+  attention: SessionAttention
+  when: 'now' | 'after_turn'
+}
+
 /** Parameters of `sessions.dispatchRemote`, manual cross-host delegation run on the host. */
 export interface RemoteDispatchParams {
   originSessionId: string
@@ -190,11 +197,12 @@ export type HostBridgeCall =
   | { kind: 'stop_session'; hostId: string; sessionId: string; cascade: boolean }
   | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }
   | { kind: 'rename_session'; hostId: string; sessionId: string; title: string }
+  | { kind: 'mark_session_read'; hostId: string; sessionId: string }
 
 /** The answer to a cross-host bridge call. */
 export type HostBridgeAnswer =
   | { ok: true; data: unknown }
-  | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
+  | { ok: false; code: 'offline' | 'not_found' | 'conflict' | 'failed'; message: string }
 
 /** Remote host lifecycle and session events pushed to the agent host. */
 export type HostBridgeEvent =

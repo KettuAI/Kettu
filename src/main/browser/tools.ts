@@ -245,6 +245,7 @@ export class BrowserTools {
     waiting?: (waiting: boolean) => void,
     allowTab?: string,
   ): Promise<BrowserCallAnswer> {
+    const startedAt = Date.now()
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
@@ -328,8 +329,8 @@ export class BrowserTools {
         tool,
         args,
         {
-          // Before the harness's own limit for one tool call, from when it reached main.
-          deadline: Date.now() + CONTROL_WAIT_MS,
+          // 以调用进入主进程的时刻起算等待截止时间，确保前置准备与分片等待总耗时控制在 CONTROL_WAIT_MS 安全预算内。
+          deadline: startedAt + CONTROL_WAIT_MS,
           waiting: wait,
         },
         {

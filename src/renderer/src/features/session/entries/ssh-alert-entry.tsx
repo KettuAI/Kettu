@@ -69,9 +69,7 @@ export const SshAlertEntry = memo(function SshAlertEntry({
             className="mt-3 grid gap-1.5 rounded-xl border border-(--danger-border) bg-surface p-3 font-mono text-[11px] break-all"
           >
             <div className="text-secondary">
-              <span className="font-sans font-semibold text-tertiary">
-                {t('ssh.alert.host')}:{' '}
-              </span>
+              <span className="font-sans font-semibold text-tertiary">{t('ssh.alert.host')}: </span>
               {entry.alias} ({entry.endpoint})
             </div>
             {entry.expectedFingerprint && (
@@ -110,12 +108,8 @@ export const SshAlertEntry = memo(function SshAlertEntry({
             className="mt-0.5 shrink-0"
           />
           <div className="min-w-0">
-            <p className="font-medium">
-              {t('ssh.alert.unverifiedTitle', { alias: entry.alias })}
-            </p>
-            <p className="opacity-90">
-              {t('ssh.alert.unverifiedBody', { host: entry.endpoint })}
-            </p>
+            <p className="font-medium">{t('ssh.alert.unverifiedTitle', { alias: entry.alias })}</p>
+            <p className="opacity-90">{t('ssh.alert.unverifiedBody', { host: entry.endpoint })}</p>
           </div>
         </div>
         <Button type="button" variant="outline" size="xs" onClick={openSshSettings}>

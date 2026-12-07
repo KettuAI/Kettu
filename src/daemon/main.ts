@@ -7,6 +7,7 @@ import { access, copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/prom
 import os from 'node:os'
 import path from 'node:path'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
+import type { ExternalMcpStatus } from '@shared/external-mcp'
 import { addressText } from '@shared/remote/address'
 import type { OwnRelayProblem } from '@shared/remote/own-relay'
 import {
@@ -207,6 +208,7 @@ async function pair(
         ownRelayWeb: own?.web ? own.url : null,
         directWeb,
         noQr: command.noQr,
+        yes: command.yes,
         relayWarning: relayPairingWarning(relay),
         watchDiscovery: true,
         discoverable: relay.state === 'on',
@@ -291,6 +293,56 @@ async function direct(
         return 0
       }
     }
+  } catch (error) {
+    if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+    if (error instanceof ControlError) throw new Failure(error.message)
+    throw error
+  }
+}
+
+/** 格式化输出对外开放 Kettu 内置 MCP 的状态与接入指引（stdio 桥接与本地 HTTP 端点）。 */
+function externalMcpReport(status: ExternalMcpStatus): string {
+  const lines: string[] = []
+  lines.push(`External Kettu MCP: ${status.enabled ? 'on' : 'off'}`)
+  lines.push(`Tools exposed: ${status.toolCount} (active connections: ${status.activeConnections})`)
+  if (!status.enabled) {
+    lines.push('Run `kettu mcp on` to enable external local agents to connect.')
+    return `${lines.join('\n')}\n`
+  }
+  const bridgeCmd = status.bridgeCommand
+    ? [status.bridgeCommand, ...status.bridgeArgs].join(' ')
+    : `kettu ${status.bridgeArgs.join(' ')}`
+  lines.push(`Stdio bridge: ${bridgeCmd}`)
+  const portMode = status.configuredPort === 0 ? 'auto' : String(status.configuredPort)
+  if (!status.httpEnabled) {
+    lines.push(`Local HTTP: off (configured port: ${portMode})`)
+  } else if (status.httpUrl) {
+    lines.push(`Local HTTP: ${status.httpUrl} (configured port: ${portMode})`)
+    if (status.httpToken) {
+      lines.push(`Bearer token: ${status.httpToken}`)
+    }
+  } else if (status.httpError) {
+    lines.push(`Local HTTP: failed (${status.httpError})`)
+  } else {
+    lines.push(`Local HTTP: starting (configured port: ${portMode})`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
+/** `kettu mcp [status|on|off|http on|http off|port|rotate-token]` */
+async function externalMcp(
+  socket: string,
+  command: Extract<Command, { kind: 'mcp-status' | 'mcp-set' | 'mcp-rotate-token' }>,
+): Promise<number> {
+  try {
+    const status =
+      command.kind === 'mcp-status'
+        ? await callControl(socket, 'mcp.external.get', undefined)
+        : command.kind === 'mcp-set'
+          ? await callControl(socket, 'mcp.external.set', command.patch)
+          : await callControl(socket, 'mcp.external.rotateToken', undefined)
+    out(externalMcpReport(status))
+    return 0
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
     if (error instanceof ControlError) throw new Failure(error.message)
@@ -850,6 +902,11 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
     case 'terminal':
     case 'terminal-set':
       return terminal(socket, command)
+
+    case 'mcp-status':
+    case 'mcp-set':
+    case 'mcp-rotate-token':
+      return externalMcp(socket, command)
 
     case 'relay':
     case 'relay-use':

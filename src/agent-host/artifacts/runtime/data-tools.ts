@@ -272,8 +272,14 @@ export class DataTools {
 
   private async read(caller: Caller, input: unknown): Promise<CallToolResult> {
     const o = args(input, ['id', 'collection', 'doc_id', 'where', 'order_by', 'after', 'limit'])
-    const reach = { id: artifactId(o), project: caller.project }
-    const actor = { person: 'owner' as const, session: caller.sessionId }
+    const reach = {
+      id: artifactId(o),
+      project: caller.external && caller.project === '' ? null : caller.project,
+    }
+    const actor = {
+      person: 'owner' as const,
+      session: caller.external?.starterId ?? caller.sessionId,
+    }
     const { data } = this.deps
     if (o.collection === undefined || o.collection === null) {
       const { collections, bytes } = await data.collections(actor, reach)
@@ -338,8 +344,14 @@ export class DataTools {
       'delete',
       'base_version',
     ])
-    const reach = { id: artifactId(o), project: caller.project }
-    const actor = { person: 'owner' as const, session: caller.sessionId }
+    const reach = {
+      id: artifactId(o),
+      project: caller.external && caller.project === '' ? null : caller.project,
+    }
+    const actor = {
+      person: 'owner' as const,
+      session: caller.external?.starterId ?? caller.sessionId,
+    }
     const collection = checkCollection(o.collection)
     const docId = checkDocId(o.doc_id)
     const hasValue = o.value !== undefined

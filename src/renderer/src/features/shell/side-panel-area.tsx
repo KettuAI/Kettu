@@ -134,9 +134,10 @@ function usePaneGlide(
   const heldRemote = hostOfPath(currentHeldProjectPath) !== null
   const heldTerminalAllowed = useTerminalAllowed(currentHeldProjectPath)
   const heldSessionId = currentHeldPanel ? panelSession(currentHeldPanel) : null
-  const heldBotMain = useSessionsStore((s) =>
-    (currentHeldPanel ? botOfPanel(currentHeldPanel) !== null : false) ||
-    (heldSessionId ? s.byId[heldSessionId]?.origin === 'bot_main' : false),
+  const heldBotMain = useSessionsStore(
+    (s) =>
+      (currentHeldPanel ? botOfPanel(currentHeldPanel) !== null : false) ||
+      (heldSessionId ? s.byId[heldSessionId]?.origin === 'bot_main' : false),
   )
   const heldPanelClosed = useViewStore((s) =>
     currentHeldPanel && currentHeldPanel !== panel
@@ -230,9 +231,10 @@ export function SidePanelArea({
   const rawPlacement = useViewStore((s) => s.terminalPlacement)
   const placement: TerminalPlacement = phone ? 'side' : rawPlacement
   const panelSessionId = panel ? panelSession(panel) : null
-  const panelBotMain = useSessionsStore((s) =>
-    (panel ? botOfPanel(panel) !== null : false) ||
-    (panelSessionId ? s.byId[panelSessionId]?.origin === 'bot_main' : false),
+  const panelBotMain = useSessionsStore(
+    (s) =>
+      (panel ? botOfPanel(panel) !== null : false) ||
+      (panelSessionId ? s.byId[panelSessionId]?.origin === 'bot_main' : false),
   )
   // Another host's project has its files, its artifacts and this computer's browser through its
   // connection, and its terminal while the host allows it.

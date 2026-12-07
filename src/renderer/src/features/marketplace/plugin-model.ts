@@ -166,7 +166,12 @@ function serverRuns(server: PluginServer): PluginItemRow['runs'] {
 export function contentsRows(contents: PluginContents): PluginItemRow[] {
   const rows: PluginItemRow[] = []
   for (const skill of contents.skills) {
-    rows.push({ kind: 'skill', name: skill.name, title: skill.name, line: skill.description || null })
+    rows.push({
+      kind: 'skill',
+      name: skill.name,
+      title: skill.name,
+      line: skill.description || null,
+    })
   }
   for (const server of contents.servers) {
     rows.push({

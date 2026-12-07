@@ -1,8 +1,7 @@
 import { memo, useCallback, useMemo, useState, type PointerEvent, type UIEvent } from 'react'
 import { ArrowDown01Icon, ArrowUpRight01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
-import type { AgentId } from '@shared/thread'
-import type { UsageScope } from '@shared/usage'
+import type { CurrencyAmounts, UsageAgentId, UsageScope } from '@shared/usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -10,6 +9,7 @@ import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, exactCount, percent, tokens, usd } from '@renderer/lib/format'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
 import { ChartTip, TipRow } from './chart'
+import { formatCurrencyList } from './currency'
 import { COMPOSITION, PART_COLOR } from './plot'
 import {
   agentRows,
@@ -55,6 +55,8 @@ interface Line {
   value: number | null
   /** The third column: the cost, or the tokens while the metric is cost; undefined for none. */
   side?: number | null
+  /** Multi-currency costs for this row, formatted without FX conversion when present. */
+  costs?: CurrencyAmounts
   /** What a folded line holds. */
   folded?: string[]
 }
@@ -165,7 +167,7 @@ export function BreakdownCard({
     )
     const nameOf = (row: BreakdownRow) =>
       grouping === 'agent'
-        ? usageAgentName(row.key as AgentId)
+        ? usageAgentName(row.key as UsageAgentId)
         : grouping === 'project'
           ? (row.name ?? t('breakdown.noProject'))
           : (row.name ?? t('breakdown.unknownModel'))
@@ -182,9 +184,10 @@ export function BreakdownCard({
             ? (row.name ?? undefined)
             : undefined,
       mono: grouping === 'model' && row.name !== null,
-      color: grouping === 'agent' ? color(row.key as AgentId) : inRest ? REST : seriesColor(i),
+      color: grouping === 'agent' ? color(row.key as UsageAgentId) : inRest ? REST : seriesColor(i),
       value: row.value,
       side: sides.get(row.key) ?? null,
+      costs: row.costs,
     })
 
     const top: Line[] = folded.rows.map((row, i) => toLine(row, i, false))
@@ -200,6 +203,7 @@ export function BreakdownCard({
         color: REST,
         value: folded.rest.value,
         side: priced.length > 0 ? priced.reduce((sum, value) => sum + value, 0) : null,
+        costs: folded.rest.costs,
         folded: others.map((row) => nameOf(row)),
       })
     }
@@ -266,7 +270,7 @@ export function BreakdownCard({
     (key: string, selected: boolean) => {
       if (grouping === 'model') onDrillModel?.(selected ? null : key)
       else if (grouping === 'project') onDrillProject?.(selected ? null : key)
-      else if (grouping === 'agent') onDrillAgent?.(selected ? 'all' : (key as AgentId))
+      else if (grouping === 'agent') onDrillAgent?.(selected ? 'all' : (key as UsageAgentId))
     },
     [grouping, onDrillModel, onDrillProject, onDrillAgent],
   )
@@ -343,11 +347,13 @@ export function BreakdownCard({
                     values={{ tokens: formatCount(tokensTotal) }}
                     components={{ b: <b /> }}
                   />
-                ) : facts.parts.cost !== null ? (
+                ) : formatCurrencyList(facts.parts.costs, facts.parts.cost).text !== null ? (
                   <Trans
                     t={t}
                     i18nKey="breakdown.atPrices"
-                    values={{ cost: usd(facts.parts.cost) }}
+                    values={{
+                      cost: formatCurrencyList(facts.parts.costs, facts.parts.cost).text!,
+                    }}
                     components={{ b: <b /> }}
                   />
                 ) : (
@@ -574,11 +580,11 @@ const BreakdownTableRow = memo(function BreakdownTableRow({
           data-faint=""
           title={line.side != null && kind === 'cost' ? exactCount(line.side) : undefined}
         >
-          {line.side == null
-            ? t('noPrice')
-            : kind === 'cost'
-              ? formatCount(line.side)
-              : usd(line.side)}
+          {kind === 'cost'
+            ? line.side == null
+              ? t('noPrice')
+              : formatCount(line.side)
+            : (formatCurrencyList(line.costs, line.side ?? null).text ?? t('noPrice'))}
         </td>
       )}
       <td className="k-num" data-faint="">

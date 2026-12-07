@@ -66,6 +66,11 @@ describe('the search index where SQLite has no FTS5', () => {
     const file = tempFile()
     const index = SearchIndex.open(file, log)
     expect(index.hasFts).toBe(false)
+    expect(index.pragmas()).toMatchObject({
+      autoVacuum: 2,
+      cacheSize: -16_000,
+      tempStore: 1,
+    })
     index.replace('s1', [message(0, 'a needle in a haystack'), message(1, 'only hay')], 5)
     expect(find(index, 'needle haystack')).toEqual([['s1', 0, 1]])
     expect(find(index, 'ne')).toEqual([['s1', 0, 1]])
@@ -105,6 +110,11 @@ describe('the search index where SQLite has no FTS5', () => {
     sqlite.fts5 = false
     const reader = SearchIndex.openReader(file, log)!
     expect(reader.hasFts).toBe(false)
+    expect(reader.pragmas()).toMatchObject({
+      autoVacuum: 2,
+      cacheSize: -16_000,
+      tempStore: 1,
+    })
     expect(find(reader, 'indexed')).toEqual([['s1', 0, 1]])
     reader.close()
   })

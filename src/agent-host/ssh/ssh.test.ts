@@ -1,15 +1,25 @@
-import { generateKeyPairSync } from 'node:crypto'
-import type { AddressInfo } from 'node:net'
-import { Server as SshServer, utils as sshUtils } from 'ssh2'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer, type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { AgentProtocol, Server as SshServer, utils as sshUtils, type ParsedKey } from 'ssh2'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   ManagedSshServer,
   SshAuditRecord,
+  SshCredentialMeta,
   SshSecretsPush,
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import type { SshExecEntry } from '@shared/thread'
-import { probeManagedSshServer } from './client-pool'
+import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
+import {
+  probeManagedSshServer,
+  probeManagedSshServers,
+  resolveSshAgentEndpoint,
+  SshClientPool,
+} from './client-pool'
 import { evaluateSshExecPolicy } from './policy'
 import {
   SSH_EXEC,
@@ -44,6 +54,10 @@ function generateRsaPem(): { privateKey: string; publicKeySsh: Buffer } {
 async function startMockSshd(options: {
   hostKeyPem: string
   allowedUser: string
+  allowedKey?: ParsedKey
+  maxAuthTries?: number
+  onPublicKeyAttempt?: () => void
+  authDelayMs?: number
   execHandler: (command: string) => { code: number; stdout?: string; stderr?: string }
   files?: Record<string, string>
 }): Promise<MockSshd> {
@@ -51,20 +65,48 @@ async function startMockSshd(options: {
   if (parsedHost instanceof Error || Array.isArray(parsedHost)) {
     throw new Error('bad host key')
   }
-  const { formatHostKeyFingerprint } = await import('../../main/ssh-secrets')
   const fingerprint = formatHostKeyFingerprint(parsedHost.getPublicSSH())
   const algorithm = parsedHost.type
 
   const server = new SshServer({ hostKeys: [options.hostKeyPem] }, (client) => {
+    let attempts = 0
     client.on('error', () => {})
     client.on('authentication', (ctx) => {
-      if (
-        ctx.username === options.allowedUser &&
-        (ctx.method === 'publickey' || ctx.method === 'password')
-      ) {
-        ctx.accept()
+      const handle = () => {
+        if (options.allowedKey) {
+          if (ctx.method === 'publickey') {
+            options.onPublicKeyAttempt?.()
+            attempts++
+            if (options.maxAuthTries !== undefined && attempts > options.maxAuthTries) {
+              ctx.reject()
+              client.end()
+              return
+            }
+          }
+          if (
+            ctx.username === options.allowedUser &&
+            ctx.method === 'publickey' &&
+            options.allowedKey.getPublicSSH().equals(ctx.key.data) &&
+            (!ctx.signature ||
+              (ctx.blob && options.allowedKey.verify(ctx.blob, ctx.signature, ctx.hashAlgo)))
+          ) {
+            ctx.accept()
+          } else {
+            ctx.reject()
+          }
+        } else if (
+          ctx.username === options.allowedUser &&
+          (ctx.method === 'publickey' || ctx.method === 'password')
+        ) {
+          ctx.accept()
+        } else {
+          ctx.reject()
+        }
+      }
+      if (options.authDelayMs) {
+        setTimeout(handle, options.authDelayMs)
       } else {
-        ctx.reject()
+        handle()
       }
     })
     client.on('ready', () => {
@@ -145,6 +187,265 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     while (closers.length > 0) {
       await closers.pop()!()
     }
+  })
+
+  it('resolves SSH agent endpoints for 1Password, system SSH_AUTH_SOCK, and custom paths across platforms', async () => {
+    await expect(
+      resolveSshAgentEndpoint(
+        { name: '1P', agentProvider: '1password' },
+        { platform: 'darwin', home: '/Users/alice' },
+      ),
+    ).resolves.toEqual({
+      provider: '1password',
+      endpoint: '/Users/alice/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock',
+    })
+
+    // Linux 默认路径不存在时，自动回落到 Flatpak 路径。
+    await expect(
+      resolveSshAgentEndpoint(
+        { name: '1P', agentProvider: '1password' },
+        {
+          platform: 'linux',
+          home: '/home/alice',
+          pathExists: async (p) =>
+            p === '/home/alice/.var/app/com.onepassword.OnePassword/data/.1password/agent.sock',
+        },
+      ),
+    ).resolves.toEqual({
+      provider: '1password',
+      endpoint: '/home/alice/.var/app/com.onepassword.OnePassword/data/.1password/agent.sock',
+    })
+
+    // Windows 正斜杠管道写法自动规范化为标准命名管道格式。
+    await expect(
+      resolveSshAgentEndpoint(
+        { name: 'WinCustom', agentProvider: 'custom', agentSocketPath: '"//./pipe/my-agent"' },
+        { platform: 'win32', home: 'C:\\Users\\alice' },
+      ),
+    ).resolves.toEqual({
+      provider: 'custom',
+      endpoint: String.raw`\\.\pipe\my-agent`,
+    })
+
+    await expect(
+      resolveSshAgentEndpoint(
+        { name: 'Sys', agentProvider: 'system' },
+        { platform: 'darwin', home: '/Users/alice', env: { SSH_AUTH_SOCK: '/tmp/sys.sock' } },
+      ),
+    ).resolves.toEqual({
+      provider: 'system',
+      endpoint: '/tmp/sys.sock',
+    })
+
+    await expect(
+      resolveSshAgentEndpoint(
+        { name: 'Sys', agentProvider: 'system' },
+        { platform: 'linux', home: '/home/alice', env: {} },
+      ),
+    ).rejects.toThrow(/SSH_AUTH_SOCK is not set/i)
+
+    await expect(
+      resolveSshAgentEndpoint(
+        { name: 'WinSys', agentProvider: 'system' },
+        { platform: 'win32', home: 'C:\\Users\\alice', env: {} },
+      ),
+    ).resolves.toEqual({
+      provider: 'system',
+      endpoint: String.raw`\\.\pipe\openssh-ssh-agent`,
+    })
+  })
+
+  it('authenticates via OpenSSH agent, pins public keys against MaxAuthTries, distinguishes errors, and serializes agent probes', async () => {
+    const decoyKeys: ParsedKey[] = []
+    for (let i = 0; i < 7; i++) {
+      const pair = sshUtils.generateKeyPairSync('ed25519')
+      const parsed = sshUtils.parseKey(pair.private)
+      if (parsed instanceof Error || Array.isArray(parsed)) throw new Error('Key parse failed')
+      decoyKeys.push(parsed)
+    }
+    const targetPair = sshUtils.generateKeyPairSync('ed25519')
+    const targetKey = sshUtils.parseKey(targetPair.private)
+    if (targetKey instanceof Error || Array.isArray(targetKey)) {
+      throw new Error('Target key parse failed')
+    }
+    const targetFingerprint = formatHostKeyFingerprint(targetKey.getPublicSSH())
+
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-agent-'))
+    closers.push(() => rm(dir, { recursive: true, force: true }))
+    const agentSocketPath =
+      process.platform === 'win32'
+        ? String.raw`\\.\pipe\kettu-${randomUUID()}`
+        : join(dir, 'agent.sock')
+
+    let signatures = 0
+    let denySigning = false
+    let activeSignOps = 0
+    let maxConcurrentSignOps = 0
+    const agentSockets = new Set<import('node:net').Socket>()
+    const agent = createServer((socket) => {
+      agentSockets.add(socket)
+      socket.on('close', () => agentSockets.delete(socket))
+      const protocol = new AgentProtocol(false)
+      socket.pipe(protocol).pipe(socket)
+      protocol.on('identities', (request) => {
+        // 目标密钥排在第 8 位（前面有 7 把无关密钥），用于验证限定公钥过滤。
+        protocol.getIdentitiesReply(request, [...decoyKeys, targetKey])
+      })
+      protocol.on('sign', (request, reqKey, data, options) => {
+        signatures++
+        activeSignOps++
+        maxConcurrentSignOps = Math.max(maxConcurrentSignOps, activeSignOps)
+        setTimeout(() => {
+          activeSignOps--
+          if (denySigning) {
+            protocol.failureReply(request)
+            return
+          }
+          const matched = [...decoyKeys, targetKey].find((k) =>
+            k.getPublicSSH().equals(reqKey.getPublicSSH()),
+          )
+          if (!matched) {
+            protocol.failureReply(request)
+            return
+          }
+          protocol.signReply(request, matched.sign(data, options.hash))
+        }, 25)
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      agent.once('error', reject)
+      agent.listen(agentSocketPath, resolve)
+    })
+    closers.push(
+      () =>
+        new Promise((resolve) => {
+          for (const sock of agentSockets) sock.destroy()
+          agent.close(() => resolve())
+        }),
+    )
+
+    let pubkeyAttempts = 0
+    const sshd1 = await startMockSshd({
+      hostKeyPem: generateRsaPem().privateKey,
+      allowedUser: 'deploy',
+      allowedKey: targetKey,
+      maxAuthTries: 3,
+      onPublicKeyAttempt: () => {
+        pubkeyAttempts++
+      },
+      execHandler: () => ({ code: 0, stdout: 'agent-ok\n' }),
+    })
+    closers.push(() => sshd1.close())
+
+    const sshd2 = await startMockSshd({
+      hostKeyPem: generateRsaPem().privateKey,
+      allowedUser: 'deploy',
+      allowedKey: targetKey,
+      maxAuthTries: 3,
+      execHandler: () => ({ code: 0, stdout: 'agent-ok-2\n' }),
+    })
+    closers.push(() => sshd2.close())
+
+    const pool = new SshClientPool()
+    closers.push(async () => {
+      pool.disconnectAll()
+    })
+
+    const server1: ManagedSshServer = {
+      id: 'agent-server-1',
+      alias: 'agent-server-1',
+      host: '127.0.0.1',
+      port: sshd1.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: 'agent-pinned',
+      updatedAt: 1,
+    }
+    const server2: ManagedSshServer = {
+      ...server1,
+      id: 'agent-server-2',
+      alias: 'agent-server-2',
+      port: sshd2.port,
+    }
+    const pinnedCred: SshCredentialMeta = {
+      id: 'agent-pinned',
+      name: '1Password Pinned',
+      authType: 'ssh_agent',
+      agentProvider: 'custom',
+      agentSocketPath,
+      agentPublicKey: targetPair.public.trim(),
+      keyAlgorithm: 'ssh-ed25519',
+      keyFingerprint: targetFingerprint,
+      updatedAt: 1,
+    }
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+
+    // 1. 批量探测两台绑定同一 SSH Agent 的服务器：串行执行（maxConcurrentSignOps === 1）且限定公钥一次命中。
+    const probes = await probeManagedSshServers(
+      [server1, server2],
+      [server1, server2],
+      [pinnedCred],
+      secrets,
+    )
+    expect(probes.map((p) => [p.serverId, p.status])).toEqual([
+      ['agent-server-1', 'new_fingerprint'],
+      ['agent-server-2', 'new_fingerprint'],
+    ])
+    expect(maxConcurrentSignOps).toBe(1)
+    // 每台服务器仅需 query + signed 2 次尝试即可完成认证，远低于 MaxAuthTries=3。
+    expect(pubkeyAttempts).toBe(2)
+
+    // 2. 信任指纹后执行命令，随后篡改指纹确认不会发起新的 Agent 签名。
+    server1.hostKey = { algorithm: sshd1.algorithm, fingerprint: sshd1.fingerprint, verifiedAt: 1 }
+    const execOptions = {
+      sessionId: 'agent-session',
+      server: server1,
+      allServers: [server1],
+      credentials: [pinnedCred],
+      secrets,
+      command: 'uptime',
+    }
+    await expect(pool.exec(execOptions)).resolves.toMatchObject({
+      exitCode: 0,
+      stdout: 'agent-ok\n',
+    })
+    const sigCountAfterExec = signatures
+    pool.disconnectAll()
+
+    server1.hostKey.fingerprint = 'SHA256:wrong'
+    await expect(pool.exec(execOptions)).rejects.toThrow(/Host key fingerprint mismatch/)
+    expect(signatures).toBe(sigCountAfterExec)
+
+    // 3. 限定了一把 Agent 中不存在的公钥时，直接给出明确报错。
+    server1.hostKey.fingerprint = sshd1.fingerprint
+    const missingKeyCred: SshCredentialMeta = {
+      ...pinnedCred,
+      keyFingerprint: 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    }
+    await expect(pool.exec({ ...execOptions, credentials: [missingKeyCred] })).rejects.toThrow(
+      /Pinned public key .* was not found in the SSH agent/i,
+    )
+
+    // 4. Agent 拒绝签名时提示检查解锁与授权，而非误报套接字连接失败。
+    denySigning = true
+    await expect(pool.exec(execOptions)).rejects.toThrow(/unlocked and approved/i)
+    denySigning = false
+
+    // 5. 套接字不存在时明确提示无法连接 Agent 与路径信息。
+    const badPath =
+      process.platform === 'win32'
+        ? String.raw`\\.\pipe\kettu-missing-${randomUUID()}`
+        : join(dir, 'missing.sock')
+    const missingSocketCred: SshCredentialMeta = {
+      ...pinnedCred,
+      agentProvider: '1password',
+      agentSocketPath: badPath,
+    }
+    await expect(pool.exec({ ...execOptions, credentials: [missingSocketCred] })).rejects.toThrow(
+      /Could not connect to the 1Password SSH agent/,
+    )
   })
 
   it('enforces production, high-risk, batch > 3 and plan/unattended rules in evaluateSshExecPolicy', () => {

@@ -68,9 +68,12 @@ class Child {
   killTimer: ReturnType<typeof setTimeout> | null = null
   readonly outgoing = new Map<JsonRpcId, Deferred>()
   readonly proc: ChildProcess
+  /** 记录子进程启动时间戳，用于宿主精确核验当前会话进程树边界。 */
+  readonly startedAt: number
 
-  constructor(proc: ChildProcess) {
+  constructor(proc: ChildProcess, startedAt = Date.now()) {
     this.proc = proc
+    this.startedAt = startedAt
   }
 }
 
@@ -118,6 +121,8 @@ const SESSION_ARGS_META = 'sh.kettu/session-args'
 const PARENT_SESSION_META = 'sh.kettu/parent-session'
 // 供 `session/close` 要求路由器等待子进程彻底退出后再返回结果，确保随后外部清理不会命中活跃会话锁。
 const WAIT_EXIT_META = 'sh.kettu/wait-exit'
+// 在 `session/new`、`session/load`、`session/resume`、`session/fork` 响应的 `_meta` 中回传当前会话所属子进程的 `{ pid, startedAt }`。
+const SESSION_PROCESS_META = 'sh.kettu/session-process'
 // Safe single-segment value for per-session value flags (no path traversal or shell metacharacters).
 const SAFE_SESSION_ARG_VALUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
@@ -252,6 +257,26 @@ function withFlag(result: unknown, flag: string | null, sessionArgs: readonly st
     ...(sessionArgs.length > 0 ? { [SESSION_ARGS_META]: [...sessionArgs] } : {}),
   }
   return response
+}
+
+/** 在会话打开/恢复/分支响应的 `_meta` 中附带该会话所属子进程身份，便于宿主限定后台任务停止子树。 */
+function withSessionProcess(result: unknown, child: Child): unknown {
+  const pid = child.proc.pid
+  if (typeof pid !== 'number' || pid <= 0 || typeof result !== 'object' || result === null) {
+    return result
+  }
+  const response = result as Record<string, unknown>
+  const meta =
+    typeof response._meta === 'object' && response._meta !== null
+      ? (response._meta as Record<string, unknown>)
+      : {}
+  return {
+    ...response,
+    _meta: {
+      ...meta,
+      [SESSION_PROCESS_META]: { pid, startedAt: child.startedAt },
+    },
+  }
 }
 
 function waitFor(check: () => boolean, ms: number): Promise<boolean> {
@@ -575,7 +600,7 @@ export class SessionRouter {
         })
       }
       this.sessions.set(sessionId, child)
-      this.sendResult(id, answer.result)
+      this.sendResult(id, withSessionProcess(answer.result, child))
     } catch (error) {
       if (child) this.retireChild(child)
       this.sendError(id, failureOf(error))
@@ -584,7 +609,8 @@ export class SessionRouter {
 
   /** 在独立子进程中执行 `session/fork`，注册新分支会话并保持原会话进程不受打断。 */
   private async forkSession(id: JsonRpcId, params: unknown): Promise<void> {
-    if (sessionIdOf(params) === null) {
+    const sourceId = sessionIdOf(params)
+    if (sourceId === null || sourceId === '') {
       return this.sendError(id, {
         code: INVALID_PARAMS,
         message: 'session/fork names no session',
@@ -609,8 +635,15 @@ export class SessionRouter {
           message: 'session/fork answered with no session id',
         })
       }
+      if (child.gone) {
+        return this.sendError(id, {
+          code: INTERNAL_ERROR,
+          message: 'The agent process exited',
+        })
+      }
+      this.guests.delete(forkedId)
       this.sessions.set(forkedId, child)
-      this.sendResult(id, answer.result)
+      this.sendResult(id, withSessionProcess(answer.result, child))
     } catch (error) {
       if (child) this.retireChild(child)
       this.sendError(id, failureOf(error))
@@ -638,8 +671,9 @@ export class SessionRouter {
     try {
       const flag = takeFlag(params)
       const sessionArgs = takeSessionArgs(flag.params)
-      // Refused before the session's process ends, so a refusal leaves the session as it was.
+      // 在终止原会话子进程前完成参数与目录校验，避免无效请求误杀仍在运行的原进程。
       const extra = [...(await this.flagFor(flag.flagged)), ...(await this.argsFor(sessionArgs))]
+      const cwd = this.sessionFolder(params)
       this.guests.delete(sessionId)
       const existing = this.sessions.get(sessionId)
       if (existing) {
@@ -647,14 +681,14 @@ export class SessionRouter {
         this.dropGuests(existing)
         await this.endChildAndWait(existing, REPLACE_KILL_MS)
       }
-      child = await this.startSessionChild(params, extra)
+      child = await this.startSessionChild(params, extra, cwd)
       const answer = await this.request(child, method, sessionArgs.params)
       if (answer.error) {
         this.retireChild(child)
         return this.sendError(id, answer.error)
       }
       this.sessions.set(sessionId, child)
-      this.sendResult(id, answer.result)
+      this.sendResult(id, withSessionProcess(answer.result, child))
     } catch (error) {
       if (child) this.retireChild(child)
       this.sendError(id, failureOf(error))
@@ -683,7 +717,7 @@ export class SessionRouter {
       const answer = await this.request(host, method, params)
       if (answer.error) return this.sendError(id, answer.error)
       if (!host.gone) this.guests.set(sessionId, host)
-      this.sendResult(id, answer.result)
+      this.sendResult(id, withSessionProcess(answer.result, host))
     } catch (error) {
       this.sendError(id, failureOf(error))
     }
@@ -843,24 +877,30 @@ export class SessionRouter {
     return check
   }
 
+  /** 在按目录隔离模式下校验并解析会话工作目录，避免目录无效时启动或替换子进程。 */
+  private sessionFolder(params: unknown): string | undefined {
+    if (!this.folderPerSession) return undefined
+    const folder = folderOf(params)
+    if (folder === null || !isFolder(folder)) {
+      throw new RouterError(`The session's folder ${folder ?? '(none)'} does not exist`, {
+        reason: 'folder_missing',
+        ...(folder === null ? {} : { folder }),
+      })
+    }
+    return folder
+  }
+
   /**
    * A child for a session, initialized with the parameters the host gave the control child, with
    * `extra` added to its arguments, and started in the session's folder when the router was asked.
    */
-  private async startSessionChild(params: unknown, extra: string[] = []): Promise<Child> {
+  private async startSessionChild(
+    params: unknown,
+    extra: string[] = [],
+    resolvedFolder?: string,
+  ): Promise<Child> {
     if (this.initializeParams === null) throw new Error('The router is not initialized')
-    let cwd: string | undefined
-    if (this.folderPerSession) {
-      const folder = folderOf(params)
-      // A missing folder fails the request; spawning in it would end every session as a crash.
-      if (folder === null || !isFolder(folder)) {
-        throw new RouterError(`The session's folder ${folder ?? '(none)'} does not exist`, {
-          reason: 'folder_missing',
-          ...(folder === null ? {} : { folder }),
-        })
-      }
-      cwd = folder
-    }
+    const cwd = resolvedFolder ?? this.sessionFolder(params)
     const child = this.spawnChild(cwd, extra)
     const answer = await this.request(child, 'initialize', this.initializeParams)
     if (answer.error) {
@@ -885,6 +925,7 @@ export class SessionRouter {
 
   private spawnChild(cwd = process.cwd(), extra: string[] = []): Child {
     const { command, args } = this.spawnWords(this.childCommand, [...this.childArgs, ...extra])
+    const startedAt = Date.now()
     const proc = spawn(command, args, {
       cwd,
       env: this.childEnv(),
@@ -892,7 +933,7 @@ export class SessionRouter {
       shell: this.childShell,
       windowsHide: true,
     })
-    const child = new Child(proc)
+    const child = new Child(proc, startedAt)
     this.children.add(child)
     if (proc.stdout) {
       const lines = createInterface({ input: proc.stdout })

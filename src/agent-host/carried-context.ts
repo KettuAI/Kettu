@@ -347,6 +347,17 @@ function assistantLine(
           : ''
       return `[interactive UI "${entry.title}": ${entry.status}${detail}]`
     }
+    case 'decision': {
+      const ans = entry.answer
+      const detail = !ans
+        ? entry.status
+        : ans.kind === 'pick'
+          ? `picked ${ans.optionId ?? ''}${ans.optionLabel ? ` (${ans.optionLabel})` : ''}`
+          : ans.kind === 'revise'
+            ? `asked for another version${ans.note ? `: ${ans.note}` : ''}`
+            : `none picked${ans.note ? `: ${ans.note}` : ''}`
+      return `[decision "${entry.title}" (v${entry.version}): ${detail}]`
+    }
     case 'notice':
       return `[${entry.title}]`
     case 'compaction':
@@ -666,6 +677,12 @@ export function sideContext(
 }
 
 /** A page of the history tool: up to `limit` turns ending before `before`, newest last. */
+/** A page of a session's turns and how many turns it has in all. */
+export interface HistoryPage {
+  turns: RenderedTurn[]
+  total: number
+}
+
 export function historyPage(
   turns: readonly RenderedTurn[],
   before: number | undefined,

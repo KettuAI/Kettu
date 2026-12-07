@@ -179,10 +179,12 @@ export class FakeRelayServer {
     private readonly clientIds: Map<string, string> = new Map(),
   ) {}
 
-  /** Makes this the owner's own relay, taking `key` from hosts and no token from devices. */
-  useAccessKey(key: string): void {
+  /** 模拟自建中继：主机用访问密钥登录，设备连接不带令牌，默认同步支持 `hosts` 发现端点。 */
+  useAccessKey(key: string, discovery = true): void {
     this.accessKey = key
-    this.features = [ACCESS_KEY_FEATURE, DRAIN_FEATURE]
+    this.features = discovery
+      ? [ACCESS_KEY_FEATURE, HOSTS_FEATURE, DRAIN_FEATURE]
+      : [ACCESS_KEY_FEATURE, DRAIN_FEATURE]
     this.regions = []
   }
 
@@ -200,10 +202,18 @@ export class FakeRelayServer {
     }
   }
 
-  /** What `GET /v1/hosts` answers a device with the access token `token`. */
+  /** What `GET /v1/hosts` answers a device with the access token or relay access key `token`. */
   listHosts(token: string | null): { status: number; body: unknown } {
     if (this.mode !== 'up') throw new Error(`${this.origin} cannot be reached`)
     if (!this.features.includes(HOSTS_FEATURE)) return { status: 404, body: { error: 'not_found' } }
+    if (this.accessKey !== null) {
+      if (token !== this.accessKey) return { status: 401, body: { error: 'unauthorized' } }
+      const hosts: RelayListedHost[] = []
+      for (const [id, host] of this.hosts) {
+        if (host.profile) hosts.push({ id, ...host.profile })
+      }
+      return { status: 200, body: { hosts: hosts.slice(0, MAX_LISTED_HOSTS) } }
+    }
     const account = token === null ? undefined : this.accounts.get(token)
     if (!account) return { status: 401, body: { error: 'unauthorized' } }
     const hosts: RelayListedHost[] = []

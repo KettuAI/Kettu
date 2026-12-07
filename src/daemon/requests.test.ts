@@ -53,6 +53,9 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'hosts.addSsh': stub,
     'hosts.pairMatch': stub,
     'hosts.remove': stub,
+    'mcp.external.get': stub,
+    'mcp.external.set': stub,
+    'mcp.external.rotateToken': stub,
     ...overrides,
   }
   const server = await serveControl(socketPath, handlers, () => {})

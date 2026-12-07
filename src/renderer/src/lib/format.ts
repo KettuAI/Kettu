@@ -406,21 +406,72 @@ export function storageBytes(n: number): string {
   return `${number} ${units[unit]}`
 }
 
+/** 判断规范化后的字符串是否符合 ISO 4217 三位大写字母货币码格式。 */
+function isIsoCurrencyCode(code: string): boolean {
+  return /^[A-Z]{3}$/.test(code)
+}
+
+/** 格式化非货币数值（最多保留两位小数，与套餐余额展示保持一致）。 */
+function formatDecimalAmount(amount: number, locale: string): string {
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(amount)
+}
+
+/** 格式化非 ISO 4217 的计费单位（如 credits、requests 或自定义单位）。 */
+function formatNonCurrencyUnit(amount: number, unit: string, locale: string): string {
+  const number = formatDecimalAmount(amount, locale)
+  const lower = unit.toLowerCase()
+  if (lower === 'credits') {
+    return `${number} ${i18n.t('usage:limits.units.credits')}`
+  }
+  if (lower === 'requests' || lower === 'request') {
+    return i18n.t(Math.abs(amount) === 1 ? 'usage:units.request' : 'usage:units.requests', {
+      value: number,
+    })
+  }
+  return `${number} ${unit}`
+}
+
+/**
+ * 安全格式化金额或计费单位：
+ * - 标准 3 位 ISO 货币码（不区分大小写，如 `USD`、`usd`、`CNY`）走本地化货币格式，并对异常做安全兜底；
+ * - 非货币单位（如 `credits`、`requests` 等）按本地化数字与单位展示；
+ * - 空字符串或空白单位仅格式化数字，避免向 `Intl.NumberFormat` 传入非法货币码抛出 `RangeError`。
+ */
 export function money(amount: number, currency: string): string {
-  return new Intl.NumberFormat(currentLocale(), { style: 'currency', currency }).format(amount)
+  const locale = currentLocale()
+  const trimmed = typeof currency === 'string' ? currency.trim() : ''
+  if (!trimmed) return formatDecimalAmount(amount, locale)
+
+  const upper = trimmed.toUpperCase()
+  if (isIsoCurrencyCode(upper)) {
+    try {
+      return new Intl.NumberFormat(locale, { style: 'currency', currency: upper }).format(amount)
+    } catch {
+      return `${formatDecimalAmount(amount, locale)} ${upper}`
+    }
+  }
+
+  return formatNonCurrencyUnit(amount, trimmed, locale)
 }
 
-/** A plan window's used and total amount, or a currency amount for a money-denominated window. */
+/** 格式化套餐窗口的已用/总量，货币窗口按金额格式展示，其余按单位拼接展示。 */
 export function planAmount(used: number, total: number, unit: string, unitLabel = unit): string {
-  if (/^[A-Z]{3}$/.test(unit)) return `${money(used, unit)} / ${money(total, unit)}`
+  const code = typeof unit === 'string' ? unit.trim().toUpperCase() : ''
+  if (isIsoCurrencyCode(code)) return `${money(used, code)} / ${money(total, code)}`
   const number = new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 2 })
-  return `${number.format(used)} / ${number.format(total)} ${unitLabel}`
+  const label = typeof unitLabel === 'string' ? unitLabel.trim() : ''
+  return label
+    ? `${number.format(used)} / ${number.format(total)} ${label}`
+    : `${number.format(used)} / ${number.format(total)}`
 }
 
-/** A balance expressed either as money or as a count of its own units. */
+/** 格式化套餐余额：ISO 货币码按金额格式展示，其余按本地化数值加单位展示。 */
 export function planBalance(amount: number, unit: string, unitLabel = unit): string {
-  if (/^[A-Z]{3}$/.test(unit)) return money(amount, unit)
-  return `${new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 2 }).format(amount)} ${unitLabel}`
+  const code = typeof unit === 'string' ? unit.trim().toUpperCase() : ''
+  if (isIsoCurrencyCode(code)) return money(amount, code)
+  const number = formatDecimalAmount(amount, currentLocale())
+  const label = typeof unitLabel === 'string' ? unitLabel.trim() : ''
+  return label ? `${number} ${label}` : number
 }
 
 // The host names a balance in English, the same for every client, and each client shows it in its

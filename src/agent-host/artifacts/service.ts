@@ -16,6 +16,7 @@ import {
   GUIDE_TOOL,
   guidePrompt,
   guideTool,
+  guideTopics,
   serviceInstructions,
   type GuideFlags,
   type GuideTopic,
@@ -29,6 +30,16 @@ import {
   type TerminalToolDeps,
 } from '../terminals/tools'
 import { addLogSecret } from '@shared/log/process-log'
+import {
+  DEFAULT_EXTERNAL_MCP_SETTINGS,
+  EXTERNAL_MCP_CLIENT_HEADER,
+  EXTERNAL_MCP_CONN_PREFIX,
+  EXTERNAL_MCP_PROJECT_HEADER,
+  EXTERNAL_MCP_SERVER_NAME,
+  EXTERNAL_MCP_STARTER,
+  type ExternalMcpSettings,
+} from '@shared/external-mcp'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -47,8 +58,15 @@ import {
   McpRouter,
   type RouterCaller,
 } from '../mcp-router/router'
+import { LineTransport } from '../mcp-router/transports'
 import type { Duplex } from 'node:stream'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
+import {
+  isBuiltinToolDisabled,
+  KETTU_BUILTIN_GROUPS,
+  type BuiltinMcpFilter,
+  type KettuBuiltinGroup,
+} from '@shared/kettu-builtin'
 import type { MarketServer } from '@shared/marketplace'
 import {
   isMarketToolName,
@@ -60,6 +78,7 @@ import {
 } from '../marketplace/publish-tools'
 import { SERVICE_NAME } from '../service-name'
 import {
+  CORE_TOOLS,
   described,
   FIND_TOOL,
   findTools,
@@ -106,6 +125,12 @@ import {
 } from '../bots/tools'
 import { GENUI_TOOL_NAMES, GENUI_TOOLS, isGenUiToolName, type GenUiTools } from '../genui/tools'
 import {
+  DECISION_TOOL_NAMES,
+  DECISION_TOOLS,
+  isDecisionToolName,
+  type DecisionTools,
+} from '../decision/tools'
+import {
   isSshToolName,
   SSH_EXEC,
   SSH_REQUEST_ACCESS,
@@ -147,13 +172,18 @@ import {
   SuggestTools,
   type SuggestToolsDeps,
 } from '../next-message'
+import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
   isWorkflowToolName,
+  REPORT_TOOL as WORKFLOW_REPORT_TOOL,
+  STEP_TOOL_NAMES,
   WORKFLOW_TOOL_NAMES,
   WORKFLOW_TOOLS,
   WorkflowTools,
   type WorkflowToolsDeps,
 } from '../workflow/tools'
+import { pathKey } from '../paths'
+import type { Platform } from '@shared/platform'
 import {
   isReportToolName,
   REPORT_TOOL,
@@ -163,6 +193,7 @@ import {
 } from '../report-tool'
 import { COMPUTER_AUTO_MODE_TOOLS, COMPUTER_READ_TOOLS, COMPUTER_TOOLS } from '../computer/tools'
 import {
+  ENTRY_MEMORY_TOOLS,
   isMemoryToolName,
   MEMORY_TOOL_NAMES,
   MEMORY_TOOLS,
@@ -215,17 +246,21 @@ const SERVICE_TOOLS: Tool[] = [
   ...TERMINAL_TOOLS,
 ]
 
+/** 协议基础设施工具：随上层功能开关或剩余主题自动显隐，不接受用户手动禁用以免破坏基础能力。 */
+const INFRA_TOOLS: ReadonlySet<string> = new Set([GUIDE_TOOL, ...SKILL_TOOL_NAMES, SUGGEST_TOOL])
+
 /** The group each of Kettu's tools is listed in on its server's page in the Marketplace. */
 const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
   (
     [
       [MARKET_TOOLS, 'marketplace'],
       [SESSION_TOOLS, 'sessions'],
-      [PLAN_TOOLS, 'sessions'],
+      [PLAN_TOOLS, 'plan'],
       [SUGGEST_TOOLS, 'sessions'],
       [TOOLS, 'artifacts'],
       [DATA_TOOLS, 'artifacts'],
-      [GENUI_TOOLS, 'artifacts'],
+      [GENUI_TOOLS, 'genui'],
+      [DECISION_TOOLS, 'sessions'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
       [DEVICE_TOOLS, 'devices'],
@@ -269,7 +304,7 @@ const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
   routines: 'routines',
   mcp: 'mcp',
   bots: 'bots',
-  genui: 'artifacts',
+  genui: 'genui',
   ssh: 'ssh',
 }
 /** The tools that wait for the user's answer in the session before they act. */
@@ -283,6 +318,49 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   SSH_REQUEST_ACCESS,
   SSH_EXEC,
 ])
+
+/**
+ * 对外开放给本机外部 Agent 时必须屏蔽的工具集合：
+ * 包括强绑定 Kettu 会话审批卡片的 `ASKING_TOOLS`、纯会话内 UI 工具、工作流步骤工具、
+ * Bot 内部专用工具、无审批租约的 SSH 读取以及依赖用户活跃回合的桌面操控工具。
+ */
+const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
+  ...ASKING_TOOLS,
+  PLAN_TOOL,
+  SUGGEST_TOOL,
+  REPORT_TOOL,
+  ...GENUI_TOOL_NAMES,
+  ...DECISION_TOOL_NAMES,
+  'open_settings',
+  'browser_ask_user',
+  'suggest_workflow',
+  'create_workflow',
+  ...STEP_TOOL_NAMES,
+  'answer_work_request',
+  'escalate_work_request',
+  'report_delivery',
+  'handoff_to_bot',
+  'ssh_read_file',
+  ...COMPUTER_TOOLS.map((tool) => tool.name),
+])
+
+/** 单个外部 HTTP MCP 端点允许同时保留的有状态会话数上限。 */
+const EXTERNAL_HTTP_SESSIONS_LIMIT = 32
+
+/** 外部 MCP 协议的简明能力与安全边界说明，写入 initialize instructions。 */
+function externalInstructions(flags: GuideFlags): string {
+  const notes = [
+    'You are connected to Kettu over its local external MCP server.',
+    'You can orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session), read/write artifacts and project memory, and drive Kettu browser/devices/terminals when available.',
+    'Ownership boundary: send_message, stop_session, rename_session, and archive_session apply only to sessions started through external MCP — never to existing user sessions.',
+    'External MCP callers do not receive push completion callbacks; poll progress with get_session or read_session_history.',
+    'Call read_kettu_guide with a topic name before using specialized tools.',
+  ]
+  if (!flags.memory) {
+    notes.push('Memory is currently turned off in Kettu settings.')
+  }
+  return notes.join(' ')
+}
 
 /** Serves the computer use tools, on a host that carries the driver. */
 export interface ComputerCalls {
@@ -309,6 +387,8 @@ export interface AgentProcess {
 export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   log: LogFn
   appVersion: string
+  /** 当前宿主平台，用于按平台规则规范化目录路径键（如 Windows 忽略大小写与分隔符）。 */
+  platform?: Platform
   /** The session manager behind the session tools. */
   sessions: SessionToolsDeps
   /**
@@ -351,6 +431,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   computer?: ComputerCalls
   /** The workflow tools; without them the service lists none. */
   workflow?: WorkflowToolsDeps
+  /** 可选覆盖 `report_step` 的服务端执行期限（毫秒），默认 `DEFAULT_REPORT_TIMEOUT_MS`。 */
+  reportStepTimeoutMs?: number
   /**
    * The Marketplace tools, listed only while the host is signed in to a Kettu account with Kettu's
    * services on; without them none.
@@ -366,6 +448,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   bots?: BotTools
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   genui?: GenUiTools
+  /** Visual decision (`request_decision`) tool group. */
+  decision?: DecisionTools
   /** Managed SSH Servers tool group; exposed only while enabled with at least one server. */
   ssh?: SshTools
   /** The tools the plugins that are on give agents; without it the service lists none. */
@@ -385,6 +469,17 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   }
   /** The library's servers by id, for the gateway's calls to the ones behind it. */
   libraryServer?(serverId: string): MarketServer | null
+  /** 对外开放 Kettu 内置 MCP 时的项目目录解析与连接断开资源清理回调。 */
+  external?: {
+    /** 将外部客户端传入的工作目录/项目头解析为 `{ project, folder }`。 */
+    resolveContext(rawDir: string | null): { project: string; folder: string }
+    /** 外部连接关闭时回收该连接创建的浏览器标签、设备租约与终端。 */
+    onDisconnect?(connId: string): void | Promise<void>
+  }
+  /** 主机全局的内置 MCP 裁剪配置（按能力组与按单工具关闭）。 */
+  builtinFilter?(): BuiltinMcpFilter | undefined
+  /** 用户在 Marketplace 中单独关闭的内置 `kettu-*` 技能名称列表（同步裁剪系统提示词）。 */
+  disabledBuiltinSkills?(): readonly string[] | undefined
 }
 
 /** How a session receives next-message suggestions: via MCP tool, hidden marker, or none. */
@@ -417,15 +512,26 @@ interface SessionGrant {
   servers: Set<string>
   /** Those of them behind the gateway rather than declared, for an agent that drops tools. */
   gated: Set<string>
+  /**
+   * 首次 attach 时会话可见的记忆是否为空；整个授权期间不再重算，避免工具列表在会话中途变化
+   * 而让预先加载的工具块失去 prompt cache。
+   */
+  memoryEmpty?: Promise<boolean>
 }
 
 /** A token for one agent process and folder, whose calls name their session in `_meta`. */
 interface FolderGrant {
   token: string
   project: string
+  /** 规范化后的目录键，用于 `folders` 索引定位与清理。 */
+  folderKey: string
   process: AgentProcess
   /** The sessions in memory that attached through it. */
   sessions: Set<string>
+  /** 当前目录授权内活跃会话的工作流工具暴露形态（普通/步骤/混合）。 */
+  workflowExposure: 'ordinary' | 'step' | 'mixed'
+  /** 目录工具列表修订号；步骤会话加入或离开导致工具集合变化时递增。 */
+  toolsRevision: number
   own: boolean
   gateway: boolean
   tiered: boolean
@@ -443,6 +549,23 @@ interface McpHttpSession {
   server: Server
   transport: StreamableHTTPServerTransport
   at: number
+  /** 当前在途 POST 响应及其取消控制器，供会话关闭/淘汰时中止工具并兜底回包。 */
+  inFlight: Map<http.ServerResponse, AbortController>
+}
+
+interface ExternalHttpSession {
+  connId: string
+  caller: Caller
+  server: Server
+  transport: StreamableHTTPServerTransport
+  at: number
+  inFlight: Map<http.ServerResponse, AbortController>
+}
+
+interface ExternalBridgeConnection {
+  connId: string
+  server: Server
+  transport: LineTransport
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -478,13 +601,22 @@ function entry(
   plan = true,
   suggestMode: 'none' | 'tool' | 'marker' = 'none',
   tiered = false,
+  toolsRevision = 0,
+  isDisabled?: (name: string) => boolean,
 ): McpServer[] {
+  const keep = (name: string): boolean => !isDisabled?.(name)
   return [
     {
       type: 'http',
       name: SERVICE_NAME,
       url,
-      headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+      headers: [
+        { name: 'Authorization', value: `Bearer ${token}` },
+        // 目录授权工具集合变化时附带修订请求头，促使按目录缓存 MCP 配置的客户端重新拉取 tools/list，同时保持原 token 不断流。
+        ...(toolsRevision > 0
+          ? [{ name: 'X-Kettu-Tools-Revision', value: String(toolsRevision) }]
+          : []),
+      ],
       // Kettu 内置安全只读及自带内部确认卡的工具：在所有模式下自动放行，不重复弹出 Agent 权限卡。
       autoAllow: [
         ...(plan ? [PLAN_TOOL] : []),
@@ -508,10 +640,11 @@ function entry(
         ...MCP_TOOL_NAMES,
         ...BOT_TOOL_NAMES,
         ...GENUI_TOOL_NAMES,
+        ...DECISION_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
         ...(tiered ? [GATEWAY_TOOL] : []),
-      ],
+      ].filter(keep),
       // 仅在 Auto 权限模式下自动放行的可回滚内置工具（不可逆删除、高危终端命令、桌面点击/键入与插件工具仍需确认）。
       autoModeAllow: [
         ...ARTIFACT_AUTO_MODE_TOOLS,
@@ -519,7 +652,7 @@ function entry(
         ...DEVICE_AUTO_MODE_TOOLS,
         ...TERMINAL_AUTO_MODE_TOOLS,
         ...COMPUTER_AUTO_MODE_TOOLS,
-      ],
+      ].filter(keep),
       prompt,
       secret: true,
     },
@@ -561,6 +694,20 @@ export class ArtifactService {
   private readonly folders = new Map<AgentProcess, Map<string, string>>()
   /** Live stateful MCP sessions by `mcp-session-id`, for server-initiated notifications. */
   private readonly mcpSessions = new Map<string, McpHttpSession>()
+  /** 对外开放 Kettu MCP 配置、独立 HTTP 服务与连接状态。 */
+  private externalConfig: ExternalMcpSettings = { ...DEFAULT_EXTERNAL_MCP_SETTINGS }
+  private externalToken: string | null = null
+  private externalServer: http.Server | null = null
+  private externalPort: number | null = null
+  private externalHttpError: string | null = null
+  private readonly externalHttpSessions = new Map<string, ExternalHttpSession>()
+  private readonly externalBridges = new Map<string, ExternalBridgeConnection>()
+  /** 外部连接 ID 对应的工作目录与项目路径，供浏览器/设备/终端工具读取。 */
+  private readonly externalContexts = new Map<string, { project: string; folder: string }>()
+  /** 串行化外部 HTTP 端口启停与重绑，避免快速切换配置产生竞态。 */
+  private externalConfigureChain: Promise<void> = Promise.resolve()
+  /** 将当前 HTTP 请求的客户端断连 AbortSignal 关联至对应的 MCP 工具分派。 */
+  private readonly requestAbortStorage = new AsyncLocalStorage<AbortSignal>()
   private readonly tools: ArtifactTools
   private readonly sessionTools: SessionTools
   private readonly planTools: PlanTools
@@ -577,8 +724,10 @@ export class ArtifactService {
   /** Why the last `start()` could not listen; cleared once it does. */
   private startError: string | null = null
   private readonly serviceTools: Tool[]
+  private readonly platform: Platform
 
   constructor(private readonly deps: ArtifactServiceDeps) {
+    this.platform = deps.platform ?? (process.platform as Platform)
     this.tools = new ArtifactTools(deps)
     this.dataTools = deps.data ? new DataTools({ data: deps.data }) : null
     this.sessionTools = new SessionTools(deps.sessions)
@@ -601,7 +750,8 @@ export class ArtifactService {
               },
             }),
       pageOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
-      projectOf: (sessionId) => deps.sessionProject?.(sessionId) ?? '',
+      projectOf: (sessionId) =>
+        this.externalContexts.get(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
       ...(deps.browserAccess ? { access: deps.browserAccess } : {}),
     })
     const devices = deps.devices
@@ -610,7 +760,11 @@ export class ArtifactService {
           ...devices,
           sessionOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
           projectOf: (sessionId) =>
-            deps.sessionFolder?.(sessionId) ?? deps.sessionProject?.(sessionId) ?? null,
+            this.externalContexts.get(sessionId)?.folder ||
+            this.externalContexts.get(sessionId)?.project ||
+            deps.sessionFolder?.(sessionId) ||
+            deps.sessionProject?.(sessionId) ||
+            null,
         })
       : null
     const terminals = deps.terminals
@@ -619,7 +773,11 @@ export class ArtifactService {
           ...terminals,
           sessionOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
           folderOf: (sessionId) =>
-            deps.sessionFolder?.(sessionId) ?? deps.sessionProject?.(sessionId) ?? null,
+            this.externalContexts.get(sessionId)?.folder ||
+            this.externalContexts.get(sessionId)?.project ||
+            deps.sessionFolder?.(sessionId) ||
+            deps.sessionProject?.(sessionId) ||
+            null,
         })
       : null
   }
@@ -676,14 +834,11 @@ export class ArtifactService {
     const server = this.server
     this.server = null
     this.port = null
+    await this.stopExternalServer()
+    await this.closeAllExternalConnections()
     const live = [...this.mcpSessions.values()]
     this.mcpSessions.clear()
-    await Promise.allSettled(
-      live.map(async (session) => {
-        await session.transport.close()
-        await session.server.close()
-      }),
-    )
+    await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
     this.grants.clear()
     this.sessions.clear()
     this.folders.clear()
@@ -693,11 +848,193 @@ export class ArtifactService {
   }
 
   /**
+   * 同步更新对外开放 Kettu MCP 配置与本地 HTTP 令牌；
+   * 仅操作独立外部 HTTP 端点与外部连接，绝不中断任何内部 Kettu 会话。
+   */
+  async configureExternal(
+    settings: ExternalMcpSettings,
+    token: string | null,
+  ): Promise<{ port: number | null; error: string | null }> {
+    const task = this.externalConfigureChain.then(() => this.applyExternalConfig(settings, token))
+    this.externalConfigureChain = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
+  private async applyExternalConfig(
+    settings: ExternalMcpSettings,
+    token: string | null,
+  ): Promise<{ port: number | null; error: string | null }> {
+    const prev = this.externalConfig
+    const prevToken = this.externalToken
+    this.externalConfig = { ...settings }
+    this.externalToken = token
+
+    if (!settings.enabled) {
+      await this.stopExternalServer()
+      await this.closeAllExternalConnections()
+      this.externalHttpError = null
+      return { port: null, error: null }
+    }
+
+    if (prevToken !== null && prevToken !== token) {
+      await this.closeExternalHttpSessions()
+    }
+
+    if (!settings.httpEnabled) {
+      await this.stopExternalServer()
+      await this.closeExternalHttpSessions()
+      this.externalHttpError = null
+      return { port: null, error: null }
+    }
+
+    const needRestart =
+      !this.externalServer || prev.port !== settings.port || !prev.enabled || !prev.httpEnabled
+    if (needRestart) {
+      await this.stopExternalServer()
+      await this.closeExternalHttpSessions()
+      await this.startExternalServer(settings.port)
+    }
+    return { port: this.externalPort, error: this.externalHttpError }
+  }
+
+  private async startExternalServer(port: number): Promise<void> {
+    const server = http.createServer((req, res) => {
+      this.handleExternalHttp(req, res).catch((error: unknown) => {
+        this.deps.log('error', `The external MCP service failed: ${(error as Error).message}`)
+        if (!res.headersSent) refuse(res, 500, 'The external MCP service failed')
+        else res.destroy()
+      })
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(port, '127.0.0.1', () => {
+          server.off('error', reject)
+          resolve()
+        })
+      })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      this.externalHttpError =
+        code === 'EADDRINUSE' && port > 0
+          ? `Port ${port} is already in use on 127.0.0.1`
+          : (error as Error).message
+      this.externalPort = null
+      this.deps.log('warn', `External MCP HTTP server cannot listen: ${this.externalHttpError}`)
+      return
+    }
+    this.externalHttpError = null
+    server.on('error', (error) => {
+      this.deps.log('error', `The external MCP service: ${error.message}`)
+    })
+    server.unref()
+    this.externalServer = server
+    this.externalPort = (server.address() as AddressInfo).port
+  }
+
+  private async stopExternalServer(): Promise<void> {
+    const server = this.externalServer
+    this.externalServer = null
+    this.externalPort = null
+    if (!server) return
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+
+  /** 外部 MCP HTTP 端点当前监听端口；未启动时为 null。 */
+  get externalListeningPort(): number | null {
+    return this.externalPort
+  }
+
+  /** 外部 MCP HTTP 端点完整 URL；未启动时为 null。 */
+  get externalHttpUrl(): string | null {
+    return this.externalPort === null
+      ? null
+      : `http://127.0.0.1:${this.externalPort}${SERVICE_PATH}`
+  }
+
+  /** 外部 MCP HTTP 端点最近一次启动失败原因。 */
+  get externalError(): string | null {
+    return this.externalHttpError
+  }
+
+  /** 当前活跃的外部连接数（含 stdio 桥接与有状态 HTTP 会话）。 */
+  get externalActiveConnections(): number {
+    return this.externalBridges.size + this.externalHttpSessions.size
+  }
+
+  /** 对外开放给外部 Agent 的工具列表（过滤强会话 UI 与审批卡片工具）。 */
+  externalTools(): Tool[] {
+    const raw: Tool[] = [
+      guideTool(this.guideFlags),
+      ...(this.skillTools ? SKILL_TOOLS : []),
+      ...this.serviceTools,
+      ...(this.memoryOn ? MEMORY_TOOLS : []),
+      ...(this.marketOn ? MARKET_TOOLS : []),
+      ...(this.workflowTools?.enabled !== false ? WORKFLOW_TOOLS : []),
+      ...(this.deps.settings ? SETTINGS_TOOLS : []),
+      ...(this.deps.routines ? ROUTINE_TOOLS : []),
+      ...(this.deps.mcp ? MCP_TOOLS : []),
+      ...(this.deps.bots ? BOT_TOOLS : []),
+      ...(this.deps.ssh?.listed() ?? []),
+    ]
+    const base = this.terminalTools?.listed(raw) ?? raw
+    return base.filter((tool) => !EXTERNAL_EXCLUDED_TOOLS.has(tool.name))
+  }
+
+  /**
    * Notifies every live stateful MCP session that the tool list changed, without interrupting
    * running sessions or failing if a client did not open an SSE stream.
    */
   async notifyToolsChanged(): Promise<void> {
-    const live = [...this.mcpSessions.values()]
+    await this.notifyMcpSessions([...this.mcpSessions.values()])
+    const externalServers = [
+      ...[...this.externalHttpSessions.values()].map((session) => session.server),
+      ...[...this.externalBridges.values()].map((conn) => conn.server),
+    ]
+    if (externalServers.length > 0) {
+      await Promise.allSettled(
+        externalServers.map((server) => server.sendToolListChanged().catch(() => {})),
+      )
+    }
+  }
+
+  /** 内置 MCP 组/工具裁剪配置变化后，递增所有目录授权修订号并通知所有活跃 MCP 会话刷新工具清单。 */
+  async notifyBuiltinConfigChanged(): Promise<void> {
+    for (const grant of this.grants.values()) {
+      if ('sessions' in grant) grant.toolsRevision++
+    }
+    await this.notifyToolsChanged()
+  }
+
+  /**
+   * 通知指定 Kettu 会话所关联授权下的所有活跃有状态 MCP 会话刷新工具列表（例如工作流步骤绑定或状态切换时）。
+   */
+  async notifySessionToolsChanged(sessionId: string): Promise<void> {
+    const key = this.sessions.get(sessionId)
+    if (key === undefined) return
+    const grant = this.grants.get(key)
+    if (grant && 'sessions' in grant) {
+      const nextExposure = this.workflowExposureOf(grant)
+      if (nextExposure !== grant.workflowExposure) {
+        grant.workflowExposure = nextExposure
+        grant.toolsRevision++
+      }
+    }
+    await this.notifyGrantToolsChanged(key)
+  }
+
+  private async notifyGrantToolsChanged(grantKey: string): Promise<void> {
+    const targets = [...this.mcpSessions.values()].filter(
+      (session) => session.grantKey === grantKey,
+    )
+    await this.notifyMcpSessions(targets)
+  }
+
+  private async notifyMcpSessions(live: readonly McpHttpSession[]): Promise<void> {
     if (live.length === 0) return
     await Promise.allSettled(
       live.map(async (session) => {
@@ -711,6 +1048,16 @@ export class ArtifactService {
         }
       }),
     )
+  }
+
+  /** 按平台规则规范化目录路径键，避免 Windows 大小写或分隔符差异导致同目录授权分裂。 */
+  private folderKey(folder: string): string {
+    return pathKey(folder, this.platform)
+  }
+
+  /** 计算共享目录授权当前对应的工作流工具暴露形态。 */
+  private workflowExposureOf(grant: FolderGrant): 'ordinary' | 'step' | 'mixed' {
+    return this.workflowTools?.folderExposure(grant.sessions) ?? 'ordinary'
   }
 
   get url(): string | null {
@@ -737,8 +1084,63 @@ export class ArtifactService {
     return this.deps.market?.on === true
   }
 
+  /**
+   * 运行时安全兜底：
+   * - Workflow 步骤会话强制保留 `report_step` / `pick_step_agents`，防止工作流执行卡死；
+   * - Bot 主会话与工作会话强制保留 Bot 协作工具与基础会话派发工具，防止日常裁剪影响后台 Bot。
+   */
+  private isRuntimeProtected(name: string, sessionId: string | null): boolean {
+    if (sessionId === null) return false
+    if (STEP_TOOL_NAMES.includes(name) && this.workflowTools?.isStep(sessionId) === true) {
+      return true
+    }
+    const { origin } = this.sessionRoleOf(sessionId)
+    if (origin === 'bot_main' || origin === 'bot_work') {
+      if (isBotToolName(name) || isSessionToolName(name)) return true
+    }
+    return false
+  }
+
+  /** 判断指定内置工具对某会话是否被主机全局裁剪配置禁用（协议基础工具与受保护会话工具永不禁用）。 */
+  private isToolDisabledForSession(name: string, sessionId: string | null): boolean {
+    if (INFRA_TOOLS.has(name)) return false
+    if (this.deps.plugins?.has(name)) return false
+    if (this.isRuntimeProtected(name, sessionId)) return false
+    const filter = this.deps.builtinFilter?.()
+    if (!filter) return false
+    const group = TOOL_GROUPS.get(name)
+    return isBuiltinToolDisabled(filter, group, name)
+  }
+
+  /** 计算当前实际关闭的内置能力组集合（含显式整组关闭以及组内工具已被单工具项全关的分组）。 */
+  private effectiveDisabledGroups(): KettuBuiltinGroup[] {
+    const filter = this.deps.builtinFilter?.()
+    const explicit = new Set<KettuBuiltinGroup>(filter?.disabledGroups ?? [])
+    if (filter?.disabledTools?.length) {
+      const disabledTools = new Set(filter.disabledTools)
+      const byGroup = new Map<KettuBuiltinGroup, string[]>()
+      for (const tool of this.availableTools(undefined, undefined, false)) {
+        if (INFRA_TOOLS.has(tool.name) || this.deps.plugins?.has(tool.name)) continue
+        const group = TOOL_GROUPS.get(tool.name)
+        if (!group || group === 'plugins') continue
+        const list = byGroup.get(group) ?? []
+        list.push(tool.name)
+        byGroup.set(group, list)
+      }
+      for (const [group, names] of byGroup) {
+        if (names.length > 0 && names.every((name) => disabledTools.has(name))) {
+          explicit.add(group)
+        }
+      }
+    }
+    return KETTU_BUILTIN_GROUPS.filter((group) => explicit.has(group))
+  }
+
   /** The features that are on, which decide what agents are told and which skills they get. */
   get guideFlags(): GuideFlags {
+    const disabledGroups = this.effectiveDisabledGroups()
+    const disabledSkills = this.deps.disabledBuiltinSkills?.()
+    const browserNavigateOff = this.isToolDisabledForSession('browser_navigate', null)
     return {
       computer: this.deps.computer !== undefined,
       market: this.marketOn,
@@ -747,7 +1149,16 @@ export class ArtifactService {
       memory: this.memoryOn,
       passwords: this.deps.terminals?.passwords?.() === true,
       ssh: (this.deps.ssh?.listed().length ?? 0) > 0,
+      devices: this.devicesOn,
+      ...(disabledGroups.length > 0 ? { disabledGroups } : {}),
+      ...(disabledSkills && disabledSkills.length > 0 ? { disabledSkills } : {}),
+      ...(browserNavigateOff ? { browserNavigateOff: true } : {}),
     }
+  }
+
+  /** 主机上找到了设备工具，或还不知道；否则不列 device_* 工具和设备的说明。 */
+  private get devicesOn(): boolean {
+    return this.deps.devices?.found?.() !== false
   }
 
   /**
@@ -760,19 +1171,11 @@ export class ArtifactService {
     suggests: ServiceSuggestMode = false,
     plan = true,
   ): string {
-    const text = guidePrompt(this.guideFlags, skills, listing)
-    // Another ACP agent reads the plan's rules in set_plan's description, which this one may drop.
-    const withPlan = listing === 'core' && plan ? `${text}\n\n${PLAN_PROMPT}` : text
-    const mode = normalizeSuggestMode(suggests)
-    if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
-    if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
-    return withPlan
-  }
-
-  /** The prompt an agent that reads the servers' prompts puts into its instructions. */
-  private prompt(listing: ToolListing, suggests: ServiceSuggestMode, plan: boolean): string {
-    const base = guidePrompt(this.guideFlags, true, listing)
-    const withPlan = plan ? `${base}\n\n${PLAN_PROMPT}` : base
+    const flags = this.guideFlags
+    const text = guidePrompt(flags, skills, listing)
+    // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
+    const planActive = plan && !this.isToolDisabledForSession(PLAN_TOOL, null)
+    const withPlan = planActive ? `${text}\n\n${PLAN_PROMPT}` : text
     const mode = normalizeSuggestMode(suggests)
     if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
     if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
@@ -791,15 +1194,62 @@ export class ArtifactService {
   }
 
   /**
+   * `tools/list` 的回答：会话开始时记忆为空，则只作用于已有条目的记忆工具不再预先加载，
+   * 仍可按需搜到；其余同 `listedTools`。
+   */
+  private async answeredTools(grant: Grant): Promise<Tool[]> {
+    const tools = this.listedTools(grant)
+    if (!('sessionId' in grant) || !(await grant.memoryEmpty)) return tools
+    return tools.map((tool) => {
+      if (!ENTRY_MEMORY_TOOLS.has(tool.name)) return tool
+      // 这几个工具的 _meta 只用来标记预先加载。
+      const deferred: Tool = { ...tool }
+      delete deferred._meta
+      return deferred
+    })
+  }
+
+  /**
+   * 会话可见的记忆（项目层与全局层）是否为空，判断与记忆索引的精简尾注一致：Bot 会话还看得到
+   * Bot 的记忆，按非空处理；读不到时也按非空处理，保持预先加载。
+   */
+  private async memoryListsNothing(grant: SessionGrant): Promise<boolean> {
+    const memory = this.deps.memory
+    if (!memory || !this.memoryOn) return false
+    try {
+      const caller = { sessionId: grant.sessionId, project: grant.project }
+      const { origin } = this.sessionRoleOf(grant.sessionId)
+      if (origin === 'bot_main' || origin === 'bot_work' || memory.botOf?.(caller)) return false
+      return await memory.service.listsNothing(memory.projectOf(caller))
+    } catch {
+      return false
+    }
+  }
+
+  /**
    * Whether a tiered list holds the tool behind the gateway. A Bot's own sessions work through
    * the Bot tools, so those stay listed there.
    */
-  private heldBack(grant: Grant, name: string): boolean {
+  private heldBack(grant: Grant, name: string, callerSessionId?: string | null): boolean {
     if (!TIERED_TOOLS.has(name)) return false
     if (!isBotToolName(name)) return true
-    const sessionId = 'sessionId' in grant ? grant.sessionId : null
-    const { origin } = this.sessionRoleOf(sessionId)
-    return origin !== 'bot_main' && origin !== 'bot_work'
+    const sessionId =
+      callerSessionId !== undefined
+        ? callerSessionId
+        : 'sessionId' in grant
+          ? grant.sessionId
+          : null
+    if (sessionId !== null) {
+      const { origin } = this.sessionRoleOf(sessionId)
+      return origin !== 'bot_main' && origin !== 'bot_work'
+    }
+    if ('sessions' in grant) {
+      for (const id of grant.sessions) {
+        const { origin } = this.sessionRoleOf(id)
+        if (origin === 'bot_main' || origin === 'bot_work') return false
+      }
+    }
+    return true
   }
 
   /** Resolves the caller session's role and flags for role-scoped MCP tool exposure. */
@@ -821,53 +1271,122 @@ export class ArtifactService {
     }
   }
 
-  /** Every tool the session may use now; a step's session alone gets the step's tools. */
-  private allTools(grant?: Grant): Tool[] {
-    const sessionId = grant && 'sessionId' in grant ? grant.sessionId : null
+  /**
+   * 返回当前主机与会话角色在应用用户禁用配置前的全量可用工具；
+   * `includeGuide` 为 false 时跳过 `guideTool`（避免 `effectiveDisabledGroups` 计算 `guideFlags` 递归）。
+   */
+  private availableTools(
+    grant?: Grant,
+    callerSessionId?: string | null,
+    includeGuide = true,
+  ): Tool[] {
+    const sessionId =
+      callerSessionId !== undefined
+        ? callerSessionId
+        : grant && 'sessionId' in grant
+          ? grant.sessionId
+          : null
+    const folderSessions =
+      callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
     const role = this.sessionRoleOf(sessionId)
-    const allowedSessionNames = new Set(sessionToolsForRole(role).map((tool) => tool.name))
+    // 按名字取该角色的版本：同名工具的声明可能随角色收窄（如非 Bot 会话的 start_session）。
+    const roleSessionTools = new Map(sessionToolsForRole(role).map((tool) => [tool.name, tool]))
     // Without a session, as for the Marketplace's page, every tool some agent gets.
     const skills = grant
-      ? sessionId !== null && this.skillTools?.listed(sessionId)
+      ? sessionId !== null
+        ? Boolean(this.skillTools?.listed(sessionId))
+        : folderSessions !== null &&
+          [...folderSessions].some((id) => this.skillTools?.listed(id) === true)
       : this.skillTools
     const base = this.terminalTools?.listed(this.serviceTools) ?? this.serviceTools
-    const filteredBase = base.filter(
-      (tool) => !isSessionToolName(tool.name) || allowedSessionNames.has(tool.name),
-    )
+    const devicesOn = this.devicesOn
+    const filteredBase = base.flatMap((tool) => {
+      if (!devicesOn && isDeviceToolName(tool.name)) return []
+      if (!isSessionToolName(tool.name)) return [tool]
+      const own = roleSessionTools.get(tool.name)
+      return own ? [own] : []
+    })
     const serviceTools =
       grant && !grant.plan
         ? filteredBase.filter((tool) => !isPlanToolName(tool.name))
         : filteredBase
     const botTools = this.deps.bots ? botToolsForRole(role) : []
+    const workflowTools =
+      folderSessions !== null
+        ? (this.workflowTools?.listedForSessions(folderSessions) ?? [])
+        : (this.workflowTools?.listed(sessionId) ?? [])
+    const guide = includeGuide ? [guideTool(this.guideFlags)] : []
     return [
-      guideTool(this.guideFlags),
+      ...guide,
       ...(skills ? SKILL_TOOLS : []),
       ...serviceTools,
       // Without a session, as for the Marketplace's page, while some agent may get it.
       ...(this.suggestTools && (grant ? grant.suggests : true) ? SUGGEST_TOOLS : []),
       ...(this.memoryOn ? MEMORY_TOOLS : []),
       ...(this.marketOn ? MARKET_TOOLS : []),
-      ...(this.workflowTools?.listed(sessionId) ?? []),
+      ...workflowTools,
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
       ...(this.deps.mcp ? MCP_TOOLS : []),
       ...botTools,
       ...(this.deps.genui ? GENUI_TOOLS : []),
+      ...(this.deps.decision ? DECISION_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
     ]
   }
 
-  /** Each tool's name, the first sentence of its description and its group, for the Marketplace. */
+  /**
+   * Every tool the session may use now; a step's session alone gets the step's tools.
+   * 当已知具体调用方 `callerSessionId`（`tools/call` 阶段）时严格按该会话解析；
+   * 共享目录授权（`FolderGrant`）在 `tools/list` 阶段无调用方会话 ID，则按目录内全部活跃会话汇总工作流工具。
+   */
+  private allTools(grant?: Grant, callerSessionId?: string | null): Tool[] {
+    const sessionId =
+      callerSessionId !== undefined
+        ? callerSessionId
+        : grant && 'sessionId' in grant
+          ? grant.sessionId
+          : null
+    const folderSessions =
+      callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
+    const flags = this.guideFlags
+    const hasGuideTopics = guideTopics(flags).length > 0
+    return this.availableTools(grant, callerSessionId, !grant || hasGuideTopics).filter((tool) => {
+      if (folderSessions !== null) {
+        // 共享目录授权下只要目录内任一活跃会话对该工具受保护（或全局未禁用），就保留在清单中，调用阶段再按具体会话把关。
+        if (!this.isToolDisabledForSession(tool.name, null)) return true
+        for (const id of folderSessions) {
+          if (!this.isToolDisabledForSession(tool.name, id)) return true
+        }
+        return false
+      }
+      return !this.isToolDisabledForSession(tool.name, sessionId)
+    })
+  }
+
+  /** 返回主机全量可用内置工具摘要（含字节数、开关状态与加载层级标注），供市场详情页管理。 */
   toolSummaries(): McpToolSummary[] {
-    return this.listedTools().map((tool) => ({
-      name: tool.name,
-      description: firstSentence(tool.description ?? ''),
-      group: this.deps.plugins?.has(tool.name)
-        ? 'plugins'
-        : (TOOL_GROUPS.get(tool.name) ?? 'sessions'),
-      asks: ASKING_TOOLS.has(tool.name),
-    }))
+    return this.availableTools().map((tool) => {
+      const locked = INFRA_TOOLS.has(tool.name)
+      const isPlugin = this.deps.plugins?.has(tool.name) === true
+      const group: McpToolGroup = isPlugin ? 'plugins' : (TOOL_GROUPS.get(tool.name) ?? 'sessions')
+      const off = !locked && !isPlugin && this.isToolDisabledForSession(tool.name, null)
+      const readOnly = tool.annotations?.readOnlyHint === true
+      return {
+        name: tool.name,
+        description: firstSentence(tool.description ?? ''),
+        group,
+        asks: ASKING_TOOLS.has(tool.name),
+        bytes: Buffer.byteLength(JSON.stringify(tool), 'utf8'),
+        off,
+        ...(tool._meta?.['anthropic/alwaysLoad'] === true ? { alwaysLoad: true } : {}),
+        ...(CORE_TOOLS.has(tool.name) ? { core: true } : {}),
+        ...(TIERED_TOOLS.has(tool.name) ? { tiered: true } : {}),
+        ...(readOnly ? { readOnly: true } : {}),
+        ...(locked ? { locked: true } : {}),
+      }
+    })
   }
 
   /**
@@ -907,7 +1426,26 @@ export class ArtifactService {
     grant.skills = skills
     grant.suggests = mode === 'tool'
     grant.plan = plan
-    return entry(url, grant.token, this.prompt(listing, mode, plan), plan, mode, grant.tiered)
+    if ('sessionId' in grant) grant.memoryEmpty ??= this.memoryListsNothing(grant)
+    const revision = 'sessions' in grant ? grant.toolsRevision : 0
+    const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const effectivePlan = plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
+    const hasTieredHeld =
+      grant.tiered &&
+      this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
+    return entry(
+      url,
+      grant.token,
+      this.guidePrompt(true, listing, mode, effectivePlan),
+      effectivePlan,
+      mode,
+      hasTieredHeld,
+      revision,
+      (name) =>
+        grantSessionId !== null
+          ? this.isToolDisabledForSession(name, grantSessionId)
+          : !STEP_TOOL_NAMES.includes(name) && this.isToolDisabledForSession(name, null),
+    )
   }
 
   /**
@@ -953,7 +1491,11 @@ export class ArtifactService {
   private sessionGrant(sessionId: string, project: string, own: boolean): SessionGrant {
     const held = this.sessions.get(sessionId)
     let grant = held === undefined ? undefined : this.grants.get(held)
-    if (!grant || !('sessionId' in grant) || grant.project !== project) {
+    if (
+      !grant ||
+      !('sessionId' in grant) ||
+      this.folderKey(grant.project) !== this.folderKey(project)
+    ) {
       this.revoke(sessionId)
       grant = {
         token: newToken(),
@@ -1007,14 +1549,19 @@ export class ArtifactService {
       const exited = (): void => this.exited(process)
       void process.closed.then(exited, exited)
     }
-    let key = byFolder.get(folder)
+    const dirKey = this.folderKey(folder)
+    let key = byFolder.get(dirKey)
     let grant = key === undefined ? undefined : this.grants.get(key)
-    if (key === undefined || !grant || 'sessionId' in grant) {
+    const created = key === undefined || !grant || 'sessionId' in grant
+    if (created) {
       grant = {
         token: newToken(),
         project: folder,
+        folderKey: dirKey,
         process,
         sessions: new Set(),
+        workflowExposure: 'ordinary',
+        toolsRevision: 0,
         own,
         gateway: false,
         tiered: false,
@@ -1025,15 +1572,23 @@ export class ArtifactService {
         gated: new Set(),
       }
       key = this.add(grant)
-      byFolder.set(folder, key)
+      byFolder.set(dirKey, key)
     }
+    const folderGrant = grant as FolderGrant
+    const prevExposure = folderGrant.workflowExposure
     if (this.sessions.get(sessionId) !== key) {
       this.leave(sessionId)
-      grant.sessions.add(sessionId)
-      this.sessions.set(sessionId, key)
+      folderGrant.sessions.add(sessionId)
+      this.sessions.set(sessionId, key!)
     }
-    if (own) grant.own = true
-    return grant
+    if (own) folderGrant.own = true
+    const nextExposure = this.workflowExposureOf(folderGrant)
+    folderGrant.workflowExposure = nextExposure
+    if (!created && nextExposure !== prevExposure) {
+      folderGrant.toolsRevision++
+      void this.notifyGrantToolsChanged(key!)
+    }
+    return folderGrant
   }
 
   /** The session left memory: it closed, was released or was deleted. */
@@ -1064,12 +1619,20 @@ export class ArtifactService {
       return
     }
     grant.sessions.delete(sessionId)
-    if (grant.sessions.size > 0) return
+    if (grant.sessions.size > 0) {
+      const nextExposure = this.workflowExposureOf(grant)
+      if (nextExposure !== grant.workflowExposure) {
+        grant.workflowExposure = nextExposure
+        grant.toolsRevision++
+        void this.notifyGrantToolsChanged(key)
+      }
+      return
+    }
     this.grants.delete(key)
     this.closeGrantSessions(key)
     this.deps.router?.forget(key)
     const byFolder = this.folders.get(grant.process)
-    if (byFolder?.get(grant.project) === key) byFolder.delete(grant.project)
+    if (byFolder?.get(grant.folderKey) === key) byFolder.delete(grant.folderKey)
   }
 
   /** The process exited: its folder tokens end, and its sessions get new ones as they attach. */
@@ -1089,13 +1652,26 @@ export class ArtifactService {
     }
   }
 
+  /** 关闭单个有状态 MCP 会话：先取消并兜底结束尚未回包的在途 POST，避免 SDK 关闭后客户端静默挂起。 */
+  private async closeMcpSession(session: McpHttpSession): Promise<void> {
+    for (const [res, controller] of [...session.inFlight]) {
+      session.inFlight.delete(res)
+      if (!controller.signal.aborted) controller.abort(new Error('MCP session closed'))
+      if (!res.headersSent && !res.writableEnded) {
+        refuse(res, 404, 'Session closed')
+      } else if (!res.writableEnded) {
+        res.end()
+      }
+    }
+    await Promise.allSettled([session.transport.close(), session.server.close()])
+  }
+
   /** Closes and removes every stateful MCP session bound to `grantKey`. */
   private closeGrantSessions(grantKey: string): void {
     for (const [id, session] of [...this.mcpSessions]) {
       if (session.grantKey !== grantKey) continue
       this.mcpSessions.delete(id)
-      void session.transport.close()
-      void session.server.close()
+      void this.closeMcpSession(session)
     }
   }
 
@@ -1173,8 +1749,7 @@ export class ArtifactService {
     if (req.headers.origin !== undefined) return deny(403, 'Requests from web pages are refused')
     if (req.headers.host !== `127.0.0.1:${this.port}`) return deny(403, 'Unknown host')
     const path = (req.url ?? '').split('?')[0]!
-    const router = this.deps.router
-    if (!router || !path.startsWith(BRIDGE_PREFIX)) return deny(404, 'Not found')
+    if (!path.startsWith(BRIDGE_PREFIX)) return deny(404, 'Not found')
     if (req.headers.upgrade?.toLowerCase() !== BRIDGE_UPGRADE) return deny(404, 'Not found')
     let name: string
     try {
@@ -1183,11 +1758,6 @@ export class ArtifactService {
       return deny(404, 'Not found')
     }
     if (this.isTerminalKey(req.headers.authorization)) {
-      // A copy of an entry Kettu wrote, started inside one of Kettu's own sessions, which already
-      // has the server through its own token.
-      if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
-        return router.upgradeEmpty(socket, head, name)
-      }
       const header = (value: string | string[] | undefined): string | null => {
         if (typeof value !== 'string') return null
         try {
@@ -1196,6 +1766,33 @@ export class ArtifactService {
           return null
         }
       }
+      // 保留名 `kettu`：直连对外开放的 Kettu 内置 MCP，不再经第三方 MCP router 转发。
+      if (name === EXTERNAL_MCP_SERVER_NAME) {
+        if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
+          if (this.deps.router) return this.deps.router.upgradeEmpty(socket, head, name)
+          return deny(403, 'Kettu is already provided inside Kettu sessions')
+        }
+        if (!this.externalConfig.enabled) {
+          return deny(
+            403,
+            'External Kettu MCP is disabled. Enable it in Kettu (Marketplace -> Installed -> Kettu) or run `kettu mcp on`.',
+          )
+        }
+        void this.upgradeExternalBridge(
+          socket,
+          head,
+          header(req.headers[BRIDGE_AGENT_HEADER]),
+          header(req.headers[BRIDGE_CWD_HEADER]),
+        )
+        return
+      }
+      const router = this.deps.router
+      if (!router) return deny(404, 'Not found')
+      // A copy of an entry Kettu wrote, started inside one of Kettu's own sessions, which already
+      // has the server through its own token.
+      if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
+        return router.upgradeEmpty(socket, head, name)
+      }
       const caller = this.deps.terminal!.caller(
         header(req.headers[BRIDGE_AGENT_HEADER]),
         header(req.headers[BRIDGE_CWD_HEADER]) ?? '',
@@ -1203,9 +1800,366 @@ export class ArtifactService {
       if (!caller) return router.upgradeEmpty(socket, head, name)
       return router.upgrade(socket, head, caller, name)
     }
+    const router = this.deps.router
+    if (!router) return deny(404, 'Not found')
     const caller = this.routerCaller(req.headers.authorization)
     if (!caller) return deny(401, 'Kettu does not know this token; reconnect the server')
     router.upgrade(socket, head, caller, name)
+  }
+
+  /** 将 `/bridge/kettu` 升级为基于 `LineTransport` 的外部内置 MCP 连接，断连自动回收资源。 */
+  private async upgradeExternalBridge(
+    socket: Duplex,
+    head: Buffer,
+    agent: string | null,
+    cwd: string | null,
+  ): Promise<void> {
+    try {
+      this.sdk ??= loadSdk().catch((error: unknown) => {
+        this.sdk = null
+        throw error
+      })
+      const sdk = await this.sdk
+      if (socket.destroyed || !this.externalConfig.enabled) {
+        socket.destroy()
+        return
+      }
+      const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
+      const context = this.resolveExternalContext(cwd)
+      this.externalContexts.set(connId, context)
+      const label = agent && agent.trim() !== '' ? agent.trim() : 'External MCP'
+      const caller: Caller = {
+        sessionId: connId,
+        project: context.project,
+        ...(context.folder && context.folder !== context.project ? { folder: context.folder } : {}),
+        external: {
+          starterId: EXTERNAL_MCP_STARTER,
+          label,
+          transport: 'bridge',
+        },
+      }
+      const transport = new LineTransport(socket)
+      const server = this.externalMcpServer(sdk, caller)
+      const connection: ExternalBridgeConnection = { connId, server, transport }
+      this.externalBridges.set(connId, connection)
+      let cleaned = false
+      const cleanup = (): void => {
+        if (cleaned) return
+        cleaned = true
+        this.externalBridges.delete(connId)
+        void server.close().catch(() => {})
+        this.cleanupExternalConnection(connId)
+      }
+      transport.onclose = cleanup
+      transport.onerror = (error) => {
+        this.deps.log('warn', `External MCP bridge stream error: ${error.message}`)
+      }
+      await server.connect(transport)
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`,
+      )
+      transport.push(head)
+    } catch (error) {
+      this.deps.log('error', `External MCP bridge failed: ${(error as Error).message}`)
+      if (!socket.destroyed) socket.destroy()
+    }
+  }
+
+  /** 处理独立本地 HTTP 端点上的 Streamable HTTP MCP 请求（强制校验回环 Host、禁 Origin 与 Bearer 令牌）。 */
+  private async handleExternalHttp(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    if (req.headers.origin !== undefined) {
+      return refuse(res, 403, 'Requests from web pages are refused')
+    }
+    const host = req.headers.host
+    if (
+      this.externalPort === null ||
+      (host !== `127.0.0.1:${this.externalPort}` && host !== `localhost:${this.externalPort}`)
+    ) {
+      return refuse(res, 403, 'Unknown host')
+    }
+    const path = (req.url ?? '').split('?')[0]!
+    if (path !== SERVICE_PATH) return refuse(res, 404, 'Not found')
+    if (!this.externalConfig.enabled || !this.externalConfig.httpEnabled) {
+      return refuse(res, 403, 'External Kettu MCP HTTP endpoint is disabled')
+    }
+    if (!this.isExternalToken(req.headers.authorization)) {
+      return refuse(res, 401, 'A valid external MCP bearer token is required', {
+        'WWW-Authenticate': 'Bearer',
+      })
+    }
+    const sessionId = req.headers['mcp-session-id']
+    if (typeof sessionId === 'string') {
+      const held = this.externalHttpSessions.get(sessionId)
+      if (!held) return refuse(res, 404, 'Session not found')
+      held.at = Date.now()
+      if (req.method !== 'POST') {
+        await held.transport.handleRequest(req, res)
+        return
+      }
+      const httpAbort = new AbortController()
+      const onClose = () => {
+        if (!res.writableEnded && !httpAbort.signal.aborted) {
+          httpAbort.abort(new Error('HTTP client disconnected'))
+        }
+      }
+      held.inFlight.set(res, httpAbort)
+      res.once('close', onClose)
+      try {
+        await this.requestAbortStorage.run(httpAbort.signal, () =>
+          held.transport.handleRequest(req, res),
+        )
+      } finally {
+        res.off('close', onClose)
+        held.inFlight.delete(res)
+      }
+      return
+    }
+    if (req.method !== 'POST') {
+      return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
+    }
+    this.sdk ??= loadSdk().catch((error: unknown) => {
+      this.sdk = null
+      throw error
+    })
+    const sdk = await this.sdk
+    let parsed: unknown = undefined
+    if (isJsonContentType(req.headers['content-type'])) {
+      try {
+        parsed = await readJsonBody(req)
+      } catch (error) {
+        if (error instanceof RangeError) return refuse(res, 413, error.message)
+        return refuse(res, 400, 'Parse error: Invalid JSON')
+      }
+    }
+    const rawHeader = (name: string): string | null => {
+      const value = req.headers[name]
+      if (typeof value !== 'string' || value.trim() === '') return null
+      try {
+        return decodeURIComponent(value.trim())
+      } catch {
+        return value.trim()
+      }
+    }
+    const rawProject = rawHeader(EXTERNAL_MCP_PROJECT_HEADER) ?? rawHeader(BRIDGE_CWD_HEADER)
+    const clientLabel = rawHeader(EXTERNAL_MCP_CLIENT_HEADER) ?? 'External MCP'
+    const messages = Array.isArray(parsed) ? parsed : parsed === undefined ? [] : [parsed]
+    const opens = messages.some((item) => isRecord(item) && item.method === 'initialize')
+    if (opens) {
+      await this.openExternalHttpSession(sdk, req, res, rawProject, clientLabel, parsed)
+      return
+    }
+    // 无状态单次 POST 回退（不持久化连接上下文，完成后自动清理）。
+    const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
+    const context = this.resolveExternalContext(rawProject)
+    this.externalContexts.set(connId, context)
+    const caller: Caller = {
+      sessionId: connId,
+      project: context.project,
+      ...(context.folder && context.folder !== context.project ? { folder: context.folder } : {}),
+      external: {
+        starterId: EXTERNAL_MCP_STARTER,
+        label: clientLabel,
+        transport: 'http',
+      },
+    }
+    const server = this.externalMcpServer(sdk, caller)
+    const transport = new sdk.StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+      maxRequestBodySize: BODY_BYTES,
+    })
+    const httpAbort = new AbortController()
+    let finished = false
+    const finishStateless = () => {
+      if (finished) return
+      finished = true
+      this.externalContexts.delete(connId)
+      this.tools.forget(connId)
+      this.dataTools?.forget(connId)
+      this.deviceTools?.forget(connId)
+      void transport.close().catch(() => {})
+      void server.close().catch(() => {})
+    }
+    res.once('close', () => {
+      if (!res.writableEnded && !httpAbort.signal.aborted) {
+        httpAbort.abort(new Error('HTTP client disconnected'))
+      }
+      finishStateless()
+    })
+    await server.connect(transport)
+    try {
+      await this.requestAbortStorage.run(httpAbort.signal, () =>
+        transport.handleRequest(req, res, parsed),
+      )
+    } finally {
+      finishStateless()
+    }
+  }
+
+  private async openExternalHttpSession(
+    sdk: Sdk,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    rawProject: string | null,
+    clientLabel: string,
+    parsed: unknown,
+  ): Promise<void> {
+    const existing = [...this.externalHttpSessions.entries()].sort(
+      ([, a], [, b]) => a.inFlight.size - b.inFlight.size || a.at - b.at,
+    )
+    for (const [id, held] of existing.slice(
+      0,
+      Math.max(0, existing.length - EXTERNAL_HTTP_SESSIONS_LIMIT + 1),
+    )) {
+      this.externalHttpSessions.delete(id)
+      await this.closeExternalHttpSession(held)
+    }
+    const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
+    const context = this.resolveExternalContext(rawProject)
+    this.externalContexts.set(connId, context)
+    const caller: Caller = {
+      sessionId: connId,
+      project: context.project,
+      ...(context.folder && context.folder !== context.project ? { folder: context.folder } : {}),
+      external: {
+        starterId: EXTERNAL_MCP_STARTER,
+        label: clientLabel,
+        transport: 'http',
+      },
+    }
+    let opened: string | null = null
+    let cleaned = false
+    const cleanup = (): void => {
+      if (cleaned) return
+      cleaned = true
+      if (opened !== null) this.externalHttpSessions.delete(opened)
+      void server.close().catch(() => {})
+      this.cleanupExternalConnection(connId)
+    }
+    const server = this.externalMcpServer(sdk, caller)
+    const transport = new sdk.StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      enableJsonResponse: true,
+      maxRequestBodySize: BODY_BYTES,
+      onsessioninitialized: (id) => {
+        opened = id
+        this.externalHttpSessions.set(id, {
+          connId,
+          caller,
+          server,
+          transport,
+          at: Date.now(),
+          inFlight: new Map(),
+        })
+      },
+      onsessionclosed: () => {
+        cleanup()
+      },
+    })
+    transport.onclose = cleanup
+    await server.connect(transport)
+    await transport.handleRequest(req, res, parsed)
+    if (opened === null) {
+      await transport.close().catch(() => {})
+      cleanup()
+    }
+  }
+
+  private async closeExternalHttpSession(session: ExternalHttpSession): Promise<void> {
+    for (const [res, controller] of [...session.inFlight]) {
+      session.inFlight.delete(res)
+      if (!controller.signal.aborted) controller.abort(new Error('External MCP session closed'))
+      if (!res.headersSent && !res.writableEnded) {
+        refuse(res, 404, 'Session closed')
+      } else if (!res.writableEnded) {
+        res.end()
+      }
+    }
+    await Promise.allSettled([session.transport.close(), session.server.close()])
+    this.cleanupExternalConnection(session.connId)
+  }
+
+  private async closeExternalHttpSessions(): Promise<void> {
+    const sessions = [...this.externalHttpSessions.values()]
+    this.externalHttpSessions.clear()
+    await Promise.allSettled(sessions.map((session) => this.closeExternalHttpSession(session)))
+  }
+
+  private async closeAllExternalConnections(): Promise<void> {
+    await this.closeExternalHttpSessions()
+    const bridges = [...this.externalBridges.values()]
+    this.externalBridges.clear()
+    await Promise.allSettled(
+      bridges.map(async (conn) => {
+        await Promise.allSettled([conn.transport.close(), conn.server.close()])
+        this.cleanupExternalConnection(conn.connId)
+      }),
+    )
+  }
+
+  private cleanupExternalConnection(connId: string): void {
+    const existed = this.externalContexts.delete(connId)
+    this.tools.forget(connId)
+    this.dataTools?.forget(connId)
+    this.deviceTools?.forget(connId)
+    if (existed) {
+      void Promise.resolve(this.deps.external?.onDisconnect?.(connId)).catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Failed to release resources for external MCP connection ${connId}: ${(error as Error).message}`,
+        )
+      })
+    }
+  }
+
+  private resolveExternalContext(rawDir: string | null): { project: string; folder: string } {
+    if (this.deps.external) return this.deps.external.resolveContext(rawDir)
+    const dir = rawDir?.trim() ?? ''
+    return { project: dir, folder: dir }
+  }
+
+  /** 常量时间比对外部 HTTP 端点的 Bearer Token。 */
+  private isExternalToken(header: string | undefined): boolean {
+    const token = this.externalToken
+    const match = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(header ?? '')
+    if (!token || !match) return false
+    const given = createHash('sha256').update(match[1]!).digest()
+    return timingSafeEqual(given, createHash('sha256').update(token).digest())
+  }
+
+  /** 构造对外开放的 MCP Server 实例，严格按外部工具白名单校验每次调用。 */
+  private externalMcpServer(sdk: Sdk, caller: Caller): Server {
+    const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
+    const server = new sdk.Server(
+      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
+      {
+        capabilities: { tools: { listChanged: true } },
+        instructions: externalInstructions(this.guideFlags),
+      },
+    )
+    server.setRequestHandler(ListToolsRequestSchema, () => ({
+      tools: this.externalTools(),
+    }))
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+      if (!this.externalConfig.enabled) {
+        throw new McpError(ErrorCode.InvalidRequest, 'External Kettu MCP has been turned off.')
+      }
+      const flags = this.guideFlags
+      const { name, arguments: input } = request.params
+      const allowed = new Set(this.externalTools().map((tool) => tool.name))
+      if (!allowed.has(name)) {
+        throw new McpError(
+          ErrorCode.MethodNotFound,
+          `Tool "${name}" is not available over external Kettu MCP.`,
+        )
+      }
+      const signal = this.combineRequestSignal(extra.signal)
+      return withTextFallback(await this.callTool(sdk, null, caller, name, input, flags, signal))
+    })
+    return server
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -1239,7 +2193,26 @@ export class ArtifactService {
         return refuse(res, 404, 'Session not found')
       }
       held.at = Date.now()
-      await held.transport.handleRequest(req, res)
+      if (req.method !== 'POST') {
+        await held.transport.handleRequest(req, res)
+        return
+      }
+      const httpAbort = new AbortController()
+      const onClose = () => {
+        if (!res.writableEnded && !httpAbort.signal.aborted) {
+          httpAbort.abort(new Error('HTTP client disconnected'))
+        }
+      }
+      held.inFlight.set(res, httpAbort)
+      res.once('close', onClose)
+      try {
+        await this.requestAbortStorage.run(httpAbort.signal, () =>
+          held.transport.handleRequest(req, res),
+        )
+      } finally {
+        res.off('close', onClose)
+        held.inFlight.delete(res)
+      }
       return
     }
     if (req.method !== 'POST') {
@@ -1272,12 +2245,18 @@ export class ArtifactService {
       enableJsonResponse: true,
       maxRequestBodySize: BODY_BYTES,
     })
-    res.on('close', () => {
+    const httpAbort = new AbortController()
+    res.once('close', () => {
+      if (!res.writableEnded && !httpAbort.signal.aborted) {
+        httpAbort.abort(new Error('HTTP client disconnected'))
+      }
       void transport.close()
       void server.close()
     })
     await server.connect(transport)
-    await transport.handleRequest(req, res, parsed)
+    await this.requestAbortStorage.run(httpAbort.signal, () =>
+      transport.handleRequest(req, res, parsed),
+    )
   }
 
   private async openMcpSession(
@@ -1290,11 +2269,11 @@ export class ArtifactService {
   ): Promise<void> {
     const mine = [...this.mcpSessions.entries()]
       .filter(([, held]) => held.grantKey === grantKey)
-      .sort(([, a], [, b]) => a.at - b.at)
+      // 优先淘汰没有在途 POST 请求的最旧会话，尽量不打断正在执行的工具调用。
+      .sort(([, a], [, b]) => a.inFlight.size - b.inFlight.size || a.at - b.at)
     for (const [id, held] of mine.slice(0, Math.max(0, mine.length - SESSIONS_PER_GRANT + 1))) {
       this.mcpSessions.delete(id)
-      void held.transport.close()
-      void held.server.close()
+      void this.closeMcpSession(held)
     }
     let opened: string | null = null
     const server = this.mcpServer(sdk, grant)
@@ -1304,7 +2283,13 @@ export class ArtifactService {
       maxRequestBodySize: BODY_BYTES,
       onsessioninitialized: (id) => {
         opened = id
-        this.mcpSessions.set(id, { grantKey, server, transport, at: Date.now() })
+        this.mcpSessions.set(id, {
+          grantKey,
+          server,
+          transport,
+          at: Date.now(),
+          inFlight: new Map(),
+        })
       },
       onsessionclosed: (id) => {
         this.mcpSessions.delete(id)
@@ -1344,10 +2329,19 @@ export class ArtifactService {
     }
   }
 
+  /** 合并 MCP 协议取消信号与当前 HTTP 连接断连信号。 */
+  private combineRequestSignal(sdkSignal?: AbortSignal): AbortSignal | undefined {
+    const httpSignal = this.requestAbortStorage.getStore()
+    if (sdkSignal && httpSignal) return AbortSignal.any([sdkSignal, httpSignal])
+    return sdkSignal ?? httpSignal
+  }
+
   /** A server for a session or a stateless fallback request under `grant`. */
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
-    const instructions = serviceInstructions(this.guideFlags, grant.plan, {
+    const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const effectivePlan = grant.plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
+    const instructions = serviceInstructions(this.guideFlags, effectivePlan, {
       skills: grant.skills,
       tiered: grant.tiered,
     })
@@ -1355,10 +2349,10 @@ export class ArtifactService {
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
       { capabilities: { tools: { listChanged: true } }, instructions },
     )
-    server.setRequestHandler(ListToolsRequestSchema, () => ({
-      tools: this.listedTools(grant),
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: await this.answeredTools(grant),
     }))
-    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const flags = this.guideFlags
       const { name, arguments: input, _meta: meta } = request.params
       const caller = this.callerOf(grant, meta)
@@ -1368,17 +2362,18 @@ export class ArtifactService {
           'The call names no session of this agent in this folder',
         )
       }
+      const signal = this.combineRequestSignal(extra.signal)
       if (name === GATEWAY_TOOL && (grant.gateway || grant.tiered)) {
-        return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags))
+        return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags, signal))
       }
       if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
         const query = (input as { query?: unknown } | undefined)?.query
         return findTools(query, [
-          ...this.allTools(grant).map((tool) => ({ server: null, tool })),
+          ...this.allTools(grant, caller.sessionId).map((tool) => ({ server: null, tool })),
           ...(await this.gatedTools(grant)),
         ])
       }
-      return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags))
+      return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags, signal))
     })
     return server
   }
@@ -1393,15 +2388,25 @@ export class ArtifactService {
     caller: Caller,
     input: unknown,
     flags: GuideFlags,
+    signal?: AbortSignal,
   ): Promise<CallToolResult> {
     const call = gatewayInput(input)
     if ('error' in call) {
       return { content: [{ type: 'text', text: call.error }], isError: true }
     }
     if (call.server !== undefined) return this.callGated(grant, call)
-    const all = this.allTools(grant)
-    // A tiered list's gateway runs only what it holds back: the rest keep the agent's own ask.
-    const tools = grant.tiered ? all.filter((listed) => this.heldBack(grant, listed.name)) : all
+    const all = this.allTools(grant, caller.sessionId)
+    // 分层列表的网关仅运行其收起的工具（其余工具保留智能体自带权限弹窗），
+    // 同时对活跃工作流步骤会话放行已属自动允许的 `report_step` / `pick_step_agents`，
+    // 防止客户端工具列表缓存未刷新时步骤无法上报。
+    const isStepCaller = this.workflowTools?.isStep(caller.sessionId) === true
+    const tools = grant.tiered
+      ? all.filter(
+          (listed) =>
+            this.heldBack(grant, listed.name, caller.sessionId) ||
+            (isStepCaller && STEP_TOOL_NAMES.includes(listed.name)),
+        )
+      : all
     const tool = tools.find((listed) => listed.name === call.tool)
     if (!tool) {
       return grant.tiered && all.some((listed) => listed.name === call.tool)
@@ -1416,7 +2421,7 @@ export class ArtifactService {
     if (call.arguments === undefined) return described(tool)
     try {
       const result = withTextFallback(
-        await this.callTool(sdk, grant, caller, tool.name, call.arguments, flags),
+        await this.callTool(sdk, grant, caller, tool.name, call.arguments, flags, signal),
       )
       if (!result.isError) return result
       // A plugin's tool that took its arguments and then failed has nothing in them to correct.
@@ -1500,17 +2505,27 @@ export class ArtifactService {
   }
 
   /** A guide topic; for an agent behind the gateway, with the topic's tools it calls by it. */
-  private guideCall(grant: Grant, input: unknown, flags: GuideFlags): CallToolResult {
+  private guideCall(
+    grant: Grant | null,
+    callerSessionId: string,
+    input: unknown,
+    flags: GuideFlags,
+  ): CallToolResult {
     const result = callGuide(input, flags)
     const topic = result.structuredContent?.topic as GuideTopic | undefined
     const group = topic === undefined ? undefined : TOPIC_GROUPS[topic]
-    if (!(grant.gateway || grant.tiered) || result.isError || group === undefined) return result
+    if (!grant || !(grant.gateway || grant.tiered) || result.isError || group === undefined) {
+      return result
+    }
+    const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
     const extra = topicTools(
-      this.allTools(grant).filter(
+      this.allTools(grant, callerSessionId).filter(
         (tool) =>
           tool.name !== GUIDE_TOOL &&
           TOOL_GROUPS.get(tool.name) === group &&
-          (grant.gateway || this.heldBack(grant, tool.name)),
+          (grant.gateway ||
+            this.heldBack(grant, tool.name, callerSessionId) ||
+            (isStepCaller && STEP_TOOL_NAMES.includes(tool.name))),
       ),
     )
     if (!extra) return result
@@ -1521,14 +2536,30 @@ export class ArtifactService {
   /** Runs one of Kettu's tools for the caller. */
   private async callTool(
     sdk: Sdk,
-    grant: Grant,
+    grant: Grant | null,
     caller: Caller,
     name: string,
     input: unknown,
     flags: GuideFlags,
+    signal?: AbortSignal,
   ): Promise<CallToolResult> {
     const { ErrorCode, McpError } = sdk
-    if (name === GUIDE_TOOL) return this.guideCall(grant, input, flags)
+    if (name === GUIDE_TOOL) return this.guideCall(grant, caller.sessionId, input, flags)
+    if (this.isToolDisabledForSession(name, caller.sessionId)) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Tool "${name}" is disabled in Kettu built-in MCP settings.`,
+          },
+        ],
+        structuredContent: {
+          code: 'disabled',
+          message: `Tool "${name}" is disabled in Kettu built-in MCP settings.`,
+        },
+        isError: true,
+      }
+    }
     if (this.skillTools && isSkillToolName(name)) return this.skillTools.call(caller, name, input)
     if (isSessionToolName(name)) {
       try {
@@ -1539,9 +2570,44 @@ export class ArtifactService {
       }
     }
     if (this.workflowTools && isWorkflowToolName(name)) {
+      const isReport = name === WORKFLOW_REPORT_TOOL
+      const timeoutMs = isReport
+        ? (this.deps.reportStepTimeoutMs ?? DEFAULT_REPORT_TIMEOUT_MS)
+        : undefined
+      const startedAt = isReport ? Date.now() : 0
+      if (isReport) {
+        this.deps.log(
+          'info',
+          `workflow.report_step mcp_received session=${caller.sessionId} timeoutMs=${timeoutMs}`,
+        )
+      }
       try {
-        return await this.workflowTools.call(caller, name, input)
+        const res = await this.workflowTools.call(
+          caller,
+          name,
+          input,
+          isReport ? { signal, timeoutMs } : { signal },
+        )
+        if (isReport) {
+          const code =
+            typeof res.structuredContent?.code === 'string' ? res.structuredContent.code : 'none'
+          const accepted =
+            typeof res.structuredContent?.accepted === 'boolean'
+              ? res.structuredContent.accepted
+              : null
+          this.deps.log(
+            'info',
+            `workflow.report_step mcp_responded session=${caller.sessionId} isError=${Boolean(res.isError)} accepted=${accepted} code=${code} totalMs=${Date.now() - startedAt}`,
+          )
+        }
+        return res
       } catch (error) {
+        if (isReport) {
+          this.deps.log(
+            'warn',
+            `workflow.report_step mcp_failed session=${caller.sessionId} aborted=${Boolean(signal?.aborted)} totalMs=${Date.now() - startedAt}`,
+          )
+        }
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
       }
@@ -1658,6 +2724,15 @@ export class ArtifactService {
     if (genui && isGenUiToolName(name)) {
       try {
         return await genui.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const decision = this.deps.decision
+    if (decision && isDecisionToolName(name)) {
+      try {
+        return await decision.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

@@ -59,6 +59,12 @@ import { useRemoteStore, type RemoteStore } from './remote'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshLeases, receiveSshVault } from './ssh-vault'
+import {
+  receiveGatewayKeysChanged,
+  receiveGatewayRequestEnd,
+  receiveGatewayStatus,
+  receiveProvidersChanged,
+} from './providers'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -71,7 +77,12 @@ export interface ScopeApi {
   remote: KettuApi['remote']
   dialogs: Pick<
     KettuApi['dialogs'],
-    'chooseAgentFolder' | 'chooseMcpbFile' | 'chooseTokenFile' | 'chooseAgentBinary' | 'chooseShell' | 'openProject'
+    | 'chooseAgentFolder'
+    | 'chooseMcpbFile'
+    | 'chooseTokenFile'
+    | 'chooseAgentBinary'
+    | 'chooseShell'
+    | 'openProject'
   >
   /** Shows a file of the host in this computer's file manager, or copies a path it cannot show. */
   showItem(path: string): Promise<void>
@@ -353,6 +364,18 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'ssh.leases':
       receiveSshLeases(hostId, event.leases)
       break
+    case 'providers.changed':
+      receiveProvidersChanged(hostId)
+      break
+    case 'gateway.status':
+      receiveGatewayStatus(hostId, event.status)
+      break
+    case 'gateway.keysChanged':
+      receiveGatewayKeysChanged(hostId)
+      break
+    case 'gateway.requestEnd':
+      receiveGatewayRequestEnd(hostId, event.record)
+      break
   }
 }
 
@@ -449,7 +472,17 @@ function overlayMarketplace(
   let skills = patch.skills ?? shown.skills
   if (patch.mcpEdit) mcp = applyListEdit(mcp, patch.mcpEdit)
   if (patch.skillsEdit) skills = applyListEdit(skills, patch.skillsEdit)
-  return structuredClone({ mcp, skills })
+  const disabledBuiltinSkills =
+    patch.disabledBuiltinSkills !== undefined
+      ? patch.disabledBuiltinSkills.length > 0
+        ? patch.disabledBuiltinSkills
+        : undefined
+      : shown.disabledBuiltinSkills
+  return structuredClone({
+    mcp,
+    skills,
+    ...(disabledBuiltinSkills ? { disabledBuiltinSkills } : {}),
+  })
 }
 
 /** A value with a patch's keys over it, objects key by key; lists and `proxy` replaced whole. */

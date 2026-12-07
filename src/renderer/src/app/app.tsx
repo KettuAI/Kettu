@@ -37,6 +37,7 @@ import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { ReleaseNotesDialog } from '@renderer/features/updates/release-notes-dialog'
 import { UpdateDialog } from '@renderer/features/updates/update-dialog'
 import { useAccountShell } from '@renderer/features/account/account-row'
+import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
@@ -187,6 +188,7 @@ const SIDEBAR_WIDTH = 'sidebar-width'
 
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
+const HOST_SWITCHER = <HostSwitcher />
 const SIDEBAR_LIST = <SidebarList />
 const SIDEBAR_NOTICES = <SidebarNotices />
 const CORNER = <CornerControls />
@@ -245,6 +247,7 @@ function Workbench() {
         list={SIDEBAR_LIST}
         footCards={SIDEBAR_NOTICES}
         sidebarActions={SIDEBAR_HEAD_ACTIONS}
+        switcher={HOST_SWITCHER}
         onSearch={() => showSearch(true)}
         collapsed={collapsed}
         onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}

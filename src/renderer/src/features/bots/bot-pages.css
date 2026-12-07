@@ -203,6 +203,11 @@
 .kbn .kbn-res-head h2 {
   font-size: 15px;
 }
+/* 创建页「资源」各分组标题（工作区 / 项目和电脑 / SSH 服务器）补足 8px 底距，
+   避免受 .kettu-sd .ui-sg-card { margin-top: 0 } 影响而紧贴下方卡片 */
+.kbn .k-groups > .k-group > .ui-sg-head {
+  margin-bottom: 8px;
+}
 
 /* The role's text, on a card with its purpose along the foot */
 .kbn-role {
@@ -692,6 +697,11 @@
 
 /* ---------- Bot Workbench (top bar & empty state) ---------- */
 
+/* 负左边距置于外层包裹器而非按钮自身，避免与 .kbw-ident 的 max-width: 100% 冲突导致宽屏恒定截断 6px */
+.kbw-ident-wrap {
+  min-width: 0;
+  margin-left: -6px;
+}
 .kbw-ident {
   display: inline-flex;
   align-items: center;
@@ -699,7 +709,6 @@
   max-width: 100%;
   min-width: 0;
   height: 30px;
-  margin-left: -6px;
   padding: 0 8px 0 6px;
   border-radius: 8px;
   overflow-x: clip;
@@ -718,6 +727,7 @@
   outline-offset: 1px;
 }
 .kbw-ident__name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   font-size: 14px;
@@ -735,11 +745,15 @@
   color: var(--text-tertiary);
 }
 .kbw-ident__handle {
-  flex: none;
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 16px;
   color: var(--shell-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .kbw-ident__dot {
   flex: none;
@@ -905,6 +919,11 @@
   .kbw-bar-btn {
     width: 28px;
     padding: 0;
+  }
+}
+@container top-bar (max-width: 420px) {
+  .kbw-ident__handle {
+    display: none;
   }
 }
 
@@ -1400,15 +1419,28 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
+  min-width: 0;
   height: 40px;
   padding: 0 12px 0 14px;
+  overflow: clip;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-app);
+}
+.kbw-chats[data-compact-end] {
+  padding: 0 8px 0 10px;
+}
+.kbw-chats__tabs {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
 }
 .kbw-chat {
   position: relative;
   display: inline-flex;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 204px;
   align-items: center;
@@ -1422,6 +1454,10 @@
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
+}
+/* 极窄屏仅展示当前活跃对话时放宽最大宽度限制，充分利用剩余空间。 */
+.kbw-chats__tabs > .kbw-chat:only-child {
+  max-width: 100%;
 }
 .kbw-chat[data-dismissable] {
   padding-right: 4px;
@@ -1536,16 +1572,38 @@
   align-items: center;
   gap: 4px;
   height: 28px;
-  margin-left: auto;
   padding: 0 8px;
   border-radius: 8px;
   font-size: 12px;
   color: var(--text-tertiary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbw-chats__end[data-overflow] {
+  color: var(--text-secondary);
 }
 .kbw-chats__end:hover,
 .kbw-chats__end[data-popup-open] {
   background: var(--bg-selected);
   color: var(--text-primary);
+}
+.kbw-chats__more {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--control-on);
+}
+.kbw-chats__sep {
+  color: var(--text-disabled);
+}
+.kbw-chats__all {
+  font-variant-numeric: tabular-nums;
+}
+/* 极窄容器下收起次要「· 全部 N」文案，保留「+N ▾」为当前活跃对话腾出空间。 */
+.kbw-chats[data-compact-end] .kbw-chats__end[data-overflow] .kbw-chats__sep,
+.kbw-chats[data-compact-end] .kbw-chats__end[data-overflow] .kbw-chats__all {
+  display: none;
 }
 
 /* ---------- Delete ---------- */

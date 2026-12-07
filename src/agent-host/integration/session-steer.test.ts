@@ -908,3 +908,249 @@ it('recovers parallel workflow steps stuck on no_report when resumed via user me
   })
   expect(advanced.rounds.find((r) => r.stepId === 'join')).toMatchObject({ state: 'working' })
 })
+
+it('Codex 工作流步骤会话在首次启动及释放重连（thread/resume）后均通过 MCP 暴露并接受 report_step (#4271)', async () => {
+  const server = new FakeAppServer()
+  const turns: { threadId: string; turnId: string; text: string }[] = []
+
+  const kettuMcpOf = (params: Record<string, unknown> | undefined) => {
+    const config = params?.config as
+      | { mcp_servers?: { kettu?: { url?: string; http_headers?: Record<string, string> } } }
+      | undefined
+    const kettu = config?.mcp_servers?.kettu
+    return kettu?.url && kettu.http_headers?.Authorization
+      ? { url: kettu.url, auth: kettu.http_headers.Authorization }
+      : null
+  }
+
+  server.on('turn/start', (params, self) => {
+    const turnId = self.nextTurnId()
+    const text = ((params.input as { text?: string }[] | undefined) ?? [])
+      .map((item) => item.text ?? '')
+      .join('\n')
+    turns.push({ threadId: String(params.threadId), turnId, text })
+    return { turn: turn(turnId) }
+  })
+
+  const host = await startTestHost({ fakeAppServer: server })
+  hosts.push(host)
+  const window = host.connect()
+  const entry = await window.request('workflows.add', {
+    kind: 'file',
+    name: 'one-step.yaml',
+    text: ONE_STEP_WORKFLOW,
+  })
+  await window.request('workflows.approve', { workflowId: entry.id, hash: entry.hash })
+  const task = await window.request('tasks.start', {
+    projectPath: host.project,
+    workflowId: entry.id,
+    text: 'Ship the Codex MCP check',
+    pace: 'balanced',
+    agentId: 'codex',
+    options: {},
+  })
+
+  await vi.waitFor(() => expect(turns).toHaveLength(1))
+  const firstView = await window.request('tasks.get', { taskId: task.id })
+  const sessionId = firstView.rounds[0]!.sessionId!
+  await window.open(sessionId)
+
+  // 1. 首次启动后，通过真实 HTTP MCP 核验 tools/list 暴露 report_step 与 pick_step_agents。
+  const startMcp = server
+    .sent('thread/start')
+    .map(kettuMcpOf)
+    .findLast((item) => item !== null)
+  expect(startMcp).toBeDefined()
+  const listBefore = (await (
+    await fetch(startMcp!.url, {
+      method: 'POST',
+      headers: {
+        Authorization: startMcp!.auth,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    })
+  ).json()) as { result: { tools: { name: string }[] } }
+  expect(listBefore.result.tools.map((tool) => tool.name)).toContain('report_step')
+  expect(listBefore.result.tools.map((tool) => tool.name)).toContain('pick_step_agents')
+
+  // 2. 完成初始回合与提醒回合（不汇报）使步骤进入 stuck(no_report)，随后模拟会话释放并重连（thread/resume）。
+  server.notify('turn/completed', {
+    threadId: turns[0]!.threadId,
+    turn: turn(turns[0]!.turnId, 'completed'),
+  })
+  await vi.waitFor(() => expect(turns).toHaveLength(2))
+  server.notify('turn/completed', {
+    threadId: turns[1]!.threadId,
+    turn: turn(turns[1]!.turnId, 'completed'),
+  })
+  await vi.waitFor(async () => {
+    const view = await window.request('tasks.get', { taskId: task.id })
+    expect(view.rounds[0]?.state).toBe('stuck')
+  })
+
+  // 通过账号变更释放空闲步骤会话，确认旧 token 失效后用户追发消息触发 thread/resume 分配新 token。
+  await (
+    host.host.sessions as unknown as { accountChanged(agentId: string): Promise<void> }
+  ).accountChanged('codex')
+  await vi.waitFor(() => expect(server.sent('thread/unsubscribe').length).toBeGreaterThanOrEqual(1))
+
+  void window.request('sessions.prompt', {
+    sessionId,
+    content: [{ type: 'text', text: 'Continue and call report_step.' }],
+  })
+  await vi.waitFor(() =>
+    expect(turns.some((t) => t.text.includes('Continue and call report_step.'))).toBe(true),
+  )
+
+  const resumeMcp = server
+    .sent('thread/resume')
+    .map(kettuMcpOf)
+    .findLast((item) => item !== null)
+  expect(resumeMcp).toBeDefined()
+  expect(resumeMcp!.auth).not.toBe(startMcp!.auth)
+
+  const listAfter = (await (
+    await fetch(resumeMcp!.url, {
+      method: 'POST',
+      headers: {
+        Authorization: resumeMcp!.auth,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    })
+  ).json()) as { result: { tools: { name: string }[] } }
+  expect(listAfter.result.tools.map((tool) => tool.name)).toContain('report_step')
+  expect(listAfter.result.tools.map((tool) => tool.name)).toContain('pick_step_agents')
+
+  // 3. 通过重连后的新 token 调用 report_step，确认工作流正常验收并结束。
+  const reportRes = (await (
+    await fetch(resumeMcp!.url, {
+      method: 'POST',
+      headers: {
+        Authorization: resumeMcp!.auth,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'report_step',
+          arguments: { outcome: 'Done', note: 'Verified after resume' },
+        },
+      }),
+    })
+  ).json()) as { result: { isError?: boolean; structuredContent?: { accepted?: boolean } } }
+  expect(reportRes.result.isError).toBeUndefined()
+  expect(reportRes.result.structuredContent?.accepted).toBe(true)
+
+  const finalView = await window.request('tasks.get', { taskId: task.id })
+  expect(finalView.status).toBe('done')
+  expect(finalView.rounds[0]).toMatchObject({ state: 'done', outcome: 'Done' })
+})
+
+it('手动 sessions.cancel 停止工作流步骤会话后直接收敛为 stuck，且 tasks.pin 切换模型不再报 conflict (#4408)', async () => {
+  const server = new FakeAppServer()
+  const turns: { threadId: string; turnId: string; text: string }[] = []
+  server.on('turn/start', (params, self) => {
+    const turnId = self.nextTurnId()
+    const input = params.input as { text?: string }[]
+    turns.push({ threadId: params.threadId as string, turnId, text: input[0]?.text ?? '' })
+    return { turn: turn(turnId) }
+  })
+  server.on('turn/interrupt', (params, self) => {
+    const { threadId, turnId } = params as { threadId: string; turnId: string }
+    self.notify('turn/completed', { threadId, turn: turn(turnId, 'interrupted') })
+    return {}
+  })
+
+  const host = await startTestHost({ fakeAppServer: server })
+  hosts.push(host)
+  const window = host.connect()
+  const entry = await window.request('workflows.add', {
+    kind: 'file',
+    name: 'manual-cancel-pin.yaml',
+    text: `format: 1
+name: Manual cancel then pin
+steps:
+  - id: review
+    name: Review
+    prompt: Review the code carefully.
+    outcomes:
+      - name: Done
+        end: done
+`,
+  })
+  await window.request('workflows.approve', { workflowId: entry.id, hash: entry.hash })
+
+  const task = await window.request('tasks.start', {
+    projectPath: host.project,
+    workflowId: entry.id,
+    text: 'Check manual cancel and model switch',
+    pace: 'balanced',
+    agentId: 'codex',
+    options: {},
+  })
+
+  await vi.waitFor(() =>
+    expect(turns.some((t) => t.text.includes('Review the code carefully.'))).toBe(true),
+  )
+  const startedView = await window.request('tasks.get', { taskId: task.id })
+  const firstSessionId = startedView.rounds[0]!.sessionId!
+  const firstThreadId = turns.find((t) => t.text.includes('Review the code carefully.'))!.threadId
+
+  // 运行中的普通步骤调用 tasks.pin 必须仍返回 conflict。
+  await expect(
+    window.request('tasks.pin', {
+      taskId: task.id,
+      stepId: 'review',
+      pick: { agentId: 'codex', model: 'gpt-5.6-luna', effort: 'low' },
+    }),
+  ).rejects.toThrow(/cannot be pinned|不能固定|conflict/)
+
+  // 1. 用户通过 sessions.cancel 手动停止该步骤会话。
+  await window.request('sessions.cancel', { sessionId: firstSessionId })
+
+  // 2. 引擎应直接收敛为 stuck(no_report)，且绝不自动向旧线程发送 reminder 重启会话。
+  await vi.waitFor(async () => {
+    const view = await window.request('tasks.get', { taskId: task.id })
+    expect(view.rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+  })
+  expect(turns.filter((t) => t.threadId === firstThreadId)).toHaveLength(1)
+
+  // 3. 随后通过 tasks.pin 切换为新模型：应顺畅接管，旧轮次 stopped，仅启动一次替代轮次。
+  const pinnedView = await window.request('tasks.pin', {
+    taskId: task.id,
+    stepId: 'review',
+    pick: { agentId: 'codex', model: 'gpt-5.6-luna', effort: 'low' },
+  })
+  expect(pinnedView.pins.review).toEqual({
+    agentId: 'codex',
+    model: 'gpt-5.6-luna',
+    effort: 'low',
+  })
+
+  await vi.waitFor(async () => {
+    const view = await window.request('tasks.get', { taskId: task.id })
+    expect(view.rounds).toHaveLength(2)
+    expect(view.rounds[0]).toMatchObject({ state: 'stopped', stuck: null })
+    expect(view.rounds[1]).toMatchObject({
+      n: 2,
+      state: 'working',
+      by: { agentId: 'codex', model: 'gpt-5.6-luna', effort: 'low' },
+      pickedBy: { kind: 'task_pin' },
+    })
+  })
+  const afterPin = await window.request('tasks.get', { taskId: task.id })
+  expect(afterPin.rounds[1]!.sessionId).not.toBe(firstSessionId)
+  await vi.waitFor(() =>
+    expect(turns.filter((t) => t.text.includes('Review the code carefully.'))).toHaveLength(2),
+  )
+})

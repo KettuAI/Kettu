@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { WorkflowEntry } from '@shared/workflow'
-import type { ReportInput, ReportResult } from './engine'
+import { ReportAbortError, type ReportInput, type ReportOptions, type ReportResult } from './engine'
 import { SuggestionRefused, type SuggestInput } from './suggestions'
 import { WorkflowTools } from './tools'
 
@@ -173,5 +173,103 @@ describe('the workflow tools', () => {
       keep: null,
     })
     expect(result.structuredContent).toMatchObject({ saved: false })
+  })
+
+  it('#4362：透传 signal 与 timeoutMs，并将超时或取消的 ReportAbortError 转为明确工具错误而非挂起', async () => {
+    const seenOptions: (ReportOptions | undefined)[] = []
+    let mode: 'abort_error' | 'hang' = 'abort_error'
+    const t = new WorkflowTools({
+      library: { suggest: true, list: async () => [ENTRY] },
+      marketplace: { publicWorkflows: async () => ({ status: 'signed_out', items: [] }) },
+      suggestions: {
+        suggest: async () => ({ id: 'wfs-1', workflow: { name: ENTRY.name } }) as never,
+        draft: async () => ({ problems: [] }),
+        keep: async () => ({ problems: [] }),
+      },
+      report: async (_sessionId, _input, options) => {
+        seenOptions.push(options)
+        if (mode === 'abort_error') {
+          throw new ReportAbortError(
+            'timeout',
+            'verify_document',
+            'report_step timed out after 50ms while verifying the document artifact.',
+          )
+        }
+        return await new Promise<ReportResult>(() => {})
+      },
+      pick: async () => ({ accepted: true, checks: [], next: { kind: 'start', steps: [] } }),
+      isStep: (sessionId) => sessionId === 'step',
+      agentOf: () => 'claude-code',
+    })
+
+    // 1. 底层抛 ReportAbortError 时转为结构化 isError=true 响应并保留 stage/code。
+    const ac1 = new AbortController()
+    const timedOut = await t.call(
+      caller('step'),
+      'report_step',
+      { outcome: 'Done' },
+      { signal: ac1.signal, timeoutMs: 50 },
+    )
+    expect(timedOut.isError).toBe(true)
+    expect(timedOut.structuredContent).toMatchObject({
+      code: 'timeout',
+      stage: 'verify_document',
+    })
+    expect(seenOptions[0]).toEqual({ signal: ac1.signal, timeoutMs: 50 })
+
+    // 2. 即使底层 report 忽略超时并永不 resolve，外层兜底也能准时返回超时错误。
+    mode = 'hang'
+    const guardedTimeout = await t.call(
+      caller('step'),
+      'report_step',
+      { outcome: 'Done' },
+      { timeoutMs: 40 },
+    )
+    expect(guardedTimeout.isError).toBe(true)
+    expect(guardedTimeout.structuredContent).toMatchObject({ code: 'timeout' })
+
+    // 3. 外部 AbortSignal 触发取消时立即返回 cancelled 错误。
+    const ac2 = new AbortController()
+    const cancelCall = t.call(
+      caller('step'),
+      'report_step',
+      { outcome: 'Done' },
+      { signal: ac2.signal, timeoutMs: 5_000 },
+    )
+    ac2.abort()
+    const cancelled = await cancelCall
+    expect(cancelled.isError).toBe(true)
+    expect(cancelled.structuredContent).toMatchObject({ code: 'cancelled' })
+  })
+
+  it('按目录内会话集合区分纯普通、纯步骤与混合暴露形态 (#4271)', () => {
+    const { tools: t } = tools({ suggest: true })
+    expect(t.isStep('step')).toBe(true)
+    expect(t.isStep('other')).toBe(false)
+
+    // 纯普通会话集合：只列出普通工作流工具，不含步骤上报工具。
+    expect(t.folderExposure(['other'])).toBe('ordinary')
+    expect(t.listedForSessions(['other']).map((tool) => tool.name)).toEqual([
+      'list_workflows',
+      'suggest_workflow',
+      'create_workflow',
+    ])
+
+    // 纯步骤会话集合：仅列出步骤上报与选人工具。
+    expect(t.folderExposure(['step'])).toBe('step')
+    expect(t.listedForSessions(['step']).map((tool) => tool.name)).toEqual([
+      'report_step',
+      'pick_step_agents',
+    ])
+
+    // 同目录并存普通会话与步骤会话：列出两者并集，实际调用时再按 caller.sessionId 严格隔离。
+    expect(t.folderExposure(['other', 'step'])).toBe('mixed')
+    expect(t.listedForSessions(['other', 'step']).map((tool) => tool.name)).toEqual([
+      'list_workflows',
+      'suggest_workflow',
+      'create_workflow',
+      'report_step',
+      'pick_step_agents',
+    ])
   })
 })

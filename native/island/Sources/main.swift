@@ -75,7 +75,9 @@ func dump() {
     let options = request.options.map { "\($0.label) <\($0.style)>" }.joined(separator: " | ")
     log(
       "  ? \(request.kind): \(request.title) \(request.lines.first ?? "") → "
-        + (options.isEmpty ? store.text("answerInKettu") : options))
+        + (options.isEmpty
+          ? store.text(request.kind == "decision" ? "viewInKettu" : "answerInKettu")
+          : options))
   }
 }
 

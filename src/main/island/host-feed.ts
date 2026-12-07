@@ -26,6 +26,8 @@ export const ISLAND_HOST_METHODS = [
   'sessions.requests',
   // For the titles of the tasks whose steps' rows name them, and the tasks that wait.
   'tasks.list',
+  // 读取各宿主 Bot 最新名称，确保 Bot 重命名后已有会话标题实时同步。
+  'bots.list',
   'permissions.respond',
   'browser.answerOrigin',
   'computer.answerApp',
@@ -90,6 +92,28 @@ function taskState(value: unknown): IslandTaskState | null {
   }
 }
 
+/** 从单个 Bot 对象中安全提取 `[botId, name]`，不合法时返回 null。 */
+function botNameEntry(value: unknown): [string, string] | null {
+  if (typeof value !== 'object' || value === null) return null
+  const bot = value as { id?: unknown; name?: unknown }
+  if (typeof bot.id !== 'string' || !bot.id || typeof bot.name !== 'string') return null
+  const name = bot.name.trim()
+  return name ? [bot.id, name] : null
+}
+
+/** 从 `bots.list` 响应中提取全部有效 Bot 名称映射，兼容老版本宿主。 */
+function botNameEntries(value: unknown): [string, string][] {
+  if (typeof value !== 'object' || value === null) return []
+  const bots = (value as { bots?: unknown }).bots
+  if (!Array.isArray(bots)) return []
+  const out: [string, string][] = []
+  for (const bot of bots) {
+    const entry = botNameEntry(bot)
+    if (entry) out.push(entry)
+  }
+  return out
+}
+
 /** Whether a summary has what the view reads of it, as one from another host may not. */
 function readable(value: unknown): value is SessionSummary {
   if (typeof value !== 'object' || value === null) return false
@@ -112,6 +136,8 @@ export class HostFeed {
   readonly options = new Map<AgentId, AgentOptions>()
   /** Each task, by id, for the rows of its steps and for what it waits for. */
   readonly tasks = new Map<string, IslandTaskState>()
+  /** 该宿主上每个 Bot 的最新名称（按 botId 索引），用于实时覆盖会话快照中的旧名称。 */
+  readonly botNames = new Map<string, string>()
   readonly requests = new Map<
     string,
     { requests: PendingRequest[]; askedAt: Record<string, number> }
@@ -127,12 +153,14 @@ export class HostFeed {
   async load(): Promise<void> {
     const generation = ++this.generation
     const { request } = this.deps
-    const [sessions, agents, options, tasks] = await Promise.all([
+    const [sessions, agents, options, tasks, botList] = await Promise.all([
       request('sessions.list', {}),
       request('agents.list', undefined),
       request('agents.options', undefined),
       // A host from before tasks has none to name.
       request('tasks.list', undefined).catch(() => []),
+      // 兼容尚未支持 bots.list 的旧版本宿主。
+      request('bots.list', undefined).catch(() => null),
     ])
     if (generation !== this.generation) return
     this.forget()
@@ -145,6 +173,7 @@ export class HostFeed {
       const state = taskState(task)
       if (state && typeof task.id === 'string') this.tasks.set(task.id, state)
     }
+    for (const [id, name] of botNameEntries(botList)) this.botNames.set(id, name)
     for (const summary of this.sessions.values()) this.follow(summary)
     this.deps.changed()
   }
@@ -161,6 +190,7 @@ export class HostFeed {
     this.agents.clear()
     this.options.clear()
     this.tasks.clear()
+    this.botNames.clear()
     this.requests.clear()
     this.readAt.clear()
   }
@@ -200,6 +230,19 @@ export class HostFeed {
       case 'task.removed':
         if (!this.tasks.delete(event.taskId)) return
         break
+      case 'bot.changed': {
+        const entry = botNameEntry((event as { bot?: unknown }).bot)
+        if (!entry) return
+        const [id, name] = entry
+        if (this.botNames.get(id) === name) return
+        this.botNames.set(id, name)
+        break
+      }
+      case 'bot.removed': {
+        const id = (event as { botId?: unknown }).botId
+        if (typeof id !== 'string' || !this.botNames.delete(id)) return
+        break
+      }
       default:
         return
     }

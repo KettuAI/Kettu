@@ -283,4 +283,393 @@ describe('targeted background command termination in agent process tree', () => 
     expect(result).toEqual({ status: 'ambiguous', pids: [401, 402] })
     expect(killed).toEqual([])
   })
+
+  it('matches expanded macOS Framework Python and absolute interpreter paths without touching sibling processes', async () => {
+    const now = 600_000
+    const rows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      // 与 #4358 一致：macOS CommandLineTools Framework Python 路径展开，argv[0] 由 python3 变为 Python
+      {
+        pid: 501,
+        ppid: 100,
+        pgid: 501,
+        startedAt: now - 2_000,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8765 --bind 127.0.0.1',
+      },
+      // 同进程树下端口不同的兄弟 Python 进程，绝不可误匹配或误杀
+      {
+        pid: 502,
+        ppid: 100,
+        pgid: 502,
+        startedAt: now - 2_000,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8766 --bind 127.0.0.1',
+      },
+      // 同端口但缺少 --bind 参数的兄弟进程
+      {
+        pid: 503,
+        ppid: 100,
+        pgid: 503,
+        startedAt: now - 2_000,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8765',
+      },
+      // 同参数但解释器家族不同（node）的兄弟进程
+      {
+        pid: 504,
+        ppid: 100,
+        pgid: 504,
+        startedAt: now - 2_000,
+        command: '/opt/homebrew/bin/node -m http.server 8765 --bind 127.0.0.1',
+      },
+    ]
+
+    const roots = findCommandRoots(
+      rows,
+      { pid: 100, startedAt: now - 60_000 },
+      'darwin',
+      'python3 -m http.server 8765 --bind 127.0.0.1',
+      now - 2_000,
+    )
+    expect(roots.map((row) => row.pid)).toEqual([501])
+
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const alivePids = new Set([100, 501, 502, 503, 504])
+    const result = await stopCommandInTree(
+      {
+        platform: 'darwin',
+        list: async () => rows,
+        listWithCommand: async () => rows,
+        kill: (target, signal) => {
+          signals.push({ target, signal })
+          if (signal === 0) {
+            if (!alivePids.has(target)) {
+              throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+            }
+            return
+          }
+          if (target === -501) alivePids.delete(501)
+        },
+        taskkill: async () => {},
+        delay: async () => {},
+      },
+      { pid: 100, startedAt: now - 60_000 },
+      'python3 -m http.server 8765 --bind 127.0.0.1',
+      now - 2_000,
+    )
+    expect(result).toEqual({ status: 'stopped', pids: [501], failures: [] })
+    expect(signals).toContainEqual({ target: -501, signal: 'SIGTERM' })
+    // 确认兄弟进程 502 / 503 / 504 完全不受影响
+    expect(alivePids.has(502)).toBe(true)
+    expect(alivePids.has(503)).toBe(true)
+    expect(alivePids.has(504)).toBe(true)
+  })
+
+  it('matches shell wrappers, cd/env/exec/nohup prefixes, redirections, quoted inline scripts, and Windows spaced paths', () => {
+    const now = 700_000
+    const root = { pid: 100, startedAt: now - 60_000 }
+
+    // 1. cd + env + 尾部重定向的命令在 zsh tail-exec 后仅剩 Python 进程
+    const cdEnvRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      {
+        pid: 601,
+        ppid: 100,
+        pgid: 601,
+        startedAt: now - 1_000,
+        command:
+          '/opt/homebrew/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python -m http.server 8765 --bind 127.0.0.1',
+      },
+    ]
+    expect(
+      findCommandRoots(
+        cdEnvRows,
+        root,
+        'darwin',
+        'cd "/Users/me/My Site" && PORT=8765 env -u PYTHONPATH nohup python3 -m http.server 8765 --bind 127.0.0.1 > /tmp/http.log 2>&1 &',
+        now - 1_000,
+      ).map((r) => r.pid),
+    ).toEqual([601])
+
+    // 2. 带单引号含分号的 inline 脚本（ps 扁平拼接后不再有引号，不能被分号误切）
+    const inlineRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      {
+        pid: 602,
+        ppid: 100,
+        pgid: 602,
+        startedAt: now - 1_000,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -c import time; time.sleep(60)',
+      },
+    ]
+    expect(
+      findCommandRoots(
+        inlineRows,
+        root,
+        'darwin',
+        "python3 -c 'import time; time.sleep(60)'",
+        now - 1_000,
+      ).map((r) => r.pid),
+    ).toEqual([602])
+
+    // 3. /usr/bin/env 与 sh -c 包装 + node 绝对路径展开
+    const nodeRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      {
+        pid: 603,
+        ppid: 100,
+        pgid: 603,
+        startedAt: now - 1_000,
+        command: '/usr/bin/env /opt/homebrew/bin/node server.js --port 3000',
+      },
+    ]
+    expect(
+      findCommandRoots(
+        nodeRows,
+        root,
+        'darwin',
+        'sh -c "node server.js --port 3000"',
+        now - 1_000,
+      ).map((r) => r.pid),
+    ).toEqual([603])
+
+    // 4. Runtime + Script 展开（pnpm -> node .../pnpm.cjs，uv run 降级匹配内层 Python）
+    const runtimeScriptRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      {
+        pid: 604,
+        ppid: 100,
+        pgid: 604,
+        startedAt: now - 1_000,
+        command:
+          '/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/pnpm/bin/pnpm.cjs dev --port 5173',
+      },
+      {
+        pid: 605,
+        ppid: 100,
+        pgid: 605,
+        startedAt: now - 1_000,
+        command:
+          '/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/pnpm/bin/pnpm.cjs dev --port 5174',
+      },
+      {
+        pid: 606,
+        ppid: 100,
+        pgid: 606,
+        startedAt: now - 1_000,
+        command: '/Users/me/.venv/bin/python -m uvicorn app:app --port 8000',
+      },
+    ]
+    expect(
+      findCommandRoots(runtimeScriptRows, root, 'darwin', 'pnpm dev --port 5173', now - 1_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([604])
+    expect(
+      findCommandRoots(
+        runtimeScriptRows,
+        root,
+        'darwin',
+        'uv run python3 -m uvicorn app:app --port 8000',
+        now - 1_000,
+      ).map((r) => r.pid),
+    ).toEqual([606])
+
+    // 5. Windows 含空格无引号 / 带引号绝对路径与 cmd.exe /c 包装
+    const winRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy.exe acp' },
+      {
+        pid: 701,
+        ppid: 100,
+        pgid: 701,
+        startedAt: now - 1_000,
+        command: 'C:\\Program Files\\Python312\\python.exe -m http.server 8765 --bind 127.0.0.1',
+      },
+      {
+        pid: 702,
+        ppid: 100,
+        pgid: 702,
+        startedAt: now - 1_000,
+        command:
+          'C:\\Windows\\system32\\cmd.exe /d /s /c "C:\\Program Files\\nodejs\\node.exe server.js --port 3000"',
+      },
+    ]
+    expect(
+      findCommandRoots(
+        winRows,
+        root,
+        'win32',
+        'python3 -m http.server 8765 --bind 127.0.0.1',
+        now - 1_000,
+      ).map((r) => r.pid),
+    ).toEqual([701])
+    expect(
+      findCommandRoots(winRows, root, 'win32', 'node server.js --port 3000', now - 1_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([702])
+  })
+
+  it('prevents false positives across argument prefixes, conflicting cd/env, conflicting python major versions, and ambiguous expanded siblings', async () => {
+    const now = 800_000
+    const root = { pid: 100, startedAt: now - 60_000 }
+
+    // 1. 前缀重叠命令（pnpm dev 绝不误匹配 pnpm dev --port 5174）
+    const prefixRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      {
+        pid: 801,
+        ppid: 100,
+        pgid: 801,
+        startedAt: now - 1_000,
+        command: '/bin/zsh -c pnpm dev --port 5174',
+      },
+    ]
+    expect(findCommandRoots(prefixRows, root, 'darwin', 'pnpm dev', now - 1_000)).toEqual([])
+
+    // 2. 显式 cd 目录冲突（cd /dirA 绝不误杀仍在跑的 cd /dirB 兄弟壳进程）
+    const conflictRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      {
+        pid: 802,
+        ppid: 100,
+        pgid: 802,
+        startedAt: now - 1_000,
+        command: '/bin/zsh -c cd /dirB && python3 -m http.server 8765',
+      },
+      {
+        pid: 803,
+        ppid: 100,
+        pgid: 803,
+        startedAt: now - 1_000,
+        command: '/bin/zsh -c PORT=8766 node server.js',
+      },
+      {
+        pid: 804,
+        ppid: 100,
+        pgid: 804,
+        startedAt: now - 1_000,
+        command: '/usr/bin/python2 -m SimpleHTTPServer 8769',
+      },
+    ]
+    expect(
+      findCommandRoots(
+        conflictRows,
+        root,
+        'darwin',
+        'cd /dirA && python3 -m http.server 8765',
+        now - 1_000,
+      ),
+    ).toEqual([])
+    expect(
+      findCommandRoots(conflictRows, root, 'darwin', 'PORT=8765 node server.js', now - 1_000),
+    ).toEqual([])
+    expect(
+      findCommandRoots(
+        conflictRows,
+        root,
+        'darwin',
+        'python3 -m SimpleHTTPServer 8769',
+        now - 1_000,
+      ),
+    ).toEqual([])
+
+    // 3. 两个完全相同参数与时间窗内的展开兄弟进程必须返回 ambiguous 且不发任何信号
+    const ambiguousExpanded: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      {
+        pid: 811,
+        ppid: 100,
+        pgid: 811,
+        startedAt: now - 1_200,
+        command: '/Library/.../Python.app/Contents/MacOS/Python -m http.server 8765',
+      },
+      {
+        pid: 812,
+        ppid: 100,
+        pgid: 812,
+        startedAt: now - 1_000,
+        command: '/Library/.../Python.app/Contents/MacOS/Python -m http.server 8765',
+      },
+    ]
+    const killed: number[] = []
+    const res = await stopCommandInTree(
+      {
+        platform: 'darwin',
+        list: async () => ambiguousExpanded,
+        listWithCommand: async () => ambiguousExpanded,
+        kill: (target) => {
+          killed.push(target)
+        },
+        taskkill: async () => {},
+        delay: async () => {},
+      },
+      root,
+      'python3 -m http.server 8765',
+      now - 1_100,
+    )
+    expect(res).toEqual({ status: 'ambiguous', pids: [811, 812] })
+    expect(killed).toEqual([])
+  })
+
+  it('uses boundProcess to stop reparented processes, report already-exited tasks safely without killing reused PIDs, and surface signal failures', async () => {
+    const now = 900_000
+    const root = { pid: 100, startedAt: now - 60_000 }
+
+    // 1. 已绑定进程已被 OS 回收，同一 PID 被启动时间完全不同的无关进程复用 -> 返回 exited 且绝不发信号
+    const reusedPidRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      { pid: 901, ppid: 1, pgid: 901, startedAt: now - 500, command: '/usr/bin/unrelated-app' },
+    ]
+    const killedOnExited: number[] = []
+    const exited = await stopCommandInTree(
+      {
+        platform: 'darwin',
+        list: async () => reusedPidRows,
+        listWithCommand: async () => reusedPidRows,
+        kill: (target) => {
+          killedOnExited.push(target)
+        },
+        taskkill: async () => {},
+        delay: async () => {},
+      },
+      root,
+      'python3 -m http.server 8765',
+      now - 20_000,
+      { boundProcess: { pid: 901, startedAt: now - 20_000 } },
+    )
+    expect(exited).toEqual({ status: 'exited', pid: 901 })
+    expect(killedOnExited).toEqual([])
+
+    // 2. 当发信号遭遇 EPERM 且目标进程仍存活时返回 failed（即使通过 -pgid 合并了多个 pid）
+    const epermRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      { pid: 910, ppid: 100, pgid: 910, startedAt: now - 1_000, command: '/bin/zsh -c sleep 300' },
+      { pid: 911, ppid: 910, pgid: 910, startedAt: now - 900, command: 'sleep 300' },
+    ]
+    const failed = await stopCommandInTree(
+      {
+        platform: 'darwin',
+        list: async () => epermRows,
+        listWithCommand: async () => epermRows,
+        kill: (_target, signal) => {
+          if (signal === 0) return
+          throw Object.assign(new Error('Operation not permitted'), { code: 'EPERM' })
+        },
+        taskkill: async () => {},
+        delay: async () => {},
+      },
+      root,
+      'sleep 300',
+      now - 1_000,
+      { graceMs: 0 },
+    )
+    expect(failed.status).toBe('failed')
+    if (failed.status === 'failed') {
+      expect(failed.pids).toEqual([910, 911])
+      expect(failed.failures[0]?.error).toContain('Operation not permitted')
+    }
+  })
 })

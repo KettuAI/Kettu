@@ -132,6 +132,7 @@ interface Remote {
   name: string
   sessions: SessionSummary[]
   entries?: Record<string, ThreadEntry[]>
+  bots?: { id: string; name: string }[]
 }
 
 function hostAnswer(
@@ -139,6 +140,7 @@ function hostAnswer(
   entries: Record<string, ThreadEntry[]>,
   method: string,
   params: unknown,
+  bots: { id: string; name: string }[] = [],
 ): unknown {
   switch (method) {
     case 'sessions.list':
@@ -148,6 +150,8 @@ function hostAnswer(
       return []
     case 'tasks.list':
       return [{ id: 'task1', title: 'Ship the island' }]
+    case 'bots.list':
+      return { bots, requests: [], channels: [] }
     case 'sessions.requests': {
       const { sessionId } = params as { sessionId: string }
       const list = entries[sessionId] ?? []
@@ -163,6 +167,7 @@ function setup(
   entries: Record<string, ThreadEntry[]> = {},
   remotes: Remote[] = [],
   over: Partial<IslandBridgeDeps> = {},
+  localBots: { id: string; name: string }[] = [],
 ): Setup {
   const helpers: FakeHelper[] = []
   const states: IslandState[] = []
@@ -171,7 +176,7 @@ function setup(
   let onEvent: ((event: HostEvent) => void) | null = null
   let onClose: (() => void) | null = null
   const request = vi.fn(async (method: string, params: unknown) =>
-    hostAnswer(sessions, entries, method, params),
+    hostAnswer(sessions, entries, method, params, localBots),
   )
   const remoteCalls: [string, string, unknown][] = []
   const remoteOpen = new Set(remotes.map((remote) => remote.id))
@@ -194,7 +199,7 @@ function setup(
       if (!remote || !remoteOpen.has(hostId)) {
         throw { code: 'host_offline', message: 'The host is not connected' }
       }
-      return hostAnswer(remote.sessions, remote.entries ?? {}, method, params)
+      return hostAnswer(remote.sessions, remote.entries ?? {}, method, params, remote.bots ?? [])
     },
     openRemotes: () => [...remoteOpen],
     connectLocal: (event, close) => {
@@ -1058,5 +1063,259 @@ describe('other hosts', () => {
     s.bridge.remoteHosts([])
     await vi.advanceTimersByTimeAsync(COALESCE_MS)
     expect(current(s).rows.map((row) => row.key)).toEqual(['s1'])
+  })
+})
+
+describe('bots', () => {
+  const studio = 'c'.repeat(32)
+
+  function currentRows(s: Setup) {
+    const view = s.helper().of('view').at(-1)!
+    const rows = new Map(view.rows.map((row) => [row.key, row]))
+    for (const change of s
+      .helper()
+      .of('change')
+      .filter((c) => c.seq > view.seq)) {
+      for (const key of change.removedRows) rows.delete(key)
+      for (const row of change.rows) rows.set(row.key, row)
+    }
+    return rows
+  }
+
+  it('uses live Bot names from bots.list, follows bot.changed renames, and falls back after bot.removed', async () => {
+    const mainSession = summary('m1', {
+      origin: 'bot_main',
+      title: 'Main chat',
+      status: 'running',
+      bot: { botId: 'bot-1', role: 'main', homeHostId: null, botName: 'OldName', botHandle: 'old' },
+    })
+    const workSession = summary('w1', {
+      origin: 'bot_work',
+      title: 'Fix login',
+      status: 'running',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-1',
+        homeHostId: null,
+        botName: 'OldName',
+        botHandle: 'old',
+      },
+    })
+    const childSession = summary('c1', {
+      origin: 'user',
+      parentId: 'm1',
+      title: 'Follow-up',
+      status: 'running',
+    })
+    const s = setup([mainSession, workSession, childSession], {}, [], {}, [
+      { id: 'bot-1', name: 'NewName' },
+    ])
+    await started(s)
+    expect(s.request).toHaveBeenCalledWith('bots.list', undefined)
+
+    // 初始加载优先采用 bots.list 返回的最新名称而非会话快照中的旧名。
+    expect(currentRows(s).get('m1')?.title).toBe('NewName · Main chat')
+    expect(currentRows(s).get('w1')?.title).toBe('NewName · Fix login')
+    expect(currentRows(s).get('c1')?.parent).toEqual({
+      kind: 'session',
+      title: 'NewName · Main chat',
+    })
+
+    // 收到名称未变化的 bot.changed 时不推送多余变更。
+    const sentBefore = s.helper().sent.length
+    s.emit({ type: 'bot.changed', bot: { id: 'bot-1', name: 'NewName' } as never })
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 2)
+    expect(s.helper().sent).toHaveLength(sentBefore)
+
+    // 收到改名后的 bot.changed 时，已有主对话、工作会话与父会话引用标题实时切换为新名称。
+    s.emit({ type: 'bot.changed', bot: { id: 'bot-1', name: 'RenamedBot' } as never })
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(currentRows(s).get('m1')?.title).toBe('RenamedBot · Main chat')
+    expect(currentRows(s).get('w1')?.title).toBe('RenamedBot · Fix login')
+    expect(currentRows(s).get('c1')?.parent).toEqual({
+      kind: 'session',
+      title: 'RenamedBot · Main chat',
+    })
+
+    // 收到 bot.removed 后，残留会话优雅回退到会话快照名。
+    s.emit({ type: 'bot.removed', botId: 'bot-1' })
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(currentRows(s).get('m1')?.title).toBe('OldName · Main chat')
+    expect(currentRows(s).get('w1')?.title).toBe('OldName · Fix login')
+    expect(currentRows(s).get('c1')?.parent).toEqual({
+      kind: 'session',
+      title: 'OldName · Main chat',
+    })
+  })
+
+  it('keeps working with snapshot Bot names when an older host does not support bots.list', async () => {
+    const botSession = summary('m1', {
+      origin: 'bot_main',
+      title: 'Main chat',
+      status: 'running',
+      bot: { botId: 'bot-legacy', role: 'main', homeHostId: null, botName: 'LegacyBot' },
+    })
+    const s = setup([botSession])
+    s.request.mockImplementation(async (method: string) => {
+      if (method === 'bots.list') throw { code: 'unknown_method', message: 'Unknown' }
+      return method === 'sessions.list' ? [botSession] : []
+    })
+    await started(s)
+    expect(currentRows(s).get('m1')?.title).toBe('LegacyBot · Main chat')
+  })
+
+  it('isolates live Bot names per host when local and remote share a botId and resolves cross-host bot_work', async () => {
+    const localMain = summary('lm1', {
+      origin: 'bot_main',
+      title: 'Local chat',
+      status: 'running',
+      bot: { botId: 'shared-bot', role: 'main', homeHostId: null, botName: 'OldLocal' },
+    })
+    const crossHostWork = summary('cw1', {
+      origin: 'bot_work',
+      title: 'Cross-host build',
+      status: 'running',
+      bot: {
+        botId: 'shared-bot',
+        role: 'work',
+        requestId: 'req-cross',
+        homeHostId: studio,
+        botName: 'OldStudio',
+      },
+    })
+    const remoteMain = summary('rm1', {
+      origin: 'bot_main',
+      title: 'Remote chat',
+      status: 'running',
+      bot: { botId: 'shared-bot', role: 'main', homeHostId: null, botName: 'OldStudio' },
+    })
+    const s = setup(
+      [localMain, crossHostWork],
+      {},
+      [
+        {
+          id: studio,
+          name: 'Studio',
+          sessions: [remoteMain],
+          bots: [{ id: 'shared-bot', name: 'StudioBot' }],
+        },
+      ],
+      {},
+      [{ id: 'shared-bot', name: 'LocalBot' }],
+    )
+    await started(s)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+
+    expect(s.remoteCalls).toContainEqual([studio, 'bots.list', undefined])
+    // 本地与远端同 botId 互不串味，且本机上归属远端的跨机 bot_work 命中远端名称。
+    expect(currentRows(s).get('lm1')?.title).toBe('LocalBot · Local chat')
+    expect(currentRows(s).get(`${studio}/rm1`)?.title).toBe('StudioBot · Remote chat')
+    expect(currentRows(s).get('cw1')?.title).toBe('StudioBot · Cross-host build')
+
+    // 仅重命名本地 Bot，不影响远端 Bot 与远端派发到本机的跨机工作会话。
+    s.emit({ type: 'bot.changed', bot: { id: 'shared-bot', name: 'LocalBotV2' } as never })
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(currentRows(s).get('lm1')?.title).toBe('LocalBotV2 · Local chat')
+    expect(currentRows(s).get(`${studio}/rm1`)?.title).toBe('StudioBot · Remote chat')
+    expect(currentRows(s).get('cw1')?.title).toBe('StudioBot · Cross-host build')
+
+    // 重命名远端 Bot，同时更新远端主对话与本机上归属该远端 Bot 的跨机工作会话，不影响本地 Bot。
+    s.bridge.remoteEvent(studio, {
+      type: 'bot.changed',
+      bot: { id: 'shared-bot', name: 'StudioBotV2' },
+    })
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(currentRows(s).get('lm1')?.title).toBe('LocalBotV2 · Local chat')
+    expect(currentRows(s).get(`${studio}/rm1`)?.title).toBe('StudioBotV2 · Remote chat')
+    expect(currentRows(s).get('cw1')?.title).toBe('StudioBotV2 · Cross-host build')
+
+    // 删除远端 Bot 后，远端及跨机会话优雅回退到快照名，本地 Bot 不受影响。
+    s.bridge.remoteEvent(studio, { type: 'bot.removed', botId: 'shared-bot' })
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(currentRows(s).get('lm1')?.title).toBe('LocalBotV2 · Local chat')
+    expect(currentRows(s).get(`${studio}/rm1`)?.title).toBe('OldStudio · Remote chat')
+    expect(currentRows(s).get('cw1')?.title).toBe('OldStudio · Cross-host build')
+  })
+})
+
+describe('decision reminders', () => {
+  it('shows waiting decisions as reminder-only requests with no island options and opens the session', async () => {
+    const waiting = summary('d1', {
+      title: 'Polish header',
+      status: 'ready',
+      attention: 'permission',
+      permissionCount: 1,
+    })
+    const decisionEntry: ThreadEntry = {
+      id: 'dec-1',
+      kind: 'decision',
+      format: 1,
+      version: 1,
+      title: 'Which header density?',
+      context: 'Compare before updating.',
+      options: [
+        {
+          id: 'curr',
+          label: 'Current',
+          summary: 'Keep current layout',
+          then: 'Leave untouched',
+          role: 'current',
+          preview: { kind: 'html', htmlBlob: 'a'.repeat(64) },
+        },
+        {
+          id: 'compact',
+          label: 'Compact',
+          summary: 'Reclaims 24px',
+          then: 'Use compact tokens',
+          recommended: true,
+          preview: { kind: 'html', htmlBlob: 'b'.repeat(64) },
+        },
+        {
+          id: 'spacious',
+          label: 'Spacious',
+          summary: 'Adds breathing room',
+          then: 'Use spacious tokens',
+          preview: { kind: 'html', htmlBlob: 'c'.repeat(64) },
+        },
+      ],
+      compare: 'side',
+      blocking: false,
+      status: 'waiting',
+      answer: null,
+      fallbackMarkdown: '### Which header density?',
+      fallbackImages: [],
+      after: null,
+      at: 1_000,
+    }
+    const s = setup([waiting], { d1: [decisionEntry] })
+    await started(s)
+
+    const view = s.helper().of('view').at(-1)!
+    const req = view.requests.find((r) => r.key === 'd1#dec-1')
+    expect(req).toMatchObject({
+      kind: 'decision',
+      lines: ['Which header density?'],
+      code: false,
+      options: [],
+    })
+
+    // Answering from the island is refused because decisions are reminder-only there.
+    s.helper().say({ type: 'answer', id: 'ans-1', request: 'd1#dec-1', option: 'compact' })
+    await vi.waitFor(() =>
+      expect(s.helper().of('answered').at(-1)).toMatchObject({
+        id: 'ans-1',
+        result: 'failed',
+      }),
+    )
+
+    // Clicking View in Kettu opens Overview's Inbox with the decision card selected.
+    s.helper().say({ type: 'openRequest', request: 'd1#dec-1' })
+    expect(s.opened).toContainEqual({
+      kind: 'overview-request',
+      hostKey: 'local',
+      sessionId: 'd1',
+      entryId: 'dec-1',
+    })
   })
 })

@@ -3,6 +3,14 @@
 // go to main apart from the settings. Each works on the host of the scope it is given.
 
 import {
+  applyBuiltinPreset,
+  toggleBuiltinGroup,
+  toggleBuiltinTool,
+  type BuiltinMcpFilterPatch,
+  type BuiltinMcpPresetId,
+  type KettuBuiltinGroup,
+} from '@shared/kettu-builtin'
+import {
   MCP_RUN_DEFAULTS,
   serverName,
   type CatalogServer,
@@ -30,7 +38,9 @@ import {
   type ConnectFlow,
 } from '@renderer/stores/marketplace'
 import type { HostScope } from '@renderer/stores/host-scope'
+import { openMarketplace } from '@renderer/stores/view'
 import { oauthFlow } from './model'
+import { KETTU_ITEM } from './published-keys'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const t = i18n.getFixedT(null, 'marketplace')
@@ -102,11 +112,18 @@ function forWhom(scope: HostScope, agents: AgentChoice): string | null {
   )
 }
 
-function readyToast(scope: HostScope, name: string, agents: AgentChoice): void {
+function readyToast(
+  scope: HostScope,
+  name: string,
+  agents: AgentChoice,
+  action?: { label: string; onClick: () => void },
+): void {
   const who = forWhom(scope, agents)
-  toast(who ? t('toast.readyFor', { name, agents: who }) : t('toast.ready', { name }), undefined, {
-    tone: 'success',
-  })
+  toast(
+    who ? t('toast.readyFor', { name, agents: who }) : t('redesign.toast.installedAll', { name }),
+    action,
+    { tone: 'success' },
+  )
 }
 
 /** Stores the values a user filled in; true when there were none or they were stored. */
@@ -138,6 +155,7 @@ export async function installServer(
   server: CatalogServer,
   agents: AgentChoice,
   values: Record<string, string>,
+  options?: { changeAgents?: () => void; silentToast?: boolean },
 ): Promise<boolean> {
   const busy = busyKey('mcp', server.id)
   const market = scope.useMarketplaceStore
@@ -160,12 +178,20 @@ export async function installServer(
     } catch (e) {
       warnRetry(
         t('toast.installFailed', { name: server.title, error: errorMessage(e) }),
-        () => void installServer(scope, server, agents, values),
+        () => void installServer(scope, server, agents, values, options),
       )
       return false
     }
-    if (await storeValues(scope, server.id, server.title, values))
-      readyToast(scope, server.title, agents)
+    if ((await storeValues(scope, server.id, server.title, values)) && !options?.silentToast) {
+      readyToast(
+        scope,
+        server.title,
+        agents,
+        options?.changeAgents
+          ? { label: t('redesign.toast.changeAgents'), onClick: options.changeAgents }
+          : undefined,
+      )
+    }
     void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
     return true
   } finally {
@@ -234,6 +260,7 @@ export async function installSkill(
   source: SkillSource,
   agents: AgentChoice,
   busyId: string,
+  options?: { changeAgents?: (installedId: string) => void },
 ): Promise<boolean> {
   const busy = busyKey('skill', busyId)
   const market = scope.useMarketplaceStore
@@ -243,12 +270,22 @@ export async function installSkill(
     const skill = await scope.request('market.addSkill', { source })
     const entry: MarketSkill = { ...skill, agents, on: true }
     await editSkills(scope, { put: [entry] })
-    readyToast(scope, entry.name, agents)
+    readyToast(
+      scope,
+      entry.name,
+      agents,
+      options?.changeAgents
+        ? {
+            label: t('redesign.toast.changeAgents'),
+            onClick: () => options.changeAgents!(entry.id),
+          }
+        : undefined,
+    )
     return true
   } catch (e) {
     warnRetry(
       t('toast.skillFailed', { error: errorMessage(e) }),
-      () => void installSkill(scope, source, agents, busyId),
+      () => void installSkill(scope, source, agents, busyId, options),
     )
     return false
   } finally {
@@ -304,6 +341,80 @@ export async function setBuiltinSkillOn(
   } catch (e) {
     warn(t('toast.changeFailed', { name, error: errorMessage(e) }))
   }
+}
+
+/** 写入主机全局的 Kettu 内置 MCP 裁剪策略，并同步刷新 MCP 状态与内置技能视图。 */
+async function saveBuiltinMcpFilter(
+  scope: HostScope,
+  patch: BuiltinMcpFilterPatch,
+  label: string,
+): Promise<void> {
+  try {
+    await scope.useSettingsStore.getState().update({
+      mcp: {
+        kettu: {
+          disabledGroups: patch.disabledGroups,
+          disabledTools: patch.disabledTools,
+        },
+      },
+    })
+    void scope.useMcpStore.getState().load()
+    void scope.useMarketplaceStore.getState().loadSkills(false, true)
+    void scope.useMarketplaceStore.getState().loadBuiltinSkills()
+  } catch (e) {
+    warn(t('toast.changeFailed', { name: label, error: errorMessage(e) }))
+  }
+}
+
+/** 切换 Kettu 内置 MCP 某个能力组的整组开关（自动联动关联内置技能与提示词）。 */
+export async function setBuiltinMcpGroupOn(
+  scope: HostScope,
+  group: KettuBuiltinGroup,
+  groupToolNames: readonly string[],
+  enabled: boolean,
+): Promise<void> {
+  const current = scope.useSettingsStore.getState().settings.mcp.kettu
+  const next = toggleBuiltinGroup(current, group, groupToolNames, enabled)
+  await saveBuiltinMcpFilter(scope, next, t(`builtin.groups.${group}`))
+}
+
+/** 切换 Kettu 内置 MCP 能力组内的单个工具开关（全关自动收敛为整组关闭，关组下开单工具自动转为部分开启）。 */
+export async function setBuiltinMcpToolOn(
+  scope: HostScope,
+  group: KettuBuiltinGroup,
+  groupToolNames: readonly string[],
+  toolName: string,
+  enabled: boolean,
+): Promise<void> {
+  const current = scope.useSettingsStore.getState().settings.mcp.kettu
+  const next = toggleBuiltinTool(current, group, groupToolNames, toolName, enabled)
+  await saveBuiltinMcpFilter(scope, next, toolName)
+}
+
+/** 一键应用 Kettu 内置 MCP 快捷预设（全部开启 / 精简编码 / 极简上下文）。 */
+export async function applyBuiltinMcpPreset(
+  scope: HostScope,
+  preset: BuiltinMcpPresetId,
+  availableGroups?: ReadonlySet<KettuBuiltinGroup>,
+): Promise<void> {
+  const next = applyBuiltinPreset(preset, availableGroups)
+  await saveBuiltinMcpFilter(scope, next, t(`builtin.presets.${preset}`))
+}
+
+/** 跨视图跳转至 Kettu 内置 MCP 详情页并定位到指定能力组的一次性目标。 */
+let pendingBuiltinFocusGroup: KettuBuiltinGroup | null = null
+
+/** 从 Skills 页等入口跳转到 Kettu 内置 MCP 详情页，并自动展开高亮指定能力组。 */
+export function openBuiltinMcpGroup(group: KettuBuiltinGroup): void {
+  pendingBuiltinFocusGroup = group
+  openMarketplace({ item: KETTU_ITEM, tab: 'installed' })
+}
+
+/** 消费并清空待定位的内置能力组目标（供 BuiltinServerPage 初始状态读取）。 */
+export function takePendingBuiltinFocusGroup(): KettuBuiltinGroup | null {
+  const target = pendingBuiltinFocusGroup
+  pendingBuiltinFocusGroup = null
+  return target
 }
 
 /** 重新读取本地或托管技能的 SKILL.md 元数据与文件内容并更新。 */
@@ -382,9 +493,13 @@ export async function updateManagedSkill(scope: HostScope, kept: MarketSkill): P
       delete next[kept.id]
       return { skillUpdates: next }
     })
-    toast(t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }), undefined, {
-      tone: 'success',
-    })
+    toast(
+      t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }),
+      undefined,
+      {
+        tone: 'success',
+      },
+    )
   } catch (e) {
     warnRetry(
       t('toast.updateFailed', { name: kept.name, error: errorMessage(e) }),

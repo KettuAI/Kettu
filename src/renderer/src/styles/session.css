@@ -10,7 +10,7 @@
 :root[data-conversation-width='wide'] .ks-session {
   --thread-column-preset: calc(72 * var(--prose-size) + 8px);
 }
-/* The thread sets its prose, tables and code on its own size; the column keeps the composer's. */
+/* 会话正文、表格与代码统一使用 --thread-prose-size；会话列宽沿用根级 --prose-size 基数。 */
 .ks-thread {
   --prose-size: var(--thread-prose-size);
   --text-prose: var(--thread-prose-size);
@@ -219,16 +219,13 @@
   overflow-wrap: normal;
   scrollbar-width: thin;
 }
-/* A message another session's agent sent: a quoted card on the agent's side, not the user's bubble.
-   Its time and Copy sit under it at the left. */
-.ks-user--agent {
-  align-items: flex-start;
-}
+/* A prompt sent by another session's agent, a Bot, or Kettu: a right-aligned quoted card sharing
+   the user bubble's 80% max width, with its sender header inside. */
 .ks-from {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: 88%;
+  max-width: 80%;
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
@@ -248,13 +245,6 @@
   font-weight: 500;
   line-height: 16px;
   color: var(--thread-muted);
-}
-.ks-user--agent .ks-user__meta {
-  margin: -4px 0 0;
-}
-.ks-user--agent .ks-user__foot {
-  flex-direction: row-reverse;
-  justify-content: flex-end;
 }
 .ks-user__note {
   max-width: 80%;
@@ -859,8 +849,14 @@
 .ks-thread .ui-tcc-group__head:hover {
   color: var(--ui-tcc-ink);
 }
+/* 摘要文字跟随会话列宽在剩余空间内自然收缩截断，同时保留右侧失败数、耗时与缩略图完整显示。 */
 .ks-thread .ui-tcc-group__label {
-  max-width: 36em;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* Room left of the rail, so the fold's clip leaves the running dot's pulse whole. */
 .ks-thread .ui-tcc-group > .ui-tcc__body > .ui-tcc__clip {
@@ -1562,134 +1558,46 @@
     transform: translateX(-75%);
   }
 }
-/* Auto-collapsed intermediate process bar for a finished turn, sitting above the final reply. */
-.ks-turn-collapse-wrap {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+/* A finished turn folded into one run: the agent's words and the entries that keep their own look
+   stand on the run's rail where they came, the words with a hollow dot. */
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row) {
+  position: relative;
   min-width: 0;
+  padding-left: var(--ks-gutter);
 }
-.ks-turn-collapse {
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: 7px;
-  max-width: calc(100% + 6px);
-  min-width: 0;
-  margin-left: -6px;
-  padding: 5px 10px 5px 6px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.35;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+.ks-thread .ui-tcc-group__list > .ks-fold-note {
+  padding-top: 5px;
+  padding-bottom: 9px;
 }
-.ks-turn-collapse:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row):not(:last-child)::before,
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note[data-kind='message'], .ks-fold-row)::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
 }
-.ks-turn-collapse:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
-  outline-offset: 1px;
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row):not(:last-child)::before {
+  z-index: 1;
+  top: 0;
+  bottom: -11px;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--thread-rail);
 }
-.ks-turn-collapse__chevron {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-tertiary);
-  transition: transform var(--duration-fast) var(--ease-standard);
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note[data-kind='message'], .ks-fold-row)::after {
+  z-index: 2;
+  top: 11px;
+  left: calc(var(--ks-rail-x) - 4px);
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-rail);
+  box-shadow: 0 0 0 2px var(--bg-app);
 }
-.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse .ks-turn-collapse__chevron {
-  transform: rotate(90deg);
-}
-.ks-turn-collapse:hover .ks-turn-collapse__chevron {
-  color: var(--text-primary);
-}
-.ks-turn-collapse__icons {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  margin-right: 1px;
-}
-.ks-turn-collapse__dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-tertiary);
-  margin-left: -4px;
-}
-.ks-turn-collapse__dot:first-child {
-  margin-left: 0;
-}
-.ks-turn-collapse__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ks-turn-collapse__failed {
-  flex: none;
-  color: var(--danger);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.ks-turn-collapse__time {
-  flex: none;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.ks-turn-collapse__badge {
-  flex: none;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-tertiary);
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-subtle);
-  white-space: nowrap;
-}
-.ks-turn-collapse__body {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 260ms var(--ease-out-quint);
-}
-.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body {
-  grid-template-rows: 1fr;
-  transition: grid-template-rows 320ms var(--ease-out-quint);
-}
-.ks-turn-collapse__clip {
-  overflow: hidden;
-  min-height: 0;
-  margin-left: -8px;
-  padding-left: 8px;
-}
-.ks-turn-collapse__content {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  margin: 4px 0 2px 6px;
-  padding: 2px 0 2px 14px;
-  border-left: 1px solid var(--border-subtle);
-}
-.ks-turn-collapse__content--steps {
-  gap: 0;
-}
-.ks-turn-collapse__content .ui-tcc {
-  --ks-card-x: 0px;
+.ks-thread .ui-tcc-group__list > .ks-fold-note[data-kind='message']::after {
+  border: 1.5px solid var(--thread-rail);
+  background: var(--bg-app);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1706,10 +1614,6 @@
   .ks-compaction-words > span {
     transition: none;
   }
-  .ks-turn-collapse,
-  .ks-turn-collapse__chevron,
-  .ks-turn-collapse__body,
-  .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   .ks-thread .ui-tcc::after,
   .ks-thread .ui-tcc > .ui-tcc__top,
   .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
@@ -1736,10 +1640,6 @@
   & .ks-compaction-words > span {
     transition: none;
   }
-  & .ks-turn-collapse,
-  & .ks-turn-collapse__chevron,
-  & .ks-turn-collapse__body,
-  & .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   & .ks-thread .ui-tcc::after,
   & .ks-thread .ui-tcc > .ui-tcc__top,
   & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,

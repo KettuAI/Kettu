@@ -108,6 +108,16 @@ export function subscribeCacheSeconds(expiresAt: number, changed: () => void): (
   return () => stopSeconds?.()
 }
 
+/** 按需选择缓存剩余时间订阅策略：无过期时间时不订阅，带秒倒计时全程逐秒刷新，否则在最后 5 分钟前按分钟节拍刷新。 */
+export function subscribeCacheLeft(
+  expiresAt: number | null,
+  everySecond: boolean,
+  changed: () => void,
+): () => void {
+  if (expiresAt === null) return () => {}
+  return (everySecond ? subscribeCacheSeconds : subscribeCacheTime)(expiresAt, changed)
+}
+
 /**
  * What `select` makes of the time left, or null without an expiry; `select` returns a primitive,
  * so the component re-renders only when that changes, such as each minute for "52 min". The time
@@ -120,10 +130,7 @@ export function useCacheLeft<T>(
   everySecond = false,
 ): T | null {
   const subscribe = useCallback(
-    (changed: () => void) =>
-      expiresAt === null
-        ? () => {}
-        : (everySecond ? subscribeCacheSeconds : subscribeCacheTime)(expiresAt, changed),
+    (changed: () => void) => subscribeCacheLeft(expiresAt, everySecond, changed),
     [expiresAt, everySecond],
   )
   return useSyncExternalStore(subscribe, () =>

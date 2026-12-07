@@ -1,7 +1,6 @@
-// Cross-host Bot work dispatch and target discovery helpers for Electron main: propagates Bot
-// permission scope and ownership metadata to remote `sessions.create`, fails closed when an older
-// remote host does not advertise `SESSION_SCOPE_FEATURE`, and builds remote `BotHostTarget`
-// snapshots with the same `load.workingSessions` semantics as the local Home Host.
+// 桌面端主进程与 Headless Daemon 共用的 Bot 跨主机调度与远端桥接分发器：
+// 统一路由全部 BotRemoteCall 变体，透传权限范围与归属元数据，对旧版远端主机安全降级，
+// 并借助 TypeScript 穷尽检查防止桌面端与 Daemon 再次出现分支漂移。
 
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import {
@@ -11,10 +10,12 @@ import {
   isHomeRelativeBotFolderPath,
   isRestrictedBotScope,
   lastTurnError,
+  type BotAccountContextData,
   type BotCheckFolderResult,
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
+  type BotRemoteEvent,
   type BotWorkSessionState,
 } from '@shared/bots'
 import { botWorktreeForLevel, grantLevelOfScope } from '@shared/bot-grants'
@@ -23,6 +24,7 @@ import { isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
+import type { SessionSnapshot } from '@shared/thread'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
@@ -155,9 +157,35 @@ export async function dispatchRemoteBotSession(params: {
         message: `Remote computer "${hostLabel}" rejected Bot scope parameters (${error.message}). Upgrade Kettu on "${hostLabel}" to enforce Bot permissions.`,
       }
     }
-    const message = error instanceof Error ? error.message : String(error)
-    const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
-    return { ok: false, code: offline ? 'offline' : 'failed', message }
+    return botRemoteErrorAnswer(error)
+  }
+}
+
+/** 提取远端 RPC 异常的可读文本，兼容 Error 实例与纯对象 PortError。 */
+function remoteErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (isPortError(error)) return error.message
+  return String(error)
+}
+
+/** 判断远端异常是否代表目标主机离线、连接断开或不可达。 */
+function isRemoteOfflineError(error: unknown, message: string): boolean {
+  if (isPortError(error) && (error.code === 'host_offline' || error.code === 'host_restarted')) {
+    return true
+  }
+  return /offline|closed|disconnect|unavailable|not open/i.test(message)
+}
+
+/** 将远端 RPC 异常统一映射为结构化 BotRemoteAnswer 错误码。 */
+export function botRemoteErrorAnswer(error: unknown): BotRemoteAnswer {
+  if (isPortError(error) && error.code === 'not_found') {
+    return { ok: false, code: 'not_found', message: error.message }
+  }
+  const message = remoteErrorMessage(error)
+  return {
+    ok: false,
+    code: isRemoteOfflineError(error, message) ? 'offline' : 'failed',
+    message,
   }
 }
 
@@ -223,9 +251,7 @@ export async function checkRemoteBotFolder(params: {
     }
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) {
-      const message = error instanceof Error ? error.message : String(error)
-      const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
-      return { ok: false, code: offline ? 'offline' : 'failed', message }
+      return botRemoteErrorAnswer(error)
     }
   }
 
@@ -282,9 +308,7 @@ export async function checkRemoteBotFolder(params: {
       } satisfies BotCheckFolderResult,
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
-    return { ok: false, code: offline ? 'offline' : 'failed', message }
+    return botRemoteErrorAnswer(error)
   }
 }
 
@@ -298,6 +322,8 @@ export type BotReadWorkRequestsRemoteCall = Extract<BotRemoteCall, { kind: 'read
 export type BotRespondPermissionRemoteCall = Extract<BotRemoteCall, { kind: 'respond_permission' }>
 export type BotCopyWorkRemoteCall = Extract<BotRemoteCall, { kind: 'copy_work_session' }>
 export type BotWorkDeliveryRemoteCall = Extract<BotRemoteCall, { kind: 'work_delivery' }>
+export type BotMoveRemoteCall = Extract<BotRemoteCall, { kind: 'move_bot' }>
+export type BotReadSessionReplyRemoteCall = Extract<BotRemoteCall, { kind: 'read_session_reply' }>
 
 /** Reads, answers or cleans up the delivery of a Bot's work session on another computer. */
 export async function remoteBotWorkDelivery(params: {
@@ -470,4 +496,127 @@ export async function readRemoteBotSessionState(params: {
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
   }
   return { ok: true, data: state }
+}
+
+/** 将 Bot 迁移包发送到目标远端主机的 `bots.moveIn`。 */
+export async function moveRemoteBot(params: {
+  call: BotMoveRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  await callHost(call.hostId, 'bots.moveIn', call.bundle)
+  return { ok: true, data: null }
+}
+
+/** 读取远端 Bot 工作会话快照中的最后一条非空 Agent 回复文本。 */
+export async function readRemoteBotSessionReply(params: {
+  call: BotReadSessionReplyRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const snap = (await callHost(call.hostId, 'sessions.snapshot', {
+    sessionId: call.sessionId,
+  })) as SessionSnapshot
+  const lastAgent = [...(snap.entries ?? [])]
+    .reverse()
+    .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
+  return {
+    ok: true,
+    data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
+  }
+}
+
+/** 将远端主机推送的 `session.summary` 统一转换为 Bot 桥的 `session_update` 事件。 */
+export function botRemoteSessionUpdateEvent(
+  hostId: string,
+  summary: SessionSummary,
+): Extract<BotRemoteEvent, { kind: 'session_update' }> {
+  return {
+    kind: 'session_update',
+    hostId,
+    sessionId: summary.id,
+    status: summary.status,
+    permissionCount: summary.permissionCount,
+    error: lastTurnError(summary.lastTurn),
+    title: summary.title,
+    branch: summary.branch,
+    archivedAt: summary.archivedAt,
+    workPending: summary.workPending === true,
+    lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    lastTurnReason: summary.lastTurn?.reason ?? null,
+    ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+    ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
+  }
+}
+
+/** 穷尽检查兜底：保证编译期已覆盖全部 BotRemoteCall 分支，运行期遇未知形态安全返回失败。 */
+function unknownBotRemoteCall(call: never): BotRemoteAnswer {
+  void call
+  return { ok: false, code: 'failed', message: 'Unknown remote Bot call' }
+}
+
+/**
+ * 统一分发全部 `BotRemoteCall`（桌面端主进程与 Headless Daemon 共用）。
+ * 通过 `switch (call.kind)` 与 `never` 穷尽检查，确保未来新增任何 `BotRemoteCall` 变体都在编译期强制补齐。
+ */
+export async function handleBotRemoteCall(params: {
+  call: BotRemoteCall
+  hosts: readonly HostStatus[]
+  openHostIds: ReadonlySet<string>
+  getAccountContext(): Promise<BotAccountContextData>
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, hosts, openHostIds, getAccountContext, callHost } = params
+  try {
+    if (call.kind === 'account_context') {
+      return { ok: true, data: await getAccountContext() }
+    }
+    if (call.kind === 'list_targets') {
+      const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost })
+      return { ok: true, data: targets }
+    }
+    if (!openHostIds.has(call.hostId)) {
+      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
+    }
+    switch (call.kind) {
+      case 'dispatch_session': {
+        const targetHost = hosts.find((host) => host.id === call.hostId)
+        return await dispatchRemoteBotSession({ call, host: targetHost, callHost })
+      }
+      case 'check_folder': {
+        const targetHost = hosts.find((host) => host.id === call.hostId)
+        return await checkRemoteBotFolder({ call, host: targetHost, callHost })
+      }
+      case 'send_session':
+        return await sendRemoteBotSession({ call, callHost })
+      case 'stop_session':
+        return await stopRemoteBotSession({ call, callHost })
+      case 'move_bot':
+        return await moveRemoteBot({ call, callHost })
+      case 'session_state':
+        return await readRemoteBotSessionState({ call, callHost })
+      case 'read_work_requests':
+        return await readRemoteBotWorkRequests({ call, callHost })
+      case 'respond_permission':
+        return await respondRemoteBotPermission({ call, callHost })
+      case 'work_delivery':
+        return await remoteBotWorkDelivery({ call, callHost })
+      case 'copy_work_session':
+        return await copyRemoteBotWorkSession({ call, callHost })
+      case 'archive_session':
+        return await archiveRemoteBotSession({ call, callHost })
+      case 'delete_session':
+        return await deleteRemoteBotSession({ call, callHost })
+      case 'detach_session':
+        return await detachRemoteBotSession({ call, callHost })
+      case 'read_session_reply':
+        return await readRemoteBotSessionReply({ call, callHost })
+      default: {
+        const _exhaustive: never = call
+        return unknownBotRemoteCall(_exhaustive)
+      }
+    }
+  } catch (error) {
+    return botRemoteErrorAnswer(error)
+  }
 }

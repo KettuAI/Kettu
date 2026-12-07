@@ -1,0 +1,253 @@
+/** 参与主窗口可见性追踪的最小窗口抽象，便于与 Electron BrowserWindow 解耦单测。 */
+export interface TrackedWindow {
+  isDestroyed(): boolean
+  isVisible(): boolean
+  isMinimized(): boolean
+}
+
+/** 主窗口可见性指令类型，与 `@shared/ipc` 中 `AppCommand` 对齐。 */
+export type WindowVisibilityCommand = 'window-hidden' | 'window-shown'
+
+export interface WindowVisibilityDeps<W extends TrackedWindow> {
+  /** 返回当前全部主窗口（排除托盘面板、浮层、离屏与 DevTools 等非主窗口）。 */
+  getWindows(): readonly W[]
+  /** 判断窗口是否正处于关闭隐藏（hideOnClose）态，含全屏退出过渡期。 */
+  isHiddenOnClose(window: W): boolean
+  /** 读取平台应用级隐藏状态（macOS 上对应 app.isHidden()，其他平台恒为 false）。 */
+  isAppHidden(): boolean
+  /** 向指定主窗口下发 window-hidden 或 window-shown 指令。 */
+  sendCommand(window: W, command: WindowVisibilityCommand): void
+  /** 当窗口或应用级可见性发生变化时通知外部（例如同步流式节拍与设备可见态）。 */
+  onVisibilityChanged?: () => void
+}
+
+/** 仅用于挂载应用级可见性事件的最小 Electron app 抽象。 */
+export interface AppVisibilitySource {
+  isHidden?(): boolean
+  on(event: string, listener: () => void): unknown
+  off(event: string, listener: () => void): unknown
+}
+
+/** 仅用于挂载 macOS AppKit 本地通知的最小 systemPreferences 抽象。 */
+export interface MacLocalNotificationSource {
+  subscribeLocalNotification?(event: string | null, callback: () => void): number
+  unsubscribeLocalNotification?(id: number): void
+}
+
+export const MAC_APP_DID_HIDE_NOTIFICATION = 'NSApplicationDidHideNotification'
+export const MAC_APP_DID_UNHIDE_NOTIFICATION = 'NSApplicationDidUnhideNotification'
+
+/**
+ * 统一维护主窗口的隐藏/恢复状态并向对应渲染进程发送 `window-hidden` / `window-shown`：
+ * - 覆盖红叉/`⌘+W` 关闭隐藏、窗口 `hide`/`minimize`/`show`/`restore` 及 macOS `⌘+H` 应用级隐藏；
+ * - 按单窗口记录最近下发态，严格去重避免重复抖动；
+ * - 提供多窗口聚合可见性判断，防止单窗隐藏误判全局无可见主窗口。
+ */
+export class WindowVisibilityTracker<W extends TrackedWindow> {
+  /** 每个主窗口最近一次下发给渲染进程的隐藏态；未记录时与渲染进程初始值 false 一致。 */
+  private readonly lastSentHidden = new WeakMap<W, boolean>()
+  /** 标记尚未完成首次展示的启动中窗口，避免 ready-to-show 前 did-finish-load 产生启动抖动。 */
+  private readonly awaitingFirstShow = new WeakSet<W>()
+  /** macOS 应用级隐藏状态缓存：由显式隐藏/恢复通知驱动，并结合系统 isAppHidden() 实时校准。 */
+  private appHidden = false
+
+  constructor(private readonly deps: WindowVisibilityDeps<W>) {}
+
+  /** 当前应用是否处于整体隐藏态（例如 macOS ⌘+H 或「隐藏其他」）。 */
+  isAppHidden(): boolean {
+    return this.appHidden || this.deps.isAppHidden()
+  }
+
+  /** 判断单个主窗口当前是否不可见（应用隐藏、关闭隐藏、窗口隐藏或最小化均视为隐藏）。 */
+  isWindowHidden(window: W, options?: { appHidden?: boolean; forceHidden?: boolean }): boolean {
+    if (window.isDestroyed()) return true
+    if (options?.forceHidden) return true
+    const appHidden = options?.appHidden ?? this.isAppHidden()
+    return (
+      appHidden || this.deps.isHiddenOnClose(window) || !window.isVisible() || window.isMinimized()
+    )
+  }
+
+  /** 聚合判断是否存在至少一个可见主窗口，用于多窗口全局可见性判定。 */
+  hasVisibleWindow(appHidden = this.isAppHidden()): boolean {
+    return this.deps.getWindows().some((window) => !this.isWindowHidden(window, { appHidden }))
+  }
+
+  /** 注册新建主窗口；非静默隐藏启动需等待 ready-to-show 完成首次展示后再参与初始同步。 */
+  registerWindow(window: W, options?: { awaitingFirstShow?: boolean }): void {
+    if (options?.awaitingFirstShow) this.awaitingFirstShow.add(window)
+    else this.awaitingFirstShow.delete(window)
+  }
+
+  /** 页面加载或崩溃重载完成后按实时可见态同步一次（新页面初始 windowHidden 为 false）。 */
+  onWindowLoaded(window: W): void {
+    if (window.isDestroyed() || this.awaitingFirstShow.has(window)) return
+    this.lastSentHidden.set(window, false)
+    this.syncWindow(window)
+  }
+
+  /** 主窗口触发 hide 事件。 */
+  onWindowHide(window: W): void {
+    this.awaitingFirstShow.delete(window)
+    this.syncWindow(window, { forceHidden: true })
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** 主窗口触发 minimize 事件。 */
+  onWindowMinimize(window: W): void {
+    this.awaitingFirstShow.delete(window)
+    this.syncWindow(window, { forceHidden: true })
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** 主窗口进入关闭隐藏（hideOnClose），全屏退出过渡期间即可立即同步隐藏态。 */
+  onWindowHideOnClose(window: W): void {
+    this.awaitingFirstShow.delete(window)
+    this.syncWindow(window, { forceHidden: true })
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** 主窗口触发 show 事件。 */
+  onWindowShow(window: W): void {
+    this.awaitingFirstShow.delete(window)
+    if (this.reconcileAppUnhiddenOnWindowWake()) this.syncAllWindows(false)
+    else this.syncWindow(window)
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** 主窗口触发 restore 事件。 */
+  onWindowRestore(window: W): void {
+    this.awaitingFirstShow.delete(window)
+    if (this.reconcileAppUnhiddenOnWindowWake()) this.syncAllWindows(false)
+    else this.syncWindow(window)
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** 主窗口获得焦点：兜底恢复因平台事件遗漏而残留的隐藏态。 */
+  onWindowFocus(window: W): void {
+    this.awaitingFirstShow.delete(window)
+    if (this.reconcileAppUnhiddenOnWindowWake()) {
+      this.syncAllWindows(false)
+      this.deps.onVisibilityChanged?.()
+    } else {
+      this.syncWindow(window)
+    }
+  }
+
+  /** 主窗口关闭销毁后清理追踪状态并刷新全局聚合结果。 */
+  onWindowClosed(window: W): void {
+    this.awaitingFirstShow.delete(window)
+    this.lastSentHidden.delete(window)
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** macOS 应用级隐藏（⌘+H / app.hide() / Hide Others）。 */
+  onAppHide(): void {
+    this.appHidden = true
+    this.syncAllWindows(true)
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** macOS 应用级恢复显示（Show All / 切回应用 / app.show()）。 */
+  onAppShow(): void {
+    this.appHidden = false
+    this.syncAllWindows(false)
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** macOS 应用失焦（did-resign-active）：仅系统确认应用已隐藏时置位，普通切窗不误判。 */
+  onAppResignActive(): void {
+    if (this.deps.isAppHidden()) this.appHidden = true
+    this.syncAllWindows()
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** macOS 应用激活（did-become-active）：以系统实时隐藏态校准并恢复可见主窗口。 */
+  onAppBecomeActive(): void {
+    this.appHidden = this.deps.isAppHidden()
+    this.syncAllWindows()
+    this.deps.onVisibilityChanged?.()
+  }
+
+  /** 同步全部主窗口的隐藏态，按单窗口去重发送。 */
+  syncAllWindows(appHidden = this.isAppHidden()): void {
+    for (const window of this.deps.getWindows()) {
+      if (this.awaitingFirstShow.has(window)) continue
+      this.syncWindow(window, { appHidden })
+    }
+  }
+
+  /** 同步单个主窗口的隐藏态，仅在状态翻转时下发指令。 */
+  syncWindow(window: W, options?: { appHidden?: boolean; forceHidden?: boolean }): void {
+    if (window.isDestroyed()) return
+    const nextHidden = this.isWindowHidden(window, options)
+    const prevHidden = this.lastSentHidden.get(window) ?? false
+    if (nextHidden === prevHidden) return
+    this.lastSentHidden.set(window, nextHidden)
+    this.deps.sendCommand(window, nextHidden ? 'window-hidden' : 'window-shown')
+  }
+
+  /** 重置应用级隐藏态缓存（供注销监听或测试清理使用）。 */
+  resetAppHidden(): void {
+    this.appHidden = false
+  }
+
+  /** 窗口主动唤醒时若系统已不再处于应用隐藏态，自愈清除残留的 appHidden 缓存。 */
+  private reconcileAppUnhiddenOnWindowWake(): boolean {
+    if (this.appHidden && !this.deps.isAppHidden()) {
+      this.appHidden = false
+      return true
+    }
+    return false
+  }
+}
+
+export interface AttachAppVisibilityOptions<W extends TrackedWindow> {
+  platform: NodeJS.Platform
+  app: AppVisibilitySource
+  systemPreferences?: MacLocalNotificationSource
+  tracker: WindowVisibilityTracker<W>
+}
+
+/**
+ * 在 macOS 上挂载应用级隐藏/恢复事件监听，并返回取消监听的清理函数。
+ * 同时订阅 AppKit 本地通知与 Electron app 事件，覆盖 ⌘+H、后台「隐藏其他」与「显示全部」。
+ */
+export function attachAppVisibilityListeners<W extends TrackedWindow>({
+  platform,
+  app,
+  systemPreferences,
+  tracker,
+}: AttachAppVisibilityOptions<W>): () => void {
+  if (platform !== 'darwin') return () => {}
+
+  const onResignActive = (): void => tracker.onAppResignActive()
+  const onBecomeActive = (): void => tracker.onAppBecomeActive()
+  const onAppHide = (): void => tracker.onAppHide()
+  const onAppShow = (): void => tracker.onAppShow()
+
+  app.on('did-resign-active', onResignActive)
+  app.on('did-become-active', onBecomeActive)
+  app.on('hide', onAppHide)
+  app.on('show', onAppShow)
+
+  const localSubscriptionIds: number[] = []
+  if (typeof systemPreferences?.subscribeLocalNotification === 'function') {
+    localSubscriptionIds.push(
+      systemPreferences.subscribeLocalNotification(MAC_APP_DID_HIDE_NOTIFICATION, onAppHide),
+      systemPreferences.subscribeLocalNotification(MAC_APP_DID_UNHIDE_NOTIFICATION, onAppShow),
+    )
+  }
+
+  return () => {
+    app.off('did-resign-active', onResignActive)
+    app.off('did-become-active', onBecomeActive)
+    app.off('hide', onAppHide)
+    app.off('show', onAppShow)
+    if (typeof systemPreferences?.unsubscribeLocalNotification === 'function') {
+      for (const id of localSubscriptionIds) {
+        systemPreferences.unsubscribeLocalNotification(id)
+      }
+    }
+  }
+}

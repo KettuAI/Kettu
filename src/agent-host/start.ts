@@ -67,6 +67,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       sessionRouterPath: message.sessionRouterPath,
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,
+      gatewayPath: message.gatewayPath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
       settings: message.settings,
       baseEnv: process.env,
@@ -140,6 +141,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.backupKey,
             message.botWebhookSecrets,
             message.botChannelSecrets,
+            message.providerKeys,
+            message.providerKeysPlainText,
           ),
         )
         break
@@ -226,6 +229,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.botChannelSecretResult(message.callId, message.error))
         }
         break
+      case 'provider-key-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.error === null || typeof message.error === 'string')
+        ) {
+          withCreatedHost((h) => h.providerKeyResult(message.callId, message.error))
+        }
+        break
       case 'trash-result':
         if (
           Number.isSafeInteger(message.callId) &&
@@ -239,6 +250,21 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.revealPathResult(message.callId, message.ok))
         }
         break
+      case 'decision-render-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.pngBase64 === null || typeof message.pngBase64 === 'string')
+        ) {
+          withCreatedHost((h) =>
+            h.decisionRenderResult(
+              message.callId,
+              message.pngBase64,
+              typeof message.width === 'number' ? message.width : undefined,
+              typeof message.height === 'number' ? message.height : undefined,
+            ),
+          )
+        }
+        break
       case 'proxy-result':
         if (
           Number.isSafeInteger(message.callId) &&
@@ -249,6 +275,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:busy-request':
         withHost((h) => h.busy(message.requestId))
+        break
+      case 'host:external-mcp-status-request':
+        withHost(
+          (h) => void h.externalMcpStatusForHost(message.requestId, message.rotateToken === true),
+        )
         break
       case 'host:update-resume-request':
         withHost((h) => h.updateResumeSnapshot(message.requestId))
