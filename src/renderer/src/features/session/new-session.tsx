@@ -1117,12 +1117,7 @@ function DraftComposer({
                     disabled={!canSend}
                     aria-busy={submitting || undefined}
                     onClick={() => void send()}
-                    className={cn(
-                      'kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full text-meta font-medium transition-colors',
-                      canSend
-                        ? 'bg-(--primary-from) text-(--primary-foreground) hover:bg-(--primary-hover-from)'
-                        : 'bg-subtle text-tertiary opacity-60',
-                    )}
+                    className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
                   >
                     {submitting ? (
                       <TurnDots phase="working" />

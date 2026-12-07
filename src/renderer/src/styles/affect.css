@@ -8620,10 +8620,58 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-send-wrap > .ui-ccc__send {
   margin-left: 0;
 }
-/* Workflow mode's Generate flowchart or Start, as tall as the send button it stands in for; its
-   padding is set here for the same reason as the mode switch's. */
+/* 工作流模式下的「生成流程图 / 添加并开始 / 开始」主操作按钮，与同位置发送按钮等高。
+   ChatComposer 的非分层 `:where(.ui-ccc__body) button` 会覆盖 Tailwind `@layer utilities` 的
+   background / color / font / padding / cursor，因此在此统一声明默认、悬停、按下、聚焦与禁用态，
+   复用主按钮语义 token 自动适配浅色、深色及外置主题。 */
 .kettu-workflow-send {
   padding-inline: 12px;
+  background: var(--primary-from);
+  font-size: var(--text-meta);
+  font-weight: 500;
+  line-height: var(--text-meta--line-height);
+  white-space: nowrap;
+  color: var(--primary-foreground);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.kettu-workflow-send:not(:disabled):hover {
+  background: var(--primary-hover-from);
+  color: var(--primary-foreground);
+}
+.kettu-workflow-send:not(:disabled):active {
+  background: var(--primary-hover-from);
+  transform: scale(0.97);
+}
+.ui-ccc__body .kettu-workflow-send:focus-visible,
+.kettu-workflow-send:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kettu-workflow-send:disabled {
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  opacity: 0.6;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .kettu-workflow-send {
+    height: 34px;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-workflow-send {
+  transition-duration: 1ms;
+}
+:root[data-reduce-motion='always'] .kettu-workflow-send:not(:disabled):active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-workflow-send:not(:disabled):active {
+    transform: none;
+  }
 }
 
 /* The tray: the host, the project and the branch on the left, the prompt cache and the context on
