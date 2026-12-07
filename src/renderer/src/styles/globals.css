@@ -91,6 +91,63 @@
   [contenteditable] {
     caret-color: var(--control-on);
   }
+  /* 多行文本框右下角缩放手柄与滚动条角落：消除 Chromium/WebKit 深色模式原生浅色直角方框，
+     复用主题语义色绘制内缩双斜线，适配明暗/自定义/高对比度主题，并在 10px–15px 角落盒与圆角下避免裁切。 */
+  textarea {
+    --textarea-resizer-color: color-mix(in srgb, var(--icon-default) 46%, transparent);
+    --textarea-resizer-angle: 135deg;
+  }
+  textarea:not(:disabled):hover,
+  textarea:not(:disabled):focus {
+    --textarea-resizer-color: color-mix(in srgb, var(--icon-default) 74%, transparent);
+  }
+  textarea:disabled {
+    --textarea-resizer-color: color-mix(in srgb, var(--text-disabled) 40%, transparent);
+  }
+  textarea::-webkit-scrollbar-corner {
+    border: 0;
+    background: transparent;
+  }
+  textarea::-webkit-resizer {
+    border: 0;
+    outline: 0;
+    box-shadow: none;
+    background-color: transparent;
+    background-image: linear-gradient(
+      var(--textarea-resizer-angle),
+      transparent 0 calc(50% - 0.65px),
+      var(--textarea-resizer-color) calc(50% - 0.4px) calc(50% + 0.4px),
+      transparent calc(50% + 0.65px) calc(50% + 2.35px),
+      var(--textarea-resizer-color) calc(50% + 2.6px) calc(50% + 3.4px),
+      transparent calc(50% + 3.65px)
+    );
+    background-repeat: no-repeat;
+    background-position: right 3px bottom 3px;
+    background-size: 7px 7px;
+  }
+  textarea:dir(rtl) {
+    --textarea-resizer-angle: 225deg;
+  }
+  textarea:dir(rtl)::-webkit-resizer {
+    background-position: left 3px bottom 3px;
+  }
+  @media (prefers-contrast: more) {
+    textarea:not(:disabled) {
+      --textarea-resizer-color: var(--icon-default);
+    }
+    textarea:not(:disabled):hover,
+    textarea:not(:disabled):focus {
+      --textarea-resizer-color: var(--text-primary);
+    }
+  }
+  @media (forced-colors: active) {
+    textarea::-webkit-resizer {
+      --textarea-resizer-color: CanvasText;
+    }
+    textarea:disabled::-webkit-resizer {
+      --textarea-resizer-color: GrayText;
+    }
+  }
   /* Keyboard focus only: a pointer never shows the ring. */
   :focus-visible {
     outline: 1.5px solid var(--focus-ring-color);
