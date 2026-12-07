@@ -11,7 +11,6 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import { resolveCodexHome } from '../codex/originator'
 import { getEnv, type Env } from '../find-command'
 import { isObject, readSettings } from '../settings-file'
-import { CLAUDE_PROVIDER_ENV_KEYS, removeDiscoveredConfigEntry } from './adapters'
 import { hostLabelOf, isKettuGatewayUrl, matchPresetByEndpoint, matchesEndpointMap } from './backup'
 import type { ProviderLibraryPort, ProviderPresetHint } from './port'
 
@@ -169,23 +168,6 @@ export async function migrateLegacyAgentApiKeys(params: {
           })
         }
 
-        // Remove the legacy keys Kettu wrote (with a one-time backup) so they do not reappear
-        // as an unimported external config on the agent page.
-        if (CLAUDE_PROVIDER_ENV_KEYS.some((k) => k in env)) {
-          await removeDiscoveredConfigEntry({
-            id: 'claude:settings.json',
-            agentId: agent.agentId,
-            harnessId: 'claude-code',
-            sourceFile: settingsPath,
-            sourceFileName: 'settings.json',
-            protocol: 'anthropic',
-            baseUrl,
-            hostLabel: hostLabelOf(baseUrl),
-            endpointField: 'ANTHROPIC_BASE_URL',
-            keyFound: true,
-            isLocalGateway: false,
-          })
-        }
         continue
       }
 

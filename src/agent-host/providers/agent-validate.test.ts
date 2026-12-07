@@ -19,36 +19,53 @@ describe('agent provider RPC validation', () => {
     expect(() => validateProvidersDiscover('claude-code')).toThrow()
   })
 
-  it('validates providers.import and rejects unknown cleanup modes or blank fields', () => {
+  it('validates providers.import as read-only and rejects blank or invalid fields', () => {
     expect(
       validateAgentProviderImport({
         agentId: 'claude-code',
         discoveredId: 'disc-1',
         name: 'DeepSeek',
-        cleanup: 'keep',
         bindAgent: true,
       }),
     ).toEqual({
       agentId: 'claude-code',
       discoveredId: 'disc-1',
       name: 'DeepSeek',
-      cleanup: 'keep',
       bindAgent: true,
     })
-    expect(() =>
-      validateAgentProviderImport({
-        agentId: 'claude-code',
-        discoveredId: 'disc-1',
-        name: 'DeepSeek',
-        cleanup: 'delete-all',
-      }),
-    ).toThrow()
+    // Extra legacy fields such as cleanup are stripped so import never triggers file mutation.
+    const stripped = validateAgentProviderImport({
+      agentId: 'claude-code',
+      discoveredId: 'disc-1',
+      name: 'DeepSeek',
+      cleanup: 'remove',
+    })
+    expect(stripped).toEqual({
+      agentId: 'claude-code',
+      discoveredId: 'disc-1',
+      name: 'DeepSeek',
+    })
+    expect('cleanup' in stripped).toBe(false)
     expect(() =>
       validateAgentProviderImport({
         agentId: 'claude-code',
         discoveredId: '',
         name: 'DeepSeek',
-        cleanup: 'keep',
+      }),
+    ).toThrow()
+    expect(() =>
+      validateAgentProviderImport({
+        agentId: 'claude-code',
+        discoveredId: 'disc-1',
+        name: '   ',
+      }),
+    ).toThrow()
+    expect(() =>
+      validateAgentProviderImport({
+        agentId: 'claude-code',
+        discoveredId: 'disc-1',
+        name: 'DeepSeek',
+        bindAgent: 'yes',
       }),
     ).toThrow()
   })

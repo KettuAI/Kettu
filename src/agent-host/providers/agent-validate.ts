@@ -4,7 +4,6 @@ import type {
   AgentDefaultProviderChoice,
   AgentProviderBindingUpdateInput,
   AgentProviderSelectionInput,
-  ConfigImportCleanup,
   TerminalConfigMode,
 } from '@shared/agent-providers'
 import {
@@ -211,7 +210,6 @@ export function validateAgentProviderImport(params: unknown): {
   agentId: AgentId
   discoveredId: string
   name: string
-  cleanup: ConfigImportCleanup
   bindAgent?: boolean
 } {
   const o = fields(params)
@@ -230,9 +228,6 @@ export function validateAgentProviderImport(params: unknown): {
   ) {
     throw invalidParams('name must be a non-empty string')
   }
-  if (o.cleanup !== 'remove' && o.cleanup !== 'keep') {
-    throw invalidParams('cleanup must be remove or keep')
-  }
   if (o.bindAgent !== undefined && typeof o.bindAgent !== 'boolean') {
     throw invalidParams('bindAgent must be a boolean')
   }
@@ -240,7 +235,6 @@ export function validateAgentProviderImport(params: unknown): {
     agentId,
     discoveredId: o.discoveredId.trim(),
     name: o.name.trim(),
-    cleanup: o.cleanup,
     ...(o.bindAgent !== undefined ? { bindAgent: o.bindAgent } : {}),
   }
 }

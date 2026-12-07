@@ -305,9 +305,6 @@ export interface DiscoveredConfigProvider {
   matchedProviderName?: string | null
 }
 
-/** What to do with the discovered entries in the harness's own config file after import. */
-export type ConfigImportCleanup = 'remove' | 'keep'
-
 export interface ProviderDiscoverInput {
   /** When set, scans only this agent's config folder; otherwise scans all supported agents. */
   agentId?: AgentId
@@ -317,7 +314,6 @@ export interface ProviderImportInput {
   agentId: AgentId
   discoveredId: string
   name: string
-  cleanup: ConfigImportCleanup
   /** Also attach the imported provider to `agentId` (defaults to true). */
   bindAgent?: boolean
 }
