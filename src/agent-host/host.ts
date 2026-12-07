@@ -387,6 +387,7 @@ import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
+import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
   agentsFile,
@@ -687,6 +688,8 @@ export class AgentHost {
   /** Post-update session recovery run for this launch; resolves immediately when none was pending. */
   private updateResumePromise: Promise<void> = Promise.resolve()
   readonly env: EnvironmentService
+  /** 主机上是否找到了设备工具；探测完成前为 null，按找到处理。 */
+  private devicesFound: boolean | null = null
   readonly projects: Projects
   readonly scratch: ScratchFolders
   private readonly worktrees: WorktreeManager
@@ -1124,6 +1127,17 @@ export class AgentHost {
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
     this.env.setConfigFolders(configFolders(catalog, options.settings))
+    // 只查文件，在 shell 环境就绪后探测一次：没有设备工具的主机不必向 agent 列出 device_* 工具。
+    void this.env
+      .ready()
+      .then(() => hasDeviceTools(this.env.agentEnv(), platform))
+      .then(
+        (found) => {
+          this.devicesFound = found
+        },
+        (error: unknown) =>
+          log('warn', `Cannot look for device tools: ${(error as Error).message}`),
+      )
     this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv)
     const resolveSystemProxy: SystemProxyResolver | undefined =
       options.resolveSystemProxy || options.canResolveSystemProxy
@@ -2024,6 +2038,7 @@ export class AgentHost {
         used: (sessionId, name) => this.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
+        found: () => this.devicesFound !== false,
       },
       terminals: {
         call: (call) => this.terminalCall(call),

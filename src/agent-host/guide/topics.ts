@@ -48,6 +48,8 @@ export interface GuideFlags {
   passwords: boolean
   /** Managed SSH servers are enabled and configured on this host. */
   ssh?: boolean
+  /** 主机上找到了设备工具（Xcode 的 simctl、adb 或 emulator）；省略或为 true 时列出设备相关内容。 */
+  devices?: boolean
   /** 用户在 Marketplace 中主动关闭的内置 kettu-* 技能名称列表。 */
   disabledSkills?: readonly string[]
 }
@@ -624,6 +626,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
   {
     name: 'kettu-devices',
     topic: 'devices',
+    on: ({ devices }) => devices !== false,
     description: () =>
       'Run and check a phone app on an iOS or Android simulator, emulator or device through ' +
       'Kettu, when building or debugging a mobile app.',

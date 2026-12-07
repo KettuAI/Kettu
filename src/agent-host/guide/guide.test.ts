@@ -151,6 +151,30 @@ describe('the paragraph in an agent’s instructions', () => {
     expect(guidePrompt({ ...ALL, computer: false }, true)).not.toContain('desktop apps')
   })
 
+  // 主机上没有设备工具时，不该叫 agent 去用设备。
+  it('leaves devices out everywhere on a host without device tools', () => {
+    for (const computer of [true, false]) {
+      const flags = { ...ALL, computer, devices: false }
+      const paragraph = guidePrompt(flags, true)
+      expect(paragraph).not.toContain('kettu-devices')
+      expect(paragraph).not.toContain('phone device')
+      expect(paragraph).toContain(
+        computer
+          ? "use Kettu's browser, a terminal or the user's desktop apps (kettu-browser, kettu-terminals, kettu-computer-use)"
+          : "use Kettu's browser or a terminal (kettu-browser, kettu-terminals)",
+      )
+      expect(guidePrompt(flags, false)).not.toContain('devices')
+      expect(names(flags)).not.toContain('kettu-devices')
+      expect(guideTopics(flags)).not.toContain('devices')
+      expect(guideTool(flags).description).not.toContain('devices')
+      expect(serviceInstructions(flags)).not.toContain('device_*')
+    }
+    expect(guidePrompt(ALL, true)).toContain(
+      "use Kettu's browser, a phone device, a terminal or the user's desktop apps (kettu-browser, kettu-devices, kettu-terminals, kettu-computer-use)",
+    )
+    expect(serviceInstructions(ALL)).toContain('device_*')
+  })
+
   it("names the guide's topics for an agent that takes no skills", () => {
     const text = guidePrompt(ALL, false)
     expect(skillNames(text)).toEqual([])

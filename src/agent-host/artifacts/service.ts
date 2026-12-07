@@ -814,7 +814,13 @@ export class ArtifactService {
       memory: this.memoryOn,
       passwords: this.deps.terminals?.passwords?.() === true,
       ssh: (this.deps.ssh?.listed().length ?? 0) > 0,
+      devices: this.devicesOn,
     }
+  }
+
+  /** 主机上找到了设备工具，或还不知道；否则不列 device_* 工具和设备的说明。 */
+  private get devicesOn(): boolean {
+    return this.deps.devices?.found?.() !== false
   }
 
   /**
@@ -950,7 +956,9 @@ export class ArtifactService {
           [...folderSessions].some((id) => this.skillTools?.listed(id) === true)
       : this.skillTools
     const base = this.terminalTools?.listed(this.serviceTools) ?? this.serviceTools
+    const devicesOn = this.devicesOn
     const filteredBase = base.flatMap((tool) => {
+      if (!devicesOn && isDeviceToolName(tool.name)) return []
       if (!isSessionToolName(tool.name)) return [tool]
       const own = roleSessionTools.get(tool.name)
       return own ? [own] : []

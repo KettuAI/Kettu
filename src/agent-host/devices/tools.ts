@@ -312,6 +312,8 @@ export interface DeviceToolDeps {
   used?(sessionId: string, name: string): void
   /** The user referenced the device in a message to the session, which allows it. */
   shared?(sessionId: string, deviceId: string): boolean
+  /** 主机上是否找到了设备工具；还不知道时为 true，为 false 时服务不列 device_* 工具。 */
+  found?(): boolean
 }
 
 export class DeviceArgsError extends Error {}

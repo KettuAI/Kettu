@@ -363,6 +363,40 @@ describe('what an agent reads before it searches its tools', () => {
   })
 })
 
+// 主机上没有设备工具时，device_* 工具与设备的说明都不列出；还不知道时照常列出。
+describe('the device tools of a host', () => {
+  async function withDevices(found?: () => boolean): Promise<ArtifactService> {
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {},
+      devices: {
+        call: () => Promise.reject(new Error('not in this test')),
+        ...(found ? { found } : {}),
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+    return service
+  }
+
+  it('are listed while device tools are found or not yet known, and left out otherwise', async () => {
+    const cases: [(() => boolean) | undefined, boolean][] = [
+      [undefined, true],
+      [() => true, true],
+      [() => false, false],
+    ]
+    for (const [found, listed] of cases) {
+      const service = await withDevices(found)
+      const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+      expect(tools.some((tool) => tool.name.startsWith('device_'))).toBe(listed)
+      expect(service.guideFlags.devices).toBe(listed)
+      expect(service.guidePrompt(true).includes('kettu-devices')).toBe(listed)
+    }
+  })
+})
+
 // 会话开始时记忆为空，只作用于已有条目的记忆工具不必每次请求都带上 schema。
 describe('the memory tools of a session whose memory starts empty', () => {
   const ENTRY_TOOLS = ['read_memory', 'update_memory', 'forget_memory']
