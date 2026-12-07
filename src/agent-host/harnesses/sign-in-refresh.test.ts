@@ -9,6 +9,7 @@ import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
 import { CLINE } from '../agents/cline'
 import { CODEBUDDY } from '../agents/codebuddy'
+import { COPILOT } from '../agents/copilot'
 import { GEMINI } from '../agents/gemini'
 import { GROK } from '../agents/grok'
 import { KIMI } from '../agents/kimi'
@@ -85,6 +86,7 @@ async function createTestHarness(options: {
   version: string
   addedAgents?: HostSettings['addedAgents']
   env?: Record<string, string>
+  display?: { command: string; args: string[]; env: Record<string, string> }
   protocolKey?: 'acp' | 'acp-folders' | 'cline-sdk' | 'pi-rpc'
   createConnection: (hooks: ConnectionHooks, startIndex: number) => AgentConnection
 }) {
@@ -115,10 +117,7 @@ async function createTestHarness(options: {
   }
 
   const protocolKey = options.protocolKey ?? 'acp'
-  const settings = makeSettings(
-    { [options.def.id]: { enabled: true } },
-    options.addedAgents ?? [],
-  )
+  const settings = makeSettings({ [options.def.id]: { enabled: true } }, options.addedAgents ?? [])
 
   const detect = async (def: AgentDefinition): Promise<Detection> => ({
     state: 'available',
@@ -127,7 +126,7 @@ async function createTestHarness(options: {
       args: [],
       env: {},
       shell: false,
-      display: { command: def.id, args: [], env: {} },
+      display: options.display ?? { command: def.id, args: [], env: {} },
     },
     adapter: null,
     cli: {
@@ -236,44 +235,45 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     const { agents, stops, launches, signedInEvents } = await createTestHarness({
       def: MISTRAL_VIBE,
       version: '3.2.0',
-      createConnection: (hooks) => ({
-        closed: new Promise<void>(() => {}),
-        isClosed: false,
-        initialize: async () => {
-          if (!signedIn) hooks.account({ kind: 'none', label: '', email: null })
-          return {
-            name: 'Mistral Vibe',
-            version: '3.2.0',
-            capabilities: BASE_CAPS,
-            authMethods: [
-              {
-                id: 'browser-auth-delegated',
-                name: 'Sign in with Mistral',
-                type: 'agent',
-                args: [],
-                env: {},
-              },
-            ],
-            raw: {},
-          }
-        },
-        authenticate: async () => {},
-        logout: async () => {},
-        close: () => {},
-        newSession: async () => ({ sessionId: 's-limits', config: [] }),
-        closeSession: async () => {},
-        request: async <T>(method: string): Promise<T> => {
-          if (method === 'account/read') {
+      createConnection: (hooks) =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => {
+            if (!signedIn) hooks.account({ kind: 'none', label: '', email: null })
             return {
-              account: {
-                plan: { name: 'Le Chat Pro' },
-                budget: { usage_percentage: 15, reset_at: '2027-01-01T00:00:00Z' },
-              },
-            } as T
-          }
-          throw new Error(`unexpected ${method}`)
-        },
-      }) as unknown as AgentConnection,
+              name: 'Mistral Vibe',
+              version: '3.2.0',
+              capabilities: BASE_CAPS,
+              authMethods: [
+                {
+                  id: 'browser-auth-delegated',
+                  name: 'Sign in with Mistral',
+                  type: 'agent',
+                  args: [],
+                  env: {},
+                },
+              ],
+              raw: {},
+            }
+          },
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+          newSession: async () => ({ sessionId: 's-limits', config: [] }),
+          closeSession: async () => {},
+          request: async <T>(method: string): Promise<T> => {
+            if (method === 'account/read') {
+              return {
+                account: {
+                  plan: { name: 'Le Chat Pro' },
+                  budget: { usage_percentage: 15, reset_at: '2027-01-01T00:00:00Z' },
+                },
+              } as T
+            }
+            throw new Error(`unexpected ${method}`)
+          },
+        }) as unknown as AgentConnection,
     })
 
     // 先启动空转进程，模拟登录前处于 required 且 account 为 none。
@@ -513,7 +513,14 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
             version: '1.0.97',
             capabilities: BASE_CAPS,
             authMethods: [
-              { id: 'grok.com', name: 'Grok', description: 'Sign in with Grok', type: 'agent', args: [], env: {} },
+              {
+                id: 'grok.com',
+                name: 'Grok',
+                description: 'Sign in with Grok',
+                type: 'agent',
+                args: [],
+                env: {},
+              },
             ],
             raw: { _meta: { agentVersion: '1.0.97' } },
           }),
@@ -792,5 +799,144 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     for (const cmd of Object.values(workStatus.isolation!.loginCommands)) {
       expect(emitted).toContain(cmd)
     }
+  })
+
+  it('reads Copilot account and monthly quota over --headless --no-auto-update --stdio on refreshAccount', async () => {
+    const dir = await tempFolder('kettu-copilot-refresh-')
+    const scriptPath = path.join(dir, 'copilot-mock.mjs')
+    let mode = 'ok'
+    const modePath = path.join(dir, 'mode.txt')
+    await writeFile(modePath, mode, 'utf8')
+    await writeFile(
+      scriptPath,
+      `
+import { readFileSync } from 'node:fs'
+
+if (!process.argv.includes('--headless') || !process.argv.includes('--stdio')) {
+  process.stderr.write('expected --headless --stdio\\n')
+  setInterval(() => {}, 10000)
+}
+
+function send(msg) {
+  const body = Buffer.from(JSON.stringify(msg), 'utf8')
+  process.stdout.write(\`Content-Length: \${body.byteLength}\\r\\n\\r\\n\`)
+  process.stdout.write(body)
+}
+
+let buf = Buffer.alloc(0)
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk])
+  while (true) {
+    const boundary = buf.indexOf('\\r\\n\\r\\n')
+    if (boundary < 0) return
+    const header = buf.subarray(0, boundary).toString('ascii')
+    const len = Number(/content-length:\\s*(\\d+)/i.exec(header)?.[1])
+    if (!Number.isFinite(len) || buf.length < boundary + 4 + len) return
+    const req = JSON.parse(buf.subarray(boundary + 4, boundary + 4 + len).toString('utf8'))
+    buf = buf.subarray(boundary + 4 + len)
+    const currentMode = readFileSync(${JSON.stringify(modePath)}, 'utf8').trim()
+    if (req.method === 'connect') {
+      send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 3 } })
+    } else if (req.method === 'account.getCurrentAuth') {
+      if (currentMode === 'signed-out') {
+        send({ jsonrpc: '2.0', id: req.id, result: { authInfo: null } })
+      } else {
+        send({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            authInfo: {
+              type: 'user',
+              host: 'https://github.com',
+              login: 'octocat',
+              copilotUser: { login: 'octocat', copilot_plan: 'individual' },
+            },
+          },
+        })
+      }
+    } else if (req.method === 'account.getQuota') {
+      if (currentMode === 'quota-error') {
+        send({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'quota temporarily unavailable' } })
+      } else if (currentMode === 'signed-out') {
+        send({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'Not authenticated' } })
+      } else {
+        send({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            quotaSnapshots: {
+              premium_interactions: {
+                isUnlimitedEntitlement: false,
+                entitlementRequests: 300,
+                usedRequests: 30,
+                remainingPercentage: 90,
+                resetDate: '2027-01-01T00:00:00Z',
+              },
+            },
+          },
+        })
+      }
+    }
+  }
+})
+`,
+      'utf8',
+    )
+
+    const { agents } = await createTestHarness({
+      def: COPILOT,
+      version: '1.0.121',
+      display: { command: process.execPath, args: [scriptPath, '--acp'], env: {} },
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'GitHub Copilot',
+            version: '1.0.121',
+            capabilities: { ...BASE_CAPS, logout: true },
+            authMethods: [],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+
+    // 首次刷新：应通过 --headless --no-auto-update --stdio 同时读出账号与配额。
+    await agents.refreshAccount('copilot', { force: true })
+    expect(agents.status('copilot').signIn).toBe('signed-in')
+    expect(agents.status('copilot').account).toEqual({
+      kind: 'account',
+      label: 'Copilot Pro · @octocat',
+      email: null,
+    })
+    expect(agents.status('copilot').limits[0]).toMatchObject({
+      window: 'monthly',
+      usedPercent: 10,
+      amount: { used: 30, total: 300, unit: 'requests' },
+    })
+
+    // 配额接口临时失败时：仍应刷新并保留账号信息，同时在 limitsError 体现配额错误。
+    mode = 'quota-error'
+    await writeFile(modePath, mode, 'utf8')
+    await expect(agents.refreshAccount('copilot', { force: true })).rejects.toThrow(
+      'quota temporarily unavailable',
+    )
+    expect(agents.status('copilot').account).toEqual({
+      kind: 'account',
+      label: 'Copilot Pro · @octocat',
+      email: null,
+    })
+    expect(agents.status('copilot').limitsError).toBe('quota temporarily unavailable')
+
+    // 外部登出后刷新：应切回 required 并清理旧账号与旧错误，不再误报 RPC 超时。
+    mode = 'signed-out'
+    await writeFile(modePath, mode, 'utf8')
+    await agents.refreshAccount('copilot', { force: true })
+    expect(agents.status('copilot').signIn).toBe('required')
+    expect(agents.status('copilot').account).toBeNull()
+    expect(agents.status('copilot').limitsError).toBeUndefined()
   })
 })

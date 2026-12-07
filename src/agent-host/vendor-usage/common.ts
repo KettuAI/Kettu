@@ -1,7 +1,9 @@
-import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
+import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 
 export interface VendorUsage {
   tier?: string
+  /** 厂商在同一次用量/状态查询中一并返回的账号展示信息（不含凭据）。 */
+  account?: AgentAccount
   limits: PlanLimit[]
   balances: ProviderBalance[]
 }

@@ -710,14 +710,26 @@ export function mapReportedAuthStatus(params: unknown): {
   const selected = active ?? accounts[0]
   const record =
     typeof selected === 'object' && selected !== null ? (selected as Record<string, unknown>) : null
+  const pickString = (key: string): string | null => {
+    const raw = record?.[key]
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+  }
+  const email = pickString('email')
+  // 兼容部分 ACP 适配器仅返回 name / login / username / email 而不填 label 的情况。
+  const label =
+    pickString('label') ??
+    pickString('name') ??
+    pickString('login') ??
+    pickString('username') ??
+    email
   return {
     state: value.state,
     account:
-      value.state === 'authenticated' && record && typeof record.label === 'string'
+      value.state === 'authenticated' && label
         ? {
             kind: 'account',
-            label: record.label,
-            email: typeof record.email === 'string' ? record.email : null,
+            label,
+            email,
           }
         : null,
   }
