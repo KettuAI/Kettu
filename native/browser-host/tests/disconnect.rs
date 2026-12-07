@@ -2,7 +2,7 @@
 // 而是立即发送 host_offline 帧并主动退出进程。
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -19,6 +19,13 @@ fn read_frame<R: Read>(reader: &mut R) -> Option<Vec<u8>> {
     let mut payload = vec![0u8; len];
     reader.read_exact(&mut payload).ok()?;
     Some(payload)
+}
+
+fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) {
+    let len = (payload.len() as u32).to_le_bytes();
+    writer.write_all(&len).expect("write length");
+    writer.write_all(payload).expect("write payload");
+    writer.flush().expect("flush frame");
 }
 
 fn wait_for_exit(child: &mut Child, timeout: Duration) -> std::process::ExitStatus {
@@ -64,7 +71,18 @@ fn exits_and_emits_offline_when_tcp_server_closes_while_stdin_stays_open() {
         let (mut conn, _) = listener.accept().expect("accept bridge");
         let auth = read_frame(&mut conn).expect("read auth frame");
         assert_eq!(auth, br#"{"type":"auth","token":"test-token"}"#);
-        // 鉴权完成后立即关闭连接，模拟 Kettu 桌面端退出或更新重启。
+        let host_info = read_frame(&mut conn).expect("read hostInfo frame");
+        let host_info_text = String::from_utf8(host_info).expect("utf-8 hostInfo frame");
+        assert!(
+            host_info_text.contains(r#""type":"hostInfo""#),
+            "unexpected hostInfo frame: {host_info_text}"
+        );
+        // 严禁泄露任何本机路径分隔符或可执行路径。
+        assert!(
+            !host_info_text.contains('/') && !host_info_text.contains('\\'),
+            "hostInfo frame leaked local path: {host_info_text}"
+        );
+        // 鉴权与宿主标识上报完成后立即关闭连接，模拟 Kettu 桌面端退出或更新重启。
         drop(conn);
     });
 
@@ -108,8 +126,18 @@ fn exits_and_emits_offline_when_unix_server_closes_while_stdin_stays_open() {
     let listener = UnixListener::bind(&sock_path).expect("bind unix socket");
 
     let server = thread::spawn(move || {
-        let (conn, _) = listener.accept().expect("accept unix bridge");
-        // 接受连接后立即断开，模拟 Kettu 桌面端退出。
+        let (mut conn, _) = listener.accept().expect("accept unix bridge");
+        let host_info = read_frame(&mut conn).expect("read unix hostInfo frame");
+        let host_info_text = String::from_utf8(host_info).expect("utf-8 unix hostInfo frame");
+        assert!(
+            host_info_text.contains(r#""type":"hostInfo""#),
+            "unexpected unix hostInfo frame: {host_info_text}"
+        );
+        assert!(
+            !host_info_text.contains('/') && !host_info_text.contains('\\'),
+            "unix hostInfo frame leaked local path: {host_info_text}"
+        );
+        // 读取宿主标识帧后立即断开，模拟 Kettu 桌面端退出。
         drop(conn);
     });
 
@@ -136,4 +164,56 @@ fn exits_and_emits_offline_when_unix_server_closes_while_stdin_stays_open() {
         "unexpected stdout frame: {text}"
     );
     let _ = fs::remove_file(&sock_path);
+}
+
+#[test]
+fn sends_host_info_before_relaying_hello_and_welcome_frames() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback tcp");
+    let port = listener.local_addr().unwrap().port();
+    let connect_file = unique_temp_path("relay-connect.txt");
+    fs::write(
+        &connect_file,
+        format!("kettu-browser-host 1\nport={port}\ntoken=relay-token\n"),
+    )
+    .expect("write connect file");
+    #[cfg(unix)]
+    fs::set_permissions(&connect_file, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+
+    let server = thread::spawn(move || {
+        let (mut conn, _) = listener.accept().expect("accept bridge");
+        let auth = read_frame(&mut conn).expect("read auth");
+        assert_eq!(auth, br#"{"type":"auth","token":"relay-token"}"#);
+
+        let host_info = read_frame(&mut conn).expect("read hostInfo");
+        let host_info_text = String::from_utf8(host_info).expect("utf-8 hostInfo");
+        assert!(host_info_text.contains(r#""type":"hostInfo""#));
+        assert!(!host_info_text.contains('/') && !host_info_text.contains('\\'));
+
+        let hello = read_frame(&mut conn).expect("read hello");
+        assert_eq!(hello, br#"{"type":"hello","instanceId":"inst-1"}"#);
+
+        write_frame(&mut conn, br#"{"type":"welcome","appVersion":"0.1.55"}"#);
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kettu-browser-host"))
+        .env("KETTU_BROWSER_CONNECT_FILE", &connect_file)
+        .env_remove("KETTU_BROWSER_SOCKET")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn kettu-browser-host");
+
+    let mut stdin = child.stdin.take().expect("take stdin");
+    let mut stdout = child.stdout.take().expect("take stdout");
+
+    write_frame(&mut stdin, br#"{"type":"hello","instanceId":"inst-1"}"#);
+    let welcome = read_frame(&mut stdout).expect("read welcome");
+    assert_eq!(welcome, br#"{"type":"welcome","appVersion":"0.1.55"}"#);
+
+    drop(stdin);
+    server.join().expect("server thread");
+    let status = wait_for_exit(&mut child, Duration::from_secs(1));
+    assert!(status.success(), "expected exit 0, got {status}");
+    let _ = fs::remove_file(&connect_file);
 }
