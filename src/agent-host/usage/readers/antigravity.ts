@@ -548,22 +548,24 @@ async function readConversationDb(
           let discoveredNewPlaceholder = false
 
           if (hasGenTable && genCount > prevState.genCount) {
-            const deltaGenRows = db
-              .prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC')
-              .all(prevState.lastGenIdx)
-            if (deltaGenRows.length !== genCount - prevState.genCount) {
-              fallbackToFull = true
-            } else {
-              for (const row of deltaGenRows) {
-                const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
-                if (!Number.isFinite(idx) || !row.data) continue
-                const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
-                if (!decoded) continue
-                genMap.set(idx, decoded)
-                if (mergeGenPlaceholder(decoded, placeholderMap, authoritative)) {
-                  discoveredNewPlaceholder = true
-                }
+            let deltaGenCount = 0
+            const genStmt = db.prepare(
+              'SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC',
+            )
+            // 使用游标流式解码增量 protobuf，避免将所有大 blob 一次性载入内存数组。
+            for (const row of genStmt.iterate(prevState.lastGenIdx)) {
+              deltaGenCount++
+              const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
+              if (!Number.isFinite(idx) || !row.data) continue
+              const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
+              if (!decoded) continue
+              genMap.set(idx, decoded)
+              if (mergeGenPlaceholder(decoded, placeholderMap, authoritative)) {
+                discoveredNewPlaceholder = true
               }
+            }
+            if (deltaGenCount !== genCount - prevState.genCount) {
+              fallbackToFull = true
             }
           } else if (genMaxIdx !== prevState.lastGenIdx) {
             fallbackToFull = true
@@ -575,23 +577,17 @@ async function readConversationDb(
           }
 
           if (!fallbackToFull) {
-            const deltaStepRows =
-              stepCount > prevState.stepCount
-                ? db
-                    .prepare(
-                      'SELECT idx, step_type, metadata FROM steps WHERE idx > ? AND metadata IS NOT NULL ORDER BY idx ASC',
-                    )
-                    .all(prevState.lastStepIdx)
-                : []
-            const canUseDelta =
-              deltaStepRows.length === stepCount - prevState.stepCount &&
-              (deltaStepRows.length > 0 || stepMaxIdx === prevState.lastStepIdx)
-            if (canUseDelta) {
-              const decodedSteps: ReturnType<typeof decodeAgyStepMetadata>[] = []
-              const missingGenIds = new Set<number>()
-              let hasMissingGen = false
+            const decodedSteps: ReturnType<typeof decodeAgyStepMetadata>[] = []
+            const missingGenIds = new Set<number>()
+            let hasMissingGen = false
+            let deltaStepCount = 0
 
-              for (const row of deltaStepRows) {
+            if (stepCount > prevState.stepCount) {
+              const stepStmt = db.prepare(
+                'SELECT idx, step_type, metadata FROM steps WHERE idx > ? AND metadata IS NOT NULL ORDER BY idx ASC',
+              )
+              for (const row of stepStmt.iterate(prevState.lastStepIdx)) {
+                deltaStepCount++
                 const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
                 if (!Number.isFinite(idx) || !row.metadata) continue
                 const meta = decodeAgyStepMetadata(row.metadata, idx)
@@ -612,15 +608,18 @@ async function readConversationDb(
                   }
                 }
               }
+            }
 
+            const canUseDelta =
+              deltaStepCount === stepCount - prevState.stepCount &&
+              (deltaStepCount > 0 || stepMaxIdx === prevState.lastStepIdx)
+            if (canUseDelta) {
               if (hasGenTable && missingGenIds.size > 0) {
                 const ids = [...missingGenIds]
-                const extraRows = db
-                  .prepare(
-                    `SELECT idx, data FROM gen_metadata WHERE idx IN (${ids.map(() => '?').join(', ')})`,
-                  )
-                  .all(...ids)
-                for (const row of extraRows) {
+                const extraStmt = db.prepare(
+                  `SELECT idx, data FROM gen_metadata WHERE idx IN (${ids.map(() => '?').join(', ')})`,
+                )
+                for (const row of extraStmt.iterate(...ids)) {
                   const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
                   if (!Number.isFinite(idx) || !row.data) continue
                   const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
@@ -679,7 +678,7 @@ async function readConversationDb(
         }
       }
 
-      // 全量扫描路径（首次导入，或发生 idx 重置/表截断/待决补齐/工作区变更），顺带统计计数与最大 idx，零冗余探针查询。
+      // 全量扫描路径（首次导入，或发生 idx 重置/表截断/待决补齐/工作区变更），使用游标流式迭代避免全表 blob 堆积内存。
       const genMap = new Map<number, AgyProtoGenMetadata>()
       const placeholderMap = new Map<string, string>()
       const authoritative = new Set<string>()
@@ -687,9 +686,9 @@ async function readConversationDb(
       let fullGenMaxIdx = -1
       if (hasGenTable) {
         try {
-          const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all()
-          fullGenCount = genRows.length
-          for (const row of genRows) {
+          const genStmt = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC')
+          for (const row of genStmt.iterate()) {
+            fullGenCount++
             const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
             if (Number.isFinite(idx) && idx > fullGenMaxIdx) fullGenMaxIdx = Math.trunc(idx)
             if (!Number.isFinite(idx) || !row.data) continue
@@ -703,17 +702,16 @@ async function readConversationDb(
         }
       }
 
-      const stepRows = db
-        .prepare(
-          'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
-        )
-        .all()
-      const fullStepCount = stepRows.length
+      const stepStmt = db.prepare(
+        'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
+      )
+      let fullStepCount = 0
       let fullStepMaxIdx = -1
       const extracted: ExtractedStep[] = []
       let hasMissingGen = false
 
-      for (const row of stepRows) {
+      for (const row of stepStmt.iterate()) {
+        fullStepCount++
         const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
         if (Number.isFinite(idx) && idx > fullStepMaxIdx) fullStepMaxIdx = Math.trunc(idx)
         if (!Number.isFinite(idx) || !row.metadata) continue
@@ -1078,6 +1076,8 @@ export const antigravityReader: LogReader = {
         }
       }
       context.done(accountedBytes)
+      // 每处理完一个会话库让出一次事件循环，防止多账号大库连续同步饿死 usage worker 的实时汇总查询。
+      await new Promise<void>((resolve) => setImmediate(resolve))
     }
 
     return true

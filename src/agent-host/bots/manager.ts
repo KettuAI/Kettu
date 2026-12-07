@@ -1211,6 +1211,9 @@ export class BotManager {
   /** Cached remote host targets from the latest query. */
   private remoteTargetsCache: BotHostTarget[] = []
   private remoteTargetsCacheAt = 0
+  /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
+  private readonly memoryCountCache = new Map<string, number>()
+  private readonly memoryCountInFlight = new Map<string, Promise<number>>()
   /** Deduplicates concurrent `ensureMainSession` calls per Bot and tracks reset/delete generations. */
   private readonly mainSessionOpening = new Map<string, Promise<string>>()
   /** Chats other than the main one whose session is being opened, by `${botId}::${chatId}`. */
@@ -1322,6 +1325,8 @@ export class BotManager {
     if (this.disposed) return
     this.bots.clear()
     this.roles.clear()
+    this.memoryCountCache.clear()
+    this.memoryCountInFlight.clear()
     for (const item of storedBots) {
       this.bots.set(item.bot.id, item.bot)
       this.roles.set(item.bot.id, item.roleMarkdown)
@@ -2824,7 +2829,7 @@ export class BotManager {
       }),
     )
     needsYouCount += channelReplies.length + this.channels.askingGroups(bot.id)
-    const memoryCount = this.deps.memoryCount ? await this.deps.memoryCount(bot.id) : 0
+    const memoryCount = await this.readMemoryCount(bot.id)
     const grantAsks = this.deps.sessions.pendingTargetAsks?.(bot.id) ?? []
     needsYouCount += grantAsks.filter(
       (ask) => !this.openChatSessions(bot).includes(ask.sessionId),
@@ -2910,11 +2915,39 @@ export class BotManager {
     return view
   }
 
+  /** 带内存缓存与并发单飞的 Bot 记忆条数读取；记忆变更或 Bot 删除时显式失效。 */
+  private readMemoryCount(botId: string): Promise<number> {
+    if (!this.deps.memoryCount) return Promise.resolve(0)
+    const cached = this.memoryCountCache.get(botId)
+    if (cached !== undefined) return Promise.resolve(cached)
+    const existing = this.memoryCountInFlight.get(botId)
+    if (existing) return existing
+    const read = this.deps.memoryCount(botId).then(
+      (count) => {
+        if (this.memoryCountInFlight.get(botId) === read) {
+          this.memoryCountInFlight.delete(botId)
+          if (this.bots.has(botId)) this.memoryCountCache.set(botId, count)
+        }
+        return count
+      },
+      (error) => {
+        if (this.memoryCountInFlight.get(botId) === read) {
+          this.memoryCountInFlight.delete(botId)
+        }
+        throw error
+      },
+    )
+    this.memoryCountInFlight.set(botId, read)
+    return read
+  }
+
   /**
    * Refreshes a Bot's live memory count and marks its main thread context dirty when
    * Bot-scoped memory changes (including undo or edits outside a turn end).
    */
   async onBotMemoryChanged(botId: string): Promise<void> {
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
     if (!this.loaded) return
     const bot = this.bots.get(botId)
     if (!bot) return
@@ -2926,7 +2959,7 @@ export class BotManager {
 
   private emitRequest(request: BotRequest): void {
     this.syncClock(request)
-    this.deps.emit({ type: 'bot.request', request })
+    this.deps.emit({ type: 'bot.request', request: projectRequestForClient(request) })
   }
 
   /** Work someone or something else triggered has a time limit; the owner's own has none. */
@@ -3059,7 +3092,9 @@ export class BotManager {
   async list(): Promise<BotList> {
     await this.load()
     const bots = await Promise.all([...this.bots.values()].map((bot) => this.toView(bot)))
-    const requests = [...this.requests.values()].sort((a, b) => b.createdAt - a.createdAt)
+    const requests = [...this.requests.values()]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(projectRequestForClient)
     return { bots, requests, channels: this.channels.listChannels() }
   }
 
@@ -3387,6 +3422,8 @@ export class BotManager {
     if (!bot) throw notFound(`Bot ${botId} not found`)
 
     this.invalidateMainSessionOpening(botId)
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
     const retiringMain = bot.mainSessionId
     if (retiringMain) this.retiringMainSessions.add(retiringMain)
     try {
@@ -3440,6 +3477,8 @@ export class BotManager {
     this.mainTurnArmed.delete(botId)
     this.memoryProposals.delete(botId)
     this.invalidateMainSessionOpening(botId)
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
     const botHandoffs = [...this.handoffs.values()].filter((h) => h.botId === botId)
     for (const handoff of botHandoffs) {
       await this.settleHandoff(
@@ -5573,6 +5612,8 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     this.invalidateMainSessionOpening(botId)
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
     const previousMainSessionId = bot.mainSessionId
     let updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
     if (previousMainSessionId) {
@@ -5799,6 +5840,8 @@ export class BotManager {
     next.updatedAt = now
     if (wasDefault) {
       this.invalidateMainSessionOpening(botId)
+      this.memoryCountCache.delete(botId)
+      this.memoryCountInFlight.delete(botId)
       this.unattendedRounds.delete(botId)
       this.unattendedLimitNoticed.delete(botId)
     }
@@ -5834,6 +5877,8 @@ export class BotManager {
     next.updatedAt = now
     if (wasDefault) {
       this.invalidateMainSessionOpening(botId)
+      this.memoryCountCache.delete(botId)
+      this.memoryCountInFlight.delete(botId)
       this.unattendedRounds.delete(botId)
       this.unattendedLimitNoticed.delete(botId)
     }
@@ -12748,6 +12793,45 @@ function remoteToolEntryToSnapshot(
     permission,
     reason,
     requiresUser,
+  }
+}
+
+/** `bots.list` 与 `bot.request` 下发给客户端时的单字段预览上限，防止 500 条历史请求整包膨胀至数 MB；宿主内存与落盘始终保留原文。 */
+const CLIENT_PROMPT_PREVIEW_CHARS = 512
+const CLIENT_SUMMARY_PREVIEW_CHARS = 1024
+const CLIENT_ERROR_PREVIEW_CHARS = 1024
+const CLIENT_ASKED_PREVIEW_CHARS = 512
+
+function clipClientText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars - 1)}…`
+}
+
+/** 构造面向客户端的轻量 `BotRequest` 视图（结构完全兼容四端，仅裁剪超长文本字段）。 */
+function projectRequestForClient(request: BotRequest): BotRequest {
+  const prompt = clipClientText(request.prompt, CLIENT_PROMPT_PREVIEW_CHARS)
+  const summary =
+    request.summary !== null ? clipClientText(request.summary, CLIENT_SUMMARY_PREVIEW_CHARS) : null
+  const error =
+    request.error !== null ? clipClientText(request.error, CLIENT_ERROR_PREVIEW_CHARS) : null
+  const asked =
+    typeof request.source.asked === 'string'
+      ? clipClientText(request.source.asked, CLIENT_ASKED_PREVIEW_CHARS)
+      : request.source.asked
+  if (
+    prompt === request.prompt &&
+    summary === request.summary &&
+    error === request.error &&
+    asked === request.source.asked
+  ) {
+    return request
+  }
+  return {
+    ...request,
+    prompt,
+    summary,
+    error,
+    source: asked === request.source.asked ? request.source : { ...request.source, asked },
   }
 }
 
