@@ -387,8 +387,8 @@ import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
-import { StubGatewayManager, type GatewayManagerService } from './gateway'
-import { StubProviderLibrary, type ProviderLibraryService } from './providers'
+import { GatewaySupervisor, type GatewayManagerService, type SpawnGatewayHelper } from './gateway'
+import { ProviderLibrary, type ProviderLibraryService } from './providers'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
@@ -559,6 +559,10 @@ export interface HostOptions {
    * commands.
    */
   mcpBridgePath?: string | null
+  /** Local Kettu model gateway helper binary path; absent when not shipped. */
+  gatewayPath?: string | null
+  /** Optional gateway helper spawner override for tests. */
+  spawnGatewayHelper?: SpawnGatewayHelper
   /**
    * What the daemon's own entries in agents' files run, its `kettu` command; the desktop app's
    * run the bridge itself.
@@ -861,6 +865,8 @@ export class AgentHost {
   private botChannelSecretsLoaded = false
   private readonly botChannelSecretCalls = new Map<number, (error: string | null) => void>()
   private nextBotChannelSecretCall = 1
+  private readonly providerKeyCalls = new Map<number, (error: string | null) => void>()
+  private nextProviderKeyCall = 1
   /** The Kettu account signed in on this host, null for none; webhook entries need one. */
   private accountId: string | null = null
   /** Brings the calls to the Bots' webhook entries from Kettu's connector service. */
@@ -930,8 +936,10 @@ export class AgentHost {
   private readonly sshTools: SshTools
   /** Host-local model provider library. */
   readonly providers: ProviderLibraryService
+  private readonly providerLibrary: ProviderLibrary
   /** Host-managed local Kettu model gateway supervisor. */
   readonly gateway: GatewayManagerService
+  private readonly gatewaySupervisor: GatewaySupervisor
   private sshVault: SshVaultSnapshot = {
     enabled: false,
     servers: [],
@@ -1520,8 +1528,38 @@ export class AgentHost {
     this.updates = agentUpdatesFile(options.userDataPath, log)
     this.registryListing = registryListingFile(options.userDataPath, log)
     this.harnessManifest = harnessManifestFile(options.userDataPath, log)
-    this.providers = new StubProviderLibrary()
-    this.gateway = new StubGatewayManager(options.userDataPath)
+    this.providerLibrary = new ProviderLibrary({
+      userDataPath: options.userDataPath,
+      saveSecretKey: (providerId, apiKey) => this.askProviderKey(providerId, apiKey),
+      fetch: net,
+      userAgent: options.userAgent,
+      log: (level, message) => writeLog(level, 'providers', message),
+    })
+    this.providers = this.providerLibrary
+    this.gatewaySupervisor = new GatewaySupervisor({
+      userDataPath: options.userDataPath,
+      helperPath: options.gatewayPath ?? null,
+      getControlProviders: () => this.providerLibrary.toGatewayControlProviders(),
+      spawnHelper: options.spawnGatewayHelper,
+      log: (level, message) => writeLog(level, 'gateway', message),
+    })
+    this.gateway = this.gatewaySupervisor
+    this.providerLibrary.onChange(() => {
+      this.hub.broadcast({ type: 'providers.changed' })
+      this.gatewaySupervisor.syncProviders()
+    })
+    this.gatewaySupervisor.onStatus((status) => {
+      this.hub.broadcast({ type: 'gateway.status', status })
+    })
+    this.gatewaySupervisor.onKeysChanged(() => {
+      this.hub.broadcast({ type: 'gateway.keysChanged' })
+    })
+    this.gatewaySupervisor.onRequestStart((request) => {
+      this.hub.broadcast({ type: 'gateway.requestStart', request })
+    })
+    this.gatewaySupervisor.onRequestEnd((record) => {
+      this.hub.broadcast({ type: 'gateway.requestEnd', record })
+    })
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
       git: () => this.git,
@@ -3651,6 +3689,8 @@ export class AgentHost {
       consumeUpdateResume(options.userDataPath, {
         log: (level, message) => writeLog(level, 'host', message),
       }),
+      host.providerLibrary.load(),
+      host.gatewaySupervisor.load(),
     ])
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
     // so every client sees them immediately without auto-rerunning any turn.
@@ -3678,6 +3718,14 @@ export class AgentHost {
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
+    if (
+      (host.providerLibrary.list().length > 0 || host.gatewaySupervisor.hasActiveKeys()) &&
+      (options.gatewayPath || options.spawnGatewayHelper)
+    ) {
+      void host.gatewaySupervisor.ensureRunning().catch((error: unknown) => {
+        writeLog('warn', 'gateway', `Could not start Kettu gateway: ${(error as Error).message}`)
+      })
+    }
     host.agents.restore(remembered)
     host.agents.restoreRegistry(listing)
     host.agents.restoreManifest(manifest)
@@ -5106,8 +5154,23 @@ export class AgentHost {
     sealKey?: unknown,
     webhookSecrets?: unknown,
     channelSecrets?: unknown,
+    providerKeys?: unknown,
+    providerKeysPlainText?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
+    if (providerKeys !== undefined) {
+      const clean =
+        typeof providerKeys === 'object' && providerKeys !== null && !Array.isArray(providerKeys)
+          ? Object.fromEntries(
+              Object.entries(providerKeys).filter(
+                (entry): entry is [string, string] => typeof entry[1] === 'string',
+              ),
+            )
+          : {}
+      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true)
+    } else {
+      this.providerLibrary.setSecretKeys({}, false)
+    }
     // Left out when there are none.
     this.botWebhookSecrets =
       typeof webhookSecrets === 'object' &&
@@ -5741,6 +5804,24 @@ export class AgentHost {
     const resolve = this.botWebhookSecretCalls.get(callId)
     if (!resolve) return
     this.botWebhookSecretCalls.delete(callId)
+    resolve(error)
+  }
+
+  /** Keeps a model provider's API key in main's or the daemon's key store, or clears it. */
+  private async askProviderKey(providerId: string, value: string | null): Promise<void> {
+    const callId = this.nextProviderKeyCall++
+    const error = await new Promise<string | null>((resolve) => {
+      this.providerKeyCalls.set(callId, resolve)
+      this.options.send({ type: 'host:provider-key', callId, providerId, value })
+    })
+    if (error !== null) throw new HostError('unavailable', error)
+  }
+
+  /** `provider-key-result`: main's or the daemon's answer to a provider key change. */
+  providerKeyResult(callId: number, error: string | null): void {
+    const resolve = this.providerKeyCalls.get(callId)
+    if (!resolve) return
+    this.providerKeyCalls.delete(callId)
     resolve(error)
   }
 
@@ -6835,6 +6916,9 @@ export class AgentHost {
     for (const resolve of this.botWebhookSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.botWebhookSecretCalls.clear()
+    for (const resolve of this.providerKeyCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.providerKeyCalls.clear()
   }
 
   /** 250ms 防抖合并实时活动快照上报，仅在摘要内容实际变化时发往父进程与 remote-host。 */
@@ -7020,6 +7104,8 @@ export class AgentHost {
         this.artifactService.stop(),
         this.htmlPreviews.stop(),
         this.computer?.shutdown(),
+        this.gatewaySupervisor.stop(),
+        this.providerLibrary.flush(),
         this.projects.flush(),
         this.projects.dispose(),
         this.sessions.flush(),

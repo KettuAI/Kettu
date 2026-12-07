@@ -1,20 +1,24 @@
-// Host-side Kettu gateway supervisor interface and stub implementation.
-// Full helper supervision, control protocol, gateway keys, and session tokens follow.
+// Host-side Kettu gateway supervisor interface and exports.
 
-import path from 'node:path'
-import {
-  GATEWAY_DEFAULT_HOST,
-  GATEWAY_REQUESTS_DIRNAME,
-  type GatewayKeyCreateInput,
-  type GatewayKeyCreateResult,
-  type GatewayKeyInfo,
-  type GatewayKeyUpdatePatch,
-  type GatewayRequestRecord,
-  type GatewayRequestStart,
-  type GatewayStatus,
+import type {
+  GatewayKeyCreateInput,
+  GatewayKeyCreateResult,
+  GatewayKeyInfo,
+  GatewayKeyUpdatePatch,
+  GatewayRequestRecord,
+  GatewayRequestStart,
+  GatewayStatus,
 } from '@shared/gateway'
 import type { AgentId } from '@shared/thread'
-import { HostError } from '../errors'
+
+export { GatewayKeyStore, generateGatewayKeySecret, hashGatewayKey } from './keys'
+export { encodeControlMessage, parseGatewayMessage } from './protocol'
+export {
+  GatewaySupervisor,
+  type GatewayHelperProcess,
+  type GatewaySupervisorDeps,
+  type SpawnGatewayHelper,
+} from './supervisor'
 
 export interface GatewaySessionTokenInput {
   agent: AgentId
@@ -46,91 +50,4 @@ export interface GatewayManagerService {
   onPortChanged(listener: (port: number, url: string) => void): () => void
   onRequestStart(listener: (request: GatewayRequestStart) => void): () => void
   onRequestEnd(listener: (record: GatewayRequestRecord) => void): () => void
-}
-
-const NOT_IMPLEMENTED = 'Kettu gateway supervisor is not yet initialized on this host.'
-
-export class StubGatewayManager implements GatewayManagerService {
-  constructor(private readonly userDataPath: string) {}
-
-  status(): GatewayStatus {
-    return {
-      state: 'stopped',
-      host: GATEWAY_DEFAULT_HOST,
-      port: null,
-      url: null,
-      version: null,
-      restarts: 0,
-      errorCode: null,
-      error: null,
-      startedAt: null,
-      inFlight: 0,
-    }
-  }
-
-  async ensureRunning(): Promise<GatewayStatus> {
-    return this.status()
-  }
-
-  async retry(): Promise<GatewayStatus> {
-    return this.status()
-  }
-
-  activeRequests(): GatewayRequestStart[] {
-    return []
-  }
-
-  listKeys(): GatewayKeyInfo[] {
-    return []
-  }
-
-  async createKey(): Promise<GatewayKeyCreateResult> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async updateKey(): Promise<GatewayKeyInfo> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async revokeKey(): Promise<void> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async setKeyBlocked(): Promise<void> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  issueSessionToken(): string {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  revokeSessionToken(): void {}
-
-  requestsDir(): string {
-    return path.join(this.userDataPath, GATEWAY_REQUESTS_DIRNAME)
-  }
-
-  onStatus(): () => void {
-    return () => {}
-  }
-
-  onKeysChanged(): () => void {
-    return () => {}
-  }
-
-  onKeyRevoked(): () => void {
-    return () => {}
-  }
-
-  onPortChanged(): () => void {
-    return () => {}
-  }
-
-  onRequestStart(): () => void {
-    return () => {}
-  }
-
-  onRequestEnd(): () => void {
-    return () => {}
-  }
 }

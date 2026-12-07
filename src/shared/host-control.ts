@@ -132,6 +132,8 @@ export type MainToHost =
       clineHostPath: string
       // The MCP bridge among the helpers, where the build has one; absent from older mains.
       mcpBridgePath?: string | null
+      // The local model gateway helper among the helpers, where the build has one.
+      gatewayPath?: string | null
       // The daemon's own `kettu`, which its entries in agents' files run; absent in the desktop app.
       mcpCommandPath?: string | null
       settings: HostSettings
@@ -172,6 +174,10 @@ export type MainToHost =
       botChannelSecrets?: Record<string, Record<string, string>>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
+      // Model provider API keys by provider id; kept in agent-host memory only.
+      providerKeys?: Record<string, string>
+      // True when provider keys are kept in an unencrypted owner-only file (such as on the daemon).
+      providerKeysPlainText?: boolean
     }
   // Host-local Managed SSH Servers metadata and secret pushes (secrets go to agent-host memory only).
   | { type: 'host:ssh-vault'; vault: SshVaultSnapshot }
@@ -263,6 +269,8 @@ export type MainToHost =
   | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
   // The answer to a host:bot-channel-secret: null once the key store holds the change, else why not.
   | { type: 'bot-channel-secret-result'; callId: number; error: string | null }
+  // The answer to a host:provider-key: null once the key store holds the change, else why not.
+  | { type: 'provider-key-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -620,6 +628,14 @@ export type HostToMain =
       callId: number
       connectionId: string
       values: Record<string, string> | null
+    }
+  // Keeps a model provider's API key in the key store, or clears it with null.
+  // Answered by provider-key-result, after host:market-keys.
+  | {
+      type: 'host:provider-key'
+      callId: number
+      providerId: string
+      value: string | null
     }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.

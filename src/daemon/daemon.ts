@@ -662,6 +662,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         () => null,
         (error: unknown) => (error as Error).message,
       ),
+    providerKey: (providerId, value) =>
+      marketKeys.setProviderKey(providerId, value).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
     firstStart: (harnesses) => settings.firstStart(harnesses),
     pluginThemes: () => admin?.refreshThemes(),
     privateKey: identity.privateKey,
