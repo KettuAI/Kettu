@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { windowFrame } from '@renderer/lib/platform'
 import { computeSidebarHeadFit, type SidebarHeadFit } from '@renderer/lib/sidebar-head-fit'
+import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { useDebugStore } from '@renderer/stores/debug'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
@@ -25,6 +26,7 @@ export function useSidebarHeadFit(frame: RefObject<HTMLDivElement | null>): void
   const narrow = useNarrowWindow()
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   const debug = useDebugStore((s) => s.status.on)
+  const fullScreen = useWindowFullScreen()
   const applied = useRef<SidebarHeadFit>(null)
 
   const active = windowFrame === 'mac' && (narrow ? drawer : !collapsed || peek)
@@ -36,7 +38,7 @@ export function useSidebarHeadFit(frame: RefObject<HTMLDivElement | null>): void
     if (!side) return
 
     const sync = (width: number): void => {
-      const next = computeSidebarHeadFit({ width, zoom, debug, active })
+      const next = computeSidebarHeadFit({ width, zoom, debug, active, fullScreen })
       if (next === applied.current) return
       applied.current = next
       applyFitAttribute(side, next)
@@ -56,7 +58,7 @@ export function useSidebarHeadFit(frame: RefObject<HTMLDivElement | null>): void
     return () => {
       observer.disconnect()
     }
-  }, [frame, active, zoom, debug])
+  }, [frame, active, zoom, debug, fullScreen])
 
   useLayoutEffect(() => {
     const root = frame.current

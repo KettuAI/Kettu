@@ -837,6 +837,8 @@ export interface IpcEventContract {
   'app:command': AppCommand
   /** To the focused window: a session's turn ended, failed or waits, in place of a notification. */
   'app:attention': AttentionNotice
+  /** 主窗口进入或退出 macOS 原生全屏状态（全屏时隐藏红绿灯，供渲染进程收回顶栏左侧占位）。 */
+  'window:fullscreen': boolean
   'report:recording-changed': ReportRecording | null
   'app:shortcut': ForwardedKey
   'artifact:blocked': ArtifactBlockedEvent
@@ -978,6 +980,8 @@ export interface KettuApi {
     setPageVisibility?(hidden: boolean): void
     closeWindow(): void
     onCommand(listener: (command: AppCommand) => void): () => void
+    /** 订阅主窗口原生全屏态变更（仅 macOS 桌面端派发，用于同步红绿灯占位）。 */
+    onFullScreen?(listener: (fullScreen: boolean) => void): () => void
     /** A session's turn ended, failed or waits for the user while this window is in front. */
     onAttention(listener: (notice: AttentionNotice) => void): () => void
     reportInteractive(): void

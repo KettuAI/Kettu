@@ -28,6 +28,7 @@ import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
 import { followPageVisibility } from '@renderer/lib/page-visibility'
+import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
@@ -719,6 +720,7 @@ export function bootstrap(): Promise<unknown> {
   })
   // What the desktop app's main does for its windows; the web client has none of it.
   if (!isWeb) {
+    window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
     followBotHosts((id) => otherHosts(useHostsStore.getState()).some((h) => h.id === id))

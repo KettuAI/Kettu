@@ -77,6 +77,14 @@ ipcRenderer.on('app:command', (_, command: AppCommand) => {
   for (const listener of commandListeners) listener(command)
 })
 
+// 缓存最近一次主窗口原生全屏态，避免 did-finish-load 早于页面订阅时丢失初始状态。
+const fullScreenListeners = new Set<(fullScreen: boolean) => void>()
+let lastFullScreen: boolean | null = null
+ipcRenderer.on('window:fullscreen', (_, fullScreen: boolean) => {
+  lastFullScreen = Boolean(fullScreen)
+  for (const listener of fullScreenListeners) listener(lastFullScreen)
+})
+
 const onSettingsChanged = subscribe('settings:changed')
 const onThemesChanged = subscribe('themes:changed')
 
@@ -156,6 +164,13 @@ const api: KettuApi = {
       for (const command of held) listener(command)
       return () => {
         commandListeners.delete(listener)
+      }
+    },
+    onFullScreen: (listener) => {
+      fullScreenListeners.add(listener)
+      if (lastFullScreen !== null) listener(lastFullScreen)
+      return () => {
+        fullScreenListeners.delete(listener)
       }
     },
     onAttention,

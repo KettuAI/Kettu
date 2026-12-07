@@ -383,6 +383,15 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     window.on('restore', () => {
       if (!window.isDestroyed()) window.setVibrancy('sidebar')
     })
+    // 同步 macOS 原生全屏态至渲染进程，系统隐藏交通灯时收回顶栏左侧占位。
+    const syncFullScreen = (fullScreen: boolean): void => {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send('window:fullscreen', fullScreen)
+      }
+    }
+    window.on('enter-full-screen', () => syncFullScreen(true))
+    window.on('leave-full-screen', () => syncFullScreen(false))
+    window.webContents.on('did-finish-load', () => syncFullScreen(window.isFullScreen()))
   }
   // 统一同步主窗口的隐藏/最小化/恢复态到渲染进程，确保 ⌘+M、⌘+H 与红叉关闭隐藏行为一致。
   visibilityTracker.registerWindow(window, { awaitingFirstShow: start !== 'hidden' })
