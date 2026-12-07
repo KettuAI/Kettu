@@ -38,8 +38,11 @@ export type Command =
   | { kind: 'requests'; watch: boolean }
   | { kind: 'requests-add'; name: string | null }
   | { kind: 'requests-reject' }
-  /** `noQr`: omit the terminal QR code and print the short code and link only (`--link` / `--no-qr`). */
-  | { kind: 'pair'; noQr: boolean }
+  /**
+   * `noQr`：省略终端二维码，仅输出短码与配对链接（`--link` / `--no-qr`）；
+   * `yes`：跳过本次配对确认与命名提示，自动使用设备默认名称确认添加（`-y` / `--yes`）。
+   */
+  | { kind: 'pair'; noQr: boolean; yes: boolean }
   | { kind: 'direct' }
   /** `yes`: change it without asking. */
   | { kind: 'direct-port'; port: number; yes: boolean }
@@ -103,7 +106,7 @@ Commands:
   hosts pair <relay-id>        Pair with a discovered host of your Kettu account
   hosts ssh <user@host[:port]> Add a remote machine over SSH
   hosts remove <id>            Remove a paired remote host and disconnect it
-  pair [--link]                Add a device: QR code, 8-character code, link, or live account approval
+  pair [--link] [--yes]        Add a device: QR code, 8-character code, link, or live account approval
   requests [--watch]           Show or interactively watch account pairing requests
   requests add [<name>]        Add it, under another name if given, once the codes match
   requests reject              Turn it down
@@ -138,7 +141,8 @@ Options:
   --debug                      With run or restart: open the daemon's and its hosts' Node.js
                                inspectors on 127.0.0.1 for that run only. They have no password,
                                so any program on this computer can run code in the daemon
-  -y, --yes                    Change the port without asking
+  -y, --yes                    kettu pair: approve the device for this one-time code without asking;
+                               kettu direct port: change the port without asking
   --link                       kettu pair: omit the terminal QR code (print short code and link only)
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
   -w, --watch                  kettu requests: stay open and approve incoming requests interactively
@@ -203,7 +207,6 @@ type OptionName = keyof typeof OPTIONS
 
 /** The command each option is for; help and version go with any. */
 const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
-  yes: 'direct-port',
   link: 'pair',
   watch: 'requests',
   reverse: 'hosts-pair',
@@ -264,7 +267,9 @@ export function parseCommand(argv: readonly string[]): Command {
   if (given.has('help')) return { kind: 'help' }
   if (given.has('version')) return { kind: 'version' }
 
-  const command = parseWords(words, given.has('yes'))
+  const yesOption = given.get('yes')
+  const yes = yesOption !== undefined
+  const command = parseWords(words, yes)
   if (command.kind === 'usage') return command
   for (const [name, { raw }] of given) {
     const kind = OPTION_COMMAND[name]
@@ -272,11 +277,17 @@ export function parseCommand(argv: readonly string[]): Command {
       return { kind: 'usage', message: `${quote(raw)} is only for kettu ${commandName(kind)}` }
     }
   }
+  if (yes && command.kind !== 'pair' && command.kind !== 'direct-port') {
+    return {
+      kind: 'usage',
+      message: `${quote(yesOption.raw)} is only for kettu pair and kettu direct port`,
+    }
+  }
   const debug = given.has('debug')
   if (command.kind === 'run' || command.kind === 'restart') return { ...command, debug }
   if (debug) return { kind: 'usage', message: "'--debug' is only for kettu run and kettu restart" }
   const noQr = given.has('no-qr')
-  if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link') }
+  if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link'), yes }
   if (command.kind === 'login') return { ...command, noQr }
   if (noQr) return { kind: 'usage', message: "'--no-qr' is only for kettu pair and kettu login" }
   if (command.kind === 'requests') return { ...command, watch: given.has('watch') }
@@ -406,7 +417,7 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'logout':
       return extra(0) ?? { kind: 'logout' }
     case 'pair':
-      return extra(0) ?? { kind: 'pair', noQr: false }
+      return extra(0) ?? { kind: 'pair', noQr: false, yes }
     case 'ssh-setup':
       return extra(1) ?? { kind: 'ssh-setup', request: rest[0] ?? null }
     // Their options are read once the command is known.
