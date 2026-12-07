@@ -11,13 +11,15 @@ const harness = vi.hoisted(() => ({
 class MockWebContents extends EventEmitter {
   destroyed = false
   sentCommands: AppCommand[] = []
+  sentFullScreens: boolean[] = []
 
   isDestroyed(): boolean {
     return this.destroyed
   }
 
-  send(channel: string, payload: AppCommand): void {
-    if (channel === 'app:command') this.sentCommands.push(payload)
+  send(channel: string, payload: unknown): void {
+    if (channel === 'app:command') this.sentCommands.push(payload as AppCommand)
+    if (channel === 'window:fullscreen') this.sentFullScreens.push(Boolean(payload))
   }
 
   setZoomFactor(): void {}
@@ -318,5 +320,27 @@ describe('window.ts 主窗口可见性同步接线', () => {
     expect(commandKinds(w1)).toEqual(['window-hidden', 'window-shown'])
     expect(hasVisibleAppWindow()).toBe(true)
     expect(onChange).toHaveBeenCalled()
+  })
+
+  it('macOS 主窗口在进入/退出原生全屏与页面加载完成时同步 window:fullscreen，非 macOS 不发送', () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    try {
+      const macWin = createMainWindow('window') as unknown as MockBrowserWindow
+      macWin.fullScreen = true
+      macWin.webContents.emit('did-finish-load')
+      macWin.emit('leave-full-screen')
+      macWin.emit('enter-full-screen')
+      expect(macWin.webContents.sentFullScreens).toEqual([true, false, true])
+
+      platformSpy.mockReturnValue('win32')
+      const winWin = createMainWindow('window') as unknown as MockBrowserWindow
+      winWin.fullScreen = true
+      winWin.webContents.emit('did-finish-load')
+      winWin.emit('enter-full-screen')
+      winWin.emit('leave-full-screen')
+      expect(winWin.webContents.sentFullScreens).toEqual([])
+    } finally {
+      platformSpy.mockRestore()
+    }
   })
 })

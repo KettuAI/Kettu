@@ -11,6 +11,7 @@ import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
 import { useNotices } from '@renderer/features/sidebar/notices'
 import { formatShortcut, hasBand, isMac, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { toggleSidebar, useViewStore } from '@renderer/stores/view'
 import { useCornered } from './corner'
@@ -119,6 +120,7 @@ export function CornerControls() {
  */
 export function CornerDragHole() {
   const [rect, setRect] = useState<DOMRect | null>(null)
+  const fullScreen = useWindowFullScreen()
   useLayoutEffect(() => {
     const tools = document.querySelector('.ui-as-corner__tools')
     if (!tools) return
@@ -131,7 +133,7 @@ export function CornerDragHole() {
       observer.disconnect()
       window.removeEventListener('resize', update)
     }
-  }, [])
+  }, [fullScreen])
   if (!rect || rect.width === 0) return null
   return (
     <div
@@ -250,7 +252,8 @@ export function SidebarToggle({ className }: { className?: string }) {
           />
         }
       >
-        <Icon icon={SidebarLeftIcon} size={18} />
+        {/* 与同排置顶、搜索、活动及右侧边面板开关统一为 16px 视觉基准与线宽。 */}
+        <Icon icon={SidebarLeftIcon} size={16} />
         {notices && (
           <span
             aria-hidden

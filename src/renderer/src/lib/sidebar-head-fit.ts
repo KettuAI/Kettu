@@ -7,22 +7,25 @@ export const SIDEBAR_WIDTH_MIN = 220
 /** 侧边栏最大宽度（px）。 */
 export const SIDEBAR_WIDTH_MAX = 400
 
-/** macOS 交通灯在 100% 缩放下的固有宽度（px），与 theme.css 的 `--traffic-lights` 保持一致。 */
-const TRAFFIC_LIGHTS_BASE_PX = 52
+/** macOS 交通灯在 100% 缩放下的物理占位宽度（px，兼容 macOS 26+ 60pt 交通灯），与 theme.css 的 `--traffic-lights` 保持一致。 */
+const TRAFFIC_LIGHTS_BASE_PX = 60
+
+/** macOS 桌面端交通灯与左上角控件组之间的呼吸间距（px），与 theme.css 的 `--corner-gap` 保持一致。 */
+const CORNER_GAP_PX = 14
 
 /**
  * 标准单行态除交通灯外所需水平宽度（px）：
- * 左侧固定控件（左缘 20 + 间隔 12 + 开关 28 + 2 + 后退 24 + 前进 24 + 2 + 置顶 24 = 136）
- * + 安全中缝 6 + 右侧标准操作区（搜索 28 + 2 + 活动 28 = 58）+ 侧栏右边距 8 = 208。
+ * 左侧固定控件（左缘 20 + 间隔 14 + 开关 28 + 2 + 后退 24 + 前进 24 + 2 + 置顶 24 = 138）
+ * + 安全中缝 6 + 右侧标准操作区（搜索 28 + 2 + 活动 28 = 58）+ 侧栏右边距 8 = 210。
  * 左上角 `.ui-as-corner` 始终保持标准尺寸与边距不变，避免收起/悬停浮出/展开时发生横向跳动。
  */
-const NORMAL_OVERHEAD_PX = 208
+const NORMAL_OVERHEAD_PX = 210
 
 /**
  * 紧凑单行态除交通灯外所需水平宽度（px）：
- * 左侧固定控件保持 136 不变 + 安全中缝 4 + 右侧紧凑操作区（搜索 24 + 活动 24 = 48）+ 等效右边距 6 = 194。
+ * 左侧固定控件保持 138 不变 + 安全中缝 4 + 右侧紧凑操作区（搜索 24 + 活动 24 = 48）+ 等效右边距 6 = 196。
  */
-const TIGHT_OVERHEAD_PX = 194
+const TIGHT_OVERHEAD_PX = 196
 
 /** Debug 模式额外图标（宽 24 + 左间距 2）占用的水平宽度（px）。 */
 const DEBUG_MARKER_PX = 26
@@ -44,6 +47,8 @@ export interface SidebarHeadFitInput {
   debug: boolean
   /** 当前是否需要与左上角交通灯及导航控件共存于同一行（仅 macOS 非标题带且侧栏可见时为 true）。 */
   active: boolean
+  /** 是否处于 macOS 原生全屏态（系统隐藏交通灯，左侧红绿灯占位与间隔同时归零）。 */
+  fullScreen?: boolean
 }
 
 /**
@@ -55,7 +60,7 @@ export function clampSidebarWidth(saved: unknown): number | undefined {
 }
 
 /**
- * 根据侧边栏宽度、页面缩放与 Debug 状态计算 macOS 顶栏的单行紧凑挡位。
+ * 根据侧边栏宽度、页面缩放、Debug 与原生全屏状态计算 macOS 顶栏的单行紧凑挡位。
  * 在默认 272px 宽度下（含 100%/110% 缩放）六钮保持标准宽松单行，缩窄时先切换紧凑态，
  * 物理超限时自动切换为 overflow 防撞保护，绝不换行或重叠。
  */
@@ -64,14 +69,16 @@ export function computeSidebarHeadFit({
   zoom,
   debug,
   active,
+  fullScreen = false,
 }: SidebarHeadFitInput): SidebarHeadFit {
   if (!active || !Number.isFinite(width) || width <= 0) return null
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
-  const trafficLights = TRAFFIC_LIGHTS_BASE_PX / safeZoom
+  const trafficLights = fullScreen ? 0 : TRAFFIC_LIGHTS_BASE_PX / safeZoom
+  const gapSavings = fullScreen ? CORNER_GAP_PX : 0
   const extra = debug ? DEBUG_MARKER_PX : 0
-  const wideNeed = NORMAL_OVERHEAD_PX + trafficLights + extra
+  const wideNeed = NORMAL_OVERHEAD_PX - gapSavings + trafficLights + extra
   if (width >= wideNeed) return null
-  const tightNeed = TIGHT_OVERHEAD_PX + trafficLights + extra
+  const tightNeed = TIGHT_OVERHEAD_PX - gapSavings + trafficLights + extra
   if (width >= tightNeed) return 'tight'
   return 'overflow'
 }

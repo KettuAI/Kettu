@@ -36,17 +36,14 @@ describe('computeSidebarHeadFit', () => {
 
   it('在默认 110% 缩放下，默认宽度保持六钮标准单行，缩窄时依次进入右侧紧凑态与下方独立行', () => {
     expect(computeSidebarHeadFit({ width: 272, zoom: 1.1, debug: false, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 256, zoom: 1.1, debug: false, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 255, zoom: 1.1, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 265, zoom: 1.1, debug: false, active: true })).toBeNull()
+    expect(computeSidebarHeadFit({ width: 264, zoom: 1.1, debug: false, active: true })).toBe(
       'tight',
     )
-    expect(computeSidebarHeadFit({ width: 249, zoom: 1.1, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 251, zoom: 1.1, debug: false, active: true })).toBe(
       'tight',
     )
-    expect(computeSidebarHeadFit({ width: 242, zoom: 1.1, debug: false, active: true })).toBe(
-      'tight',
-    )
-    expect(computeSidebarHeadFit({ width: 241, zoom: 1.1, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 250, zoom: 1.1, debug: false, active: true })).toBe(
       'overflow',
     )
     expect(computeSidebarHeadFit({ width: 220, zoom: 1.1, debug: false, active: true })).toBe(
@@ -54,36 +51,66 @@ describe('computeSidebarHeadFit', () => {
     )
   })
 
-  it('在 100% 和 90% 缩放下，默认宽度仍为标准单行，极窄时平滑退到下方独立行防撞', () => {
+  it('在 100% 和 90% 缩放下，默认宽度仍保持单行不换行，极窄时平滑退到下方独立行防撞', () => {
     expect(computeSidebarHeadFit({ width: 272, zoom: 1, debug: false, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 260, zoom: 1, debug: false, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 259, zoom: 1, debug: false, active: true })).toBe('tight')
-    expect(computeSidebarHeadFit({ width: 246, zoom: 1, debug: false, active: true })).toBe('tight')
-    expect(computeSidebarHeadFit({ width: 245, zoom: 1, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 270, zoom: 1, debug: false, active: true })).toBeNull()
+    expect(computeSidebarHeadFit({ width: 269, zoom: 1, debug: false, active: true })).toBe('tight')
+    expect(computeSidebarHeadFit({ width: 256, zoom: 1, debug: false, active: true })).toBe('tight')
+    expect(computeSidebarHeadFit({ width: 255, zoom: 1, debug: false, active: true })).toBe(
       'overflow',
     )
-    expect(computeSidebarHeadFit({ width: 266, zoom: 0.9, debug: false, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 252, zoom: 0.9, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 277, zoom: 0.9, debug: false, active: true })).toBeNull()
+    expect(computeSidebarHeadFit({ width: 272, zoom: 0.9, debug: false, active: true })).toBe(
       'tight',
     )
-    expect(computeSidebarHeadFit({ width: 251, zoom: 0.9, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 263, zoom: 0.9, debug: false, active: true })).toBe(
+      'tight',
+    )
+    expect(computeSidebarHeadFit({ width: 262, zoom: 0.9, debug: false, active: true })).toBe(
       'overflow',
     )
   })
 
   it('在 Debug 模式或 80% 极低缩放导致物理超限时启用下方独立行防撞', () => {
-    expect(computeSidebarHeadFit({ width: 282, zoom: 1.1, debug: true, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 268, zoom: 1.1, debug: true, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 291, zoom: 1.1, debug: true, active: true })).toBeNull()
+    expect(computeSidebarHeadFit({ width: 277, zoom: 1.1, debug: true, active: true })).toBe(
       'tight',
     )
-    expect(computeSidebarHeadFit({ width: 267, zoom: 1.1, debug: true, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 276, zoom: 1.1, debug: true, active: true })).toBe(
       'overflow',
     )
-    expect(computeSidebarHeadFit({ width: 259, zoom: 0.8, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 271, zoom: 0.8, debug: false, active: true })).toBe(
       'tight',
     )
-    expect(computeSidebarHeadFit({ width: 258, zoom: 0.8, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 270, zoom: 0.8, debug: false, active: true })).toBe(
       'overflow',
     )
+  })
+
+  it('在 macOS 原生全屏隐藏交通灯时收回红绿灯与间距占位，窄侧栏保持单行不误换行', () => {
+    expect(
+      computeSidebarHeadFit({
+        width: 220,
+        zoom: 1.1,
+        debug: false,
+        active: true,
+        fullScreen: true,
+      }),
+    ).toBeNull()
+    expect(
+      computeSidebarHeadFit({
+        width: 220,
+        zoom: 0.8,
+        debug: false,
+        active: true,
+        fullScreen: true,
+      }),
+    ).toBeNull()
+    expect(
+      computeSidebarHeadFit({ width: 222, zoom: 1.1, debug: true, active: true, fullScreen: true }),
+    ).toBeNull()
+    expect(
+      computeSidebarHeadFit({ width: 220, zoom: 1.1, debug: true, active: true, fullScreen: true }),
+    ).toBe('tight')
   })
 })
