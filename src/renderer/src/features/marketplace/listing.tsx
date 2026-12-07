@@ -65,7 +65,8 @@ import { PluginHome } from './plugin-home'
 import { usePluginItemOff, usePluginOfListing } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { PublishedListingPage } from './published-listing'
-import { KETTU_ITEM, previewIdOf, publishedIdOf } from './published-keys'
+import { PublisherPage } from './publisher-page'
+import { KETTU_ITEM, previewIdOf, publishedIdOf, publisherHandleOf } from './published-keys'
 import { SkillListing } from './skills'
 import { useListingWorkflow } from './workflow-actions'
 import { WorkflowListing } from './workflow-listing'
@@ -131,6 +132,8 @@ export function ListingPage({
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
   const previewId = previewIdOf(item)
   if (previewId) return <CommunityPreviewPage id={previewId} tab={tab} />
+  const pubHandle = publisherHandleOf(item)
+  if (pubHandle) return <PublisherPage handle={pubHandle} tab={tab} back={back} />
   const nativeId = parseNativePluginItemKey(item)
   if (nativeId) return <NativePluginHome id={nativeId} back={back} />
   if (ref?.kind === 'plugin') {

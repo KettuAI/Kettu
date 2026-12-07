@@ -71,7 +71,7 @@ import { requestQuickAgents } from './quick-agents'
 import { asksFirst, fromKept, oauthFlow, updateFor } from './model'
 import { ListingFrame, ListingSkeleton } from './parts'
 import { usePublishedStore } from './published-hooks'
-import { publishedItem } from './published-keys'
+import { publishedItem, publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
 import { QuietNote, type ItemKind } from './rows'
 import { KeptSkillControls } from './skills'
@@ -761,6 +761,11 @@ function Listed({
             name={publisherName}
             verified={listing.official}
             subtitle={`@${listing.handle}`}
+            onOpenPublisher={
+              preview
+                ? undefined
+                : () => openMarketplace({ item: publisherItem(listing.handle), tab })
+            }
             onReport={preview || !listing.mine ? () => setReporting(true) : undefined}
             reportDisabled={preview}
           />

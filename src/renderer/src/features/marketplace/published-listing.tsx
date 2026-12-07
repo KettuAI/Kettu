@@ -1,6 +1,6 @@
-// One of the account's own listings, as its publisher sees it: its state, New version and the
-// rest in ⋯, the facts, daily installs over 30 days with each version's day, its versions with
-// where each came from, the current version's checks, and where it was published from.
+// One of the account's own listings: < You back link, hero with live/review status pills and
+// New version menu, 30-day installs bar chart, Versions list, and right-column Checks + Who can
+// find it cards.
 
 import { useEffect, useState } from 'react'
 import {
@@ -9,21 +9,26 @@ import {
   File01Icon,
   Message01Icon,
   MinusSignCircleIcon,
+  PencilEdit02Icon,
   Tick02Icon,
+  ViewIcon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import type {
-  MarketPublished,
-  MineListing,
-  MineVersion,
-  VersionCheck,
+import {
+  reviewVersions,
+  type MarketPublished,
+  type MineListing,
+  type MineVersion,
+  type PublishKind,
+  type VersionCheck,
 } from '@shared/market-publish'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { bytes, count, mediumAgo, monthDay } from '@renderer/lib/format'
+import { bytes, count, monthDay } from '@renderer/lib/format'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { openMarketplace } from '@renderer/stores/view'
 import { ListingDialogs, PublishFolderDialog, type ListingDialog } from './publish-dialogs'
 import {
   listingMenu,
@@ -33,26 +38,33 @@ import {
   useRelist,
   type FolderChoice,
 } from './published-hooks'
-import { MoreMenu, ReviewPill, SessionLink, StatePill, Visibility } from './published'
+import { previewItem } from './published-keys'
+import { MoreMenu } from './published'
 import {
   chartScale,
   dayAt,
   folderShown,
   harnessName,
   isClosed,
-  isHarness,
-  kindOf,
   knownSession,
+  listingSubject,
   openKnownSession,
   refusedDraft,
   releaseDays,
+  VISIBILITY_ICON,
 } from './published-model'
 import { ListingFrame, ListingSkeleton } from './parts'
-import { KindTag } from './rows'
 import { ItemTile } from './tiles'
-import { listingSubject } from './published-model'
 
-const EVERY_AGENT = ['claude-code', 'codex', 'opencode', 'pi'] as const
+function kindLabelFor(
+  kind: PublishKind,
+  t: ReturnType<typeof useTranslation<'marketplace'>>['t'],
+): string {
+  if (kind === 'skill') return t('kind.skill')
+  if (kind === 'workflow') return t('kind.workflow')
+  if (kind === 'mcp-server') return t('kind.mcp')
+  return t('kind.plugin')
+}
 
 export function PublishedListingPage({ id, back }: { id: string; back: () => void }) {
   const { t } = useTranslation('marketplace')
@@ -65,7 +77,7 @@ export function PublishedListingPage({ id, back }: { id: string; back: () => voi
   const listing = published?.mine?.listings.find((l) => l.id === id) ?? null
   if (!listing || !published) {
     return (
-      <ListingFrame back={back} label={t('published.listing.back')}>
+      <ListingFrame back={back} label={t('redesign.account.you')}>
         {loading || !published ? (
           <ListingSkeleton />
         ) : (
@@ -80,23 +92,10 @@ export function PublishedListingPage({ id, back }: { id: string; back: () => voi
       </ListingFrame>
     )
   }
-  return <Listing listing={listing} published={published} back={back} />
+  return <ListingDetail listing={listing} published={published} back={back} />
 }
 
-function stateOf(listing: MineListing): {
-  tone?: 'success' | 'danger' | 'attention'
-  key: 'public' | 'private' | 'unlisted' | 'takenDown' | 'held'
-} {
-  if (listing.takenDown) return { tone: 'danger', key: 'takenDown' }
-  // Nothing of it is listed while its only version waits for review.
-  if (listing.current === null && listing.versions.some((v) => v.status === 'held')) {
-    return { tone: 'attention', key: 'held' }
-  }
-  if (listing.visibility === 'public') return { tone: 'success', key: 'public' }
-  return { key: listing.visibility }
-}
-
-function Listing({
+function ListingDetail({
   listing,
   published,
   back,
@@ -106,7 +105,6 @@ function Listing({
   back: () => void
 }) {
   const { t } = useTranslation('marketplace')
-  const { t: ts } = useTranslation('session')
   const { hostId } = useHostScope()
   const [dialog, setDialog] = useState<ListingDialog | null>(null)
   const [folder, setFolder] = useState<FolderChoice | null>(null)
@@ -114,43 +112,101 @@ function Listing({
   const versionItems = useNewVersionItems(listing, published, setFolder)
   const { convert, converting } = useConvertListing(setFolder)
   const closed = isClosed(listing)
-  const state = stateOf(listing)
-  const current = listing.versions.find((v) => v.version === listing.current) ?? null
   const origin = published.origins[listing.id]
-  const shown = origin ? folderShown(hostId, origin.path) : null
+  const shownFolder = origin ? folderShown(hostId, origin.path) : null
   const refused = refusedDraft(published.drafts, listing.id)
+  const reviews = reviewVersions(listing)
+  const refusedVer = reviews.find((v) => v.status === 'refused') ?? null
+  const heldVer = reviews.find((v) => v.status === 'held') ?? null
+  const current = listing.versions.find((v) => v.version === listing.current) ?? null
+  const checksVersion = current ?? listing.versions[0] ?? null
   const counted = listing.visibility !== 'private'
-  const updated = Date.parse(listing.updatedAt)
   const menu = listingMenu(
     listing,
     t,
     (next) => setDialog(next.kind === 'delete' ? { ...next, onDeleted: back } : next),
     () => relist(listing),
   )
+
+  const visibilityLabel =
+    listing.visibility === 'public'
+      ? t('redesign.you.visPublic')
+      : listing.visibility === 'private'
+        ? t('redesign.you.visPrivate')
+        : t('redesign.you.visUnlisted')
+
+  const visibilityDesc =
+    listing.visibility === 'public'
+      ? t('redesign.listing.visPublicDesc')
+      : listing.visibility === 'private'
+        ? t('redesign.listing.visPrivateDesc')
+        : t('redesign.listing.visUnlistedDesc')
+
+  const openFix = () => {
+    if (origin?.path && !isWeb) setFolder({ path: origin.path, draftId: null })
+    else if (refused && !isWeb) setFolder({ path: refused.path, draftId: refused.id })
+    else setDialog({ kind: 'details', listing })
+  }
+
   return (
-    <ListingFrame back={back} label={t('published.listing.back')} rise>
-      <header className="k-mkt-head">
+    <ListingFrame back={back} label={t('redesign.account.you')} rise>
+      <header className="mx-hero">
         <ItemTile
           subject={listingSubject(listing, published.icons?.[listing.id] ?? null)}
           size="big"
         />
-        <span className="k-mkt-head__title">
-          <span className="k-mkt-head__name">
-            <h1>{listing.name}</h1>
-            <KindTag kind={kindOf(listing.kind)} harness={listing.harness} />
-          </span>
-          <span className="k-mkt-head__pub">
-            <span className="k-mkt-mono">@{listing.handle}</span>
-            <span className="k-mkt-head__trust">{t('published.listing.you')}</span>
-          </span>
-          {listing.description && <span className="k-mkt-head__line">{listing.description}</span>}
-        </span>
-        <span className="k-mkt-head__act">
-          <StatePill tone={state.tone}>{t(`published.state.${state.key}`)}</StatePill>
+        <div className="mx-hero__text">
+          <h1>{listing.name}</h1>
+          <div className="mx-hero__by">
+            <span>{kindLabelFor(listing.kind, t)}</span>
+            <span>{visibilityLabel}</span>
+            <span className="mx-mono">
+              @{listing.handle}/{listing.slug}
+            </span>
+          </div>
+          <div className="mx-hero__state">
+            {listing.takenDown ? (
+              <span className="mx-pill" data-tone="bad">
+                <i aria-hidden />
+                {t('published.state.takenDown')}
+              </span>
+            ) : (
+              <>
+                {listing.current && (
+                  <span className="mx-pill" data-tone="ok">
+                    <i aria-hidden />
+                    {t('redesign.listing.versionIsLive', { version: listing.current })}
+                  </span>
+                )}
+                {refusedVer && (
+                  <span className="mx-pill" data-tone="warn">
+                    <i aria-hidden />
+                    {t('redesign.listing.versionChangesRequested', { version: refusedVer.version })}
+                  </span>
+                )}
+                {!refusedVer && refused && (
+                  <span className="mx-pill" data-tone="warn">
+                    <i aria-hidden />
+                    {t('redesign.listing.versionChangesRequested', {
+                      version: refused.manifest.version,
+                    })}
+                  </span>
+                )}
+                {heldVer && (
+                  <span className="mx-pill">
+                    <i aria-hidden />
+                    {t('redesign.listing.versionInReview', { version: heldVer.version })}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+        <div className="mx-hero__act">
           {!listing.takenDown && closed && (
             <Button
-              size="md"
-              variant="secondary"
+              size="sm"
+              variant="primary"
               loading={converting}
               onClick={() => convert(listing)}
             >
@@ -164,8 +220,8 @@ function Listing({
               items={versionItems}
               trigger={({ open, toggle }) => (
                 <Button
-                  size="md"
-                  variant="secondary"
+                  size="sm"
+                  variant="primary"
                   aria-expanded={open}
                   aria-haspopup="menu"
                   onClick={toggle}
@@ -176,156 +232,214 @@ function Listing({
             />
           )}
           <MoreMenu label={t('published.table.more', { name: listing.name })} items={menu} />
-        </span>
+        </div>
       </header>
 
       {listing.takenDown && (
-        <div className="k-pub-alert k-pub-taken" role="status">
+        <div className="mx-note" data-tone="warn" role="status">
           <Icon icon={Alert02Icon} size={15} />
-          <span>{t('published.listing.takenDown', { reason: listing.takenDown.reason })}</span>
+          <span className="mx-note__text">
+            {t('published.listing.takenDown', { reason: listing.takenDown.reason })}
+          </span>
         </div>
       )}
 
       {closed && !listing.takenDown && (
-        <div className="k-pub-alert" role="status">
+        <div className="mx-note" data-tone="warn" role="status">
           <Icon icon={Alert02Icon} size={15} />
-          <span>{t('published.listing.closed')}</span>
+          <span className="mx-note__text">{t('published.listing.closed')}</span>
         </div>
       )}
 
-      <div className="k-mkt-facts k-pub-facts">
-        <span>
-          <small>{t('published.listing.facts.installs')}</small>
-          <b>{counted ? count(listing.installs.total) : t('published.table.yourComputers')}</b>
-        </span>
-        {counted && (
-          <span>
-            <small>{t('published.listing.facts.week')}</small>
-            <b>+{count(listing.installs.week)}</b>
-          </span>
-        )}
-        <span>
-          <small>{t('published.listing.facts.version')}</small>
-          <b className="k-mkt-mono">{listing.current ?? '–'}</b>
-        </span>
-        <span>
-          <small>{t('published.listing.facts.updated')}</small>
-          <b>{Number.isNaN(updated) ? '–' : mediumAgo(updated)}</b>
-        </span>
-        <span>
-          <small>{t('published.listing.facts.visibleTo')}</small>
-          <b>
-            <Visibility listing={listing} />
-          </b>
-        </span>
-      </div>
-
-      <div className="k-mkt-body">
-        <div className="k-mkt-body__main">
+      <div className="mx-cols">
+        <div className="mx-main">
           {counted && (
             <section>
-              <h3>{t('published.listing.installs')}</h3>
-              <InstallsChart listing={listing} />
+              <h2>{t('redesign.listing.installs30Days')}</h2>
+              <InstallsCard listing={listing} />
             </section>
           )}
+
           <section>
-            <h3>{t('published.listing.versions')}</h3>
-            <div className="k-mkt-list k-pub-versions">
+            <h2>{t('published.listing.versions')}</h2>
+            <div className="mx-list">
               {refused && (
-                <RefusedVersion version={refused.manifest.version} error={refused.error} />
+                <div className="mx-row" data-plain="">
+                  <div className="mx-row__text">
+                    <b>
+                      <span className="mx-mono">{refused.manifest.version}</span>
+                      <span className="mx-pill" data-tone="warn">
+                        <i aria-hidden />
+                        {t('redesign.you.changesRequested')}
+                      </span>
+                    </b>
+                    {refused.error && <small data-selectable="">{refused.error}</small>}
+                  </div>
+                  <div className="mx-row__end">
+                    <Button size="sm" variant="secondary" onClick={openFix}>
+                      {t('redesign.you.fixAndResend')}
+                    </Button>
+                  </div>
+                </div>
               )}
-              {listing.versions.map((version) => (
-                <VersionRow
+              {listing.versions.map((version, index) => (
+                <ListingVersionRow
                   key={version.version}
                   listing={listing}
                   version={version}
+                  replacedBy={index > 0 ? listing.current : null}
                   sessionId={origin?.sessions[version.version] ?? null}
-                  open={setDialog}
+                  onOpenDialog={setDialog}
+                  onFix={openFix}
                 />
               ))}
             </div>
           </section>
-          {current && (
-            <section>
-              <h3>{t('published.listing.checks', { version: current.version })}</h3>
-              <Checks listing={listing} version={current} />
-            </section>
-          )}
         </div>
-        <aside className="k-mkt-side k-pub-side">
-          <dl>
-            <dt>{t('published.listing.side.publisher')}</dt>
-            <dd className="k-mkt-mono">@{listing.handle}</dd>
-            <dt>{t('published.listing.side.kind')}</dt>
-            <dd>{ts(`marketPublish.kind.${listing.kind}`)}</dd>
-            {shown && (
-              <>
-                <dt>{t('published.listing.side.folder')}</dt>
-                <dd className="k-pub-folder">
-                  <span className="k-mkt-mono" data-selectable="">
-                    {shown.path}
-                  </span>
-                  {shown.project && (
-                    <small>
-                      {t('published.listing.side.folderIn', { project: shown.project })}
-                    </small>
-                  )}
-                </dd>
-              </>
+
+        <aside className="mx-side">
+          {checksVersion && (
+            <div className="mx-box">
+              <h3>{t('redesign.listing.checksOn', { version: checksVersion.version })}</h3>
+              <ChecksBox listing={listing} version={checksVersion} />
+            </div>
+          )}
+
+          <div className="mx-box">
+            <h3>{t('redesign.listing.whoCanFind')}</h3>
+            <div className="mx-pub">
+              <span className="mx-icon-tile mx-icon-tile--sm" aria-hidden="true">
+                <Icon icon={VISIBILITY_ICON[listing.visibility]} size={15} />
+              </span>
+              <div>
+                <b>{visibilityLabel}</b>
+                <small>{visibilityDesc}</small>
+              </div>
+            </div>
+            {shownFolder && (
+              <p className="mx-sub mx-mono" data-selectable="">
+                {shownFolder.path}
+              </p>
             )}
-            <dt>{t('published.listing.side.worksWith')}</dt>
-            <dd>
-              {listing.kind === 'plugin' && listing.harness ? (
-                <AgentMark agent={listing.harness} size={14} dot={null} />
-              ) : (
-                EVERY_AGENT.map((agent) => (
-                  <AgentMark key={agent} agent={agent} size={14} dot={null} />
-                ))
+            <div className="mx-links">
+              <button type="button" onClick={() => setDialog({ kind: 'details', listing })}>
+                <Icon icon={PencilEdit02Icon} size={14} />
+                <span>{t('redesign.listing.changeWhoCanFind')}</span>
+              </button>
+              {listing.visibility !== 'private' && !listing.takenDown && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openMarketplace({ item: previewItem(listing.id), tab: 'published' })
+                  }
+                >
+                  <Icon icon={ViewIcon} size={14} />
+                  <span>{t('redesign.listing.viewAsOthers')}</span>
+                </button>
               )}
-            </dd>
-          </dl>
-          {counted && <p className="k-pub-note">{t('published.listing.countsOnly')}</p>}
+            </div>
+          </div>
         </aside>
       </div>
+
       <ListingDialogs dialog={dialog} onClose={() => setDialog(null)} />
       <PublishFolderDialog choice={folder} onClose={() => setFolder(null)} />
     </ListingFrame>
   )
 }
 
-/** A version the service refused, kept as a draft, above the versions it would follow. */
-function RefusedVersion({ version, error }: { version: string; error: string | null }) {
+function InstallsCard({ listing }: { listing: MineListing }) {
   const { t } = useTranslation('marketplace')
+  const [hover, setHover] = useState<number | null>(null)
+  const days = listing.installs.days
+  const length = days.length
+  const last30 = days.reduce((sum, n) => sum + n, 0)
+  const { max } = chartScale(Math.max(1, ...days))
+  const releases = releaseDays(listing, length)
+  const currentDayIndex = (() => {
+    if (!listing.current) return null
+    for (const [idx, ver] of releases.entries()) {
+      if (ver === listing.current) return idx
+    }
+    return null
+  })()
+
+  const dayLabel = (i: number) =>
+    i === length - 1 ? t('published.listing.today') : monthDay(dayAt(i, length))
+
   return (
-    <div className="k-pub-vrow">
-      <span className="k-mkt-mono k-pub-vrow__v">{version}</span>
-      <span className="k-pub-vrow__body">
-        <span className="k-pub-vrow__top">
-          <StatePill tone="danger">
-            <Icon icon={Alert02Icon} size={12} />
-            {t('published.needs.needsFix')}
-          </StatePill>
-        </span>
-        {error && (
-          <p className="k-pub-vrow__error" data-selectable="">
-            {error}
-          </p>
+    <div className="mx-box mx-chart-box">
+      <div className="mx-chart-stats">
+        <div className="mx-stat">
+          <b>{count(last30)}</b>
+          <small>{t('redesign.listing.last30Days')}</small>
+        </div>
+        <div className="mx-stat">
+          <b>{count(listing.installs.total)}</b>
+          <small>{t('redesign.listing.allTime')}</small>
+        </div>
+        {hover !== null && days[hover] !== undefined && (
+          <div className="mx-chart-hover">
+            <b>{count(days[hover])}</b>
+            <small>{dayLabel(hover)}</small>
+          </div>
         )}
-      </span>
+      </div>
+
+      <div
+        className="mx-chart"
+        role="img"
+        aria-label={t('published.listing.chartLabel')}
+        onMouseLeave={() => setHover(null)}
+      >
+        {days.map((value, i) => {
+          const pct = Math.max(4, Math.round((value / max) * 100))
+          const isRelease = releases.has(i)
+          return (
+            <span
+              key={i}
+              style={{ height: `${pct}%` }}
+              data-ver={isRelease ? '' : undefined}
+              data-hover={hover === i ? '' : undefined}
+              title={`${dayLabel(i)}: ${count(value)}`}
+              onMouseEnter={() => setHover(i)}
+            />
+          )
+        })}
+      </div>
+
+      {length > 0 && (
+        <div className="mx-axis">
+          <span>{dayLabel(0)}</span>
+          {currentDayIndex !== null && listing.current && (
+            <span>
+              {t('redesign.listing.publishedOn', {
+                version: listing.current,
+                date: dayLabel(currentDayIndex),
+              })}
+            </span>
+          )}
+          <span>{dayLabel(length - 1)}</span>
+        </div>
+      )}
     </div>
   )
 }
 
-function VersionRow({
+function ListingVersionRow({
   listing,
   version,
+  replacedBy,
   sessionId,
-  open,
+  onOpenDialog,
+  onFix,
 }: {
   listing: MineListing
   version: MineVersion
+  replacedBy: string | null
   sessionId: string | null
-  open: (dialog: ListingDialog) => void
+  onOpenDialog: (dialog: ListingDialog) => void
+  onFix: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const isCurrent = version.version === listing.current
@@ -333,23 +447,28 @@ function VersionRow({
   const held = version.status === 'held'
   const refused = version.status === 'refused'
   const at = Date.parse(version.publishedAt)
-  const agent = harnessName(version.agent)
+  const dateText = Number.isNaN(at) ? '' : monthDay(at)
+  const hasSession = knownSession(sessionId)
+
   const items: MenuItem[] = [
     ...(live
       ? [
           {
             label: t('published.listing.viewFiles'),
             icon: File01Icon,
-            onSelect: () => open({ kind: 'files', listing, version: version.version }),
+            onSelect: () => onOpenDialog({ kind: 'files', listing, version: version.version }),
           },
         ]
       : []),
-    {
-      label: t('published.listing.openSession'),
-      icon: Message01Icon,
-      disabled: !knownSession(sessionId),
-      onSelect: () => openKnownSession(sessionId),
-    },
+    ...(hasSession
+      ? [
+          {
+            label: t('published.listing.openSession'),
+            icon: Message01Icon,
+            onSelect: () => openKnownSession(sessionId),
+          },
+        ]
+      : []),
     ...(live && !isCurrent && listing.current
       ? [
           {
@@ -358,66 +477,81 @@ function VersionRow({
             icon: Delete02Icon,
             danger: true,
             divider: true,
-            onSelect: () => open({ kind: 'withdraw', listing, version: version.version }),
+            onSelect: () => onOpenDialog({ kind: 'withdraw', listing, version: version.version }),
           },
         ]
       : []),
   ]
-  const session = version.session ? (
-    <SessionLink sessionId={sessionId} title={version.session} />
-  ) : null
+
+  const detailParts: string[] = []
+  if (dateText) detailParts.push(dateText)
+  if (refused && version.refusal?.reason) {
+    detailParts.push(`"${version.refusal.reason}"`)
+  } else if (held) {
+    detailParts.push(t('published.review.heldNote'))
+  } else if (version.session) {
+    detailParts.push(t('redesign.listing.publishedFromSession', { session: version.session }))
+  } else if (version.notes) {
+    detailParts.push(version.notes)
+  } else if (!isCurrent && live && replacedBy) {
+    detailParts.push(t('redesign.listing.replacedBy', { version: replacedBy }))
+  }
+
   return (
-    <div className="k-pub-vrow" data-withdrawn={live || held || refused ? undefined : ''}>
-      <span className="k-mkt-mono k-pub-vrow__v">{version.version}</span>
-      <span className="k-pub-vrow__body">
-        <span className="k-pub-vrow__top">
-          {isCurrent && <StatePill tone="success">{t('published.listing.current')}</StatePill>}
-          {(held || refused) && <ReviewPill held={held} />}
+    <div
+      className="mx-row"
+      data-plain=""
+      data-dim={version.status === 'withdrawn' ? '' : undefined}
+    >
+      <div className="mx-row__text">
+        <b>
+          <span className="mx-mono">{version.version}</span>
+          {isCurrent && (
+            <span className="mx-pill" data-tone="ok">
+              <i aria-hidden />
+              {t('redesign.you.live')}
+            </span>
+          )}
+          {refused && (
+            <span className="mx-pill" data-tone="warn">
+              <i aria-hidden />
+              {t('redesign.you.changesRequested')}
+            </span>
+          )}
+          {held && (
+            <span className="mx-pill">
+              <i aria-hidden />
+              {t('redesign.you.inReview')}
+            </span>
+          )}
           {version.status === 'withdrawn' && (
-            <StatePill>{t('published.listing.withdrawn')}</StatePill>
+            <span className="mx-pill">{t('published.listing.withdrawn')}</span>
           )}
-          {!Number.isNaN(at) && (
-            <small title={new Date(at).toLocaleString()}>{mediumAgo(at)}</small>
-          )}
-        </span>
-        {held && <p className="k-pub-vrow__note">{t('published.review.heldNote')}</p>}
-        {refused && version.refusal && (
-          <p className="k-pub-vrow__error" data-selectable="">
-            {version.refusal.reason}
-          </p>
+        </b>
+        {detailParts.length > 0 && <small data-selectable="">{detailParts.join(' · ')}</small>}
+      </div>
+      <div className="mx-row__end">
+        {refused && (
+          <Button size="sm" variant="secondary" onClick={onFix}>
+            {t('redesign.you.fixAndResend')}
+          </Button>
         )}
-        <p data-selectable="">
-          {version.notes || <span className="k-pub-faint">{t('published.listing.noNotes')}</span>}
-        </p>
-        <small className="k-pub-vrow__by">
-          {isHarness(version.agent) && <AgentMark agent={version.agent} size={12} dot={null} />}
-          <span>
-            {agent && session ? (
-              <Trans
-                t={t}
-                i18nKey="published.listing.by"
-                values={{ agent, session: version.session }}
-                components={{ ref: session }}
-              />
-            ) : agent ? (
-              t('published.listing.byAgent', { agent })
-            ) : session ? (
-              <Trans
-                t={t}
-                i18nKey="published.listing.bySession"
-                values={{ session: version.session }}
-                components={{ ref: session }}
-              />
-            ) : (
-              t('published.listing.byYou')
-            )}
-          </span>
-        </small>
-      </span>
-      <MoreMenu
-        label={t('published.listing.versionMore', { version: version.version })}
-        items={items}
-      />
+        {!refused && hasSession && (
+          <button
+            type="button"
+            className="mx-inline-link"
+            onClick={() => openKnownSession(sessionId)}
+          >
+            {t('published.listing.openSession')}
+          </button>
+        )}
+        {items.length > 0 && (
+          <MoreMenu
+            label={t('published.listing.versionMore', { version: version.version })}
+            items={items}
+          />
+        )}
+      </div>
     </div>
   )
 }
@@ -428,7 +562,7 @@ function checkText(
   listing: MineListing,
   t: TFunction<'marketplace'>,
 ): { title: string; detail: string } {
-  const detail = check.result === 'skipped' && check.note
+  const skipped = check.result === 'skipped' && check.note
   switch (check.check) {
     case 'paths':
       return {
@@ -456,128 +590,53 @@ function checkText(
     case 'remote':
       return {
         title: t(`published.checks.${check.check}.title`),
-        detail: detail ? t('published.checks.skipped', { note: check.note }) : (check.target ?? ''),
+        detail: skipped
+          ? t('published.checks.skipped', { note: check.note })
+          : (check.target ?? ''),
       }
     default:
       return {
         title: check.check,
-        detail: detail ? t('published.checks.skipped', { note: check.note }) : (check.target ?? ''),
+        detail: skipped
+          ? t('published.checks.skipped', { note: check.note })
+          : (check.target ?? ''),
       }
   }
 }
 
-/** The checks the service ran on the version, then its size. */
-function Checks({ listing, version }: { listing: MineListing; version: MineVersion }) {
-  const { t } = useTranslation(['marketplace', 'session'])
+function ChecksBox({ listing, version }: { listing: MineListing; version: MineVersion }) {
+  const { t } = useTranslation('marketplace')
+  const { t: ts } = useTranslation('session')
   const rows = [
-    ...version.checks.map((check) => ({ ...checkText(check, version, listing, t), check })),
+    ...version.checks.map((check) => ({
+      ...checkText(check, version, listing, t),
+      skipped: check.result === 'skipped',
+    })),
     ...(version.files > 0
       ? [
           {
             title: t('published.checks.size.title'),
-            detail: t('session:marketPublish.filesSize', {
+            detail: ts('marketPublish.filesSize', {
               count: version.files,
               size: bytes(version.bytes),
             }),
-            check: null,
+            skipped: false,
           },
         ]
       : []),
   ]
+
   return (
-    <div className="k-mkt-list k-pub-checks">
+    <div className="mx-checks">
       {rows.map((row, i) => (
-        <div
-          key={i}
-          className="k-mkt-item"
-          data-skipped={row.check?.result === 'skipped' || undefined}
-        >
-          <Icon
-            icon={row.check?.result === 'skipped' ? MinusSignCircleIcon : Tick02Icon}
-            size={15}
-          />
-          <span>
-            <b>{row.title}</b>
-            {row.detail && (
-              <small
-                className={
-                  row.check?.check === 'package' || row.check?.check === 'remote'
-                    ? 'k-mkt-mono'
-                    : undefined
-                }
-              >
-                {row.detail}
-              </small>
-            )}
-          </span>
+        <div key={i} className="mx-check" data-tone={row.skipped ? undefined : 'ok'}>
+          <Icon icon={row.skipped ? MinusSignCircleIcon : Tick02Icon} size={15} />
+          <div>
+            <span>{row.title}</span>
+            {row.detail && <small>{row.detail}</small>}
+          </div>
         </div>
       ))}
-    </div>
-  )
-}
-
-/** Daily installs over the last 30 days, each version's day marked, the day's count on hover. */
-function InstallsChart({ listing }: { listing: MineListing }) {
-  const { t } = useTranslation('marketplace')
-  const [hover, setHover] = useState<number | null>(null)
-  const days = listing.installs.days
-  const length = days.length
-  const { step, max } = chartScale(Math.max(0, ...days))
-  const releases = releaseDays(listing, length)
-  const label = (i: number) =>
-    i === length - 1 ? t('published.listing.today') : monthDay(dayAt(i, length))
-  const height = (value: number) => `${(value / max) * 100}%`
-  return (
-    <div className="k-mkt-list k-pub-chart">
-      <div className="k-pub-chart__head">
-        <b>{count(listing.installs.week)}</b>
-        <span>{t('published.listing.chartWeek')}</span>
-        <span className="k-pub-chart__range">{t('published.listing.chartRange')}</span>
-      </div>
-      <div
-        className="k-pub-chart__plot"
-        role="img"
-        aria-label={t('published.listing.chartLabel')}
-        onMouseLeave={() => setHover(null)}
-      >
-        {[step, step * 2].map((line) => (
-          <span key={line} className="k-pub-chart__grid" style={{ bottom: height(line) }}>
-            <small>{count(line)}</small>
-          </span>
-        ))}
-        {days.map((value, i) => (
-          <span
-            key={i}
-            className="k-pub-chart__col"
-            data-hover={hover === i || undefined}
-            data-today={i === length - 1 || undefined}
-            onMouseEnter={() => setHover(i)}
-          >
-            {releases.has(i) && (
-              <>
-                <span className="k-pub-chart__rel">{releases.get(i)}</span>
-                <span
-                  className="k-pub-chart__tick"
-                  style={{ height: `calc(100% - ${height(value)})` }}
-                />
-              </>
-            )}
-            <i style={{ height: height(value) }} />
-            {hover === i && (
-              <span className="k-pub-chart__tip" style={{ bottom: height(value) }}>
-                <b>{count(value)}</b> {label(i)}
-              </span>
-            )}
-          </span>
-        ))}
-      </div>
-      {length > 0 && (
-        <div className="k-pub-chart__x">
-          <span>{label(0)}</span>
-          <span>{label(Math.floor(length / 2))}</span>
-          <span>{label(length - 1)}</span>
-        </div>
-      )}
     </div>
   )
 }
