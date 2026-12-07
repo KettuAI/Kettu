@@ -238,6 +238,8 @@ export interface TaskEvents {
    * workflow an agent wrote for it alone.
    */
   ended?(view: TaskView, written: boolean): void
+  /** 工作流步骤会话完成绑定时触发，用于向已连接的 MCP 会话推送工具列表更新通知。 */
+  sessionBound?(sessionId: string): void
 }
 
 export interface TaskEngineDeps {
@@ -1736,6 +1738,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (sessionId && this.deps.sessions.has(sessionId)) {
         const reusedId = sessionId
         this.bySession.set(reusedId, { taskId, roundId })
+        this.deps.events.sessionBound?.(reusedId)
         // A session made for this round before a restart may never have had its first message.
         const own = !task.rounds.some((r) => r !== round && r.sessionId === reusedId)
         const due = () =>
@@ -1820,6 +1823,7 @@ export class TaskEngine implements TaskSessionHooks {
           round.structuredReport = true
         }
         this.bySession.set(summary.id, { taskId, roundId })
+        this.deps.events.sessionBound?.(summary.id)
       }
       await this.locked(() => {
         if (round.state !== 'starting') {
@@ -1954,6 +1958,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   sessionCreated(sessionId: string, ref: SessionTaskRef): void {
     this.bySession.set(sessionId, { taskId: ref.taskId, roundId: ref.roundId })
+    this.deps.events.sessionBound?.(sessionId)
     const found = this.roundOf(ref.taskId, ref.roundId)
     if (!found || found.round.sessionId !== null) return
     found.round.sessionId = sessionId

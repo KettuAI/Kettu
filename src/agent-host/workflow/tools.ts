@@ -529,6 +529,41 @@ export class WorkflowTools {
     return this.enabled && this.deps.library.suggest
   }
 
+  /** 判断指定会话是否属于工作流步骤会话。 */
+  isStep(sessionId: string): boolean {
+    return this.deps.isStep(sessionId)
+  }
+
+  /** 计算共享目录授权下所有活跃会话的工作流工具暴露形态，用于检测步骤会话加入或离开。 */
+  folderExposure(sessionIds: Iterable<string>): 'ordinary' | 'step' | 'mixed' {
+    let hasStep = false
+    let hasOrdinary = false
+    for (const id of sessionIds) {
+      if (this.deps.isStep(id)) hasStep = true
+      else hasOrdinary = true
+      if (hasStep && hasOrdinary) return 'mixed'
+    }
+    return hasStep ? 'step' : 'ordinary'
+  }
+
+  /**
+   * 共享目录授权（如 OpenCode）的 `tools/list` 工作流工具列表：
+   * - 仅普通会话时列出普通工作流工具；
+   * - 仅步骤会话时列出步骤工具（`report_step` / `pick_step_agents`）；
+   * - 两者共存时列出并集，实际调用时仍由 `call()` 按 `caller.sessionId` 严格鉴权隔离。
+   */
+  listedForSessions(sessionIds: Iterable<string>): Tool[] {
+    const exposure = this.folderExposure(sessionIds)
+    if (exposure === 'ordinary') return this.listed(null)
+    if (exposure === 'step') {
+      return WORKFLOW_TOOLS.filter((tool) => STEP_TOOL_NAMES.includes(tool.name))
+    }
+    const ordinaryNames = new Set(this.listed(null).map((tool) => tool.name))
+    return WORKFLOW_TOOLS.filter(
+      (tool) => ordinaryNames.has(tool.name) || STEP_TOOL_NAMES.includes(tool.name),
+    )
+  }
+
   /** The tools the session sees: a step's own two, or the others. */
   listed(sessionId: string | null): Tool[] {
     if (sessionId !== null && this.deps.isStep(sessionId)) {

@@ -1936,6 +1936,7 @@ export class AgentHost {
       log,
     })
     this.artifactService = new ArtifactService({
+      platform,
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
@@ -1946,7 +1947,7 @@ export class AgentHost {
           draft: (sessionId, text) => this.workflowSuggestions.draft(sessionId, text),
           keep: (sessionId, text) => this.workflowSuggestions.keep(sessionId, text),
         },
-        isStep: (sessionId) => this.tasks.refOf(sessionId) !== null,
+        isStep: (sessionId) => (this.tasks?.refOf(sessionId) ?? null) !== null,
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         enabled: () => this.settings.workflow.enabled !== false,
       },
@@ -3340,6 +3341,7 @@ export class AgentHost {
             },
           }),
         ended: (view, written) => void this.taskEnded(view, written),
+        sessionBound: (sessionId) => void this.artifactService.notifySessionToolsChanged(sessionId),
       },
       workingLimit: () => this.settings.workflow.maxWorkingSteps,
       defaultStepAgent: () =>

@@ -152,11 +152,14 @@ import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
   isWorkflowToolName,
   REPORT_TOOL as WORKFLOW_REPORT_TOOL,
+  STEP_TOOL_NAMES,
   WORKFLOW_TOOL_NAMES,
   WORKFLOW_TOOLS,
   WorkflowTools,
   type WorkflowToolsDeps,
 } from '../workflow/tools'
+import { pathKey } from '../paths'
+import type { Platform } from '@shared/platform'
 import {
   isReportToolName,
   REPORT_TOOL,
@@ -312,6 +315,8 @@ export interface AgentProcess {
 export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   log: LogFn
   appVersion: string
+  /** 当前宿主平台，用于按平台规则规范化目录路径键（如 Windows 忽略大小写与分隔符）。 */
+  platform?: Platform
   /** The session manager behind the session tools. */
   sessions: SessionToolsDeps
   /**
@@ -428,9 +433,15 @@ interface SessionGrant {
 interface FolderGrant {
   token: string
   project: string
+  /** 规范化后的目录键，用于 `folders` 索引定位与清理。 */
+  folderKey: string
   process: AgentProcess
   /** The sessions in memory that attached through it. */
   sessions: Set<string>
+  /** 当前目录授权内活跃会话的工作流工具暴露形态（普通/步骤/混合）。 */
+  workflowExposure: 'ordinary' | 'step' | 'mixed'
+  /** 目录工具列表修订号；步骤会话加入或离开导致工具集合变化时递增。 */
+  toolsRevision: number
   own: boolean
   gateway: boolean
   tiered: boolean
@@ -485,13 +496,20 @@ function entry(
   plan = true,
   suggestMode: 'none' | 'tool' | 'marker' = 'none',
   tiered = false,
+  toolsRevision = 0,
 ): McpServer[] {
   return [
     {
       type: 'http',
       name: SERVICE_NAME,
       url,
-      headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+      headers: [
+        { name: 'Authorization', value: `Bearer ${token}` },
+        // 目录授权工具集合变化时附带修订请求头，促使按目录缓存 MCP 配置的客户端重新拉取 tools/list，同时保持原 token 不断流。
+        ...(toolsRevision > 0
+          ? [{ name: 'X-Kettu-Tools-Revision', value: String(toolsRevision) }]
+          : []),
+      ],
       // Kettu 内置安全只读及自带内部确认卡的工具：在所有模式下自动放行，不重复弹出 Agent 权限卡。
       autoAllow: [
         ...(plan ? [PLAN_TOOL] : []),
@@ -586,8 +604,10 @@ export class ArtifactService {
   /** Why the last `start()` could not listen; cleared once it does. */
   private startError: string | null = null
   private readonly serviceTools: Tool[]
+  private readonly platform: Platform
 
   constructor(private readonly deps: ArtifactServiceDeps) {
+    this.platform = deps.platform ?? (process.platform as Platform)
     this.tools = new ArtifactTools(deps)
     this.dataTools = deps.data ? new DataTools({ data: deps.data }) : null
     this.sessionTools = new SessionTools(deps.sessions)
@@ -701,7 +721,34 @@ export class ArtifactService {
    * running sessions or failing if a client did not open an SSE stream.
    */
   async notifyToolsChanged(): Promise<void> {
-    const live = [...this.mcpSessions.values()]
+    await this.notifyMcpSessions([...this.mcpSessions.values()])
+  }
+
+  /**
+   * 通知指定 Kettu 会话所关联授权下的所有活跃有状态 MCP 会话刷新工具列表（例如工作流步骤绑定或状态切换时）。
+   */
+  async notifySessionToolsChanged(sessionId: string): Promise<void> {
+    const key = this.sessions.get(sessionId)
+    if (key === undefined) return
+    const grant = this.grants.get(key)
+    if (grant && 'sessions' in grant) {
+      const nextExposure = this.workflowExposureOf(grant)
+      if (nextExposure !== grant.workflowExposure) {
+        grant.workflowExposure = nextExposure
+        grant.toolsRevision++
+      }
+    }
+    await this.notifyGrantToolsChanged(key)
+  }
+
+  private async notifyGrantToolsChanged(grantKey: string): Promise<void> {
+    const targets = [...this.mcpSessions.values()].filter(
+      (session) => session.grantKey === grantKey,
+    )
+    await this.notifyMcpSessions(targets)
+  }
+
+  private async notifyMcpSessions(live: readonly McpHttpSession[]): Promise<void> {
     if (live.length === 0) return
     await Promise.allSettled(
       live.map(async (session) => {
@@ -715,6 +762,16 @@ export class ArtifactService {
         }
       }),
     )
+  }
+
+  /** 按平台规则规范化目录路径键，避免 Windows 大小写或分隔符差异导致同目录授权分裂。 */
+  private folderKey(folder: string): string {
+    return pathKey(folder, this.platform)
+  }
+
+  /** 计算共享目录授权当前对应的工作流工具暴露形态。 */
+  private workflowExposureOf(grant: FolderGrant): 'ordinary' | 'step' | 'mixed' {
+    return this.workflowTools?.folderExposure(grant.sessions) ?? 'ordinary'
   }
 
   get url(): string | null {
@@ -798,12 +855,26 @@ export class ArtifactService {
    * Whether a tiered list holds the tool behind the gateway. A Bot's own sessions work through
    * the Bot tools, so those stay listed there.
    */
-  private heldBack(grant: Grant, name: string): boolean {
+  private heldBack(grant: Grant, name: string, callerSessionId?: string | null): boolean {
     if (!TIERED_TOOLS.has(name)) return false
     if (!isBotToolName(name)) return true
-    const sessionId = 'sessionId' in grant ? grant.sessionId : null
-    const { origin } = this.sessionRoleOf(sessionId)
-    return origin !== 'bot_main' && origin !== 'bot_work'
+    const sessionId =
+      callerSessionId !== undefined
+        ? callerSessionId
+        : 'sessionId' in grant
+          ? grant.sessionId
+          : null
+    if (sessionId !== null) {
+      const { origin } = this.sessionRoleOf(sessionId)
+      return origin !== 'bot_main' && origin !== 'bot_work'
+    }
+    if ('sessions' in grant) {
+      for (const id of grant.sessions) {
+        const { origin } = this.sessionRoleOf(id)
+        if (origin === 'bot_main' || origin === 'bot_work') return false
+      }
+    }
+    return true
   }
 
   /** Resolves the caller session's role and flags for role-scoped MCP tool exposure. */
@@ -825,14 +896,28 @@ export class ArtifactService {
     }
   }
 
-  /** Every tool the session may use now; a step's session alone gets the step's tools. */
-  private allTools(grant?: Grant): Tool[] {
-    const sessionId = grant && 'sessionId' in grant ? grant.sessionId : null
+  /**
+   * Every tool the session may use now; a step's session alone gets the step's tools.
+   * 当已知具体调用方 `callerSessionId`（`tools/call` 阶段）时严格按该会话解析；
+   * 共享目录授权（`FolderGrant`）在 `tools/list` 阶段无调用方会话 ID，则按目录内全部活跃会话汇总工作流工具。
+   */
+  private allTools(grant?: Grant, callerSessionId?: string | null): Tool[] {
+    const sessionId =
+      callerSessionId !== undefined
+        ? callerSessionId
+        : grant && 'sessionId' in grant
+          ? grant.sessionId
+          : null
+    const folderSessions =
+      callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
     const role = this.sessionRoleOf(sessionId)
     const allowedSessionNames = new Set(sessionToolsForRole(role).map((tool) => tool.name))
     // Without a session, as for the Marketplace's page, every tool some agent gets.
     const skills = grant
-      ? sessionId !== null && this.skillTools?.listed(sessionId)
+      ? sessionId !== null
+        ? Boolean(this.skillTools?.listed(sessionId))
+        : folderSessions !== null &&
+          [...folderSessions].some((id) => this.skillTools?.listed(id) === true)
       : this.skillTools
     const base = this.terminalTools?.listed(this.serviceTools) ?? this.serviceTools
     const filteredBase = base.filter(
@@ -843,6 +928,10 @@ export class ArtifactService {
         ? filteredBase.filter((tool) => !isPlanToolName(tool.name))
         : filteredBase
     const botTools = this.deps.bots ? botToolsForRole(role) : []
+    const workflowTools =
+      folderSessions !== null
+        ? (this.workflowTools?.listedForSessions(folderSessions) ?? [])
+        : (this.workflowTools?.listed(sessionId) ?? [])
     return [
       guideTool(this.guideFlags),
       ...(skills ? SKILL_TOOLS : []),
@@ -851,7 +940,7 @@ export class ArtifactService {
       ...(this.suggestTools && (grant ? grant.suggests : true) ? SUGGEST_TOOLS : []),
       ...(this.memoryOn ? MEMORY_TOOLS : []),
       ...(this.marketOn ? MARKET_TOOLS : []),
-      ...(this.workflowTools?.listed(sessionId) ?? []),
+      ...workflowTools,
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
       ...(this.deps.mcp ? MCP_TOOLS : []),
@@ -911,7 +1000,16 @@ export class ArtifactService {
     grant.skills = skills
     grant.suggests = mode === 'tool'
     grant.plan = plan
-    return entry(url, grant.token, this.prompt(listing, mode, plan), plan, mode, grant.tiered)
+    const revision = 'sessions' in grant ? grant.toolsRevision : 0
+    return entry(
+      url,
+      grant.token,
+      this.prompt(listing, mode, plan),
+      plan,
+      mode,
+      grant.tiered,
+      revision,
+    )
   }
 
   /**
@@ -957,7 +1055,11 @@ export class ArtifactService {
   private sessionGrant(sessionId: string, project: string, own: boolean): SessionGrant {
     const held = this.sessions.get(sessionId)
     let grant = held === undefined ? undefined : this.grants.get(held)
-    if (!grant || !('sessionId' in grant) || grant.project !== project) {
+    if (
+      !grant ||
+      !('sessionId' in grant) ||
+      this.folderKey(grant.project) !== this.folderKey(project)
+    ) {
       this.revoke(sessionId)
       grant = {
         token: newToken(),
@@ -1011,14 +1113,19 @@ export class ArtifactService {
       const exited = (): void => this.exited(process)
       void process.closed.then(exited, exited)
     }
-    let key = byFolder.get(folder)
+    const dirKey = this.folderKey(folder)
+    let key = byFolder.get(dirKey)
     let grant = key === undefined ? undefined : this.grants.get(key)
-    if (key === undefined || !grant || 'sessionId' in grant) {
+    const created = key === undefined || !grant || 'sessionId' in grant
+    if (created) {
       grant = {
         token: newToken(),
         project: folder,
+        folderKey: dirKey,
         process,
         sessions: new Set(),
+        workflowExposure: 'ordinary',
+        toolsRevision: 0,
         own,
         gateway: false,
         tiered: false,
@@ -1029,15 +1136,23 @@ export class ArtifactService {
         gated: new Set(),
       }
       key = this.add(grant)
-      byFolder.set(folder, key)
+      byFolder.set(dirKey, key)
     }
+    const folderGrant = grant as FolderGrant
+    const prevExposure = folderGrant.workflowExposure
     if (this.sessions.get(sessionId) !== key) {
       this.leave(sessionId)
-      grant.sessions.add(sessionId)
-      this.sessions.set(sessionId, key)
+      folderGrant.sessions.add(sessionId)
+      this.sessions.set(sessionId, key!)
     }
-    if (own) grant.own = true
-    return grant
+    if (own) folderGrant.own = true
+    const nextExposure = this.workflowExposureOf(folderGrant)
+    folderGrant.workflowExposure = nextExposure
+    if (!created && nextExposure !== prevExposure) {
+      folderGrant.toolsRevision++
+      void this.notifyGrantToolsChanged(key!)
+    }
+    return folderGrant
   }
 
   /** The session left memory: it closed, was released or was deleted. */
@@ -1068,12 +1183,20 @@ export class ArtifactService {
       return
     }
     grant.sessions.delete(sessionId)
-    if (grant.sessions.size > 0) return
+    if (grant.sessions.size > 0) {
+      const nextExposure = this.workflowExposureOf(grant)
+      if (nextExposure !== grant.workflowExposure) {
+        grant.workflowExposure = nextExposure
+        grant.toolsRevision++
+        void this.notifyGrantToolsChanged(key)
+      }
+      return
+    }
     this.grants.delete(key)
     this.closeGrantSessions(key)
     this.deps.router?.forget(key)
     const byFolder = this.folders.get(grant.process)
-    if (byFolder?.get(grant.project) === key) byFolder.delete(grant.project)
+    if (byFolder?.get(grant.folderKey) === key) byFolder.delete(grant.folderKey)
   }
 
   /** The process exited: its folder tokens end, and its sessions get new ones as they attach. */
@@ -1430,7 +1553,7 @@ export class ArtifactService {
       if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
         const query = (input as { query?: unknown } | undefined)?.query
         return findTools(query, [
-          ...this.allTools(grant).map((tool) => ({ server: null, tool })),
+          ...this.allTools(grant, caller.sessionId).map((tool) => ({ server: null, tool })),
           ...(await this.gatedTools(grant)),
         ])
       }
@@ -1456,9 +1579,18 @@ export class ArtifactService {
       return { content: [{ type: 'text', text: call.error }], isError: true }
     }
     if (call.server !== undefined) return this.callGated(grant, call)
-    const all = this.allTools(grant)
-    // A tiered list's gateway runs only what it holds back: the rest keep the agent's own ask.
-    const tools = grant.tiered ? all.filter((listed) => this.heldBack(grant, listed.name)) : all
+    const all = this.allTools(grant, caller.sessionId)
+    // 分层列表的网关仅运行其收起的工具（其余工具保留智能体自带权限弹窗），
+    // 同时对活跃工作流步骤会话放行已属自动允许的 `report_step` / `pick_step_agents`，
+    // 防止客户端工具列表缓存未刷新时步骤无法上报。
+    const isStepCaller = this.workflowTools?.isStep(caller.sessionId) === true
+    const tools = grant.tiered
+      ? all.filter(
+          (listed) =>
+            this.heldBack(grant, listed.name, caller.sessionId) ||
+            (isStepCaller && STEP_TOOL_NAMES.includes(listed.name)),
+        )
+      : all
     const tool = tools.find((listed) => listed.name === call.tool)
     if (!tool) {
       return grant.tiered && all.some((listed) => listed.name === call.tool)
@@ -1557,17 +1689,25 @@ export class ArtifactService {
   }
 
   /** A guide topic; for an agent behind the gateway, with the topic's tools it calls by it. */
-  private guideCall(grant: Grant, input: unknown, flags: GuideFlags): CallToolResult {
+  private guideCall(
+    grant: Grant,
+    callerSessionId: string,
+    input: unknown,
+    flags: GuideFlags,
+  ): CallToolResult {
     const result = callGuide(input, flags)
     const topic = result.structuredContent?.topic as GuideTopic | undefined
     const group = topic === undefined ? undefined : TOPIC_GROUPS[topic]
     if (!(grant.gateway || grant.tiered) || result.isError || group === undefined) return result
+    const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
     const extra = topicTools(
-      this.allTools(grant).filter(
+      this.allTools(grant, callerSessionId).filter(
         (tool) =>
           tool.name !== GUIDE_TOOL &&
           TOOL_GROUPS.get(tool.name) === group &&
-          (grant.gateway || this.heldBack(grant, tool.name)),
+          (grant.gateway ||
+            this.heldBack(grant, tool.name, callerSessionId) ||
+            (isStepCaller && STEP_TOOL_NAMES.includes(tool.name))),
       ),
     )
     if (!extra) return result
@@ -1586,7 +1726,7 @@ export class ArtifactService {
     signal?: AbortSignal,
   ): Promise<CallToolResult> {
     const { ErrorCode, McpError } = sdk
-    if (name === GUIDE_TOOL) return this.guideCall(grant, input, flags)
+    if (name === GUIDE_TOOL) return this.guideCall(grant, caller.sessionId, input, flags)
     if (this.skillTools && isSkillToolName(name)) return this.skillTools.call(caller, name, input)
     if (isSessionToolName(name)) {
       try {
