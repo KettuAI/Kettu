@@ -29,6 +29,7 @@ import {
   type TerminalToolDeps,
 } from '../terminals/tools'
 import { addLogSecret } from '@shared/log/process-log'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -147,8 +148,10 @@ import {
   SuggestTools,
   type SuggestToolsDeps,
 } from '../next-message'
+import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
   isWorkflowToolName,
+  REPORT_TOOL as WORKFLOW_REPORT_TOOL,
   WORKFLOW_TOOL_NAMES,
   WORKFLOW_TOOLS,
   WorkflowTools,
@@ -351,6 +354,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   computer?: ComputerCalls
   /** The workflow tools; without them the service lists none. */
   workflow?: WorkflowToolsDeps
+  /** 可选覆盖 `report_step` 的服务端执行期限（毫秒），默认 `DEFAULT_REPORT_TIMEOUT_MS`。 */
+  reportStepTimeoutMs?: number
   /**
    * The Marketplace tools, listed only while the host is signed in to a Kettu account with Kettu's
    * services on; without them none.
@@ -443,6 +448,8 @@ interface McpHttpSession {
   server: Server
   transport: StreamableHTTPServerTransport
   at: number
+  /** 当前在途 POST 响应及其取消控制器，供会话关闭/淘汰时中止工具并兜底回包。 */
+  inFlight: Map<http.ServerResponse, AbortController>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -561,6 +568,8 @@ export class ArtifactService {
   private readonly folders = new Map<AgentProcess, Map<string, string>>()
   /** Live stateful MCP sessions by `mcp-session-id`, for server-initiated notifications. */
   private readonly mcpSessions = new Map<string, McpHttpSession>()
+  /** 将当前 HTTP 请求的客户端断连 AbortSignal 关联至对应的 MCP 工具分派。 */
+  private readonly requestAbortStorage = new AsyncLocalStorage<AbortSignal>()
   private readonly tools: ArtifactTools
   private readonly sessionTools: SessionTools
   private readonly planTools: PlanTools
@@ -678,12 +687,7 @@ export class ArtifactService {
     this.port = null
     const live = [...this.mcpSessions.values()]
     this.mcpSessions.clear()
-    await Promise.allSettled(
-      live.map(async (session) => {
-        await session.transport.close()
-        await session.server.close()
-      }),
-    )
+    await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
     this.grants.clear()
     this.sessions.clear()
     this.folders.clear()
@@ -1089,13 +1093,26 @@ export class ArtifactService {
     }
   }
 
+  /** 关闭单个有状态 MCP 会话：先取消并兜底结束尚未回包的在途 POST，避免 SDK 关闭后客户端静默挂起。 */
+  private async closeMcpSession(session: McpHttpSession): Promise<void> {
+    for (const [res, controller] of [...session.inFlight]) {
+      session.inFlight.delete(res)
+      if (!controller.signal.aborted) controller.abort(new Error('MCP session closed'))
+      if (!res.headersSent && !res.writableEnded) {
+        refuse(res, 404, 'Session closed')
+      } else if (!res.writableEnded) {
+        res.end()
+      }
+    }
+    await Promise.allSettled([session.transport.close(), session.server.close()])
+  }
+
   /** Closes and removes every stateful MCP session bound to `grantKey`. */
   private closeGrantSessions(grantKey: string): void {
     for (const [id, session] of [...this.mcpSessions]) {
       if (session.grantKey !== grantKey) continue
       this.mcpSessions.delete(id)
-      void session.transport.close()
-      void session.server.close()
+      void this.closeMcpSession(session)
     }
   }
 
@@ -1239,7 +1256,26 @@ export class ArtifactService {
         return refuse(res, 404, 'Session not found')
       }
       held.at = Date.now()
-      await held.transport.handleRequest(req, res)
+      if (req.method !== 'POST') {
+        await held.transport.handleRequest(req, res)
+        return
+      }
+      const httpAbort = new AbortController()
+      const onClose = () => {
+        if (!res.writableEnded && !httpAbort.signal.aborted) {
+          httpAbort.abort(new Error('HTTP client disconnected'))
+        }
+      }
+      held.inFlight.set(res, httpAbort)
+      res.once('close', onClose)
+      try {
+        await this.requestAbortStorage.run(httpAbort.signal, () =>
+          held.transport.handleRequest(req, res),
+        )
+      } finally {
+        res.off('close', onClose)
+        held.inFlight.delete(res)
+      }
       return
     }
     if (req.method !== 'POST') {
@@ -1272,12 +1308,18 @@ export class ArtifactService {
       enableJsonResponse: true,
       maxRequestBodySize: BODY_BYTES,
     })
-    res.on('close', () => {
+    const httpAbort = new AbortController()
+    res.once('close', () => {
+      if (!res.writableEnded && !httpAbort.signal.aborted) {
+        httpAbort.abort(new Error('HTTP client disconnected'))
+      }
       void transport.close()
       void server.close()
     })
     await server.connect(transport)
-    await transport.handleRequest(req, res, parsed)
+    await this.requestAbortStorage.run(httpAbort.signal, () =>
+      transport.handleRequest(req, res, parsed),
+    )
   }
 
   private async openMcpSession(
@@ -1290,11 +1332,11 @@ export class ArtifactService {
   ): Promise<void> {
     const mine = [...this.mcpSessions.entries()]
       .filter(([, held]) => held.grantKey === grantKey)
-      .sort(([, a], [, b]) => a.at - b.at)
+      // 优先淘汰没有在途 POST 请求的最旧会话，尽量不打断正在执行的工具调用。
+      .sort(([, a], [, b]) => a.inFlight.size - b.inFlight.size || a.at - b.at)
     for (const [id, held] of mine.slice(0, Math.max(0, mine.length - SESSIONS_PER_GRANT + 1))) {
       this.mcpSessions.delete(id)
-      void held.transport.close()
-      void held.server.close()
+      void this.closeMcpSession(held)
     }
     let opened: string | null = null
     const server = this.mcpServer(sdk, grant)
@@ -1304,7 +1346,13 @@ export class ArtifactService {
       maxRequestBodySize: BODY_BYTES,
       onsessioninitialized: (id) => {
         opened = id
-        this.mcpSessions.set(id, { grantKey, server, transport, at: Date.now() })
+        this.mcpSessions.set(id, {
+          grantKey,
+          server,
+          transport,
+          at: Date.now(),
+          inFlight: new Map(),
+        })
       },
       onsessionclosed: (id) => {
         this.mcpSessions.delete(id)
@@ -1344,6 +1392,13 @@ export class ArtifactService {
     }
   }
 
+  /** 合并 MCP 协议取消信号与当前 HTTP 连接断连信号。 */
+  private combineRequestSignal(sdkSignal?: AbortSignal): AbortSignal | undefined {
+    const httpSignal = this.requestAbortStorage.getStore()
+    if (sdkSignal && httpSignal) return AbortSignal.any([sdkSignal, httpSignal])
+    return sdkSignal ?? httpSignal
+  }
+
   /** A server for a session or a stateless fallback request under `grant`. */
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
@@ -1358,7 +1413,7 @@ export class ArtifactService {
     server.setRequestHandler(ListToolsRequestSchema, () => ({
       tools: this.listedTools(grant),
     }))
-    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const flags = this.guideFlags
       const { name, arguments: input, _meta: meta } = request.params
       const caller = this.callerOf(grant, meta)
@@ -1368,8 +1423,9 @@ export class ArtifactService {
           'The call names no session of this agent in this folder',
         )
       }
+      const signal = this.combineRequestSignal(extra.signal)
       if (name === GATEWAY_TOOL && (grant.gateway || grant.tiered)) {
-        return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags))
+        return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags, signal))
       }
       if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
         const query = (input as { query?: unknown } | undefined)?.query
@@ -1378,7 +1434,7 @@ export class ArtifactService {
           ...(await this.gatedTools(grant)),
         ])
       }
-      return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags))
+      return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags, signal))
     })
     return server
   }
@@ -1393,6 +1449,7 @@ export class ArtifactService {
     caller: Caller,
     input: unknown,
     flags: GuideFlags,
+    signal?: AbortSignal,
   ): Promise<CallToolResult> {
     const call = gatewayInput(input)
     if ('error' in call) {
@@ -1416,7 +1473,7 @@ export class ArtifactService {
     if (call.arguments === undefined) return described(tool)
     try {
       const result = withTextFallback(
-        await this.callTool(sdk, grant, caller, tool.name, call.arguments, flags),
+        await this.callTool(sdk, grant, caller, tool.name, call.arguments, flags, signal),
       )
       if (!result.isError) return result
       // A plugin's tool that took its arguments and then failed has nothing in them to correct.
@@ -1526,6 +1583,7 @@ export class ArtifactService {
     name: string,
     input: unknown,
     flags: GuideFlags,
+    signal?: AbortSignal,
   ): Promise<CallToolResult> {
     const { ErrorCode, McpError } = sdk
     if (name === GUIDE_TOOL) return this.guideCall(grant, input, flags)
@@ -1539,9 +1597,44 @@ export class ArtifactService {
       }
     }
     if (this.workflowTools && isWorkflowToolName(name)) {
+      const isReport = name === WORKFLOW_REPORT_TOOL
+      const timeoutMs = isReport
+        ? (this.deps.reportStepTimeoutMs ?? DEFAULT_REPORT_TIMEOUT_MS)
+        : undefined
+      const startedAt = isReport ? Date.now() : 0
+      if (isReport) {
+        this.deps.log(
+          'info',
+          `workflow.report_step mcp_received session=${caller.sessionId} timeoutMs=${timeoutMs}`,
+        )
+      }
       try {
-        return await this.workflowTools.call(caller, name, input)
+        const res = await this.workflowTools.call(
+          caller,
+          name,
+          input,
+          isReport ? { signal, timeoutMs } : { signal },
+        )
+        if (isReport) {
+          const code =
+            typeof res.structuredContent?.code === 'string' ? res.structuredContent.code : 'none'
+          const accepted =
+            typeof res.structuredContent?.accepted === 'boolean'
+              ? res.structuredContent.accepted
+              : null
+          this.deps.log(
+            'info',
+            `workflow.report_step mcp_responded session=${caller.sessionId} isError=${Boolean(res.isError)} accepted=${accepted} code=${code} totalMs=${Date.now() - startedAt}`,
+          )
+        }
+        return res
       } catch (error) {
+        if (isReport) {
+          this.deps.log(
+            'warn',
+            `workflow.report_step mcp_failed session=${caller.sessionId} aborted=${Boolean(signal?.aborted)} totalMs=${Date.now() - startedAt}`,
+          )
+        }
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
       }

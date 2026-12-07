@@ -30,7 +30,14 @@ import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
 import { currentLocale } from '../i18n'
 import type { MarketCommunityService } from '../marketplace/community'
-import type { PickResult, ReportInput, ReportResult } from './engine'
+import {
+  DEFAULT_REPORT_TIMEOUT_MS,
+  ReportAbortError,
+  type PickResult,
+  type ReportInput,
+  type ReportOptions,
+  type ReportResult,
+} from './engine'
 import type { WorkflowLibrary } from './library'
 import type { PickInput } from './picks'
 import { SuggestionRefused, type WorkflowSuggestions } from './suggestions'
@@ -310,11 +317,18 @@ export function workflowToolStructured(
   return kept
 }
 
+export interface WorkflowCallOptions {
+  /** MCP 请求取消或客户端断连触发的取消信号。 */
+  signal?: AbortSignal
+  /** 服务端单次调用超时上限（毫秒），目前用于 `report_step`。 */
+  timeoutMs?: number
+}
+
 export interface WorkflowToolsDeps {
   library: Pick<WorkflowLibrary, 'list' | 'suggest'>
   marketplace: Pick<MarketCommunityService, 'publicWorkflows'>
   suggestions: Pick<WorkflowSuggestions, 'suggest' | 'draft' | 'keep'>
-  report(sessionId: string, input: ReportInput): Promise<ReportResult>
+  report(sessionId: string, input: ReportInput, options?: ReportOptions): Promise<ReportResult>
   pick(sessionId: string, picks: PickInput[]): Promise<PickResult>
   /** The session works for a workflow step. */
   isStep(sessionId: string): boolean
@@ -324,7 +338,7 @@ export interface WorkflowToolsDeps {
   enabled?(): boolean
 }
 
-type ErrorCode = 'invalid' | 'not_allowed' | 'not_found'
+type ErrorCode = 'invalid' | 'not_allowed' | 'not_found' | 'timeout' | 'cancelled'
 
 class WorkflowToolError extends Error {
   constructor(
@@ -430,6 +444,78 @@ function checksText(lines: { check: string; ok: boolean; detail: string | null }
     .join('\n')
 }
 
+/**
+ * 为 `report_step` 的底层调用提供外层取消与超时兜底：
+ * 真实 `TaskEngine.report` 会在 `timeoutMs` 精准抛出带阶段的 `ReportAbortError`；
+ * 若底层实现未响应超时或取消，此处再加 25ms 余量兜底，防止 MCP 工具静默挂起。
+ */
+async function awaitReportWithGuard(
+  promise: Promise<ReportResult>,
+  options: ReportOptions,
+): Promise<ReportResult> {
+  const signal = options.signal
+  if (signal?.aborted) {
+    promise.catch(() => {})
+    throw new ReportAbortError(
+      'cancelled',
+      'preflight',
+      'report_step was cancelled before execution started.',
+    )
+  }
+  const effectiveTimeoutMs =
+    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.floor(options.timeoutMs)
+      : DEFAULT_REPORT_TIMEOUT_MS
+  promise.catch(() => {})
+  return await new Promise<ReportResult>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(
+        new ReportAbortError(
+          'cancelled',
+          'commit',
+          'report_step was cancelled; the report was not committed.',
+        ),
+      )
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(
+        new ReportAbortError(
+          'timeout',
+          'commit',
+          `report_step timed out after ${effectiveTimeoutMs}ms on the server. Please retry report_step.`,
+        ),
+      )
+    }, effectiveTimeoutMs + 25)
+    timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      },
+    )
+  })
+}
+
 export class WorkflowTools {
   constructor(private readonly deps: WorkflowToolsDeps) {}
 
@@ -456,7 +542,12 @@ export class WorkflowTools {
     )
   }
 
-  async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
+  async call(
+    caller: Caller,
+    name: string,
+    input: unknown,
+    options?: WorkflowCallOptions,
+  ): Promise<CallToolResult> {
     try {
       if (caller.subagent) {
         throw new WorkflowToolError(
@@ -473,7 +564,7 @@ export class WorkflowTools {
           )
         }
         return name === REPORT_TOOL
-          ? await this.report(caller.sessionId, input)
+          ? await this.report(caller.sessionId, input, options)
           : await this.pick(caller.sessionId, input)
       }
       if (step) {
@@ -494,6 +585,13 @@ export class WorkflowTools {
       }
     } catch (error) {
       if (error instanceof WorkflowToolError) return failure(error)
+      if (error instanceof ReportAbortError) {
+        return {
+          content: [{ type: 'text', text: error.message }],
+          structuredContent: { code: error.code, stage: error.stage, message: error.message },
+          isError: true,
+        }
+      }
       if (error instanceof SuggestionRefused) {
         return failure(
           new WorkflowToolError(
@@ -627,7 +725,18 @@ export class WorkflowTools {
     )
   }
 
-  private async report(sessionId: string, input: unknown): Promise<CallToolResult> {
+  private async report(
+    sessionId: string,
+    input: unknown,
+    options?: WorkflowCallOptions,
+  ): Promise<CallToolResult> {
+    if (options?.signal?.aborted) {
+      throw new ReportAbortError(
+        'cancelled',
+        'preflight',
+        'report_step was cancelled before execution started.',
+      )
+    }
     const o = objectOf(input ?? {}, ['outcome', 'note', 'artifact_id', 'deliverables'])
     const report: ReportInput = {
       outcome: text(o, 'outcome', OUTCOME_CHARS, false),
@@ -635,7 +744,14 @@ export class WorkflowTools {
       artifactId: text(o, 'artifact_id', ID_CHARS, false),
       deliverables: deliverablesOf(o.deliverables),
     }
-    const answer = await this.deps.report(sessionId, report)
+    const reportOptions: ReportOptions = {
+      ...(options?.signal ? { signal: options.signal } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    }
+    const answer = await awaitReportWithGuard(
+      this.deps.report(sessionId, report, reportOptions),
+      reportOptions,
+    )
     const structured = { ...answer } as unknown as Record<string, unknown>
     if (!answer.accepted) {
       const hint =
