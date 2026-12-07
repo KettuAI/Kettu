@@ -75,7 +75,7 @@ export function BotLockedComposer({ placeholder }: { placeholder: string }) {
           disabled
           aria-label={placeholder}
           placeholder={placeholder}
-          className="min-h-(--composer-min) py-[15px] pl-4 text-prose leading-[22px] md:text-prose"
+          className="min-h-(--composer-min) py-[15px] pl-4 text-prose leading-[1.55] md:text-prose"
         />
       </InputGroup>
     </div>

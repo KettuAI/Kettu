@@ -94,6 +94,7 @@ import { nextChoice } from './modes'
 import { HeldStrip } from './held-strip'
 import { OutOfCreditStrip } from './out-of-credit-strip'
 import { useAddMenu } from './add-menu'
+import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
 import { CACHE_NOTICE_MIN_TOKENS, CacheDropNotice, CacheNotice } from './cache-notice'
@@ -1141,11 +1142,7 @@ export function Composer({
             placeholder={placeholder}
             suggestion={suggestion}
             label={t('prompt.label', { agent: agentName })}
-            size={{
-              minHeight: 'calc(2 * var(--prose-size) + 14px)',
-              padding: '0',
-              lineHeight: 'calc(var(--prose-size) + 7px)',
-            }}
+            size={COMPOSER_EDITOR_SIZE}
             canDelegate={canDelegate}
             onDelegateSelect={() => setPendingSwitch(sessionId, null)}
             onKeyDown={onKeyDown}

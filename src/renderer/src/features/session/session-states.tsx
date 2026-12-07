@@ -180,7 +180,7 @@ export function ComposerPlaceholder({
       <InputGroup variant="composer">
         <div
           role="status"
-          className="flex min-h-(--composer-min) min-w-0 flex-1 items-center py-[15px] pr-1 pl-4 text-prose leading-[22px] text-muted-foreground"
+          className="flex min-h-(--composer-min) min-w-0 flex-1 items-center py-[15px] pr-1 pl-4 text-prose leading-[1.55] text-muted-foreground"
         >
           <span className="flex min-w-0 animate-in items-center gap-2 fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
             <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
@@ -318,7 +318,7 @@ export function StartingComposer({
               disabled
               aria-label={t('newSession.messageAgent', { agent: name })}
               placeholder={placeholder}
-              className="min-h-(--composer-min) py-[15px] pl-4 text-prose leading-[22px] md:text-prose"
+              className="min-h-(--composer-min) py-[15px] pl-4 text-prose leading-[1.55] md:text-prose"
             />
             {!error && (
               <InputGroupAddon

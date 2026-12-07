@@ -460,7 +460,7 @@
 
   /* Type. */
   --prose-size: 15px;
-  /* The thread's prose, a pixel under the composer's; Text size moves both. */
+  /* 会话正文与主输入框共用字号（默认 14px，随外观「文字大小」档位联动）；根级 --prose-size 保留作会话列宽基数。 */
   --thread-prose-size: calc(var(--prose-size) - 1px);
   /* Code size adjustment: 0 px at default so existing textSize presets keep their exact rendering. */
   --code-size-offset: 0px;

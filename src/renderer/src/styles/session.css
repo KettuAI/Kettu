@@ -10,7 +10,7 @@
 :root[data-conversation-width='wide'] .ks-session {
   --thread-column-preset: calc(72 * var(--prose-size) + 8px);
 }
-/* The thread sets its prose, tables and code on its own size; the column keeps the composer's. */
+/* 会话正文、表格与代码统一使用 --thread-prose-size；会话列宽沿用根级 --prose-size 基数。 */
 .ks-thread {
   --prose-size: var(--thread-prose-size);
   --text-prose: var(--thread-prose-size);

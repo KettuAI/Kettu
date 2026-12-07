@@ -167,7 +167,7 @@ export function PromptBox({
   /** A guess at the next message, offered in place of the placeholder; Tab fills it in. */
   suggestion?: string | null
   label: string
-  /** The text's least height, its padding and its line height, as CSS lengths. */
+  /** 文本区最小高度、内边距与行高（支持 CSS 长度或无单位行高比例）。 */
   size: { minHeight: string; padding: string; lineHeight?: string }
   /** What the box shows before the attachments, such as a notice. */
   top?: ReactNode
