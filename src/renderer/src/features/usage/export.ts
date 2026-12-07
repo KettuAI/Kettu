@@ -1,8 +1,7 @@
 // Usage export: builds complete, un-folded CSV and JSON reports for the active range and filters,
 // then saves them through the desktop save dialog or a browser download.
 
-import type { AgentId } from '@shared/thread'
-import { partsTotal, type TokenParts } from '@shared/usage'
+import { partsTotal, type TokenParts, type UsageAgentId } from '@shared/usage'
 import { exportWith } from '@renderer/features/artifacts/menu-entries'
 import { basename } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
@@ -26,7 +25,7 @@ export type UsageExportFormat = 'csv' | 'json'
 export interface UsageExportLabels {
   unknownModel: string
   noProject: string
-  agentName: (id: AgentId) => string
+  agentName: (id: UsageAgentId) => string
 }
 
 export interface UsageExportInput {
@@ -154,13 +153,13 @@ function buildRows(input: UsageExportInput) {
       toEntry(row, row.name ?? labels.noProject, row.path ?? '', projectTotal),
     ),
     agents: agents.map((row) =>
-      toEntry(row, labels.agentName(row.key as AgentId), row.key, agentTotal),
+      toEntry(row, labels.agentName(row.key as UsageAgentId), row.key, agentTotal),
     ),
     seriesUnit: hourly ? ('hour' as const) : ('day' as const),
     series: (hourly ?? inRangeDays).map((point) => {
       const value = metricValue(point.parts, metric, scope)
       const label = hourly ? isoLocalHour(point.day) : isoLocalDay(point.day)
-      const pointAgents = (Object.entries(point.byAgent) as [AgentId, number][])
+      const pointAgents = (Object.entries(point.byAgent) as [UsageAgentId, number][])
         .filter(([, count]) => count > 0)
         .sort((a, b) => b[1] - a[1])
         .map(([id]) => id)

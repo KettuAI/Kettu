@@ -265,7 +265,16 @@ import type {
   TaskSummary,
   TaskView,
 } from './workflow'
-import type { ClockRequest, UsageScope, UsageStatus, UsageSummary, UsageTotal } from './usage'
+import type {
+  ClockRequest,
+  GatewayRequestLogPage,
+  GatewayUsageSummary,
+  ProviderUsageCardStats,
+  UsageScope,
+  UsageStatus,
+  UsageSummary,
+  UsageTotal,
+} from './usage'
 import type {
   AgentId,
   BotSshAccessDecision,
@@ -3167,7 +3176,7 @@ export interface HostContract {
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.
   // `clock`: a range to sum by hour of the day as well.
-  // `model` / `project`: optional drill-down filters ('' stands for unknown model / no project).
+  // `model` / `project` / `provider`: optional filters ('' stands for unknown / no project / subscription).
   'usage.summary': {
     params: {
       dayStarts: number[]
@@ -3177,8 +3186,44 @@ export interface HostContract {
       clock?: ClockRequest
       model?: string
       project?: string
+      provider?: string
     }
     result: UsageSummary
+  }
+  'usage.providersOverview': {
+    params: {
+      monthFrom: number
+      monthTo: number
+      todayFrom: number
+      todayTo: number
+    }
+    result: ProviderUsageCardStats[]
+  }
+  'usage.gatewaySummary': {
+    params: {
+      dayStarts: number[]
+      from: number
+      to: number
+      compareFrom?: number
+      compareTo?: number
+      miniBarStarts?: number[]
+      provider?: string
+      sourceKey?: string
+    }
+    result: GatewayUsageSummary
+  }
+  'usage.gatewayRequests': {
+    params: {
+      from: number
+      to: number
+      provider?: string
+      sourceKey?: string
+      errorsOnly?: boolean
+      limit?: number
+      beforeStart?: number
+      beforeId?: string
+    }
+    result: GatewayRequestLogPage
   }
   'usage.total': { params: { from: number; to: number }; result: UsageTotal }
   'usage.status': { params: void; result: UsageStatus }
@@ -4078,6 +4123,9 @@ export const HOST_METHODS = [
   'media.open',
   'media.authorize',
   'usage.summary',
+  'usage.providersOverview',
+  'usage.gatewaySummary',
+  'usage.gatewayRequests',
   'usage.total',
   'usage.status',
   'usage.sync',
