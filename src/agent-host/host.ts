@@ -2436,7 +2436,7 @@ export class AgentHost {
             : harnessProjectMcpPaths(harness, cwd, platform)
         const [servers, found, own, untrusted] = await Promise.all([
           folderServers(cwd, platform),
-          folderSettings(harness, cwd, platform),
+          folderSettings(harness, cwd, platform, home),
           readOwnMcpServers(ownFiles),
           harness === 'codex' ? codexUserUntrusted(agentId, cwd) : false,
         ])
