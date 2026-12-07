@@ -1947,15 +1947,22 @@ export function withFirstStart(current: SettingsFile, found: unknown): SettingsF
   return next
 }
 
+/** 重命名智能体：同时支持默认智能体（写入 agents[harnessId].name）与新增智能体（写入 addedAgents）。 */
 export function withRenamedAgent(
   current: SettingsFile,
   agentId: AgentId,
   name: string,
 ): SettingsFile {
+  const nextName = agentName(name)
+  if (isDefaultAgent(agentId)) {
+    const next = structuredClone(current)
+    next.agents[agentId] = { ...next.agents[agentId], name: nextName }
+    return next
+  }
   const index = current.addedAgents.findIndex((agent) => agent.id === agentId)
   if (index < 0) throw new SettingsError(`No added agent "${agentId}"`)
   const next = structuredClone(current)
-  next.addedAgents[index] = { ...next.addedAgents[index]!, name: agentName(name) }
+  next.addedAgents[index] = { ...next.addedAgents[index]!, name: nextName }
   return next
 }
 
@@ -1999,8 +2006,14 @@ export function withMovedAgent(
     throw new SettingsError(`No ${defaultAgent ? 'registered' : 'added'} agent "${agentId}"`)
   }
   const next = structuredClone(current)
-  if (defaultAgent) next.agents[agentId] = { ...next.agents[agentId], enabled: false }
-  else next.addedAgents = next.addedAgents.filter((agent) => agent.id !== agentId)
+  if (defaultAgent) {
+    // 移除默认智能体时清理自定义展示名，但保留可执行路径等 Harness 级配置。
+    const entry = { ...next.agents[agentId], enabled: false }
+    delete entry.name
+    next.agents[agentId] = entry
+  } else {
+    next.addedAgents = next.addedAgents.filter((agent) => agent.id !== agentId)
+  }
   next.mcp.kettu.off = next.mcp.kettu.off.filter((id) => id !== agentId)
   for (const item of [...next.marketplace.mcp, ...next.marketplace.skills]) {
     if (item.agents !== 'all') item.agents = item.agents.filter((id) => id !== agentId)
@@ -2101,6 +2114,13 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         }
         // `cli`, the choice of a bundled CLI that no longer exists, is ignored like any unknown key.
         const stored: NonNullable<SettingsFile['agents'][HarnessId]> = {}
+        if (entry.name !== undefined) {
+          try {
+            stored.name = agentName(entry.name)
+          } catch (error) {
+            problems.push(`"agents.${harnessId}.name": ${(error as Error).message}`)
+          }
+        }
         if (entry.binaryPath !== undefined) {
           const problem = checkStoredPath(entry.binaryPath, `agents.${harnessId}.binaryPath`)
           if (problem) problems.push(problem)

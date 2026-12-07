@@ -1281,19 +1281,21 @@ export function AgentPage({ agentId }: { agentId: AgentId }) {
 function AgentPageHeader({ status, actions }: { status: AgentStatus | null; actions?: ReactNode }) {
   const { t } = useTranslation('settings')
   const dot = useScopedDot(status ?? null)
-  const hasOthers = useHasOtherAgents(status)
-  const named = status?.account?.kind === 'none' ? '' : (status?.account?.label ?? '')
-  // An agent named after its harness, with no account to name and no badge, adds no line.
-  const subtitle =
-    !!status && (status.name !== status.harnessName || !!named || !status.isDefault || hasOthers)
+  const account = status?.account?.kind === 'none' ? null : status?.account
+  // 仅当已自定义改名或存在账号标签时展示副标题行，避免空行占位。
+  const subtitle = status
+    ? [status.name === status.harnessName ? '' : status.harnessName, account?.label ?? '']
+        .filter(Boolean)
+        .join(' · ')
+    : ''
   return (
     <ItemPageHeader
       back={t('sections.agents')}
       onBack={() => openAgentSettings(null)}
       item={status?.id ?? 'agent'}
       icon={status && <AgentTile agent={status.id} size={42} dot={dot} />}
-      title={status?.name ?? null}
-      subtitle={status && subtitle && <AgentSubtitle status={status} />}
+      title={status ? <AgentTitle status={status} /> : null}
+      subtitle={subtitle && <span className="k-name">{subtitle}</span>}
       actions={actions}
     >
       {status && <AgentPageLine status={status} />}
@@ -1301,33 +1303,22 @@ function AgentPageHeader({ status, actions }: { status: AgentStatus | null; acti
   )
 }
 
-/** Beside the mark: the harness and how the agent signs in, and renaming an added agent. */
-function AgentSubtitle({ status }: { status: AgentStatus }) {
+/** 标题行：智能体名称、默认实例徽章（存在多实例时）以及重命名按钮。 */
+function AgentTitle({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
   const hasOthers = useHasOtherAgents(status)
   const [renaming, setRenaming] = useState(false)
-  const account = status.account?.kind === 'none' ? null : status.account
   return (
-    <>
-      {/* As tall as the rename button, whether or not it shows. */}
-      <span className="k-name k-tall">
-        {[status.name === status.harnessName ? '' : status.harnessName, account?.label ?? '']
-          .filter(Boolean)
-          .join(' · ')}
-      </span>
-      {status.isDefault ? (
-        hasOthers && <Pill>{t('agents.default')}</Pill>
-      ) : (
-        <>
-          <IconAction
-            label={t('agents.rename.button')}
-            icon={Edit02Icon}
-            onClick={() => setRenaming(true)}
-          />
-          <RenameDialog status={status} open={renaming} onOpenChange={setRenaming} />
-        </>
-      )}
-    </>
+    <span className="k-title-edit">
+      <span className="k-name">{status.name}</span>
+      {status.isDefault && hasOthers && <Pill>{t('agents.default')}</Pill>}
+      <IconAction
+        label={t('agents.rename.button')}
+        icon={Edit02Icon}
+        onClick={() => setRenaming(true)}
+      />
+      <RenameDialog status={status} open={renaming} onOpenChange={setRenaming} />
+    </span>
   )
 }
 

@@ -791,6 +791,9 @@ class Slot {
   progressTimer: ReturnType<typeof setTimeout> | null = null
   lastStatus = ''
 
+  /** 默认智能体的自定义展示名；未设置时为 null，回退为 Harness 原名。 */
+  customName: string | null = null
+
   constructor(
     readonly id: AgentId,
     readonly h: Harness,
@@ -803,7 +806,7 @@ class Slot {
   }
 
   get name(): string {
-    return this.added?.name ?? this.h.def.name
+    return this.added?.name ?? this.customName ?? this.h.def.name
   }
 }
 
@@ -1197,7 +1200,7 @@ export class AgentManager {
       this.harnesses.set(def.id, h)
       this.slots.set(def.id, new Slot(def.id, h, null))
     }
-    this.syncAgents(deps.settings().addedAgents)
+    this.syncAgents(deps.settings().addedAgents, deps.settings().agents)
   }
 
   has(agentId: AgentId): boolean {
@@ -1236,13 +1239,19 @@ export class AgentManager {
   }
 
   /**
-   * Makes a slot for each added agent and drops those removed, stopping their processes. Returns
-   * the ids removed, whose sessions the host closes.
+   * 同步新增智能体槽位（创建新槽位、移除已删槽位），并同步默认智能体的自定义展示名。
+   * 返回被移除的智能体 id，由宿主关闭其关联会话。
    */
-  private syncAgents(added: readonly AddedAgent[]): AgentId[] {
+  private syncAgents(
+    added: readonly AddedAgent[],
+    agents: HostSettings['agents'] = this.deps.settings().agents,
+  ): AgentId[] {
     const removed: AgentId[] = []
     for (const slot of [...this.slots.values()]) {
-      if (!slot.added) continue
+      if (!slot.added) {
+        slot.customName = agents[slot.def.id]?.name ?? null
+        continue
+      }
       const now = added.find((agent) => agent.id === slot.id)
       if (now) {
         slot.added = now
@@ -1584,7 +1593,7 @@ export class AgentManager {
    */
   async settingsChanged(previous: HostSettings, next: HostSettings): Promise<AgentId[]> {
     const previousSlots = new Map(this.slots)
-    const removed = this.syncAgents(next.addedAgents)
+    const removed = this.syncAgents(next.addedAgents, next.agents)
     for (const h of this.harnesses.values()) {
       const before = registeredByDefault(h.def.id, previous.agents)
       const after = registeredByDefault(h.def.id, next.agents)

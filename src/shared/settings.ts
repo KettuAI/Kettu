@@ -213,13 +213,15 @@ export interface SettingsFile {
     // kinds it shows, while it runs
     island: boolean
   }
-  // Keyed by harness: the program picked for it, and its default agent's folder and visibility.
-  // configDir: a folder picked before agents could be added, which the default agent keeps.
-  // autoUpdate: false when Kettu's own install no longer follows the Registry's versions by itself.
+  // 按 Harness 存储：所选可执行文件、默认 Agent 的自定义名称/目录与可见性。
+  // name: 默认 Agent 的自定义展示名，缺省时回退为 Harness 原名。
+  // configDir: 历史遗留的默认 Agent 自定义配置目录。
+  // autoUpdate: 设为 false 时不再自动跟随 Registry 更新内置安装。
   agents: Partial<
     Record<
       HarnessId,
       {
+        name?: string
         binaryPath?: string
         configDir?: string
         hidden?: true
