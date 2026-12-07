@@ -212,7 +212,8 @@ export function guidePrompt(
   }
   if (flags.suggest && topicVisible('workflows')) {
     uses.push([
-      'take on work the user wants carried through stages, even stages they spell out',
+      'take on work across several platforms or modules, or work the user wants carried ' +
+        'through stages, even stages they spell out',
       ['workflows'],
     ])
   }
