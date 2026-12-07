@@ -596,7 +596,8 @@
       "archive": "Install it in Settings › Harnesses.",
       "fakeAgent": "The fake agent runs tools/fake-agent/main.ts from the repository.",
       "claudeCode": "Install Claude Code in Settings › Harnesses, or choose its program there.",
-      "codex": "Install Codex in Settings › Harnesses, or choose its program there."
+      "codex": "Install Codex in Settings › Harnesses, or choose its program there.",
+      "zcode": "Install the ZCode CLI (`zcode`) or choose its executable in Settings › Harnesses."
     },
     "cliMissing": "{{agent}} runs your own {{command}}, which was not found on PATH. Install it in Settings › Harnesses.",
     "cliUnsupported": "{{agent}} found {{path}}, which cannot be run without a shell.",
@@ -1245,6 +1246,37 @@
       "apiKey": "Z.AI API key",
       "apiKeyDescription": "Set your Z.AI Coding Plan API key below, or export Z_AI_API_KEY in your environment."
     }
+  },
+  "zcode": {
+    "auth": {
+      "zai": "Z.AI Coding Plan",
+      "zaiDescription": "Sign in with your Z.AI account in the browser (`zcode login zai`).",
+      "bigmodel": "BigModel Coding Plan",
+      "bigmodelDescription": "Sign in with your BigModel account in the browser (`zcode login bigmodel`).",
+      "terminalZai": "Z.AI login in terminal",
+      "terminalBigmodel": "BigModel login in terminal",
+      "terminalDescription": "Run `zcode login` directly in a terminal. Signing in on the default ZCode agent shares `~/.zcode` with ZCode Desktop; add another ZCode agent for an isolated account."
+    },
+    "mode": {
+      "name": "Mode",
+      "build": "Build",
+      "buildDescription": "Standard development mode",
+      "edit": "Edit",
+      "editDescription": "Edit project files without arbitrary shell commands",
+      "plan": "Plan",
+      "planDescription": "Read-only planning without editing files",
+      "guarded": "Guarded",
+      "guardedDescription": "Stricter command and write restrictions",
+      "yolo": "Full access",
+      "yoloDescription": "Runs commands and edits files without asking"
+    },
+    "model": {
+      "name": "Model"
+    },
+    "loginFailed": "ZCode sign-in failed.",
+    "loginCancelled": "ZCode sign-in was cancelled.",
+    "loginTimedOut": "ZCode authorization timed out. Please retry sign-in.",
+    "secureStorageUnavailable": "ZCode could not access system credential storage (CREDENTIAL_SECURE_STORAGE_UNAVAILABLE). Unlock your OS keychain and retry, configure ZCODE_CREDENTIAL_SECRET_FILE, or add an isolated ZCode agent in Kettu."
   },
   "opencode": {
     "option": {

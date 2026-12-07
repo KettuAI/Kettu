@@ -455,6 +455,8 @@ describe('applyTerminalProxy', () => {
     expect(result.all_proxy).toBeUndefined()
     expect(result.NO_PROXY).toBe('.internal,localhost,127.0.0.1,::1')
     expect(result.no_proxy).toBe('.internal,localhost,127.0.0.1,::1')
+    expect(result.ZCODE_HTTP_PROXY).toBe('http://user:pass@127.0.0.1:7890')
+    expect(result.ZCODE_NO_PROXY).toBe('.internal,localhost,127.0.0.1,::1')
   })
 
   it('sets ALL_PROXY for SOCKS proxies and writes only upper-case vars on Windows', () => {

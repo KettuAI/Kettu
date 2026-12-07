@@ -1,6 +1,6 @@
 // 覆盖各 harness 在终端登录、浏览器/委托 OAuth 登录与外部登出后的回调与状态刷新链路。
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ModelProvider } from '@shared/agent-host'
@@ -15,6 +15,12 @@ import { GROK } from '../agents/grok'
 import { KIMI } from '../agents/kimi'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { PI } from '../agents/pi'
+import { ZCODE } from '../agents/zcode'
+import {
+  ZCODE_CREDENTIAL_KEYS,
+  zcodeCredentialsFile,
+  zcodeManagedSecretFile,
+} from '../zcode/credentials'
 import type { AgentDefinition, Detection } from '../catalog'
 import {
   AgentRequestError,
@@ -87,7 +93,7 @@ async function createTestHarness(options: {
   addedAgents?: HostSettings['addedAgents']
   env?: Record<string, string>
   display?: { command: string; args: string[]; env: Record<string, string> }
-  protocolKey?: 'acp' | 'acp-folders' | 'cline-sdk' | 'pi-rpc'
+  protocolKey?: 'acp' | 'acp-folders' | 'cline-sdk' | 'pi-rpc' | 'zcode-cli'
   createConnection: (hooks: ConnectionHooks, startIndex: number) => AgentConnection
 }) {
   const root = await tempFolder(`kettu-signin-${options.def.id}-`)
@@ -938,5 +944,89 @@ process.stdin.on('data', (chunk) => {
     expect(agents.status('copilot').signIn).toBe('required')
     expect(agents.status('copilot').account).toBeNull()
     expect(agents.status('copilot').limitsError).toBeUndefined()
+  })
+
+  it('exposes ZCode OAuth and terminal auth methods, isolates multi-account secrets, and refreshes sign-in state without spawning', async () => {
+    const homeDir = await tempFolder('kettu-zcode-home-')
+    const workDir = path.join(await tempFolder('kettu-zcode-work-'), 'work')
+    await mkdir(workDir, { recursive: true })
+
+    const { agents, authCommands } = await createTestHarness({
+      def: ZCODE,
+      version: '4.0.0',
+      protocolKey: 'zcode-cli',
+      env: { HOME: homeDir },
+      addedAgents: [
+        {
+          id: 'zcode~work',
+          name: 'ZCode Work',
+          configDir: workDir,
+          created: true,
+        },
+      ],
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'ZCode',
+            version: '4.0.0',
+            capabilities: { ...BASE_CAPS, logout: true, authStatus: true },
+            authMethods: [],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+
+    const defaultStatus = agents.status('zcode')
+    const workStatus = agents.status('zcode~work')
+
+    // 未启动连接时也应暴露 Z.AI / BigModel 托管 OAuth 与终端回退登录命令。
+    expect(defaultStatus.signIn).toBe('required')
+    expect(defaultStatus.sharesSignIn).toBe(true)
+    expect(workStatus.sharesSignIn).toBeUndefined()
+    expect(defaultStatus.authMethods.map((m) => m.id)).toEqual([
+      'zcode-oauth-zai',
+      'zcode-oauth-bigmodel',
+      'zcode-terminal-zai',
+      'zcode-terminal-bigmodel',
+    ])
+    expect(defaultStatus.authMethods[0]?.delegated).toBe(true)
+    expect(workStatus.authMethods.find((m) => m.id === 'zcode-terminal-zai')?.command).toContain(
+      'ZCODE_DATA_BASE_DIR',
+    )
+    expect(authCommands().some((cmd) => cmd.includes('login zai'))).toBe(true)
+
+    // 独立隔离目录应自动初始化 0600 受管密钥文件。
+    const workCreds = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: workDir }, homeDir, 'darwin')
+    expect((await stat(zcodeManagedSecretFile(workCreds, 'darwin'))).isFile()).toBe(true)
+
+    // 模拟在隔离目录完成终端登录后触发回调刷新，应自动翻转 signed-in 且不影响默认实例。
+    await mkdir(path.dirname(workCreds), { recursive: true })
+    await writeFile(
+      workCreds,
+      JSON.stringify({
+        [ZCODE_CREDENTIAL_KEYS.bigmodelAccessToken]: 'enc:v2:env:fp:iv.tag.ct',
+        [ZCODE_CREDENTIAL_KEYS.sessionRevision]: 'enc:v2:env:fp:rev.tag.ct',
+      }),
+      'utf8',
+    )
+    await agents.refreshAccount('zcode~work', { force: true, afterSignIn: true })
+    expect(agents.status('zcode~work').signIn).toBe('signed-in')
+    expect(agents.status('zcode~work').account).toEqual({
+      kind: 'account',
+      label: 'BigModel Coding Plan',
+      email: null,
+    })
+    expect(agents.status('zcode').signIn).toBe('required')
+
+    // 模拟外部登出清空凭据，刷新后应回到 required。
+    await writeFile(workCreds, '{}', 'utf8')
+    await agents.refreshAccount('zcode~work', { force: true })
+    expect(agents.status('zcode~work').signIn).toBe('required')
+    expect(agents.status('zcode~work').account).toBeNull()
   })
 })

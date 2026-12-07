@@ -425,6 +425,7 @@ export const CONFIG_VARIABLES: Partial<Record<HarnessId, string>> = {
   codex: 'CODEX_HOME',
   deepseek: 'DSH_HOME',
   codebuddy: 'CODEBUDDY_CONFIG_DIR',
+  zcode: 'ZCODE_DATA_BASE_DIR',
 }
 
 /** The six classic selectable desktop app icons, in picker order. */

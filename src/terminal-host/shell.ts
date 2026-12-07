@@ -385,7 +385,14 @@ export function shellEnvironment(
   return withLongPaths(env, platform)
 }
 
-const PROXY_ENV_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'] as const
+const PROXY_ENV_NAMES = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'ZCODE_HTTP_PROXY',
+  'ZCODE_NO_PROXY',
+] as const
 const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1', '::1'] as const
 
 function deleteEnvKey(env: Record<string, string>, name: string, platform: Platform): void {
@@ -433,15 +440,19 @@ export function applyTerminalProxy(
     deleteEnvKey(out, name, platform)
     deleteEnvKey(out, name.toLowerCase(), platform)
   }
+  const noProxy = mergeLoopbackNoProxy(proxy.noProxy)
   const values: [string, string][] = [
     ['HTTP_PROXY', url],
     ['HTTPS_PROXY', url],
-    ['NO_PROXY', mergeLoopbackNoProxy(proxy.noProxy)],
+    ['NO_PROXY', noProxy],
   ]
   if (/^socks/i.test(url)) values.push(['ALL_PROXY', url])
   for (const [name, value] of values) {
     out[name] = value
     if (platform !== 'win32') out[name.toLowerCase()] = value
   }
+  // ZCode CLI 启动时会主动清洗标准 HTTP_PROXY/HTTPS_PROXY，仅读取 ZCODE_HTTP_PROXY 与 ZCODE_NO_PROXY。
+  out.ZCODE_HTTP_PROXY = url
+  out.ZCODE_NO_PROXY = noProxy
   return out
 }
