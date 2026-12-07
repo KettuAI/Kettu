@@ -241,4 +241,35 @@ describe('the workflow tools', () => {
     expect(cancelled.isError).toBe(true)
     expect(cancelled.structuredContent).toMatchObject({ code: 'cancelled' })
   })
+
+  it('按目录内会话集合区分纯普通、纯步骤与混合暴露形态 (#4271)', () => {
+    const { tools: t } = tools({ suggest: true })
+    expect(t.isStep('step')).toBe(true)
+    expect(t.isStep('other')).toBe(false)
+
+    // 纯普通会话集合：只列出普通工作流工具，不含步骤上报工具。
+    expect(t.folderExposure(['other'])).toBe('ordinary')
+    expect(t.listedForSessions(['other']).map((tool) => tool.name)).toEqual([
+      'list_workflows',
+      'suggest_workflow',
+      'create_workflow',
+    ])
+
+    // 纯步骤会话集合：仅列出步骤上报与选人工具。
+    expect(t.folderExposure(['step'])).toBe('step')
+    expect(t.listedForSessions(['step']).map((tool) => tool.name)).toEqual([
+      'report_step',
+      'pick_step_agents',
+    ])
+
+    // 同目录并存普通会话与步骤会话：列出两者并集，实际调用时再按 caller.sessionId 严格隔离。
+    expect(t.folderExposure(['other', 'step'])).toBe('mixed')
+    expect(t.listedForSessions(['other', 'step']).map((tool) => tool.name)).toEqual([
+      'list_workflows',
+      'suggest_workflow',
+      'create_workflow',
+      'report_step',
+      'pick_step_agents',
+    ])
+  })
 })

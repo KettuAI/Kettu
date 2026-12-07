@@ -298,7 +298,8 @@ async function harness(
     changed: TaskView[]
     attention: string[]
     ended: { view: TaskView; written: boolean }[]
-  } = { changed: [], attention: [], ended: [] }
+    sessionBound: string[]
+  } = { changed: [], attention: [], ended: [], sessionBound: [] }
   const files = new Set(options.files ?? [])
   const logs: { level: 'info' | 'warn' | 'error'; message: string }[] = []
   let n = 0
@@ -409,6 +410,7 @@ async function harness(
       removed: () => {},
       attention: (task, kind) => events.attention.push(`${task.title}:${kind}`),
       ended: (view, written) => events.ended.push({ view, written }),
+      sessionBound: (sessionId) => events.sessionBound.push(sessionId),
     },
     ...(options.workingLimit ? { workingLimit: options.workingLimit } : {}),
     ...(options.defaultStepAgent
@@ -3675,6 +3677,34 @@ steps:
           entry.message.includes('workflow.report done') && entry.message.includes('attempts=2'),
       ),
     ).toBe(true)
+    h.engine.close()
+  })
+
+  it('#4271：新建与复用工作流步骤会话时均触发 sessionBound 通知刷新 MCP 工具暴露', async () => {
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      useRealDefault: true,
+      writtenDocument: async () => ({ ok: true, version: 1, title: 'Design' }),
+    })
+
+    const task = await h.start('reviewed', { model: 'opus' })
+    const sid = h.sessionOf(task.id, 'design')
+    expect(h.events.sessionBound).toContain(sid)
+
+    // 汇报并由人工退回重做，引擎复用同一步骤会话时应再次触发 sessionBound。
+    const reported = await h.engine.report(sid, {
+      outcome: 'Done',
+      note: 'First draft',
+      artifactId: 'art_1',
+    })
+    expect(reported.accepted).toBe(true)
+    const firstRound = h.engine.get(task.id).rounds[0]!
+    const countBeforeReuse = h.events.sessionBound.length
+
+    await h.engine.review(task.id, firstRound.id, false, 'Refine section 2')
+    await h.settle()
+    expect(h.events.sessionBound.length).toBeGreaterThan(countBeforeReuse)
+    expect(h.events.sessionBound.at(-1)).toBe(sid)
     h.engine.close()
   })
 })
