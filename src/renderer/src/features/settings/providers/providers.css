@@ -1,0 +1,395 @@
+/* Model providers & Kettu gateway settings: additions over Settings' own layout. */
+
+.kp-tile {
+  display: grid;
+  place-items: center;
+  width: var(--kp-s, 24px);
+  height: var(--kp-s, 24px);
+  border-radius: calc(var(--kp-s, 24px) * 0.28);
+  background: var(--kp-bg, var(--bg-subtle));
+  color: var(--shell-on-ink);
+  font-size: calc(var(--kp-s, 24px) * 0.38);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.kp-tile--plain {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+}
+
+.kp-balance {
+  font-size: 13px;
+  color: var(--shell-ink);
+  margin-right: 4px;
+}
+
+.kp-warn {
+  color: var(--warning);
+}
+
+.k-row-title .ui-ss-badge {
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+
+.kp-gateway-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Empty state: quiet prompt and quick-start provider tiles. */
+.kp-empty {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 18px 16px 16px;
+}
+
+.kp-empty .ui-ss-empty {
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  width: auto;
+  text-align: left;
+  text-wrap: wrap;
+}
+
+.kp-quick {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .kp-quick {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kp-quick__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--shell-card);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--shell-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kp-quick__item:hover {
+  background: var(--bg-hover);
+}
+
+.kp-quick__item--more {
+  color: var(--shell-muted);
+}
+
+/* Dialog lists and spacing. */
+.kp-list {
+  margin-top: 10px;
+  max-height: 420px;
+}
+
+.kp-list .kettu-sd__row {
+  min-height: 48px;
+  padding: 6px 0;
+}
+
+.kp-list .kettu-sd__label,
+.kp-picks + .kettu-sd__label {
+  margin-top: 4px;
+}
+
+.kp-gap {
+  margin-top: 14px;
+}
+
+.kp-picks {
+  margin-top: 6px;
+}
+
+.kp-pick {
+  cursor: pointer;
+  min-height: 52px;
+}
+
+.kp-pick > [data-slot='checkbox'] {
+  align-self: flex-start;
+  margin-top: 3px;
+}
+
+.kp-pick .ui-sg-label small {
+  white-space: normal;
+}
+
+.kp-pick[data-off] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.kp-facts {
+  margin: 0;
+}
+
+/* Connection test result banner inside dialogs. */
+.kp-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.kp-result > svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.kp-result > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.kp-result small {
+  color: var(--shell-muted);
+  font-size: 12px;
+}
+
+.kp-result[data-tone='ok'] {
+  background: color-mix(in srgb, var(--success) 8%, transparent);
+}
+
+.kp-result[data-tone='ok'] > svg {
+  color: var(--success);
+}
+
+.kp-result[data-tone='warn'] {
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+
+.kp-result[data-tone='warn'] > svg {
+  color: var(--warning);
+}
+
+.kp-result[data-tone='error'] {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.kp-result[data-tone='error'] > svg {
+  color: var(--danger);
+}
+
+/* Per-protocol base URL rows in custom provider setup. */
+.kp-protos {
+  display: grid;
+  gap: 6px;
+}
+
+.kp-proto {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr) 24px;
+  gap: 6px;
+  align-items: center;
+}
+
+.kp-proto .ui-as-anchor,
+.kp-proto .k-select {
+  width: 100%;
+}
+
+.kp-headers {
+  display: grid;
+  gap: 6px;
+}
+
+.kp-header-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr) 24px;
+  gap: 6px;
+  align-items: center;
+}
+
+.kp-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--shell-muted);
+  justify-self: start;
+  cursor: pointer;
+}
+
+.kp-add:hover {
+  background: var(--bg-subtle);
+  color: var(--shell-ink);
+}
+
+.kp-add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.kp-row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.kp-row2 .k-select,
+.kp-row2 .ui-as-anchor {
+  width: 100%;
+}
+
+.kp-row2 > .kettu-sd__field {
+  margin-top: 0;
+}
+
+/* Currency-prefixed budget and cap inputs. */
+.kp-money {
+  display: inline-flex;
+  align-items: center;
+}
+
+.kp-money .kettu-sd__input,
+.kp-money .ui-sg-input {
+  width: 96px;
+  text-align: right;
+}
+
+.kp-money + .k-muted {
+  margin-left: 8px;
+}
+
+.kp-cap-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kp-cap-prefix {
+  font-size: 13px;
+  color: var(--shell-muted);
+  font-family: var(--font-mono);
+  flex: none;
+}
+
+/* Usage snippet section in the key-created dialog. */
+.kp-howto {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kp-howto__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kp-snippet {
+  margin: 0;
+}
+
+.kp-snippet .block-frame-tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.kp-snippet__pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  background: var(--bg-code-block);
+}
+
+.kp-snippet__line {
+  display: flex;
+  gap: 12px;
+}
+
+.kp-snippet__ln {
+  flex: none;
+  width: 14px;
+  text-align: right;
+  color: var(--shell-muted);
+  opacity: 0.65;
+  user-select: none;
+}
+
+.kp-snippet__code {
+  white-space: pre;
+}
+
+.kp-syn-comment {
+  color: var(--syntax-comment);
+}
+
+.kp-syn-type {
+  color: var(--syntax-type);
+}
+
+.kp-syn-string {
+  color: var(--syntax-string);
+}
+
+.kp-key-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kp-key-input-wrap > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.kp-select-context {
+  min-width: 112px;
+}
+
+.kp-bar {
+  display: inline-block;
+  width: 92px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.kp-bar__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.kp-bar__fill[data-tone='warn'] {
+  background: var(--warning);
+}
+
+.kp-bar__fill[data-tone='danger'] {
+  background: var(--danger);
+}

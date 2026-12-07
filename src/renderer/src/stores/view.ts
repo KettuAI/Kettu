@@ -2543,6 +2543,11 @@ export function openHarnessSettings(harness: HarnessId | null): void {
   openSettingsItem('harnesses', harness)
 }
 
+/** Opens Model providers at one provider's page, or at the list with null. */
+export function openProviderSettings(providerId: string | null): void {
+  openSettingsItem('providers', providerId)
+}
+
 /** What Esc does in Settings: from an item's page to its list, else out of Settings. */
 export function settingsBack(): void {
   const { settings } = useViewStore.getState()

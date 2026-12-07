@@ -124,6 +124,12 @@ import {
   initFleetUpdates,
 } from '@renderer/stores/fleet-updates'
 import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import {
+  receiveGatewayKeysChanged,
+  receiveGatewayRequestEnd,
+  receiveGatewayStatus,
+  receiveProvidersChanged,
+} from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
 import { initSharing } from '@renderer/stores/sharing'
 import { initTerminals } from '@renderer/stores/terminals'
@@ -401,6 +407,18 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       break
     case 'ssh.leases':
       receiveSshLeases(null, event.leases)
+      break
+    case 'providers.changed':
+      receiveProvidersChanged(null)
+      break
+    case 'gateway.status':
+      receiveGatewayStatus(null, event.status)
+      break
+    case 'gateway.keysChanged':
+      receiveGatewayKeysChanged(null)
+      break
+    case 'gateway.requestEnd':
+      receiveGatewayRequestEnd(null, event.record)
       break
   }
 }
