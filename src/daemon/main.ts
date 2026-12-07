@@ -207,6 +207,7 @@ async function pair(
         ownRelayWeb: own?.web ? own.url : null,
         directWeb,
         noQr: command.noQr,
+        yes: command.yes,
         relayWarning: relayPairingWarning(relay),
         watchDiscovery: true,
         discoverable: relay.state === 'on',
