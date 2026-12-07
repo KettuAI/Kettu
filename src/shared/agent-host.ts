@@ -33,9 +33,23 @@ import type {
   GatewayStatus,
 } from './gateway'
 import type {
+  AgentDefaultProviderChoice,
+  AgentProviderBindingUpdateInput,
+  AgentProviderImportResult,
+  AgentProviderSelectionInput,
+  AgentProvidersConfig,
+  ConfigImportCleanup,
+  DiscoveredConfigProvider,
+  ServedModelRouteNotice,
+  SessionProviderSwitchResult,
+} from './agent-providers'
+import type {
   ModelProvider as ProviderEntry,
   ProviderBalance as ProviderBalanceReading,
   ProviderCreateInput,
+  ProviderDiscoverInput,
+  ProviderImportInput,
+  ProviderImportResult,
   ProviderPresetsState,
   ProviderSyncApplyInput,
   ProviderSyncModelsResult,
@@ -299,6 +313,7 @@ import type {
   FromSession,
   MarketPublishAsk,
   SessionInterrupted,
+  SessionProviderView,
   SessionSnapshot,
   SessionStatus,
   SessionUsage,
@@ -1271,6 +1286,7 @@ export interface SessionSummary {
   dismissedReferences?: string[] // GitHub PR/issue/stack URLs manually detached from this session
   cache: PromptCache | null // the main thread's prompt cache as its last turn or request left it
   model: string | null // the model option then, for an estimate of the cache's lifetime
+  provider?: SessionProviderView | null // active model provider selection; absent/null for official login
   pinnedAt: number | null // when the user pinned it; a top-level session only
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
@@ -2037,6 +2053,8 @@ export interface HostContract {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** Explicit third-party provider for the new session, or null to force official login. */
+      provider?: SessionProviderView | null
       prompt?: UserContent[]
       preparedId?: string
       // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch,
@@ -2560,6 +2578,8 @@ export interface HostContract {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** Explicit third-party provider for the prepared session, or null to force official login. */
+      provider?: SessionProviderView | null
       replace?: boolean
     }
     result: SessionSummary
@@ -2775,6 +2795,8 @@ export interface HostContract {
       agentId: AgentId
       content: UserContent[]
       options?: Record<string, string | boolean>
+      /** Optional target third-party provider on handoff, or null to switch back to official login. */
+      provider?: SessionProviderView | null
       summarize?: boolean
       language?: string
     }
@@ -3675,6 +3697,11 @@ export interface HostContract {
   }
   'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
   'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
+  'providers.discover': {
+    params: ProviderDiscoverInput | undefined
+    result: DiscoveredConfigProvider[]
+  }
+  'providers.import': { params: ProviderImportInput; result: ProviderImportResult }
   'gateway.status': { params: void; result: GatewayStatus }
   'gateway.retry': { params: void; result: GatewayStatus }
   'gateway.activeRequests': { params: void; result: GatewayRequestStart[] }
@@ -3682,6 +3709,45 @@ export interface HostContract {
   'gateway.createKey': { params: GatewayKeyCreateInput; result: GatewayKeyCreateResult }
   'gateway.updateKey': { params: GatewayKeyUpdatePatch; result: GatewayKeyInfo }
   'gateway.revokeKey': { params: { keyId: string }; result: void }
+  'agentProviders.listAll': { params: void; result: Partial<Record<AgentId, AgentProvidersConfig>> }
+  'agentProviders.get': { params: { agentId: AgentId }; result: AgentProvidersConfig }
+  'agentProviders.setSelected': {
+    params: { agentId: AgentId; selections: AgentProviderSelectionInput[] }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.updateBinding': {
+    params: { agentId: AgentId; binding: AgentProviderBindingUpdateInput }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.disconnect': {
+    params: { agentId: AgentId; providerId: string }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.setDefault': {
+    params: { agentId: AgentId; choice: AgentDefaultProviderChoice | null }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.discover': {
+    params: { agentId: AgentId }
+    result: DiscoveredConfigProvider[]
+  }
+  'agentProviders.import': {
+    params: {
+      agentId: AgentId
+      discoveredId: string
+      name: string
+      cleanup: ConfigImportCleanup
+    }
+    result: AgentProviderImportResult
+  }
+  'sessions.setProvider': {
+    params: {
+      sessionId: string
+      provider: SessionProviderView | null
+      sameProtocol?: boolean
+    }
+    result: SessionProviderSwitchResult
+  }
 }
 
 export type HostMethod = keyof HostContract
@@ -4248,6 +4314,8 @@ export const HOST_METHODS = [
   'providers.refreshBalance',
   'providers.syncModels',
   'providers.applyModelSync',
+  'providers.discover',
+  'providers.import',
   'gateway.status',
   'gateway.retry',
   'gateway.activeRequests',
@@ -4255,6 +4323,15 @@ export const HOST_METHODS = [
   'gateway.createKey',
   'gateway.updateKey',
   'gateway.revokeKey',
+  'agentProviders.listAll',
+  'agentProviders.get',
+  'agentProviders.setSelected',
+  'agentProviders.updateBinding',
+  'agentProviders.disconnect',
+  'agentProviders.setDefault',
+  'agentProviders.discover',
+  'agentProviders.import',
+  'sessions.setProvider',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -4386,6 +4463,8 @@ export type HostEvent =
   | { type: 'gateway.keysChanged' }
   | { type: 'gateway.requestStart'; request: GatewayRequestStart }
   | { type: 'gateway.requestEnd'; record: GatewayRequestRecord }
+  | { type: 'agentProviders.changed'; agentId: AgentId }
+  | { type: 'sessions.providerRoute'; sessionId: string; route: ServedModelRouteNotice }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

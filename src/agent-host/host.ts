@@ -389,11 +389,16 @@ import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
+import type { AgentProvidersConfig } from '@shared/agent-providers'
 import { GatewaySupervisor, type GatewayManagerService, type SpawnGatewayHelper } from './gateway'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
+import { AgentProviderManager } from './providers/manager'
+import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
+import { createHostProviderLibraryPort } from './providers/port'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
+  agentProvidersFile,
   agentsFile,
   agentUpdatesFile,
   observeStorageWrites,
@@ -406,6 +411,7 @@ import {
   routinesFile,
   runningSessionsFile,
   sessionsFile,
+  type AgentProvidersFile,
   type AgentsFile,
   type AgentUpdatesFile,
   type JsonFile,
@@ -951,6 +957,12 @@ export class AgentHost {
   /** Host-managed local Kettu model gateway supervisor. */
   readonly gateway: GatewayManagerService
   private readonly gatewaySupervisor: GatewaySupervisor
+  /** Persisted per-agent model provider bindings and legacy migration marker. */
+  private readonly agentProvidersStore: JsonFile<AgentProvidersFile>
+  private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
+  /** Coordinates per-agent provider bindings, terminal config sync, discovery, and session tokens. */
+  readonly agentProviders: AgentProviderManager
+  private unsubGatewayRoute: (() => void) | null = null
   private sshVault: SshVaultSnapshot = {
     enabled: false,
     servers: [],
@@ -1568,6 +1580,7 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'gateway', message),
     })
     this.gateway = this.gatewaySupervisor
+    this.agentProvidersStore = agentProvidersFile(options.userDataPath, log)
     this.providerLibrary.onChange(() => {
       this.hub.broadcast({ type: 'providers.changed' })
       this.gatewaySupervisor.syncProviders()
@@ -2477,9 +2490,55 @@ export class AgentHost {
       send: (portIds, event) => this.hub.send(portIds, event),
       log: (level, message) => this.diagnostics.log(level, message),
     })
+    this.agentProviders = new AgentProviderManager({
+      agents: {
+        harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
+        nameOf: (agentId) => this.agents.name(agentId),
+        envOf: (agentId) => this.env.agentEnv(agentId) as Env,
+        configDirOf: (agentId) => this.agents.configFolder(agentId),
+        listAgentIds: () => this.agents.ids(),
+      },
+      persistence: {
+        read: (agentId) => this.agentProvidersData.agents[agentId] ?? { bindings: [] },
+        write: async (agentId, config) => {
+          this.agentProvidersData = {
+            ...this.agentProvidersData,
+            agents: {
+              ...this.agentProvidersData.agents,
+              [agentId]: config,
+            },
+          }
+          this.agentProvidersStore.save(this.agentProvidersData)
+        },
+        readAll: () => ({ ...this.agentProvidersData.agents }),
+      },
+      platform,
+      home,
+      port: createHostProviderLibraryPort(this.providers, this.gateway),
+      log: (level, message) => this.diagnostics.log(level, message),
+      onChange: (agentId) => {
+        this.hub.broadcast({ type: 'agentProviders.changed', agentId })
+      },
+    })
+    this.unsubGatewayRoute = this.gateway.onRequestEnd((record) => {
+      if (record.source.kind !== 'session') return
+      if (!record.served_model || record.served_model === record.model) return
+      const provider = this.providers.get(record.provider)
+      this.hub.broadcast({
+        type: 'sessions.providerRoute',
+        sessionId: record.source.session,
+        route: {
+          requestedModel: record.model,
+          servedModel: record.served_model,
+          providerId: record.provider,
+          providerName: provider?.name ?? record.provider,
+        },
+      })
+    })
     this.sessions = new SessionManager({
       platform,
       agents: this.agents,
+      agentProviders: this.agentProviders,
       projects: this.projects,
       scratch: this.scratch,
       worktrees: this.worktrees,
@@ -3697,6 +3756,9 @@ export class AgentHost {
       ,
       ,
       pendingUpdateResume,
+      ,
+      ,
+      loadedAgentProviders,
     ] = await Promise.all([
       host.scratch.ready(),
       host.projects.load(),
@@ -3725,8 +3787,10 @@ export class AgentHost {
       }),
       host.providerLibrary.load(),
       host.gatewaySupervisor.load(),
+      host.agentProvidersStore.load(),
     ])
     host.usage.setProviderPricing(providerPricingFromModels(host.providers.list()))
+    host.agentProvidersData = loadedAgentProviders
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
     // so every client sees them immediately without auto-rerunning any turn.
     const interruptedIds = await host.sessions
@@ -3790,6 +3854,7 @@ export class AgentHost {
     host.sendServicePorts()
     await host.writeConnect()
     options.send({ type: 'host:ready' })
+    void host.migrateLegacyApiKeys(remembered)
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
@@ -3807,6 +3872,76 @@ export class AgentHost {
       host.firstStart()
     })
     return host
+  }
+
+  private async migrateLegacyApiKeys(remembered: AgentsFile): Promise<void> {
+    if (this.agentProvidersData.legacyMigrated) return
+    const candidates: LegacyApiKeyAgent[] = []
+    for (const agentId of this.agents.ids()) {
+      const harnessId = harnessOf(agentId)
+      if (harnessId !== 'claude-code' && harnessId !== 'codex') continue
+      if (remembered.agents[agentId]?.apiKey !== true) continue
+      candidates.push({
+        agentId,
+        harnessId,
+        hasLegacyApiKey: true,
+        configDir: this.agents.configFolder(agentId),
+        env: this.env.agentEnv(agentId) as Env,
+      })
+    }
+    if (candidates.length === 0) {
+      this.agentProvidersData = { ...this.agentProvidersData, legacyMigrated: true }
+      this.agentProvidersStore.save(this.agentProvidersData)
+      return
+    }
+    const result = await migrateLegacyAgentApiKeys({
+      agents: candidates,
+      existingConfigs: this.agentProvidersData.agents,
+      port: createHostProviderLibraryPort(this.providers, this.gateway),
+      platform: this.options.platform,
+      home: this.options.homeDir ?? os.homedir(),
+    })
+    if (
+      result.migrated.length === 0 &&
+      result.errors.some((entry) => entry.message.includes('not yet initialized'))
+    ) {
+      // Provider library is still a stub; retry automatically on a later startup once active.
+      return
+    }
+    const nextAgents: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      ...this.agentProvidersData.agents,
+    }
+    for (const item of result.migrated) {
+      const prev = nextAgents[item.agentId] ?? { bindings: [] }
+      if (!prev.bindings.some((b) => b.providerId === item.providerId)) {
+        nextAgents[item.agentId] = {
+          bindings: [...prev.bindings, item.binding],
+          defaultSelection: prev.defaultSelection ?? {
+            kind: 'provider',
+            providerId: item.providerId,
+            model: item.defaultModel,
+          },
+        }
+      }
+      this.agents.clearLegacyApiKeyFlag(item.agentId)
+      this.hub.broadcast({ type: 'agentProviders.changed', agentId: item.agentId })
+    }
+    if (result.errors.length === 0) {
+      this.agentProvidersData = {
+        ...this.agentProvidersData,
+        legacyMigrated: true,
+        agents: nextAgents,
+      }
+    } else {
+      this.agentProvidersData = { ...this.agentProvidersData, agents: nextAgents }
+      for (const err of result.errors) {
+        this.diagnostics.log(
+          'warn',
+          `Legacy API key migration skipped for ${err.agentId}: ${err.message}`,
+        )
+      }
+    }
+    this.agentProvidersStore.save(this.agentProvidersData)
   }
 
   /**
@@ -7195,6 +7330,9 @@ export class AgentHost {
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
       this.sessions.shutdown()
+      this.unsubGatewayRoute?.()
+      this.unsubGatewayRoute = null
+      this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
       this.pluginHost.stop()
@@ -7227,6 +7365,7 @@ export class AgentHost {
         this.projects.dispose(),
         this.sessions.flush(),
         this.remembered.flush(),
+        this.agentProvidersStore.flush(),
         this.updates.flush(),
         this.registryListing.flush(),
         this.harnessManifest.flush(),
@@ -9113,6 +9252,15 @@ export class AgentHost {
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
       'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
       'providers.applyModelSync': (input) => this.providers.applyModelSync(input),
+      'providers.discover': (input) =>
+        input?.agentId
+          ? this.agentProviders.discoverForAgent(input.agentId)
+          : this.agentProviders.discoverAll(),
+      'providers.import': async (input) => {
+        const result = await this.agentProviders.importDiscoveredProvider(input)
+        this.hub.broadcast({ type: 'providers.changed' })
+        return { provider: result.provider, agentId: input.agentId }
+      },
       'gateway.status': () => this.gateway.status(),
       'gateway.retry': () => this.gateway.retry(),
       'gateway.activeRequests': () => this.gateway.activeRequests(),
@@ -9120,6 +9268,22 @@ export class AgentHost {
       'gateway.createKey': (input) => this.gateway.createKey(input),
       'gateway.updateKey': (patch) => this.gateway.updateKey(patch),
       'gateway.revokeKey': ({ keyId }) => this.gateway.revokeKey(keyId),
+      'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
+      'agentProviders.get': ({ agentId }) => this.agentProviders.getConfig(agentId),
+      'agentProviders.setSelected': ({ agentId, selections }) =>
+        this.agentProviders.setSelectedProviders(agentId, selections),
+      'agentProviders.updateBinding': ({ agentId, binding }) =>
+        this.agentProviders.updateBinding(agentId, binding),
+      'agentProviders.disconnect': ({ agentId, providerId }) =>
+        this.agentProviders.disconnectProvider(agentId, providerId),
+      'agentProviders.setDefault': ({ agentId, choice }) =>
+        this.agentProviders.setDefaultSelection(agentId, choice),
+      'agentProviders.discover': ({ agentId }) => this.agentProviders.discoverForAgent(agentId),
+      'agentProviders.import': (params) => this.agentProviders.importDiscoveredProvider(params),
+      'sessions.setProvider': ({ sessionId, provider, sameProtocol }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.setProvider(sessionId, provider, sameProtocol === true)
+      },
     }
   }
 }
