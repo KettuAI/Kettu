@@ -28,6 +28,7 @@ import {
   withAddedAgent,
   withoutAgent,
   withOwnRelay,
+  withRenamedAgent,
 } from './settings-schema'
 
 let dir: string
@@ -3072,5 +3073,67 @@ describe('appearance.trayWidgets setting', () => {
     for (const bad of ['compact', 123, null, {}, [{ kind: 'usage', size: '1x1' }]]) {
       expect(() => validateSettingsPatch({ appearance: { trayWidgets: bad } })).toThrow()
     }
+  })
+})
+
+describe('renaming default and added agents', () => {
+  it('supports renaming a default agent, preserves harness fields, and persists across reload', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ agents: { 'claude-code': { enabled: true } } })
+    store.setAgentBinary('claude-code', '/usr/local/bin/claude')
+
+    const renamed = store.renameAgent('claude-code', '  Claude 主号  ')
+    expect(renamed.agents['claude-code']).toEqual({
+      enabled: true,
+      binaryPath: '/usr/local/bin/claude',
+      name: 'Claude 主号',
+    })
+    await store.flush()
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().agents['claude-code']).toEqual({
+      enabled: true,
+      binaryPath: '/usr/local/bin/claude',
+      name: 'Claude 主号',
+    })
+
+    // 校验空名称和非法控制字符会被拒绝。
+    expect(() => withRenamedAgent(reloaded.get(), 'claude-code', '   ')).toThrow()
+    expect(() => withRenamedAgent(reloaded.get(), 'claude-code', 'bad\nname')).toThrow()
+
+    // 移除默认智能体时会清理自定义展示名，但保留可执行文件路径。
+    const removed = withoutAgent(reloaded.get(), 'claude-code')
+    expect(removed.agents['claude-code']).toEqual({
+      enabled: false,
+      binaryPath: '/usr/local/bin/claude',
+    })
+  })
+
+  it('drops invalid default agent names on load without discarding other harness settings', async () => {
+    await save({
+      version: 1,
+      agents: {
+        'claude-code': { enabled: true, name: '   ' },
+        codex: { enabled: true, name: 'Codex 主力' },
+      },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().agents['claude-code']).toEqual({ enabled: true })
+    expect(loaded.get().agents.codex).toEqual({ enabled: true, name: 'Codex 主力' })
+  })
+
+  it('still renames added agents and rejects unknown added ids', () => {
+    const withAdded = withAddedAgent(DEFAULT_SETTINGS, {
+      id: 'claude-code~work',
+      name: 'Work',
+      configDir: '/tmp/claude-work',
+      created: true,
+    })
+    expect(withRenamedAgent(withAdded, 'claude-code~work', 'Work Pro').addedAgents[0]?.name).toBe(
+      'Work Pro',
+    )
+    expect(() => withRenamedAgent(withAdded, 'claude-code~missing', 'Other')).toThrow(
+      'No added agent "claude-code~missing"',
+    )
   })
 })
