@@ -3707,4 +3707,386 @@ steps:
     expect(h.events.sessionBound.at(-1)).toBe(sid)
     h.engine.close()
   })
+
+  it('#4408：pinStep 可接管 stuck(no_report) 步骤，仅启动一次新模型并在重启后一致生效，且保留普通 working 的 conflict 保护', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel', { model: 'opus' })
+    const oldSession = h.sessionOf(task.id, 'split')
+
+    // 普通活跃运行中的步骤必须继续返回 conflict，禁止直接覆盖。
+    await expect(
+      h.engine.pinStep(task.id, 'split', { agentId: 'codex', model: 'gpt', effort: 'high' }),
+    ).rejects.toThrow(/conflict|started|不能固定/)
+
+    // 两次未交件结束回合使该步骤进入 stuck(no_report)。
+    h.engine.turnEnded(oldSession, { byUser: false })
+    await h.settle()
+    h.engine.turnEnded(oldSession, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+
+    // 对 stuck 步骤调用 pinStep 切换新执行者与模型：旧轮次干净停止、替代轮次仅启动一次且不复用旧会话。
+    const createdBefore = h.created.length
+    const pinned = await h.engine.pinStep(task.id, 'split', {
+      agentId: 'codex',
+      model: 'gpt',
+      effort: 'high',
+    })
+    await h.settle()
+
+    expect(pinned.pins.split).toEqual({ agentId: 'codex', model: 'gpt', effort: 'high' })
+    expect(h.cancelled).toContain(oldSession)
+    expect(h.withdrawn).toContain(oldSession)
+    expect(h.created).toHaveLength(createdBefore + 1)
+    expect(h.created.at(-1)).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt', effort: 'high' },
+    })
+
+    const latest = h.engine.get(task.id)
+    const splitRounds = latest.rounds.filter((r) => r.stepId === 'split')
+    expect(splitRounds).toHaveLength(2)
+    expect(splitRounds[0]).toMatchObject({
+      state: 'stopped',
+      stuck: null,
+      asking: false,
+      sessionId: oldSession,
+    })
+    expect(splitRounds[1]).toMatchObject({
+      n: 2,
+      state: 'working',
+      by: { agentId: 'codex', model: 'gpt', effort: 'high' },
+      pickedBy: { kind: 'task_pin' },
+    })
+    expect(splitRounds[1]!.sessionId).not.toBe(oldSession)
+    expect(latest.needs).toEqual([])
+
+    // 新轮次进入普通 working 后，再次 pinStep 仍受 conflict 保护。
+    await expect(
+      h.engine.pinStep(task.id, 'split', { agentId: 'claude-code', model: 'sonnet', effort: null }),
+    ).rejects.toThrow(/conflict|started|不能固定/)
+
+    // 持久化重启恢复后，pins 与当前执行者/模型保持一致，且只恢复新轮次会话而非旧 stopped 轮次。
+    const restarted = await harness({
+      workflows: { parallel: PARALLEL },
+      stored: [...h.store.values()],
+      live: [oldSession, splitRounds[1]!.sessionId!],
+    })
+    const recovered = restarted.engine.get(task.id)
+    expect(recovered.pins.split).toEqual({ agentId: 'codex', model: 'gpt', effort: 'high' })
+    expect(recovered.rounds.filter((r) => r.stepId === 'split').map((r) => r.state)).toEqual([
+      'stopped',
+      'working',
+    ])
+    expect(recovered.rounds[1]?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: 'high' })
+    expect(restarted.sent.every((m) => m.sessionId === splitRounds[1]!.sessionId)).toBe(true)
+    restarted.engine.close()
+    h.engine.close()
+  })
+
+  it('#4408：pinStep 接管 stuck 步骤时严格执行可用性、权限继承、交叉审查与 pick=null 清除逻辑', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('codex', ['gpt']),
+        agent('gemini', ['pro'], { disabled: true }),
+      ],
+    })
+    const [wf] = await h.library.list()
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wf!.id,
+      text: 'Check validation on stuck takeover',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'accept-edits',
+    })
+    await h.settle()
+
+    // 推进到 join（review_of: [front]）：split -> front/back -> join。
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await h.settle()
+    await h.engine.report(h.sessionOf(task.id, 'front'), {
+      outcome: 'Done',
+      note: 'front',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'back'), {
+      outcome: 'Done',
+      note: 'back',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const joinSession = h.sessionOf(task.id, 'join')
+    // 使 join 进入 stuck(no_report)。
+    h.engine.turnEnded(joinSession, { byUser: false })
+    await h.settle()
+    h.engine.turnEnded(joinSession, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')?.state).toBe('stuck')
+
+    // 1. 传入 pick=null（清除 pin）在 stuck 状态下不应误停旧轮次或重复启动。
+    const createdBeforeNull = h.created.length
+    const clearedOnStuck = await h.engine.pinStep(task.id, 'join', null)
+    await h.settle()
+    expect(clearedOnStuck.pins.join).toBeUndefined()
+    expect(clearedOnStuck.rounds.filter((r) => r.stepId === 'join')).toHaveLength(1)
+    expect(clearedOnStuck.rounds.find((r) => r.stepId === 'join')?.state).toBe('stuck')
+    expect(h.created).toHaveLength(createdBeforeNull)
+
+    // 2. 切到已禁用的 agent：旧 stuck 轮次停止，但校验拦截在 waiting.blocked（不启动会话）。
+    const blocked = await h.engine.pinStep(task.id, 'join', {
+      agentId: 'gemini',
+      model: 'pro',
+      effort: null,
+    })
+    await h.settle()
+    expect(blocked.waiting).toEqual([
+      expect.objectContaining({
+        stepId: 'join',
+        blocked: { kind: 'unusable', agentId: 'gemini', why: 'disabled' },
+      }),
+    ])
+    expect(h.created).toHaveLength(createdBeforeNull)
+
+    // 3. 在 blocked 态传入 pick=null 清除 pin：恢复为此前通过交叉审查避开 front（claude-code/opus）的 codex，
+    // 同时新会话完整继承任务级权限策略（accept-edits）。
+    await h.engine.pinStep(task.id, 'join', null)
+    await h.settle()
+    expect(h.created).toHaveLength(createdBeforeNull + 1)
+    const resumedJoin = h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'join')!
+    expect(resumedJoin.state).toBe('working')
+    expect(resumedJoin.by).toEqual({ agentId: 'codex', model: null, effort: null })
+    expect(h.created.at(-1)?.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
+
+    // 4. 若 front 在 stuck 后经 pinStep 改为 codex/gpt 并完成，随后首次启动的 join（review_of: [front]）
+    // 仍严格触发交叉审查避开 codex/gpt。
+    const task2 = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wf!.id,
+      text: 'Verify cross-review after stuck pin takeover',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+    })
+    await h.settle()
+    await h.engine.report(h.sessionOf(task2.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await h.settle()
+    const front2 = h.sessionOf(task2.id, 'front')
+    h.engine.turnEnded(front2, { byUser: false, cancelled: true })
+    await h.settle()
+    await h.engine.pinStep(task2.id, 'front', { agentId: 'codex', model: 'gpt', effort: null })
+    await h.settle()
+    await h.engine.report(h.sessionOf(task2.id, 'front'), {
+      outcome: 'Done',
+      note: 'front',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task2.id, 'back'), {
+      outcome: 'Done',
+      note: 'back',
+      artifactId: null,
+    })
+    await h.settle()
+    const join2 = h.engine.get(task2.id).rounds.find((r) => r.stepId === 'join')!
+    expect(join2.by?.agentId).toBe('claude-code')
+    expect(join2.reason).toContain('Cross-review switched')
+    h.engine.close()
+  })
+
+  it('#4408：pinStep 接管 stuck(no_pick) 与 stuck(merge_failed) 时清理孤儿 picker 并保留待合并分支', async () => {
+    // 场景 A：stuck(no_pick) 接管后清理旧轮次遗留的 waiting.picker，并仅启动一次新轮次。
+    const hPick = await harness({ workflows: { parallel: PARALLEL } })
+    const taskPick = await hPick.start('parallel', { model: 'opus' })
+    const splitSid = hPick.sessionOf(taskPick.id, 'split')
+    const reported = await hPick.engine.report(splitSid, {
+      outcome: 'Done',
+      note: 'split ready',
+      artifactId: null,
+    })
+    expect(reported.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
+    hPick.engine.turnEnded(splitSid, { byUser: false })
+    await hPick.settle()
+    hPick.engine.turnEnded(splitSid, { byUser: false })
+    await hPick.settle()
+    expect(hPick.engine.get(taskPick.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_pick' },
+    })
+
+    await hPick.engine.pinStep(taskPick.id, 'split', {
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+    await hPick.settle()
+    const afterPick = hPick.engine.get(taskPick.id)
+    expect(afterPick.rounds.filter((r) => r.stepId === 'split').map((r) => r.state)).toEqual([
+      'stopped',
+      'working',
+    ])
+    expect(afterPick.waiting).toEqual([])
+    hPick.engine.close()
+
+    // 场景 B：join 在 merge_failed 卡住后通过 pinStep 换模型，仍保留待合并分支并触发合并。
+    let failMerge = true
+    const hMerge = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      createWorktree: async (_projectPath, req) => {
+        const branch = req.branch ?? 'task-branch'
+        return {
+          path: `/wt/${branch}`,
+          branch,
+          base: 'main',
+          baseOid: 'c0ffee',
+        }
+      },
+      merge: () =>
+        failMerge
+          ? { merged: false, conflicts: [], error: 'merge exploded' }
+          : { merged: true, conflicts: [], error: null },
+    })
+    const taskMerge = await hMerge.start('parallel', { model: 'opus' })
+    await hMerge.engine.report(hMerge.sessionOf(taskMerge.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await hMerge.settle()
+    await hMerge.engine.report(hMerge.sessionOf(taskMerge.id, 'front'), {
+      outcome: 'Done',
+      note: 'front',
+      artifactId: null,
+    })
+    await hMerge.engine.report(hMerge.sessionOf(taskMerge.id, 'back'), {
+      outcome: 'Done',
+      note: 'back',
+      artifactId: null,
+    })
+    await hMerge.settle()
+    expect(hMerge.engine.get(taskMerge.id).rounds.find((r) => r.stepId === 'join')).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'merge_failed' },
+    })
+
+    failMerge = false
+    const mergesBefore = hMerge.merges.length
+    await hMerge.engine.pinStep(taskMerge.id, 'join', {
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+    await hMerge.settle()
+    const afterMerge = hMerge.engine.get(taskMerge.id)
+    const joinRounds = afterMerge.rounds.filter((r) => r.stepId === 'join')
+    expect(joinRounds.map((r) => r.state)).toEqual(['stopped', 'working'])
+    expect(joinRounds[1]?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+    expect(hMerge.merges.length).toBeGreaterThan(mergesBefore)
+    hMerge.engine.close()
+  })
+
+  it('#4408：手动停止步骤会话（cancelled）直接收敛为 stuck 且不发 reminder，随后 pinStep 切换模型不报 conflict', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel', { model: 'opus' })
+    const sid = h.sessionOf(task.id, 'split')
+
+    // 1. 普通步骤回合被手动取消（含 asking 尚未清除的竞态）：直接收敛为 stuck(no_report)，绝不发 reminder 重启会话。
+    h.engine.waiting(sid, true)
+    await h.settle()
+    const sentBefore = h.sent.length
+    h.engine.turnEnded(sid, { byUser: false, cancelled: true })
+    await h.settle()
+
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      asking: false,
+      stuck: { reason: 'no_report' },
+    })
+    expect(h.engine.working(sid)).toBe(false)
+
+    // 立即调用 pinStep 切换模型：顺畅接管，不报 conflict。
+    const pinned = await h.engine.pinStep(task.id, 'split', {
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+    await h.settle()
+    expect(pinned.rounds.filter((r) => r.stepId === 'split')).toHaveLength(2)
+    const secondSid = h.sessionOf(task.id, 'split')
+    expect(secondSid).not.toBe(sid)
+
+    // 2. 用户在步骤会话里追发消息后手动停止（byUser=true, cancelled=true）：同样收敛为 stuck 而不是滞留在空闲 working。
+    h.engine.turnEnded(secondSid, { byUser: true, cancelled: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[1]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+
+    // 3. picking 阶段被手动停止：直接收敛为 stuck(no_pick) 且不发 reminder。
+    await h.engine.retry(task.id, 'split', null)
+    const report = await h.engine.report(secondSid, {
+      outcome: 'Done',
+      note: 'done',
+      artifactId: null,
+    })
+    expect(report.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
+    const sentBeforePickCancel = h.sent.length
+    h.engine.turnEnded(secondSid, { byUser: false, cancelled: true })
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBeforePickCancel)
+    expect(h.engine.get(task.id).rounds[1]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_pick' },
+    })
+    h.engine.close()
+  })
+
+  it('#4408：并行分支一方处于 stuck 时保留 LIVE 语义不提前触发 join，换模型完成后正常汇合', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL }, useRealDefault: true })
+    const task = await h.start('parallel', { model: 'opus' })
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const frontSid = h.sessionOf(task.id, 'front')
+    const backSid = h.sessionOf(task.id, 'back')
+
+    // front 被手动取消进入 stuck；back 正常完成。
+    h.engine.turnEnded(frontSid, { byUser: false, cancelled: true })
+    await h.settle()
+    await h.engine.report(backSid, { outcome: 'Done', note: 'back done', artifactId: null })
+    await h.settle()
+
+    // 因为 stuck 仍在 LIVE 集合中，join 必须等待 front，绝不能提前启动。
+    expect(h.engine.get(task.id).rounds.some((r) => r.stepId === 'join')).toBe(false)
+
+    // 通过 pinStep 为 stuck 的 front 切换模型并完成汇报后，join 正常启动。
+    await h.engine.pinStep(task.id, 'front', { agentId: 'codex', model: 'gpt', effort: null })
+    await h.settle()
+    const newFrontSid = h.sessionOf(task.id, 'front')
+    expect(newFrontSid).not.toBe(frontSid)
+    await h.engine.report(newFrontSid, { outcome: 'Done', note: 'front done', artifactId: null })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')?.state).toBe('working')
+    h.engine.close()
+  })
 })

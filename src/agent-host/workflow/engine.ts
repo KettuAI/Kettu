@@ -361,13 +361,17 @@ export interface TaskSessionHooks {
    */
   turnStarted(sessionId: string, turn: { byUser: boolean }): void
   /**
-   * A turn of the session ended; `byUser` when the user's own message started it, `limit` when a
-   * used-up plan limit stopped it, `output` carries the turn reply text for structured reports.
+   * A turn of the session ended; `byUser` when the user's own message started it, `cancelled` when
+   * the turn was explicitly stopped rather than interrupted for a queued send-now message, `limit`
+   * when a used-up plan limit stopped it, `output` carries the turn reply text for structured
+   * reports.
    */
   turnEnded(
     sessionId: string,
     turn: {
       byUser: boolean
+      /** 该回合是否因手动或外部取消而结束（且非队列抢占续发）。 */
+      cancelled?: boolean
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -1582,13 +1586,15 @@ export class TaskEngine implements TaskSessionHooks {
           continue
         }
         const chosen = selected.pick
-        // 退回重做且目标主机、项目和 Agent 均未变化时，复用同一远端会话保留上下文。
+        // 仅在上一轮正常完成（如被退回重做）且目标主机、项目和执行配置均未变化时复用远端会话。
         const resumeRemote =
           previous?.sessionId &&
+          previous.state === 'done' &&
           previous.hostId === targetInfo.hostId &&
           (previous.projectPath ?? null) === targetInfo.projectPath &&
           previous.by?.agentId === chosen.agentId &&
-          previous.by.model === chosen.model
+          previous.by.model === chosen.model &&
+          previous.by.effort === chosen.effort
             ? previous.sessionId
             : null
         task.rounds.push({
@@ -1624,15 +1630,18 @@ export class TaskEngine implements TaskSessionHooks {
         waiting.blocked = blocked
         continue
       }
-      // A session sent back works on in the session it had, when that is still there.
+      // 仅在上一轮正常完成（如被退回重做）且执行者/模型/思考深度未变化时复用旧会话，
+      // 避免对已停止或切换模型的接管轮次误复用旧会话。
       const previous = task.rounds.findLast(
         (r) => r.stepId === step.id && !r.hostId && r.sessionId !== null,
       )
       const resume =
         previous?.sessionId &&
+        previous.state === 'done' &&
         previous.lane === lane &&
         previous.by?.agentId === who.by.agentId &&
         previous.by.model === who.by.model &&
+        previous.by.effort === who.by.effort &&
         this.deps.sessions.has(previous.sessionId)
           ? previous.sessionId
           : null
@@ -1732,6 +1741,7 @@ export class TaskEngine implements TaskSessionHooks {
       // Before the prompt goes, so what the agent writes counts as this round's.
       round.startedAt = this.now()
       let sessionId = round.sessionId
+      let cancelledDuringStart = false
       let delivery: StepSendDelivery = 'sent'
       let delivered = false
       let dropped = false
@@ -1819,6 +1829,8 @@ export class TaskEngine implements TaskSessionHooks {
         })
         sessionId = summary.id
         round.sessionId = summary.id
+        cancelledDuringStart =
+          summary.status === 'ready' && summary.lastTurn?.reason === 'cancelled'
         if (this.deps.sessions.usesStructuredReport?.(summary.id) === true) {
           round.structuredReport = true
         }
@@ -1858,6 +1870,13 @@ export class TaskEngine implements TaskSessionHooks {
         }
         if (delivery === 'dropped' && !delivered) {
           this.stick(round, 'start_failed', 'The round prompt could not be delivered.')
+          this.save(task)
+          this.pump()
+          return
+        }
+        if (cancelledDuringStart) {
+          // 启动阶段会话已被手动取消：直接收敛为 stuck，避免残留成空闲的 working 状态。
+          this.stick(round, 'no_report', null)
           this.save(task)
           this.pump()
           return
@@ -2025,6 +2044,7 @@ export class TaskEngine implements TaskSessionHooks {
     sessionId: string,
     turn: {
       byUser: boolean
+      cancelled?: boolean
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -2050,11 +2070,21 @@ export class TaskEngine implements TaskSessionHooks {
         if (!found) return
         const { task, round } = found
         const prior = this.resumedFromStuck.get(round.id)
-        if (!prior) return
         if (task.status !== 'running' || (round.state !== 'working' && round.state !== 'picking')) {
           this.resumedFromStuck.delete(round.id)
           return
         }
+        if (turn.cancelled) {
+          // 用户主动停止了步骤会话中的回合：直接收敛为 stuck，避免残留成空闲的 working 阻塞切模型。
+          this.pausedByQuestion.delete(round.id)
+          this.resumedFromStuck.delete(round.id)
+          const reason = prior?.reason ?? (round.state === 'picking' ? 'no_pick' : 'no_report')
+          this.stick(round, reason, prior?.detail ?? null)
+          this.save(task)
+          this.pump()
+          return
+        }
+        if (!prior) return
         if (round.asking) {
           this.pausedByQuestion.add(round.id)
           return
@@ -2073,6 +2103,15 @@ export class TaskEngine implements TaskSessionHooks {
       const { task, round } = found
       if (task.status !== 'running') return
       if (round.state !== 'working' && round.state !== 'picking') return
+      if (turn.cancelled) {
+        // 用户或外部主动取消步骤会话回合时，不再自动发送 reminder 重启会话，直接收敛为 stuck 供重试或切模型接管。
+        this.pausedByQuestion.delete(round.id)
+        this.resumedFromStuck.delete(round.id)
+        this.stick(round, round.state === 'picking' ? 'no_pick' : 'no_report', null)
+        this.save(task)
+        this.pump()
+        return
+      }
       if (round.asking) {
         // The step ended its turn to wait for the user's answer on a non-blocking question.
         this.pausedByQuestion.add(round.id)
@@ -2992,6 +3031,15 @@ export class TaskEngine implements TaskSessionHooks {
 
       if (round.asking) round.asking = false
 
+      if (summary.lastTurn?.reason === 'cancelled') {
+        // 远端步骤会话被手动取消时直接收敛为 stuck，不再发送 reminder 重新拉起。
+        this.stick(round, 'no_report', null)
+        this.save(task)
+        this.syncRemoteEvents()
+        this.pump()
+        return
+      }
+
       if (!parsed.ok || documentError) {
         const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
         if (!round.reminded) {
@@ -3854,6 +3902,8 @@ export class TaskEngine implements TaskSessionHooks {
   private stopRound(round: RoundRecord): void {
     round.state = 'stopped'
     round.endedAt ??= this.now()
+    round.stuck = null
+    round.limited = null
     this.interruptedRemoteOnBoot.delete(round.id)
     this.leaveWorking(round)
     if (round.sessionId) {
@@ -4225,7 +4275,6 @@ export class TaskEngine implements TaskSessionHooks {
       if (step && this.isRemoteStep(task, step)) {
         await this.refreshRemoteTargets()
       }
-      const held = task.rounds.find((r) => r.stepId === stepId && heldWorking(r))
       const resolvedPin = pick
         ? resolveStepPick(
             pick,
@@ -4233,33 +4282,42 @@ export class TaskEngine implements TaskSessionHooks {
             this.deps.agents().find((a) => a.id === pick.agentId),
           )
         : null
-      if (held && resolvedPin && !samePick(held.by, resolvedPin)) {
-        // Someone else takes over the step a plan limit holds: its session stops, carry-on too.
-        this.stopRound(held)
-        held.limited = null
-        task.waiting.push({
-          stepId,
-          since: this.now(),
-          arrivals: [held.lane],
-          sentBack: held.sentBack,
-          retryNote: held.retryNote,
-          blocked: null,
-          picker: null,
-        })
-      }
-      const stuck = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'stuck')
-      if (stuck && resolvedPin) {
-        // 对卡住步骤显式切换新模型/自定义模型时，立即终止旧卡死轮次并按新 Pin 重新排队运行。
-        this.stopRound(stuck)
-        task.waiting.push({
-          stepId,
-          since: this.now(),
-          arrivals: [stuck.lane],
-          sentBack: stuck.sentBack,
-          retryNote: stuck.retryNote,
-          blocked: null,
-          picker: null,
-        })
+      if (task.status === 'running' && resolvedPin) {
+        const held = task.rounds.find((r) => r.stepId === stepId && heldWorking(r))
+        const stuck = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'stuck')
+        // 对限额挂起且换了执行者的轮次，或卡死（stuck）轮次，停止旧轮次并按新 Pin 重新排队运行。
+        const takeover = held && !samePick(held.by, resolvedPin) ? held : stuck ? stuck : undefined
+        if (takeover) {
+          this.stopRound(takeover)
+          // 清理旧轮次曾为下游写入的预选与 picker 绑定，避免孤儿引用残留在任务状态中。
+          for (const [aheadStepId, ahead] of Object.entries(task.ahead)) {
+            if (ahead.roundId === takeover.id) delete task.ahead[aheadStepId]
+          }
+          for (const w of task.waiting) {
+            if (w.picker === takeover.id) w.picker = null
+          }
+          const arrivals = [...new Set([takeover.lane, ...(takeover.merge?.lanes ?? [])])]
+          const existing = task.waiting.find((w) => w.stepId === stepId)
+          if (existing) {
+            for (const lane of arrivals) {
+              if (!existing.arrivals.includes(lane)) existing.arrivals.push(lane)
+            }
+            existing.sentBack = takeover.sentBack
+            existing.retryNote = takeover.retryNote
+            existing.blocked = null
+            existing.picker = null
+          } else {
+            task.waiting.push({
+              stepId,
+              since: this.now(),
+              arrivals,
+              sentBack: takeover.sentBack,
+              retryNote: takeover.retryNote,
+              blocked: null,
+              picker: null,
+            })
+          }
+        }
       }
       const waiting = task.waiting.find((w) => w.stepId === stepId)
       if (waiting) waiting.blocked = null

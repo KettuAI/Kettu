@@ -1052,3 +1052,105 @@ it('Codex 工作流步骤会话在首次启动及释放重连（thread/resume）
   expect(finalView.status).toBe('done')
   expect(finalView.rounds[0]).toMatchObject({ state: 'done', outcome: 'Done' })
 })
+
+it('手动 sessions.cancel 停止工作流步骤会话后直接收敛为 stuck，且 tasks.pin 切换模型不再报 conflict (#4408)', async () => {
+  const server = new FakeAppServer()
+  const turns: { threadId: string; turnId: string; text: string }[] = []
+  server.on('turn/start', (params, self) => {
+    const turnId = self.nextTurnId()
+    const input = params.input as { text?: string }[]
+    turns.push({ threadId: params.threadId as string, turnId, text: input[0]?.text ?? '' })
+    return { turn: turn(turnId) }
+  })
+  server.on('turn/interrupt', (params, self) => {
+    const { threadId, turnId } = params as { threadId: string; turnId: string }
+    self.notify('turn/completed', { threadId, turn: turn(turnId, 'interrupted') })
+    return {}
+  })
+
+  const host = await startTestHost({ fakeAppServer: server })
+  hosts.push(host)
+  const window = host.connect()
+  const entry = await window.request('workflows.add', {
+    kind: 'file',
+    name: 'manual-cancel-pin.yaml',
+    text: `format: 1
+name: Manual cancel then pin
+steps:
+  - id: review
+    name: Review
+    prompt: Review the code carefully.
+    outcomes:
+      - name: Done
+        end: done
+`,
+  })
+  await window.request('workflows.approve', { workflowId: entry.id, hash: entry.hash })
+
+  const task = await window.request('tasks.start', {
+    projectPath: host.project,
+    workflowId: entry.id,
+    text: 'Check manual cancel and model switch',
+    pace: 'balanced',
+    agentId: 'codex',
+    options: {},
+  })
+
+  await vi.waitFor(() =>
+    expect(turns.some((t) => t.text.includes('Review the code carefully.'))).toBe(true),
+  )
+  const startedView = await window.request('tasks.get', { taskId: task.id })
+  const firstSessionId = startedView.rounds[0]!.sessionId!
+  const firstThreadId = turns.find((t) => t.text.includes('Review the code carefully.'))!.threadId
+
+  // 运行中的普通步骤调用 tasks.pin 必须仍返回 conflict。
+  await expect(
+    window.request('tasks.pin', {
+      taskId: task.id,
+      stepId: 'review',
+      pick: { agentId: 'codex', model: 'gpt-5.6-luna', effort: 'low' },
+    }),
+  ).rejects.toThrow(/cannot be pinned|不能固定|conflict/)
+
+  // 1. 用户通过 sessions.cancel 手动停止该步骤会话。
+  await window.request('sessions.cancel', { sessionId: firstSessionId })
+
+  // 2. 引擎应直接收敛为 stuck(no_report)，且绝不自动向旧线程发送 reminder 重启会话。
+  await vi.waitFor(async () => {
+    const view = await window.request('tasks.get', { taskId: task.id })
+    expect(view.rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+  })
+  expect(turns.filter((t) => t.threadId === firstThreadId)).toHaveLength(1)
+
+  // 3. 随后通过 tasks.pin 切换为新模型：应顺畅接管，旧轮次 stopped，仅启动一次替代轮次。
+  const pinnedView = await window.request('tasks.pin', {
+    taskId: task.id,
+    stepId: 'review',
+    pick: { agentId: 'codex', model: 'gpt-5.6-luna', effort: 'low' },
+  })
+  expect(pinnedView.pins.review).toEqual({
+    agentId: 'codex',
+    model: 'gpt-5.6-luna',
+    effort: 'low',
+  })
+
+  await vi.waitFor(async () => {
+    const view = await window.request('tasks.get', { taskId: task.id })
+    expect(view.rounds).toHaveLength(2)
+    expect(view.rounds[0]).toMatchObject({ state: 'stopped', stuck: null })
+    expect(view.rounds[1]).toMatchObject({
+      n: 2,
+      state: 'working',
+      by: { agentId: 'codex', model: 'gpt-5.6-luna', effort: 'low' },
+      pickedBy: { kind: 'task_pin' },
+    })
+  })
+  const afterPin = await window.request('tasks.get', { taskId: task.id })
+  expect(afterPin.rounds[1]!.sessionId).not.toBe(firstSessionId)
+  await vi.waitFor(() =>
+    expect(turns.filter((t) => t.text.includes('Review the code carefully.'))).toHaveLength(2),
+  )
+})
