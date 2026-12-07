@@ -1939,7 +1939,7 @@ export class AgentHost {
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
-        report: (sessionId, input) => this.tasks.report(sessionId, input),
+        report: (sessionId, input, options) => this.tasks.report(sessionId, input, options),
         pick: (sessionId, picks) => this.tasks.pick(sessionId, picks),
         suggestions: {
           suggest: (sessionId, input) => this.workflowSuggestions.suggest(sessionId, input),

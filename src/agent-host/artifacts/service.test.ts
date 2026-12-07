@@ -1232,3 +1232,176 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('create_bot')
   })
 })
+
+describe('workflow report_step MCP deadline, AbortSignal propagation, and session close safety (#4362)', () => {
+  it('enforces server-side deadline for hung report_step, propagates HTTP disconnect AbortSignal, and logs sanitized diagnostics', async () => {
+    const logs: { level: string; message: string }[] = []
+    let capturedTimeoutMs: number | undefined
+    let capturedFirstSignal: AbortSignal | undefined
+    let reportStartedResolve: ((signal: AbortSignal | undefined) => void) | null = null
+    let reportStarted: Promise<AbortSignal | undefined> = Promise.resolve(undefined)
+    const nextReportStarted = () => {
+      reportStarted = new Promise<AbortSignal | undefined>((resolve) => {
+        reportStartedResolve = resolve
+      })
+    }
+    const deps = {
+      log: (level: string, message: string) => {
+        logs.push({ level, message })
+      },
+      appVersion: '0.0.0-test',
+      store: { list: async () => [] },
+      types: { list: async () => [], get: async () => null },
+      templates: { list: () => [] },
+      sessionTitle: () => 'Step session',
+      runningTurn: () => false,
+      sessionOf: () => null,
+      subagentCall: () => false,
+      plan: { set: async () => {} },
+      report: { add: async () => ({ id: 'r1' }) },
+      sessions: {},
+      reportStepTimeoutMs: 60,
+      workflow: {
+        library: { suggest: false, list: async () => [] },
+        marketplace: { publicWorkflows: async () => ({ status: 'signed_out', items: [] }) },
+        suggestions: {
+          suggest: async () => {
+            throw new Error('unused')
+          },
+          draft: async () => ({ problems: [] }),
+          keep: async () => ({ problems: [] }),
+        },
+        report: async (
+          _sessionId: string,
+          _input: unknown,
+          options?: { signal?: AbortSignal; timeoutMs?: number },
+        ) => {
+          capturedFirstSignal ??= options?.signal
+          capturedTimeoutMs = options?.timeoutMs
+          reportStartedResolve?.(options?.signal)
+          return await new Promise<never>(() => {})
+        },
+        pick: async () => ({ accepted: true, checks: [], next: { kind: 'start', steps: [] } }),
+        isStep: (sessionId: string) => sessionId === 'step-s1',
+        agentOf: () => 'claude-code',
+      },
+    } as unknown as ArtifactServiceDeps
+
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const [server] = service.servers('step-s1', '/repo', 'all')
+    if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+    const baseHeaders = {
+      ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    }
+
+    // 1. 服务端超时兜底：report_step 卡住时在 reportStepTimeoutMs 内返回明确超时错误，且日志不含敏感 note/路径。
+    const sensitiveNote = 'SECRET_MCP_NOTE_DO_NOT_LOG'
+    const sensitivePath = '/Users/secret/private-deliverable.zip'
+    const timeoutRes = await fetch(server.url, {
+      method: 'POST',
+      headers: baseHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'report_step',
+          arguments: {
+            outcome: 'Done',
+            note: sensitiveNote,
+            deliverables: [{ title: 'Secret', path: sensitivePath }],
+          },
+        },
+      }),
+    })
+    const timeoutBody = (await timeoutRes.json()) as { result: CallToolResult }
+    expect(timeoutBody.result.isError).toBe(true)
+    expect(timeoutBody.result.structuredContent).toMatchObject({ code: 'timeout' })
+    expect(capturedTimeoutMs).toBe(60)
+    expect(capturedFirstSignal).toBeDefined()
+
+    const joinedLogs = logs.map((l) => l.message).join('\n')
+    expect(joinedLogs).toContain('workflow.report_step mcp_received')
+    expect(joinedLogs).toContain('workflow.report_step mcp_responded')
+    expect(joinedLogs).not.toContain(sensitiveNote)
+    expect(joinedLogs).not.toContain(sensitivePath)
+
+    // 2. 有状态 MCP 会话下，客户端主动取消 HTTP 连接（AbortController）会向下透传并触发 signal.aborted。
+    const initRes = await fetch(server.url, {
+      method: 'POST',
+      headers: baseHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'test-client', version: '1.0.0' },
+        },
+      }),
+    })
+    const mcpSessionId = initRes.headers.get('mcp-session-id')
+    expect(mcpSessionId).toBeTruthy()
+    await initRes.text()
+
+    nextReportStarted()
+    // 调长服务端超时以确保是客户端断连而非定时器触发 signal.aborted。
+    ;(deps as { reportStepTimeoutMs?: number }).reportStepTimeoutMs = 5_000
+    const clientAbort = new AbortController()
+    const inFlightFetch = fetch(server.url, {
+      method: 'POST',
+      headers: { ...baseHeaders, 'mcp-session-id': mcpSessionId! },
+      signal: clientAbort.signal,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: { name: 'report_step', arguments: { outcome: 'Done' } },
+      }),
+    })
+    const disconnectSignal = await reportStarted
+    expect(disconnectSignal).toBeDefined()
+    expect(disconnectSignal?.aborted).toBe(false)
+
+    clientAbort.abort()
+    await expect(inFlightFetch).rejects.toThrow()
+    // 等待 Node HTTP 服务端收到 socket close 事件并触发 httpAbort。
+    await new Promise<void>((resolve, reject) => {
+      if (disconnectSignal?.aborted) return resolve()
+      const timer = setTimeout(() => reject(new Error('Expected server signal to abort')), 1_500)
+      disconnectSignal!.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer)
+          resolve()
+        },
+        { once: true },
+      )
+    })
+    expect(disconnectSignal?.aborted).toBe(true)
+
+    // 3. 有状态 MCP 会话在途 POST 遭遇服务端 revoke(session) 时，不会永久悬挂而是立即回 404 并中止 signal。
+    nextReportStarted()
+    const evictedFetch = fetch(server.url, {
+      method: 'POST',
+      headers: { ...baseHeaders, 'mcp-session-id': mcpSessionId! },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/call',
+        params: { name: 'report_step', arguments: { outcome: 'Done' } },
+      }),
+    })
+    const revokeSignal = await reportStarted
+    service.revoke('step-s1')
+    const evictedRes = await evictedFetch
+    expect(evictedRes.status).toBe(404)
+    expect(revokeSignal?.aborted).toBe(true)
+  })
+})
