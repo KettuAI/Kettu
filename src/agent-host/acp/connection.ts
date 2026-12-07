@@ -52,6 +52,7 @@ import {
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
+  SideQuestionUnsupported,
   type PromptResult,
   type SessionOptions,
   type SessionSetup,
@@ -109,6 +110,12 @@ import {
   mapSessionUpdate,
   mapTokenTotals,
 } from './mapper'
+import {
+  agyDirectCli,
+  createAgySessionCleaner,
+  WAIT_EXIT_META,
+  type AgySessionCleaner,
+} from './agy-clean'
 import { compactsAgy, sentCompact } from './agy-compact'
 import {
   AGY_TASK_OUTPUT_BYTES,
@@ -342,6 +349,8 @@ export interface AcpOptions {
   agyNotFoundMaxRetriesPerTurn?: number
   /** Optional resolver for which agy `app_data_dir` owns a session, injectable for tests. */
   agyAppDataDir?: (sessionId: string) => Promise<string | null>
+  /** 可注入的 agy 隐藏会话清理器，便于单元测试验证清理流程。 */
+  agyCleaner?: AgySessionCleaner | null
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
   protocol?: 'auto' | 1 | 2
 }
@@ -681,6 +690,12 @@ export class AcpConnection implements AgentConnection {
   private agyAppDataDirRouting = false
   /** Resolved `app_data_dir` for loaded/resumed agy sessions (e.g. `'antigravity'` for IDE). */
   private readonly agyAppDataDirs = new Map<string, string>()
+  /** agy 打开的隐藏会话集合，用于识别发过 prompt 后需要静默清理的会话。 */
+  private readonly agyHidden = new Set<string>()
+  /** 已落盘（发过 prompt 或由隐藏 fork 创建）、关闭后必须执行清理的 agy 隐藏会话集合。 */
+  private readonly agyDirtyHidden = new Set<string>()
+  /** agy 隐藏会话的外部静默清理器（基于 `agy conversations clean --yes`）。 */
+  private readonly agyCleaner: AgySessionCleaner | null = null
   /** agy takes a system prompt addition for a new session, once `initialize` has answered. */
   private appendsSystemPrompt = false
   /** Agent advertises `sessionCapabilities.additionalDirectories`, once `initialize` has answered. */
@@ -1014,20 +1029,22 @@ export class AcpConnection implements AgentConnection {
       )
       // agy's print mode takes no `--gemini-dir`, so an added agent's runs with its folder as home.
       // Use `display` rather than the session-router wrapper so `-p /skills` invokes `agy` directly.
-      const platform = process.platform as Platform
-      const directProgram = hooks.spec?.display.command ?? hooks.spec?.command
-      const rawArgs = hooks.spec?.display.args ?? hooks.spec?.args ?? []
-      const printArgs: string[] = []
-      for (let i = 0; i < rawArgs.length; i++) {
-        const arg = rawArgs[i]!
-        if (arg === 'acp') continue
-        if (arg === '--gemini-dir') {
-          i++
-          continue
-        }
-        if (arg.startsWith('--gemini-dir=')) continue
-        printArgs.push(arg)
-      }
+      const platform = hooks.platform ?? (process.platform as Platform)
+      const directCli = agyDirectCli(hooks.spec)
+      const directProgram = directCli?.program
+      const printArgs = directCli?.args ?? []
+      this.agyCleaner =
+        hooks.agyCleaner !== undefined
+          ? hooks.agyCleaner
+          : directCli
+            ? createAgySessionCleaner({
+                program: directCli.program,
+                args: directCli.args,
+                env: hooks.env,
+                platform,
+                ...(hooks.home ? { home: hooks.home } : {}),
+              })
+            : null
       const estimator =
         hooks.agyContext ??
         new AgyContextEstimator({
@@ -2173,8 +2190,10 @@ export class AcpConnection implements AgentConnection {
     }
     this.readPlan(response._meta)
     this.allowWithoutAsking(response.sessionId, options)
-    if (options.hidden && !promptsHidden(this.removal)) this.unprompted.add(response.sessionId)
-    else {
+    if (options.hidden) {
+      if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
+      if (this.agy) this.agyHidden.add(response.sessionId)
+    } else {
       this.openedAgy(response.sessionId, cwd, options)
       this.agyMetrics?.onNewSession(response.sessionId)
     }
@@ -2387,7 +2406,21 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions = {},
     point?: ForkPoint,
   ): Promise<OpenedSession> {
-    const meta = this.meta(options)
+    const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
+    const agyStoreDir = this.agy ? (this.agyAppDataDirs.get(sessionId) ?? null) : null
+    if (this.agy && options.hidden) {
+      if (!this.hiddenSessions) {
+        throw new SideQuestionUnsupported('Antigravity hidden sessions require agy 1.5.19 or later')
+      }
+      if (agyStoreDir !== null && agyStoreDir !== DEFAULT_AGY_APP_DATA_DIR) {
+        // 非默认 app_data_dir（如 IDE 导入会话）不在 `agy conversations clean` 清理范围内，
+        // 交由上层退回默认目录的隐藏会话摘要副本，避免在 IDE 历史中留下痕迹。
+        throw new SideQuestionUnsupported(
+          'Antigravity hidden forks are only cleaned in the default antigravity-cli store',
+        )
+      }
+    }
+    const meta = this.mergeMeta(this.meta(options), agyStoreMeta)
     const forkMeta = point ? { ...meta, ...forkPointMeta(point) } : meta
     const response = await this.call(() =>
       this.connection.agent.request(methods.agent.session.fork, {
@@ -2399,17 +2432,34 @@ export class AcpConnection implements AgentConnection {
       }),
     )
     this.allowWithoutAsking(response.sessionId, options)
-    const forkedConfig = this.config(response.configOptions, response.modes)
+    if (this.agy) {
+      if (options.hidden) {
+        this.agyHidden.add(response.sessionId)
+        this.agyDirtyHidden.add(response.sessionId)
+      } else {
+        if (agyStoreDir !== null) this.agyAppDataDirs.set(response.sessionId, agyStoreDir)
+        this.openedAgy(response.sessionId, cwd, options)
+        this.agyMetrics?.onExistingSession(response.sessionId)
+      }
+    }
+    const baseConfig = this.config(response.configOptions, response.modes)
+    const forkedConfig =
+      this.agy && !options.hidden
+        ? this.opened(response.sessionId, cwd, options, baseConfig, false)
+        : baseConfig
     return {
       sessionId: response.sessionId,
       config: await this.openedGrok(response.sessionId, forkedConfig, options),
     }
   }
 
-  async closeSession(sessionId: string): Promise<void> {
+  async closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void> {
     try {
       await this.call(() =>
-        this.connection.agent.request(methods.agent.session.close, { sessionId }),
+        this.connection.agent.request(methods.agent.session.close, {
+          sessionId,
+          ...(options?.waitExit ? { _meta: { [WAIT_EXIT_META]: true } } : {}),
+        }),
       )
     } finally {
       this.forgetSession(sessionId)
@@ -2440,6 +2490,8 @@ export class AcpConnection implements AgentConnection {
     this.codebuddyContext.delete(sessionId)
     this.configQueues.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
+    this.agyHidden.delete(sessionId)
+    this.agyDirtyHidden.delete(sessionId)
     this.agySessionGrants.delete(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
@@ -2488,6 +2540,9 @@ export class AcpConnection implements AgentConnection {
     // Prompted, it would stay in the agent's history after its removal.
     if (this.unprompted.has(sessionId)) {
       throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
+    }
+    if (this.agy && this.agyHidden.has(sessionId)) {
+      this.agyDirtyHidden.add(sessionId)
     }
     await this.configQueues.get(sessionId)
     await this.agyAccess.get(sessionId)?.restarting
@@ -3760,6 +3815,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   get hiddenSessions(): boolean {
+    if (this.removal === 'close-and-clean') return this.agyCleaner !== null
     return promptsHidden(this.removal)
   }
 
@@ -3773,14 +3829,22 @@ export class AcpConnection implements AgentConnection {
   }
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
+    const removal = this.removal
+    const needsAgyClean = removal === 'close-and-clean' && this.agyDirtyHidden.has(sessionId)
     this.unregister(sessionId)
     this.unprompted.delete(sessionId)
-    const removal = this.removal
     if (!removal) return
     const failed = (error: unknown): void => {
       if (!this.isClosed) log((error as Error).message)
     }
-    if (removal === 'close' || removal === 'close-unprompted') {
+    if (needsAgyClean) {
+      await this.closeSession(sessionId, { waitExit: true }).catch(failed)
+      if (this.agyCleaner) {
+        await this.agyCleaner(sessionId).catch(failed)
+      }
+      return
+    }
+    if (removal === 'close' || removal === 'close-unprompted' || removal === 'close-and-clean') {
       await this.closeSession(sessionId).catch(failed)
       return
     }

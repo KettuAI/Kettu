@@ -145,11 +145,9 @@ describe('harness capability matrix vs agent-host registries', () => {
       }
     }
 
-    expect(removesHiddenSessions('antigravity')).toBe(false)
+    expect(removesHiddenSessions('antigravity')).toBe(true)
     expect(HARNESS_CAPABILITIES.antigravity.sideChat).toEqual({
-      status: 'unavailable',
-      gapReason: 'upstream',
-      note: 'agyNoSilentDelete',
+      status: 'supported',
     })
   })
 

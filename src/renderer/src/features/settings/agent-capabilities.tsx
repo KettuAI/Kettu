@@ -52,7 +52,6 @@ const NOTE_KEYS: Readonly<Record<CapabilityNoteKey, string>> = {
   acpNoRewind: 'agents.capabilities.notes.acpNoRewind',
   acpStdioAlwaysHttpDepends: 'agents.capabilities.notes.acpStdioAlwaysHttpDepends',
   acpStdioOnlyNoHttp: 'agents.capabilities.notes.acpStdioOnlyNoHttp',
-  agyNoSilentDelete: 'agents.capabilities.notes.agyNoSilentDelete',
   clineModelRequestsOnly: 'agents.capabilities.notes.clineModelRequestsOnly',
   clineSdkOnly: 'agents.capabilities.notes.clineSdkOnly',
   codexEstimatesOnly: 'agents.capabilities.notes.codexEstimatesOnly',

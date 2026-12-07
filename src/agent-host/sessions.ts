@@ -20492,7 +20492,13 @@ export class SessionManager {
   private sideRouteOf(agentId: AgentId): SideChatRoute {
     if (!this.deps.agents.has(agentId)) return 'none'
     const capabilities = this.deps.agents.status(agentId).capabilities
-    return sideRouteWith(agentId, capabilities)
+    const route = sideRouteWith(agentId, capabilities)
+    if (route === 'hidden' || route === 'fork') {
+      const runtime = this.deps.agents.runtime(agentId)
+      // 已初始化但当前版本不支持无痕清理隐藏会话（如旧版 agy < 1.5.19）时回退为 none。
+      if (runtime && !runtime.connection.hiddenSessions) return 'none'
+    }
+    return route
   }
 
   /** The session's side chat; null for a subagent, which has none. */
@@ -20878,12 +20884,17 @@ export class SessionManager {
   lightAgents(): LightAgent[] {
     return this.deps.agents
       .ids()
-      .filter(
-        (agentId) =>
-          !this.deps.agents.isDisabled(agentId) &&
-          answersForOthers(agentId) &&
-          this.sideUsable(agentId),
-      )
+      .filter((agentId) => {
+        if (
+          this.deps.agents.isDisabled(agentId) ||
+          !answersForOthers(agentId) ||
+          !this.sideUsable(agentId)
+        ) {
+          return false
+        }
+        const runtime = this.deps.agents.runtime(agentId)
+        return runtime === null || runtime.connection.hiddenSessions
+      })
       .map((agentId) => ({ agentId, name: this.deps.agents.name(agentId) }))
   }
 
