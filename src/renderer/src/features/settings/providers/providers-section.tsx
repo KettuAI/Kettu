@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Add01Icon, CloudServerIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -8,9 +8,13 @@ import {
   type GatewayKeyInfo,
   type GatewayStatus,
 } from '@shared/gateway'
+import type { DiscoveredConfigProvider } from '@shared/providers'
+import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { useHostContext } from '@renderer/lib/host-features'
+import { agentName } from '@renderer/stores/agents'
+import { reloadAgentProviderConfig, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   loadHostProviders,
@@ -18,6 +22,7 @@ import {
   useProvidersActions,
 } from '@renderer/stores/providers'
 import { openProviderSettings, useViewStore } from '@renderer/stores/view'
+import { ImportConfigProviderDialog } from '../agent-model-providers'
 import { ControlError, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PendingCard, RowLine, RowText } from '../rows'
@@ -29,7 +34,13 @@ import {
 } from './gateway-key-dialogs'
 import { hostOfEndpoints } from './helpers'
 import { ProviderDetailPage } from './provider-detail-page'
-import { EmptyProvidersCard, GatewayKeyRow, GatewayRow, ProviderListRow } from './providers-rows'
+import {
+  DiscoveredProviderRow,
+  EmptyProvidersCard,
+  GatewayKeyRow,
+  GatewayRow,
+  ProviderListRow,
+} from './providers-rows'
 import './providers.css'
 
 function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>): GroupDef {
@@ -56,11 +67,48 @@ export function useProvidersSection(): SectionDef {
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'providers')
   const state = useHostProviders(hostId)
   const actions = useProvidersActions()
+  const { configs: agentConfigs } = useHostModelProviders(hostId)
+  const [discovered, setDiscovered] = useState<DiscoveredConfigProvider[]>([])
+  const [importing, setImporting] = useState<DiscoveredConfigProvider | null>(null)
+
+  const refreshDiscovered = useCallback(async () => {
+    try {
+      const found = await request('providers.discover', undefined)
+      setDiscovered(found)
+    } catch {
+      setDiscovered([])
+    }
+  }, [request])
 
   useEffect(() => {
     if (!active) return
+    let alive = true
     void loadHostProviders({ hostId, request })
+    void request('providers.discover', undefined)
+      .then((found) => {
+        if (alive) setDiscovered(found)
+      })
+      .catch(() => {
+        if (alive) setDiscovered([])
+      })
+    return () => {
+      alive = false
+    }
   }, [active, hostId, request])
+
+  const agentsByProvider = useMemo(() => {
+    const map = new Map<string, AgentId[]>()
+    for (const [rawAgentId, cfg] of Object.entries(agentConfigs)) {
+      if (!cfg) continue
+      const agentId = rawAgentId as AgentId
+      for (const binding of cfg.bindings) {
+        const list = map.get(binding.providerId) ?? []
+        if (!list.includes(agentId)) list.push(agentId)
+        map.set(binding.providerId, list)
+      }
+    }
+    return map
+  }, [agentConfigs])
 
   const [addState, setAddState] = useState<{ open: boolean; start: AddProviderStart }>({
     open: false,
@@ -147,6 +195,25 @@ export function useProvidersSection(): SectionDef {
           toast(t('providers.toast.keyRevoked'))
         }}
       />
+
+      {importing && (
+        <ImportConfigProviderDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setImporting(null)
+          }}
+          agentName={agentName(importing.agentId, hostId)}
+          entry={importing}
+          onImported={() => {
+            const importedAgentId = importing.agentId
+            setImporting(null)
+            toast(t('providers.toast.providerAdded'))
+            void actions.refresh()
+            void reloadAgentProviderConfig(hostId, importedAgentId)
+            void refreshDiscovered()
+          }}
+        />
+      )}
     </>
   )
 
@@ -269,6 +336,10 @@ export function useProvidersSection(): SectionDef {
     })
   } else {
     for (const provider of state.providers) {
+      const usedByAgents = agentsByProvider.get(provider.id) ?? []
+      const hasKeys = activeKeys.some(
+        (key) => key.providers === null || key.providers.includes(provider.id),
+      )
       rows.push({
         id: `provider:${provider.id}`,
         setting: 'providers.list',
@@ -276,17 +347,39 @@ export function useProvidersSection(): SectionDef {
         group: listGroup,
         layout: 'custom',
         open: () => openProviderSettings(provider.id),
-        render: () => <ProviderListRow provider={provider} />,
+        render: () => (
+          <ProviderListRow provider={provider} usedByAgents={usedByAgents} hasKeys={hasKeys} />
+        ),
       })
     }
   }
 
-  rows.push({
-    id: 'providers-discovered',
-    setting: 'providers.discovered',
-    searchOnly: true,
-    render: () => null,
-  })
+  if (discovered.length === 0) {
+    rows.push({
+      id: 'providers-discovered',
+      setting: 'providers.discovered',
+      searchOnly: true,
+      render: () => null,
+    })
+  } else {
+    const discoveredGroup = group('providers-discovered', t('providers.discovered.group'), {
+      count: discovered.length,
+      description: t('providers.discovered.description'),
+    })
+    for (const entry of discovered) {
+      rows.push({
+        id: `providers-discovered:${entry.agentId}:${entry.id}`,
+        setting: 'providers.discovered',
+        item: {
+          name: entry.matchedProviderName ?? entry.matchedPresetName ?? entry.hostLabel,
+          description: entry.sourceFileName,
+        },
+        group: discoveredGroup,
+        layout: 'custom',
+        render: () => <DiscoveredProviderRow entry={entry} onImport={setImporting} />,
+      })
+    }
+  }
 
   return {
     ...base,

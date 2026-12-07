@@ -1,8 +1,20 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Add01Icon, ChartLineData01Icon, Key01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  ChartLineData01Icon,
+  File01Icon,
+  Key01Icon,
+  RefreshIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { GatewayKeyInfo, GatewayStatus } from '@shared/gateway'
-import { providerProtocols, type ModelProvider, type ProviderPreset } from '@shared/providers'
+import {
+  providerProtocols,
+  type DiscoveredConfigProvider,
+  type ModelProvider,
+  type ProviderPreset,
+} from '@shared/providers'
+import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { exactCount, mediumAgo } from '@renderer/lib/format'
@@ -250,8 +262,17 @@ export function GatewayKeyRow({
   )
 }
 
-export function ProviderListRow({ provider }: { provider: ModelProvider }) {
+export function ProviderListRow({
+  provider,
+  usedByAgents = [],
+  hasKeys = false,
+}: {
+  provider: ModelProvider
+  usedByAgents?: readonly AgentId[]
+  hasKeys?: boolean
+}) {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
 
   const metaParts: string[] = []
   if (provider.kind === 'custom' && !provider.isLocal) {
@@ -268,6 +289,18 @@ export function ProviderListRow({ provider }: { provider: ModelProvider }) {
 
   const enabledCount = enabledModelsCount(provider.models)
   metaParts.push(t('providers.list.modelCount', { count: enabledCount }))
+
+  if (usedByAgents.length > 0) {
+    metaParts.push(
+      t('providers.list.usedBy', {
+        agents: formatNameList(usedByAgents.map((id) => agentName(id, hostId))),
+      }),
+    )
+  } else if (hasKeys) {
+    metaParts.push(t('providers.list.keysOnly'))
+  } else {
+    metaParts.push(t('providers.list.notConnected'))
+  }
 
   if (provider.isLocal && provider.status.state === 'unreachable') {
     metaParts.push(t('providers.list.localStopped'))
@@ -307,6 +340,45 @@ export function ProviderListRow({ provider }: { provider: ModelProvider }) {
     >
       <ItemLine>{metaParts.join(' · ')}</ItemLine>
     </ItemRow>
+  )
+}
+
+export function DiscoveredProviderRow({
+  entry,
+  onImport,
+}: {
+  entry: DiscoveredConfigProvider
+  onImport: (entry: DiscoveredConfigProvider) => void
+}) {
+  const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const ownerName = agentName(entry.agentId, hostId)
+  const titleName = entry.matchedProviderName ?? entry.matchedPresetName ?? entry.hostLabel
+  const detailParts: string[] = [
+    t('providers.discovered.fieldInFile', {
+      path: entry.sourceFileName,
+      field: entry.endpointField,
+    }),
+    entry.hostLabel,
+  ]
+  if (entry.isLocalGateway) {
+    detailParts.push(t('providers.discovered.localRecognized'))
+  } else if (entry.matchedPresetName) {
+    detailParts.push(t('providers.discovered.recognized', { preset: entry.matchedPresetName }))
+  }
+  return (
+    <div className="ui-sg-row kp-found">
+      <Icon icon={File01Icon} size={16} />
+      <span className="ui-sg-label">
+        <b>
+          {ownerName} · {titleName}
+        </b>
+        <small>{detailParts.join(' · ')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SetButton onClick={() => onImport(entry)}>{t('providers.discovered.import')}</SetButton>
+      </span>
+    </div>
   )
 }
 

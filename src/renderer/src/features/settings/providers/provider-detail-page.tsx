@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Add01Icon, ArrowUpRight01Icon, Edit02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { AgentProviderBinding } from '@shared/agent-providers'
 import type {
   ModelProvider,
   ProviderBalancePart,
   ProviderModel,
   ProviderSyncModelsResult,
 } from '@shared/providers'
+import type { AgentId } from '@shared/thread'
 import type { GatewaySourceRow, GatewayUsageSummary } from '@shared/usage'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { useRefresh } from '@renderer/components/refresh'
 import { toast } from '@renderer/components/ui/toast'
 import { monthWindow } from '@renderer/features/usage/currency'
@@ -16,6 +19,7 @@ import { balanceLabel, exactCount, mediumAgo, tokens } from '@renderer/lib/forma
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   loadHostProviders,
@@ -23,7 +27,7 @@ import {
   useProvidersActions,
 } from '@renderer/stores/providers'
 import { setUsageFilters } from '@renderer/stores/usage'
-import { openProviderSettings, openUsage } from '@renderer/stores/view'
+import { openAgentSettings, openProviderSettings, openUsage } from '@renderer/stores/view'
 import {
   ControlError,
   DangerButton,
@@ -36,7 +40,9 @@ import {
   EmptyCard,
   Group,
   GroupLabel,
+  ItemLine,
   ItemPageHeader,
+  ItemRow,
   PendingCard,
   RowFrame,
   RowGroup,
@@ -162,6 +168,16 @@ function ProviderDetailBody({
 }) {
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
+  const { configs: agentConfigs } = useHostModelProviders(hostId)
+  const usedByBindings = useMemo(() => {
+    const rows: Array<{ agentId: AgentId; binding: AgentProviderBinding }> = []
+    for (const [rawId, cfg] of Object.entries(agentConfigs)) {
+      if (!cfg) continue
+      const binding = cfg.bindings.find((b) => b.providerId === provider.id)
+      if (binding) rows.push({ agentId: rawId as AgentId, binding })
+    }
+    return rows
+  }, [agentConfigs, provider.id])
   const now = useNow()
   const testRefresh = useRefresh()
   const balanceRefresh = useRefresh()
@@ -800,7 +816,46 @@ function ProviderDetailBody({
             }}
           />
           <RowGroup>
-            <RowFrame text={<RowText name={t('providers.detail.usedBy.empty')} />} />
+            {usedByBindings.length === 0 ? (
+              <RowFrame text={<RowText name={t('providers.detail.usedBy.empty')} />} />
+            ) : (
+              usedByBindings.map(({ agentId, binding }) => {
+                const name = agentName(agentId, hostId)
+                const detailParts: string[] = []
+                if (binding.mainModel) detailParts.push(binding.mainModel)
+                if (binding.fastModel && binding.fastModel !== binding.mainModel) {
+                  detailParts.push(t('agents.modelProviders.fastTag', { model: binding.fastModel }))
+                }
+                if (binding.contextWindow) {
+                  detailParts.push(formatContextWindow(binding.contextWindow))
+                }
+                if (binding.terminal?.enabled) {
+                  detailParts.push(
+                    t(
+                      binding.terminal.mode === 'gateway'
+                        ? 'agents.modelProviders.terminalViaGatewayShort'
+                        : 'agents.modelProviders.terminalDirectShort',
+                    ),
+                  )
+                }
+                const line =
+                  detailParts.length > 0
+                    ? detailParts.join(' · ')
+                    : t('providers.detail.usedBy.allEnabledModels')
+                return (
+                  <ItemRow
+                    key={agentId}
+                    item={agentId}
+                    label={name}
+                    tile={<AgentTile agent={agentId} size={32} />}
+                    name={<span className="k-name">{name}</span>}
+                    onOpen={() => openAgentSettings(agentId)}
+                  >
+                    <ItemLine>{line}</ItemLine>
+                  </ItemRow>
+                )
+              })
+            )}
           </RowGroup>
         </section>
 

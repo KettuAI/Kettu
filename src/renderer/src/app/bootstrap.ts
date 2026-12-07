@@ -116,6 +116,10 @@ import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/store
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
+import {
+  loadHostModelProviders,
+  receiveAgentProviderHostEvent,
+} from '@renderer/stores/agent-providers'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
 import {
   fleetHostClosed,
@@ -345,6 +349,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
   }
   receiveArtifactEvent(event, hostId)
+  receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
@@ -459,6 +464,7 @@ export async function loadHostState(): Promise<void> {
     loadGitHubStar(),
     loadUsageStatus(),
     loadToday(),
+    loadHostModelProviders(null),
   ])
 }
 
