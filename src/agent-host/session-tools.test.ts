@@ -597,19 +597,12 @@ describe('start_session limits', () => {
     expect(raised.start).toHaveBeenCalled()
   })
 
-  it('stops at the number a day the settings set, until midnight', async () => {
-    const held = starting({ started: today(20), limits: limits({ daily: 20 }) })
-    const out = await held.tools.call(caller, 'start_session', { prompt: 'x' })
-    expect(out.isError).toBe(true)
-    expect(text(out)).toContain('You started 20 sessions today, the most in a local day.')
-    expect(text(out)).toContain('after midnight')
-    expect(held.start).not.toHaveBeenCalled()
-
-    const lowered = starting({ started: today(2), limits: limits({ daily: 2 }) })
-    expect((await lowered.tools.call(caller, 'start_session', { prompt: 'x' })).isError).toBe(true)
-    const raised = starting({ started: today(20), limits: limits({ daily: 21 }) })
-    const ok = await raised.tools.call(caller, 'start_session', { prompt: 'x' })
+  it('does not impose a daily cap once finished child sessions are archived', async () => {
+    const manyArchivedToday = today(50)
+    const allowed = starting({ started: manyArchivedToday, limits: limits({ working: 3 }) })
+    const ok = await allowed.tools.call(caller, 'start_session', { prompt: 'x' })
     expect(ok.isError).toBeUndefined()
+    expect(allowed.start).toHaveBeenCalled()
   })
 
   it('caps unarchived child sessions at the default limit and returns idle summaries with context usage', async () => {
@@ -811,9 +804,9 @@ describe('start_session limits', () => {
     const eightIdle = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
       child(`i${i}`),
     )
-    expect(startLimit('starter', eightIdle, NOW, DEFAULT_STARTED_LIMITS)).toBeNull()
+    expect(startLimit('starter', eightIdle, DEFAULT_STARTED_LIMITS)).toBeNull()
     expect(
-      startLimit('starter', eightIdle, NOW, {
+      startLimit('starter', eightIdle, {
         ...DEFAULT_STARTED_LIMITS,
         unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
       }),

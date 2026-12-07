@@ -122,22 +122,15 @@ function whole(o: Args, key: string, min: number, max: number, fallback: number)
 }
 
 /**
- * A plugin's own sessions run out at an agent's default limits; the limits the user sets in
- * Settings are for agents.
+ * 插件启动的会话使用默认并发上限；设置里的限额仅作用于普通智能体。
  */
 function refuseOverLimit(pluginId: string, deps: PluginSessionsDeps): void {
   const starter = pluginStarter(pluginId)
-  const limit = startLimit(starter, deps.startedBy(starter), deps.now(), DEFAULT_STARTED_LIMITS)
+  const limit = startLimit(starter, deps.startedBy(starter), DEFAULT_STARTED_LIMITS)
   if (limit?.kind === 'working') {
     throw new Error(
       `This plugin has ${limit.limit} sessions working, the most at once. ` +
         'It can start another when one of them ends.',
-    )
-  }
-  if (limit?.kind === 'day') {
-    throw new Error(
-      `This plugin started ${limit.limit} sessions today, the most in a local day. ` +
-        'It can start another after midnight.',
     )
   }
 }

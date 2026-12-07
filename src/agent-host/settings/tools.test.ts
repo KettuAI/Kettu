@@ -508,7 +508,7 @@ describe('change_settings', () => {
 
   it('still asks in Full access to raise a limit on the sessions agents start', async () => {
     const { tools, asked, applied, recorded } = harness({ fullAccess: true })
-    void change(tools, [{ id: 'agents.started-daily', value: 30 }])
+    void change(tools, [{ id: 'agents.started-working', value: 8 }])
     await vi.waitFor(() => expect(asked).toHaveLength(1))
     expect(applied).toEqual([])
     expect(recorded).toEqual([])
@@ -520,7 +520,7 @@ describe('change_settings', () => {
     const result = await change(full.tools, [{ id: 'agents.started-working', value: 2 }])
     expect(result.isError).toBeUndefined()
     expect(full.asked).toEqual([])
-    expect(full.file().startedSessions).toMatchObject({ working: 2, daily: 10, reports: 10 })
+    expect(full.file().startedSessions).toMatchObject({ working: 2, reports: 10 })
 
     const auto = harness()
     void change(auto.tools, [{ id: 'agents.started-reports', value: 5 }])
@@ -532,7 +532,7 @@ describe('change_settings', () => {
     const { tools, asked } = harness({ fullAccess: true })
     void change(tools, [
       { id: 'agents.started-working', value: 1 },
-      { id: 'agents.started-daily', value: 11 },
+      { id: 'agents.started-reports', value: 11 },
     ])
     await vi.waitFor(() => expect(asked).toHaveLength(1))
     expect(asked[0]!.items.map((item) => item.warning !== undefined)).toEqual([false, true])

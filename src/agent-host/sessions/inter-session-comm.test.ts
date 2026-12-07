@@ -190,7 +190,7 @@ function setup(steering: boolean) {
     settings: () =>
       ({
         startModes: {},
-        startedSessions: { working: 10, daily: 100, reports: 20 },
+        startedSessions: { working: 10, reports: 20 },
       }) as never,
   })
   managers.push(sessions)

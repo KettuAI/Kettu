@@ -1,6 +1,5 @@
-// The session tools (SESSION_TOOLS) for ordinary sessions and a Bot's main chat: start and work
-// with sessions in this project, another local project or a paired host, within a depth of one
-// and the concurrent and daily limits.
+// 普通会话与 Bot 主对话可用的会话工具（SESSION_TOOLS）：在最大深度为 1、受并发数与未归档子会话数限制的前提下，
+// 启动并协作本机项目、其他项目或已配对主机上的会话。
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type {
@@ -512,15 +511,12 @@ export function botReach(
 
 export interface StartCandidate {
   status: SessionStatus
-  createdAt: number
   startedBy: string | null
   archived?: boolean
 }
 
 export type StartLimitInfo =
-  | { kind: 'working'; limit: number }
-  | { kind: 'day'; limit: number; resetsAt: number }
-  | { kind: 'unarchived'; limit: number; count: number }
+  { kind: 'working'; limit: number } | { kind: 'unarchived'; limit: number; count: number }
 
 export interface IdleChildContextUsage {
   used: number
@@ -537,35 +533,15 @@ export interface IdleChildSummary {
   context_usage: IdleChildContextUsage | null
 }
 
-function localMidnight(now: number): number {
-  const date = new Date(now)
-  date.setHours(0, 0, 0, 0)
-  return date.getTime()
-}
-
-function nextLocalMidnight(now: number): number {
-  const date = new Date(now)
-  date.setHours(0, 0, 0, 0)
-  date.setDate(date.getDate() + 1)
-  return date.getTime()
-}
-
-/** Which limit the caller is past, if any: working, started today, or unarchived children. */
+/** 检查发起方是否超出子会话限制：同时工作数或未归档子会话数。 */
 export function startLimit(
   callerId: string,
   sessions: readonly StartCandidate[],
-  now: number,
-  limits: Pick<StartedSessionLimits, 'working' | 'daily'> & { unarchived?: number },
+  limits: Pick<StartedSessionLimits, 'working'> & { unarchived?: number },
 ): StartLimitInfo | null {
   const started = sessions.filter((session) => session.startedBy === callerId)
   const working = started.filter((session) => WORKING.has(session.status)).length
   if (working >= limits.working) return { kind: 'working', limit: limits.working }
-  const dayStart = localMidnight(now)
-  const dayEnd = nextLocalMidnight(now)
-  const today = started.filter(
-    (session) => session.createdAt >= dayStart && session.createdAt < dayEnd,
-  ).length
-  if (today >= limits.daily) return { kind: 'day', limit: limits.daily, resetsAt: dayEnd }
   if (limits.unarchived !== undefined) {
     const unarchived = started.filter((session) => session.archived === false).length
     if (unarchived >= limits.unarchived) {
@@ -1306,14 +1282,11 @@ function listed(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
 }
 
-function limitError(limit: Exclude<StartLimitInfo, { kind: 'unarchived' }>): SessionToolError {
+function limitError(limit: Extract<StartLimitInfo, { kind: 'working' }>): SessionToolError {
   return new SessionToolError(
     'limit',
-    limit.kind === 'working'
-      ? `You have ${limit.limit} sessions working, the most at once. ` +
-          'You can start another when one of them ends.'
-      : `You started ${limit.limit} sessions today, the most in a local day. ` +
-          'You can start another after midnight.',
+    `You have ${limit.limit} sessions working, the most at once. ` +
+      'You can start another when one of them ends.',
   )
 }
 
@@ -2866,7 +2839,7 @@ export class SessionTools {
       )
     }
 
-    // Enforce concurrency, daily, and per-parent unarchived child limits.
+    // 校验同时工作数与单父会话未归档子会话数上限。
     const localStarted = this.deps
       .started(ownerId)
       .filter((session) => session.startedBy === ownerId && session.origin !== 'subagent')
@@ -2874,7 +2847,7 @@ export class SessionTools {
       ...localStarted,
       ...(this.deps.dispatcher?.remoteStartedCandidates(ownerId) ?? []),
     ]
-    const limit = startLimit(ownerId, candidates, this.now(), {
+    const limit = startLimit(ownerId, candidates, {
       ...this.deps.limits(),
       unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
     })

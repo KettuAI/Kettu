@@ -1657,15 +1657,11 @@
     "started": {
       "group": "智能体开的会话",
       "note": "调高上限会多用你的套餐。",
-      "keywords": "智能体 开的会话 子会话 上限 同时 每天 回报 start_session",
+      "keywords": "智能体 开的会话 子会话 上限 同时 回报 start_session",
       "invalid": "填 {{min}} 到 {{max}} 之间的整数。",
       "working": {
         "name": "同时工作的个数",
         "description": "一个会话的智能体开的会话里，最多几个同时在工作。"
-      },
-      "daily": {
-        "name": "每天开的个数",
-        "description": "一个会话的智能体在一个自然日里最多开几个会话。"
       },
       "reports": {
         "name": "每条消息后的回报次数",

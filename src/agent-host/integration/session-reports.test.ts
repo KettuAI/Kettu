@@ -99,7 +99,7 @@ it('still reports a turn whose session archives itself when it ends', async () =
 })
 
 it('pauses reports at the limit the settings set, and says so once', async () => {
-  const host = await startTestHost({ startedSessions: { working: 3, daily: 10, reports: 1 } })
+  const host = await startTestHost({ startedSessions: { working: 3, reports: 1 } })
   hosts.push(host)
   const window = host.connect()
   const { id: callerId } = await window.request('sessions.create', {
@@ -128,7 +128,7 @@ it('pauses reports at the limit the settings set, and says so once', async () =>
 })
 
 it('reports whether deliverBotReport queued or dropped a report at the limit or after archiving', async () => {
-  const host = await startTestHost({ startedSessions: { working: 3, daily: 10, reports: 1 } })
+  const host = await startTestHost({ startedSessions: { working: 3, reports: 1 } })
   hosts.push(host)
   const window = host.connect()
   const { id: sessionId } = await window.request('sessions.create', {

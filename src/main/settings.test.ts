@@ -3207,4 +3207,16 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       disabledTools: ['browser_click'],
     })
   })
+
+  it('加载旧版 settings.json 时静默忽略已移除的 startedSessions.daily，并拒绝通过 patch 写入', async () => {
+    await save({
+      version: 1,
+      startedSessions: { working: 8, daily: 20, reports: 12 },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().startedSessions).toEqual({ working: 8, reports: 12 })
+    expect(() => validateSettingsPatch({ startedSessions: { daily: 20 } as never })).toThrow(
+      /Unknown setting "startedSessions\.daily"/,
+    )
+  })
 })
