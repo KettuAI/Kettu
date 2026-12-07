@@ -250,6 +250,8 @@ export class ClineConnection implements AgentConnection {
   private pendingCount = 0
   /** The client a sign-in runs for, which opens the page Cline hands over. */
   private signIn: SignInClient | null = null
+  /** 标记刚刚通过 initialize/signIn 同步过最新 providers，避免紧随其后的首次 readAuthStatus 重复请求 hello。 */
+  private initialAuthRead = false
 
   constructor(private readonly context: HostedContext) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
@@ -390,6 +392,7 @@ export class ClineConnection implements AgentConnection {
     }
     this.providers = hello.providers
     this.reportAccount()
+    this.initialAuthRead = true
     const version = await this.packageVersion()
     return {
       name: 'Cline',
@@ -406,6 +409,7 @@ export class ClineConnection implements AgentConnection {
         rewind: true,
         ownTitles: null,
         logout: false,
+        authStatus: true,
         steering: true,
         mcpHttp: true,
         mcpSse: true,
@@ -451,6 +455,16 @@ export class ClineConnection implements AgentConnection {
     )
   }
 
+  async readAuthStatus(): Promise<void> {
+    if (this.initialAuthRead) {
+      this.initialAuthRead = false
+      return
+    }
+    const hello = await this.call<HelloResult>(METHOD.hello)
+    this.providers = hello.providers
+    this.reportAccount()
+  }
+
   async authenticate(methodId: string, client?: SignInClient): Promise<void> {
     this.signIn = client ?? null
     try {
@@ -459,6 +473,7 @@ export class ClineConnection implements AgentConnection {
       })
       this.providers = result.providers
       this.reportAccount()
+      this.initialAuthRead = true
     } finally {
       this.signIn = null
     }
@@ -487,6 +502,8 @@ export class ClineConnection implements AgentConnection {
     }
     const opened = await this.call<OpenResult>(METHOD.open, params)
     this.providers = opened.providers
+    this.initialAuthRead = false
+    this.reportAccount()
     const choices: Choices = {
       settings: opened.settings,
       providers: opened.providers,

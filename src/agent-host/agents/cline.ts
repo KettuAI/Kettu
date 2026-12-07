@@ -4,6 +4,7 @@ export const CLINE: AgentDefinition = {
   id: 'cline',
   name: 'Cline',
   registryId: 'cline',
+  reportsAccount: true,
   // The SDK its CLI is built on, which the package brings and Cline marks experimental: checked
   // on 3.0.74 (@cline/sdk 0.2.0) and taken up to the next major version, as for OpenCode's server.
   // `--acp` runs for any other version, one the manifest holds back, or when it does not start.

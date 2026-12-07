@@ -5056,6 +5056,7 @@ export class AgentManager {
       if (
         account === null ||
         account.kind !== status.kind ||
+        slot.signIn !== 'signed-in' ||
         (status.kind === 'external' && account.label !== status.label)
       ) {
         this.setAccount(slot, status)
@@ -5064,7 +5065,11 @@ export class AgentManager {
       }
       return
     }
+    // 显式账号刷新或登录后回调（signInEndReportSignedOut）测得有效订阅时，必须把此前卡在 required 的状态恢复为 signed-in；
+    // 后台定时轮询保持谨慎，避免用本地未失效缓存覆盖刚被服务端拒绝的会话状态。
+    const recoverRequired = slot.signIn === 'required' && slot.signInEndReportSignedOut
     if (
+      recoverRequired ||
       (account === null && slot.signIn !== 'required') ||
       (account !== null && account.kind !== 'account') ||
       (account?.kind === 'account' &&
@@ -6259,6 +6264,9 @@ export class AgentManager {
     if (account) {
       this.setAccount(slot, account)
       if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
+    } else if (!slot.apiKey && slot.account?.kind === 'account') {
+      // 此前为订阅登录态且未配置 API Key，现 `_codebuddy.ai/getUserInfo` 无用户信息，说明已在外部登出。
+      this.signedOut(slot)
     }
   }
 
@@ -6465,16 +6473,23 @@ export class AgentManager {
   }
 
   private applyVendorUsage(slot: Slot, usage: VendorUsage, now: number): void {
+    const wasRequired = slot.signIn === 'required'
     // Keep previously valid balances when a read returns empty limits and empty balances.
     if (usage.balances.length > 0 || usage.limits.length > 0) {
       slot.balances = usage.balances
     }
     const gateway = throughGateway(slot)
     if (usage.tier && !gateway) {
-      slot.account = slot.account
-        ? { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
-        : { kind: 'account', label: usage.tier, email: slot.agyEmail }
+      slot.account =
+        slot.account && slot.account.kind !== 'none'
+          ? { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
+          : { kind: 'account', label: usage.tier, email: slot.agyEmail }
+    } else if (slot.account?.kind === 'none') {
+      slot.account = null
     }
+    // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
+    slot.signIn = 'signed-in'
+    slot.accountRefused = false
     slot.limitsReadAt = now
     slot.limitsError = null
     slot.limits = new Map(
@@ -6484,6 +6499,7 @@ export class AgentManager {
       ]),
     )
     this.emit(slot)
+    if (wasRequired) this.hooks.signedIn(slot.id)
   }
 
   /**
@@ -7330,6 +7346,29 @@ export class AgentManager {
     if (hasError) throw failed
   }
 
+  /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
+  private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
+    if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
+    return ![
+      'codex',
+      'claude-code',
+      'opencode',
+      'deepseek',
+      'glm',
+      'antigravity',
+      'grok',
+    ].includes(slot.def.id)
+  }
+
+  /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
+  private clearUnverifiableRequiredAfterSignIn(slot: Slot): void {
+    if (slot.signIn !== 'required') return
+    slot.signIn = 'unknown'
+    slot.accountRefused = false
+    if (slot.account?.kind === 'none') slot.account = null
+    this.emit(slot)
+  }
+
   private async runRefreshAccount(slot: Slot, force: boolean, afterSignIn: boolean): Promise<void> {
     const agentId = slot.id
     if (slot.def.id === 'opencode') return this.refreshProviders(slot, force)
@@ -7344,6 +7383,10 @@ export class AgentManager {
       return
     }
     const wasRequired = slot.signIn === 'required'
+    const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
+    if (afterSignIn && this.shouldRestartIdleAfterSignIn(slot)) {
+      await this.stopProcess(slot)
+    }
     let authStatusRead = false
     if (slot.runtime?.init.capabilities.authStatus && slot.runtime.connection.readAuthStatus) {
       try {
@@ -7404,9 +7447,38 @@ export class AgentManager {
         }
         return
       }
-      if (force && wasRequired && slot.signIn === 'required') await this.checkSignIn(slot)
-      else if (slot.def.id === 'pi' && slot.modelProviders === null)
-        await this.readModelProviders(slot)
+      if (slot.def.id === 'pi') {
+        if (force && wasRequired && slot.signIn === 'required') await this.checkSignIn(slot)
+        else if (afterSignIn || force || slot.modelProviders === null) {
+          await this.readModelProviders(slot)
+        }
+        return
+      }
+      let signInVerified = authStatusRead
+      if (afterSignIn && hadAuthStatus && !slot.runtime) {
+        await this.detectAll()
+        if (slot.h.detection?.state === 'available' && slot.h.detection.spec) {
+          const restarted = await this.ensureReady(agentId).catch(() => null)
+          if (restarted?.init.capabilities.authStatus) signInVerified = true
+        }
+      }
+      if (force && wasRequired && slot.signIn === 'required') {
+        if ((await this.checkSignIn(slot)) === 'verified') signInVerified = true
+      }
+      if (this.hasLimits(agentId) && (afterSignIn || slot.signIn !== 'required')) {
+        if (afterSignIn) slot.limitsReadAt = 0
+        await this.refreshLimits(agentId, { force: force || afterSignIn }).catch(
+          (error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+            )
+          },
+        )
+      }
+      if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
+        this.clearUnverifiableRequiredAfterSignIn(slot)
+      }
       return
     }
     await this.detectAll()
@@ -7417,7 +7489,8 @@ export class AgentManager {
         return
       }
       const wasNonSubscription = slot.account !== null && slot.account.kind !== 'account'
-      const probeAuth = force || slot.account === null || wasNonSubscription
+      const probeAuth =
+        force || slot.account === null || wasNonSubscription || slot.signIn === 'required'
       const beforeReadAt = slot.signInEndReadAt
       const ends = this.readSignInEnd(slot, { force: probeAuth, reportSignedOut: true })
       // 先等待轻量 CLI 状态解析完成：若是已确认未登录或第三方自定义网关（如仅配置 ANTHROPIC_BASE_URL），
@@ -7432,8 +7505,12 @@ export class AgentManager {
         if ((!force || authProbed) && slot.signIn === 'required') return
         if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
           return
-        if (this.hasLimits(agentId)) await this.refreshLimits(agentId, { force })
-        else await this.ensureReady(agentId)
+        if (afterSignIn || (wasRequired && slot.signIn === 'signed-in')) slot.limitsReadAt = 0
+        if (this.hasLimits(agentId)) {
+          await this.refreshLimits(agentId, { force: force || afterSignIn })
+        } else {
+          await this.ensureReady(agentId)
+        }
       } catch (error) {
         // Still signed out: the notice stays, and opening the page is not an error.
         if (force && error instanceof HostError && error.code === 'auth_required') return
@@ -7442,6 +7519,18 @@ export class AgentManager {
       return
     }
     try {
+      const canStart =
+        !!slot.runtime || (slot.h.detection?.state === 'available' && !!slot.h.detection.spec)
+      if (
+        !slot.runtime &&
+        !authStatusRead &&
+        canStart &&
+        ((afterSignIn && hadAuthStatus) ||
+          (slot.def.id === 'cline' && (force || afterSignIn || slot.account === null)))
+      ) {
+        const started = await this.ensureReady(agentId)
+        if (started.init.capabilities.authStatus) authStatusRead = true
+      }
       if ((!force || authStatusRead) && slot.signIn === 'required') {
         if (slot.limits.size > 0 || slot.limitsError !== null) {
           slot.limits.clear()
@@ -7450,8 +7539,11 @@ export class AgentManager {
         }
         return
       }
-      if (codexWithoutChatGptAuth(slot)) {
-        slot.limitsUnsupported = true
+      if (
+        codexWithoutChatGptAuth(slot) ||
+        (slot.def.id === 'cline' && slot.account?.kind === 'api_key')
+      ) {
+        if (slot.def.id === 'codex') slot.limitsUnsupported = true
         if (slot.limits.size > 0 || slot.limitsError !== null) {
           slot.limits.clear()
           slot.limitsError = null
@@ -7459,13 +7551,26 @@ export class AgentManager {
         }
         return
       }
-      if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
-        return
+      if (!canStart) return
       if (afterSignIn || (wasRequired && slot.signIn === 'signed-in')) slot.limitsReadAt = 0
-      if (this.hasLimits(agentId)) await this.refreshLimits(agentId, { force: force || afterSignIn })
-      else {
+      const beforeLimitsReadAt = slot.limitsReadAt
+      if (this.hasLimits(agentId)) {
+        await this.refreshLimits(agentId, { force: force || afterSignIn })
+        if (
+          afterSignIn &&
+          wasRequired &&
+          slot.signIn === 'required' &&
+          !authStatusRead &&
+          slot.limitsReadAt === beforeLimitsReadAt
+        ) {
+          // CLI 版本低于用量读取门槛等原因未执行实际探测时，避免卡死在需登录状态。
+          this.clearUnverifiableRequiredAfterSignIn(slot)
+        }
+      } else {
+        const wasRunning = !!slot.runtime
         const runtime = await this.ensureReady(agentId)
-        if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
+        // 新启动的进程在 startProcess 内已完成一次 readCodebuddySignIn，仅在复用已有进程时补读。
+        if (wasRunning && slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
           await this.readCodebuddySignIn(slot, runtime.connection).catch((error: unknown) => {
             this.deps.diagnostics.log(
               'warn',
@@ -7499,27 +7604,30 @@ export class AgentManager {
    * Asks a signed-out agent that reports no account whether it still is, in a hidden session: a
    * sign-in made in its terminal or files, such as Pi's providers, tells Kettu nothing otherwise.
    */
-  private async checkSignIn(slot: Slot): Promise<void> {
+  private async checkSignIn(slot: Slot): Promise<'verified' | 'unsupported'> {
     await this.detectAll()
-    if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) return
+    if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) {
+      return 'unsupported'
+    }
     await slot.optionsRun?.catch(() => {})
     await slot.firstOptionsRun?.catch(() => {})
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     try {
       const runtime = await this.ensureReady(slot.id)
-      if (!runtime.connection.unpromptedSessions) return
+      if (!runtime.connection.unpromptedSessions) return 'unsupported'
       await this.readInHiddenSession(slot, runtime, log, undefined)
     } catch (error) {
       // Still signed out: the notice stays, and opening the page is not an error.
-      if (error instanceof AgentRequestError && error.kind === 'auth_required') return
-      if (error instanceof HostError && error.code === 'auth_required') return
+      if (error instanceof AgentRequestError && error.kind === 'auth_required') return 'verified'
+      if (error instanceof HostError && error.code === 'auth_required') return 'verified'
       throw agentError(error)
     }
     if (slot.signIn === 'signed-in') {
       await this.hooks.accountChanged(slot.id)
       this.hooks.signedIn(slot.id)
     }
+    return 'verified'
   }
 
   /**
@@ -7659,7 +7767,7 @@ export class AgentManager {
     const route = await readDshProvider(env)
     // A route that is gone is left to the next session: only dsh's model list tells whether
     // another one still works.
-    if (route && slot.account?.kind !== routeAccount(route).kind) {
+    if (route && (slot.account?.kind !== routeAccount(route).kind || slot.signIn !== 'signed-in')) {
       this.setAccount(slot, routeAccount(route))
     }
     const now = Date.now()
@@ -7900,13 +8008,59 @@ export class AgentManager {
       slot.limitsReadAt = 0
       slot.limitsError = null
       this.resetLimitsBackoff(slot)
+    } else {
+      slot.limitsReadAt = 0
+      this.resetLimitsBackoff(slot)
     }
+    if (slot.account?.kind === 'none') slot.account = null
     slot.signIn = 'signed-in'
     slot.accountRefused = false
     await this.syncAntigravityIdentity(slot)
+    if (runtime.init.capabilities.authStatus && runtime.connection.readAuthStatus) {
+      await runtime.connection.readAuthStatus().catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: auth/status failed: ${(error as Error).message}`,
+        )
+      })
+    }
+    if (slot.def.id === 'grok') {
+      await this.readGrokSignIn(slot, runtime.connection, runtime.init, false).catch(
+        (error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
+          )
+        },
+      )
+    }
+    if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
+      await this.readCodebuddySignIn(slot, runtime.connection).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: its user info read failed: ${(error as Error).message}`,
+        )
+      })
+    }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
     this.hooks.signedIn(agentId)
+    // 浏览器或委托 OAuth 完成后在后台补刷一次套餐限额，避免 Settings 停留空配额或旧缓存。
+    const shouldRefreshLimits =
+      this.hasLimits(agentId) &&
+      (!isAntigravity ||
+        (this.ownHome(slot)
+          ? slot.agyTokenPresent
+          : antigravityLimitsRead(slot.signInMethod ?? methodId) === 'read')) &&
+      !(slot.def.id === 'cline' && slot.account?.kind === 'api_key')
+    if (shouldRefreshLimits) {
+      this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+        )
+      })
+    }
   }
 
   /** Stops the agent's sign-in in progress, whose `authenticate` then rejects. */
@@ -9179,12 +9333,20 @@ export class AgentManager {
       h.rememberedUpdate = update
       this.rememberUpdates()
     }
-    const commands = this.statuses().flatMap((s) => [
-      ...s.authMethods.flatMap((method) => (method.command ? [method.command] : [])),
-      ...(s.providers ?? []).flatMap((provider) =>
-        provider.loginCommand ? [provider.loginCommand] : [],
+    const commands = [
+      ...new Set(
+        this.statuses().flatMap((s) => [
+          ...s.authMethods.flatMap((method) => (method.command ? [method.command] : [])),
+          ...(s.providers ?? []).flatMap((provider) =>
+            provider.loginCommand ? [provider.loginCommand] : [],
+          ),
+          ...(s.isolation?.terminalCommand ? [s.isolation.terminalCommand] : []),
+          ...(s.isolation
+            ? Object.values(s.isolation.loginCommands).filter((cmd) => cmd.length > 0)
+            : []),
+        ]),
       ),
-    ])
+    ]
     const commandsJson = JSON.stringify(commands)
     if (commandsJson !== this.lastAuthCommands) {
       this.lastAuthCommands = commandsJson
