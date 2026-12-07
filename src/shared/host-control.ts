@@ -54,6 +54,7 @@ import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/r
 import type {
   DirectSettings,
   HostSettings,
+  ProxySettings,
   SettingsFile,
   SettingsPatch,
   TerminalSettings,
@@ -642,6 +643,7 @@ export type MainToTerminalHost =
       /** The language of the text the host writes for the user and for devices. */
       locale: Locale
       settings: TerminalSettings
+      proxy?: ProxySettings
       projects: string[]
       authCommands: string[]
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
@@ -650,6 +652,7 @@ export type MainToTerminalHost =
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
   | { type: 'terminal-host:connect'; windowId: number; device?: PortDevice }
   | { type: 'terminal-host:settings'; settings: TerminalSettings }
+  | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
   | { type: 'terminal-host:projects'; paths: string[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }

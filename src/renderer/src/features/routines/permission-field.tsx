@@ -24,6 +24,7 @@ const CAPTIONS = {
   'claude-code': true,
   codex: true,
   antigravity: true,
+  grok: true,
   deepseek: true,
   opencode: true,
   pi: true,

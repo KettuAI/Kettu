@@ -79,6 +79,7 @@ import {
   watchFiles,
 } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
+import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -111,7 +112,7 @@ import {
 import { MultiRootFileTree } from './multi-root-tree'
 import { openInEditor } from './open-in-editor'
 import { isLocalProject } from './operations'
-import { folderOf, rankPaths, type PathMatch } from './paths'
+import { collectKnownFolders, folderOf, isWithin, rankPaths, type PathMatch } from './paths'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
 import { ReplacePrompt } from './upload-prompt'
 import { VirtualRows } from './virtual-rows'
@@ -299,9 +300,45 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const [edit, setEdit] = useState<TreeEdit | null>(null)
   const [collapsed, setCollapsed] = useState(0)
 
+  // 点击对话中的文件夹链接后，打开右侧文件列表并清除可能遮挡该目录的筛选状态。
+  const revealRequest = useFilesStore((s) => s.revealedFolder[panel])
+  const [workspaceRevealSeq, setWorkspaceRevealSeq] = useState(
+    () => columnOf(columnKey).workspaceRevealSeq,
+  )
+  const matchingReveal =
+    revealRequest && roots.some((root) => sameRepoPath(root.path, revealRequest.root))
+      ? revealRequest
+      : null
+  if (matchingReveal && matchingReveal.seq > workspaceRevealSeq) {
+    setWorkspaceRevealSeq(matchingReveal.seq)
+    setRailPref(true)
+    setDrawerOpen(true)
+    setQuery('')
+    setSearching(false)
+    setScope('all')
+  }
+
   useEffect(() => {
-    saveColumn(columnKey, { scope, searchMode, query, searching })
-  }, [columnKey, scope, searchMode, query, searching])
+    saveColumn(columnKey, { scope, searchMode, query, searching, workspaceRevealSeq })
+  }, [columnKey, scope, searchMode, query, searching, workspaceRevealSeq])
+
+  // 若目标目录属于被忽略目录且当前隐藏被忽略项，则自动打开显示忽略文件，确保树中可见。
+  useEffect(() => {
+    if (!matchingReveal) return
+    saveColumn(columnKey, { railOpen: true, workspaceRevealSeq: matchingReveal.seq })
+    const state = useFilesStore.getState()
+    if (!state.hideIgnored) return
+    const files = state.byProject[matchingReveal.root]
+    if (!files) return
+    const insideIgnored = files.ignoredFolders.some((folder) =>
+      isWithin(matchingReveal.path, folder),
+    )
+    const ignoredOnlyFolder =
+      !insideIgnored &&
+      files.knownFolders.has(matchingReveal.path) &&
+      !collectKnownFolders(files.paths, files.folders).has(matchingReveal.path)
+    if (insideIgnored || ignoredOnlyFolder) setHideIgnored(false)
+  }, [columnKey, matchingReveal])
 
   const effectiveScope: RailScope = agentTurnPaths.size > 0 ? scope : 'all'
 

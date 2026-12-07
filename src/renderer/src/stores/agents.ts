@@ -10,6 +10,7 @@ import type {
 } from '@shared/agent-host'
 import {
   harnessOf,
+  isDefaultAgent,
   MULTI_AGENT_HARNESSES,
   sortAgentIds,
   type AgentId,
@@ -410,15 +411,16 @@ async function taskRequest(
 export function agentName(agentId: AgentId, hostId: string | null = null): string {
   return (
     agentsOn(useAgentsStore.getState(), hostId).byId[agentId]?.name ??
-    // This computer's added agents are in the settings, which load before their statuses.
-    (hostId === null ? addedAgentName(agentId) : undefined) ??
+    // 本机智能体的自定义名称保存在 settings 中，状态尚未加载完成前可先行回退。
+    (hostId === null ? configuredAgentName(agentId) : undefined) ??
     AGENT_NAMES[harnessOf(agentId)]
   )
 }
 
-function addedAgentName(agentId: AgentId): string | undefined {
-  return useSettingsStore.getState().settings.addedAgents.find((agent) => agent.id === agentId)
-    ?.name
+function configuredAgentName(agentId: AgentId): string | undefined {
+  const { settings } = useSettingsStore.getState()
+  if (isDefaultAgent(agentId)) return settings.agents[agentId]?.name
+  return settings.addedAgents.find((agent) => agent.id === agentId)?.name
 }
 
 export const AGENT_NAMES: Record<HarnessId, string> = {
@@ -470,6 +472,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   vtcode: 'VT Code',
   'fast-agent': 'fast-agent',
   minion: 'Minion Code',
+  zcode: 'ZCode',
   'fake-agent': 'Fake agent',
 }
 

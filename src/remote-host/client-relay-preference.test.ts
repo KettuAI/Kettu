@@ -2,6 +2,7 @@
 // strict credential isolation, locked background path comparison (with LAN direct still winning),
 // immediate switching on preference change, and shared HostLink preference enforcement.
 
+import { createPrivateKey, sign } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -617,4 +618,540 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
       expect(req.headers?.authorization).toBeUndefined()
     }
   })
+
+  it(
+    'keeps cross-region official bare-IP nodes official, refreshes online metadata on list updates, and honors leaveRelay/stats',
+    { timeout: 30_000 },
+    async () => {
+      const GZ = 'https://203.0.113.8:7443'
+      const t1Key = createPrivateKey({
+        key: Buffer.concat([
+          Buffer.from('302e020100300506032b657004220420', 'hex'),
+          Buffer.from(vectors.regions.key.seed, 'base64url'),
+        ]),
+        format: 'der',
+        type: 'pkcs8',
+      })
+      const makeSigned = (
+        serial: number,
+        regions: {
+          id: string
+          name: string
+          names?: Record<string, string>
+          url: string
+          pin?: string
+          state: 'active' | 'probe'
+        }[],
+      ) => {
+        const payload = Buffer.from(
+          JSON.stringify({
+            v: 1,
+            serial,
+            issuedAt: 1763300000000,
+            place: { country: 'US', asn: 13335 },
+            regions,
+            stun: [],
+          }),
+        ).toString('base64url')
+        const signature = sign(
+          null,
+          Buffer.from(`${vectors.regions.context}${payload}`),
+          t1Key,
+        ).toString('base64url')
+        return { key: 't1', payload, signature }
+      }
+
+      const overseasList = makeSigned(60, [
+        { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+        { id: 'hk-1', name: 'Hong Kong', url: HK, state: 'active' },
+      ])
+      const hostListV1 = makeSigned(60, [
+        { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+        {
+          id: 'gz-1',
+          name: 'Guangzhou',
+          names: { en: 'Guangzhou', 'zh-CN': '广州' },
+          url: GZ,
+          pin: PIN,
+          state: 'active',
+        },
+      ])
+      const localRefreshedV2 = makeSigned(61, [
+        { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+        {
+          id: 'gz-1',
+          name: 'Guangzhou CN',
+          names: { en: 'Guangzhou CN', 'zh-CN': '广州一区' },
+          url: GZ,
+          pin: PIN,
+          state: 'active',
+        },
+      ])
+      const hostListV3 = makeSigned(62, [
+        { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+        {
+          id: 'gz-1',
+          name: 'Guangzhou Core',
+          names: { en: 'Guangzhou Core', 'zh-CN': '广州核心' },
+          url: GZ,
+          pin: PIN,
+          state: 'active',
+        },
+      ])
+
+      const delayTransport = (inner: Transport, ms: number): Transport => ({
+        ...inner,
+        onMessage: (listener) =>
+          inner.onMessage((message) => void setTimeout(() => listener(message), ms)),
+        onClose: (listener) => inner.onClose(() => void setTimeout(listener, ms)),
+      })
+
+      const relays = new FakeRelays()
+      relays.accounts.set('host-token', 'account')
+      relays.accounts.set('client-token', 'account')
+      const hostKey = await generateKeyPair()
+      const deviceKey = await generateKeyPair()
+      const relayKey = await importRelayKey(await newRelaySeed())
+      const relayId = await relayHostId(relayKey.publicKey)
+      const hostDir = tempDir()
+      const devices = await DeviceStore.load(hostDir, log)
+      await devices.add({
+        publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+        name: 'Laptop',
+        kind: 'desktop',
+        platform: 'darwin',
+        model: '',
+      })
+      const hostRelay: HostRelay = { id: relayId, urls: [MAIN] }
+      let hostSignedList = hostListV1
+      let hostRegionsPayload: { id: string; rtt: number | null }[] = [
+        { id: 'main', rtt: 220 },
+        { id: 'gz-1', rtt: 12 },
+      ]
+      const serverRegions: ServerRegions = {
+        offered: () => true,
+        message: () => ({
+          type: 'relay.regions',
+          list: hostSignedList,
+          regions: hostRegionsPayload,
+        }),
+        preferred: () => {},
+        seen: () => {},
+      }
+      const server = new RemoteServer({
+        staticKey: hostKey,
+        devices,
+        activity: await ActivityLog.load(hostDir, log),
+        pairing: new PairingCodes({
+          hostKey: hostKey.publicKey,
+          addresses: () => [],
+          send: () => {},
+        }),
+        discovery: new DiscoveryRequests({ send: () => {} }),
+        host: { name: 'Guangzhou Host', platform: 'win32', version: '0.1.54' },
+        uploads: path.join(hostDir, 'uploads'),
+        openAgentPort: async () => memoryPorts()[0],
+        relay: () => hostRelay,
+        regions: serverRegions,
+        changed: () => {},
+        log,
+      })
+      const officialHost = new RelayHost({
+        main: MAIN,
+        id: relayId,
+        key: relayKey,
+        openSocket: relays.openSocket,
+        fetchInfo: relays.fetchInfo,
+        accepted: (socket) =>
+          void webSocketTransport(socket, true).then((transport) =>
+            server.accept(
+              socket.url.startsWith(GZ.replace('https', 'wss'))
+                ? transport
+                : delayTransport(transport, 100),
+              'relay',
+            ),
+          ),
+        changed: () => {},
+        log,
+      })
+      officialHost.setPlan([
+        { id: 'main', url: MAIN },
+        { id: 'gz-1', url: GZ, name: 'Guangzhou', pin: PIN },
+      ])
+      officialHost.start()
+      officialHost.setToken('host-token')
+      cleanups.push(async () => {
+        officialHost.stop()
+        await server.stop('stopping')
+      })
+      await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+      await expect.poll(() => relays.relay(GZ).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+
+      let clock = 1_000
+      let fetchBody = overseasList
+      const source = new RegionSource({
+        main: MAIN,
+        keys: KEYS,
+        saved: { signed: overseasList, etag: null, serial: 60 },
+        fetchList: async () => ({ status: 200, etag: '"61"', body: fetchBody }),
+        changed: () => {
+          client.regionsChanged(false)
+        },
+        log: () => {},
+        now: () => clock,
+      })
+      await source.load()
+      const times = new RegionTimes({
+        ping: async (region) => {
+          clock += region.url === GZ ? 28 : 180
+        },
+        concurrency: 1,
+        changed: () => {},
+        now: () => clock,
+      })
+      const deviceRegions = new DeviceRegions({
+        source,
+        times,
+        pinned: true,
+        now: () => clock,
+      })
+
+      const dialed: [string, string][] = []
+      const drained: string[] = []
+      const clientRegions: ClientRegions = {
+        hostRegions: async (hostId, value) => {
+          const resolved = await deviceRegions.received(
+            hostId,
+            value as Parameters<DeviceRegions['received']>[1],
+          )
+          await times.measure(resolved, true)
+        },
+        ranked: (hostId) => deviceRegions.ranked(hostId),
+        preferMessage: () => deviceRegions.prefer(),
+        dialed: (url, outcome) => dialed.push([url, outcome]),
+        drained: (url) => {
+          drained.push(url)
+          deviceRegions.drain(url)
+        },
+        allowed: (urls) => urls,
+        isOfficialUrl: (url) => url === MAIN || source.regionByUrl(url) !== null,
+        regionId: (url) => source.regionByUrl(url)?.id ?? (url === MAIN ? 'main' : null),
+        regionName: (url) => source.regionByUrl(url)?.name ?? null,
+        regionNames: (url) => source.regionByUrl(url)?.names ?? null,
+        regionRtt: (url) => times.rtt({ url }),
+        officialNodes: () =>
+          (source.list?.regions ?? []).map((r) => ({
+            id: r.id,
+            url: r.url,
+            name: r.name,
+            ...(r.names ? { names: r.names } : {}),
+            rtt: times.rtt(r),
+          })),
+      }
+
+      const hosts = await HostStore.load(tempDir(), log)
+      const known = (await hosts.add({
+        publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+        name: 'Guangzhou Host',
+        platform: 'win32',
+        version: '0.1.54',
+        addresses: [],
+        deviceName: 'Laptop',
+        relay: hostRelay,
+      }))!
+
+      let token: string | null = 'client-token'
+      let changes = 0
+      const client = new HostClient({
+        key: deviceKey,
+        hosts,
+        client: { kind: 'desktop', version: '0.1.54', platform: 'win32' },
+        name: () => 'Laptop',
+        openMainPort: async () => memoryPorts()[0],
+        changed: () => {
+          changes++
+        },
+        pairing: () => {},
+        log,
+        connect: async () => {
+          throw new Error('No LAN')
+        },
+        relay: {
+          main: MAIN,
+          token: () => token,
+          openSocket: relays.openSocket,
+          fetchJson: relays.fetchJson,
+          regions: clientRegions,
+        },
+        compareAfterMs: 50,
+        timeoutMs: 5_000,
+        networkCheckMs: null,
+      })
+      cleanups.push(() => client.stop())
+
+      // Unlisted bare IP never gets misclassified as own relay unless explicitly declared.
+      expect(client.ownRelayUrl(GZ)).toBe(false)
+      expect(client.ownRelayUrl('https://198.51.100.9:7443')).toBe(false)
+
+      // Host initially joins over MAIN, hears host-forwarded relay.regions with GZ (missing from
+      // local overseas source.list), then moves onto GZ as the faster official regional node.
+      client.start()
+      await expect
+        .poll(() => client.list().find((h) => h.id === known.id)?.connection, { timeout: 15_000 })
+        .toEqual(
+          expect.objectContaining({
+            state: 'online',
+            relay: GZ,
+            region: 'Guangzhou',
+            regionNames: { en: 'Guangzhou', 'zh-CN': '广州' },
+          }),
+        )
+
+      const gzConn = client.list().find((h) => h.id === known.id)!.connection
+      expect(gzConn.state === 'online' && 'relay' in gzConn && gzConn.own).toBeUndefined()
+      expect(client.ownRelayUrl(GZ)).toBe(false)
+      expect(dialed.some(([url, outcome]) => url === GZ && outcome === 'joined')).toBe(true)
+
+      const nodes = client.relayNodes()
+      expect(nodes.own).toEqual([])
+      expect(nodes.official).toContainEqual({
+        id: 'gz-1',
+        url: GZ,
+        name: 'Guangzhou',
+        names: { en: 'Guangzhou', 'zh-CN': '广州' },
+        rtt: 28,
+        inUse: true,
+      })
+
+      // Local signed list later refreshes with updated names for gz-1: online connection metadata
+      // updates in place without disconnecting or moving paths.
+      const changesBeforeRefresh = changes
+      fetchBody = localRefreshedV2
+      source.start()
+      await source.refresh()
+      source.stop()
+
+      expect(changes).toBeGreaterThan(changesBeforeRefresh)
+      expect(client.list().find((h) => h.id === known.id)?.connection).toMatchObject({
+        state: 'online',
+        relay: GZ,
+        region: 'Guangzhou CN',
+        regionNames: { en: 'Guangzhou CN', 'zh-CN': '广州一区' },
+      })
+
+      // Host forwarding an even newer signed list over relay.regions also updates online metadata
+      // in place and triggers changed().
+      const changesBeforeForwarded = changes
+      hostSignedList = hostListV3
+      hostRegionsPayload = [{ id: 'gz-1', rtt: 12 }]
+      server.regionsChanged()
+      await expect
+        .poll(() => client.list().find((h) => h.id === known.id)?.connection, { timeout: 15_000 })
+        .toMatchObject({
+          state: 'online',
+          relay: GZ,
+          region: 'Guangzhou Core',
+          regionNames: { en: 'Guangzhou Core', 'zh-CN': '广州核心' },
+        })
+      expect(changes).toBeGreaterThan(changesBeforeForwarded)
+
+      // Draining the cross-region bare-IP official node triggers regions.drained (not skipped as own).
+      relays.relay(GZ).drain()
+      await expect.poll(() => drained, { timeout: 15_000 }).toContain(GZ)
+      await expect
+        .poll(() => client.list().find((h) => h.id === known.id)?.connection, { timeout: 15_000 })
+        .toMatchObject({ state: 'online', relay: MAIN })
+
+      // Signing out / leaving official relay drops the official session cleanly.
+      token = null
+      client.leaveRelay()
+      await expect
+        .poll(() => client.list().find((h) => h.id === known.id)?.connection.state, {
+          timeout: 15_000,
+        })
+        .not.toBe('online')
+    },
+  )
+
+  it(
+    'disconnects a cross-region bare-IP official session on leaveRelay() instead of treating it as an own relay',
+    { timeout: 30_000 },
+    async () => {
+      const GZ = 'https://203.0.113.8:7443'
+      const t1Key = createPrivateKey({
+        key: Buffer.concat([
+          Buffer.from('302e020100300506032b657004220420', 'hex'),
+          Buffer.from(vectors.regions.key.seed, 'base64url'),
+        ]),
+        format: 'der',
+        type: 'pkcs8',
+      })
+      const payload = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          serial: 70,
+          issuedAt: 1763300000000,
+          place: { country: 'CN', asn: 4134 },
+          regions: [
+            { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+            {
+              id: 'gz-1',
+              name: 'Guangzhou',
+              names: { en: 'Guangzhou', 'zh-CN': '广州' },
+              url: GZ,
+              pin: PIN,
+              state: 'active',
+            },
+          ],
+          stun: [],
+        }),
+      ).toString('base64url')
+      const signed = {
+        key: 't1',
+        payload,
+        signature: sign(null, Buffer.from(`${vectors.regions.context}${payload}`), t1Key).toString(
+          'base64url',
+        ),
+      }
+
+      const relays = new FakeRelays()
+      relays.accounts.set('host-token', 'account')
+      relays.accounts.set('client-token', 'account')
+      relays.relay(MAIN).mode = 'down'
+      const hostKey = await generateKeyPair()
+      const deviceKey = await generateKeyPair()
+      const relayKey = await importRelayKey(await newRelaySeed())
+      const relayId = await relayHostId(relayKey.publicKey)
+      const hostDir = tempDir()
+      const devices = await DeviceStore.load(hostDir, log)
+      await devices.add({
+        publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+        name: 'Laptop',
+        kind: 'desktop',
+        platform: 'darwin',
+        model: '',
+      })
+      const server = new RemoteServer({
+        staticKey: hostKey,
+        devices,
+        activity: await ActivityLog.load(hostDir, log),
+        pairing: new PairingCodes({
+          hostKey: hostKey.publicKey,
+          addresses: () => [],
+          send: () => {},
+        }),
+        discovery: new DiscoveryRequests({ send: () => {} }),
+        host: { name: 'Guangzhou Host', platform: 'win32', version: '0.1.54' },
+        uploads: path.join(hostDir, 'uploads'),
+        openAgentPort: async () => memoryPorts()[0],
+        relay: () => ({ id: relayId, urls: [MAIN] }),
+        changed: () => {},
+        log,
+      })
+      const officialHost = new RelayHost({
+        main: MAIN,
+        id: relayId,
+        key: relayKey,
+        openSocket: relays.openSocket,
+        fetchInfo: relays.fetchInfo,
+        accepted: (socket) =>
+          void webSocketTransport(socket, true).then((transport) =>
+            server.accept(transport, 'relay'),
+          ),
+        changed: () => {},
+        log,
+      })
+      officialHost.setPlan([{ id: 'gz-1', url: GZ, name: 'Guangzhou', pin: PIN }])
+      officialHost.start()
+      officialHost.setToken('host-token')
+      cleanups.push(async () => {
+        officialHost.stop()
+        await server.stop('stopping')
+      })
+      await expect.poll(() => relays.relay(GZ).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+
+      const source = new RegionSource({
+        main: MAIN,
+        keys: KEYS,
+        fetchList: async () => ({ status: 304, etag: null, body: null }),
+        changed: () => {},
+        log: () => {},
+      })
+      const times = new RegionTimes({ ping: async () => {}, changed: () => {} })
+      const deviceRegions = new DeviceRegions({ source, times, pinned: true })
+      const hosts = await HostStore.load(tempDir(), log)
+      const known = (await hosts.add({
+        publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+        name: 'Guangzhou Host',
+        platform: 'win32',
+        version: '0.1.54',
+        addresses: [],
+        deviceName: 'Laptop',
+        relay: { id: relayId, urls: [MAIN] },
+      }))!
+
+      // Seed host-forwarded regions without loading a local source.list at all.
+      await deviceRegions.received(known.id, {
+        type: 'relay.regions',
+        list: signed,
+        regions: [{ id: 'gz-1', rtt: 15 }],
+      })
+
+      let token: string | null = 'client-token'
+      const client = new HostClient({
+        key: deviceKey,
+        hosts,
+        client: { kind: 'desktop', version: '0.1.54', platform: 'win32' },
+        name: () => 'Laptop',
+        openMainPort: async () => memoryPorts()[0],
+        changed: () => {},
+        pairing: () => {},
+        log,
+        connect: async () => {
+          throw new Error('No LAN')
+        },
+        relay: {
+          main: MAIN,
+          token: () => token,
+          openSocket: relays.openSocket,
+          fetchJson: relays.fetchJson,
+          regions: {
+            hostRegions: async () => {},
+            ranked: (hostId) => deviceRegions.ranked(hostId),
+            preferMessage: () => null,
+            dialed: () => {},
+            drained: () => {},
+            allowed: (urls) => urls,
+            isOfficialUrl: (url) => source.regionByUrl(url) !== null,
+            regionName: (url) => source.regionByUrl(url)?.name ?? null,
+            regionNames: (url) => source.regionByUrl(url)?.names ?? null,
+          },
+        },
+        timeoutMs: 5_000,
+        networkCheckMs: null,
+      })
+      cleanups.push(() => client.stop())
+
+      client.start()
+      await expect
+        .poll(() => client.list().find((h) => h.id === known.id)?.connection, { timeout: 15_000 })
+        .toMatchObject({
+          state: 'online',
+          relay: GZ,
+          region: 'Guangzhou',
+          regionNames: { en: 'Guangzhou', 'zh-CN': '广州' },
+        })
+      const conn = client.list().find((h) => h.id === known.id)!.connection
+      expect(conn.state === 'online' && 'relay' in conn && conn.own).toBeUndefined()
+
+      // Leaving Kettu relay must tear down the bare-IP official node session.
+      token = null
+      client.leaveRelay()
+      await expect
+        .poll(() => client.list().find((h) => h.id === known.id)?.connection.state, {
+          timeout: 15_000,
+        })
+        .not.toBe('online')
+    },
+  )
 })

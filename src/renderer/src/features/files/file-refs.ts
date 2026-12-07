@@ -2,8 +2,15 @@ import { createContext, useContext, useEffect } from 'react'
 import type { AgentId } from '@shared/agents'
 import { hostPath } from '@renderer/lib/host-paths'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
-import { agentFolderKey, ensureAgentFolder, useFilesStore } from '@renderer/stores/files'
+import {
+  agentFolderKey,
+  ensureAgentFolder,
+  useFilesStore,
+  type FolderRead,
+  type ProjectFiles,
+} from '@renderer/stores/files'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { folderOf } from './paths'
 
 /** The project of the thread being shown, for telling which references in it name its files. */
 export const ProjectPathContext = createContext<string | null>(null)
@@ -14,11 +21,15 @@ export interface FileRef {
   line: number | null
   /** Inclusive end line when the reference names a range such as `a.ts:10-20` or `a.ts#L10-L20`. */
   endLine?: number | null
+  /** 是否指向文件夹（仅 Markdown 链接可命中）。 */
+  folder?: boolean
 }
 
 /** A reference as a reply wrote it, and whether it named the file by its full path. */
-interface ParsedRef extends FileRef {
+export interface ParsedRef extends FileRef {
   absolute: boolean
+  /** 原始链接路径是否以 `/` 结尾，显式表示目录。 */
+  trailingSlash: boolean
 }
 
 const SCHEME = /^[a-z][a-z\d+.-]*:/i
@@ -96,10 +107,22 @@ export function parseFileRef(text: string, projectPath: string, link = false): P
     value = inside
   }
   value = value.replace(/\\/g, '/').replace(/^(\.\/)+/, '')
-  if (!value || value.endsWith('/') || value.split('/').includes('..')) return null
+  const trailingSlash = value.endsWith('/')
+  if (trailingSlash) {
+    // 行内代码与带行号后缀的引用不按文件夹解析，仅允许 Markdown 链接带尾部斜杠。
+    if (!link || line !== null) return null
+    value = value.replace(/\/+$/, '')
+  }
+  if (!value || value.split('/').includes('..')) return null
   const validLine = line && line > 0 ? line : null
   const validEnd = validLine !== null && endLine && endLine > validLine ? endLine : null
-  return { path: value, line: validLine, ...(validEnd !== null && { endLine: validEnd }), absolute }
+  return {
+    path: value,
+    line: validLine,
+    ...(validEnd !== null && { endLine: validEnd }),
+    absolute,
+    trailingSlash,
+  }
 }
 
 /** A project file the Files pane shows rendered, whose Markdown images load from the project. */
@@ -150,10 +173,60 @@ export function previewImagePath(written: string, file: PreviewFile): string | n
   return resolved.length > 0 ? resolved.join('/') : null
 }
 
+function isReadFolderEntry(
+  folderReads: Readonly<Record<string, FolderRead>> | undefined,
+  path: string,
+  kind: 'file' | 'folder',
+): boolean {
+  if (!folderReads) return false
+  const read = folderReads[folderOf(path)]
+  if (!read || read.status !== 'read') return false
+  return kind === 'file' ? read.files.includes(path) : read.folders.includes(path)
+}
+
 /**
- * The reference when it names one of the shown project's files, else null. `link`: the text is a
- * link's target, which also matches gitignored files/folders or full paths inside the project even
- * when the tracked file list leaves them out (such as build output or `.answers/`).
+ * 根据项目已加载的文件/目录索引，判断解析出的路径引用属于文件、文件夹还是无效引用。
+ * 行内代码（`link = false`）仅匹配已知文件；Markdown 链接（`link = true`）同时识别已知目录及显式尾斜杠目录。
+ */
+export function classifyProjectRef(
+  ref: Pick<ParsedRef, 'path' | 'line' | 'absolute' | 'trailingSlash'>,
+  files: Pick<ProjectFiles, 'known' | 'knownFolders' | 'ignored' | 'ignoredFolders'> | undefined,
+  folderReads: Readonly<Record<string, FolderRead>> | undefined,
+  link: boolean,
+): 'file' | 'folder' | null {
+  // 带行号的引用只能指向具体文件。
+  if (ref.line !== null) {
+    if (files?.known.has(ref.path)) return 'file'
+    if (!link) return null
+    if (files?.ignored.includes(ref.path)) return 'file'
+    if (isReadFolderEntry(folderReads, ref.path, 'file')) return 'file'
+    if (files?.ignoredFolders.some((folder) => ref.path.startsWith(`${folder}/`))) return 'file'
+    return ref.absolute ? 'file' : null
+  }
+  if (!link) {
+    return files?.known.has(ref.path) ? 'file' : null
+  }
+  if (!ref.trailingSlash) {
+    if (files?.known.has(ref.path)) return 'file'
+    if (files?.ignored.includes(ref.path)) return 'file'
+    if (isReadFolderEntry(folderReads, ref.path, 'file')) return 'file'
+  }
+  if (files?.knownFolders.has(ref.path)) return 'folder'
+  if (isReadFolderEntry(folderReads, ref.path, 'folder')) return 'folder'
+  const insideIgnoredFolder =
+    files?.ignoredFolders.some((folder) => ref.path.startsWith(`${folder}/`)) === true
+  if (ref.trailingSlash) {
+    return ref.absolute || insideIgnoredFolder ? 'folder' : null
+  }
+  if (insideIgnoredFolder || ref.absolute) return 'file'
+  return null
+}
+
+/**
+ * The reference when it names one of the shown project's files or folders, else null. `link`: the
+ * text is a link's target, which also matches known project folders, gitignored files/folders or
+ * full paths inside the project even when the tracked file list leaves them out (such as build
+ * output or `.answers/`).
  */
 export function useFileRef(
   text: string | null,
@@ -161,32 +234,29 @@ export function useFileRef(
 ): (FileRef & { projectPath: string }) | null {
   const projectPath = useContext(ProjectPathContext)
   const ref = projectPath && text ? parseFileRef(text, projectPath, link) : null
-  const known = useFilesStore((s) => {
-    if (!ref || !projectPath) return false
-    const files = s.byProject[projectPath]
-    if (!files) return false
-    if (files.known.has(ref.path)) return true
-    if (!link) return false
-    return (
-      files.ignored?.includes(ref.path) === true ||
-      files.ignoredFolders?.some((folder) => ref.path.startsWith(`${folder}/`)) === true
-    )
-  })
-  if (!ref || !projectPath || !(known || (link && ref.absolute))) return null
+  const kind = useFilesStore((s) =>
+    ref && projectPath
+      ? classifyProjectRef(ref, s.byProject[projectPath], s.folderReads[projectPath], link)
+      : null,
+  )
+  if (!ref || !projectPath || kind === null) return null
   return {
     path: ref.path,
-    line: ref.line,
-    ...(ref.endLine != null && { endLine: ref.endLine }),
+    line: kind === 'folder' ? null : ref.line,
+    ...(kind !== 'folder' && ref.endLine != null && { endLine: ref.endLine }),
+    ...(kind === 'folder' && { folder: true }),
     projectPath,
   }
 }
 
-/** A file the session's agent keeps in its own folder, outside the project, as a reply links it. */
+/** A file or folder the session's agent keeps in its own folder, outside the project, as a reply links it. */
 export interface AgentFileRef {
   /** Absolute on the agent's host, with `/` between segments. */
   path: string
   line: number | null
   endLine?: number | null
+  /** 是否指向文件夹。 */
+  folder?: boolean
   projectPath: string
   sessionId: string
   agentId: AgentId
@@ -208,8 +278,9 @@ export function agentFileRef(text: string, folder: string): FileRef | null {
   return (
     ref && {
       path: `${root}/${ref.path}`,
-      line: ref.line,
-      ...(ref.endLine != null && { endLine: ref.endLine }),
+      line: ref.trailingSlash ? null : ref.line,
+      ...(!ref.trailingSlash && ref.endLine != null && { endLine: ref.endLine }),
+      ...(ref.trailingSlash && { folder: true }),
     }
   )
 }

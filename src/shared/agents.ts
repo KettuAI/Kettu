@@ -50,6 +50,7 @@ export type HarnessId =
   | 'vtcode'
   | 'fast-agent'
   | 'minion'
+  | 'zcode'
   | 'fake-agent'
 
 export const HARNESS_IDS: readonly HarnessId[] = [
@@ -101,6 +102,7 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'vtcode',
   'fast-agent',
   'minion',
+  'zcode',
   'fake-agent',
 ]
 
@@ -140,6 +142,7 @@ export const MULTI_AGENT_HARNESSES: readonly HarnessId[] = [
   'deepseek',
   'codebuddy',
   'antigravity',
+  'zcode',
 ]
 
 /**
@@ -204,6 +207,7 @@ export const START_MODE_HARNESSES: readonly HarnessId[] = [
   'codex',
   'deepseek',
   'antigravity',
+  'grok',
 ]
 
 /** Google Antigravity's full access, Kettu's mode for agy's `--dangerously-skip-permissions`. */
@@ -215,6 +219,7 @@ export const FULL_ACCESS_MODES: readonly string[] = [
   'agent-full-access',
   'danger-full-access',
   ANTIGRAVITY_FULL_ACCESS,
+  'yolo',
 ]
 
 export function isFullAccessMode(value: string | undefined): boolean {

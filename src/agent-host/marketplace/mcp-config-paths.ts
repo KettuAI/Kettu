@@ -113,6 +113,11 @@ export function mcpConfigPaths(
       case 'mistral-vibe':
         add(p.join(under('.vibe', 'VIBE_HOME'), 'config.toml'), 'codex')
         break
+      case 'zcode': {
+        const base = folder ?? configured('ZCODE_DATA_BASE_DIR') ?? home
+        add(p.join(base, '.zcode', 'cli', 'config.json'))
+        break
+      }
     }
   }
 

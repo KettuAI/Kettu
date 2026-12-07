@@ -391,6 +391,7 @@ export class Hosts {
         appVersion: options.version,
         locale: this.locale(),
         settings: terminalSettings(options.settings()),
+        proxy: options.settings().proxy,
         projects: this.projects,
         authCommands: this.authCommands,
         socketPath: socketPath ?? undefined,
@@ -1031,6 +1032,9 @@ export class Hosts {
     // After the remote host, so devices hear why their terminals close.
     if (changed.has('terminal') || changed.has('remote')) {
       this.terminal.post({ type: 'terminal-host:settings', settings: terminalSettings(settings) })
+    }
+    if (changed.has('proxy')) {
+      this.terminal.post({ type: 'terminal-host:proxy', proxy: settings.proxy })
     }
   }
 

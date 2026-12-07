@@ -61,4 +61,29 @@ describe('AgentFolders Antigravity sharedConfig lifecycle', () => {
     expect(trashed).toEqual([added!.configDir])
     expect(await readFile(sentinel, 'utf8')).toBe('# Shared global rules\n')
   })
+
+  it('renames a default agent through AgentFolders and persists the custom name', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-agent-folders-'))
+    tempDirs.push(root)
+
+    const userData = path.join(root, 'userData')
+    const agentsRoot = path.join(root, 'agents')
+    await mkdir(userData, { recursive: true })
+    const store = await SettingsStore.load(userData)
+    store.update({ agents: { 'claude-code': { enabled: true } } })
+
+    const folders = new AgentFolders(
+      store,
+      agentsRoot,
+      async () => {},
+      () => {},
+      root,
+    )
+    folders.rename('claude-code', 'Claude 个人')
+    expect(store.get().agents['claude-code']?.name).toBe('Claude 个人')
+
+    await store.flush()
+    const reloaded = await SettingsStore.load(userData)
+    expect(reloaded.get().agents['claude-code']?.name).toBe('Claude 个人')
+  })
 })

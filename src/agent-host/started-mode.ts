@@ -72,12 +72,17 @@ const AGY_KEYS: Record<AgyMode, 'default' | 'acceptEdits' | 'auto' | 'plan' | 'f
   [ANTIGRAVITY_FULL_ACCESS]: 'fullAccess',
 }
 
+// Grok 经 ACP 扩展通知与 session/set_mode 托管的四档权限模式。
+const GROK_MODES = ['default', 'auto', 'plan', 'bypassPermissions'] as const
+type GrokMode = (typeof GROK_MODES)[number]
+
 // The modes each harness's mode menu offers, narrow to wide.
 const OFFERED: Record<RankedHarness, readonly string[]> = {
   'claude-code': availableModes(true),
   codex: CODEX_MODES.map((mode) => mode.id),
   deepseek: DSH_MODES,
   antigravity: AGY_MODES,
+  grok: GROK_MODES,
 }
 
 // A plan mode ends its turn waiting for the user to approve the plan.
@@ -98,6 +103,8 @@ export function fullAccessModeId(harness: RankedHarness): string {
       return 'danger-full-access'
     case 'antigravity':
       return ANTIGRAVITY_FULL_ACCESS
+    case 'grok':
+      return 'bypassPermissions'
   }
 }
 
@@ -107,6 +114,8 @@ const FULL_ACCESS_ALIASES: ReadonlySet<string> = new Set([
   'full access',
   'fullaccess',
   'bypasspermissions',
+  'always-approve',
+  'always_approve',
   'agent-full-access',
   'danger-full-access',
 ])
@@ -227,6 +236,8 @@ export function defaultMode(harness: RankedHarness): string {
       return DSH_DEFAULT
     case 'antigravity':
       return 'default'
+    case 'grok':
+      return 'default'
     case 'claude-code':
       return 'default'
   }
@@ -266,6 +277,14 @@ export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
       return {
         name: tEnglish(`antigravity.mode.${key}.name`),
         description: tEnglish(`antigravity.mode.${key}.description`),
+      }
+    }
+    case 'grok': {
+      if (!(GROK_MODES as readonly string[]).includes(mode)) return { name: mode, description: '' }
+      const key = mode as GrokMode
+      return {
+        name: tEnglish(`grok.mode.${key}.name`),
+        description: tEnglish(`grok.mode.${key}.description`),
       }
     }
   }

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { HARNESS_IDS, type HarnessId } from '@shared/agents'
 import { HARNESS_CAPABILITIES } from '@shared/harness-capabilities'
 import { removesHiddenSessions } from '../acp/hidden-sessions'
-import { ANTIGRAVITY, buildCatalog } from '../catalog'
+import { ANTIGRAVITY, buildCatalog, CODEBUDDY } from '../catalog'
 import { CLAUDE_SDK_DRIVER } from '../claude/driver'
 import { CODEX_DRIVER } from '../codex/driver'
 import { hasContextReport, limitsReport } from '../reports'
@@ -109,6 +109,9 @@ describe('harness capability matrix vs agent-host registries', () => {
     expect(ANTIGRAVITY.readsContext).toBe(true)
     expect(HARNESS_CAPABILITIES.antigravity.contextBreakdown.status).toBe('supported')
 
+    expect(CODEBUDDY.readsContext).toBe(true)
+    expect(HARNESS_CAPABILITIES.codebuddy.contextBreakdown.status).toBe('supported')
+
     expect(CODEX_DRIVER.reads?.context).toBeFalsy()
     expect(CODEX_DRIVER.reads?.contextEstimates).toBe(true)
     expect(HARNESS_CAPABILITIES.codex.contextBreakdown).toEqual({
@@ -121,7 +124,9 @@ describe('harness capability matrix vs agent-host registries', () => {
     expect(HARNESS_CAPABILITIES['fake-agent'].contextBreakdown.status).toBe('supported')
 
     for (const harness of HARNESS_IDS) {
-      if (['claude-code', 'codex', 'antigravity', 'fake-agent'].includes(harness)) continue
+      if (['claude-code', 'codex', 'antigravity', 'codebuddy', 'fake-agent'].includes(harness)) {
+        continue
+      }
       expect(HARNESS_CAPABILITIES[harness].contextBreakdown.status).toBe('unavailable')
     }
   })
@@ -140,11 +145,9 @@ describe('harness capability matrix vs agent-host registries', () => {
       }
     }
 
-    expect(removesHiddenSessions('antigravity')).toBe(false)
+    expect(removesHiddenSessions('antigravity')).toBe(true)
     expect(HARNESS_CAPABILITIES.antigravity.sideChat).toEqual({
-      status: 'unavailable',
-      gapReason: 'upstream',
-      note: 'agyNoSilentDelete',
+      status: 'supported',
     })
   })
 
@@ -180,14 +183,15 @@ describe('harness capability matrix vs agent-host registries', () => {
     expect(HARNESS_CAPABILITIES.codex.additionalDirectories).toEqual({
       status: 'supported',
     })
-    for (const native of ['opencode', 'pi', 'cline', 'deepseek'] as const) {
+    for (const native of ['opencode', 'pi', 'cline', 'deepseek', 'zcode'] as const) {
       expect(HARNESS_CAPABILITIES[native].additionalDirectories).toEqual({
         status: 'unavailable',
         gapReason: 'upstream',
       })
     }
     for (const def of catalog) {
-      if (['claude-code', 'codex', 'opencode', 'pi', 'cline', 'deepseek'].includes(def.id)) continue
+      if (['claude-code', 'codex', 'opencode', 'pi', 'cline', 'deepseek', 'zcode'].includes(def.id))
+        continue
       expect(HARNESS_CAPABILITIES[def.id].additionalDirectories).toEqual({
         status: 'partial',
         note: 'dependsOnAcpAdapter',

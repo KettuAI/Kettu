@@ -4,7 +4,8 @@
 // answer. Only names, commands and addresses are shown on the card; values never are.
 
 import { createHash } from 'node:crypto'
-import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { parse as parseToml } from '@decimalturn/toml-patch'
 import { parse as parseJsonc } from 'jsonc-parser'
@@ -19,6 +20,9 @@ import type { ConfiguredMcp } from './marketplace/mcp-config'
 const TARGET_CHARS = 300
 const MAX_FILE_BYTES = 1024 * 1024
 const MAX_LISTED = 200
+/** 对齐 OpenCode `SkillScan.scan` 的最大目录扫描深度。 */
+const SKILL_SCAN_MAX_DEPTH = 6
+const SKILL_FILE = 'SKILL.md'
 
 /** A server a folder's own files declare, by its content digest, and how to run it. */
 export interface FolderServer extends DeclaredMcpServer {
@@ -263,21 +267,27 @@ async function exists(file: string): Promise<boolean> {
   )
 }
 
-async function readText(file: string): Promise<string | null> {
+async function readText(file: string, followLinks = false): Promise<string | null> {
   try {
-    const stat = await lstat(file)
-    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return stat.isFile() ? '' : null
+    const info = await (followLinks ? stat(file) : lstat(file))
+    if (!info.isFile() || info.size > MAX_FILE_BYTES) return info.isFile() ? '' : null
     return await readFile(file, 'utf8')
   } catch {
     return null
   }
 }
 
-/** The files under `dir`, a level or two down, relative to `base`; none past a bound. */
-async function filesUnder(dir: string, base: string, platform: Platform, depth = 2) {
+/** 扫描 `dir` 下指定深度内的文件（相对 `base`），可跳过指定顶层子目录并受数量上限保护。 */
+async function filesUnder(
+  dir: string,
+  base: string,
+  platform: Platform,
+  depth = 2,
+  skipTopDirs?: ReadonlySet<string>,
+) {
   const p = platform === 'win32' ? path.win32 : path.posix
   const out: string[] = []
-  const walk = async (folder: string, left: number): Promise<void> => {
+  const walk = async (folder: string, left: number, top: boolean): Promise<void> => {
     let entries
     try {
       entries = await readdir(folder, { withFileTypes: true })
@@ -286,22 +296,121 @@ async function filesUnder(dir: string, base: string, platform: Platform, depth =
     }
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (out.length >= MAX_LISTED) return
+      if (top && skipTopDirs?.has(entry.name)) continue
       const full = p.join(folder, entry.name)
       if (entry.isDirectory()) {
-        if (left > 1 && entry.name !== 'node_modules') await walk(full, left - 1)
+        if (left > 1 && entry.name !== 'node_modules') await walk(full, left - 1, false)
       } else out.push(p.relative(base, full))
     }
   }
-  await walk(dir, depth)
+  await walk(dir, depth, true)
   return out
 }
 
-/** A digest of files by name and content, for a settings digest that any change changes. */
-async function filesDigest(base: string, files: readonly string[], platform: Platform) {
+/** 归一化路径后判断两个目录是否指向同一位置（用于排除全局技能目录）。 */
+async function sameFolder(a: string, b: string, platform: Platform): Promise<boolean> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const normalize = async (dir: string): Promise<string> => {
+    const resolved = p.resolve(await realpath(dir).catch(() => dir))
+    return platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  return (await normalize(a)) === (await normalize(b))
+}
+
+/**
+ * 对齐 OpenCode `SkillScan.scan` 扫描技能目录：
+ * - 根层（depth 0）直接收录 `*.md` 单文件技能；
+ * - 任意层级命中 `SKILL.md` 即视为单个技能并停止继续深入（跳过 scripts/references 等辅助文件）；
+ * - 跳过隐藏项与 `node_modules`，跟随软链并以祖先 realpath 集合防环，最深扫描 6 层。
+ */
+async function skillFilesUnder(
+  dir: string,
+  base: string,
+  platform: Platform,
+  limit = MAX_LISTED,
+): Promise<string[]> {
+  if (limit <= 0) return []
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const keyOf = (resolved: string): string =>
+    platform === 'win32' ? resolved.toLowerCase() : resolved
+  const rootReal = await realpath(dir).catch(() => null)
+  if (rootReal === null) return []
+  const rootInfo = await stat(rootReal).catch(() => null)
+  if (!rootInfo?.isDirectory()) return []
+
+  const out: string[] = []
+  const queue: { folder: string; depth: number; ancestors: ReadonlySet<string> }[] = [
+    { folder: dir, depth: 0, ancestors: new Set([keyOf(rootReal)]) },
+  ]
+  for (const item of queue) {
+    if (out.length >= limit) break
+    let entries
+    try {
+      entries = await readdir(item.folder, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    const visible = entries
+      .filter((entry) => !entry.name.startsWith('.') && entry.name !== 'node_modules')
+      .sort((a, b) => a.name.localeCompare(b.name))
+
+    // 解析符号链接目标类型，损坏软链自动跳过。
+    const children: { name: string; full: string; kind: 'file' | 'dir' }[] = []
+    for (const entry of visible) {
+      const full = p.join(item.folder, entry.name)
+      if (entry.isDirectory()) {
+        children.push({ name: entry.name, full, kind: 'dir' })
+      } else if (entry.isFile()) {
+        children.push({ name: entry.name, full, kind: 'file' })
+      } else if (entry.isSymbolicLink()) {
+        const info = await stat(full).catch(() => null)
+        if (info?.isDirectory()) children.push({ name: entry.name, full, kind: 'dir' })
+        else if (info?.isFile()) children.push({ name: entry.name, full, kind: 'file' })
+      }
+    }
+
+    const skillMd = children.find((child) => child.kind === 'file' && child.name === SKILL_FILE)
+    if (skillMd) {
+      out.push(p.relative(base, skillMd.full))
+      continue
+    }
+
+    if (item.depth === 0) {
+      for (const child of children) {
+        if (out.length >= limit) break
+        if (child.kind === 'file' && child.name.endsWith('.md')) {
+          out.push(p.relative(base, child.full))
+        }
+      }
+    }
+
+    if (item.depth < SKILL_SCAN_MAX_DEPTH) {
+      for (const child of children) {
+        if (child.kind !== 'dir') continue
+        const real = await realpath(child.full).catch(() => null)
+        if (real === null) continue
+        const key = keyOf(real)
+        if (item.ancestors.has(key)) continue
+        const nextAncestors = new Set(item.ancestors)
+        nextAncestors.add(key)
+        queue.push({ folder: child.full, depth: item.depth + 1, ancestors: nextAncestors })
+      }
+    }
+  }
+  return out.sort((a, b) => a.localeCompare(b))
+}
+
+/** 按文件名与内容生成摘要，任意改动都会令摘要变化。 */
+async function filesDigest(
+  base: string,
+  files: readonly string[],
+  platform: Platform,
+  followLinks = false,
+) {
   const p = platform === 'win32' ? path.win32 : path.posix
   const parts: [string, string][] = []
   for (const file of files) {
-    const text = await readText(p.join(base, file))
+    const text = await readText(p.join(base, file), followLinks)
     parts.push([file, text === null ? '' : sha(text)])
   }
   return parts
@@ -377,20 +486,21 @@ export async function folderNotice(
 }
 
 /**
- * What `cwd`'s own files make `harness` run or change besides MCP servers, for the harnesses
- * whose project settings Kettu holds behind a switch; null when they declare nothing.
+ * 读取 `cwd` 所在项目为指定 harness 声明的（除 MCP 服务器外的）项目级设置；无声明时返回 null。
+ * 传入 `home` 用于排除用户全局目录（如 `~/.claude/skills`、`~/.agents/skills`）被误判为项目配置。
  */
 export async function folderSettings(
   harness: HarnessId,
   cwd: string,
   platform: Platform,
+  home?: string,
 ): Promise<FolderSettings | null> {
   switch (harness) {
     case 'codex':
       return codexSettings(cwd, platform)
     case 'opencode':
     case 'kilo':
-      return openCodeSettings(harness, cwd, platform)
+      return openCodeSettings(harness, cwd, platform, home)
     case 'qwen':
       return qwenSettings(cwd, platform)
     default:
@@ -520,26 +630,54 @@ async function qwenSettings(cwd: string, platform: Platform): Promise<FolderSett
 }
 
 const OPENCODE_CODE_FOLDERS = new Set(['plugin', 'plugins', 'tool', 'tools'])
+/** OpenCode / Kilo 会在配置目录下扫描单复数两种技能目录。 */
+const OPENCODE_SKILL_FOLDERS = new Set(['skill', 'skills'])
+/** OpenCode / Kilo 同步扫描的跨工具项目级技能兼容目录（在关闭项目配置时会被一并屏蔽）。 */
+const OPENCODE_COMPAT_SKILL_ROOTS = [
+  ['.claude', 'skills'],
+  ['.agents', 'skills'],
+] as const
 
 /**
- * OpenCode's project config: `opencode.json[c]` and `.opencode` from the repository's root down to
- * `cwd`, with plugins, provider addresses, shell, formatter and language server commands, remote
- * instructions and references named, and every file under `.opencode`, whose plugins and tools
- * run as code; Kilo Code's adds `kilo.json[c]` and `.kilo`. Neither loads any of it with its
- * project config turned off.
+ * OpenCode 与 Kilo Code 的项目级配置与技能扫描：
+ * - `opencode.json[c]` 与 `.opencode`（Kilo 额外含 `kilo.json[c]` 与 `.kilo`）；
+ * - `.opencode/skill(s)`（Kilo 含 `.kilo/skill(s)`）以及兼容目录 `.claude/skills`、`.agents/skills`，
+ *   因为 `OPENCODE_DISABLE_PROJECT_CONFIG=1` / `KILO_DISABLE_PROJECT_CONFIG=1` 会将上述项目级技能一并禁用。
  */
 async function openCodeSettings(
   harness: keyof typeof OPENCODE_FAMILY,
   cwd: string,
   platform: Platform,
+  home = homedir(),
 ): Promise<FolderSettings | null> {
   const { configs: names, folders } = OPENCODE_FAMILY[harness]
   const isConfig = (file: string): boolean => (names as readonly string[]).includes(file)
   const p = platform === 'win32' ? path.win32 : path.posix
   const base = p.resolve(cwd)
+  const globalCompatRoots = home
+    ? OPENCODE_COMPAT_SKILL_ROOTS.map((parts) => p.join(home, ...parts))
+    : []
   const items: DeclaredItem[] = []
   const files: string[] = []
   const parts: unknown[] = []
+  const seenSkills = new Set<string>()
+  let remainingSkills = MAX_LISTED
+
+  const collectSkillRoot = async (skillDir: string): Promise<void> => {
+    if (remainingSkills <= 0) return
+    const found = (await skillFilesUnder(skillDir, base, platform, remainingSkills)).filter(
+      (file) => !seenSkills.has(file),
+    )
+    if (found.length === 0) return
+    remainingSkills -= found.length
+    for (const file of found) {
+      seenSkills.add(file)
+      items.push({ kind: 'setting', target: clip(file) })
+      files.push(file)
+    }
+    parts.push(await filesDigest(base, found, platform, true))
+  }
+
   for (const root of await projectRoots(cwd, platform)) {
     const configs = [
       ...names.map((name) => p.join(root, name)),
@@ -562,7 +700,7 @@ async function openCodeSettings(
     }
     for (const name of folders) {
       const folder = p.join(root, name)
-      const under = (await filesUnder(folder, base, platform)).filter(
+      const under = (await filesUnder(folder, base, platform, 2, OPENCODE_SKILL_FOLDERS)).filter(
         (file) => !isConfig(p.basename(file)),
       )
       for (const file of under) {
@@ -574,6 +712,16 @@ async function openCodeSettings(
         files.push(file)
       }
       parts.push(await filesDigest(base, under, platform))
+      for (const skillFolder of OPENCODE_SKILL_FOLDERS) {
+        await collectSkillRoot(p.join(folder, skillFolder))
+      }
+    }
+    for (let i = 0; i < OPENCODE_COMPAT_SKILL_ROOTS.length; i++) {
+      const compatDir = p.join(root, ...OPENCODE_COMPAT_SKILL_ROOTS[i]!)
+      const globalDir = globalCompatRoots[i]
+      // 跳过用户全局目录（如在 $HOME 下打开会话时避免误扫 ~/.claude/skills 与 ~/.agents/skills）。
+      if (globalDir && (await sameFolder(compatDir, globalDir, platform))) continue
+      await collectSkillRoot(compatDir)
     }
   }
   if (items.length === 0) return null

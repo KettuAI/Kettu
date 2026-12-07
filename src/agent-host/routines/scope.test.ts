@@ -62,6 +62,8 @@ describe('askingModeForScope', () => {
     expect(askingModeForScope('codex', 'edit')).toBe('workspace-write')
     expect(askingModeForScope('antigravity', 'read')).toBe('default')
     expect(askingModeForScope('antigravity~work', 'commands')).toBe('default')
+    expect(askingModeForScope('grok', 'read')).toBe('default')
+    expect(askingModeForScope('grok', 'commands')).toBe('default')
     expect(askingModeForScope('deepseek', 'read')).toBe('read-only')
     expect(askingModeForScope('deepseek', 'commands')).toBe('workspace-write')
     expect(askingModeForScope('opencode', 'read')).toBe('plan')

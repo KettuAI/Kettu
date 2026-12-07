@@ -533,4 +533,64 @@ describe('Claude Code custom model gateway detection (#3456)', () => {
     expect(agents.status('claude-code').signIn).toBe('signed-in')
     expect(agents.status('claude-code').account).not.toMatchObject({ kind: 'none' })
   })
+
+  it('recovers from sign-in required with null account after external browser sign-in', async () => {
+    const { agents } = await setupClaudeManager({
+      authStatusStdout: () =>
+        JSON.stringify({
+          loggedIn: true,
+          authMethod: 'claude.ai',
+          apiProvider: 'firstParty',
+          subscriptionType: 'pro',
+          email: 'fresh@example.com',
+          loginExpiresAt: null,
+        }),
+    })
+
+    await agents.list()
+    // 模拟未打开过设置页就直接发消息触发 authRequired（此时 account 仍为 null）。
+    agents.authRequired('claude-code')
+    expect(agents.status('claude-code').signIn).toBe('required')
+    expect(agents.status('claude-code').account).toBeNull()
+
+    await agents.refreshAccount('claude-code', { force: true, afterSignIn: true })
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
+    expect(agents.status('claude-code').account).toEqual({
+      kind: 'account',
+      label: 'Claude Pro',
+      email: 'fresh@example.com',
+    })
+  })
+
+  it('recovers from sign-in required when re-signing in with the same Claude email', async () => {
+    const cliResponse = JSON.stringify({
+      loggedIn: true,
+      authMethod: 'claude.ai',
+      apiProvider: 'firstParty',
+      subscriptionType: 'max',
+      email: 'ada@example.com',
+      loginExpiresAt: null,
+    })
+    const { agents } = await setupClaudeManager({
+      authStatusStdout: () => cliResponse,
+    })
+
+    await agents.list()
+    await agents.refreshAccount('claude-code', { force: true })
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
+    expect(agents.status('claude-code').account?.email).toBe('ada@example.com')
+
+    // 模拟令牌失效被服务端拒绝（保留旧邮箱但 signIn 变为 required）。
+    agents.authRequired('claude-code')
+    expect(agents.status('claude-code').signIn).toBe('required')
+
+    // 终端重新登录同一邮箱后触发 afterSignIn 回调，必须恢复 signed-in 而非卡死。
+    await agents.refreshAccount('claude-code', { force: true, afterSignIn: true })
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
+    expect(agents.status('claude-code').account).toEqual({
+      kind: 'account',
+      label: 'Claude Max',
+      email: 'ada@example.com',
+    })
+  })
 })

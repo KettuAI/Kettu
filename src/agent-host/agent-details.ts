@@ -176,6 +176,27 @@ export function configLocations(
         { id: 'settings', candidates: [p.join(folder, 'credentials.json')], env: null },
       ]
     }
+    case 'zcode': {
+      const moved = chosen ?? variable('ZCODE_DATA_BASE_DIR')
+      const base = moved ?? home
+      const folder = p.join(base, '.zcode')
+      const providerConfig = variable('ZCODE_PERSONAL_PROVIDER_CONFIG_FILE')
+      return [
+        chosen !== null && base === chosen
+          ? { id: 'folder', candidates: [folder], env: null, chosen: true }
+          : { id: 'folder', candidates: [folder], env: moved ? 'ZCODE_DATA_BASE_DIR' : null },
+        {
+          id: 'settings',
+          candidates: [
+            ...(providerConfig ? [providerConfig] : []),
+            p.join(folder, 'v2', 'provider_config.json'),
+            p.join(folder, 'cli', 'config.json'),
+          ],
+          env: providerConfig ? 'ZCODE_PERSONAL_PROVIDER_CONFIG_FILE' : null,
+        },
+        { id: 'instructions', candidates: [p.join(folder, 'AGENTS.md')], env: null },
+      ]
+    }
     case 'nova': {
       // New installs use ~/.nova; older ones keep their ~/.compass folder.
       const folder = p.join(home, '.nova')

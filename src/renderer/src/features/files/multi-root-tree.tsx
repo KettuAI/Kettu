@@ -179,8 +179,10 @@ export function MultiRootFileTree({
     () => [...columnOf(columnKey).selected][0] ?? null,
   )
   const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
+  const [scrollFolderKey, setScrollFolderKey] = useState<string | null>(null)
   if (openPath !== revealed) {
     setRevealed(openPath)
+    setScrollFolderKey(null)
     if (openPath && !/^(?:\/|[a-z]:[\\/])/i.test(openPath)) {
       const parsed = parseRootFileTabId(projectPath, openPath)
       const key = entryKey(parsed.root, parsed.path)
@@ -194,10 +196,38 @@ export function MultiRootFileTree({
       setSelected(key)
     }
   }
+  // 响应多根工作区内的文件夹定位请求：展开所属根目录与祖先目录、选中并滚动到该行。
+  const revealRequest = useFilesStore((s) => s.revealedFolder[panel])
+  const [treeRevealSeq, setTreeRevealSeq] = useState(() => columnOf(columnKey).treeRevealSeq)
+  const revealTargetRoot = revealRequest
+    ? roots.find((r) => sameRepoPath(r.path, revealRequest.root))
+    : undefined
+  if (revealRequest && revealTargetRoot && revealRequest.seq > treeRevealSeq) {
+    const targetKey = entryKey(revealTargetRoot.path, revealRequest.path)
+    setTreeRevealSeq(revealRequest.seq)
+    setExpanded(
+      new Set([
+        ...expanded,
+        rootKey(revealTargetRoot.path),
+        ...foldersAbove(revealRequest.path).map((folder) =>
+          entryKey(revealTargetRoot.path, folder),
+        ),
+        targetKey,
+      ]),
+    )
+    setSelected(targetKey)
+    setScrollFolderKey(targetKey)
+  }
+  useEffect(() => {
+    if (revealTargetRoot && !byProject[revealTargetRoot.path]) {
+      void loadFiles(revealTargetRoot.path)
+    }
+  }, [revealTargetRoot, byProject])
   const [collapseSeen, setCollapseSeen] = useState(collapsed)
   if (collapsed !== collapseSeen) {
     setCollapseSeen(collapsed)
     setExpanded(NO_PATHS)
+    setScrollFolderKey(null)
   }
 
   const [initialScroll] = useState(() => columnOf(columnKey).scroll)
@@ -205,10 +235,11 @@ export function MultiRootFileTree({
     saveColumn(columnKey, {
       expanded,
       revealed,
+      treeRevealSeq,
       selected: selected ? new Set([selected]) : NO_PATHS,
       anchor: selected,
     })
-  }, [columnKey, expanded, revealed, selected])
+  }, [columnKey, expanded, revealed, treeRevealSeq, selected])
 
   // Load files on demand when a root is expanded, and read ignored folders as they open.
   const pendingReads = useMemo(() => {
@@ -293,8 +324,11 @@ export function MultiRootFileTree({
     return entryKey(parsed.root, parsed.path)
   }, [openPath, projectPath])
   const openIndex = openKey ? rows.findIndex((row) => row.key === openKey) : -1
+  const scrollFolderIndex =
+    scrollFolderKey === null ? -1 : rows.findIndex((row) => row.key === scrollFolderKey)
 
   const toggleRoot = (root: WorkspaceRoot, open = !expanded.has(rootKey(root.path))) => {
+    setScrollFolderKey(null)
     const key = rootKey(root.path)
     if (open && !byProject[root.path]) void loadFiles(root.path)
     setExpanded((current) => {
@@ -310,6 +344,7 @@ export function MultiRootFileTree({
     folder: string,
     open = !expanded.has(entryKey(root.path, folder)),
   ) => {
+    setScrollFolderKey(null)
     const key = entryKey(root.path, folder)
     const reads = folderReads[root.path] ?? NO_READS
     if (open && reads[folder]?.status === 'failed') void readIgnored(root.path, folder)
@@ -397,7 +432,7 @@ export function MultiRootFileTree({
       <ContextMenuTrigger className="kp-tree select-none" onContextMenu={onContextMenu}>
         <VirtualRows
           count={rows.length}
-          scrollTo={openIndex < 0 ? null : openIndex}
+          scrollTo={scrollFolderIndex >= 0 ? scrollFolderIndex : openIndex < 0 ? null : openIndex}
           className="kp-tree__rows"
           initialScroll={initialScroll}
           onScrollTop={(scroll) => {

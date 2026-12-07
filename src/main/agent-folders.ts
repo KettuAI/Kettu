@@ -3,7 +3,8 @@
 // on a device. A folder belongs to one agent, and an agent keeps its folder; only main, or the
 // daemon, writes the paths into the settings.
 
-import { cp, mkdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { chmod, cp, mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import { join, relative, isAbsolute } from 'node:path'
 import { detachSharedAgyConfig, ensureSharedAgyConfig } from '@shared/antigravity-config-link'
@@ -139,6 +140,29 @@ export class AgentFolders {
       await mkdir(join(configDir, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 })
       if (sharedConfig) {
         await ensureSharedAgyConfig(configDir, { homeDir: this.homeDir })
+      }
+    }
+    if (harness === 'zcode') {
+      // 为 Kettu 新增的 ZCode 多账号隔离目录预初始化受管 0600 私有密钥文件，避免与桌面端 OS Keychain 冲突。
+      const v2Dir = join(configDir, '.zcode', 'v2')
+      const sourceFile = join(v2Dir, 'credential-source')
+      const credFile = join(v2Dir, 'credentials.json')
+      const secretFile = join(v2Dir, 'credential-secret')
+      await mkdir(v2Dir, { recursive: true, mode: 0o700 })
+      const hasSource = (await stat(sourceFile).catch(() => null))?.isFile() ?? false
+      const rawCreds = await readFile(credFile, 'utf8').catch(() => '')
+      if (!hasSource && !rawCreds.includes('enc:v2:os:')) {
+        try {
+          const handle = await open(secretFile, 'wx', 0o600)
+          try {
+            await handle.writeFile(randomBytes(32).toString('base64url'), 'utf8')
+          } finally {
+            await handle.close()
+          }
+          if (process.platform !== 'win32') await chmod(secretFile, 0o600).catch(() => {})
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
       }
     }
     const agent: AddedAgent = {

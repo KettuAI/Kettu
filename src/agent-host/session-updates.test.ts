@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { threadFromSnapshot, type SessionView, type ThreadEntry } from '@shared/thread'
-import { firstUserMessage, titleWithoutAhead, withoutAhead } from './session-updates'
+import {
+  firstUserMessage,
+  isPreambleSummaryTitle,
+  titleWithoutAhead,
+  withoutAhead,
+} from './session-updates'
 
 const GUIDE = '<kettu-guide>\nYou are working in Kettu.\n</kettu-guide>'
 const MEMORY = '<kettu-memory>\nKettu keeps this memory.\n- [run] How to run\n</kettu-memory>'
@@ -76,6 +81,36 @@ describe('titleWithoutAhead', () => {
     ]) {
       expect(titleWithoutAhead(cut), cut).toBe('')
     }
+  })
+})
+
+describe('isPreambleSummaryTitle (#4276)', () => {
+  it('detects LLM-summarized Kettu injected preamble titles when the user did not mention Kettu', () => {
+    for (const title of [
+      'Kettu Memory Guide',
+      'Kettu Guide',
+      'Kettu Memory',
+      'Kettu Guide & Memory',
+      "Kettu's Memory and Tool Guide",
+      'Kettu Workspace Context',
+      'Kettu Bot Context',
+      'Kettu Role Instructions',
+      'Kettu 记忆指南',
+      'Kettu 指南与记忆',
+    ]) {
+      expect(isPreambleSummaryTitle(title, 'Fix login validation'), title).toBe(true)
+      expect(isPreambleSummaryTitle(title, null), title).toBe(true)
+    }
+  })
+
+  it('keeps genuine titles when the user mentioned Kettu or the title contains real task words', () => {
+    expect(isPreambleSummaryTitle('Kettu Memory Guide', 'Update the Kettu Memory Guide docs')).toBe(
+      false,
+    )
+    expect(isPreambleSummaryTitle('Fix Kettu Memory Guide bug', 'Fix bug')).toBe(false)
+    expect(isPreambleSummaryTitle('Kettu release checklist', 'Prepare release')).toBe(false)
+    expect(isPreambleSummaryTitle('Memory Guide', 'Fix build')).toBe(false)
+    expect(isPreambleSummaryTitle('Kettu', 'Fix build')).toBe(false)
   })
 })
 

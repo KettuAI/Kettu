@@ -37,6 +37,7 @@ import {
   closeThoughts,
   commandDescription,
   firstUserMessage,
+  isPreambleSummaryTitle,
   lastEntry,
   mergeConfig,
   messageEntryId,
@@ -550,10 +551,15 @@ const CONFIG_CATEGORIES: ReadonlySet<string> = new Set([
 ])
 
 function mapConfigOption(option: acp.SessionConfigOption): ConfigOption | null {
-  const category =
+  // ACP 上下文窗口选项（如 CodeBuddy 2.188+ 的 `context_window`）归入 `model_config`，
+  // 使其在模型选择器、新建会话面板与偏好记忆中与模型强联动。
+  const category: ConfigOption['category'] =
     option.category && CONFIG_CATEGORIES.has(option.category)
       ? (option.category as ConfigOption['category'])
-      : 'other'
+      : option.category === 'context_window' ||
+          (option.id === 'context_window' && option.type === 'select')
+        ? 'model_config'
+        : 'other'
   const base = {
     id: option.id,
     name: option.name,
@@ -704,14 +710,26 @@ export function mapReportedAuthStatus(params: unknown): {
   const selected = active ?? accounts[0]
   const record =
     typeof selected === 'object' && selected !== null ? (selected as Record<string, unknown>) : null
+  const pickString = (key: string): string | null => {
+    const raw = record?.[key]
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+  }
+  const email = pickString('email')
+  // 兼容部分 ACP 适配器仅返回 name / login / username / email 而不填 label 的情况。
+  const label =
+    pickString('label') ??
+    pickString('name') ??
+    pickString('login') ??
+    pickString('username') ??
+    email
   return {
     state: value.state,
     account:
-      value.state === 'authenticated' && record && typeof record.label === 'string'
+      value.state === 'authenticated' && label
         ? {
             kind: 'account',
-            label: record.label,
-            email: typeof record.email === 'string' ? record.email : null,
+            label,
+            email,
           }
         : null,
   }
@@ -1013,11 +1031,14 @@ export function mapSessionUpdate(
       // An agent that titles a session from its prompt may quote what Kettu sent ahead of it.
       const title =
         typeof update.title === 'string' ? titleWithoutAhead(update.title) : update.title
-      // A repeat of the first message is no title: the cut first line stays until the agent's own.
+      // A repeat of the first message or an LLM summary of Kettu's injected preamble is no title.
+      const firstMessage = firstUserMessage(ctx.thread)
       if (
         title !== undefined &&
         title !== '' &&
-        (title === null || !repeatsFirstMessage(title, firstUserMessage(ctx.thread)))
+        (title === null ||
+          (!repeatsFirstMessage(title, firstMessage) &&
+            !isPreambleSummaryTitle(title, firstMessage)))
       ) {
         changes.title = title
         out.effects.push({ kind: 'title', title })
@@ -1028,23 +1049,41 @@ export function mapSessionUpdate(
     case 'usage_update': {
       const previous = ctx.thread.session.usage
       const rateLimit = update._meta?.['_claude/rateLimit']
-      const request = isRequest(ctx, update.used, rateLimit !== undefined)
+      // 部分智能体（如 CodeBuddy 2.189+ 积分结算帧）会发送只含 `cost`、省略 `used`/`size` 的
+      // `usage_update`，反之常规上下文帧会省略 `cost`；合并保留已有字段避免互相抹零。
+      const hasUsed =
+        update._meta?.['sh.kettu/omittedUsed'] !== true &&
+        typeof update.used === 'number' &&
+        Number.isFinite(update.used)
+      const hasSize =
+        update._meta?.['sh.kettu/omittedSize'] !== true &&
+        typeof update.size === 'number' &&
+        Number.isFinite(update.size)
+      const nextUsed = hasUsed ? update.used : (previous?.used ?? 0)
+      const nextSize = hasSize ? update.size : (previous?.size ?? 0)
+      const request = hasUsed
+        ? isRequest(ctx, nextUsed, rateLimit !== undefined)
+        : rateLimit !== undefined && !ctx.replaying
       // Preserve pending post-compaction state until a real model call reports non-zero usage.
-      const keepPending = Boolean(previous?.pending && update.used === 0 && !request)
+      const keepPending = Boolean(previous?.pending && nextUsed === 0 && !request)
       const cache = keepPending
         ? undefined
         : request
           ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
           : previous?.cache
+      const cost =
+        update.cost !== undefined
+          ? update.cost
+            ? { amount: update.cost.amount, currency: update.cost.currency }
+            : null
+          : (previous?.cost ?? null)
       out.patches.push({
         op: 'session.update',
         changes: {
           usage: {
-            used: keepPending ? 0 : update.used,
-            size: update.size,
-            cost: update.cost
-              ? { amount: update.cost.amount, currency: update.cost.currency }
-              : null,
+            used: keepPending ? 0 : nextUsed,
+            size: nextSize,
+            cost,
             tokens: previous?.tokens ?? null,
             ...(cache ? { cache } : {}),
             ...(keepPending ? { pending: true } : {}),

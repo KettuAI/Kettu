@@ -17,13 +17,18 @@ describe('hidden session removal', () => {
     expect(hiddenRemoval('gemini', both, '0.40.0')).toBeNull()
   })
 
-  it("closes agy's hidden sessions from 1.5.9 on, and never lets them be prompted", () => {
+  it('uses close-unprompted on agy 1.5.9–1.5.18 and upgrades to close-and-clean from 1.5.19 on', () => {
     expect(hiddenRemoval('antigravity', both, '1.5.9')).toBe('close-unprompted')
-    expect(hiddenRemoval('antigravity', both, '1.6.0')).toBe('close-unprompted')
+    expect(hiddenRemoval('antigravity', both, '1.5.18')).toBe('close-unprompted')
+    expect(hiddenRemoval('antigravity', both, '1.5.19')).toBe('close-and-clean')
+    expect(hiddenRemoval('antigravity', both, '1.5.25')).toBe('close-and-clean')
+    expect(hiddenRemoval('antigravity', both, '1.6.0')).toBe('close-and-clean')
     expect(hiddenRemoval('antigravity', both, '1.4.3')).toBeNull()
     expect(hiddenRemoval('antigravity', both, null)).toBeNull()
     expect(hiddenRemoval('antigravity', { ...both, closeSession: false }, '1.5.9')).toBeNull()
+    expect(hiddenRemoval('antigravity', { ...both, closeSession: false }, '1.5.19')).toBeNull()
     expect(promptsHidden('close-unprompted')).toBe(false)
+    expect(promptsHidden('close-and-clean')).toBe(true)
     expect(promptsHidden('delete')).toBe(true)
     expect(promptsHidden(null)).toBe(false)
   })

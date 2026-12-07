@@ -4,6 +4,8 @@ import { CONFIG_VARIABLES } from '@shared/settings'
 export const CODEBUDDY: AgentDefinition = {
   id: 'codebuddy',
   limitsReason: 'harness-does-not-offer',
+  reportsAccount: true,
+  readsContext: true,
   name: 'Codebuddy Code',
   registryId: 'codebuddy-code',
   launch: {

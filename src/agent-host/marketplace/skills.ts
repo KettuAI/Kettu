@@ -1431,6 +1431,17 @@ export class MarketSkillsService {
           3,
           isManagedTarget,
         )
+      case 'zcode':
+        return readSkillFolders(
+          agentId,
+          [
+            ...(config ? [path.join(config, 'skills')] : []),
+            path.join(home, '.zcode', 'skills'),
+            agents,
+          ],
+          1,
+          isManagedTarget,
+        )
       default:
         return []
     }

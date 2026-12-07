@@ -3,8 +3,11 @@ import { isFullAccessMode } from '@shared/agents'
 import {
   defaultMode,
   FULL_ACCESS_RANK,
+  fullAccessModeId,
   inheritedMode,
+  modeLabel,
   modeRank,
+  normalizeModeAlias,
   resolveStartedScope,
   startableModes,
   startedCeiling,
@@ -80,6 +83,27 @@ describe('the mode of a started session', () => {
     const codex = { harness: 'codex', mode: 'agent' } as const
     expect(started({ harness: 'antigravity', mode: 'accept-edits' }, codex)).toBe('workspace-write')
     expect(started({ harness: 'antigravity', mode: 'plan' }, codex)).toBe('read-only')
+  })
+
+  it('为 Grok 权限模式正确分级、归一化别名并输出英文标签', () => {
+    const ranks = ['default', 'plan', 'auto', 'bypassPermissions'].map((mode) =>
+      modeRank('grok', mode),
+    )
+    expect(ranks).toEqual([1, 1, 3, 4])
+    expect(defaultMode('grok')).toBe('default')
+    expect(fullAccessModeId('grok')).toBe('bypassPermissions')
+    expect(normalizeModeAlias('grok', 'always-approve')).toBe('bypassPermissions')
+    expect(normalizeModeAlias('grok', 'full-access')).toBe('bypassPermissions')
+    expect(startableModes('grok', 3)).toEqual(['default', 'auto'])
+    expect(startableModes('grok', 4)).toEqual(['default', 'auto', 'bypassPermissions'])
+    expect(modeLabel('grok', 'bypassPermissions').name).toBe('Full access')
+    // 跨范围不允许继承 Full access，封顶到 Auto。
+    const grok = { harness: 'grok', mode: 'bypassPermissions' } as const
+    expect(started({ harness: 'grok', mode: 'bypassPermissions' }, grok)).toBe('auto')
+    // 同范围继承允许 Full access。
+    expect(
+      started({ harness: 'grok', mode: 'bypassPermissions' }, grok, undefined, 'same-scope'),
+    ).toBe('bypassPermissions')
   })
 
   it('counts planning and modes it does not know as asking', () => {

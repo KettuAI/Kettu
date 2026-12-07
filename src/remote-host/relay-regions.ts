@@ -15,6 +15,7 @@ import {
   parseRelayInfo,
   relayInfoPath,
   reportsPath,
+  trustedRelay,
   type RelayRegion,
 } from '@shared/remote/relay'
 import {
@@ -276,6 +277,7 @@ export class RemoteRegions {
       savedStats.stats,
     )
     await loaded.source.load()
+    for (const region of loaded.source.list?.regions ?? []) loaded.ids.set(region.url, region.id)
     await loaded.loadPreferences(savedPreferences.devices)
     return loaded
   }
@@ -523,10 +525,16 @@ export class RemoteRegions {
   /** Whether `region` belongs to Kettu's official relays (excluded from stats when self-hosted). */
   private isOfficialRegion(region: RelayRegion): boolean {
     if (region.id === 'own') return false
+    return this.isOfficialUrl(region.url)
+  }
+
+  /** Whether `url` is a verified official Kettu relay origin (domain or verified signed-list node). */
+  isOfficialUrl(url: string): boolean {
     return (
-      region.url === this.options.main ||
-      this.ids.has(region.url) ||
-      (this.source.list?.regions.some((entry) => entry.url === region.url) ?? false)
+      url === this.options.main ||
+      trustedRelay(url, this.options.main) ||
+      this.ids.has(url) ||
+      this.source.regionByUrl(url) !== null
     )
   }
 
@@ -835,22 +843,26 @@ export class RemoteRegions {
     this.regionFailed()
   }
 
-  /** The id the signed list or relay info gives the region at `url`, or null. */
+  /** The id any verified signed list or relay info gives the region at `url`, or null. */
   regionId(url: string): string | null {
-    const id =
-      this.ids.get(url) ?? this.source.list?.regions.find((region) => region.url === url)?.id
+    const id = this.ids.get(url) ?? this.source.regionByUrl(url)?.id
     if (id && isRegionId(id)) return id
     return url === this.options.main ? 'main' : null
   }
 
-  /** The name the signed list gives the region at `url`, or null. */
+  /** The name any verified signed list (own or host-forwarded) gives the region at `url`, or null. */
   regionName(url: string): string | null {
-    return this.source.list?.regions.find((region) => region.url === url)?.name ?? null
+    return this.source.regionByUrl(url)?.name ?? null
   }
 
-  /** 返回签名清单中指定 `url` 区域的多语言名称映射，未配置时返回 null。 */
+  /** Localized name map for the region at `url` from any verified signed list, or null. */
   regionNames(url: string): Record<string, string> | null {
-    return this.source.list?.regions.find((region) => region.url === url)?.names ?? null
+    return this.source.regionByUrl(url)?.names ?? null
+  }
+
+  /** Unified RTT for the official region at `url`, or null when unmeasured. */
+  regionRtt(url: string): number | null {
+    return this.hostRtt({ url })
   }
 
   // Peer to peer.
@@ -908,10 +920,12 @@ export class RemoteRegions {
       const list = await verifyRegionList(entry.list, this.options.main, this.options.keys)
       if (!list) continue
       this.source.serial.take(list.serial)
+      this.source.recordVerified(list)
       const regions = entry.ids
         .map((id) => list.regions.find((region) => region.id === id))
         .filter((region): region is ListedRegion => region?.state === 'active')
       this.preferences.set(deviceId, { ...entry, serial: list.serial, regions })
+      for (const region of regions) this.ids.set(region.url, region.id)
     }
     if (this.prunePreferences()) this.savePreferences()
   }

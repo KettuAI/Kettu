@@ -1,7 +1,7 @@
 // The site a Codebuddy Code agent talks to, kept in its settings file's `env`. Nothing else in the
 // file is read, and every other key stays as the user left it.
 
-import type { CodebuddySettings, CodebuddySiteChange } from '@shared/agent-host'
+import type { AgentAccount, CodebuddySettings, CodebuddySiteChange } from '@shared/agent-host'
 import {
   CODEBUDDY_SHELL_OVERRIDES,
   CODEBUDDY_SITE_VALUES,
@@ -60,4 +60,53 @@ export async function writeCodebuddySite(file: string, input: CodebuddySiteChang
   if (Object.keys(env).length > 0) next.env = env
   else delete next.env
   await writeSettings(file, next)
+}
+
+/**
+ * 解析 CodeBuddy ACP 扩展方法 `_codebuddy.ai/getUserInfo` 返回的当前登录账号信息。
+ * 仅在存在有效用户标识时返回 `AgentAccount`，避免把未登录或纯 API Key 场景误判为异常。
+ */
+export function parseCodebuddyUserInfo(value: unknown): AgentAccount | null {
+  if (!isObject(value)) return null
+  const info = isObject(value.userInfo) ? value.userInfo : null
+  if (!info) return null
+  const pick = (key: string): string => (typeof info[key] === 'string' ? info[key]!.trim() : '')
+  const nickname = pick('userNickname')
+  const userName = pick('userName')
+  const userId = pick('userId')
+  const enterprise = pick('enterpriseName') || pick('enterprise')
+  const authType = pick('authType')
+
+  if (!nickname && !userName && !userId && !enterprise) return null
+
+  const emailCandidate = [userName, nickname].find((item) =>
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item),
+  )
+  const displayName =
+    nickname && nickname !== emailCandidate
+      ? nickname
+      : userName && userName !== emailCandidate
+        ? userName
+        : ''
+
+  let label: string
+  if (enterprise && displayName && enterprise !== displayName) {
+    label = `${displayName} · ${enterprise}`
+  } else if (enterprise) {
+    label = enterprise
+  } else if (displayName) {
+    label = displayName
+  } else if (authType && authType !== 'local') {
+    label = authType
+  } else if (!emailCandidate && userId) {
+    label = userId
+  } else {
+    label = 'CodeBuddy'
+  }
+
+  return {
+    kind: 'account',
+    label,
+    email: emailCandidate ?? null,
+  }
 }

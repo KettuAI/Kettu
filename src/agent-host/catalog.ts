@@ -63,6 +63,7 @@ import { QWEN } from './agents/qwen'
 import { SIGIT } from './agents/sigit'
 import { STAKPAK } from './agents/stakpak'
 import { VTCODE } from './agents/vtcode'
+import { ZCODE } from './agents/zcode'
 import { listArchiveInstalls, programPath, type InstalledArchive } from './archive-install'
 import type { BinaryInstalls } from './binary-install'
 import type { AdapterLookup } from './codex-binary'
@@ -150,6 +151,7 @@ export type AgentProtocol =
   | 'dsh-sdk'
   | 'opencode-server'
   | 'pi-rpc'
+  | 'zcode-cli'
 
 /**
  * An interface of the harness's own that an agent runs on in place of the definition's protocol
@@ -354,6 +356,7 @@ export {
   SIGIT,
   STAKPAK,
   VTCODE,
+  ZCODE,
 }
 
 /** The catalog; the fake agent exists only when main passes its path. */
@@ -407,6 +410,7 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     VTCODE,
     FAST_AGENT,
     MINION,
+    ZCODE,
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
   return catalog

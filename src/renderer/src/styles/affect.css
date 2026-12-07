@@ -5696,6 +5696,19 @@ li[data-row-exit='dust'] > * {
   align-items: center;
   gap: 6px;
 }
+:is(.kettu-settings, .kettu-sd) .ui-ss-head:has(> .k-head-actions):not(:has(> span > p)) {
+  align-items: center;
+}
+@container ui-as-main (max-width: 600px) {
+  /* 窄容器下无描述段落的分组头保持标题与右侧操作同行两端对齐，避免单个刷新图标折到标题下方误像加载中。 */
+  :is(.kettu-settings, .kettu-sd) .ui-ss-head:has(> .k-head-actions):not(:has(> span > p)) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+  }
+}
 :is(.kettu-settings, .kettu-sd) .k-group > .ui-sg-hint + .ui-sg-hint {
   margin-top: 4px;
 }
