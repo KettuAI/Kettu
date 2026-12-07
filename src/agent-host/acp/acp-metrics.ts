@@ -168,8 +168,7 @@ export class AcpMetrics {
     const session = ctx.thread.session
     const sentAt = latestTime(rawSentAt, session.turnStartedAt)
     const output = generatedTokens(tokens)
-    const sample =
-      output > 0 ? timeRequest(output, sentAt, firstOutputAt, endedAt) : null
+    const sample = output > 0 ? timeRequest(output, sentAt, firstOutputAt, endedAt) : null
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     const hasUsefulRequest =
       tokens.input > 0 || (tokens.cacheRead !== null && tokens.cacheRead > 0) || output > 0
@@ -184,7 +183,10 @@ export class AcpMetrics {
         }
       : undefined
     // If a turn-end summary carries neither speed nor cache/input counts, leave session untouched.
-    if (!speed && (!lastRequest || (isTurnSummary && lastRequest.cacheRead === null && output === 0))) {
+    if (
+      !speed &&
+      (!lastRequest || (isTurnSummary && lastRequest.cacheRead === null && output === 0))
+    ) {
       return
     }
     target.apply({

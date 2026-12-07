@@ -77,9 +77,10 @@ function stripRecommendedMarker(raw: string): { label: string; recommended: bool
 }
 
 /** Computes added/removed line counts from a tool's diff content for mobile approval cards. */
-export function permissionDiffCounts(
-  tool: ToolEntry | undefined,
-): { diffAdded?: number; diffRemoved?: number } {
+export function permissionDiffCounts(tool: ToolEntry | undefined): {
+  diffAdded?: number
+  diffRemoved?: number
+} {
   if (!tool) return {}
   let added = 0
   let removed = 0

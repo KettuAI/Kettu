@@ -58,7 +58,12 @@ function parseLedger(raw: unknown): SkillTerminalLedger | string {
     const links: Record<string, string> = {}
     if (isRecord(entry.links)) {
       for (const [name, target] of Object.entries(entry.links)) {
-        if (typeof target === 'string' && name.length > 0 && !name.includes('/') && !name.includes('\\')) {
+        if (
+          typeof target === 'string' &&
+          name.length > 0 &&
+          !name.includes('/') &&
+          !name.includes('\\')
+        ) {
           links[name] = target
         }
       }
@@ -74,7 +79,10 @@ function parseLedger(raw: unknown): SkillTerminalLedger | string {
 }
 
 /** 构造持久化受管软链账本文件句柄。 */
-export function skillTerminalLedgerFile(dataPath: string, log: LogFn): JsonFile<SkillTerminalLedger> {
+export function skillTerminalLedgerFile(
+  dataPath: string,
+  log: LogFn,
+): JsonFile<SkillTerminalLedger> {
   return new JsonFile<SkillTerminalLedger>({
     file: path.join(dataPath, 'state', 'skill-terminal.json'),
     version: 1,
@@ -158,10 +166,7 @@ export class SkillTerminalService {
     this.loading ??= this.deps.ledger.load().then(
       (data) => (this.loaded = data),
       (error: unknown) => {
-        this.deps.log(
-          'warn',
-          `Could not read skill-terminal ledger: ${(error as Error).message}`,
-        )
+        this.deps.log('warn', `Could not read skill-terminal ledger: ${(error as Error).message}`)
         return (this.loaded = { version: 1, agents: {} })
       },
     )

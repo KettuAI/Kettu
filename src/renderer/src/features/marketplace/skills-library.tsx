@@ -14,7 +14,12 @@ import {
   Upload04Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { displayTitle, type AgentOwnSkill, type BuiltinSkill, type MarketSkill } from '@shared/marketplace'
+import {
+  displayTitle,
+  type AgentOwnSkill,
+  type BuiltinSkill,
+  type MarketSkill,
+} from '@shared/marketplace'
 import type { SkillTerminalRow } from '@shared/skill-terminal'
 import type { AgentId } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -35,12 +40,7 @@ import {
   setSkillOn,
   updateManagedSkill,
 } from './actions'
-import {
-  useAgentName,
-  useBusy,
-  useChoosableAgents,
-  useCommunityLine,
-} from './hooks'
+import { useAgentName, useBusy, useChoosableAgents, useCommunityLine } from './hooks'
 import { SkillConflictDialog, type SkillConflictState } from './local-skill-dialog'
 import { builtinSkillItemKey, homeShort, keptItemKey, matchesText } from './model'
 import { usePluginItemOff } from './plugin-hooks'
@@ -434,7 +434,9 @@ export function SkillsLibrary({
             size="sm"
             variant="secondary"
             disabled={updatesLoading || kept.length === 0}
-            icon={updatesLoading ? <TurnDots phase="working" /> : <Icon icon={RefreshIcon} size={13} />}
+            icon={
+              updatesLoading ? <TurnDots phase="working" /> : <Icon icon={RefreshIcon} size={13} />
+            }
             onClick={() => void scope.useMarketplaceStore.getState().checkSkillUpdates()}
           >
             {t('skills.checkUpdates')}
@@ -503,11 +505,7 @@ export function SkillsLibrary({
       <section className="ui-as-int-section k-mcp-section">
         <div className="k-mcp-section-head">
           <h2 className="ui-as-int-section__title">{t('skills.library.syncTitle')}</h2>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setMarketplaceSubtab('mcp')}
-          >
+          <Button size="sm" variant="secondary" onClick={() => setMarketplaceSubtab('mcp')}>
             {t('skills.library.openTerminalSync')}
           </Button>
         </div>

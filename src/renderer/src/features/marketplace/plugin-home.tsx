@@ -375,7 +375,8 @@ function PluginBody({
           (entry.name === row.name || entry.id.endsWith(`:${row.name}`) || entry.id === row.name),
       )
       if (found) {
-        return () => openMarketplace({ item: itemKey({ kind: 'workflow', id: found.id }), tab: 'installed' })
+        return () =>
+          openMarketplace({ item: itemKey({ kind: 'workflow', id: found.id }), tab: 'installed' })
       }
       return () => setMarketplaceTab('installed', 'workflows')
     }

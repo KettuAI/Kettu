@@ -63,12 +63,7 @@ export async function addCommunityWorkflow(
   try {
     let entry = await scope.request('market.addCommunityWorkflow', { id: listing.id })
     // 一步安装并批准：用户在预览页已审阅步骤与依赖后可直接批准生效。
-    if (
-      how.approve &&
-      entry.approval === 'pending' &&
-      entry.problems.length === 0 &&
-      entry.hash
-    ) {
+    if (how.approve && entry.approval === 'pending' && entry.problems.length === 0 && entry.hash) {
       try {
         entry = await scope.request('workflows.approve', {
           workflowId: entry.id,

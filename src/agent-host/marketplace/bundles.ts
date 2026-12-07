@@ -66,7 +66,10 @@ function localBundleServerId(manifestName: string, filePath: string): string {
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40)
-  const suffix = createHash('sha256').update(manifestName || filePath).digest('hex').slice(0, 8)
+  const suffix = createHash('sha256')
+    .update(manifestName || filePath)
+    .digest('hex')
+    .slice(0, 8)
   return `local-mcpb:${base || 'bundle'}-${suffix}`
 }
 
@@ -337,7 +340,8 @@ export class MarketBundlesService {
     const read = readManifest(manifest, this.deps.platform)
     const serverId = localBundleServerId(read.name, resolved)
     const folderId = serverId.replace(':', '-')
-    const version = VERSION.test(read.version) && safeFilePath(read.version) ? read.version : '1.0.0'
+    const version =
+      VERSION.test(read.version) && safeFilePath(read.version) ? read.version : '1.0.0'
     const final = path.join(this.root, folderId, version)
     const setup = await planBundle(read, {
       dir: final,

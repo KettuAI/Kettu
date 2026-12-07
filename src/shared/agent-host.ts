@@ -1822,7 +1822,10 @@ export interface HostContract {
   // 列出当前主机各 Agent 终端 CLI 目录的受管 Skills 软链同步状态。
   'market.skillTerminal': { params: void; result: SkillTerminalRow[] }
   // 开启或关闭指定 Agent 的终端 Skills 目录受管软链同步（关闭即精准移除受管软链）。
-  'market.setSkillTerminal': { params: { agentId: AgentId; on: boolean }; result: SkillTerminalRow[] }
+  'market.setSkillTerminal': {
+    params: { agentId: AgentId; on: boolean }
+    result: SkillTerminalRow[]
+  }
   // 扫描并返回当前主机已安装的自定义 Commands 与 Roles（含来源与文件路径）。
   'market.commandsAndRoles': { params: void; result: CommandsAndRolesResult }
   // Any window's or device's answer to a Marketplace card: Publish (or Unlist) or Not now; the

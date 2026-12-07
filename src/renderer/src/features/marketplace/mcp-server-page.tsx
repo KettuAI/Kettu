@@ -353,7 +353,9 @@ function McpServerSettings({ server, back }: { server: MarketServer; back(): voi
                       value={header.name}
                       onChange={(e) =>
                         setHeaders((list) =>
-                          list.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
+                          list.map((item, i) =>
+                            i === idx ? { ...item, name: e.target.value } : item,
+                          ),
                         )
                       }
                     />
@@ -364,7 +366,9 @@ function McpServerSettings({ server, back }: { server: MarketServer; back(): voi
                       value={header.value}
                       onChange={(e) =>
                         setHeaders((list) =>
-                          list.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+                          list.map((item, i) =>
+                            i === idx ? { ...item, value: e.target.value } : item,
+                          ),
                         )
                       }
                     />

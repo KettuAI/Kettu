@@ -22,7 +22,9 @@ function makeProject(path: string, overrides: Partial<Project> = {}): Project {
   }
 }
 
-function makeStep(overrides: Partial<TaskStepSummary> & { id: string; name: string }): TaskStepSummary {
+function makeStep(
+  overrides: Partial<TaskStepSummary> & { id: string; name: string },
+): TaskStepSummary {
   return {
     state: 'running',
     rounds: 1,
@@ -72,8 +74,21 @@ function makeTask(id: string, overrides: Partial<TaskSummary> = {}): TaskSummary
     status: 'running',
     end: null,
     steps: [
-      makeStep({ id: 'plan', name: 'Plan', state: 'done', agentId: 'claude-code', sessionId: 'step-1', endedAt: 5 }),
-      makeStep({ id: 'build', name: 'Build', state: 'running', agentId: 'codex', sessionId: 'step-2' }),
+      makeStep({
+        id: 'plan',
+        name: 'Plan',
+        state: 'done',
+        agentId: 'claude-code',
+        sessionId: 'step-1',
+        endedAt: 5,
+      }),
+      makeStep({
+        id: 'build',
+        name: 'Build',
+        state: 'running',
+        agentId: 'codex',
+        sessionId: 'step-2',
+      }),
     ],
     at: 2,
     needsYou: false,
@@ -152,7 +167,10 @@ describe('activityItems — Workflow 任务接入与统一状态统计 (#4225)',
     )
     const counts = countActivitySessions(items)
 
-    expect(items.map((item) => `${item.kind}:${item.id}`)).toEqual(['session:s-normal', 'task:t-par'])
+    expect(items.map((item) => `${item.kind}:${item.id}`)).toEqual([
+      'session:s-normal',
+      'task:t-par',
+    ])
     expect(counts.running).toBe(2)
     expect(counts.total).toBe(2)
   })
@@ -163,7 +181,15 @@ describe('activityItems — Workflow 任务接入与统一状态统计 (#4225)',
     const reviewTask = makeTask('t-review', {
       running: false,
       needsYou: true,
-      steps: [makeStep({ id: 'review', name: 'Review', state: 'needs_you', agentId: null, sessionId: null })],
+      steps: [
+        makeStep({
+          id: 'review',
+          name: 'Review',
+          state: 'needs_you',
+          agentId: null,
+          sessionId: null,
+        }),
+      ],
     })
     // 场景 2：智能体步骤会话等待权限授权
     const permStep = makeSummary('step-perm', {
@@ -175,7 +201,15 @@ describe('activityItems — Workflow 任务接入与统一状态统计 (#4225)',
     const permTask = makeTask('t-perm', {
       running: true,
       needsYou: false,
-      steps: [makeStep({ id: 'build', name: 'Build', state: 'running', agentId: 'codex', sessionId: 'step-perm' })],
+      steps: [
+        makeStep({
+          id: 'build',
+          name: 'Build',
+          state: 'running',
+          agentId: 'codex',
+          sessionId: 'step-perm',
+        }),
+      ],
     })
 
     const items = activityItems(
@@ -202,10 +236,20 @@ describe('activityItems — Workflow 任务接入与统一状态统计 (#4225)',
     const task = makeTask('t-int', {
       running: false,
       needsYou: false,
-      steps: [makeStep({ id: 'build', name: 'Build', state: 'waiting', agentId: 'codex', sessionId: 'step-int' })],
+      steps: [
+        makeStep({
+          id: 'build',
+          name: 'Build',
+          state: 'waiting',
+          agentId: 'codex',
+          sessionId: 'step-int',
+        }),
+      ],
     })
 
-    const items = activityItems({ [interruptedStep.id]: interruptedStep }, { 't-int': task }, [project])
+    const items = activityItems({ [interruptedStep.id]: interruptedStep }, { 't-int': task }, [
+      project,
+    ])
     expect(items).toHaveLength(1)
     expect(items[0]?.bucket).toBe('interrupted')
     expect(collectInterruptedSessionIds(items)).toEqual(['step-int'])
@@ -218,7 +262,16 @@ describe('activityItems — Workflow 任务接入与统一状态统计 (#4225)',
       end: 'done',
       running: false,
       unread: true,
-      steps: [makeStep({ id: 'ship', name: 'Ship', state: 'done', agentId: 'codex', sessionId: 'step-ship', endedAt: 15 })],
+      steps: [
+        makeStep({
+          id: 'ship',
+          name: 'Ship',
+          state: 'done',
+          agentId: 'codex',
+          sessionId: 'step-ship',
+          endedAt: 15,
+        }),
+      ],
     })
     const unreadStep = makeSummary('step-ship', {
       origin: 'task',

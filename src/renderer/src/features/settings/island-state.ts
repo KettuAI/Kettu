@@ -3,10 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { IslandState } from '@shared/island'
-import {
-  DYNAMIC_ISLAND_PLUGIN_ID,
-  type NativePluginRecord,
-} from '@shared/native-plugins'
+import { DYNAMIC_ISLAND_PLUGIN_ID, type NativePluginRecord } from '@shared/native-plugins'
 
 /** 订阅灵动岛实时运行态（`off` / `starting` / `running` / `failed`）。 */
 export function useIslandState(): IslandState {

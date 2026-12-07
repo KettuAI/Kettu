@@ -8,10 +8,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  DYNAMIC_ISLAND_PLUGIN_ID,
-  type NativePluginManifestEntry,
-} from '@shared/native-plugins'
+import { DYNAMIC_ISLAND_PLUGIN_ID, type NativePluginManifestEntry } from '@shared/native-plugins'
 import { IslandBridge, type HelperProcess } from '../island/bridge'
 import { ISLAND_PROTOCOL, type MainToIsland } from '../island/protocol'
 import {
@@ -348,8 +345,7 @@ describe('Dynamic Island 首个试点：迁移、卸载删二进制与自动恢�
     })
 
     const bridge = new IslandBridge({
-      enabled: () =>
-        host.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) && settingsIslandEnabled,
+      enabled: () => host.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) && settingsIslandEnabled,
       allowed: () => true,
       windowFocused: () => false,
       colorMode: () => 'dark',

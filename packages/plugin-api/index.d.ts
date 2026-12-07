@@ -987,13 +987,7 @@ export type PluginLocaleTexts = string | Record<string, string>
 
 /** 插件在目录中可选声明的分类标识。 */
 export type PluginCategory =
-  | 'bots'
-  | 'notifications'
-  | 'devtools'
-  | 'productivity'
-  | 'integration'
-  | 'desktop'
-  | (string & {})
+  'bots' | 'notifications' | 'devtools' | 'productivity' | 'integration' | 'desktop' | (string & {})
 
 /** 插件可在清单 `permissions` 中声明的白名单权限。 */
 export type PluginPermission =

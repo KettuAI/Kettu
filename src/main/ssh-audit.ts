@@ -28,7 +28,10 @@ export class SshAuditLog {
       .then(async () => {
         await mkdir(dirname(this.file), { recursive: true })
         await this.rotateIfNeeded()
-        await appendFile(this.file, `${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: 0o600 })
+        await appendFile(this.file, `${JSON.stringify(record)}\n`, {
+          encoding: 'utf8',
+          mode: 0o600,
+        })
       })
       .catch((error: unknown) => {
         this.log.error('Could not append SSH audit record', error)
