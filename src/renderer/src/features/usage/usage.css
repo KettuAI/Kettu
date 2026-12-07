@@ -2047,10 +2047,9 @@ button.k-u-legend__item:hover {
 }
 .kp-log .kr-cols,
 .kp-log .kr-row {
-  grid-template-columns: 14px 56px minmax(110px, 1fr) minmax(
-      150px,
-      1.3fr
-    ) 78px 48px 44px 42px 74px 56px;
+  grid-template-columns:
+    14px 56px minmax(110px, 1fr) minmax(150px, 1.3fr)
+    78px 48px 44px 42px 74px 56px;
   column-gap: 8px;
 }
 .kp-log__lead-dots {
