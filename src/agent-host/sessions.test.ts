@@ -12812,7 +12812,7 @@ describe('stop_session cascade teardown (#3505)', () => {
 
     it('stays pending while its started session runs, until that session reported back', async () => {
       const fx = await setupStopHarness('repo-bot-done-rule', {
-        startedSessions: { working: 3, daily: 10, reports: 10 },
+        startedSessions: { working: 3, reports: 10 },
       })
       const work = await fx.sessions.createBotWorkSession({
         projectPath: fx.repo,

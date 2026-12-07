@@ -115,7 +115,7 @@ function setup() {
     settings: () =>
       ({
         startModes: {},
-        startedSessions: { working: 10, daily: 100, reports: 20 },
+        startedSessions: { working: 10, reports: 20 },
       }) as never,
     onUserPrompt: (sessionId) => userPrompts.push(sessionId),
   })

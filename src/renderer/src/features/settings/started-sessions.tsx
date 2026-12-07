@@ -1,5 +1,4 @@
-// Settings › Agents › Sessions agents start: how many sessions one session's agent may have
-// working at once, start in a day, and be woken by reports. All are the host's.
+// 设置 › 智能体 › 智能体开的会话：配置单个会话的智能体最多同时工作的子会话数，以及每条用户消息后的回报唤醒次数（均为宿主级配置）。
 
 import { useTranslation } from 'react-i18next'
 import type { StartedLimitKey } from '@shared/started-sessions'
@@ -10,7 +9,6 @@ import { LimitField } from './started-rows'
 
 const ROWS: readonly { key: StartedLimitKey; setting: SettingId }[] = [
   { key: 'working', setting: 'agents.started-working' },
-  { key: 'daily', setting: 'agents.started-daily' },
   { key: 'reports', setting: 'agents.started-reports' },
 ]
 

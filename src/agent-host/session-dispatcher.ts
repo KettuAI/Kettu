@@ -395,16 +395,15 @@ export class SessionDispatcher {
     })
   }
 
-  /** Agent dispatches this origin started, counted toward its concurrent and daily limits. */
+  /** 该发起会话派发的远端智能体会话，计入同时工作数上限。 */
   remoteStartedCandidates(
     originSessionId: string,
-  ): { status: SessionStatus; createdAt: number; startedBy: string | null }[] {
-    const out: { status: SessionStatus; createdAt: number; startedBy: string | null }[] = []
+  ): { status: SessionStatus; startedBy: string | null }[] {
+    const out: { status: SessionStatus; startedBy: string | null }[] = []
     for (const item of this.dispatches.values()) {
       if (item.kind !== 'agent' || item.originSessionId !== originSessionId) continue
       out.push({
         status: item.settled ? 'ready' : item.status,
-        createdAt: item.startedAt,
         startedBy: originSessionId,
       })
     }

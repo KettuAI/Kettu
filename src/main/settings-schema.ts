@@ -524,7 +524,6 @@ const SECTION_FIELDS = {
   },
   startedSessions: {
     working: isStartedLimitValue,
-    daily: isStartedLimitValue,
     reports: isStartedLimitValue,
   },
   bots: {

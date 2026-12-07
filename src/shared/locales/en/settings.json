@@ -1667,15 +1667,11 @@
     "started": {
       "group": "Sessions agents start",
       "note": "Higher limits let agents use more of your plan.",
-      "keywords": "agent started sessions sub-sessions limit concurrent daily reports start_session",
+      "keywords": "agent started sessions sub-sessions limit concurrent reports start_session",
       "invalid": "Enter a whole number from {{min}} to {{max}}.",
       "working": {
         "name": "Working at once",
         "description": "How many of the sessions one session’s agent started may work at the same time."
-      },
-      "daily": {
-        "name": "Started per day",
-        "description": "How many sessions one session’s agent may start in a local day."
       },
       "reports": {
         "name": "Reports per message",

@@ -1707,16 +1707,6 @@ const ENTRIES = {
     part: 'host',
     ...startedLimit('working'),
   },
-  'agents.started-daily': {
-    section: 'agents',
-    row: 'started-daily',
-    group: 'agents.started.group',
-    name: 'agents.started.daily.name',
-    description: 'agents.started.daily.description',
-    keywords: 'agents.started.keywords',
-    part: 'host',
-    ...startedLimit('daily'),
-  },
   'agents.started-reports': {
     section: 'agents',
     row: 'started-reports',
