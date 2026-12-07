@@ -123,11 +123,11 @@ export type TerminalCallErrorCode =
 export type TerminalCallAnswer =
   { result: TerminalCallResult } | { error: { code: TerminalCallErrorCode; message: string } }
 
-/** How long main waits for the terminal host's answer: a held call returns after CONTROL_WAIT_MS. */
-export const TERMINAL_CALL_TIMEOUT_MS = CONTROL_WAIT_MS + 15_000
+/** `terminal_wait` 单次等待分片上限，需严格低于最短 MCP 传输超时（30 s）并预留往返余量。 */
+export const TERMINAL_WAIT_MS = 20_000
 
-/** The longest a `wait` call waits, under the shortest harness tool time limit. */
-export const TERMINAL_WAIT_MS = 40_000
+/** 主进程等待终端宿主响应的兜底超时：高于单次控制/等待分片时长，并保留冷启动余量。 */
+export const TERMINAL_CALL_TIMEOUT_MS = Math.max(CONTROL_WAIT_MS, TERMINAL_WAIT_MS) + 15_000
 /** How long output must stop before a `wait` call counts the terminal as quiet. */
 export const TERMINAL_QUIET_MS = 3_000
 
