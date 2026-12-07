@@ -78,12 +78,22 @@ export function formatRepoLocation(
   return { kind: 'external', text: compactDisplayPath(repoPath) }
 }
 
-/** Every Git repository entry reported on `project.repositories` (empty on older hosts). */
+/** 返回 `project.repositories` 中上报的全部 Git 仓库条目（旧版主机为空）。 */
 export function projectGitRepositories(
   project: Pick<Project, 'path' | 'repositories'> | null | undefined,
 ): ProjectRepository[] {
   if (!project?.repositories) return []
   return project.repositories.filter((repo) => repo.git)
+}
+
+/**
+ * 判断项目是否包含至少一个 Git 仓库（根目录、自动发现子仓库或关联目录任一为 Git 即为真），
+ * 与 iOS / Android 端 `Project.isRepository` 判定保持一致。
+ */
+export function isProjectRepository(
+  project: Pick<Project, 'repositories'> | null | undefined,
+): boolean {
+  return project?.repositories?.some((repo) => repo.git) ?? false
 }
 
 /**

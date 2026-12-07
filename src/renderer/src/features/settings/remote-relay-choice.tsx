@@ -6,7 +6,7 @@ import { useState, type ReactNode } from 'react'
 import { AlertCircleIcon, BookOpen01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { parseRelayLink, type OwnRelayCheck, type OwnRelayProblem } from '@shared/remote/own-relay'
-import type { OwnRelayReport } from '@shared/remote/status'
+import type { OwnRelayReport, RemoteStatus } from '@shared/remote/status'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -39,6 +39,10 @@ type FormMode = 'new' | 'change' | 'replace'
 
 /** The problems the access key causes; the others are the address's. */
 const KEY_PROBLEMS: ReadonlySet<OwnRelayProblem> = new Set(['key', 'key_refused'])
+
+// 避免 status 为 null 时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
+const EMPTY_DEVICES: RemoteStatus['devices'] = []
+const EMPTY_ONLINE_IDS: RemoteStatus['online'] = []
 
 /** The own relay report from the host, regardless of whether the official relay is active. */
 function useOwnReport(): OwnRelayReport | null {
@@ -76,8 +80,8 @@ export function RelayCard() {
   const [editing, setEditing] = useState<FormMode | null>(null)
   const [confirm, setConfirm] = useState<RelayDisableWarning | null>(null)
   const [apply, error] = useApply()
-  const devices = useRemoteStore((s) => s.status?.devices ?? [])
-  const onlineIds = useRemoteStore((s) => s.status?.online ?? [])
+  const devices = useRemoteStore((s) => s.status?.devices ?? EMPTY_DEVICES)
+  const onlineIds = useRemoteStore((s) => s.status?.online ?? EMPTY_ONLINE_IDS)
   const offlineCount = devices.filter((device) => !onlineIds.includes(device.id)).length
   // Official regions show once the host signed in to them or reported available regions.
   const regions = useRemoteStore(

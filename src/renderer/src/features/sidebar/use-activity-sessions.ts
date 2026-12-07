@@ -11,6 +11,7 @@ import {
   type ActivityCounts,
   type ActivityItem,
 } from './activity-sessions'
+import { showsHostAcrossHosts } from './host-pill-model'
 
 /** Stable newline-joined key of session IDs currently visible in front. */
 function activeSessionIdsKey(state: ReturnType<typeof useViewStore.getState>): string {
@@ -91,7 +92,7 @@ export function useActivitySessions(): {
   return {
     items,
     counts,
-    showHost: options.hosts !== null,
+    showHost: showsHostAcrossHosts(options.hosts),
     activeIds: options.activeIds,
     activeTaskIds: options.activeTaskIds,
   }

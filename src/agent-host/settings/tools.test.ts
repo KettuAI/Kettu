@@ -139,6 +139,22 @@ describe('find_settings', () => {
     expect(file().appearance.closeSidePanelWithLastTab).toBe(true)
   })
 
+  it('finds and toggles appearance.always-on-top in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'always on top' })
+    expect(text(en)).toContain('appearance.always-on-top')
+    expect(text(en)).toContain('value: Off')
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '窗口置顶' })
+    expect(text(zh)).toContain('appearance.always-on-top')
+    expect(text(zh)).toContain('窗口置顶')
+
+    const toggled = await change(tools, [{ id: 'appearance.always-on-top', value: true }])
+    expect(toggled.isError).toBeUndefined()
+    expect(file().appearance.alwaysOnTop).toBe(true)
+  })
+
   it('finds and toggles terminal.ctrl-copy-paste on Windows and Linux and hides it on macOS', async () => {
     for (const platform of ['win32', 'linux'] as const) {
       setLocale('en')
@@ -520,6 +536,22 @@ describe('change_settings', () => {
     ])
     await vi.waitFor(() => expect(asked).toHaveLength(1))
     expect(asked[0]!.items.map((item) => item.warning !== undefined)).toEqual([false, true])
+  })
+
+  it('allows tightening nullable bots.maxConcurrent in Full access but asks when clearing it back to unlimited', async () => {
+    const { tools, asked, file } = harness({ fullAccess: true })
+    // 默认值为 null（无限制），Full access 收紧为有限值无需弹卡。
+    expect(file().bots.maxConcurrent).toBeNull()
+    const tightened = await change(tools, [{ id: 'agents.bots-max-concurrent', value: 4 }])
+    expect(tightened.isError).toBeUndefined()
+    expect(asked).toEqual([])
+    expect(file().bots.maxConcurrent).toBe(4)
+
+    // 从有限值解除回无限制（null）属于放宽上限，即使 Full access 也必须弹卡确认。
+    void change(tools, [{ id: 'agents.bots-max-concurrent', value: null }])
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    expect(asked[0]!.items[0]!.to).toEqual({ value: null, text: 'Unlimited' })
+    expect(asked[0]!.items[0]!.warning).toBeDefined()
   })
 
   it('never changes secrets, paths or actions', async () => {

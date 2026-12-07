@@ -1,18 +1,23 @@
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
+import { isBotWorkSession } from '@shared/bots'
 import {
   activeBrowserControl,
   MAX_BROWSER_ANNOTATIONS,
   type BrowserConsoleError,
   type BrowserElementAnnotatedEvent,
   type BrowserState,
+  type ExternalActiveSession,
+  type ExternalBrowserNotice,
   type ExternalBrowserSessionState,
 } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeRaw } from '@renderer/lib/storage'
+import { agentName } from '@renderer/stores/agents'
 import { activeBrowserIdsOf, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -21,7 +26,13 @@ import {
   replaceSurfaceKey,
   surfaceKey,
 } from '@renderer/stores/surface-tabs'
-import { panelSession, toggleSidePane, useViewStore, type SidePane } from '@renderer/stores/view'
+import {
+  panelSession,
+  shownPanel,
+  toggleSidePane,
+  useViewStore,
+  type SidePane,
+} from '@renderer/stores/view'
 
 interface BrowserStore {
   /** What main last said about each session's page. */
@@ -314,6 +325,16 @@ export function initBrowser(): void {
     }
     useBrowserStore.getState().receiveExternal(state)
   })
+  window.kettu.browser.onExternalNotice((notice: ExternalBrowserNotice) => {
+    const title = notice.tabTitle || i18n.t('browser:tabs.blank')
+    if (notice.kind === 'shared') {
+      toast(i18n.t('browser:external.noticeShared', { title }), undefined, { tone: 'success' })
+    } else if (notice.kind === 'pending-shared') {
+      toast(i18n.t('browser:external.noticePendingShared', { title }), undefined, { tone: 'info' })
+    } else if (notice.kind === 'rejected' && notice.reason === 'bot-isolated') {
+      toast(i18n.t('browser:external.noticeBotIsolated'), undefined, { tone: 'warning' })
+    }
+  })
   window.kettu.browser.onAnnotated(handleBrowserAnnotatedEvent)
   window.kettu.browser.onConsoleErrors((event) => {
     useBrowserStore.getState().setConsoleErrors(event.sessionId, event.tabId, event.errors)
@@ -400,4 +421,47 @@ export function initBrowser(): void {
   // Until this computer's sessions are read the store is empty, which would close every page.
   useSessionsStore.subscribe(syncSessions)
   if (useSessionsStore.getState().loaded) syncSessions(useSessionsStore.getState())
+
+  // 向主进程同步当前聚焦会话摘要，使浏览器扩展点击「共享此标签给 Kettu」时总能精准绑定当前对话。
+  let lastActiveKey = '__init__'
+  const resolveFocusedSession = (): ExternalActiveSession | null => {
+    const view = useViewStore.getState()
+    let sessionId: string | null = null
+    if (view.main.kind === 'session') {
+      sessionId = view.main.sessionId
+    } else if (view.main.kind === 'artifact' && view.main.back.kind === 'session') {
+      sessionId = view.main.back.sessionId
+    } else if (view.main.kind === 'bot') {
+      const panel = shownPanel(view)
+      sessionId = panel ? panelSession(panel) : null
+    }
+    if (!sessionId) return null
+    const sessions = useSessionsStore.getState()
+    const summary = sessions.byId[sessionId]
+    if (sessions.loaded && (!summary || sessionArchived(sessions.byId, sessionId))) {
+      return null
+    }
+    const hostId = summary?.projectPath ? hostOfPath(summary.projectPath) : null
+    const resolvedAgent = summary?.agentId ? agentName(summary.agentId, hostId) : null
+    const title = summary?.title?.trim() || null
+    return {
+      sessionId,
+      title,
+      agentName: resolvedAgent,
+      readOnly: isBotWorkSession(summary),
+    }
+  }
+  const syncActiveSession = (force = false): void => {
+    const next = resolveFocusedSession()
+    const key = next
+      ? `${next.sessionId}\0${next.title ?? ''}\0${next.agentName ?? ''}\0${next.readOnly ? '1' : '0'}`
+      : ''
+    if (!force && key === lastActiveKey) return
+    lastActiveKey = key
+    window.kettu.browser.setActiveSession(next)
+  }
+  useViewStore.subscribe(() => syncActiveSession())
+  useSessionsStore.subscribe(() => syncActiveSession())
+  window.addEventListener('focus', () => syncActiveSession(true))
+  syncActiveSession(true)
 }

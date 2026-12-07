@@ -1,7 +1,8 @@
+import { botChats } from '@shared/bots'
 import { create } from 'zustand'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from './bots'
-import { botPanel, closeBotManage, openSingleTab } from './view'
+import { botPanel, closeBotManage, openSingleTab, useViewStore } from './view'
 
 // 管理 Bot 原生侧栏的任务聚焦、工作记录全量台账与 720px 宽屏文档化记忆编辑状态。
 
@@ -161,10 +162,22 @@ export function setBotPanelView(botId: string, view: BotPanelView): void {
   save()
 }
 
+/** 解析指定 Bot 当前展示话题绑定的原生侧栏 panel key（兼容非主话题与空白首话态）。 */
+export function activeBotPanel(botId: string): string {
+  const pagePanel = useViewStore.getState().botPagePanel
+  if (pagePanel?.botId === botId) return pagePanel.panel
+  const botsState = useBotsStore.getState()
+  const bot = botsState.byId[botId]
+  if (!bot) return botPanel(botId)
+  const openChats = botChats(bot).filter((chat) => !chat.archived)
+  const shownChatId = botsState.chatShown?.[botId] ?? null
+  const activeChat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
+  return activeChat?.sessionId ?? bot.mainSessionId ?? botPanel(botId)
+}
+
 /** 打开指定 Bot 的某个任务详情：同步在原生融合侧栏中拉起「任务」标签并关闭遮挡主区的子视图。 */
 export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: string): void {
-  const bot = useBotsStore.getState().byId[botId]
-  const panel = bot?.mainSessionId ?? botPanel(botId)
+  const panel = activeBotPanel(botId)
   closeBotManage()
   useBotPanelStore.setState((s) => {
     const closed = { ...s.closed }

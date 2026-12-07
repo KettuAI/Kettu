@@ -27,7 +27,22 @@ import { addCost, mergeSummaries } from '@renderer/features/usage/merge'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type LimitWay } from '@renderer/lib/plan-readings'
+import {
+  isUsagePageFresh,
+  shouldAutoSyncHost,
+  USAGE_SYNC_FRESH_MS,
+  USAGE_VISIT_FRESH_MS,
+  type UsagePageFreshnessInput,
+} from '@renderer/lib/usage-freshness'
 import { agentsOn, listedAgents, useAgentsStore } from './agents'
+
+export {
+  isUsagePageFresh,
+  shouldAutoSyncHost,
+  USAGE_SYNC_FRESH_MS,
+  USAGE_VISIT_FRESH_MS,
+  type UsagePageFreshnessInput,
+}
 import { otherHosts, shownHosts, useHostsStore } from './hosts'
 import { useViewStore } from './view'
 
@@ -73,6 +88,30 @@ export interface UsagePage {
 /** Days the hours of the day cover when the range is one day, whose trend is by hour already. */
 export const CLOCK_DAYS = 30
 
+/** 分解卡片的分组维度。 */
+export type UsageBreakdownGrouping = 'model' | 'project' | 'agent' | 'type'
+
+/** 趋势图图例中被用户手动隐藏的 Agent 集合（按绘制序列标识对齐）。 */
+export interface UsageTrendLegendState {
+  drawn: string
+  hidden: readonly AgentId[]
+}
+
+/** 用量页运行期 UI 状态（分解卡片分组/展开、趋势图图例与滚动位置，非持久化）。 */
+export interface UsageUiState {
+  breakdownGrouping: UsageBreakdownGrouping
+  breakdownExpanded: boolean
+  trendLegend: UsageTrendLegendState
+  scrollTop: number
+}
+
+export const DEFAULT_USAGE_UI: UsageUiState = {
+  breakdownGrouping: 'model',
+  breakdownExpanded: false,
+  trendLegend: { drawn: '', hidden: [] },
+  scrollTop: 0,
+}
+
 interface UsageStore {
   /** Each session's last context breakdown. */
   context: Record<string, ContextReport>
@@ -82,6 +121,8 @@ interface UsageStore {
   /** Today's estimated cost in dollars; null until read, or while no model had a price. */
   todayCost: number | null
   filters: UsageFilters
+  /** 用量页非持久化 UI 状态，切去其他会话再切回时保留。 */
+  ui: UsageUiState
   /** How many times the filters have changed; the page carries `figures` once its figures arrive. */
   generations: Generations
   page: UsagePage | null
@@ -104,11 +145,17 @@ export const useUsageStore = create<UsageStore>()(() => ({
   today: null,
   todayCost: null,
   filters: DEFAULT_FILTERS,
+  ui: DEFAULT_USAGE_UI,
   generations: { agent: 0, figures: 0 },
   page: null,
   loading: false,
   error: null,
 }))
+
+/** 更新用量页运行期 UI 状态（分解卡片维度、展开态、趋势图例与滚动位置）。 */
+export function setUsageUi(patch: Partial<UsageUiState>): void {
+  useUsageStore.setState((s) => ({ ui: { ...s.ui, ...patch } }))
+}
 
 function setReport(sessionId: string, report: ContextReport): void {
   useUsageStore.setState((s) => ({ context: { ...s.context, [sessionId]: report } }))
@@ -224,6 +271,12 @@ let request = 0
 let parts: PageParts | null = null
 let reading: Promise<void> | null = null
 let readAgain = false
+/** 每次收到用量变更或主机集合变化时递增，用于使短时访问缓存立即失效。 */
+let dirtyEpoch = 0
+/** 最近一次成功落盘 `page` 对应的毫秒时间戳，0 表示已过期或尚未读取。 */
+let pageReadAt = 0
+/** 各主机最近一次触发 `usage.sync` 的毫秒时间戳（键为 hostId，本机为 ''）。 */
+const lastSyncedAt = new Map<string, number>()
 /** Hosts whose usage changed while the whole page was read, read again once it is. */
 const changedMeanwhile = new Set<string | null>()
 
@@ -231,10 +284,35 @@ const changedMeanwhile = new Set<string | null>()
 export function usagePageShown(shown: boolean): void {
   pageOpen = shown
   if (!shown) return
-  readPage()
-  // The page asks for a scan when it opens, so it shows what the logs hold now.
-  for (const hostId of usageHosts().filter(reachable)) {
-    void hostAt(hostId, 'usage.sync', undefined).catch(() => {})
+  const now = Date.now()
+  const hosts = usageHosts()
+  const key = usageKey(hosts)
+  const targets = hosts.filter(reachable)
+  const { page, error, filters, generations } = useUsageStore.getState()
+  const fresh =
+    targets.length > 0 &&
+    isUsagePageFresh({
+      page,
+      error,
+      filters,
+      figuresGeneration: generations.figures,
+      key,
+      today: dayOf(now),
+      firstDay: firstDayOfWeek(currentLocale()),
+      readAt: pageReadAt,
+      now,
+      dirty: pageReadAt === 0,
+    })
+  // 数据仍在新鲜期内或已有整页读取在途时，直接复用缓存，避免切页瞬间重复打出多路 SQL 查询。
+  if (!fresh && !reading) readPage()
+  // 进入用量页时按节流窗口触发后台日志扫描，短时间内反复切页不重复扫盘。
+  for (const hostId of targets) {
+    const hostKey = hostId ?? ''
+    if (!shouldAutoSyncHost(lastSyncedAt.get(hostKey), now)) continue
+    lastSyncedAt.set(hostKey, now)
+    void hostAt(hostId, 'usage.sync', undefined).catch(() => {
+      if (lastSyncedAt.get(hostKey) === now) lastSyncedAt.delete(hostKey)
+    })
   }
 }
 
@@ -279,10 +357,12 @@ async function readEach<T>(
  */
 export async function loadUsagePage(): Promise<void> {
   const id = ++request
+  const startedDirty = dirtyEpoch
   const hosts = usageHosts()
   const key = usageKey(hosts)
   const targets = hosts.filter(reachable)
   if (targets.length === 0) {
+    pageReadAt = 0
     useUsageStore.setState({ page: keptPages.get(key) ?? null, loading: false, error: null })
     return
   }
@@ -376,6 +456,7 @@ export async function loadUsagePage(): Promise<void> {
         sameTime: before ?? new Map(),
       }
       keptPages.set(key, next)
+      pageReadAt = startedDirty === dirtyEpoch ? Date.now() : 0
       useUsageStore.setState({ page: next, loading: false, error: null })
       return
     }
@@ -417,6 +498,7 @@ function summaryParams(
  * starts.
  */
 async function readHostPart(hostId: string | null): Promise<void> {
+  const startedDirty = dirtyEpoch
   const base = parts
   const { page } = useUsageStore.getState()
   if (!pageOpen || !reachable(hostId)) return
@@ -491,6 +573,7 @@ async function readHostPart(hostId: string | null): Promise<void> {
   }
   base.page = next
   keptPages.set(next.key, next)
+  if (startedDirty === dirtyEpoch) pageReadAt = Date.now()
   useUsageStore.setState({ page: next, error: null })
 }
 
@@ -582,6 +665,9 @@ function showToday(
  * read again, one read at a time, and added to the others as last read.
  */
 export function usageChanged(hostId: string | null = null): void {
+  // 无论当前是否停留在用量页，只要有新用量事件到达即标脏，保证下次切回立刻刷新。
+  dirtyEpoch += 1
+  pageReadAt = 0
   if (!usageHosts().includes(hostId)) return
   oneAtATime(todayReads, hostId, async () => {
     const today = dayOf(Date.now())
@@ -637,6 +723,8 @@ export function followUsageHosts(): void {
     followedKey = key
     followedReach = reach
     if (first) return
+    dirtyEpoch += 1
+    pageReadAt = 0
     if (moved) {
       // An answer still coming is for the hosts shown before.
       request++
@@ -660,13 +748,20 @@ export function receiveUsageStatus(status: UsageStatus): void {
 
 /** Reads a host's logs again, null being this computer. */
 export function syncUsage(hostId: string | null = null): Promise<void> {
+  lastSyncedAt.set(hostId ?? '', Date.now())
   return hostAt(hostId, 'usage.sync', undefined)
 }
 
 export function reimportUsage(agentId: AgentId): Promise<void> {
+  dirtyEpoch += 1
+  pageReadAt = 0
+  lastSyncedAt.clear()
   return host('usage.reimport', { agentId })
 }
 
 export function clearUsageRecord(): Promise<void> {
+  dirtyEpoch += 1
+  pageReadAt = 0
+  lastSyncedAt.clear()
   return host('usage.clearRecord', undefined)
 }

@@ -18,6 +18,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useGitStore } from '@renderer/stores/git'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { toggleTerminal } from '@renderer/stores/view'
 import { Fold } from './row-parts'
@@ -205,7 +206,13 @@ export function ProjectCard({
             ) : summary.scratch ? (
               <PaneIcon icon={NO_PROJECT_ICON} size={13} />
             ) : (
-              <ProjectMark icon={project?.icon} open />
+              <ProjectMark
+                icon={project?.icon}
+                open
+                repo={isProjectRepository(project)}
+                size={15}
+                folderSize={16}
+              />
             )}
           </span>
           <span

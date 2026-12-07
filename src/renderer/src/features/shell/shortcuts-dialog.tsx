@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { Kbd } from '@renderer/components/ui/kbd'
+import { isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showShortcuts, useViewStore } from '@renderer/stores/view'
 import { keyCaps, shortcutList, type Shortcut, type ShortcutGroupName } from './shortcuts'
@@ -18,7 +19,7 @@ export function ShortcutsDialog() {
   const [query, setQuery] = useState('')
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    return shortcutList(sendKey, runningSend).filter(
+    return shortcutList(sendKey, runningSend, !isWeb).filter(
       (row) =>
         needle === '' ||
         t(`shortcuts.${row.action}`).toLowerCase().includes(needle) ||

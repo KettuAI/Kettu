@@ -24,6 +24,7 @@ import {
   DrawerDragHole,
   PeekDragHole,
   TitleBand,
+  TitleBandActions,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH } from '@renderer/features/shell/narrow'
 import { useSidebarHeadFit } from '@renderer/features/shell/use-sidebar-head-fit'
@@ -273,6 +274,7 @@ function Workbench() {
         {MAIN_FRAME}
       </AppShell>
       <CornerDragHole />
+      <TitleBandActions />
       {!isWeb && drawer && <DrawerDragHole />}
       {peek && <PeekDragHole />}
     </div>

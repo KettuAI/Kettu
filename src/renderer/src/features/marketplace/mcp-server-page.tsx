@@ -7,6 +7,7 @@ import { TextField } from '@renderer/components/affect/text-field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useHostScope } from '@renderer/stores/host-scope'
+import type { McpServerTab } from '@renderer/stores/marketplace'
 import { changeServer, disconnectServer, setServerOn } from './actions'
 import { KeysDialog, UninstallDialog } from './dialogs'
 import {
@@ -65,19 +66,28 @@ export function McpServerPageBody({
   back(): void
 }) {
   const { t } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
   const check = useMcpState(server)
   const transport = useTransportName(server.spec)
   const agentName = useAgentName()
   const insight = useMcpInsight(server)
   const held = useMcpToolChanges(server.id)?.guard === 'hold'
   const toolCount = insight?.tools?.length ?? (check?.state === 'connected' ? check.tools : null)
-  const tabs = [
+  const tabs: readonly McpServerTab[] = [
     'overview',
     'tools',
     'calls',
     ...(server.spec.type === 'stdio' ? (['logs'] as const) : []),
     'settings',
-  ] as const
+  ]
+  const savedTab = useMarketplaceStore((s) => s.mcpServerTab[server.id])
+  const activeTab: McpServerTab = savedTab && tabs.includes(savedTab) ? savedTab : 'overview'
+  const onTabChange = (next: unknown) => {
+    if (typeof next !== 'string' || !tabs.includes(next as McpServerTab)) return
+    useMarketplaceStore.setState((s) => ({
+      mcpServerTab: { ...s.mcpServerTab, [server.id]: next as McpServerTab },
+    }))
+  }
   return (
     <>
       {check?.state === 'error' && (
@@ -89,7 +99,7 @@ export function McpServerPageBody({
           <McpCheckButton server={server} again />
         </div>
       )}
-      <Tabs defaultValue="overview">
+      <Tabs value={activeTab} onValueChange={onTabChange}>
         <TabsList variant="line" aria-label={t('mcp.serverTabs')}>
           {tabs.map((tab) => (
             <TabsTrigger key={tab} value={tab}>

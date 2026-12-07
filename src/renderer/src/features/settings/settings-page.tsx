@@ -25,6 +25,7 @@ import { css as prefsCss } from '@renderer/components/affect/settings-preference
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useCloudOff } from '@renderer/lib/cloud'
+import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import {
   hostScope,
@@ -97,27 +98,18 @@ export default function SettingsPage() {
   )
 }
 
-/** The sheets the settings screens are drawn with; React hoists each once. */
+const SETTINGS_MODAL_STYLES: readonly PersistentStyleSheet[] = [
+  { id: 'ui-app-shell', css: shellCss },
+  { id: 'ui-settings-general', css: generalCss },
+  { id: 'ui-settings-security', css: securityCss },
+  { id: 'ui-settings-models', css: modelsCss },
+  { id: 'ui-settings-preferences', css: prefsCss },
+]
+
+/** The sheets the settings screens are drawn with; mounted once persistently in document.head. */
 function SettingsStyles() {
-  return (
-    <>
-      <style href="ui-app-shell" precedence="default">
-        {shellCss}
-      </style>
-      <style href="ui-settings-general" precedence="default">
-        {generalCss}
-      </style>
-      <style href="ui-settings-security" precedence="default">
-        {securityCss}
-      </style>
-      <style href="ui-settings-models" precedence="default">
-        {modelsCss}
-      </style>
-      <style href="ui-settings-preferences" precedence="default">
-        {prefsCss}
-      </style>
-    </>
-  )
+  usePersistentStyles(SETTINGS_MODAL_STYLES)
+  return null
 }
 
 /**

@@ -225,7 +225,8 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     void refreshTargets(homeHostId)
   }, [homeHostId, refreshTargets])
 
-  const panel = bot?.mainSessionId ?? botPanel(botId)
+  // 绑定当前展示话题对应的原生侧栏 panel key，确保非主话题内上下文「每次请求」等入口准确作用于当前侧栏（#4245）。
+  const panel = chatSessionId ?? bot?.mainSessionId ?? botPanel(botId)
   useEffect(() => {
     useViewStore.setState({ botPagePanel: { botId, panel } })
   }, [botId, panel])
@@ -243,8 +244,8 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     openSingleTab(panel, 'botTasks')
   }, [focusHere, panel])
 
-  // 首条消息发出前，侧栏工作路径先回退到 Bot 自己的工作区文件夹。
-  const placeSummary = mainSummary ?? chatSummary
+  // 首条消息发出前，侧栏工作路径优先取当前话题会话，再回退到主会话或 Bot 工作区文件夹。
+  const placeSummary = chatSummary ?? mainSummary
   const needsFolder = !!bot && !placeSummary
   useEffect(() => {
     if (!needsFolder) return
@@ -1903,7 +1904,7 @@ export function BotEmptyComposer({
             <span className="kettu-tray__group">
               <HostChip hostId={hostId} />
               <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                <ProjectMark open />
+                <ProjectMark open folderSize={17} />
                 <span className="kettu-tray-link__text">{t('workbench.space')}</span>
               </span>
             </span>

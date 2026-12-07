@@ -499,6 +499,9 @@ export class SettingsTools {
       const option = optionsOf(entry, ctx, row.item).find((o) => sameValue(o.value, value))
       if (option) return this.label(option.label, ctx, words)
     }
+    if (value === null && entry.kind === 'number' && entry.nullable) {
+      return words('agentSettings.unlimited')
+    }
     if (value === null || value === '') return words('agentSettings.notSet')
     if (typeof value === 'boolean') return words(value ? 'agentSettings.on' : 'agentSettings.off')
     return String(value)
@@ -608,7 +611,9 @@ export class SettingsTools {
       takes && takes.length > 0
         ? `takes ${takes.map((o) => `${JSON.stringify(o.value)} (${o.label})`).join(', ')}`
         : entry.kind === 'number' && access.may !== 'no'
-          ? `takes a whole number from ${entry.min} to ${entry.max}`
+          ? entry.nullable
+            ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
+            : `takes a whole number from ${entry.min} to ${entry.max}`
           : entry.kind === 'text' && access.may !== 'no'
             ? `takes a text of at most ${entry.chars} characters, "" to clear it`
             : null,

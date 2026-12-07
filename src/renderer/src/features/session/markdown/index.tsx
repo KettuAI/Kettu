@@ -11,6 +11,8 @@ export interface MarkdownProps {
   className?: string
   components?: import('streamdown').Components
   remarkPlugins?: import('streamdown').StreamdownProps['remarkPlugins']
+  /** 是否将单个换行符渲染为硬换行；默认 true（适配会话与终端输出），文档预览传 false。 */
+  hardBreaks?: boolean
 }
 
 /** Streamdown, loaded the first time a session shows prose; until then the plain text. */
@@ -22,7 +24,15 @@ export function Markdown(props: MarkdownProps) {
   return (
     <Suspense
       fallback={
-        <div className={cn('markdown whitespace-pre-wrap', props.className)}>{props.markdown}</div>
+        <div
+          className={cn(
+            'markdown',
+            props.hardBreaks !== false && 'whitespace-pre-wrap',
+            props.className,
+          )}
+        >
+          {props.markdown}
+        </div>
       }
     >
       <MarkdownImpl {...props} />

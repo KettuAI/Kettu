@@ -15,6 +15,7 @@ import { thoughtTitle, toolLabel } from './helpers'
 import { MemoryStep } from './memory-entry'
 import { entryPictures } from './row-pictures'
 import { RowThumbs } from './row-thumbs'
+import { ThoughtTranslationHeaderAction } from './thought-translation'
 import { ThoughtBody, ToolBody, ToolSummary } from './tool-call-parts'
 import { toolHasBody, type StepFacts } from './tool-call-model'
 import {
@@ -183,8 +184,10 @@ function ThoughtStepCard({
   const record = useThoughtTranslationsStore((s) =>
     thoughtTranslationOf(s.records, sessionId, entry.id, entry.markdown, language),
   )
+  const hasText = entry.markdown.trim() !== ''
+  const canTranslate = hasText && !entry.streaming
   const showingTranslation =
-    !entry.streaming &&
+    canTranslate &&
     record.status === 'translated' &&
     record.view === 'translation' &&
     record.translation !== null
@@ -196,14 +199,19 @@ function ThoughtStepCard({
       openOnError={false}
       name={t('summary.thought')}
       summary={thoughtTitle(summarySource) ?? undefined}
-    >
-      {entry.markdown.trim() ? (
-        opened ? (
-          <ThoughtBody sessionId={sessionId} entryId={entry.id} />
+      // 传入 null 而非 undefined 保持头部三段结构稳定，展开后在耗时左侧显示翻译控件
+      headerActions={
+        open && canTranslate ? (
+          <ThoughtTranslationHeaderAction
+            sessionId={sessionId}
+            entryId={entry.id}
+            markdown={entry.markdown}
+            streaming={entry.streaming}
+          />
         ) : null
-      ) : (
-        false
-      )}
+      }
+    >
+      {hasText ? opened ? <ThoughtBody sessionId={sessionId} entryId={entry.id} /> : null : false}
     </ToolCallCard>
   )
 }

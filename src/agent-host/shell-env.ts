@@ -22,6 +22,7 @@ import {
 import { t, translate, type HostMessage } from './i18n'
 import { runTool } from './process-tree'
 import { quotePosix } from './quote'
+import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
 
 export const SHELL_ENV_TIMEOUT_MS = 10_000
 /** The first wait before a read that fell back is tried again; each one after it doubles it. */
@@ -185,8 +186,12 @@ export interface ResolveOptions {
    * system's PATH are read from the registry, where an installer leaves its changes.
    */
   again?: boolean
+  /** Windows 首次全新安装启动时读取一次注册表 PATH，避免从旧进程安装器拉起时继承过时 PATH。 */
+  readRegistryOnStart?: boolean
   /** The registry's environment values; read through PowerShell when not given. */
   readRegistry?(env: Env, timeoutMs: number): Promise<RegistryEnvironment>
+  /** Windows 工具链目录探测所用的文件系统实现，默认读取本机磁盘，供测试注入。 */
+  toolchainFs?: WindowsToolchainFs
 }
 
 /** A value of the user's or the system's environment as the registry keeps it, unexpanded. */
@@ -249,12 +254,11 @@ export function expandWindows(value: string, vars: ReadonlyMap<string, string>):
   return value.replace(/%([^%]+)%/g, (whole, name: string) => vars.get(name.toUpperCase()) ?? whole)
 }
 
-/**
- * The environment with PATH as a new process would get it now: the system's PATH, then the
- * user's, each expanded as Windows expands it, then the entries of `env`'s own PATH they lack,
- * such as those the program that started Kettu added. Unchanged when the registry names no PATH.
- */
-export function withRegistryPath(env: Env, registry: RegistryEnvironment): Env {
+/** 按 Windows 顺序展开注册表中的系统与用户环境变量，拆分出 PATH 片段与其他变量。 */
+function collectRegistryVars(
+  env: Env,
+  registry: RegistryEnvironment,
+): { vars: Map<string, string>; paths: string[] } {
   const vars = new Map<string, string>()
   for (const [name, value] of Object.entries(env)) {
     if (value !== undefined) vars.set(name.toUpperCase(), value)
@@ -271,6 +275,16 @@ export function withRegistryPath(env: Env, registry: RegistryEnvironment): Env {
       }
     }
   }
+  return { vars, paths }
+}
+
+/**
+ * The environment with PATH as a new process would get it now: the system's PATH, then the
+ * user's, each expanded as Windows expands it, then the entries of `env`'s own PATH they lack,
+ * such as those the program that started Kettu added. Unchanged when the registry names no PATH.
+ */
+export function withRegistryPath(env: Env, registry: RegistryEnvironment): Env {
+  const { paths } = collectRegistryVars(env, registry)
   if (paths.length === 0) return env
   const fresh = pathEntries({ PATH: paths.join(';') }, 'win32')
   const key = (entry: string): string => entry.toLowerCase().replace(/[\\/]+$/, '')
@@ -365,15 +379,26 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
       durationMs: Date.now() - started,
       warning,
     })
-    // At start the inherited environment is current; an install changes only the registry's.
-    if (!options.again) return result(inherited, { key: 'environment.inherited' })
+    // 日常冷启动直接沿用继承环境；刷新或全新安装首次启动时读取注册表最新 PATH，再低优先级补齐工具链目录。
+    if (!options.again && !options.readRegistryOnStart) {
+      const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      return result(env, { key: 'environment.inherited' })
+    }
     try {
       const read = options.readRegistry ?? readRegistryEnvironment
       const registry = await read(inherited, options.timeoutMs ?? SHELL_ENV_TIMEOUT_MS)
-      return result(withRegistryPath(inherited, registry), { key: 'environment.inherited' })
+      const { vars } = collectRegistryVars(inherited, registry)
+      const lookupEnv: Env = Object.fromEntries(vars)
+      const env = await withWindowsToolchainPaths(
+        withRegistryPath(inherited, registry),
+        options.toolchainFs,
+        lookupEnv,
+      )
+      return result(env, { key: 'environment.inherited' })
     } catch (error) {
       const params = { error: (error as Error).message }
-      return result(inherited, { key: 'environment.registryFailed', params })
+      const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      return result(env, { key: 'environment.registryFailed', params })
     }
   }
   const shell = defaultShell(platform, baseEnv)
@@ -450,6 +475,8 @@ export interface EnvironmentServiceDeps {
   platform: Platform
   nodeRuntime: NodeRuntime
   baseEnv: Env
+  /** Windows 首次全新安装启动时读取注册表最新 PATH，确保不遗漏刚写入系统/用户环境的 CLI。 */
+  readRegistryOnStart?: boolean
   resolve?: (options: ResolveOptions) => Promise<ShellEnvironment>
   probe?: (env: Env, platform: Platform) => Promise<NodeProbe>
 }
@@ -492,6 +519,7 @@ export class EnvironmentService {
       nodeRuntime: this.deps.nodeRuntime,
       baseEnv: this.deps.baseEnv,
       ...(again ? { again } : {}),
+      ...(!again && this.deps.readRegistryOnStart ? { readRegistryOnStart: true } : {}),
     })
     this.node = await (this.deps.probe ?? probeNode)(this.resolved.env, this.deps.platform)
     this.resolvedAt = Date.now()

@@ -484,7 +484,7 @@ function commandOf(entry: SearchEntry): Command {
         detail: entry.snippet,
       }
     case 'project':
-      return { ...base, logo: <ProjectMark icon={entry.icon} /> }
+      return { ...base, logo: <ProjectMark icon={entry.icon} repo={entry.repo} folderSize={18} /> }
     case 'artifact':
       return { ...base, icon: <Icon icon={KIND_ICON[entry.artifactKind]} size={16} /> }
     case 'routine':

@@ -40,6 +40,7 @@
     "window": "Window",
     "minimize": "Minimize",
     "zoom": "Zoom",
+    "alwaysOnTop": "Always on Top",
     "bringAllToFront": "Bring All to Front",
     "help": "Help",
     "reportProblem": "Report a Problem…"

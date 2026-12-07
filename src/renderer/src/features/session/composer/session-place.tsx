@@ -26,6 +26,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { openBotManage } from '@renderer/stores/view'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
@@ -82,7 +83,12 @@ export function SessionPlace({
           ) : scratch ? (
             <Glyph icon={NO_PROJECT_ICON} size={14} />
           ) : (
-            <ProjectMark icon={project?.icon} open />
+            <ProjectMark
+              icon={project?.icon}
+              open
+              repo={isProjectRepository(project)}
+              folderSize={17}
+            />
           )}
           <span className="kettu-tray-link__text">{label}</span>
         </TooltipTrigger>

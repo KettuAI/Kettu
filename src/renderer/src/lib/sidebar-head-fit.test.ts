@@ -34,29 +34,39 @@ describe('computeSidebarHeadFit', () => {
     expect(computeSidebarHeadFit({ width: 0, zoom: 1.1, debug: false, active: true })).toBeNull()
   })
 
-  it('在默认 110% 缩放下，220px~400px 五钮全在单行且不触发 overflow', () => {
+  it('在默认 110% 缩放下，默认宽度保持六钮标准单行，缩窄时依次进入 tight 与 overflow 防撞', () => {
     expect(computeSidebarHeadFit({ width: 272, zoom: 1.1, debug: false, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 232, zoom: 1.1, debug: false, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 231, zoom: 1.1, debug: false, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 258, zoom: 1.1, debug: false, active: true })).toBeNull()
+    expect(computeSidebarHeadFit({ width: 257, zoom: 1.1, debug: false, active: true })).toBe(
+      'tight',
+    )
+    expect(computeSidebarHeadFit({ width: 232, zoom: 1.1, debug: false, active: true })).toBe(
       'tight',
     )
     expect(computeSidebarHeadFit({ width: 220, zoom: 1.1, debug: false, active: true })).toBe(
-      'tight',
+      'overflow',
     )
   })
 
-  it('在 100% 和 90% 缩放下，最小宽度 220px 依然保持五钮紧凑单行', () => {
-    expect(computeSidebarHeadFit({ width: 236, zoom: 1, debug: false, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 235, zoom: 1, debug: false, active: true })).toBe('tight')
-    expect(computeSidebarHeadFit({ width: 220, zoom: 1, debug: false, active: true })).toBe('tight')
-    expect(computeSidebarHeadFit({ width: 220, zoom: 0.9, debug: false, active: true })).toBe(
+  it('在 100% 和 90% 缩放下，默认宽度仍为标准单行，极窄时平滑退到 overflow 防撞保护', () => {
+    expect(computeSidebarHeadFit({ width: 272, zoom: 1, debug: false, active: true })).toBeNull()
+    expect(computeSidebarHeadFit({ width: 262, zoom: 1, debug: false, active: true })).toBeNull()
+    expect(computeSidebarHeadFit({ width: 261, zoom: 1, debug: false, active: true })).toBe('tight')
+    expect(computeSidebarHeadFit({ width: 236, zoom: 1, debug: false, active: true })).toBe('tight')
+    expect(computeSidebarHeadFit({ width: 220, zoom: 1, debug: false, active: true })).toBe(
+      'overflow',
+    )
+    expect(computeSidebarHeadFit({ width: 242, zoom: 0.9, debug: false, active: true })).toBe(
       'tight',
+    )
+    expect(computeSidebarHeadFit({ width: 220, zoom: 0.9, debug: false, active: true })).toBe(
+      'overflow',
     )
   })
 
   it('在 Debug 模式或 80% 极低缩放导致物理超限时启用 overflow 防撞保护', () => {
-    expect(computeSidebarHeadFit({ width: 260, zoom: 1.1, debug: true, active: true })).toBeNull()
-    expect(computeSidebarHeadFit({ width: 240, zoom: 1.1, debug: true, active: true })).toBe(
+    expect(computeSidebarHeadFit({ width: 284, zoom: 1.1, debug: true, active: true })).toBeNull()
+    expect(computeSidebarHeadFit({ width: 260, zoom: 1.1, debug: true, active: true })).toBe(
       'tight',
     )
     expect(computeSidebarHeadFit({ width: 220, zoom: 1.1, debug: true, active: true })).toBe(

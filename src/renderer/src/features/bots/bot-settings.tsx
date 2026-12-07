@@ -201,16 +201,12 @@ export default function BotSettings({
               </TabsList>
             </div>
             <TabsContent value={activeTab} key={activeTab}>
-              {activeTab === 'brain' && (
-                <BrainPage bot={bot} home={home} proposals={proposals} />
-              )}
+              {activeTab === 'brain' && <BrainPage bot={bot} home={home} proposals={proposals} />}
               {activeTab === 'access' && (
                 <AccessPage bot={bot} home={home} targets={targets} panel={resolvedPanel} />
               )}
               {activeTab === 'triggers' && <TriggersPage bot={bot} homeName={homeName} />}
-              {activeTab === 'system' && (
-                <SystemPage bot={bot} home={home} homeName={homeName} />
-              )}
+              {activeTab === 'system' && <SystemPage bot={bot} home={home} homeName={homeName} />}
             </TabsContent>
           </Tabs>
         </div>
@@ -1076,9 +1072,7 @@ function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
           </span>
           <div className="kbs-callout__body">
             <div className="kbs-callout__title">{t('manage.privateActiveTitle')}</div>
-            <p className="kbs-callout__desc">
-              {t('manage.privateActiveDesc', { name: bot.name })}
-            </p>
+            <p className="kbs-callout__desc">{t('manage.privateActiveDesc', { name: bot.name })}</p>
           </div>
         </div>
       )}
@@ -1190,9 +1184,7 @@ function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
         {/* 5. 私密模式与 Bot 间协作（原独立 Collab Tab 合并至此，同页实时联动） */}
         <Section
           label={t('manage.privateAndCollab')}
-          foot={
-            isPrivate ? t('collab.privateFoot', { name: bot.name }) : t('collab.outsideFoot')
-          }
+          foot={isPrivate ? t('collab.privateFoot', { name: bot.name }) : t('collab.outsideFoot')}
         >
           <PlainRow
             name={t('collab.privateSwitch')}
@@ -1212,12 +1204,7 @@ function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
               <span className="kbm-chips">
                 {exceptions.map((other) => (
                   <span key={other.id} className="kbm-chip">
-                    <BotAvatar
-                      avatar={other.avatar}
-                      name={other.name}
-                      botId={other.id}
-                      size={16}
-                    />
+                    <BotAvatar avatar={other.avatar} name={other.name} botId={other.id} size={16} />
                     {other.name}
                     <button
                       type="button"
@@ -1334,15 +1321,7 @@ function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
 }
 
 /** 自定义分组标题头（用于卡片由外部组件渲染的分组）。 */
-function SectionHead({
-  label,
-  count,
-  badge,
-}: {
-  label: string
-  count: number
-  badge?: string
-}) {
+function SectionHead({ label, count, badge }: { label: string; count: number; badge?: string }) {
   return (
     <header className="ui-sg-head">
       <h2>
@@ -1356,13 +1335,18 @@ function SectionHead({
 
 // ---------- 4. 运行与系统 (System) ----------
 
+const UNLIMITED = 'unlimited'
 const CONCURRENT_CHOICES = [1, 2, 3, 4, 5, 6, 8, 10]
 const DAILY_CHOICES = [10, 20, 50, 100, 200, 500]
+const UNATTENDED_ROUND_CHOICES = [5, 10, 20, 50]
 const NOTIFY: (keyof BotNotify)[] = ['waiting', 'done', 'failed']
 
-function withCurrent(choices: readonly number[], current: number): string[] {
-  const all = choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b)
-  return all.map(String)
+function withCurrent(choices: readonly number[], current: number | null): string[] {
+  const all =
+    current === null || choices.includes(current)
+      ? choices
+      : [...choices, current].sort((a, b) => a - b)
+  return [UNLIMITED, ...all.map(String)]
 }
 
 function SystemPage({
@@ -1390,6 +1374,7 @@ function SystemPage({
   const concurrent = bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent
   const daily = bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily
   const timeLimit = bot.limits?.timeLimitMinutes ?? DEFAULT_BOT_LIMITS.timeLimitMinutes
+  const unattendedRounds = bot.limits?.maxUnattendedRounds ?? DEFAULT_BOT_LIMITS.maxUnattendedRounds
 
   useEffect(() => {
     void refreshTargets(home)
@@ -1451,29 +1436,66 @@ function SystemPage({
           <PlainRow name={t('manage.concurrent')} line={t('manage.concurrentHint')}>
             <LevelMenu
               label={t('manage.concurrent')}
-              value={String(concurrent)}
+              value={concurrent === null ? UNLIMITED : String(concurrent)}
               levels={withCurrent(CONCURRENT_CHOICES, concurrent)}
-              words={(n) => t('manage.concurrentValue', { count: Number(n) })}
-              onChange={(n) => void save({ limits: { maxConcurrent: Number(n) } })}
+              words={(n) =>
+                n === UNLIMITED
+                  ? t('manage.unlimited')
+                  : t('manage.concurrentValue', { count: Number(n) })
+              }
+              onChange={(n) =>
+                void save({ limits: { maxConcurrent: n === UNLIMITED ? null : Number(n) } })
+              }
             />
           </PlainRow>
           <PlainRow name={t('manage.daily')} line={t('manage.dailyHint')}>
             <LevelMenu
               label={t('manage.daily')}
-              value={String(daily)}
+              value={daily === null ? UNLIMITED : String(daily)}
               levels={withCurrent(DAILY_CHOICES, daily)}
-              words={(n) => t('manage.dailyValue', { count: Number(n) })}
-              onChange={(n) => void save({ limits: { maxDaily: Number(n) } })}
+              words={(n) =>
+                n === UNLIMITED
+                  ? t('manage.unlimited')
+                  : t('manage.dailyValue', { count: Number(n) })
+              }
+              onChange={(n) =>
+                void save({ limits: { maxDaily: n === UNLIMITED ? null : Number(n) } })
+              }
             />
           </PlainRow>
           <PlainRow name={t('manage.timeLimit')} line={t('manage.timeLimitHint')}>
             <LevelMenu
               label={t('manage.timeLimit')}
-              value={String(timeLimit)}
-              levels={TIME_LIMITS.map(String)}
-              words={(n) => minutesLabel(Number(n) as TimeLimitMinutes)}
+              value={timeLimit === null ? UNLIMITED : String(timeLimit)}
+              levels={[UNLIMITED, ...TIME_LIMITS.map(String)]}
+              words={(n) =>
+                n === UNLIMITED
+                  ? t('manage.unlimited')
+                  : minutesLabel(Number(n) as TimeLimitMinutes)
+              }
               onChange={(n) =>
-                void save({ limits: { timeLimitMinutes: Number(n) as TimeLimitMinutes } })
+                void save({
+                  limits: {
+                    timeLimitMinutes: n === UNLIMITED ? null : (Number(n) as TimeLimitMinutes),
+                  },
+                })
+              }
+            />
+          </PlainRow>
+          <PlainRow name={t('manage.unattendedRounds')} line={t('manage.unattendedRoundsHint')}>
+            <LevelMenu
+              label={t('manage.unattendedRounds')}
+              value={unattendedRounds === null ? UNLIMITED : String(unattendedRounds)}
+              levels={withCurrent(UNATTENDED_ROUND_CHOICES, unattendedRounds)}
+              words={(n) =>
+                n === UNLIMITED
+                  ? t('manage.unlimited')
+                  : t('manage.unattendedRoundsValue', { count: Number(n) })
+              }
+              onChange={(n) =>
+                void save({
+                  limits: { maxUnattendedRounds: n === UNLIMITED ? null : Number(n) },
+                })
               }
             />
           </PlainRow>

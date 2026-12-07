@@ -1,31 +1,58 @@
-// How many of an artifact's comment threads wait for the user's reply: open, with an agent's
-// answer last. Read for the cards in view, or for every artifact while the page filters by it, a
-// few at a time, and read again when the host says its comments changed.
+// 统计产物中等待用户回复的评论串数量（未解决且最后一条由代理发出）：
+// 仅针对视口内卡片或开启“待回复”筛选时按并发上限拉取，并按产物 ID 分桶订阅避免全局广播重渲染。
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import type { CommentThread } from '@shared/artifact-comments'
 import { host } from '@renderer/lib/host'
 import { onArtifactEvent } from '@renderer/stores/artifacts'
 
 const AT_ONCE = 3
+const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map()
+const noopSubscribe = () => () => {}
 
 const counts = new Map<string, number>()
 const waiting: string[] = []
-const listeners = new Set<() => void>()
+const listenersById = new Map<string, Set<() => void>>()
+const allListeners = new Set<() => void>()
 let reading = 0
 let watching = false
 let version = 0
 let shot: ReadonlyMap<string, number> = new Map()
 let shotVersion = 0
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
+function subscribeAll(listener: () => void): () => void {
+  allListeners.add(listener)
+  return () => allListeners.delete(listener)
 }
 
-function notify(): void {
+function subscribeId(id: string, listener: () => void): () => void {
+  let set = listenersById.get(id)
+  if (!set) {
+    set = new Set()
+    listenersById.set(id, set)
+  }
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+    if (set.size === 0) listenersById.delete(id)
+  }
+}
+
+function notifyId(id: string): void {
   version++
-  for (const listener of listeners) listener()
+  const set = listenersById.get(id)
+  if (set) {
+    for (const listener of [...set]) listener()
+  }
+  for (const listener of [...allListeners]) listener()
+}
+
+function notifyAll(): void {
+  version++
+  for (const set of [...listenersById.values()]) {
+    for (const listener of [...set]) listener()
+  }
+  for (const listener of [...allListeners]) listener()
 }
 
 export function waitsForReply(thread: CommentThread): boolean {
@@ -39,7 +66,7 @@ function watch(): void {
   onArtifactEvent((event) => {
     if (event.type !== 'artifacts.comments' || !counts.has(event.id)) return
     counts.delete(event.id)
-    notify()
+    notifyId(event.id)
   })
 }
 
@@ -52,8 +79,9 @@ function pump(): void {
     .then((threads) => threads.filter(waitsForReply).length)
     .catch(() => 0)
     .then((count) => {
+      const prev = counts.get(id)
       counts.set(id, count)
-      notify()
+      if (prev !== count) notifyId(id)
     })
     .finally(() => {
       reading--
@@ -62,14 +90,14 @@ function pump(): void {
   pump()
 }
 
-/** Clears cached waiting-reply counts (e.g. after switching accounts). */
+/** 清理已缓存的待回复评论计数（例如切换账号后调用）。 */
 export function clearWaitingRepliesCache(): void {
   counts.clear()
   waiting.length = 0
-  notify()
+  notifyAll()
 }
 
-/** Queues the ids not read yet; the ones already waiting keep their turn. */
+/** 将尚未读取的产物 ID 加入拉取队列；已在队列中的保持原顺序。 */
 export function readWaitingReplies(ids: readonly string[]): void {
   watch()
   for (const id of ids) {
@@ -78,8 +106,9 @@ export function readWaitingReplies(ids: readonly string[]): void {
   pump()
 }
 
-/** The threads waiting for a reply on `id`, read once `enabled`; undefined until read. */
+/** 订阅单个产物的待回复评论数，仅在该 ID 的计数变更时触发重渲染。 */
 export function useWaitingReplies(id: string, enabled: boolean): number | undefined {
+  const subscribe = useCallback((listener: () => void) => subscribeId(id, listener), [id])
   const count = useSyncExternalStore(subscribe, () => counts.get(id))
   useEffect(() => {
     if (enabled) readWaitingReplies([id])
@@ -87,9 +116,12 @@ export function useWaitingReplies(id: string, enabled: boolean): number | undefi
   return count
 }
 
-/** Every count read so far, for the page's filter; changes as more are read. */
-export function useWaitingCounts(): ReadonlyMap<string, number> {
-  return useSyncExternalStore(subscribe, () => snapshot())
+/** 订阅全量已读待回复计数映射（仅供页面启用“待回复”筛选时使用，`enabled=false` 时零订阅零重渲染）。 */
+export function useWaitingCounts(enabled = true): ReadonlyMap<string, number> {
+  return useSyncExternalStore(
+    enabled ? subscribeAll : noopSubscribe,
+    enabled ? snapshot : () => EMPTY_COUNTS,
+  )
 }
 
 function snapshot(): ReadonlyMap<string, number> {

@@ -1,0 +1,24 @@
+.k-native-tile {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--ink);
+  color: var(--bg-surface);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.k-native-tile[data-size='big'] {
+  width: 64px;
+  height: 64px;
+  border-radius: 17px;
+}
+.k-native-tile[data-size='row'] {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
+.k-native-tile[data-size='small'] {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}

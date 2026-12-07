@@ -280,10 +280,29 @@
 .k-arts__line + .k-arts__cards > .k-arts__grid:first-child {
   margin-top: 12px;
 }
+.k-arts__cards--virtual {
+  position: relative;
+  width: 100%;
+}
+.k-arts__line + .k-arts__cards--virtual {
+  margin-top: -4px;
+}
+.k-arts__vrow {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.k-arts__grid-row {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr));
+  column-gap: 14px;
+}
 
-/* Cards come in 12px up, a few at a time. */
+/* 仅对首屏初始入场卡片播放交错浮现动画，虚拟滚动动态挂载的新行即时呈现零闪烁。 */
 .k-arts__cell {
   min-width: 0;
+}
+.k-arts__cell[data-enter] {
   animation: k-arts-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
   animation-delay: calc(var(--i, 0) * 18ms);
 }
@@ -335,6 +354,9 @@
   width: 16px;
   height: 16px;
 }
+.k-arts__group-head .kettu-project-folder {
+  flex: none;
+}
 .k-arts__group-name {
   min-width: 0;
   overflow: hidden;
@@ -352,7 +374,8 @@
   color: var(--faint);
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.k-arts__group[data-folded] .k-arts__group-fold {
+.k-arts__group[data-folded] .k-arts__group-fold,
+.k-arts__group-vrow[data-folded] .k-arts__group-fold {
   transform: rotate(-90deg);
 }
 .k-arts__group .k-arts__grid {

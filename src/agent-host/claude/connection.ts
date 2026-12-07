@@ -101,11 +101,14 @@ import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-se
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
 import { declaredServers } from './project-mcp'
 import {
+  configuredClaudeAccount,
   hasClaudeAuthToken,
+  hasCustomClaudeBaseUrl,
   mapAccount,
   mapAuthStatus,
   mapContextUsage,
   mapUsageLimits,
+  mergeClaudeSettings,
 } from './reports'
 import { forkedUuids, rewindCut, RewindPointMissing, transcriptRecords } from './rewind'
 import { TerminalCommands } from './terminal-commands'
@@ -1199,8 +1202,10 @@ export class ClaudeConnection implements AgentConnection {
     // sign in; without model catalog settings (`modelPicker`, `modelSettings`, `availableModels`,
     // `modelOverrides`, `model`) custom gateway models are missing from `init.models` and pinned
     // or fallback lightweight model picks fail.
+    let forwardedUserSettings: Record<string, unknown> | null = null
     if (bare || hidden === 'limits' || hidden === 'titles') {
       const forwarded = hiddenUserSettings((await this.settings(cwd, ['user'])).values)
+      forwardedUserSettings = forwarded
       Object.assign(flags, forwarded)
       if (forwarded.modelSettings !== undefined) {
         session.inheritedEffort = {
@@ -1421,7 +1426,9 @@ export class ClaudeConnection implements AgentConnection {
       throw this.closedError()
     }
     for (const name of await diskSkills) session.skills.add(name)
-    this.reportAccount(init.account)
+    // 优先使用生效配置识别第三方 API / 网关，避免 init.account 遗漏 tokenSource 或带入过期订阅字段。
+    const accountSettings = forwardedUserSettings ?? (held ? {} : settings.values)
+    this.reportAccount(init.account, accountSettings)
     session.models = init.models ?? []
     const model =
       typeof settings.values.model === 'string'
@@ -1452,8 +1459,12 @@ export class ClaudeConnection implements AgentConnection {
     return session
   }
 
-  private reportAccount(info: AccountInfo | undefined): void {
-    const account = mapAccount(info)
+  private reportAccount(
+    info: AccountInfo | undefined,
+    settings: Record<string, unknown> = {},
+  ): void {
+    const account =
+      configuredClaudeAccount(this.env, settings, process.platform) ?? mapAccount(info)
     if (account) this.report(account)
   }
 
@@ -2688,25 +2699,43 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
+  /** 读取并合并用户级 settings.json 与 settings.local.json，与 Claude Code 的生效优先级一致。 */
+  private async readUserSettings(): Promise<Record<string, unknown>> {
+    const folder = this.configFolder()
+    const [base, local] = await Promise.all([
+      readSettings(path.join(folder, 'settings.json')).catch(() => ({})),
+      readSettings(path.join(folder, 'settings.local.json')).catch(() => ({})),
+    ])
+    return mergeClaudeSettings(base, local)
+  }
+
   /** The account a query runs under; Claude Code's own status tells when it is signed out. */
   private async readAccount(query: Query): Promise<AgentAccount | null> {
+    const settings = await this.readUserSettings()
+    const configured = configuredClaudeAccount(this.env, settings, process.platform)
+    if (configured) {
+      this.report(configured)
+      return configured
+    }
     let info: AccountInfo | undefined
     try {
       info = await query.accountInfo()
     } catch (error) {
       this.context.hooks.log('warn', `Claude Code's account could not be read: ${errorText(error)}`)
     }
-    const account = mapAccount(info) ?? (await this.authStatus())
+    const account = mapAccount(info) ?? (await this.authStatus(settings))
     if (account) this.report(account)
     return account
   }
 
-  private async authStatus(): Promise<AgentAccount | null> {
-    if (!this.cli) return null
+  private async authStatus(
+    preloadedSettings?: Record<string, unknown>,
+  ): Promise<AgentAccount | null> {
     const env = this.env
-    const settings = await readSettings(path.join(this.configFolder(), 'settings.json')).catch(
-      () => ({}),
-    )
+    const settings = preloadedSettings ?? (await this.readUserSettings())
+    const configured = configuredClaudeAccount(env, settings, process.platform)
+    if (configured) return configured
+    if (!this.cli) return null
     const child = this.context.spawn({
       command: this.cli,
       args: ['auth', 'status', '--json'],
@@ -2728,6 +2757,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     return mapAuthStatus(stdout, {
       authToken: hasClaudeAuthToken(env, settings, process.platform),
+      customBaseUrl: hasCustomClaudeBaseUrl(env, settings, process.platform),
     })
   }
 

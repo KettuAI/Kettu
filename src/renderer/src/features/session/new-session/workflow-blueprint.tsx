@@ -1,0 +1,1179 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+} from 'react'
+import {
+  Add01Icon,
+  ArrowDataTransferHorizontalIcon,
+  ArrowExpand01Icon,
+  ComputerIcon,
+  FlowIcon,
+  FullScreenIcon,
+  LeftToRightListBulletIcon,
+  MinusSignIcon,
+  PencilEdit02Icon,
+  PinIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  Tick02Icon,
+  UserIcon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { AgentId } from '@shared/thread'
+import { isLocalHostAlias, type StepPick, type Workflow, type WorkflowStep } from '@shared/workflow'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Button } from '@renderer/components/ui/button'
+import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { Glyph } from '@renderer/features/shell/glyph'
+import {
+  headOf,
+  laneMiddle,
+  layoutFlow,
+  pathOf,
+  type FlowEdge,
+  type FlowLayout,
+  type FlowMetrics,
+} from '@renderer/features/tasks/flow-layout'
+import { outcomeTitle } from '@renderer/features/tasks/model'
+import { cn } from '@renderer/lib/utils'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { agentName } from '@renderer/stores/agents'
+import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { openWorkflowEditor } from '@renderer/stores/view'
+import {
+  localStepName,
+  pickNames,
+  resolveEffectiveStepSpec,
+  type EffectiveStepSpec,
+} from './workflow-picks'
+import { WorkflowStepInspector } from './workflow-step-inspector'
+
+/** 常规流程竖版蓝图指标（单排 ≤ 2 节点，宽裕舒展、完整显示 Harness · Agent · Model · Effort）。 */
+const STANDARD_METRICS: FlowMetrics = {
+  nodeW: 360,
+  nodeH: 66,
+  endSize: 22,
+  colGap: 18,
+  rowGap: 26,
+  laneStart: 30,
+  laneGap: 20,
+  labelRoom: 88,
+  slot: 14,
+  inset: 18,
+  bend: 12,
+  pad: 16,
+}
+
+/** 复杂多路并行流程（单排 ≥ 3 路并行）自动使用 248px 双行执行槽宽卡，防横向过宽与截断。 */
+const PARALLEL_DENSE_METRICS: FlowMetrics = {
+  nodeW: 248,
+  nodeH: 82,
+  endSize: 22,
+  colGap: 16,
+  rowGap: 28,
+  laneStart: 28,
+  laneGap: 18,
+  labelRoom: 84,
+  slot: 14,
+  inset: 18,
+  bend: 12,
+  pad: 16,
+}
+
+/** 精工迷你思考力度弧盘（对齐原生 ModelMenu 刻度感）。 */
+function EffortArcIcon({ level }: { level: string }) {
+  const norm = level.toLowerCase()
+  const pct =
+    norm.includes('min') || norm.includes('low') || norm === 'fast'
+      ? 0.3
+      : norm.includes('med') || norm.includes('bal')
+        ? 0.56
+        : norm.includes('xhigh') || norm.includes('max') || norm.includes('ultra')
+          ? 1
+          : 0.8
+  const r = 5.1
+  const fullArc = 2 * Math.PI * r * 0.72
+  const activeArc = fullArc * pct
+  return (
+    <svg
+      width="12.5"
+      height="12.5"
+      viewBox="0 0 14 14"
+      aria-hidden="true"
+      className="shrink-0 text-current"
+    >
+      <circle
+        cx="7"
+        cy="7"
+        r={r}
+        fill="none"
+        stroke="currentColor"
+        strokeOpacity="0.22"
+        strokeWidth="1.6"
+        strokeDasharray={`${fullArc.toFixed(1)} 24`}
+        strokeLinecap="round"
+        transform="rotate(140 7 7)"
+      />
+      <circle
+        cx="7"
+        cy="7"
+        r={r}
+        fill="none"
+        stroke="currentColor"
+        strokeOpacity="0.88"
+        strokeWidth="1.6"
+        strokeDasharray={`${activeArc.toFixed(1)} 40`}
+        strokeLinecap="round"
+        transform="rotate(140 7 7)"
+      />
+    </svg>
+  )
+}
+
+/**
+ * P1 精工竖版执行蓝图 + H1 墨黑细虚线人工拍板节点 + 复杂流程三层弹性：
+ * 1. 每张 Agent 节点双段设计（上半区步骤语义，下半区执行槽直显 Harness · Agent · Model · 思考弧盘 · Pin/跨机标）；
+ * 2. 人工拍板节点采用 H1（零砖红，细虚线暂停框 + 墨黑实心小人圆徽 + 礼貌暂停说明）；
+ * 3. ≤ 5 步且 ≤ 2 路并行时 1:1 自然铺开；≥ 6 步或 ≥ 3 路并行自动进入封顶可平移缩放微画布；
+ * 4. 顶栏支持一键切换 `[DAG | 清单]` 核对视图与 `⤢ Expand` 全屏大图审配弹窗。
+ */
+export function WorkflowBlueprint({
+  workflow,
+  workflowId,
+  workflowLabel,
+  hostId,
+  sessionPick,
+  workflowPins,
+  draftPins,
+}: {
+  workflow: Workflow
+  workflowId: string | null
+  workflowLabel: string
+  hostId: string | null
+  sessionPick: StepPick | null
+  workflowPins: Record<string, StepPick>
+  draftPins: Record<string, StepPick>
+}) {
+  const { t } = useTranslation(['session', 'tasks', 'common'])
+  const otherHosts = useOtherHosts()
+  const localHostLabel = useLocalHostLabel(t('tasks:pin.thisComputer'))
+  const defaultStepAgent = useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
+  const localAgentOptions = useAgentOptionsStore((s) => s.byId)
+  const remoteAgentOptions = useAgentOptionsStore((s) => s.hosts)
+
+  const [viewMode, setViewMode] = useState<'dag' | 'list'>('dag')
+  const [expanded, setExpanded] = useState(false)
+  const [selectedState, setSelectedState] = useState<{ workflow: Workflow; id: string | null }>({
+    workflow,
+    id: null,
+  })
+  const [hoveredState, setHoveredState] = useState<{ workflow: Workflow; id: string | null }>({
+    workflow,
+    id: null,
+  })
+  const selectedStepId = selectedState.workflow === workflow ? selectedState.id : null
+  const hoveredStepId = hoveredState.workflow === workflow ? hoveredState.id : null
+  const setSelectedStepId = useCallback(
+    (id: string | null) => setSelectedState({ workflow, id }),
+    [workflow],
+  )
+  const setHoveredStepId = useCallback(
+    (id: string | null) => setHoveredState({ workflow, id }),
+    [workflow],
+  )
+
+  const stepIndexById = useMemo(
+    () => new Map(workflow.steps.map((s, i) => [s.id, i])),
+    [workflow.steps],
+  )
+  const stepById = useMemo(() => new Map(workflow.steps.map((s) => [s.id, s])), [workflow.steps])
+
+  // 计算工作流结构复杂度：是否需要双行紧凑卡、封顶 Pan/Zoom 视口。
+  const probeLayout = useMemo(() => layoutFlow(workflow, STANDARD_METRICS), [workflow])
+  const rowCounts = useMemo(() => {
+    const map = new Map<number, number>()
+    for (const n of probeLayout.nodes) map.set(n.row, (map.get(n.row) ?? 0) + 1)
+    return map
+  }, [probeLayout.nodes])
+  const maxParallel = useMemo(() => Math.max(1, ...rowCounts.values()), [rowCounts])
+  const isDenseParallel = maxParallel >= 3
+  const metrics = isDenseParallel ? PARALLEL_DENSE_METRICS : STANDARD_METRICS
+  const layout = useMemo(
+    () => (isDenseParallel ? layoutFlow(workflow, PARALLEL_DENSE_METRICS) : probeLayout),
+    [workflow, isDenseParallel, probeLayout],
+  )
+  const isComplex = workflow.steps.length >= 6 || maxParallel >= 3 || layout.height > 460
+
+  // 按行分组步骤，供「执行核对清单 List 视图」展示清晰并行组。
+  const groupedRows = useMemo(() => {
+    const byRow = new Map<number, WorkflowStep[]>()
+    for (const node of layout.nodes) {
+      const step = stepById.get(node.id)
+      if (!step) continue
+      const list = byRow.get(node.row) ?? []
+      list.push(step)
+      byRow.set(node.row, list)
+    }
+    return [...byRow.entries()].sort((a, b) => a[0] - b[0]).map(([, steps]) => steps)
+  }, [layout.nodes, stepById])
+
+  // 计算每一步的真实执行规格，并汇总顶栏展示的去重 Harness 列表与人工暂停点计数。
+  const specsByStepId = useMemo(() => {
+    const map = new Map<string, EffectiveStepSpec>()
+    for (const step of workflow.steps) {
+      map.set(
+        step.id,
+        resolveEffectiveStepSpec(step, {
+          draftPin: draftPins[step.id] ?? null,
+          workflowPin: workflowPins[step.id] ?? null,
+          sessionPick,
+          defaultStepAgent,
+        }),
+      )
+    }
+    return map
+  }, [workflow.steps, draftPins, workflowPins, sessionPick, defaultStepAgent])
+
+  const summaryStats = useMemo(() => {
+    const agents: AgentId[] = []
+    const seen = new Set<AgentId>()
+    let pauses = 0
+    for (const spec of specsByStepId.values()) {
+      if (spec.kind === 'human') pauses += 1
+      if (spec.agentId && !seen.has(spec.agentId)) {
+        seen.add(spec.agentId)
+        agents.push(spec.agentId)
+      }
+    }
+    return { agents, pauses }
+  }, [specsByStepId])
+
+  const hostLabelFor = useCallback(
+    (spec: string | null | undefined): string | null => {
+      if (!spec || isLocalHostAlias(spec)) return null
+      return (
+        otherHosts.find((h) => h.id === spec || h.name.toLowerCase() === spec.trim().toLowerCase())
+          ?.name ?? spec
+      )
+    },
+    [otherHosts],
+  )
+
+  const resolveDisplayNames = useCallback(
+    (spec: EffectiveStepSpec) => {
+      if (!spec.agentId) return { agent: null, model: null, effort: null, effectiveHostId: hostId }
+      const effectiveHostId =
+        spec.hostSpec && !isLocalHostAlias(spec.hostSpec)
+          ? (otherHosts.find(
+              (h) =>
+                h.id === spec.hostSpec ||
+                h.name.toLowerCase() === spec.hostSpec?.trim().toLowerCase(),
+            )?.id ?? hostId)
+          : hostId
+      const entry =
+        effectiveHostId === null
+          ? localAgentOptions[spec.agentId]
+          : remoteAgentOptions[effectiveHostId]?.[spec.agentId]
+      const names = pickNames(entry, {
+        agentId: spec.agentId,
+        model: spec.model,
+        effort: spec.effort,
+      })
+      return {
+        agent: agentName(spec.agentId, effectiveHostId),
+        model: names.model,
+        effort: names.effort,
+        effectiveHostId,
+      }
+    },
+    [hostId, otherHosts, localAgentOptions, remoteAgentOptions],
+  )
+
+  const selectedStep = selectedStepId ? (stepById.get(selectedStepId) ?? null) : null
+  const firstAgentStep = useMemo(
+    () => workflow.steps.find((s) => s.by === 'agent') ?? null,
+    [workflow.steps],
+  )
+
+  const edgeLabelText = useCallback(
+    (edge: FlowEdge): string | null => {
+      if (!edge.back && edge.points.length <= 4) return null
+      if (edge.outcomes.length > 0) {
+        return edge.outcomes.map((o) => outcomeTitle(workflow, edge.from, o)).join(t('tasks:or'))
+      }
+      return t('tasks:flow.youSendBack')
+    },
+    [workflow, t],
+  )
+
+  return (
+    <>
+      <div
+        className={cn(
+          'kettu-wf-blueprint mt-3.5 flex w-full flex-col rounded-2xl',
+          isComplex && 'kettu-wf-blueprint--wide',
+        )}
+      >
+        {/* 毛玻璃蓝图摘要顶栏：1 秒看清涉及的 Agent、人工暂停点，以及 [DAG | List] 与 ⤢ 大图切换 */}
+        <div className="kettu-wf-bp-head flex h-9 items-center justify-between gap-2 px-3.5 text-small">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-medium text-secondary">
+              {t('newSession.workflow.blueprintTitle', { count: workflow.steps.length })}
+            </span>
+            {summaryStats.agents.length > 0 && (
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-tertiary">
+                <span className="kettu-wf-stack-marks">
+                  {summaryStats.agents.slice(0, 4).map((id) => (
+                    <span key={id}>
+                      <AgentMark agent={id} size={11} hostId={hostId} />
+                    </span>
+                  ))}
+                </span>
+                <span className="tabular-nums">
+                  {t('newSession.workflow.agentCountSummary', {
+                    count: summaryStats.agents.length,
+                  })}
+                </span>
+              </span>
+            )}
+            {summaryStats.pauses > 0 && (
+              <span className="kettu-wf-human-pill shrink-0 tabular-nums">
+                {t('newSession.workflow.pauseCountSummary', { count: summaryStats.pauses })}
+              </span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {/* [DAG | List] 紧凑视图切换 */}
+            <div
+              role="tablist"
+              aria-label={t('newSession.workflow.viewSwitchLabel')}
+              className="inline-grid grid-cols-2 rounded-[7px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'dag'}
+                onClick={() => setViewMode('dag')}
+                className={cn(
+                  'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-2 text-[11px] font-medium transition-colors',
+                  viewMode === 'dag'
+                    ? 'bg-surface text-primary shadow-xs'
+                    : 'text-tertiary hover:text-primary',
+                )}
+              >
+                <Glyph icon={FlowIcon} size={11} />
+                <span>{t('newSession.workflow.viewDag')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'list'}
+                onClick={() => setViewMode('list')}
+                className={cn(
+                  'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-2 text-[11px] font-medium transition-colors',
+                  viewMode === 'list'
+                    ? 'bg-surface text-primary shadow-xs'
+                    : 'text-tertiary hover:text-primary',
+                )}
+              >
+                <Glyph icon={LeftToRightListBulletIcon} size={11} />
+                <span>{t('newSession.workflow.viewList')}</span>
+              </button>
+            </div>
+
+            {/* 一键 ⤢ 全屏大图审配 */}
+            <button
+              type="button"
+              title={t('newSession.workflow.expandBlueprint')}
+              onClick={() => {
+                if (!selectedStepId && firstAgentStep) setSelectedStepId(firstAgentStep.id)
+                setExpanded(true)
+              }}
+              className="inline-flex h-6 items-center gap-1 rounded-[7px] bg-subtle px-2 text-[11px] font-medium text-secondary transition-colors hover:bg-hover hover:text-primary"
+            >
+              <Glyph icon={ArrowExpand01Icon} size={11} />
+              <span className="hidden sm:inline">{t('newSession.workflow.expandShort')}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 主视图区：DAG 精工竖版流程图 OR 紧凑执行核对清单 */}
+        {viewMode === 'dag' ? (
+          <DagViewport
+            layout={layout}
+            metrics={metrics}
+            workflow={workflow}
+            isComplex={isComplex}
+            isDenseParallel={isDenseParallel}
+            rowCounts={rowCounts}
+            stepById={stepById}
+            stepIndexById={stepIndexById}
+            specsByStepId={specsByStepId}
+            hostId={hostId}
+            sessionPick={sessionPick}
+            workflowPins={workflowPins}
+            draftPins={draftPins}
+            selectedStepId={expanded ? null : selectedStepId}
+            hoveredStepId={hoveredStepId}
+            onSelectStep={setSelectedStepId}
+            onHoverStep={setHoveredStepId}
+            onExpand={() => {
+              if (!selectedStepId && firstAgentStep) setSelectedStepId(firstAgentStep.id)
+              setExpanded(true)
+            }}
+            hostLabelFor={hostLabelFor}
+            resolveDisplayNames={resolveDisplayNames}
+            edgeLabelText={edgeLabelText}
+          />
+        ) : (
+          /* 紧凑执行核对清单 List 视图：一屏核对所有步骤的 Harness · Agent · Model · Effort · Host */
+          <div className="flex flex-col gap-0.5 rounded-b-2xl bg-surface p-2">
+            {groupedRows.map((rowSteps, rowIdx) => {
+              const isParallelRow = rowSteps.length > 1
+              const renderRow = (step: WorkflowStep) => {
+                const index = stepIndexById.get(step.id) ?? 0
+                const title = localStepName(workflow, step.id)
+                const spec = specsByStepId.get(step.id)!
+                const names = resolveDisplayNames(spec)
+                const remoteHost = hostLabelFor(spec.hostSpec)
+
+                if (spec.kind === 'human') {
+                  return (
+                    <div
+                      key={step.id}
+                      className="kettu-wf-list-human grid min-h-9 grid-cols-[24px_minmax(130px,1.1fr)_minmax(160px,1.5fr)_auto] items-center gap-2.5 rounded-[9px] px-2.5 py-1.5"
+                    >
+                      <span className="kettu-wf-disc kettu-wf-disc--human">
+                        <Glyph icon={UserIcon} size={11} />
+                      </span>
+                      <span className="truncate text-meta font-medium text-primary">{title}</span>
+                      <span className="truncate text-small text-secondary">
+                        {t('newSession.workflow.humanPauseDesc')}
+                      </span>
+                      <span className="kettu-wf-human-pill">
+                        {t('newSession.workflow.byYouNode')}
+                      </span>
+                    </div>
+                  )
+                }
+
+                return (
+                  <Popover
+                    key={step.id}
+                    open={!expanded && selectedStepId === step.id}
+                    onOpenChange={(open) => setSelectedStepId(open ? step.id : null)}
+                  >
+                    <PopoverTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="grid min-h-9 w-full grid-cols-[24px_minmax(130px,1.1fr)_minmax(160px,1.5fr)_auto] items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-left transition-colors hover:bg-hover"
+                        />
+                      }
+                    >
+                      <span className="kettu-wf-disc">{index + 1}</span>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-meta font-medium text-primary">{title}</span>
+                        {step.reviewOf.length > 0 && (
+                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--agent-violet)">
+                            {t('newSession.workflow.freshReviewShort')}
+                          </span>
+                        )}
+                      </span>
+                      <span className="flex min-w-0 items-center gap-1.5 text-small text-secondary">
+                        {spec.agentId ? (
+                          <>
+                            <AgentMark
+                              agent={spec.agentId}
+                              size={13}
+                              hostId={names.effectiveHostId}
+                            />
+                            <span className="shrink-0 font-medium text-primary">{names.agent}</span>
+                            {names.model && (
+                              <>
+                                <span className="text-tertiary">·</span>
+                                <span className="truncate">{names.model}</span>
+                              </>
+                            )}
+                            {names.effort && (
+                              <span className="ml-1 inline-flex shrink-0 items-center gap-1 text-tertiary">
+                                <EffortArcIcon level={names.effort} />
+                                <span>{names.effort}</span>
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-(--agent-violet)">
+                            <Glyph icon={SparklesIcon} size={11} />
+                            <span>{t('newSession.workflow.autoNode')}</span>
+                          </span>
+                        )}
+                      </span>
+                      <span className="flex shrink-0 items-center justify-end gap-1.5 text-small text-tertiary">
+                        {remoteHost ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[10.5px] font-medium text-(--control-on)">
+                            <Glyph icon={ComputerIcon} size={10} />
+                            <span>{remoteHost}</span>
+                          </span>
+                        ) : (
+                          <span className="hidden sm:inline">{localHostLabel}</span>
+                        )}
+                        {spec.pinned ? (
+                          <Glyph icon={PinIcon} size={11} className="text-(--control-on)" />
+                        ) : (
+                          <span className="size-2.75" />
+                        )}
+                      </span>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      side="bottom"
+                      align="end"
+                      sideOffset={6}
+                      className="w-[316px] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
+                    >
+                      <WorkflowStepInspector
+                        key={step.id}
+                        step={step}
+                        stepIndex={index}
+                        stepTitle={title}
+                        hostId={hostId}
+                        sessionPick={sessionPick}
+                        workflowPin={workflowPins[step.id] ?? null}
+                        draftPin={draftPins[step.id] ?? null}
+                        compact
+                        onClose={() => setSelectedStepId(null)}
+                      />
+                    </PopoverContent>
+                  </Popover>
+                )
+              }
+
+              if (!isParallelRow) return renderRow(rowSteps[0]!)
+              return (
+                <div
+                  key={`row-${rowIdx}`}
+                  className="kettu-wf-parallel-group my-1 flex flex-col gap-0.5 rounded-xl px-2 py-1.5"
+                >
+                  <div className="flex items-center justify-between px-1.5 pb-0.5 text-[10.5px] font-medium text-(--thread-done)">
+                    <span>
+                      {t('newSession.workflow.parallelGroupLabel', { count: rowSteps.length })}
+                    </span>
+                  </div>
+                  {rowSteps.map(renderRow)}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 全屏大图审配弹窗（⤢ Expand）：左侧超大自由缩放平移全景 DAG + 右侧常驻配置栏 */}
+      <Dialog open={expanded} onOpenChange={setExpanded}>
+        <DialogContent
+          showCloseButton={false}
+          className="flex h-[min(86dvh,820px)] w-[min(94vw,1260px)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+        >
+          <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-(--thread-line) bg-surface px-4">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="grid size-6 shrink-0 place-items-center rounded-md bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)">
+                <Glyph icon={FlowIcon} size={13} />
+              </span>
+              <div className="min-w-0">
+                <div className="truncate text-ui font-semibold text-primary">{workflowLabel}</div>
+                <div className="truncate text-small text-tertiary">
+                  {t('newSession.workflow.expandedSubtitle', {
+                    steps: workflow.steps.length,
+                    agents: summaryStats.agents.length,
+                    pauses: summaryStats.pauses,
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {workflowId && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => {
+                    setExpanded(false)
+                    openWorkflowEditor(workflowId, hostId)
+                  }}
+                >
+                  <Glyph icon={PencilEdit02Icon} size={12} />
+                  <span>{t('newSession.workflow.editSchema')}</span>
+                </Button>
+              )}
+              <Button size="xs" onClick={() => setExpanded(false)}>
+                {t('common:actions.done')}
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[1fr_320px]">
+            <DagViewport
+              layout={layout}
+              metrics={metrics}
+              workflow={workflow}
+              isComplex
+              fullHeight
+              isDenseParallel={isDenseParallel}
+              rowCounts={rowCounts}
+              stepById={stepById}
+              stepIndexById={stepIndexById}
+              specsByStepId={specsByStepId}
+              hostId={hostId}
+              sessionPick={sessionPick}
+              workflowPins={workflowPins}
+              draftPins={draftPins}
+              selectedStepId={selectedStepId}
+              hoveredStepId={hoveredStepId}
+              onSelectStep={setSelectedStepId}
+              onHoverStep={setHoveredStepId}
+              inlinePopover={false}
+              hostLabelFor={hostLabelFor}
+              resolveDisplayNames={resolveDisplayNames}
+              edgeLabelText={edgeLabelText}
+            />
+
+            <aside className="hidden min-h-0 flex-col overflow-y-auto border-l border-(--thread-line) bg-surface md:flex">
+              {selectedStep && selectedStep.by === 'agent' ? (
+                <WorkflowStepInspector
+                  key={selectedStep.id}
+                  step={selectedStep}
+                  stepIndex={stepIndexById.get(selectedStep.id) ?? 0}
+                  stepTitle={localStepName(workflow, selectedStep.id)}
+                  hostId={hostId}
+                  sessionPick={sessionPick}
+                  workflowPin={workflowPins[selectedStep.id] ?? null}
+                  draftPin={draftPins[selectedStep.id] ?? null}
+                />
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-small text-tertiary">
+                  <Glyph icon={SlidersHorizontalIcon} size={20} className="opacity-50" />
+                  <span>{t('newSession.workflow.selectStepToConfigure')}</span>
+                </div>
+              )}
+            </aside>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+/** 可平移缩放的竖版 DAG 渲染视口（常规流程 1:1 自然铺展；复杂流程或大图模式支持拖拽平移 + 滚轮缩放 + Fit）。 */
+function DagViewport({
+  layout,
+  metrics,
+  workflow,
+  isComplex,
+  fullHeight = false,
+  inlinePopover = true,
+  isDenseParallel,
+  rowCounts,
+  stepById,
+  stepIndexById,
+  specsByStepId,
+  hostId,
+  sessionPick,
+  workflowPins,
+  draftPins,
+  selectedStepId,
+  hoveredStepId,
+  onSelectStep,
+  onHoverStep,
+  onExpand,
+  hostLabelFor,
+  resolveDisplayNames,
+  edgeLabelText,
+}: {
+  layout: FlowLayout
+  metrics: FlowMetrics
+  workflow: Workflow
+  isComplex: boolean
+  fullHeight?: boolean
+  inlinePopover?: boolean
+  isDenseParallel: boolean
+  rowCounts: Map<number, number>
+  stepById: Map<string, WorkflowStep>
+  stepIndexById: Map<string, number>
+  specsByStepId: Map<string, EffectiveStepSpec>
+  hostId: string | null
+  sessionPick: StepPick | null
+  workflowPins: Record<string, StepPick>
+  draftPins: Record<string, StepPick>
+  selectedStepId: string | null
+  hoveredStepId: string | null
+  onSelectStep: (stepId: string | null) => void
+  onHoverStep: (stepId: string | null) => void
+  onExpand?: () => void
+  hostLabelFor: (spec: string | null | undefined) => string | null
+  resolveDisplayNames: (spec: EffectiveStepSpec) => {
+    agent: string | null
+    model: string | null
+    effort: string | null
+    effectiveHostId: string | null
+  }
+  edgeLabelText: (edge: FlowEdge) => string | null
+}) {
+  const { t } = useTranslation(['session', 'tasks'])
+  const boxRef = useRef<HTMLDivElement>(null)
+  const [boxSize, setBoxSize] = useState({ w: 0, h: 0 })
+  const [viewOverride, setViewOverride] = useState<{
+    workflow: Workflow
+    zoom: number | null
+    pan: { x: number; y: number }
+  }>({ workflow, zoom: null, pan: { x: 0, y: 0 } })
+  const dragRef = useRef<{ startX: number; startY: number; ox: number; oy: number } | null>(null)
+
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    const update = () => setBoxSize({ w: el.clientWidth, h: el.clientHeight })
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const fitScale = useMemo(() => {
+    if (!boxSize.w) return 1
+    const availW = Math.max(240, boxSize.w - 28)
+    if (!isComplex && !fullHeight) {
+      return Math.min(1, availW / layout.width)
+    }
+    const availH = Math.max(240, (fullHeight ? boxSize.h : 410) - 36)
+    return Math.max(0.55, Math.min(1, availW / layout.width, availH / layout.height))
+  }, [boxSize.w, boxSize.h, isComplex, fullHeight, layout.width, layout.height])
+
+  const activeOverride = viewOverride.workflow === workflow ? viewOverride : null
+  const zoom = activeOverride?.zoom ?? fitScale
+  const pan = activeOverride?.pan ?? { x: 0, y: 0 }
+
+  const updateZoom = (updater: (current: number) => number) => {
+    setViewOverride((prev) => {
+      const same = prev.workflow === workflow
+      const currentZoom = same && prev.zoom !== null ? prev.zoom : fitScale
+      return {
+        workflow,
+        zoom: updater(currentZoom),
+        pan: same ? prev.pan : { x: 0, y: 0 },
+      }
+    })
+  }
+  const resetView = () => setViewOverride({ workflow, zoom: null, pan: { x: 0, y: 0 } })
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isComplex && !fullHeight) return
+    if ((e.target as HTMLElement).closest('button')) return
+    dragRef.current = { startX: e.clientX, startY: e.clientY, ox: pan.x, oy: pan.y }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return
+    const nextPan = {
+      x: dragRef.current.ox + (e.clientX - dragRef.current.startX),
+      y: dragRef.current.oy + (e.clientY - dragRef.current.startY),
+    }
+    setViewOverride((prev) => ({
+      workflow,
+      zoom: prev.workflow === workflow ? prev.zoom : null,
+      pan: nextPan,
+    }))
+  }
+  const handlePointerUp = () => {
+    dragRef.current = null
+  }
+  const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    if (!isComplex && !fullHeight) return
+    if (!e.ctrlKey && !e.metaKey) return
+    e.preventDefault()
+    const delta = e.deltaY > 0 ? -0.08 : 0.08
+    updateZoom((z) => Math.max(0.5, Math.min(1.25, Number((z + delta).toFixed(2)))))
+  }
+
+  const activeHighlight = hoveredStepId ?? selectedStepId
+
+  return (
+    <div
+      ref={boxRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onWheel={handleWheel}
+      className={cn(
+        'kettu-wf-viewport relative flex w-full justify-center overflow-hidden',
+        fullHeight
+          ? 'h-full min-h-0 flex-1 items-center'
+          : isComplex
+            ? 'h-[420px] items-start rounded-b-2xl pt-3.5'
+            : 'items-start rounded-b-2xl px-3 py-4',
+        (isComplex || fullHeight) && 'cursor-grab active:cursor-grabbing',
+      )}
+    >
+      <div
+        className="relative shrink-0 origin-top transition-transform duration-150 ease-out"
+        style={{
+          width: layout.width,
+          height: layout.height,
+          transform:
+            isComplex || fullHeight
+              ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`
+              : zoom < 0.99
+                ? `scale(${zoom})`
+                : undefined,
+          // 常规模式下缩放容器同步收缩占位高度，避免底部空白。
+          marginBottom:
+            !isComplex && !fullHeight && zoom < 0.99 ? -(layout.height * (1 - zoom)) : undefined,
+        }}
+      >
+        {/* SVG 主干连线、端口锚点与圆角回环路径 */}
+        <svg
+          width={layout.width}
+          height={layout.height}
+          viewBox={`0 0 ${layout.width} ${layout.height}`}
+          className="pointer-events-none absolute inset-0 overflow-visible"
+          aria-hidden
+        >
+          {layout.edges.map((edge) => {
+            const hl =
+              edge.back &&
+              activeHighlight !== null &&
+              (edge.from === activeHighlight || edge.to === activeHighlight)
+            const d = pathOf(edge.points, 10)
+            const head = headOf(edge.points)
+            return (
+              <g key={edge.id}>
+                <path
+                  d={d}
+                  className={cn(
+                    edge.back ? 'kettu-wf-edge-loop' : 'kettu-wf-edge-main',
+                    hl && 'is-highlighted',
+                  )}
+                />
+                <path
+                  d={head}
+                  className={cn(
+                    edge.back ? 'kettu-wf-edge-loop-head' : 'kettu-wf-edge-main',
+                    hl && 'is-highlighted',
+                  )}
+                />
+              </g>
+            )
+          })}
+        </svg>
+
+        {/* 前向连线出口微型端口圆点 */}
+        {layout.edges
+          .filter((e) => !e.back)
+          .map((edge) => {
+            const [px, py] = edge.points[0]!
+            const fromStep = stepById.get(edge.from)
+            return (
+              <span
+                key={`port-${edge.id}`}
+                aria-hidden
+                className={cn('kettu-wf-port', fromStep?.by === 'you' && 'kettu-wf-port--human')}
+                style={{ left: px, top: py }}
+              />
+            )
+          })}
+
+        {/* 回环边条件小胶囊标签 */}
+        {layout.edges.map((edge) => {
+          const text = edgeLabelText(edge)
+          if (!text) return null
+          const [lx, ly] = edge.back ? laneMiddle(edge.points) : edge.label
+          const hl =
+            edge.back &&
+            activeHighlight !== null &&
+            (edge.from === activeHighlight || edge.to === activeHighlight)
+          return (
+            <span
+              key={`lbl-${edge.id}`}
+              className={cn('kettu-wf-edge-pill', hl && 'is-highlighted')}
+              style={{ left: lx, top: ly }}
+            >
+              {text}
+            </span>
+          )
+        })}
+
+        {/* 精工双段执行节点卡片 */}
+        {layout.nodes.map((node) => {
+          const step = stepById.get(node.id)
+          if (!step) return null
+          const index = stepIndexById.get(step.id) ?? 0
+          const title = localStepName(workflow, step.id)
+          const spec = specsByStepId.get(step.id)!
+          const names = resolveDisplayNames(spec)
+          const remoteHost = hostLabelFor(spec.hostSpec)
+          const isParallelNode = (rowCounts.get(node.row) ?? 1) > 1
+          const selected = selectedStepId === step.id
+
+          // H1 墨黑素雅 + 细虚线暂停框人工拍板节点（彻底告别刺眼砖红）
+          if (spec.kind === 'human') {
+            return (
+              <div
+                key={node.id}
+                onMouseEnter={() => onHoverStep(step.id)}
+                onMouseLeave={() => onHoverStep(null)}
+                style={{ left: node.x, top: node.y, width: metrics.nodeW, height: node.length }}
+                className="kettu-wf-node kettu-wf-node--human"
+              >
+                <div className="kettu-wf-node__head">
+                  <span className="kettu-wf-disc kettu-wf-disc--human">
+                    <Glyph icon={UserIcon} size={11} />
+                  </span>
+                  <span className="kettu-wf-node__title">{title}</span>
+                  <span className="kettu-wf-human-pill">{t('newSession.workflow.byYouNode')}</span>
+                </div>
+                <div className="kettu-wf-node__spec kettu-wf-node__spec--human">
+                  <span className="truncate">{t('newSession.workflow.humanPauseDesc')}</span>
+                </div>
+              </div>
+            )
+          }
+
+          const nodeCard = (
+            <button
+              type="button"
+              onMouseEnter={() => onHoverStep(step.id)}
+              onMouseLeave={() => onHoverStep(null)}
+              onClick={inlinePopover ? undefined : () => onSelectStep(selected ? null : step.id)}
+              style={{ left: node.x, top: node.y, width: metrics.nodeW, height: node.length }}
+              className={cn(
+                'kettu-wf-node group/node',
+                isDenseParallel && 'kettu-wf-node--dense',
+                selected && 'is-selected',
+              )}
+            >
+              {/* 上半区：圆环序号 + 清晰步骤名 + 语义标签 */}
+              <div className="kettu-wf-node__head">
+                <span className="kettu-wf-disc">{index + 1}</span>
+                <span className="kettu-wf-node__title">{title}</span>
+                <span className="flex shrink-0 items-center gap-1">
+                  {isParallelNode && !isDenseParallel && (
+                    <span className="rounded-full bg-[color-mix(in_srgb,var(--thread-done)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--thread-done)">
+                      {t('newSession.workflow.parallelBadge')}
+                    </span>
+                  )}
+                  {step.reviewOf.length > 0 && (
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--agent-violet)">
+                      <Glyph icon={ArrowDataTransferHorizontalIcon} size={9.5} />
+                      <span>
+                        {isDenseParallel
+                          ? t('newSession.workflow.freshReviewShort')
+                          : t('newSession.workflow.freshReviewBadge')}
+                      </span>
+                    </span>
+                  )}
+                  {remoteHost && (
+                    <span className="inline-flex max-w-22 items-center gap-0.5 rounded-full bg-(--control-on-tint) px-1.5 py-0.5 text-[10px] font-medium text-(--control-on)">
+                      <Glyph icon={ComputerIcon} size={9.5} className="shrink-0" />
+                      <span className="truncate">{remoteHost}</span>
+                    </span>
+                  )}
+                </span>
+              </div>
+
+              {/* 下半区：独立执行规格槽（Harness 品牌标 · Agent · Model · 迷你弧盘 · Pin/调参图标） */}
+              {isDenseParallel ? (
+                <div className="kettu-wf-node__spec flex-col items-stretch gap-0.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {spec.agentId ? (
+                        <>
+                          <AgentMark
+                            agent={spec.agentId}
+                            size={12}
+                            hostId={names.effectiveHostId}
+                          />
+                          <span className="truncate font-medium text-primary">{names.agent}</span>
+                        </>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-(--agent-violet)">
+                          <Glyph icon={SparklesIcon} size={11} />
+                          <span>{t('newSession.workflow.autoNode')}</span>
+                        </span>
+                      )}
+                    </span>
+                    {spec.pinned ? (
+                      <Glyph icon={PinIcon} size={10} className="shrink-0 text-(--control-on)" />
+                    ) : (
+                      <Glyph
+                        icon={SlidersHorizontalIcon}
+                        size={10}
+                        className="shrink-0 text-tertiary opacity-0 transition-opacity group-hover/node:opacity-100"
+                      />
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5 text-[10.5px]">
+                    <span className="truncate text-secondary">
+                      {names.model ?? t('newSession.workflow.defaultModelShort')}
+                    </span>
+                    {names.effort && (
+                      <span className="inline-flex shrink-0 items-center gap-1 text-tertiary">
+                        <EffortArcIcon level={names.effort} />
+                        <span>{names.effort}</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="kettu-wf-node__spec">
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {spec.agentId ? (
+                      <>
+                        <AgentMark agent={spec.agentId} size={13} hostId={names.effectiveHostId} />
+                        <span className="shrink-0 font-medium text-primary">{names.agent}</span>
+                        {names.model && (
+                          <>
+                            <span className="text-tertiary">·</span>
+                            <span className="truncate text-secondary">{names.model}</span>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-(--agent-violet)">
+                        <Glyph icon={SparklesIcon} size={11} />
+                        <span>{t('newSession.workflow.autoNode')}</span>
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {names.effort && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-tertiary">
+                        <EffortArcIcon level={names.effort} />
+                        <span>{names.effort}</span>
+                      </span>
+                    )}
+                    {spec.pinned ? (
+                      <span
+                        title={t('newSession.workflow.pinnedStepTooltip')}
+                        className="inline-flex w-3 justify-center text-(--control-on)"
+                      >
+                        <Glyph icon={PinIcon} size={11} />
+                      </span>
+                    ) : (
+                      <span className="inline-flex w-3 justify-center text-tertiary opacity-0 transition-opacity group-hover/node:opacity-100">
+                        <Glyph icon={SlidersHorizontalIcon} size={11} />
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )}
+            </button>
+          )
+
+          if (!inlinePopover) return <div key={node.id}>{nodeCard}</div>
+
+          return (
+            <Popover
+              key={node.id}
+              open={selected}
+              onOpenChange={(open) => onSelectStep(open ? step.id : null)}
+            >
+              <PopoverTrigger render={nodeCard} />
+              <PopoverContent
+                side="right"
+                align="center"
+                sideOffset={10}
+                className="w-[316px] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
+              >
+                <WorkflowStepInspector
+                  key={step.id}
+                  step={step}
+                  stepIndex={index}
+                  stepTitle={title}
+                  hostId={hostId}
+                  sessionPick={sessionPick}
+                  workflowPin={workflowPins[step.id] ?? null}
+                  draftPin={draftPins[step.id] ?? null}
+                  compact
+                  onClose={() => onSelectStep(null)}
+                />
+              </PopoverContent>
+            </Popover>
+          )
+        })}
+
+        {/* 终点圆点 */}
+        {layout.ends.map((end) => (
+          <span
+            key={end.end}
+            title={t(`tasks:flow.end.${end.end}`)}
+            style={{
+              left: end.x - metrics.endSize / 2,
+              top: end.y - metrics.endSize / 2,
+              width: metrics.endSize,
+              height: metrics.endSize,
+            }}
+            className="absolute grid place-items-center rounded-full bg-surface text-tertiary shadow-(--thread-card-shadow)"
+          >
+            {end.end === 'done' ? (
+              <Glyph icon={Tick02Icon} size={11} className="text-(--thread-done)" />
+            ) : (
+              <span className="size-1.5 rounded-[2px] bg-current" />
+            )}
+          </span>
+        ))}
+      </div>
+
+      {/* 复杂流程或大图模式下的轻量 Pan/Zoom 悬浮控件 */}
+      {(isComplex || fullHeight) && (
+        <div className="kettu-wf-zoom-island">
+          <button
+            type="button"
+            aria-label={t('newSession.workflow.zoomOut')}
+            onClick={() => updateZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}
+            className="grid size-6 place-items-center rounded-md text-secondary transition-colors hover:bg-hover hover:text-primary"
+          >
+            <Glyph icon={MinusSignIcon} size={11} />
+          </button>
+          <span className="min-w-9 text-center text-[11px] font-medium text-secondary tabular-nums">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            aria-label={t('newSession.workflow.zoomIn')}
+            onClick={() => updateZoom((z) => Math.min(1.25, Number((z + 0.1).toFixed(2))))}
+            className="grid size-6 place-items-center rounded-md text-secondary transition-colors hover:bg-hover hover:text-primary"
+          >
+            <Glyph icon={Add01Icon} size={11} />
+          </button>
+          <span className="mx-0.5 h-3.5 w-px bg-(--thread-line)" />
+          <button
+            type="button"
+            title={t('newSession.workflow.zoomFit')}
+            aria-label={t('newSession.workflow.zoomFit')}
+            onClick={resetView}
+            className="grid size-6 place-items-center rounded-md text-secondary transition-colors hover:bg-hover hover:text-primary"
+          >
+            <Glyph icon={FullScreenIcon} size={11} />
+          </button>
+          {!fullHeight && onExpand && (
+            <button
+              type="button"
+              title={t('newSession.workflow.expandBlueprint')}
+              aria-label={t('newSession.workflow.expandBlueprint')}
+              onClick={onExpand}
+              className="grid size-6 place-items-center rounded-md text-secondary transition-colors hover:bg-hover hover:text-primary"
+            >
+              <Glyph icon={ArrowExpand01Icon} size={11} />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

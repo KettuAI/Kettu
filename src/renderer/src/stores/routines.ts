@@ -4,16 +4,23 @@
 
 import { create } from 'zustand'
 import type { RoutineList } from '@shared/agent-host'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   isActiveRun,
+  type KeptRunSessions,
+  type PermissionScope,
   type RoutineChanges,
   type RoutineDraft,
   type RoutineRun,
   type RoutineView,
   type RunView,
   type RoutinesProblem,
+  type Schedule,
+  type TimeLimitMinutes,
 } from '@shared/routines'
+import type { AgentId } from '@shared/thread'
 import { errorMessage, host, hostAt, learnRoutineHost, routineHost } from '@renderer/lib/host'
+import type { OptionValues } from './agent-options'
 import { otherHosts, useHostsStore } from './hosts'
 
 export interface RunsState {
@@ -45,6 +52,31 @@ interface OtherRoutines extends RoutinesRead {
   ids: string[]
 }
 
+/** 新建例程页未提交的表单草稿（切去其他会话再返回例程时恢复，非持久化）。 */
+export interface NewRoutineFormDraft {
+  key: string
+  name: string
+  prompt: string
+  projectPath: string | null
+  projectChosen: boolean
+  agentId: AgentId | null
+  userPickedAgent: boolean
+  values: OptionValues
+  timeLimit: TimeLimitMinutes
+  kept: KeptRunSessions
+  scope: PermissionScope
+  permissionMode: WorkflowPermissionMode | null
+  allowSubsessions: boolean
+  botId: string | null
+  schedule: Schedule
+}
+
+/** 已有例程详情页尚未失焦提交的临时编辑内容（按 routineId 索引，非持久化）。 */
+export interface RoutineEditingDraft {
+  name: string
+  prompt: string
+}
+
 interface RoutinesStore {
   /** Every host's routines, this computer's first. */
   byId: Record<string, RoutineView>
@@ -58,6 +90,10 @@ interface RoutinesStore {
   others: Record<string, OtherRoutines>
   runs: Record<string, RunsState>
   ending: RunEnding | null
+  /** 新建例程页未提交的表单草稿。 */
+  newDraft: NewRoutineFormDraft | null
+  /** 已有例程详情页未失焦保存的临时编辑草稿。 */
+  editingDrafts: Record<string, RoutineEditingDraft>
   /** Reads the routines of the host named, null being this computer. */
   load(hostId?: string | null): Promise<void>
   receive(routine: RoutineView, hostId?: string | null): void
@@ -115,6 +151,8 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
   others: {},
   runs: {},
   ending: null,
+  newDraft: null,
+  editingDrafts: {},
 
   async load(hostId = null) {
     try {
@@ -379,5 +417,34 @@ export function routinesHostClosed(hostId: string): void {
     const others = { ...state.others }
     delete others[hostId]
     return { byId, runs, others, order: state.order.filter((id) => !gone.has(id)) }
+  })
+}
+
+/** 保存新建例程页未提交的表单草稿。 */
+export function setNewRoutineDraft(newDraft: NewRoutineFormDraft): void {
+  useRoutinesStore.setState({ newDraft })
+}
+
+/** 清空新建例程页草稿（创建成功、点击取消或开启全新新建流程时调用）。 */
+export function clearNewRoutineDraft(): void {
+  if (useRoutinesStore.getState().newDraft !== null) {
+    useRoutinesStore.setState({ newDraft: null })
+  }
+}
+
+/** 暂存已有例程详情页未失焦保存的名称/提示词改动。 */
+export function setRoutineEditingDraft(routineId: string, draft: RoutineEditingDraft): void {
+  useRoutinesStore.setState((s) => ({
+    editingDrafts: { ...s.editingDrafts, [routineId]: draft },
+  }))
+}
+
+/** 清除已有例程详情页的临时编辑草稿。 */
+export function clearRoutineEditingDraft(routineId: string): void {
+  useRoutinesStore.setState((s) => {
+    if (!(routineId in s.editingDrafts)) return s
+    const editingDrafts = { ...s.editingDrafts }
+    delete editingDrafts[routineId]
+    return { editingDrafts }
   })
 }

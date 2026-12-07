@@ -79,6 +79,10 @@
   color: var(--ink);
 }
 
+.k-ext-url-box > .ui-buttonc {
+  flex: none;
+}
+
 .k-ext-banner {
   display: flex;
   align-items: center;
@@ -570,9 +574,9 @@
 }
 
 .k-ext-muted-pill[data-live='true'] {
-  color: var(--status-added);
-  background: color-mix(in srgb, var(--status-added) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-added) 26%, transparent);
+  color: var(--success);
+  background: var(--success-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 26%, transparent);
 }
 
 .k-ext-auto-wrap {

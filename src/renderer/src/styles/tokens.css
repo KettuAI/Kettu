@@ -157,6 +157,9 @@
   --project-icon-purple: #7a56c4;
   --project-icon-pink: #c44474;
   --project-icon-slate: #626d7c;
+  /* 默认项目文件夹图标的双蓝色值（与 iOS / Android ProjectFolderMark 保持一致）。 */
+  --project-folder-tab: #1a8cf0;
+  --project-folder-body: #45b6ff;
   /* Soft two-tone palette tokens for Bot avatars (kept distinct from vendor logos). */
   --bot-avatar-fox-bg: #fff0e8;
   --bot-avatar-fox-fg: #c2410c;

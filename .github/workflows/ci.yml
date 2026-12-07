@@ -150,6 +150,7 @@ jobs:
         run: |
           pnpm exec eslint --cache --cache-strategy content --concurrency=auto .
           node tools/lint/css-colors.mjs
+          node tools/lint/css-vars.mjs
           node tools/lint/contrast.mjs
           node tools/lint/test-hygiene.mjs
 

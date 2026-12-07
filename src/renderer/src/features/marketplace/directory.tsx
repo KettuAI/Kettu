@@ -2,7 +2,15 @@
 // 顶层收敛为 3 个空间（Discover / Installed / Published），配对 >=2 台主机时显性渲染主机切换胶囊，
 // 全站 Discover 统一为安静平铺的 2 列列表行，彻底移除 3 列 Featured 大卡片与越界全局发现横幅。
 
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -28,19 +36,11 @@ import {
   type MarketSkills,
   type SkillCategory,
 } from '@shared/marketplace'
-import {
-  nativePluginLocaleText,
-  type NativePluginRecord,
-} from '@shared/native-plugins'
+import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import type { BundlePlan, CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
-import {
-  Dropdown,
-  EmptyState,
-  Icon,
-  SearchField,
-} from '@renderer/components/affect/app-shell'
+import { Dropdown, EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { mediumAgo } from '@renderer/lib/format'
@@ -59,6 +59,8 @@ import {
   type CommunityPages,
   type CommunityScope,
   type MarketSearchState,
+  type PluginRuntimeFilter,
+  type PluginSortOrder,
 } from '@renderer/stores/marketplace'
 import {
   openMarketplace,
@@ -71,13 +73,8 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts, useWindowHost } from '@renderer/stores/window-host'
-import { LocalBundleInstallDialog } from './bundle-install'
-import { CommunityRow } from './community'
-import { AddSkillDialog } from './dialogs'
+import { CommunityRow } from './community-row'
 import { useAttentionSummary } from './hooks'
-import { InstalledView } from './installed'
-import { LocalSkillPreviewDialog } from './local-skill-dialog'
-import { McpAddDialog } from './mcp-review'
 import {
   catalogServers,
   fromCatalog,
@@ -86,12 +83,10 @@ import {
   matchesText,
   skillMatches,
 } from './model'
-import { NativePluginIcon } from './native-plugin-home'
+import { NativePluginIcon } from './native-plugin-icon'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { MarketAway } from './parts'
 import { usePluginInstall } from './plugin-hooks'
-import { AddPluginGithubDialog } from './plugin-install'
-import { PublishedView, PublishMenu } from './published'
 import { usePublishedStore } from './published-hooks'
 import {
   AddButton,
@@ -118,6 +113,32 @@ import { addWorkflowFromFile, retryWorkflows, useWorkflows } from './workflow-ac
 import { workflowGroup, workflowMatches, workflowName } from './workflow-model'
 import { AddWorkflowDialog, WorkflowRow } from './workflows'
 
+/** 非首屏空间与按需弹窗懒加载，显著减小首次点击“市场”需解析的 JS chunk 体积。 */
+const InstalledView = lazy(() =>
+  import('./installed').then((module) => ({ default: module.InstalledView })),
+)
+const PublishedView = lazy(() =>
+  import('./published').then((module) => ({ default: module.PublishedView })),
+)
+const PublishMenu = lazy(() =>
+  import('./published').then((module) => ({ default: module.PublishMenu })),
+)
+const McpAddDialog = lazy(() =>
+  import('./mcp-review').then((module) => ({ default: module.McpAddDialog })),
+)
+const AddSkillDialog = lazy(() =>
+  import('./dialogs').then((module) => ({ default: module.AddSkillDialog })),
+)
+const LocalSkillPreviewDialog = lazy(() =>
+  import('./local-skill-dialog').then((module) => ({ default: module.LocalSkillPreviewDialog })),
+)
+const LocalBundleInstallDialog = lazy(() =>
+  import('./bundle-install').then((module) => ({ default: module.LocalBundleInstallDialog })),
+)
+const AddPluginGithubDialog = lazy(() =>
+  import('./plugin-install').then((module) => ({ default: module.AddPluginGithubDialog })),
+)
+
 /** Discover 二级品类胶囊，严格按设计规范排列，不放虚线占位框。 */
 const DISCOVER_TABS: readonly MarketplaceTab[] = ['all', 'plugins', 'skills', 'mcp', 'workflow']
 
@@ -143,8 +164,6 @@ const SKILL_CATEGORY_ORDER: readonly SkillCategory[] = [
 ]
 
 type TopSpace = 'discover' | 'installed' | 'published'
-type PluginRuntimeFilter = 'all' | 'native' | 'workspace' | 'content'
-type PluginSortOrder = 'official' | 'popular' | 'recent'
 type PluginScenario = 'desktop-ui' | 'bots' | 'devops' | 'productivity'
 type WorkflowScenario = 'development' | 'review' | 'research' | 'operations'
 
@@ -429,8 +448,10 @@ function matchesPluginRuntime(item: CommunityItem, runtime: PluginRuntimeFilter)
   const hasScript =
     item.runtimeTier === 2 || (item.adds ?? []).some((group) => group.label === 'script')
   if (runtime === 'native') return item.runtimeTier === 3
-  if (runtime === 'workspace') return item.runtimeTier === 2 || (item.runtimeTier == null && hasScript)
-  if (runtime === 'content') return item.runtimeTier === 1 || (item.runtimeTier == null && !hasScript)
+  if (runtime === 'workspace')
+    return item.runtimeTier === 2 || (item.runtimeTier == null && hasScript)
+  if (runtime === 'content')
+    return item.runtimeTier === 1 || (item.runtimeTier == null && !hasScript)
   return true
 }
 
@@ -555,9 +576,7 @@ function allSections(src: Sources, t: TFunction<'marketplace'>): Section[] {
   const discoverWorkflowEntries: Entry[] = [
     ...communityWorkflows.map(communityEntry),
     ...(communityWorkflows.length === 0
-      ? src.workflows
-          .filter((entry) => workflowGroup(entry) === 'community')
-          .map(workflowEntry)
+      ? src.workflows.filter((entry) => workflowGroup(entry) === 'community').map(workflowEntry)
       : []),
   ]
   const sections: Section[] = [
@@ -685,8 +704,7 @@ function skillSections(
         ? true
         : publisherFilter === 'official'
           ? item.official
-          : item.handle === publisherFilter ||
-            (publisherFilter === 'Kettu Labs' && item.official)
+          : item.handle === publisherFilter || (publisherFilter === 'Kettu Labs' && item.official)
     const yours = pages.yours.filter(matchPub)
     const items = pages.items.filter(matchPub)
     if (yours.length > 0) {
@@ -726,11 +744,21 @@ function foundSections(
 ): Section[] {
   const sections: Section[] = []
   const locale = currentLocale()
-  if ((tab === 'all' || tab === 'plugins') && (tab !== 'plugins' || pluginRuntime === 'all' || pluginRuntime === 'native')) {
+  if (
+    (tab === 'all' || tab === 'plugins') &&
+    (tab !== 'plugins' || pluginRuntime === 'all' || pluginRuntime === 'native')
+  ) {
     const matchedNative = src.nativePlugins.filter((plugin) => {
       const text = nativePluginLocaleText(plugin.manifest, locale)
       return matchesText(
-        [plugin.manifest.name, text.title, text.description, plugin.platformLabel, plugin.manifest.publisher, 'native'],
+        [
+          plugin.manifest.name,
+          text.title,
+          text.description,
+          plugin.platformLabel,
+          plugin.manifest.publisher,
+          'native',
+        ],
         query,
       )
     })
@@ -778,10 +806,7 @@ function foundSections(
       const search = src.search?.query === registry ? src.search : null
       const remoteItems = search?.result?.items ?? search?.previousResult?.items ?? []
       const seen = new Set(localMcp.map((s) => s.id))
-      const merged = [
-        ...localMcp,
-        ...remoteItems.filter((item) => !seen.has(item.id)),
-      ]
+      const merged = [...localMcp, ...remoteItems.filter((item) => !seen.has(item.id))]
       sections.push({
         id: 'found-registry',
         title: t('sections.mcp'),
@@ -821,7 +846,8 @@ function foundSections(
 function inferWorkflowScenario(slugOrName: string, category?: string | null): WorkflowScenario {
   const cat = (category ?? '').toLowerCase()
   if (cat === 'development' || cat === 'coding' || cat === 'build') return 'development'
-  if (cat === 'review' || cat === 'quality' || cat === 'security' || cat === 'testing') return 'review'
+  if (cat === 'review' || cat === 'quality' || cat === 'security' || cat === 'testing')
+    return 'review'
   if (cat === 'research' || cat === 'design' || cat === 'architecture') return 'research'
   if (cat === 'operations' || cat === 'docs' || cat === 'documentation' || cat === 'incident') {
     return 'operations'
@@ -1021,11 +1047,7 @@ function DiscoverStatusHint() {
     <span className="k-v2-guest-note">
       <span>{t('v2.guestBrowsing')}</span>
       {here && (
-        <button
-          type="button"
-          className="k-v2-guest-note__link"
-          onClick={() => void signIn()}
-        >
+        <button type="button" className="k-v2-guest-note__link" onClick={() => void signIn()}>
           {t('community.signIn')}
         </button>
       )}
@@ -1044,13 +1066,18 @@ export function Directory({
   const scope = useHostScope()
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
+  const skillPublisher = useMarketplaceStore((s) => s.skillPublisher)
+  const pluginRuntime = useMarketplaceStore((s) => s.pluginRuntime)
+  const pluginSort = useMarketplaceStore((s) => s.pluginSort)
   const skillsData = useMarketplaceStore((s) => s.skills)
   const [dialog, setDialog] = useState<'mcp' | 'skill' | 'workflow' | 'plugin' | null>(null)
   const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
-  const [skillPublisher, setSkillPublisher] = useState<string>('all')
-  const [pluginRuntime, setPluginRuntime] = useState<PluginRuntimeFilter>('all')
-  const [pluginSort, setPluginSort] = useState<PluginSortOrder>('official')
+  const setSkillPublisher = (next: string) => useMarketplaceStore.setState({ skillPublisher: next })
+  const setPluginRuntime = (next: PluginRuntimeFilter) =>
+    useMarketplaceStore.setState({ pluginRuntime: next })
+  const setPluginSort = (next: PluginSortOrder) =>
+    useMarketplaceStore.setState({ pluginSort: next })
   const pluginInstall = usePluginInstall()
   const namesHosts = useNamesHosts()
   const windowHost = useWindowHost()
@@ -1081,8 +1108,18 @@ export function Directory({
 
   useEffect(() => {
     const store = useMarketplaceStore.getState()
-    if (registry === null) store.clearSearch()
-    else void store.find(registry)
+    if (registry === null) {
+      store.clearSearch()
+      return
+    }
+    // 从其他会话切回市场时，若已有同词搜索结果或正在请求中，直接复用避免闪烁重拉。
+    if (
+      store.search?.query === registry &&
+      (store.search.result !== null || store.search.loading)
+    ) {
+      return
+    }
+    void store.find(registry)
   }, [registry, useMarketplaceStore])
 
   const lists = space === 'discover'
@@ -1162,7 +1199,11 @@ export function Directory({
   // 右侧上下文主按钮：随当前空间与子分类动态切换。
   const primaryAction = (() => {
     if (published) {
-      return account ? <PublishMenu /> : null
+      return account ? (
+        <Suspense fallback={null}>
+          <PublishMenu />
+        </Suspense>
+      ) : null
     }
     if (
       (space === 'discover' && tab === 'workflow') ||
@@ -1339,7 +1380,10 @@ export function Directory({
             >
               <span>{t('v2.spaces.installed')}</span>
               {attention.total > 0 && (
-                <span className="k-v2-badge" aria-label={t('v2.attentionCount', { count: attention.total })}>
+                <span
+                  className="k-v2-badge"
+                  aria-label={t('v2.attentionCount', { count: attention.total })}
+                >
                   {attention.total}
                 </span>
               )}
@@ -1396,9 +1440,7 @@ export function Directory({
                 <>
                   <Dropdown
                     align="end"
-                    items={(
-                      ['all', 'native', 'workspace', 'content'] as const
-                    ).map((value) => ({
+                    items={(['all', 'native', 'workspace', 'content'] as const).map((value) => ({
                       label: t(`v2.plugins.runtime.${value}`),
                       checked: pluginRuntime === value,
                       onSelect: () => setPluginRuntime(value),
@@ -1485,18 +1527,22 @@ export function Directory({
 
         {published ? (
           <div key="published">
-            <PublishedView query={filter} />
+            <Suspense fallback={<SkeletonSection />}>
+              <PublishedView query={filter} />
+            </Suspense>
           </div>
         ) : space === 'installed' ? (
           <div key={`installed|${subtab}`}>
-            <InstalledView
-              query={filter}
-              subtab={subtab}
-              onSubtabChange={(next) => setMarketplaceSubtab(next)}
-              onAddServer={() => setDialog('mcp')}
-              onAddLocalSkill={() => void pickLocalSkillFolder()}
-              onAddGithubSkill={() => setDialog('skill')}
-            />
+            <Suspense fallback={<SkeletonSection />}>
+              <InstalledView
+                query={filter}
+                subtab={subtab}
+                onSubtabChange={(next) => setMarketplaceSubtab(next)}
+                onAddServer={() => setDialog('mcp')}
+                onAddLocalSkill={() => void pickLocalSkillFolder()}
+                onAddGithubSkill={() => setDialog('skill')}
+              />
+            </Suspense>
           </div>
         ) : tab === 'workflow' ? (
           <div key={`workflow|${filter}`}>
@@ -1515,34 +1561,50 @@ export function Directory({
           </div>
         )}
 
-        <McpAddDialog
-          open={dialog === 'mcp'}
-          onOpenChange={(open) => setDialog(open ? 'mcp' : null)}
-          onAdded={() => setMarketplaceTab('installed', 'mcp')}
-        />
-        <AddSkillDialog
-          open={dialog === 'skill'}
-          onOpenChange={(open) => setDialog(open ? 'skill' : null)}
-        />
-        <LocalSkillPreviewDialog
-          folder={localSkillFolder}
-          onClose={() => setLocalSkillFolder(null)}
-          onAdded={() => setMarketplaceTab('installed', 'skills')}
-        />
-        <LocalBundleInstallDialog
-          plan={localBundlePlan}
-          onClose={() => setLocalBundlePlan(null)}
-          onInstalled={() => setMarketplaceTab('installed', 'mcp')}
-        />
-        <AddWorkflowDialog
-          open={dialog === 'workflow'}
-          onOpenChange={(open) => setDialog(open ? 'workflow' : null)}
-        />
-        <AddPluginGithubDialog
-          open={dialog === 'plugin'}
-          onOpenChange={(open) => setDialog(open ? 'plugin' : null)}
-          install={pluginInstall}
-        />
+        {dialog === 'mcp' && (
+          <Suspense fallback={null}>
+            <McpAddDialog
+              open
+              onOpenChange={(open) => setDialog(open ? 'mcp' : null)}
+              onAdded={() => setMarketplaceTab('installed', 'mcp')}
+            />
+          </Suspense>
+        )}
+        {dialog === 'skill' && (
+          <Suspense fallback={null}>
+            <AddSkillDialog open onOpenChange={(open) => setDialog(open ? 'skill' : null)} />
+          </Suspense>
+        )}
+        {localSkillFolder !== null && (
+          <Suspense fallback={null}>
+            <LocalSkillPreviewDialog
+              folder={localSkillFolder}
+              onClose={() => setLocalSkillFolder(null)}
+              onAdded={() => setMarketplaceTab('installed', 'skills')}
+            />
+          </Suspense>
+        )}
+        {localBundlePlan !== null && (
+          <Suspense fallback={null}>
+            <LocalBundleInstallDialog
+              plan={localBundlePlan}
+              onClose={() => setLocalBundlePlan(null)}
+              onInstalled={() => setMarketplaceTab('installed', 'mcp')}
+            />
+          </Suspense>
+        )}
+        {dialog === 'workflow' && (
+          <AddWorkflowDialog open onOpenChange={(open) => setDialog(open ? 'workflow' : null)} />
+        )}
+        {dialog === 'plugin' && (
+          <Suspense fallback={null}>
+            <AddPluginGithubDialog
+              open
+              onOpenChange={(open) => setDialog(open ? 'plugin' : null)}
+              install={pluginInstall}
+            />
+          </Suspense>
+        )}
         {pluginInstall.dialogs}
       </MarketAway>
     </div>
@@ -1717,8 +1779,7 @@ function NativePluginDiscoverRow({
   const locale = currentLocale()
   const [busy, setBusy] = useState(false)
   const text = nativePluginLocaleText(plugin.manifest, locale)
-  const open = () =>
-    openMarketplace({ item: nativePluginItemKey(plugin.id), tab, hostId: null })
+  const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab, hostId: null })
   const installed = plugin.installState === 'installed'
   const installing =
     busy || plugin.installState === 'downloading' || plugin.installState === 'verifying'
@@ -1748,7 +1809,9 @@ function NativePluginDiscoverRow({
         <>
           <KindTag kind="plugin" />
           <Publisher name={plugin.manifest.publisher} kettu={plugin.manifest.official} />
-          <span className="k-v2-tag">{t('nativePlugins.tag', { platform: plugin.platformLabel })}</span>
+          <span className="k-v2-tag">
+            {t('nativePlugins.tag', { platform: plugin.platformLabel })}
+          </span>
         </>
       }
       line={text.summary ?? text.description}
@@ -1773,15 +1836,7 @@ function NativePluginDiscoverRow({
   )
 }
 
-function EntryRow({
-  entry,
-  tab,
-  fresh,
-}: {
-  entry: Entry
-  tab: MarketplaceTab
-  fresh: boolean
-}) {
+function EntryRow({ entry, tab, fresh }: { entry: Entry; tab: MarketplaceTab; fresh: boolean }) {
   if (entry.kind === 'native') {
     return <NativePluginDiscoverRow plugin={entry.plugin} tab={tab} fresh={fresh} />
   }

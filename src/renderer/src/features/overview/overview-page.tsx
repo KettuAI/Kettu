@@ -2,7 +2,7 @@
 // stopped, over one set of rows in three views to switch between.
 
 import type { ReactNode } from 'react'
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Calendar03Icon, InboxIcon, WorkflowSquare03Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
@@ -11,6 +11,7 @@ import { SettingsStyles } from '@renderer/features/routines/kit'
 import { basename } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { returnedTo, useViewStore } from '@renderer/stores/view'
 import { FlowRow, FlowTable } from './flow-view'
 import { InboxView } from './inbox-view'
 import { countByState, STATES, type OverviewRow, type OverviewState } from './model'
@@ -18,10 +19,10 @@ import { TimelineRow, TimelineTable } from './timeline-view'
 import {
   useOverviewPrefs,
   useOverviewRows,
+  useOverviewUiStore,
   useTaskViews,
   type GroupBy,
   type OverviewView,
-  type StateFilter,
 } from './use-overview'
 import './overview.css'
 
@@ -33,14 +34,41 @@ export default function OverviewPage() {
   const loaded = useSessionsStore((s) => s.loaded)
   const rows = useOverviewRows()
   const [prefs, setPrefs] = useOverviewPrefs()
-  const [filter, setFilter] = useState<StateFilter>('all')
+  const filter = useOverviewUiStore((s) => s.filter)
+  const setFilter = useOverviewUiStore((s) => s.setFilter)
+  const resetSeq = useViewStore((s) => s.sidebarResetSeq.overview)
+  const scroller = useRef<HTMLDivElement>(null)
+  const prevResetSeqRef = useRef(resetSeq)
   useTaskViews(rows)
   const counts = countByState(rows)
   const shown = filter === 'all' ? rows : rows.filter((row) => row.state === filter)
   const table = prefs.view !== 'inbox'
 
+  // 从其他会话或页面切回概览页时恢复滚动位置。
+  useLayoutEffect(() => {
+    const view = scroller.current
+    if (!view || !loaded) return
+    if (returnedTo({ kind: 'overview' })) {
+      view.scrollTo({ top: useOverviewUiStore.getState().scrollTop })
+    }
+  }, [loaded])
+
+  // 在概览页内再次点击侧边栏「概览」时，重置临时状态筛选并回到顶部。
+  useEffect(() => {
+    if (resetSeq === prevResetSeqRef.current) return
+    prevResetSeqRef.current = resetSeq
+    useOverviewUiStore.getState().resetSessionView()
+    scroller.current?.scrollTo({ top: 0 })
+  }, [resetSeq])
+
   return (
-    <div className="k-scroll">
+    <div
+      ref={scroller}
+      className="k-scroll"
+      onScroll={(event) => {
+        useOverviewUiStore.getState().setScrollTop(event.currentTarget.scrollTop)
+      }}
+    >
       <SettingsStyles />
       <div aria-hidden className="k-drag app-region-drag" />
       <div className="ui-as-page k-ov" data-view={prefs.view}>

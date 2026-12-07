@@ -97,6 +97,10 @@ export interface BrowserCdpDeps {
   ): Promise<T>
   /** The agent acts on the page, at a point for a click or a field, for its pointer and light. */
   acted?(sessionId: string, at: { x: number; y: number } | null, click: boolean): void
+  /** 在拿到控制权后、执行工具逻辑前准备目标标签页（例如重新附加外部调试器或恢复尺寸）。 */
+  prepareTab?(sessionId: string, tool: BrowserToolName): Promise<void>
+  /** 通知外部覆盖层开关输入护盾通行门，确保智能体自身的 CDP Input 事件不受锁屏护盾阻挡。 */
+  setInjecting?(tabId: string, active: boolean): Promise<void>
   log(level: 'warn' | 'error', message: string): void
 }
 
@@ -892,7 +896,18 @@ export class BrowserCdp {
     options?: BrowserCdpCallOptions,
   ): Promise<BrowserCallResult> {
     if (tool === 'browser_ask_user') return this.askUser(sessionId, args, wait, options)
-    if (tool !== 'browser_navigate' && tool !== 'browser_tabs') this.pageOf(sessionId)
+    if (tool !== 'browser_navigate' && tool !== 'browser_tabs') {
+      if (this.deps.prepareTab) {
+        if (this.deps.tab(sessionId) === null) {
+          throw new ToolFailure(
+            'no_page',
+            'This session has no page yet. Use browser_navigate to open one.',
+          )
+        }
+      } else {
+        this.pageOf(sessionId)
+      }
+    }
     let end: () => void
     try {
       end = await this.deps.controls.begin(sessionId, wait)
@@ -962,7 +977,15 @@ export class BrowserCdp {
     running.add(abort)
     if (!(options?.isWaiting?.() ?? false)) armTimer()
     try {
-      const work = this.context.run(ctx, () => this.dispatch(sessionId, tool, args))
+      const work = this.context.run(ctx, async () => {
+        if (tool !== 'browser_navigate' && tool !== 'browser_tabs' && this.deps.prepareTab) {
+          await this.deps.prepareTab(sessionId, tool)
+          await this.gate(sessionId)
+          ctx.tabId = this.deps.tab(sessionId)
+          this.pageOf(sessionId)
+        }
+        return this.dispatch(sessionId, tool, args)
+      })
       // Suppress unhandled rejections if an abandoned CDP command settles after abort/timeout.
       void work.catch(() => {})
       return await Promise.race([work, stopped])
@@ -1120,6 +1143,11 @@ export class BrowserCdp {
     return ctx && ctx.sessionId === sessionId ? ctx.controller.signal : undefined
   }
 
+  /** 供外部浏览器导航与标签页管理在关键异步节点再次核验控制权，用户接管后立即挂起等待。 */
+  async waitForControl(sessionId: string): Promise<void> {
+    await this.gate(sessionId)
+  }
+
   /** Waits while the user holds the page, as the current call in flight waits. */
   private async gate(sessionId: string): Promise<void> {
     const ctx = this.context.getStore()
@@ -1153,9 +1181,17 @@ export class BrowserCdp {
       }
     }
     if (injecting && state) state.injecting += 1
+    let overlayPassOpened = false
+    if (injecting && tab !== null && this.deps.setInjecting) {
+      await this.deps.setInjecting(tab, true)
+      overlayPassOpened = true
+    }
     try {
       return await contents.sendCommand<T>(method, params)
     } finally {
+      if (overlayPassOpened && tab !== null) {
+        await this.deps.setInjecting?.(tab, false).catch(() => {})
+      }
       if (injecting && state) state.injecting -= 1
     }
   }
@@ -1684,7 +1720,26 @@ export class BrowserCdp {
             inside = x >= 0 && y >= 0 && x <= view.innerWidth && y <= view.innerHeight
           }
         }
-        let at = document.elementFromPoint(cx, cy)
+        const isKettuOverlay = (el) =>
+          Boolean(
+            el &&
+              (el.id === '__kettu-ext-overlay-root' ||
+                el.id === '__kettu_ext_overlay_host__' ||
+                (el.dataset && el.dataset.kettuOverlay === '1')),
+          )
+        let at = null
+        if (typeof document.elementsFromPoint === 'function') {
+          const stack = document.elementsFromPoint(cx, cy) || []
+          for (const item of stack) {
+            if (!isKettuOverlay(item)) {
+              at = item
+              break
+            }
+          }
+        } else {
+          at = document.elementFromPoint(cx, cy)
+          if (isKettuOverlay(at)) at = null
+        }
         while (at && at.shadowRoot) {
           const inner = at.shadowRoot.elementFromPoint(cx, cy)
           if (!inner || inner === at) break

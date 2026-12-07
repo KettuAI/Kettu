@@ -172,6 +172,46 @@
   background: var(--shell-chip);
 }
 
+/* 当本机浏览器全部因系统加密锁无法导入时，提示改用桌面扩展或 Chrome 直连的引导卡片。 */
+.ksi-alt-guide {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-sidebar);
+  box-shadow: inset 0 0 0 var(--hairline) var(--shell-line-soft);
+}
+.ksi-alt-guide__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  margin-top: 1px;
+  color: var(--shell-muted);
+}
+.ksi-alt-guide__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ksi-alt-guide__body b {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--shell-ink);
+}
+.ksi-alt-guide__body p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+.ksi-alt-guide__actions {
+  display: flex;
+  margin-top: 6px;
+}
+
 /* Step 2: the sites, searchable, in groups. */
 .ksi-search {
   display: flex;

@@ -2,7 +2,16 @@
 // figures, the trend beside its breakdown, the year's activity beside the time of day, and a line
 // on what the numbers rest on.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -25,7 +34,6 @@ import type { AgentId } from '@shared/thread'
 import type { UsageScope, UsageSource } from '@shared/usage'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { DateRangePicker } from '@renderer/components/affect/date-range-picker'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -53,13 +61,14 @@ import { openReport } from '@renderer/stores/report'
 import {
   loadUsagePage,
   setUsageFilters,
+  setUsageUi,
   syncUsage,
   usageDayTurned,
   usagePageShown,
   useUsageStore,
   type UsagePage as PageData,
 } from '@renderer/stores/usage'
-import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import {
   useHostName,
   useNamesHosts,
@@ -68,7 +77,7 @@ import {
 } from '@renderer/stores/window-host'
 import { Activity } from './activity'
 import { BreakdownCard } from './breakdown'
-import { exportUsageReport, type UsageExportFormat } from './export'
+import type { UsageExportFormat } from './export'
 import { FigureCards, type HourTotals } from './figures'
 import {
   addDays,
@@ -105,6 +114,52 @@ const DAY_MS = 86_400_000
 /** The computer choice for every host added up; host ids never take this form. */
 const ALL_HOSTS = '\nall'
 
+// 自定义日期选择器连同内联样式体积较大，按需懒加载以免拖慢默认切入用量页的首屏解析。
+let dateRangePickerPromise: Promise<{
+  default: typeof import('@renderer/components/affect/date-range-picker').DateRangePicker
+}> | null = null
+
+function loadDateRangePicker() {
+  dateRangePickerPromise ??= import('@renderer/components/affect/date-range-picker').then((m) => ({
+    default: m.DateRangePicker,
+  }))
+  return dateRangePickerPromise
+}
+
+const LazyDateRangePicker = lazy(loadDateRangePicker)
+
+/** 日期选择器尚未加载前的轻量占位触发按钮，外观与默认收起态日历方按钮保持一致。 */
+function CalendarStubButton({
+  label,
+  expanded,
+  onOpen,
+  onPrefetch,
+}: {
+  label: string
+  expanded: boolean
+  onOpen?: () => void
+  onPrefetch?: () => void
+}) {
+  return (
+    <div className="k-u__cal">
+      <button
+        type="button"
+        className="k-u__cal-stub"
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={expanded}
+        onPointerEnter={onPrefetch}
+        onFocus={onPrefetch}
+        onClick={onOpen}
+      >
+        <svg viewBox="0 0 24 24" className="k-u__cal-stub-icon" aria-hidden="true">
+          <path d="M7 3v3M17 3v3M4.5 9.5h15M6 5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
 /**
  * The usage page: a dashboard of the tokens the agents used, for a chosen agent and range, on the
  * window's host or every host added up. Its status and settings are the window's host's, this
@@ -137,11 +192,66 @@ function Page() {
       s.filters.project !== null,
   )
   const away = useWindowHostAway() !== null
+  const resetSeq = useViewStore((s) => s.sidebarResetSeq.usage)
+  const scroller = useRef<HTMLDivElement>(null)
+  const pendingRestore = useRef<number | null>(null)
+  const prevResetSeqRef = useRef(resetSeq)
+  const hasPage = page !== null
 
   useEffect(() => {
     usagePageShown(true)
     return () => usagePageShown(false)
   }, [])
+
+  // 从其他会话或页面切回用量页时恢复滚动位置，并对异步撑开高度做短暂补位。
+  useLayoutEffect(() => {
+    const view = scroller.current
+    if (!view || !hasPage) return
+    pendingRestore.current = null
+    if (!returnedTo({ kind: 'usage' })) return
+    const savedTop = useUsageStore.getState().ui.scrollTop
+    if (savedTop <= 0) return
+    view.scrollTo({ top: savedTop })
+    if (view.scrollTop >= savedTop - 2) return
+
+    pendingRestore.current = savedTop
+    const stop = () => {
+      pendingRestore.current = null
+      observer?.disconnect()
+      window.clearTimeout(timer)
+      view.removeEventListener('wheel', stop)
+      view.removeEventListener('pointerdown', stop)
+      view.removeEventListener('touchstart', stop)
+      view.removeEventListener('keydown', stop)
+    }
+    const tryRestore = () => {
+      if (pendingRestore.current === null) return
+      view.scrollTo({ top: savedTop })
+      if (view.scrollTop >= savedTop - 2) stop()
+    }
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(tryRestore) : null
+    if (observer) {
+      observer.observe(view)
+      for (const child of view.children) {
+        if (child instanceof HTMLElement) observer.observe(child)
+      }
+    }
+    view.addEventListener('wheel', stop, { passive: true })
+    view.addEventListener('pointerdown', stop, { passive: true })
+    view.addEventListener('touchstart', stop, { passive: true })
+    view.addEventListener('keydown', stop)
+    const timer = window.setTimeout(stop, 1500)
+    return stop
+  }, [hasPage])
+
+  // 在用量页内再次点击侧边栏「用量」入口时滚回顶部（保留已选指标与时间范围筛选）。
+  useEffect(() => {
+    if (resetSeq === prevResetSeqRef.current) return
+    prevResetSeqRef.current = resetSeq
+    pendingRestore.current = null
+    setUsageUi({ scrollTop: 0 })
+    scroller.current?.scrollTo({ top: 0 })
+  }, [resetSeq])
 
   const empty = !!page && page.summary.first === null && !narrowed
   let body: ReactNode
@@ -197,7 +307,15 @@ function Page() {
     )
   }
   return (
-    <div className="k-u">
+    <div
+      ref={scroller}
+      className="k-u"
+      onScroll={(event) => {
+        const top = event.currentTarget.scrollTop
+        if (pendingRestore.current !== null && top < pendingRestore.current - 2) return
+        setUsageUi({ scrollTop: top })
+      }}
+    >
       <h1 className="sr-only">{t('page.title')}</h1>
       {body}
     </div>
@@ -476,6 +594,7 @@ function MetricSwitch() {
 function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<number> }) {
   const { t } = useTranslation('usage')
   const [calendarOpen, setCalendarOpen] = useState(false)
+  const [pickerActivated, setPickerActivated] = useState(false)
   useOverlayPresence(calendarOpen, { dismissible: true })
   useBackLayer(calendarOpen, () => setCalendarOpen(false))
   const range = useUsageStore((s) => s.filters.range)
@@ -484,6 +603,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
   const firstDay = page?.firstDay ?? firstDayOfWeek(currentLocale())
   const first = page?.summary.first ?? null
   const custom = range.kind === 'custom' ? range : null
+  const mountPicker = pickerActivated || calendarOpen || custom !== null
   const shown = custom
     ? { start: new Date(custom.from), end: new Date(custom.to) }
     : page
@@ -497,6 +617,18 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         range: () => ({ start: new Date(preset.from), end: new Date(preset.to) }),
       })),
     [today, firstDay, t],
+  )
+  const calendarFallback = (
+    <CalendarStubButton
+      label={t('picker.label')}
+      expanded={calendarOpen}
+      onPrefetch={() => void loadDateRangePicker()}
+      onOpen={() => {
+        void loadDateRangePicker()
+        setPickerActivated(true)
+        setCalendarOpen(true)
+      }}
+    />
   )
   return (
     <>
@@ -516,41 +648,47 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
           ),
         }))}
       />
-      <DateRangePicker
-        className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
-        align="end"
-        compare={false}
-        open={calendarOpen}
-        onOpenChange={setCalendarOpen}
-        locale={currentLocale()}
-        weekStartsOn={firstDay === 0 ? 0 : 1}
-        today={new Date(today)}
-        max={new Date(today)}
-        min={first === null ? undefined : new Date(dayOf(first))}
-        presets={choices}
-        value={shown}
-        marked={(day) => used.has(day.getTime())}
-        labels={{
-          choose: t('picker.label'),
-          presets: t('picker.presetsLabel'),
-          custom: t('picker.custom'),
-          previousMonth: t('picker.previousMonth'),
-          nextMonth: t('picker.nextMonth'),
-          pickEnd: (start) => t('picker.pickEnd', { start }),
-          days: (n) => t('picker.days', { count: n }),
-          cancel: t('picker.cancel'),
-          apply: t('picker.apply'),
-        }}
-        onChange={(chosen) =>
-          setUsageFilters({
-            range: {
-              kind: 'custom',
-              from: dayOf(chosen.start.getTime()),
-              to: dayOf(chosen.end.getTime()),
-            },
-          })
-        }
-      />
+      {mountPicker ? (
+        <Suspense fallback={calendarFallback}>
+          <LazyDateRangePicker
+            className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
+            align="end"
+            compare={false}
+            open={calendarOpen}
+            onOpenChange={setCalendarOpen}
+            locale={currentLocale()}
+            weekStartsOn={firstDay === 0 ? 0 : 1}
+            today={new Date(today)}
+            max={new Date(today)}
+            min={first === null ? undefined : new Date(dayOf(first))}
+            presets={choices}
+            value={shown}
+            marked={(day) => used.has(day.getTime())}
+            labels={{
+              choose: t('picker.label'),
+              presets: t('picker.presetsLabel'),
+              custom: t('picker.custom'),
+              previousMonth: t('picker.previousMonth'),
+              nextMonth: t('picker.nextMonth'),
+              pickEnd: (start) => t('picker.pickEnd', { start }),
+              days: (n) => t('picker.days', { count: n }),
+              cancel: t('picker.cancel'),
+              apply: t('picker.apply'),
+            }}
+            onChange={(chosen) =>
+              setUsageFilters({
+                range: {
+                  kind: 'custom',
+                  from: dayOf(chosen.start.getTime()),
+                  to: dayOf(chosen.end.getTime()),
+                },
+              })
+            }
+          />
+        </Suspense>
+      ) : (
+        calendarFallback
+      )}
     </>
   )
 }
@@ -582,16 +720,18 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
 
   const runExport = (format: UsageExportFormat) => {
     if (disabled || !page) return
-    exportUsageReport(format, {
-      page,
-      filters,
-      hostLabel,
-      labels: {
-        unknownModel: t('breakdown.unknownModel'),
-        noProject: t('breakdown.noProject'),
-        agentName: usageAgentName,
-      },
-    })
+    void import('./export').then(({ exportUsageReport }) =>
+      exportUsageReport(format, {
+        page,
+        filters,
+        hostLabel,
+        labels: {
+          unknownModel: t('breakdown.unknownModel'),
+          noProject: t('breakdown.noProject'),
+          agentName: usageAgentName,
+        },
+      }),
+    )
   }
 
   return (
@@ -1017,6 +1157,7 @@ function Body({
   waiting: boolean
 }) {
   const filters = useUsageStore((s) => s.filters)
+  const ui = useUsageStore((s) => s.ui)
   const { summary, starts, range } = page
   const { agent, metric, scope } = filters
   const kind = metricKind(metric, scope)
@@ -1075,6 +1216,8 @@ function Body({
         tokensUsed={facts.tokens > 0}
         today={page.today}
         firstDay={page.firstDay}
+        legend={ui.trendLegend}
+        onLegendChange={(trendLegend) => setUsageUi({ trendLegend })}
       />
       <BreakdownCard
         className="k-u-span-4"
@@ -1084,6 +1227,10 @@ function Body({
         metric={metric}
         scope={scope}
         kind={kind}
+        grouping={ui.breakdownGrouping}
+        onGroupingChange={(breakdownGrouping) => setUsageUi({ breakdownGrouping })}
+        expanded={ui.breakdownExpanded}
+        onExpandedChange={(breakdownExpanded) => setUsageUi({ breakdownExpanded })}
         selectedModel={filters.model}
         selectedProject={filters.project}
         onDrillModel={(model) => setUsageFilters({ model })}

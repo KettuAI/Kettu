@@ -6,6 +6,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { dirname } from 'node:path'
+import type { ExternalActionFeedback } from '@shared/browser'
 import {
   ExtensionChunkReassembler,
   NativeFrameDecoder,
@@ -44,6 +45,10 @@ export interface ExtensionDesktopStatePayload {
   isolateTabs: boolean
   autoTakeOverOnInteract: boolean
   idleDetachMs: number | null
+  /** 当桌面端尚无聚焦普通会话、共享标签暂存等待绑定下一个会话时为 true。 */
+  pendingShare?: boolean
+  /** 最近一次扩展端操作的执行结果与错误提示（供弹窗展示，旧版扩展可忽略）。 */
+  actionFeedback?: ExternalActionFeedback | null
 }
 
 export interface ExtensionHello {
@@ -445,7 +450,7 @@ export class ExtensionServer {
             ownedTabIds: [],
             sharedTabIds: [],
             isolateTabs: true,
-            autoTakeOverOnInteract: true,
+            autoTakeOverOnInteract: false,
             idleDetachMs: 60_000,
           }
           conn.sendMessage({
