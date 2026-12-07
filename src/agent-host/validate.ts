@@ -4994,6 +4994,7 @@ export function createValidators(platform: Platform): Validators {
       }
       const model = optionalUsageFilterValue(o, 'model', 512)
       const project = optionalUsageFilterValue(o, 'project', PATH_CHARS)
+      const provider = optionalUsageFilterValue(o, 'provider', ID_CHARS)
       return {
         dayStarts: dayStarts(o),
         ...range(o),
@@ -5001,6 +5002,79 @@ export function createValidators(platform: Platform): Validators {
         ...(o.clock === undefined ? {} : { clock: clock(o.clock) }),
         ...(model === undefined ? {} : { model }),
         ...(project === undefined ? {} : { project }),
+        ...(provider === undefined ? {} : { provider }),
+      }
+    },
+    'usage.providersOverview': (params) => {
+      const o = fields(params)
+      const monthFrom = time(o, 'monthFrom')
+      const monthTo = time(o, 'monthTo')
+      if (monthTo < monthFrom) throw invalidParams('monthTo must not be before monthFrom')
+      const todayFrom = time(o, 'todayFrom')
+      const todayTo = time(o, 'todayTo')
+      if (todayTo < todayFrom) throw invalidParams('todayTo must not be before todayFrom')
+      return { monthFrom, monthTo, todayFrom, todayTo }
+    },
+    'usage.gatewaySummary': (params) => {
+      const o = fields(params)
+      const bounds = range(o)
+      const provider = optionalUsageFilterValue(o, 'provider', ID_CHARS)
+      const sourceKey = optionalUsageFilterValue(o, 'sourceKey', ID_CHARS)
+      const compareFrom = o.compareFrom === undefined ? undefined : time(o, 'compareFrom')
+      const compareTo = o.compareTo === undefined ? undefined : time(o, 'compareTo')
+      if ((compareFrom === undefined) !== (compareTo === undefined)) {
+        throw invalidParams('compareFrom and compareTo must both be provided')
+      }
+      if (compareFrom !== undefined && compareTo !== undefined && compareTo < compareFrom) {
+        throw invalidParams('compareTo must not be before compareFrom')
+      }
+      let miniBarStarts: number[] | undefined
+      if (o.miniBarStarts !== undefined) {
+        miniBarStarts = dayStarts({ dayStarts: o.miniBarStarts })
+      }
+      return {
+        dayStarts: dayStarts(o),
+        ...bounds,
+        ...(compareFrom !== undefined && compareTo !== undefined ? { compareFrom, compareTo } : {}),
+        ...(miniBarStarts !== undefined ? { miniBarStarts } : {}),
+        ...(provider !== undefined ? { provider } : {}),
+        ...(sourceKey !== undefined ? { sourceKey } : {}),
+      }
+    },
+    'usage.gatewayRequests': (params) => {
+      const o = fields(params)
+      const bounds = range(o)
+      const provider = optionalUsageFilterValue(o, 'provider', ID_CHARS)
+      const sourceKey = optionalUsageFilterValue(o, 'sourceKey', ID_CHARS)
+      let errorsOnly: boolean | undefined
+      if (o.errorsOnly !== undefined) {
+        if (typeof o.errorsOnly !== 'boolean') {
+          throw invalidParams('errorsOnly must be a boolean')
+        }
+        errorsOnly = o.errorsOnly
+      }
+      let limit: number | undefined
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > 200
+        ) {
+          throw invalidParams('limit must be an integer between 1 and 200')
+        }
+        limit = o.limit
+      }
+      const beforeStart = o.beforeStart === undefined ? undefined : time(o, 'beforeStart')
+      const beforeId = optionalUsageFilterValue(o, 'beforeId', ID_CHARS)
+      return {
+        ...bounds,
+        ...(provider !== undefined ? { provider } : {}),
+        ...(sourceKey !== undefined ? { sourceKey } : {}),
+        ...(errorsOnly !== undefined ? { errorsOnly } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(beforeStart !== undefined ? { beforeStart } : {}),
+        ...(beforeId !== undefined ? { beforeId } : {}),
       }
     },
     'usage.total': (params) => range(fields(params)),
