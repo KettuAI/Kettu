@@ -994,6 +994,31 @@ describe('answering a problem report', () => {
       outcome: { kind: 'skipped' },
     })
   })
+
+  it('reads a stopped session history from its stored thread without reviving it', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: [record] })
+    await store.flush()
+    const thread: StoredThread = {
+      ...stored,
+      entries: [
+        { pos: 0, entry: { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Fix it' }] } },
+        {
+          pos: 1,
+          entry: { kind: 'agent', id: 'e:2', markdown: 'Fixed', attachments: [], streaming: true },
+        },
+      ],
+    }
+    const { sessions } = manager(
+      {},
+      { threads: { load: async () => thread, write: async () => undefined } },
+    )
+    await sessions.load()
+    const turns = await sessions.historyTurns('s1')
+    expect(turns).toMatchObject([{ number: 1, user: 'Fix it', reply: 'Fixed' }])
+    expect(sessions.summary('s1').status).not.toBe('starting')
+    expect((sessions as unknown as { live: Map<string, unknown> }).live.has('s1')).toBe(false)
+  })
 })
 
 describe('signing in', () => {

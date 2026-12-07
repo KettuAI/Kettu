@@ -104,11 +104,20 @@ type Request = WithoutId<ThreadRequest>
 const utf8Decoder = new TextDecoder()
 const EMPTY_CHUNK = new Uint8Array(0)
 
-/** 将 worker 通过分片 Transferable 零拷贝传回的大线程 UTF-8 JSON 数组在宿主侧逐片解析并校验，解析完即释放分片缓冲。 */
-function decodeThreadLoad(payload: EncodedThreadLoad, log: LogFn): StoredThread | null {
+const yieldToLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
+/**
+ * Parses and checks a whole thread the worker sent as UTF-8 JSON chunks, releasing each chunk once
+ * parsed. It yields between chunks, so a long thread never holds the host's event loop at once.
+ */
+export async function decodeThreadLoad(
+  payload: EncodedThreadLoad,
+  log: LogFn,
+): Promise<StoredThread | null> {
   const entries: PositionedEntry[] = []
   const chunks = payload.entryChunks
   for (let c = 0; c < chunks.length; c++) {
+    if (c > 0) await yieldToLoop()
     const chunk = chunks[c]!
     chunks[c] = EMPTY_CHUNK
     let parsed: unknown
@@ -245,11 +254,15 @@ export class ThreadStore {
           this.options.log(reply.level, `Thread database: ${reply.message}`)
           break
         case 'result': {
-          const value =
-            reply.encoding === 'thread-load'
-              ? decodeThreadLoad(reply.value as EncodedThreadLoad, this.options.log)
-              : reply.value
-          this.settle(slot, reply.id)?.resolve(value)
+          const pending = this.settle(slot, reply.id)
+          if (reply.encoding === 'thread-load') {
+            decodeThreadLoad(reply.value as EncodedThreadLoad, this.options.log).then(
+              (thread) => pending?.resolve(thread),
+              (error: unknown) => pending?.reject(error as Error),
+            )
+          } else {
+            pending?.resolve(reply.value)
+          }
           break
         }
         case 'error':

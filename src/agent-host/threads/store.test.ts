@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadDb } from './db'
-import type { ThreadWrite } from './model'
+import { EMPTY_SESSION, type ThreadWrite } from './model'
 import type { ThreadReply, ThreadWorkerData } from './protocol'
 import { startThreadService } from './service'
-import { ThreadStore, type ThreadWorker } from './store'
+import { decodeThreadLoad, ThreadStore, type ThreadWorker } from './store'
 import { detachableBuffer, prepareTransferable, TRANSFER_THRESHOLD_BYTES } from './transfer'
 
 const dirs: string[] = []
@@ -115,6 +115,38 @@ it('answers a page read while a full load is still running', async () => {
   expect(page).toMatchObject({ entries: [{ id: 'v0' }] })
   release()
   expect((await load)?.entries).toHaveLength(1)
+})
+
+it('lets the event loop run between the chunks of a thread it decodes', async () => {
+  const chunk = (from: number): Uint8Array =>
+    new TextEncoder().encode(
+      JSON.stringify([0, 1].map((i) => ({ pos: from + i, entry: user(`u${from + i}`) }))),
+    )
+  const order: string[] = []
+  const decoded = decodeThreadLoad(
+    {
+      sessionId: 's1',
+      head: { agentId: 'fake-agent', acpSessionId: 'acp' },
+      session: EMPTY_SESSION,
+      entryChunks: [chunk(0), chunk(2), chunk(4)],
+      entryCount: 6,
+      setAside: [],
+    },
+    () => {},
+  ).then((thread) => {
+    order.push('decoded')
+    return thread
+  })
+  setImmediate(() => order.push('other work'))
+  expect((await decoded)?.entries.map((item) => item.entry.id)).toEqual([
+    'u0',
+    'u1',
+    'u2',
+    'u3',
+    'u4',
+    'u5',
+  ])
+  expect(order).toEqual(['other work', 'decoded'])
 })
 
 it('reads what a write of the same session sent before it stored', async () => {
