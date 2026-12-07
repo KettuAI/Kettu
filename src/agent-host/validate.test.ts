@@ -1499,8 +1499,8 @@ describe('promptContent', () => {
     )
   })
 
-  it('limits the prompt to 10 MB in all', () => {
-    const half = 'a'.repeat(5 * 1024 * 1024)
+  it('limits the prompt to 20 MB in all', () => {
+    const half = 'a'.repeat(10 * 1024 * 1024)
     expect(promptContent([{ type: 'text', text: half }])).toHaveLength(1)
     rejects(() =>
       promptContent([
@@ -1509,8 +1509,8 @@ describe('promptContent', () => {
         { type: 'text', text: 'one more byte' },
       ]),
     )
-    // Counted in UTF-8 bytes, not characters.
-    rejects(() => promptContent([{ type: 'text', text: '\u00e9'.repeat(5 * 1024 * 1024 + 1) }]))
+    // 按 UTF-8 字节数统计，而非按字符数统计。
+    rejects(() => promptContent([{ type: 'text', text: '\u00e9'.repeat(10 * 1024 * 1024 + 1) }]))
   })
 })
 
