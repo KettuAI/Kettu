@@ -1,289 +1,143 @@
-import { memo, startTransition, useCallback, useEffect, useId, useRef, useState } from 'react'
-import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { ThreadEntry } from '@shared/thread'
-import type { ToolCallLabels } from '@renderer/components/affect/tool-call-card'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { turnDuration } from '@renderer/lib/format'
-import { cn } from '@renderer/lib/utils'
 import { useFindRevealGroupNonce } from '@renderer/stores/find'
-import { useThreadsStore } from '@renderer/stores/threads'
 import type { TurnStepChild } from '../thread-items'
-import { useEntryAnimation } from '../use-thread'
 import { Entry } from './entry'
-import { RunGroup } from './run-group'
-import { StepCard } from './tool-call'
-import { stepFacts, useToolCallLabels } from './tool-call-model'
+import { RunGroup, type RunFold } from './run-group'
 import {
-  buildTurnStepsSnapshot,
-  formatTurnStepsLabel,
   resolveTurnStepsOpen,
-  sameTurnStepsSnapshot,
   setTurnStepsExpanded,
   useTurnStepsManualOpen,
-  type TurnStepsSnapshot,
 } from './turn-steps-model'
-
-// Approximate row height per step for progressive first-open batching.
-const STEP_PX = 30
 
 interface TurnStepsGroupProps {
   sessionId: string
   itemKey: string
   entryIds: string[]
   childrenItems: TurnStepChild[]
-  endId: string | null
   projectPath: string
   agentName: string
 }
 
-interface CachedTurnStepsSelection {
-  sessionId: string
-  entryIds: readonly string[]
-  endId: string | null
-  rawEntries: (ThreadEntry | undefined)[]
-  rawEnd: ThreadEntry | undefined
-  snapshot: TurnStepsSnapshot
+interface FoldLayout {
+  stepIds: string[]
+  signature: string
+  rows: RunFold['rows']
+  own: RunFold['own']
+  messages: number
 }
-
-function useTurnStepsSnapshot(
-  sessionId: string,
-  entryIds: readonly string[],
-  endId: string | null,
-): TurnStepsSnapshot {
-  const cache = useRef<CachedTurnStepsSelection | undefined>(undefined)
-  return useThreadsStore((s) => {
-    const byId = s.replicas[sessionId]?.state?.byId
-    const rawEnd = endId ? byId?.[endId] : undefined
-    const prev = cache.current
-    if (
-      prev &&
-      prev.sessionId === sessionId &&
-      prev.endId === endId &&
-      prev.rawEnd === rawEnd &&
-      prev.entryIds.length === entryIds.length
-    ) {
-      let unchanged = true
-      for (let i = 0; i < entryIds.length; i++) {
-        const id = entryIds[i]!
-        if (prev.entryIds[i] !== id || prev.rawEntries[i] !== byId?.[id]) {
-          unchanged = false
-          break
-        }
-      }
-      if (unchanged) return prev.snapshot
-    }
-
-    const rawEntries = entryIds.map((id) => byId?.[id])
-    const candidate = buildTurnStepsSnapshot(sessionId, rawEntries, rawEnd)
-    if (prev && sameTurnStepsSnapshot(prev.snapshot, candidate)) {
-      cache.current = {
-        sessionId,
-        entryIds,
-        endId,
-        rawEntries,
-        rawEnd,
-        snapshot: prev.snapshot,
-      }
-      return prev.snapshot
-    }
-
-    cache.current = {
-      sessionId,
-      entryIds,
-      endId,
-      rawEntries,
-      rawEnd,
-      snapshot: candidate,
-    }
-    return candidate
-  })
-}
-
-const TurnStepRow = memo(function TurnStepRow({
-  sessionId,
-  entryId,
-  projectPath,
-  labels,
-  late,
-}: {
-  sessionId: string
-  entryId: string
-  projectPath: string
-  labels: Partial<ToolCallLabels>
-  late: boolean
-}) {
-  const entry = useThreadsStore((s) => s.replicas[sessionId]?.state?.byId[entryId])
-  if (!entry) return null
-  const facts = stepFacts(sessionId, entry)
-  if (!facts) return null
-  const { glyph, ...rest } = facts
-  return (
-    <StepCard
-      {...rest}
-      icon={<Icon icon={glyph} size={14} />}
-      sessionId={sessionId}
-      entry={entry}
-      projectPath={projectPath}
-      labels={labels}
-      rail={false}
-      late={late}
-    />
-  )
-})
 
 /**
- * Compact auto-collapsed summary bar for a completed turn's intermediate thinking, tool calls,
- * and step groups, sitting directly above the turn's final reply. Clicking toggles in-place
- * expansion and remembers the user's manual choice across re-renders and virtualization.
+ * The steps of every run in order, with the agent's words and the entries that keep their own
+ * look placed before the step that came after them.
+ */
+function foldLayout(
+  children: readonly TurnStepChild[],
+  entry: (id: string) => ReactNode,
+): FoldLayout {
+  const stepIds: string[] = []
+  const rows: { key: string; before: string | null; kind: 'message' | 'other'; node: ReactNode }[] =
+    []
+  const own = new Map<string, ReactNode>()
+  let pending: typeof rows = []
+  let signature = ''
+  let messages = 0
+  const step = (id: string): void => {
+    for (const row of pending) row.before = id
+    pending = []
+    stepIds.push(id)
+  }
+  for (const child of children) {
+    if (child.type === 'run') {
+      signature += child.signature
+      for (const id of child.ids) step(id)
+      continue
+    }
+    signature += child.char
+    if (child.char === 'r') {
+      own.set(child.id, entry(child.id))
+      step(child.id)
+      continue
+    }
+    if (child.char === 'a') messages++
+    const row = {
+      key: child.key,
+      before: null,
+      kind: child.char === 'a' ? ('message' as const) : ('other' as const),
+      node: entry(child.id),
+    }
+    rows.push(row)
+    pending.push(row)
+  }
+  return { stepIds, signature, rows, own, messages }
+}
+
+/**
+ * A finished turn's work, thoughts and the agent's words before its reply, folded into one run's
+ * line above the reply when auto-collapse after a turn is on. Opening it lays every step on one
+ * rail with the words where they came; the open state outlives re-renders and virtualization.
  */
 export const TurnStepsGroup = memo(function TurnStepsGroup({
   sessionId,
   itemKey,
   entryIds,
   childrenItems,
-  endId,
   projectPath,
   agentName,
 }: TurnStepsGroupProps) {
   const { t } = useTranslation('session')
-  const panelId = useId()
-  const labels = useToolCallLabels()
-  const animation = useEntryAnimation(sessionId, entryIds[0]!)
-  const snapshot = useTurnStepsSnapshot(sessionId, entryIds, endId)
   const manualOpen = useTurnStepsManualOpen(sessionId, itemKey)
   const revealNonce = useFindRevealGroupNonce(sessionId, entryIds)
-
   const [dismissedRevealNonce, setDismissedRevealNonce] = useState(0)
   const open = resolveTurnStepsOpen(manualOpen, revealNonce, dismissedRevealNonce)
-  const [opened, setOpened] = useState(open)
-  if (open && !opened) setOpened(true)
 
-  const [shownSteps, setShownSteps] = useState(Number.POSITIVE_INFINITY)
-  const [lateFrom, setLateFrom] = useState(Number.POSITIVE_INFINITY)
-  const [seenReveal, setSeenReveal] = useState(revealNonce)
-  if (revealNonce !== seenReveal) {
-    setSeenReveal(revealNonce)
-    if (revealNonce > 0 && shownSteps !== Number.POSITIVE_INFINITY) {
-      setShownSteps(Number.POSITIVE_INFINITY)
-    }
-  }
-
-  useEffect(() => {
-    if (shownSteps !== Number.POSITIVE_INFINITY) {
-      startTransition(() => setShownSteps(Number.POSITIVE_INFINITY))
-    }
-  }, [shownSteps])
-
-  const singleRun =
-    childrenItems.length === 1 && childrenItems[0]!.type === 'run' ? childrenItems[0]! : null
-
-  const handleToggle = useCallback(() => {
-    const next = !open
-    if (next && !opened && singleRun && typeof window !== 'undefined') {
-      const fit = Math.ceil(window.innerHeight / STEP_PX)
-      if (singleRun.ids.length > fit) {
-        setShownSteps(fit)
-        setLateFrom(fit)
-      }
-    }
-    if (next) setOpened(true)
-    if (revealNonce > dismissedRevealNonce) setDismissedRevealNonce(revealNonce)
-    setTurnStepsExpanded(sessionId, itemKey, next)
-  }, [open, opened, singleRun, revealNonce, dismissedRevealNonce, sessionId, itemKey])
-
-  if (snapshot.stepCount === 0) return null
-
-  const summaryLabel = formatTurnStepsLabel(snapshot, (key, options) =>
-    String(t(key as never, options as never)),
+  const onOpenChange = useCallback(
+    (next: boolean) => {
+      if (revealNonce > dismissedRevealNonce) setDismissedRevealNonce(revealNonce)
+      setTurnStepsExpanded(sessionId, itemKey, next)
+    },
+    [revealNonce, dismissedRevealNonce, sessionId, itemKey],
   )
-  const timeText = snapshot.durationMs !== null ? turnDuration(snapshot.durationMs) : null
+
+  const layout = useMemo(
+    () =>
+      foldLayout(childrenItems, (id) => (
+        <Entry
+          key={id}
+          sessionId={sessionId}
+          entryId={id}
+          projectPath={projectPath}
+          agentName={agentName}
+        />
+      )),
+    [childrenItems, sessionId, projectPath, agentName],
+  )
+
+  const messages =
+    layout.messages > 0 ? t('turnCollapse.messages', { count: layout.messages }) : null
+  const fold = useMemo<RunFold>(
+    () => ({
+      open,
+      onOpenChange,
+      rows: layout.rows,
+      own: layout.own,
+      extra: messages ? [messages] : [],
+    }),
+    [open, onOpenChange, layout, messages],
+  )
+
+  if (layout.stepIds.length === 0) return null
 
   return (
-    <div
-      className={cn('ks-turn-collapse-wrap min-w-0', animation)}
-      data-open={open || undefined}
-      data-turn-steps=""
-    >
-      <button
-        type="button"
-        className="ks-turn-collapse"
-        aria-expanded={open}
-        aria-controls={panelId}
-        title={summaryLabel}
-        onClick={handleToggle}
-      >
-        <span className="ks-turn-collapse__chevron" aria-hidden="true">
-          <HugeiconsIcon icon={ArrowRight01Icon} size={13} strokeWidth={1.9} />
-        </span>
-        {snapshot.glyphs.length > 0 && (
-          <span className="ks-turn-collapse__icons" aria-hidden="true">
-            {snapshot.glyphs.map((glyph, index) => (
-              <span className="ks-turn-collapse__dot" key={index}>
-                <HugeiconsIcon icon={glyph} size={11} strokeWidth={1.9} />
-              </span>
-            ))}
-          </span>
-        )}
-        <span className="ks-turn-collapse__label">{summaryLabel}</span>
-        {snapshot.failedCount > 0 && (
-          <span className="ks-turn-collapse__failed">
-            · {t('summary.failed', { failed: snapshot.failedCount })}
-          </span>
-        )}
-        {timeText && <span className="ks-turn-collapse__time">{timeText}</span>}
-        {!open && <span className="ks-turn-collapse__badge">{t('turnCollapse.badge')}</span>}
-      </button>
-
-      <div className="ks-turn-collapse__body" id={panelId} inert={!open}>
-        <div className="ks-turn-collapse__clip">
-          {opened && (
-            <div
-              className={cn(
-                'ks-turn-collapse__content',
-                singleRun && 'ks-turn-collapse__content--steps',
-              )}
-            >
-              {singleRun
-                ? singleRun.ids
-                    .slice(0, shownSteps)
-                    .map((id, index) => (
-                      <TurnStepRow
-                        key={id}
-                        sessionId={sessionId}
-                        entryId={id}
-                        projectPath={projectPath}
-                        labels={labels}
-                        late={index >= lateFrom}
-                      />
-                    ))
-                : childrenItems.map((child) =>
-                    child.type === 'run' ? (
-                      <RunGroup
-                        key={child.key}
-                        sessionId={sessionId}
-                        entryIds={child.ids}
-                        signature={child.signature}
-                        projectPath={projectPath}
-                        agentName={agentName}
-                        latest={false}
-                      />
-                    ) : (
-                      <Entry
-                        key={child.key}
-                        sessionId={sessionId}
-                        entryId={child.id}
-                        projectPath={projectPath}
-                        agentName={agentName}
-                      />
-                    ),
-                  )}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+    <RunGroup
+      sessionId={sessionId}
+      entryIds={layout.stepIds}
+      signature={layout.signature}
+      projectPath={projectPath}
+      agentName={agentName}
+      latest={false}
+      fold={fold}
+    />
   )
 }, sameTurnStepsGroup)
 
@@ -313,7 +167,6 @@ function sameTurnStepsGroup(a: TurnStepsGroupProps, b: TurnStepsGroupProps): boo
   return (
     a.sessionId === b.sessionId &&
     a.itemKey === b.itemKey &&
-    a.endId === b.endId &&
     a.projectPath === b.projectPath &&
     a.agentName === b.agentName &&
     a.entryIds.length === b.entryIds.length &&

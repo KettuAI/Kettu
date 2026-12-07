@@ -154,11 +154,7 @@ function sameItem(a: Item, b: Item): boolean {
     }
     case 'turn_steps': {
       const o = b as Extract<Item, { type: 'turn_steps' }>
-      return (
-        a.endId === o.endId &&
-        sameStringArray(a.ids, o.ids) &&
-        sameTurnStepChildren(a.items, o.items)
-      )
+      return sameStringArray(a.ids, o.ids) && sameTurnStepChildren(a.items, o.items)
     }
     case 'group': {
       const o = b as Extract<Item, { type: 'group' }>
@@ -291,7 +287,6 @@ const ThreadItem = memo(function ThreadItem({
           itemKey={item.key}
           entryIds={item.ids}
           childrenItems={item.items}
-          endId={item.endId}
           projectPath={projectPath}
           agentName={agentName}
         />
@@ -571,9 +566,12 @@ const isSent = (item: Item): boolean =>
 
 const isText = (item: Item): boolean => item.type === 'entry' && item.char === 'a'
 
-/** A folded line of work: a run, a group of lookups or an answered request. */
+/** A folded line of work: a run, a finished turn's folded work, a group of lookups or an answered request. */
 const isRow = (item: Item): boolean =>
-  item.type === 'run' || item.type === 'group' || (item.type === 'entry' && item.char === 'r')
+  item.type === 'run' ||
+  item.type === 'turn_steps' ||
+  item.type === 'group' ||
+  (item.type === 'entry' && item.char === 'r')
 
 /**
  * The thread's rhythm, as affectUI's chat screen sets it: 22 px between a message you sent and
