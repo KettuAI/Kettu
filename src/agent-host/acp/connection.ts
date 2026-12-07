@@ -64,6 +64,7 @@ import type { LaunchSpec, MovedAccounts } from '../catalog'
 import type { AgentTransport, MessageTransport } from '../driver'
 import type { Env } from '../find-command'
 import {
+  findCommandRoots,
   processControl,
   stopCommandInTree,
   type ProcessControl,
@@ -120,6 +121,7 @@ import { compactsAgy, sentCompact } from './agy-compact'
 import {
   AGY_TASK_OUTPUT_BYTES,
   agyTaskLogFileFromTaskId,
+  findAgyTaskCompletionFromTranscript,
   findAgyTaskLogFromTranscript,
   readFileLogSlice,
   resolveSafeAgyTaskLogFile,
@@ -294,6 +296,28 @@ function agyRefreshFailureText(error: RequestError): string | null {
   if (isAgyTokenRefreshFailure(routed)) return routed
   if (isAgyTokenRefreshFailure(error.message)) return error.message
   return null
+}
+
+/** `session-router` 在会话打开/恢复/分支响应 `_meta` 中回传的当前会话专属子进程身份键。 */
+const SESSION_PROCESS_META = 'sh.kettu/session-process'
+
+/** 从 ACP 响应 `_meta` 中安全读取当前会话子进程的 `{ pid, startedAt }`。 */
+function readSessionProcessMeta(meta: unknown): ProcessId | null {
+  if (typeof meta !== 'object' || meta === null) return null
+  const raw = (meta as Record<string, unknown>)[SESSION_PROCESS_META]
+  if (typeof raw !== 'object' || raw === null) return null
+  const { pid, startedAt } = raw as { pid?: unknown; startedAt?: unknown }
+  if (
+    typeof pid !== 'number' ||
+    !Number.isInteger(pid) ||
+    pid <= 1 ||
+    typeof startedAt !== 'number' ||
+    !Number.isFinite(startedAt) ||
+    startedAt <= 0
+  ) {
+    return null
+  }
+  return { pid, startedAt }
 }
 
 /** The ACP messages over what the launcher gave the driver. */
@@ -714,6 +738,10 @@ export class AcpConnection implements AgentConnection {
   private readonly chains = new Map<string, PromptChain>()
   /** agy's commands, by session: the turn's, and those that outlived theirs. */
   private readonly agyCommands = new Map<string, AgyCommands>()
+  /** 各会话专属底层子进程身份（由 session-router 注入），用于精准限定进程树停止边界。 */
+  private readonly sessionProcesses = new Map<string, ProcessId>()
+  /** 已执行过一次性 OS 进程绑定探测的 agy 后台命令 toolCallId（按 sessionId 分组防重复）。 */
+  private readonly agyBoundProbed = new Map<string, Set<string>>()
   /** agy's sub-agents, once `initialize` named a version they were measured on. */
   private subagents: AgySubagents | null = null
   /** Where each agy session was opened and with which servers, which its sub-agents load with. */
@@ -1113,20 +1141,72 @@ export class AcpConnection implements AgentConnection {
             }),
           )
         }
-        const root = this.hooks.process
+        const root = this.sessionProcessRoot(sessionId)
         if (!root) {
           throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessMissing'))
         }
         const control = this.hooks.processControl ?? processControl(this.hooks.platform ?? platform)
-        const outcome = await stopCommandInTree(control, root, task.command, task.startedAt)
+        const outcome = await stopCommandInTree(control, root, task.command, task.startedAt, {
+          boundProcess: task.boundProcess,
+        })
+        if (outcome.status === 'exited') {
+          this.hooks.log(
+            'info',
+            `Background agy command ${taskId} (pid: ${outcome.pid}) had already exited; reconciling board state`,
+          )
+          commands.markEnded(taskId, 'completed', t('session.backgroundTaskAlreadyExited'))
+          const target = this.targets.get(sessionId)
+          if (target) this.showCommands(target, commands)
+          if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+            void this.switchPending(sessionId)
+          }
+          return
+        }
         if (outcome.status === 'missing') {
+          // 若进程树中未匹配且此前未绑定过 PID，检查同会话 transcript 是否已明确记录该任务结束，
+          // 仅在有确凿结束证据时收口状态，绝不把独立进程中仍在运行的任务误判为已退出。
+          if (task.taskId || task.logPath) {
+            const appDataDir =
+              this.agyAppDataDirOf(sessionId) ??
+              (this.hooks.agyAppDataDir
+                ? await this.hooks.agyAppDataDir(sessionId)
+                : await resolveAgyAppDataDir(sessionId, hooks.home)) ??
+              DEFAULT_AGY_APP_DATA_DIR
+            const completed = await findAgyTaskCompletionFromTranscript(
+              sessionId,
+              task.taskId,
+              task.logPath,
+              hooks.home,
+              appDataDir,
+            )
+            if (completed) {
+              this.hooks.log(
+                'info',
+                `Background agy command ${taskId} confirmed finished via transcript (${completed.status}); reconciling board state`,
+              )
+              commands.markEnded(
+                taskId,
+                completed.status,
+                completed.summary ?? t('session.backgroundTaskAlreadyExited'),
+              )
+              const target = this.targets.get(sessionId)
+              if (target) this.showCommands(target, commands)
+              if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+                void this.switchPending(sessionId)
+              }
+              return
+            }
+          }
           throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessMissing'))
         }
         if (outcome.status === 'ambiguous') {
           throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessAmbiguous'))
         }
-        if (outcome.failures.length > 0 && outcome.failures.length >= outcome.pids.length) {
-          throw new AgentRequestError('agent_error', outcome.failures[0]!.error)
+        if (outcome.status === 'failed') {
+          throw new AgentRequestError(
+            'agent_error',
+            outcome.failures[0]?.error ?? t('session.backgroundTaskProcessMissing'),
+          )
         }
         this.hooks.log(
           'info',
@@ -1751,6 +1831,8 @@ export class AcpConnection implements AgentConnection {
     this.agyBuildModes.delete(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
+    this.sessionProcesses.delete(sessionId)
+    this.agyBoundProbed.delete(sessionId)
     this.agyMetrics?.forget(sessionId)
     this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
@@ -1792,6 +1874,8 @@ export class AcpConnection implements AgentConnection {
     this.prompting.clear()
     for (const commands of this.agyCommands.values()) commands.dispose()
     this.agyCommands.clear()
+    this.sessionProcesses.clear()
+    this.agyBoundProbed.clear()
     this.agyMetrics?.stop()
     this.acpMetrics?.stop()
     this.agyWait?.stop()
@@ -2004,6 +2088,7 @@ export class AcpConnection implements AgentConnection {
                   : reason === 'activity'
                     ? commands.onWakeup(now) || commands.setWaiting(false, now)
                     : commands.setWaiting(false, now)
+                if (waiting) this.bindBackgroundCommands(sessionId, commands)
                 if (changed) this.showCommands(target, commands)
               }
               target.apply({
@@ -2189,6 +2274,7 @@ export class AcpConnection implements AgentConnection {
       response = await open(false)
     }
     this.readPlan(response._meta)
+    this.recordSessionProcess(response.sessionId, response._meta)
     this.allowWithoutAsking(response.sessionId, options)
     if (options.hidden) {
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
@@ -2248,6 +2334,7 @@ export class AcpConnection implements AgentConnection {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
     }
     this.readPlan(response._meta)
+    this.recordSessionProcess(sessionId, response._meta)
     this.allowWithoutAsking(sessionId, options)
     this.openedAgy(sessionId, cwd, options)
     this.agyMetrics?.onExistingSession(sessionId)
@@ -2342,6 +2429,7 @@ export class AcpConnection implements AgentConnection {
       }
     }
     this.readPlan(response._meta)
+    this.recordSessionProcess(sessionId, response._meta)
     this.allowWithoutAsking(sessionId, options)
     this.openedAgy(sessionId, cwd, options)
     this.agyMetrics?.onExistingSession(sessionId)
@@ -2431,6 +2519,7 @@ export class AcpConnection implements AgentConnection {
         ...(forkMeta ? { _meta: forkMeta } : {}),
       }),
     )
+    this.recordSessionProcess(response.sessionId, response._meta)
     this.allowWithoutAsking(response.sessionId, options)
     if (this.agy) {
       if (options.hidden) {
@@ -2495,6 +2584,8 @@ export class AcpConnection implements AgentConnection {
     this.agySessionGrants.delete(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
+    this.sessionProcesses.delete(sessionId)
+    this.agyBoundProbed.delete(sessionId)
     this.agyOpened.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
     this.agySuppressedMessages.delete(sessionId)
@@ -2818,7 +2909,9 @@ export class AcpConnection implements AgentConnection {
       })
       this.agyCommands.set(sessionId, commands)
     }
-    if (!commands.follow(update, inTurn, Date.now())) return
+    const changed = commands.follow(update, inTurn, Date.now())
+    this.bindBackgroundCommands(sessionId, commands)
+    if (!changed) return
     this.showCommands(target, commands)
     if (!inTurn && !this.runsCommands(sessionId)) void this.switchPending(sessionId)
   }
@@ -2828,7 +2921,64 @@ export class AcpConnection implements AgentConnection {
     const commands = this.agyCommands.get(sessionId)
     const target = this.targets.get(sessionId)
     if (!commands || !target || !commands.turnEnded(aborted)) return
+    this.bindBackgroundCommands(sessionId, commands)
     this.showCommands(target, commands)
+  }
+
+  /** 记录 `session-router` 回传的当前会话专属子进程身份。 */
+  private recordSessionProcess(sessionId: string, meta: unknown): void {
+    const proc = readSessionProcessMeta(meta)
+    if (proc) this.sessionProcesses.set(sessionId, proc)
+  }
+
+  /** 返回当前会话对应的进程树根：优先采用 session-router 专属子进程，缺失时回退整条连接进程。 */
+  private sessionProcessRoot(sessionId: string): ProcessId | undefined {
+    return (
+      this.sessionProcesses.get(sessionId) ??
+      this.sessionProcesses.get(this.agyRootOf(sessionId)) ??
+      this.hooks.process
+    )
+  }
+
+  /**
+   * 对新进入后台态（carried / shownInWait / 已分配 taskId）且尚未探测过的运行中命令，
+   * 异步执行一次轻量进程树扫描；仅在唯一命中时绑定 `(pid, startedAt)`，供后续停止与提前退出确认使用。
+   */
+  private bindBackgroundCommands(sessionId: string, commands: AgyCommands): void {
+    if (this.isClosed) return
+    const root = this.sessionProcessRoot(sessionId)
+    if (!root) return
+    const platform = this.hooks.platform ?? (process.platform as Platform)
+    const control = this.hooks.processControl ?? processControl(platform)
+    if (!control.listWithCommand) return
+
+    let probed = this.agyBoundProbed.get(sessionId)
+    const pending = commands
+      .unboundBackgroundCommands()
+      .filter((item) => !probed?.has(item.toolCallId))
+    if (pending.length === 0) return
+
+    if (!probed) {
+      probed = new Set<string>()
+      this.agyBoundProbed.set(sessionId, probed)
+    }
+    for (const item of pending) probed.add(item.toolCallId)
+
+    void control
+      .listWithCommand()
+      .then((rows) => {
+        if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
+        for (const item of pending) {
+          const roots = findCommandRoots(rows, root, control.platform, item.command, item.startedAt)
+          if (roots.length === 1) {
+            commands.setBoundProcess(item.toolCallId, {
+              pid: roots[0]!.pid,
+              startedAt: roots[0]!.startedAt,
+            })
+          }
+        }
+      })
+      .catch(() => {})
   }
 
   private showCommands(target: SessionTarget, commands: AgyCommands): void {

@@ -68,9 +68,12 @@ class Child {
   killTimer: ReturnType<typeof setTimeout> | null = null
   readonly outgoing = new Map<JsonRpcId, Deferred>()
   readonly proc: ChildProcess
+  /** 记录子进程启动时间戳，用于宿主精确核验当前会话进程树边界。 */
+  readonly startedAt: number
 
-  constructor(proc: ChildProcess) {
+  constructor(proc: ChildProcess, startedAt = Date.now()) {
     this.proc = proc
+    this.startedAt = startedAt
   }
 }
 
@@ -118,6 +121,8 @@ const SESSION_ARGS_META = 'sh.kettu/session-args'
 const PARENT_SESSION_META = 'sh.kettu/parent-session'
 // 供 `session/close` 要求路由器等待子进程彻底退出后再返回结果，确保随后外部清理不会命中活跃会话锁。
 const WAIT_EXIT_META = 'sh.kettu/wait-exit'
+// 在 `session/new`、`session/load`、`session/resume`、`session/fork` 响应的 `_meta` 中回传当前会话所属子进程的 `{ pid, startedAt }`。
+const SESSION_PROCESS_META = 'sh.kettu/session-process'
 // Safe single-segment value for per-session value flags (no path traversal or shell metacharacters).
 const SAFE_SESSION_ARG_VALUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
@@ -252,6 +257,26 @@ function withFlag(result: unknown, flag: string | null, sessionArgs: readonly st
     ...(sessionArgs.length > 0 ? { [SESSION_ARGS_META]: [...sessionArgs] } : {}),
   }
   return response
+}
+
+/** 在会话打开/恢复/分支响应的 `_meta` 中附带该会话所属子进程身份，便于宿主限定后台任务停止子树。 */
+function withSessionProcess(result: unknown, child: Child): unknown {
+  const pid = child.proc.pid
+  if (typeof pid !== 'number' || pid <= 0 || typeof result !== 'object' || result === null) {
+    return result
+  }
+  const response = result as Record<string, unknown>
+  const meta =
+    typeof response._meta === 'object' && response._meta !== null
+      ? (response._meta as Record<string, unknown>)
+      : {}
+  return {
+    ...response,
+    _meta: {
+      ...meta,
+      [SESSION_PROCESS_META]: { pid, startedAt: child.startedAt },
+    },
+  }
 }
 
 function waitFor(check: () => boolean, ms: number): Promise<boolean> {
@@ -575,7 +600,7 @@ export class SessionRouter {
         })
       }
       this.sessions.set(sessionId, child)
-      this.sendResult(id, answer.result)
+      this.sendResult(id, withSessionProcess(answer.result, child))
     } catch (error) {
       if (child) this.retireChild(child)
       this.sendError(id, failureOf(error))
@@ -610,7 +635,7 @@ export class SessionRouter {
         })
       }
       this.sessions.set(forkedId, child)
-      this.sendResult(id, answer.result)
+      this.sendResult(id, withSessionProcess(answer.result, child))
     } catch (error) {
       if (child) this.retireChild(child)
       this.sendError(id, failureOf(error))
@@ -654,7 +679,7 @@ export class SessionRouter {
         return this.sendError(id, answer.error)
       }
       this.sessions.set(sessionId, child)
-      this.sendResult(id, answer.result)
+      this.sendResult(id, withSessionProcess(answer.result, child))
     } catch (error) {
       if (child) this.retireChild(child)
       this.sendError(id, failureOf(error))
@@ -683,7 +708,7 @@ export class SessionRouter {
       const answer = await this.request(host, method, params)
       if (answer.error) return this.sendError(id, answer.error)
       if (!host.gone) this.guests.set(sessionId, host)
-      this.sendResult(id, answer.result)
+      this.sendResult(id, withSessionProcess(answer.result, host))
     } catch (error) {
       this.sendError(id, failureOf(error))
     }
@@ -885,6 +910,7 @@ export class SessionRouter {
 
   private spawnChild(cwd = process.cwd(), extra: string[] = []): Child {
     const { command, args } = this.spawnWords(this.childCommand, [...this.childArgs, ...extra])
+    const startedAt = Date.now()
     const proc = spawn(command, args, {
       cwd,
       env: this.childEnv(),
@@ -892,7 +918,7 @@ export class SessionRouter {
       shell: this.childShell,
       windowsHide: true,
     })
-    const child = new Child(proc)
+    const child = new Child(proc, startedAt)
     this.children.add(child)
     if (proc.stdout) {
       const lines = createInterface({ input: proc.stdout })

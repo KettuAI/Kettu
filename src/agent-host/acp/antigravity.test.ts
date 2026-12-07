@@ -4805,4 +4805,342 @@ describe("agy's steered /compact and error notices", () => {
       await fs.rm(fakeHome, { recursive: true, force: true })
     }
   })
+
+  it('stops a macOS Framework Python background command and isolates sibling sessions via session-router process metadata', async () => {
+    const now = Date.now()
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const alive = new Set([900, 910, 911, 920, 921])
+    // 模拟 session-router (900) 下两个独立 agy acp 会话子进程 (910 / 920)，各自运行相同 python3 命令
+    const rows = [
+      { pid: 900, ppid: 1, pgid: 900, startedAt: now - 60_000, command: 'node session-router.js' },
+      { pid: 910, ppid: 900, pgid: 910, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 911,
+        ppid: 910,
+        pgid: 911,
+        startedAt: now,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8765 --bind 127.0.0.1',
+      },
+      { pid: 920, ppid: 900, pgid: 920, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 921,
+        ppid: 920,
+        pgid: 921,
+        startedAt: now,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8765 --bind 127.0.0.1',
+      },
+    ]
+
+    let createdCount = 0
+    const app = agent({ name: 'agy-router-stop-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' },
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        createdCount++
+        const pid = createdCount === 1 ? 910 : 920
+        return {
+          sessionId: `s-${createdCount}`,
+          _meta: {
+            'sh.kettu/session-process': { pid, startedAt: now - 30_000 },
+          },
+        }
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        await ctx.client.notify(
+          methods.client.session.update,
+          update(ctx.params.sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: `py-srv-${ctx.params.sessionId}`,
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'python3 -m http.server 8765 --bind 127.0.0.1',
+              toolSummary: 'Local HTTP preview',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      signInShown: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      platform: 'darwin',
+      process: { pid: 900, startedAt: now - 60_000 },
+      processControl: {
+        platform: 'darwin',
+        list: async () => rows,
+        listWithCommand: async () => rows,
+        kill: (target, signal) => {
+          signals.push({ target, signal })
+          if (signal === 0) {
+            if (!alive.has(target)) {
+              throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+            }
+            return
+          }
+          if (target === -911) alive.delete(911)
+          if (target === -921) alive.delete(921)
+        },
+        taskkill: async () => {},
+        delay: async () => {},
+      },
+    })
+
+    await connection.initialize('1.0.0')
+    const s1 = await connection.newSession('/repo-a')
+    const s2 = await connection.newSession('/repo-b')
+
+    const base1 = threadTarget()
+    const effects1: MapperEffect[] = []
+    connection.register(s1.sessionId, {
+      ...base1.target,
+      apply: (output) => {
+        effects1.push(...output.effects)
+        base1.target.apply(output)
+      },
+    })
+    const base2 = threadTarget()
+    connection.register(s2.sessionId, base2.target)
+
+    await connection.prompt(s1.sessionId, text('start preview a'))
+    await connection.prompt(s2.sessionId, text('start preview b'))
+
+    // 停止会话 1 的后台服务：只应终止 911，绝不误杀会话 2 的同名 921
+    await connection.stopTask!(s1.sessionId, `py-srv-${s1.sessionId}`)
+    expect(signals).toContainEqual({ target: -911, signal: 'SIGTERM' })
+    expect(alive.has(911)).toBe(false)
+    expect(alive.has(921)).toBe(true)
+
+    const lastTasks = [...effects1]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    const lastRunning = [...effects1]
+      .reverse()
+      .find(
+        (effect): effect is Extract<MapperEffect, { kind: 'backgroundRunning' }> =>
+          effect.kind === 'backgroundRunning',
+      )
+    expect(lastTasks?.tasks).toMatchObject([{ id: `py-srv-${s1.sessionId}`, status: 'stopped' }])
+    expect(lastRunning).toMatchObject({ running: false })
+    connection.close()
+  })
+
+  it('reconciles board state when a previously bound background command has already exited before Stop is clicked', async () => {
+    const now = Date.now()
+    let rows = [
+      { pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 931,
+        ppid: 900,
+        pgid: 931,
+        startedAt: now,
+        command:
+          '/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8765 --bind 127.0.0.1',
+      },
+    ]
+    const signals: number[] = []
+    let listedCount = 0
+
+    const { connection } = connect(
+      '1.5.18',
+      async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'bg-py-exit',
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'python3 -m http.server 8765 --bind 127.0.0.1',
+              toolSummary: 'Preview server',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        platform: 'darwin',
+        process: { pid: 900, startedAt: now - 30_000 },
+        processControl: {
+          platform: 'darwin',
+          list: async () => rows,
+          listWithCommand: async () => {
+            listedCount++
+            return rows
+          },
+          kill: (target) => {
+            signals.push(target)
+          },
+          taskkill: async () => {},
+          delay: async () => {},
+        },
+      },
+    )
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const effects: MapperEffect[] = []
+    connection.register(sessionId, {
+      ...base.target,
+      apply: (output) => {
+        effects.push(...output.effects)
+        base.target.apply(output)
+      },
+    })
+
+    await connection.prompt(sessionId, text('start preview'))
+    // 等待 carryCommands 触发的异步进程绑定完成
+    await vi.waitFor(() => expect(listedCount).toBeGreaterThanOrEqual(1))
+
+    // 模拟后台进程在用户点击停止前已经自行退出
+    rows = [{ pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' }]
+
+    await connection.stopTask!(sessionId, 'bg-py-exit')
+    expect(signals).toEqual([])
+
+    const lastTasks = [...effects]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    const lastRunning = [...effects]
+      .reverse()
+      .find(
+        (effect): effect is Extract<MapperEffect, { kind: 'backgroundRunning' }> =>
+          effect.kind === 'backgroundRunning',
+      )
+    expect(lastTasks?.tasks).toMatchObject([{ id: 'bg-py-exit', status: 'completed' }])
+    expect(lastRunning).toMatchObject({ running: false })
+    connection.close()
+  })
+
+  it('reconciles board state via transcript completion record when an unbound background command exited earlier', async () => {
+    const fs = await import('node:fs/promises')
+    const os = await import('node:os')
+    const path = await import('node:path')
+    const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-agy-stop-transcript-'))
+
+    try {
+      const now = Date.now()
+      const rows = [{ pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' }]
+      const { connection } = connect(
+        '1.5.18',
+        async (client, sessionId) => {
+          const logsDir = path.join(
+            fakeHome,
+            '.gemini',
+            'antigravity-cli',
+            'brain',
+            sessionId,
+            '.system_generated',
+            'logs',
+          )
+          await fs.mkdir(logsDir, { recursive: true })
+          await fs.writeFile(
+            path.join(logsDir, 'transcript.jsonl'),
+            `${JSON.stringify({
+              step_index: 5,
+              content: `Task id "${sessionId}/task-55" finished with result:\nDuration: 3s\nCommand exited with code 0.\n`,
+            })}\n`,
+            'utf8',
+          )
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'bg-exited-transcript',
+              name: 'run_command',
+              title: 'Run run_command',
+              status: 'in_progress',
+              rawInput: {
+                CommandLine: 'python3 -m http.server 8765',
+                toolSummary: 'Preview server',
+                IsDaemon: true,
+              },
+              content: [
+                {
+                  type: 'content',
+                  content: {
+                    type: 'text',
+                    text: `Tool is running as a background task with task id: ${sessionId}/task-55`,
+                  },
+                },
+              ],
+            } as unknown as SessionUpdate),
+          )
+        },
+        [],
+        true,
+        'end_turn',
+        {
+          home: fakeHome,
+          platform: 'darwin',
+          process: { pid: 900, startedAt: now - 30_000 },
+          processControl: {
+            platform: 'darwin',
+            list: async () => rows,
+            listWithCommand: async () => rows,
+            kill: () => {},
+            taskkill: async () => {},
+            delay: async () => {},
+          },
+        },
+      )
+
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const base = threadTarget()
+      const effects: MapperEffect[] = []
+      connection.register(sessionId, {
+        ...base.target,
+        apply: (output) => {
+          effects.push(...output.effects)
+          base.target.apply(output)
+        },
+      })
+
+      await connection.prompt(sessionId, text('start preview'))
+      await connection.stopTask!(sessionId, 'bg-exited-transcript')
+
+      const lastTasks = [...effects]
+        .reverse()
+        .find(
+          (effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks',
+        )
+      const lastRunning = [...effects]
+        .reverse()
+        .find(
+          (effect): effect is Extract<MapperEffect, { kind: 'backgroundRunning' }> =>
+            effect.kind === 'backgroundRunning',
+        )
+      expect(lastTasks?.tasks).toMatchObject([
+        {
+          id: 'bg-exited-transcript',
+          status: 'completed',
+          summary: 'Command exited with code 0.',
+        },
+      ])
+      expect(lastRunning).toMatchObject({ running: false })
+      connection.close()
+    } finally {
+      await fs.rm(fakeHome, { recursive: true, force: true })
+    }
+  })
 })

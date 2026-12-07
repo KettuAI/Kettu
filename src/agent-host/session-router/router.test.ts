@@ -1014,4 +1014,50 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     })
     expect(mainStillAlive._meta.pid).toBe(main._meta.pid)
   })
+
+  it('reports per-session child process identity in _meta for new, load, resume, fork, and guest sessions', async () => {
+    const { dir, request } = await startRouter()
+    await request('initialize', { protocolVersion: 1 })
+
+    const readProc = (response: unknown) =>
+      ((response as { _meta?: Record<string, unknown> })._meta?.['sh.kettu/session-process'] as
+        { pid: number; startedAt: number } | undefined) ?? null
+
+    const created = await request('session/new', { cwd: dir, mcpServers: [] })
+    const createdProc = readProc(created)
+    expect(createdProc?.pid).toBe(created._meta.pid)
+    expect(createdProc?.startedAt).toBeGreaterThan(0)
+
+    const guest = await request('session/load', {
+      sessionId: 'guest-1',
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/parent-session': created.sessionId },
+    })
+    expect(readProc(guest)).toEqual(createdProc)
+
+    const loaded = await request('session/load', {
+      sessionId: 'standalone-load',
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(loaded)?.pid).toBe(loaded._meta.pid)
+    expect(readProc(loaded)?.pid).not.toBe(createdProc?.pid)
+
+    const resumed = await request('session/resume', {
+      sessionId: 'standalone-load',
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(resumed)?.pid).toBe(resumed._meta.pid)
+    expect(readProc(resumed)?.pid).not.toBe(loaded._meta.pid)
+
+    const forked = await request('session/fork', {
+      sessionId: created.sessionId,
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(forked)?.pid).toBe(forked._meta.pid)
+    expect(readProc(forked)?.pid).not.toBe(createdProc?.pid)
+  })
 })
