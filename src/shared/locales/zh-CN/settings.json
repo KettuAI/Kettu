@@ -189,8 +189,8 @@
     },
     "autoCollapseAfterTurn": {
       "name": "回合完成后自动折叠中间步骤",
-      "description": "执行过程中仍按上方规则实时展开；本轮结束后自动将中间思考、工具调用与分组收起为一条摘要，仅保留最终回复。",
-      "keywords": "自动折叠 回合 完成 中间步骤 思考 工具 分组 摘要 收起 auto collapse turn steps"
+      "description": "执行过程中仍按上方规则实时展开；本轮结束后自动将中间思考、过程说明、工具调用与分组收起为一条摘要，仅保留最终回复。",
+      "keywords": "自动折叠 回合 完成 中间步骤 思考 过程说明 进展汇报 中间回复 工具 分组 摘要 收起 auto collapse turn steps progress narration"
     },
     "webLinkPreviews": {
       "name": "自动网页链接预览",
