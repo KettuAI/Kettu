@@ -58,8 +58,14 @@ import { FakeAppServer, threadResponse, turn as codexTurn } from './testing/fake
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
 import { historyPage } from './carried-context'
-import { EMPTY_SESSION, type StoredThread, type ThreadWrite } from './threads/model'
-import { ThreadStoreError, type ThreadStore } from './threads/store'
+import {
+  EMPTY_SESSION,
+  type PositionedEntry,
+  type StoredThread,
+  type StoredWindow,
+  type ThreadWrite,
+} from './threads/model'
+import { decodeThreadLoad, ThreadStoreError, type ThreadStore } from './threads/store'
 import type { WorktreeInspection } from './worktrees/api'
 import type { WorktreeManager } from './worktrees/manager'
 
@@ -1349,6 +1355,250 @@ describe('storing a thread again', () => {
     expect(writes[1]!.cut).toBe(2)
     expect(writes[1]!.replace).toBeUndefined()
     expect(storedIds(db)).toEqual(['e:1', 'e:2', 'e:3', 'e:4', 'e:5'])
+    db.close()
+  })
+})
+
+describe('a long thread, of which memory holds the recent turns', () => {
+  const record: SessionRecord = {
+    id: 's1',
+    agentId: 'claude-code',
+    acpSessionId: 'acp-1',
+    projectPath: '/repo',
+    title: 'Fix the build',
+    createdAt: 1,
+    updatedAt: 1,
+    lastViewedAt: null,
+    parentId: null,
+    origin: 'user',
+    description: null,
+    branch: null,
+  }
+  const head = { agentId: 'claude-code' as const, acpSessionId: 'acp-1' }
+  const answer = (id: string, markdown: string): ThreadEntry => ({
+    kind: 'agent',
+    id,
+    markdown,
+    attachments: [],
+    streaming: false,
+  })
+
+  /** Turns of a prompt, a thought, a tool call and an answer, each entry `e:<pos + 1>`. */
+  function turns(count: number): PositionedEntry[] {
+    const entries: PositionedEntry[] = []
+    const add = (entry: ThreadEntry): void => {
+      entries.push({ pos: entries.length, entry })
+    }
+    const next = (): string => `e:${entries.length + 1}`
+    for (let t = 0; t < count; t++) {
+      add({ kind: 'user', id: next(), content: [{ type: 'text', text: `ask ${t}` }] })
+      add({ kind: 'thought', id: next(), markdown: `think ${t}`, streaming: false })
+      add({
+        kind: 'tool',
+        id: next(),
+        title: `Read ${t}`,
+        toolKind: 'read',
+        status: 'completed',
+        content: [],
+        locations: [],
+        permission: null,
+        permissionResult: null,
+      })
+      add(answer(next(), `answer ${t}`))
+    }
+    return entries
+  }
+  type Live = {
+    thread: {
+      session: { background?: unknown[] }
+      order: string[]
+      byId: Record<string, ThreadEntry>
+    }
+    positions: Map<string, number>
+    windowFrom: number
+    queue: unknown[]
+  }
+  type Internals = {
+    revive(sessionId: string): Promise<Live>
+    emit(live: Live, patches: unknown[]): boolean
+    checkpoint(live: Live, options?: { final?: boolean }): void
+    ensureWhole(live: Live): Promise<void>
+    flushed(live: Live): Promise<void>
+  }
+
+  /** A session of `count` turns, 4 entries each, over a real thread database written after #156. */
+  async function stored(count = 150) {
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: [record] })
+    await file.flush()
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log, () => Date.UTC(2026, 11, 7))
+    const entries = turns(count)
+    db.write('s1', { head, entries })
+    const reads: string[] = []
+    const { sessions } = manager(
+      {},
+      {
+        timings: { checkpointMs: 1 },
+        threads: {
+          load: async (id) => {
+            reads.push('load')
+            return db.load(id)
+          },
+          window: async (id, linkless) => {
+            reads.push('window')
+            const encoded = db.windowEncoded(id, linkless ?? false)
+            if (!encoded) return null
+            const read =
+              encoded.kind === 'parsed'
+                ? encoded.thread
+                : await decodeThreadLoad(encoded.payload, () => {})
+            return read as StoredWindow | null
+          },
+          page: async (id, before, from, images, digest) =>
+            db.page(id, before ?? null, from ?? null, images, digest),
+          tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+          entry: async (id, entryId, images) => db.entry(id, entryId, images),
+          write: async (id, change) => db.write(id, change),
+          find: async () => ({ matches: [], capped: false, indexing: null }),
+        },
+      },
+    )
+    await sessions.load()
+    return { sessions, db, entries, reads, internals: sessions as unknown as Internals }
+  }
+  const ids = (entries: readonly { id: string }[]): string[] => entries.map(({ id }) => id)
+
+  it('holds its recent turns whole and only the small entries before them', async () => {
+    const { sessions, db, entries, reads, internals } = await stored()
+    const live = await internals.revive('s1')
+    expect(reads).toEqual(['window'])
+    // The last PAGE_LIMIT entries start at a turn: the 75 heavy ones of the 25 before stay stored.
+    expect(live.windowFrom).toBe(100)
+    expect(live.positions.size).toBe(600)
+    expect(live.thread.order).toEqual(
+      entries
+        .filter(({ pos, entry }) => pos >= 100 || entry.kind === 'user')
+        .map(({ entry }) => entry.id),
+    )
+    // The latest page comes from memory, an older one, whole, from the store.
+    expect(ids((await sessions.snapshot('s1')).entries)).toEqual(ids(db.page('s1', null)!.entries))
+    const older = await sessions.page('s1', 100)
+    const page = db.page('s1', 100)!
+    expect(ids(older.entries)).toEqual(ids(page.entries))
+    expect(older.older).toBe(page.older)
+    expect(ids((await sessions.snapshot('s1', 40)).entries)).toEqual(
+      entries.slice(40).map(({ entry }) => entry.id),
+    )
+    expect(await sessions.entry('s1', 'e:2')).toMatchObject({
+      kind: 'thought',
+      markdown: 'think 0',
+    })
+    db.close()
+  })
+
+  it('reads an entry it left in the store back before changing it', async () => {
+    const { db, internals } = await stored()
+    const live = await internals.revive('s1')
+    internals.emit(live, [{ op: 'entry.appendText', id: 'e:4', text: ' and more' }])
+    expect('e:4' in live.thread.byId).toBe(false)
+    await vi.waitFor(() =>
+      expect(live.thread.byId['e:4']).toMatchObject({ markdown: 'answer 0 and more' }),
+    )
+    expect(live.thread.order.slice(0, 3)).toEqual(['e:1', 'e:4', 'e:5'])
+    internals.checkpoint(live, { final: true })
+    await vi.waitFor(() =>
+      expect(db.entry('s1', 'e:4')?.entry).toMatchObject({ markdown: 'answer 0 and more' }),
+    )
+    db.close()
+  })
+
+  it('puts an entry it left in the store back in its place when added again', async () => {
+    const { internals } = await stored()
+    const live = await internals.revive('s1')
+    internals.emit(live, [{ op: 'entry.add', entry: answer('e:8', 'answer 1 again') }])
+    expect(live.thread.order.slice(0, 4)).toEqual(['e:1', 'e:5', 'e:8', 'e:9'])
+    // Clients get it as an update, in the place they may hold it.
+    expect(live.queue.at(-1)).toEqual({
+      op: 'entry.update',
+      id: 'e:8',
+      changes: { markdown: 'answer 1 again', attachments: [], streaming: false },
+    })
+  })
+
+  it('reads the whole thread back for what needs it, keeping what memory added', async () => {
+    const { entries, reads, internals } = await stored()
+    const live = await internals.revive('s1')
+    internals.emit(live, [{ op: 'entry.add', entry: answer('e:601', 'later') }])
+    await Promise.all([internals.ensureWhole(live), internals.ensureWhole(live)])
+    expect(reads).toEqual(['window', 'load'])
+    expect(live.windowFrom).toBe(0)
+    expect(live.thread.order).toEqual([...entries.map(({ entry }) => entry.id), 'e:601'])
+  })
+
+  it('lets the earlier agent entries go once they are stored', async () => {
+    const { sessions, db, internals } = await stored(10)
+    const live = await internals.revive('s1')
+    expect(live.windowFrom).toBe(0)
+    const added = turns(210).slice(40)
+    const tool = (id: string): ThreadEntry =>
+      live.thread.byId[id] ?? added.find(({ entry }) => entry.id === id)!.entry
+    // A tool call still running, one a background task shows, and a plan stay.
+    const running = { ...tool('e:47'), status: 'in_progress' }
+    const plan = { ...tool('e:51'), planVersion: 1 }
+    const patches = added.map(({ entry }) => ({
+      op: 'entry.add',
+      entry: entry.id === 'e:47' ? running : entry.id === 'e:51' ? plan : entry,
+    }))
+    internals.emit(live, patches)
+    live.thread.session.background = [
+      {
+        id: 'task-1',
+        kind: 'shell',
+        title: 'Watch the build',
+        status: 'running',
+        startedAt: 1,
+        endedAt: null,
+        summary: null,
+        entryId: 'e:55',
+      },
+    ]
+    await internals.flushed(live)
+    // 840 entries: the window opens at the turn 500 back, and the 252 heavy ones before go.
+    expect(live.windowFrom).toBe(340)
+    expect(live.positions.size).toBe(840)
+    expect(live.thread.order).toHaveLength(840 - 252)
+    for (const id of ['e:47', 'e:51', 'e:55', 'e:337', 'e:341', 'e:342']) {
+      expect(id in live.thread.byId).toBe(true)
+    }
+    for (const id of ['e:2', 'e:3', 'e:4', 'e:340']) expect(id in live.thread.byId).toBe(false)
+    expect(db.load('s1')?.entries).toHaveLength(840)
+    expect(ids((await sessions.page('s1', 340)).entries)).toEqual(ids(db.page('s1', 340)!.entries))
+    db.close()
+  })
+
+  it('keeps a thread it read back whole a while, for the work that read it', async () => {
+    const { db, internals } = await stored()
+    const live = await internals.revive('s1')
+    await internals.ensureWhole(live)
+    internals.emit(
+      live,
+      turns(210)
+        .slice(600)
+        .map(({ entry }) => ({ op: 'entry.add', entry })),
+    )
+    await internals.flushed(live)
+    expect(live.windowFrom).toBe(0)
+    expect(live.thread.order).toHaveLength(840)
+    db.close()
+  })
+
+  it('keeps the positions of what it left in the store when an edit cuts after them', async () => {
+    const { db, internals } = await stored()
+    const live = await internals.revive('s1')
+    internals.emit(live, [{ op: 'thread.truncate', id: 'e:597' }])
+    expect(live.positions.get('e:2')).toBe(1)
+    expect(live.positions.has('e:598')).toBe(false)
+    expect(live.positions.size).toBe(596)
     db.close()
   })
 })

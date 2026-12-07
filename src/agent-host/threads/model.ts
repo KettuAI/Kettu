@@ -333,6 +333,22 @@ export interface StoredThread {
   setAside: PositionedEntry[]
 }
 
+/**
+ * A thread read from where its recent turns start. Before that it holds only what is small: the
+ * agent, thought and tool entries there stay in the store, known by id and position.
+ */
+export interface StoredWindow extends StoredThread {
+  /** The position from which every entry is read; 0 when the whole thread is. */
+  from: number
+  /** The entries before `from` left out, as `[id, pos]`. */
+  left: [string, number][]
+}
+
+/** Memory holds at least this many recent turns whole, besides PAGE_LIMIT entries. */
+export const WINDOW_TURNS = 3
+/** The kinds of entry a thread keeps out of memory before its recent turns. */
+export const LEFT_KINDS: readonly ThreadEntry['kind'][] = ['agent', 'thought', 'tool']
+
 /** Some of a session's turns, read without the rest of its thread. */
 export interface StoredHistory {
   head: ThreadHead

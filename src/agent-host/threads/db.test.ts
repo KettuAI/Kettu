@@ -23,13 +23,17 @@ import {
   changesStored,
   EMPTY_SESSION,
   INLINE_MEDIA_LIMIT,
+  LEFT_KINDS,
   PAGE_ENTRIES,
   PAGE_LIMIT,
   storedSession,
   type PositionedEntry,
   type StoredSession,
+  type StoredWindow,
   type ThreadHead,
+  WINDOW_TURNS,
 } from './model'
+import { decodeThreadLoad } from './store'
 
 const head: ThreadHead = { agentId: 'claude-code', acpSessionId: 'acp-1' }
 const dirs: string[] = []
@@ -2992,5 +2996,77 @@ describe('byKind', () => {
     expect(db.byKind('s1', 'plan')).toEqual({ head, entries: [] })
     expect(db.byKind('missing', 'user')).toBeNull()
     db.close()
+  })
+})
+
+describe('window', () => {
+  /** A window read as the host gets it, in chunks of 1 KiB. */
+  async function windowOf(
+    db: ThreadDb,
+    sessionId: string,
+    linkless = true,
+  ): Promise<StoredWindow | null> {
+    const encoded = db.windowEncoded(sessionId, linkless, 1024)
+    if (!encoded) return null
+    const thread =
+      encoded.kind === 'parsed' ? encoded.thread : await decodeThreadLoad(encoded.payload, () => {})
+    return thread as StoredWindow | null
+  }
+  const left = (entries: PositionedEntry[], from: number): [string, number][] =>
+    entries.flatMap(({ pos, entry }) =>
+      pos < from && LEFT_KINDS.includes(entry.kind) ? [[entry.id, pos] as [string, number]] : [],
+    )
+  const held = (entries: PositionedEntry[], from: number): PositionedEntry[] =>
+    entries.filter(({ pos, entry }) => pos >= from || !LEFT_KINDS.includes(entry.kind))
+
+  it('reads the recent turns whole and only the small entries before them', async () => {
+    const db = open()
+    // 200 turns of five entries: the PAGE_LIMIT-th entry back opens turn 100.
+    const thread = turns(200, 2)
+    const aside = [{ pos: 1000, entry: user('aside') }]
+    db.write('s1', { head, entries: thread, setAside: aside })
+    const from = thread.length - PAGE_LIMIT
+    expect(await windowOf(db, 's1')).toEqual({
+      head,
+      session: EMPTY_SESSION,
+      entries: held(thread, from),
+      setAside: aside,
+      from,
+      left: left(thread, from),
+    })
+    expect(await windowOf(db, 'missing')).toBeNull()
+    db.close()
+  })
+
+  it('reaches back WINDOW_TURNS turns, to the start of a turn, past PAGE_LIMIT entries', async () => {
+    const db = open()
+    // Turns of 303 entries: the last PAGE_LIMIT span two, so the window opens the one before.
+    const thread = turns(5, 300)
+    db.write('s1', { head, entries: thread })
+    const from = 303 * (5 - WINDOW_TURNS)
+    const read = await windowOf(db, 's1')
+    expect(read?.from).toBe(from)
+    expect(read?.entries).toEqual(held(thread, from))
+    expect(read?.left).toEqual(left(thread, from))
+    db.close()
+  })
+
+  it('reads the whole thread when it is short, or may still hold the links of #156', async () => {
+    const db = open()
+    const short = turns(10, 2)
+    db.write('short', { head, entries: short })
+    db.write('long', { head, entries: turns(200, 2) })
+    expect(await windowOf(db, 'short')).toMatchObject({ from: 0, left: [], entries: short })
+    // Written at 0, long before the links went.
+    expect(await windowOf(db, 'long', false)).toMatchObject({ from: 0, left: [] })
+    db.close()
+    const later = ThreadDb.open(
+      tempFile(),
+      () => {},
+      () => Date.UTC(2026, 11, 7),
+    )
+    later.write('long', { head, entries: turns(200, 2) })
+    expect((await windowOf(later, 'long', false))?.from).toBe(1000 - PAGE_LIMIT)
+    later.close()
   })
 })

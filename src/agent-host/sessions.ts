@@ -427,7 +427,7 @@ import {
   supportsCompactCommand,
 } from './context-overflow'
 import { isOutOfCredit } from './out-of-credit'
-import { planRevision } from './plan-revision'
+import { planRevision, reachesApprovedPlan, type PlanRevision } from './plan-revision'
 import { watchSettings, type PreparedRecords, type WatchTarget } from './prepared'
 import type { Projects } from './projects'
 import type { LastRequest, OutsideReader } from './outside-sessions'
@@ -590,8 +590,10 @@ import {
   changesStored,
   imageBlobs,
   INLINE_MEDIA_LIMIT,
+  LEFT_KINDS,
   mapRefs,
   opensTurn,
+  PAGE_LIMIT,
   pageStart,
   settled,
   splitLinks,
@@ -607,9 +609,11 @@ import {
   type StoredOutline,
   type StoredSession,
   type StoredThread,
+  type StoredWindow,
   type ThreadHead,
   type ThreadPage,
   type ThreadWrite,
+  WINDOW_TURNS,
 } from './threads/model'
 import {
   CACHE_NOTICE_MIN_TOKENS,
@@ -685,6 +689,12 @@ export interface SessionTimings {
 
 /** The longest a thread's write waits after writes that failed. */
 const MAX_RETRY_MS = 5 * 60_000
+
+/** Memory lets go of earlier entries in batches of at least this many, not one by one. */
+const TRIM_BATCH = 200
+
+/** How long memory keeps a thread it read back whole, for the edit, fork or handover that asked. */
+const WHOLE_HOLD_MS = 10 * 60_000
 
 /**
  * Sentinel `PendingCarry.entryId` used when a same-agent session lost its backing transcript and
@@ -1333,6 +1343,18 @@ interface Live {
   removing: boolean
   /** Each entry's position in the stored thread, which pages are read by. */
   positions: Map<string, number>
+  /**
+   * The position from which `thread.order` holds every entry; 0 when it holds the whole thread.
+   * Before it, the agent, thought and tool entries stay in the store (`positions` still names
+   * them), and the rest stays here.
+   */
+  windowFrom: number
+  /** Reading back what the window left in the store, for what needs the whole thread. */
+  wholeLoading: Promise<void> | null
+  /** Until when memory keeps the whole thread it read back, for the work that read it. */
+  wholeUntil: number
+  /** Patches for entries the window left in the store, held while each is read back. */
+  lateLoads: Map<string, Patch[]>
   nextPos: number
   /** Entries changed since the last checkpoint. */
   dirty: Set<string>
@@ -2019,6 +2041,22 @@ function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
   return false
 }
 
+/** The id of the entry a patch is for, when the window left that entry in the store. */
+function leftEntryOf(live: Live, patch: Patch): string | null {
+  const id =
+    patch.op === 'entry.add'
+      ? patch.entry.id
+      : patch.op === 'entry.update' ||
+          patch.op === 'entry.appendText' ||
+          patch.op === 'entry.appendOutput'
+        ? patch.id
+        : null
+  if (id === null || id in live.thread.byId) return null
+  // An entry put back after an edit has its position before it is added again.
+  const pos = live.positions.get(id)
+  return pos !== undefined && pos < live.windowFrom ? id : null
+}
+
 /** Whether the agent added no message, thought, tool call or plan after the user entry `entryId`. */
 function agentAddedNothing(
   thread: Pick<ThreadState, 'order' | 'byId'>,
@@ -2372,6 +2410,8 @@ export class SessionManager {
   >()
   /** Sessions being brought back from their stored threads, by id. */
   private readonly reviving = new Map<string, Promise<Live>>()
+  /** Sessions whose thread was read whole since the host started, so it holds no #156 links. */
+  private readonly linkless = new Set<string>()
   /** 正在按需从磁盘恢复到活跃内存的单个历史子代理，按会话 ID 去重。 */
   private readonly preparingSubagents = new Map<string, Promise<void>>()
   /** 子代理异步从 SQLite 恢复期间到达的父会话 subagent 变更，水合完成后按到达顺序重放。 */
@@ -3738,6 +3778,12 @@ export class SessionManager {
 
   /** Applies one patch and queues it to send; false for one the thread could not take. */
   private apply(live: Live, patch: Patch): boolean {
+    const late = this.leftOut(live) > 0 ? leftEntryOf(live, patch) : null
+    if (late !== null) {
+      if (patch.op === 'entry.add') return this.addBack(live, patch.entry)
+      this.updateLate(live, late, patch)
+      return false
+    }
     try {
       live.thread = applyPatchInPlace(live.thread, patch)
     } catch (error) {
@@ -4184,6 +4230,7 @@ export class SessionManager {
     const { workDir } = this.assertReadyForTurnUndo(sessionId)
     const live = await this.revive(sessionId)
     this.assertIdleForTurnUndo(live)
+    if (toolIds.some((id) => !(id in live.thread.byId))) await this.ensureWhole(live)
     const { entries, alreadyUndone } = this.resolveTurnToolEntries(live, toolIds)
     const additionalRoots = await this.turnUndoAdditionalRoots(live.record)
     try {
@@ -4220,6 +4267,7 @@ export class SessionManager {
     try {
       const live = await this.revive(sessionId)
       this.assertIdleForTurnUndo(live)
+      if (toolIds.some((id) => !(id in live.thread.byId))) await this.ensureWhole(live)
       const { entries, undoableEntryIds, alreadyUndone } = this.resolveTurnToolEntries(
         live,
         toolIds,
@@ -7584,6 +7632,7 @@ export class SessionManager {
     }
     await this.stopFromTool(sessionId, true)
     const source = await this.revive(sessionId)
+    await this.ensureWhole(source)
     const sourceTitle = source.record.customTitle ?? source.thread.session.title
     const entries = threadEntries(source.thread)
       .filter((entry) => entry.kind !== 'subagent')
@@ -8419,15 +8468,20 @@ export class SessionManager {
         live.nextPos = 0
         live.dirty.clear()
         live.rewrite = true
+        live.windowFrom = 0
+        live.lateLoads.clear()
         break
-      case 'thread.truncate':
+      case 'thread.truncate': {
         // The cut entries keep their positions in `setAside`; the next ones are numbered after them.
-        for (const id of [...live.positions.keys()]) {
-          if (id in live.thread.byId) continue
+        // Those the window left in the store before the cut keep theirs.
+        const at = live.positions.get(patch.id) ?? 0
+        for (const [id, pos] of [...live.positions]) {
+          if (pos < at || id in live.thread.byId) continue
           live.positions.delete(id)
           live.dirty.delete(id)
         }
         break
+      }
     }
   }
 
@@ -8655,6 +8709,7 @@ export class SessionManager {
           }
         }
         drainPending()
+        if (this.live.get(live.id) === live) this.trim(live)
         return true
       },
       (error: unknown) => {
@@ -8676,6 +8731,159 @@ export class SessionManager {
     const inFlight = live.lastWrite
     await inFlight
     if (live.lastWrite !== inFlight) await live.lastWrite
+  }
+
+  /**
+   * Once what memory holds is stored, lets the agent's messages, thoughts and tool calls before the
+   * recent turns go, as a window read leaves them: the store keeps them, and they are read back
+   * when something needs them. An entry still changing, or one a running task shows, stays.
+   */
+  private trim(live: Live): void {
+    if (
+      live.inFlightWrites > 0 ||
+      live.replaying ||
+      live.partial ||
+      live.rewrite ||
+      live.cutAt !== null ||
+      live.setAsideDirty ||
+      live.rewinding ||
+      live.switchingBranch ||
+      live.wholeLoading ||
+      live.wholeUntil > this.now() ||
+      live.record.rewound ||
+      live.closing ||
+      live.removing
+    ) {
+      return
+    }
+    const { order, byId } = live.thread
+    const held = this.indexAt(live, live.windowFrom)
+    if (order.length - held < PAGE_LIMIT + TRIM_BATCH) return
+    // The window opens at a turn, with PAGE_LIMIT entries and WINDOW_TURNS turns from it.
+    let opens = -1
+    let turns = 0
+    for (let i = order.length - 1; i > held; i--) {
+      if (!opensTurn(byId[order[i]!]!, byId[order[i - 1]!]!)) continue
+      turns++
+      if (order.length - i >= PAGE_LIMIT && turns >= WINDOW_TURNS) {
+        opens = i
+        break
+      }
+    }
+    const from = opens > held ? live.positions.get(order[opens]!) : undefined
+    if (from === undefined) return
+    const shown = new Set<string>()
+    for (const task of live.thread.session.background ?? []) {
+      if (task.entryId) shown.add(task.entryId)
+    }
+    const going = new Set<string>()
+    for (let i = held; i < opens; i++) {
+      const id = order[i]!
+      const entry = byId[id]!
+      if (!LEFT_KINDS.includes(entry.kind) || live.dirty.has(id) || shown.has(id)) continue
+      // A plan stays, for the revision of the next one.
+      if (entry.kind === 'tool' && entry.planVersion !== undefined) continue
+      if (settled(entry) !== entry) continue
+      going.add(id)
+    }
+    if (going.size < TRIM_BATCH) return
+    let kept = 0
+    for (const id of order) {
+      if (!going.has(id)) order[kept++] = id
+    }
+    order.length = kept
+    for (const id of going) delete byId[id]
+    live.windowFrom = from
+  }
+
+  /** How many entries of the thread the window left in the store. */
+  private leftOut(live: Live): number {
+    return live.windowFrom > 0 ? live.positions.size - live.thread.order.length : 0
+  }
+
+  /** Puts an entry the window left in the store back in memory, in its place. */
+  private holdAgain(live: Live, entry: ThreadEntry): void {
+    const at = this.indexAt(live, live.positions.get(entry.id)!)
+    live.thread.order.splice(at, 0, entry.id)
+    live.thread.byId[entry.id] = entry
+  }
+
+  /**
+   * An entry the window left in the store, added again, goes back in its place. Clients get it as
+   * an update, since one that holds no page with it would put it at the end.
+   */
+  private addBack(live: Live, entry: ThreadEntry): boolean {
+    this.holdAgain(live, entry)
+    live.dirty.add(entry.id)
+    const changes: Record<string, unknown> = { ...entry }
+    delete changes.id
+    delete changes.kind
+    live.queue.push({ op: 'entry.update', id: entry.id, changes } as Patch)
+    return true
+  }
+
+  /**
+   * A change to an entry the window left in the store waits while the entry is read back, then
+   * goes as any other; one whose entry cannot be read back is dropped.
+   */
+  private updateLate(live: Live, id: string, patch: Patch): void {
+    const held = live.lateLoads.get(id)
+    if (held) {
+      held.push(patch)
+      return
+    }
+    const patches = [patch]
+    live.lateLoads.set(id, patches)
+    void this.readStoredEntry(live.record, id, 'refs').then((entry) => {
+      // A replay since started the thread over.
+      if (live.lateLoads.get(id) !== patches) return
+      live.lateLoads.delete(id)
+      if (this.live.get(live.id) !== live) return
+      if (entry && !(id in live.thread.byId) && live.positions.has(id)) this.holdAgain(live, entry)
+      if (id in live.thread.byId) {
+        this.emit(live, patches)
+        return
+      }
+      this.deps.diagnostics.log(
+        'warn',
+        `Session ${live.id}: dropped ${patches.length} change(s) to entry ${id}, which could not be read back`,
+      )
+    })
+  }
+
+  /**
+   * Reads back what the window left in the store, for what needs the whole thread, such as an
+   * edit or a fork, and keeps it a while so no trim takes it before that work is done. What memory
+   * holds wins over what was stored, as it may be newer.
+   */
+  private ensureWhole(live: Live): Promise<void> {
+    live.wholeUntil = this.now() + WHOLE_HOLD_MS
+    if (this.leftOut(live) === 0) return Promise.resolve()
+    live.wholeLoading ??= this.readWhole(live).finally(() => {
+      live.wholeLoading = null
+    })
+    return live.wholeLoading
+  }
+
+  private async readWhole(live: Live): Promise<void> {
+    await this.flushed(live)
+    const stored = await this.readThread(live.record)
+    if (this.live.get(live.id) !== live || this.leftOut(live) === 0) return
+    const { order, byId } = live.thread
+    for (const { pos, entry } of stored?.entries ?? []) {
+      if (entry.id in byId || live.positions.get(entry.id) !== pos) continue
+      byId[entry.id] = entry
+      order.push(entry.id)
+    }
+    order.sort((a, b) => live.positions.get(a)! - live.positions.get(b)!)
+    live.windowFrom = this.heldFrom(live)
+    if (this.leftOut(live) > 0) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Session ${live.id}: ${this.leftOut(live)} earlier entries could not be read back`,
+      )
+      throw new HostError('unavailable', t('session.earlierUnreadable'))
+    }
   }
 
   /** Whether memory holds every entry of the thread, as replacing the stored one needs. */
@@ -8952,12 +9160,19 @@ export class SessionManager {
     }
   }
 
-  private async readThread(record: SessionRecord): Promise<StoredThread | null> {
+  /**
+   * The stored thread, sanitized; with `window`, only from where its recent turns start, unless an
+   * edit's cut is still to be made again, which needs the entries after it.
+   */
+  private async readThread(record: SessionRecord, window = false): Promise<StoredThread | null> {
     const store = this.deps.threads
     if (!store || !record.acpSessionId) return null
     let thread: StoredThread | null
     try {
-      thread = await store.load(record.id)
+      thread =
+        window && typeof store.window === 'function' && !record.rewound
+          ? await store.window(record.id, this.linkless.has(record.id))
+          : await store.load(record.id)
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -9005,10 +9220,10 @@ export class SessionManager {
     return changed ? next : entries
   }
 
-  private async hydrateStoredThread(
+  private async hydrateStoredThread<T extends StoredThread>(
     sessionId: string,
-    thread: StoredThread,
-  ): Promise<StoredThread> {
+    thread: T,
+  ): Promise<T> {
     const reader = this.deps.usage?.sessionTurnUsage
     if (!reader) return thread
     const missingIds: string[] = []
@@ -9057,6 +9272,27 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) {
       this.reconcileBotTargetAccess(live)
+      if (this.reachesBack(live, from)) {
+        const page = await this.readBack(live, (store) =>
+          from === undefined
+            ? store.page(sessionId, null, null, images, digest)
+            : store.tail(sessionId, from, images, digest),
+        )
+        if (this.live.get(sessionId) !== live) return this.snapshot(sessionId, from, images, digest)
+        return this.withBytes(live, images, () => {
+          this.flushPatches(live)
+          const entries = this.heldNow(live, page?.entries ?? [], true)
+          const first = entries[0] ? live.positions.get(entries[0].id) : undefined
+          const snapshot: SessionSnapshot = {
+            session: live.thread.session,
+            entries,
+            seq: live.seq,
+            older: page?.older ?? null,
+            plan: first === undefined ? null : this.planBefore(live, this.indexAt(live, first)),
+          }
+          return page?.digested ? markPageDigested(snapshot) : snapshot
+        })
+      }
       return this.withBytes(live, images, () => this.liveSnapshot(live, from))
     }
     const record = this.recordOf(sessionId)
@@ -9174,6 +9410,61 @@ export class SessionManager {
     return id === undefined ? live.nextPos : live.positions.get(id)!
   }
 
+  /** The indexes of the page before the position `before`, as memory holds the thread. */
+  private pageRange(
+    live: Live,
+    before: number,
+    from: number | undefined,
+  ): { start: number; end: number } {
+    const { order, byId } = live.thread
+    const end = this.indexAt(live, before)
+    let start = from === undefined ? pageStart(order, byId, end) : this.indexAt(live, from)
+    if (from !== undefined) {
+      start = Math.min(start, end)
+      while (start > 0 && !opensTurn(byId[order[start]!]!, byId[order[start - 1]!]!)) start--
+    }
+    return { start, end }
+  }
+
+  /** Whether a snapshot from `from`, or the latest page, reaches before what the window holds. */
+  private reachesBack(live: Live, from: number | undefined): boolean {
+    if (this.leftOut(live) === 0) return false
+    if (from !== undefined) return from < live.windowFrom
+    const { order, byId } = live.thread
+    return this.posAt(live, pageStart(order, byId, order.length)) < live.windowFrom
+  }
+
+  /** A page of a live session read from the store, once what it holds is stored. */
+  private async readBack(
+    live: Live,
+    read: (store: ThreadStore) => Promise<ThreadPage | null>,
+  ): Promise<ThreadPage | null> {
+    await this.flushed(live)
+    return this.hydratePage(live.id, await this.readPage(live.record, read))
+  }
+
+  /**
+   * Stored entries of a live session as memory holds them now: an entry it holds comes from there,
+   * one it no longer has goes, and with `toEnd` what it added after them follows.
+   */
+  private heldNow(live: Live, stored: readonly ThreadEntry[], toEnd: boolean): ThreadEntry[] {
+    const { order, byId } = live.thread
+    let last = -1
+    const entries: ThreadEntry[] = []
+    for (const entry of stored) {
+      const pos = live.positions.get(entry.id)
+      if (pos === undefined) continue
+      last = Math.max(last, pos)
+      entries.push(stripLegacyBotContextFromEntry(byId[entry.id] ?? entry))
+    }
+    if (toEnd) {
+      for (const id of order.slice(this.indexAt(live, last + 1))) {
+        entries.push(stripLegacyBotContextFromEntry(byId[id]!))
+      }
+    }
+    return entries
+  }
+
   /** The latest plan, when it lies before the index `start`. */
   private planBefore(live: Live, start: number): PlanEntry | null {
     const { order, byId } = live.thread
@@ -9197,16 +9488,30 @@ export class SessionManager {
   ): Promise<OlderPage> {
     const live = this.live.get(sessionId)
     if (live) {
+      if (this.leftOut(live) > 0) {
+        const { start } = this.pageRange(live, before, from)
+        if (before <= live.windowFrom || this.posAt(live, start) < live.windowFrom) {
+          const page = await this.readBack(live, (store) =>
+            store.page(sessionId, before, from ?? null, images, digest),
+          )
+          if (this.live.get(sessionId) !== live) {
+            return this.page(sessionId, before, from, images, digest)
+          }
+          return this.withBytes(live, images, () => {
+            this.flushPatches(live)
+            const result: OlderPage = {
+              entries: this.heldNow(live, page?.entries ?? [], false),
+              older: page?.older ?? null,
+            }
+            return page?.digested ? markPageDigested(result) : result
+          })
+        }
+      }
       return this.withBytes(live, images, () => {
         // Patches go out before the page, so the renderer has every change to the entries it holds.
         this.flushPatches(live)
         const { order, byId } = live.thread
-        const end = this.indexAt(live, before)
-        let start = from === undefined ? pageStart(order, byId, end) : this.indexAt(live, from)
-        if (from !== undefined) {
-          start = Math.min(start, end)
-          while (start > 0 && !opensTurn(byId[order[start]!]!, byId[order[start - 1]!]!)) start--
-        }
+        const { start, end } = this.pageRange(live, before, from)
         return {
           entries: order.slice(start, end).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
           older: start > 0 ? this.posAt(live, start) : null,
@@ -9241,6 +9546,11 @@ export class SessionManager {
     images: ImageMode = 'refs',
   ): Promise<ThreadEntry> {
     const live = this.live.get(sessionId)
+    if (live && !(entryId in live.thread.byId) && live.positions.has(entryId)) {
+      const stored = await this.readStoredEntry(live.record, entryId, images)
+      if (!stored) throw notFound(t('session.noEntry'))
+      return settled(stored, this.now())
+    }
     if (live) {
       this.reconcileBotTargetAccess(live)
       const { entries } = await this.withBytes(live, images, () => {
@@ -9253,33 +9563,39 @@ export class SessionManager {
       return entries[0]
     }
     const record = this.recordOf(sessionId)
-    const store = this.deps.threads
-    let stored: StoredEntry | null = null
-    if (store && record.acpSessionId) {
-      try {
-        stored = await store.entry(sessionId, entryId, images)
-      } catch (error) {
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not read the thread of session ${record.id}: ${(error as Error).message}`,
-        )
-      }
-    }
+    const entry = await this.readStoredEntry(record, entryId, images)
     if (this.live.has(sessionId) || !this.has(sessionId)) {
       return this.entry(sessionId, entryId, images)
     }
-    // A tool entry stored with an artifact link comes as the page gives it, without the link.
-    const entry =
-      stored && this.isCurrent(record, stored.head)
-        ? sanitizeEntries(splitLinks([stored.entry]) ?? [stored.entry]).find(
-            ({ id }) => id === entryId,
-          )
-        : undefined
     if (!entry) throw notFound(t('session.noEntry'))
     if (entry.kind === 'bot_target_access' && entry.outcome === null) {
       await this.persistStaleBotTargetCards(record, [entry])
     }
     return settled(entry, this.now())
+  }
+
+  /** One entry as the thread store holds it; undefined when it holds none, or cannot be read. */
+  private async readStoredEntry(
+    record: SessionRecord,
+    entryId: string,
+    images: ImageMode,
+  ): Promise<ThreadEntry | undefined> {
+    const store = this.deps.threads
+    if (!store || !record.acpSessionId) return undefined
+    let stored: StoredEntry | null = null
+    try {
+      stored = await store.entry(record.id, entryId, images)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read the thread of session ${record.id}: ${(error as Error).message}`,
+      )
+    }
+    if (!stored || !this.isCurrent(record, stored.head)) return undefined
+    // A tool entry stored with an artifact link comes as the page gives it, without the link.
+    return sanitizeEntries(splitLinks([stored.entry]) ?? [stored.entry]).find(
+      ({ id }) => id === entryId,
+    )
   }
 
   /** What waits for the user's answer in a session, for a client that shows only that. */
@@ -9714,6 +10030,10 @@ export class SessionManager {
       closing: false,
       removing: false,
       positions: new Map(),
+      windowFrom: 0,
+      wholeLoading: null,
+      wholeUntil: 0,
+      lateLoads: new Map(),
       nextPos: 0,
       dirty: new Set(),
       sessionDirty: false,
@@ -11225,7 +11545,7 @@ export class SessionManager {
     let pending = this.preparingSubagents.get(record.id)
     if (!pending) {
       pending = (async () => {
-        const stored = await this.readThread(record)
+        const stored = await this.readThread(record, true)
         if (!this.records.has(record.id)) {
           this.pendingSubagentEffects.delete(record.id)
           return
@@ -15345,7 +15665,7 @@ export class SessionManager {
     // 全 harness 历史子代理统一改为按需单条恢复/只读分页，恢复父会话时不再一次性将全部子代理读进宿主内存。
     const tree = [rootRecord]
     const threads = await Promise.all(
-      tree.map((record) => (this.live.has(record.id) ? null : this.readThread(record))),
+      tree.map((record) => (this.live.has(record.id) ? null : this.readThread(record, true))),
     )
     const existing = this.live.get(sessionId)
     if (existing) return existing
@@ -15454,9 +15774,10 @@ export class SessionManager {
   }
 
   /** Puts a stored thread, settled, into a session that just went live. */
-  private fill(live: Live, stored: StoredThread): void {
+  private fill(live: Live, stored: StoredThread | StoredWindow): void {
     const order: string[] = []
     const byId: Record<string, ThreadEntry> = {}
+    const left = 'left' in stored ? stored.left : []
     let { entries } = stored
     let aside = stored.setAside
     const rewound = live.record.rewound
@@ -15468,7 +15789,8 @@ export class SessionManager {
       live.cutAt = aside[0]!.pos
       live.setAsideDirty = true
     }
-    const split = splitLinks(entries.map((item) => item.entry))
+    // Only a whole thread is numbered afresh; a window's links go when it is read whole.
+    const split = left.length > 0 ? null : splitLinks(entries.map((item) => item.entry))
     if (split) {
       // New entries between stored ones: the thread is stored again whole, numbered afresh.
       entries = split.map((entry, pos) => ({ pos, entry }))
@@ -15496,6 +15818,13 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(entry.id))
     }
+    for (const [id, pos] of left) {
+      live.positions.set(id, pos)
+      live.nextPos = Math.max(live.nextPos, pos + 1)
+      live.counter = Math.max(live.counter, idNumber(id))
+    }
+    live.windowFrom = left.length > 0 ? (stored as StoredWindow).from : 0
+    if (left.length === 0) this.linkless.add(live.id)
     const { config, commands, usage, context, sideChat, speed, lastRequest, turnCache, subagent } =
       stored.session
     live.thread = {
@@ -15970,7 +16299,9 @@ export class SessionManager {
         entry.kind === 'thought' ||
         entry.kind === 'tool' ||
         (entry.kind === 'turn_end' && entry.stopReason !== 'cancelled'))
+    // What a window left in the store is the agent's own: it answered.
     return (
+      this.leftOut(live) === 0 &&
       !live.thread.order.some((id) => answered(live.thread.byId[id])) &&
       !(live.setAside ?? []).some(({ entry }) => answered(entry))
     )
@@ -16610,6 +16941,7 @@ export class SessionManager {
     summarize: boolean,
   ): Promise<void> {
     const { record } = live
+    await this.ensureWhole(live)
     const from = record.agentId
     await this.closeAll(this.descendants(live.id, 'subagent'), true)
     await this.letGo(live)
@@ -16786,6 +17118,7 @@ export class SessionManager {
     entryId: string | null,
   ): Promise<PromptBlock[]> {
     const { record } = live
+    await this.ensureWhole(live)
     const carried = this.carriedFor(live, carry, entryId)
     let out = wire
     if (carried) {
@@ -16879,6 +17212,12 @@ export class SessionManager {
       if (entries) return threadTurns(entries, this.firstAgentOf(record), name)
     }
     const live = await this.revive(sessionId)
+    if (this.leftOut(live) > 0) {
+      await this.flushed(live)
+      const entries = await this.storedHistory(live.record)
+      if (entries) return threadTurns(entries, this.firstAgentOf(live.record), name)
+      await this.ensureWhole(live)
+    }
     return threadTurns(threadEntries(live.thread), this.firstAgentOf(live.record), name)
   }
 
@@ -16891,7 +17230,9 @@ export class SessionManager {
     before: number | undefined,
     limit: number,
   ): Promise<HistoryPage> {
-    if (!this.live.has(sessionId)) {
+    const live = this.live.get(sessionId)
+    if (!live || this.leftOut(live) > 0) {
+      if (live) await this.flushed(live)
       const page = await this.storedHistoryPage(this.recordOf(sessionId), before, limit)
       if (page) return page
     }
@@ -18300,10 +18641,12 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
     let entries: ThreadEntry[] = []
-    if (live) {
+    if (live && this.leftOut(live) === 0) {
       this.flushPatches(live)
       entries = threadEntries(live.thread)
     } else if (this.deps.threads && record.acpSessionId) {
+      // The first turns of a window are read from the store, with what it holds written first.
+      if (live) await this.flushed(live)
       if (typeof this.deps.threads.titleEntries === 'function') {
         const stored = await this.deps.threads.titleEntries(record.id).catch(() => null)
         if (stored && this.isCurrent(record, stored.head)) entries = stored.entries
@@ -18424,6 +18767,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.subagent.noFork'))
     }
     const source = await this.revive(sessionId)
+    await this.ensureWhole(source)
     // Whole-session forks copy the agent's session, so a pending rewind must cut it first.
     // Forks from an explicit reply pass a fork point and leave any pending rewind on source intact.
     if (entryId === undefined && source.record.rewound) {
@@ -21159,6 +21503,7 @@ export class SessionManager {
     }
     if (this.isArchived(record)) throw new HostError('restricted', t('rewind.archived'))
     const live = await this.revive(sessionId)
+    await this.ensureWhole(live)
     if (live.prepared || live.first || live.heldFirst || live.rewinding || live.switchingBranch) {
       throw new HostError('busy', t('rewind.starting'))
     }
@@ -21360,6 +21705,7 @@ export class SessionManager {
   async putBack(sessionId: string): Promise<{ draft: UserContent[] }> {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
+    await this.ensureWhole(live)
     const rewound = live.record.rewound
     const aside = live.setAside
     if (!rewound || !aside) throw new HostError('restricted', t('rewind.nothing'))
@@ -21492,6 +21838,7 @@ export class SessionManager {
    * everything as it was, for Put back or another try.
    */
   private async cutAgentSession(live: Live): Promise<void> {
+    await this.ensureWhole(live)
     const { record } = live
     const rewound = record.rewound
     if (!rewound) return
@@ -22625,6 +22972,7 @@ export class SessionManager {
     fellBackFrom: SideChatSaw['fellBackFrom'],
   ): Promise<SideAnswer> {
     const runtime = await this.deps.agents.ensureReady(entry.agentId)
+    await this.ensureWhole(live)
     // The session's own window only counts when its own agent answers.
     const own = entry.agentId === live.record.agentId
     const carried = sideContext(threadEntries(live.thread), {
@@ -22967,6 +23315,46 @@ export class SessionManager {
     )
   }
 
+  /**
+   * A plan's revision counts the plans back to the last one approved, which may lie before what the
+   * window holds: they are read from the store, and the card is corrected if it counted wrong.
+   */
+  private async recountPlan(
+    live: Live,
+    toolEntryId: string,
+    requestId: string,
+    shown: PlanRevision,
+  ): Promise<void> {
+    const stored = await this.deps.threads?.byKind(live.id, 'tool').catch(() => null)
+    if (!stored || this.live.get(live.id) !== live || !live.permissions.has(requestId)) return
+    const order = [...live.thread.order]
+    const byId = { ...live.thread.byId }
+    for (const { pos, entry } of stored.entries) {
+      if (entry.kind !== 'tool' || entry.planVersion === undefined) continue
+      if (entry.id in byId || live.positions.get(entry.id) !== pos) continue
+      byId[entry.id] = entry
+      order.push(entry.id)
+    }
+    order.sort((a, b) => (live.positions.get(a) ?? 0) - (live.positions.get(b) ?? 0))
+    const counted = planRevision({ ...live.thread, order, byId }, toolEntryId)
+    const asked = live.thread.byId[toolEntryId]
+    if (asked?.kind !== 'tool' || !asked.permission?.plan) return
+    if (counted.version === shown.version && counted.previous === shown.previous) return
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: toolEntryId,
+        changes: {
+          planVersion: counted.version,
+          permission: {
+            ...asked.permission,
+            plan: { ...asked.permission.plan, previous: counted.previous },
+          },
+        },
+      },
+    ])
+  }
+
   private askPermission(
     live: Live,
     request: PermissionRequest,
@@ -23153,6 +23541,13 @@ export class SessionManager {
       }
       signal.addEventListener('abort', onAbort, { once: true })
       live.permissions.set(requestId, pending)
+      if (
+        plan &&
+        this.leftOut(live) > 0 &&
+        !reachesApprovedPlan(live.thread, request.toolEntryId)
+      ) {
+        void this.recountPlan(live, request.toolEntryId, requestId, plan)
+      }
       this.emit(live, [
         {
           op: 'entry.update',

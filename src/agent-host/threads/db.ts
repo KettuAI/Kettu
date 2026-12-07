@@ -76,6 +76,7 @@ import {
   type ThreadHead,
   type ThreadPage,
   type ThreadWrite,
+  WINDOW_TURNS,
 } from './model'
 import { originOf, type MessageOrigin, type StoredOrigin } from './origins'
 import type { HostMessage } from '../i18n'
@@ -498,6 +499,34 @@ const CARRIED_KINDS: ReadonlySet<string> = new Set(['image', 'audio', 'video'])
 
 /** `loadEncoded()` 单个分片的目标字节上限（2 MiB）：流式按片封口为独立 JSON 数组，避免 worker 与宿主侧出现巨型连续字符串。 */
 const LOAD_CHUNK_TARGET_BYTES = 2 * 1024 * 1024
+/** Threads last written before this may still hold the artifact links of #156. */
+const LINKS_BEFORE = Date.UTC(2026, 11, 1)
+
+type EncodedLoad =
+  { kind: 'raw'; payload: EncodedThreadLoad } | { kind: 'parsed'; thread: StoredThread }
+
+/**
+ * Where a window starts, from the `turn` of each row, newest first: the start of the turn that
+ * holds the PAGE_LIMIT-th entry back, or of the WINDOW_TURNS-th turn back, whichever is earlier;
+ * 0 when the thread is not longer than that.
+ */
+function windowStart(rows: Iterable<Row>): number {
+  let count = 0
+  let turns = 0
+  let last: number | null = null
+  let start = Infinity
+  for (const row of rows) {
+    const turn = Number(row.turn)
+    if (turn !== last) {
+      turns++
+      last = turn
+    }
+    count++
+    start = Math.min(start, turn)
+    if (count >= PAGE_LIMIT && turns >= WINDOW_TURNS) return start
+  }
+  return 0
+}
 const OPEN_BRACKET_BYTES = Buffer.from('[', 'utf8')
 const CLOSE_BRACKET_BYTES = Buffer.from(']', 'utf8')
 const COMMA_BYTES = Buffer.from(',', 'utf8')
@@ -682,6 +711,13 @@ function prepareAll(db: DatabaseSync) {
     ),
     range: sql(
       'SELECT pos, json FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos',
+    ),
+    tailTurns: sql('SELECT turn FROM entries WHERE session_id = ? ORDER BY pos DESC'),
+    lightBefore: sql(
+      "SELECT pos, json FROM entries WHERE session_id = ? AND pos < ? AND kind NOT IN ('agent', 'thought', 'tool') ORDER BY pos",
+    ),
+    idsBefore: sql(
+      'SELECT entry_id, pos FROM entries INDEXED BY entries_by_id WHERE session_id = ?',
     ),
     reverseKinds: sql('SELECT pos, kind, json FROM entries WHERE session_id = ? ORDER BY pos DESC'),
     ofKind: sql(
@@ -1795,98 +1831,155 @@ export class ThreadDb {
    * - 小线程（总 UTF-8 字节 < 16KB）：直接解析返回对象；
    * - 大线程（>= 16KB）：返回独立独占分片 `entryChunks`，供 worker 以 Transferable 零拷贝传回宿主侧逐片解析。
    */
-  loadEncoded(
-    sessionId: string,
-    chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES,
-  ): { kind: 'raw'; payload: EncodedThreadLoad } | { kind: 'parsed'; thread: StoredThread } | null {
+  loadEncoded(sessionId: string, chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES): EncodedLoad | null {
     return this.guard((sql) => {
       const head = this.headOf(sql, sessionId)
       if (!head) return null
-
-      // 暂存区条目通常很少，直接容错解析，确保单条损坏不影响主线程加载。
-      const setAside: PositionedEntry[] = []
-      for (const row of sql.setAside.all(sessionId)) {
-        const entry = this.entryOf(sql, sessionId, row, 'refs')
-        if (entry) setAside.push({ pos: Number(row.pos), entry })
-      }
-      const { session, ...rest } = head
-
-      const targetBytes = Math.max(1024, chunkTargetBytes)
-      const entryChunks: Uint8Array[] = []
-      let chunkParts: Uint8Array[] = [OPEN_BRACKET_BYTES]
-      let chunkBytes = OPEN_BRACKET_BYTES.byteLength
-      let chunkItemCount = 0
-      let entryCount = 0
-      let totalBytes = 0
-
-      const flushChunk = (): void => {
-        if (chunkItemCount === 0) return
-        chunkParts.push(CLOSE_BRACKET_BYTES)
-        chunkBytes += CLOSE_BRACKET_BYTES.byteLength
-        entryChunks.push(sealUtf8Chunk(chunkParts, chunkBytes))
-        chunkParts = [OPEN_BRACKET_BYTES]
-        chunkBytes = OPEN_BRACKET_BYTES.byteLength
-        chunkItemCount = 0
-      }
-
-      for (const row of sql.range.iterate(sessionId, 0, END)) {
-        const raw = decodeStoredEntryJson(row.json)
-        if (raw === null) {
-          this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
-          return null
-        }
-        let entryJson = raw
-        // 含 `"blob"` 键的条目需查询 SQLite blobs 表完成图片存在性校验或音视频内联还原。
-        if (raw.includes('"blob"')) {
-          const entry = this.entryOf(sql, sessionId, row, 'refs')
-          if (!entry) return null
-          entryJson = JSON.stringify(entry)
-        }
-        const itemText = `{"pos":${Number(row.pos)},"entry":${entryJson}}`
-        const itemBytes = Buffer.from(itemText, 'utf8')
-        const sepBytes = chunkItemCount > 0 ? 1 : 0
-        // 当前分片已有条目且追加本条会超出目标大小时，先封口当前分片再起新片（单条超大条目则独立成片）。
-        if (
-          chunkItemCount > 0 &&
-          chunkBytes + sepBytes + itemBytes.byteLength + CLOSE_BRACKET_BYTES.byteLength >
-            targetBytes
-        ) {
-          flushChunk()
-        }
-        if (chunkItemCount > 0) {
-          chunkParts.push(COMMA_BYTES)
-          chunkBytes += 1
-        }
-        chunkParts.push(itemBytes)
-        chunkBytes += itemBytes.byteLength
-        chunkItemCount++
-        entryCount++
-        totalBytes += itemBytes.byteLength
-      }
-      flushChunk()
-
-      if (entryCount === 0) {
-        return { kind: 'parsed', thread: { head: rest, session, entries: [], setAside } }
-      }
-
-      if (totalBytes < TRANSFER_THRESHOLD_BYTES && entryChunks.length === 1) {
-        const entries = parseEncodedChunkEntries(entryChunks[0]!, sessionId, this.log)
-        if (!entries || entries.length !== entryCount) return null
-        return { kind: 'parsed', thread: { head: rest, session, entries, setAside } }
-      }
-
-      return {
-        kind: 'raw',
-        payload: {
-          sessionId,
-          head: rest,
-          session,
-          entryChunks,
-          entryCount,
-          setAside,
-        },
-      }
+      return this.encodeRows(
+        sql,
+        sessionId,
+        head,
+        sql.range.iterate(sessionId, 0, END),
+        chunkTargetBytes,
+      )
     }, null)
+  }
+
+  /**
+   * The thread from where its recent turns start, encoded as `loadEncoded` encodes it: at least
+   * PAGE_LIMIT entries and WINDOW_TURNS turns back, to the start of a turn. Before that only the
+   * small entries are read, and the agent, thought and tool entries are named by id and position.
+   * The whole thread when it is shorter, or when it may hold the artifact links of #156, which
+   * only a whole read splits, unless the caller knows it holds none (`linkless`).
+   */
+  windowEncoded(
+    sessionId: string,
+    linkless: boolean,
+    chunkTargetBytes = LOAD_CHUNK_TARGET_BYTES,
+  ): EncodedLoad | null {
+    return this.guard((sql) => {
+      const marked = this.headOfWithMark(sql, sessionId)
+      if (!marked) return null
+      const { updatedAt, ...head } = marked
+      const from =
+        linkless || updatedAt >= LINKS_BEFORE ? windowStart(sql.tailTurns.iterate(sessionId)) : 0
+      const light = new Set<number>()
+      const rows = function* (): Generator<Row> {
+        if (from > 0) {
+          for (const row of sql.lightBefore.iterate(sessionId, from)) {
+            light.add(Number(row.pos))
+            yield row
+          }
+        }
+        yield* sql.range.iterate(sessionId, from, END)
+      }
+      const encoded = this.encodeRows(sql, sessionId, head, rows(), chunkTargetBytes)
+      if (!encoded) return null
+      const left: [string, number][] = []
+      if (from > 0) {
+        for (const row of sql.idsBefore.iterate(sessionId)) {
+          const pos = Number(row.pos)
+          if (pos < from && !light.has(pos)) left.push([String(row.entry_id), pos])
+        }
+        left.sort((a, b) => a[1] - b[1])
+      }
+      const window = { from, left }
+      return encoded.kind === 'parsed'
+        ? { kind: 'parsed', thread: { ...encoded.thread, ...window } }
+        : { kind: 'raw', payload: { ...encoded.payload, window } }
+    }, null)
+  }
+
+  /** Encodes a thread's rows in chunks of about `chunkTargetBytes` for the host to parse. */
+  private encodeRows(
+    sql: Statements,
+    sessionId: string,
+    head: ThreadHead & { session: StoredSession },
+    rows: Iterable<Row>,
+    chunkTargetBytes: number,
+  ): EncodedLoad | null {
+    // 暂存区条目通常很少，直接容错解析，确保单条损坏不影响主线程加载。
+    const setAside: PositionedEntry[] = []
+    for (const row of sql.setAside.all(sessionId)) {
+      const entry = this.entryOf(sql, sessionId, row, 'refs')
+      if (entry) setAside.push({ pos: Number(row.pos), entry })
+    }
+    const { session, ...rest } = head
+
+    const targetBytes = Math.max(1024, chunkTargetBytes)
+    const entryChunks: Uint8Array[] = []
+    let chunkParts: Uint8Array[] = [OPEN_BRACKET_BYTES]
+    let chunkBytes = OPEN_BRACKET_BYTES.byteLength
+    let chunkItemCount = 0
+    let entryCount = 0
+    let totalBytes = 0
+
+    const flushChunk = (): void => {
+      if (chunkItemCount === 0) return
+      chunkParts.push(CLOSE_BRACKET_BYTES)
+      chunkBytes += CLOSE_BRACKET_BYTES.byteLength
+      entryChunks.push(sealUtf8Chunk(chunkParts, chunkBytes))
+      chunkParts = [OPEN_BRACKET_BYTES]
+      chunkBytes = OPEN_BRACKET_BYTES.byteLength
+      chunkItemCount = 0
+    }
+
+    for (const row of rows) {
+      const raw = decodeStoredEntryJson(row.json)
+      if (raw === null) {
+        this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
+        return null
+      }
+      let entryJson = raw
+      // 含 `"blob"` 键的条目需查询 SQLite blobs 表完成图片存在性校验或音视频内联还原。
+      if (raw.includes('"blob"')) {
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (!entry) return null
+        entryJson = JSON.stringify(entry)
+      }
+      const itemText = `{"pos":${Number(row.pos)},"entry":${entryJson}}`
+      const itemBytes = Buffer.from(itemText, 'utf8')
+      const sepBytes = chunkItemCount > 0 ? 1 : 0
+      // 当前分片已有条目且追加本条会超出目标大小时，先封口当前分片再起新片（单条超大条目则独立成片）。
+      if (
+        chunkItemCount > 0 &&
+        chunkBytes + sepBytes + itemBytes.byteLength + CLOSE_BRACKET_BYTES.byteLength > targetBytes
+      ) {
+        flushChunk()
+      }
+      if (chunkItemCount > 0) {
+        chunkParts.push(COMMA_BYTES)
+        chunkBytes += 1
+      }
+      chunkParts.push(itemBytes)
+      chunkBytes += itemBytes.byteLength
+      chunkItemCount++
+      entryCount++
+      totalBytes += itemBytes.byteLength
+    }
+    flushChunk()
+
+    if (entryCount === 0) {
+      return { kind: 'parsed', thread: { head: rest, session, entries: [], setAside } }
+    }
+
+    if (totalBytes < TRANSFER_THRESHOLD_BYTES && entryChunks.length === 1) {
+      const entries = parseEncodedChunkEntries(entryChunks[0]!, sessionId, this.log)
+      if (!entries || entries.length !== entryCount) return null
+      return { kind: 'parsed', thread: { head: rest, session, entries, setAside } }
+    }
+
+    return {
+      kind: 'raw',
+      payload: {
+        sessionId,
+        head: rest,
+        session,
+        entryChunks,
+        entryCount,
+        setAside,
+      },
+    }
   }
 
   /** The entries an edit set aside as stored, parsed only for the bytes they name. */

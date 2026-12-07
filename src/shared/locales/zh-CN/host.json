@@ -94,6 +94,7 @@
     "noWorktreeToRemove": "这个会话没有可以删除的工作树",
     "noAttachments": "这台电脑不接收附件",
     "noEntry": "这一项已不在这个会话里",
+    "earlierUnreadable": "Kettu 暂时没能读取这个会话更早的消息，请稍后再试。",
     "noRequestRecord": "这个会话没有可读的请求记录",
     "noAttachment": "这个会话里没有这个附件",
     "noQueued": "这条消息已不在队列里",

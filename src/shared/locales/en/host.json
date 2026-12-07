@@ -94,6 +94,7 @@
     "noWorktreeToRemove": "This session has no worktree to remove",
     "noAttachments": "This host takes no attachments",
     "noEntry": "This item is no longer in the session",
+    "earlierUnreadable": "Kettu couldn’t read this session’s earlier messages. Try again in a moment.",
     "noRequestRecord": "This session has no record of its requests to read",
     "noAttachment": "This session keeps no such attachment",
     "noQueued": "This message is no longer in the queue",
