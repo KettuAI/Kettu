@@ -109,7 +109,8 @@ class LazyStoredMessage implements StoredMessage {
 }
 
 interface SessionLog {
-  messages: LazyStoredMessage[]
+  /** Slots before `head` are cleared as messages leave, not when the array compacts. */
+  messages: (LazyStoredMessage | undefined)[]
   /** 环形/头指针，避免超过上限时每次 Array.shift() 触发 O(N) 搬移。 */
   head: number
   bytes: number
@@ -170,7 +171,8 @@ export class AcpMessages {
       log.messages.length - log.head > SESSION_MESSAGES ||
       (log.bytes > SESSION_BYTES && log.messages.length - log.head > 1)
     ) {
-      const dropped = log.messages[log.head++]!
+      const dropped = log.messages[log.head]!
+      log.messages[log.head++] = undefined
       log.bytes -= dropped.estimatedBytes
     }
     if (log.head >= 256 && log.head * 2 >= log.messages.length) {
@@ -183,7 +185,7 @@ export class AcpMessages {
   of(agentId: AgentId, sessionId: string): readonly StoredMessage[] {
     const log = this.sessions.get(`${agentId}\n${sessionId}`)
     if (!log) return []
-    return log.head === 0 ? log.messages : log.messages.slice(log.head)
+    return (log.head === 0 ? log.messages : log.messages.slice(log.head)) as LazyStoredMessage[]
   }
 }
 
