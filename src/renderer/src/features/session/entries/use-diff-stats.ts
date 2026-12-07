@@ -1,18 +1,93 @@
 import { useEffect, useState } from 'react'
+import { diffHunkStats, hunksOfDiff } from '@shared/diff-hunks'
 import {
   isDiffContentItem,
   type AnyToolContent,
+  type DiffContent,
   type DiffContentItem,
-  type ToolContent,
+  type DiffHunk,
 } from '@shared/thread'
-import type { DiffStats } from '../markdown/diff-stats'
+import type { DiffStats, DiffStatsInput } from '../markdown/diff-stats'
 import DiffStatsWorker from '../markdown/diff-stats-worker?worker'
 
-type DiffContent = Extract<ToolContent, { type: 'diff' }>
+/** 结构化 Diff 缓存项：同时记录结构字段快照，确保任何字段或 hunk 变动都能精确失效。 */
+interface CachedStructuredStats {
+  oldText: string | null
+  newText: string
+  oldStart: number | undefined
+  newStart: number | undefined
+  atStart: boolean | undefined
+  atEnd: boolean | undefined
+  oldLineCount: number | undefined
+  newLineCount: number | undefined
+  hunks: readonly DiffHunk[] | undefined
+  stats: DiffStats
+}
 
 const statsCache = new WeakMap<object, DiffStats>()
+const structuredStatsCache = new WeakMap<object, CachedStructuredStats>()
 // Diffs whose count failed: they show no count, but no card waits for them.
 const uncountable = new WeakSet<object>()
+
+function sameStructuredDiff(cached: CachedStructuredStats, diff: DiffContent): boolean {
+  if (
+    cached.oldText !== diff.oldText ||
+    cached.newText !== diff.newText ||
+    cached.oldStart !== diff.oldStart ||
+    cached.newStart !== diff.newStart ||
+    cached.atStart !== diff.atStart ||
+    cached.atEnd !== diff.atEnd ||
+    cached.oldLineCount !== diff.oldLineCount ||
+    cached.newLineCount !== diff.newLineCount
+  ) {
+    return false
+  }
+  const prevHunks = cached.hunks
+  const nextHunks = diff.hunks
+  if (prevHunks === undefined && nextHunks === undefined) return true
+  if (!prevHunks || !nextHunks || prevHunks.length !== nextHunks.length) return false
+  for (let i = 0; i < prevHunks.length; i++) {
+    const a = prevHunks[i]!
+    const b = nextHunks[i]!
+    if (
+      a.oldStart !== b.oldStart ||
+      a.newStart !== b.newStart ||
+      a.oldText !== b.oldText ||
+      a.newText !== b.newText ||
+      a.atStart !== b.atStart ||
+      a.atEnd !== b.atEnd
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/** 结构化 Diff 同步 O(H) 统计（含字段级快照缓存），免去 Worker 往返。 */
+function structuredStatsOf(diff: DiffContent): DiffStats | undefined {
+  if (hunksOfDiff(diff) === null) return undefined
+  const cached = structuredStatsCache.get(diff)
+  if (cached && sameStructuredDiff(cached, diff)) {
+    return cached.stats
+  }
+  const counted = diffHunkStats(diff)
+  if (!counted) return undefined
+  const stats: DiffStats = { insertions: counted.additions, deletions: counted.deletions }
+  structuredStatsCache.set(diff, {
+    oldText: diff.oldText,
+    newText: diff.newText,
+    oldStart: diff.oldStart,
+    newStart: diff.newStart,
+    atStart: diff.atStart,
+    atEnd: diff.atEnd,
+    oldLineCount: diff.oldLineCount,
+    newLineCount: diff.newLineCount,
+    // 复制每个 hunk 的值快照，防止外部原地修改 hunk 属性导致缓存失真。
+    hunks: diff.hunks?.map((h) => ({ ...h })),
+    stats,
+  })
+  return stats
+}
 
 function digestStats(diff: DiffContentItem): DiffStats | null | undefined {
   if (diff.type !== 'digest') return undefined
@@ -21,18 +96,25 @@ function digestStats(diff: DiffContentItem): DiffStats | null | undefined {
 }
 
 const settled = (diff: DiffContentItem): boolean =>
-  diff.type === 'digest' || statsCache.has(diff) || uncountable.has(diff)
+  diff.type === 'digest' ||
+  hunksOfDiff(diff) !== null ||
+  statsCache.has(diff) ||
+  uncountable.has(diff)
 
 function statsOf(diff: DiffContentItem): DiffStats | null {
   const digested = digestStats(diff)
   if (digested !== undefined) return digested
+  if (diff.type === 'diff') {
+    const structured = structuredStatsOf(diff)
+    if (structured !== undefined) return structured
+  }
   return statsCache.get(diff) ?? null
 }
 
 /** Diffs a worker counts, sent in one message. */
 export interface DiffJob {
   id: number
-  diffs: { path: string; oldText: string | null; newText: string }[]
+  diffs: DiffStatsInput[]
 }
 
 export interface DiffJobResult {
@@ -76,7 +158,18 @@ function send(): void {
   worker ??= startWorker()
   const job: DiffJob = {
     id,
-    diffs: diffs.map((d) => ({ path: d.path, oldText: d.oldText, newText: d.newText })),
+    diffs: diffs.map((d) => ({
+      path: d.path,
+      oldText: d.oldText,
+      newText: d.newText,
+      ...(d.oldStart !== undefined ? { oldStart: d.oldStart } : {}),
+      ...(d.newStart !== undefined ? { newStart: d.newStart } : {}),
+      ...(d.atStart !== undefined ? { atStart: d.atStart } : {}),
+      ...(d.atEnd !== undefined ? { atEnd: d.atEnd } : {}),
+      ...(d.hunks !== undefined ? { hunks: d.hunks } : {}),
+      ...(d.oldLineCount !== undefined ? { oldLineCount: d.oldLineCount } : {}),
+      ...(d.newLineCount !== undefined ? { newLineCount: d.newLineCount } : {}),
+    })),
   }
   worker.postMessage(job)
 }
@@ -88,7 +181,7 @@ async function countHere(id: number): Promise<void> {
     id,
     stats: diffs.map((d) => {
       try {
-        return diffStats(d.path, d.oldText, d.newText)
+        return diffStats(d)
       } catch (error) {
         return { error: String((error as Error)?.message ?? error) }
       }

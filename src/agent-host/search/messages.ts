@@ -1,10 +1,12 @@
 // What the search index keeps of a thread: user messages, agent replies, inline cards (plans,
 // questions, elicitations, workflows, GenUI), and in-session tool/thought contents.
 
+import { diffLinesMyers as diffHunkLinesMyers, hunksOfDiff } from '@shared/diff-hunks'
 import { KETTU_SERVER, mcpCallOf, workflowToolOfTitle } from '@shared/mcp-call'
 import {
   stripLegacyBotContextFromContent,
   type ContentRef,
+  type DiffHunk,
   type ThreadEntry,
   type ToolContent,
   type ToolEntry,
@@ -174,6 +176,48 @@ function splitLines(text: string): string[] {
 }
 
 /**
+ * 提取结构化 Diff 各 hunk 中的真实删除行与新增行，并兼顾两侧预算：
+ * - 多 Hunk 时外层 `oldText`/`newText` 均为空串，遍历 `hunks` 可彻底避免漏索引；
+ * - 单 Hunk 内联时仅提取真实增删行，防止自适应扩展的未改上下文挤占搜索预算。
+ */
+function collectStructuredDiffText(hunks: readonly DiffHunk[], collector: TextCollector): void {
+  const removed: string[] = []
+  const added: string[] = []
+
+  for (const hunk of hunks) {
+    const before = splitLines(hunk.oldText)
+    const after = splitLines(hunk.newText)
+    const ops = diffHunkLinesMyers(before, after)
+    if (ops) {
+      for (const op of ops) {
+        if (op.type === 'delete') removed.push(op.line)
+        else if (op.type === 'insert') added.push(op.line)
+      }
+      continue
+    }
+    // 超出有界 Myers 预算时按公共前后缀收敛，再走线性频次差集兜底提取净变更行。
+    let start = 0
+    while (start < before.length && start < after.length && before[start] === after[start]) start++
+    let end = 0
+    while (
+      end < before.length - start &&
+      end < after.length - start &&
+      before[before.length - 1 - end] === after[after.length - 1 - end]
+    ) {
+      end++
+    }
+    const fallback = diffLinesByFrequency(
+      before.slice(start, before.length - end),
+      after.slice(start, after.length - end),
+    )
+    removed.push(...fallback.removed)
+    added.push(...fallback.added)
+  }
+
+  pushBalancedDiffLines(removed, added, collector)
+}
+
+/**
  * 用有界 Myers 算法精确提取两段文本行之间的真实删除行与新增行；
  * 当编辑距离超过阈值时返回 null，交由线性频次差集兜底。
  */
@@ -314,38 +358,12 @@ function pushLines(
   }
 }
 
-/**
- * 提取 diff 条目的可搜索文本：保留文件路径；新建文件受收集器上限自然截断；
- * 修改型 diff 仅索引真实增删变更行，避免大文件未改动区域吞噬有限预算。
- */
-function collectDiffText(
-  diff: Extract<ToolContent, { type: 'diff' }>,
+/** 将删除行与新增行按均衡预算写入收集器，防止单侧巨量变更挤掉另一侧。 */
+function pushBalancedDiffLines(
+  removed: readonly string[],
+  added: readonly string[],
   collector: TextCollector,
 ): void {
-  pushText(collector, diff.path)
-  if (diff.oldText === null) {
-    pushText(collector, diff.newText)
-    return
-  }
-  if (diff.oldText === diff.newText) return
-  const before = splitLines(diff.oldText)
-  const after = splitLines(diff.newText)
-  let start = 0
-  while (start < before.length && start < after.length && before[start] === after[start]) start++
-  let end = 0
-  while (
-    end < before.length - start &&
-    end < after.length - start &&
-    before[before.length - 1 - end] === after[after.length - 1 - end]
-  ) {
-    end++
-  }
-  if (start + end >= before.length && start + end >= after.length) return
-
-  const oldMid = before.slice(start, before.length - end)
-  const newMid = after.slice(start, after.length - end)
-  const { removed, added } =
-    diffLinesMyers(oldMid, newMid, MAX_DIFF_EDIT_DISTANCE) ?? diffLinesByFrequency(oldMid, newMid)
   if (removed.length === 0 && added.length === 0) return
 
   if (collector.limit === null) {
@@ -384,6 +402,46 @@ function collectDiffText(
   }
   pushLines(removed, collector, removedBudget)
   pushLines(added, collector, addedBudget)
+}
+
+/**
+ * 提取 diff 条目的可搜索文本：保留文件路径；新建文件受收集器上限自然截断；
+ * 修改型 diff 仅索引真实增删变更行，避免大文件未改动区域吞噬有限预算。
+ */
+function collectDiffText(
+  diff: Extract<ToolContent, { type: 'diff' }>,
+  collector: TextCollector,
+): void {
+  pushText(collector, diff.path)
+  if (diff.oldText === null) {
+    pushText(collector, diff.newText)
+    return
+  }
+  const hunks = hunksOfDiff(diff)
+  if (hunks) {
+    collectStructuredDiffText(hunks, collector)
+    return
+  }
+  if (diff.oldText === diff.newText) return
+  const before = splitLines(diff.oldText)
+  const after = splitLines(diff.newText)
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  let end = 0
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]
+  ) {
+    end++
+  }
+  if (start + end >= before.length && start + end >= after.length) return
+
+  const oldMid = before.slice(start, before.length - end)
+  const newMid = after.slice(start, after.length - end)
+  const { removed, added } =
+    diffLinesMyers(oldMid, newMid, MAX_DIFF_EDIT_DISTANCE) ?? diffLinesByFrequency(oldMid, newMid)
+  pushBalancedDiffLines(removed, added, collector)
 }
 
 function collectToolContent(

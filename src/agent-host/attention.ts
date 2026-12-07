@@ -2,6 +2,7 @@
 // turn's reply says and changed.
 
 import path from 'node:path'
+import { diffHunkStats } from '@shared/diff-hunks'
 import type { LiveQuickOptions } from '@shared/remote/push'
 import {
   previewsCommand,
@@ -87,10 +88,17 @@ export function permissionDiffCounts(tool: ToolEntry | undefined): {
   let hasDiff = false
   for (const item of tool.content) {
     if (item.type === 'diff') {
-      const oldLines = item.oldText === null ? 0 : item.oldText.split('\n').length
-      const newLines = item.newText.split('\n').length
-      if (newLines >= oldLines) added += newLines - oldLines
-      else removed += oldLines - newLines
+      // 结构化 Diff（含多 Hunk 外层空串形态）走 O(H) 精确统计，避免误算出 0 行。
+      const structured = diffHunkStats(item)
+      if (structured) {
+        added += structured.additions
+        removed += structured.deletions
+      } else {
+        const oldLines = item.oldText === null ? 0 : item.oldText.split('\n').length
+        const newLines = item.newText.split('\n').length
+        if (newLines >= oldLines) added += newLines - oldLines
+        else removed += oldLines - newLines
+      }
       hasDiff = true
     }
   }

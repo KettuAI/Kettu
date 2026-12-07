@@ -9,7 +9,7 @@ scope.onmessage = (event: MessageEvent<DiffJob>) => {
   const { id, diffs } = event.data
   const stats = diffs.map((diff) => {
     try {
-      return diffStats(diff.path, diff.oldText, diff.newText)
+      return diffStats(diff)
     } catch (error) {
       return { error: String((error as Error)?.message ?? error) }
     }
