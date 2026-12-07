@@ -581,6 +581,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
+  /** 非重入串行互斥锁：持锁回调内禁止调用并等待任何再次获取该锁的方法，复用逻辑需拆为 `*Unlocked`。 */
   private locked<T>(fn: () => Promise<T> | T): Promise<T> {
     const run = this.chain.then(fn, fn)
     this.chain = run.catch(() => {})
@@ -3514,122 +3515,127 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** Lets a step that waits for the user go on, with a note for its agent. */
   retry(taskId: string, stepId: string, note: string | null): Promise<TaskView> {
-    return this.locked(async () => {
-      const task = this.task(taskId)
-      if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
-      const text = note?.trim() || null
-      if (task.ending) {
-        const ending = task.ending
-        const round = task.rounds.find((r) => r.id === ending.roundId)!
-        task.ending = null
-        await this.end(task, round, ending.end)
-        this.save(task)
-        return this.view(task)
-      }
-      const held = task.rounds.findLast(
-        (r) => r.stepId === stepId && WORKING.has(r.state) && r.limited,
-      )
-      const round = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'stuck')
-      if (held) {
-        // It goes on in its session now; a limit still used up holds it again.
-        held.limited = null
-        held.retryNote = text
-        this.pausedByQuestion.delete(held.id)
-        this.resumedFromStuck.delete(held.id)
-        const message = [
-          text,
-          held.structuredReport
-            ? structuredCarryOnPrompt()
-            : carryOnPrompt(held.state === 'picking'),
-        ]
-          .filter(Boolean)
-          .join('\n\n')
-        if (held.sessionId) void this.message(held.sessionId, message)
-      } else if (round?.stuck) {
-        const reason = round.stuck.reason
-        round.stuck = null
-        round.retryNote = text
-        this.resumedFromStuck.delete(round.id)
-        this.interruptedRemoteOnBoot.delete(round.id)
-        if (reason === 'send_back_limit') {
+    return this.locked(() => this.retryUnlocked(taskId, stepId, note))
+  }
+
+  /** 须在持有 `this.locked()` 锁的上下文中调用，避免被 `reopenRound()` 等持锁入口调用时发生自死锁。 */
+  private async retryUnlocked(
+    taskId: string,
+    stepId: string,
+    note: string | null,
+  ): Promise<TaskView> {
+    const task = this.task(taskId)
+    if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
+    const text = note?.trim() || null
+    if (task.ending) {
+      const ending = task.ending
+      const round = task.rounds.find((r) => r.id === ending.roundId)!
+      task.ending = null
+      await this.end(task, round, ending.end)
+      this.save(task)
+      return this.view(task)
+    }
+    const held = task.rounds.findLast(
+      (r) => r.stepId === stepId && WORKING.has(r.state) && r.limited,
+    )
+    const round = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'stuck')
+    if (held) {
+      // It goes on in its session now; a limit still used up holds it again.
+      held.limited = null
+      held.retryNote = text
+      this.pausedByQuestion.delete(held.id)
+      this.resumedFromStuck.delete(held.id)
+      const message = [
+        text,
+        held.structuredReport ? structuredCarryOnPrompt() : carryOnPrompt(held.state === 'picking'),
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+      if (held.sessionId) void this.message(held.sessionId, message)
+    } else if (round?.stuck) {
+      const reason = round.stuck.reason
+      round.stuck = null
+      round.retryNote = text
+      this.resumedFromStuck.delete(round.id)
+      this.interruptedRemoteOnBoot.delete(round.id)
+      if (reason === 'send_back_limit') {
+        const step = stepOf(task.workflow, stepId)!
+        const key = arrowKey(step.id, round.outcome)
+        task.extra[key] = (task.extra[key] ?? 0) + 1
+        const outcome = outcomeOf(step, round.outcome ?? '')!
+        const needed = this.picksNeeded(task, round, outcome)
+        if (needed.length > 0) {
+          round.state = 'picking'
+          round.picks = { needed, made: [], refusals: 0 }
+          if (round.sessionId) void this.message(round.sessionId, reminderPrompt(true))
+        } else await this.afterReport(task, round)
+      } else if (reason === 'no_report' || reason === 'no_pick' || reason === 'picks_refused') {
+        round.state = round.picks ? 'picking' : 'working'
+        round.reminded = false
+        if (round.picks) round.picks.refusals = 0
+        if (round.hostId && round.sessionId) {
           const step = stepOf(task.workflow, stepId)!
-          const key = arrowKey(step.id, round.outcome)
-          task.extra[key] = (task.extra[key] ?? 0) + 1
-          const outcome = outcomeOf(step, round.outcome ?? '')!
-          const needed = this.picksNeeded(task, round, outcome)
-          if (needed.length > 0) {
-            round.state = 'picking'
-            round.picks = { needed, made: [], refusals: 0 }
-            if (round.sessionId) void this.message(round.sessionId, reminderPrompt(true))
-          } else await this.afterReport(task, round)
-        } else if (reason === 'no_report' || reason === 'no_pick' || reason === 'picks_refused') {
-          round.state = round.picks ? 'picking' : 'working'
-          round.reminded = false
-          if (round.picks) round.picks.refusals = 0
-          if (round.hostId && round.sessionId) {
-            const step = stepOf(task.workflow, stepId)!
-            const message = [text, remoteReminderPrompt(step, [])].filter(Boolean).join('\n\n')
-            const rt = this.remoteRuntime.get(round.id)
-            this.remoteRuntime.set(round.id, {
-              sawActive: false,
-              baseLastTurnAt: rt?.baseLastTurnAt ?? null,
-              inspecting: false,
-            })
-            void this.sendRemoteMessage(round.hostId, round.sessionId, message)
-          } else if (round.structuredReport) {
-            const step = stepOf(task.workflow, stepId)!
-            const message = [text, remoteReminderPrompt(step, [])].filter(Boolean).join('\n\n')
-            if (round.sessionId) void this.message(round.sessionId, message)
-          } else {
-            const message = [text, reminderPrompt(round.state === 'picking')]
-              .filter(Boolean)
-              .join('\n\n')
-            if (round.sessionId) void this.message(round.sessionId, message)
-          }
-        } else {
-          // Its session failed or is gone: the same person starts the step again.
-          round.state = 'stopped'
-          round.endedAt ??= this.now()
-          const sessionId =
-            !round.hostId && round.sessionId && this.deps.sessions.has(round.sessionId)
-              ? round.sessionId
-              : null
-          task.rounds.push({
-            ...structuredClone(round),
-            id: this.roundId(task),
-            n: round.n + 1,
-            state: 'queued',
-            pickedBy: { kind: 'previous', roundId: round.id },
-            sessionId: reason === 'merge_failed' ? sessionId : null,
-            queuedAt: this.now(),
-            startedAt: null,
-            endedAt: null,
-            outcome: null,
-            note: null,
-            document: null,
-            stuck: null,
-            asking: false,
-            reminded: false,
-            turned: false,
-            picks: null,
-            retryNote: text,
+          const message = [text, remoteReminderPrompt(step, [])].filter(Boolean).join('\n\n')
+          const rt = this.remoteRuntime.get(round.id)
+          this.remoteRuntime.set(round.id, {
+            sawActive: false,
+            baseLastTurnAt: rt?.baseLastTurnAt ?? null,
+            inspecting: false,
           })
+          void this.sendRemoteMessage(round.hostId, round.sessionId, message)
+        } else if (round.structuredReport) {
+          const step = stepOf(task.workflow, stepId)!
+          const message = [text, remoteReminderPrompt(step, [])].filter(Boolean).join('\n\n')
+          if (round.sessionId) void this.message(round.sessionId, message)
+        } else {
+          const message = [text, reminderPrompt(round.state === 'picking')]
+            .filter(Boolean)
+            .join('\n\n')
+          if (round.sessionId) void this.message(round.sessionId, message)
         }
       } else {
-        const waiting = task.waiting.find((w) => w.stepId === stepId)
-        if (!waiting) throw new HostError('conflict', t('tasks.nothingToRetry'))
-        if (waiting.blocked?.kind === 'host_offline' || waiting.blocked?.kind === 'host_unknown') {
-          await this.refreshRemoteTargets(true)
-        }
-        waiting.blocked = null
-        if (text) waiting.retryNote = text
-        this.advance(task)
+        // Its session failed or is gone: the same person starts the step again.
+        round.state = 'stopped'
+        round.endedAt ??= this.now()
+        const sessionId =
+          !round.hostId && round.sessionId && this.deps.sessions.has(round.sessionId)
+            ? round.sessionId
+            : null
+        task.rounds.push({
+          ...structuredClone(round),
+          id: this.roundId(task),
+          n: round.n + 1,
+          state: 'queued',
+          pickedBy: { kind: 'previous', roundId: round.id },
+          sessionId: reason === 'merge_failed' ? sessionId : null,
+          queuedAt: this.now(),
+          startedAt: null,
+          endedAt: null,
+          outcome: null,
+          note: null,
+          document: null,
+          stuck: null,
+          asking: false,
+          reminded: false,
+          turned: false,
+          picks: null,
+          retryNote: text,
+        })
       }
-      this.save(task)
-      this.syncRemoteEvents()
-      this.pump()
-      return this.view(task)
-    })
+    } else {
+      const waiting = task.waiting.find((w) => w.stepId === stepId)
+      if (!waiting) throw new HostError('conflict', t('tasks.nothingToRetry'))
+      if (waiting.blocked?.kind === 'host_offline' || waiting.blocked?.kind === 'host_unknown') {
+        await this.refreshRemoteTargets(true)
+      }
+      waiting.blocked = null
+      if (text) waiting.retryNote = text
+      this.advance(task)
+    }
+    this.save(task)
+    this.syncRemoteEvents()
+    this.pump()
+    return this.view(task)
   }
 
   cancel(taskId: string): Promise<TaskView> {
@@ -3789,12 +3795,12 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** 一键逃生门（KR-N4KHC3）：针对失步/异常停止/卡死的轮次，原地重开新轮次恢复执行。 */
   reopenRound(taskId: string, roundId: string, note: string | null): Promise<TaskView> {
-    return this.locked(() => {
+    return this.locked(async () => {
       const { task, round } = this.mustRound(taskId, roundId)
       if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
       const text = note?.trim() || null
       if (round.state === 'stuck') {
-        return this.retry(taskId, round.stepId, text)
+        return this.retryUnlocked(taskId, round.stepId, text)
       }
       if (round.state === 'working' || round.state === 'picking') {
         round.asking = false

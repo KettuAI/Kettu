@@ -4,8 +4,8 @@
 /** Attachments in one prompt. */
 export const ATTACHMENT_LIMIT = 20
 
-/** All of a prompt, counted as sent: its text, and its images in base64. */
-export const PROMPT_BYTES = 10 * 1024 * 1024
+/** 单条消息随 prompt 内联发送的字节上限（含文本、内联小文本与 base64 图片；链接型大文件不计入）。 */
+export const PROMPT_BYTES = 20 * 1024 * 1024
 
 /** An attachment's share of `PROMPT_BYTES`: base64 is a third larger than the bytes. */
 export function sentBytes(size: number): number {
@@ -70,10 +70,12 @@ export function embedsText(attachment: Sendable): boolean {
   )
 }
 
-/** An attachment's share of `PROMPT_BYTES`: an image in base64 and a text, but not a link. */
+/** 单个附件计入 `PROMPT_BYTES` 的体积：图片按 base64 计，仅不超过内联阈值的文本计入，走文件链接的附件记为 0。 */
 export function promptShare(attachment: Sendable): number {
   if (attachment.type === 'image') return sentBytes(attachment.size ?? 0)
-  if (attachment.type === 'text') return attachment.size ?? 0
+  if (attachment.type === 'text') {
+    return attachment.size !== null && attachment.size <= EMBED_BYTES ? attachment.size : 0
+  }
   return embedsText(attachment) ? (attachment.size ?? 0) : 0
 }
 
