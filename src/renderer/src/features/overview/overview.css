@@ -924,6 +924,12 @@
 .k-ov-kind[data-risk='risky'] svg {
   color: var(--warning);
 }
+.k-ov-kind[data-kind='decision'] {
+  color: var(--accent);
+}
+.k-ov-kind[data-kind='decision'] svg {
+  color: var(--accent);
+}
 .k-ov-req-end {
   display: grid;
   justify-items: end;
@@ -1072,6 +1078,22 @@
 .k-ov-card-host .ui-apc {
   max-width: none;
   margin: 0;
+}
+.k-ov-card-host .ks-dec__body {
+  padding: 0;
+}
+.k-ov-detail .ks-dec__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--text-primary);
+}
+.k-ov-card-host .ks-dec__foot {
+  margin: 12px -20px -16px;
+}
+.k-ov-dec-enlarged {
+  margin-top: 14px;
 }
 .k-ov-card-skeleton {
   display: grid;
@@ -1320,6 +1342,18 @@
 }
 .k-ov-verdict[data-state='you'] {
   color: var(--ov-you);
+}
+.k-ov-verdict[data-risk='destructive'] {
+  color: var(--danger);
+}
+.k-ov .k-ov-verdict[data-risk='destructive'] > i {
+  background: var(--danger);
+}
+.k-ov-verdict[data-kind='decision'] {
+  color: var(--accent);
+}
+.k-ov .k-ov-verdict[data-kind='decision'] > i {
+  background: var(--accent);
 }
 .k-ov-verdict[data-state='waiting'] {
   color: var(--ov-wait);

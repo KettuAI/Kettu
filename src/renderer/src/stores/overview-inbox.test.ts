@@ -11,6 +11,7 @@ import {
   lastAgentMessageBefore,
   overviewBadgeCounts,
   permissionRiskOf,
+  settledOutcomeOf,
   suggestionToInboxItem,
 } from '@renderer/features/overview/inbox-model'
 import { activeOverviewTree } from '@renderer/stores/sessions'
@@ -278,12 +279,75 @@ describe('entryToInboxItem & batch eligibility', () => {
     expect(counts).toEqual({
       all: 6,
       permission: 1,
+      decision: 0,
       question: 1,
       plan: 1,
       form: 2,
       workflow: 1,
       task: 0,
     })
+  })
+
+  it('classifies waiting decision entries under Decisions, excludes them from batch, and settles outcomes', () => {
+    const summary = makeSummary({ id: 's-dec', status: 'ready', permissionCount: 1 })
+    const waitingDecision: ThreadEntry = {
+      kind: 'decision',
+      id: 'dec-1',
+      format: 1,
+      version: 1,
+      title: 'Which sidebar density?',
+      context: 'Pick before updating the tokens.',
+      options: [
+        {
+          id: 'curr',
+          label: 'Current',
+          summary: 'Keep spacing',
+          then: 'No change',
+          role: 'current',
+          preview: { kind: 'html', htmlBlob: 'a'.repeat(64) },
+        },
+        {
+          id: 'compact',
+          label: 'Compact',
+          summary: 'Tighter rows',
+          then: 'Update tokens',
+          recommended: true,
+          preview: { kind: 'html', htmlBlob: 'b'.repeat(64) },
+        },
+      ],
+      compare: 'swipe',
+      blocking: false,
+      status: 'waiting',
+      answer: null,
+      fallbackMarkdown: '### Which sidebar density?',
+      fallbackImages: [],
+      after: null,
+      at: 5_000,
+    }
+
+    expect(isEntryWaiting(waitingDecision)).toBe(true)
+    const item = entryToInboxItem(waitingDecision, summary, 5_000)
+    expect(item).not.toBeNull()
+    expect(item?.requestKind).toBe('decision')
+    expect(item?.filterKind).toBe('decision')
+    expect(item?.showLastMessage).toBe(false)
+    expect(isBatchEligible(item!)).toBe(false)
+    expect(countInboxByFilter([item!]).decision).toBe(1)
+
+    const answeredDecision: ThreadEntry = {
+      ...waitingDecision,
+      status: 'answered',
+      answer: { kind: 'pick', optionId: 'compact', answeredAt: 6_000 },
+    }
+    expect(isEntryWaiting(answeredDecision)).toBe(false)
+    expect(settledOutcomeOf(answeredDecision)).toEqual({ kind: 'answered', deviceName: null })
+
+    const noneDecision: ThreadEntry = {
+      ...waitingDecision,
+      status: 'answered',
+      answer: { kind: 'none', answeredAt: 6_000 },
+    }
+    expect(settledOutcomeOf(noneDecision)).toEqual({ kind: 'denied', deviceName: null })
   })
 
   it('handles escalated bot_work_request entries and drops settled entries', () => {

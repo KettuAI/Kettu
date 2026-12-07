@@ -62,7 +62,10 @@ function useHtmlPreviewText(sessionId: string, htmlBlob: string | null): string 
   return key && loaded?.key === key ? loaded.text : null
 }
 
-function useIsolatedHtmlFrame(html: string | null): { url: string | null; srcDoc: string | undefined } {
+function useIsolatedHtmlFrame(html: string | null): {
+  url: string | null
+  srcDoc: string | undefined
+} {
   const desktopGenUi = typeof window !== 'undefined' ? (window.kettu?.genui ?? null) : null
   const isDesktop = typeof window !== 'undefined' && window.kettu?.client === 'desktop'
   const useIsolated = desktopGenUi !== null || isDesktop
@@ -98,10 +101,7 @@ function useIsolatedHtmlFrame(html: string | null): { url: string | null; srcDoc
   return { url: null, srcDoc: doc }
 }
 
-function useArtifactFrameThumb(
-  preview: DecisionOptionPreview,
-  enabled: boolean,
-): string | null {
+function useArtifactFrameThumb(preview: DecisionOptionPreview, enabled: boolean): string | null {
   const artifactId = preview.kind === 'artifact' ? preview.artifactId : undefined
   const version = preview.kind === 'artifact' ? preview.artifactVersion : undefined
   const frame = preview.kind === 'artifact' ? preview.frame : undefined
@@ -148,15 +148,15 @@ export const DecisionPreviewMedia = memo(function DecisionPreviewMedia({
 }) {
   const { t } = useTranslation('session')
   const { preview } = option
-  const imageHash =
-    preview.kind === 'image'
-      ? (preview.blob ?? null)
-      : (preview.pngBlob ?? null)
+  const imageHash = preview.kind === 'image' ? (preview.blob ?? null) : (preview.pngBlob ?? null)
   const stored = useStoredImage(sessionId, imageHash, Boolean(imageHash))
   const needsArtifactFallback = preview.kind === 'artifact' && !imageHash
   const artifactThumb = useArtifactFrameThumb(preview, needsArtifactFallback)
   const needsHtmlFallback = preview.kind === 'html' && !imageHash
-  const htmlText = useHtmlPreviewText(sessionId, needsHtmlFallback ? (preview.htmlBlob ?? null) : null)
+  const htmlText = useHtmlPreviewText(
+    sessionId,
+    needsHtmlFallback ? (preview.htmlBlob ?? null) : null,
+  )
   const htmlFrame = useIsolatedHtmlFrame(htmlText)
 
   const imgSrc = stored.state === 'ready' ? stored.url : artifactThumb
@@ -192,9 +192,7 @@ export const DecisionPreviewMedia = memo(function DecisionPreviewMedia({
 
   return (
     <div className="ks-dec__media-empty">
-      {stored.state === 'failed'
-        ? t('decision.previewUnavailable')
-        : t('decision.previewLoading')}
+      {stored.state === 'failed' ? t('decision.previewUnavailable') : t('decision.previewLoading')}
     </div>
   )
 })
@@ -227,10 +225,7 @@ export function DecisionCompareStage({
   const { t } = useTranslation('session')
   const currentLabel = t('decision.currentShort')
 
-  const currentOpt = useMemo(
-    () => options.find((o) => o.role === 'current') ?? null,
-    [options],
-  )
+  const currentOpt = useMemo(() => options.find((o) => o.role === 'current') ?? null, [options])
 
   // Swipe pair indices: derived from selectedId unless the user manually picked a pair for it.
   const [pairOverride, setPairOverride] = useState<{
@@ -275,11 +270,7 @@ export function DecisionCompareStage({
     if (mode !== 'flip' || !currentOpt) return
     const isTyping = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false
-      return (
-        target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.isContentEditable
-      )
+      return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code !== 'Space' || event.repeat || isTyping(event.target)) return
@@ -307,7 +298,11 @@ export function DecisionCompareStage({
 
   const artifactTarget = (() => {
     const selected = options.find((o) => o.id === selectedId)
-    if (selected?.preview.kind === 'artifact' && selected.preview.artifactId && selected.preview.frame) {
+    if (
+      selected?.preview.kind === 'artifact' &&
+      selected.preview.artifactId &&
+      selected.preview.frame
+    ) {
       return { artifactId: selected.preview.artifactId, frame: selected.preview.frame }
     }
     for (const opt of options) {
@@ -369,18 +364,9 @@ export function DecisionCompareStage({
   return (
     <>
       <div className="ks-dec__cbar">
-        <div
-          className="ks-dec__seg"
-          role="group"
-          aria-label={t('decision.compareModes')}
-        >
+        <div className="ks-dec__seg" role="group" aria-label={t('decision.compareModes')}>
           {(['swipe', 'side', 'flip'] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={mode === m}
-              onClick={() => onModeChange(m)}
-            >
+            <button key={m} type="button" aria-pressed={mode === m} onClick={() => onModeChange(m)}>
               {t(`decision.mode.${m}`)}
             </button>
           ))}
@@ -484,10 +470,7 @@ export function DecisionCompareStage({
               nativeWidth={swipeRefWidth}
             />
           </div>
-          <div
-            className="ks-dec__swipe-layer"
-            style={{ clipPath: `inset(0 0 0 ${swipePct}%)` }}
-          >
+          <div className="ks-dec__swipe-layer" style={{ clipPath: `inset(0 0 0 ${swipePct}%)` }}>
             <DecisionPreviewMedia
               sessionId={sessionId}
               option={rightOpt}

@@ -1309,8 +1309,13 @@ describe('decision reminders', () => {
       }),
     )
 
-    // Clicking View in Kettu opens the session owning the decision.
+    // Clicking View in Kettu opens Overview's Inbox with the decision card selected.
     s.helper().say({ type: 'openRequest', request: 'd1#dec-1' })
-    expect(s.opened).toContainEqual({ kind: 'session', hostKey: 'local', sessionId: 'd1' })
+    expect(s.opened).toContainEqual({
+      kind: 'overview-request',
+      hostKey: 'local',
+      sessionId: 'd1',
+      entryId: 'dec-1',
+    })
   })
 })

@@ -41,9 +41,7 @@ export const DECISION_LIMITS = {
 } as const
 
 export type DecisionPreviewInput =
-  | { artifact: string; frame: string }
-  | { image: string }
-  | { html: string }
+  { artifact: string; frame: string } | { image: string } | { html: string }
 
 export interface DecisionOptionInput {
   id: string

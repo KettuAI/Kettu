@@ -14,7 +14,11 @@
 }
 
 .ks-dec[data-waiting='true'] {
-  border-color: color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), var(--border-default));
+  border-color: color-mix(
+    in srgb,
+    var(--attention-dot) var(--attention-ring-strength),
+    var(--border-default)
+  );
 }
 
 .ks-dec--embedded {
@@ -261,7 +265,9 @@
   border-radius: 8px;
   color: var(--text-tertiary);
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .ks-dec__icon-btn:hover {
@@ -391,7 +397,9 @@
   box-shadow: inset 0 0 0 0.5px var(--border-default);
   cursor: pointer;
   text-align: left;
-  transition: box-shadow 120ms ease, background-color 120ms ease;
+  transition:
+    box-shadow 120ms ease,
+    background-color 120ms ease;
 }
 
 .ks-dec__col:hover {
@@ -419,8 +427,8 @@
 .ks-dec__col-media img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  object-position: left top;
+  object-fit: contain;
+  object-position: center;
   display: block;
 }
 
@@ -460,6 +468,10 @@
   color: var(--text-secondary);
 }
 
+.ks-dec__col-meta-text .ks-dec__opt-then {
+  color: var(--focus);
+}
+
 /* Flip comparison */
 .ks-dec__flip {
   position: relative;
@@ -478,7 +490,7 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
-  object-position: left top;
+  object-position: center;
   display: block;
 }
 
@@ -728,13 +740,17 @@
   padding: 0 12px;
   border-radius: 8px;
   background: var(--bg-surface);
-  box-shadow: inset 0 0 0 0.5px var(--border-default), var(--elevation-card);
+  box-shadow:
+    inset 0 0 0 0.5px var(--border-default),
+    var(--elevation-card);
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 120ms ease, opacity 120ms ease;
+  transition:
+    background-color 120ms ease,
+    opacity 120ms ease;
 }
 
 .ks-dec__btn:hover:not(:disabled) {
@@ -864,7 +880,8 @@
   padding: 12px 14px;
   border-radius: 12px;
   background: var(--bg-surface);
-  border: 0.5px solid color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), var(--border-default));
+  border: 0.5px solid
+    color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), var(--border-default));
   box-shadow: var(--thread-card-shadow);
 }
 

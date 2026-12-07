@@ -776,6 +776,14 @@ async function start(): Promise<void> {
         sendCommand({ kind: 'open-task', taskId: target.taskId })
         return
       }
+      if (target?.kind === 'overview-request') {
+        sendCommand({
+          kind: 'open-overview-request',
+          sessionId: target.sessionId,
+          entryId: target.entryId,
+        })
+        return
+      }
       openTrayTarget(
         target === null
           ? { kind: 'app' }

@@ -67,13 +67,7 @@ export interface IslandRow {
 }
 
 export type IslandRequestKind =
-  | 'permission'
-  | 'question'
-  | 'plan'
-  | 'origin'
-  | 'app'
-  | 'decision'
-  | 'kettu'
+  'permission' | 'question' | 'plan' | 'origin' | 'app' | 'decision' | 'kettu'
 
 export type IslandOptionStyle = 'deny' | 'allow_once' | 'allow_always' | 'normal' | 'recommended'
 

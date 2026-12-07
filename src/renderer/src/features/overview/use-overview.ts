@@ -5,6 +5,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
 import { activeOverviewTree, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { openOverview } from '@renderer/stores/view'
 import { overviewBadgeCounts, type InboxFilterKind, type OverviewBadgeCounts } from './inbox-model'
 import { overviewRows, type OverviewRow, type OverviewState } from './model'
 
@@ -96,6 +97,12 @@ const DEFAULTS: Prefs = { view: 'inbox', groupBy: 'state' }
 const listeners = new Set<() => void>()
 let prefs: Prefs = { ...DEFAULTS, ...readJson<Partial<Prefs>>(KEY, {}) }
 
+export function setOverviewPrefs(change: Partial<Prefs>): void {
+  prefs = { ...prefs, ...change }
+  writeJson(KEY, prefs)
+  listeners.forEach((listener) => listener())
+}
+
 /** How the page was last looked at, kept across launches. */
 export function useOverviewPrefs(): [Prefs, (change: Partial<Prefs>) => void] {
   const current = useSyncExternalStore(
@@ -105,14 +112,7 @@ export function useOverviewPrefs(): [Prefs, (change: Partial<Prefs>) => void] {
     },
     () => prefs,
   )
-  return [
-    current,
-    (change) => {
-      prefs = { ...prefs, ...change }
-      writeJson(KEY, prefs)
-      listeners.forEach((listener) => listener())
-    },
-  ]
+  return [current, setOverviewPrefs]
 }
 
 // Cap concurrent task detail fetches so opening Overview with many tasks avoids IPC bursts.
@@ -151,11 +151,13 @@ interface OverviewUiStore {
   filter: StateFilter
   inboxKindFilter: InboxFilterKind
   inboxPicked: string | null
+  inboxEnlargedKey: string | null
   inboxUnfolded: Record<string, boolean>
   scrollTop: number
   setFilter(filter: StateFilter): void
   setInboxKindFilter(filter: InboxFilterKind): void
   setInboxPicked(picked: string | null): void
+  setInboxEnlargedKey(key: string | null): void
   toggleInboxUnfolded(state: string): void
   setScrollTop(scrollTop: number): void
   resetSessionView(): void
@@ -165,15 +167,31 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
   filter: 'all',
   inboxKindFilter: 'all',
   inboxPicked: null,
+  inboxEnlargedKey: null,
   inboxUnfolded: {},
   scrollTop: 0,
   setFilter: (filter) => set({ filter }),
   setInboxKindFilter: (inboxKindFilter) => set({ inboxKindFilter }),
   setInboxPicked: (inboxPicked) => set({ inboxPicked }),
+  setInboxEnlargedKey: (inboxEnlargedKey) => set({ inboxEnlargedKey }),
   toggleInboxUnfolded: (state) =>
     set((s) => ({
       inboxUnfolded: { ...s.inboxUnfolded, [state]: !s.inboxUnfolded[state] },
     })),
   setScrollTop: (scrollTop) => set((s) => (s.scrollTop === scrollTop ? s : { scrollTop })),
-  resetSessionView: () => set({ filter: 'all', inboxKindFilter: 'all', scrollTop: 0 }),
+  resetSessionView: () =>
+    set({ filter: 'all', inboxKindFilter: 'all', inboxEnlargedKey: null, scrollTop: 0 }),
 }))
+
+/** Opens Overview's Inbox with a specific request selected (and optionally enlarged for comparison). */
+export function openOverviewDecision(sessionId: string, entryId: string, enlarge = false): void {
+  const key = `${sessionId}:${entryId}`
+  setOverviewPrefs({ view: 'inbox' })
+  useOverviewUiStore.setState({
+    inboxKindFilter: 'all',
+    inboxPicked: key,
+    inboxEnlargedKey: enlarge ? key : null,
+    scrollTop: 0,
+  })
+  openOverview()
+}

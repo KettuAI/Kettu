@@ -16,10 +16,10 @@ import type { SessionNode } from '@renderer/stores/sessions'
 import { countByState, overviewRows, replyLine, type OverviewRow } from './model'
 
 export type InboxRequestKind =
-  'permission' | 'question' | 'plan' | 'form' | 'workflow' | 'access' | 'step' | 'task'
+  'permission' | 'decision' | 'question' | 'plan' | 'form' | 'workflow' | 'access' | 'step' | 'task'
 
 export type InboxFilterKind =
-  'all' | 'permission' | 'question' | 'plan' | 'form' | 'workflow' | 'task'
+  'all' | 'permission' | 'decision' | 'question' | 'plan' | 'form' | 'workflow' | 'task'
 
 export type PermissionRiskLevel = 'safe' | 'risky' | 'destructive'
 
@@ -135,6 +135,8 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
     case 'bot_channel_reply':
       return entry.state === 'waiting'
     case 'genui':
+      return entry.status === 'waiting'
+    case 'decision':
       return entry.status === 'waiting'
     default:
       return false
@@ -444,6 +446,31 @@ export function entryToInboxItem(
     }
   }
 
+  if (entry.kind === 'decision') {
+    return {
+      source: 'entry',
+      key: `${summary.id}:${entry.id}`,
+      sessionId: summary.id,
+      entryId: entry.id,
+      entry,
+      summary,
+      hostId,
+      agentId: summary.agentId,
+      agentHostId: hostId,
+      projectPath: summary.projectPath,
+      requestKind: 'decision',
+      filterKind: 'decision',
+      risk: null,
+      batchEligible: false,
+      batchOptions: null,
+      monoTitle: false,
+      title: entry.title || sessionName,
+      subtitleSession: sessionName,
+      askedAt: waitAt,
+      showLastMessage: false,
+    }
+  }
+
   if (entry.kind === 'genui') {
     return {
       source: 'entry',
@@ -676,6 +703,7 @@ export function countInboxByFilter(
   const counts: Record<InboxFilterKind, number> = {
     all: items.length,
     permission: 0,
+    decision: 0,
     question: 0,
     plan: 0,
     form: 0,
@@ -755,6 +783,16 @@ export function settledOutcomeOf(entry: ThreadEntry): SettledOutcome | null {
         : entry.status === 'dismissed'
           ? { kind: 'denied', deviceName: null }
           : null
+    case 'decision':
+      if (entry.status === 'answered' && entry.answer) {
+        return {
+          kind: entry.answer.kind === 'none' ? 'denied' : 'answered',
+          deviceName: entry.answer.device?.name ?? null,
+        }
+      }
+      return entry.status === 'withdrawn' || entry.status === 'expired'
+        ? { kind: 'denied', deviceName: null }
+        : null
     case 'bot_channel_reply':
       return entry.state === 'sent'
         ? { kind: 'allowed', deviceName: null }

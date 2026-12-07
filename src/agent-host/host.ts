@@ -918,7 +918,10 @@ export class AgentHost {
   private readonly revealCalls = new Map<number, (ok: boolean) => void>()
   private nextRevealCall = 1
   /** Pending offscreen PNG renders for decision card previews awaiting main's answer. */
-  private readonly decisionRenderCalls = new Map<number, (png: DecisionRenderedPng | null) => void>()
+  private readonly decisionRenderCalls = new Map<
+    number,
+    (png: DecisionRenderedPng | null) => void
+  >()
   private nextDecisionRenderCall = 1
   /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
   private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
@@ -4514,10 +4517,15 @@ export class AgentHost {
     frame: string,
   ): Promise<{ version: number; width?: number; height?: number } | { error: string }> {
     try {
-      const found = await this.artifacts.read(artifactId, projectPath ? { project: projectPath } : {})
+      const found = await this.artifacts.read(
+        artifactId,
+        projectPath ? { project: projectPath } : {},
+      )
       const canvasFile = found.files.find((file) => file.path === CANVAS_FILE)
       if (!canvasFile) {
-        return { error: `Artifact "${artifactId}" is not a canvas artifact (missing ${CANVAS_FILE}).` }
+        return {
+          error: `Artifact "${artifactId}" is not a canvas artifact (missing ${CANVAS_FILE}).`,
+        }
       }
       const raw = (await this.artifacts.bytes(found, canvasFile)).toString('utf8')
       const doc = parseCanvasDoc(raw)

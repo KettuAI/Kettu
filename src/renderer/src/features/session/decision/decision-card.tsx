@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -26,6 +25,7 @@ import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifact } from '@renderer/stores/view'
+import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { useAnswering } from '../entries/use-answering'
 import { Markdown } from '../markdown'
 import { DecisionCompareStage, DecisionPreviewMedia } from './decision-preview'
@@ -76,6 +76,8 @@ export interface DecisionFullCardProps {
   enlarged?: boolean
   /** Embedded inside another card/pane (removes outer border/shadow). */
   embedded?: boolean
+  /** Hides the card's own waiting dot row when the parent pane already shows a verdict line. */
+  hideHeaderStatus?: boolean
   onEnlarge?: () => void
   onCloseEnlarge?: () => void
   backLabel?: string
@@ -93,6 +95,7 @@ export function DecisionFullCard({
   agentName,
   enlarged = false,
   embedded = false,
+  hideHeaderStatus = false,
   onEnlarge,
   onCloseEnlarge,
   backLabel,
@@ -138,7 +141,8 @@ export function DecisionFullCard({
     mode: DecisionCompareMode
   } | null>(null)
   const mode = modeOverride?.key === modeKey ? modeOverride.mode : enlarged ? 'side' : shown.compare
-  const setMode = (nextMode: DecisionCompareMode) => setModeOverride({ key: modeKey, mode: nextMode })
+  const setMode = (nextMode: DecisionCompareMode) =>
+    setModeOverride({ key: modeKey, mode: nextMode })
 
   const pickKey = `${entry.id}:${shown.version}`
   const [pickOverride, setPickOverride] = useState<{ key: string; id: string } | null>(null)
@@ -288,7 +292,7 @@ export function DecisionFullCard({
       <div className="ks-dec__body">
         <div className="ks-dec__head">
           <div className="ks-dec__head-main">
-            {interactive && (
+            {interactive && !hideHeaderStatus && (
               <div className="ks-dec__verdict">
                 <span className="ks-dec__verdict-dot" aria-hidden />
                 <span>{t('decision.waitingLabel')}</span>
@@ -299,7 +303,11 @@ export function DecisionFullCard({
                 {shown.title}
               </h3>
               {entry.version > 1 && (
-                <div className="ks-dec__version-nav" role="group" aria-label={t('decision.versions')}>
+                <div
+                  className="ks-dec__version-nav"
+                  role="group"
+                  aria-label={t('decision.versions')}
+                >
                   {versions.map((v) => (
                     <button
                       key={v.version}
@@ -393,9 +401,7 @@ export function DecisionFullCard({
             />
             <div className="ks-dec__result-text">
               <b>
-                {shown.status === 'withdrawn'
-                  ? t('decision.withdrawn')
-                  : t('decision.expired')}
+                {shown.status === 'withdrawn' ? t('decision.withdrawn') : t('decision.expired')}
               </b>
             </div>
           </div>
@@ -567,7 +573,6 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   const { answering, error, away, send } = useAnswering(sessionId)
 
   const [pickOverride, setPickOverride] = useState<{ key: string; id: string } | null>(null)
-  const [modalOpen, setModalOpen] = useState(false)
   const [expandedSettled, setExpandedSettled] = useState(false)
 
   if (!entry) return null
@@ -587,7 +592,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
       onEnlarge(entry)
       return
     }
-    setModalOpen(true)
+    openOverviewDecision(sessionId, entry.id, true)
   }
 
   const pickNow = async () => {
@@ -612,7 +617,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   if (entry.status !== 'waiting') {
     const picked =
       entry.answer?.kind === 'pick'
-        ? entry.options.find((o) => o.id === entry.answer?.optionId) ?? null
+        ? (entry.options.find((o) => o.id === entry.answer?.optionId) ?? null)
         : null
     const summary =
       entry.status === 'answered' && entry.answer
@@ -684,110 +689,81 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   }
 
   return (
-    <>
-      <div className="ks-dec-thread" data-entry-id={entry.id}>
-        <div className="ks-dec-thread__head">
-          <span className="ks-dec__verdict-dot" aria-hidden />
-          <h4 className="ks-dec-thread__title" data-search-body="">
-            {entry.title}
-          </h4>
-          {entry.version > 1 && (
-            <button
-              type="button"
-              className="ks-dec__version"
-              title={t('decision.viewHistory')}
-              onClick={openEnlarged}
-            >
-              v{entry.version}
-            </button>
-          )}
-        </div>
-
-        <div className="ks-dec-thread__thumbs" data-cols={entry.options.length}>
-          {entry.options.map((opt, index) => {
-            const picked = selectedId === opt.id
-            const short = optionShortTag(opt, entry.options, currentLabel)
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                className="ks-dec-thread__thumb-card"
-                data-picked={picked}
-                data-answer-option={index + 1}
-                onClick={() => setSelectedId(opt.id)}
-                onDoubleClick={openEnlarged}
-              >
-                <span className="ks-dec-thread__thumb-img">
-                  <DecisionPreviewMedia sessionId={sessionId} option={opt} />
-                </span>
-                <span className="ks-dec-thread__thumb-label">
-                  <span>{short}</span>
-                  {opt.recommended && (
-                    <span className="ks-dec__rec">{t('decision.recommended')}</span>
-                  )}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-
-        {selectedOption && (
-          <p className="ks-dec-thread__then">
-            {t('decision.ifPicked', { then: selectedOption.then })}
-          </p>
-        )}
-
-        {error && (
-          <p role="alert" className="ks-dec__error">
-            {error}
-          </p>
-        )}
-
-        <div className="ks-dec-thread__foot">
+    <div className="ks-dec-thread" data-entry-id={entry.id}>
+      <div className="ks-dec-thread__head">
+        <span className="ks-dec__verdict-dot" aria-hidden />
+        <h4 className="ks-dec-thread__title" data-search-body="">
+          {entry.title}
+        </h4>
+        {entry.version > 1 && (
           <button
             type="button"
-            className="ks-dec__btn ks-dec__btn--sm"
+            className="ks-dec__version"
+            title={t('decision.viewHistory')}
             onClick={openEnlarged}
           >
-            {t('decision.enlargeToCompare')}
+            v{entry.version}
           </button>
-          <span className="ks-dec__gap" />
-          <button
-            type="button"
-            className="ks-dec__btn ks-dec__btn--sm ks-dec__btn--primary"
-            data-answer-enter=""
-            disabled={away || answering !== null || !selectedOption}
-            onClick={() => void pickNow()}
-          >
-            {primaryPickLabel(t, selectedOption, entry.options)}
-          </button>
-        </div>
+        )}
       </div>
 
-      {modalOpen &&
-        createPortal(
-          <div
-            className="ks-dec-modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-label={entry.title}
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setModalOpen(false)
-            }}
-          >
-            <div className="ks-dec-modal">
-              <DecisionFullCard
-                sessionId={sessionId}
-                entry={entry}
-                agentName={agentName}
-                enlarged
-                embedded
-                onCloseEnlarge={() => setModalOpen(false)}
-              />
-            </div>
-          </div>,
-          document.body,
-        )}
-    </>
+      <div className="ks-dec-thread__thumbs" data-cols={entry.options.length}>
+        {entry.options.map((opt, index) => {
+          const picked = selectedId === opt.id
+          const short = optionShortTag(opt, entry.options, currentLabel)
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              className="ks-dec-thread__thumb-card"
+              data-picked={picked}
+              data-answer-option={index + 1}
+              onClick={() => {
+                setSelectedId(opt.id)
+                openEnlarged()
+              }}
+            >
+              <span className="ks-dec-thread__thumb-img">
+                <DecisionPreviewMedia sessionId={sessionId} option={opt} />
+              </span>
+              <span className="ks-dec-thread__thumb-label">
+                <span>{short}</span>
+                {opt.recommended && (
+                  <span className="ks-dec__rec">{t('decision.recommended')}</span>
+                )}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+
+      {selectedOption && (
+        <p className="ks-dec-thread__then">
+          {t('decision.ifPicked', { then: selectedOption.then })}
+        </p>
+      )}
+
+      {error && (
+        <p role="alert" className="ks-dec__error">
+          {error}
+        </p>
+      )}
+
+      <div className="ks-dec-thread__foot">
+        <button type="button" className="ks-dec__btn ks-dec__btn--sm" onClick={openEnlarged}>
+          {t('decision.enlargeToCompare')}
+        </button>
+        <span className="ks-dec__gap" />
+        <button
+          type="button"
+          className="ks-dec__btn ks-dec__btn--sm ks-dec__btn--primary"
+          data-answer-enter=""
+          disabled={away || answering !== null || !selectedOption}
+          onClick={() => void pickNow()}
+        >
+          {primaryPickLabel(t, selectedOption, entry.options)}
+        </button>
+      </div>
+    </div>
   )
 })

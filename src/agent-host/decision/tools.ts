@@ -191,7 +191,11 @@ export interface DecisionToolsDeps {
       | { kind: 'artifact'; artifactId: string; version: number; frame: string },
   ): Promise<DecisionRenderedPng | null>
   create(sessionId: string, req: DecisionCreateRequest): DecisionCreateResult | null
-  update(sessionId: string, entryId: string, req: DecisionUpdateRequest): DecisionUpdateResult | null
+  update(
+    sessionId: string,
+    entryId: string,
+    req: DecisionUpdateRequest,
+  ): DecisionUpdateResult | null
   withdraw(sessionId: string, entryId: string): { entryId: string; status: 'withdrawn' } | null
   existingTitleAndContext?(
     sessionId: string,
@@ -298,10 +302,8 @@ export function probeImageSize(
   mimeType: string,
 ): { width: number; height: number } | null {
   if (mimeType === 'image/png' && bytes.byteLength >= 24) {
-    const width =
-      ((bytes[16]! << 24) | (bytes[17]! << 16) | (bytes[18]! << 8) | bytes[19]!) >>> 0
-    const height =
-      ((bytes[20]! << 24) | (bytes[21]! << 16) | (bytes[22]! << 8) | bytes[23]!) >>> 0
+    const width = ((bytes[16]! << 24) | (bytes[17]! << 16) | (bytes[18]! << 8) | bytes[19]!) >>> 0
+    const height = ((bytes[20]! << 24) | (bytes[21]! << 16) | (bytes[22]! << 8) | bytes[23]!) >>> 0
     if (width > 0 && height > 0) return { width, height }
   }
   if (mimeType === 'image/gif' && bytes.byteLength >= 10) {
@@ -450,7 +452,11 @@ export class DecisionTools {
     const rawId = input.id
     let entryId: string | undefined
     if (rawId !== undefined) {
-      if (typeof rawId !== 'string' || rawId.trim() === '' || rawId.length > DECISION_LIMITS.maxIdChars) {
+      if (
+        typeof rawId !== 'string' ||
+        rawId.trim() === '' ||
+        rawId.length > DECISION_LIMITS.maxIdChars
+      ) {
         throw new Refusal(
           `id must be a non-empty string of at most ${DECISION_LIMITS.maxIdChars} characters.`,
         )
@@ -471,7 +477,9 @@ export class DecisionTools {
           input.compare !== undefined ||
           input.wait !== undefined
         ) {
-          throw new Refusal('withdraw cannot be combined with title, context, options, compare, or wait.')
+          throw new Refusal(
+            'withdraw cannot be combined with title, context, options, compare, or wait.',
+          )
         }
         const withdrawn = this.deps.withdraw(caller.sessionId, entryId)
         if (!withdrawn) {
@@ -563,7 +571,13 @@ export class DecisionTools {
         throw new Refusal(`No decision card with id "${entryId}" exists in this session.`)
       }
       if (wait && updated.answer) {
-        return this.trackAndFollow(caller.sessionId, updated.entryId, updated.version, title, updated.answer)
+        return this.trackAndFollow(
+          caller.sessionId,
+          updated.entryId,
+          updated.version,
+          title,
+          updated.answer,
+        )
       }
       return reply(
         `Posted version v${updated.version} of decision "${title}" (${updated.entryId}). ` +
@@ -586,7 +600,13 @@ export class DecisionTools {
       throw new Refusal('This session is not open, so no decision card can be posted.')
     }
     if (wait && created.answer) {
-      return this.trackAndFollow(caller.sessionId, created.entryId, created.version, title, created.answer)
+      return this.trackAndFollow(
+        caller.sessionId,
+        created.entryId,
+        created.version,
+        title,
+        created.answer,
+      )
     }
     return reply(
       `Posted decision "${title}" (${created.entryId}). ` +
