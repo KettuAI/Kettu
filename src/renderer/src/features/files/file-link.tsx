@@ -20,9 +20,9 @@ import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { BrowserIcon as DefaultBrowserIcon } from '@renderer/features/session/markdown/web-link'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { fileManagerName, isMod, isWeb } from '@renderer/lib/platform'
-import { openFile } from '@renderer/stores/files'
+import { openFile, revealFolder } from '@renderer/stores/files'
 import { loadSiteIcons, useDefaultBrowser } from '@renderer/stores/site-icons'
-import type { FilePreviewSource } from './file-hover-cache'
+import { isDetectedDirectory, type FilePreviewSource } from './file-hover-cache'
 import {
   formatFileTarget,
   formatLineRange,
@@ -61,20 +61,27 @@ function FileChip({
   path,
   line,
   endLine = null,
+  folder = false,
   projectPath,
   hostFile,
   previewSource,
   onOpen,
+  onOpenEntry = null,
+  onDetectedFolder,
   page = null,
 }: {
   path: string
   line: number | null
   endLine?: number | null
+  /** 是否以文件夹样式与交互渲染（文件夹图标、目录悬浮预览与文件树定位）。 */
+  folder?: boolean
   projectPath: string
   /** The file's path as its host writes it, without any line suffix. */
   hostFile: string
   previewSource: FilePreviewSource
-  onOpen: () => void
+  onOpen: (() => void) | null
+  onOpenEntry?: ((path: string, folder: boolean) => void) | null
+  onDetectedFolder?: () => void
   page?: PagePreview | null
 }) {
   const { t } = useTranslation('files')
@@ -95,7 +102,7 @@ function FileChip({
     }),
     [],
   )
-  const range = normalizeLineRange(line, endLine)
+  const range = folder ? null : normalizeLineRange(line, endLine)
   const lineLabel = formatLineRange(range)
   const target = formatFileTarget(path, range)
   const { localFile } = fileLinkActions({ projectPath, hostFile, web: isWeb })
@@ -107,10 +114,13 @@ function FileChip({
     setHoverOpen(false)
     if (fileLinkClickTarget({ localFile, mod: isMod(event) }) === 'default-app') {
       event.preventDefault()
-      openFileInDefaultApp(localFile!)
+      // 文件夹无法通过默认应用打开，Mod+点击改为在系统文件管理器中定位显示。
+      if (folder) showFileInManager(localFile!)
+      else openFileInDefaultApp(localFile!)
       return
     }
-    onOpen()
+    if (onOpen) onOpen()
+    else if (folder && localFile) showFileInManager(localFile)
   }
   const trigger = (
     <ContextMenuTrigger
@@ -120,6 +130,7 @@ function FileChip({
           ref={triggerRef}
           type="button"
           data-file-ref=""
+          data-folder-ref={folder ? '' : undefined}
           title={noHover ? target : undefined}
           aria-label={t('link.open', { target })}
           onClick={handleClick}
@@ -133,6 +144,7 @@ function FileChip({
     <span className="thread-link">
       <FileTypeIcon
         path={path}
+        folder={folder}
         className="relative -top-[1.5px] mr-1.5 inline-block size-4 align-middle"
       />
       {nameOf(path)}
@@ -145,7 +157,10 @@ function FileChip({
         source={previewSource}
         path={path}
         range={range}
+        kind={folder ? 'folder' : 'file'}
         onOpen={onOpen}
+        onOpenEntry={onOpenEntry}
+        onDetectedFolder={onDetectedFolder}
         open={hoverOpen}
         onOpenChange={setHoverOpen}
         suppressed={menuOpen}
@@ -155,13 +170,15 @@ function FileChip({
         {label}
       </FileHoverPreview>
       <ContextMenuContent className="min-w-56">
-        {page && <PageItems page={page} onOpen={onOpen} />}
+        {page && onOpen && <PageItems page={page} onOpen={onOpen} />}
         {localFile && (
           <>
-            <ContextMenuItem onClick={() => openFileInDefaultApp(localFile)}>
-              <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} aria-hidden />
-              {t('preview.openWithDefault')}
-            </ContextMenuItem>
+            {!folder && (
+              <ContextMenuItem onClick={() => openFileInDefaultApp(localFile)}>
+                <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} aria-hidden />
+                {t('preview.openWithDefault')}
+              </ContextMenuItem>
+            )}
             <ContextMenuItem onClick={() => showFileInManager(localFile)}>
               <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.9} aria-hidden />
               {t('preview.showIn', { name: fileManagerName() })}
@@ -233,26 +250,41 @@ function PageItems({ page, onOpen }: { page: PagePreview; onOpen: () => void }) 
  */
 export function FileLink({ file }: { file: FileRef & { projectPath: string } }) {
   const sessionId = useContext(SessionIdContext)
-  const previewable = useHtmlPreview(sessionId, file.projectPath) && isHtmlFile(file.path)
+  const htmlPreviewAllowed = useHtmlPreview(sessionId, file.projectPath)
+  const targetKey = `${file.projectPath}\0${file.path}`
+  const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const range = normalizeLineRange(file.line, file.endLine)
   const previewSource = useMemo<FilePreviewSource>(
     () => ({
       kind: 'project',
       projectPath: file.projectPath,
       path: file.path,
-      ...(shouldReadAsText(file.path, range) && { asText: true }),
+      ...(!file.folder && shouldReadAsText(file.path, range) && { asText: true }),
     }),
-    [file.projectPath, file.path, range],
+    [file.projectPath, file.path, file.folder, range],
   )
+  const isFolder =
+    file.folder === true || detectedFolderKey === targetKey || isDetectedDirectory(previewSource)
+  const previewable = !isFolder && htmlPreviewAllowed && isHtmlFile(file.path)
   return (
     <FileChip
       path={file.path}
       line={file.line}
       endLine={file.endLine ?? null}
+      folder={isFolder}
       projectPath={file.projectPath}
       hostFile={hostFilePath(file.projectPath, file.path)}
       previewSource={previewSource}
-      onOpen={() => openFile(file.projectPath, file.path, file.line, { preview: true })}
+      onOpen={
+        isFolder
+          ? () => revealFolder(file.projectPath, file.path)
+          : () => openFile(file.projectPath, file.path, file.line, { preview: true })
+      }
+      onOpenEntry={(entryPath, entryFolder) => {
+        if (entryFolder) revealFolder(file.projectPath, entryPath)
+        else openFile(file.projectPath, entryPath, null, { preview: true })
+      }}
+      onDetectedFolder={() => setDetectedFolderKey(targetKey)}
       page={
         previewable && sessionId
           ? {
@@ -265,26 +297,35 @@ export function FileLink({ file }: { file: FileRef & { projectPath: string } }) 
   )
 }
 
-/** A link to a file of the session agent's own folder, drawn the same; it opens read-only. */
+/** A link to a file or folder of the session agent's own folder, drawn the same; files open read-only. */
 export function AgentFileLink({ file }: { file: AgentFileRef }) {
+  const targetKey = `${file.sessionId}\0${file.path}`
+  const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const previewSource = useMemo<FilePreviewSource>(
     () => ({ kind: 'agent', sessionId: file.sessionId, path: file.path }),
     [file.sessionId, file.path],
   )
+  const isFolder =
+    file.folder === true || detectedFolderKey === targetKey || isDetectedDirectory(previewSource)
   return (
     <FileChip
       path={file.path}
       line={file.line}
       endLine={file.endLine ?? null}
+      folder={isFolder}
       projectPath={file.projectPath}
       hostFile={file.path}
       previewSource={previewSource}
-      onOpen={() =>
-        openFile(file.projectPath, file.path, file.line, {
-          preview: true,
-          agent: { sessionId: file.sessionId, agentId: file.agentId },
-        })
+      onOpen={
+        isFolder
+          ? null
+          : () =>
+              openFile(file.projectPath, file.path, file.line, {
+                preview: true,
+                agent: { sessionId: file.sessionId, agentId: file.agentId },
+              })
       }
+      onDetectedFolder={() => setDetectedFolderKey(targetKey)}
     />
   )
 }

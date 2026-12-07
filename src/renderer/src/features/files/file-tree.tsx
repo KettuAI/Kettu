@@ -85,6 +85,7 @@ import {
   showFileInManager,
 } from './operations'
 import {
+  collectKnownFolders,
   folderOf,
   foldersAbove,
   ignoredOnly,
@@ -291,6 +292,7 @@ export function FileTree({
       ignored: [],
       ignoredFolders: [],
       known: new Set(kept),
+      knownFolders: collectKnownFolders(kept),
     }
   }, [files, onlyPaths])
   const base = treeIndex(effectiveFiles, hideIgnored)
@@ -303,8 +305,10 @@ export function FileTree({
   const [anchor, setAnchor] = useState(() => columnOf(columnKey).anchor)
   // A file opened from the conversation shows in the tree, its folders opened, and chosen.
   const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
+  const [scrollFolder, setScrollFolder] = useState<string | null>(null)
   if (openPath !== revealed) {
     setRevealed(openPath)
+    setScrollFolder(null)
     // An agent's own file, by its absolute path, is in no folder of the tree.
     if (openPath && !/^(?:\/|[a-z]:[\\/])/i.test(openPath)) {
       setExpanded(new Set([...expanded, ...foldersAbove(openPath)]))
@@ -312,10 +316,21 @@ export function FileTree({
       setAnchor(openPath)
     }
   }
+  // 响应文件夹定位请求：展开祖先目录与目标目录本身，高亮选中并滚动到该行。
+  const revealRequest = useFilesStore((s) => s.revealedFolder[panel])
+  const [treeRevealSeq, setTreeRevealSeq] = useState(() => columnOf(columnKey).treeRevealSeq)
+  if (revealRequest && revealRequest.root === projectPath && revealRequest.seq > treeRevealSeq) {
+    setTreeRevealSeq(revealRequest.seq)
+    setExpanded(new Set([...expanded, ...foldersAbove(revealRequest.path), revealRequest.path]))
+    setSelected(new Set([revealRequest.path]))
+    setAnchor(revealRequest.path)
+    setScrollFolder(revealRequest.path)
+  }
   const [collapseSeen, setCollapseSeen] = useState(collapsed)
   if (collapsed !== collapseSeen) {
     setCollapseSeen(collapsed)
     setExpanded(NO_PATHS)
+    setScrollFolder(null)
   }
   // A new name is typed inside its folder, which opens for it.
   const [editSeen, setEditSeen] = useState(edit)
@@ -327,8 +342,8 @@ export function FileTree({
   }
   const [initialScroll] = useState(() => columnOf(columnKey).scroll)
   useEffect(
-    () => saveColumn(columnKey, { expanded, revealed, selected, anchor }),
-    [columnKey, expanded, revealed, selected, anchor],
+    () => saveColumn(columnKey, { expanded, revealed, treeRevealSeq, selected, anchor }),
+    [columnKey, expanded, revealed, treeRevealSeq, selected, anchor],
   )
   // An ignored folder is read when it shows open, its folders above it open too.
   const toRead = [...expanded].filter(
@@ -357,6 +372,8 @@ export function FileTree({
   const adding = edit?.kind === 'new' ? edit : null
   const rows = withDraft(treeRows(index, expanded), adding)
   const openIndex = openPath ? rows.findIndex((r) => r.path === openPath) : -1
+  const scrollFolderIndex =
+    scrollFolder === null ? -1 : rows.findIndex((r) => r.path === scrollFolder)
 
   // The row to focus once the list shows it, after a name was typed or files moved.
   const box = useRef<HTMLDivElement>(null)
@@ -404,6 +421,7 @@ export function FileTree({
   }
 
   const onRowClick = (row: Line, event: MouseEvent) => {
+    setScrollFolder(null)
     if (isMod(event)) {
       const next = new Set(selected)
       if (next.has(row.path)) next.delete(row.path)
@@ -795,7 +813,15 @@ export function FileTree({
           ) : (
             <VirtualRows
               count={rows.length}
-              scrollTo={focusIndex >= 0 ? focusIndex : openIndex < 0 ? null : openIndex}
+              scrollTo={
+                focusIndex >= 0
+                  ? focusIndex
+                  : scrollFolderIndex >= 0
+                    ? scrollFolderIndex
+                    : openIndex < 0
+                      ? null
+                      : openIndex
+              }
               className="kp-tree__rows"
               initialScroll={initialScroll}
               onScrollTop={(scroll) => {

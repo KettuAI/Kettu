@@ -234,6 +234,30 @@ export function foldersAbove(path: string): string[] {
   return folders
 }
 
+/** 汇总项目内所有已知目录（含文件祖先目录、空目录与被忽略目录），用于 O(1) 判断路径是否为文件夹。 */
+export function collectKnownFolders(
+  paths: readonly string[],
+  folders: readonly string[] = [],
+  ignored: readonly string[] = [],
+  ignoredFolders: readonly string[] = [],
+): ReadonlySet<string> {
+  const knownFolders = new Set<string>()
+  const addWithAncestors = (folder: string): void => {
+    for (
+      let current = folder;
+      current !== '' && !knownFolders.has(current);
+      current = folderOf(current)
+    ) {
+      knownFolders.add(current)
+    }
+  }
+  for (const file of paths) addWithAncestors(folderOf(file))
+  for (const folder of folders) addWithAncestors(folder)
+  for (const file of ignored) addWithAncestors(folderOf(file))
+  for (const folder of ignoredFolders) addWithAncestors(folder)
+  return knownFolders
+}
+
 /** `name` in `folder`, '' being the project's own. */
 export function joinPath(folder: string, name: string): string {
   return folder === '' ? name : `${folder}/${name}`

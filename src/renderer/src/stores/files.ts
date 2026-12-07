@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { EditorState, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type { AgentId } from '@shared/agents'
-import type { FileContent, FolderList } from '@shared/files'
+import { isDirectoryReadError, type FileContent, type FolderList } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import { mediaUrlVersion, sameMediaGrant } from '@shared/media'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
@@ -10,7 +10,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import { insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
+import { collectKnownFolders, insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
 import { parseRootFileTabId, rootFileTabId } from '@renderer/features/files/multi-root'
 import {
   invalidateAllMedia,
@@ -28,6 +28,7 @@ import {
   keepDoc,
   openDoc,
   openFileTab,
+  openSingleTab,
   paneProjectPath,
   panelOf,
   shownDoc,
@@ -50,8 +51,20 @@ export interface ProjectFiles {
   ignoredFolders: string[]
   /** The same paths, for telling whether a reference in a reply names a file. */
   known: ReadonlySet<string>
+  /** 项目内所有已知目录（含文件祖先目录、空目录与被忽略目录），用于区分文件夹引用与文件引用。 */
+  knownFolders: ReadonlySet<string>
   truncated: boolean
   error: string | null
+}
+
+/** 面板内请求在文件树中展开并定位的目标文件夹。 */
+export interface FolderRevealRequest {
+  /** 归属的项目或工作区根路径。 */
+  root: string
+  /** 相对于 `root` 的目录路径（不含首尾斜杠）。 */
+  path: string
+  /** 递增序号，确保重复定位同一目录时也能重新触发滚动与展开。 */
+  seq: number
 }
 
 /** What was read of a folder git ignores, or one in it, whose insides the list leaves unread. */
@@ -141,6 +154,8 @@ interface FilesStore {
   clipboard: FileClipboard | null
   /** By project, then by folder, what was read of the ignored folders opened in its trees. */
   folderReads: Record<string, Record<string, FolderRead>>
+  /** 按侧边栏面板记录的最近一次目录定位请求，供文件面板挂载或更新后消费。 */
+  revealedFolder: Record<string, FolderRevealRequest>
   /** The tree leaves out what git ignores, on this device. */
   hideIgnored: boolean
 }
@@ -157,6 +172,7 @@ export const useFilesStore = create<FilesStore>()(() => ({
   agentFolders: {},
   clipboard: null,
   folderReads: {},
+  revealedFolder: {},
   hideIgnored: readJson<unknown>(HIDE_IGNORED_KEY, false) === true,
 }))
 
@@ -291,6 +307,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         ignored,
         ignoredFolders,
         known: new Set(paths),
+        knownFolders: collectKnownFolders(paths, folders, ignored, ignoredFolders),
         truncated,
         error: null,
       }
@@ -304,6 +321,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         ignored: before?.ignored ?? [],
         ignoredFolders: before?.ignoredFolders ?? [],
         known: before?.known ?? new Set<string>(),
+        knownFolders: before?.knownFolders ?? new Set<string>(),
         truncated: before?.truncated ?? false,
         error: errorMessage(error),
       }
@@ -687,6 +705,32 @@ export function openFile(
   void readOpenFile(projectPath, id)
 }
 
+let folderRevealSeq = 0
+
+/**
+ * 打开侧边栏文件面板并在文件树中展开定位到目标文件夹，不创建文件编辑标签页。
+ */
+export function revealFolder(
+  projectPath: string,
+  path: string,
+  options: { fromPanel?: boolean; root?: string } = {},
+): void {
+  const panel = panelIn(projectPath, options.fromPanel === true)
+  if (!panel) return
+  const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (!normalized) return
+  notePanel(panel, projectPath)
+  openSingleTab(panel, 'files', { fromPanel: options.fromPanel === true })
+  const root = options.root ?? projectPath
+  const seq = ++folderRevealSeq
+  useFilesStore.setState((s) => ({
+    revealedFolder: {
+      ...s.revealedFolder,
+      [panel]: { root, path: normalized, seq },
+    },
+  }))
+}
+
 /** Reads the file a tab shows, as when the tab is selected or comes back after a restart. */
 export function showOpenFile(projectPath: string, tab: Extract<DocTab, { kind: 'file' }>): void {
   const file = findFile(projectPath, tab.id)
@@ -878,6 +922,16 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
       return { ...shown, changedOnDisk: true, diskVersion: version, error: null }
     })
   } catch (error) {
+    if (!agent && isDirectoryReadError(error)) {
+      // 运行期发现按文件打开的路径实际是目录：仅在标签仍打开时关闭错误标签，并转为文件树定位该目录。
+      if (findFile(projectPath, path)) {
+        for (const panel of panelsOf(projectPath)) {
+          closeFileTab(panel, projectPath, path)
+        }
+        revealFolder(projectPath, targetPath, file.root ? { root: file.root } : undefined)
+      }
+      return
+    }
     update(projectPath, path, {
       error: errorMessage(error),
       missing: errorCode(error) === 'not_found',
