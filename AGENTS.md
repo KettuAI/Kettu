@@ -116,19 +116,21 @@ Kettu drives agents that run shell commands, so these are not negotiable:
 
 ## Commands
 
-| Command                 | What it does                                      |
-| ----------------------- | ------------------------------------------------- |
-| `pnpm dev`              | Run the app with hot reload                       |
-| `pnpm format:check`     | Check formatting (`pnpm format` fixes it)         |
-| `pnpm lint`             | ESLint                                            |
-| `pnpm typecheck`        | Type-check main, preload and renderer             |
-| `pnpm test`             | Run full test suite (capped locally to 50% cores) |
-| `pnpm test:unit`        | Run fast unit & isolated unit tests               |
-| `pnpm test:integration` | Run heavy forked integration tests                |
-| `pnpm test:changed`     | Run tests affected by local git changes           |
-| `pnpm build`            | Type-check and build into `out/`                  |
-| `pnpm package`          | Build an unpacked app into `dist/`                |
-| `pnpm shadcn add x`     | Add a shadcn/ui component                         |
+| Command                 | What it does                                              |
+| ----------------------- | --------------------------------------------------------- |
+| `pnpm dev`              | Run the app with hot reload                               |
+| `pnpm format:check`     | Check formatting (`pnpm format` fixes it)                 |
+| `pnpm lint`             | ESLint                                                    |
+| `pnpm typecheck`        | Type-check main, preload and renderer (incremental `tsc`) |
+| `pnpm typecheck:fast`   | Fast local type-check using `tsgo` (CI gates on `tsc`)    |
+| `pnpm test`             | Run full test suite (capped locally to 50% cores)         |
+| `pnpm test:unit`        | Run fast unit & isolated unit tests                       |
+| `pnpm test:integration` | Run heavy forked integration tests                        |
+| `pnpm test:changed`     | Run tests affected by local git changes                   |
+| `pnpm build`            | Type-check and build into `out/`                          |
+| `pnpm build:only`       | Build into `out/` without re-running `pnpm typecheck`     |
+| `pnpm package`          | Build an unpacked app into `dist/`                        |
+| `pnpm shadcn add x`     | Add a shadcn/ui component                                 |
 
 `pnpm dev` keeps its data in a folder of its own, `Kettu Dev`, so it never touches the installed app's sessions and can run beside it. To run several worktrees at once, give each its own folder and debugging port, such as `KETTU_USER_DATA=/tmp/kettu-feature-x REMOTE_DEBUGGING_PORT=9223 pnpm dev` (set the variables as your shell does on Windows). Electron's `--user-data-dir` is not needed.
 
