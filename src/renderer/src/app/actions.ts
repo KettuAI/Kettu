@@ -69,10 +69,18 @@ import {
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
-import { sessionStarted } from '@renderer/features/session/new-session/prepared'
-import { roleStarted } from '@renderer/features/session/new-session/role-choice'
-import { clearPicks, type OptionValues } from '@renderer/stores/agent-options'
-import { useAgentsStore } from '@renderer/stores/agents'
+import {
+  claimPreparedForCreate,
+  sessionStarted,
+} from '@renderer/features/session/new-session/prepared'
+import { roleStarted, useRoleChoice } from '@renderer/features/session/new-session/role-choice'
+import {
+  picksOf,
+  settlePick,
+  useAgentOptionsStore,
+  type OptionValues,
+} from '@renderer/stores/agent-options'
+import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   draftAttachments,
   setDraftAttachments,
@@ -98,8 +106,24 @@ import {
   loadTerminals,
   type TerminalState,
 } from '@renderer/stores/terminals'
-import { allPanes, isSplit, paneWithSession } from '@renderer/features/split/layout'
+import {
+  allPanes,
+  findPane,
+  focusedPane,
+  isSplit,
+  paneWithSession,
+} from '@renderer/features/split/layout'
 import { newSessionPaneDraft } from '@renderer/features/split/new-session-project'
+import {
+  addPendingSession,
+  failPendingSession,
+  paneOfPending,
+  pendingForPane,
+  removePendingSession,
+  usePendingSession,
+  type PendingSession,
+  type SubmittedNewSessionDraft,
+} from '@renderer/stores/pending-sessions'
 import { focusSession, forgetSession } from '@renderer/stores/threads'
 import {
   chooseNewSessionHost,
@@ -112,48 +136,11 @@ import {
   showCreatedSession,
   useViewStore,
 } from '@renderer/stores/view'
-import { create } from 'zustand'
 import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
-import { writeSlug } from '@renderer/stores/worktree-choice'
+import { useWorktreeChoice, writeSlug } from '@renderer/stores/worktree-choice'
 
-/** Identifies the New session draft that originated a session's first prompt. */
-export interface SubmittedNewSessionDraft {
-  /** Scoped New session draft key in `drafts.ts`. */
-  draft: string
-  /**
-   * The user's composed draft text (with attached artifact refs, without synthetic prompt wrappers
-   * such as AI workflow-generation instructions) used to verify and clear the draft on launch and
-   * restore it cleanly if creation fails.
-   */
-  text: string
-}
-
-/** A session being created: shown in place of the thread until `session/new` answers. */
-export interface PendingSession {
-  /** The pane that showed New session and shows the session, wherever the focus goes. */
-  paneId: string
-  agentId: AgentId
-  /** The host the session is being created on (null for this computer). */
-  hostId?: string | null
-  projectPath: string | null // null: No project, whose folder the host makes
-  parentId: string | null
-  /** The first message, from the New session screen, sent once the session exists. */
-  prompt: UserContent[] | null
-  /** The config values New session chose, set once the session exists. */
-  options: OptionValues | null
-  /** The role New session chose, by its reference. */
-  role?: string
-  /** New session draft metadata captured when the session was started, kept across retries. */
-  submittedDraft?: SubmittedNewSessionDraft | null
-  /** Wall-clock timestamp when creation started, for the elapsed timer. */
-  startedAt: number
-  error: { message: string; code: string | null } | null
-}
-
-export const usePendingSession = create<{ pending: PendingSession | null }>()(() => ({
-  pending: null,
-}))
+export { usePendingSession, type PendingSession, type SubmittedNewSessionDraft }
 
 /** Asks for a folder and adds it as a project; null when cancelled. */
 export async function addProjectFromDialog(): Promise<string | null> {
@@ -315,21 +302,27 @@ export async function createSession(
     })
   const expectedDraftText = submittedDraft?.text ?? (prompt !== null ? promptText(prompt) : '')
   const startedAt = Date.now()
-  usePendingSession.setState({
-    pending: {
-      paneId,
-      agentId,
-      hostId,
-      projectPath,
-      parentId,
-      prompt,
-      options,
-      ...(role ? { role } : {}),
-      ...(submittedDraft ? { submittedDraft } : {}),
-      startedAt,
-      error: null,
-    },
+  const pendingId = addPendingSession({
+    paneId: paneId || null,
+    agentId,
+    hostId,
+    projectPath,
+    parentId,
+    prompt,
+    options,
+    ...(role ? { role } : {}),
+    ...(submittedDraft ? { submittedDraft } : {}),
+    startedAt,
+    error: null,
   })
+  // 记录本次发起时的临时选项与 worktree slug 快照，防止并发新建下一个会话后被误清。
+  const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
+  const picksSnapshot = submittedPicks ? { ...submittedPicks } : null
+  const submittedSlug = worktree ? useWorktreeChoice.getState().slug : null
+  // 若本次请求可能接管当前预热会话，提前释放前端句柄以便立即再开新会话时重新预热。
+  if (!worktree && !role) {
+    claimPreparedForCreate(hostId, agentId, preparedId)
+  }
   useViewStore.setState((s) => ({
     projectPath: projectPath ?? s.projectPath,
     settings: { ...s.settings, open: false },
@@ -377,26 +370,28 @@ export async function createSession(
     const summary = await (projectPath === null && !parentId && hostId !== null
       ? hostAt(hostId, 'sessions.create', createParams)
       : host('sessions.create', createParams))
-    // Drop the prepared session once a session starts: if adopted it is now that session, and if
-    // a fresh session started instead (such as a new worktree or role), discard it without keeping
-    // one-off choices like permission mode for the next New session.
-    sessionStarted(hostId, agentId, summary.id)
-    if (role) roleStarted()
-    if (worktree) writeSlug(null)
-    // The host now remembers what carries over; the rest starts afresh next time.
-    clearPicks(hostId, agentId)
+    // 仅清理仍属于本次启动请求的预热会话与临时草稿选项，避免误伤并发新建会话的配置。
+    sessionStarted(hostId, agentId, summary.id, preparedId)
+    if (role && useRoleChoice.getState().ref === role) roleStarted()
+    if (worktree && submittedSlug !== null && useWorktreeChoice.getState().slug === submittedSlug) {
+      writeSlug(null)
+    }
+    if (picksSnapshot) {
+      for (const [optionId, value] of Object.entries(picksSnapshot)) {
+        settlePick(hostId, agentId, optionId, value)
+      }
+    }
     useSessionsStore.getState().upsert(summary)
-    // The session shows with its thread and renderer ready, so no skeleton flashes in between.
-    await Promise.all([focusSession(summary.id), loadMarkdown().catch(() => {})])
-    const current = usePendingSession.getState().pending
-    if (current?.agentId === agentId && current.projectPath === projectPath) {
-      usePendingSession.setState({ pending: null })
-      // The pane that showed New session shows the session; the focus may have moved meanwhile.
-      // New session's side panel and terminals go with it.
-      if (showCreatedSession(current.paneId, summary.id, summary.projectPath)) {
+    if (paneOfPending(pendingId) !== null) {
+      // 用户仍停留在当前启动视图，先预加载线程与 Markdown 渲染器以实现无闪烁过渡。
+      await Promise.all([focusSession(summary.id), loadMarkdown().catch(() => {})])
+    }
+    const attachedPaneId = paneOfPending(pendingId)
+    removePendingSession(pendingId)
+    if (attachedPaneId !== null) {
+      // 仅在仍绑定该 pane 时把该 pane 原地切为新会话；若用户中途已切走则静默加入侧边栏。
+      if (showCreatedSession(attachedPaneId, summary.id, summary.projectPath)) {
         if (projectPath !== null) void assignTerminals(projectPath, summary.id)
-      } else {
-        openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
       }
     }
   } catch (error) {
@@ -426,27 +421,21 @@ export async function createSession(
     }
     // Deleted, or its project removed, while it started: nothing is left to show.
     if (removedWhileStarting(error)) {
-      const current = usePendingSession.getState().pending
-      if (current?.agentId === agentId && current.projectPath === projectPath) {
-        usePendingSession.setState({ pending: null })
-      }
+      removePendingSession(pendingId)
       return
     }
-    usePendingSession.setState({
-      pending: {
-        paneId,
-        agentId,
-        hostId,
-        projectPath,
-        parentId,
-        prompt,
-        options,
-        ...(role ? { role } : {}),
-        ...(submittedDraft ? { submittedDraft } : {}),
-        startedAt,
-        error: { message: errorMessage(error), code: errorCode(error) },
-      },
+    const shownInPane = failPendingSession(pendingId, {
+      message: errorMessage(error),
+      code: errorCode(error),
     })
+    if (!shownInPane) {
+      // 用户已切去其他会话或新开草稿，不覆盖当前画面，改为轻提示告知并已恢复草稿。
+      toast(
+        i18n.t('session:pending.couldntStart', { agent: agentName(agentId, hostId) }),
+        undefined,
+        { tone: 'warning', description: errorMessage(error) },
+      )
+    }
   }
 }
 
@@ -587,11 +576,15 @@ export function startNewSession(
   paneId?: string | null,
   submittedDraft: SubmittedNewSessionDraft | null = null,
 ): Promise<void> {
-  const { main } = useViewStore.getState()
-  const parent =
-    main.kind === 'new' && main.parentId
-      ? useSessionsStore.getState().byId[main.parentId]
-      : undefined
+  const { main, layout } = useViewStore.getState()
+  const targetPane = paneId ? findPane(layout, paneId) : undefined
+  const parentId =
+    targetPane?.view.kind === 'new'
+      ? targetPane.view.parentId
+      : main.kind === 'new'
+        ? main.parentId
+        : undefined
+  const parent = parentId ? useSessionsStore.getState().byId[parentId] : undefined
   return parent
     ? createSession(
         agentId,
@@ -646,12 +639,21 @@ export async function forkSession(
   openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
 }
 
-export function cancelPendingSession(): void {
-  usePendingSession.setState({ pending: null })
+export function cancelPendingSession(id?: string): void {
+  if (id) {
+    removePendingSession(id)
+    return
+  }
+  const focused = focusedPane(useViewStore.getState().layout).id
+  const pending = pendingForPane(usePendingSession.getState(), focused)
+  if (pending) removePendingSession(pending.id)
 }
 
-export function retryPendingSession(): void {
-  const pending = usePendingSession.getState().pending
+export function retryPendingSession(id?: string): void {
+  const state = usePendingSession.getState()
+  const pending = id
+    ? state.byId[id]
+    : pendingForPane(state, focusedPane(useViewStore.getState().layout).id)
   if (pending) {
     void createSession(
       pending.agentId,
@@ -660,7 +662,7 @@ export function retryPendingSession(): void {
       pending.prompt,
       pending.options,
       null,
-      pending.paneId,
+      pending.paneId ?? undefined,
       null,
       pending.role ?? null,
       pending.hostId ?? null,

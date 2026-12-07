@@ -51,7 +51,8 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
     (s) => (movedTo && agentsOn(s, hostId).byId[movedTo]?.harnessName) || movedTo,
   )
   const parent = useSessionsStore((s) => (pending.parentId ? s.byId[pending.parentId] : undefined))
-  const retry = useCallback(() => retryPendingSession(), [])
+  const retry = useCallback(() => retryPendingSession(pending.id), [pending.id])
+  const cancel = useCallback(() => cancelPendingSession(pending.id), [pending.id])
   const gutter = useScrollbarGutter()
   const error = pending.error
   const missing = useMissingCopy(pending.agentId, hostId)
@@ -137,7 +138,7 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
               variant="quiet"
               size="icon-compact"
               aria-label={t('pending.back')}
-              onClick={cancelPendingSession}
+              onClick={cancel}
             >
               <HugeiconsIcon icon={ArrowLeft02Icon} strokeWidth={1.9} aria-hidden />
             </Button>

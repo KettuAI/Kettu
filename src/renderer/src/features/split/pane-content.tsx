@@ -1,4 +1,3 @@
-import { usePendingSession } from '@renderer/app/actions'
 import { NewSessionView } from '@renderer/features/session/new-session'
 import { PendingSessionView } from '@renderer/features/session/pending-session'
 import { ColumnScroller, HostAway, ThreadSkeleton } from '@renderer/features/session/session-states'
@@ -7,6 +6,7 @@ import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { pendingForPane, usePendingSession } from '@renderer/stores/pending-sessions'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
@@ -17,14 +17,14 @@ import { usePane } from './pane-context'
 /** What a pane shows: a session, a session being created, or New session. */
 export function PaneContent({ paneId }: { paneId: string }) {
   const view = useViewStore((s) => findPane(s.layout, paneId)?.view)
-  const pending = usePendingSession((s) =>
-    s.pending && s.pending.paneId === paneId ? s.pending : null,
-  )
+  const pending = usePendingSession((s) => pendingForPane(s, paneId))
   const projects = useProjectsStore((s) => s.projects)
   const selected = useViewStore((s) => s.projectPath)
   const listed = useSessionsStore((s) => view?.kind === 'session' && !!s.byId[view.sessionId])
   if (!view) return null
-  if (pending) return <PendingSessionView key={`${paneId}:pending`} pending={pending} />
+  if (pending && view.kind === 'new') {
+    return <PendingSessionView key={`${paneId}:pending:${pending.id}`} pending={pending} />
+  }
   if (view.kind === 'session') {
     const hostId = hostOfPath(view.projectPath)
     if (!listed && hostId !== null) return <WaitingForHost hostId={hostId} />

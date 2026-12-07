@@ -37,6 +37,7 @@ import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
+import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import type { SettingsSection } from '@shared/settings-catalog'
 
@@ -1545,10 +1546,16 @@ export function dropViewAt(
   place: Place,
   size: { width: number; height: number },
 ): void {
+  let dropped = false
   useViewStore.setState((s) => {
     const layout = dropViewInLayout(s.layout, view, place, size)
-    return layout ? withLayout(s, layout, true) : s
+    if (!layout) return s
+    dropped = true
+    return withLayout(s, layout, true)
   })
+  if (dropped && view.kind === 'new' && place.side === 'center') {
+    detachPendingPane(place.paneId)
+  }
 }
 
 /** Puts a session no pane shows to the right of, or below, the pane in focus. */
@@ -1622,7 +1629,7 @@ export function showCreatedSession(
       const layoutChanges = withLayout(
         s,
         setPaneViewInLayout(s.layout, paneId, { kind: 'session', sessionId, projectPath }),
-        true,
+        false,
       )
       const handedPanels = from ? handPanel(s, from, sessionId) : null
       const explicitDraftChoice = from ? s.boardDraftChoice[from] : undefined
@@ -2364,14 +2371,20 @@ export function openNewSession(
   noProject = false,
   hostId?: string | null,
 ): void {
-  useViewStore.setState((s) => ({
-    ...withLayout(
-      s,
-      showViewInLayout(s.layout, newSessionView(s, projectPath, agentId, noProject, hostId)),
-      true,
-    ),
-    settings: { ...s.settings, open: false },
-  }))
+  let targetPaneId: string | null = null
+  useViewStore.setState((s) => {
+    const nextLayout = showViewInLayout(
+      s.layout,
+      newSessionView(s, projectPath, agentId, noProject, hostId),
+    )
+    targetPaneId = focusedPane(nextLayout).id
+    return {
+      ...withLayout(s, nextLayout, true),
+      settings: { ...s.settings, open: false },
+    }
+  })
+  // 显式进入新建会话页时，解绑该 pane 上正在启动的会话（转为后台完成），避免被 PendingSessionView 卡住。
+  detachPendingPane(targetPaneId)
 }
 
 /** New session for a sub-session of `parent`, in its project, with the agent the menu chose. */
@@ -2386,10 +2399,16 @@ export function openNewSubSession(
     noProject: false,
     parentId: parent.id,
   }
-  useViewStore.setState((s) => ({
-    ...withLayout(s, showViewInLayout(s.layout, view), true),
-    settings: { ...s.settings, open: false },
-  }))
+  let targetPaneId: string | null = null
+  useViewStore.setState((s) => {
+    const nextLayout = showViewInLayout(s.layout, view)
+    targetPaneId = focusedPane(nextLayout).id
+    return {
+      ...withLayout(s, nextLayout, true),
+      settings: { ...s.settings, open: false },
+    }
+  })
+  detachPendingPane(targetPaneId)
 }
 
 /** Puts New session in the main area as `openNewSession` does, leaving Settings as it is. */
@@ -2399,13 +2418,16 @@ export function placeNewSession(
   noProject = false,
   hostId?: string | null,
 ): void {
-  useViewStore.setState((s) =>
-    withLayout(
-      s,
-      showViewInLayout(s.layout, newSessionView(s, projectPath, agentId, noProject, hostId)),
-      true,
-    ),
-  )
+  let targetPaneId: string | null = null
+  useViewStore.setState((s) => {
+    const nextLayout = showViewInLayout(
+      s.layout,
+      newSessionView(s, projectPath, agentId, noProject, hostId),
+    )
+    targetPaneId = focusedPane(nextLayout).id
+    return withLayout(s, nextLayout, true)
+  })
+  detachPendingPane(targetPaneId)
 }
 
 /** The regular draft's choices, with an explicitly requested project taking precedence. */
@@ -3821,6 +3843,9 @@ function stepBetween(before: ViewStore, after: ViewStore, at: number): Step | nu
 }
 
 useViewStore.subscribe((state, previous) => {
+  if (state.layout !== previous.layout) {
+    reconcilePendingPanes(state.layout)
+  }
   if (!recording) return
   if (
     state.main === previous.main &&

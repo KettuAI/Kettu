@@ -8,8 +8,8 @@ import {
   removeEmptySessions,
   sessionRemoved,
   takeReturnedMessages,
-  usePendingSession,
 } from '@renderer/app/actions'
+import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
@@ -471,7 +471,7 @@ const waitingSessions = new Set<string>()
  */
 function finishLaunch(): void {
   launched = true
-  if (usePendingSession.getState().pending) return
+  if (hasPendingSessions()) return
   const { main } = useViewStore.getState()
   // A viewer opened while launch was restoring would go back to the launch view, which nothing
   // leaves again: what launch shows goes beneath it, and the viewer opens over that.
