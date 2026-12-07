@@ -56,6 +56,7 @@ import {
 import { FakeAppServer, threadResponse, turn as codexTurn } from './testing/fake-app-server'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
+import { historyPage } from './carried-context'
 import { EMPTY_SESSION, type StoredThread } from './threads/model'
 import type { ThreadStore } from './threads/store'
 import type { WorktreeInspection } from './worktrees/api'
@@ -1018,6 +1019,128 @@ describe('answering a problem report', () => {
     expect(turns).toMatchObject([{ number: 1, user: 'Fix it', reply: 'Fixed' }])
     expect(sessions.summary('s1').status).not.toBe('starting')
     expect((sessions as unknown as { live: Map<string, unknown> }).live.has('s1')).toBe(false)
+  })
+
+  it('writes what a live session holds before it finds in the stored messages', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: [record] })
+    await store.flush()
+    const report = stored.entries[0]!.entry
+    const thread: StoredThread = {
+      ...stored,
+      entries: [
+        { pos: 0, entry: report },
+        { pos: 1, entry: { ...report, id: 'e:2' } },
+      ],
+    }
+    let release = (): void => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let writes = 0
+    const written: string[] = []
+    const seen: string[][] = []
+    const { sessions } = manager(
+      {},
+      {
+        threads: {
+          load: async () => thread,
+          write: async (_id, change) => {
+            if (++writes === 1) await held
+            written.push(...change.entries.map((item) => item.entry.id))
+          },
+          find: async () => {
+            seen.push([...written])
+            return { matches: [], capped: false, indexing: null }
+          },
+        },
+      },
+    )
+    await sessions.load()
+    await sessions.answerReport('s1', 'e:1', { kind: 'skipped' })
+    const first = sessions.find('s1', 'crash report')
+    await sessions.answerReport('s1', 'e:2', { kind: 'skipped' })
+    const second = sessions.find('s1', 'crash report')
+    release()
+    await Promise.all([first, second])
+    expect(seen.at(-1)).toEqual(['e:1', 'e:2'])
+  })
+
+  it('reads a page of a stopped session history without loading its whole thread', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: [record] })
+    await store.flush()
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    const text = (id: string, steered?: boolean): ThreadEntry => ({
+      kind: 'user',
+      id,
+      content: [{ type: 'text', text: id }],
+      ...(steered ? { steered } : {}),
+    })
+    const reply = (id: string): ThreadEntry => ({
+      kind: 'agent',
+      id,
+      markdown: id,
+      attachments: [],
+      streaming: false,
+    })
+    const entries: ThreadEntry[] = [
+      text('u0'),
+      reply('a0'),
+      text('s0', true),
+      reply('a1'),
+      text('u1'),
+      reply('a2'),
+      {
+        kind: 'takeover',
+        id: 'k0',
+        agentId: 'codex',
+        turns: 1,
+        omitted: 0,
+        carried: '',
+        after: null,
+      },
+      text('u2'),
+      reply('a3'),
+      text('u3'),
+      { ...reply('a4'), markdown: 'a4\n<!--kettu-next: Ship it-->' } as ThreadEntry,
+    ]
+    db.write('s1', { head: stored.head, entries: entries.map((entry, pos) => ({ pos, entry })) })
+    let loads = 0
+    const { sessions } = manager(
+      {},
+      {
+        threads: {
+          load: async (id) => {
+            loads++
+            return db.load(id)
+          },
+          history: async (id, before, limit, cutAt) => db.history(id, before, limit, cutAt),
+          write: async () => undefined,
+        },
+      },
+    )
+    await sessions.load()
+    const pages: [number | undefined, number][] = [
+      [undefined, 2],
+      [3, 1],
+      [2, 5],
+      [1, 5],
+    ]
+    const read = []
+    for (const [before, limit] of pages) {
+      read.push(await sessions.historyTurnPage('s1', before, limit))
+    }
+    expect(loads).toBe(0)
+    const all = await sessions.historyTurns('s1')
+    expect(all).toHaveLength(4)
+    expect(read).toEqual(
+      pages.map(([before, limit]) => ({
+        turns: historyPage(all, before, limit),
+        total: all.length,
+      })),
+    )
+    db.close()
   })
 })
 
@@ -5542,7 +5665,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       info: (id) => sessions.sessionInfo(id),
       list: (projectPath) => sessions.toolSessions(projectPath),
       lastReply: (id) => sessions.lastReply(id),
-      history: (id) => sessions.historyTurns(id),
+      history: (id, before, limit) => sessions.historyTurnPage(id, before, limit),
       rename: (id, title) => sessions.renameByAgent(id, title),
       work: (id) => sessions.runningWork([id]),
       archiveAfterTurn: (id, agentName) => sessions.archiveWhenIdle(id, agentName),
@@ -11849,7 +11972,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       info: (id) => sessions.sessionInfo(id),
       list: (projectPath) => sessions.toolSessions(projectPath),
       lastReply: (id) => sessions.lastReply(id),
-      history: (id) => sessions.historyTurns(id),
+      history: (id, before, limit) => sessions.historyTurnPage(id, before, limit),
       rename: (id, title) => sessions.renameByAgent(id, title),
       work: (id) => sessions.runningWork([id]),
       archiveAfterTurn: (id, agentName) => sessions.archiveWhenIdle(id, agentName),
@@ -14526,6 +14649,7 @@ describe('bot_target_access 卡片在关闭、超时与重启加载后的终态�
       tail: async (sessionId, from, images) => db.tail(sessionId, from, images),
       entry: async (sessionId, entryId, images) => db.entry(sessionId, entryId, images),
       load: async (sessionId) => db.load(sessionId),
+      byKind: async (sessionId, kind) => db.byKind(sessionId, kind),
       write: async (sessionId, change) => db.write(sessionId, change),
       origins: async (sessionId) => db.origins(sessionId),
       putOrigin: async (sessionId, origin) => db.putOrigin(sessionId, origin),

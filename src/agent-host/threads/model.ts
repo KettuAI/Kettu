@@ -333,6 +333,18 @@ export interface StoredThread {
   setAside: PositionedEntry[]
 }
 
+/** Some of a session's turns, read without the rest of its thread. */
+export interface StoredHistory {
+  head: ThreadHead
+  /** How many turns the session has. */
+  total: number
+  /** The number of the first turn read, counting from 1. */
+  first: number
+  /** The agent that had the session when the first turn read began; null for its first agent. */
+  agentId: AgentId | null
+  entries: PositionedEntry[]
+}
+
 /**
  * An entry as it stands with no agent attached to finish it: nothing streams, an unfinished tool
  * call or compaction was cut off, and a permission request has no one to answer it.

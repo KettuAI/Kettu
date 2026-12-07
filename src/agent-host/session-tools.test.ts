@@ -17,7 +17,7 @@ import {
 } from '@shared/started-sessions'
 import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
-import { threadTurns, type RenderedTurn } from './carried-context'
+import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
 import { HostError, invalidParams } from './errors'
 import { SessionDispatcher } from './session-dispatcher'
 import {
@@ -1323,7 +1323,10 @@ function reading(opts: { lastReply?: string | null; history?: RenderedTurn[] } =
     info: (id: string) => sessions.find((item) => item.id === id) ?? null,
     list: () => sessions,
     lastReply: vi.fn(async () => opts.lastReply ?? null),
-    history: vi.fn(async () => opts.history ?? []),
+    history: vi.fn(async (_id: string, before: number | undefined, limit: number) => {
+      const all = opts.history ?? []
+      return { turns: historyPage(all, before, limit), total: all.length }
+    }),
     mode: async () => null,
     choices: async () => ({ model: null, effort: null }),
     agentLabel: () => 'Codex',
@@ -1564,7 +1567,7 @@ describe('content text fallback for clients that ignore structuredContent', () =
       info: (id: string) => sessions.find((item) => item.id === id) ?? null,
       list: () => sessions,
       lastReply: async () => null,
-      history: async () => [],
+      history: async () => ({ turns: [], total: 0 }),
       mode: async () => null,
       choices: async () => ({ model: null, effort: null }),
       agentLabel: () => 'Codex',
@@ -1914,7 +1917,7 @@ describe('stop_session', () => {
       agents: () => [],
       roles: async () => [],
       role: async () => null,
-      history: async () => [],
+      history: async () => ({ turns: [], total: 0 }),
       mode: async () => null,
       starterRank: () => null,
       startMode: () => undefined,
@@ -3213,14 +3216,10 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       info: (id: string) => allSessions.find((s) => s.id === id) ?? null,
       list: () => allSessions,
       lastReply: async (id: string) => lastReplies.get(id) ?? null,
-      history: async (): Promise<RenderedTurn[]> => [
-        {
-          number: 1,
-          agentId: 'codex',
-          user: 'hello',
-          assistant: 'world',
-        },
-      ],
+      history: async () => ({
+        turns: [{ number: 1, agentId: 'codex', user: 'hello', assistant: 'world' }],
+        total: 1,
+      }),
       rename: (id: string, nextTitle: string) => {
         const target = allSessions.find((s) => s.id === id)
         if (target) target.title = nextTitle

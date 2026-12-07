@@ -9,7 +9,7 @@ import type { Platform } from '@shared/platform'
 import { pluginStarter } from '@shared/plugins'
 import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import type { AgentId } from '@shared/thread'
-import { cutStart, historyPage, trimTurnAssistant, type RenderedTurn } from '../carried-context'
+import { cutStart, trimTurnAssistant, type HistoryPage } from '../carried-context'
 import { samePath } from '../paths'
 import {
   LIST_DEFAULT,
@@ -32,8 +32,8 @@ const TURN_BYTES = 24 * 1024
 export interface PluginSessionsDeps {
   /** The sessions the sidebar lists, newest first. */
   list(): SessionSummary[]
-  /** A session's turns, numbered from its first. */
-  turns(sessionId: string): Promise<RenderedTurn[]>
+  /** `limit` of a session's turns ending before turn `before`, numbered from its first. */
+  turns(sessionId: string, before: number | undefined, limit: number): Promise<HistoryPage>
   /** The session as the tools see it; null for one Kettu does not list. */
   info(sessionId: string): ToolSession | null
   /** The summary of a session that exists. */
@@ -210,11 +210,10 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
         const before = o.before === undefined ? undefined : whole(o, 'before', 1, 1e9, 1)
         const limit = whole(o, 'limit', 1, READ_LIMIT, READ_DEFAULT)
         if (!deps.info(id)) throw new Error(`No session ${id}`)
-        const all = await deps.turns(id)
-        const page = historyPage(all, before, limit)
+        const { turns: page, total } = await deps.turns(id, before, limit)
         const first = page[0]?.number ?? null
         return {
-          total: all.length,
+          total,
           turns: page.map((turn) => ({
             number: turn.number,
             agent: turn.agentId,

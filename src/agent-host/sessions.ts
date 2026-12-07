@@ -492,10 +492,12 @@ import { BranchNaming } from './worktrees/naming'
 import {
   carriedContext,
   compactedTurns,
+  historyPage,
   latestTurnReply,
   sideContext,
   threadTurns,
   type CarriedContext,
+  type HistoryPage,
   type RenderedTurn,
 } from './carried-context'
 import {
@@ -597,6 +599,7 @@ import {
   type PositionedEntry,
   type StoredBlob,
   type StoredEntry,
+  type StoredHistory,
   type StoredOutline,
   type StoredSession,
   type StoredThread,
@@ -5789,7 +5792,7 @@ export class SessionManager {
       return
     }
     const run = (async () => {
-      const stored = await this.readThread(record)
+      const stored = await this.readKind(record, 'bot_target_access')
       if (!stored || this.stopped || this.live.has(record.id) || !this.has(record.id)) return
       const now = this.now()
       const updated: PositionedEntry[] = []
@@ -8644,6 +8647,18 @@ export class SessionManager {
   }
 
   /**
+   * Resolves once what the session holds now is in the thread store, or cannot be written yet. A
+   * checkpoint made while a write is in flight only marks itself pending, so a read of the store
+   * after it would miss what changed since; this waits for the write that takes it.
+   */
+  private async flushed(live: Live): Promise<void> {
+    this.checkpoint(live)
+    const inFlight = live.lastWrite
+    await inFlight
+    if (live.lastWrite !== inFlight) await live.lastWrite
+  }
+
+  /**
    * A write changes nothing when it fails, so the next one takes its entries again, or the whole
    * thread when another write went after it, which may have stored entries placed by its.
    */
@@ -8839,6 +8854,31 @@ export class SessionManager {
       this.deps.diagnostics.log(
         'warn',
         `Could not read the thread head of session ${record.id}: ${(error as Error).message}`,
+      )
+      return null
+    }
+  }
+
+  /** A session's stored entries of one kind, without loading the rest of its thread. */
+  private async readKind(
+    record: SessionRecord,
+    kind: ThreadEntry['kind'],
+  ): Promise<{ head: ThreadHead; entries: PositionedEntry[] } | null> {
+    const store = this.deps.threads
+    if (!store || !record.acpSessionId) return null
+    if (typeof store.byKind !== 'function') {
+      const full = await this.readThread(record)
+      return full
+        ? { head: full.head, entries: full.entries.filter((item) => item.entry.kind === kind) }
+        : null
+    }
+    try {
+      const stored = await store.byKind(record.id, kind)
+      return stored && this.isCurrent(record, stored.head) ? stored : null
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read the ${kind} entries of session ${record.id}: ${(error as Error).message}`,
       )
       return null
     }
@@ -9309,7 +9349,7 @@ export class SessionManager {
     if (!live && !this.records.has(sessionId)) {
       return { matches: [], capped: false, indexing: null }
     }
-    if (live) this.checkpoint(live)
+    if (live) await this.flushed(live)
     const { matches, capped, indexing } = await threads.find(sessionId, words, FIND_MESSAGES)
     return { matches, capped, indexing }
   }
@@ -9358,7 +9398,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
     // 仅当存在会影响大纲行的脏变更时先触发落盘，流式工具/回复输出期间不强刷 writer。
-    if (live && this.hasOutlineChanges(live)) this.checkpoint(live)
+    if (live && this.hasOutlineChanges(live)) await this.flushed(live)
     const stored = await this.readOutline(record)
     const current = this.live.get(sessionId)
     if (!current) {
@@ -9395,8 +9435,8 @@ export class SessionManager {
   async outputs(sessionId: string): Promise<SessionOutputs> {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
-    const flushed = Boolean(live && this.hasOutputsChanges(live))
-    if (live && flushed) this.checkpoint(live)
+    const changed = Boolean(live && this.hasOutputsChanges(live))
+    if (live && changed) await this.flushed(live)
     const store = this.deps.threads
     const none: SessionOutputs = {
       artifacts: [],
@@ -9409,7 +9449,7 @@ export class SessionManager {
     const accountId = this.deps.artifactAccount?.() ?? null
     const flightKey = `${record.id}\0${accountId ?? ''}\0${record.acpSessionId}`
     // 当本次未触发新落盘且同一会话已有相同查询在途时，直接复用并发请求结果。
-    if (!flushed) {
+    if (!changed) {
       const existing = this.outputsInFlight.get(flightKey)
       if (existing) return existing
     }
@@ -16740,6 +16780,66 @@ export class SessionManager {
     }
     const live = await this.revive(sessionId)
     return threadTurns(threadEntries(live.thread), this.firstAgentOf(live.record), name)
+  }
+
+  /**
+   * `limit` turns of a session ending before turn `before`, with how many it has. A stopped
+   * session's are read from the thread store alone, never its whole thread.
+   */
+  async historyTurnPage(
+    sessionId: string,
+    before: number | undefined,
+    limit: number,
+  ): Promise<HistoryPage> {
+    if (!this.live.has(sessionId)) {
+      const page = await this.storedHistoryPage(this.recordOf(sessionId), before, limit)
+      if (page) return page
+    }
+    const all = await this.historyTurns(sessionId)
+    return { turns: historyPage(all, before, limit), total: all.length }
+  }
+
+  /** As `storedHistory`, for a page of turns; null when only the whole thread can tell. */
+  private async storedHistoryPage(
+    record: SessionRecord,
+    before: number | undefined,
+    limit: number,
+  ): Promise<HistoryPage | null> {
+    const store = this.deps.threads
+    if (!store || !record.acpSessionId) return null
+    let stored: StoredHistory | null
+    try {
+      stored = await store.history(
+        record.id,
+        before ?? null,
+        limit,
+        record.rewound?.entryId ?? null,
+      )
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read the history of session ${record.id}: ${(error as Error).message}`,
+      )
+      return null
+    }
+    if (
+      !stored ||
+      stored.total === 0 ||
+      !this.isCurrent(record, stored.head) ||
+      (await this.writtenOutside(record))
+    ) {
+      return null
+    }
+    const now = this.now()
+    const raw = sanitizeEntries(stored.entries.map((item) => item.entry))
+    const entries = (splitLinks(raw) ?? raw).map((entry) => settled(entry, now))
+    const agentId = stored.agentId ?? this.firstAgentOf(record)
+    const offset = stored.first - 1
+    const turns = threadTurns(entries, agentId, (id) => this.deps.agents.name(id)).map((turn) => ({
+      ...turn,
+      number: turn.number + offset,
+    }))
+    return { turns, total: stored.total }
   }
 
   /**

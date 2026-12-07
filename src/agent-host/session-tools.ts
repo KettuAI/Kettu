@@ -43,7 +43,7 @@ import {
   type StopReason,
 } from '@shared/thread'
 import { folded, type Caller } from './artifacts/tools'
-import { formatHistoryTurn, historyPage, HISTORY_TOOL, type RenderedTurn } from './carried-context'
+import { formatHistoryTurn, HISTORY_TOOL, type HistoryPage } from './carried-context'
 import { allowsBypassPermissions as allowsClaudeBypass } from './claude/config'
 import { HostError } from './errors'
 import { samePath } from './paths'
@@ -151,8 +151,8 @@ export interface SessionToolsDeps {
   listAll?(): ToolSession[]
   /** The latest agent message, whole, from memory or the stored thread. */
   lastReply(sessionId: string): Promise<string | null>
-  /** The session's turns, numbered from its first, as the history tool reads them. */
-  history(sessionId: string): Promise<RenderedTurn[]>
+  /** `limit` of the session's turns ending before turn `before`, numbered from its first. */
+  history(sessionId: string, before: number | undefined, limit: number): Promise<HistoryPage>
   /** Sets the agent's title; a user's title still wins. */
   rename(sessionId: string, title: string): void
   /** What ending the session and its sub-sessions would stop, for the ones with any. */
@@ -3557,8 +3557,7 @@ export class SessionTools {
     if (botId && session.id !== caller.sessionId) {
       await this.guardBot(caller, botId, session, null, 'read')
     }
-    const all = await this.deps.history(session.id)
-    const page = historyPage(all, before, limit)
+    const { turns: page, total } = await this.deps.history(session.id, before, limit)
     const turns: { number: number; agent: string; text: string }[] = []
     let used = 0
     for (let i = page.length - 1; i >= 0; i--) {
@@ -3574,16 +3573,16 @@ export class SessionTools {
     const moreBefore = first !== null && first > 1 ? first : null
     const summary =
       turns.length === 0
-        ? all.length === 0
+        ? total === 0
           ? 'This session has no turns yet.'
           : `No turns before turn ${before}.`
-        : `${range(turns[0]!.number, turns[turns.length - 1]!.number)} of ${all.length}.` +
+        : `${range(turns[0]!.number, turns[turns.length - 1]!.number)} of ${total}.` +
           (moreBefore === null ? '' : ` Earlier turns: before_turn ${moreBefore}.`)
     const text = [
       summary,
       ...turns.map((turn) => `[Turn ${turn.number}, ${turn.agent}]\n${turn.text}`),
     ].join('\n\n')
-    return result(text, { total_turns: all.length, turns, more_before: moreBefore })
+    return result(text, { total_turns: total, turns, more_before: moreBefore })
   }
 
   private async send(caller: Caller, o: Args): Promise<CallToolResult> {

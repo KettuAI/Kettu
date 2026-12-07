@@ -968,7 +968,8 @@ export class AgentHost {
       colorMode: () => this.colorMode,
       sessions: {
         list: () => this.sessions.list(),
-        turns: (sessionId) => this.sessions.historyTurns(sessionId),
+        turns: (sessionId, before, limit) =>
+          this.sessions.historyTurnPage(sessionId, before, limit),
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
         summary: (sessionId) => this.sessions.summary(sessionId),
         startedBy: (starter) => this.sessions.startedBy(starter),
@@ -2157,7 +2158,8 @@ export class AgentHost {
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
-        history: (sessionId) => this.sessions.historyTurns(sessionId),
+        history: (sessionId, before, limit) =>
+          this.sessions.historyTurnPage(sessionId, before, limit),
         mode: (sessionId) => this.sessions.toolMode(sessionId),
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,

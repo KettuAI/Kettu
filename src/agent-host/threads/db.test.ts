@@ -2909,3 +2909,88 @@ describe("the thread database's token counts", () => {
     }
   })
 })
+
+describe('history', () => {
+  const takeover = (id: string): ThreadEntry => ({
+    kind: 'takeover',
+    id,
+    agentId: 'codex',
+    turns: 1,
+    omitted: 0,
+    carried: '',
+    after: null,
+  })
+  // Turn 1: u0, a steered message inside it; turn 2: u1 with a large tool output; a takeover;
+  // turn 3: u2; turn 4: u3.
+  const big = {
+    ...tool('t1'),
+    content: [{ type: 'markdown' as const, markdown: 'output '.repeat(6000) }],
+  } as ThreadEntry
+  const thread: PositionedEntry[] = [
+    user('u0'),
+    agent('a0'),
+    user('s0', true),
+    agent('a1'),
+    user('u1'),
+    big,
+    agent('a2'),
+    takeover('k0'),
+    user('u2'),
+    agent('a3'),
+    user('u3'),
+    agent('a4'),
+  ].map((entry, pos) => ({ pos, entry }))
+
+  it('reads only the turns asked for, numbered as the whole thread counts them', () => {
+    const db = open()
+    db.write('s1', { head, entries: thread })
+    expect(db.history('s1', null, 2)).toEqual({
+      head,
+      total: 4,
+      first: 3,
+      agentId: 'codex',
+      entries: thread.slice(8),
+    })
+    const middle = db.history('s1', 3, 1)
+    expect(middle).toMatchObject({ total: 4, first: 2, agentId: null })
+    expect(middle?.entries).toEqual(thread.slice(4, 8))
+    expect(db.history('s1', 2, 5)?.entries.map((item) => item.entry.id)).toEqual([
+      'u0',
+      'a0',
+      's0',
+      'a1',
+    ])
+    expect(db.history('s1', 1, 5)).toMatchObject({ total: 4, entries: [] })
+    expect(db.history('missing', null, 5)).toBeNull()
+    db.close()
+  })
+
+  it('leaves out what an edit cut from the message it names', () => {
+    const db = open()
+    db.write('s1', { head, entries: thread })
+    const cut = db.history('s1', null, 5, 'u2')
+    expect(cut).toMatchObject({ total: 2, first: 1 })
+    expect(cut?.entries.map((item) => item.entry.id)).toEqual(
+      ids(thread.slice(0, 8).map((i) => i.entry)),
+    )
+    db.close()
+  })
+})
+
+describe('byKind', () => {
+  it('reads the entries of one kind, newest first', () => {
+    const db = open()
+    db.write('s1', { head, entries: turns(3, 1) })
+    expect(db.byKind('s1', 'user')).toEqual({
+      head,
+      entries: [
+        { pos: 8, entry: user('u2') },
+        { pos: 4, entry: user('u1') },
+        { pos: 0, entry: user('u0') },
+      ],
+    })
+    expect(db.byKind('s1', 'plan')).toEqual({ head, entries: [] })
+    expect(db.byKind('missing', 'user')).toBeNull()
+    db.close()
+  })
+})

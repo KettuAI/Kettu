@@ -666,6 +666,12 @@ export function sideContext(
 }
 
 /** A page of the history tool: up to `limit` turns ending before `before`, newest last. */
+/** A page of a session's turns and how many turns it has in all. */
+export interface HistoryPage {
+  turns: RenderedTurn[]
+  total: number
+}
+
 export function historyPage(
   turns: readonly RenderedTurn[],
   before: number | undefined,

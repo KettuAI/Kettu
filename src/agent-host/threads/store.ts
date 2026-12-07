@@ -24,6 +24,7 @@ import type {
   PositionedEntry,
   StoredBlob,
   StoredEntry,
+  StoredHistory,
   StoredOutline,
   StoredOutputs,
   StoredSession,
@@ -511,6 +512,24 @@ export class ThreadStore {
   /** 仅读取用于重新生成标题的首轮与最近若干轮对话条目（走 reader），跳过工具输出。 */
   titleEntries(sessionId: string): Promise<{ head: ThreadHead; entries: ThreadEntry[] } | null> {
     return this.read({ op: 'titleEntries', sessionId }, sessionId)
+  }
+
+  /** A session's entries of one kind, newest first, without the rest of the thread. */
+  byKind(
+    sessionId: string,
+    kind: ThreadEntry['kind'],
+  ): Promise<{ head: ThreadHead; entries: PositionedEntry[] } | null> {
+    return this.read({ op: 'byKind', sessionId, kind }, sessionId)
+  }
+
+  /** `limit` turns ending before turn `before`, read without the rest of the thread. */
+  history(
+    sessionId: string,
+    before: number | null,
+    limit: number,
+    cutAt: string | null = null,
+  ): Promise<StoredHistory | null> {
+    return this.read({ op: 'history', sessionId, before, limit, cutAt }, sessionId)
   }
 
   /** The whole thread; null when the session has none, or part of it does not parse. */
