@@ -525,6 +525,8 @@
       "desktopApp": "{{file}} is a desktop app, not a command-line program."
     },
     "unknownUsageReply": "The vendor returned an unknown usage reply",
+    "grokUsageUnavailable": "This version of Grok does not report plan usage",
+    "grokTeamManagedUsage": "Usage limits are managed by your team",
     "unknownAccountReply": "{{agent}} returned an unknown account reply",
     "providersFailed": "Could not read OpenCode providers. Check the installed OpenCode version and try again.",
     "noSignInMethod": "{{agent}} has no sign-in method {{method}}",
@@ -855,6 +857,30 @@
       "waitingPrompt": "Answer the open prompt before switching Full access",
       "backgroundRunning": "Stop running background tasks, schedules, or subagents before switching Full access",
       "cancelling": "Wait for the turn to finish stopping before switching Full access"
+    }
+  },
+  "grok": {
+    "option": {
+      "mode": "Mode",
+      "modeDescription": "Permission mode for the session"
+    },
+    "mode": {
+      "default": {
+        "name": "Ask before edits",
+        "description": "Asks before it changes a file or runs a command"
+      },
+      "auto": {
+        "name": "Auto",
+        "description": "Grok approves safe tools automatically and asks before risky actions"
+      },
+      "plan": {
+        "name": "Plan only",
+        "description": "Reads and plans. Changes nothing"
+      },
+      "bypassPermissions": {
+        "name": "Full access",
+        "description": "Never asks. Use it in a sandbox or a worktree"
+      }
     }
   },
   "claude": {

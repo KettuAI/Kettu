@@ -2195,7 +2195,14 @@ function StartModeRow({ status }: { status: AgentStatus }) {
               {
                 value: FOLLOW_AGENT,
                 label: t(
-                  `agents.startMode.follow.${status.harnessId === 'codex' || status.harnessId === 'deepseek' || status.harnessId === 'antigravity' ? status.harnessId : 'claude-code'}`,
+                  `agents.startMode.follow.${
+                    status.harnessId === 'codex' ||
+                    status.harnessId === 'deepseek' ||
+                    status.harnessId === 'antigravity' ||
+                    status.harnessId === 'grok'
+                      ? status.harnessId
+                      : 'claude-code'
+                  }`,
                 ),
               },
               ...view.choices.map((choice) => ({

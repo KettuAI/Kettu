@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearCodebuddyKey, writeCodebuddyKey } from '../api-key'
-import { readCodebuddySite, shellOverrides, writeCodebuddySite } from './user-settings'
+import {
+  parseCodebuddyUserInfo,
+  readCodebuddySite,
+  shellOverrides,
+  writeCodebuddySite,
+} from './user-settings'
 
 let dir: string
 let file: string
@@ -113,5 +118,37 @@ describe("a Codebuddy Code agent's API key", () => {
     await put('[1]')
     await expect(writeCodebuddyKey(file, { key: 'sk-test' })).rejects.toThrow('JSON object')
     expect(await readFile(file, 'utf8')).toBe('[1]')
+  })
+})
+
+describe('CodeBuddy ACP getUserInfo parsing (#4321)', () => {
+  it('extracts personal nickname, email, and enterprise labels cleanly', () => {
+    expect(
+      parseCodebuddyUserInfo({
+        userInfo: {
+          userId: 'u-1',
+          userName: 'alice@example.com',
+          userNickname: 'Alice',
+          enterpriseName: 'Tencent',
+        },
+      }),
+    ).toEqual({
+      kind: 'account',
+      label: 'Alice · Tencent',
+      email: 'alice@example.com',
+    })
+
+    expect(
+      parseCodebuddyUserInfo({
+        userInfo: { userId: 'u-2', userName: 'bob', userNickname: 'Bob' },
+      }),
+    ).toEqual({
+      kind: 'account',
+      label: 'Bob',
+      email: null,
+    })
+
+    expect(parseCodebuddyUserInfo({ userInfo: undefined })).toBeNull()
+    expect(parseCodebuddyUserInfo({})).toBeNull()
   })
 })

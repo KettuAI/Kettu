@@ -213,10 +213,10 @@
       },
       {
         "id": "codebuddy-code",
-        "version": "2.185.0",
+        "version": "2.189.0",
         "distribution": {
           "npx": {
-            "package": "@tencent-ai/codebuddy-code@2.185.0"
+            "package": "@tencent-ai/codebuddy-code@2.189.0"
           }
         }
       },

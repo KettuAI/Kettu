@@ -1168,7 +1168,8 @@
         "claude-code": "跟随 Claude Code",
         "codex": "跟随 Codex（自动审查）",
         "deepseek": "跟随 DeepSeek Harness",
-        "antigravity": "跟随 Antigravity（默认）"
+        "antigravity": "跟随 Antigravity（默认）",
+        "grok": "跟随 Grok（编辑前询问）"
       },
       "unused": "这个智能体用过之后才能选择。",
       "unoffered": "{{mode}}（已不再提供）",

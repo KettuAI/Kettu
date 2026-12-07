@@ -1172,7 +1172,8 @@
         "claude-code": "Follow Claude Code",
         "codex": "Follow Codex (Auto review)",
         "deepseek": "Follow DeepSeek Harness",
-        "antigravity": "Follow Antigravity (Default)"
+        "antigravity": "Follow Antigravity (Default)",
+        "grok": "Follow Grok (Ask before edits)"
       },
       "unused": "Available once this agent has been used.",
       "unoffered": "{{mode}} (no longer offered)",
