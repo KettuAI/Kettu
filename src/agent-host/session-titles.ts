@@ -11,7 +11,7 @@ import {
 import { targetLanguageLabel } from './language-label'
 import { writeTitles, type ModelPick } from './outline-titles'
 import type { HiddenRuntime } from './reports'
-import { repeatsFirstMessage, titleWithoutAhead } from './session-updates'
+import { isPreambleSummaryTitle, repeatsFirstMessage, titleWithoutAhead } from './session-updates'
 
 /** The message keeps this much of its text for the title's prompt. */
 export const TITLE_PROMPT_CHARS = 2_000
@@ -486,5 +486,6 @@ export function listedTitle(title: string | null, firstMessage: string | null): 
   const value = titleWithoutAhead(title).trim()
   if (value === '' || UNTITLED.test(value)) return null
   if (repeatsFirstMessage(value, firstMessage)) return null
+  if (isPreambleSummaryTitle(value, firstMessage)) return null
   return value
 }

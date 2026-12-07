@@ -30,6 +30,7 @@ import { matchesModel, modelLists } from './model-list'
 import { isSelect } from './options'
 import { pickerModels } from './picker-models'
 import {
+  isContextWindowSelect,
   isFast,
   isSpeedSelect,
   isStandardSpeedChoice,
@@ -141,15 +142,18 @@ export function ModelMenu({
 
   const selects: PickerSelect[] = modelSelects.map((o) => {
     const speed = isSpeedSelect(o)
+    const contextWindow = isContextWindowSelect(o)
     return {
       id: o.id,
       label: o.name,
       hint: o.description ?? o.name,
       value: selectPicks.valueOf(o),
       disabled: lockedNow(o, running),
-      choices: o.choices.map((c) => {
+      choices: o.choices.map((c, index) => {
         const activeSpeed = speed && !isStandardSpeedChoice(c.value)
         const intense = activeSpeed && (isUltrafastChoice(c.value) || isUltrafastChoice(c.name))
+        // 上下文窗口选定非首档（如 1M）时在触发器展示简短档位徽章，默认档位保持简洁。
+        const expandedContext = contextWindow && index > 0
         return {
           id: c.value,
           label: c.name,
@@ -160,7 +164,12 @@ export function ModelMenu({
                 icon: <Glyph icon={FlashIcon} size={11} />,
                 tone: intense ? ('intense' as const) : ('accent' as const),
               }
-            : {}),
+            : expandedContext
+              ? {
+                  trigger: true,
+                  tone: 'accent' as const,
+                }
+              : {}),
         }
       }),
       onChange: (value) => selectPicks.pick(o, value),

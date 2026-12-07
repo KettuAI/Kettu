@@ -7,7 +7,16 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentStatus } from '@shared/agent-host'
+import { TextRing } from '../ring'
+import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import { AgentManager } from '../agents'
+
+function programRun(code: number, stdout: string, stderr = ''): ProgramRun {
+  const output = new TextRing(8192)
+  if (stdout) output.push(stdout)
+  if (stderr) output.push(stderr)
+  return { code, signal: null, timedOut: false, aborted: false, output, stdout }
+}
 import { GROK } from '../agents/grok'
 import { AgentRequestError, type AgentConnection, type AgentInit } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -112,7 +121,14 @@ function settings(program: string): HostSettings {
 }
 
 /** A manager whose only harness is Grok, run from the user's own `grok` at `version`. */
-async function manager(version: string, respond?: (method: string) => unknown | Promise<unknown>) {
+async function manager(
+  version: string,
+  respond?: (method: string) => unknown | Promise<unknown>,
+  extra?: {
+    init?: AgentInit
+    runProgram?: (options: ProgramOptions) => Promise<ProgramRun>
+  },
+) {
   const root = await tempFolder('kettu-grok-limits-')
   const program = path.join(root, process.platform === 'win32' ? 'grok.cmd' : 'grok')
   await writeFile(program, '')
@@ -120,10 +136,11 @@ async function manager(version: string, respond?: (method: string) => unknown | 
   const platform = process.platform === 'win32' ? 'win32' : process.platform
   const nodeRuntime = { command: process.execPath, env: {} }
   const asked: string[] = []
+  const cliCalls: string[][] = []
   const statuses: AgentStatus[] = []
   const connection = {
     closed: new Promise<void>(() => {}),
-    initialize: async () => INIT,
+    initialize: async () => extra?.init ?? INIT,
     request: async (method: string) => {
       asked.push(method)
       if (respond) return await respond(method)
@@ -171,13 +188,18 @@ async function manager(version: string, respond?: (method: string) => unknown | 
     adaptersDir: root,
     drivers: { acp: driver },
     probeCli: async () => ({ version }),
+    runProgram: async (options) => {
+      cliCalls.push([...options.args])
+      if (extra?.runProgram) return extra.runProgram(options)
+      return programRun(1, '', '')
+    },
     status: (status) => {
       statuses.push(status)
     },
     processes: () => {},
     authCommands: () => {},
   })
-  return { agents, asked, statuses }
+  return { agents, asked, cliCalls, statuses }
 }
 
 const API_KEY_AUTH_INFO = {
@@ -207,6 +229,36 @@ function billingAuthRequired(): AgentRequestError {
     -32000,
     'Authentication required to fetch billing data',
   )
+}
+
+function billingMethodNotFound(): AgentRequestError {
+  return new AgentRequestError('agent_error', 'Method not found', -32601)
+}
+
+const CURSOR_GROK_INIT: AgentInit = {
+  ...INIT,
+  authMethods: [
+    INIT.authMethods[0]!,
+    {
+      id: 'grok.com',
+      name: 'Cursor',
+      description: 'Sign in with Cursor',
+      type: 'agent',
+      args: [],
+      env: {},
+    },
+  ],
+  raw: { _meta: { agentVersion: '1.0.104' } },
+}
+
+const CURSOR_CACHED_AUTH_INFO = {
+  methodId: 'cached_token',
+  email: null,
+  firstName: null,
+  lastName: null,
+  principalType: null,
+  userBlockedReason: null,
+  teamBlockedReasons: [],
 }
 
 describe("Grok's plan limits", () => {
@@ -311,6 +363,161 @@ describe("Grok's plan limits", () => {
     statuses.length = 0
     await agents.refreshAccount('grok', { force: true })
 
+    expect(statuses.some((status) => status.signIn === 'signed-in')).toBe(false)
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('required')
+    expect(grok?.account).toBeNull()
+  })
+
+  it('falls back to `grok usage` when `_x.ai/billing` returns -32601 on Sign in with Cursor (#4304)', async () => {
+    const { agents, cliCalls } = await manager(
+      '1.0.104',
+      (method) => {
+        if (method === '_x.ai/auth/info') return CURSOR_CACHED_AUTH_INFO
+        if (method === '_x.ai/billing') throw billingMethodNotFound()
+        throw new Error(`unexpected ${method}`)
+      },
+      {
+        init: CURSOR_GROK_INIT,
+        runProgram: async ({ args }) => {
+          // 模拟 `--json` 不受支持时再回退到纯文本 `grok usage`。
+          if (args.includes('--json')) {
+            return programRun(2, '', "error: unexpected argument '--json'")
+          }
+          return programRun(0, 'Plan: Pro\nMonthly limit: 0%\nNext reset: December 29, 23:39\n', '')
+        },
+      },
+    )
+
+    await agents.refreshAccount('grok', { force: true })
+
+    expect(cliCalls).toEqual([['usage', '--json'], ['usage']])
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('signed-in')
+    expect(grok?.account).toEqual({ kind: 'account', label: 'Cursor Pro', email: null })
+    expect(grok?.limitsError).toBeUndefined()
+    expect(grok?.limits).toEqual([
+      expect.objectContaining({ window: 'monthly', label: 'Monthly', usedPercent: 0 }),
+    ])
+    expect(grok?.limits[0]?.resetsAt).not.toBeNull()
+  })
+
+  it('reads `grok usage --json` directly in one call when available', async () => {
+    const { agents, cliCalls } = await manager(
+      '1.0.104',
+      (method) => {
+        if (method === '_x.ai/auth/info') return CURSOR_CACHED_AUTH_INFO
+        if (method === '_x.ai/billing') throw billingMethodNotFound()
+        throw new Error(`unexpected ${method}`)
+      },
+      {
+        init: CURSOR_GROK_INIT,
+        runProgram: async () =>
+          programRun(
+            0,
+            JSON.stringify({
+              plan: 'Pro',
+              monthlyLimit: { usedPercent: 22, nextReset: '2026-12-29T23:39:00Z' },
+            }),
+            '',
+          ),
+      },
+    )
+
+    await agents.refreshAccount('grok', { force: true })
+
+    expect(cliCalls).toEqual([['usage', '--json']])
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('signed-in')
+    expect(grok?.account).toEqual({ kind: 'account', label: 'Cursor Pro', email: null })
+    expect(grok?.limitsError).toBeUndefined()
+    expect(grok?.limits).toEqual([
+      expect.objectContaining({
+        window: 'monthly',
+        label: 'Monthly',
+        usedPercent: 22,
+        resetsAt: Date.parse('2026-12-29T23:39:00Z'),
+      }),
+    ])
+  })
+
+  it('keeps Cursor sign-in and shows friendly unavailable notice without throwing Method not found (#4304)', async () => {
+    const { agents, cliCalls } = await manager(
+      '1.0.104',
+      (method) => {
+        if (method === '_x.ai/auth/info') return CURSOR_CACHED_AUTH_INFO
+        if (method === '_x.ai/billing') throw billingMethodNotFound()
+        throw new Error(`unexpected ${method}`)
+      },
+      {
+        init: CURSOR_GROK_INIT,
+        runProgram: async () =>
+          programRun(
+            1,
+            '',
+            "Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.\n",
+          ),
+      },
+    )
+
+    // 账号刷新不得把 JSON-RPC Method not found 抛给账号栏。
+    await expect(agents.refreshAccount('grok', { force: true })).resolves.toBeUndefined()
+
+    // shell route 明确提示不支持时不再无谓执行第二遍。
+    expect(cliCalls).toEqual([['usage', '--json']])
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('signed-in')
+    expect(grok?.account).toEqual({ kind: 'account', label: 'Cursor', email: null })
+    expect(grok?.limits).toEqual([])
+    expect(grok?.limitsError).toBeTruthy()
+    expect(grok?.limitsError).not.toMatch(/method not found/i)
+
+    // 非强制刷新遵守 limitsUnsupported，不重复触发 CLI 探测。
+    const callsBefore = cliCalls.length
+    await agents.refreshAccount('grok')
+    expect(cliCalls.length).toBe(callsBefore)
+  })
+
+  it('shows team-managed usage notice and keeps sign-in when `grok usage` reports team metering', async () => {
+    const { agents } = await manager(
+      '1.0.104',
+      (method) => {
+        if (method === '_x.ai/auth/info') return CURSOR_CACHED_AUTH_INFO
+        if (method === '_x.ai/billing') throw billingMethodNotFound()
+        throw new Error(`unexpected ${method}`)
+      },
+      {
+        init: CURSOR_GROK_INIT,
+        runProgram: async () => programRun(0, 'Usage limits are managed by your team.\n', ''),
+      },
+    )
+
+    await expect(agents.refreshAccount('grok', { force: true })).resolves.toBeUndefined()
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('signed-in')
+    expect(grok?.account).toEqual({ kind: 'account', label: 'Cursor', email: null })
+    expect(grok?.limitsError).toMatch(/team/i)
+  })
+
+  it('marks signed out without pulsing signed-in when `grok usage` reports not signed in', async () => {
+    const { agents, statuses } = await manager(
+      '1.0.104',
+      (method) => {
+        if (method === '_x.ai/auth/info') return CURSOR_CACHED_AUTH_INFO
+        if (method === '_x.ai/billing') throw billingMethodNotFound()
+        throw new Error(`unexpected ${method}`)
+      },
+      {
+        init: CURSOR_GROK_INIT,
+        runProgram: async () => programRun(1, '', 'Error: not signed in\n'),
+      },
+    )
+
+    await agents.refreshAccount('grok', { force: true })
+    expect((await agents.list()).find((status) => status.id === 'grok')?.signIn).toBe('required')
+
+    statuses.length = 0
+    await agents.refreshAccount('grok', { force: true })
     expect(statuses.some((status) => status.signIn === 'signed-in')).toBe(false)
     const grok = (await agents.list()).find((status) => status.id === 'grok')
     expect(grok?.signIn).toBe('required')

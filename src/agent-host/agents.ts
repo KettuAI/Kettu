@@ -40,10 +40,14 @@ import type {
   VersionMoveReason,
 } from '@shared/agent-host'
 import {
+  formatGrokAccount,
   GROK_CACHED_SIGN_IN,
   GROK_READS_VERSION,
+  grokSignInProvider,
   parseGrokAuthInfo,
   parseGrokBilling,
+  parseGrokCliUsage,
+  type GrokCliUsageResult,
   type GrokSignIn,
 } from './vendor-usage/grok'
 import { parseMistralAccount } from './vendor-usage/mistral-vibe'
@@ -186,7 +190,12 @@ import {
   type ListedModel,
 } from './claude/user-settings'
 import { defaultMode as harnessDefaultMode, isRanked } from './started-mode'
-import { readCodebuddySite, shellOverrides, writeCodebuddySite } from './codebuddy/user-settings'
+import {
+  parseCodebuddyUserInfo,
+  readCodebuddySite,
+  shellOverrides,
+  writeCodebuddySite,
+} from './codebuddy/user-settings'
 import { readAutoCompact, writeAutoCompact, type CompactPlace } from './auto-compact/settings'
 import {
   fingerprintCodexCatalog,
@@ -2014,10 +2023,18 @@ export class AgentManager {
         }
       }
       if (slot.def.id === 'grok') {
-        await this.readGrokSignIn(slot, connection, false).catch((error: unknown) => {
+        await this.readGrokSignIn(slot, connection, init, false).catch((error: unknown) => {
           diagnostics.log(
             'warn',
             `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
+          )
+        })
+      }
+      if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
+        await this.readCodebuddySignIn(slot, connection).catch((error: unknown) => {
+          diagnostics.log(
+            'warn',
+            `${slot.name}: its user info read failed: ${(error as Error).message}`,
           )
         })
       }
@@ -5222,7 +5239,7 @@ export class AgentManager {
       .then(() => this.limitedRead(slot, this.readLimits(slot, force, probesPlan)))
       .then(
         () => {
-          if (!slot.limitsDeferred) {
+          if (!slot.limitsDeferred && !slot.limitsUnsupported) {
             this.resetLimitsBackoff(slot)
             this.limitsReadEnded(slot, null)
           }
@@ -6212,10 +6229,30 @@ export class AgentManager {
     return signIn
   }
 
+  /** 通过 CodeBuddy ACP 扩展方法 `_codebuddy.ai/getUserInfo` 读取当前登录账号信息。 */
+  private async readCodebuddySignIn(slot: Slot, connection: AgentConnection): Promise<void> {
+    const request = connection.request?.bind(connection)
+    if (!request) return
+    let reply: unknown
+    try {
+      reply = await request<unknown>('_codebuddy.ai/getUserInfo', {})
+    } catch (error) {
+      // 旧版本 CodeBuddy 未实现 `_codebuddy.ai/getUserInfo` 时静默忽略。
+      if (this.isMethodNotFoundError(error)) return
+      throw error
+    }
+    const account = parseCodebuddyUserInfo(reply)
+    if (account) {
+      this.setAccount(slot, account)
+      if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
+    }
+  }
+
   /** Reads Grok's sign-in from `x.ai/auth/info` and applies it to `slot`. */
   private async readGrokSignIn(
     slot: Slot,
     connection: AgentConnection,
+    init: AgentInit,
     reload: boolean,
   ): Promise<GrokSignIn | null> {
     const signIn = await this.queryGrokSignIn(slot, connection, reload)
@@ -6224,16 +6261,99 @@ export class AgentManager {
         slot.limits.clear()
         slot.balances = []
       }
-      this.setAccount(slot, signIn.account)
+      this.setAccount(slot, this.grokAccountFor(slot, init, signIn.account))
     } else if (signIn) {
       this.signedOut(slot)
     }
     return signIn
   }
 
-  /** Grok's plan from `x.ai/billing`, read only for subscription sign-ins. */
+  /** 结合 `initialize.authMethods` 与已知套餐名补全 Grok 账号展示信息。 */
+  private grokAccountFor(
+    slot: Slot,
+    init: AgentInit,
+    account: AgentAccount,
+    tier?: string | null,
+  ): AgentAccount {
+    if (account.kind !== 'account') return account
+    const provider = grokSignInProvider(init.authMethods)
+    const previousLabel = slot.account?.kind === 'account' ? slot.account.label : null
+    return formatGrokAccount(account, {
+      provider,
+      tier: tier && !throughGateway(slot) ? tier : null,
+      previousLabel: throughGateway(slot) ? null : previousLabel,
+    })
+  }
+
+  /** 判断 ACP RPC 错误是否为 JSON-RPC Method not found（-32601）。 */
+  private isMethodNotFoundError(error: unknown): boolean {
+    if (!(error instanceof AgentRequestError)) return false
+    return error.code === -32601 || /\bmethod not found\b/i.test(error.message)
+  }
+
+  /**
+   * 当新版 Grok（如 2.0 / 1.0.104 Cursor 统一构建）移除 `_x.ai/billing` 时，回退调用
+   * `grok usage --json`（并在必要时再试纯文本 `grok usage`）读取套餐与用量。
+   */
+  private async readGrokCliUsage(slot: Slot, now: number): Promise<GrokCliUsageResult> {
+    const display = this.display(slot)
+    const launched = slot.def.launch.kind === 'package' ? (slot.def.launch.args ?? []) : []
+    const baseArgs =
+      launched.length > 0 &&
+      display.args.length >= launched.length &&
+      launched.every(
+        (arg, index) => display.args[display.args.length - launched.length + index] === arg,
+      )
+        ? display.args.slice(0, display.args.length - launched.length)
+        : display.args
+    const env = { ...this.deps.env.agentEnv(slot.id), ...display.env }
+    const exec = this.deps.runProgram ?? runProgram
+    const runUsage = async (extraArgs: string[]): Promise<ProgramRun | null> => {
+      try {
+        return await exec({
+          program: display.command,
+          args: [...baseArgs, 'usage', ...extraArgs],
+          cwd: os.homedir(),
+          env,
+          platform: this.deps.platform,
+          timeoutMs: 15_000,
+        })
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: grok usage ${extraArgs.join(' ')} failed: ${(error as Error).message}`,
+        )
+        return null
+      }
+    }
+
+    const toUsageInput = (run: ProgramRun) => ({
+      code: run.code,
+      stdout: run.stdout,
+      stderr: run.output.toString(),
+    })
+
+    const jsonRun = await runUsage(['--json'])
+    if (jsonRun) {
+      const input = toUsageInput(jsonRun)
+      const parsed = parseGrokCliUsage(input, now)
+      if (parsed.kind !== 'unavailable') return parsed
+      // 若命令明确说明当前路由/后台不支持 `grok usage`，无需重复再跑一次纯文本命令。
+      if (
+        /can't show your plan's usage|can't report usage yet/i.test(
+          `${input.stdout}\n${input.stderr}`,
+        )
+      ) {
+        return parsed
+      }
+    }
+    const plainRun = await runUsage([])
+    return plainRun ? parseGrokCliUsage(toUsageInput(plainRun), now) : { kind: 'unavailable' }
+  }
+
+  /** Grok's plan from `x.ai/billing`, with CLI `grok usage` fallback when billing RPC is absent. */
   private async readGrokLimits(slot: Slot, runtime: AgentRuntime, force: boolean): Promise<void> {
-    const { connection } = runtime
+    const { connection, init } = runtime
     if (!connection.request || !versionAtLeast(runningVersion(slot), GROK_READS_VERSION)) return
     const signIn = await this.queryGrokSignIn(slot, connection, force)
     if (signIn?.state === 'unauthenticated') {
@@ -6250,34 +6370,67 @@ export class AgentManager {
       slot.limitsError = null
       if (signIn?.account) this.setAccount(slot, signIn.account)
       else if (hadUsage) this.emit(slot)
+      if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
       return
     }
     const now = Date.now()
-    let reply: unknown
+    let usage: VendorUsage | null
     try {
-      reply = await connection.request<unknown>('_x.ai/billing', {})
+      const reply = await connection.request<unknown>('_x.ai/billing', {})
+      usage = parseGrokBilling(reply, now)
+      if (!usage) {
+        if (signIn?.account) this.setAccount(slot, this.grokAccountFor(slot, init, signIn.account))
+        if (signIn && slot.signIn !== 'signed-in') this.signedIn(slot.id)
+        throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
+      }
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         this.signedOut(slot)
         return
       }
-      if (signIn?.account) this.setAccount(slot, signIn.account)
-      throw error
+      if (this.isMethodNotFoundError(error)) {
+        const cli = await this.readGrokCliUsage(slot, now)
+        if (cli.kind === 'unauthenticated') {
+          this.signedOut(slot)
+          return
+        }
+        if (cli.kind === 'usage') {
+          usage = cli.usage
+        } else {
+          // 团队托管或当前版本无用量接口：保留已确认的登录态与身份，仅在套餐限额区显示友好说明，不再向账号栏抛错。
+          if (signIn?.account) {
+            this.setAccount(slot, this.grokAccountFor(slot, init, signIn.account))
+          }
+          if (cli.kind === 'team_managed') {
+            slot.limits.clear()
+            slot.balances = []
+          }
+          slot.limitsReadAt = now
+          slot.limitsUnsupported = true
+          this.limitsReadEnded(
+            slot,
+            t(
+              cli.kind === 'team_managed'
+                ? 'agent.grokTeamManagedUsage'
+                : 'agent.grokUsageUnavailable',
+            ),
+          )
+          if (signIn && slot.signIn !== 'signed-in') this.signedIn(slot.id)
+          return
+        }
+      } else {
+        if (signIn?.account) {
+          this.setAccount(slot, this.grokAccountFor(slot, init, signIn.account))
+        }
+        throw error
+      }
     }
-    const usage = parseGrokBilling(reply, now)
-    if (!usage) {
-      if (signIn?.account) this.setAccount(slot, signIn.account)
-      throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
-    }
-    if (signIn?.account) {
-      this.setAccount(
-        slot,
-        usage.tier && !throughGateway(slot)
-          ? { ...signIn.account, label: usage.tier }
-          : signIn.account,
-      )
-    }
-    this.applyVendorUsage(slot, usage, now)
+    const baseAccount = signIn?.account ?? (slot.account?.kind === 'account' ? slot.account : null)
+    const account = baseAccount ? this.grokAccountFor(slot, init, baseAccount, usage.tier) : null
+    if (account) this.setAccount(slot, account)
+    const applied =
+      account?.kind === 'account' && account.label ? { ...usage, tier: account.label } : usage
+    this.applyVendorUsage(slot, applied, now)
     if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
   }
 
@@ -7277,7 +7430,17 @@ export class AgentManager {
       if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
         return
       if (this.hasLimits(agentId)) await this.refreshLimits(agentId, { force })
-      else await this.ensureReady(agentId)
+      else {
+        const runtime = await this.ensureReady(agentId)
+        if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
+          await this.readCodebuddySignIn(slot, runtime.connection).catch((error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `${slot.name}: its user info read failed: ${(error as Error).message}`,
+            )
+          })
+        }
+      }
     } catch (error) {
       // Still signed out: the notice stays, and opening the page is not an error.
       if (force && error instanceof HostError && error.code === 'auth_required') return

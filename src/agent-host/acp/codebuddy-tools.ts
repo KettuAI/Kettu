@@ -8,9 +8,11 @@
 //    (`{ type: "text", text }` or `{ output }`); promote it into `content` so Kettu renders output.
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
+import type { ContextBreakdown } from '@shared/context'
 import type { MapperContext } from '../session-updates'
 
 type ToolUpdate = Extract<acp.SessionUpdate, { sessionUpdate: 'tool_call' | 'tool_call_update' }>
+type UsageUpdate = Extract<acp.SessionUpdate, { sessionUpdate: 'usage_update' }>
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -25,6 +27,9 @@ function rawOutputText(raw: unknown): string | null {
   }
   if (typeof raw.output === 'string') {
     return raw.output.length > 0 ? raw.output : null
+  }
+  if (typeof raw.message === 'string') {
+    return raw.message.length > 0 ? raw.message : null
   }
   return null
 }
@@ -77,4 +82,69 @@ export function fromCodebuddy<T extends ToolUpdate>(update: T, ctx: MapperContex
   }
 
   return next
+}
+
+function nonNegativeInt(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return Math.round(value)
+}
+
+function shareOf(tokens: number, size: number): number | null {
+  if (size <= 0) return null
+  return Math.round((tokens / size) * 1000) / 10
+}
+
+/**
+ * 将 CodeBuddy 2.188+/2.189+ 在 `usage_update._meta['codebuddy.ai/usageByCategory']`
+ * 中上报的五类上下文用量（系统提示词 / 工具 / MCP / 技能 / 对话）映射为 Kettu 标准
+ * `ContextBreakdown`，直接复用上下文详情面板与多色进度条。
+ */
+export function parseCodebuddyContextBreakdown(
+  update: UsageUpdate,
+  model: string | null,
+  now: number,
+  fallbackSize = 0,
+): ContextBreakdown | null {
+  const meta = isRecord(update._meta) ? update._meta : null
+  const raw = meta ? meta['codebuddy.ai/usageByCategory'] : null
+  if (!isRecord(raw)) return null
+
+  const systemPrompt = nonNegativeInt(raw.systemPrompt) ?? 0
+  const tools = nonNegativeInt(raw.tools) ?? 0
+  const mcp = nonNegativeInt(raw.mcp) ?? 0
+  const skills = nonNegativeInt(raw.skills) ?? 0
+  const conversation = nonNegativeInt(raw.conversation) ?? 0
+  const sum = systemPrompt + tools + mcp + skills + conversation
+
+  const reportedUsed = meta?.['sh.kettu/omittedUsed'] === true ? null : nonNegativeInt(update.used)
+  const reportedSize = meta?.['sh.kettu/omittedSize'] === true ? null : nonNegativeInt(update.size)
+  const used = reportedUsed !== null ? reportedUsed : sum
+  const size = reportedSize !== null && reportedSize > 0 ? reportedSize : fallbackSize
+  if (used <= 0 && sum <= 0) return null
+
+  const categories: ContextBreakdown['categories'] = []
+  const add = (name: string, tokens: number): void => {
+    if (tokens <= 0) return
+    categories.push({ name, tokens, share: shareOf(tokens, size) })
+  }
+  add('Messages', conversation)
+  add('System tools', tools)
+  add('MCP tools', mcp)
+  add('System prompt', systemPrompt)
+  add('Skills', skills)
+
+  if (categories.length === 0) return null
+  if (size > 0) {
+    const free = Math.max(0, size - used)
+    categories.push({ name: 'Free space', tokens: free, share: shareOf(free, size) })
+  }
+
+  return {
+    model,
+    used,
+    size,
+    categories,
+    lists: [],
+    observedAt: now,
+  }
 }

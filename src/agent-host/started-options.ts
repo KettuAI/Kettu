@@ -44,7 +44,13 @@ export interface StartPick {
 // Past this many, an error points at list_agents instead of naming every value.
 const NAMED_VALUES = 30
 
-const SPEED_OPTION_IDS: ReadonlySet<string> = new Set(['service_tier', 'fast-mode'])
+const SPEED_OPTION_IDS: ReadonlySet<string> = new Set([
+  'service_tier',
+  'service-tier',
+  'fast-mode',
+  'fast_mode',
+])
+const NON_SPEED_MODEL_CONFIG_IDS: ReadonlySet<string> = new Set(['context_window'])
 const STANDARD_ALIASES: ReadonlySet<string> = new Set([
   'standard',
   'default',
@@ -69,7 +75,11 @@ function speedOptionOf(options: AgentOptions | null): ConfigOption | undefined {
   return (
     options.config.find((o) => o.category === 'model_config' && SPEED_OPTION_IDS.has(o.id)) ??
     options.config.find(
-      (o) => o.category === 'model_config' && (o.type === 'select' || o.type === 'boolean'),
+      (o) =>
+        o.category === 'model_config' &&
+        !NON_SPEED_MODEL_CONFIG_IDS.has(o.id) &&
+        (o.type === 'select' || o.type === 'boolean') &&
+        /fast|speed|tier/i.test(o.id),
     )
   )
 }

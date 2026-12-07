@@ -129,6 +129,20 @@ import {
   planWrite,
 } from './agy-plan'
 import {
+  GROK_AUTO_MODE,
+  GROK_DEFAULT_MODE,
+  GROK_DEFAULT_YOLO_META,
+  GROK_FULL_ACCESS_MODE,
+  GROK_MODE_OPTION,
+  GROK_PLAN_MODE,
+  GROK_YOLO_NOTIFY_METHOD,
+  grokYoloNotification,
+  hasNativeGrokFullMode,
+  isGrokMode,
+  withGrokMode,
+  type GrokMode,
+} from './grok-access'
+import {
   AUTO_MODE,
   FULL_ACCESS,
   HELD_MODE,
@@ -189,7 +203,7 @@ import {
   type AgyAutoAllow,
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
-import { fromCodebuddy } from './codebuddy-tools'
+import { fromCodebuddy, parseCodebuddyContextBreakdown } from './codebuddy-tools'
 import { forkPointMeta, forksAtMessage } from './fork-point'
 import {
   DELETE_AGAIN_MS,
@@ -501,6 +515,20 @@ interface AgyAccess {
   restarting: Promise<void> | null
 }
 
+/** Grok 会话的托管权限模式状态（按 sessionId 隔离）。 */
+interface GrokAccess {
+  /** 当前生效的托管权限模式。 */
+  mode: GrokMode
+  /** 进入 Plan 模式前所处的权限模式，供模型主动退出 Plan 模式时还原。 */
+  beforePlan: GrokMode
+  /** 正在经 `session/set_mode` 进出 Plan 模式时的目标模式，屏蔽中间态通知抖动。 */
+  switchingTo: GrokMode | null
+  /** 上游是否已原生提供包含完全访问的 mode 选项（为 true 时直接透传上游）。 */
+  nativeMode: boolean
+  /** 展示给界面的最新配置列表。 */
+  config: ConfigOption[]
+}
+
 /** A plan agy wrote in a turn, as the entry that shows it. */
 interface AgyPlan {
   entryId: string
@@ -659,6 +687,8 @@ export class AcpConnection implements AgentConnection {
   private supportsAdditionalDirectories = false
   /** agy 会话的托管模式与完全访问状态（按 sessionId 索引）。 */
   private readonly agyAccess = new Map<string, AgyAccess>()
+  /** Grok 会话的托管权限模式状态（按 sessionId 索引）。 */
+  private readonly grokAccess = new Map<string, GrokAccess>()
   /** Per-session serialization tail for config mutations and agy access restarts. */
   private readonly configQueues = new Map<string, Promise<void>>()
   /** agy 根会话（及其子智能体共享）的「本会话总是允许」授权记忆。 */
@@ -714,6 +744,8 @@ export class AcpConnection implements AgentConnection {
       maxGenPromise: Promise<void> | null
     }
   >()
+  /** CodeBuddy 2.188+ 通过 `usage_update._meta['codebuddy.ai/usageByCategory']` 推送的最新上下文明细缓存。 */
+  private readonly codebuddyContext = new Map<string, ContextBreakdown>()
   /** 仅在 Antigravity 连接上挂载：从本地轨迹库只读获取官方精确上下文分类构成。 */
   readonly readContext?: (
     sessionId: string,
@@ -790,6 +822,39 @@ export class AcpConnection implements AgentConnection {
               const shaped = fromAgy(asked)
               const context = target.context()
               const toolCall = askedCall(shaped, this.naming, context)
+              const { entryId, output } = mapPermissionToolCall(toolCall, context)
+              const denied = await target.checkPermissionPlugin(
+                {
+                  toolCallId: ctx.params.toolCall.toolCallId,
+                  toolEntryId: entryId,
+                  output,
+                  options: mapPermissionOptions(ctx.params.options),
+                },
+                ctx.signal,
+              )
+              if (denied !== null) {
+                const picked = optionAnswer(denied)
+                return picked === 'cancelled'
+                  ? { outcome: { outcome: 'cancelled' } }
+                  : { outcome: { outcome: 'selected', optionId: picked.optionId } }
+              }
+            }
+            return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+          }
+        }
+
+        // Grok 完全访问模式兜底：主路径已通过 `_x.ai/yolo_mode_changed` 在服务端关闭确认弹窗；
+        // 若旧版 Grok CLI 忽略扩展通知或出现切换竞态仍发来权限请求，遵守 PLUG-7 插件预检后自动放行。
+        if (this.grok && allowOnceId !== null) {
+          const access = this.grokAccess.get(ctx.params.sessionId)
+          const grokFullAccess =
+            access !== undefined &&
+            !access.nativeMode &&
+            (access.mode === GROK_FULL_ACCESS_MODE || access.switchingTo === GROK_FULL_ACCESS_MODE)
+          if (grokFullAccess) {
+            if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const context = target.context()
+              const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
               const { entryId, output } = mapPermissionToolCall(toolCall, context)
               const denied = await target.checkPermissionPlugin(
                 {
@@ -1107,10 +1172,51 @@ export class AcpConnection implements AgentConnection {
         return { output: slice.output, truncated: slice.hasEarlier }
       }
     }
+    if (this.codebuddy) {
+      this.readContext = async (sessionId) => this.codebuddyContext.get(sessionId) ?? null
+    }
   }
 
   static connect(transport: AcpTransport | AgentTransport, hooks: AcpHooks): AcpConnection {
     return new AcpConnection(acpTransport(transport), hooks)
+  }
+
+  /**
+   * 兼容部分 ACP 服务端（如 CodeBuddy 2.189+ 积分结算帧）发出的省略 `used`/`size` 的
+   * `usage_update` 通知：在进入 ACP SDK Zod 校验前补 0 并打上省略标记，防止被 SDK 拒为 -32602，
+   * 随后由 `mapSessionUpdate` 识别标记并保留已有上下文计数。
+   */
+  private normalizeIncomingMessage(message: AnyMessage): AnyMessage {
+    if (!('method' in message) || message.method !== methods.client.session.update) return message
+    const params = message.params as {
+      sessionId?: unknown
+      update?: Record<string, unknown>
+    } | null
+    const update = params?.update
+    if (!update || typeof update !== 'object' || update.sessionUpdate !== 'usage_update') {
+      return message
+    }
+    const missingUsed = typeof update.used !== 'number'
+    const missingSize = typeof update.size !== 'number'
+    if (!missingUsed && !missingSize) return message
+    const meta =
+      typeof update._meta === 'object' && update._meta !== null
+        ? { ...(update._meta as Record<string, unknown>) }
+        : {}
+    if (missingUsed) meta['sh.kettu/omittedUsed'] = true
+    if (missingSize) meta['sh.kettu/omittedSize'] = true
+    return {
+      ...message,
+      params: {
+        ...params,
+        update: {
+          ...update,
+          ...(missingUsed ? { used: 0 } : {}),
+          ...(missingSize ? { size: 0 } : {}),
+          _meta: meta,
+        },
+      },
+    } as AnyMessage
   }
 
   /** Records traffic, and drops update variants the SDK's schema would reject noisily. */
@@ -1129,7 +1235,7 @@ export class AcpConnection implements AgentConnection {
             )
             return
           }
-          controller.enqueue(message)
+          controller.enqueue(this.normalizeIncomingMessage(message))
         },
       }),
     )
@@ -1208,6 +1314,10 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
   }
 
+  private get grok(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'grok'
+  }
+
   private map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') {
       if (this.agy && update.sessionUpdate === 'available_commands_update') {
@@ -1230,7 +1340,21 @@ export class AcpConnection implements AgentConnection {
           mappedUpdate = { ...update, size: win.effectiveSize }
         }
       }
-      return mapSessionUpdate(mappedUpdate, ctx)
+      const mapped = mapSessionUpdate(mappedUpdate, ctx)
+      if (this.codebuddy && update.sessionUpdate === 'usage_update') {
+        const model = ctx.thread.session.config.find((option) => option.category === 'model')?.value
+        const breakdown = parseCodebuddyContextBreakdown(
+          update,
+          typeof model === 'string' && model ? model : null,
+          ctx.now,
+          ctx.thread.session.usage?.size ?? 0,
+        )
+        if (breakdown) {
+          this.codebuddyContext.set(sessionId, breakdown)
+          if (!ctx.replaying) mapped.effects.push({ kind: 'contextRefresh' })
+        }
+      }
+      return mapped
     }
     if (this.agy && onAgyOwnFiles(update, ctx)) return { patches: [], effects: [] }
     if (this.agy) {
@@ -1387,7 +1511,9 @@ export class AcpConnection implements AgentConnection {
   /** Maps and applies one session update, streaming agy text through the marker stripper first. */
   private applyUpdate(sessionId: string, update: SessionUpdate, target: SessionTarget): void {
     if (!this.agy) {
-      target.apply(this.withAccess(sessionId, this.map(sessionId, update, target.context())))
+      target.apply(
+        this.withAccess(sessionId, this.map(sessionId, update, target.context()), update),
+      )
       return
     }
     if (this.shouldSuppressAgyRestartUpdate(sessionId, update)) return
@@ -1613,6 +1739,7 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.forget(sessionId)
     this.ompWait?.forget(sessionId)
     this.agyWindows.delete(sessionId)
+    this.codebuddyContext.delete(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyPendingCompact.delete(sessionId)
     this.clearAgyCleanResume(sessionId)
@@ -1659,6 +1786,7 @@ export class AcpConnection implements AgentConnection {
     this.agyNotFoundRetry.clear()
     this.agyCleanResumes.clear()
     this.agySuppressedMessages.clear()
+    this.grokAccess.clear()
     this.connection.close()
     this.transport.close()
   }
@@ -2010,10 +2138,17 @@ export class AcpConnection implements AgentConnection {
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     const started = this.meta(options)
-    const meta =
+    const grokMeta =
+      this.grok && options.fullAccess === true && !options.hidden
+        ? { [GROK_DEFAULT_YOLO_META]: true }
+        : undefined
+    const meta = this.mergeMeta(
+      started,
       this.appendsSystemPrompt && options.systemPromptAppend
-        ? { ...started, ...systemPromptMeta(options.systemPromptAppend) }
-        : started
+        ? systemPromptMeta(options.systemPromptAppend)
+        : undefined,
+      grokMeta,
+    )
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.call(() =>
@@ -2043,15 +2178,16 @@ export class AcpConnection implements AgentConnection {
       this.openedAgy(response.sessionId, cwd, options)
       this.agyMetrics?.onNewSession(response.sessionId)
     }
+    const openedConfig = this.opened(
+      response.sessionId,
+      cwd,
+      options,
+      this.config(response.configOptions, response.modes),
+      full,
+    )
     return {
       sessionId: response.sessionId,
-      config: this.opened(
-        response.sessionId,
-        cwd,
-        options,
-        this.config(response.configOptions, response.modes),
-        full,
-      ),
+      config: await this.openedGrok(response.sessionId, openedConfig, options),
     }
   }
 
@@ -2060,7 +2196,15 @@ export class AcpConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
-    const meta = this.mergeMeta(this.meta(options), await this.agySessionArgsMeta(sessionId))
+    const grokMeta =
+      this.grok && options.fullAccess === true && !options.hidden
+        ? { [GROK_DEFAULT_YOLO_META]: true }
+        : undefined
+    const meta = this.mergeMeta(
+      this.meta(options),
+      await this.agySessionArgsMeta(sessionId),
+      grokMeta,
+    )
     // The replay shows its sub-agents again, below.
     this.subagents?.forget(sessionId)
     if (this.agy && options.afterCleanIdleRelease === true) {
@@ -2089,13 +2233,14 @@ export class AcpConnection implements AgentConnection {
     this.openedAgy(sessionId, cwd, options)
     this.agyMetrics?.onExistingSession(sessionId)
     await this.subagents?.replay(sessionId)
+    const openedConfig = this.opened(
+      sessionId,
+      cwd,
+      options,
+      this.config(response.configOptions, response.modes),
+    )
     return {
-      config: this.opened(
-        sessionId,
-        cwd,
-        options,
-        this.config(response.configOptions, response.modes),
-      ),
+      config: await this.openedGrok(sessionId, openedConfig, options),
     }
   }
 
@@ -2133,7 +2278,15 @@ export class AcpConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
-    const meta = this.mergeMeta(this.meta(options), await this.agySessionArgsMeta(sessionId))
+    const grokMeta =
+      this.grok && options.fullAccess === true && !options.hidden
+        ? { [GROK_DEFAULT_YOLO_META]: true }
+        : undefined
+    const meta = this.mergeMeta(
+      this.meta(options),
+      await this.agySessionArgsMeta(sessionId),
+      grokMeta,
+    )
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.call(() =>
@@ -2185,8 +2338,9 @@ export class AcpConnection implements AgentConnection {
           resumedConfig,
         )
       : resumedConfig
+    const openedConfig = this.opened(sessionId, cwd, options, preserved, full)
     return {
-      config: this.opened(sessionId, cwd, options, preserved, full),
+      config: await this.openedGrok(sessionId, openedConfig, options),
     }
   }
 
@@ -2245,9 +2399,10 @@ export class AcpConnection implements AgentConnection {
       }),
     )
     this.allowWithoutAsking(response.sessionId, options)
+    const forkedConfig = this.config(response.configOptions, response.modes)
     return {
       sessionId: response.sessionId,
-      config: this.config(response.configOptions, response.modes),
+      config: await this.openedGrok(response.sessionId, forkedConfig, options),
     }
   }
 
@@ -2278,9 +2433,11 @@ export class AcpConnection implements AgentConnection {
     this.muted.delete(sessionId)
     this.autoAllowed.delete(sessionId)
     this.agyAccess.delete(sessionId)
+    this.grokAccess.delete(sessionId)
     this.agyPlans.delete(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.agyWindows.delete(sessionId)
+    this.codebuddyContext.delete(sessionId)
     this.configQueues.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
     this.agySessionGrants.delete(sessionId)
@@ -2893,6 +3050,15 @@ export class AcpConnection implements AgentConnection {
     value: string | boolean,
   ): Promise<ConfigOption[]> {
     return this.serializeConfig(sessionId, async () => {
+      const grokAccess = this.grokAccess.get(sessionId)
+      if (grokAccess && !grokAccess.nativeMode) {
+        if (optionId === GROK_MODE_OPTION && typeof value === 'string' && isGrokMode(value)) {
+          return this.switchGrokMode(sessionId, grokAccess, value)
+        }
+        const config = await this.requestConfig(sessionId, optionId, value)
+        grokAccess.config = withGrokMode(config, grokAccess.mode)
+        return grokAccess.config
+      }
       const access = this.agyAccess.get(sessionId)
       if (access) {
         await access.restarting
@@ -3021,8 +3187,12 @@ export class AcpConnection implements AgentConnection {
     return shown
   }
 
-  /** 将 agy 上报的配置更新合并上托管 Auto、完全访问选项与挂起状态，避免被底层 default 覆盖。 */
-  private withAccess(sessionId: string, out: MapperOutput): MapperOutput {
+  /** 将 agy 或 Grok 上报的配置更新合并上托管权限模式，避免被底层默认值或局部更新覆盖。 */
+  private withAccess(sessionId: string, out: MapperOutput, update?: SessionUpdate): MapperOutput {
+    const grokAccess = this.grokAccess.get(sessionId)
+    if (grokAccess && !grokAccess.nativeMode) {
+      return this.withGrokAccess(sessionId, grokAccess, out, update)
+    }
     const access = this.agyAccess.get(sessionId)
     if (!access) return out
     const pending = this.pendingState(sessionId, access)
@@ -3041,6 +3211,120 @@ export class AcpConnection implements AgentConnection {
       access.config = this.formatAgyConfig(patch.changes.config, access, pending)
       patch.changes.config = access.config
       this.syncAgyWindowModel(sessionId, patch.changes.config, true)
+    }
+    return out
+  }
+
+  // Grok 的托管权限模式（经 `_x.ai/yolo_mode_changed` 与 `session/set_mode` 驱动）。
+
+  /** 向 Grok 发送按会话隔离的权限模式扩展通知。 */
+  private async notifyGrokPermissionMode(sessionId: string, mode: GrokMode): Promise<void> {
+    await this.call(() =>
+      this.connection.agent.notify(GROK_YOLO_NOTIFY_METHOD, grokYoloNotification(sessionId, mode)),
+    )
+  }
+
+  /** 记录刚打开的 Grok 会话权限状态，补齐托管 `mode` 选项并同步服务端初始权限。 */
+  private async openedGrok(
+    sessionId: string,
+    config: ConfigOption[],
+    options: SessionOptions,
+  ): Promise<ConfigOption[]> {
+    if (!this.grok) return config
+    if (hasNativeGrokFullMode(config)) {
+      this.grokAccess.set(sessionId, {
+        mode: GROK_DEFAULT_MODE,
+        beforePlan: GROK_DEFAULT_MODE,
+        switchingTo: null,
+        nativeMode: true,
+        config,
+      })
+      return config
+    }
+    const initialMode: GrokMode =
+      options.fullAccess === true && !options.hidden ? GROK_FULL_ACCESS_MODE : GROK_DEFAULT_MODE
+    const shown = withGrokMode(config, initialMode)
+    this.grokAccess.set(sessionId, {
+      mode: initialMode,
+      beforePlan: initialMode,
+      switchingTo: null,
+      nativeMode: false,
+      config: shown,
+    })
+    if (!options.hidden) {
+      await this.notifyGrokPermissionMode(sessionId, initialMode)
+    }
+    return shown
+  }
+
+  /** 切换单个 Grok 会话的权限模式：无需重启，按会话精准联动 `session/set_mode` 与 `_x.ai/yolo_mode_changed`。 */
+  private async switchGrokMode(
+    sessionId: string,
+    access: GrokAccess,
+    target: GrokMode,
+  ): Promise<ConfigOption[]> {
+    const previous = access.mode
+    if (target === GROK_PLAN_MODE) {
+      if (previous !== GROK_PLAN_MODE) access.beforePlan = previous
+      access.switchingTo = GROK_PLAN_MODE
+      try {
+        await this.notifyGrokPermissionMode(sessionId, GROK_PLAN_MODE)
+        if (previous !== GROK_PLAN_MODE) {
+          await this.setMode(sessionId, GROK_PLAN_MODE)
+        }
+        access.mode = GROK_PLAN_MODE
+      } catch (error) {
+        // 进入计划模式失败时回滚先前权限状态，避免服务端残留降权态。
+        if (previous !== GROK_PLAN_MODE) {
+          await this.notifyGrokPermissionMode(sessionId, previous).catch(() => {})
+        }
+        throw error
+      } finally {
+        access.switchingTo = null
+      }
+    } else if (previous === GROK_PLAN_MODE) {
+      access.switchingTo = target
+      try {
+        await this.setMode(sessionId, GROK_DEFAULT_MODE)
+        await this.notifyGrokPermissionMode(sessionId, target)
+        access.mode = target
+        access.beforePlan = target
+      } finally {
+        access.switchingTo = null
+      }
+    } else {
+      await this.notifyGrokPermissionMode(sessionId, target)
+      access.mode = target
+      access.beforePlan = target
+    }
+    const base = this.targets.get(sessionId)?.context().thread.session.config ?? access.config
+    access.config = withGrokMode(base.length > 0 ? base : access.config, access.mode)
+    return access.config
+  }
+
+  /** 合并 Grok 推送的配置与模式更新：保留托管 `mode` 项并协调模型主动进出 Plan 模式。 */
+  private withGrokAccess(
+    sessionId: string,
+    access: GrokAccess,
+    out: MapperOutput,
+    update?: SessionUpdate,
+  ): MapperOutput {
+    if (update?.sessionUpdate === 'current_mode_update' && access.switchingTo === null) {
+      if (update.currentModeId === GROK_PLAN_MODE) {
+        if (access.mode !== GROK_PLAN_MODE) access.beforePlan = access.mode
+        access.mode = GROK_PLAN_MODE
+      } else if (access.mode === GROK_PLAN_MODE) {
+        access.mode = access.beforePlan
+        if (access.mode === GROK_FULL_ACCESS_MODE || access.mode === GROK_AUTO_MODE) {
+          void this.notifyGrokPermissionMode(sessionId, access.mode).catch(() => {})
+        }
+      }
+    }
+    const activeMode = access.switchingTo ?? access.mode
+    for (const patch of out.patches) {
+      if (patch.op !== 'session.update' || !patch.changes.config) continue
+      access.config = withGrokMode(patch.changes.config, activeMode)
+      patch.changes.config = access.config
     }
     return out
   }

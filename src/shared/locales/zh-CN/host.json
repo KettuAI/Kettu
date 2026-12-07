@@ -518,6 +518,8 @@
       "desktopApp": "{{file}} 是桌面应用，不是命令行程序。"
     },
     "unknownUsageReply": "厂商返回了无法识别的用量回复",
+    "grokUsageUnavailable": "当前版本的 Grok 未提供套餐用量接口，暂时无法读取用量",
+    "grokTeamManagedUsage": "当前账号的用量限额由团队统一管理",
     "unknownAccountReply": "{{agent}} 返回了无法识别的账号回复",
     "providersFailed": "无法读取 OpenCode 的厂商。请检查已安装的 OpenCode 版本，然后重试。",
     "noSignInMethod": "{{agent}} 没有登录方式 {{method}}",
@@ -847,6 +849,30 @@
       "waitingPrompt": "请先处理当前的确认或提问卡片，再切换完全访问",
       "backgroundRunning": "请先停止正在运行的后台任务、定时任务或子智能体，再切换完全访问",
       "cancelling": "请等待当前回合停止后再切换完全访问"
+    }
+  },
+  "grok": {
+    "option": {
+      "mode": "模式",
+      "modeDescription": "这个会话的权限模式"
+    },
+    "mode": {
+      "default": {
+        "name": "编辑前询问",
+        "description": "修改文件、运行命令前先询问"
+      },
+      "auto": {
+        "name": "自动",
+        "description": "由 Grok 分类器自动放行安全操作，敏感操作前询问"
+      },
+      "plan": {
+        "name": "仅计划",
+        "description": "只读取和做计划，不做任何修改"
+      },
+      "bypassPermissions": {
+        "name": "完全访问",
+        "description": "从不询问。请在沙箱或工作树里使用"
+      }
     }
   },
   "claude": {

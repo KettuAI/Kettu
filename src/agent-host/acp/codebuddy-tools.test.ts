@@ -13,7 +13,7 @@ import {
 import type { MapperContext, MapperEffect, MapperOutput } from '../session-updates'
 import { newTurnScope } from '../session-updates'
 import { AcpConnection, inProcessTransport } from './connection'
-import { fromCodebuddy } from './codebuddy-tools'
+import { fromCodebuddy, parseCodebuddyContextBreakdown } from './codebuddy-tools'
 import { mapSessionUpdate } from './mapper'
 
 function makeThread(id: string, agentId: AgentId, projectPath: string) {
@@ -362,5 +362,179 @@ describe('CodeBuddy 2.188+ ACP tool call shaping', () => {
     } finally {
       connection.close()
     }
+  })
+
+  it('maps CodeBuddy 2.189 context_window option to model_config, merges partial usage updates, and reads 5-category context breakdown (#4321)', async () => {
+    let currentModel = 'glm-5.3-flash'
+    let currentWindow = '300000'
+    const configOptions = () => [
+      {
+        type: 'select' as const,
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        currentValue: currentModel,
+        options: [
+          { value: 'glm-5.3-flash', name: 'GLM-5.3 Flash' },
+          { value: 'default-model', name: 'Auto' },
+        ],
+      },
+      ...(currentModel === 'glm-5.3-flash'
+        ? [
+            {
+              type: 'select' as const,
+              id: 'context_window',
+              name: 'Context',
+              description: 'Choose context window budget for this session',
+              category: 'context_window',
+              currentValue: currentWindow,
+              options: [
+                { value: '300000', name: '300K', description: '300K context budget' },
+                { value: '1000000', name: '1M', description: '1M context budget' },
+              ],
+            },
+          ]
+        : []),
+    ]
+
+    const app = agent()
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'cb-2189',
+        configOptions: configOptions(),
+      }))
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        if (ctx.params.configId === 'context_window') currentWindow = String(ctx.params.value)
+        if (ctx.params.configId === 'model') currentModel = String(ctx.params.value)
+        return { configOptions: configOptions() }
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const sid = ctx.params.sessionId
+        // 第 1 帧：常规上下文用量 + 五类分布（不含 cost）。
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 48_000,
+            size: Number(currentWindow),
+            _meta: {
+              'codebuddy.ai/usageByCategory': {
+                systemPrompt: 10_000,
+                tools: 8_000,
+                mcp: 4_000,
+                skills: 2_000,
+                conversation: 24_000,
+              },
+            },
+          },
+        })
+        // 第 2 帧：CodeBuddy 2.189 积分结算帧仅携带 cost，省略 used/size，不应清空已有上下文环。
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'usage_update',
+            cost: { amount: 0.25, currency: 'credits' },
+          } as never,
+        })
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await connection.initialize('0.1.53')
+      const opened = await connection.newSession('/repo')
+      const cw = opened.config.find((o) => o.id === 'context_window')
+      expect(cw).toMatchObject({
+        id: 'context_window',
+        category: 'model_config',
+        type: 'select',
+        value: '300000',
+      })
+
+      // 切换上下文窗口档位至 1M。
+      const updated = await connection.setConfigOption(
+        opened.sessionId,
+        'context_window',
+        '1000000',
+      )
+      expect(updated.find((o) => o.id === 'context_window')?.value).toBe('1000000')
+
+      let thread = makeThread(opened.sessionId, 'codebuddy', '/repo')
+      thread = applyPatches(thread, [{ op: 'session.update', changes: { config: updated } }])
+      const scope = newTurnScope()
+      let next = 1
+      const effects: MapperEffect[] = []
+      connection.register(opened.sessionId, {
+        context: () => ({
+          thread,
+          replaying: false,
+          cancelling: false,
+          scope,
+          now: 5_000,
+          nextId: () => `e:${next++}`,
+          sessionIdFor: () => null,
+        }),
+        apply: (out: MapperOutput) => {
+          thread = applyPatches(thread, out.patches)
+          effects.push(...out.effects)
+        },
+        requestPermission: async () => 'cancelled',
+        send: () => {},
+        startMode: () => null,
+      })
+
+      await connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }])
+      // 积分结算帧只带 cost 时保留了已有的 used/size。
+      expect(thread.session.usage).toMatchObject({
+        used: 48_000,
+        size: 1_000_000,
+        cost: { amount: 0.25, currency: 'credits' },
+      })
+      expect(effects).toContainEqual({ kind: 'contextRefresh' })
+
+      // `readContext` 返回五类上下文分布与剩余空间。
+      const breakdown = await connection.readContext?.(opened.sessionId, '/repo', {})
+      expect(breakdown).toEqual({
+        model: 'glm-5.3-flash',
+        used: 48_000,
+        size: 1_000_000,
+        categories: [
+          { name: 'Messages', tokens: 24_000, share: 2.4 },
+          { name: 'System tools', tokens: 8_000, share: 0.8 },
+          { name: 'MCP tools', tokens: 4_000, share: 0.4 },
+          { name: 'System prompt', tokens: 10_000, share: 1 },
+          { name: 'Skills', tokens: 2_000, share: 0.2 },
+          { name: 'Free space', tokens: 952_000, share: 95.2 },
+        ],
+        lists: [],
+        observedAt: 5_000,
+      })
+
+      // 切到不支持多档上下文的模型时，`context_window` 选项干净移除。
+      const single = await connection.setConfigOption(opened.sessionId, 'model', 'default-model')
+      expect(single.find((o) => o.id === 'context_window')).toBeUndefined()
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('ignores malformed usageByCategory metadata cleanly', () => {
+    expect(
+      parseCodebuddyContextBreakdown(
+        { sessionUpdate: 'usage_update', used: 0, size: 300_000, _meta: {} },
+        'glm-5.3-flash',
+        1_000,
+      ),
+    ).toBeNull()
   })
 })
