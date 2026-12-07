@@ -28,6 +28,7 @@ import {
   type RemoteHistoryTurn,
   type RemoteSessionInspect,
   type RemoteToolDelivery,
+  type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
@@ -352,9 +353,11 @@ export class SessionDispatcher {
       const code =
         answer.code === 'not_found'
           ? 'not_found'
-          : answer.code === 'offline'
-            ? 'unavailable'
-            : 'internal'
+          : answer.code === 'conflict'
+            ? 'conflict'
+            : answer.code === 'offline'
+              ? 'unavailable'
+              : 'internal'
       throw new HostError(code, answer.message)
     }
     return answer.data as T
@@ -722,6 +725,18 @@ export class SessionDispatcher {
       hostId,
       sessionId,
       title,
+    })
+  }
+
+  /** 安全清除已配对远端主机目标会话的未读标记。 */
+  async markRemoteSessionRead(
+    hostId: string,
+    sessionId: string,
+  ): Promise<RemoteToolMarkReadResult> {
+    return this.callBridge<RemoteToolMarkReadResult>({
+      kind: 'mark_session_read',
+      hostId,
+      sessionId,
     })
   }
 

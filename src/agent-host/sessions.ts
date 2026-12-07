@@ -11,7 +11,11 @@ import type {
 } from './genui/tools'
 import type { PublishVisibility } from '@shared/market-publish'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
-import type { RemoteSessionInspect, RemoteStarterRef } from '@shared/host-dispatch'
+import type {
+  RemoteSessionInspect,
+  RemoteStarterRef,
+  RemoteToolMarkReadResult,
+} from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
@@ -1097,6 +1101,8 @@ interface Turn {
   reportEntryId?: string
   /** Set when `stop_session` cancels this turn so no redundant stop report wakes the caller. */
   suppressReport?: boolean
+  /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
+  markReadOnEnd?: boolean
   /** The window or device that sent the message, which a failed turn gives it back to. */
   portId: string | null
   ended: boolean
@@ -8305,6 +8311,10 @@ export class SessionManager {
 
   private update(live: Live, changes: Partial<SessionView>): void {
     if (changes.error) live.errorSeen = this.inFront(live.id)
+    // 轮次执行期间若出现报错或进入等待审批，立即取消本轮结束保持已读的预约。
+    if (changes.error || changes.status === 'awaiting_permission') {
+      if (live.turn) live.turn.markReadOnEnd = false
+    }
     let next = changes
     if (
       changes.status === 'awaiting_permission' &&
@@ -16827,6 +16837,9 @@ export class SessionManager {
     const channel = options?.channel
     if (!kettu && !from) {
       this.reportsSent.delete(sessionId)
+      const active = this.live.get(sessionId)
+      // 收到新的用户人工输入时取消本轮结束保持已读的预约，确保后续回复正常提醒用户。
+      if (active?.turn && !active.turn.ended) active.turn.markReadOnEnd = false
     }
     const revived = await this.revive(sessionId)
     const { live, content } = kettu
@@ -16971,6 +16984,7 @@ export class SessionManager {
         live.turn.settledByWait = false
         live.turn.waitingTurnEndId = null
         live.turn.hadOutput = false
+        live.turn.markReadOnEnd = false
       }
       live.userTurn = !item.approval && !item.kettu && !item.from
       if (live.userTurn) this.deps.onUserPrompt?.(live.id)
@@ -17179,6 +17193,8 @@ export class SessionManager {
     const deliveredMeta = live.kettuQueued.get(itemId)
     live.kettuQueued.delete(itemId)
     live.interruptibleWaits.clear()
+    // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约。
+    if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = steered.id
       live.turn.content = resolved.shown
@@ -19477,9 +19493,19 @@ export class SessionManager {
       git.turnEnded(workDir(live.record), live.id)
       live.record.branch = git.currentBranch(workDir(live.record)) ?? live.record.branch
     }
-    if (this.inFront(live.id)) live.record.lastViewedAt = now
-    else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work')
+    const nowWaiting = this.waitingCountOf(live, now) + (this.deps.cards?.waiting(live.id) ?? 0) > 0
+    const suppressTurnEndUnread =
+      turn.markReadOnEnd === true &&
+      stopReason === 'end_turn' &&
+      !nowWaiting &&
+      !live.thread.session.error &&
+      live.thread.session.status !== 'failed'
+    if (this.inFront(live.id) || suppressTurnEndUnread) {
+      live.record.lastViewedAt = Math.max(now, live.thread.session.updatedAt, live.record.updatedAt)
+      live.unread = false
+    } else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work') {
       live.unread = true
+    }
     if (live.record.branchLeafId !== undefined && (stopReason !== 'cancelled' || turn.hadOutput)) {
       delete live.record.branchLeafId
     }
@@ -19508,6 +19534,7 @@ export class SessionManager {
           (!live.thread.session.queuePaused || autoCompact.chosen === true)))
     this.persist(live)
     this.touch(live.id)
+    if (suppressTurnEndUnread) this.deps.events.seen(live.id)
     if (!autoCompactContinues) {
       const cancelledStep = stopReason === 'cancelled' && !chosen && !chosenInterSession
       const routineTurn =
@@ -19549,17 +19576,19 @@ export class SessionManager {
                 ...(soundScenario ? { soundScenario } : {}),
               }
             : undefined
-        this.deps.events.attention(
-          live.id,
-          'turn-ended',
-          stopReason === 'end_turn'
-            ? t('attention.done', { title: this.titleOf(live) })
-            : this.titleOf(live),
-          changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
-          undefined,
-          undefined,
-          attentionMeta,
-        )
+        if (!suppressTurnEndUnread) {
+          this.deps.events.attention(
+            live.id,
+            'turn-ended',
+            stopReason === 'end_turn'
+              ? t('attention.done', { title: this.titleOf(live) })
+              : this.titleOf(live),
+            changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
+            undefined,
+            undefined,
+            attentionMeta,
+          )
+        }
       }
     }
     if (autoCompact) {
@@ -24590,6 +24619,8 @@ export class SessionManager {
     this.commitAttachments(live, resolved)
     if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
     live.interruptibleWaits.clear()
+    // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约。
+    if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = lastEntryId
       live.turn.content = wireContent
@@ -26253,6 +26284,62 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) live.unread = true
     this.saveRecord(sessionId)
+  }
+
+  /**
+   * 受控清除目标会话的未读标记（供 MCP `mark_session_read` 与跨机 `sessions.toolMarkRead` 调用）：
+   * - 仅清除未读态（`attention === 'unread'` -> `'none'`），已读时幂等返回 `cleared: false`；
+   * - 严禁误清除等待人工审批/输入（`permission` / `awaiting_permission`）或未查看错误（`error`）状态；
+   * - 当 `deferIfRunning` 为 true 且目标会话正处于活跃轮次时，预约本轮正常结束后保持已读。
+   */
+  markReadFromTool(
+    sessionId: string,
+    options?: { deferIfRunning?: boolean; allowBotMain?: boolean },
+  ): RemoteToolMarkReadResult {
+    const record = this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    if (record.origin === 'subagent' || live?.prepared) {
+      throw notFound(t('session.notFound'))
+    }
+    if (options?.allowBotMain === false && record.origin === 'bot_main') {
+      throw new HostError('restricted', 'You cannot mark a Bot main conversation as read.')
+    }
+    const now = this.now()
+    const status: SessionStatus = live?.thread.session.status ?? 'closed'
+    const permissionCount =
+      (live ? this.waitingCountOf(live, now) : 0) + (this.deps.cards?.waiting(record.id) ?? 0)
+    if (permissionCount > 0 || status === 'awaiting_permission') {
+      throw new HostError(
+        'conflict',
+        `"${this.toolName(sessionId)}" is waiting for user input or permission and cannot be marked as read.`,
+      )
+    }
+    const hasAttentionError =
+      status === 'failed' ||
+      (Boolean(live?.thread.session.error) && status !== 'running' && !live?.errorSeen)
+    if (hasAttentionError) {
+      throw new HostError(
+        'restricted',
+        `"${this.toolName(sessionId)}" has an error requiring user attention and cannot be marked as read.`,
+      )
+    }
+    const tracksUnread = record.origin !== 'bot_work'
+    // 与 summary() 保持一致：活会话以 live.unread 为权威状态，冷记录回退到 persistedUnread(record)。
+    const isUnread = tracksUnread && (live ? live.unread : this.persistedUnread(record))
+    let cleared = false
+    if (isUnread) {
+      if (live) live.unread = false
+      record.lastViewedAt = Math.max(now, record.updatedAt, live?.thread.session.updatedAt ?? 0)
+      if (this.records.has(sessionId)) this.saveIndex(sessionId, { delayMs: 8_000 })
+      this.touch(sessionId)
+      this.deps.events.seen(sessionId)
+      cleared = true
+    }
+    if (options?.deferIfRunning && live?.turn && !live.turn.ended) {
+      live.turn.markReadOnEnd = true
+      return { cleared, attention: 'none', when: 'after_turn' }
+    }
+    return { cleared, attention: 'none', when: 'now' }
   }
 
   private topLevel(sessionId: string): SessionRecord {

@@ -2079,6 +2079,7 @@ export class AgentHost {
         archiveAfterTurn: (sessionId, agentName) =>
           this.sessions.archiveWhenIdle(sessionId, agentName),
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
+        markRead: (sessionId, options) => this.sessions.markReadFromTool(sessionId, options),
         start: async (callerId, params) => {
           // 传入目标路径或新建 worktree 前先等待 PATH 就绪，确保 Git worktree 归属探测可靠找到 git。
           if (params.worktree || typeof params.projectPath === 'string') await this.env.ready()
@@ -7543,6 +7544,8 @@ export class AgentHost {
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
         sessions.archive(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
+      'sessions.toolMarkRead': ({ sessionId }) =>
+        sessions.markReadFromTool(sessionId, { allowBotMain: false }),
       'sessions.toolRespondPermission': async (
         { sessionId, requestId, optionId, note, answers, values },
         { device },

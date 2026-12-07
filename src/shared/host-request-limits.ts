@@ -226,6 +226,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.toolSend': AGENT_MS,
   'sessions.toolArchive': AGENT_MS,
   'sessions.toolRename': AGENT_MS,
+  'sessions.toolMarkRead': HOST_MS,
   'sessions.toolRespondPermission': AGENT_MS,
   'sessions.botSend': AGENT_MS,
   'sessions.toolStop': AGENT_MS,

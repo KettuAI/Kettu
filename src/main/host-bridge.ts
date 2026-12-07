@@ -12,6 +12,7 @@ import type {
   RemoteHistoryTurn,
   RemoteSessionInspect,
   RemoteToolDelivery,
+  RemoteToolMarkReadResult,
   RemoteToolStopResult,
 } from '@shared/host-dispatch'
 import { isPortError } from '@shared/port-rpc'
@@ -424,10 +425,78 @@ export async function handleHostBridgeCall(params: {
         }
         return { ok: true, data: null }
       }
+      case 'mark_session_read': {
+        try {
+          const outcome = (await callHost(call.hostId, 'sessions.toolMarkRead', {
+            sessionId: call.sessionId,
+          })) as RemoteToolMarkReadResult
+          return { ok: true, data: outcome }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          // 旧版目标机缺失 sessions.toolMarkRead 时，先查询摘要确认状态安全后再调用 sessions.markUnread。
+          const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
+          const summary = (Array.isArray(list) ? list : []).find(
+            (item) => item.id === call.sessionId && item.origin !== 'subagent',
+          )
+          if (!summary) {
+            return { ok: false, code: 'not_found', message: `Session ${call.sessionId} not found.` }
+          }
+          if (summary.origin === 'bot_main') {
+            return {
+              ok: false,
+              code: 'failed',
+              message: 'You cannot mark a Bot main conversation as read.',
+            }
+          }
+          if (
+            summary.permissionCount > 0 ||
+            summary.status === 'awaiting_permission' ||
+            summary.attention === 'permission'
+          ) {
+            return {
+              ok: false,
+              code: 'conflict',
+              message: `"${summary.title ?? call.sessionId}" is waiting for user input or permission and cannot be marked as read.`,
+            }
+          }
+          if (summary.attention === 'error' || summary.status === 'failed') {
+            return {
+              ok: false,
+              code: 'failed',
+              message: `"${summary.title ?? call.sessionId}" has an error requiring user attention and cannot be marked as read.`,
+            }
+          }
+          if (summary.attention !== 'unread') {
+            return {
+              ok: true,
+              data: {
+                cleared: false,
+                attention: 'none',
+                when: 'now',
+              } satisfies RemoteToolMarkReadResult,
+            }
+          }
+          await callHost(call.hostId, 'sessions.markUnread', {
+            sessionId: call.sessionId,
+            unread: false,
+          })
+          return {
+            ok: true,
+            data: {
+              cleared: true,
+              attention: 'none',
+              when: 'now',
+            } satisfies RemoteToolMarkReadResult,
+          }
+        }
+      }
     }
   } catch (error) {
     if (isPortError(error) && error.code === 'not_found') {
       return { ok: false, code: 'not_found', message: error.message }
+    }
+    if (isPortError(error) && (error.code === 'conflict' || error.code === 'busy')) {
+      return { ok: false, code: 'conflict', message: error.message }
     }
     const message = error instanceof Error ? error.message : String(error)
     return { ok: false, code: isOfflineError(error) ? 'offline' : 'failed', message }
