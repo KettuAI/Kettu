@@ -152,6 +152,7 @@ import {
   type GrokMode,
 } from './grok-access'
 import {
+  AGY_PROCESS_LOST_KEY,
   AUTO_MODE,
   FULL_ACCESS,
   HELD_MODE,
@@ -2508,17 +2509,36 @@ export class AcpConnection implements AgentConnection {
         )
       }
     }
-    const meta = this.mergeMeta(this.meta(options), agyStoreMeta)
+    const grokMeta =
+      this.grok && options.fullAccess === true && !options.hidden
+        ? { [GROK_DEFAULT_YOLO_META]: true }
+        : undefined
+    const meta = this.mergeMeta(this.meta(options), agyStoreMeta, grokMeta)
     const forkMeta = point ? { ...meta, ...forkPointMeta(point) } : meta
-    const response = await this.call(() =>
-      this.connection.agent.request(methods.agent.session.fork, {
-        sessionId,
-        cwd,
-        ...this.extraDirectories(options),
-        mcpServers: mcpServers(options.mcpServers),
-        ...(forkMeta ? { _meta: forkMeta } : {}),
-      }),
-    )
+    const open = (flagged: boolean) => {
+      const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
+      return this.call(() =>
+        this.connection.agent.request(methods.agent.session.fork, {
+          sessionId,
+          cwd,
+          ...this.extraDirectories(options),
+          mcpServers: mcpServers(options.mcpServers),
+          ...(sent ? { _meta: sent } : {}),
+        }),
+      )
+    }
+    let full = this.fullAccess && options.fullAccess === true && !options.hidden
+    let response: Awaited<ReturnType<typeof open>>
+    try {
+      response = await open(full)
+    } catch (error) {
+      if (!full) throw error
+      // 带完全访问参数分支失败时回退为普通分支，由后续模式恢复流程接手处理。
+      this.hooks.log('warn', `agy did not fork with full access: ${(error as Error).message}`)
+      full = false
+      response = await open(false)
+    }
+    this.readPlan(response._meta)
     this.recordSessionProcess(response.sessionId, response._meta)
     this.allowWithoutAsking(response.sessionId, options)
     if (this.agy) {
@@ -2531,10 +2551,20 @@ export class AcpConnection implements AgentConnection {
         this.agyMetrics?.onExistingSession(response.sessionId)
       }
     }
-    const baseConfig = this.config(response.configOptions, response.modes)
+    let baseConfig = this.config(response.configOptions, response.modes)
+    if (this.agy && !options.hidden && currentMode(baseConfig) === null) {
+      // 若上游 `session/fork` 省略了 mode 选项，沿用源会话的 mode 结构（默认回落到 default），
+      // 确保分支会话仍能组装完整的托管审批模式菜单。
+      const sourceMode = this.agyAccess
+        .get(sessionId)
+        ?.config.find((option) => option.id === MODE_OPTION && option.type === 'select')
+      if (sourceMode) {
+        baseConfig = [...baseConfig, { ...sourceMode, value: HELD_MODE, pending: undefined }]
+      }
+    }
     const forkedConfig =
       this.agy && !options.hidden
-        ? this.opened(response.sessionId, cwd, options, baseConfig, false)
+        ? this.opened(response.sessionId, cwd, options, baseConfig, full)
         : baseConfig
     return {
       sessionId: response.sessionId,
@@ -3762,6 +3792,7 @@ export class AcpConnection implements AgentConnection {
           access.switching = null
           throw this.toError(error)
         }
+        let recovered = false
         try {
           access.config = await this.resumeAgy(
             sessionId,
@@ -3770,6 +3801,7 @@ export class AcpConnection implements AgentConnection {
             was === null || was === FULL_ACCESS ? HELD_MODE : was,
             before.config,
           )
+          recovered = true
         } catch {
           access.full = before.full
           access.managedAuto = before.managedAuto
@@ -3782,7 +3814,19 @@ export class AcpConnection implements AgentConnection {
           patches: [{ op: 'session.update', changes: { config: access.config } }],
           effects: [],
         })
-        throw this.toError(error)
+        const failed = this.toError(error)
+        if (!recovered) {
+          // 主切换与回滚重启均失败时，路由器中该会话子进程已终止，附带失联标记让上层释放连接以便下次自动重连。
+          const baseData =
+            typeof failed.data === 'object' && failed.data !== null && !Array.isArray(failed.data)
+              ? (failed.data as Record<string, unknown>)
+              : {}
+          throw new AgentRequestError(failed.kind, failed.message, failed.code, {
+            ...baseData,
+            [AGY_PROCESS_LOST_KEY]: true,
+          })
+        }
+        throw failed
       })
     const restarting = run.then(
       () => {},
@@ -3816,6 +3860,7 @@ export class AcpConnection implements AgentConnection {
       response = await this.connection.agent.request(methods.agent.session.resume, {
         sessionId,
         cwd: access.cwd,
+        ...this.extraDirectories(access.options),
         mcpServers: mcpServers(access.options.mcpServers),
         ...(meta ? { _meta: meta } : {}),
       })
@@ -3839,6 +3884,7 @@ export class AcpConnection implements AgentConnection {
     access.managedAuto = managedAuto
     this.subagents?.restarted(sessionId)
     this.readPlan(response._meta)
+    this.recordSessionProcess(sessionId, response._meta)
     this.allowWithoutAsking(sessionId, access.options)
     let config = this.config(response.configOptions, response.modes)
     const omitted = restoreOrder(values)

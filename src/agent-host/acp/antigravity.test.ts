@@ -34,6 +34,7 @@ import { isOutOfCredit } from '../out-of-credit'
 import { setLocale } from '../i18n'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import { AcpConnection, inProcessTransport, type AcpOptions } from './connection'
+import { isAgyProcessLostError } from './agy-access'
 import { AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT } from './agy-not-found-retry'
 import { AgyContextEstimator } from './agy-context'
 import type { AgyStore } from './agy-subagents'
@@ -1011,6 +1012,9 @@ function flaggedAgy(
   let during: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
   let resuming: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
   let resumeConfig: (() => ReturnType<typeof options> | undefined) | null = null
+  let forkConfig: (() => ReturnType<typeof options> | undefined) | null = null
+  let failAllResumes = false
+  let forkCount = 0
   let settingConfig:
     | ((
         configId: string,
@@ -1053,7 +1057,10 @@ function flaggedAgy(
   const app = agent({ name: 'agy-test' })
     .onRequest(methods.agent.initialize, () => ({
       protocolVersion: 1,
-      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+      },
       agentInfo: { name: 'Antigravity ACP Server', version },
       authMethods: [],
       ...(flag ? { _meta: { 'sh.kettu/session-flag': flag } } : {}),
@@ -1066,10 +1073,22 @@ function flaggedAgy(
       }
       return { sessionId: 's-1', configOptions: options() }
     })
+    .onRequest(methods.agent.session.fork, (ctx) => {
+      sent.push({ method: 'fork', params: ctx.params as never })
+      const meta = ctx.params._meta as Record<string, unknown> | undefined
+      if (refusesFlag && meta?.['sh.kettu/session-flag']) {
+        throw new RequestError(-32603, 'agy exited')
+      }
+      const override = forkConfig ? forkConfig() : options()
+      return {
+        sessionId: `f-${++forkCount}`,
+        ...(override === undefined ? {} : { configOptions: override }),
+      }
+    })
     .onRequest(methods.agent.session.resume, async (ctx) => {
       sent.push({ method: 'resume', params: ctx.params as never })
       const meta = ctx.params._meta as Record<string, unknown> | undefined
-      if (refusesFlag && meta?.['sh.kettu/session-flag']) {
+      if (failAllResumes || (refusesFlag && meta?.['sh.kettu/session-flag'])) {
         throw new RequestError(-32603, 'agy exited')
       }
       Object.assign(values, baseValues)
@@ -1112,6 +1131,12 @@ function flaggedAgy(
   const onResumeConfig = (run: (() => ReturnType<typeof options> | undefined) | null) => {
     resumeConfig = run
   }
+  const onForkConfig = (run: (() => ReturnType<typeof options> | undefined) | null) => {
+    forkConfig = run
+  }
+  const setFailAllResumes = (value: boolean) => {
+    failAllResumes = value
+  }
   const onSetConfig = (
     run:
       | ((
@@ -1132,6 +1157,8 @@ function flaggedAgy(
     send,
     onResume,
     onResumeConfig,
+    onForkConfig,
+    setFailAllResumes,
     onSetConfig,
     setStopReason,
     methods: () => sent.map((item) => item.method),
@@ -1347,6 +1374,80 @@ describe("agy's full access", () => {
     expect(agy.methods()).toEqual(['resume'])
     expect((sent[0]!.params._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBe(true)
     expect(valueOf(config, 'mode')).toBe(FULL)
+    connection.close()
+  })
+
+  it('forks directly with full access when requested, falls back if refused, and preserves omitted mode (#4288)', async () => {
+    const agy = flaggedAgy('1.5.25', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const main = await connection.newSession('/repo')
+    sent.length = 0
+
+    // 1. 以 fullAccess 分支时直接透传 sh.kettu/session-flag，无需额外 resume 重启。
+    const fullFork = await connection.forkSession(main.sessionId, '/repo', { fullAccess: true })
+    expect(agy.methods()).toEqual(['fork'])
+    expect((sent[0]!.params._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBe(true)
+    expect(valueOf(fullFork.config, 'mode')).toBe(FULL)
+    sent.length = 0
+
+    // 随后立即切模型无需重启，切出完全访问才触发 resume。
+    const changedModel = await connection.setConfigOption(fullFork.sessionId, 'model', 'claude')
+    expect(valueOf(changedModel, 'model')).toBe('claude')
+    expect(valueOf(changedModel, 'mode')).toBe(FULL)
+    expect(agy.methods()).toEqual(['set model=claude'])
+    sent.length = 0
+
+    const toAuto = await connection.setConfigOption(fullFork.sessionId, 'mode', 'auto')
+    expect(valueOf(toAuto, 'mode')).toBe('auto')
+    expect(agy.methods()).toEqual(['resume', 'set model=claude'])
+    sent.length = 0
+
+    // 2. 若上游 session/fork 省略 mode 选项，沿用源会话的 mode 结构并正常支持后续审批模式切换。
+    agy.onForkConfig(() => [])
+    const partialFork = await connection.forkSession(main.sessionId, '/repo')
+    expect(valueOf(partialFork.config, 'mode')).toBe('default')
+    const switched = await connection.setConfigOption(partialFork.sessionId, 'mode', 'plan')
+    expect(valueOf(switched, 'mode')).toBe('plan')
+    connection.close()
+
+    // 3. 若带完全访问参数的 session/fork 被拒绝，自动降级为普通 session/fork。
+    const refused = flaggedAgy('1.5.25', '--dangerously-skip-permissions', true)
+    await refused.connection.initialize('1.0.0')
+    const src = await refused.connection.newSession('/repo')
+    refused.sent.length = 0
+    const degraded = await refused.connection.forkSession(src.sessionId, '/repo', {
+      fullAccess: true,
+    })
+    expect(refused.methods()).toEqual(['fork', 'fork'])
+    expect(refused.sent[1]!.params._meta).toBeUndefined()
+    expect(valueOf(degraded.config, 'mode')).toBe('default')
+    refused.connection.close()
+  })
+
+  it('marks agyProcessLost when both full-access restart and rollback resume fail (#4288)', async () => {
+    const agy = flaggedAgy('1.5.25', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    const auto = await connection.setConfigOption(sessionId, 'mode', 'auto')
+    target.apply({ patches: [{ op: 'session.update', changes: { config: auto } }], effects: [] })
+    connection.register(sessionId, target)
+
+    agy.setFailAllResumes(true)
+    let caught: unknown = null
+    try {
+      await connection.setConfigOption(sessionId, 'mode', FULL)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AgentRequestError)
+    expect((caught as Error).message).toMatch(/agy exited/)
+    expect(isAgyProcessLostError(caught)).toBe(true)
+    const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
+    expect(mode.value).toBe('auto')
+    expect(mode.pending).toBeUndefined()
     connection.close()
   })
 

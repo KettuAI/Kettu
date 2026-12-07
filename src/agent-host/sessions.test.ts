@@ -14430,3 +14430,366 @@ describe('bot_target_access 卡片在关闭、超时与重启加载后的终态�
     }
   })
 })
+
+describe('Antigravity duplicated/forked session approval & config mutations (#4288)', () => {
+  const AGY_FULL = 'dangerously-skip-permissions'
+
+  async function setupAgyForkFixture(
+    opts: {
+      /** 是否模拟上游 `session/fork` 省略 model 与 thought_level（仅返回 mode）。 */
+      omitNonModeOnFork?: boolean
+      /** 是否模拟未发过消息的空会话尚未落盘（独立进程 fork/resume 返回 -32002）。 */
+      unpersistedUntilPrompt?: boolean
+    } = {},
+  ) {
+    const repo = path.join(dir, `repo-agy-fork-${Math.random().toString(36).slice(2, 8)}`)
+    await mkdir(repo, { recursive: true })
+    const db = ThreadDb.open(
+      path.join(dir, `threads-agy-fork-${Math.random().toString(36).slice(2, 8)}.db`),
+      log,
+    )
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      write: async (id, change) => {
+        db.write(id, change)
+      },
+      remove: async (ids) => {
+        db.remove(ids)
+      },
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
+
+    type State = { model: string; thought_level: string; mode: string; fullFlag: boolean }
+    let nextId = 0
+    const liveSessions = new Map<string, State>()
+    const persisted = new Set<string>()
+    const sent: { method: string; params: Record<string, unknown> }[] = []
+    let failResumesFor: string | null = null
+
+    const modeOptionFor = (mode: string) => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: mode,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    })
+    const fullOptionsFor = (state: State) => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: state.model,
+        options: [
+          { value: 'gemini-default', name: 'Gemini Default' },
+          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        currentValue: state.thought_level,
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      modeOptionFor(state.mode),
+    ]
+
+    const app = agent({ name: 'agy-fork-4288' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.25' },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(methods.agent.session.new, (ctx) => {
+        const params = ctx.params as Record<string, unknown>
+        sent.push({ method: 'new', params })
+        const meta = params._meta as Record<string, unknown> | undefined
+        const sessionId = `agy-new-${++nextId}`
+        const state: State = {
+          model: 'gemini-default',
+          thought_level: 'high',
+          mode: 'default',
+          fullFlag: meta?.['sh.kettu/session-flag'] === true,
+        }
+        liveSessions.set(sessionId, state)
+        return { sessionId, configOptions: fullOptionsFor(state) }
+      })
+      .onRequest(methods.agent.session.fork, (ctx) => {
+        const params = ctx.params as { sessionId: string; _meta?: Record<string, unknown> }
+        sent.push({ method: 'fork', params: params as unknown as Record<string, unknown> })
+        if (opts.unpersistedUntilPrompt && !persisted.has(params.sessionId)) {
+          throw new RequestError(-32002, `Session not found: ${params.sessionId}`)
+        }
+        const sessionId = `agy-fork-${++nextId}`
+        const state: State = {
+          model: 'gemini-default',
+          thought_level: 'high',
+          mode: 'default',
+          fullFlag: params._meta?.['sh.kettu/session-flag'] === true,
+        }
+        liveSessions.set(sessionId, state)
+        if (persisted.has(params.sessionId)) persisted.add(sessionId)
+        return {
+          sessionId,
+          configOptions: opts.omitNonModeOnFork
+            ? [modeOptionFor(state.mode)]
+            : fullOptionsFor(state),
+        }
+      })
+      .onRequest(methods.agent.session.resume, (ctx) => {
+        const params = ctx.params as { sessionId: string; _meta?: Record<string, unknown> }
+        sent.push({ method: 'resume', params: params as unknown as Record<string, unknown> })
+        // 模拟 session-router：替换会话子进程前会先销毁原有子进程路由。
+        liveSessions.delete(params.sessionId)
+        if (failResumesFor === params.sessionId) {
+          throw new RequestError(-32603, 'resume process crashed')
+        }
+        if (opts.unpersistedUntilPrompt && !persisted.has(params.sessionId)) {
+          throw new RequestError(-32002, `Session not found: ${params.sessionId}`)
+        }
+        const state: State = {
+          model: 'gemini-default',
+          thought_level: 'high',
+          mode: 'default',
+          fullFlag: params._meta?.['sh.kettu/session-flag'] === true,
+        }
+        liveSessions.set(params.sessionId, state)
+        return { configOptions: fullOptionsFor(state) }
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params as {
+          sessionId: string
+          configId: 'model' | 'thought_level' | 'mode'
+          value: string
+        }
+        sent.push({
+          method: `set ${configId}=${value}`,
+          params: ctx.params as Record<string, unknown>,
+        })
+        const state = liveSessions.get(sessionId)
+        if (!state) {
+          throw new RequestError(-32602, `Unknown session ${sessionId}`)
+        }
+        state[configId] = value
+        return { configOptions: fullOptionsFor(state) }
+      })
+      .onRequest(methods.agent.session.close, (ctx) => {
+        const { sessionId } = ctx.params as { sessionId: string }
+        sent.push({ method: 'close', params: ctx.params as Record<string, unknown> })
+        liveSessions.delete(sessionId)
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        const { sessionId } = ctx.params as { sessionId: string }
+        sent.push({ method: 'prompt', params: ctx.params as Record<string, unknown> })
+        if (!liveSessions.has(sessionId)) {
+          throw new RequestError(-32602, `Unknown session ${sessionId}`)
+        }
+        persisted.add(sessionId)
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity', init, connection }
+    const agents = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => connection.offersFullAccess?.() === true,
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, threads })
+    await sessions.load()
+
+    return {
+      repo,
+      sessions,
+      connection,
+      sent,
+      liveSessions,
+      setFailResumesFor: (id: string | null) => {
+        failResumesFor = id
+      },
+      cleanup: async () => {
+        connection.close()
+        await sessions.flush()
+        db.close()
+      },
+    }
+  }
+
+  it('duplicates an active Antigravity session in normal and Full Access modes and updates approval/model/thinking without Unknown session', async () => {
+    const fx = await setupAgyForkFixture({ omitNonModeOnFork: true })
+    try {
+      const source = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        options: { model: 'gemini-4-hydrogen', thought_level: 'medium' },
+        prompt: [{ type: 'text', text: 'first turn' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      fx.sent.length = 0
+
+      // 1. 普通模式下复制：上游省略 model/thought_level 时自动恢复，且复制后可立即切换审批与模型配置。
+      const forked = await fx.sessions.fork(source.id)
+      const forkedSnap = await fx.sessions.snapshot(forked.id)
+      expect(forkedSnap.session.status).toBe('ready')
+      expect(forkedSnap.session.config.find((o) => o.id === 'model')?.value).toBe(
+        'gemini-4-hydrogen',
+      )
+      expect(forkedSnap.session.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+
+      fx.sent.length = 0
+      await fx.sessions.setConfigOption(forked.id, 'mode', 'accept-edits')
+      await fx.sessions.setConfigOption(forked.id, 'mode', 'auto')
+      await fx.sessions.setConfigOption(forked.id, 'mode', AGY_FULL)
+      await fx.sessions.setConfigOption(forked.id, 'model', 'gemini-default')
+      await fx.sessions.setConfigOption(forked.id, 'thought_level', 'low')
+
+      const afterMutations = await fx.sessions.snapshot(forked.id)
+      expect(afterMutations.session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
+      expect(afterMutations.session.config.find((o) => o.id === 'model')?.value).toBe(
+        'gemini-default',
+      )
+      expect(afterMutations.session.config.find((o) => o.id === 'thought_level')?.value).toBe('low')
+
+      // 2. 在 Full Access 模式下复制：直接带 sh.kettu/session-flag 启动，不额外触发 session/resume 重启。
+      fx.sent.length = 0
+      const fullFork = await fx.sessions.fork(forked.id)
+      expect(fx.sent.map((item) => item.method)).not.toContain('resume')
+      const forkCall = fx.sent.find((item) => item.method === 'fork')
+      expect((forkCall?.params._meta as Record<string, unknown>)?.['sh.kettu/session-flag']).toBe(
+        true,
+      )
+      expect(
+        (await fx.sessions.snapshot(fullFork.id)).session.config.find((o) => o.id === 'mode')
+          ?.value,
+      ).toBe(AGY_FULL)
+
+      // 随后切回普通审批模式并切换模型、思考力度。
+      await fx.sessions.setConfigOption(fullFork.id, 'mode', 'plan')
+      await fx.sessions.setConfigOption(fullFork.id, 'thought_level', 'high')
+      const afterLeaveFull = await fx.sessions.snapshot(fullFork.id)
+      expect(afterLeaveFull.session.config.find((o) => o.id === 'mode')?.value).toBe('plan')
+      expect(afterLeaveFull.session.config.find((o) => o.id === 'thought_level')?.value).toBe(
+        'high',
+      )
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('duplicates an unprompted empty Antigravity session and switches approval modes (including Full Access) via session/new instead of Unknown session', async () => {
+    const fx = await setupAgyForkFixture({ unpersistedUntilPrompt: true })
+    try {
+      const empty = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        options: { model: 'gemini-4-hydrogen', thought_level: 'medium' },
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(empty.id)).session.status).toBe('ready')
+      })
+      fx.sent.length = 0
+
+      // 源空会话未落盘导致独立进程 session/fork 返回 -32002，自动回退 session/new 完成复制。
+      const duplicated = await fx.sessions.fork(empty.id)
+      expect(fx.sent.map((item) => item.method)).toContain('fork')
+      expect(fx.sent.map((item) => item.method)).toContain('new')
+      expect(fx.sent.map((item) => item.method)).not.toContain('resume')
+      const dupSnap = await fx.sessions.snapshot(duplicated.id)
+      expect(dupSnap.session.status).toBe('ready')
+      expect(dupSnap.session.config.find((o) => o.id === 'model')?.value).toBe('gemini-4-hydrogen')
+      expect(dupSnap.session.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+
+      // 复制后的空会话依次修改普通审批、Full Access、退出 Full Access 及模型，全程不得走 session/resume。
+      const initialAcpId = dupSnap.session.acpSessionId
+      fx.sent.length = 0
+      await fx.sessions.setConfigOption(duplicated.id, 'mode', 'accept-edits')
+      await fx.sessions.setConfigOption(duplicated.id, 'mode', 'auto')
+      await fx.sessions.setConfigOption(duplicated.id, 'mode', AGY_FULL)
+
+      expect(fx.sent.map((item) => item.method)).not.toContain('resume')
+      const fullSnap = await fx.sessions.snapshot(duplicated.id)
+      expect(fullSnap.session.acpSessionId).not.toBe(initialAcpId)
+      expect(fullSnap.session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
+      expect(fullSnap.session.config.find((o) => o.id === 'model')?.value).toBe('gemini-4-hydrogen')
+      expect(fullSnap.session.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+
+      fx.sent.length = 0
+      await fx.sessions.setConfigOption(duplicated.id, 'mode', 'plan')
+      await fx.sessions.setConfigOption(duplicated.id, 'model', 'gemini-default')
+      expect(fx.sent.map((item) => item.method)).not.toContain('resume')
+      const planSnap = await fx.sessions.snapshot(duplicated.id)
+      expect(planSnap.session.config.find((o) => o.id === 'mode')?.value).toBe('plan')
+      expect(planSnap.session.config.find((o) => o.id === 'model')?.value).toBe('gemini-default')
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('detaches to closed when both Full Access restart and rollback fail so the next approval change reattaches instead of failing with Unknown session', async () => {
+    const fx = await setupAgyForkFixture({ unpersistedUntilPrompt: true })
+    try {
+      const source = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        prompt: [{ type: 'text', text: 'hello' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      const forked = await fx.sessions.fork(source.id)
+      const forkedAcpId = (await fx.sessions.snapshot(forked.id)).session.acpSessionId
+      expect(forkedAcpId).toBeTruthy()
+
+      // 模拟切入 Full Access 时主重启与回滚双双失败（路由器中子进程已被销毁）。
+      fx.setFailResumesFor(forkedAcpId!)
+      await expect(fx.sessions.setConfigOption(forked.id, 'mode', AGY_FULL)).rejects.toThrow(
+        /resume process crashed/,
+      )
+      expect(fx.liveSessions.has(forkedAcpId!)).toBe(false)
+      expect((await fx.sessions.snapshot(forked.id)).session.status).toBe('closed')
+
+      // 解除故障后，下一次审批模式修改会自动通过 attachClosed 重新附着并生效，不再陷入 Unknown session。
+      fx.setFailResumesFor(null)
+      await fx.sessions.setConfigOption(forked.id, 'mode', 'accept-edits')
+      const recovered = await fx.sessions.snapshot(forked.id)
+      expect(recovered.session.status).toBe('ready')
+      expect(recovered.session.config.find((o) => o.id === 'mode')?.value).toBe('accept-edits')
+      expect(fx.liveSessions.has(forkedAcpId!)).toBe(true)
+    } finally {
+      await fx.cleanup()
+    }
+  })
+})

@@ -332,7 +332,7 @@ import {
 } from './attachments'
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
-import { mergePreservedConfig, restoreOrder } from './acp/agy-access'
+import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
   allowsBypassPermissions as allowsClaudeBypass,
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
@@ -7143,7 +7143,7 @@ export class SessionManager {
       setup = await runtime.connection.forkSession(
         source.record.acpSessionId,
         own?.path ?? workDir(source.record),
-        await this.attachOptions(copyId, source.record, runtime),
+        await this.forkAttachOptions(copyId, source, runtime),
       )
     } catch (error) {
       this.deps.mcp?.detached(copyId)
@@ -7212,15 +7212,9 @@ export class SessionManager {
     this.touch(live.id)
     if (own) this.prepareWorktree(record.projectPath, own)
     const carried = source.thread.session.config
-    const carriedValues = agentValues(carried)
     const { connection } = runtime
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
-    const config = await this.applyStartOptions(live, connection, carriedValues, {
-      restore: true,
-      from: mergeConfig(source.thread.session.config, setup.config),
-      stop: () => gone() || connection.isClosed,
-      resend: resentOnResume(record.agentId, carriedValues),
-    })
+    const config = await this.restoreForkedConfig(live, connection, carried, setup.config, gone)
     if (gone()) {
       await this.closeUnseen(live, runtime)
       if (!live.removing && this.has(live.id)) return this.summary(live.id)
@@ -12504,10 +12498,10 @@ export class SessionManager {
         if (targetId === SYNTHETIC_MODE_ID) {
           await connection.setMode(live.record.acpSessionId, value as string)
           next = config.map((o): ConfigOption => (o.id === targetId ? { ...o, value } : o))
-        } else if (this.shouldRecreatePreparedAgyMode(live, connection, option, value)) {
+        } else if (this.shouldRecreateEmptyAgyMode(live, connection, option, value)) {
           next = mergeConfig(
             config,
-            await this.recreatePreparedAgyMode(live, connection, option, value),
+            await this.recreateEmptyAgyMode(live, connection, option, value),
           )
         } else {
           next = mergeConfig(
@@ -17605,14 +17599,30 @@ export class SessionManager {
     )
     const forkId = randomUUID()
     const own = await this.forkWorktree(source.record, worktree)
+    const forkCwd = own?.path ?? workDir(source.record)
+    const forkAttach = await this.forkAttachOptions(forkId, source, runtime)
+    const emptyForkSource =
+      entries.length === 0 && !source.record.imported && (source.setAside ?? []).length === 0
     let setup
+    let renewedEmpty = false
     try {
-      setup = await runtime.connection.forkSession(
-        source.record.acpSessionId,
-        own?.path ?? workDir(source.record),
-        await this.attachOptions(forkId, source.record, runtime),
-        cut?.point,
-      )
+      try {
+        setup = await runtime.connection.forkSession(
+          source.record.acpSessionId,
+          forkCwd,
+          forkAttach,
+          cut?.point,
+        )
+      } catch (error) {
+        if (emptyForkSource && error instanceof AgentRequestError && unknownSession(error)) {
+          // 未发送过消息的空会话尚未在适配器落盘，独立进程 `session/fork` 找不到它；
+          // 因无历史内容可丢失，直接通过 `session/new` 创建干净的新会话并沿用源配置。
+          setup = await runtime.connection.newSession(forkCwd, forkAttach)
+          renewedEmpty = true
+        } else {
+          throw error
+        }
+      }
     } catch (error) {
       this.deps.mcp?.detached(forkId)
       if (own) void this.discardWorktree(source.record.projectPath, own)
@@ -17655,6 +17665,7 @@ export class SessionManager {
     // A title of its own, so one the agent reports from the copied history does not replace it.
     if (title === null) delete record.customTitle
     else record.customTitle = title
+    if (renewedEmpty) this.noteSystemPrompt(record, forkAttach, setup.sessionId)
     this.stampConfig(record)
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
@@ -17688,15 +17699,9 @@ export class SessionManager {
     if (own) this.prepareWorktree(record.projectPath, own)
     // Not every agent carries the source's settings over to a fork, such as its model.
     const carried = source.thread.session.config
-    const carriedValues = agentValues(carried)
     const { connection } = runtime
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
-    const config = await this.applyStartOptions(live, connection, carriedValues, {
-      restore: true,
-      from: mergeConfig(source.thread.session.config, setup.config),
-      stop: () => gone() || connection.isClosed,
-      resend: resentOnResume(record.agentId, carriedValues),
-    })
+    const config = await this.restoreForkedConfig(live, connection, carried, setup.config, gone)
     if (gone()) {
       await this.closeUnseen(live, runtime)
       // A closed fork stays listed.
@@ -17729,6 +17734,87 @@ export class SessionManager {
     this.persist(live)
     this.touch(live.id)
     return this.summary(live.id)
+  }
+
+  /** 构造分支会话的附着参数：若源会话已处于完全访问模式则透传 `fullAccess`，避免分支后立即重启子进程。 */
+  private async forkAttachOptions(
+    sessionId: string,
+    source: Live,
+    runtime: AgentRuntime,
+  ): Promise<SessionOptions> {
+    const attach = await this.attachOptions(sessionId, source.record, runtime)
+    const carriedMode = source.thread.session.config.find(
+      (option) => option.category === 'mode',
+    )?.value
+    return typeof carriedMode === 'string' && isFullAccessMode(carriedMode)
+      ? { ...attach, fullAccess: true }
+      : attach
+  }
+
+  /**
+   * 将源会话的配置恢复到新分支会话：对于 Antigravity，若上游 `session/fork` 省略了非模式配置项
+   * （如模型、思考力度），按依赖顺序尝试恢复并保留已知配置项，避免分支后底栏配置丢失。
+   */
+  private async restoreForkedConfig(
+    live: Live,
+    connection: AgentConnection,
+    carried: readonly ConfigOption[],
+    initialConfig: ConfigOption[],
+    gone: () => boolean,
+  ): Promise<ConfigOption[]> {
+    const { record } = live
+    const carriedValues = agentValues(carried)
+    let baseConfig = mergeConfig(carried, initialConfig)
+    const isAgy = harnessOf(record.agentId) === 'antigravity'
+    const attemptedOmitted = new Set<string>()
+    if (isAgy) {
+      const missingNonMode = restoreOrder(
+        carried.filter(
+          (option) =>
+            option.category !== 'mode' &&
+            !baseConfig.some((candidate) => candidate.id === option.id),
+        ),
+      )
+      if (missingNonMode.length > 0 && typeof connection.setConfigOption === 'function') {
+        for (const option of missingNonMode) {
+          if (gone() || connection.isClosed) break
+          if (baseConfig.some((candidate) => candidate.id === option.id)) continue
+          attemptedOmitted.add(option.id)
+          try {
+            const updated = await connection.setConfigOption(
+              record.acpSessionId,
+              option.id,
+              option.value,
+            )
+            baseConfig = mergePreservedConfig(baseConfig, updated)
+          } catch (error) {
+            this.deps.diagnostics.log(
+              'warn',
+              `Session ${live.id} (${record.agentId}): could not restore omitted ${option.id} after fork: ${agentError(error).message}`,
+            )
+          }
+        }
+      }
+    }
+    for (const id of attemptedOmitted) {
+      if (!baseConfig.some((candidate) => candidate.id === id)) delete carriedValues[id]
+    }
+    let config = await this.applyStartOptions(live, connection, carriedValues, {
+      restore: true,
+      from: baseConfig,
+      stop: () => gone() || connection.isClosed,
+      resend: resentOnResume(record.agentId, carriedValues),
+    })
+    if (isAgy) {
+      const preservedBase = carried.filter(
+        (option) =>
+          option.category !== 'mode' || config.some((candidate) => candidate.id === option.id),
+      )
+      if (preservedBase.some((option) => !config.some((candidate) => candidate.id === option.id))) {
+        config = mergePreservedConfig(preservedBase, config)
+      }
+    }
+    return config
   }
 
   /**
@@ -22332,13 +22418,30 @@ export class SessionManager {
           const previousConfig = live.thread.session.config
           let config: ConfigOption[]
           let recreated = false
-          if (this.shouldRecreatePreparedAgyMode(live, connection, option, value)) {
+          if (this.shouldRecreateEmptyAgyMode(live, connection, option, value)) {
             recreated = true
-            config = await this.recreatePreparedAgyMode(live, connection, option, value)
+            config = await this.recreateEmptyAgyMode(live, connection, option, value)
           } else {
             try {
               config = await connection.setConfigOption(live.record.acpSessionId, optionId, value)
             } catch (error) {
+              if (
+                isAgyProcessLostError(error) &&
+                !live.closing &&
+                this.live.get(sessionId) === live &&
+                live.connection === connection
+              ) {
+                // Antigravity 重启与回滚均失败时底层会话子进程已在路由器中注销，主动断开本地附着并转为 closed，
+                // 避免后续配置修改或发送消息继续命中失联路由而持续报 Unknown session。
+                connection.unregister(live.record.acpSessionId, live.target)
+                live.connection = null
+                this.syncIdleRelease()
+                if (live.thread.session.status === 'ready') {
+                  this.update(live, { status: 'closed' })
+                  this.touch(live.id)
+                }
+                throw error
+              }
               // A model its agent process did not list when it attached is new to that process.
               if (!this.listedAfterAttach(live, option, value)) throw error
               live = await this.attachAgain(live)
@@ -22415,17 +22518,25 @@ export class SessionManager {
   }
 
   /**
-   * Whether switching `option` to `value` on this unused prepared Antigravity session crosses the
-   * full-access boundary and should recreate the session via `session/new` rather than restarting
-   * through `session/resume`.
+   * 判断在未发过消息的空 Antigravity 会话（包含预热会话、新建空会话及复制出的空会话）上切换审批模式
+   * 是否跨越完全访问边界：此类会话尚未落盘，应通过 `session/new` 重建，而非调用必败的 `session/resume`。
    */
-  private shouldRecreatePreparedAgyMode(
+  private shouldRecreateEmptyAgyMode(
     live: Live,
     connection: AgentConnection,
     option: ConfigOption,
     value: string | boolean,
   ): value is string {
-    if (!live.prepared || live.turn !== null || live.thread.order.length > 0) return false
+    if (
+      live.record.imported ||
+      live.turn !== null ||
+      live.thread.order.length > 0 ||
+      (live.setAside ?? []).length > 0 ||
+      (!live.prepared && live.thread.session.status !== 'ready') ||
+      !live.connection
+    ) {
+      return false
+    }
     if (harnessOf(live.record.agentId) !== 'antigravity') return false
     if (option.category !== 'mode' || typeof value !== 'string') return false
     if (connection.offersFullAccess?.() !== true) return false
@@ -22434,11 +22545,10 @@ export class SessionManager {
   }
 
   /**
-   * Replaces an unused prepared Antigravity session with a clean `session/new` when entering or
-   * leaving full access, closing the old prepared session and re-applying previously selected
-   * config options (such as model and thought level) instead of going through `session/resume`.
+   * 在空 Antigravity 会话进出完全访问时，以干净的 `session/new` 替换旧会话，
+   * 关闭旧会话并重新应用既有的模型、思考力度等配置项，避免对未落盘会话发起 `session/resume`。
    */
-  private async recreatePreparedAgyMode(
+  private async recreateEmptyAgyMode(
     live: Live,
     connection: AgentConnection,
     modeOption: ConfigOption,
@@ -22448,7 +22558,9 @@ export class SessionManager {
     const oldAcpSessionId = live.record.acpSessionId
     const beforeConfig = live.thread.session.config
     const wantFull = isFullAccessMode(targetMode)
-    const gone = (): boolean => live.closing || !live.prepared || this.live.get(live.id) !== live
+    const wasPrepared = live.prepared !== null
+    const gone = (): boolean =>
+      live.closing || (wasPrepared && !live.prepared) || this.live.get(live.id) !== live
     const runtime =
       this.deps.agents.runtime(agentId) ?? (await this.deps.agents.ensureReady(agentId))
     const activeConnection = runtime.connection
@@ -22481,8 +22593,8 @@ export class SessionManager {
       return beforeConfig
     }
 
-    // `AcpConnection.newSession` falls back to opening without the flag when agy refuses it;
-    // reject an explicit switch to full access rather than silently falling back to default.
+    // `AcpConnection.newSession` 在 agy 拒绝完全访问参数时会回退为普通会话；
+    // 用户显式切入完全访问时必须拒绝该静默回退并保留原会话。
     const openedMode = setup.config.find((item) => item.id === modeOption.id)?.value
     if (wantFull && !(typeof openedMode === 'string' && isFullAccessMode(openedMode))) {
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
@@ -22490,7 +22602,9 @@ export class SessionManager {
       throw new HostError('agent_error', t('antigravity.fullAccess.enterFailed'))
     }
 
-    this.deps.prepared?.add({ agentId, acpSessionId: setup.sessionId, cwd })
+    if (live.prepared) {
+      this.deps.prepared?.add({ agentId, acpSessionId: setup.sessionId, cwd })
+    }
     if (oldAcpSessionId) {
       connection.unregister(oldAcpSessionId, live.target)
     }
@@ -22500,10 +22614,13 @@ export class SessionManager {
     this.attach(live, activeConnection)
     this.attachedOn(live, setup.harnessVersion, false)
     this.update(live, { acpSessionId: setup.sessionId })
+    if (live.saved) this.save(live)
 
     if (oldAcpSessionId && oldAcpSessionId !== setup.sessionId) {
       await this.removeUnlisted(live.id, runtime, oldAcpSessionId)
-      this.deps.prepared?.remove(agentId, oldAcpSessionId)
+      if (live.prepared) {
+        this.deps.prepared?.remove(agentId, oldAcpSessionId)
+      }
     }
 
     if (gone()) return beforeConfig
