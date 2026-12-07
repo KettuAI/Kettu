@@ -179,3 +179,17 @@ export function mergePreservedConfig(
   }
   return merged
 }
+
+/** 标记 Antigravity 权限重启与回滚均失败、底层会话进程已在路由器中失联的错误数据键。 */
+export const AGY_PROCESS_LOST_KEY = 'agyProcessLost'
+
+/** 判断错误是否表明 Antigravity 会话重启回滚失败且底层会话子进程已退出。 */
+export function isAgyProcessLostError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('data' in error)) return false
+  const data = (error as { data?: unknown }).data
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as Record<string, unknown>)[AGY_PROCESS_LOST_KEY] === true
+  )
+}
