@@ -49,5 +49,11 @@ describe('store snapshot stability (React #185 guards)', () => {
         state.settings.marketplace.disabledBuiltinSkills,
       ),
     ).toBe(true)
+    expect(
+      Object.is(state.settings.mcp.kettu.disabledGroups, state.settings.mcp.kettu.disabledGroups),
+    ).toBe(true)
+    expect(
+      Object.is(state.settings.mcp.kettu.disabledTools, state.settings.mcp.kettu.disabledTools),
+    ).toBe(true)
   })
 })

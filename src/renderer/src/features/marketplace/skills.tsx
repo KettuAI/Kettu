@@ -15,6 +15,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { BUILTIN_SKILL_GROUP, type KettuBuiltinGroup } from '@shared/kettu-builtin'
 import type {
   BuiltinSkill,
   CatalogSkill,
@@ -37,6 +38,7 @@ import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import {
   installSkill,
+  openBuiltinMcpGroup,
   reloadKeptSkill,
   removeSkill,
   setBuiltinSkillOn,
@@ -233,7 +235,7 @@ function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'buil
     )
   }
   const data = state.data
-  if (!data) return null
+  if (!data || typeof data.skillMd !== 'string') return null
   const body = stripFrontmatter(data.skillMd).trim() || data.skillMd
   const hasFiles = data.files.length > 0
   return (
@@ -266,18 +268,25 @@ function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'buil
 
 // 避免缺省配置或技能列表尚未加载时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
 const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
+const EMPTY_DISABLED_MCP_GROUPS: readonly KettuBuiltinGroup[] = []
 const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
 
-/** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）。 */
+/** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）及与内置 MCP 能力组联动。 */
 function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabledList = scope.useSettingsStore(
     (s) => s.settings.marketplace.disabledBuiltinSkills ?? EMPTY_DISABLED_BUILTIN_SKILLS,
   )
+  const disabledGroups = scope.useSettingsStore(
+    (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_DISABLED_MCP_GROUPS,
+  )
   const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? EMPTY_BUILTIN_SKILLS)
   const item = builtIns.find((s) => s.name === name) ?? null
-  const enabled = !disabledList.includes(name)
+  const group = item?.group ?? BUILTIN_SKILL_GROUP[name]
+  const disabledByGroup =
+    item?.disabledByGroup === true || (group !== undefined && disabledGroups.includes(group))
+  const enabled = !disabledByGroup && !disabledList.includes(name)
   const allAgents = useChoosableAgents()
 
   return (
@@ -291,6 +300,7 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
             <span className="k-v2-tag" data-tone="accent">
               {t('kettu.builtIn')}
             </span>
+            {disabledByGroup && <span className="k-v2-tag">{t('skills.disabledByMcp')}</span>}
           </span>
           <span className="k-mkt-head__pub">
             Kettu
@@ -302,9 +312,15 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
           {item?.description && <span className="k-mkt-head__line">{item.description}</span>}
         </span>
         <span className="k-mkt-head__act">
+          {disabledByGroup && group && (
+            <Button size="sm" variant="secondary" onClick={() => openBuiltinMcpGroup(group)}>
+              {t('skills.enableInMcp')}
+            </Button>
+          )}
           <SettingSwitch
             label={t('listing.switch', { name })}
             checked={enabled}
+            disabled={disabledByGroup}
             onChange={(on) => void setBuiltinSkillOn(scope, name, on)}
           />
         </span>
@@ -324,11 +340,23 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
           <small>{t('listing.facts.source')}</small>
           <b>{t('builtin.facts.builtInto')}</b>
         </span>
+        {group && (
+          <span>
+            <small>{t('skills.linkedMcpGroup')}</small>
+            <b>
+              <Button size="sm" variant="ghost" onClick={() => openBuiltinMcpGroup(group)}>
+                {t(`builtin.groups.${group}`)}
+              </Button>
+            </b>
+          </span>
+        )}
       </div>
 
       <div className="k-mkt-body" data-single="">
         <div className="k-mkt-body__main">
-          <p className="k-mkt-section-note">{t('skills.builtinNote')}</p>
+          <p className="k-mkt-section-note">
+            {disabledByGroup ? t('skills.disabledByMcpHint') : t('skills.builtinNote')}
+          </p>
         </div>
       </div>
 

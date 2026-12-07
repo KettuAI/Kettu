@@ -454,7 +454,17 @@ function overlayMarketplace(
   let skills = patch.skills ?? shown.skills
   if (patch.mcpEdit) mcp = applyListEdit(mcp, patch.mcpEdit)
   if (patch.skillsEdit) skills = applyListEdit(skills, patch.skillsEdit)
-  return structuredClone({ mcp, skills })
+  const disabledBuiltinSkills =
+    patch.disabledBuiltinSkills !== undefined
+      ? patch.disabledBuiltinSkills.length > 0
+        ? patch.disabledBuiltinSkills
+        : undefined
+      : shown.disabledBuiltinSkills
+  return structuredClone({
+    mcp,
+    skills,
+    ...(disabledBuiltinSkills ? { disabledBuiltinSkills } : {}),
+  })
 }
 
 /** A value with a patch's keys over it, objects key by key; lists and `proxy` replaced whole. */

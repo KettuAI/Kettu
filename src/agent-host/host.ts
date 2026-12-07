@@ -1726,10 +1726,7 @@ export class AgentHost {
         const result = await this.marketCommunity.listing(listingId)
         return result.state === 'listed' ? result.listing.version : null
       },
-      ownSkills: () => ({
-        ...this.artifactService.guideFlags,
-        disabledSkills: this.settings.marketplace.disabledBuiltinSkills,
-      }),
+      ownSkills: () => this.artifactService.guideFlags,
       kettuOn: (agentId) => !this.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
     })
@@ -2118,6 +2115,8 @@ export class AgentHost {
       },
       libraryServer: (serverId) =>
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
+      builtinFilter: () => this.settings.mcp.kettu,
+      disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills,
       sessions: {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
         list: (projectPath) => this.sessions.toolSessions(projectPath),
@@ -4169,6 +4168,15 @@ export class AgentHost {
       JSON.stringify(previous.marketplace.disabledBuiltinSkills ?? []) !==
       JSON.stringify(next.marketplace.disabledBuiltinSkills ?? [])
     ) {
+      void this.ownSkillsChanged()
+    }
+    if (
+      JSON.stringify(previous.mcp.kettu.disabledGroups ?? []) !==
+        JSON.stringify(next.mcp.kettu.disabledGroups ?? []) ||
+      JSON.stringify(previous.mcp.kettu.disabledTools ?? []) !==
+        JSON.stringify(next.mcp.kettu.disabledTools ?? [])
+    ) {
+      void this.artifactService.notifyBuiltinConfigChanged()
       void this.ownSkillsChanged()
     }
     this.countCommunity(previous.marketplace, next.marketplace)

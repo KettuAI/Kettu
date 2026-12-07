@@ -396,6 +396,23 @@ describe("Kettu's own skills", () => {
     expect(wf?.skillMd).toContain('name: kettu-workflows')
   })
 
+  it('关闭内置 MCP 能力组时联动停止注入对应内置技能，并在元数据中标注 disabledByGroup', async () => {
+    const groupOffFlags: GuideFlags = { ...flags, disabledGroups: ['devices'] }
+    const skills = withOwn(['codex'], [], [], () => groupOffFlags)
+    await skills.sync()
+    const [rootDir] = (await skills.sessionOptions('codex', true)).skillRoots!
+    const dirs = await readdir(rootDir!)
+    expect(dirs).not.toContain('kettu-devices')
+    const info = skills.builtinSkills()
+    const dev = info.skills.find((s) => s.name === 'kettu-devices')
+    expect(dev).toMatchObject({
+      name: 'kettu-devices',
+      group: 'devices',
+      enabled: false,
+      disabledByGroup: true,
+    })
+  })
+
   it('支持本地技能预检、SKILL.md 读取、重载与外部导入冲突处理（check/replace/rename）', async () => {
     const kept: MarketSkill[] = []
     const skills = new MarketSkillsService({

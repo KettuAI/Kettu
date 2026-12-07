@@ -1191,23 +1191,69 @@
     }
   },
   "builtin": {
-    "line": "Kettu 给智能体的自带工具。一直都在，能按智能体关掉，不能卸载。",
+    "line": "Kettu 给智能体的自带工具。可按能力组或单个工具精细关闭，同步裁剪内置技能与系统提示词以节约上下文。",
     "facts": {
       "from": "来自",
       "builtInto": "Kettu 内置",
-      "tools": "工具"
+      "tools": "工具",
+      "skills": "内置技能"
     },
-    "about": "智能体用它和 Kettu 本身打交道：会话、产物、浏览器、你的电脑和设备、终端、记忆和计划。Kettu 开的每个会话都会带上它，在你装的东西之外。",
+    "about": "智能体用它和 Kettu 本身打交道：会话、产物、浏览器、你的电脑和设备、终端、记忆和计划。关掉不需要的能力组或工具，可减少发送给模型的上下文体积。",
     "tools": "工具",
+    "enabledOfTotal": "已启用 {{on}} / {{total}} 个工具",
+    "savedTokens": "已省 ~{{tokens}} tokens",
+    "savedExact": "完整声明已节省约 {{tokens}} tokens",
+    "budgetShare": "已占 {{percent}}%",
+    "searchPlaceholder": "搜索能力组、工具名或关联技能…",
+    "filterOff": "含关闭",
+    "expandGroup": "展开或收起 {{name}}",
+    "groupSwitch": "开关 {{name}} 能力组",
+    "groupTokens": "~{{tokens}} tok",
+    "groupSaved": "已省 ~{{tokens}} tok",
+    "groupDrawerHint": "可逐个开关本组工具；关掉全部工具时自动联动关闭对应内置技能。",
+    "openLinkedSkill": "查看技能 {{name}}",
+    "skillLinkedOff": "技能 {{name}} 已随组关闭",
+    "skillSoloOff": "技能 {{name}} 已单独关闭",
+    "infraNote": "另有 {{count}} 个基础协议工具（{{tools}}）随功能开启状态自动显隐，不计入可裁剪清单。",
+    "presets": {
+      "label": "快捷预设",
+      "full": "全部开启",
+      "coding": "精简编码",
+      "minimal": "极简上下文",
+      "custom": "自定义"
+    },
+    "tag": {
+      "eager": "预加载",
+      "eagerTip": "Claude Code 每次请求默认预加载的入口工具",
+      "core": "核心",
+      "coreTip": "在工具预算受限智能体（如 Antigravity）中直接声明的核心工具"
+    },
+    "runtimeNote": {
+      "workflows": "关闭后仅影响普通会话；运行中的工作流步骤仍会强制保留上报与选人工具。",
+      "bots": "关闭后仅影响普通会话；已启用的 Bot 主会话与工作会话仍保留协作所需工具。",
+      "plugins": "来自已安装的 Kettu 插件，请在「已安装 › 插件」页面管理。"
+    },
+    "contextCard": {
+      "title": "上下文占用估算",
+      "fullSchema": "全量工具声明",
+      "tieredDirect": "分级直出（非延迟）",
+      "claudeEager": "Claude 预加载",
+      "agyCore": "Antigravity 核心槽位",
+      "skills": "生效内置技能",
+      "note": "关闭能力组时同步移除关联内置技能与系统提示词引用，对新建会话立即生效。",
+      "manageSkills": "管理内置技能"
+    },
     "groups": {
       "marketplace": "市场",
       "sessions": "会话",
       "artifacts": "产物",
+      "genui": "交互卡片",
       "browser": "浏览器",
       "computer": "电脑",
       "devices": "移动设备",
       "terminal": "终端",
       "memory": "记忆",
+      "plan": "任务计划",
       "reports": "问题报告",
       "workflows": "工作流",
       "settings": "设置",
@@ -1764,7 +1810,12 @@
       "loading": "正在读取技能文件…",
       "treeTitle": "文件列表（{{count}}）"
     },
-    "builtinNote": "由 Kettu 内置提供。关闭后，新建的智能体会话将不再注入该内置技能。",
+    "builtinNote": "由 Kettu 内置提供。单独关闭后仅停止注入技能描述并从系统提示词移除引用，对应 MCP 工具仍可用。",
+    "disabledByMcp": "随内置 MCP 关闭",
+    "disabledByMcpHint": "该技能所属的 Kettu 内置 MCP 能力组已关闭，技能已自动随组停用。如需重新启用，请先在 Kettu 内置 MCP 页开启对应能力组。",
+    "soloOffTag": "仅关闭技能",
+    "enableInMcp": "前往 MCP 开启",
+    "linkedMcpGroup": "关联内置能力组",
     "updateAvailable": "有更新",
     "updateNow": "更新",
     "reload": "重载",

@@ -13,7 +13,9 @@ import {
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isBuiltinToolDisabled, type KettuBuiltinGroup } from '@shared/kettu-builtin'
 import type { McpCheck, McpDiscoveryRow } from '@shared/mcp-discovery'
+import { tokensOf } from '@shared/mcp-insight'
 import type { MarketServer, McpSpec } from '@shared/marketplace'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -22,6 +24,8 @@ import { BrandIcon } from '@renderer/components/brand'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { tokens } from '@renderer/lib/format'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { changeServer, setServerOn } from './actions'
@@ -159,12 +163,22 @@ export function McpSignIn({ server }: { server: MarketServer }) {
   )
 }
 
+const EMPTY_DISABLED_GROUPS: readonly KettuBuiltinGroup[] = []
+const EMPTY_DISABLED_TOOLS: readonly string[] = []
+
 /** Kettu 内置 MCP 置顶第一行（严格对齐行尾四槽位）。 */
 function KettuBuiltinRow() {
   const { t } = useTranslation('marketplace')
-  const { useMcpStore } = useHostScope()
+  const tokenUnit = useTokenUnit()
+  const { useMcpStore, useSettingsStore } = useHostScope()
   const status = useMcpStore((s) => s.status)
   const retry = useMcpStore((s) => s.retry)
+  const disabledGroups = useSettingsStore(
+    (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_DISABLED_GROUPS,
+  )
+  const disabledTools = useSettingsStore(
+    (s) => s.settings.mcp.kettu.disabledTools ?? EMPTY_DISABLED_TOOLS,
+  )
   const [retrying, setRetrying] = useState(false)
   const server = status?.servers.find((s) => s.builtIn) ?? null
   const { agents, off } = useKettuSwitches()
@@ -173,6 +187,19 @@ function KettuBuiltinRow() {
   const open = () => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })
 
   if (!server) return null
+  const filter = { disabledGroups, disabledTools }
+  const manageable = server.tools.filter((tool) => !tool.locked && tool.group !== 'plugins')
+  let onCount = 0
+  let savedBytes = 0
+  for (const tool of manageable) {
+    if (isBuiltinToolDisabled(filter, tool.group, tool.name)) {
+      savedBytes += tool.bytes ?? 600
+    } else {
+      onCount++
+    }
+  }
+  const trimmed = onCount < manageable.length
+  const savedTokens = tokensOf(savedBytes)
   return (
     <div className="k-v2-mgmt-row">
       <BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />
@@ -182,13 +209,22 @@ function KettuBuiltinRow() {
           <span className="k-v2-tag" data-tone="accent">
             {t('kettu.builtIn')}
           </span>
+          {trimmed && savedTokens > 0 && (
+            <span className="k-v2-tag" data-tone="success">
+              {t('builtin.savedTokens', { tokens: tokens(savedTokens, tokenUnit) })}
+            </span>
+          )}
         </span>
         <span className="k-v2-mgmt-row__facts">
           <span className="k-mcp-state" data-state={server.running ? 'connected' : 'error'}>
             <span aria-hidden className="k-mcp-state-dot" />
             <span>{server.running ? t('kettu.running') : t('kettu.notRunning')}</span>
           </span>
-          <span>{t('kettu.tools', { count: server.tools.length })}</span>
+          <span>
+            {trimmed
+              ? t('builtin.enabledOfTotal', { on: onCount, total: manageable.length })
+              : t('kettu.tools', { count: manageable.length })}
+          </span>
           <span>{t('builtin.facts.builtInto')}</span>
         </span>
       </button>

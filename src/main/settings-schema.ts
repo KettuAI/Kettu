@@ -1,3 +1,8 @@
+import {
+  isKettuBuiltinGroup,
+  KETTU_BUILTIN_GROUPS,
+  type KettuBuiltinGroup,
+} from '@shared/kettu-builtin'
 import type { McpConfigSource } from '@shared/mcp-discovery'
 // Pure validation and merging of settings.json and of the renderer's patches.
 
@@ -635,24 +640,66 @@ function checkExternalMcp(value: unknown, path: string): string | null {
   return null
 }
 
-function checkMcp(value: unknown, path: string): string | null {
+function parseDisabledGroups(raw: unknown, path: string): KettuBuiltinGroup[] | string {
+  if (!Array.isArray(raw)) return `"${path}" must be an array`
+  if (raw.length > KETTU_BUILTIN_GROUPS.length) {
+    return `"${path}" must hold at most ${KETTU_BUILTIN_GROUPS.length} groups`
+  }
+  const seen = new Set<KettuBuiltinGroup>()
+  const out: KettuBuiltinGroup[] = []
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i]
+    if (!isKettuBuiltinGroup(item)) {
+      return `"${path}[${i}]" must be a known Kettu built-in group`
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
+}
+
+function checkMcp(value: unknown, path: string): NonNullable<SettingsPatch['mcp']> | string {
   if (!isRecord(value)) return `"${path}" must be an object`
   const extra = Object.keys(value).find((key) => key !== 'kettu')
   if (extra) return `Unknown setting "${path}.${extra}"`
-  if (value.kettu === undefined) return null
+  if (value.kettu === undefined) return {}
   const kettu = value.kettu
   if (!isRecord(kettu)) return `"${path}.kettu" must be an object`
-  const unknown = Object.keys(kettu).find((key) => key !== 'off' && key !== 'external')
+  const allowed = new Set(['off', 'external', 'disabledGroups', 'disabledTools'])
+  const unknown = Object.keys(kettu).find((key) => !allowed.has(key))
   if (unknown) return `Unknown setting "${path}.kettu.${unknown}"`
+  const checkedKettu: NonNullable<NonNullable<SettingsPatch['mcp']>['kettu']> = {}
   if (kettu.off !== undefined) {
     const offProblem = checkAgentIds(kettu.off, `${path}.kettu.off`)
     if (offProblem) return offProblem
+    checkedKettu.off = [...(kettu.off as AgentId[])]
   }
   if (kettu.external !== undefined) {
     const extProblem = checkExternalMcp(kettu.external, `${path}.kettu.external`)
     if (extProblem) return extProblem
+    checkedKettu.external = { ...(kettu.external as Partial<ExternalMcpSettings>) }
   }
-  return null
+  if (kettu.disabledGroups !== undefined) {
+    const groups = parseDisabledGroups(kettu.disabledGroups, `${path}.kettu.disabledGroups`)
+    if (typeof groups === 'string') return groups
+    checkedKettu.disabledGroups = groups
+  }
+  if (kettu.disabledTools !== undefined) {
+    const tools = parseToolsOff(kettu.disabledTools, `${path}.kettu.disabledTools`)
+    if (typeof tools === 'string') return tools
+    checkedKettu.disabledTools = tools
+  }
+  if (
+    checkedKettu.off === undefined &&
+    checkedKettu.external === undefined &&
+    checkedKettu.disabledGroups === undefined &&
+    checkedKettu.disabledTools === undefined
+  ) {
+    return `"${path}.kettu" must include at least one setting`
+  }
+  return { kettu: checkedKettu }
 }
 
 export const MAX_MARKET_SERVERS = 200
@@ -1600,8 +1647,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
       const problem = checkProxy(value, 'proxy')
       if (problem) problems.push(problem)
     } else if (section === 'mcp') {
-      const problem = checkMcp(value, 'mcp')
-      if (problem) problems.push(problem)
+      const mcp = checkMcp(value, 'mcp')
+      if (typeof mcp === 'string') problems.push(mcp)
+      else checked.mcp = mcp
     } else if (section === 'marketplace') {
       const marketplace = checkMarketplace(value, 'marketplace')
       if (typeof marketplace === 'string') problems.push(marketplace)
@@ -1758,18 +1806,32 @@ export function mergeSettings(
   if (patch.proxy) next.proxy = normalizeProxy(patch.proxy)
   if (patch.mcp?.kettu) {
     const baseExternal = resolveExternalMcpSettings(current.mcp.kettu.external)
-    next.mcp = {
-      kettu: {
-        off:
-          patch.mcp.kettu.off !== undefined ? [...patch.mcp.kettu.off] : [...current.mcp.kettu.off],
-        external: patch.mcp.kettu.external
-          ? {
-              ...baseExternal,
-              ...patch.mcp.kettu.external,
-            }
-          : baseExternal,
-      },
+    const kettu: SettingsFile['mcp']['kettu'] = {
+      ...current.mcp.kettu,
+      off:
+        patch.mcp.kettu.off !== undefined ? [...patch.mcp.kettu.off] : [...current.mcp.kettu.off],
+      external: patch.mcp.kettu.external
+        ? {
+            ...baseExternal,
+            ...patch.mcp.kettu.external,
+          }
+        : baseExternal,
     }
+    if (patch.mcp.kettu.disabledGroups !== undefined) {
+      if (patch.mcp.kettu.disabledGroups.length > 0) {
+        kettu.disabledGroups = [...patch.mcp.kettu.disabledGroups]
+      } else {
+        delete kettu.disabledGroups
+      }
+    }
+    if (patch.mcp.kettu.disabledTools !== undefined) {
+      if (patch.mcp.kettu.disabledTools.length > 0) {
+        kettu.disabledTools = [...patch.mcp.kettu.disabledTools]
+      } else {
+        delete kettu.disabledTools
+      }
+    }
+    next.mcp = { kettu }
   }
   if (patch.marketplace?.mcp) {
     const whole = structuredClone(patch.marketplace.mcp)
@@ -2452,10 +2514,24 @@ function readExternalMcp(raw: unknown): ExternalMcpSettings {
 
 function readMcp(raw: Record<string, unknown>): SettingsFile['mcp'] {
   const kettu = isRecord(raw.kettu) ? raw.kettu : {}
+  const off = readAgentIds(Array.isArray(kettu.off) ? kettu.off : [])
+  const external = readExternalMcp(kettu.external)
+  const disabledGroups = Array.isArray(kettu.disabledGroups)
+    ? [...new Set(kettu.disabledGroups.filter(isKettuBuiltinGroup))]
+    : []
+  const disabledTools = Array.isArray(kettu.disabledTools)
+    ? [
+        ...new Set(
+          kettu.disabledTools.filter((item): item is string => isText(item, MAX_TOOL_NAME)),
+        ),
+      ].slice(0, MAX_TOOLS_OFF)
+    : []
   return {
     kettu: {
-      off: readAgentIds(Array.isArray(kettu.off) ? kettu.off : []),
-      external: readExternalMcp(kettu.external),
+      off,
+      external,
+      ...(disabledGroups.length > 0 ? { disabledGroups } : {}),
+      ...(disabledTools.length > 0 ? { disabledTools } : {}),
     },
   }
 }
