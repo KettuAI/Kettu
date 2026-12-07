@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ThreadEntry, ToolEntry } from '@shared/thread'
+import type { DiffContent, ThreadEntry, ToolEntry } from '@shared/thread'
 import { MAX_ORDINARY_TOOL_CHARS, messageChanges, messageText } from './messages'
 
 function makeTool(overrides: Partial<ToolEntry> = {}): ToolEntry {
@@ -438,5 +438,97 @@ describe('search message extraction for plan and tool entries', () => {
     const done = messageChanges([{ pos: 20, entry: completedBash }])
     expect(done.upserts).toHaveLength(1)
     expect(done.upserts[0]!.text).toContain('Compiling chunk 1')
+  })
+
+  it('indexes changed lines from multi-hunk and single-hunk structured diffs without leaking context', () => {
+    const multiHunk: DiffContent = {
+      type: 'diff',
+      path: '/repo/src/multi.ts',
+      oldText: '',
+      newText: '',
+      hunks: [
+        {
+          oldStart: 10,
+          newStart: 10,
+          oldText: 'ctx_top_before\nREMOVED_ALPHA_TOKEN\nctx_top_after\n',
+          newText: 'ctx_top_before\nADDED_ALPHA_TOKEN\nctx_top_after\n',
+        },
+        {
+          oldStart: 200,
+          newStart: 200,
+          oldText: 'ctx_bottom_before\nREMOVED_BETA_TOKEN\nctx_bottom_after\n',
+          newText: 'ctx_bottom_before\nADDED_BETA_TOKEN\nctx_bottom_after\n',
+        },
+      ],
+    }
+    const multiEntry = makeTool({
+      id: 'tool-multi-hunk',
+      title: 'Edit multi',
+      toolKind: 'edit',
+      content: [multiHunk],
+    })
+    const multiText = messageText(multiEntry)
+    expect(multiText).toContain('/repo/src/multi.ts')
+    expect(multiText).toContain('REMOVED_ALPHA_TOKEN')
+    expect(multiText).toContain('ADDED_ALPHA_TOKEN')
+    expect(multiText).toContain('REMOVED_BETA_TOKEN')
+    expect(multiText).toContain('ADDED_BETA_TOKEN')
+    expect(multiText).not.toContain('ctx_top_before')
+    expect(multiText).not.toContain('ctx_bottom_after')
+
+    const inlineHunk: DiffContent = {
+      type: 'diff',
+      path: '/repo/src/inline.ts',
+      oldStart: 50,
+      newStart: 50,
+      oldText: 'unchanged_ctx_1\nINLINE_OLD_KEY\nunchanged_ctx_2\n',
+      newText: 'unchanged_ctx_1\nINLINE_NEW_KEY\nunchanged_ctx_2\n',
+    }
+    const inlineEntry = makeTool({
+      id: 'tool-inline-hunk',
+      title: 'Edit inline',
+      toolKind: 'edit',
+      content: [inlineHunk],
+    })
+    const inlineText = messageText(inlineEntry)
+    expect(inlineText).toContain('INLINE_OLD_KEY')
+    expect(inlineText).toContain('INLINE_NEW_KEY')
+    expect(inlineText).not.toContain('unchanged_ctx_1')
+  })
+
+  it('preserves added lines in structured diffs even when deletions exceed half the collector budget', () => {
+    const hugeDeletions = Array.from(
+      { length: 1200 },
+      (_, i) => `deleted_payload_${i}_${'d'.repeat(60)}`,
+    ).join('\n')
+    const unbalanced: DiffContent = {
+      type: 'diff',
+      path: '/repo/src/unbalanced.ts',
+      oldText: '',
+      newText: '',
+      hunks: [
+        {
+          oldStart: 5,
+          newStart: 5,
+          oldText: `ctx_a\n${hugeDeletions}\nctx_b\n`,
+          newText: 'ctx_a\nctx_b\n',
+        },
+        {
+          oldStart: 1500,
+          newStart: 300,
+          oldText: 'ctx_c\nctx_d\n',
+          newText: 'ctx_c\nSURVIVING_ADDED_NEEDLE\nctx_d\n',
+        },
+      ],
+    }
+    const entry = makeTool({
+      id: 'tool-unbalanced',
+      title: 'Trim file',
+      toolKind: 'edit',
+      content: [unbalanced],
+    })
+    const text = messageText(entry)
+    expect(text).toContain('deleted_payload_0_')
+    expect(text).toContain('SURVIVING_ADDED_NEEDLE')
   })
 })

@@ -4,9 +4,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { lstat, mkdir, open, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
+import { applyReverseHunks, diffLinesMyers, hunksOfDiff, type DiffLineOp } from '@shared/diff-hunks'
 import { FILE_READ_LIMIT } from '@shared/files'
 import type { Platform } from '@shared/platform'
-import type { ToolEntry } from '@shared/thread'
+import type { DiffHunk, ToolEntry } from '@shared/thread'
 import type {
   TurnUndoAction,
   TurnUndoConflict,
@@ -22,8 +23,6 @@ import { folderName, isAbsolutePath, pathKey } from './paths'
 
 const BINARY_PROBE_BYTES = 8_000
 const HUNK_CONTEXT_LINES = 3
-const MAX_MYERS_D = 1_500
-const MAX_DIFF_LINES = 20_000
 const RENAME_REFUSED: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -80,7 +79,7 @@ function hasReplaceAll(rawInput: string | undefined): boolean {
 type FileOp =
   | { kind: 'create'; newText: string }
   | { kind: 'delete'; oldText: string | null }
-  | { kind: 'edit'; oldText: string; newText: string }
+  | { kind: 'edit'; oldText: string; newText: string; hunks?: readonly DiffHunk[] }
   | { kind: 'unsupported'; reason: TurnUndoReason }
 
 interface LogicalRoot {
@@ -263,11 +262,26 @@ export function collectTurnFileOps(
         } else if (entry.toolKind === 'delete') {
           file.ops.push({ kind: 'delete', oldText: toLf(diff.oldText) })
         } else {
-          file.ops.push({
-            kind: 'edit',
-            oldText: toLf(diff.oldText),
-            newText: toLf(diff.newText),
-          })
+          // 结构化 Diff 直接保留归一化后的 hunks，撤销时走单趟原子反向补丁，跳过全文件 Myers 差分。
+          const structuredHunks = hunksOfDiff(diff)
+          if (structuredHunks) {
+            file.ops.push({
+              kind: 'edit',
+              oldText: toLf(diff.oldText),
+              newText: toLf(diff.newText),
+              hunks: structuredHunks.map((hunk) => ({
+                ...hunk,
+                oldText: toLf(hunk.oldText),
+                newText: toLf(hunk.newText),
+              })),
+            })
+          } else {
+            file.ops.push({
+              kind: 'edit',
+              oldText: toLf(diff.oldText),
+              newText: toLf(diff.newText),
+            })
+          }
         }
       }
       continue
@@ -523,109 +537,6 @@ function isLineBounded(text: string, index: number, length: number): boolean {
   return beforeOk && afterOk
 }
 
-type DiffOp = { type: 'equal' | 'delete' | 'insert'; line: string }
-
-/** Computes a bounded Myers shortest edit script over line arrays; returns null if too large. */
-function diffLinesMyers(oldLines: readonly string[], newLines: readonly string[]): DiffOp[] | null {
-  let prefix = 0
-  while (
-    prefix < oldLines.length &&
-    prefix < newLines.length &&
-    oldLines[prefix] === newLines[prefix]
-  ) {
-    prefix++
-  }
-
-  let suffix = 0
-  while (
-    suffix < oldLines.length - prefix &&
-    suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-  ) {
-    suffix++
-  }
-
-  const midOld = oldLines.slice(prefix, oldLines.length - suffix)
-  const midNew = newLines.slice(prefix, newLines.length - suffix)
-
-  const n = midOld.length
-  const m = midNew.length
-  if (n + m > MAX_DIFF_LINES) return null
-
-  const maxD = Math.min(n + m, MAX_MYERS_D)
-  const offset = maxD
-  const v = new Int32Array(2 * maxD + 1)
-  const trace: Int32Array[] = []
-
-  let foundD = -1
-  for (let d = 0; d <= maxD; d++) {
-    trace.push(v.slice())
-    for (let k = -d; k <= d; k += 2) {
-      let x: number
-      if (k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)) {
-        x = v[offset + k + 1]!
-      } else {
-        x = v[offset + k - 1]! + 1
-      }
-      let y = x - k
-      while (x < n && y < m && midOld[x] === midNew[y]) {
-        x++
-        y++
-      }
-      v[offset + k] = x
-      if (x >= n && y >= m) {
-        foundD = d
-        break
-      }
-    }
-    if (foundD >= 0) break
-  }
-
-  if (foundD < 0) return null
-
-  const midOps: DiffOp[] = []
-  let x = n
-  let y = m
-  for (let d = foundD; d > 0; d--) {
-    const prev = trace[d]!
-    const k = x - y
-    let prevK: number
-    if (k === -d || (k !== d && prev[offset + k - 1]! < prev[offset + k + 1]!)) {
-      prevK = k + 1
-    } else {
-      prevK = k - 1
-    }
-    const prevX = prev[offset + prevK]!
-    const prevY = prevX - prevK
-    while (x > prevX && y > prevY) {
-      midOps.push({ type: 'equal', line: midOld[x - 1]! })
-      x--
-      y--
-    }
-    if (x === prevX) {
-      midOps.push({ type: 'insert', line: midNew[y - 1]! })
-      y--
-    } else {
-      midOps.push({ type: 'delete', line: midOld[x - 1]! })
-      x--
-    }
-  }
-  while (x > 0 && y > 0) {
-    midOps.push({ type: 'equal', line: midOld[x - 1]! })
-    x--
-    y--
-  }
-  midOps.reverse()
-
-  const out: DiffOp[] = []
-  for (let i = 0; i < prefix; i++) out.push({ type: 'equal', line: oldLines[i]! })
-  out.push(...midOps)
-  for (let i = oldLines.length - suffix; i < oldLines.length; i++) {
-    out.push({ type: 'equal', line: oldLines[i]! })
-  }
-  return out
-}
-
 interface LineHunk {
   oldLines: string[]
   newLines: string[]
@@ -634,7 +545,7 @@ interface LineHunk {
   contextCount: number
 }
 
-function buildContextHunks(ops: readonly DiffOp[]): LineHunk[] | null {
+function buildContextHunks(ops: readonly DiffLineOp[]): LineHunk[] | null {
   const equalCount = ops.filter((op) => op.type === 'equal').length
   if (equalCount === 0) return null
 
@@ -773,7 +684,12 @@ function reverseSingleEdit(
   currentText: string,
   oldText: string,
   newText: string,
+  hunks?: readonly DiffHunk[],
 ): ReverseStepResult {
+  if (hunks && hunks.length > 0) {
+    // 结构化 Diff 自带唯一上下文与严格边界锚定，直接执行单趟原子多 Hunk 反向替换。
+    return applyReverseHunks(currentText, hunks)
+  }
   if (oldText === newText) return { ok: true, text: currentText }
   if (newText === '') {
     // Only unambiguous when the entire file was cleared and is still empty.
@@ -889,11 +805,19 @@ export function reverseFileOps(
         break
       }
       case 'edit': {
-        if (op.oldText === op.newText) break
+        const hasStructuredHunks = op.hunks !== undefined && op.hunks.length > 0
+        // 多 Hunk 形态的外层 oldText/newText 均为空串，必须基于 hunk 内容判断是否为空操作。
+        if (
+          hasStructuredHunks
+            ? op.hunks!.every((hunk) => hunk.oldText === hunk.newText)
+            : op.oldText === op.newText
+        ) {
+          break
+        }
         if (!exists || text === null) {
           return { ok: false, action: fallbackAction, status: 'conflict', reason: 'file_missing' }
         }
-        const reversed = reverseSingleEdit(text, op.oldText, op.newText)
+        const reversed = reverseSingleEdit(text, op.oldText, op.newText, op.hunks)
         if (!reversed.ok) {
           return {
             ok: false,
