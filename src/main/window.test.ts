@@ -66,6 +66,10 @@ class MockBrowserWindow extends EventEmitter {
     return this.fullScreen
   }
 
+  isFocused(): boolean {
+    return harness.focused === this
+  }
+
   isMaximized(): boolean {
     return false
   }

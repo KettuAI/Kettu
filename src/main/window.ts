@@ -403,6 +403,15 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   })
   window.on('restore', () => visibilityTracker.onWindowRestore(window))
   window.on('focus', () => visibilityTracker.onWindowFocus(window))
+  // The page holds its looping animations while another app has the focus.
+  const syncFocus = (focused: boolean): void => {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('window:focus', focused)
+    }
+  }
+  window.on('focus', () => syncFocus(true))
+  window.on('blur', () => syncFocus(false))
+  window.webContents.on('did-finish-load', () => syncFocus(window.isFocused()))
   window.on('closed', () => {
     hiddenOnClose.delete(window)
     visibilityTracker.onWindowClosed(window)

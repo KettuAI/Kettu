@@ -85,6 +85,14 @@ ipcRenderer.on('window:fullscreen', (_, fullScreen: boolean) => {
   for (const listener of fullScreenListeners) listener(lastFullScreen)
 })
 
+// Kept for a listener that subscribes after the load's first report.
+const focusListeners = new Set<(focused: boolean) => void>()
+let lastFocused: boolean | null = null
+ipcRenderer.on('window:focus', (_, focused: boolean) => {
+  lastFocused = Boolean(focused)
+  for (const listener of focusListeners) listener(lastFocused)
+})
+
 const onSettingsChanged = subscribe('settings:changed')
 const onThemesChanged = subscribe('themes:changed')
 
@@ -171,6 +179,13 @@ const api: KettuApi = {
       if (lastFullScreen !== null) listener(lastFullScreen)
       return () => {
         fullScreenListeners.delete(listener)
+      }
+    },
+    onWindowFocus: (listener) => {
+      focusListeners.add(listener)
+      if (lastFocused !== null) listener(lastFocused)
+      return () => {
+        focusListeners.delete(listener)
       }
     },
     onAttention,
