@@ -5489,7 +5489,9 @@ export class AgentManager {
       if (slot.def.id === 'copilot') {
         let status: Awaited<ReturnType<typeof readCopilotStatus>>
         try {
-          status = await readCopilotStatus(command.command, args, env, now)
+          status = await readCopilotStatus(command.command, args, env, now, {
+            appVersion: this.deps.appVersion,
+          })
         } catch (error) {
           if (error instanceof StdioRpcError && error.stderr) {
             this.deps.diagnostics.log(

@@ -842,6 +842,31 @@ process.stdin.on('data', (chunk) => {
     buf = buf.subarray(boundary + 4 + len)
     const currentMode = readFileSync(${JSON.stringify(modePath)}, 'utf8').trim()
     if (req.method === 'connect') {
+      const allowed = new Set(['editorName', 'editorVersion', 'extensionName', 'extensionVersion'])
+      const info = req.params?.clientInfo
+      if (info && typeof info === 'object') {
+        for (const key of Object.keys(info)) {
+          if (!allowed.has(key)) {
+            send({
+              jsonrpc: '2.0',
+              id: req.id,
+              error: {
+                code: -32602,
+                message: \`Invalid connect request: unknown field '\${key}', expected one of 'editorName', 'editorVersion', 'extensionName', 'extensionVersion'\`,
+              },
+            })
+            return
+          }
+        }
+      }
+      if (info?.editorName !== 'Kettu' || info?.editorVersion !== '0.0.0-test') {
+        send({
+          jsonrpc: '2.0',
+          id: req.id,
+          error: { code: -32602, message: 'unexpected clientInfo values' },
+        })
+        return
+      }
       send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 3 } })
     } else if (req.method === 'account.getCurrentAuth') {
       if (currentMode === 'signed-out') {
