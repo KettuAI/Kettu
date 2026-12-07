@@ -37,12 +37,17 @@
   color: color-mix(in srgb, var(--ui-prc-on-primary) 72%, transparent);
 }
 .ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary {
-  background: var(--danger);
-  color: var(--destructive-foreground);
+  background: var(--ui-prc-card);
+  box-shadow: var(--ui-prc-shadow);
+  color: var(--ui-prc-danger-fg);
+}
+.ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary:hover {
+  background: var(--ui-prc-danger-bg);
+  opacity: 1;
 }
 .ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary .ui-prc__kbd {
-  background: color-mix(in srgb, var(--destructive-foreground) 18%, transparent);
-  color: color-mix(in srgb, var(--destructive-foreground) 75%, transparent);
+  background: var(--ui-prc-danger-bg);
+  color: var(--ui-prc-danger-fg);
 }
 .ui-apc.ui-apc {
   --ui-apc-primary: var(--primary-from);
@@ -697,7 +702,42 @@
 /* A sidebar row is a step darker than the shell's text, its icons in the row's color; hovered and
    current rows are ink. Section labels are small semibold, so their faint gray still reads. */
 .ui-as.ui-as .ui-as-side__item {
+  position: relative;
   color: var(--shell-row);
+}
+/* Overview sidebar badge: solid attention pill when requests wait, dot on the collapsed rail. */
+.ui-as .kettu-overview-badge__pill {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--attention-dot);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--on-fill);
+  font-variant-numeric: tabular-nums;
+}
+.ui-as .kettu-overview-badge__dot {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__dot {
+  display: block;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
 .ui-as.ui-as .ui-as-side__item:is(:hover, [aria-current='page'], [data-drop]) {
   color: var(--ink);
