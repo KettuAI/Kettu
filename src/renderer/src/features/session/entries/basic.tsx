@@ -130,9 +130,9 @@ export const UserEntry = memo(function UserEntry({
           level: 'commands' as const,
         }
       : null
-  const agentSide = Boolean(entry.from || entry.kettu || fallbackBot)
+  const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
-    <div className={cn('ks-user', agentSide && 'ks-user--agent', animation)}>
+    <div className={cn('ks-user', animation)}>
       {entry.channel && (
         <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
       )}
@@ -144,7 +144,7 @@ export const UserEntry = memo(function UserEntry({
       {/* A message of attachments alone has no bubble. */}
       {rest.length > 0 &&
         (entry.from ? (
-          // A prompt another session's agent sent is not the user's bubble.
+          // A prompt sent by another session's agent or Bot: right-aligned quoted card with sender header.
           <FromSessionCard from={entry.from}>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
           </FromSessionCard>
@@ -167,7 +167,7 @@ export const UserEntry = memo(function UserEntry({
             )}
           </div>
         ))}
-      {command && !agentSide && <SentCommandNote command={command} />}
+      {command && !externalInput && <SentCommandNote command={command} />}
       {entry.attached?.map((attached) => (
         <AttachedNote key={attached.pluginId} attached={attached} />
       ))}

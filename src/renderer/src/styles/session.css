@@ -219,16 +219,13 @@
   overflow-wrap: normal;
   scrollbar-width: thin;
 }
-/* A message another session's agent sent: a quoted card on the agent's side, not the user's bubble.
-   Its time and Copy sit under it at the left. */
-.ks-user--agent {
-  align-items: flex-start;
-}
+/* A prompt sent by another session's agent, a Bot, or Kettu: a right-aligned quoted card sharing
+   the user bubble's 80% max width, with its sender header inside. */
 .ks-from {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: 88%;
+  max-width: 80%;
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
@@ -248,13 +245,6 @@
   font-weight: 500;
   line-height: 16px;
   color: var(--thread-muted);
-}
-.ks-user--agent .ks-user__meta {
-  margin: -4px 0 0;
-}
-.ks-user--agent .ks-user__foot {
-  flex-direction: row-reverse;
-  justify-content: flex-end;
 }
 .ks-user__note {
   max-width: 80%;
