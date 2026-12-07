@@ -2,7 +2,7 @@
 // `adb` and `emulator` anywhere.
 
 import { execFile } from 'node:child_process'
-import { access } from 'node:fs/promises'
+import { access, readlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { findCommand, getEnv, isExecutableFile, type Env } from '../agent-host/find-command'
@@ -82,13 +82,42 @@ async function inSdk(env: Env, platform: Platform, relative: string): Promise<st
 }
 
 export async function findTools(env: Env, platform: Platform): Promise<Tools> {
+  const xcrun = platform === 'darwin' ? await hasXcode(env) : null
+  return { xcrun, ...(await findAndroid(env, platform)) }
+}
+
+async function findAndroid(env: Env, platform: Platform): Promise<Pick<Tools, 'adb' | 'emulator'>> {
   const isExecutable = (file: string): Promise<boolean> => isExecutableFile(file, platform)
   const onPath = (command: string): Promise<string | null> =>
     findCommand(command, { platform, env, isExecutable })
-  const xcrun = platform === 'darwin' ? await hasXcode(env) : null
   const adb = (await inSdk(env, platform, 'platform-tools/adb')) ?? (await onPath('adb'))
   const emulator = (await inSdk(env, platform, 'emulator/emulator')) ?? (await onPath('emulator'))
-  return { xcrun, adb, emulator }
+  return { adb, emulator }
+}
+
+/**
+ * 主机上是否可能有设备工具：Android SDK 的 adb 或 emulator，或 macOS 上选中的 Xcode 里的 simctl。
+ * 只查文件、不运行任何程序：没装开发者工具的 Mac 上运行 xcrun 会弹出安装提示，所以按 xcrun
+ * 的查找顺序（DEVELOPER_DIR、xcode-select 的链接、默认的 Xcode.app）读文件。拿不准时宁可算有。
+ */
+export async function hasDeviceTools(env: Env, platform: Platform): Promise<boolean> {
+  if (platform === 'darwin' && (await hasSelectedSimctl(env))) return true
+  const { adb, emulator } = await findAndroid(env, platform)
+  return adb !== null || emulator !== null
+}
+
+const XCODE_SELECT_LINK = '/var/db/xcode_select_link'
+const DEFAULT_DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer'
+
+async function hasSelectedSimctl(env: Env): Promise<boolean> {
+  const given = env.DEVELOPER_DIR
+  const selected =
+    given !== undefined && given !== ''
+      ? given.endsWith('.app')
+        ? path.join(given, 'Contents/Developer')
+        : given
+      : await readlink(XCODE_SELECT_LINK).catch(() => DEFAULT_DEVELOPER_DIR)
+  return isExecutableFile(path.join(selected, 'usr/bin/simctl'), 'darwin')
 }
 
 /** `xcrun` when Xcode itself is installed, not only the command-line tools, which have no simctl. */

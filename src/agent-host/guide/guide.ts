@@ -145,12 +145,7 @@ export function guidePrompt(
           ] as [string, GuideTopic[]],
         ]
       : []),
-    flags.computer
-      ? [
-          "use Kettu's browser, a phone device, a terminal or the user's desktop apps",
-          ['browser', 'devices', 'terminals', 'computer'],
-        ]
-      : ["use Kettu's browser, a phone device or a terminal", ['browser', 'devices', 'terminals']],
+    surfaces(flags),
     ['find or change a Kettu setting', ['settings']],
     ['set up or change something that runs on a schedule', ['routines']],
     ['add, check or turn on or off an MCP server', ['mcp']],
@@ -177,6 +172,21 @@ export function guidePrompt(
   return skills
     ? `${intro} kettu-* skills say when and how to use them. Load the matching skill before you ${list}.${reach} ${check} ${diagrams}`
     : `${intro} ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}. ${LIST_SKILLS} lists the skills the user installed for you.${reach} ${check} ${diagrams}`
+}
+
+/** The clause on Kettu's browser, devices, terminals and the user's desktop apps that are on. */
+function surfaces(flags: GuideFlags): [string, GuideTopic[]] {
+  const parts: [string, GuideTopic][] = [
+    ["Kettu's browser", 'browser'],
+    ...(flags.devices !== false ? [['a phone device', 'devices'] as [string, GuideTopic]] : []),
+    ['a terminal', 'terminals'],
+    ...(flags.computer ? [["the user's desktop apps", 'computer'] as [string, GuideTopic]] : []),
+  ]
+  const names = parts.map(([name]) => name)
+  return [
+    `use ${names.slice(0, -1).join(', ')} or ${names.at(-1)}`,
+    parts.map(([, topic]) => topic),
+  ]
 }
 
 /** The parts whose tools a tiered list holds behind the gateway, as the agent is told. */
@@ -268,8 +278,12 @@ export function serviceInstructions(
     "Browser: the browser_* tools open and check, in Kettu's browser the user watches, the web " +
       'app you work on, a local dev server or a page the user asked for; after you change a page, ' +
       'check it without being asked. Topic browser.',
-    'Devices: the device_* tools run and check a phone app on iOS simulators, Android emulators ' +
-      'and connected phones. Topic devices.',
+    ...(flags.devices !== false
+      ? [
+          'Devices: the device_* tools run and check a phone app on iOS simulators, Android ' +
+            'emulators and connected phones. Topic devices.',
+        ]
+      : []),
     'Terminals: terminal_run runs a dev server, a long command or one that asks for a password ' +
       'in a terminal the user sees. Topic terminals.',
     ...(flags.computer
@@ -325,7 +339,9 @@ export function guideTool(flags: GuideFlags): Tool {
     description:
       "Explains when and how to use Kettu's tools, by topic: artifacts (pages, documents and " +
       'slide decks for the user), with files, canvas and runtime in detail; sessions ' +
-      '(handing work to another session or agent); workflows; browser; devices; terminals' +
+      '(handing work to another session or agent); workflows; browser' +
+      (flags.devices !== false ? '; devices' : '') +
+      '; terminals' +
       (flags.computer ? '; computer (the user’s desktop apps)' : '') +
       (flags.market ? '; marketplace (publishing)' : '') +
       "; settings (Kettu's settings); routines (scheduled prompts); mcp (MCP servers); bots (long-lived coordinators); genui (inline UI)" +
