@@ -328,8 +328,8 @@ describe('what an agent reads before it searches its tools', () => {
     expect(plan?.description).not.toContain('two or more steps')
   })
 
-  // Claude Code defers MCP tools behind a search, so an entry tool it does not list goes unused.
-  it('lists the plan tool, the entries to artifacts, workflows and the browser, and the memory tools from the start', async () => {
+  // Claude Code 把其余 MCP 工具放在搜索后面按需加载；这里固定每次请求都完整发送的那几个。
+  it('lists the plan tool, the entries to artifacts and the browser, and the memory tools from the start', async () => {
     const service = await everythingOn()
     const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
     const loaded = tools
@@ -340,11 +340,9 @@ describe('what an agent reads before it searches its tools', () => {
         'browser_navigate',
         'create_artifact',
         'forget_memory',
-        'list_workflows',
         'read_memory',
         'remember',
         'set_plan',
-        'suggest_workflow',
         'update_memory',
       ].sort(),
     )
@@ -358,7 +356,7 @@ describe('what an agent reads before it searches its tools', () => {
     const chars = tools
       .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
       .reduce((sum, tool) => sum + JSON.stringify(declared(tool)).length, 0)
-    expect(chars).toBeLessThanOrEqual(7_800)
+    expect(chars).toBeLessThanOrEqual(6_300)
   })
 })
 
