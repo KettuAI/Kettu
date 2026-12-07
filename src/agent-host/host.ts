@@ -3062,6 +3062,9 @@ export class AgentHost {
           }
           return deleted
         },
+        syncBotIdentity: (botId, identity) => {
+          this.sessions.syncBotIdentity(botId, identity)
+        },
         rebindBotSessionsHome: async (botId, hostId) => {
           const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId)
           for (const sessionId of deleted) {

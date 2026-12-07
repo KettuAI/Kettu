@@ -479,6 +479,8 @@ export interface BotSessionBridge {
   botChatTurns?(
     botId: string,
   ): Promise<{ title: string; createdAt: number; turns: RenderedTurn[] }[]>
+  /** 当本机 Bot 重命名或修改 handle 时，同步更新关联会话中的 `botName` / `botHandle` 快照。 */
+  syncBotIdentity?(botId: string, identity: { botName: string; botHandle: string }): void
   /**
    * Removes local `bot_main` sessions and updates local `bot_work` sessions' `homeHostId` after a
    * Bot moves to another home computer, without turning any Bot session into a regular session.
@@ -3308,6 +3310,12 @@ export class BotManager {
     await this.writeBot(botId, () => this.storage.saveBot(next, roleMarkdown))
     this.bots.set(botId, next)
     this.roles.set(botId, roleMarkdown)
+    if (next.name !== current.name || next.handle !== current.handle) {
+      this.deps.sessions.syncBotIdentity?.(botId, {
+        botName: next.name,
+        botHandle: next.handle,
+      })
+    }
     if (next.paused && !current.paused) {
       // What came while it was paused before is old news once it is paused again.
       this.pausedCalls.delete(botId)
