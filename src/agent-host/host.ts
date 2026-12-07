@@ -2095,7 +2095,8 @@ export class AgentHost {
         role: (ref) => this.roles.get(ref),
         history: (sessionId) => this.sessions.historyTurns(sessionId),
         mode: (sessionId) => this.sessions.toolMode(sessionId),
-        starterRank: (sessionId) => this.sessions.starterRank(sessionId),
+        starterRank: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
         inheritanceScope: (callerId, target) => this.sessions.inheritanceScope(callerId, target),
         offersFullAccess: (agentId) => this.agents.offersFullAccess(agentId),
         startMode: (agentId) => startModeIn(this.settings, agentId),
@@ -3012,7 +3013,8 @@ export class AgentHost {
           await this.sessions.queue(sessionId, content, undefined, undefined, undefined, options)
         },
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
-        starterRank: (sessionId) => this.sessions.starterRank(sessionId),
+        starterRank: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
         botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
         syncBotModelOptions: (sessionId, changes) =>
           this.sessions.syncBotModelOptions(sessionId, changes),

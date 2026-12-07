@@ -55,6 +55,7 @@ import { ANTIGRAVITY_FULL_ACCESS, isFullAccessMode, type HarnessId } from '@shar
 import {
   botModeAllowedByCeiling,
   captureTaskPermissionFromConfig,
+  CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
   KETTU_ALLOW_SESSION_OPTION_ID,
   modeOptionIdFor,
@@ -22644,8 +22645,31 @@ export class SessionManager {
   starterRank(sessionId: string): ModeRank | null {
     const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
+    // Kettu 作用域把关下的 Bot 主对话（如未手动切换原生模式的 Claude Code / Codex）原生模式停留在询问态，
+    // 其实际权限等级由 routineScope 决定，避免误判为 rank 1（read）。
+    if (record.origin === 'bot_main') {
+      const scope =
+        live !== undefined
+          ? live.routineScope
+          : record.bot?.botId && !record.botModeChosen
+            ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+            : null
+      if (scope) {
+        return scope.level === 'commands' ? 3 : scope.level === 'edit' ? 2 : 1
+      }
+    }
     const config = live?.thread.session.config ?? []
-    const liveRank = this.starterRankFromConfig(record.agentId, config)
+    const hasLiveConfig = live !== undefined && config.length > 0 && !isSyntheticOnlyConfig(config)
+    const liveRank = hasLiveConfig
+      ? this.starterRankFromConfig(record.agentId, config)
+      : record.config
+        ? this.starterRankFromRecord(record)
+        : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
+          ? (() => {
+              const level = this.deps.botChatLevel?.(record.bot.botId, record.id) ?? null
+              return level ? workflowPermissionRank(this.workflowPermissionOfBotLevel(level)) : null
+            })()
+          : this.starterRankFromConfig(record.agentId, config)
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     if (
       policy?.level &&
@@ -22655,6 +22679,26 @@ export class SessionManager {
       return liveRank !== null ? (Math.min(policyRank, liveRank) as ModeRank) : policyRank
     }
     return liveRank
+  }
+
+  /** 从已持久化会话记录的 config 字段恢复权限模式等级（用于休眠或重启后尚未唤醒的会话）。 */
+  private starterRankFromRecord(record: SessionRecord): ModeRank | null {
+    const harness = harnessOf(record.agentId)
+    const saved = record.config
+    if (!saved) return isRanked(harness) ? 1 : null
+    const knownId = modeOptionIdFor(record.agentId)
+    const cachedModeId =
+      knownId === null
+        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
+        : null
+    const rawMode =
+      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
+      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
+      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
+    const planning =
+      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
+    if (!isRanked(harness)) return planning ? 1 : null
+    return starterRank(harness, rawMode, planning)
   }
 
   private starterRankFromConfig(
