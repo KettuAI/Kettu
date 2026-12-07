@@ -96,6 +96,7 @@ function manager(
     timings?: Partial<SessionTimings>
     settingsTargets?: SessionManagerDeps['settingsTargets']
     botMainContext?: SessionManagerDeps['botMainContext']
+    botMentionTargets?: SessionManagerDeps['botMentionTargets']
     mcp?: SessionManagerDeps['mcp']
     task?: SessionManagerDeps['task']
     projectMcp?: SessionManagerDeps['projectMcp']
@@ -154,6 +155,7 @@ function manager(
     ...(extra.timings ? { timings: extra.timings } : {}),
     ...(extra.settingsTargets ? { settingsTargets: extra.settingsTargets } : {}),
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
+    ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
     ...(extra.task ? { task: extra.task } : {}),
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
@@ -16086,5 +16088,284 @@ describe('SessionManager.markReadFromTool (#4309)', () => {
     } finally {
       sessions.shutdown()
     }
+  })
+})
+
+describe('mid-message Bot @handle mention guidance (#4433)', () => {
+  it('injects wire-only <kettu-bot-mention> guidance for mid-message real Bot mentions without polluting visible user entries', async () => {
+    const workspace = path.join(dir, 'mention-workspace')
+    await mkdir(workspace, { recursive: true })
+    const botWorkspace = path.join(dir, 'mention-bot-workspace')
+    await mkdir(botWorkspace, { recursive: true })
+
+    const knownBots = new Map([
+      ['auditor', { id: 'bot-auditor', name: '审查专家', handle: 'auditor' }],
+      ['dev', { id: 'bot-dev', name: 'Dev Lead', handle: 'dev' }],
+    ])
+    const lookup = vi.fn(async (_sessionId: string, handles: readonly string[]) =>
+      handles.flatMap((h) => {
+        const found = knownBots.get(h.toLowerCase())
+        return found ? [found] : []
+      }),
+    )
+
+    let allowAgentHandoff = true
+    let kettuMcpActive = true
+    let acpSeq = 0
+    const sentPrompts: Array<{ acpSessionId: string; blocks: readonly unknown[] }> = []
+    const sentSteers: Array<{ acpSessionId: string; blocks: readonly unknown[] }> = []
+    const holdNextRef: { resolve: ((result: { stopReason: 'end_turn' }) => void) | null } = {
+      resolve: null,
+    }
+    let holdNext = false
+
+    const runtime = {
+      get kettu() {
+        return kettuMcpActive
+      },
+      init: { capabilities: { mcpHttp: true, steering: true }, agentInfo: null },
+      connection: {
+        ownInstructions: true,
+        newSession: vi.fn(async () => ({ sessionId: `acp-mention-${++acpSeq}`, config: [] })),
+        prompt: vi.fn(async (acpSessionId: string, blocks: readonly unknown[]) => {
+          sentPrompts.push({ acpSessionId, blocks })
+          if (holdNext) {
+            holdNext = false
+            return new Promise<{ stopReason: 'end_turn' }>((resolve) => {
+              holdNextRef.resolve = resolve
+            })
+          }
+          return { stopReason: 'end_turn' as const }
+        }),
+        steer: vi.fn(async (acpSessionId: string, blocks: readonly unknown[]) => {
+          sentSteers.push({ acpSessionId, blocks })
+          return 'steered' as const
+        }),
+        register: () => {},
+        unregister: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.0.0',
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        settings: {
+          get bots() {
+            return { maxConcurrent: null, allowAgentHandoff }
+          },
+        },
+        botMentionTargets: lookup,
+        agents: {
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          ensureReady: async () => runtime,
+          runtime: () => runtime,
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+      },
+    )
+    await sessions.load()
+
+    const userSession = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: workspace,
+    })
+
+    // 1. 普通消息不含 @handle：零额外注入，且不触发 Bot 查询
+    await sessions.queue(userSession.id, [{ type: 'text', text: '帮我总结一下当前进度' }])
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(1))
+    expect(sentPrompts[0]!.blocks).toEqual([{ type: 'text', text: '帮我总结一下当前进度' }])
+    expect(lookup).not.toHaveBeenCalled()
+
+    // 2. 提及不存在的 @unknown 或邮箱：零额外注入
+    await sessions.queue(userSession.id, [
+      { type: 'text', text: '联系 foo@auditor.com 或问下 @unknown' },
+    ])
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(2))
+    expect(sentPrompts[1]!.blocks).toEqual([
+      { type: 'text', text: '联系 foo@auditor.com 或问下 @unknown' },
+    ])
+    expect(lookup).toHaveBeenCalledWith(userSession.id, ['unknown'])
+
+    // 3. 启用 allowAgentHandoff 时句中提及真实 Bot（含中文无空格）：注入 handoff_to_bot 引导，用户可见消息纯净
+    await sessions.queue(userSession.id, [
+      { type: 'text', text: '让@Auditor帮我审查这个 PR，顺便抄送 @dev' },
+    ])
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(3))
+    const enabledBlocks = sentPrompts[2]!.blocks as Array<{ type: string; text?: string }>
+    expect(enabledBlocks).toHaveLength(2)
+    expect(enabledBlocks[0]!.text).toContain('<kettu-bot-mention>')
+    expect(enabledBlocks[0]!.text).toContain('"审查专家" (@auditor)')
+    expect(enabledBlocks[0]!.text).toContain('"Dev Lead" (@dev)')
+    expect(enabledBlocks[0]!.text).toContain('handoff_to_bot')
+    expect(enabledBlocks[0]!.text).toContain('NEVER call `start_session` or `invoke_subagent`')
+    expect(enabledBlocks[1]).toEqual({
+      type: 'text',
+      text: '让@Auditor帮我审查这个 PR，顺便抄送 @dev',
+    })
+
+    // 4. 关闭 allowAgentHandoff 时句中提及真实 Bot：注入禁用态引导，禁止冒充并引导句首 @handle 直达
+    allowAgentHandoff = false
+    await sessions.queue(userSession.id, [{ type: 'text', text: '让 @auditor 查一下日志' }])
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(4))
+    const disabledBlocks = sentPrompts[3]!.blocks as Array<{ type: string; text?: string }>
+    expect(disabledBlocks).toHaveLength(2)
+    expect(disabledBlocks[0]!.text).toContain('<kettu-bot-mention>')
+    expect(disabledBlocks[0]!.text).toContain('currently disabled in Settings')
+    expect(disabledBlocks[0]!.text).toContain('NEVER call `start_session` or `invoke_subagent`')
+    expect(disabledBlocks[0]!.text).toContain('@auditor ...')
+    expect(disabledBlocks[1]).toEqual({ type: 'text', text: '让 @auditor 查一下日志' })
+
+    // 5. Kettu MCP 未连接时：提示 mcp 不可用且禁止冒充
+    allowAgentHandoff = true
+    kettuMcpActive = false
+    await sessions.queue(userSession.id, [{ type: 'text', text: '让 @auditor 跑下检查' }])
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(5))
+    const noMcpBlocks = sentPrompts[4]!.blocks as Array<{ type: string; text?: string }>
+    expect(noMcpBlocks).toHaveLength(2)
+    expect(noMcpBlocks[0]!.text).toContain('Kettu MCP tools are not connected')
+    expect(noMcpBlocks[0]!.text).toContain('NEVER call `start_session` or `invoke_subagent`')
+    expect(noMcpBlocks[1]).toEqual({ type: 'text', text: '让 @auditor 跑下检查' })
+    kettuMcpActive = true
+
+    // 6. 斜杠命令以 / 开头时不前置注入，避免破坏原生命令解析
+    await sessions.queue(userSession.id, [{ type: 'text', text: '/review @auditor' }])
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(6))
+    expect(sentPrompts[5]!.blocks).toEqual([{ type: 'text', text: '/review @auditor' }])
+
+    // 7. 运行中 steer 插话提及真实 Bot：同样注入 wire-only 引导，且用户可见条目保持纯净
+    holdNext = true
+    await sessions.queue(userSession.id, [{ type: 'text', text: '先跑一下单测' }])
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(7))
+    const queued = await sessions.queue(userSession.id, [
+      { type: 'text', text: '顺便让 @auditor 复查一下' },
+    ])
+    expect(queued.itemId).toBeTruthy()
+    await sessions.steer(userSession.id, queued.itemId!)
+    expect(sentSteers).toHaveLength(1)
+    const steerBlocks = sentSteers[0]!.blocks as Array<{ type: string; text?: string }>
+    expect(steerBlocks).toHaveLength(2)
+    expect(steerBlocks[0]!.text).toContain('<kettu-bot-mention>')
+    expect(steerBlocks[0]!.text).toContain('"审查专家" (@auditor)')
+    expect(steerBlocks[1]).toEqual({ type: 'text', text: '顺便让 @auditor 复查一下' })
+    holdNextRef.resolve?.({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(userSession.id).status).toBe('ready'))
+
+    // 验证用户可见消息列表绝不含任何 <kettu-bot-mention> 隐藏块
+    const userSnap = await sessions.open(userSession.id)
+    const visibleTexts = userSnap.entries
+      .filter((e) => e.kind === 'user')
+      .map((e) => e.content.map((c) => (c.type === 'text' ? c.text : '')).join(''))
+    expect(visibleTexts).toEqual([
+      '帮我总结一下当前进度',
+      '联系 foo@auditor.com 或问下 @unknown',
+      '让@Auditor帮我审查这个 PR，顺便抄送 @dev',
+      '让 @auditor 查一下日志',
+      '让 @auditor 跑下检查',
+      '/review @auditor',
+      '先跑一下单测',
+      '顺便让 @auditor 复查一下',
+    ])
+    expect(visibleTexts.some((text) => text.includes('<kettu-bot-mention>'))).toBe(false)
+
+    // 8. bot_main 会话与派生子会话（startedBy 非空）不注入句中 Bot 提及引导
+    const { sessionId: botMainId } = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-dev',
+        name: 'Dev Lead',
+        handle: 'dev',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: 3,
+          maxDaily: 20,
+          timeLimitMinutes: 30,
+          maxUnattendedRounds: 10,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: botWorkspace,
+      workspaceScoped: false,
+      title: 'Dev Lead',
+    })
+    await sessions.queue(botMainId, [{ type: 'text', text: '请和 @auditor 协作检查' }])
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(8))
+    expect(sentPrompts[7]!.blocks).toEqual([{ type: 'text', text: '请和 @auditor 协作检查' }])
+
+    const derivedSession = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: workspace,
+      startedBy: userSession.id,
+      prompt: [{ type: 'text', text: '让 @auditor 一起看下' }],
+    })
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(9))
+    expect(sentPrompts[8]!.blocks).toEqual([{ type: 'text', text: '让 @auditor 一起看下' }])
+    expect(sessions.startedBy(userSession.id).map((s) => s.id)).toContain(derivedSession.id)
+
+    // 9. 首轮存在 Kettu 前置 guide（ownInstructions: false）且句中提及真实 Bot 时，合并为前置块且用户消息纯净
+    const plainPrompts: Array<readonly unknown[]> = []
+    const plainRuntime = {
+      kettu: true,
+      init: { capabilities: { mcpHttp: true }, agentInfo: null },
+      connection: {
+        ownInstructions: false,
+        newSession: vi.fn(async () => ({ sessionId: 'acp-plain-mention', config: [] })),
+        prompt: vi.fn(async (_sid: string, blocks: readonly unknown[]) => {
+          plainPrompts.push(blocks)
+          return { stopReason: 'end_turn' as const }
+        }),
+        register: () => {},
+        unregister: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.0.0',
+    }
+    const { sessions: plainSessions } = manager(
+      {},
+      {
+        settings: { bots: { maxConcurrent: null, allowAgentHandoff: true } },
+        botMentionTargets: lookup,
+        mcp: {
+          servers: () => [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:1/mcp' }],
+          library: () => [],
+          detached: () => {},
+          turnEnded: () => {},
+          guide: () => 'Use Kettu tools.',
+        } as unknown as SessionManagerDeps['mcp'],
+        agents: {
+          name: () => 'Pi',
+          signedIn: () => {},
+          ensureReady: async () => plainRuntime,
+          runtime: () => plainRuntime,
+          status: () => ({ capabilities: plainRuntime.init.capabilities }),
+        },
+      },
+    )
+    await plainSessions.load()
+    const plainSession = await plainSessions.create({
+      agentId: 'pi',
+      projectPath: workspace,
+      prompt: [{ type: 'text', text: '请让 @auditor 审一下这段代码' }],
+    })
+    await vi.waitFor(() => expect(plainPrompts).toHaveLength(1))
+    const firstTurnBlocks = plainPrompts[0] as Array<{ type: string; text?: string }>
+    expect(firstTurnBlocks).toHaveLength(2)
+    expect(firstTurnBlocks[0]!.text).toContain('<kettu-guide>')
+    expect(firstTurnBlocks[0]!.text).toContain('<kettu-bot-mention>')
+    expect(firstTurnBlocks[0]!.text).toContain('"审查专家" (@auditor)')
+    expect(firstTurnBlocks[1]).toEqual({ type: 'text', text: '请让 @auditor 审一下这段代码' })
+    const plainSnap = await plainSessions.open(plainSession.id)
+    expect(plainSnap.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
+      [{ type: 'text', text: '请让 @auditor 审一下这段代码' }],
+    ])
   })
 })

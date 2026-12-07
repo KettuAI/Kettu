@@ -1144,6 +1144,7 @@ export function Composer({
             label={t('prompt.label', { agent: agentName })}
             size={COMPOSER_EDITOR_SIZE}
             canDelegate={canDelegate}
+            showBotDirectHint={!isBotMain}
             onDelegateSelect={() => setPendingSwitch(sessionId, null)}
             onKeyDown={onKeyDown}
             top={

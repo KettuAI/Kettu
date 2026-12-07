@@ -106,6 +106,7 @@ import {
   type BotHostProjectMode,
   type BotHostTarget,
   type BotList,
+  type BotMentionTarget,
   type BotMoveBundle,
   type BotMoveFile,
   type BotPairingCode,
@@ -2286,6 +2287,31 @@ export class BotManager {
       if (bot.handle === clean) return bot
     }
     return null
+  }
+
+  /**
+   * 按候选 handle 顺序解析当前会话可见的真实 Bot（遵守私密 Bot 隔离规则并按 Bot ID 去重）。
+   */
+  async mentionTargetsForSession(
+    sessionId: string,
+    handles: readonly string[],
+  ): Promise<BotMentionTarget[]> {
+    if (handles.length === 0) return []
+    await this.load()
+    const seen = new Set<string>()
+    const out: BotMentionTarget[] = []
+    for (const handle of handles) {
+      const bot = this.findByHandle(handle)
+      if (!bot || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) continue
+      seen.add(bot.id)
+      out.push({
+        id: bot.id,
+        name: bot.name,
+        handle: bot.handle,
+        ...(bot.paused ? { paused: true } : {}),
+      })
+    }
+    return out
   }
 
   /** Returns the cached ROLE.md markdown for a Bot. */

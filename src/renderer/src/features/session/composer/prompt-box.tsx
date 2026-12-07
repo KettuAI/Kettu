@@ -152,6 +152,7 @@ export function PromptBox({
   size,
   top,
   canDelegate = false,
+  showBotDirectHint = false,
   onDelegateSelect,
   onKeyDown,
 }: {
@@ -173,6 +174,8 @@ export function PromptBox({
   top?: ReactNode
   /** Whether this composer can delegate tasks to another agent. */
   canDelegate?: boolean
+  /** 普通会话中是否在 `@` 面板 Bots 分组标题旁展示「句首 `@` 直达 Bot」轻提示。 */
+  showBotDirectHint?: boolean
   /** Called after a delegation recipient is picked from the popover. */
   onDelegateSelect?: (target: DelegateTarget) => void
   /** A key the popovers left to the composer, which calls preventDefault on one it takes. */
@@ -774,6 +777,7 @@ export function PromptBox({
                 {listing && listing.bots.length > 0 && (
                   <div
                     role="group"
+                    aria-labelledby={`${listId}-bots`}
                     className={cn(
                       (listing.rows.length > 0 ||
                         listing.browserTabs.length > 0 ||
@@ -781,8 +785,16 @@ export function PromptBox({
                         'mb-1 border-b border-subtle pb-1',
                     )}
                   >
-                    <div className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary">
-                      Bots
+                    <div
+                      id={`${listId}-bots`}
+                      className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                    >
+                      <span className="shrink-0">{t('mentions.bots')}</span>
+                      {showBotDirectHint && (
+                        <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                          {t('mentions.botsDirectHint')}
+                        </span>
+                      )}
                     </div>
                     {listing.bots.map((row, index) => (
                       <div
