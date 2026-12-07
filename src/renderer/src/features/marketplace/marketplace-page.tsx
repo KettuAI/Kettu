@@ -18,8 +18,10 @@ import {
 } from '@renderer/stores/view'
 import { useHostAway, useMarketplaceScope } from '@renderer/stores/window-host'
 import { Directory } from './directory'
+import { QuickAgentsHost } from './install-dialogs'
 import './marketplace.css'
 import './plugins.css'
+import './redesign.css'
 
 /** 详情页懒加载：避免首次点击“市场”看目录页时同步解析所有 MCP/Workflow/Plugin 详情页代码。 */
 const ListingPage = lazy(() =>
@@ -189,6 +191,7 @@ export default function MarketplacePage({
           ) : (
             <Directory key={scope.hostId ?? 'local'} tab={tab} subtab={subtab ?? 'overview'} />
           )}
+          <QuickAgentsHost />
         </div>
       </AgentMarkHost.Provider>
     </HostScopeContext.Provider>
