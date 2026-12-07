@@ -5,6 +5,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { AGENT_NAMES, agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
+import { providerName, useProvidersStore } from '@renderer/stores/providers'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -87,6 +88,11 @@ export function usePlaceTitle(place: HistoryPlace): string {
   )
   useArtifactsStore((s) => (place.kind === 'artifact' ? s.list : null))
   useTasksStore((s) => (place.kind === 'task' ? s.summaries[place.taskId]?.title : null))
+  useProvidersStore((s) =>
+    place.kind === 'settings' && place.section === 'providers' && place.item
+      ? (s.byHost['']?.providers.find((p) => p.id === place.item)?.name ?? null)
+      : null,
+  )
   const market = useMarketplaceScope(place.kind === 'marketplace' ? place.hostId : undefined)
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.catalog : null))
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.plugins : null))
@@ -108,6 +114,8 @@ function itemName({ section, item }: SettingsPlace): string | null {
       return agentName(item as AgentId)
     case 'harnesses':
       return AGENT_NAMES[item as HarnessId] ?? null
+    case 'providers':
+      return providerName(item)
     case 'hosts':
       return otherHosts(useHostsStore.getState()).find((host) => host.id === item)?.name ?? null
     case 'remote':
