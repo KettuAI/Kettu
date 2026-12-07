@@ -839,6 +839,162 @@ export function idleDetachMs(mode: BrowserIdleDetachMode): number | null {
 export type ExternalDesktopBrowserId =
   'chrome' | 'chrome-beta' | 'chrome-canary' | 'edge' | 'brave' | 'arc' | 'vivaldi' | 'chromium'
 
+/** 宿主进程或浏览器扩展可上报的已知规范化外部浏览器标识集合。 */
+export const KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS = [
+  'chrome',
+  'chrome-beta',
+  'chrome-canary',
+  'chrome-dev',
+  'edge',
+  'brave',
+  'arc',
+  'vivaldi',
+  'chromium',
+  'opera',
+] as const
+
+export type KnownExternalExtensionBrowserId = (typeof KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS)[number]
+
+/** 规范化外部浏览器标识；`'unknown'` 表示宿主已检查父进程并确认不属于已知品牌。 */
+export type ExternalExtensionBrowserId = KnownExternalExtensionBrowserId | 'unknown'
+
+const KNOWN_EXTENSION_BROWSER_ID_SET = new Set<string>(KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS)
+
+/** 规范化外部浏览器标识对应的标准显示名。 */
+export const EXTERNAL_EXTENSION_BROWSER_NAMES: Record<KnownExternalExtensionBrowserId, string> = {
+  chrome: 'Google Chrome',
+  'chrome-beta': 'Google Chrome Beta',
+  'chrome-canary': 'Google Chrome Canary',
+  'chrome-dev': 'Google Chrome Dev',
+  edge: 'Microsoft Edge',
+  brave: 'Brave',
+  arc: 'Arc',
+  vivaldi: 'Vivaldi',
+  chromium: 'Chromium',
+  opera: 'Opera',
+}
+
+/** 仅接受白名单内的规范化浏览器标识（防脏字符串或路径混入）；无效值返回 null。 */
+export function normalizeExternalExtensionBrowserId(
+  value: unknown,
+): ExternalExtensionBrowserId | null {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'unknown') return 'unknown'
+  if (KNOWN_EXTENSION_BROWSER_ID_SET.has(normalized)) {
+    return normalized as KnownExternalExtensionBrowserId
+  }
+  return null
+}
+
+/** 返回已知外部浏览器标识对应的规范显示名。 */
+export function canonicalExternalBrowserName(id: KnownExternalExtensionBrowserId): string {
+  return EXTERNAL_EXTENSION_BROWSER_NAMES[id]
+}
+
+/** 从浏览器显示名称推断规范标识（用于旧版宿主回退匹配）。 */
+export function inferExternalBrowserIdFromName(
+  name: string | null | undefined,
+): KnownExternalExtensionBrowserId | null {
+  if (!name) return null
+  const lower = name.trim().toLowerCase()
+  if (!lower) return null
+  if (lower.includes('vivaldi')) return 'vivaldi'
+  if (lower.includes('edge')) return 'edge'
+  if (lower.includes('brave')) return 'brave'
+  if (/\barc\b/.test(lower)) return 'arc'
+  if (lower.includes('opera')) return 'opera'
+  if (lower.includes('chromium')) return 'chromium'
+  if (lower.includes('chrome')) {
+    if (lower.includes('canary')) return 'chrome-canary'
+    if (lower.includes('beta')) return 'chrome-beta'
+    if (/\bdev\b/.test(lower)) return 'chrome-dev'
+    return 'chrome'
+  }
+  return null
+}
+
+/** 判断扩展自报的浏览器名是否属于泛化回落的 Chrome 名称（如 Vivaldi/Arc 隐藏 UA 品牌时的误报）。 */
+export function isGenericChromeBrowserName(name: string | null | undefined): boolean {
+  if (!name) return true
+  const lower = name.trim().toLowerCase()
+  return lower.length === 0 || lower === 'google chrome' || lower === 'chrome'
+}
+
+/**
+ * 综合宿主进程识别结果（`hostBrowserId`）与扩展握手自报信息，解析最终的规范浏览器标识与显示名。
+ *
+ * 优先级：
+ * 1. 宿主识别的已知 `hostBrowserId`（即使运行旧版扩展也能准确校正 Vivaldi / Arc / Beta 等）；
+ * 2. 宿主明确确认非已知品牌（`hostBrowserId === 'unknown'`）时，保留扩展自报的非泛化品牌，
+ *    拒绝把泛化回落的 `Google Chrome` 强行标成 Google Chrome；
+ * 3. 无 `hostBrowserId`（向后兼容旧版 `kettu-browser-host`）时，优先采信扩展自报的 `reportedBrowserId`，
+ *    否则回退至原有的 `reportedBrowserName` 识别逻辑。
+ */
+export function resolveExtensionBrowserIdentity(input: {
+  hostBrowserId?: unknown
+  reportedBrowserId?: unknown
+  reportedBrowserName?: unknown
+}): { browserId: ExternalExtensionBrowserId | null; browserName: string } {
+  const hostId = normalizeExternalExtensionBrowserId(input.hostBrowserId)
+  const reportedId = normalizeExternalExtensionBrowserId(input.reportedBrowserId)
+  const rawName =
+    typeof input.reportedBrowserName === 'string' ? input.reportedBrowserName.trim() : ''
+  const inferredFromName = inferExternalBrowserIdFromName(rawName)
+
+  if (hostId && hostId !== 'unknown') {
+    return {
+      browserId: hostId,
+      browserName: canonicalExternalBrowserName(hostId),
+    }
+  }
+
+  if (hostId === 'unknown') {
+    if (
+      reportedId &&
+      reportedId !== 'unknown' &&
+      reportedId !== 'chrome' &&
+      reportedId !== 'chromium'
+    ) {
+      return {
+        browserId: reportedId,
+        browserName: canonicalExternalBrowserName(reportedId),
+      }
+    }
+    if (rawName && !isGenericChromeBrowserName(rawName)) {
+      const nonGenericInferred =
+        inferredFromName && inferredFromName !== 'chrome' && inferredFromName !== 'chromium'
+          ? inferredFromName
+          : 'unknown'
+      return {
+        browserId: nonGenericInferred,
+        browserName: rawName,
+      }
+    }
+    return {
+      browserId: 'unknown',
+      browserName: 'Chromium',
+    }
+  }
+
+  if (reportedId && reportedId !== 'unknown') {
+    return {
+      browserId: reportedId,
+      browserName: canonicalExternalBrowserName(reportedId),
+    }
+  }
+  if (rawName) {
+    return {
+      browserId: inferredFromName,
+      browserName: rawName,
+    }
+  }
+  return {
+    browserId: null,
+    browserName: 'Chromium',
+  }
+}
+
 export interface DetectedDesktopBrowser {
   id: ExternalDesktopBrowserId
   name: string
@@ -851,12 +1007,44 @@ export interface DetectedDesktopBrowser {
 export interface ExternalExtensionInstance {
   instanceId: string
   profileName: string
+  /** 宿主或扩展规范化识别出的浏览器标识；旧版协议未提供时可为 undefined/null。 */
+  browserId?: ExternalExtensionBrowserId | null
   browserName: string
   browserVersion: string
   extensionVersion: string
   extensionId: string
   activeTabs: number
   isDefault: boolean
+}
+
+/** 判断活跃扩展实例是否对应指定已安装浏览器：优先用结构化 `browserId`，缺失时回退名称推断。 */
+export function extensionInstanceMatchesBrowser(
+  inst: Pick<ExternalExtensionInstance, 'browserId' | 'browserName'>,
+  browserId: ExternalDesktopBrowserId,
+): boolean {
+  const structuredId = normalizeExternalExtensionBrowserId(inst.browserId)
+  if (structuredId !== null) {
+    return structuredId === browserId
+  }
+  return inferExternalBrowserIdFromName(inst.browserName) === browserId
+}
+
+/** 过滤尚未被活跃扩展实例代表的已安装浏览器列表（同浏览器的多个已连接 Profile 各自保留独立行）。 */
+export function filterRemainingInstalledBrowsers(
+  detectedBrowsers: readonly DetectedDesktopBrowser[],
+  extensionInstances: readonly Pick<ExternalExtensionInstance, 'browserId' | 'browserName'>[],
+  dedupeWithExtensions: boolean,
+): DetectedDesktopBrowser[] {
+  return detectedBrowsers.filter((browser) => {
+    if (!browser.installed) return false
+    if (
+      dedupeWithExtensions &&
+      extensionInstances.some((inst) => extensionInstanceMatchesBrowser(inst, browser.id))
+    ) {
+      return false
+    }
+    return true
+  })
 }
 
 export interface ExternalExtensionPingResult {
