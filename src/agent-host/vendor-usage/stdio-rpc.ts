@@ -1,50 +1,118 @@
 import { spawn } from 'node:child_process'
+import { needsShell } from '../find-command'
 import { t } from '../i18n'
 
-interface RpcCall {
+/** 单次短连接 stderr 诊断缓存上限（字节），避免子进程刷屏占用内存。 */
+const MAX_STDERR_BYTES = 4 * 1024
+
+export interface StdioRpcCall {
   method: string
   params?: unknown
+  /** 服务端不支持该方法（-32601 / Method not found）时回退调用的兼容方法。 */
+  fallbackOnMethodNotFound?: { method: string; params?: unknown }
+  /** 设为 true 时，服务端返回 JSON-RPC 错误不会中断整批调用，结果槽位会记录失败信息。 */
+  optional?: boolean
 }
 
-/** Runs one short-lived Content-Length JSON-RPC server request, then closes its process. */
-export async function requestOverStdio(
+export type StdioRpcStepResult =
+  { ok: true; result: unknown } | { ok: false; error: { code?: number; message: string } }
+
+export interface StdioRpcBatchResult {
+  results: StdioRpcStepResult[]
+  stderr: string
+}
+
+export class StdioRpcError extends Error {
+  readonly code?: number
+  readonly stderr: string
+
+  constructor(message: string, options?: { code?: number; stderr?: string }) {
+    super(message)
+    this.name = 'StdioRpcError'
+    this.code = options?.code
+    this.stderr = options?.stderr ?? ''
+  }
+}
+
+/** 判断 JSON-RPC 错误是否表示服务端未实现对应方法。 */
+function isMethodNotFound(error: { code?: number; message?: string }): boolean {
+  if (error.code === -32601) return true
+  const message = error.message ?? ''
+  return /\bmethod not found\b|unhandled method/i.test(message)
+}
+
+/** 在同一个短生命周期 Content-Length JSON-RPC 子进程上顺序执行多条请求并收集 stderr 诊断。 */
+export async function requestBatchOverStdio(
   command: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-  calls: RpcCall[],
+  calls: StdioRpcCall[],
   timeoutMs = 20_000,
-): Promise<unknown> {
-  const child = spawn(command, args, { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+): Promise<StdioRpcBatchResult> {
+  const child = spawn(command, args, {
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    ...(needsShell(command, process.platform) ? { shell: true } : {}),
+  })
+  // 忽略子进程提前退出后向 stdin 写入产生的 EPIPE，统一由 exit/error 路径处理。
+  child.stdin.on('error', () => {})
+
   let buffer = Buffer.alloc(0)
+  let stderrChunks: Buffer[] = []
+  let stderrBytes = 0
+  const readStderr = (): string => Buffer.concat(stderrChunks).toString('utf8').trim()
+
+  child.stderr.on('data', (chunk: Buffer) => {
+    if (stderrBytes >= MAX_STDERR_BYTES) return
+    const slice =
+      stderrBytes + chunk.byteLength > MAX_STDERR_BYTES
+        ? chunk.subarray(0, MAX_STDERR_BYTES - stderrBytes)
+        : chunk
+    stderrChunks.push(slice)
+    stderrBytes += slice.byteLength
+  })
+
+  const results: StdioRpcStepResult[] = []
   let next = 0
   let requestId = 0
+  let currentCall: StdioRpcCall | null = null
+  let fallbackUsed = false
   let done = false
   let timer: ReturnType<typeof setTimeout> | null = null
-  const result = new Promise<unknown>((resolve, reject) => {
+
+  const batch = new Promise<StdioRpcBatchResult>((resolve, reject) => {
     const fail = (error: Error): void => {
       if (done) return
       done = true
       reject(error)
     }
-    const send = (): void => {
-      if (next >= calls.length) {
-        done = true
-        resolve(undefined)
-        return
-      }
+
+    const writeRequest = (method: string, params: unknown): void => {
       requestId += 1
-      const call = calls[next++]!
       const body = Buffer.from(
         JSON.stringify({
           jsonrpc: '2.0',
           id: requestId,
-          method: call.method,
-          params: call.params ?? {},
+          method,
+          params: params ?? {},
         }),
       )
       child.stdin.write(`Content-Length: ${body.byteLength}\r\n\r\n`)
       child.stdin.write(body)
     }
+
+    const sendNext = (): void => {
+      if (next >= calls.length) {
+        done = true
+        resolve({ results, stderr: readStderr() })
+        return
+      }
+      currentCall = calls[next++]!
+      fallbackUsed = false
+      writeRequest(currentCall.method, currentCall.params)
+    }
+
     const parse = (): void => {
       while (true) {
         const boundary = buffer.indexOf('\r\n\r\n')
@@ -52,45 +120,97 @@ export async function requestOverStdio(
         const header = buffer.subarray(0, boundary).toString('ascii')
         const length = Number(/content-length:\s*(\d+)/i.exec(header)?.[1])
         if (!Number.isFinite(length) || length < 0)
-          return fail(new Error(t('usageRead.rpc.badFrame')))
+          return fail(new StdioRpcError(t('usageRead.rpc.badFrame'), { stderr: readStderr() }))
         if (buffer.length < boundary + 4 + length) return
         const message = JSON.parse(
           buffer.subarray(boundary + 4, boundary + 4 + length).toString('utf8'),
         ) as {
           id?: number
           result?: unknown
-          error?: { message?: string }
+          error?: { code?: number; message?: string }
         }
         buffer = buffer.subarray(boundary + 4 + length)
         if (message.id !== requestId) continue
-        if (message.error)
-          return fail(new Error(message.error.message ?? t('usageRead.rpc.failed')))
-        if (next === calls.length) {
-          done = true
-          resolve(message.result)
-        } else send()
+        if (message.error) {
+          if (
+            currentCall?.fallbackOnMethodNotFound &&
+            !fallbackUsed &&
+            isMethodNotFound(message.error)
+          ) {
+            fallbackUsed = true
+            writeRequest(
+              currentCall.fallbackOnMethodNotFound.method,
+              currentCall.fallbackOnMethodNotFound.params,
+            )
+            continue
+          }
+          const messageText = message.error.message ?? t('usageRead.rpc.failed')
+          if (currentCall?.optional) {
+            results.push({
+              ok: false,
+              error: { code: message.error.code, message: messageText },
+            })
+            sendNext()
+            continue
+          }
+          return fail(
+            new StdioRpcError(messageText, { code: message.error.code, stderr: readStderr() }),
+          )
+        }
+        results.push({ ok: true, result: message.result })
+        sendNext()
       }
     }
+
     child.stdout.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk])
       try {
         parse()
       } catch (error) {
-        fail(error instanceof Error ? error : new Error(String(error)))
+        fail(
+          error instanceof Error
+            ? error
+            : new StdioRpcError(String(error), { stderr: readStderr() }),
+        )
       }
     })
     child.once('error', (error) => fail(error))
     child.once('exit', (code) => {
-      if (!done) fail(new Error(t('usageRead.rpc.exited', { code: String(code) })))
+      if (!done)
+        fail(
+          new StdioRpcError(t('usageRead.rpc.exited', { code: String(code) }), {
+            stderr: readStderr(),
+          }),
+        )
     })
-    timer = setTimeout(() => fail(new Error(t('usageRead.rpc.timedOut'))), timeoutMs)
-    send()
+    timer = setTimeout(
+      () => fail(new StdioRpcError(t('usageRead.rpc.timedOut'), { stderr: readStderr() })),
+      timeoutMs,
+    )
+    sendNext()
   })
+
   try {
-    return await result
+    return await batch
   } finally {
     if (timer) clearTimeout(timer)
     child.stdin.end()
     if (child.exitCode === null) child.kill()
+    stderrChunks = []
   }
+}
+
+/** 运行一组短生命周期 Content-Length JSON-RPC 请求并返回最后一条请求的响应结果。 */
+export async function requestOverStdio(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  calls: StdioRpcCall[],
+  timeoutMs = 20_000,
+): Promise<unknown> {
+  const { results } = await requestBatchOverStdio(command, args, env, calls, timeoutMs)
+  const last = results[results.length - 1]
+  if (!last) return undefined
+  if (!last.ok) throw new StdioRpcError(last.error.message, { code: last.error.code })
+  return last.result
 }

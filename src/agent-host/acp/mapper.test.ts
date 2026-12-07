@@ -1516,6 +1516,15 @@ describe('extensions and helpers', () => {
       state: 'unauthenticated',
       account: null,
     })
+    expect(
+      mapReportedAuthStatus({
+        state: 'authenticated',
+        accounts: [{ login: 'octocat', email: 'octocat@github.com', active: true }],
+      }),
+    ).toEqual({
+      state: 'authenticated',
+      account: { kind: 'account', label: 'octocat', email: 'octocat@github.com' },
+    })
     expect(mapReportedAuthStatus({ state: 'unexpected' })).toBeNull()
   })
 

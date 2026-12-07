@@ -53,9 +53,10 @@ import {
 import { parseMistralAccount } from './vendor-usage/mistral-vibe'
 import { KeychainRefused, parseCursorAbout, type CursorSignIn } from './vendor-usage/cursor'
 import { readAuggieAccount } from './vendor-usage/auggie'
-import { readCopilotQuota } from './vendor-usage/copilot'
+import { readCopilotStatus, sanitizeCopilotStderr } from './vendor-usage/copilot'
 import { readKiloProfile } from './vendor-usage/kilo'
 import { readQoderUsage } from './vendor-usage/qoder'
+import { StdioRpcError } from './vendor-usage/stdio-rpc'
 import { storedSignInReader } from './vendor-usage/readers'
 import { readerOpen, UsageReadError, type StoredSignInReader } from './vendor-usage/stored-sign-in'
 import {
@@ -5463,7 +5464,54 @@ export class AgentManager {
       const now = Date.now()
       let usage: VendorUsage | null
       if (slot.def.id === 'copilot') {
-        usage = await readCopilotQuota(command.command, [...args, '--stdio'], env, now)
+        let status: Awaited<ReturnType<typeof readCopilotStatus>>
+        try {
+          status = await readCopilotStatus(command.command, args, env, now)
+        } catch (error) {
+          if (error instanceof StdioRpcError && error.stderr) {
+            this.deps.diagnostics.log(
+              'warn',
+              `${slot.name}: copilot RPC stderr: ${sanitizeCopilotStderr(error.stderr)}`,
+            )
+          }
+          throw error
+        }
+        if (status.stderr) {
+          this.deps.diagnostics.log(
+            'warn',
+            `${slot.name}: copilot RPC stderr: ${sanitizeCopilotStderr(status.stderr)}`,
+          )
+        }
+        if (status.signedOut && !status.usage) {
+          slot.limitsError = null
+          this.signedOut(slot)
+          return
+        }
+        // 先写入已读到的账号信息，即使后续配额接口失败也不至于账号区一直空白。
+        if (status.account && !throughGateway(slot)) {
+          this.setAccount(slot, status.account)
+        }
+        if (status.usage) {
+          this.applyVendorUsage(slot, status.usage, now)
+          return
+        }
+        if (status.quotaError) {
+          if (
+            !status.account &&
+            /\b(not authenticated|unauthenticated|not logged in|unauthorized|sign in)\b/i.test(
+              status.quotaError,
+            )
+          ) {
+            slot.limitsError = null
+            this.signedOut(slot)
+            return
+          }
+          throw this.limitsError(slot, new Error(status.quotaError))
+        }
+        throw this.limitsError(
+          slot,
+          new Error(t('agent.unknownAccountReply', { agent: slot.name })),
+        )
       } else if (slot.def.id === 'qoder' || slot.def.id === 'qoder-cn') {
         usage = await readQoderUsage(command.command, [...args, '--sdk'], env, now)
       } else if (slot.def.id === 'kilo') {
@@ -6488,7 +6536,12 @@ export class AgentManager {
       slot.balances = usage.balances
     }
     const gateway = throughGateway(slot)
-    if (usage.tier && !gateway) {
+    if (usage.account && !gateway) {
+      slot.account = {
+        ...usage.account,
+        email: usage.account.email ?? (slot.def.id === 'antigravity' ? slot.agyEmail : null),
+      }
+    } else if (usage.tier && !gateway) {
       slot.account =
         slot.account && slot.account.kind !== 'none'
           ? { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
@@ -6501,11 +6554,11 @@ export class AgentManager {
     slot.accountRefused = false
     slot.limitsReadAt = now
     slot.limitsError = null
+    const dropLimits = gateway || (usage.account?.kind === 'api_key' && usage.limits.length === 0)
     slot.limits = new Map(
-      (gateway ? [] : mergeReadLimits([...slot.limits.values()], usage.limits, now)).map((item) => [
-        item.window,
-        item,
-      ]),
+      (dropLimits ? [] : mergeReadLimits([...slot.limits.values()], usage.limits, now)).map(
+        (item) => [item.window, item],
+      ),
     )
     this.emit(slot)
     if (wasRequired) this.hooks.signedIn(slot.id)
@@ -7358,15 +7411,9 @@ export class AgentManager {
   /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
   private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
     if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
-    return ![
-      'codex',
-      'claude-code',
-      'opencode',
-      'deepseek',
-      'glm',
-      'antigravity',
-      'grok',
-    ].includes(slot.def.id)
+    return !['codex', 'claude-code', 'opencode', 'deepseek', 'glm', 'antigravity', 'grok'].includes(
+      slot.def.id,
+    )
   }
 
   /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
