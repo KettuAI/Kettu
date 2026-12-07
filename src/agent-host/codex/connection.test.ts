@@ -4069,12 +4069,150 @@ describe('inter-session notifications', () => {
     expect(accountReads).toBe(2)
     expect(h.accounts.at(-1)).toEqual({
       kind: 'account',
-      label: 'ChatGPT Pro',
+      label: 'ChatGPT Pro 200',
       email: 'after@example.com',
     })
     // 账号从 none 变为 ChatGPT 账号时，应主动失效模型缓存并在后台重新拉取 model/list。
     await until(() => modelReads > 0)
     expect(modelReads).toBe(1)
+  })
+
+  it('refreshes OAuth token on forced readAuthStatus and falls back to cached auth on failure', async () => {
+    const server = new FakeAppServer()
+    const seenRefreshFlags: boolean[] = []
+    let planType = 'plus'
+    let failRefresh = false
+    let modelReads = 0
+    server.on('account/read', (params) => {
+      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
+      seenRefreshFlags.push(refreshToken)
+      if (refreshToken && failRefresh) {
+        throw new Error('oauth refresh temporarily unavailable')
+      }
+      if (refreshToken) {
+        planType = 'prolite'
+      }
+      return {
+        account: { type: 'chatgpt', email: 'sub@example.com', planType },
+        requiresOpenaiAuth: true,
+      }
+    })
+    server.on('model/list', () => {
+      modelReads++
+      return { data: FAKE_MODELS, nextCursor: null }
+    })
+
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'darwin',
+    })
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(seenRefreshFlags).toEqual([false])
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'sub@example.com',
+    })
+
+    // 强制刷新触发 refreshToken: true，拿到升级后的新套餐并刷新模型列表。
+    await connection.readAuthStatus({ force: true })
+    expect(seenRefreshFlags).toEqual([false, true])
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Pro 100',
+      email: 'sub@example.com',
+    })
+    await until(() => modelReads > 0)
+    expect(modelReads).toBe(1)
+
+    // refreshToken: true 临时失败时应优雅回退到 refreshToken: false，保留已有账号态。
+    failRefresh = true
+    await connection.readAuthStatus({ force: true })
+    expect(seenRefreshFlags).toEqual([false, true, true, false])
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Pro 100',
+      email: 'sub@example.com',
+    })
+  })
+
+  it('syncs updated planType from rateLimits reads and notifications without regressing on stale JWT', async () => {
+    const server = new FakeAppServer()
+    const refreshFlags: boolean[] = []
+    let jwtPlanType = 'plus'
+    let modelReads = 0
+    server.on('account/read', (params) => {
+      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
+      refreshFlags.push(refreshToken)
+      // 模拟外置凭据或 OAuth 延迟：即便收到 refreshToken: true，本地 JWT 仍返回旧套餐。
+      return {
+        account: { type: 'chatgpt', email: 'upgrade@example.com', planType: jwtPlanType },
+        requiresOpenaiAuth: true,
+      }
+    })
+    server.on('account/rateLimits/read', () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'promax',
+        primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 2_000_000_000 },
+        secondary: null,
+      },
+      rateLimitsByLimitId: null,
+    }))
+    server.on('model/list', () => {
+      modelReads++
+      return { data: FAKE_MODELS, nextCursor: null }
+    })
+
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'darwin',
+    })
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(h.accounts.at(-1)?.label).toBe('ChatGPT Plus')
+
+    // 限额读取拿到服务端最新 planType（promax），应立刻更新为 ChatGPT Pro 500 并仅触发一次后台令牌刷新。
+    await connection.readLimits()
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Pro 500',
+      email: 'upgrade@example.com',
+    })
+    await until(() => refreshFlags.includes(true))
+    expect(refreshFlags).toEqual([false, true])
+    // 后台刷新即便返回未更新的旧 JWT，也不应把刚同步的 ChatGPT Pro 500 覆盖回 ChatGPT Plus。
+    expect(h.accounts.at(-1)?.label).toBe('ChatGPT Pro 500')
+    await until(() => modelReads > 0)
+
+    // 再次轮询 readLimits 不应重复发起后台 refreshToken: true。
+    await connection.readLimits()
+    expect(refreshFlags).toEqual([false, true])
+
+    // 收到 account/rateLimits/updated 推送新套餐时同样实时更新。
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'self_serve_business_prolite',
+        primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 2_000_000_000 },
+        secondary: null,
+      },
+    })
+    await until(() => h.accounts.at(-1)?.label === 'ChatGPT Business Premium')
+    await until(() => refreshFlags.length === 3)
+    expect(refreshFlags).toEqual([false, true, true])
+
+    // 本地 JWT 最终更新后（如用户重新登录），直接采用最新 JWT 套餐。
+    jwtPlanType = 'pro'
+    await connection.readAuthStatus()
+    expect(h.accounts.at(-1)?.label).toBe('ChatGPT Pro 200')
   })
 
   it('ignores stale out-of-order account/read replies during concurrent readAuthStatus calls', async () => {

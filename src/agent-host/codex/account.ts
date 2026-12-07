@@ -1,23 +1,57 @@
-// Codex's account and plan limits in Kettu's terms, with the labels codex-acp gave them.
+// Codex 账号与套餐限额到 Kettu 领域模型的映射，套餐显示名与官方 Codex CLI / ChatGPT 保持同步。
 
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { t } from '../i18n'
-import type { GetAccountResponse, RateLimitSnapshot, RateLimitWindow } from './protocol'
+import type {
+  GetAccountRateLimitsResponse,
+  GetAccountResponse,
+  PlanType,
+  RateLimitSnapshot,
+  RateLimitWindow,
+} from './protocol'
 
+/** 官方 Codex CLI（0.174+）与 ChatGPT 订阅套餐枚举到展示名称的映射表。 */
 const PLANS: Record<string, string> = {
   free: 'Free',
   go: 'Go',
   plus: 'Plus',
-  pro: 'Pro',
-  team: 'Team',
-  business: 'Business',
+  pro: 'Pro 200',
+  prolite: 'Pro 100',
+  promax: 'Pro 500',
+  team: 'Business',
+  self_serve_business_prolite: 'Business Premium',
+  self_serve_business_usage_based: 'Business',
+  business: 'Enterprise',
+  ent26: 'Enterprise',
+  enterprise_cbp_automation: 'Enterprise (Automation)',
+  enterprise_cbp_usage_based: 'Enterprise',
   enterprise: 'Enterprise',
+  hc: 'Enterprise',
   edu: 'Edu',
+  education: 'Education',
+  edu_plus: 'Edu Plus',
+  edu_pro: 'Edu Pro',
+  sci: 'Academic Researchers',
+  sci_plus: 'Academic Researchers Plus',
 }
 
-function planName(plan: string | null | undefined): string | null {
-  if (!plan || plan === 'unknown') return null
-  return PLANS[plan] ?? plan.charAt(0).toUpperCase() + plan.slice(1)
+/** 将协议层 `planType` 规范化为展示名称；未知或空值返回 null。 */
+export function planName(plan: PlanType | null | undefined): string | null {
+  const normalized = plan?.trim().toLowerCase()
+  if (!normalized || normalized === 'unknown') return null
+  if (PLANS[normalized]) return PLANS[normalized]
+  // 未来新增的下划线风格枚举兜底转成空格分隔的首字母大写名称，避免直接暴露原始键名。
+  return normalized
+    .split('_')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
+/** 将协议层 `planType` 拼接为完整的 ChatGPT 账号套餐标签（如 `ChatGPT Pro 200`）。 */
+export function chatGptPlanLabel(plan: PlanType | null | undefined): string {
+  const named = planName(plan)
+  return named ? `ChatGPT ${named}` : 'ChatGPT'
 }
 
 export function mapAccount(response: GetAccountResponse): AgentAccount {
@@ -28,10 +62,8 @@ export function mapAccount(response: GetAccountResponse): AgentAccount {
       : { kind: 'gateway', label: t('codex.account.gateway'), email: null }
   }
   switch (account.type) {
-    case 'chatgpt': {
-      const plan = planName(account.planType)
-      return { kind: 'account', label: plan ? `ChatGPT ${plan}` : 'ChatGPT', email: account.email }
-    }
+    case 'chatgpt':
+      return { kind: 'account', label: chatGptPlanLabel(account.planType), email: account.email }
     case 'apiKey':
       return { kind: 'api_key', label: t('codex.account.apiKey'), email: null }
     case 'amazonBedrock':
@@ -97,4 +129,23 @@ export function mapRateLimits(snapshot: RateLimitSnapshot, now: number): PlanLim
   return [snapshot.primary, snapshot.secondary]
     .map((window) => mapWindow(window, pool, now))
     .filter((limit) => limit !== null)
+}
+
+/** 从 `account/rateLimits/read` 响应中提取最具代表性的非未知 `planType`。 */
+export function rateLimitsPlanType(
+  response: Pick<GetAccountRateLimitsResponse, 'rateLimits' | 'rateLimitsByLimitId'>,
+): PlanType | null {
+  const candidates: Array<PlanType | null | undefined> = [
+    response.rateLimits?.planType,
+    response.rateLimitsByLimitId?.[DEFAULT_POOL]?.planType,
+  ]
+  if (response.rateLimitsByLimitId) {
+    for (const snapshot of Object.values(response.rateLimitsByLimitId)) {
+      if (snapshot) candidates.push(snapshot.planType)
+    }
+  }
+  for (const candidate of candidates) {
+    if (planName(candidate) !== null) return candidate!
+  }
+  return null
 }

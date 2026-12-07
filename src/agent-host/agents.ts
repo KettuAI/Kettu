@@ -5223,11 +5223,14 @@ export class AgentManager {
       return
     }
     if (slot.limitsRun) {
-      if (slot.def.id !== 'antigravity' || !probePlan || slot.limitsRunProbesPlan) {
+      if (
+        (slot.def.id !== 'antigravity' && slot.def.id !== 'codex') ||
+        !probePlan ||
+        slot.limitsRunProbesPlan
+      ) {
         return slot.limitsRun
       }
-      // A forced Antigravity refresh arrived while a non-probing limits read was in flight; let it
-      // settle so two `agy` processes never collide, then continue with plan probing.
+      // 强制刷新到达时若已有非套餐探测请求在途，先等待其结束再继续探测最新套餐。
       await slot.limitsRun.catch(() => {})
       if (this.stopped || !this.has(agentId) || this.isDisabled(agentId)) return
       if (slot.limitsRun) return slot.limitsRun
@@ -5271,7 +5274,7 @@ export class AgentManager {
       return
     }
     slot.limitsDeferred = false
-    const probesPlan = slot.def.id === 'antigravity' && probePlan
+    const probesPlan = (slot.def.id === 'antigravity' || slot.def.id === 'codex') && probePlan
     slot.limitsRunProbesPlan = probesPlan
     slot.limitsRun = this.afterOpenings(slot)
       .then(() => this.limitedRead(slot, this.readLimits(slot, force, probesPlan)))
@@ -5568,6 +5571,17 @@ export class AgentManager {
       slot.limits.clear()
       this.emit(slot)
       return
+    }
+    if (slot.def.id === 'codex' && probePlan && connection.readAuthStatus) {
+      // 强制刷新限额时顺带主动刷新 Codex 账号令牌，确保订阅套餐变更后名称立即更新。
+      try {
+        await connection.readAuthStatus({ force: true })
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: auth/status failed: ${(error as Error).message}`,
+        )
+      }
     }
     if (slot.def.id === 'codex' && slot.signIn === 'required') {
       // 已明确未登录时直接收敛限额状态，避免强行调 account/rateLimits/read 产生多余报错。
@@ -7483,7 +7497,7 @@ export class AgentManager {
     let authStatusRead = false
     if (slot.runtime?.init.capabilities.authStatus && slot.runtime.connection.readAuthStatus) {
       try {
-        await slot.runtime.connection.readAuthStatus()
+        await slot.runtime.connection.readAuthStatus(force ? { force: true } : undefined)
         authStatusRead = true
       } catch (error) {
         this.deps.diagnostics.log(
@@ -7648,7 +7662,11 @@ export class AgentManager {
       if (afterSignIn || (wasRequired && slot.signIn === 'signed-in')) slot.limitsReadAt = 0
       const beforeLimitsReadAt = slot.limitsReadAt
       if (this.hasLimits(agentId)) {
-        await this.refreshLimits(agentId, { force: force || afterSignIn })
+        const forceLimits = force || afterSignIn
+        await this.refreshLimits(agentId, {
+          force: forceLimits,
+          ...(slot.def.id === 'codex' ? { probePlan: forceLimits && !authStatusRead } : {}),
+        })
         if (
           afterSignIn &&
           wasRequired &&
