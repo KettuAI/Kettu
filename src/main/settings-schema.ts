@@ -980,6 +980,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     'run',
     'toolsOff',
     'projects',
+    'terminal',
   ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
@@ -1046,6 +1047,9 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
       ? undefined
       : parseMcpProjects(raw.projects, `${path}.projects`, strict)
   if (typeof projects === 'string') return projects
+  const terminalProblem =
+    raw.terminal === undefined ? null : isBoolean(raw.terminal, `${path}.terminal`)
+  if (terminalProblem) return terminalProblem
   return {
     id,
     name,
@@ -1060,6 +1064,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     ...(run && Object.keys(run).length > 0 ? { run } : {}),
     ...(toolsOff && toolsOff.length > 0 ? { toolsOff } : {}),
     ...(projects ? { projects } : {}),
+    ...(raw.terminal === undefined ? {} : { terminal: raw.terminal as boolean }),
   }
 }
 

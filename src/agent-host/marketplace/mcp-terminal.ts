@@ -87,6 +87,7 @@ export type TerminalOwner =
  * agent, since it is no agent the user could give one to.
  */
 export function terminalGets(server: MarketServer, target: McpTerminalTarget): boolean {
+  if (server.terminal === false) return false
   return terminalApp(target)
     ? server.on && server.agents === 'all'
     : serverFor(server, target as AgentId)

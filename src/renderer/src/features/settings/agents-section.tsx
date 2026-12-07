@@ -145,7 +145,6 @@ import { AgentCapabilitiesGroup } from './agent-capabilities'
 import { ClaudeSettingsRows } from './claude-settings-rows'
 import { CodebuddySettingsRows } from './codebuddy-settings-rows'
 import { FavoriteModelsGroup } from './favorite-models'
-import { AgentTerminalRow } from '@renderer/features/marketplace/mcp-terminal'
 import { PlaceRow } from './places'
 import {
   Choice,
@@ -2057,7 +2056,6 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
             {t('agents.mcpServers.open')}
           </SetButton>
         </RowFrame>
-        <AgentTerminalRow agentId={status.id} />
         {details?.config.map((item) => (
           <PlaceRow
             key={item.id}

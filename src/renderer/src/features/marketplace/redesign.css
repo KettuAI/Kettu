@@ -1140,6 +1140,307 @@
   color: var(--muted);
 }
 
+/* Installed space, installed item pages, and Add / Import dialogs */
+.mx-installed {
+  padding-top: 4px;
+}
+.mx-group {
+  margin-top: 24px;
+}
+.mx-group--first {
+  margin-top: 12px;
+}
+.mx-group > h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 8px 2px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.mx-group > h3 small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.mx-chips--installed {
+  margin-top: 20px;
+  margin-bottom: 4px;
+}
+.mx-row[data-dim] {
+  opacity: 0.62;
+}
+.mx-row__btn {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mx-row__btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.mx-row__chev-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+.mx-row__chev-btn:hover {
+  color: var(--ink);
+}
+.mx-icon-tile {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--bg-subtle);
+  color: var(--muted);
+}
+.mx-icon-tile--sm {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+.mx-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 48px 24px 40px;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+  color: var(--muted);
+  text-align: center;
+}
+.mx-empty h2 {
+  margin: 6px 0 0;
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.mx-empty p {
+  max-width: 440px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--muted);
+}
+.mx-empty__acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* Installed MCP detail page helpers */
+.mx-installed-page {
+  display: flex;
+  flex-direction: column;
+}
+.mx-row--agents {
+  min-height: 0;
+  padding-top: 10px;
+  padding-bottom: 12px;
+}
+.mx-row--banner {
+  min-height: 0;
+  display: block;
+}
+.mx-row--search {
+  min-height: 0;
+  padding: 8px 14px;
+}
+.mx-row--footer {
+  min-height: 44px;
+}
+.mx-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mx-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px 0 7px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--bg-subtle);
+  font: 400 12px/18px var(--font);
+  color: var(--ink);
+  cursor: pointer;
+}
+.mx-agent:hover {
+  background: var(--bg-hover);
+}
+.mx-agent[data-off] {
+  opacity: 0.45;
+}
+.mx-tool-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  font: 400 13px/20px var(--font);
+  color: var(--ink);
+  outline: none;
+}
+.mx-tool-search:focus {
+  box-shadow: 0 0 0 1.5px var(--focus);
+}
+.mx-danger-row-btn {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mx-danger-row-btn b {
+  color: var(--danger);
+}
+.mx-danger-row-btn small {
+  color: var(--muted);
+}
+.mx-wide-dialog {
+  max-width: 720px;
+}
+.mx-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.mx-terminal-manage-body .k-mcp-section {
+  margin-top: 0;
+}
+
+/* Unified Import from agents dialog */
+.mx-import-list {
+  display: flex;
+  flex-direction: column;
+}
+.mx-import-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 2px;
+}
+.mx-import-row + .mx-import-row {
+  border-top: 0.5px solid var(--line);
+}
+.mx-import-row--clickable {
+  cursor: pointer;
+}
+.mx-import-row__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.mx-import-row__text b {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--ink);
+}
+.mx-import-row__text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+}
+.mx-import-errors {
+  margin-top: 12px;
+}
+.mx-import-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Streamlined Add chooser dialogs */
+.mx-chooser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mx-chooser-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  font: inherit;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.mx-chooser-item:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+.mx-chooser-item__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--card-shadow);
+}
+.mx-chooser-item__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.mx-chooser-item__text b {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--ink);
+}
+.mx-chooser-item__text small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+}
+
 /* Keep every switch in the Marketplace on Kettu blue (--switch-on). */
 .mx .ui-ss-switch[aria-checked='true'] {
   background: var(--switch-on);

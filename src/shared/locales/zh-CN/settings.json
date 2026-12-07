@@ -1128,7 +1128,23 @@
     "groups": {
       "list": "这台电脑上的",
       "list_web": "{{host}} 上的",
-      "sessions": "会话与运行"
+      "sessions": "会话与运行",
+      "commandsAndRoles": "命令与角色"
+    },
+    "commandsAndRoles": {
+      "commandsName": "自定义命令",
+      "commandsDescription": "来自本机 Kettu 命令文件夹的 Markdown 斜杠命令。插件提供的命令展示在对应插件的市场详情页中。",
+      "rolesName": "自定义角色",
+      "rolesDescription": "来自本机 Kettu 角色文件夹的可复用会话角色。插件提供的角色展示在对应插件的市场详情页中。",
+      "keywords": "命令 角色 斜杠 提示词 markdown 文件夹 自定义 commands roles",
+      "commandsCount_one": "{{count}} 条命令",
+      "commandsCount_other": "{{count}} 条命令",
+      "rolesCount_one": "{{count}} 个角色",
+      "rolesCount_other": "{{count}} 个角色",
+      "none": "文件夹中还没有内容",
+      "show": "展开列表",
+      "hide": "收起列表",
+      "openFolder": "打开目录"
     },
     "plan": "套餐",
     "loginMethod": "登录方式",

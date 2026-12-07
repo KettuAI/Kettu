@@ -847,6 +847,16 @@ describe("a server's tools and projects in a patch", () => {
     expect(() => put({ projects: { mode: 'only', paths: ['work/app'] } })).toThrow()
     expect(() => put({ projects: { mode: 'some', paths: [] } })).toThrow()
   })
+
+  it('keeps optional per-server terminal flag and refuses non-booleans', () => {
+    expect(put({ terminal: false })).toEqual({
+      marketplace: { mcpEdit: { put: [{ ...server, terminal: false }] } },
+    })
+    expect(put({ terminal: true })).toEqual({
+      marketplace: { mcpEdit: { put: [{ ...server, terminal: true }] } },
+    })
+    expect(() => put({ terminal: 'yes' })).toThrow()
+  })
 })
 
 describe('removing what a plugin brought', () => {

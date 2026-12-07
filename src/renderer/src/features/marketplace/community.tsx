@@ -1,4 +1,4 @@
-import { McpInstalledHeaderActions, McpServerPageBody } from './mcp-server-page'
+import { McpInstalledHeaderActions, McpInstalledPage } from './mcp-server-page'
 // The Kettu Marketplace in the directory: what people published, at the Community trust level,
 // and the account's own Only me items. Their rows, install forms and listing, which install and
 // keep each item like the other sources' and offer the listing's newer version as an update; a
@@ -73,7 +73,7 @@ import { ListingFrame, ListingSkeleton } from './parts'
 import { usePublishedStore } from './published-hooks'
 import { publishedItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
-import { KettuMark, KindTag, QuietNote, type ItemKind } from './rows'
+import { QuietNote, type ItemKind } from './rows'
 import { KeptSkillControls } from './skills'
 import { PluginListingAction, PluginControls } from './plugin-ui'
 import { usePluginOfListing } from './plugin-hooks'
@@ -476,29 +476,32 @@ function Listed({
   const workflowPreview = useListingFlow(listing, listing.kind === 'workflow')
 
   if (keptPage) {
+    const standing = {
+      state: 'listed' as const,
+      current: listing.version,
+      versions: listing.versions,
+    }
+    const update = updateFor(standing, keptPage.version)
+    const updateAction =
+      update && !server && bundle ? (
+        <BundleUpdateButton kept={keptPage} version={update} />
+      ) : update && server ? (
+        <UpdateButton
+          version={update}
+          busy={busy}
+          onClick={() => void updateCommunityServer(scope, keptPage, server)}
+        />
+      ) : undefined
     return (
-      <>
-        <header className="k-mkt-head">
-          <ItemTile subject={communitySubject({ ...listing, icon })} size="big" />
-          <span className="k-mkt-head__title">
-            <span className="k-mkt-head__name">
-              <h1>{listing.name}</h1>
-              <KindTag kind={KIND[listing.kind]} />
-            </span>
-            <span className="k-mkt-head__pub">
-              {listing.mine && !preview
-                ? t('community.byYou', { handle: listing.handle })
-                : listing.handle}
-              {listing.official && <KettuMark />}
-            </span>
-            {listing.description && <span className="k-mkt-head__line">{listing.description}</span>}
-          </span>
-          <span className="k-mkt-head__act">
-            <Actions listing={listing} server={server} bundle={bundle} tab={tab} back={back} />
-          </span>
-        </header>
-        <McpServerPageBody server={keptPage} listing={fromKept(keptPage)} back={back} />
-      </>
+      <McpInstalledPage
+        server={keptPage}
+        listing={fromKept(keptPage)}
+        tile={<ItemTile subject={communitySubject({ ...listing, icon })} size="big" />}
+        publisherLabel={formatPublisherLabel(listing.handle, listing.official)}
+        verified={listing.official}
+        extraAction={updateAction}
+        back={back}
+      />
     )
   }
 

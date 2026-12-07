@@ -1132,7 +1132,23 @@
     "groups": {
       "list": "On this computer",
       "list_web": "On {{host}}",
-      "sessions": "Sessions & runtime"
+      "sessions": "Sessions & runtime",
+      "commandsAndRoles": "Commands & Roles"
+    },
+    "commandsAndRoles": {
+      "commandsName": "Your commands",
+      "commandsDescription": "Markdown slash commands from your Kettu commands folder. Commands provided by plugins appear on each plugin's Marketplace page.",
+      "rolesName": "Your roles",
+      "rolesDescription": "Reusable session roles from your Kettu roles folder. Roles provided by plugins appear on each plugin's Marketplace page.",
+      "keywords": "commands roles slash prompt markdown folder custom",
+      "commandsCount_one": "{{count}} command",
+      "commandsCount_other": "{{count}} commands",
+      "rolesCount_one": "{{count}} role",
+      "rolesCount_other": "{{count}} roles",
+      "none": "None in your folder yet",
+      "show": "Show list",
+      "hide": "Hide list",
+      "openFolder": "Open folder"
     },
     "plan": "Plan",
     "loginMethod": "Login method",

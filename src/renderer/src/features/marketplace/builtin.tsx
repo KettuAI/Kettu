@@ -31,11 +31,13 @@ import { useTranslation } from 'react-i18next'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
 import {
   BUILTIN_GROUP_SKILL,
+  BUILTIN_SKILL_GROUP,
   isBuiltinToolDisabled,
   matchBuiltinPreset,
   type BuiltinMcpPresetId,
   type KettuBuiltinGroup,
 } from '@shared/kettu-builtin'
+import { displayTitle, type BuiltinSkill } from '@shared/marketplace'
 import { tokensOf } from '@shared/mcp-insight'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -53,6 +55,7 @@ import {
   applyBuiltinMcpPreset,
   setBuiltinMcpGroupOn,
   setBuiltinMcpToolOn,
+  setBuiltinSkillOn,
   takePendingBuiltinFocusGroup,
 } from './actions'
 import { useKettuSwitches } from './hooks'
@@ -457,11 +460,85 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
               </p>
             )}
           </section>
+
+          <BuiltinSkillsSection
+            disabledGroups={disabledGroups}
+            disabledBuiltinSkills={disabledBuiltinSkills}
+          />
         </div>
 
         <Side summary={summary} />
       </div>
     </ListingFrame>
+  )
+}
+
+function BuiltinSkillsSection({
+  disabledGroups,
+  disabledBuiltinSkills,
+}: {
+  disabledGroups: readonly KettuBuiltinGroup[]
+  disabledBuiltinSkills: readonly string[]
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const builtInSkills = scope.useMarketplaceStore((s) => s.skills?.builtIn)
+  useEffect(() => {
+    const store = scope.useMarketplaceStore.getState()
+    if (!store.skills && !store.skillsLoading) void store.loadSkills(false, true)
+  }, [scope.useMarketplaceStore])
+  if (!builtInSkills || builtInSkills.length === 0) return null
+  return (
+    <section className="mx-group">
+      <h3>
+        {t('builtin.facts.skills')}
+        <small>{builtInSkills.length}</small>
+      </h3>
+      <div className="mx-list">
+        {builtInSkills.map((skill: BuiltinSkill) => {
+          const group = skill.group ?? BUILTIN_SKILL_GROUP[skill.name]
+          const disabledByGroup =
+            skill.disabledByGroup === true ||
+            (group !== undefined && disabledGroups.includes(group))
+          const enabled = !disabledByGroup && !disabledBuiltinSkills.includes(skill.name)
+          const open = () =>
+            openMarketplace({ item: builtinSkillItemKey(skill.name), tab: 'installed' })
+          return (
+            <div
+              key={skill.name}
+              className="mx-row"
+              data-plain=""
+              data-dim={!enabled ? '' : undefined}
+            >
+              <button type="button" className="mx-row__btn" onClick={open}>
+                <span className="mx-row__text">
+                  <b>{displayTitle(skill.name)}</b>
+                  <small>
+                    {disabledByGroup ? t('skills.disabledByMcp') : skill.description || skill.name}
+                  </small>
+                </span>
+              </button>
+              <div className="mx-row__end">
+                <SettingSwitch
+                  label={t('listing.switch', { name: displayTitle(skill.name) })}
+                  checked={enabled}
+                  disabled={disabledByGroup}
+                  onChange={(on) => void setBuiltinSkillOn(scope, skill.name, on)}
+                />
+                <button
+                  type="button"
+                  className="mx-row__chev-btn"
+                  aria-label={t('mcp.openNamed', { name: displayTitle(skill.name) })}
+                  onClick={open}
+                >
+                  <Icon icon={ArrowRight01Icon} size={15} />
+                </button>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
   )
 }
 

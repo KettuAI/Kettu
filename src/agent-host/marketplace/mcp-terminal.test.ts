@@ -644,6 +644,42 @@ describe('a server that stops going to a takeover', () => {
       await rm(f.root, { recursive: true, force: true })
     }
   })
+
+  it('excludes a server from terminal takeovers when server.terminal is false and re-adds it when re-enabled', async () => {
+    const codex: TerminalOwner = { id: 'codex', harness: 'codex', app: null, folder: null }
+    const f = await fixture(codex, { path: 'config.toml', layout: 'codex', agentId: codex.id })
+    try {
+      const file = join(f.home, 'config.toml')
+      await writeFile(file, '# mine\n')
+      const linear = server('linear', 'all', 'linear-mcp')
+      const notes = server('notes', 'all', 'notes-mcp')
+      f.library.push(linear, notes)
+      await f.terminal.turnOn(codex.id, (await f.terminal.plan(codex.id)).id)
+      expect(
+        Object.keys(
+          (parseToml(await readFile(file, 'utf8')) as { mcp_servers: object }).mcp_servers,
+        ).sort(),
+      ).toEqual(['linear', 'notes'])
+
+      linear.terminal = false
+      await f.terminal.sync()
+      expect(
+        Object.keys(
+          (parseToml(await readFile(file, 'utf8')) as { mcp_servers: object }).mcp_servers,
+        ),
+      ).toEqual(['notes'])
+
+      linear.terminal = true
+      await f.terminal.sync()
+      expect(
+        Object.keys(
+          (parseToml(await readFile(file, 'utf8')) as { mcp_servers: object }).mcp_servers,
+        ).sort(),
+      ).toEqual(['linear', 'notes'])
+    } finally {
+      await rm(f.root, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('the connect file', () => {

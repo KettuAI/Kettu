@@ -1,4 +1,4 @@
-import { McpInstalledHeaderActions, McpServerPageBody } from './mcp-server-page'
+import { McpInstalledPage } from './mcp-server-page'
 // A server's listing: what it is and who publishes it, Install or its controls once installed,
 // the facts, what it runs and the values it needs, its links, and a few servers like it.
 
@@ -66,7 +66,6 @@ import { usePluginItemOff, usePluginOfListing } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { PublishedListingPage } from './published-listing'
 import { KETTU_ITEM, previewIdOf, publishedIdOf } from './published-keys'
-import { OfficialBadge } from './rows'
 import { SkillListing } from './skills'
 import { useListingWorkflow } from './workflow-actions'
 import { WorkflowListing } from './workflow-listing'
@@ -197,31 +196,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   if (isInstalled && server) {
     return (
       <ListingFrame back={back} label={backLabel} rise>
-        <header className="k-mkt-head">
-          <ItemTile subject={serverSubject(listing)} size="big" />
-          <span className="k-mkt-head__title">
-            <span className="k-mkt-head__name">
-              <h1>{listing.title}</h1>
-              <span className="k-mkt-kind">{t('listing.kind')}</span>
-            </span>
-            <span className="k-mkt-head__pub">
-              {publisherOf(listing)}
-              {listing.official && (
-                <>
-                  <OfficialBadge />
-                  <span className="k-mkt-head__trust" aria-hidden>
-                    {t('listing.official')}
-                  </span>
-                </>
-              )}
-            </span>
-            {listing.description && <span className="k-mkt-head__line">{listing.description}</span>}
-          </span>
-          <span className="k-mkt-head__act">
-            <McpInstalledHeaderActions server={server} />
-          </span>
-        </header>
-        <McpServerPageBody server={server} listing={listing} back={back} />
+        <McpInstalledPage server={server} listing={listing} back={back} />
       </ListingFrame>
     )
   }
