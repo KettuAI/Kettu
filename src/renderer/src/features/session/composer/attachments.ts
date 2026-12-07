@@ -230,7 +230,14 @@ async function addBytes(
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
-    patchDraftAttachment(draft, item.key, { status: 'ready', attachment })
+    // 同步主机端最终判定的类型与缩略图（例如超过内联阈值的粘贴文本或大文本文件会转为 file 链接）。
+    patchDraftAttachment(draft, item.key, {
+      status: 'ready',
+      kind: attachment.type,
+      thumb: attachment.thumb,
+      size: attachment.size,
+      attachment,
+    })
   } catch (error) {
     console.warn(`Could not attach ${item.name}`, error)
     patchDraftAttachment(draft, item.key, { status: 'failed', error: errorMessage(error) })

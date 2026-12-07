@@ -313,7 +313,7 @@
     "sentAsLink": "{{agent}} 不接受图片，会收到文件链接，可用它自己的工具打开。",
     "sentLinked": "以文件链接发送",
     "limit": "一条消息最多带 20 个附件",
-    "tooLarge": "这些附件合计超过 10 MB，移除一些后才能发送。",
+    "tooLarge": "这些附件合计超过 20 MB，移除一些后才能发送。",
     "announceAdded": "已添加 {{name}}",
     "announceRemoved": "已移除 {{name}}",
     "add": "添加文件、照片或文件夹",

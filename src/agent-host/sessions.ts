@@ -16006,6 +16006,8 @@ export class SessionManager {
 
   private async resend(live: Live, attachment: Attachment): Promise<PromptBlock> {
     const { uri, name, mimeType, size } = attachment
+    // 此前以文件链接发送的附件（含超大文本）重发时保持链接形式，避免重新内联导致超限。
+    if (attachment.sent === 'linked' && uri) return linkBlock(uri, name, mimeType, size)
     if (attachment.type === 'text') {
       const stored = attachment.blob
         ? await this.storedBlob(live.id, attachment.blob).catch(() => null)
@@ -16014,7 +16016,6 @@ export class SessionManager {
       const text = Buffer.from(stored.data).toString('utf8')
       return pastedTextBlock(text, attachment.sent === 'embedded' ? uri : null, stored.mime)
     }
-    if (attachment.sent === 'linked' && uri) return linkBlock(uri, name, mimeType, size)
     if (attachment.sent === 'embedded' && uri) {
       const prompt = this.deps.agents.status(live.record.agentId).capabilities.prompt
       const resolved = await resolvePath(fileURLToPath(uri), 'file', name)

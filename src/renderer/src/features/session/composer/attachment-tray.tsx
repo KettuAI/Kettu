@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import { embedsText, readTextThumb } from '@shared/attachments'
+import { EMBED_BYTES, embedsText, readTextThumb } from '@shared/attachments'
 import type { AgentId } from '@shared/thread'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -249,9 +249,11 @@ function draftView(
       : item.status === 'adding'
         ? t('attachments.adding')
         : item.kind === 'text'
-          ? takes.text
-            ? t('attachments.sentWithContents')
-            : t('attachments.sentInline')
+          ? item.size !== null && item.size > EMBED_BYTES
+            ? t('attachments.sentAsFileLink', { agent: agentName })
+            : takes.text
+              ? t('attachments.sentWithContents')
+              : t('attachments.sentInline')
           : item.kind !== 'image'
             ? item.attachment && embedsText(item.attachment) && takes.text
               ? t('attachments.sentWithContents')

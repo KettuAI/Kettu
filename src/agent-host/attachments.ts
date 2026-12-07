@@ -186,9 +186,13 @@ type Named = Pick<AttachmentRecord, 'type' | 'name' | 'hash' | 'mimeType' | 'ext
 
 function fileName(record: Named): string {
   if (record.type === 'file') {
-    // An agent's tools tell what a file is by its name, so it keeps the extension it was given.
+    // 智能体工具依赖文件名后缀识别类型：优先保留原文件名后缀，无有效后缀时按 MIME 补全。
     const extension = path.extname(record.name).toLowerCase()
-    return `${record.hash}${PLAIN_EXTENSION.test(extension) ? extension : ''}`
+    if (PLAIN_EXTENSION.test(extension)) return `${record.hash}${extension}`
+    const mimeType = record.mimeType ?? ''
+    const fallback =
+      EXTENSIONS[mimeType] ?? TEXT_EXTENSIONS.get(mimeType) ?? (isTextType(mimeType) ? '.txt' : '')
+    return `${record.hash}${fallback}`
   }
   if (record.type === 'text' && record.extension) return `${record.hash}${record.extension}`
   const mimeType = record.mimeType ?? ''
@@ -326,14 +330,17 @@ export class Attachments {
   }
 
   /**
-   * Bytes of an image type a model takes become an image, of a text type a pasted text, and of any
-   * other type, such as a PDF or an archive a device sends, a file the agent gets a link to.
+   * 接收客户端上传的原始字节附件：模型支持的图片存为 `image`；不超过内联阈值且为有效 UTF-8 的文本存为 `text`；
+   * 超大文本（> EMBED_BYTES）、非 UTF-8 编码文本文件及其他二进制文件均存为 `file`，发送时以 `resource_link` 交给智能体按需读取。
    */
   async add(source: AttachmentSource, thumb: string | null): Promise<Attachment> {
     if ('grantId' in source) return this.addGranted(source.grantId, thumb)
     const mimeType = TYPE_ALIASES[source.mimeType] ?? source.mimeType
-    if (isTextType(mimeType)) return this.addText({ ...source, mimeType })
     const data = new Uint8Array(source.bytes)
+    if (isTextType(mimeType) && data.byteLength <= EMBED_BYTES) {
+      const text = textOf(data)
+      if (text !== null) return this.addTextBytes({ name: source.name, mimeType }, data, text)
+    }
     const image = MODEL_IMAGE_TYPES.includes(mimeType)
     const named: Omit<Named, 'hash'> = {
       type: image ? 'image' : 'file',
@@ -354,15 +361,12 @@ export class Attachments {
     return attachmentOf(record)
   }
 
-  /** A pasted text, whose tile is made here from its first lines. */
-  private async addText(source: {
-    bytes: ArrayBuffer
-    mimeType: string
-    name: string
-  }): Promise<Attachment> {
-    const data = new Uint8Array(source.bytes)
-    const text = textOf(data)
-    if (text === null) throw invalidParams(t('attachment.notText', { name: source.name }))
+  /** 将已校验的小体积 UTF-8 文本存为 `text` 附件，并生成前几行预览缩略图。 */
+  private async addTextBytes(
+    source: { mimeType: string; name: string },
+    data: Uint8Array,
+    text: string,
+  ): Promise<Attachment> {
     const named = {
       type: 'text',
       name: source.name,
@@ -678,6 +682,15 @@ export async function sendAttachment(
   if (record.type === 'text') {
     const data = await store.bytes(record)
     const blob = { hash: record.hash!, mime: record.mimeType!, data: new Uint8Array(data) }
+    // 兜底保护历史遗留的超大 text 草稿：超过内联阈值时落盘并以文件链接发送，避免撑爆上下文或触发消息体积上限。
+    if (data.byteLength > EMBED_BYTES) {
+      const uri = await store.sentLink(record, data)
+      return {
+        block: linkBlock(uri, record.name, record.mimeType, record.size),
+        changes: { uri, sent: 'linked', size: record.size, blob: blob.hash },
+        blob,
+      }
+    }
     if (prompt?.embeddedContext) {
       // Under a copy of its own, which stays after the draft's goes, so the URI still opens.
       const uri = await store.sentLink(record, data)
