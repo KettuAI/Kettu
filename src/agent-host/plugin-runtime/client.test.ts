@@ -297,7 +297,7 @@ const RELAY = `exports.call = (name, ...args) =>
 function apiDeps() {
   const sessions = {
     list: vi.fn(() => []),
-    turns: vi.fn(async () => []),
+    turns: vi.fn(async () => ({ turns: [], total: 0 })),
     info: vi.fn(() => null),
     summary: vi.fn(),
     startedBy: vi.fn(() => []),

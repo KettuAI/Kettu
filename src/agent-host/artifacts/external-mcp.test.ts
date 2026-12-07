@@ -63,7 +63,7 @@ async function createService(
       mode: async () => null,
       starterRank: () => null,
       startMode: () => undefined,
-      history: async () => [],
+      history: async () => ({ turns: [], total: 0 }),
     },
     devices: {
       call: async () => ({ result: { text: 'No devices', value: { devices: [] } } }),
@@ -429,7 +429,7 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
       mode: async () => null,
       starterRank: () => null,
       startMode: () => undefined,
-      history: async () => [],
+      history: async () => ({ turns: [], total: 0 }),
     } as unknown as SessionToolsDeps)
 
     const extCaller = {

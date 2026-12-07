@@ -8,6 +8,7 @@ import type { HostMessage } from '../i18n'
 import type { RoutineCall } from '../routines/calls'
 import type { TaskCall } from '../workflow/model'
 import type { AutoFixCall } from '../autofix/calls'
+import type { ThreadEntry } from '@shared/thread'
 import type { ImageMode, PositionedEntry, StoredSession, ThreadHead, ThreadWrite } from './model'
 import type { StoredOrigin } from './origins'
 
@@ -69,6 +70,15 @@ export type ThreadRequest =
   | { id: number; op: 'head'; sessionId: string }
   | { id: number; op: 'latestTurnReply'; sessionId: string }
   | { id: number; op: 'titleEntries'; sessionId: string }
+  | { id: number; op: 'byKind'; sessionId: string; kind: ThreadEntry['kind'] }
+  | {
+      id: number
+      op: 'history'
+      sessionId: string
+      before: number | null
+      limit: number
+      cutAt: string | null
+    }
   | { id: number; op: 'load'; sessionId: string }
   | { id: number; op: 'write'; sessionId: string; change: ThreadWrite }
   | { id: number; op: 'remove'; sessionIds: string[] }

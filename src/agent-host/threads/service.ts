@@ -163,6 +163,10 @@ function runPlain(
       return db.latestTurnReply(request.sessionId)
     case 'titleEntries':
       return db.titleEntries(request.sessionId)
+    case 'byKind':
+      return db.byKind(request.sessionId, request.kind)
+    case 'history':
+      return db.history(request.sessionId, request.before, request.limit, request.cutAt)
     case 'write': {
       const before = indexer?.markBefore(request.sessionId) ?? null
       db.write(request.sessionId, request.change)

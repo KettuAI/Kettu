@@ -27,6 +27,7 @@ import {
   isThreadEntry,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
+  type AgentId,
   type SessionUsage,
   type ThreadEntry,
 } from '@shared/thread'
@@ -67,6 +68,7 @@ import {
   type PositionedEntry,
   type StoredBlob,
   type StoredEntry,
+  type StoredHistory,
   type StoredOutline,
   type StoredOutputs,
   type StoredSession,
@@ -682,6 +684,12 @@ function prepareAll(db: DatabaseSync) {
       'SELECT pos, json FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos',
     ),
     reverseKinds: sql('SELECT pos, kind, json FROM entries WHERE session_id = ? ORDER BY pos DESC'),
+    ofKind: sql(
+      'SELECT pos, json FROM entries WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
+    ),
+    turnStarts: sql(
+      "SELECT pos, json FROM entries WHERE session_id = ? AND kind IN ('user', 'takeover') ORDER BY pos",
+    ),
     firstConversationTurn: sql(
       "SELECT turn FROM entries WHERE session_id = ? AND kind IN ('user', 'agent') ORDER BY pos ASC LIMIT 1",
     ),
@@ -1694,6 +1702,67 @@ export class ThreadDb {
         head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId },
         entries,
       }
+    }, null)
+  }
+
+  /** A session's entries of one kind, newest first, read through the kind index alone. */
+  byKind(
+    sessionId: string,
+    kind: ThreadEntry['kind'],
+  ): { head: ThreadHead; entries: PositionedEntry[] } | null {
+    return this.guard((sql) => {
+      const stored = this.headOf(sql, sessionId)
+      if (!stored) return null
+      const entries: PositionedEntry[] = []
+      for (const row of sql.ofKind.iterate(sessionId, kind)) {
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (entry) entries.push({ pos: Number(row.pos), entry })
+      }
+      return { head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId }, entries }
+    }, null)
+  }
+
+  /**
+   * `limit` turns ending before turn `before`, numbered from 1 by the non-steered user messages
+   * that open them, as the session's history counts its turns. Only those turns' entries are read,
+   * so a few turns of a long session cost what they hold. Entries from `cutAt` on, an edit's cut
+   * that was not stored, are left out as when the session opens.
+   */
+  history(
+    sessionId: string,
+    before: number | null,
+    limit: number,
+    cutAt: string | null = null,
+  ): StoredHistory | null {
+    return this.guard((sql) => {
+      const stored = this.headOf(sql, sessionId)
+      if (!stored) return null
+      const head = { agentId: stored.agentId, acpSessionId: stored.acpSessionId }
+      const cutRow = cutAt === null ? undefined : sql.byId.get(sessionId, cutAt)
+      const end = cutRow ? Number(cutRow.pos) : END
+      const starts: number[] = []
+      const takeovers: { pos: number; agentId: AgentId }[] = []
+      for (const row of sql.turnStarts.iterate(sessionId)) {
+        const pos = Number(row.pos)
+        if (pos >= end) break
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (entry?.kind === 'takeover') takeovers.push({ pos, agentId: entry.agentId })
+        else if (entry?.kind === 'user' && !entry.steered) starts.push(pos)
+      }
+      const total = starts.length
+      const last = before === null ? total : Math.min(total, before - 1)
+      const first = Math.max(0, last - limit)
+      if (first >= last) return { head, total, first: first + 1, agentId: null, entries: [] }
+      const from = starts[first]!
+      const to = last < total ? starts[last]! : end
+      let agentId: AgentId | null = null
+      for (const takeover of takeovers) if (takeover.pos < from) agentId = takeover.agentId
+      const entries: PositionedEntry[] = []
+      for (const row of sql.range.iterate(sessionId, from, to)) {
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (entry) entries.push({ pos: Number(row.pos), entry })
+      }
+      return { head, total, first: first + 1, agentId, entries }
     }, null)
   }
 
