@@ -1983,5 +1983,132 @@
       "restarted": "{{name}} restarted",
       "failed": "Action failed: {{error}}"
     }
+  },
+  "redesign": {
+    "account": {
+      "signIn": "Sign in",
+      "you": "You",
+      "open": "Open your Marketplace page ({{label}})",
+      "openNeedsYou": "Open your Marketplace page ({{label}}) — items need your attention"
+    },
+    "installed": {
+      "needsAttentionCount_one": "{{count}} needs attention",
+      "needsAttentionCount_other": "{{count}} need attention"
+    },
+    "search": {
+      "workflows": "Search workflows",
+      "addManuallyPrompt": "Not what you were looking for? You can add any MCP server by its address or command, or a skill from a GitHub repository.",
+      "addManually": "Add manually…"
+    },
+    "sections": {
+      "featured": "Featured",
+      "featuredSub": "Picked by the Kettu team this week",
+      "development": "Development",
+      "design": "Design",
+      "documents": "Documents and data",
+      "bots": "Bots and alerts",
+      "botsSub": "Reach your Bots from the chat apps you already use",
+      "community": "From the community",
+      "communitySub": "Published by people who use Kettu",
+      "seeAll": "See all"
+    },
+    "workflows": {
+      "intro": "A workflow splits a task into steps run by different agents, and stops where you need to decide. Pick one from the Workflow menu when you start a session.",
+      "fromKettu": "From Kettu",
+      "fromCommunity": "From the community"
+    },
+    "toast": {
+      "installedAll": "{{name}} is installed · all your agents can use it",
+      "changeAgents": "Change agents"
+    },
+    "install": {
+      "whoCanUse": "Who can use it",
+      "allYourAgents": "All your agents",
+      "allAgentsSub": "{{agents}}, and agents you add later",
+      "allAgentsFallback": "Every agent you have, and agents you add later",
+      "onlySomeAgents": "Only some agents",
+      "onlySomeAgentsSub": "Choose them now; you can change this later",
+      "installOn": "Install on",
+      "thisComputer": "{{host}} · this computer",
+      "oauthBrowserNext": "Next, {{host}} opens in your browser so you can sign in.",
+      "continueTo": "Continue to {{name}}",
+      "openAgain": "Open link again"
+    },
+    "ready": {
+      "title": "{{name}} is ready",
+      "signedInBody": "Signed in as {{account}}. All your agents can use it in new sessions on {{host}}.",
+      "installedBody": "All your agents can use it in new sessions on {{host}}.",
+      "tryInSession": "Try it in a new session"
+    },
+    "item": {
+      "allYourAgents": "All your agents",
+      "runs": "Runs",
+      "remoteServer": "Remote server",
+      "about": "About",
+      "beforeYouInstall": "Before you install",
+      "whatItNeeds": "What it needs",
+      "sourceCode": "Source code",
+      "reportProblem": "Report a problem",
+      "copyEndpoint": "Copy address or command",
+      "oftenInstalled": "Often installed with it"
+    },
+    "needs": {
+      "signInTo": "You sign in to {{name}}",
+      "signInBrowserDetail": "{{host}} opens in your browser. Kettu keeps the sign-in; agents never see it.",
+      "signInDeviceDetail": "You enter a short code at {{name}}. Kettu keeps the sign-in; agents never see it.",
+      "asksForKeys": "Asks for credentials",
+      "asksForKeysDetail": "Kept securely in Kettu’s keychain on this computer.",
+      "nothingToSetUp": "Nothing to set up",
+      "noSignInDetail": "No account, key or sign-in.",
+      "nothingRunsHere": "Nothing runs on this computer",
+      "remoteDetail": "Agents reach {{host}} through Kettu.",
+      "runsOnComputer": "Runs on this computer",
+      "instructionsOnly": "Instructions only",
+      "instructionsOnlyDetail": "It runs no code and asks for no tools.",
+      "runsInSandbox": "Runs in Kettu’s sandbox",
+      "sandboxDomains": "It can reach {{domains}} and nothing else."
+    },
+    "skill": {
+      "textOnly": "Text only, no code",
+      "usesToolsCount_one": "{{count}} tool",
+      "usesToolsCount_other": "{{count}} tools",
+      "whenAgentsUse": "When agents use it",
+      "whatItTells": "What it tells agents",
+      "openSkillMd": "Open SKILL.md",
+      "openFilesMore_one": "Open SKILL.md and {{count}} other file",
+      "openFilesMore_other": "Open SKILL.md and {{count}} other files",
+      "collapseFiles": "Show less"
+    },
+    "workflow": {
+      "steps": "Steps",
+      "youDecide": "You decide",
+      "decideNone": "Runs automatically",
+      "decideOnce": "Once",
+      "decideMany": "{{count}} times",
+      "howItRuns": "How it runs",
+      "stepYourAgent": "Your agent",
+      "stepAgent": "Agent",
+      "stepYou": "You",
+      "legendAgent": "An agent does it",
+      "legendYou": "Waits for you",
+      "viewDiagram": "View full diagram",
+      "viewSteps": "View steps",
+      "runsOnPick": "Runs only when you pick it for a task.",
+      "usesAgents": "Uses your agents",
+      "usesAgentsDetail": "You can assign any agent you have to each step."
+    },
+    "plugin": {
+      "addsToKettu": "Adds to Kettu",
+      "whatItAdds": "What it adds"
+    },
+    "adds": {
+      "skills": "Skills",
+      "servers": "MCP servers",
+      "commands": "Commands",
+      "roles": "Roles",
+      "workflows": "Workflows",
+      "themes": "Themes",
+      "templates": "Templates"
+    }
   }
 }

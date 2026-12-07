@@ -112,11 +112,18 @@ function forWhom(scope: HostScope, agents: AgentChoice): string | null {
   )
 }
 
-function readyToast(scope: HostScope, name: string, agents: AgentChoice): void {
+function readyToast(
+  scope: HostScope,
+  name: string,
+  agents: AgentChoice,
+  action?: { label: string; onClick: () => void },
+): void {
   const who = forWhom(scope, agents)
-  toast(who ? t('toast.readyFor', { name, agents: who }) : t('toast.ready', { name }), undefined, {
-    tone: 'success',
-  })
+  toast(
+    who ? t('toast.readyFor', { name, agents: who }) : t('redesign.toast.installedAll', { name }),
+    action,
+    { tone: 'success' },
+  )
 }
 
 /** Stores the values a user filled in; true when there were none or they were stored. */
@@ -148,6 +155,7 @@ export async function installServer(
   server: CatalogServer,
   agents: AgentChoice,
   values: Record<string, string>,
+  options?: { changeAgents?: () => void; silentToast?: boolean },
 ): Promise<boolean> {
   const busy = busyKey('mcp', server.id)
   const market = scope.useMarketplaceStore
@@ -170,12 +178,20 @@ export async function installServer(
     } catch (e) {
       warnRetry(
         t('toast.installFailed', { name: server.title, error: errorMessage(e) }),
-        () => void installServer(scope, server, agents, values),
+        () => void installServer(scope, server, agents, values, options),
       )
       return false
     }
-    if (await storeValues(scope, server.id, server.title, values))
-      readyToast(scope, server.title, agents)
+    if ((await storeValues(scope, server.id, server.title, values)) && !options?.silentToast) {
+      readyToast(
+        scope,
+        server.title,
+        agents,
+        options?.changeAgents
+          ? { label: t('redesign.toast.changeAgents'), onClick: options.changeAgents }
+          : undefined,
+      )
+    }
     void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
     return true
   } finally {
@@ -244,6 +260,7 @@ export async function installSkill(
   source: SkillSource,
   agents: AgentChoice,
   busyId: string,
+  options?: { changeAgents?: (installedId: string) => void },
 ): Promise<boolean> {
   const busy = busyKey('skill', busyId)
   const market = scope.useMarketplaceStore
@@ -253,12 +270,22 @@ export async function installSkill(
     const skill = await scope.request('market.addSkill', { source })
     const entry: MarketSkill = { ...skill, agents, on: true }
     await editSkills(scope, { put: [entry] })
-    readyToast(scope, entry.name, agents)
+    readyToast(
+      scope,
+      entry.name,
+      agents,
+      options?.changeAgents
+        ? {
+            label: t('redesign.toast.changeAgents'),
+            onClick: () => options.changeAgents!(entry.id),
+          }
+        : undefined,
+    )
     return true
   } catch (e) {
     warnRetry(
       t('toast.skillFailed', { error: errorMessage(e) }),
-      () => void installSkill(scope, source, agents, busyId),
+      () => void installSkill(scope, source, agents, busyId, options),
     )
     return false
   } finally {

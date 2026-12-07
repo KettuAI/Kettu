@@ -1944,5 +1944,132 @@
       "restarted": "{{name}} 已重启",
       "failed": "操作失败：{{error}}"
     }
+  },
+  "redesign": {
+    "account": {
+      "signIn": "登录",
+      "you": "我的",
+      "open": "打开你的市场主页（{{label}}）",
+      "openNeedsYou": "打开你的市场主页（{{label}}）— 有待处理项"
+    },
+    "installed": {
+      "needsAttentionCount_one": "{{count}} 项需要处理",
+      "needsAttentionCount_other": "{{count}} 项需要处理"
+    },
+    "search": {
+      "workflows": "搜索工作流",
+      "addManuallyPrompt": "没找到想要的？可以通过地址或命令添加任意 MCP 服务器，或从 GitHub 仓库添加技能。",
+      "addManually": "手动添加…"
+    },
+    "sections": {
+      "featured": "精选",
+      "featuredSub": "Kettu 团队本周推荐",
+      "development": "开发",
+      "design": "设计",
+      "documents": "文档与数据",
+      "bots": "Bot 与提醒",
+      "botsSub": "从你常用的聊天工具联系你的 Bot",
+      "community": "来自社区",
+      "communitySub": "由 Kettu 用户发布",
+      "seeAll": "查看全部"
+    },
+    "workflows": {
+      "intro": "工作流把一项任务拆成多个由不同智能体执行的步骤，并在需要你决策的地方停下来。新建会话时可在工作流菜单中选择。",
+      "fromKettu": "来自 Kettu",
+      "fromCommunity": "来自社区"
+    },
+    "toast": {
+      "installedAll": "{{name}} 已安装 · 所有智能体均可使用",
+      "changeAgents": "更改智能体"
+    },
+    "install": {
+      "whoCanUse": "哪些智能体可以使用",
+      "allYourAgents": "所有智能体",
+      "allAgentsSub": "{{agents}}，以及之后添加的智能体",
+      "allAgentsFallback": "你现有的全部智能体，以及之后添加的智能体",
+      "onlySomeAgents": "仅部分智能体",
+      "onlySomeAgentsSub": "现在选择，之后随时可改",
+      "installOn": "安装到",
+      "thisComputer": "{{host}} · 这台电脑",
+      "oauthBrowserNext": "接下来会在浏览器中打开 {{host}} 供你登录。",
+      "continueTo": "前往 {{name}}",
+      "openAgain": "重新打开链接"
+    },
+    "ready": {
+      "title": "{{name}} 已就绪",
+      "signedInBody": "已登录 {{account}}。{{host}} 上的所有智能体在新会话中均可使用。",
+      "installedBody": "{{host}} 上的所有智能体在新会话中均可使用。",
+      "tryInSession": "在新会话中试试"
+    },
+    "item": {
+      "allYourAgents": "所有智能体",
+      "runs": "运行方式",
+      "remoteServer": "远程服务器",
+      "about": "简介",
+      "beforeYouInstall": "安装前须知",
+      "whatItNeeds": "所需条件",
+      "sourceCode": "源代码",
+      "reportProblem": "报告问题",
+      "copyEndpoint": "复制地址或命令",
+      "oftenInstalled": "常与它一起安装"
+    },
+    "needs": {
+      "signInTo": "需要登录 {{name}}",
+      "signInBrowserDetail": "将在浏览器中打开 {{host}}。登录态由 Kettu 保管，智能体无法看到。",
+      "signInDeviceDetail": "将在 {{name}} 输入短验证码。登录态由 Kettu 保管，智能体无法看到。",
+      "asksForKeys": "需要填写凭据",
+      "asksForKeysDetail": "安全保存在本机 Kettu 钥匙串中。",
+      "nothingToSetUp": "无需配置",
+      "noSignInDetail": "不需要账号、密钥或登录。",
+      "nothingRunsHere": "不在本机运行",
+      "remoteDetail": "智能体通过 Kettu 连接 {{host}}。",
+      "runsOnComputer": "在这台电脑上运行",
+      "instructionsOnly": "仅包含提示指令",
+      "instructionsOnlyDetail": "不运行代码，也不请求工具权限。",
+      "runsInSandbox": "运行在 Kettu 沙箱中",
+      "sandboxDomains": "仅可访问 {{domains}}，无法连接其他地址。"
+    },
+    "skill": {
+      "textOnly": "纯文本，无代码",
+      "usesToolsCount_one": "{{count}} 个工具",
+      "usesToolsCount_other": "{{count}} 个工具",
+      "whenAgentsUse": "智能体何时使用它",
+      "whatItTells": "它会告诉智能体什么",
+      "openSkillMd": "展开 SKILL.md",
+      "openFilesMore_one": "展开 SKILL.md 和另外 {{count}} 个文件",
+      "openFilesMore_other": "展开 SKILL.md 和另外 {{count}} 个文件",
+      "collapseFiles": "收起"
+    },
+    "workflow": {
+      "steps": "步骤",
+      "youDecide": "人工确认",
+      "decideNone": "自动执行",
+      "decideOnce": "1 次",
+      "decideMany": "{{count}} 次",
+      "howItRuns": "运行流程",
+      "stepYourAgent": "你的智能体",
+      "stepAgent": "智能体",
+      "stepYou": "你",
+      "legendAgent": "由智能体执行",
+      "legendYou": "等待你确认",
+      "viewDiagram": "查看完整流程图",
+      "viewSteps": "查看步骤卡片",
+      "runsOnPick": "仅在你为任务选中时运行。",
+      "usesAgents": "可分配智能体",
+      "usesAgentsDetail": "可为每个步骤指定任意已安装的智能体。"
+    },
+    "plugin": {
+      "addsToKettu": "为 Kettu 添加",
+      "whatItAdds": "包含的能力"
+    },
+    "adds": {
+      "skills": "技能",
+      "servers": "MCP 服务器",
+      "commands": "命令",
+      "roles": "角色",
+      "workflows": "工作流",
+      "themes": "主题",
+      "templates": "模板"
+    }
   }
 }
