@@ -116,6 +116,8 @@ const SESSION_ARGS_META = 'sh.kettu/session-args'
 // Where `session/load` and `session/resume` name the session whose process runs the one they open,
 // as `PARENT_SESSION_META` in the host's agy sub-agents.
 const PARENT_SESSION_META = 'sh.kettu/parent-session'
+// 供 `session/close` 要求路由器等待子进程彻底退出后再返回结果，确保随后外部清理不会命中活跃会话锁。
+const WAIT_EXIT_META = 'sh.kettu/wait-exit'
 // Safe single-segment value for per-session value flags (no path traversal or shell metacharacters).
 const SAFE_SESSION_ARG_VALUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
@@ -166,6 +168,20 @@ function takeParent(params: unknown): { params: unknown; parent: string | null }
   if (Object.keys(rest).length > 0) forward._meta = rest
   else delete forward._meta
   return { params: forward, parent: typeof parent === 'string' && parent !== '' ? parent : null }
+}
+
+/** 从请求中剥离 `sh.kettu/wait-exit` 内部元信息，避免透传给底层适配器。 */
+function takeWaitExit(params: unknown): { params: unknown; waitExit: boolean } {
+  if (typeof params !== 'object' || params === null) return { params, waitExit: false }
+  const meta = (params as { _meta?: unknown })._meta
+  if (typeof meta !== 'object' || meta === null || !(WAIT_EXIT_META in meta)) {
+    return { params, waitExit: false }
+  }
+  const { [WAIT_EXIT_META]: asked, ...rest } = meta as Record<string, unknown>
+  const forward: Record<string, unknown> = { ...(params as Record<string, unknown>) }
+  if (Object.keys(rest).length > 0) forward._meta = rest
+  else delete forward._meta
+  return { params: forward, waitExit: asked === true }
 }
 
 /** Whether a program's help lists `flag` as a word of its own. */
@@ -361,6 +377,7 @@ export class SessionRouter {
         return await this.initializeControl(id, params)
       }
       if (method === 'session/new') return await this.newSession(id, params)
+      if (method === 'session/fork') return await this.forkSession(id, params)
       if (method === 'session/load' || method === 'session/resume') {
         return await this.loadSession(id, method, params)
       }
@@ -565,6 +582,41 @@ export class SessionRouter {
     }
   }
 
+  /** 在独立子进程中执行 `session/fork`，注册新分支会话并保持原会话进程不受打断。 */
+  private async forkSession(id: JsonRpcId, params: unknown): Promise<void> {
+    if (sessionIdOf(params) === null) {
+      return this.sendError(id, {
+        code: INVALID_PARAMS,
+        message: 'session/fork names no session',
+      })
+    }
+    let child: Child | null = null
+    try {
+      const flag = takeFlag(params)
+      const sessionArgs = takeSessionArgs(flag.params)
+      const extra = [...(await this.flagFor(flag.flagged)), ...(await this.argsFor(sessionArgs))]
+      child = await this.startSessionChild(params, extra)
+      const answer = await this.request(child, 'session/fork', sessionArgs.params)
+      if (answer.error) {
+        this.retireChild(child)
+        return this.sendError(id, answer.error)
+      }
+      const forkedId = (answer.result as { sessionId?: unknown } | null)?.sessionId
+      if (typeof forkedId !== 'string' || forkedId === '') {
+        this.retireChild(child)
+        return this.sendError(id, {
+          code: INTERNAL_ERROR,
+          message: 'session/fork answered with no session id',
+        })
+      }
+      this.sessions.set(forkedId, child)
+      this.sendResult(id, answer.result)
+    } catch (error) {
+      if (child) this.retireChild(child)
+      this.sendError(id, failureOf(error))
+    }
+  }
+
   private async loadSession(
     id: JsonRpcId,
     method: 'session/load' | 'session/resume',
@@ -638,7 +690,8 @@ export class SessionRouter {
   }
 
   private async closeSession(id: JsonRpcId, params: unknown): Promise<void> {
-    const sessionId = sessionIdOf(params)
+    const { params: cleanParams, waitExit } = takeWaitExit(params)
+    const sessionId = sessionIdOf(cleanParams)
     // A session in another's process is only forgotten: ending the process would end its host.
     if (sessionId !== null && this.guests.delete(sessionId)) return this.sendResult(id, {})
     const child = sessionId === null ? undefined : this.sessions.get(sessionId)
@@ -648,15 +701,20 @@ export class SessionRouter {
       if (this.protocolVersion >= 2 && !child.gone) {
         // In v2, let the child emit final updates and idle `cancelled` state before shutting down.
         await Promise.race([
-          this.request(child, 'session/close', params).catch(() => {}),
+          this.request(child, 'session/close', cleanParams).catch(() => {}),
           new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, CLOSE_KILL_MS)
             timer.unref?.()
           }),
         ])
       }
-      // Its stdin closes, so the child exits; a child that does not is killed after the limit.
-      this.retireChild(child)
+      if (waitExit) {
+        // 等待子进程彻底退出，避免后续外部清理撞上活跃会话锁或未落盘状态。
+        await this.endChildAndWait(child, REPLACE_KILL_MS)
+      } else {
+        // Its stdin closes, so the child exits; a child that does not is killed after the limit.
+        this.retireChild(child)
+      }
     }
     this.sendResult(id, {})
   }

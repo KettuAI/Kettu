@@ -40,7 +40,6 @@ export type CapabilityNoteKey =
   | 'acpNoRewind'
   | 'acpStdioAlwaysHttpDepends'
   | 'acpStdioOnlyNoHttp'
-  | 'agyNoSilentDelete'
   | 'clineModelRequestsOnly'
   | 'clineSdkOnly'
   | 'codexEstimatesOnly'
@@ -306,11 +305,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     mcp: SUPPORTED,
     contextBreakdown: SUPPORTED,
     usageHistory: SUPPORTED,
-    sideChat: {
-      status: 'unavailable',
-      gapReason: 'upstream',
-      note: 'agyNoSilentDelete',
-    },
+    sideChat: SUPPORTED,
   }),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,

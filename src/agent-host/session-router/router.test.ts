@@ -33,9 +33,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const result =
     message.method === 'session/new'
       ? { sessionId: 'session-' + process.pid, _meta: seen }
-      : message.method === 'initialize'
-        ? { protocolVersion: 1, agentCapabilities: {}, _meta: seen }
-        : { _meta: seen }
+      : message.method === 'session/fork'
+        ? { sessionId: 'fork-' + process.pid, _meta: seen }
+        : message.method === 'initialize'
+          ? { protocolVersion: 1, agentCapabilities: {}, _meta: seen }
+          : { _meta: seen }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n')
 })
 `
@@ -955,4 +957,61 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     },
     15_000,
   )
+
+  it('forks sessions in an isolated worker process and routes subsequent prompts to the fork', async () => {
+    const { dir, request } = await startRouter({
+      folderPerSession: true,
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      help: [
+        '  --dangerously-skip-permissions  Auto-approve',
+        '  --app-data-dir                  Data directory',
+      ].join('\n'),
+    })
+    const mainDir = path.join(dir, 'main-project')
+    await mkdir(mainDir)
+    await request('initialize', { protocolVersion: 1 })
+
+    const main = await request('session/new', { cwd: mainDir, mcpServers: [] })
+    const forked = await request('session/fork', {
+      sessionId: main.sessionId,
+      cwd: mainDir,
+      mcpServers: [],
+      _meta: {
+        'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+        keep: true,
+      },
+    })
+    expect(forked.sessionId).toMatch(/^fork-\d+$/)
+    expect(forked._meta.pid).not.toBe(main._meta.pid)
+    expect(forked._meta.cwd).toBe(mainDir)
+    expect(forked._meta.args).toContain('--app-data-dir')
+    expect(forked._meta.args).toContain('antigravity')
+    expect(forked._meta.params._meta).toEqual({ keep: true })
+
+    // 后续对分支与主会话的 prompt 分别路由到各自独立进程，互不干扰。
+    const forkPrompt = await request('session/prompt', { sessionId: forked.sessionId, prompt: [] })
+    const mainPrompt = await request('session/prompt', { sessionId: main.sessionId, prompt: [] })
+    expect(forkPrompt._meta.pid).toBe(forked._meta.pid)
+    expect(mainPrompt._meta.pid).toBe(main._meta.pid)
+
+    // 带 sh.kettu/wait-exit 关闭分支会话时，返回前分支子进程已彻底退出，且主会话仍存活。
+    await request('session/close', {
+      sessionId: forked.sessionId,
+      _meta: { 'sh.kettu/wait-exit': true },
+    })
+    let forkAlive = true
+    try {
+      process.kill(forked._meta.pid, 0)
+    } catch {
+      forkAlive = false
+    }
+    expect(forkAlive).toBe(false)
+
+    const mainStillAlive = await request('session/prompt', {
+      sessionId: main.sessionId,
+      prompt: [],
+    })
+    expect(mainStillAlive._meta.pid).toBe(main._meta.pid)
+  })
 })

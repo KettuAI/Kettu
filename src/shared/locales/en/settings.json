@@ -1797,7 +1797,6 @@
         "acpNoRewind": "ACP does not provide a session rewind method",
         "acpStdioAlwaysHttpDepends": "Stdio always works; HTTP MCP depends on the ACP adapter",
         "acpStdioOnlyNoHttp": "Stdio only; adapter does not advertise HTTP MCP",
-        "agyNoSilentDelete": "Antigravity keeps prompted sessions in history after closing",
         "clineModelRequestsOnly": "Session model requests are tracked; Usage page history is not wired yet",
         "clineSdkOnly": "Available in Cline SDK mode only (not on ACP fallback or compacted sessions)",
         "codexEstimatesOnly": "Skills and MCP definition estimates only; no full category breakdown",
