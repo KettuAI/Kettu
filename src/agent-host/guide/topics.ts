@@ -609,12 +609,13 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     on: ({ workflows }) => workflows !== false,
     description: (flags) =>
       flags.suggest
-        ? 'Load before you read code or build when the user wants work carried through stages, ' +
-          'even stages they spell out for you, such as from research or requirement review to ' +
-          "release or launch, or a spec, failing tests, build and another agent's review, or " +
-          "across several platforms or modules: suggest a Kettu workflow from the user's " +
-          'library or the Kettu Marketplace, or write one, instead of doing it all here. Also to ' +
-          'write a workflow or run a workflow step.'
+        ? 'Load before you read code or build when the work spans several platforms or modules, ' +
+          'such as the same change on web and mobile, or when the user wants work carried through ' +
+          'stages, even stages they spell out for you, such as from research or requirement ' +
+          "review to release or launch, or a spec, failing tests, build and another agent's " +
+          'review. This holds even when the change looks small: suggest a Kettu workflow from ' +
+          "the user's library or the Kettu Marketplace, or write one, instead of doing it all " +
+          'here. Also to write a workflow or run a workflow step.'
         : 'Write a Kettu workflow for the user, or run a step of a task that Kettu runs through ' +
           'a workflow.',
     body: (flags) => workflows(flags.suggest),
