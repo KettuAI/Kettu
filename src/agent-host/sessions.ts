@@ -7278,6 +7278,43 @@ export class SessionManager {
   }
 
   /**
+   * 同步本机 Bot 修改名称或 handle 后所有关联会话中持久化的 `botName` / `botHandle` 快照，
+   * 并批量落盘与广播 `session.summary`，确保灵动岛、移动/远端客户端与历史列表立即展示最新名称；
+   * 仅更新归属本机（`homeHostId == null`）的会话，避免误改远端主机 Bot 派发到本机的工作会话。
+   */
+  syncBotIdentity(botId: string, identity: { botName: string; botHandle: string }): number {
+    const seen = new Set<string>()
+    const dirtyIds: string[] = []
+    let updated = 0
+    for (const record of [
+      ...this.records.values(),
+      ...[...this.live.values()].map((l) => l.record),
+    ]) {
+      if (seen.has(record.id)) continue
+      seen.add(record.id)
+      const bot = record.bot
+      if (!bot || bot.botId !== botId || bot.homeHostId != null) continue
+      if (bot.botName === identity.botName && bot.botHandle === identity.botHandle) continue
+      const nextBot: BotSessionRef = {
+        ...bot,
+        botName: identity.botName,
+        botHandle: identity.botHandle,
+      }
+      record.bot = nextBot
+      const live = this.live.get(record.id)
+      if (live) {
+        live.record.bot = nextBot
+        this.update(live, { bot: nextBot })
+      }
+      if (this.records.has(record.id)) dirtyIds.push(record.id)
+      this.touch(record.id)
+      updated++
+    }
+    if (dirtyIds.length > 0) this.saveIndex(dirtyIds)
+    return updated
+  }
+
+  /**
    * Cleans up local sessions after a Bot moves to another home computer: old `bot_main` sessions
    * are permanently removed (never converted into regular sessions), while `bot_work` sessions
    * remain owned by the Bot with their `homeHostId` pointed at the new home computer.

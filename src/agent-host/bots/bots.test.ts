@@ -142,6 +142,7 @@ function makeFakeSessionBridge() {
   const releasedBots: string[] = []
   const detached: string[] = []
   const reboundHomes: Array<{ botId: string; hostId: string }> = []
+  const syncedIdentities: Array<{ botId: string; botName: string; botHandle: string }> = []
   const createdMainTitles: Array<{ sessionId: string; title: string }> = []
   const handoffs: Array<{
     sessionId: string
@@ -245,6 +246,9 @@ function makeFakeSessionBridge() {
       detached.push(sessionId)
       return true
     }),
+    syncBotIdentity: vi.fn((botId, identity) => {
+      syncedIdentities.push({ botId, ...identity })
+    }),
     rebindBotSessionsHome: vi.fn(async (botId, hostId) => {
       reboundHomes.push({ botId, hostId })
       const removed: string[] = []
@@ -307,6 +311,7 @@ function makeFakeSessionBridge() {
     releasedBots,
     detached,
     reboundHomes,
+    syncedIdentities,
     createdMainTitles,
     handoffs,
     repliesBySession,
@@ -429,6 +434,37 @@ describe('BotManager & BotTools', () => {
     expect(updated.avatar.kind).toBe('image')
     const dataUrl = await manager.readAvatar(bot.id)
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('syncs existing session identity snapshots when renaming a Bot or changing its handle', async () => {
+    const bot = await manager.create({
+      name: 'OldBot',
+      handle: 'oldbot',
+      agentId: 'claude-code',
+    })
+    expect(sessions.syncedIdentities).toEqual([])
+
+    // 修改名称触发 syncBotIdentity，并广播带有新名称的 bot.changed。
+    await manager.update(bot.id, { name: 'NewBot' })
+    expect(sessions.syncedIdentities).toEqual([
+      { botId: bot.id, botName: 'NewBot', botHandle: 'oldbot' },
+    ])
+    expect(events.at(-1)).toMatchObject({
+      type: 'bot.changed',
+      bot: { id: bot.id, name: 'NewBot', handle: 'oldbot' },
+    })
+
+    // 修改 handle 同样触发 syncBotIdentity。
+    await manager.update(bot.id, { handle: 'newbot' })
+    expect(sessions.syncedIdentities).toEqual([
+      { botId: bot.id, botName: 'NewBot', botHandle: 'oldbot' },
+      { botId: bot.id, botName: 'NewBot', botHandle: 'newbot' },
+    ])
+
+    // 仅修改非身份字段或传入相同名称/handle 时，不重复触发同步。
+    await manager.update(bot.id, { description: 'Only description changed' })
+    await manager.update(bot.id, { name: 'NewBot', handle: 'newbot' })
+    expect(sessions.syncedIdentities).toHaveLength(2)
   })
 
   it('dedupes, queues, keeps work for an offline host, starts it on reconnect and merges reports', async () => {

@@ -66,6 +66,8 @@ export interface HostState {
   requests: ReadonlyMap<string, { requests: PendingRequest[]; askedAt: Record<string, number> }>
   /** Each task, by id, for its steps' rows and for what it waits for. */
   tasks: ReadonlyMap<string, IslandTaskState>
+  /** 该宿主上每个 Bot 的最新名称（按 botId 索引），用于实时渲染 Bot 会话标题。 */
+  botNames: ReadonlyMap<string, string>
 }
 
 /** What the island keeps of a task. */
@@ -491,11 +493,30 @@ function modelName(options: AgentOptions | undefined, model: string | null): str
   return option.choices?.find((c) => c.value === model)?.name ?? model
 }
 
+/**
+ * 按 `(hostId, botId)` 解析会话对应的实时 Bot 名称：
+ * - `homeHostId` 为 null/undefined 时，Bot 位于当前会话所在宿主 `state`，只查该宿主的 `botNames`，
+ *   避免多主机同 `botId` 互串；
+ * - `homeHostId` 为非空宿主 ID 时（跨机派发工作会话），按目标宿主 ID 查 `hostsById` 中对应宿主的 `botNames`；
+ * - 查不到或 Bot 已删除时返回 undefined，由 `botSessionTitle` 优雅回退至快照名 `summary.bot.botName`。
+ */
+function liveBotName(
+  state: HostState,
+  summary: SessionSummary,
+  hostsById: ReadonlyMap<string, HostState>,
+): string | undefined {
+  const bot = summary.bot
+  if (!bot) return undefined
+  const ownerHost = bot.homeHostId ? hostsById.get(bot.homeHostId) : state
+  return ownerHost?.botNames.get(bot.botId)
+}
+
 function buildRow(
   { state, summary }: Listed,
   group: IslandGroup,
   now: number,
   requests: { requests: PendingRequest[]; askedAt: Record<string, number> } | undefined,
+  hostsById: ReadonlyMap<string, HostState>,
 ): IslandRow {
   const agent = state.agents.get(summary.agentId)
   const options = state.options.get(summary.agentId)
@@ -551,10 +572,22 @@ function buildRow(
     default:
       line = islandT(`line.${status}`)
   }
+  const parentSession = summary.parentId ? state.sessions.get(summary.parentId) : undefined
   const parent = summary.task
     ? { kind: 'task' as const, title: state.tasks.get(summary.task.taskId)?.title ?? null }
     : summary.parentId
-      ? { kind: 'session' as const, title: state.sessions.get(summary.parentId)?.title ?? null }
+      ? {
+          kind: 'session' as const,
+          title: parentSession
+            ? parentSession.bot
+              ? botSessionTitle(
+                  parentSession.bot,
+                  parentSession.title ?? '',
+                  liveBotName(state, parentSession, hostsById),
+                )
+              : (parentSession.title ?? null)
+            : null,
+        }
       : null
   const turnRuns = status === 'running'
   const expiry = turnRuns
@@ -568,7 +601,11 @@ function buildRow(
     sessionId: summary.id,
     host: state.host,
     parent,
-    title: botSessionTitle(summary.bot, summary.title ?? ''),
+    title: botSessionTitle(
+      summary.bot,
+      summary.title ?? '',
+      liveBotName(state, summary, hostsById),
+    ),
     project: summary.scratch ? '' : basename(summary.projectPath),
     agent: {
       id: summary.agentId,
@@ -661,8 +698,11 @@ export function buildView(
   update: UpdateStatus | null = null,
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
-  for (const state of hosts)
+  const hostsById = new Map<string, HostState>()
+  for (const state of hosts) {
+    if (state.host) hostsById.set(state.host.id, state)
     for (const summary of state.sessions.values()) owners.set(summary, state)
+  }
   const all = [...owners.keys()]
   const groups = groupSessions(all, { finished: FINISHED_ROWS, recent: 0 })
   const shown = [...groups.needsYou, ...groups.running, ...groups.finished]
@@ -684,7 +724,13 @@ export function buildView(
   for (const summary of [...shown, ...idle]) {
     const state = owners.get(summary)!
     const waiting = needsYou(summary) ? state.requests.get(summary.id) : undefined
-    const row = buildRow({ state, summary }, listedIn.get(summary) ?? 'idle', now, waiting)
+    const row = buildRow(
+      { state, summary },
+      listedIn.get(summary) ?? 'idle',
+      now,
+      waiting,
+      hostsById,
+    )
     rows.push(row)
     rowMap.set(row.key, { hostKey: state.key, sessionId: summary.id })
     // An offline host's requests cannot be answered until it is back.

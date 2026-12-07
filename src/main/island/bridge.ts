@@ -821,6 +821,7 @@ export class IslandBridge {
       options: feed.options,
       requests: feed.requests,
       tasks: feed.tasks,
+      botNames: feed.botNames,
     }))
   }
 

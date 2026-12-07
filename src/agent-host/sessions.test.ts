@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionSummary } from '@shared/agent-host'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
@@ -6124,6 +6125,188 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(workSummary.bot?.homeHostId).toBe('devbox')
     expect(workSummary.scratch).toBe(false)
     expect(workSummary.projectPath).toBe(workRepo)
+  })
+
+  it('syncBotIdentity updates and persists botName/botHandle across local Bot sessions without touching remote-home sessions', async () => {
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    await scratch.ready()
+    const botWorkspace = path.join(dir, 'bots', 'bot-rename', 'workspace')
+    const workRepo = path.join(dir, 'repo-rename')
+    await mkdir(botWorkspace, { recursive: true })
+    await mkdir(workRepo, { recursive: true })
+
+    const seed = sessionsFile(dir, log)
+    seed.save({
+      version: 1,
+      sessions: [
+        seedRecord({
+          id: 'rename-main-active',
+          origin: 'bot_main',
+          projectPath: botWorkspace,
+          title: 'Main thread',
+          hasMessages: true,
+          bot: {
+            botId: 'bot-rename',
+            role: 'main',
+            homeHostId: null,
+            botName: 'OldName',
+            botHandle: 'old',
+          },
+        }),
+        seedRecord({
+          id: 'rename-main-archived',
+          origin: 'bot_main',
+          projectPath: botWorkspace,
+          title: 'Archived thread',
+          archivedAt: 2_000,
+          hasMessages: true,
+          bot: {
+            botId: 'bot-rename',
+            role: 'main',
+            homeHostId: null,
+            botName: 'OldName',
+            botHandle: 'old',
+          },
+        }),
+        seedRecord({
+          id: 'rename-work',
+          origin: 'bot_work',
+          projectPath: workRepo,
+          title: 'Work task',
+          bot: {
+            botId: 'bot-rename',
+            role: 'work',
+            requestId: 'req-1',
+            homeHostId: null,
+            botName: 'OldName',
+            botHandle: 'old',
+          },
+        }),
+        seedRecord({
+          id: 'rename-routine',
+          origin: 'routine',
+          projectPath: workRepo,
+          title: 'Nightly check',
+          bot: {
+            botId: 'bot-rename',
+            role: 'work',
+            requestId: 'req-routine',
+            homeHostId: null,
+            botName: 'OldName',
+            botHandle: 'old',
+            sourceKind: 'routine',
+          },
+        }),
+        seedRecord({
+          id: 'remote-same-bot-id',
+          origin: 'bot_work',
+          projectPath: workRepo,
+          title: 'Remote work task',
+          bot: {
+            botId: 'bot-rename',
+            role: 'work',
+            requestId: 'req-remote',
+            homeHostId: 'remote-host-1',
+            botName: 'RemoteOldName',
+            botHandle: 'remote-old',
+          },
+        }),
+        seedRecord({
+          id: 'other-bot-main',
+          origin: 'bot_main',
+          projectPath: path.join(dir, 'bots', 'bot-other', 'workspace'),
+          title: 'Other chat',
+          bot: {
+            botId: 'bot-other',
+            role: 'main',
+            homeHostId: null,
+            botName: 'OtherName',
+            botHandle: 'other',
+          },
+        }),
+      ],
+    })
+    await seed.flush()
+
+    const emitted: SessionSummary[] = []
+    const { sessions, file } = manager(
+      {},
+      {
+        scratch,
+        events: {
+          summary: (summary) => {
+            emitted.push(summary)
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    // 同步新名称与 handle：本机归属该 Bot 的 4 条会话均更新并广播 session.summary。
+    const count = sessions.syncBotIdentity('bot-rename', {
+      botName: 'NewName',
+      botHandle: 'new-handle',
+    })
+    expect(count).toBe(4)
+    expect(emitted.map((s) => s.id).sort()).toEqual([
+      'rename-main-active',
+      'rename-main-archived',
+      'rename-routine',
+      'rename-work',
+    ])
+    for (const id of [
+      'rename-main-active',
+      'rename-main-archived',
+      'rename-work',
+      'rename-routine',
+    ]) {
+      expect(sessions.summary(id).bot).toMatchObject({
+        botId: 'bot-rename',
+        botName: 'NewName',
+        botHandle: 'new-handle',
+      })
+    }
+
+    // 远端主机同 botId 的跨机工作会话及其他 Bot 会话不得被误改。
+    expect(sessions.summary('remote-same-bot-id').bot).toMatchObject({
+      botId: 'bot-rename',
+      homeHostId: 'remote-host-1',
+      botName: 'RemoteOldName',
+      botHandle: 'remote-old',
+    })
+    expect(sessions.summary('other-bot-main').bot).toMatchObject({
+      botId: 'bot-other',
+      botName: 'OtherName',
+      botHandle: 'other',
+    })
+
+    // 重复调用相同身份信息保持幂等，不产生多余广播。
+    emitted.length = 0
+    expect(
+      sessions.syncBotIdentity('bot-rename', { botName: 'NewName', botHandle: 'new-handle' }),
+    ).toBe(0)
+    expect(emitted).toEqual([])
+
+    // 落盘后由新的 SessionManager 重载验证持久化生效。
+    await file.flush()
+    const reloaded = manager({}, { scratch })
+    await reloaded.sessions.load()
+    expect(reloaded.sessions.summary('rename-main-active').bot).toMatchObject({
+      botName: 'NewName',
+      botHandle: 'new-handle',
+    })
+    expect(reloaded.sessions.summary('rename-work').bot).toMatchObject({
+      botName: 'NewName',
+      botHandle: 'new-handle',
+    })
+    expect(reloaded.sessions.summary('rename-routine').bot).toMatchObject({
+      botName: 'NewName',
+      botHandle: 'new-handle',
+    })
+    expect(reloaded.sessions.summary('remote-same-bot-id').bot).toMatchObject({
+      botName: 'RemoteOldName',
+      botHandle: 'remote-old',
+    })
   })
 
   it('never marks bot_work sessions as unread across reload or markUnread while keeping bot_main unread tracking', async () => {
