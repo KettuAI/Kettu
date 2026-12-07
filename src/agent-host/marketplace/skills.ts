@@ -902,6 +902,18 @@ export class MarketSkillsService {
     }))
   }
 
+  /** 返回所有已启用且已落盘的用户安装技能，供外部 MCP 客户端读取。 */
+  externalSkills(): SessionSkill[] {
+    return this.deps
+      .settings()
+      .filter((skill) => skill.on && this.present.has(skillFolder(skill.id)))
+      .map((skill) => ({
+        name: skill.name,
+        description: skill.description,
+        dir: path.join(this.store, skillFolder(skill.id), skill.name),
+      }))
+  }
+
   /**
    * What an attach of the agent's session gets: skill folders for Codex and Pi, a plugin for
    * Claude Code; with Kettu's own skills when `kettu`, the session reaching Kettu's server, and the skills a

@@ -17,6 +17,7 @@ import type {
   SessionBrowserTab,
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
+import type { ExternalMcpStatus } from './external-mcp'
 import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
@@ -178,6 +179,8 @@ export type MainToHost =
   | { type: 'mcp-install-result'; callId: number; error: string | null }
   | { type: 'mcp-backup-key-result'; callId: number; error: string | null }
   | { type: 'host:busy-request'; requestId: number }
+  // Daemon CLI 查询对外开放 Kettu MCP 的实时状态，或轮换本地 HTTP 令牌。
+  | { type: 'host:external-mcp-status-request'; requestId: number; rotateToken?: boolean }
   // User sessions currently interrupted by an immediate update restart; answered by host:update-resume.
   | { type: 'host:update-resume-request'; requestId: number }
   // A problem report's bundle, answered by host:report. The parent adds its own part; the host
@@ -538,6 +541,8 @@ export type HostToMain =
   // Bot work runs on this host, which keeps the computer from idle sleep.
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
+  // 回传对外开放 Kettu MCP 的最新实时状态给 daemon CLI。
+  | { type: 'host:external-mcp-status'; requestId: number; status: ExternalMcpStatus }
   | { type: 'host:update-resume'; requestId: number; sessions: UpdateResumeSession[] }
   | { type: 'host:report'; requestId: number; result: ReportBuildResult }
   | { type: 'host:granted'; requestId: number }
@@ -619,8 +624,8 @@ export type HostToMain =
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }
-  // The artifacts service's port, which the browser's pages must never reach; null when it is down.
-  | { type: 'host:service-port'; port: number | null }
+  // The artifacts service's port (and optional external HTTP MCP port), which browser pages must never reach.
+  | { type: 'host:service-port'; port: number | null; externalPort?: number | null }
   // A session's card allowed an app always: main keeps it in the settings, which come back.
   | { type: 'host:computer-app-allow'; app: ComputerApp }
   // The session holding the computer took it, changed app, window or control, acted, or let go.

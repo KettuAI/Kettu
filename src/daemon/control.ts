@@ -4,6 +4,13 @@
 
 import type { Server } from 'node:net'
 import type { DebugStatus } from '@shared/debug'
+import {
+  EXTERNAL_MCP_PORT_MAX,
+  EXTERNAL_MCP_PORT_MIN,
+  isValidExternalMcpPort,
+  type ExternalMcpSettings,
+  type ExternalMcpStatus,
+} from '@shared/external-mcp'
 import type { DirectStatus } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import { isPort, MIN_OWN_PORT, parseDirectAddress } from '@shared/remote/address'
@@ -194,6 +201,12 @@ export interface ControlCalls {
   }
   /** 移除指定已配对的出向远端主机并断开连接。 */
   'hosts.remove': { params: { id: string }; result: null }
+  /** 查询对外开放 Kettu 内置 MCP 的实时状态与接入信息。 */
+  'mcp.external.get': { params: undefined; result: ExternalMcpStatus }
+  /** 修改对外开放 Kettu 内置 MCP 开关、HTTP 开关或端口，并返回落稳后的最新状态。 */
+  'mcp.external.set': { params: Partial<ExternalMcpSettings>; result: ExternalMcpStatus }
+  /** 轮换对外开放 Kettu 内置 MCP 本地 HTTP 端点的 Bearer Token。 */
+  'mcp.external.rotateToken': { params: undefined; result: ExternalMcpStatus }
 }
 
 export interface TerminalReport {
@@ -448,6 +461,38 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     }
     return { id }
   },
+  'mcp.external.get': none,
+  'mcp.external.set': (raw) => {
+    const o = record(raw)
+    const unknown = Object.keys(o).find(
+      (key) => key !== 'enabled' && key !== 'httpEnabled' && key !== 'port',
+    )
+    if (unknown) throw new ControlError('invalid_params', `Unknown mcp option "${unknown}"`)
+    const patch: Partial<ExternalMcpSettings> = {}
+    if (o.enabled !== undefined) {
+      if (typeof o.enabled !== 'boolean') {
+        throw new ControlError('invalid_params', 'enabled must be a boolean')
+      }
+      patch.enabled = o.enabled
+    }
+    if (o.httpEnabled !== undefined) {
+      if (typeof o.httpEnabled !== 'boolean') {
+        throw new ControlError('invalid_params', 'httpEnabled must be a boolean')
+      }
+      patch.httpEnabled = o.httpEnabled
+    }
+    if (o.port !== undefined) {
+      if (!isValidExternalMcpPort(o.port)) {
+        throw new ControlError(
+          'invalid_params',
+          `port must be 0 (auto) or an integer from ${EXTERNAL_MCP_PORT_MIN} to ${EXTERNAL_MCP_PORT_MAX}`,
+        )
+      }
+      patch.port = o.port
+    }
+    return patch
+  },
+  'mcp.external.rotateToken': none,
 }
 
 export interface ControlServer {

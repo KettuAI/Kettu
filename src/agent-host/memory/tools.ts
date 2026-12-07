@@ -513,6 +513,12 @@ export class MemoryTools {
       draft: MemoryDraft | null
     },
   ): CallToolResult {
+    if (caller.external) {
+      throw new MemoryError(
+        'invalid',
+        'Writing to global memory requires confirmation in a Kettu session. Use layer "project" instead.',
+      )
+    }
     const outcome = this.deps.proposed(caller.sessionId, proposal)
     if (outcome === 'closed') {
       throw new MemoryError('not_found', 'This session is not open, so it cannot propose a write.')

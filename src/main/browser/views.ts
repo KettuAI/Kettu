@@ -525,8 +525,8 @@ export class BrowserViews {
   }
 
   /** The artifacts service's port; a page never reaches it. */
-  setServicePort(port: number | null): void {
-    this.policy.setServicePort(port)
+  setServicePort(port: number | null, externalPort?: number | null): void {
+    this.policy.setServicePort(port, externalPort)
   }
 
   /** The project a session's browser belongs to, from the agent's call that drives it. */

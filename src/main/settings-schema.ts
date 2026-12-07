@@ -2,6 +2,14 @@ import type { McpConfigSource } from '@shared/mcp-discovery'
 // Pure validation and merging of settings.json and of the renderer's patches.
 
 import { isStartMode, START_MODE_CHARS, takesStartMode } from '@shared/agents'
+import {
+  DEFAULT_EXTERNAL_MCP_SETTINGS,
+  EXTERNAL_MCP_PORT_MAX,
+  EXTERNAL_MCP_PORT_MIN,
+  isValidExternalMcpPort,
+  resolveExternalMcpSettings,
+  type ExternalMcpSettings,
+} from '@shared/external-mcp'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
 import {
@@ -609,15 +617,42 @@ function checkStoredPath(value: unknown, path: string): string | null {
   return value.includes('\0') ? `"${path}" must not contain NUL characters` : null
 }
 
+function checkExternalMcp(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `"${path}" must be an object`
+  const extra = Object.keys(value).find(
+    (key) => key !== 'enabled' && key !== 'httpEnabled' && key !== 'port',
+  )
+  if (extra) return `Unknown setting "${path}.${extra}"`
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
+    return `"${path}.enabled" must be a boolean`
+  }
+  if (value.httpEnabled !== undefined && typeof value.httpEnabled !== 'boolean') {
+    return `"${path}.httpEnabled" must be a boolean`
+  }
+  if (value.port !== undefined && !isValidExternalMcpPort(value.port)) {
+    return `"${path}.port" must be 0 (auto) or an integer from ${EXTERNAL_MCP_PORT_MIN} to ${EXTERNAL_MCP_PORT_MAX}`
+  }
+  return null
+}
+
 function checkMcp(value: unknown, path: string): string | null {
   if (!isRecord(value)) return `"${path}" must be an object`
   const extra = Object.keys(value).find((key) => key !== 'kettu')
   if (extra) return `Unknown setting "${path}.${extra}"`
+  if (value.kettu === undefined) return null
   const kettu = value.kettu
   if (!isRecord(kettu)) return `"${path}.kettu" must be an object`
-  const unknown = Object.keys(kettu).find((key) => key !== 'off')
+  const unknown = Object.keys(kettu).find((key) => key !== 'off' && key !== 'external')
   if (unknown) return `Unknown setting "${path}.kettu.${unknown}"`
-  return checkAgentIds(kettu.off, `${path}.kettu.off`)
+  if (kettu.off !== undefined) {
+    const offProblem = checkAgentIds(kettu.off, `${path}.kettu.off`)
+    if (offProblem) return offProblem
+  }
+  if (kettu.external !== undefined) {
+    const extProblem = checkExternalMcp(kettu.external, `${path}.kettu.external`)
+    if (extProblem) return extProblem
+  }
+  return null
 }
 
 export const MAX_MARKET_SERVERS = 200
@@ -1721,7 +1756,21 @@ export function mergeSettings(
   const normalizedAppIcon = normalizeAppIcon(next.appearance.appIcon)
   if (normalizedAppIcon) next.appearance.appIcon = normalizedAppIcon
   if (patch.proxy) next.proxy = normalizeProxy(patch.proxy)
-  if (patch.mcp) next.mcp = { kettu: { off: [...patch.mcp.kettu.off] } }
+  if (patch.mcp?.kettu) {
+    const baseExternal = resolveExternalMcpSettings(current.mcp.kettu.external)
+    next.mcp = {
+      kettu: {
+        off:
+          patch.mcp.kettu.off !== undefined ? [...patch.mcp.kettu.off] : [...current.mcp.kettu.off],
+        external: patch.mcp.kettu.external
+          ? {
+              ...baseExternal,
+              ...patch.mcp.kettu.external,
+            }
+          : baseExternal,
+      },
+    }
+  }
   if (patch.marketplace?.mcp) {
     const whole = structuredClone(patch.marketplace.mcp)
     next.marketplace.mcp = own ? whole : settledPluginItems(next.marketplace.mcp, whole)
@@ -2389,9 +2438,26 @@ function readAgentIds(list: readonly unknown[]): AgentId[] {
   return ids
 }
 
+function readExternalMcp(raw: unknown): ExternalMcpSettings {
+  if (!isRecord(raw)) return { ...DEFAULT_EXTERNAL_MCP_SETTINGS }
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_EXTERNAL_MCP_SETTINGS.enabled,
+    httpEnabled:
+      typeof raw.httpEnabled === 'boolean'
+        ? raw.httpEnabled
+        : DEFAULT_EXTERNAL_MCP_SETTINGS.httpEnabled,
+    port: isValidExternalMcpPort(raw.port) ? raw.port : DEFAULT_EXTERNAL_MCP_SETTINGS.port,
+  }
+}
+
 function readMcp(raw: Record<string, unknown>): SettingsFile['mcp'] {
   const kettu = isRecord(raw.kettu) ? raw.kettu : {}
-  return { kettu: { off: readAgentIds(Array.isArray(kettu.off) ? kettu.off : []) } }
+  return {
+    kettu: {
+      off: readAgentIds(Array.isArray(kettu.off) ? kettu.off : []),
+      external: readExternalMcp(kettu.external),
+    },
+  }
 }
 
 /** Reads the Marketplace's servers and skills, dropping each that is invalid or repeated. */

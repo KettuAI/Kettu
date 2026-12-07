@@ -188,6 +188,9 @@ describe('control socket 出向主机管理端到端交互', () => {
       'hosts.addSsh': stub,
       'hosts.pairMatch': async () => null,
       'hosts.remove': async () => null,
+      'mcp.external.get': stub,
+      'mcp.external.set': stub,
+      'mcp.external.rotateToken': stub,
       ...overrides,
     }
     const server = await serveControl(socketPath, handlers, () => {})

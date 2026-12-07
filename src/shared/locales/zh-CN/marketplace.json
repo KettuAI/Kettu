@@ -1238,6 +1238,33 @@
       "runsOn": "在 {{host}} 上的 Kettu 里",
       "signedIn": "登录的账号",
       "notSignedIn": "还没登录"
+    },
+    "external": {
+      "title": "外部智能体接入",
+      "enableTitle": "对外开放 Kettu 内置 MCP",
+      "enableDesc": "允许本机其他 MCP 客户端（如 Claude Desktop、Cursor 或终端里的外部助手）编排 Kettu 会话、产物、记忆、浏览器、设备与终端。",
+      "exposedTools": "已开放 {{count}} 个工具",
+      "activeConnections": "当前连接 {{count}} 个",
+      "stdioTitle": "Stdio 桥接（推荐）",
+      "stdioDesc": "轻量本机桥接，自动读取本机端口与私有密钥，无需固定端口。",
+      "copyCommand": "复制命令",
+      "copyJson": "复制 JSON 配置",
+      "httpTitle": "本地 Streamable HTTP 端点",
+      "httpDesc": "仅监听 127.0.0.1 的本地 HTTP 端点，使用独立 Bearer 令牌鉴权。",
+      "portLabel": "端口",
+      "portAuto": "自动",
+      "savePort": "应用",
+      "portInvalid": "端口需留空（自动）或填写 {{min}} 到 {{max}} 之间的整数。",
+      "endpointLabel": "端点地址",
+      "tokenLabel": "访问令牌",
+      "showToken": "显示",
+      "hideToken": "隐藏",
+      "copy": "复制",
+      "copied": "已复制",
+      "rotateToken": "轮换",
+      "rotating": "轮换中…",
+      "copyHttpJson": "复制 HTTP JSON 配置",
+      "boundaryNote": "安全边界：默认关闭、仅限本机回环访问。外部智能体仅允许向自己创建的会话发送消息、停止、改名或归档，无法修改你的已有主会话。"
     }
   },
   "bundle": {

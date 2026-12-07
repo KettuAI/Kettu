@@ -391,6 +391,25 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       await starting().removeHost(id)
       return null
     },
+    'mcp.external.get': async () => {
+      const status = await starting().externalMcpStatus(false)
+      if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
+      return status
+    },
+    'mcp.external.set': async (patch) => {
+      const running = starting()
+      if (Object.keys(patch).length > 0) {
+        changeSettings({ mcp: { kettu: { external: patch } } })
+      }
+      const status = await running.externalMcpStatus(false)
+      if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
+      return status
+    },
+    'mcp.external.rotateToken': async () => {
+      const status = await starting().externalMcpStatus(true)
+      if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
+      return status
+    },
     'ssh.setup': async ({ device }) => {
       const running = starting()
       // Throws while nothing listens, before the device is added.

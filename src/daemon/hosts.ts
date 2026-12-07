@@ -7,6 +7,7 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 import type { HostEvent } from '@shared/agent-host'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
+import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TerminalCall } from '@shared/terminal-agent'
 import path from 'node:path'
@@ -300,6 +301,11 @@ export class Hosts {
   private nextReport = 1
   private readonly agentBusyRequests = new Map<number, (sessions: BusySession[]) => void>()
   private nextAgentBusy = 1
+  private readonly externalMcpRequests = new Map<
+    number,
+    (status: ExternalMcpStatus | null) => void
+  >()
+  private nextExternalMcp = 1
   private readonly terminalBusyRequests = new Map<number, (terminals: BusyTerminal[]) => void>()
   private nextTerminalBusy = 1
   /** The agent host's log level since detailed records last changed; a restart takes it again. */
@@ -817,6 +823,30 @@ export class Hosts {
   /** Whether the agent host runs, to build a report with its sessions and agents. */
   agentReady(): boolean {
     return this.agent.state === 'ready'
+  }
+
+  /** 向 agent-host 请求对外开放 Kettu MCP 的最新实时状态（可选同步轮换本地 HTTP 令牌）。 */
+  externalMcpStatus(rotateToken = false, timeoutMs = 10_000): Promise<ExternalMcpStatus | null> {
+    if (this.agent.state !== 'ready') return Promise.resolve(null)
+    const requestId = this.nextExternalMcp++
+    return new Promise((resolve) => {
+      const done = (status: ExternalMcpStatus | null): void => {
+        clearTimeout(timer)
+        this.externalMcpRequests.delete(requestId)
+        resolve(status)
+      }
+      const timer = setTimeout(() => done(null), timeoutMs)
+      this.externalMcpRequests.set(requestId, done)
+      if (
+        !this.agent.post({
+          type: 'host:external-mcp-status-request',
+          requestId,
+          ...(rotateToken ? { rotateToken: true } : {}),
+        })
+      ) {
+        done(null)
+      }
+    })
   }
 
   /** Working sessions on the agent host, or none when unavailable or silent past `timeoutMs`. */
@@ -1888,6 +1918,14 @@ export class Hosts {
         }
         break
       }
+      case 'host:external-mcp-status': {
+        const resolve = this.externalMcpRequests.get(message.requestId)
+        if (resolve) {
+          this.externalMcpRequests.delete(message.requestId)
+          resolve(message.status)
+        }
+        break
+      }
       // The app's badge, tray, power saving, media and artifacts; the answers to requests only
       // main sends.
       case 'host:badge':
@@ -1922,6 +1960,7 @@ export class Hosts {
       answer({ ok: false, reason: 'failed', message: t('agentHost.exited') })
     }
     for (const answer of [...this.agentBusyRequests.values()]) answer([])
+    for (const answer of [...this.externalMcpRequests.values()]) answer(null)
     const roots = this.agentProcesses
     this.agentProcesses = []
     // After a clean stop the host has stopped every agent itself.

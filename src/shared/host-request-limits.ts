@@ -62,6 +62,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agents.draftReport': AGENT_MS,
   'mcp.status': AGENT_MS,
   'mcp.retry': AGENT_MS,
+  'mcp.rotateExternalToken': AGENT_MS,
   'market.catalog': AGENT_MS,
   'market.search': AGENT_MS,
   'market.keys': HOST_MS,

@@ -2559,6 +2559,7 @@ export function createValidators(platform: Platform): Validators {
     },
     'mcp.status': none,
     'mcp.retry': none,
+    'mcp.rotateExternalToken': none,
     'market.catalog': marketRead,
     'market.search': (params) => {
       const query = fields(params).query

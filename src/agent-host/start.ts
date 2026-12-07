@@ -250,6 +250,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:busy-request':
         withHost((h) => h.busy(message.requestId))
         break
+      case 'host:external-mcp-status-request':
+        withHost(
+          (h) => void h.externalMcpStatusForHost(message.requestId, message.rotateToken === true),
+        )
+        break
       case 'host:update-resume-request':
         withHost((h) => h.updateResumeSnapshot(message.requestId))
         break

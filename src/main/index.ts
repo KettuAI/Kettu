@@ -607,8 +607,9 @@ async function start(): Promise<void> {
     log: (level, message) => log[level](`browser: ${message}`),
     waiting: (callId, waiting) => hostRef.current?.browserWaiting(callId, waiting),
   })
-  // Local artifacts service port; browser forwards never bind directly onto it.
+  // Local artifacts service port (and optional external MCP HTTP port); browser forwards never bind onto them.
   let localServicePort: number | null = null
+  let externalServicePort: number | null = null
   // Other hosts' agents drive the pages of the turns this computer sends them.
   const remoteBrowser = new RemoteBrowser({
     run: (callId, sessionId, tool, args, projectPath, waiting, allowTab) =>
@@ -618,7 +619,12 @@ async function start(): Promise<void> {
         hostId,
         sessionId,
         forward,
-        localServicePort === null ? undefined : [localServicePort],
+        (() => {
+          const blocked = [localServicePort, externalServicePort].filter(
+            (port): port is number => port !== null,
+          )
+          return blocked.length > 0 ? blocked : undefined
+        })(),
       ),
     closeForwards: (hostId, sessionId) => remoteHost.closeForwards(hostId, sessionId),
     answerOrigin: (sessionId, requestId, decision) =>
@@ -941,9 +947,10 @@ async function start(): Promise<void> {
     onBrowserAskAnswer: (sessionId, outcome) => {
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.answerAsk(sessionId, outcome)
     },
-    onServicePort: (port) => {
+    onServicePort: (port, externalPort) => {
       localServicePort = port
-      browserViews.setServicePort(port)
+      if (externalPort !== undefined) externalServicePort = externalPort
+      browserViews.setServicePort(port, externalPort)
     },
     onOriginDecided: (sessionId, requestId, decision) =>
       browserViews.answerOrigin(sessionId, requestId, decision),

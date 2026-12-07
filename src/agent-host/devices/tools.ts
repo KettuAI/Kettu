@@ -541,6 +541,11 @@ export class DeviceTools {
     this.allowed.get(sessionId)?.delete(deviceId)
   }
 
+  /** 会话或外部连接断开时清空内存中的设备临时授权记录。 */
+  forget(sessionId: string): void {
+    this.allowed.delete(sessionId)
+  }
+
   /**
    * Null when the session may use the device; otherwise the refusal to return. A simulator or
    * emulator the agent connects itself (`opening`) is its own; one the user connected to the
