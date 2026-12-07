@@ -306,7 +306,75 @@
 :root[data-theme='dark'] .kd-prose pre span[style] {
   color: var(--shiki-dark) !important;
 }
-.kd-prose pre[data-source-hidden] {
+/* A code block's head sits above its scroller, so it stays put while long lines scroll. */
+.kd-prose .kd-code-block {
+  margin: 4px 0 20px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+}
+/* Long lines scroll under the head; this outweighs the editor's own pre-wrap for pre. */
+.kd-prose .kd-code-block > pre {
+  margin: 0;
+  padding-top: 0;
+  border-radius: 0 0 var(--radius-code) var(--radius-code);
+  background: none;
+  white-space: pre;
+}
+.kd-code-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 7px 0 18px;
+  font-family: var(--font-sans);
+  white-space: nowrap;
+  user-select: none;
+}
+.kd-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-ligatures: none;
+  letter-spacing: 0.01em;
+}
+.kd-code-copy {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-tile);
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.kd-code-copy svg {
+  width: 13px;
+  height: 13px;
+}
+.kd-code-copy:hover,
+.kd-code-copy:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kd-code-copy:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.kd-code-copy[data-copied] {
+  color: var(--text-primary);
+}
+.kd-prose pre[data-source-hidden],
+.kd-prose .kd-code-block[data-source-hidden] {
   display: none;
 }
 .kd-diagram {

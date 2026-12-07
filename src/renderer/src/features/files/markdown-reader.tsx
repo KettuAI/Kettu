@@ -26,6 +26,7 @@ import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { handleSessionLinkClick } from '@renderer/features/session/open-link'
 import { host } from '@renderer/lib/host'
 import {
+  codeBlockHeads,
   codeHighlight,
   pictures,
   redrawPictures,
@@ -212,7 +213,7 @@ export default function MarkdownReader({
   onComment: (passage: FilePassage, note: string) => Promise<void>
   onAsk: (passage: FilePassage) => void
 }) {
-  const { t } = useTranslation('files')
+  const { t } = useTranslation(['files', 'common'])
   const box = useRef<HTMLDivElement>(null)
   const page = useRef<HTMLDivElement>(null)
   const read = useMemo(() => codec.read(text), [text])
@@ -250,6 +251,11 @@ export default function MarkdownReader({
         },
       }),
       codeHighlight(highlight),
+      codeBlockHeads({
+        label: t('common:actions.copy'),
+        copiedLabel: t('common:actions.copied'),
+        write: (code) => navigator.clipboard.writeText(code),
+      }),
       pictures(drawDiagram, theme),
     ],
     [t],

@@ -3,8 +3,10 @@
 
 import { useEffect, useSyncExternalStore } from 'react'
 import { RUNTIME_VERSION } from '@shared/artifact-capabilities'
+import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
 import {
   DOC_REPORT_EVENT,
+  isCopyId,
   isDocAsk,
   type DocAsk,
   type DocDrive,
@@ -21,6 +23,9 @@ function fromParent(event: MessageEvent): DocDrive | null {
   if (data.kind === 'select-doc-view') {
     return Number.isFinite(data.top) && Number.isFinite(data.height) ? (data as DocDrive) : null
   }
+  if (data.kind === 'select-doc-copied') {
+    return isCopyId(data.id) && typeof data.ok === 'boolean' ? (data as DocDrive) : null
+  }
   return data.kind === 'select-doc-do' && isDocAsk(data.do) ? (data as DocDrive) : null
 }
 
@@ -35,10 +40,15 @@ let latest: DocState | null = null
 const changed = new Set<() => void>()
 let asked: ((ask: DocAsk) => void) | null = null
 let shown: DocView | null = null
+const copies = new Map<number, (ok: boolean) => void>()
+let copyId = 0
 window.addEventListener('message', (event) => {
   const drive = fromParent(event)
   if (!drive) return
-  if (drive.kind === 'select-doc') {
+  if (drive.kind === 'select-doc-copied') {
+    copies.get(drive.id)?.(drive.ok)
+    copies.delete(drive.id)
+  } else if (drive.kind === 'select-doc') {
     latest = drive.state
     for (const notify of changed) notify()
   } else if (drive.kind === 'select-doc-view') {
@@ -70,4 +80,33 @@ export function useDocView(): DocView | null {
 /** Hands a report to the page script, which sends it to the window. */
 export function report(doc: DocReport): void {
   window.dispatchEvent(new CustomEvent(DOC_REPORT_EVENT, { detail: doc }))
+}
+
+/** How long the viewer waits for the window to say a copy reached the clipboard. */
+const COPY_WAIT_MS = 5000
+/** What a copy may take of a message, leaving room for the message around it. */
+const COPY_BYTES = MESSAGE_BYTES - 2_048
+
+/**
+ * Puts code on the clipboard through the window, since the frame may not write it: resolves once
+ * the window did, rejects when it could not or never answered. Undriven, the page writes it itself.
+ */
+export function copyThroughWindow(text: string): Promise<void> {
+  if (!latest) return navigator.clipboard.writeText(text)
+  const doc = { t: 'copy', id: ++copyId, text } as const satisfies DocReport
+  if (new TextEncoder().encode(JSON.stringify(doc)).length > COPY_BYTES) {
+    return Promise.reject(new Error('The code is too long to copy from the frame.'))
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      copies.delete(doc.id)
+      reject(new Error('The window did not answer the copy.'))
+    }, COPY_WAIT_MS)
+    copies.set(doc.id, (ok) => {
+      clearTimeout(timer)
+      if (ok) resolve()
+      else reject(new Error('The window could not write the clipboard.'))
+    })
+    report(doc)
+  })
 }

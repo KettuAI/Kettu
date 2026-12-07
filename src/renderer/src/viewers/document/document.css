@@ -408,7 +408,19 @@ html[data-print] .kd-prose .tableWrapper {
   padding-left: 0;
   overflow: visible;
 }
+html[data-print] .kd-code-copy,
+html[data-print] .kd-code-block:not([data-language]) > .kd-code-head {
+  display: none;
+}
+html[data-print] .kd-code-block:not([data-language]) > pre {
+  padding-top: 14px;
+}
+/* Paper cannot scroll, so printed code wraps. */
+html[data-print] .kd-prose .kd-code-block > pre {
+  white-space: pre-wrap;
+}
 html[data-print] .kd-prose pre,
+html[data-print] .kd-prose .kd-code-block,
 html[data-print] .kd-prose .tableWrapper,
 html[data-print] .kd-diagram,
 html[data-print] .kd-prose img {

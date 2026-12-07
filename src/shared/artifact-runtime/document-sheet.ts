@@ -23,6 +23,11 @@ export const DOC_QUOTE_CHARS = 300
 /** The most characters of a block a failed save carries, as it was and as typed. */
 export const DOC_KEPT_CHARS = 8000
 
+/** The most characters of code a copy carries; the message's own byte cap still applies. */
+export const DOC_COPY_CHARS = 60_000
+/** The highest number a copy is told apart by. */
+const MAX_COPY_ID = 1_000_000_000
+
 const MAX_OFFSET = 64 * 1024 * 1024
 const MAX_PX = 1_000_000
 const SLUG = /^[\p{L}\p{N}_-]{1,80}$/u
@@ -149,6 +154,8 @@ export type DocReport =
        */
       kept?: DocKept | null
     }
+  /** Code the viewer asks the window to put on the clipboard, which it cannot write itself. */
+  | { t: 'copy'; id: number; text: string }
 
 /**
  * An agent writing the document: the section it holds, by its slug, or null for all of it, the
@@ -223,6 +230,8 @@ export type DocDrive =
   | { v: typeof RUNTIME_VERSION; kind: 'select-doc-do'; do: DocAsk }
   // The part of the frame the window shows while it scrolls the sheet, in the frame's pixels.
   | { v: typeof RUNTIME_VERSION; kind: 'select-doc-view'; top: number; height: number }
+  // Whether the window put a copy's code on the clipboard.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-doc-copied'; id: number; ok: boolean }
 
 /** Whether the window's ask is one this viewer knows. */
 export function isDocAsk(value: unknown): value is DocAsk {
@@ -232,6 +241,11 @@ export function isDocAsk(value: unknown): value is DocAsk {
     value === 'retry' ||
     (DOC_COMMANDS as readonly unknown[]).includes(value)
   )
+}
+
+/** Whether `value` is a copy's number as a report carries it. */
+export function isCopyId(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= MAX_COPY_ID
 }
 
 /** The event the document viewer dispatches on its window for the page script to report. */
@@ -422,6 +436,11 @@ export function parseDocReport(value: unknown): DocReport | null {
       } as const
       if (value.kept === undefined) return save
       return { ...save, kept: value.kept === null ? null : parseDocKept(value.kept) }
+    }
+    case 'copy': {
+      if (!isCopyId(value.id)) return null
+      if (typeof value.text !== 'string' || value.text.length > DOC_COPY_CHARS) return null
+      return { t: 'copy', id: value.id, text: value.text }
     }
     default:
       return null
