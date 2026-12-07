@@ -1,6 +1,8 @@
 // Model provider contracts shared across main, agent host, daemon, preload, and clients.
 // Secrets never travel in these views; clients only receive masked key state.
 
+import type { AgentId, HarnessId } from './thread'
+
 export type ProviderProtocol = 'anthropic' | 'chat' | 'responses'
 
 export const PROVIDER_PROTOCOLS: readonly ProviderProtocol[] = ['anthropic', 'chat', 'responses']
@@ -263,6 +265,68 @@ export interface ProviderSyncApplyInput {
   remove?: readonly string[]
 }
 
+/** Safe, redacted view of a third-party provider found in a harness's own config file. */
+export interface DiscoveredConfigProvider {
+  /** Stable identifier within the agent for import actions. */
+  id: string
+  agentId: AgentId
+  harnessId: HarnessId
+  /** Absolute path on the host to the config file containing this entry. */
+  sourceFile: string
+  /** Short filename shown in UI copy (e.g. "settings.json", "config.toml"). */
+  sourceFileName: string
+  protocol: ProviderProtocol
+  baseUrl: string
+  /** Hostname + path summary shown in notices (e.g. "open.bigmodel.cn/api/anthropic"). */
+  hostLabel: string
+  /** Env var or config field that held the endpoint (e.g. "ANTHROPIC_BASE_URL"). */
+  endpointField: string
+  /** Env var or config field that held the key/token, if any. */
+  keyField?: string | null
+  keyFound: boolean
+  /** Last four characters of the key when found and not a local gateway signature. */
+  keyLast4?: string | null
+  /** True when `baseUrl` targets loopback (127.0.0.1 / localhost / ::1). */
+  isLocalGateway: boolean
+  /** Non-secret client signature found in a local gateway token field, if any. */
+  localSignature?: string | null
+  model?: string | null
+  modelField?: string | null
+  fastModel?: string | null
+  subagentModel?: string | null
+  contextWindow?: number | null
+  /** Known provider key in the harness's config table (e.g. Codex `[model_providers.<key>]`). */
+  configKey?: string | null
+  /** Preset id matched by endpoint host/path, if any. */
+  matchedPresetId?: string | null
+  matchedPresetName?: string | null
+  /** Existing provider id in Kettu's library if the same endpoint is already configured. */
+  matchedProviderId?: string | null
+  matchedProviderName?: string | null
+}
+
+/** What to do with the discovered entries in the harness's own config file after import. */
+export type ConfigImportCleanup = 'remove' | 'keep'
+
+export interface ProviderDiscoverInput {
+  /** When set, scans only this agent's config folder; otherwise scans all supported agents. */
+  agentId?: AgentId
+}
+
+export interface ProviderImportInput {
+  agentId: AgentId
+  discoveredId: string
+  name: string
+  cleanup: ConfigImportCleanup
+  /** Also attach the imported provider to `agentId` (defaults to true). */
+  bindAgent?: boolean
+}
+
+export interface ProviderImportResult {
+  provider: ModelProvider
+  agentId: AgentId
+}
+
 export interface ProvidersApi {
   list(): Promise<ModelProvider[]>
   get(providerId: string): Promise<ModelProvider | null>
@@ -276,6 +340,8 @@ export interface ProvidersApi {
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
   syncModels(providerId: string): Promise<ProviderSyncModelsResult>
   applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
+  discover(input?: ProviderDiscoverInput): Promise<DiscoveredConfigProvider[]>
+  import(input: ProviderImportInput): Promise<ProviderImportResult>
   onChanged(listener: () => void): () => void
 }
 

@@ -911,6 +911,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request('providers.applyModelSync', input) as ReturnType<
           KettuApi['providers']['applyModelSync']
         >,
+      discover: (input) =>
+        link.request('providers.discover', input) as ReturnType<KettuApi['providers']['discover']>,
+      import: (input) =>
+        link.request('providers.import', input) as ReturnType<KettuApi['providers']['import']>,
       onChanged: (listener) =>
         link.onHostEvent((event) => {
           if ((event as HostEvent).type === 'providers.changed') listener()
@@ -953,6 +957,45 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.onHostEvent((event) => {
           const e = event as HostEvent
           if (e.type === 'gateway.requestEnd') listener(e.record)
+        }),
+    },
+    agentProviders: {
+      listAll: () =>
+        link.request('agentProviders.listAll', undefined) as ReturnType<
+          KettuApi['agentProviders']['listAll']
+        >,
+      get: (agentId) =>
+        link.request('agentProviders.get', { agentId }) as ReturnType<
+          KettuApi['agentProviders']['get']
+        >,
+      setSelected: (agentId, selections) =>
+        link.request('agentProviders.setSelected', { agentId, selections }) as ReturnType<
+          KettuApi['agentProviders']['setSelected']
+        >,
+      updateBinding: (agentId, binding) =>
+        link.request('agentProviders.updateBinding', { agentId, binding }) as ReturnType<
+          KettuApi['agentProviders']['updateBinding']
+        >,
+      disconnect: (agentId, providerId) =>
+        link.request('agentProviders.disconnect', { agentId, providerId }) as ReturnType<
+          KettuApi['agentProviders']['disconnect']
+        >,
+      setDefault: (agentId, choice) =>
+        link.request('agentProviders.setDefault', { agentId, choice }) as ReturnType<
+          KettuApi['agentProviders']['setDefault']
+        >,
+      discover: (agentId) =>
+        link.request('agentProviders.discover', { agentId }) as ReturnType<
+          KettuApi['agentProviders']['discover']
+        >,
+      importDiscovered: (input) =>
+        link.request('agentProviders.import', input) as ReturnType<
+          KettuApi['agentProviders']['importDiscovered']
+        >,
+      onChanged: (listener) =>
+        link.onHostEvent((event) => {
+          const e = event as HostEvent
+          if (e.type === 'agentProviders.changed') listener(e.agentId)
         }),
     },
     terminals: {
