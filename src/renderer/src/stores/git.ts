@@ -541,9 +541,22 @@ export function scheduleProjectRepositoriesRefresh(projectPath: string): void {
 
 /** Selects `repoRoot` as the active Git pane repository for `projectPath` and refreshes its state. */
 export function selectProjectRepository(projectPath: string, repoRoot: string): void {
-  useGitStore.setState((s) => ({
-    selectedRepo: { ...s.selectedRepo, [projectPath]: repoRoot },
-  }))
+  useGitStore.setState((s) => {
+    const previous = s.selectedRepo[projectPath]
+    const toClear = previous && previous !== repoRoot ? [previous, repoRoot] : [repoRoot]
+    let nextBox = s.box
+    for (const key of toClear) {
+      const current = nextBox[key]
+      if (current && current.problem !== null) {
+        if (nextBox === s.box) nextBox = { ...s.box }
+        nextBox[key] = { ...current, problem: null }
+      }
+    }
+    return {
+      selectedRepo: { ...s.selectedRepo, [projectPath]: repoRoot },
+      ...(nextBox === s.box ? {} : { box: nextBox }),
+    }
+  })
   refreshGitProject(repoRoot)
 }
 
@@ -1254,6 +1267,59 @@ export function updateCommitBox(projectPath: string, change: Partial<CommitBox>)
   useGitStore.setState((s) => ({
     box: { ...s.box, [projectPath]: { ...(s.box[projectPath] ?? EMPTY_BOX), ...change } },
   }))
+}
+
+/** 清理指定仓库提交输入框上残留的生成或提交报错，保留用户已输入的草稿文本。 */
+export function clearCommitBoxProblem(projectPath: string): void {
+  useGitStore.setState((s) => {
+    const current = s.box[projectPath]
+    if (!current || current.problem === null) return s
+    return { box: { ...s.box, [projectPath]: { ...current, problem: null } } }
+  })
+}
+
+/** 记录用户手动编辑的提交信息，并顺带清除过时的生成/提交报错。 */
+export function editCommitBoxMessage(projectPath: string, message: string): void {
+  updateCommitBox(projectPath, { message, edited: true, problem: null })
+}
+
+/**
+ * 仅在用户显式点击生成按钮时调用，为已勾选的变更文件生成提交信息。
+ * 打开 Git 面板或切换仓库时不会自动调用此函数；生成过程中先复核当前工作区变更。
+ */
+export async function generateCommitMessage(
+  projectPath: string,
+  tickedPaths: readonly string[],
+  options?: { isVisible?: () => boolean },
+): Promise<boolean> {
+  const asked = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
+  if (asked.writing || tickedPaths.length === 0) return false
+  updateCommitBox(projectPath, { drafted: true, writing: true, problem: null })
+  try {
+    // 列表可能仍停留在上一次提交前，先过滤出当前确实仍有变更的文件路径。
+    const here = new Set((await host('git.changes', { projectPath })).map((file) => file.path))
+    const paths = tickedPaths.filter((path) => here.has(path))
+    if (paths.length === 0) {
+      updateCommitBox(projectPath, { drafted: false, writing: false })
+      return false
+    }
+    const written = await host('git.commitMessage', { projectPath, paths })
+    updateCommitBox(projectPath, {
+      message: written,
+      edited: false,
+      writing: false,
+      problem: null,
+    })
+    return true
+  } catch (failure) {
+    // 若面板在请求返回前已卸载，仅结束生成态而不把无人看到的报错残留到下次打开。
+    const visible = options?.isVisible ? options.isVisible() : true
+    updateCommitBox(projectPath, {
+      writing: false,
+      problem: visible ? errorMessage(failure) : null,
+    })
+    return false
+  }
 }
 
 export function updatePullRequestForm(projectPath: string, change: Partial<PullRequestForm>): void {

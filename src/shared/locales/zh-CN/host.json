@@ -643,8 +643,16 @@
     "otherName": "此分支跟踪的是名称不同的 {{upstream}}，请在终端中推送",
     "unknownRemote": "此仓库有多个远程仓库，且没有为此分支指定其中一个",
     "commitMessageNoAgent": "没有可用来写提交信息的智能体，请先在设置里添加或开启一个",
+    "commitMessageSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台生成提交信息。请在设置中开启其他支持临时会话清理的智能体或更新 {{agent}}，也可以手动填写。",
+    "commitMessageNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台生成提交信息。请在设置中开启支持临时会话清理的智能体，或手动填写。",
+    "commitMessagePinnedNoHidden": "轻量任务模型已固定为 {{agent}}，但它当前不支持临时会话无痕清理，无法在后台生成提交信息。请在设置中更换轻量任务模型，或更新 {{agent}}。",
+    "commitMessagePinnedUnavailable": "轻量任务模型已固定为 {{agent}}，但它当前未开启或不可用。请在设置中开启该智能体，或更换轻量任务模型。",
     "commitMessageFailed": "{{agent}} 没能写出提交信息：{{reason}}",
     "draftNoAgent": "没有可用来写草稿的智能体，请先在设置里添加或开启一个",
+    "draftSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台起草 PR。请在设置中开启其他支持临时会话清理的智能体或更新 {{agent}}，也可以手动填写。",
+    "draftNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台起草 PR。请在设置中开启支持临时会话清理的智能体，或手动填写。",
+    "draftPinnedNoHidden": "轻量任务模型已固定为 {{agent}}，但它当前不支持临时会话无痕清理，无法在后台起草 PR。请在设置中更换轻量任务模型，或更新 {{agent}}。",
+    "draftPinnedUnavailable": "轻量任务模型已固定为 {{agent}}，但它当前未开启或不可用。请在设置中开启该智能体，或更换轻量任务模型。",
     "draftFailed": "{{agent}} 没能写出草稿：{{reason}}",
     "failure": {
       "timeout": "超时",
@@ -1859,6 +1867,10 @@
   },
   "report": {
     "draftNoAgent": "没有可用来起草描述的智能体",
+    "draftSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台起草描述。请在设置中开启其他支持临时会话清理的智能体或更新 {{agent}}。",
+    "draftNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台起草描述。请在设置中开启支持临时会话清理的智能体。",
+    "draftPinnedNoHidden": "轻量任务模型已固定为 {{agent}}，但它当前不支持临时会话无痕清理，无法在后台起草描述。请在设置中更换轻量任务模型，或更新 {{agent}}。",
+    "draftPinnedUnavailable": "轻量任务模型已固定为 {{agent}}，但它当前未开启或不可用。请在设置中开启该智能体，或更换轻量任务模型。",
     "draftFailed": "{{agent}} 没能起草描述：{{reason}}"
   },
   "thought": {
@@ -1883,7 +1895,7 @@
   },
   "light": {
     "noModel": "它已不再提供模型 {{model}}",
-    "noRemoval": "这个智能体的隐藏会话无法不留痕迹地删除",
+    "noRemoval": "此智能体当前不支持临时会话无痕清理，无法用于后台轻量任务",
     "noAnswer": "{{seconds}} 秒内没有回答",
     "noCommitMessage": "它的回复里没有提交信息",
     "noPullRequestDraft": "它的回复里没有 PR 标题",

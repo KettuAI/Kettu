@@ -17,7 +17,6 @@ import { toast } from '@renderer/components/ui/toast'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneContext, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -262,7 +261,6 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const pr = useGitStore((s) => (activeRepoRoot ? (s.currentPr[activeRepoRoot] ?? null) : null))
   const gh = useGitStore((s) => ghStateOf(s, hostOfPath(activeRepoRoot ?? projectPath)))
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
-  const running = useSessionView(sessionId ?? '')?.status === 'running'
   const textarea = useRef<HTMLTextAreaElement>(null)
   const [rescanning, setRescanning] = useState(false)
   const [deepScanPending, setDeepScanPending] = useState(false)
@@ -535,7 +533,6 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   files={files}
                   panel={panel}
                   textarea={textarea}
-                  agentRunning={running}
                   repoName={activeRepoName}
                 />
               )}

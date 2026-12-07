@@ -587,4 +587,139 @@ describe('host-scoped GitHub gh routing in git store (#2699)', () => {
     git.receiveGitTools(REMOTE_A, makeTools('ready', 'remote-dev'))
     expect(git.stackUnavailableOf(git.useGitStore.getState(), REMOTE_A, STACK_URL)).toBeNull()
   })
+
+  it('打开或切换仓库时不自动触发 git.commitMessage，且清理陈旧提交框报错', async () => {
+    const env = stubGlobals()
+    const git = await import('./git')
+
+    const ownerProject = '/workspace/monorepo'
+    const repoA = '/workspace/monorepo/packages/a'
+    const repoB = '/workspace/monorepo/packages/b'
+
+    env.localRequest.mockImplementation(async (method: string) => {
+      if (method === 'git.status') return makeStatus(repoB)
+      if (method === 'git.currentPullRequest') return null
+      if (method === 'git.tools') return makeTools('ready')
+      return undefined
+    })
+
+    // 预置上次残留的生成报错以及用户已手写的草稿内容。
+    git.updateCommitBox(repoA, {
+      message: 'chore: keep user draft A',
+      edited: true,
+      problem: 'stale error from previous attempt A',
+    })
+    git.updateCommitBox(repoB, {
+      message: 'chore: keep user draft B',
+      edited: true,
+      problem: 'stale error from previous attempt B',
+    })
+
+    // 打开面板时仅清理陈旧报错，不发起 git.commitMessage。
+    git.clearCommitBoxProblem(repoA)
+    expect(git.useGitStore.getState().box[repoA]).toMatchObject({
+      message: 'chore: keep user draft A',
+      edited: true,
+      problem: null,
+      writing: false,
+    })
+
+    // 重新给 repoA 写入报错后，从 repoA 切换到 repoB：两边残留错误均应清零，且绝不自动调用 git.commitMessage。
+    git.updateCommitBox(repoA, { problem: 'stale error A again' })
+    git.useGitStore.setState({ selectedRepo: { [ownerProject]: repoA } })
+    git.selectProjectRepository(ownerProject, repoB)
+    await flushAsync()
+
+    const state = git.useGitStore.getState()
+    expect(state.selectedRepo[ownerProject]).toBe(repoB)
+    expect(state.box[repoA]?.problem).toBeNull()
+    expect(state.box[repoB]?.problem).toBeNull()
+    expect(state.box[repoB]?.message).toBe('chore: keep user draft B')
+    expect(env.localRequest.mock.calls.map(([method]) => method)).not.toContain('git.commitMessage')
+
+    // 用户手动编辑提交信息时也会同步清除旧报错。
+    git.updateCommitBox(repoB, { problem: 'previous commit failure' })
+    git.editCommitBoxMessage(repoB, 'fix: manual message')
+    expect(git.useGitStore.getState().box[repoB]).toMatchObject({
+      message: 'fix: manual message',
+      edited: true,
+      problem: null,
+    })
+  })
+
+  it('仅在显式调用 generateCommitMessage 时发起生成，并正确处理成功、失败、卸载与防重入', async () => {
+    const env = stubGlobals()
+    const git = await import('./git')
+    const repo = '/workspace/app'
+
+    let resolveCommitMessage!: (value: string) => void
+    env.localRequest.mockImplementation((method: string) => {
+      if (method === 'git.changes') {
+        return Promise.resolve([{ path: 'src/index.ts', status: 'modified' }])
+      }
+      if (method === 'git.commitMessage') {
+        return new Promise<string>((resolve) => {
+          resolveCommitMessage = resolve
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    // 显式触发生成，且进行中重复调用会被防重入忽略。
+    const first = git.generateCommitMessage(repo, ['src/index.ts', 'src/gone.ts'])
+    const duplicate = await git.generateCommitMessage(repo, ['src/index.ts'])
+    expect(duplicate).toBe(false)
+    expect(git.useGitStore.getState().box[repo]?.writing).toBe(true)
+
+    await flushAsync()
+    expect(env.localRequest).toHaveBeenCalledWith('git.commitMessage', {
+      projectPath: repo,
+      paths: ['src/index.ts'],
+    })
+
+    resolveCommitMessage('feat: generated commit message')
+    expect(await first).toBe(true)
+    expect(git.useGitStore.getState().box[repo]).toMatchObject({
+      message: 'feat: generated commit message',
+      edited: false,
+      writing: false,
+      problem: null,
+    })
+
+    // 面板可见时生成失败会记录清晰错误；面板已卸载时失败不残留到下次打开。
+    env.localRequest.mockImplementation(async (method: string) => {
+      if (method === 'git.changes') {
+        return [{ path: 'src/index.ts', status: 'modified' }]
+      }
+      if (method === 'git.commitMessage') {
+        throw new Error('clear unsupported agent explanation')
+      }
+      return null
+    })
+
+    expect(await git.generateCommitMessage(repo, ['src/index.ts'], { isVisible: () => true })).toBe(
+      false,
+    )
+    expect(git.useGitStore.getState().box[repo]).toMatchObject({
+      writing: false,
+      problem: 'clear unsupported agent explanation',
+    })
+
+    expect(
+      await git.generateCommitMessage(repo, ['src/index.ts'], { isVisible: () => false }),
+    ).toBe(false)
+    expect(git.useGitStore.getState().box[repo]).toMatchObject({
+      writing: false,
+      problem: null,
+    })
+
+    // 若勾选文件已无工作区变更，则跳过 git.commitMessage 请求。
+    env.localRequest.mockClear()
+    env.localRequest.mockImplementation(async (method: string) => {
+      if (method === 'git.changes') return []
+      return null
+    })
+    expect(await git.generateCommitMessage(repo, ['src/index.ts'])).toBe(false)
+    expect(env.localRequest.mock.calls.map(([method]) => method)).toEqual(['git.changes'])
+  })
 })

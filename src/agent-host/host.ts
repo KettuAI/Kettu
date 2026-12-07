@@ -201,7 +201,16 @@ import {
 import { BrowserTurns } from './browser-turns'
 import { writeCommitMessage } from './commit-message'
 import { writePullRequestDraft } from './pull-request-draft'
-import { lightTarget } from './light-model'
+import {
+  COMMIT_MESSAGE_ERROR_KEYS,
+  formatHiddenLightTargetError,
+  HiddenLightExecutionError,
+  HiddenLightTargetError,
+  PULL_REQUEST_DRAFT_ERROR_KEYS,
+  REPORT_DRAFT_ERROR_KEYS,
+  runHiddenLightTask,
+  type LightAgentCandidateInfo,
+} from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
 import { runThoughtTranslationWithFallback } from './thought-translation'
 import { Diagnostics } from './diagnostics'
@@ -5668,65 +5677,135 @@ export class AgentHost {
     return agentId
   }
 
+  /** 查询智能体参与后台轻量隐藏任务筛选所需的可用性、版本和运行时清理能力。 */
+  private inspectLightAgent(agentId: AgentId): LightAgentCandidateInfo | null {
+    if (!this.agents.has(agentId) || this.agents.isDisabled(agentId)) return null
+    const status = this.agents.status(agentId)
+    const usable =
+      status.registered !== false &&
+      !status.uninstalled &&
+      !status.hidden &&
+      status.state !== 'not-installed' &&
+      status.state !== 'node-missing' &&
+      status.state !== 'node-outdated'
+    const runtime = this.agents.runtime(agentId)
+    return {
+      agentId,
+      usable,
+      version: status.version ?? null,
+      runtimeHiddenSessions: runtime ? runtime.connection.hiddenSessions : null,
+    }
+  }
+
+  /** 返回指定项目在自动选择轻量智能体时的备选列表：优先该项目最近会话智能体，其次宿主机其他智能体。 */
+  private lightCandidates(project: string | null, extra?: readonly (AgentId | null)[]): AgentId[] {
+    const ordered: AgentId[] = []
+    if (extra) {
+      for (const id of extra) {
+        if (id !== null) ordered.push(id)
+      }
+    }
+    const sessions = project === null ? this.sessions.list() : this.sessions.list(project)
+    const latest = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.agentId ?? null
+    if (latest !== null) ordered.push(latest)
+    ordered.push(...this.agents.ids())
+    return ordered
+  }
+
   /**
-   * A commit message for the changed files at `paths`, from the project's preferred agent or the
-   * one the lightweight tasks' model is pinned to.
+   * 为指定变更文件列表生成 Git 提交信息：自动跳过不支持临时会话无痕清理的智能体并按序回退；
+   * 若用户固定了轻量任务模型则严格遵循，并在不支持时返回清晰不误导的提示。
    */
   private async commitMessage(projectPath: string, paths: string[]): Promise<string> {
     const context = await this.gitProjectCall(projectPath, (g, p) => g.commitContext(p, paths))
-    const target = lightTarget(this.settings.lightModel, this.preferredAgent(projectPath), null)
-    if (target === null) throw new HostError('agent_error', t('git.commitMessageNoAgent'))
-    const agent = this.agents.name(target.agentId)
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
-      const runtime = await this.agents.ensureReady(target.agentId)
-      const dir = path.join(this.options.userDataPath, 'agent-reports')
-      await mkdir(dir, { recursive: true })
-      return await writeCommitMessage(runtime, {
-        dir,
-        context,
-        model: target.model,
+      const { value } = await runHiddenLightTask({
+        setting: this.settings.lightModel,
+        preferredAgentId: this.preferredAgent(projectPath),
+        candidates: this.lightCandidates(projectPath),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        ensureReady: (agentId) => this.agents.ensureReady(agentId),
+        agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
+        run: async (runtime, target) => {
+          await mkdir(dir, { recursive: true })
+          return writeCommitMessage(runtime, {
+            dir,
+            context,
+            model: target.model,
+            log: (line) => this.diagnostics.log('warn', line),
+          })
+        },
       })
+      return value
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      this.diagnostics.log('warn', `${agent}: could not write a commit message: ${logText(error)}`)
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, COMMIT_MESSAGE_ERROR_KEYS, (id) =>
+            this.agents.name(id),
+          ),
+        )
+      }
+      const agentId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = agentId ? this.agents.name(agentId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.diagnostics.log('warn', `${agent}: could not write a commit message: ${logText(cause)}`)
       throw new HostError('agent_error', t('git.commitMessageFailed', { agent, reason }))
     }
   }
 
   /**
-   * A title and description for a pull request of the branch into `base`, from the project's
-   * preferred agent or the one the lightweight tasks' model is pinned to.
+   * 为当前分支起草 Pull Request 标题与正文：自动跳过不支持临时会话无痕清理的智能体并回退。
    */
   private async pullRequestDraft(
     projectPath: string,
     base: string,
   ): Promise<{ title: string; body: string }> {
     const context = await this.gitProjectCall(projectPath, (g, p) => g.pullRequestContext(p, base))
-    const target = lightTarget(this.settings.lightModel, this.preferredAgent(projectPath), null)
-    if (target === null) throw new HostError('agent_error', t('git.draftNoAgent'))
-    const agent = this.agents.name(target.agentId)
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
-      const runtime = await this.agents.ensureReady(target.agentId)
-      const dir = path.join(this.options.userDataPath, 'agent-reports')
-      await mkdir(dir, { recursive: true })
-      return await writePullRequestDraft(runtime, {
-        dir,
-        context,
-        model: target.model,
+      const { value } = await runHiddenLightTask({
+        setting: this.settings.lightModel,
+        preferredAgentId: this.preferredAgent(projectPath),
+        candidates: this.lightCandidates(projectPath),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        ensureReady: (agentId) => this.agents.ensureReady(agentId),
+        agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
+        run: async (runtime, target) => {
+          await mkdir(dir, { recursive: true })
+          return writePullRequestDraft(runtime, {
+            dir,
+            context,
+            model: target.model,
+            log: (line) => this.diagnostics.log('warn', line),
+          })
+        },
       })
+      return value
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      this.diagnostics.log('warn', `${agent}: could not write a pull request: ${logText(error)}`)
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, PULL_REQUEST_DRAFT_ERROR_KEYS, (id) =>
+            this.agents.name(id),
+          ),
+        )
+      }
+      const agentId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = agentId ? this.agents.name(agentId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.diagnostics.log('warn', `${agent}: could not write a pull request: ${logText(cause)}`)
       throw new HostError('agent_error', t('git.draftFailed', { agent, reason }))
     }
   }
 
   /**
-   * A draft of a problem report's description from the agent the report is about, else the one
-   * new sessions start with, unless the lightweight tasks' model is pinned to another; null when
-   * Kettu observed nothing to write from.
+   * 为问题报告起草描述：优先使用报告关联智能体，不支持临时会话无痕清理时自动回退。
    */
   private async draftReport(
     params: HostParams<'agents.draftReport'>,
@@ -5750,30 +5829,48 @@ export class AgentHost {
       redactLogText,
     )
     if (prompt === null) return { draft: null, agent: null }
-    const agentId =
-      known && !this.agents.isDisabled(about)
-        ? about
-        : this.preferredAgent(session && !session.scratch ? session.projectPath : null)
-    // The session's model only for its own agent, which another agent may not offer.
+    const reportProject = session && !session.scratch ? session.projectPath : null
+    const preferred = this.preferredAgent(reportProject)
+    const agentId = known && !this.agents.isDisabled(about) ? about : preferred
+    // 仅当最终命中的是原会话所属智能体时沿用该会话的模型，避免跨智能体传入不存在的模型名。
     const model = session && session.agentId === agentId ? session.model : null
-    const target = lightTarget(this.settings.lightModel, agentId, model)
-    if (target === null) throw new HostError('agent_error', t('report.draftNoAgent'))
-    const agent = this.agents.name(target.agentId)
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
-      const runtime = await this.agents.ensureReady(target.agentId)
-      const dir = path.join(this.options.userDataPath, 'agent-reports')
-      await mkdir(dir, { recursive: true })
-      const draft = await writeReportDraft(runtime, {
-        dir,
-        prompt,
-        model: target.model,
-        log: (line) => this.diagnostics.log('warn', line),
+      const { target, value: draft } = await runHiddenLightTask({
+        setting: this.settings.lightModel,
+        preferredAgentId: agentId,
+        preferredModel: model,
+        candidates: this.lightCandidates(reportProject, [preferred]),
+        inspect: (id) => this.inspectLightAgent(id),
+        ensureReady: (id) => this.agents.ensureReady(id),
+        agentName: (id) => this.agents.name(id),
+        log: (line) => this.diagnostics.log('info', line),
+        run: async (runtime, chosen) => {
+          await mkdir(dir, { recursive: true })
+          return writeReportDraft(runtime, {
+            dir,
+            prompt,
+            model: chosen.model,
+            log: (line) => this.diagnostics.log('warn', line),
+          })
+        },
       })
-      return { draft, agent }
+      return { draft, agent: this.agents.name(target.agentId) }
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      // Info: the report this draft is for must not read its own failure as part of the problem.
-      this.diagnostics.log('info', `${agent}: could not draft a problem report: ${logText(error)}`)
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, REPORT_DRAFT_ERROR_KEYS, (id) =>
+            this.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.agents.name(failedId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      // 使用 info 级别：防止起草失败自身再次被后续问题报告日志采样当作故障。
+      this.diagnostics.log('info', `${agent}: could not draft a problem report: ${logText(cause)}`)
       throw new HostError('agent_error', t('report.draftFailed', { agent, reason }))
     }
   }

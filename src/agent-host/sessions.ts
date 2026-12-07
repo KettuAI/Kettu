@@ -17382,7 +17382,9 @@ export class SessionManager {
         if (existingRuntime.connection.hiddenSessions) {
           return lightTarget(lightModel, record.agentId, sessionModel)
         }
-      } else if (answersForOthers(record.agentId)) {
+      } else if (
+        answersForOthers(record.agentId, this.deps.agents.status?.(record.agentId)?.version ?? null)
+      ) {
         return lightTarget(lightModel, record.agentId, sessionModel)
       }
     }
@@ -21227,15 +21229,15 @@ export class SessionManager {
     return this.deps.agents
       .ids()
       .filter((agentId) => {
-        if (
-          this.deps.agents.isDisabled(agentId) ||
-          !answersForOthers(agentId) ||
-          !this.sideUsable(agentId)
-        ) {
+        if (this.deps.agents.isDisabled(agentId) || !this.sideUsable(agentId)) {
           return false
         }
         const runtime = this.deps.agents.runtime(agentId)
-        return runtime === null || runtime.connection.hiddenSessions
+        if (runtime !== null) {
+          return answersForOthers(agentId) && runtime.connection.hiddenSessions
+        }
+        const version = this.deps.agents.status(agentId).version ?? null
+        return answersForOthers(agentId, version)
       })
       .map((agentId) => ({ agentId, name: this.deps.agents.name(agentId) }))
   }
