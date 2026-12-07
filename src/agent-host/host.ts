@@ -389,6 +389,8 @@ import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
+import { StubGatewayManager, type GatewayManagerService } from './gateway'
+import { StubProviderLibrary, type ProviderLibraryService } from './providers'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
@@ -941,6 +943,10 @@ export class AgentHost {
   private readonly decisionTools: DecisionTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
+  /** Host-local model provider library. */
+  readonly providers: ProviderLibraryService
+  /** Host-managed local Kettu model gateway supervisor. */
+  readonly gateway: GatewayManagerService
   private sshVault: SshVaultSnapshot = {
     enabled: false,
     servers: [],
@@ -1542,6 +1548,8 @@ export class AgentHost {
     this.updates = agentUpdatesFile(options.userDataPath, log)
     this.registryListing = registryListingFile(options.userDataPath, log)
     this.harnessManifest = harnessManifestFile(options.userDataPath, log)
+    this.providers = new StubProviderLibrary()
+    this.gateway = new StubGatewayManager(options.userDataPath)
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
       git: () => this.git,
@@ -9034,6 +9042,25 @@ export class AgentHost {
         return { deviceIds: this.deviceAccess.list() }
       },
       'devices.forget': ({ deviceId }) => this.deviceAccess.remove(deviceId),
+      'providers.list': () => this.providers.list(),
+      'providers.get': ({ providerId }) => this.providers.get(providerId),
+      'providers.presets': (params) => this.providers.presets(params ?? undefined),
+      'providers.create': (input) => this.providers.create(input),
+      'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
+      'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
+      'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
+      'providers.remove': ({ providerId }) => this.providers.remove(providerId),
+      'providers.test': (input) => this.providers.test(input),
+      'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
+      'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
+      'providers.applyModelSync': (input) => this.providers.applyModelSync(input),
+      'gateway.status': () => this.gateway.status(),
+      'gateway.retry': () => this.gateway.retry(),
+      'gateway.activeRequests': () => this.gateway.activeRequests(),
+      'gateway.listKeys': () => this.gateway.listKeys(),
+      'gateway.createKey': (input) => this.gateway.createKey(input),
+      'gateway.updateKey': (patch) => this.gateway.updateKey(patch),
+      'gateway.revokeKey': ({ keyId }) => this.gateway.revokeKey(keyId),
     }
   }
 }

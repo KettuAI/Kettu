@@ -238,6 +238,17 @@ import { MAX_WORKTREE_COPY_PATHS, MAX_WORKTREE_REPOSITORIES } from './storage'
 import { checkIncludeEntry } from './worktrees/copy'
 import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
+import {
+  validateApiKeyValue,
+  validateGatewayKeyCreate,
+  validateGatewayKeyId,
+  validateGatewayKeyUpdate,
+  validateProviderCreate,
+  validateProviderId,
+  validateProviderSyncApply,
+  validateProviderTest,
+  validateProviderUpdate,
+} from './providers/validate'
 
 const ID_CHARS = 256
 const ACP_ID_CHARS = 1_024
@@ -5794,5 +5805,43 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },
+    'providers.list': none,
+    'providers.get': (params) => ({ providerId: validateProviderId(fields(params).providerId) }),
+    'providers.presets': (params) => {
+      if (params === undefined || params === null) return undefined
+      const o = fields(params)
+      const refresh = optionalFlag(o, 'refresh')
+      return refresh === undefined ? {} : { refresh }
+    },
+    'providers.create': validateProviderCreate,
+    'providers.update': validateProviderUpdate,
+    'providers.setKey': (params) => {
+      const o = fields(params)
+      return {
+        providerId: validateProviderId(o.providerId),
+        apiKey: validateApiKeyValue(o.apiKey),
+      }
+    },
+    'providers.clearKey': (params) => ({
+      providerId: validateProviderId(fields(params).providerId),
+    }),
+    'providers.remove': (params) => ({
+      providerId: validateProviderId(fields(params).providerId),
+    }),
+    'providers.test': validateProviderTest,
+    'providers.refreshBalance': (params) => ({
+      providerId: validateProviderId(fields(params).providerId),
+    }),
+    'providers.syncModels': (params) => ({
+      providerId: validateProviderId(fields(params).providerId),
+    }),
+    'providers.applyModelSync': validateProviderSyncApply,
+    'gateway.status': none,
+    'gateway.retry': none,
+    'gateway.activeRequests': none,
+    'gateway.listKeys': none,
+    'gateway.createKey': validateGatewayKeyCreate,
+    'gateway.updateKey': validateGatewayKeyUpdate,
+    'gateway.revokeKey': (params) => ({ keyId: validateGatewayKeyId(fields(params).keyId) }),
   }
 }
