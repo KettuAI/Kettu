@@ -1,3 +1,4 @@
+import { createPrivateKey, sign } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import vectors from './relay-vectors.json'
 import {
@@ -652,5 +653,134 @@ describe('DeviceRegions relay preference', () => {
     })
     browser.setPreference({ kind: 'official', id: 'sh-1' })
     expect(browser.prefer()?.regions).toEqual(['hk-1', 'main'])
+  })
+
+  it('resolves verified official bare-IP regions from host-forwarded relay.regions and prefers newer serials', async () => {
+    const GZ = 'https://203.0.113.8:7443'
+    const PIN = v.list.regions[1]!.pin!
+    const t1Key = createPrivateKey({
+      key: Buffer.concat([
+        Buffer.from('302e020100300506032b657004220420', 'hex'),
+        Buffer.from(v.key.seed, 'base64url'),
+      ]),
+      format: 'der',
+      type: 'pkcs8',
+    })
+    const makeSigned = (
+      serial: number,
+      regions: {
+        id: string
+        name: string
+        names?: Record<string, string>
+        url: string
+        pin?: string
+        state: 'active' | 'probe'
+      }[],
+    ) => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          serial,
+          issuedAt: 1763300000000,
+          place: { country: 'US', asn: 13335 },
+          regions,
+          stun: [],
+        }),
+      ).toString('base64url')
+      const signature = sign(null, Buffer.from(`${v.context}${payload}`), t1Key).toString(
+        'base64url',
+      )
+      return { key: 't1', payload, signature }
+    }
+
+    const overseasList = makeSigned(50, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: HK, state: 'active' },
+    ])
+    const hostList = makeSigned(50, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      {
+        id: 'gz-1',
+        name: 'Guangzhou',
+        names: { en: 'Guangzhou', 'zh-CN': '广州' },
+        url: GZ,
+        pin: PIN,
+        state: 'active',
+      },
+    ])
+    let nextFetch = makeSigned(51, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      {
+        id: 'gz-1',
+        name: 'Guangzhou Telecom',
+        names: { en: 'Guangzhou Telecom', 'zh-CN': '广州电信' },
+        url: GZ,
+        pin: PIN,
+        state: 'active',
+      },
+    ])
+
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      saved: { signed: overseasList, etag: null, serial: 50 },
+      fetchList: async () => ({ status: 200, etag: '"51"', body: nextFetch }),
+      changed: () => {},
+      log: () => {},
+    })
+    await source.load()
+    const times = new RegionTimes({
+      ping: async () => {},
+      changed: () => {},
+    })
+    const devices = new DeviceRegions({ source, times, pinned: true })
+
+    // Local overseas list omits GZ initially.
+    expect(source.regionByUrl(GZ)).toBeNull()
+    expect(devices.regionByUrl(GZ)).toBeNull()
+
+    // Invalid forwarded signature must be rejected and never pollute regionByUrl.
+    await devices.received('host-1', {
+      type: 'relay.regions',
+      list: v.refused.badSignature,
+      regions: [{ id: 'gz-1', rtt: 20 }],
+    })
+    expect(source.regionByUrl(GZ)).toBeNull()
+
+    // Verified host-forwarded list makes GZ resolvable even while source.list omits it.
+    await devices.received('host-1', {
+      type: 'relay.regions',
+      list: hostList,
+      regions: [{ id: 'gz-1', rtt: 20 }],
+    })
+    expect(source.regionByUrl(GZ)).toMatchObject({
+      id: 'gz-1',
+      name: 'Guangzhou',
+      names: { en: 'Guangzhou', 'zh-CN': '广州' },
+    })
+    expect(devices.regionByUrl(GZ)?.name).toBe('Guangzhou')
+
+    // Refreshing local list with a newer serial updates metadata to the latest name.
+    source.start()
+    await source.refresh()
+    expect(source.regionByUrl(GZ)).toMatchObject({
+      id: 'gz-1',
+      name: 'Guangzhou Telecom',
+      names: { en: 'Guangzhou Telecom', 'zh-CN': '广州电信' },
+    })
+
+    // Switching back to an overseas truncated list (higher serial without GZ) preserves known metadata.
+    nextFetch = makeSigned(52, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: HK, state: 'active' },
+    ])
+    await source.refresh()
+    source.stop()
+    expect(source.list?.regions.some((r) => r.url === GZ)).toBe(false)
+    expect(source.regionByUrl(GZ)).toMatchObject({
+      id: 'gz-1',
+      name: 'Guangzhou Telecom',
+      names: { en: 'Guangzhou Telecom', 'zh-CN': '广州电信' },
+    })
   })
 })

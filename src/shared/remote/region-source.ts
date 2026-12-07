@@ -88,6 +88,8 @@ export class RegionSource {
   private lastRead = -Infinity
   /** Whether it reads at all: only while the relay may be used. */
   private running = false
+  /** Official regions from every verified signed list seen (own or peer-forwarded), by origin. */
+  private readonly known = new Map<string, { region: ListedRegion; serial: number }>()
   private readonly now: () => number
 
   constructor(readonly options: RegionSourceOptions) {
@@ -105,6 +107,7 @@ export class RegionSource {
     this.serial.take(saved.serial)
     const list = await verifyRegionList(saved.signed, this.main, this.options.keys)
     if (!list || list.serial < this.serial.current || this.list) return
+    this.recordVerified(list)
     this.list = list
     this.signed = saved.signed
     this.etag = saved.etag
@@ -145,8 +148,33 @@ export class RegionSource {
   async verify(value: unknown): Promise<RegionList | null> {
     const list = await verifyRegionList(value, this.main, this.options.keys)
     if (!list || !this.serial.take(list.serial)) return null
+    this.recordVerified(list)
     if (this.list && list.serial > this.list.serial) this.failed()
     return list
+  }
+
+  /** Records regions from an already-verified official signed list for metadata lookup. */
+  recordVerified(list: RegionList): void {
+    for (const region of list.regions) {
+      const previous = this.known.get(region.url)
+      if (!previous || list.serial >= previous.serial) {
+        this.known.set(region.url, { region, serial: list.serial })
+      }
+    }
+  }
+
+  /**
+   * Looks up a verified official region by origin across the current list and any previously
+   * verified lists (including host-forwarded `relay.regions`), preferring the newest serial.
+   */
+  regionByUrl(url: string): ListedRegion | null {
+    const currentList = this.list
+    const current = currentList?.regions.find((region) => region.url === url) ?? null
+    const cached = this.known.get(url) ?? null
+    if (current && cached) {
+      return cached.serial > currentList!.serial ? cached.region : current
+    }
+    return current ?? cached?.region ?? null
   }
 
   private read(): Promise<void> {
@@ -209,6 +237,7 @@ export class RegionSource {
     }
     const same =
       this.signed?.payload === signed.payload && this.signed.signature === signed.signature
+    this.recordVerified(list)
     this.list = list
     this.signed = signed
     // Keep main's ETag on primary fetches; clear stale ETag when updated from a fallback node.
@@ -441,5 +470,10 @@ export class DeviceRegions {
     return (this.options.source.list?.regions ?? [])
       .filter((region) => this.options.pinned || !region.pin)
       .map(asRelay)
+  }
+
+  /** Looks up a verified official region by origin across own and host-forwarded signed lists. */
+  regionByUrl(url: string): ListedRegion | null {
+    return this.options.source.regionByUrl(url)
   }
 }
