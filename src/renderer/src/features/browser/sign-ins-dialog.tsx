@@ -4,6 +4,7 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
+  InformationCircleIcon,
   Search01Icon,
   SquareLock02Icon,
   Tick02Icon,
@@ -33,6 +34,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useDefaultBrowser } from '@renderer/stores/site-icons'
+import { openSettingsRow } from '@renderer/stores/view'
 import {
   bringable,
   closeSignInsDialog,
@@ -206,6 +208,10 @@ function BringAll({ onClose }: { onClose: () => void }) {
               setSourcesError(null)
               setReads((n) => n + 1)
             }}
+            onOpenEngineSettings={() => {
+              onClose()
+              openSettingsRow('browser', null, 'default-engine')
+            }}
           />
         )}
         {step === 'sites' && (
@@ -328,14 +334,24 @@ function Sources({
   choice,
   onChoose,
   onRetry,
+  onOpenEngineSettings,
 }: {
   sources: SignInSource[] | null
   error: string | null
   choice: SignInChoice | null
   onChoose: (choice: SignInChoice) => void
   onRetry: () => void
+  onOpenEngineSettings: () => void
 }) {
   const { t } = useTranslation('browser')
+  // 当检测到的浏览器全部因系统加密锁（如 Windows ABE 或 Linux 钥匙环）无法导入时，引导改用桌面扩展或 Chrome 直连。
+  const allLockedByOs =
+    sources !== null &&
+    sources.length > 0 &&
+    !sources.some(bringable) &&
+    sources.some((s) => s.unavailable === 'windows-locked' || s.unavailable === 'linux-keyring')
+  const isWindowsLocked = allLockedByOs && sources.some((s) => s.unavailable === 'windows-locked')
+
   return (
     <>
       <p className="ksi-lead">{t('signIns.lead')}</p>
@@ -365,25 +381,55 @@ function Sources({
           <p className="ksi-empty">{t('signIns.noBrowsers')}</p>
         </div>
       ) : (
-        <RadioGroup
-          aria-label={t('signIns.browsers')}
-          value={choice?.browser ?? null}
-          onValueChange={(browser) => {
-            const source = sources.find((s) => s.browser === browser)
-            if (source?.profiles[0])
-              onChoose({ browser: source.browser, profile: source.profiles[0].id })
-          }}
-          className="ksi-list gap-0"
-        >
-          {sources.map((source) => (
-            <SourceRow
-              key={source.browser}
-              source={source}
-              chosen={choice?.browser === source.browser ? choice : null}
-              onProfile={(profile) => onChoose({ browser: source.browser, profile })}
-            />
-          ))}
-        </RadioGroup>
+        <>
+          <RadioGroup
+            aria-label={t('signIns.browsers')}
+            value={choice?.browser ?? null}
+            onValueChange={(browser) => {
+              const source = sources.find((s) => s.browser === browser)
+              if (source?.profiles[0])
+                onChoose({ browser: source.browser, profile: source.profiles[0].id })
+            }}
+            className="ksi-list gap-0"
+          >
+            {sources.map((source) => (
+              <SourceRow
+                key={source.browser}
+                source={source}
+                chosen={choice?.browser === source.browser ? choice : null}
+                onProfile={(profile) => onChoose({ browser: source.browser, profile })}
+              />
+            ))}
+          </RadioGroup>
+          {allLockedByOs && (
+            <div className="ksi-alt-guide" role="note">
+              <span className="ksi-alt-guide__icon" aria-hidden>
+                <HugeiconsIcon icon={InformationCircleIcon} size={16} strokeWidth={1.9} />
+              </span>
+              <div className="ksi-alt-guide__body">
+                <b>
+                  {t(
+                    isWindowsLocked
+                      ? 'signIns.externalGuide.windowsTitle'
+                      : 'signIns.externalGuide.linuxTitle',
+                  )}
+                </b>
+                <p>
+                  {t(
+                    isWindowsLocked
+                      ? 'signIns.externalGuide.windowsBody'
+                      : 'signIns.externalGuide.linuxBody',
+                  )}
+                </p>
+                <div className="ksi-alt-guide__actions">
+                  <Button size="xs" variant="outline" onClick={onOpenEngineSettings}>
+                    {t('signIns.externalGuide.action')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </>
   )

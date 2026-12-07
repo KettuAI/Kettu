@@ -175,7 +175,7 @@ export interface SettingsFile {
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
     isolateTabs: boolean // only expose Kettu-created and user-shared external tabs to agents
-    autoTakeOverOnInteract: boolean // auto-pause agent when user clicks/types in external tab
+    autoTakeOverOnInteract: boolean // 历史兼容字段（外部浏览器已统一为严格锁屏 + 显式接管，不再自动穿透接管）
     idleDetach: BrowserIdleDetachMode // when to detach external CDP after a turn goes idle
   }
   appearance: {
@@ -189,6 +189,7 @@ export interface SettingsFile {
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
     reduceMotion: 'system' | 'always'
     zoom: ZoomLevel // Chromium's page zoom of the whole window
+    alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
@@ -548,7 +549,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   browser: {
     defaultEngine: 'builtin',
     isolateTabs: true,
-    autoTakeOverOnInteract: true,
+    autoTakeOverOnInteract: false,
     idleDetach: '60s',
   },
   appearance: {
@@ -562,6 +563,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     codeBlockExpand: false,
     reduceMotion: 'system',
     zoom: 1.1,
+    alwaysOnTop: false,
     sidebarHover: true,
     closeSidePanelWithLastTab: false,
     sidebarOrder: [...SIDEBAR_PAGES],

@@ -5578,4 +5578,75 @@ describe('the connection', () => {
       email: null,
     })
   })
+
+  it('prefers third-party gateway configured in settings.local.json over stale SDK account info', async () => {
+    const configDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-local-cfg-'))
+    dirs.push(configDir)
+    await writeFile(
+      path.join(configDir, 'settings.local.json'),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'https://third-party.example.com',
+          ANTHROPIC_AUTH_TOKEN: 'local-token',
+        },
+      }),
+      'utf8',
+    )
+    const s = await setup({ CLAUDE_CONFIG_DIR: configDir })
+    s.sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max', email: 'old@example.com' }
+    const limits = await s.connection.readLimits?.()
+    expect(limits).toEqual([])
+    expect(s.accounts.at(-1)).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(s.sdk.calls.map((call) => call.method)).not.toContain('usage')
+  })
+
+  it('classifies signed-out auth status fallback as gateway when only a custom ANTHROPIC_BASE_URL is configured', async () => {
+    const configDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-url-cfg-'))
+    dirs.push(configDir)
+    await writeFile(
+      path.join(configDir, 'settings.json'),
+      JSON.stringify({
+        env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425' },
+      }),
+      'utf8',
+    )
+    const s = await setup(
+      { CLAUDE_CONFIG_DIR: configDir },
+      {},
+      {
+        spawn: (options) => {
+          const child = new FakeChild()
+          if (options.args[0] === 'auth' && options.args[1] === 'status') {
+            queueMicrotask(() => {
+              child.stdout.emit(
+                'data',
+                Buffer.from(
+                  JSON.stringify({
+                    loggedIn: false,
+                    authMethod: 'none',
+                    apiProvider: 'firstParty',
+                    loginExpiresAt: null,
+                  }),
+                ),
+              )
+              child.emit('close', 1)
+            })
+          }
+          return child as never
+        },
+      },
+    )
+    s.sdk.initError = () => new Error('temporary query failed')
+    const limits = await s.connection.readLimits?.()
+    expect(limits).toEqual([])
+    expect(s.accounts.at(-1)).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+  })
 })

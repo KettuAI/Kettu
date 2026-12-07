@@ -9,6 +9,7 @@ import {
   usableWorkflow,
   type Workflow,
   type WireWorkflowEntry,
+  type WorkflowDefaultStepAgent,
   type WorkflowStep,
   type StepPick,
 } from '@shared/workflow'
@@ -105,4 +106,92 @@ export function stepSource(
   if (taskPins[step.id]) return 'task'
   if (workflowPins[step.id]) return 'pinned'
   return 'auto'
+}
+
+/** 单步解析后的真实生效执行规格（所见即所得，与后端引擎执行 100% 对齐）。 */
+export interface EffectiveStepSpec {
+  kind: 'human' | 'agent' | 'auto'
+  /** 'draft' 为本次临时覆盖；'workflow' 为工作流保存的固定配置；'session' 为跟随当前任务所选模型。 */
+  source: 'human' | 'draft' | 'workflow' | 'session' | 'default-pinned' | 'auto'
+  agentId: AgentId | null
+  model: string | null
+  effort: string | null
+  hostSpec: string | null
+  pinned: boolean
+}
+
+/** 计算单个步骤在点击启动时真实生效的执行规格（优先级：human > draftPin > workflowPin > defaultPinned > sessionPick > auto）。 */
+export function resolveEffectiveStepSpec(
+  step: WorkflowStep,
+  options: {
+    draftPin: StepPick | null
+    workflowPin: StepPick | null
+    sessionPick: StepPick | null
+    defaultStepAgent?: WorkflowDefaultStepAgent | null
+  },
+): EffectiveStepSpec {
+  if (step.by === 'you') {
+    return {
+      kind: 'human',
+      source: 'human',
+      agentId: null,
+      model: null,
+      effort: null,
+      hostSpec: null,
+      pinned: false,
+    }
+  }
+  if (options.draftPin) {
+    return {
+      kind: 'agent',
+      source: 'draft',
+      agentId: options.draftPin.agentId,
+      model: options.draftPin.model,
+      effort: options.draftPin.effort,
+      hostSpec: options.draftPin.host ?? step.host ?? null,
+      pinned: true,
+    }
+  }
+  if (options.workflowPin) {
+    return {
+      kind: 'agent',
+      source: 'workflow',
+      agentId: options.workflowPin.agentId,
+      model: options.workflowPin.model,
+      effort: options.workflowPin.effort,
+      hostSpec: options.workflowPin.host ?? step.host ?? null,
+      pinned: true,
+    }
+  }
+  if (options.defaultStepAgent?.mode === 'pinned') {
+    return {
+      kind: 'agent',
+      source: 'default-pinned',
+      agentId: options.defaultStepAgent.agentId,
+      model: options.defaultStepAgent.model ?? null,
+      effort: options.defaultStepAgent.effort ?? null,
+      hostSpec: step.host ?? null,
+      pinned: false,
+    }
+  }
+  if (options.sessionPick) {
+    return {
+      kind: 'agent',
+      source: 'session',
+      agentId: options.sessionPick.agentId,
+      model: options.sessionPick.model,
+      effort: options.sessionPick.effort,
+      hostSpec: step.host ?? null,
+      pinned: false,
+    }
+  }
+  return {
+    kind: 'auto',
+    source: 'auto',
+    agentId: null,
+    model: null,
+    effort: null,
+    hostSpec: step.host ?? null,
+    pinned: false,
+  }
 }

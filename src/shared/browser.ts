@@ -917,6 +917,30 @@ export interface ExternalBrowserSessionState {
   error: string | null
 }
 
+/** 渲染进程当前聚焦的会话摘要，用于桌面浏览器扩展定位默认共享目标并展示会话标题。 */
+export interface ExternalActiveSession {
+  sessionId: string
+  title: string | null
+  agentName: string | null
+  readOnly: boolean
+}
+
+/** 桌面端回传给浏览器扩展的操作反馈（用于在扩展弹窗中即时提示成功或拒绝原因）。 */
+export interface ExternalActionFeedback {
+  seq: number
+  kind: 'ok' | 'error'
+  code: string
+  message: string
+}
+
+/** 浏览器扩展触发共享、暂存、收回或被拒绝后，推送给桌面端用于展示轻提示的通知事件。 */
+export interface ExternalBrowserNotice {
+  kind: 'shared' | 'pending-shared' | 'revoked' | 'rejected'
+  sessionId: string | null
+  tabTitle: string
+  reason?: 'bot-isolated' | 'protected-page' | 'tab-gone'
+}
+
 /** 官方浏览器扩展下载页地址（英文 / 简体中文）。 */
 export const BROWSER_EXTENSION_DOWNLOAD_URL = 'https://www.kettu.sh/download/#extension'
 export const BROWSER_EXTENSION_DOWNLOAD_URL_ZH = 'https://www.kettu.sh/zh-CN/download/#extension'

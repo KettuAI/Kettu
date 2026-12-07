@@ -203,11 +203,14 @@ function ManagedSkillRow({
   )
 }
 
+// 避免缺省配置时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
+const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
+
 function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabled = scope.useSettingsStore(
-    (s) => s.settings.marketplace.disabledBuiltinSkills ?? [],
+    (s) => s.settings.marketplace.disabledBuiltinSkills ?? EMPTY_DISABLED_BUILTIN_SKILLS,
   )
   const enabled = !disabled.includes(skill.name)
   const allAgents = useChoosableAgents()

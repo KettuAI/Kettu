@@ -252,16 +252,31 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(resultText(removed)).toContain('Unknown argument(s) for update_bot')
 
     const invalidCases: Array<{ args: Record<string, unknown>; expected: string }> = [
-      { args: { bot: '@dev', maxConcurrent: '4' }, expected: 'maxConcurrent must be an integer' },
-      { args: { bot: '@dev', maxConcurrent: 1.5 }, expected: 'maxConcurrent must be an integer' },
-      { args: { bot: '@dev', maxConcurrent: 0 }, expected: 'maxConcurrent must be an integer' },
-      { args: { bot: '@dev', maxConcurrent: 25 }, expected: 'maxConcurrent must be an integer' },
-      { args: { bot: '@dev', maxDaily: '100' }, expected: 'maxDaily must be an integer' },
-      { args: { bot: '@dev', maxDaily: 999 }, expected: 'maxDaily must be an integer' },
-      { args: { bot: '@dev', timeLimitMinutes: 45 }, expected: 'timeLimitMinutes must be one of' },
+      {
+        args: { bot: '@dev', maxConcurrent: '4' },
+        expected: 'maxConcurrent must be null or an integer',
+      },
+      {
+        args: { bot: '@dev', maxConcurrent: 1.5 },
+        expected: 'maxConcurrent must be null or an integer',
+      },
+      {
+        args: { bot: '@dev', maxConcurrent: 0 },
+        expected: 'maxConcurrent must be null or an integer',
+      },
+      {
+        args: { bot: '@dev', maxConcurrent: 25 },
+        expected: 'maxConcurrent must be null or an integer',
+      },
+      { args: { bot: '@dev', maxDaily: '100' }, expected: 'maxDaily must be null or an integer' },
+      { args: { bot: '@dev', maxDaily: 999 }, expected: 'maxDaily must be null or an integer' },
+      {
+        args: { bot: '@dev', timeLimitMinutes: 45 },
+        expected: 'timeLimitMinutes must be null or one of',
+      },
       {
         args: { bot: '@dev', timeLimitMinutes: '120' },
-        expected: 'timeLimitMinutes must be one of',
+        expected: 'timeLimitMinutes must be null or one of',
       },
       { args: { bot: '@dev', name: 123 }, expected: 'name must be a non-empty string' },
       { args: { bot: '@dev', name: '   ' }, expected: 'name must be a non-empty string' },
@@ -448,6 +463,31 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       grants: [{ kind: 'computer', hostId: null, level: 'write' }],
       limits: { maxConcurrent: 2, maxDaily: 40, timeLimitMinutes: 30 },
       avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
+    })
+
+    // update_bot 支持传 null 将限额清空为无限制。
+    const clearPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@ci',
+      maxConcurrent: null,
+      maxDaily: null,
+      timeLimitMinutes: null,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(4)
+    expect(h.asks[3]?.bot.limits).toEqual({
+      maxConcurrent: null,
+      maxDaily: null,
+      timeLimitMinutes: null,
+      maxUnattendedRounds: null,
+    })
+    h.resolveCard({ decision: 'confirm' })
+    const clearRes = await clearPromise
+    expect(clearRes.isError).toBeUndefined()
+    expect(h.getBot().limits).toEqual({
+      maxConcurrent: null,
+      maxDaily: null,
+      timeLimitMinutes: null,
+      maxUnattendedRounds: null,
     })
   })
 })

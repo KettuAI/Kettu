@@ -148,6 +148,10 @@ class MockChromeCdpServer {
                 },
               ],
             })
+          case 'DOM.resolveNode':
+            return reply({ object: { objectId: 'obj-42' } })
+          case 'Runtime.callFunctionOn':
+            return reply({ result: { value: { x: 120, y: 80, covered: null, inside: true } } })
           case 'Runtime.evaluate':
             return reply({ result: { type: 'string', value: 'ok' } })
           default:
@@ -262,6 +266,7 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       settings: () => settings,
       control: (sessionId) => toolsRef.current?.control(sessionId) ?? IDLE_CONTROL,
       isInjecting: (tabId) => toolsRef.current?.isInjecting(tabId) ?? false,
+      gateControl: (sessionId) => toolsRef.current?.gateControl(sessionId) ?? Promise.resolve(),
       checkOrigin: (sessionId, url) => views.checkOrigin(sessionId, url),
       watchTarget: (tabId, target) => toolsRef.current!.watch(tabId, target),
       reattachedTarget: (tabId, target) => toolsRef.current!.reattached(tabId, target),
@@ -368,7 +373,7 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     expect('error' in botAttempt && botAttempt.error.code).toBe('not_allowed')
   })
 
-  it('triggers automatic takeover on trusted user input and detaches on idle when configured', async () => {
+  it('enforces exclusive control: ignores passive user-input, locks until explicit take-over, gates agent while user holds, and detaches on idle', async () => {
     const { server, external, tools } = await setup({
       browserSettings: { idleDetach: 'immediate' },
     })
@@ -380,27 +385,99 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     expect(tools.control('s1').kind).toBe('agent')
 
     const cdpSessionId = [...server.sessions.keys()][0]!
+
+    // 历史遗留 user-input 不得自动抢权，杜绝自踢与穿透误接管。
     server.emitBinding(
       cdpSessionId,
       '__kettuExternalControl',
       JSON.stringify({ type: 'user-input' }),
     )
+    await new Promise((r) => setTimeout(r, 30))
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // 仅显式点击「接管（take-over）」才将权限移交用户。
+    server.emitBinding(
+      cdpSessionId,
+      '__kettuExternalControl',
+      JSON.stringify({ type: 'take-over' }),
+    )
     await vi.waitFor(() => {
       expect(tools.control('s1').kind).toBe('you')
     })
 
-    tools.handBack('s1')
-    expect(tools.control('s1').kind).toBe('agent')
+    // 用户接管期间，智能体新发起的工具调用必须挂起等待，不得执行任何网页操作。
+    const cmdCountBefore = server.commands.length
+    let snapResolved = false
+    const pendingSnap = tools.call(2, 's1', 'browser_snapshot', {}).then((res) => {
+      snapResolved = true
+      return res
+    })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(snapResolved).toBe(false)
+    expect(
+      server.commands.slice(cmdCountBefore).some((c) => c.method === 'Accessibility.getFullAXTree'),
+    ).toBe(false)
 
-    // Ending the turn with idleDetach: 'immediate' detaches the Chrome CDP session.
+    // 用户点击「交还（hand-back）」后，恢复智能体控制权并放行挂起调用。
+    server.emitBinding(
+      cdpSessionId,
+      '__kettuExternalControl',
+      JSON.stringify({ type: 'hand-back' }),
+    )
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+    })
+    const resumed = await pendingSnap
+    expect('result' in resumed).toBe(true)
+
+    // 智能体执行点击（Input.*）时，应成对开关直连覆盖层的输入通行门。
+    const beforeClickIdx = server.commands.length
+    const clicked = await tools.call(3, 's1', 'browser_click', { ref: 'e1' })
+    expect('result' in clicked).toBe(true)
+    const clickCmds = server.commands.slice(beforeClickIdx)
+    const openPasses = clickCmds.filter(
+      (c) =>
+        c.method === 'Runtime.evaluate' &&
+        String(c.params.expression ?? '').includes('__kettuExternalSetInjecting(true)'),
+    )
+    const closePasses = clickCmds.filter(
+      (c) =>
+        c.method === 'Runtime.evaluate' &&
+        String(c.params.expression ?? '').includes('__kettuExternalSetInjecting(false)'),
+    )
+    expect(openPasses.length).toBeGreaterThan(0)
+    expect(closePasses.length).toBe(openPasses.length)
+
+    // 回合结束且配置 immediate 空闲断开时，自动释放 CDP 调试连接并在断开前清除护盾。
     tools.turnEnded('s1')
     expect(tools.control('s1').kind).toBe('idle')
     await vi.waitFor(() => {
       expect(external.tabTarget(external.agentTab('s1')!)).toBeNull()
     })
 
-    // Next tool call seamlessly re-attaches without error.
-    const snap = await tools.call(2, 's1', 'browser_snapshot', {})
+    // 下一回合调用应无缝重新附加调试器并正常返回快照。
+    const snap = await tools.call(4, 's1', 'browser_snapshot', {})
     expect('result' in snap).toBe(true)
+  })
+
+  it('clears previous tab overlay shield when agent switches active tab via browser_tabs(select)', async () => {
+    const { server, tools } = await setup()
+
+    await tools.call(1, 's1', 'browser_navigate', { url: 'http://localhost:5173' })
+    await tools.call(2, 's1', 'browser_tabs', { action: 'new' })
+    await tools.call(3, 's1', 'browser_navigate', { url: 'http://localhost:5174' })
+
+    const beforeSwitch = server.commands.length
+    const switched = await tools.call(4, 's1', 'browser_tabs', { action: 'select', index: 0 })
+    expect('result' in switched).toBe(true)
+
+    const evals = server.commands
+      .slice(beforeSwitch)
+      .filter((c) => c.method === 'Runtime.evaluate')
+      .map((c) => ({ sessionId: c.sessionId, expr: String(c.params.expression ?? '') }))
+
+    // 切换后应同时向旧标签下发 idle（撤销护盾）并向新选中标签下发 agent（恢复护盾）。
+    expect(evals.some((e) => e.expr.includes('"kind":"idle"'))).toBe(true)
+    expect(evals.some((e) => e.expr.includes('"kind":"agent"'))).toBe(true)
   })
 })

@@ -2,12 +2,7 @@
 // Installed, and adding one from a GitHub file or a .yaml file. They come from the host's workflow
 // library, not the catalogs, but for the Community group's listings not added yet.
 
-import {
-  useId,
-  useState,
-  type CSSProperties,
-  type FormEvent,
-} from 'react'
+import { lazy, Suspense, useId, useState, type CSSProperties, type FormEvent } from 'react'
 import {
   ArrowRight01Icon,
   File02Icon,
@@ -36,8 +31,11 @@ import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useBusy } from './hooks'
 import { itemKey, parentPath } from './model'
-import { PublishFolderDialog } from './publish-dialogs'
 import type { FolderChoice } from './published-hooks'
+
+const PublishFolderDialog = lazy(() =>
+  import('./publish-dialogs').then((module) => ({ default: module.PublishFolderDialog })),
+)
 import {
   addCommunityWorkflow,
   addWorkflowFile,
@@ -244,7 +242,8 @@ function InstalledWorkflowRow({
   const { update, takenDown } = useWorkflowStanding(entry)
   const enabled = entry.enabled !== false
   const [toggling, setToggling] = useState(false)
-  const open = () => openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'installed' })
+  const open = () =>
+    openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'installed' })
   const canPublish =
     !isWeb &&
     Boolean(entry.file) &&
@@ -365,15 +364,15 @@ export function InstalledWorkflows({ query, index }: { query: string; index: num
       ) : (
         <div className="k-v2-mgmt-list">
           {shown.map((entry) => (
-            <InstalledWorkflowRow
-              key={entry.id}
-              entry={entry}
-              onPublish={setPublishChoice}
-            />
+            <InstalledWorkflowRow key={entry.id} entry={entry} onPublish={setPublishChoice} />
           ))}
         </div>
       )}
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+      {publishChoice !== null && (
+        <Suspense fallback={null}>
+          <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+        </Suspense>
+      )}
     </section>
   )
 }

@@ -45,6 +45,7 @@ async function setupClaudeManager(
   options: {
     env?: Record<string, string>
     settingsJson?: Record<string, unknown>
+    settingsLocalJson?: Record<string, unknown>
     authStatusStdout?: () => string
     sdkInstalled?: boolean
   } = {},
@@ -58,8 +59,12 @@ async function setupClaudeManager(
   await writeFile(cliPath, '#!/bin/sh\nexit 0\n', 'utf8')
   await chmod(cliPath, 0o755)
   const settingsFile = path.join(configDir, 'settings.json')
+  const settingsLocalFile = path.join(configDir, 'settings.local.json')
   if (options.settingsJson) {
     await writeFile(settingsFile, JSON.stringify(options.settingsJson, null, 2), 'utf8')
+  }
+  if (options.settingsLocalJson) {
+    await writeFile(settingsLocalFile, JSON.stringify(options.settingsLocalJson, null, 2), 'utf8')
   }
 
   const platform: 'win32' | 'darwin' | 'linux' =
@@ -167,6 +172,7 @@ async function setupClaudeManager(
   return {
     agents,
     settingsFile,
+    settingsLocalFile,
     installCalls: () => installCalls,
     authStatusCalls: () => authStatusCalls,
   }
@@ -357,5 +363,174 @@ describe('Claude Code custom model gateway detection (#3456)', () => {
       email: null,
     })
     expect(agents.status('claude-code').signIn).toBe('signed-in')
+  })
+
+  it('detects third-party gateway configured in settings.local.json even when claude auth status says signed out', async () => {
+    const { agents, installCalls, authStatusCalls } = await setupClaudeManager({
+      settingsLocalJson: {
+        env: {
+          ANTHROPIC_BASE_URL: 'https://third-party.example.com',
+          ANTHROPIC_AUTH_TOKEN: 'local-token',
+        },
+      },
+      authStatusStdout: () =>
+        JSON.stringify({
+          loggedIn: false,
+          authMethod: 'none',
+          apiProvider: 'firstParty',
+          loginExpiresAt: null,
+        }),
+    })
+
+    const status = (await agents.list()).find((item) => item.id === 'claude-code')!
+    expect(status.signIn).toBe('signed-in')
+    expect(status.account).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+
+    await agents.refreshAccount('claude-code', { force: true })
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
+    expect(agents.status('claude-code').account?.kind).toBe('gateway')
+    expect(authStatusCalls()).toHaveLength(0)
+    expect(installCalls()).toBe(0)
+  })
+
+  it('recognizes a keyless custom ANTHROPIC_BASE_URL gateway without prompting sign-in', async () => {
+    const { agents, installCalls, authStatusCalls } = await setupClaudeManager({
+      settingsJson: {
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        },
+      },
+      authStatusStdout: () =>
+        JSON.stringify({
+          loggedIn: false,
+          authMethod: 'none',
+          apiProvider: 'firstParty',
+          loginExpiresAt: null,
+        }),
+    })
+
+    await agents.list()
+    await agents.refreshAccount('claude-code')
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
+    expect(agents.status('claude-code').account).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(authStatusCalls()).toHaveLength(1)
+    expect(installCalls()).toBe(0)
+  })
+
+  it('skips SDK launch on refreshLimits for API key and external provider configurations', async () => {
+    const { agents, installCalls, authStatusCalls } = await setupClaudeManager({
+      settingsJson: {
+        env: {
+          ANTHROPIC_BASE_URL: 'https://third-party.example.com',
+          ANTHROPIC_API_KEY: 'sk-third-party',
+        },
+      },
+    })
+
+    await agents.list()
+    await agents.refreshLimits('claude-code', { force: true })
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
+    expect(agents.status('claude-code').account?.kind).toBe('api_key')
+    expect(agents.status('claude-code').limits).toEqual([])
+    expect(installCalls()).toBe(0)
+    expect(authStatusCalls()).toHaveLength(0)
+  })
+
+  it('does not promote an unused signed-out Claude Code slot to sign-in required on non-forced refreshLimits', async () => {
+    const { agents, installCalls, authStatusCalls } = await setupClaudeManager({
+      authStatusStdout: () =>
+        JSON.stringify({
+          loggedIn: false,
+          authMethod: 'none',
+          apiProvider: 'firstParty',
+          loginExpiresAt: null,
+        }),
+    })
+
+    await agents.list()
+    await agents.refreshLimits('claude-code')
+    expect(agents.status('claude-code').signIn).toBe('unknown')
+    expect(agents.status('claude-code').account).toBeNull()
+    expect(authStatusCalls()).toHaveLength(1)
+    expect(installCalls()).toBe(0)
+  })
+
+  it('self-recovers from sign-in required once external third-party API config is written to settings.json', async () => {
+    const { agents, settingsFile, installCalls } = await setupClaudeManager({
+      authStatusStdout: () =>
+        JSON.stringify({
+          loggedIn: false,
+          authMethod: 'none',
+          apiProvider: 'firstParty',
+          loginExpiresAt: null,
+        }),
+    })
+
+    await agents.list()
+    // 先通过设置页强制刷新进入 signIn = 'required'。
+    await agents.refreshAccount('claude-code', { force: true })
+    expect(agents.status('claude-code').signIn).toBe('required')
+    expect(agents.status('claude-code').account?.kind).toBe('none')
+
+    // 随后外部工具（如 Magpie）往 settings.json 写入第三方 API 配置。
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+        },
+      }),
+      'utf8',
+    )
+
+    // 普通非强制 refreshLimits 即可自动恢复，不再卡死在「需要登录」。
+    await agents.refreshLimits('claude-code')
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
+    expect(agents.status('claude-code').account).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(installCalls()).toBe(0)
+  })
+
+  it('clears stale none account when a session succeeds and calls signedIn', async () => {
+    const { agents, settingsFile } = await setupClaudeManager({
+      authStatusStdout: () =>
+        JSON.stringify({
+          loggedIn: false,
+          authMethod: 'none',
+          apiProvider: 'firstParty',
+          loginExpiresAt: null,
+        }),
+    })
+
+    await agents.list()
+    await agents.refreshAccount('claude-code', { force: true })
+    expect(agents.status('claude-code').signIn).toBe('required')
+    expect(agents.status('claude-code').account?.kind).toBe('none')
+
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'https://third-party.example.com',
+          ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer custom',
+        },
+      }),
+      'utf8',
+    )
+    agents.signedIn('claude-code')
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
+    expect(agents.status('claude-code').account).not.toMatchObject({ kind: 'none' })
   })
 })

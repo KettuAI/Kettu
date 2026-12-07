@@ -126,7 +126,7 @@ import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
-import { installMenu } from './menu'
+import { installMenu, syncAlwaysOnTopMenu } from './menu'
 import { isOpenedAtLogin, startMode, syncLoginItem } from './login-item'
 import {
   notifyAttention,
@@ -214,6 +214,7 @@ import { flushLogSync, redactLogText } from '@shared/log/process-log'
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
+  applyAlwaysOnTop,
   applyTheme,
   applyWindowTheme,
   applyZoom,
@@ -318,6 +319,7 @@ async function start(): Promise<void> {
   applyAppIcon(settings.get().appearance.appIcon)
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
+  applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
   let browserSessionForProxyAuth: Electron.Session | null = null
   const proxyAuth = new CustomProxyAuthHandler({
     getProxy: () => settings.get().proxy,
@@ -585,6 +587,7 @@ async function start(): Promise<void> {
     settings: () => settings.get(),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
+    gateControl: (sessionId) => browserTools?.gateControl(sessionId) ?? Promise.resolve(),
     checkOrigin: (sessionId, url) => browserViews.checkOrigin(sessionId, url),
     watchTarget: (tabId, target) => browserTools?.watch(tabId, target),
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
@@ -603,6 +606,7 @@ async function start(): Promise<void> {
       }
     },
     onSessionState: (state) => broadcast('browser:external-state', state),
+    onExternalNotice: (notice) => broadcast('browser:external-notice', notice),
     log: (level, message) => log[level](`external-browser: ${message}`),
   })
   void externalBrowser.startExtensionHost()
@@ -1913,6 +1917,10 @@ async function start(): Promise<void> {
     zoom: (step: ZoomStep) => {
       settings.update({ appearance: { zoom: stepZoom(settings.get().appearance.zoom, step) } })
     },
+    alwaysOnTop: () => settings.get().appearance.alwaysOnTop,
+    toggleAlwaysOnTop: () => {
+      settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
+    },
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
   }
   const applyDiagnostics = (until: number | null): void =>
@@ -1925,6 +1933,7 @@ async function start(): Promise<void> {
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
     if (changed.has('appearance') || changed.has('general')) browserViews.lookChanged()
+    if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
     const localeChanged = localeOf(next) !== currentLocale()
@@ -1995,6 +2004,8 @@ async function start(): Promise<void> {
       applyAppIcon(next.appearance.appIcon)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
+      applyAlwaysOnTop(next.appearance.alwaysOnTop)
+      syncAlwaysOnTopMenu(next.appearance.alwaysOnTop)
       themes.choose(next.appearance.colorTheme)
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)

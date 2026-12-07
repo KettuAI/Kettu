@@ -1,7 +1,7 @@
 // Skills Kettu keeps on the host and hands to the agents it is given to: their rows, the install
 // form and their listing.
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
   Delete02Icon,
@@ -16,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type {
+  BuiltinSkill,
   CatalogSkill,
   MarketSkill,
   SkillFilesResult,
@@ -48,8 +49,11 @@ import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks
 import { AgentPicker } from './install'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton, Missing } from './parts'
-import { PublishFolderDialog } from './publish-dialogs'
 import type { FolderChoice } from './published-hooks'
+
+const PublishFolderDialog = lazy(() =>
+  import('./publish-dialogs').then((module) => ({ default: module.PublishFolderDialog })),
+)
 import { AddControl, ItemRow, KindTag, OfficialBadge, Publisher } from './rows'
 import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -195,13 +199,7 @@ function stripFrontmatter(md: string): string {
 }
 
 /** 技能 SKILL.md 预览与文件树区（支持已安装、内置与本地缓存目录技能）。 */
-function SkillFilesPreview({
-  id,
-  kind,
-}: {
-  id: string
-  kind: 'installed' | 'builtin'
-}) {
+function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'builtin' }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const requestKey = `${scope.hostId ?? ''}|${kind}|${id}`
@@ -225,7 +223,7 @@ function SkillFilesPreview({
   const settled = state?.key === requestKey
   if (!settled) {
     return (
-      <section>
+      <section className="k-v2-skill-section">
         <h3>{t('skills.files.heading')}</h3>
         <p className="k-pub-checking" role="status">
           <TurnDots phase="working" />
@@ -237,39 +235,47 @@ function SkillFilesPreview({
   const data = state.data
   if (!data) return null
   const body = stripFrontmatter(data.skillMd).trim() || data.skillMd
+  const hasFiles = data.files.length > 0
   return (
-    <section>
+    <section className="k-v2-skill-section">
       <h3>{t('skills.files.heading')}</h3>
-      <div className="k-v2-skill-viewer">
+      <div className="k-v2-skill-viewer" data-single={!hasFiles ? '' : undefined}>
         <div className="k-v2-skill-md">
-          <Markdown markdown={body} />
+          <Markdown markdown={body} className="markdown-compact" hardBreaks={false} />
         </div>
-        <div className="k-v2-skill-tree">
-          <h4>{t('skills.files.treeTitle', { count: data.files.length })}</h4>
-          <ul>
-            {data.files.map((file) => (
-              <li key={file.path}>
-                <code className="k-mkt-mono" title={file.path}>
-                  <Icon icon={File01Icon} size={11} /> {file.path}
-                </code>
-                <span>{bytes(file.size)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+        {hasFiles && (
+          <aside className="k-v2-skill-tree">
+            <h4>{t('skills.files.treeTitle', { count: data.files.length })}</h4>
+            <ul>
+              {data.files.map((file) => (
+                <li key={file.path}>
+                  <span className="k-v2-skill-tree__file" title={file.path}>
+                    <Icon icon={File01Icon} size={13} />
+                    <code className="k-mkt-mono">{file.path}</code>
+                  </span>
+                  <span className="k-v2-skill-tree__size">{bytes(file.size)}</span>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
       </div>
     </section>
   )
 }
+
+// 避免缺省配置或技能列表尚未加载时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
+const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
+const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
 
 /** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）。 */
 function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabledList = scope.useSettingsStore(
-    (s) => s.settings.marketplace.disabledBuiltinSkills ?? [],
+    (s) => s.settings.marketplace.disabledBuiltinSkills ?? EMPTY_DISABLED_BUILTIN_SKILLS,
   )
-  const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? [])
+  const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? EMPTY_BUILTIN_SKILLS)
   const item = builtIns.find((s) => s.name === name) ?? null
   const enabled = !disabledList.includes(name)
   const allAgents = useChoosableAgents()
@@ -320,12 +326,13 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
         </span>
       </div>
 
-      <div className="k-mkt-body">
+      <div className="k-mkt-body" data-single="">
         <div className="k-mkt-body__main">
           <p className="k-mkt-section-note">{t('skills.builtinNote')}</p>
-          <SkillFilesPreview id={name} kind="builtin" />
         </div>
       </div>
+
+      <SkillFilesPreview id={name} kind="builtin" />
     </ListingFrame>
   )
 }
@@ -419,11 +426,7 @@ function ManagedSkillListing({
         </span>
         <span className="k-mkt-head__act">
           {kept && updateInfo?.hasUpdate && (
-            <Button
-              size="md"
-              loading={busy}
-              onClick={() => void updateManagedSkill(scope, kept)}
-            >
+            <Button size="md" loading={busy} onClick={() => void updateManagedSkill(scope, kept)}>
               {t('skills.updateNow')}
             </Button>
           )}
@@ -488,7 +491,6 @@ function ManagedSkillListing({
               </div>
             </section>
           )}
-          <SkillFilesPreview id={id} kind="installed" />
         </div>
         <aside className="k-mkt-side">
           <dl>
@@ -539,6 +541,8 @@ function ManagedSkillListing({
           </dl>
         </aside>
       </div>
+
+      <SkillFilesPreview id={id} kind="installed" />
 
       {related.length > 0 && (
         <section className="ui-as-int-section">
@@ -657,7 +661,11 @@ export function KeptSkillControls({
         open={dialog === 'agents'}
         onOpenChange={(open) => !open && setDialog(null)}
       />
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+      {publishChoice !== null && (
+        <Suspense fallback={null}>
+          <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+        </Suspense>
+      )}
       <ConfirmDialog
         open={dialog === 'remove'}
         onOpenChange={(open) => !open && setDialog(null)}

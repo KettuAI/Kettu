@@ -399,8 +399,12 @@ export function BrowserExternalConnectionRow() {
                   <p>{t('browser.engine.step1Body')}</p>
                   <div className="k-ext-url-box">
                     <code>{REMOTE_DEBUGGING_URL}</code>
-                    <SetButton size="sm" variant="secondary" onClick={copyUrl}>
-                      <Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+                    <SetButton
+                      size="sm"
+                      variant="secondary"
+                      icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
+                      onClick={copyUrl}
+                    >
                       {copied ? t('browser.engine.copied') : t('browser.engine.copyUrl')}
                     </SetButton>
                   </div>
@@ -518,21 +522,6 @@ export function BrowserIsolateTabs({ label }: { label: string }) {
         label={label}
         checked={checked}
         onChange={(next) => apply({ browser: { isolateTabs: next } })}
-      />
-    </>
-  )
-}
-
-export function BrowserAutoTakeOver({ label }: { label: string }) {
-  const checked = useBrowserSettings().autoTakeOverOnInteract
-  const [apply, error] = useApply()
-  return (
-    <>
-      <ControlError error={error} />
-      <SettingSwitch
-        label={label}
-        checked={checked}
-        onChange={(next) => apply({ browser: { autoTakeOverOnInteract: next } })}
       />
     </>
   )

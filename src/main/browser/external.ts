@@ -7,6 +7,9 @@ import {
   idleDetachMs,
   MAX_SESSION_TABS,
   type BrowserCallResult,
+  type ExternalActionFeedback,
+  type ExternalActiveSession,
+  type ExternalBrowserNotice,
   type ExternalBrowserSessionState,
   type ExternalBrowserStatus,
   type ExternalBrowserTabInfo,
@@ -33,9 +36,11 @@ import {
   type ExtensionTabRecord,
   type ExtensionUserAction,
 } from './extension-server'
-import { ExternalCdpClient, type ExternalCdpTarget, type RemoteTargetInfo } from './external-cdp'
+import { ExternalCdpClient, ExternalCdpTarget, type RemoteTargetInfo } from './external-cdp'
 import {
+  buildExternalHeartbeatScript,
   buildExternalOverlayScript,
+  buildExternalSetInjectingScript,
   EXTERNAL_CONTROL_BINDING,
   EXTERNAL_ISOLATED_WORLD,
 } from './external-overlay'
@@ -45,6 +50,8 @@ import { listTabs, tabsText, type ListedTab } from './tabs'
 import type { CdpTarget } from './transport'
 
 const NAV_WAIT_MS = 25_000
+/** Chrome 直连覆盖层心跳续约周期（毫秒），略小于隔离世界看门狗超时。 */
+const DIRECT_OVERLAY_HEARTBEAT_MS = 2_000
 const MOBILE_PHONE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36'
 const MOBILE_TABLET_UA =
@@ -80,6 +87,8 @@ export interface ExternalBrowserDeps {
   settings(): SettingsFile
   control(sessionId: string): SurfaceControl
   isInjecting(tabId: string): boolean
+  /** 在异步导航/标签操作的关键步骤前二次核验控制权，用户接管后立即挂起等待。 */
+  gateControl?(sessionId: string): Promise<void>
   checkOrigin(sessionId: string, url: string): Promise<'allow' | 'deny' | 'timeout'>
   watchTarget(tabId: string, target: CdpTarget): void
   reattachedTarget(tabId: string, target: CdpTarget): void
@@ -90,6 +99,8 @@ export interface ExternalBrowserDeps {
   userAnswerAsk(sessionId: string, outcome: ControlOutcome): void
   agentTabClosed(sessionId: string): void
   onSessionState(state: ExternalBrowserSessionState): void
+  /** 扩展端触发共享、暂存、收回或被拒绝时回调，供桌面端展示轻提示。 */
+  onExternalNotice?(notice: ExternalBrowserNotice): void
   agentLabel?(sessionId: string): string
   sessionLabel?(sessionId: string): string
   focusKettu?(): void
@@ -132,11 +143,25 @@ export class ExternalBrowserManager {
   private nativeHostBrowsers: string[] = []
   private nativeHostPath: string | null = null
   private activeExtensionSessionId: string | null = null
+  /** 渲染进程同步的当前聚焦会话摘要；用于让扩展一键共享精准绑定当前对话。 */
+  private focusedSession: ExternalActiveSession | null = null
+  /** 标记是否已收到过渲染进程的聚焦会话同步（区分真机无会话页与无头单测）。 */
+  private hasFocusedSessionSync = false
+  /** 无聚焦普通会话时暂存的待绑定共享标签（格式 ext:<instanceId>:<tabId>），打开/新建普通会话后自动认领。 */
+  private pendingSharedTabs: string[] = []
+  /** 进行中的待绑定标签认领 Promise，避免 setActiveSession 与 BrowserTools.call 并发重复认领。 */
+  private pendingClaimPromise: Promise<void> | null = null
+  /** 递增操作反馈序号与最近一次反馈，用于向扩展弹窗实时回传成功或拒绝原因。 */
+  private actionFeedbackSeq = 0
+  private actionFeedback: ExternalActionFeedback | null = null
 
   // Shared per-session state.
   private readonly sessions = new Map<string, ExternalSession>()
   private readonly sessionModes = new Map<string, SessionBrowserEngine>()
   private readonly targetCleanups = new Map<string, () => void>()
+  /** Chrome 144+ 直连模式每个目标当前隔离世界 ID，供输入通行门与心跳续约复用。 */
+  private readonly directOverlayWorlds = new Map<string, number>()
+  private directHeartbeatTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(private readonly deps: ExternalBrowserDeps) {
     this.extensionServer = new ExtensionServer({
@@ -151,7 +176,7 @@ export class ExternalBrowserManager {
           this.handleExtensionDebuggerDetached(conn, tabId, reason),
         onTabUpdated: (conn, tab) => this.handleExtensionTabUpdated(conn, tab),
         onTabRemoved: (conn, tabId) => this.handleExtensionTabRemoved(conn, tabId),
-        onUserInteract: (conn, tabId) => this.handleExtensionUserInteract(conn, tabId),
+        onUserInteract: () => this.handleExtensionUserInteract(),
         onUserAction: (conn, action, data) => this.handleExtensionUserAction(conn, action, data),
         initialState: (conn) => this.buildExtensionDesktopState(conn),
         log: (level, message, data) =>
@@ -208,6 +233,83 @@ export class ExternalBrowserManager {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
+  }
+
+  /** 同步渲染进程当前聚焦的会话摘要；若存在暂存共享标签且新焦点为普通会话，立即自动认领。 */
+  setActiveSession(active: ExternalActiveSession | null): void {
+    this.hasFocusedSessionSync = true
+    const prev = this.focusedSession
+    const unchanged =
+      prev?.sessionId === active?.sessionId &&
+      prev?.title === active?.title &&
+      prev?.agentName === active?.agentName &&
+      prev?.readOnly === active?.readOnly
+    this.focusedSession = active
+    if (active && !active.readOnly && this.pendingSharedTabs.length > 0) {
+      void this.claimPendingSharedTabs(active.sessionId)
+      return
+    }
+    if (!unchanged) {
+      this.syncExtensionStates()
+    }
+  }
+
+  /** 判断当前是否存在等待绑定到下一个普通会话的暂存共享标签。 */
+  hasPendingSharedTabs(): boolean {
+    return this.pendingSharedTabs.length > 0 || this.pendingClaimPromise !== null
+  }
+
+  /** 将暂存的扩展共享标签认领并绑定到指定普通会话，同时切换该会话至桌面扩展引擎。 */
+  async claimPendingSharedTabs(sessionId: string): Promise<void> {
+    if (this.pendingClaimPromise) {
+      await this.pendingClaimPromise
+      if (this.pendingSharedTabs.length === 0) return
+    }
+    if (this.pendingSharedTabs.length === 0) return
+    const toClaim = this.pendingSharedTabs.splice(0, this.pendingSharedTabs.length)
+    const run = (async () => {
+      let claimedCount = 0
+      let lastTitle = ''
+      for (const extId of toClaim) {
+        try {
+          if (this.engineOf(sessionId) !== 'extension') {
+            this.setSessionEngine(sessionId, 'extension')
+          }
+          await this.shareTab(sessionId, extId, { makeActive: true })
+          const info = this.extKnownTabs.get(extId)
+          lastTitle = info?.title || info?.url || lastTitle
+          claimedCount += 1
+        } catch (err) {
+          this.deps.log(
+            'warn',
+            `Claim pending shared tab failed: ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+      }
+      if (claimedCount > 0) {
+        this.setActionFeedback('ok', 'shared', '')
+        this.deps.onExternalNotice?.({
+          kind: 'shared',
+          sessionId,
+          tabTitle: lastTitle,
+        })
+      }
+      this.syncExtensionStates()
+    })()
+    this.pendingClaimPromise = run
+    try {
+      await run
+    } finally {
+      if (this.pendingClaimPromise === run) {
+        this.pendingClaimPromise = null
+      }
+    }
+  }
+
+  /** 当浏览器相关设置项变更时，同步刷新所有会话视图与已连接扩展状态。 */
+  settingsChanged(): void {
+    this.emitAllSessions()
+    this.syncExtensionStates()
   }
 
   /** Resolves the active browser engine for `sessionId` (session override or global default). */
@@ -317,11 +419,13 @@ export class ExternalBrowserManager {
 
   /** Cleanly disconnects external CDP connections and stops the extension server on shutdown. */
   disconnect(): void {
+    this.stopDirectHeartbeatTimer()
     for (const session of this.sessions.values()) {
       this.clearIdleTimer(session.sessionId)
     }
     for (const cleanup of this.targetCleanups.values()) cleanup()
     this.targetCleanups.clear()
+    this.directOverlayWorlds.clear()
     for (const target of this.extTargets.values()) {
       void target.detach()
       target.markDestroyed()
@@ -332,6 +436,7 @@ export class ExternalBrowserManager {
     this.activePort = null
     this.browserVersion = null
     this.lastError = null
+    this.pendingSharedTabs = []
     this.emitAllSessions()
   }
 
@@ -365,6 +470,33 @@ export class ExternalBrowserManager {
     const tabId = this.agentTab(sessionId)
     if (!tabId) return
     await this.ensureAttached(sessionId, tabId)
+  }
+
+  /**
+   * 开关外部标签页全屏锁屏护盾的瞬时通行门：仅在智能体派发 CDP `Input.*` 的瞬间放行，
+   * 既避免护盾拦截智能体自身点击/输入，又保持其余时间对用户输入 100% 锁定。
+   */
+  async setInputInjecting(tabId: string, active: boolean): Promise<void> {
+    const ext = this.extTargets.get(tabId)
+    if (ext && !ext.isDestroyed() && ext.isAttached()) {
+      const conn = this.extensionServer.getConnection(ext.instanceId)
+      if (!conn?.alive) return
+      await conn.request('overlay.setInjecting', { tabId: ext.tabId, active }).catch(() => {})
+      return
+    }
+    const target = this.client?.attachedTarget(tabId)
+    if (!target || target.isDestroyed()) return
+    const contextId = this.directOverlayWorlds.get(tabId)
+    if (contextId === undefined) return
+    await target
+      .sendCommand('Runtime.evaluate', {
+        contextId,
+        expression: buildExternalSetInjectingScript(active),
+        silent: true,
+      })
+      .catch(() => {
+        this.directOverlayWorlds.delete(tabId)
+      })
   }
 
   /**
@@ -408,7 +540,11 @@ export class ExternalBrowserManager {
   }
 
   /** Explicitly shares a user-opened desktop browser tab into `sessionId`. */
-  async shareTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState> {
+  async shareTab(
+    sessionId: string,
+    targetId: string,
+    options?: { makeActive?: boolean },
+  ): Promise<ExternalBrowserSessionState> {
     const extRef = parseExtensionTabId(targetId)
     if (extRef || this.engineOf(sessionId) === 'extension') {
       const conn = extRef
@@ -424,6 +560,9 @@ export class ExternalBrowserManager {
       if (!isControllablePageUrl(info.url)) {
         throw new ToolFailure('not_allowed', 'Internal browser pages cannot be shared with agents.')
       }
+      if (this.engineOf(sessionId) !== 'extension') {
+        this.sessionModes.set(sessionId, 'extension')
+      }
       const extId = formatExtensionTabId(conn.instanceId, info.tabId)
       const session = this.ensureSession(sessionId)
       session.extensionInstanceId = conn.instanceId
@@ -432,7 +571,8 @@ export class ExternalBrowserManager {
         session.sharedTabs.push(extId)
       }
       session.allowedTabs.add(extId)
-      if (!session.agentTab) session.agentTab = extId
+      // 显式共享新标签时，默认将其置为当前操作标签，确保紧接着的对话直接读取该页面登录态。
+      if (options?.makeActive || !session.agentTab) this.setAgentTab(session, extId)
       await this.ensureAttached(sessionId, extId)
       const state = this.sessionState(sessionId)
       this.deps.onSessionState(state)
@@ -454,7 +594,7 @@ export class ExternalBrowserManager {
       session.sharedTabs.push(targetId)
     }
     session.allowedTabs.add(targetId)
-    if (!session.agentTab) session.agentTab = targetId
+    if (options?.makeActive || !session.agentTab) this.setAgentTab(session, targetId)
     await this.ensureAttached(sessionId, targetId)
     const state = this.sessionState(sessionId)
     this.deps.onSessionState(state)
@@ -468,7 +608,7 @@ export class ExternalBrowserManager {
       session.sharedTabs = session.sharedTabs.filter((id) => id !== targetId)
       session.allowedTabs.delete(targetId)
       if (session.agentTab === targetId) {
-        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        this.setAgentTab(session, session.ownedTabs[0] ?? session.sharedTabs[0] ?? null)
       }
       if (!this.isTabReferencedAnywhere(targetId)) {
         await this.detachTargetClean(targetId)
@@ -591,6 +731,8 @@ export class ExternalBrowserManager {
           : `The user did not allow opening ${parsed.origin}.`,
       )
     }
+    // 站点审批可能耗时较长，审批通过后再次校验控制权：若期间用户已接管，立即暂停等待交还。
+    await this.deps.gateControl?.(sessionId)
 
     const session = this.ensureSession(sessionId)
     if (this.engineOf(sessionId) === 'extension') {
@@ -607,9 +749,10 @@ export class ExternalBrowserManager {
         }
         tabId = await this.createExtensionTab(conn, 'about:blank')
         session.ownedTabs.push(tabId)
-        session.agentTab = tabId
+        this.setAgentTab(session, tabId)
       }
       const target = await this.ensureAttached(sessionId, tabId)
+      await this.deps.gateControl?.(sessionId)
       await this.navigateAndWait(target, url)
       if (target instanceof ExtensionCdpTarget) {
         target.updateMeta({ url })
@@ -636,9 +779,10 @@ export class ExternalBrowserManager {
       }
       tabId = await client.createTarget('about:blank')
       session.ownedTabs.push(tabId)
-      session.agentTab = tabId
+      this.setAgentTab(session, tabId)
     }
     const target = await this.ensureAttached(sessionId, tabId)
+    await this.deps.gateControl?.(sessionId)
     await this.navigateAndWait(target, url)
     await this.syncOverlayForTab(sessionId, target)
     this.emitSession(sessionId)
@@ -649,6 +793,7 @@ export class ExternalBrowserManager {
   }
 
   async back(sessionId: string): Promise<LoadOutcome> {
+    await this.deps.gateControl?.(sessionId)
     const target = await this.requireAttachedAgentTab(sessionId)
     const history = await target.sendCommand<{
       currentIndex?: number
@@ -665,6 +810,7 @@ export class ExternalBrowserManager {
         throw new ToolFailure('not_allowed', `The user did not allow going back to ${prev.url}.`)
       }
     }
+    await this.deps.gateControl?.(sessionId)
     await target.sendCommand('Page.navigateToHistoryEntry', { entryId: prev.id })
     await this.waitForLoadEvent(target)
     await this.syncOverlayForTab(sessionId, target)
@@ -673,6 +819,7 @@ export class ExternalBrowserManager {
   }
 
   async reload(sessionId: string): Promise<LoadOutcome> {
+    await this.deps.gateControl?.(sessionId)
     const target = await this.requireAttachedAgentTab(sessionId)
     await target.sendCommand('Page.reload', {})
     await this.waitForLoadEvent(target)
@@ -756,6 +903,7 @@ export class ExternalBrowserManager {
         done = 'The browser’s tabs:'
         break
       case 'new': {
+        await this.deps.gateControl?.(sessionId)
         if (session.ownedTabs.length + session.sharedTabs.length >= MAX_SESSION_TABS) {
           throw new ToolFailure(
             'invalid',
@@ -766,20 +914,24 @@ export class ExternalBrowserManager {
           ? await this.createExtensionTab(extConn!, 'about:blank')
           : await cdpClient!.createTarget('about:blank')
         session.ownedTabs.push(targetId)
-        session.agentTab = targetId
-        await this.ensureAttached(sessionId, targetId)
+        this.setAgentTab(session, targetId)
+        const createdTarget = await this.ensureAttached(sessionId, targetId)
+        await this.syncOverlayForTab(sessionId, createdTarget)
         done = 'Opened a blank tab, now your current tab. Open a page in it with browser_navigate.'
         break
       }
       case 'select': {
+        await this.deps.gateControl?.(sessionId)
         const id = at(args.index)
-        session.agentTab = id
-        await this.ensureAttached(sessionId, id)
+        this.setAgentTab(session, id)
+        const selectedTarget = await this.ensureAttached(sessionId, id)
+        await this.syncOverlayForTab(sessionId, selectedTarget)
         await this.focusTab(id).catch(() => {})
         done = `Switched to tab ${String(args.index)}, now your current tab.`
         break
       }
       case 'close': {
+        await this.deps.gateControl?.(sessionId)
         const id = args.index === undefined ? session.agentTab : at(args.index)
         if (!id) throw new ToolFailure('no_page', 'The browser has no tab to close.')
         if (session.sharedTabs.includes(id) && !session.ownedTabs.includes(id)) {
@@ -819,6 +971,7 @@ export class ExternalBrowserManager {
     } else {
       this.clearIdleTimer(sessionId)
     }
+    this.syncDirectHeartbeatTimer()
     this.emitSession(sessionId)
     this.syncExtensionStates()
   }
@@ -831,6 +984,9 @@ export class ExternalBrowserManager {
     this.sessionModes.delete(sessionId)
     if (this.activeExtensionSessionId === sessionId) {
       this.activeExtensionSessionId = null
+    }
+    if (this.focusedSession?.sessionId === sessionId) {
+      this.focusedSession = null
     }
     if (!session) return
     for (const tabId of [...session.ownedTabs, ...session.sharedTabs]) {
@@ -1077,6 +1233,9 @@ export class ExternalBrowserManager {
         this.deps.agentTabClosed(session.sessionId)
       }
     }
+    this.pendingSharedTabs = this.pendingSharedTabs.filter(
+      (id) => parseExtensionTabId(id)?.instanceId !== conn.instanceId,
+    )
     this.emitAllSessions()
   }
 
@@ -1124,6 +1283,7 @@ export class ExternalBrowserManager {
 
   private handleExtensionTabRemoved(conn: ExtensionConnection, tabId: number): void {
     const extId = formatExtensionTabId(conn.instanceId, tabId)
+    this.pendingSharedTabs = this.pendingSharedTabs.filter((id) => id !== extId)
     this.extKnownTabs.delete(extId)
     const target = this.extTargets.get(extId)
     target?.markDestroyed()
@@ -1148,15 +1308,12 @@ export class ExternalBrowserManager {
     this.syncExtensionStates()
   }
 
-  private handleExtensionUserInteract(conn: ExtensionConnection, tabId: number): void {
-    const extId = formatExtensionTabId(conn.instanceId, tabId)
-    if (this.deps.isInjecting(extId)) return
-    if (!this.deps.settings().browser.autoTakeOverOnInteract) return
-    const session = this.findSessionByTabId(extId)
-    if (!session) return
-    if (this.deps.control(session.sessionId).kind === 'agent') {
-      this.deps.userTakeOver(session.sessionId)
-    }
+  /**
+   * 外部浏览器已统一采用严格锁屏互斥：智能体控制期间由护盾拦截网页输入，不再因旧版扩展
+   * 上报的页面交互或异步 CDP 注入竞态自动抢权；必须由用户显式点击「接管」才切换控制权。
+   */
+  private handleExtensionUserInteract(): void {
+    return
   }
 
   private handleExtensionUserAction(
@@ -1176,22 +1333,11 @@ export class ExternalBrowserManager {
       typeof data.tabId === 'number' ? formatExtensionTabId(conn.instanceId, data.tabId) : null
 
     if (action === 'shareTab' && extId) {
-      const sessionId = this.resolveTargetExtensionSessionId()
-      if (!sessionId) return
-      void this.shareTab(sessionId, extId).catch((err) => {
-        this.deps.log(
-          'warn',
-          `Popup shareTab failed: ${err instanceof Error ? err.message : String(err)}`,
-        )
-      })
+      void this.handlePopupShareTab(conn, extId)
       return
     }
     if (action === 'revokeTab' && extId) {
-      for (const session of this.sessions.values()) {
-        if (session.sharedTabs.includes(extId)) {
-          void this.revokeTab(session.sessionId, extId)
-        }
-      }
+      void this.handlePopupRevokeTab(extId)
       return
     }
     const targetSession = extId
@@ -1217,7 +1363,142 @@ export class ExternalBrowserManager {
     }
   }
 
+  /** 处理扩展弹窗点击「共享此标签给 Kettu」：绑定当前聚焦会话，无会话时暂存，隔离 Bot 明确拒绝。 */
+  private async handlePopupShareTab(conn: ExtensionConnection, extId: string): Promise<void> {
+    if (this.focusedSession?.readOnly) {
+      const known = this.extKnownTabs.get(extId)
+      this.setActionFeedback(
+        'error',
+        'bot_isolated',
+        'Isolated Bot sessions cannot use desktop browser tabs. Switch to a regular chat first.',
+      )
+      this.deps.onExternalNotice?.({
+        kind: 'rejected',
+        sessionId: this.focusedSession.sessionId,
+        tabTitle: known?.title || known?.url || '',
+        reason: 'bot-isolated',
+      })
+      this.syncExtensionStates()
+      return
+    }
+
+    const sessionId = this.resolveTargetExtensionSessionId()
+    if (!sessionId) {
+      await this.stagePendingSharedTab(conn, extId)
+      return
+    }
+
+    try {
+      if (this.engineOf(sessionId) !== 'extension') {
+        this.setSessionEngine(sessionId, 'extension')
+      }
+      await this.shareTab(sessionId, extId, { makeActive: true })
+      const info = this.extKnownTabs.get(extId)
+      this.setActionFeedback('ok', 'shared', '')
+      this.deps.onExternalNotice?.({
+        kind: 'shared',
+        sessionId,
+        tabTitle: info?.title || info?.url || '',
+      })
+      this.syncExtensionStates()
+    } catch (err) {
+      const code =
+        err instanceof ToolFailure
+          ? err.code === 'not_allowed'
+            ? 'protected_page'
+            : err.code === 'no_page'
+              ? 'tab_gone'
+              : 'share_failed'
+          : 'share_failed'
+      const message = err instanceof Error ? err.message : String(err)
+      this.deps.log('warn', `Popup shareTab failed: ${message}`)
+      this.setActionFeedback('error', code, message)
+      this.syncExtensionStates()
+    }
+  }
+
+  /** 无聚焦普通会话时暂存共享标签，待用户打开或新建普通会话后自动认领绑定。 */
+  private async stagePendingSharedTab(conn: ExtensionConnection, extId: string): Promise<void> {
+    try {
+      const ref = parseExtensionTabId(extId)
+      if (!ref) return
+      const tabs = await this.refreshExtensionTabs(conn)
+      const info = tabs.find((tab) => tab.tabId === ref.tabId)
+      if (!info) {
+        this.setActionFeedback('error', 'tab_gone', 'That browser tab is no longer open.')
+        this.syncExtensionStates()
+        return
+      }
+      if (!isControllablePageUrl(info.url)) {
+        this.setActionFeedback(
+          'error',
+          'protected_page',
+          'Internal browser pages cannot be shared with agents.',
+        )
+        this.syncExtensionStates()
+        return
+      }
+      if (!this.pendingSharedTabs.includes(extId)) {
+        this.pendingSharedTabs.push(extId)
+      }
+      this.setActionFeedback('ok', 'pending_shared', '')
+      this.deps.onExternalNotice?.({
+        kind: 'pending-shared',
+        sessionId: null,
+        tabTitle: info.title || info.url || '',
+      })
+      this.syncExtensionStates()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      this.deps.log('warn', `Stage pending shareTab failed: ${message}`)
+      this.setActionFeedback('error', 'share_failed', message)
+      this.syncExtensionStates()
+    }
+  }
+
+  /** 处理扩展弹窗收回共享标签：同时清理已绑定会话和待绑定暂存队列。 */
+  private async handlePopupRevokeTab(extId: string): Promise<void> {
+    const info = this.extKnownTabs.get(extId)
+    let removed = false
+    if (this.pendingSharedTabs.includes(extId)) {
+      this.pendingSharedTabs = this.pendingSharedTabs.filter((id) => id !== extId)
+      removed = true
+    }
+    for (const session of this.sessions.values()) {
+      if (session.sharedTabs.includes(extId)) {
+        await this.revokeTab(session.sessionId, extId)
+        removed = true
+      }
+    }
+    if (removed) {
+      this.setActionFeedback('ok', 'revoked', '')
+      this.deps.onExternalNotice?.({
+        kind: 'revoked',
+        sessionId: this.resolveTargetExtensionSessionId(),
+        tabTitle: info?.title || info?.url || '',
+      })
+    }
+    this.syncExtensionStates()
+  }
+
+  private setActionFeedback(kind: 'ok' | 'error', code: string, message: string): void {
+    this.actionFeedbackSeq += 1
+    this.actionFeedback = {
+      seq: this.actionFeedbackSeq,
+      kind,
+      code,
+      message,
+    }
+  }
+
   private resolveTargetExtensionSessionId(): string | null {
+    // 优先绑定桌面端当前聚焦的非只读普通会话；若渲染进程已同步且当前不在普通会话（如新建会话页），返回 null 以暂存待绑定。
+    if (this.hasFocusedSessionSync) {
+      if (this.focusedSession && !this.focusedSession.readOnly) {
+        return this.focusedSession.sessionId
+      }
+      return null
+    }
     if (
       this.activeExtensionSessionId &&
       this.engineOf(this.activeExtensionSessionId) === 'extension'
@@ -1261,27 +1542,46 @@ export class ExternalBrowserManager {
       const out: number[] = []
       for (const id of ids) {
         const parsed = parseExtensionTabId(id)
-        if (parsed && parsed.instanceId === conn.instanceId) out.push(parsed.tabId)
+        if (parsed && parsed.instanceId === conn.instanceId && !out.includes(parsed.tabId)) {
+          out.push(parsed.tabId)
+        }
       }
       return out
     }
     const activeParsed = session?.agentTab ? parseExtensionTabId(session.agentTab) : null
+    const pendingForConn = toNumeric(this.pendingSharedTabs)
+    const sessionSharedForConn = session ? toNumeric(session.sharedTabs) : []
+    const sharedTabIds = [...new Set([...sessionSharedForConn, ...pendingForConn])]
+    const sessionTitle =
+      sid && this.focusedSession?.sessionId === sid
+        ? (this.focusedSession.title ?? this.deps.sessionLabel?.(sid) ?? null)
+        : sid
+          ? (this.deps.sessionLabel?.(sid) ?? null)
+          : null
+    const agentName =
+      sid && this.focusedSession?.sessionId === sid
+        ? (this.focusedSession.agentName ?? this.deps.agentLabel?.(sid) ?? 'Kettu Agent')
+        : sid
+          ? (this.deps.agentLabel?.(sid) ?? 'Kettu Agent')
+          : null
 
     return {
       connected: true,
       appVersion: this.deps.appVersion ?? null,
       sessionId: sid,
-      sessionTitle: sid ? (this.deps.sessionLabel?.(sid) ?? null) : null,
-      agentName: sid ? (this.deps.agentLabel?.(sid) ?? 'Kettu Agent') : null,
+      sessionTitle,
+      agentName,
       controlKind: control.kind,
       controlReason: control.kind === 'asks' ? control.ask.reason : null,
       activeTabId:
         activeParsed && activeParsed.instanceId === conn.instanceId ? activeParsed.tabId : null,
       ownedTabIds: session ? toNumeric(session.ownedTabs) : [],
-      sharedTabIds: session ? toNumeric(session.sharedTabs) : [],
+      sharedTabIds,
       isolateTabs: browserSettings.isolateTabs,
-      autoTakeOverOnInteract: browserSettings.autoTakeOverOnInteract,
+      autoTakeOverOnInteract: false,
       idleDetachMs: idleDetachMs(browserSettings.idleDetach),
+      pendingShare: !sid && pendingForConn.length > 0,
+      actionFeedback: this.actionFeedback,
     }
   }
 
@@ -1558,6 +1858,7 @@ export class ExternalBrowserManager {
       if (method === 'Page.frameNavigated') {
         const frame = params.frame as { parentId?: string } | undefined
         if (frame && !frame.parentId) {
+          this.directOverlayWorlds.delete(targetId)
           void this.syncOverlayForTab(sessionId, target)
           this.emitSession(sessionId)
         }
@@ -1571,21 +1872,14 @@ export class ExternalBrowserManager {
     return target
   }
 
-  private handleOverlayMessage(sessionId: string, targetId: string, raw: string): void {
+  private handleOverlayMessage(sessionId: string, _targetId: string, raw: string): void {
     let parsed: { type?: string }
     try {
       parsed = JSON.parse(raw) as { type?: string }
     } catch {
       return
     }
-    if (parsed.type === 'user-input') {
-      if (this.deps.isInjecting(targetId)) return
-      if (!this.deps.settings().browser.autoTakeOverOnInteract) return
-      if (this.deps.control(sessionId).kind === 'agent') {
-        this.deps.userTakeOver(sessionId)
-      }
-      return
-    }
+    // 严格锁屏互斥：仅接受用户显式点击「接管 / 交还 / 完成」触发的状态变更，忽略历史自动交互消息。
     if (parsed.type === 'take-over') {
       this.deps.userTakeOver(sessionId)
     } else if (parsed.type === 'hand-back') {
@@ -1595,6 +1889,11 @@ export class ExternalBrowserManager {
     }
   }
 
+  private overlayLocale(): string | null {
+    const lang = this.deps.settings().general.language
+    return lang && lang !== 'system' ? lang : null
+  }
+
   private async syncOverlayForTab(
     sessionId: string,
     target: CdpTarget,
@@ -1602,6 +1901,7 @@ export class ExternalBrowserManager {
   ): Promise<void> {
     if (target.isDestroyed()) return
     const control = override ?? this.deps.control(sessionId)
+    const locale = this.overlayLocale()
 
     if (target instanceof ExtensionCdpTarget) {
       const conn = this.extensionServer.getConnection(target.instanceId)
@@ -1612,35 +1912,128 @@ export class ExternalBrowserManager {
           kind: control.kind,
           agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
           reason: control.kind === 'asks' ? control.ask.reason : null,
-          autoTakeOver: this.deps.settings().browser.autoTakeOverOnInteract,
+          locale,
         })
         .catch(() => {})
       return
     }
 
+    const directId = target instanceof ExternalCdpTarget ? target.targetId : null
     const script = buildExternalOverlayScript({
       kind: control.kind,
       agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
-      autoTakeOver: this.deps.settings().browser.autoTakeOverOnInteract,
+      reason: control.kind === 'asks' ? control.ask.reason : null,
+      locale,
     })
     try {
-      const tree = await target.sendCommand<{ frameTree?: { frame?: { id?: string } } }>(
-        'Page.getFrameTree',
-      )
-      const frameId = tree.frameTree?.frame?.id
-      if (!frameId) return
-      const world = await target.sendCommand<{ executionContextId?: number }>(
-        'Page.createIsolatedWorld',
-        { frameId, worldName: EXTERNAL_ISOLATED_WORLD, grantUniveralAccess: false },
-      )
-      if (typeof world.executionContextId !== 'number') return
-      await target.sendCommand('Runtime.evaluate', {
-        contextId: world.executionContextId,
-        expression: script,
-        silent: true,
-      })
+      let contextId = directId ? this.directOverlayWorlds.get(directId) : undefined
+      if (contextId === undefined) {
+        const tree = await target.sendCommand<{ frameTree?: { frame?: { id?: string } } }>(
+          'Page.getFrameTree',
+        )
+        const frameId = tree.frameTree?.frame?.id
+        if (!frameId) return
+        const world = await target.sendCommand<{ executionContextId?: number }>(
+          'Page.createIsolatedWorld',
+          { frameId, worldName: EXTERNAL_ISOLATED_WORLD, grantUniveralAccess: false },
+        )
+        if (typeof world.executionContextId !== 'number') return
+        contextId = world.executionContextId
+        if (directId) this.directOverlayWorlds.set(directId, contextId)
+      }
+      try {
+        await target.sendCommand('Runtime.evaluate', {
+          contextId,
+          expression: script,
+          silent: true,
+        })
+      } catch {
+        // 旧隔离世界失效（如页面刚刷新）时重建隔离世界再补发一次状态。
+        if (directId) this.directOverlayWorlds.delete(directId)
+        const tree = await target.sendCommand<{ frameTree?: { frame?: { id?: string } } }>(
+          'Page.getFrameTree',
+        )
+        const frameId = tree.frameTree?.frame?.id
+        if (!frameId) return
+        const world = await target.sendCommand<{ executionContextId?: number }>(
+          'Page.createIsolatedWorld',
+          { frameId, worldName: EXTERNAL_ISOLATED_WORLD, grantUniveralAccess: false },
+        )
+        if (typeof world.executionContextId !== 'number') return
+        if (directId) this.directOverlayWorlds.set(directId, world.executionContextId)
+        await target.sendCommand('Runtime.evaluate', {
+          contextId: world.executionContextId,
+          expression: script,
+          silent: true,
+        })
+      }
+      this.syncDirectHeartbeatTimer()
     } catch {
-      // Page may be mid-navigation or on about:blank; overlay sync is best-effort.
+      // 页面处于跳转过渡或 about:blank 时允许静默跳过，待导航完成后再同步。
+    }
+  }
+
+  /** 切换会话当前操作标签时，撤销旧标签的锁屏护盾并同步新标签的覆盖层状态，确保同一时刻仅锁定当前操作标签。 */
+  private setAgentTab(session: ExternalSession, nextTabId: string | null): void {
+    const prevTabId = session.agentTab
+    session.agentTab = nextTabId
+    if (prevTabId && prevTabId !== nextTabId) {
+      const prevTarget = this.tabTarget(prevTabId)
+      if (prevTarget && !prevTarget.isDestroyed()) {
+        void this.syncOverlayForTab(session.sessionId, prevTarget, { kind: 'idle' })
+      }
+    }
+    if (nextTabId && nextTabId !== prevTabId) {
+      const nextTarget = this.tabTarget(nextTabId)
+      if (nextTarget && !nextTarget.isDestroyed()) {
+        void this.syncOverlayForTab(session.sessionId, nextTarget)
+      }
+    }
+    this.syncDirectHeartbeatTimer()
+  }
+
+  /** 为 Chrome 直连模式下处于智能体锁定态的标签定时续约心跳，避免护盾看门狗误触发自毁。 */
+  private syncDirectHeartbeatTimer(): void {
+    let hasLockedDirectTab = false
+    for (const session of this.sessions.values()) {
+      if (!session.agentTab || parseExtensionTabId(session.agentTab)) continue
+      if (this.deps.control(session.sessionId).kind !== 'agent') continue
+      const target = this.client?.attachedTarget(session.agentTab)
+      if (target && !target.isDestroyed()) {
+        hasLockedDirectTab = true
+        break
+      }
+    }
+    if (!hasLockedDirectTab) {
+      this.stopDirectHeartbeatTimer()
+      return
+    }
+    if (this.directHeartbeatTimer) return
+    this.directHeartbeatTimer = setInterval(() => {
+      for (const session of this.sessions.values()) {
+        if (!session.agentTab || parseExtensionTabId(session.agentTab)) continue
+        if (this.deps.control(session.sessionId).kind !== 'agent') continue
+        const target = this.client?.attachedTarget(session.agentTab)
+        const contextId = this.directOverlayWorlds.get(session.agentTab)
+        if (!target || target.isDestroyed() || contextId === undefined) continue
+        void target
+          .sendCommand('Runtime.evaluate', {
+            contextId,
+            expression: buildExternalHeartbeatScript(),
+            silent: true,
+          })
+          .catch(() => {
+            this.directOverlayWorlds.delete(session.agentTab!)
+          })
+      }
+    }, DIRECT_OVERLAY_HEARTBEAT_MS)
+    this.directHeartbeatTimer.unref?.()
+  }
+
+  private stopDirectHeartbeatTimer(): void {
+    if (this.directHeartbeatTimer) {
+      clearInterval(this.directHeartbeatTimer)
+      this.directHeartbeatTimer = null
     }
   }
 
@@ -1697,7 +2090,7 @@ export class ExternalBrowserManager {
         ) {
           if (!session.ownedTabs.includes(info.targetId)) {
             session.ownedTabs.push(info.targetId)
-            session.agentTab = info.targetId
+            this.setAgentTab(session, info.targetId)
             void this.ensureAttached(session.sessionId, info.targetId).catch(() => {})
           }
           break
@@ -1715,6 +2108,7 @@ export class ExternalBrowserManager {
 
   private handleTargetDestroyed(targetId: string): void {
     this.allKnownPageTargets.delete(targetId)
+    this.directOverlayWorlds.delete(targetId)
     this.targetCleanups.get(targetId)?.()
     this.targetCleanups.delete(targetId)
     this.deps.forgetTarget(targetId)
@@ -1731,12 +2125,15 @@ export class ExternalBrowserManager {
       }
       this.emitSession(session.sessionId)
     }
+    this.syncDirectHeartbeatTimer()
   }
 
   private handleTargetDetached(targetId: string): void {
+    this.directOverlayWorlds.delete(targetId)
     this.targetCleanups.get(targetId)?.()
     this.targetCleanups.delete(targetId)
     this.deps.forgetTarget(targetId)
+    this.syncDirectHeartbeatTimer()
     this.emitAllSessions()
   }
 
@@ -1780,6 +2177,22 @@ export class ExternalBrowserManager {
       await ext.detach().catch(() => {})
       return
     }
+    const directTarget = this.client?.attachedTarget(targetId)
+    if (directTarget && !directTarget.isDestroyed()) {
+      // 断开直连调试前先移除页面护盾与胶囊，避免残留不可点击的遮罩层。
+      const contextId = this.directOverlayWorlds.get(targetId)
+      if (contextId !== undefined) {
+        await directTarget
+          .sendCommand('Runtime.evaluate', {
+            contextId,
+            expression: buildExternalOverlayScript({ kind: 'idle', agentName: '' }),
+            silent: true,
+          })
+          .catch(() => {})
+      }
+    }
+    this.directOverlayWorlds.delete(targetId)
+    this.syncDirectHeartbeatTimer()
     if (this.client?.isConnected()) {
       await this.client.detachTarget(targetId).catch(() => {})
     }

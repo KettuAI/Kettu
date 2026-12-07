@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  activeBotPanel,
   closeBotMemoryDoc,
   openBotMemoryDoc,
   openBotTask,
   useBotPanelStore,
 } from './bot-panel'
+import { useBotsStore } from './bots'
 import {
   BOT_SINGLE_TABS,
   botPanel,
@@ -14,6 +16,7 @@ import {
   openBotManage,
   seedBotSidePanel,
   toggleBotSideTab,
+  toggleSidePane,
   useViewStore,
 } from './view'
 
@@ -23,6 +26,7 @@ describe('Bot v3 view & panel store invariants', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     useViewStore.setState({
       botManage: null,
+      botPagePanel: null,
       sidePane: {},
       sideLast: {},
       sideTabs: {},
@@ -30,6 +34,10 @@ describe('Bot v3 view & panel store invariants', () => {
       seededBotPanels: {},
       seededBots: {},
       floatingBoardOpen: {},
+    })
+    useBotsStore.setState({
+      byId: {},
+      chatShown: {},
     })
     useBotPanelStore.setState({
       focus: null,
@@ -119,5 +127,39 @@ describe('Bot v3 view & panel store invariants', () => {
 
     closeBotMemoryDoc()
     expect(useBotPanelStore.getState().memoryDoc).toBeNull()
+  })
+
+  it('非主话题下侧栏 panel 跟随当前话题 sessionId，使「每次请求」与任务卡片跳转准确生效（#4245）', () => {
+    useBotsStore.setState({
+      byId: {
+        'bot-4': {
+          id: 'bot-4',
+          mainSessionId: 'sess-main-4',
+          chats: [
+            { id: 'main', sessionId: 'sess-main-4', title: '主对话', archived: false },
+            { id: 'topic-2', sessionId: 'sess-topic-4', title: '新话题', archived: false },
+          ],
+        } as never,
+      },
+      chatShown: { 'bot-4': 'topic-2' },
+    })
+
+    // 未设置 botPagePanel 时也应根据当前展示话题解析到非主话题 sessionId。
+    expect(activeBotPanel('bot-4')).toBe('sess-topic-4')
+
+    // 模拟 BotWorkbench 在非主话题下绑定 panel 并初始化 Bot 原生侧栏标签。
+    const panel = activeBotPanel('bot-4')
+    useViewStore.setState({ botPagePanel: { botId: 'bot-4', panel } })
+    seedBotSidePanel('bot-4', panel)
+
+    // 在非主话题中点击上下文弹窗「每次请求 >」调用 toggleSidePane(chatSessionId, 'requests', true)。
+    toggleSidePane('sess-topic-4', 'requests', true)
+    expect(useViewStore.getState().sidePane['sess-topic-4']).toBe('requests')
+    expect(useViewStore.getState().sidePane['sess-main-4']).toBeUndefined()
+
+    // 在非主话题中从卡片打开任务详情时，应同步切换到当前非主话题侧栏的 botTasks，而非主话题。
+    openBotTask('bot-4', 'request', 'req-99')
+    expect(useViewStore.getState().sidePane['sess-topic-4']).toBe('botTasks')
+    expect(useViewStore.getState().sidePane['sess-main-4']).toBeUndefined()
   })
 })

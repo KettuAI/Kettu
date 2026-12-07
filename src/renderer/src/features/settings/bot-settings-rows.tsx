@@ -90,22 +90,27 @@ export function BotManageRow({ text }: { text: ReactNode }) {
   )
 }
 
-/** Host-wide maximum concurrent Bot work sessions numeric input. */
+/** Host-wide maximum concurrent Bot work sessions numeric input (empty = unlimited). */
 export function BotMaxConcurrentField({ label }: { label: string }) {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const value = useSettingsStore((s) => s.settings.bots.maxConcurrent)
   const [draft, setDraft] = useState<string | null>(null)
   const [apply, error] = useApply()
-  const shown = String(value)
+  const shown = value === null ? '' : String(value)
   const invalid = draft !== null && draft.trim() !== '' && parseConcurrent(draft) === null
 
   const commit = (): void => {
     if (draft === null) return
-    const next = parseConcurrent(draft)
-    if (draft.trim() !== '' && next === null) return
-    setDraft(null)
+    const trimmed = draft.trim()
+    if (trimmed === '') {
+      setDraft(null)
+      if (value !== null) apply({ bots: { maxConcurrent: null } })
+      return
+    }
+    const next = parseConcurrent(trimmed)
     if (next === null) return
+    setDraft(null)
     if (next !== value) apply({ bots: { maxConcurrent: next } })
   }
 
@@ -132,6 +137,7 @@ export function BotMaxConcurrentField({ label }: { label: string }) {
         aria-label={label}
         aria-invalid={invalid || undefined}
         value={draft ?? shown}
+        placeholder={t('agents.bots.unlimited')}
         inputMode="numeric"
         maxLength={2}
         spellCheck={false}

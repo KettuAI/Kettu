@@ -9,7 +9,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ChangeStatus } from '@shared/git'
-import { FolderClosedMark } from '@renderer/components/affect/app-shell'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -19,6 +18,7 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
+import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { i18n } from '@renderer/lib/i18n'
 import { fileManagerName } from '@renderer/lib/platform'
 import {
@@ -439,7 +439,7 @@ export function MultiRootFileTree({
                   </span>
                   <span className="shrink-0 text-secondary">
                     {row.root.isPrimary ? (
-                      <FolderClosedMark />
+                      <ProjectFolderMark size={16} />
                     ) : (
                       <PaneIcon icon={Folder01Icon} size={14} />
                     )}

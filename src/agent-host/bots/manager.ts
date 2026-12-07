@@ -170,6 +170,7 @@ import {
 } from '@shared/bot-delivery'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 import type { ModeRank } from '@shared/permission-modes'
+import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import {
   isPermissionScope,
@@ -186,6 +187,7 @@ import type {
   BotTargetAccessEntry,
   BotChannelReplyEntry,
   BotWorkRequestEntry,
+  ConfigOption,
   FromChannel,
   FromDevice,
   FromKettuEvent,
@@ -603,6 +605,8 @@ export interface BotManagerDeps {
   projects(): readonly Project[]
   agents(): readonly AgentStatus[]
   agentOptions?(agentId: AgentId): AgentOptions | null
+  /** 触发无人值守配额保护前按需刷新本地 Agent 最新套餐额度，避免官方提前重置后仍被旧缓存误拦。 */
+  refreshAgentLimits?(agentId: AgentId): Promise<void>
   sessions: BotSessionBridge
   channelPlugins?: BotChannelPluginTransport
   /** Each Bot channel connection's credentials in the home computer's key store. */
@@ -864,15 +868,23 @@ function botAuthorizesRemoteHost(
   return false
 }
 
-/** Checks whether a local agent's subscription quota reached the 90% unattended safeguard. */
-function highPlanUsage(agent: AgentStatus | undefined): string | null {
+/** 检查本地 Agent 目标模型所受约束的套餐窗口是否已达 90% 无人值守保护阈值。 */
+function highPlanUsage(
+  agent: AgentStatus | undefined,
+  modelOption: ConfigOption | undefined,
+  model: string | null | undefined,
+  now: number,
+): string | null {
   if (!agent || agent.limits.length === 0) return null
-  for (const limit of agent.limits) {
-    if (typeof limit.usedPercent === 'number' && limit.usedPercent >= 90) {
-      return `${agent.name} (${limit.label}: ${Math.round(limit.usedPercent)}%)`
-    }
-  }
-  return null
+  const configured = typeof model === 'string' && model.trim() !== '' ? model.trim() : null
+  const targetModel = configured ? modelOptionForValue(modelOption, configured) : modelOption
+  // 跳过已开启按量付费兜底的窗口；holdingLimit 会按模型池过滤并自动忽略已过重置时间的过期窗口。
+  const eligible = agent.limits.filter((limit) => !limit.extraUsage)
+  const held = holdingLimit(eligible, targetModel, now)
+  if (!held) return null
+  const { limit } = held
+  const percent = typeof limit.usedPercent === 'number' ? Math.round(limit.usedPercent) : 100
+  return `${agent.name} (${limit.label}: ${percent}%)`
 }
 
 /** Verifies that the chosen agent is enabled and supports HTTP MCP required by Bots. */
@@ -1329,6 +1341,23 @@ export class BotManager {
     await this.moveTopicsIntoChats(
       storedBots.filter((item) => item.legacyTopics).map((item) => item.bot.id),
     )
+    if (this.disposed) return
+    // 将旧版强制设限的存量 Bot 一次性回写为 limitsVersion: 2（默认无限制）。
+    for (const item of storedBots) {
+      if (!item.legacyLimits) continue
+      const current = this.bots.get(item.bot.id)
+      if (!current) continue
+      const role = this.roles.get(item.bot.id) ?? ''
+      await this.writeBot(item.bot.id, () => this.storage.saveBot(current, role)).catch(
+        (error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not persist migrated limits for Bot ${item.bot.id}: ${String(error)}`,
+          )
+        },
+      )
+      if (this.disposed) return
+    }
     if (this.disposed) return
     await this.reconcileLoadedHandoffs()
     if (this.disposed) return
@@ -2884,15 +2913,18 @@ export class BotManager {
     if (clock) return
     const bot = this.bots.get(request.botId)
     if (!bot) return
-    const limitMs = bot.limits.timeLimitMinutes * (this.deps.minuteMs ?? 60_000)
-    const left = limitMs - (request.workedMs ?? 0)
     const next: { since: number; timer: ReturnType<typeof setTimeout> | null } = {
       since: this.now(),
       timer: null,
     }
     this.clocks.set(request.id, next)
-    next.timer = setTimeout(() => void this.reachTimeLimit(request.id), Math.max(0, left))
-    next.timer.unref?.()
+    // 仅当用户显式开启了触发会话时长上限时才挂载超时定时器；默认无限制仅累计工作时长。
+    if (bot.limits.timeLimitMinutes !== null) {
+      const limitMs = bot.limits.timeLimitMinutes * (this.deps.minuteMs ?? 60_000)
+      const left = limitMs - (request.workedMs ?? 0)
+      next.timer = setTimeout(() => void this.reachTimeLimit(request.id), Math.max(0, left))
+      next.timer.unref?.()
+    }
   }
 
   /** Stops time-limited work that used up its working time, and records why. */
@@ -2900,7 +2932,9 @@ export class BotManager {
     if (this.disposed) return
     const request = this.requests.get(requestId)
     const bot = request ? this.bots.get(request.botId) : undefined
-    if (!request || !bot || request.status !== 'running') return
+    if (!request || !bot || request.status !== 'running' || bot.limits.timeLimitMinutes === null) {
+      return
+    }
     const prevStatus = request.status
     request.status = 'failed'
     request.error = `Stopped at the ${bot.limits.timeLimitMinutes}-minute time limit.`
@@ -3252,7 +3286,12 @@ export class BotManager {
       }
     }
     await this.channels.syncAll()
-    return this.emitBotChanged(next)
+    const view = await this.emitBotChanged(next)
+    // 当用户放宽或解除并发上限时，立即尝试放行排队中的任务。
+    if (changes.limits !== undefined) {
+      void this.drainQueue(botId)
+    }
+    return view
   }
 
   /** Notes a channel message or webhook call turned down while the Bot is paused. */
@@ -3729,7 +3768,10 @@ export class BotManager {
     this.workPermissions.set(key, tracked)
 
     const rounds = this.unattendedRounds.get(bot.id) ?? 0
-    if (bot.paused || rounds >= bot.limits.maxUnattendedRounds) {
+    if (
+      bot.paused ||
+      (bot.limits.maxUnattendedRounds !== null && rounds >= bot.limits.maxUnattendedRounds)
+    ) {
       await this.escalateTrackedPermission(tracked)
       return
     }
@@ -6495,7 +6537,7 @@ export class BotManager {
     // Step 3: the target must be granted; the session runs at the lower of its grant and the
     // entry's ceiling, or lower when the caller asked for less. The Bot's own folder needs no grant.
     if (params.workspace) {
-      return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried, before)
+      return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried, before, parent)
     }
     const targetHostId = params.targetHostId ?? null
     const requestedPaths = await this.targetPaths(targetHostId, params.projectPath)
@@ -6555,24 +6597,18 @@ export class BotManager {
     )
     const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
-    // Step 4: daily limit and 90% plan-quota safeguards.
+    // Step 4: 可选每日防跑飞上限（仅约束无人值守/外部触发，用户当面对话派活永不拦截）与 90% 套餐保护。
     const now = this.now()
     const todayCount = this.todayCount(bot.id, now)
-    if (todayCount >= bot.limits.maxDaily) {
+    const isOwnerDirect = fromMain && !this.outsideChatOf(bot, source?.sessionId)
+    if (bot.limits.maxDaily !== null && !isOwnerDirect && todayCount >= bot.limits.maxDaily) {
       throw new HostError(
         'conflict',
         `Bot "${bot.name}" reached its daily dispatch limit (${bot.limits.maxDaily}).`,
       )
     }
     if (targetHostId === null) {
-      const localAgent = this.deps.agents().find((a) => a.id === agentId)
-      const high = highPlanUsage(localAgent)
-      if (high && source?.kind !== 'main') {
-        throw new HostError(
-          'conflict',
-          `Plan usage reached 90% or more on ${high}. Pause unattended dispatches until it resets.`,
-        )
-      }
+      await this.assertUnattendedPlanQuota(bot, agentId, model, source, fromMain, parent)
     }
 
     // Only the main conversation may narrow its session further with an explicit mode.
@@ -6825,24 +6861,21 @@ export class BotManager {
     fromMain: boolean,
     retried: BotRequest | null,
     before: BotRequest | null,
+    parent?: BotRequest,
   ): Promise<BotRequest> {
     const fromMainChat = fromMain && this.isMainChatSource(bot, params.source)
     const now = this.now()
     const todayCount = this.todayCount(bot.id, now)
-    if (todayCount >= bot.limits.maxDaily) {
+    const isOwnerDirect = fromMain && !this.outsideChatOf(bot, params.source?.sessionId)
+    if (bot.limits.maxDaily !== null && !isOwnerDirect && todayCount >= bot.limits.maxDaily) {
       throw new HostError(
         'conflict',
         `Bot "${bot.name}" reached its daily dispatch limit (${bot.limits.maxDaily}).`,
       )
     }
     const agentId = params.agentId ?? bot.agentId
-    const high = highPlanUsage(this.deps.agents().find((a) => a.id === agentId))
-    if (high && !fromMain) {
-      throw new HostError(
-        'conflict',
-        `Plan usage reached 90% or more on ${high}. Pause unattended dispatches until it resets.`,
-      )
-    }
+    const model = params.model !== undefined ? params.model : bot.model
+    await this.assertUnattendedPlanQuota(bot, agentId, model, params.source, fromMain, parent)
     const entry = this.entryOf(bot, params.source, fromMainChat)
     const ceiling = entryCeiling(entry)
     // 外部渠道或 Webhook 在 Bot 工作区运行时，若用户显式设置了 full，则按用户上限放行，不再被工作区默认级别截断。
@@ -6876,7 +6909,7 @@ export class BotManager {
       projectName: bot.name,
       workspace: true,
       agentId,
-      model: params.model !== undefined ? params.model : bot.model,
+      model,
       ...(effort ? { effort } : {}),
       scope: scopeOfLevel(level === 'full' ? 'commands' : level),
       level,
@@ -7067,6 +7100,100 @@ export class BotManager {
     for (const botId of botIds) void this.drainQueue(botId)
   }
 
+  /** 检查父请求链中是否包含外部入口或外部群聊来源（不含用户当面发起的 handoff）。 */
+  private isRequestFromOutside(request: BotRequest): boolean {
+    const bot = this.bots.get(request.botId)
+    const seen = new Set<string>()
+    let cur: BotRequest | undefined = request
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      if (!isOwnerBotSource(cur.source.kind) && cur.source.kind !== 'handoff') return true
+      if (bot && this.outsideChatOf(bot, cur.source.sessionId)) return true
+      cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
+    }
+    return false
+  }
+
+  /** 判断本次派单是否源自用户当面交互（包含用户对话与用户发起的 handoff，不受无人值守 90% 配额保护拦截）。 */
+  private isOwnerTriggeredDispatch(
+    bot: Bot,
+    source: BotRequestSource | undefined,
+    fromMain: boolean,
+    parent: BotRequest | undefined,
+  ): boolean {
+    if (this.outsideChatOf(bot, source?.sessionId)) return false
+    if (parent) {
+      if (this.isRequestFromOutside(parent)) return false
+      if (parent.source.kind === 'routine' || parent.handoffOrigin === 'routine') return false
+      if (source?.kind === 'handoff') {
+        const served = this.handoffOfSource(source)
+        if (served) return served.origin === 'owner'
+      }
+      return true
+    }
+    if (fromMain) {
+      if (this.isMainChatSource(bot, source)) {
+        const activeSlot = this.activeMainTurn(bot.id)
+        const activeHandoff =
+          activeSlot && activeSlot.kind !== 'other'
+            ? this.handoffs.get(activeSlot.handoffId)
+            : undefined
+        if (activeHandoff?.origin === 'routine') return false
+      }
+      return true
+    }
+    if (!source || source.kind === 'main') return true
+    if (source.kind === 'handoff') {
+      const served = this.handoffOfSource(source)
+      if (served) return served.origin === 'owner'
+      if (source.sessionId) {
+        return this.handoffTrailOf(source.sessionId).origin === 'owner'
+      }
+      return false
+    }
+    return false
+  }
+
+  /**
+   * 无人值守派单前核验本地 Agent 目标模型所受约束的套餐额度是否达到 90% 保护线；
+   * 命中旧缓存时先尝试静默刷新一次最新配额，避免官方提前重置后仍被过时快照误拦。
+   */
+  private async assertUnattendedPlanQuota(
+    bot: Bot,
+    agentId: AgentId,
+    model: string | null,
+    source: BotRequestSource | undefined,
+    fromMain: boolean,
+    parent: BotRequest | undefined,
+  ): Promise<void> {
+    if (this.isOwnerTriggeredDispatch(bot, source, fromMain, parent)) return
+    const check = (): string | null => {
+      const localAgent = this.deps.agents().find((a) => a.id === agentId)
+      const modelOption = this.deps
+        .agentOptions?.(agentId)
+        ?.config.find((option) => option.category === 'model')
+      return highPlanUsage(localAgent, modelOption, model, this.now())
+    }
+    let high = check()
+    if (!high) return
+    if (this.deps.refreshAgentLimits) {
+      try {
+        await this.deps.refreshAgentLimits(agentId)
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not refresh plan limits for ${agentId} before unattended Bot dispatch: ${String(error)}`,
+        )
+      }
+      high = check()
+      if (!high) return
+    }
+    throw new HostError(
+      'conflict',
+      `Plan usage reached 90% or more on ${high}. Pause unattended dispatches until it resets.`,
+    )
+  }
+
   /** Work someone or something other than the user started: an outside entry or a group chat. */
   private isTriggered(request: BotRequest): boolean {
     if (!isOwnerBotSource(request.source.kind)) return true
@@ -7160,6 +7287,9 @@ export class BotManager {
   }
 
   private hasConcurrencySlot(bot: Bot): boolean {
+    const botLimit = bot.limits.maxConcurrent
+    const globalLimit = this.globalSettings().maxConcurrent
+    if (botLimit === null && globalLimit === null) return true
     let botRunning = 0
     let globalRunning = 0
     for (const r of this.requests.values()) {
@@ -7168,8 +7298,10 @@ export class BotManager {
         if (r.botId === bot.id) botRunning++
       }
     }
-    const globalLimit = this.globalSettings().maxConcurrent
-    return botRunning < bot.limits.maxConcurrent && globalRunning < globalLimit
+    return (
+      (botLimit === null || botRunning < botLimit) &&
+      (globalLimit === null || globalRunning < globalLimit)
+    )
   }
 
   /** 重启或重新发起任务前，清空旧尝试残留的终态、归档与中断字段，避免脏状态污染新会话。 */
@@ -8943,7 +9075,9 @@ export class BotManager {
     return [
       t(`bot.channel.reply.status.${state}`),
       t('bot.channel.reply.status.work', { active, chats: chatsRunning, waiting }),
-      t('bot.channel.reply.status.today', { count: today, max: bot.limits.maxDaily }),
+      bot.limits.maxDaily !== null
+        ? t('bot.channel.reply.status.today', { count: today, max: bot.limits.maxDaily })
+        : t('bot.channel.reply.status.todayUnlimited', { count: today }),
     ].join('\n')
   }
 
@@ -11257,7 +11391,7 @@ export class BotManager {
     }
 
     const rounds = this.unattendedRounds.get(botId) ?? 0
-    if (rounds >= bot.limits.maxUnattendedRounds) {
+    if (bot.limits.maxUnattendedRounds !== null && rounds >= bot.limits.maxUnattendedRounds) {
       this.deps.log(
         'warn',
         `Bot ${bot.id} reached unattended report limit (${bot.limits.maxUnattendedRounds}); waiting for user input.`,
@@ -11352,7 +11486,7 @@ export class BotManager {
     items: readonly BotRequest[],
   ): Promise<void> {
     const rounds = this.unattendedRounds.get(bot.id) ?? 0
-    if (rounds >= bot.limits.maxUnattendedRounds) {
+    if (bot.limits.maxUnattendedRounds !== null && rounds >= bot.limits.maxUnattendedRounds) {
       this.deps.sessions.refreshRelease?.(chatSessionId)
       return
     }

@@ -178,6 +178,12 @@ export function AgentPicker({
   const ids = useMemo(() => statuses.map((s) => s.id), [statuses])
   const startModels = useStartModels(hostId, ids)
   const byId = useMemo(() => new Map(statuses.map((s) => [s.id, s])), [statuses])
+  // 统计同一 Harness 下的账号数量，多账号同名时展示账号副标（如 Personal / Company）以消除重名歧义。
+  const harnessCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const s of statuses) counts.set(s.harnessId, (counts.get(s.harnessId) ?? 0) + 1)
+    return counts
+  }, [statuses])
   const { contains } = useComboboxFilter()
   const [open, setOpen] = useState(false)
   const roles = useKettuRoles(hostId)
@@ -223,6 +229,11 @@ export function AgentPicker({
       limits: newestLimits(readings, status),
       model: startModels.get(id),
     })
+    const multiAccount = (harnessCounts.get(status.harnessId) ?? 0) > 1
+    const accountLabel =
+      multiAccount && status.account?.kind !== 'none' ? status.account?.label?.trim() || null : null
+    const showAccountBadge =
+      accountLabel !== null && accountLabel.toLowerCase() !== status.name.trim().toLowerCase()
     return (
       <ComboboxItem
         key={id}
@@ -239,6 +250,14 @@ export function AgentPicker({
       >
         <AgentMark agent={id} size={16} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate text-menu text-primary">{status.name}</span>
+        {showAccountBadge && (
+          <span
+            title={accountLabel}
+            className="max-w-28 shrink-0 truncate rounded-md bg-subtle px-1.5 py-0.5 text-[11px] leading-tight text-tertiary"
+          >
+            {accountLabel}
+          </span>
+        )}
         {tag && <RowTag tag={tag} />}
         {id === agentId && <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-primary" />}
       </ComboboxItem>

@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -11,6 +10,7 @@ import { sessionTitle } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { doneOf, frontStep, type OverviewRow, type OverviewState } from './model'
 import { OutputChip, RowMark, RowSub, RowTime, StepMark } from './parts'
+import { useOverviewUiStore } from './use-overview'
 import { useRowFacts } from './use-row-facts'
 
 const FOR_YOU: readonly OverviewState[] = ['ready', 'you']
@@ -22,8 +22,10 @@ const REST: readonly OverviewState[] = ['running', 'waiting', 'stopped']
  */
 export function InboxView({ rows }: { rows: OverviewRow[] }) {
   const { t } = useTranslation('overview')
-  const [picked, setPicked] = useState<string | null>(null)
-  const [unfolded, setUnfolded] = useState<Record<string, boolean>>({})
+  const picked = useOverviewUiStore((s) => s.inboxPicked)
+  const setPicked = useOverviewUiStore((s) => s.setInboxPicked)
+  const unfolded = useOverviewUiStore((s) => s.inboxUnfolded)
+  const toggleUnfolded = useOverviewUiStore((s) => s.toggleInboxUnfolded)
   const forYou = rows.filter((row) => FOR_YOU.includes(row.state))
   const chosen = rows.find((row) => row.key === picked) ?? forYou[0] ?? rows[0]
   return (
@@ -58,7 +60,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
                   className="k-ov-fold"
                   data-state={state}
                   aria-expanded={open}
-                  onClick={() => setUnfolded({ ...unfolded, [state]: !open })}
+                  onClick={() => toggleUnfolded(state)}
                 >
                   <i />
                   <b>{t(`states.${state}`)}</b>

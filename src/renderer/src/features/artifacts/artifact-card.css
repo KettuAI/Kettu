@@ -142,34 +142,45 @@
   z-index: -1;
   pointer-events: none;
 }
-/* Still at rest, so a page of cards costs nothing; it drifts and brightens while pointed at. */
+/* 使用径向渐变替代大半径 filter: blur(22px) 消除静止态光栅化开销，仅悬停时启动漂移动画。 */
 .k-art__glow i {
   position: absolute;
   border-radius: 50%;
-  filter: blur(22px);
   opacity: var(--artifact-glow);
-  animation: k-art-drift-a 6s ease-in-out infinite alternate paused;
   transition: opacity 320ms ease;
 }
 .k-art__glow i:nth-child(1) {
-  top: 46%;
-  left: -16%;
-  width: 62%;
-  height: 48%;
-  background: var(--k-glow-1);
+  top: 22%;
+  left: -30%;
+  width: 96%;
+  height: 92%;
+  background: radial-gradient(
+    closest-side,
+    var(--k-glow-1) 0%,
+    color-mix(in srgb, var(--k-glow-1) 42%, transparent) 48%,
+    transparent 100%
+  );
 }
 .k-art__glow i:nth-child(2) {
-  top: 34%;
-  right: -14%;
-  width: 58%;
-  height: 52%;
-  background: var(--k-glow-2);
-  animation-name: k-art-drift-b;
-  animation-duration: 7s;
+  top: 10%;
+  right: -28%;
+  width: 92%;
+  height: 96%;
+  background: radial-gradient(
+    closest-side,
+    var(--k-glow-2) 0%,
+    color-mix(in srgb, var(--k-glow-2) 42%, transparent) 48%,
+    transparent 100%
+  );
 }
 .k-art:hover .k-art__glow i {
   opacity: var(--artifact-glow-hover);
-  animation-play-state: running;
+}
+.k-art:hover .k-art__glow i:nth-child(1) {
+  animation: k-art-drift-a 6s ease-in-out infinite alternate;
+}
+.k-art:hover .k-art__glow i:nth-child(2) {
+  animation: k-art-drift-b 7s ease-in-out infinite alternate;
 }
 .k-art[data-gone] .k-art__glow,
 [data-theme='dark'] .k-art__glow {
@@ -220,6 +231,7 @@
   filter: grayscale(0.85);
 }
 @media (prefers-reduced-motion: reduce) {
+  .k-art:hover .k-art__glow i,
   .k-art .k-art__glow i {
     animation: none;
   }
@@ -229,6 +241,7 @@
   }
 }
 :root[data-reduce-motion='always'] {
+  & .k-art:hover .k-art__glow i,
   & .k-art .k-art__glow i {
     animation: none;
   }

@@ -1106,6 +1106,8 @@ export class AgentHost {
       platform,
       nodeRuntime: options.nodeRuntime,
       baseEnv: options.baseEnv,
+      // 全新安装首次启动时在 Windows 上同步读取注册表 PATH，避免从旧进程安装器拉起时漏检刚装好的 CLI。
+      ...(!options.settings.initialSetupDone ? { readRegistryOnStart: true } : {}),
       ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
       ...(options.probeNode ? { probe: options.probeNode } : {}),
     })
@@ -2991,6 +2993,8 @@ export class AgentHost {
       projects: () => this.projects.list(),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.agentOptions.get(agentId),
+      refreshAgentLimits: (agentId) =>
+        this.agents.refreshLimits(agentId, { skipCooldown: true, probePlan: false }),
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
         botMainSessions: (botId) => this.sessions.botMainSessions(botId),

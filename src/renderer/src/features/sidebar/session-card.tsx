@@ -8,16 +8,24 @@ import { useTranslation } from 'react-i18next'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { useThisComputerName } from '@renderer/features/account/use-account'
 import { useCacheLeft } from '@renderer/features/prompt-cache/cache-phase'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
+import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { countdown, duration, longAgo } from '@renderer/lib/format'
+import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useOtherHost } from '@renderer/stores/hosts'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { CardOutputs } from './card-outputs'
+import { resolveSessionCardAttribution } from './host-pill-model'
 import { backgroundText, hasNamedBackground, type RowStatus } from './row-status'
 import type { SessionCache } from './session-cache'
 import { useOutputs } from './use-outputs'
@@ -41,9 +49,28 @@ export function SessionCard({
   status: RowStatus
   onOpen?: () => void
 }) {
+  const { t } = useTranslation('sidebar')
   const model = useModelName(summary)
   const outputs = useOutputs(summary)
   const hostId = hostOfSession(summary)
+  const remoteHost = useOtherHost(hostId)
+  const localHostName = useThisComputerName()
+  const webPlatform = useWebHostStore((s) => s.host?.platform ?? '')
+  const ownerProject = useProjectsStore((s) =>
+    summary.scratch ? undefined : findProjectForSession(s.projects, summary),
+  )
+  const localPlatform = isWeb ? webPlatform || hostPlatform() : clientPlatform
+  const attribution = resolveSessionCardAttribution({
+    hostId,
+    localHostName,
+    localPlatform,
+    remoteHost,
+    unknownHostLabel: t('hosts.unknown'),
+    projectName: ownerProject?.name,
+    scratch: Boolean(summary.scratch),
+    noProjectLabel: t('project.noProject'),
+  })
+  const hostLogo = systemLogoOf(attribution.platform)
   return (
     <LinkSessionContext value={summary.id}>
       <div className="flex flex-col">
@@ -62,6 +89,27 @@ export function SessionCard({
                 <Glyph icon={GitBranchIcon} size={12} className="shrink-0 text-icon" />
                 <span className="truncate font-mono text-code">{summary.branch}</span>
               </span>
+            )}
+          </div>
+          <div
+            data-session-card-host=""
+            className="flex min-w-0 items-center gap-1.5 text-hint text-tertiary"
+          >
+            <span
+              className="kettu-host-pill__icon"
+              data-logo={hostLogo ?? undefined}
+              aria-hidden="true"
+            >
+              <HostIcon platform={attribution.platform} className="size-[11px]" />
+            </span>
+            <span className="truncate font-medium text-secondary">{attribution.hostName}</span>
+            {attribution.projectName && (
+              <>
+                <span aria-hidden className="opacity-45">
+                  ·
+                </span>
+                <span className="min-w-0 truncate">{attribution.projectName}</span>
+              </>
             )}
           </div>
         </div>

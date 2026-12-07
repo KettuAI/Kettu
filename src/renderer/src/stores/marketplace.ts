@@ -23,11 +23,7 @@ import {
   type SkillUpdateInfo,
 } from '@shared/marketplace'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
-import type {
-  MarketDirectorySort,
-  MarketRuntimeTier,
-  PublishKind,
-} from '@shared/market-publish'
+import type { MarketDirectorySort, MarketRuntimeTier, PublishKind } from '@shared/market-publish'
 import { errorMessage, host, type HostRequest } from '@renderer/lib/host'
 
 /** How long the directory's Community and the installed items' standings are shown before a visit reads them again. */
@@ -83,7 +79,16 @@ export interface CommunityListingState {
 export const SEARCH_MIN = 3
 export const SEARCH_MAX = 100
 
-  /** A search of the registry: the query it was for, then its answer or why there is none. */
+/** Discover › Plugins 的运行形态筛选值。 */
+export type PluginRuntimeFilter = 'all' | 'native' | 'workspace' | 'content'
+
+/** Discover › Plugins 的排序方式。 */
+export type PluginSortOrder = 'official' | 'popular' | 'recent'
+
+/** 已安装 MCP 详情页的内部标签键。 */
+export type McpServerTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings'
+
+/** A search of the registry: the query it was for, then its answer or why there is none. */
 export interface MarketSearchState {
   query: string
   result: MarketSearch | null
@@ -168,6 +173,14 @@ export interface MarketplaceStore {
   busy: string[]
   /** What the directory's search field holds, kept while a listing shows. */
   query: string
+  /** Discover › Skills 当前选中的发布者筛选（默认 all），切离市场页后保留。 */
+  skillPublisher: string
+  /** Discover › Plugins 当前选中的运行形态筛选（默认 all），切离市场页后保留。 */
+  pluginRuntime: PluginRuntimeFilter
+  /** Discover › Plugins 当前选中的排序方式（默认 official），切离市场页后保留。 */
+  pluginSort: PluginSortOrder
+  /** 已安装 MCP 详情页各自停留的内部标签，按 server.id 索引。 */
+  mcpServerTab: Record<string, McpServerTab>
   /** How many rows each section shows past its first six, by tab and section. */
   more: Record<string, number>
   /**
@@ -175,6 +188,11 @@ export interface MarketplaceStore {
    * again behind it when that copy, or the last read in this run, is past the host's keeping time.
    */
   visit(): void
+  /**
+   * 按当前停留的市场空间（目录/已安装/详情页）按需加载辅助状态，并在短 TTL 内复用缓存与合并在途请求，
+   * 避免切回市场时反复全量扫盘与触发多次级联重渲染。
+   */
+  visitAuxiliary(options?: { installed?: boolean; item?: boolean }): void
   /** `cached` takes the host's copy, however old, and reads it again behind it if it is. */
   loadCatalog(refresh?: boolean, cached?: boolean): Promise<void>
   find(query: string): Promise<void>
@@ -255,6 +273,30 @@ export function createMarketplaceStore(
   let installedAt = 0
   // When each list was last known to be within the host's keeping time.
   const readAt = { catalog: 0, skills: 0 }
+  /** 市场辅助状态短时缓存窗口（毫秒）：30 秒内切回页面复用结果，显式刷新或推送事件仍可即时更新。 */
+  const AUX_FRESH_MS = 30_000
+  type AuxKind =
+    | 'keys'
+    | 'connections'
+    | 'discovery'
+    | 'terminal'
+    | 'skillTerminal'
+    | 'mcpChecks'
+    | 'mcpToolChanges'
+    | 'commandsAndRoles'
+  const auxReadAt: Record<AuxKind, number> = {
+    keys: 0,
+    connections: 0,
+    discovery: 0,
+    terminal: 0,
+    skillTerminal: 0,
+    mcpChecks: 0,
+    mcpToolChanges: 0,
+    commandsAndRoles: 0,
+  }
+  const auxInFlight = new Set<AuxKind>()
+  const auxStale = (kind: AuxKind): boolean =>
+    !auxInFlight.has(kind) && Date.now() - auxReadAt[kind] >= AUX_FRESH_MS
   const params = (refresh: boolean, cached: boolean) =>
     refresh ? { refresh } : cached ? { cached } : {}
   const old = (kind: keyof typeof readAt) => Date.now() - readAt[kind] >= MARKET_KEPT_MS[kind]
@@ -266,57 +308,92 @@ export function createMarketplaceStore(
     mcpToolChanges: {},
     async loadDiscovery() {
       const read = ++discoveryRead
-      set({ discoveryLoading: true, discoveryError: false })
+      auxInFlight.add('discovery')
+      // 已有旧数据时后台静默刷新，避免切回页面出现加载态闪烁。
+      if (get().discovery === null || get().discoveryError) {
+        set({ discoveryLoading: true, discoveryError: false })
+      }
       try {
         const discovery = await request('market.discoverMcp', undefined)
-        if (read === discoveryRead) set({ discovery, discoveryLoading: false })
+        if (read === discoveryRead) {
+          auxReadAt.discovery = Date.now()
+          set({ discovery, discoveryLoading: false, discoveryError: false })
+        }
       } catch {
         if (read === discoveryRead) set({ discoveryError: true, discoveryLoading: false })
+      } finally {
+        if (read === discoveryRead) auxInFlight.delete('discovery')
       }
     },
     terminal: null,
     terminalError: false,
     async loadTerminal() {
       const read = ++terminalRead
+      auxInFlight.add('terminal')
       try {
         const terminal = await request('market.mcpTerminal', undefined)
-        if (read === terminalRead) set({ terminal, terminalError: false })
+        if (read === terminalRead) {
+          auxReadAt.terminal = Date.now()
+          set({ terminal, terminalError: false })
+        }
       } catch {
         if (read === terminalRead) set({ terminalError: true })
+      } finally {
+        if (read === terminalRead) auxInFlight.delete('terminal')
       }
     },
     skillTerminal: null,
     skillTerminalError: false,
     async loadSkillTerminal() {
       const read = ++skillTerminalRead
+      auxInFlight.add('skillTerminal')
       try {
         const skillTerminal = await request('market.skillTerminal', undefined)
-        if (read === skillTerminalRead) set({ skillTerminal, skillTerminalError: false })
+        if (read === skillTerminalRead) {
+          auxReadAt.skillTerminal = Date.now()
+          set({ skillTerminal, skillTerminalError: false })
+        }
       } catch {
         if (read === skillTerminalRead) set({ skillTerminalError: true })
+      } finally {
+        if (read === skillTerminalRead) auxInFlight.delete('skillTerminal')
       }
     },
     async setSkillTerminal(agentId, on) {
       const rows = await request('market.setSkillTerminal', { agentId, on })
+      auxReadAt.skillTerminal = Date.now()
       set({ skillTerminal: rows, skillTerminalError: false })
       return rows
     },
     async loadMcpChecks() {
       const revision = ++checkRevision
+      auxInFlight.add('mcpChecks')
       try {
         const checks = await request('market.mcpChecks', undefined)
-        if (revision === checkRevision)
-          set((state) => ({ mcpChecks: { ...checks, ...state.mcpChecks } }))
+        if (revision === checkRevision) {
+          auxReadAt.mcpChecks = Date.now()
+          if (Object.keys(checks).length > 0 || Object.keys(get().mcpChecks).length > 0) {
+            set((state) => ({ mcpChecks: { ...checks, ...state.mcpChecks } }))
+          }
+        }
       } catch {
         // Hosts without connection checks still show their installed entries.
+      } finally {
+        if (revision === checkRevision) auxInFlight.delete('mcpChecks')
       }
     },
     async loadMcpToolChanges() {
+      auxInFlight.add('mcpToolChanges')
       try {
         const list = await request('market.mcpToolChanges', undefined)
-        set({ mcpToolChanges: Object.fromEntries(list.map((item) => [item.serverId, item])) })
+        auxReadAt.mcpToolChanges = Date.now()
+        if (list.length > 0 || Object.keys(get().mcpToolChanges).length > 0) {
+          set({ mcpToolChanges: Object.fromEntries(list.map((item) => [item.serverId, item])) })
+        }
       } catch {
         // A host from before tool changes were held has none to show.
+      } finally {
+        auxInFlight.delete('mcpToolChanges')
       }
     },
     mcpToolsChanged(serverId, changes) {
@@ -354,6 +431,10 @@ export function createMarketplaceStore(
     communityInstalled: null,
     busy: [],
     query: '',
+    skillPublisher: 'all',
+    pluginRuntime: 'all',
+    pluginSort: 'official',
+    mcpServerTab: {},
     more: {},
     visit() {
       const s = get()
@@ -370,6 +451,21 @@ export function createMarketplaceStore(
       s.ensureCommunity({})
       if (!s.communityInstalled || Date.now() - installedAt >= COMMUNITY_MS) {
         void s.loadCommunityInstalled()
+      }
+    },
+    visitAuxiliary({ installed = false, item = false } = {}) {
+      const s = get()
+      // 顶栏 Installed 提醒角标所依赖的 5 项状态在 30s TTL 过期时静默刷新
+      if (auxStale('connections') || s.connectionsError) void s.loadConnections()
+      if (auxStale('mcpChecks')) void s.loadMcpChecks()
+      if (auxStale('mcpToolChanges')) void s.loadMcpToolChanges()
+      if (auxStale('discovery') || s.discoveryError) void s.loadDiscovery()
+      if (auxStale('terminal') || s.terminalError) void s.loadTerminal()
+      // keys 仅在详情页或已安装空间展示；skillTerminal 与 commandsAndRoles 仅在已安装空间展示
+      if ((installed || item) && (auxStale('keys') || s.keysError)) void s.loadKeys()
+      if (installed) {
+        if (auxStale('skillTerminal') || s.skillTerminalError) void s.loadSkillTerminal()
+        if (auxStale('commandsAndRoles')) void s.loadCommandsAndRoles()
       }
     },
     async loadCatalog(refresh = false, cached = false) {
@@ -414,28 +510,41 @@ export function createMarketplaceStore(
     },
     async loadKeys() {
       const id = ++keysRead
-      set({ keysError: null })
+      auxInFlight.add('keys')
+      if (get().keysError !== null) set({ keysError: null })
       try {
         const keys = await request('market.keys', undefined)
-        if (id === keysRead) set({ keys })
+        if (id === keysRead) {
+          auxReadAt.keys = Date.now()
+          set({ keys, keysError: null })
+        }
       } catch (e) {
         if (id === keysRead) set({ keysError: errorMessage(e) })
+      } finally {
+        if (id === keysRead) auxInFlight.delete('keys')
       }
     },
     async setKeys(patch) {
       const keys = await storeKeys(patch)
       // A read under way would bring back what was there before this change.
       keysRead++
+      auxReadAt.keys = Date.now()
       set({ keys, keysError: null })
     },
     async loadConnections() {
       const id = ++connectionsRead
-      set({ connectionsError: null })
+      auxInFlight.add('connections')
+      if (get().connectionsError !== null) set({ connectionsError: null })
       try {
         const connections = await request('market.connections', undefined)
-        if (id === connectionsRead) set({ connections })
+        if (id === connectionsRead) {
+          auxReadAt.connections = Date.now()
+          set({ connections, connectionsError: null })
+        }
       } catch (e) {
         if (id === connectionsRead) set({ connectionsError: errorMessage(e) })
+      } finally {
+        if (id === connectionsRead) auxInFlight.delete('connections')
       }
     },
     async loadOwnPlugins(refresh = false) {
@@ -674,12 +783,16 @@ export function createMarketplaceStore(
       }
     },
     async loadCommandsAndRoles() {
-      set({ commandsAndRolesLoading: true })
+      auxInFlight.add('commandsAndRoles')
+      if (get().commandsAndRoles === null) set({ commandsAndRolesLoading: true })
       try {
         const commandsAndRoles = await request('market.commandsAndRoles', undefined)
+        auxReadAt.commandsAndRoles = Date.now()
         set({ commandsAndRoles, commandsAndRolesLoading: false })
       } catch {
         set({ commandsAndRolesLoading: false })
+      } finally {
+        auxInFlight.delete('commandsAndRoles')
       }
     },
     async loadBuiltinSkills() {

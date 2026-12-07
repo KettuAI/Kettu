@@ -723,9 +723,11 @@ describe('channel chats of a Bot', () => {
 
   it("stops work a group's chat handed out at the time limit, as other outside work", async () => {
     await manager.dispose()
-    manager = makeManager({ minuteMs: 1 })
+    manager = makeManager({ minuteMs: 2 })
     await manager.load()
     const { botId, chat } = await joinedGroup()
+    // 显式开启可选超时护栏（60 × 2ms = 120ms）后，外部群聊派出的工作会话到点应被中止，避免 15ms 在高负载下抢在 dispatch 返回前触发竞态。
+    await manager.update(botId, { limits: { timeLimitMinutes: 60 } })
     const work = await manager.dispatch({
       botId,
       targetHostId: null,

@@ -1,4 +1,4 @@
-import { useMemo, useState, type PointerEvent } from 'react'
+import { memo, useCallback, useMemo, useState, type PointerEvent, type UIEvent } from 'react'
 import { ArrowDown01Icon, ArrowUpRight01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
@@ -37,6 +37,10 @@ const DONUT = 92
 const DONUT_STROKE = 13
 /** The room between two of the donut's parts, along its ring. */
 const DONUT_GAP = 1.5
+/** 展开全量明细时每次增量挂载的行数，避免上千个项目一次性撑爆 DOM 与 subgrid 排版。 */
+const EXPAND_BATCH_SIZE = 60
+/** 滚动容器距底部小于该像素值时自动追加下一批明细行。 */
+const EXPAND_PREFETCH_PX = 120
 
 interface Line {
   key: string
@@ -67,6 +71,10 @@ export function BreakdownCard({
   metric,
   scope,
   kind,
+  grouping: controlledGrouping,
+  onGroupingChange,
+  expanded: controlledExpanded,
+  onExpandedChange,
   defaultGrouping = 'model',
   defaultExpanded = false,
   selectedModel = null,
@@ -83,6 +91,10 @@ export function BreakdownCard({
   metric: Metric
   scope: UsageScope
   kind: MetricKind
+  grouping?: Grouping
+  onGroupingChange?: (next: Grouping) => void
+  expanded?: boolean
+  onExpandedChange?: (next: boolean) => void
   defaultGrouping?: Grouping
   defaultExpanded?: boolean
   selectedModel?: string | null
@@ -97,12 +109,28 @@ export function BreakdownCard({
   const color = useAgentColor()
   const groupings: Grouping[] =
     agent === 'all' ? ['model', 'project', 'agent', 'type'] : ['model', 'project', 'type']
-  const [chosen, setGrouping] = useState<Grouping>(defaultGrouping)
+  const [innerGrouping, setInnerGrouping] = useState<Grouping>(defaultGrouping)
+  const chosen = controlledGrouping ?? innerGrouping
   const grouping = groupings.includes(chosen) ? chosen : 'model'
-  const [expanded, setExpanded] = useState(defaultExpanded)
-  const [hover, setHover] = useState<{ key: string; at: DOMRect | null } | null>(null)
+  const [innerExpanded, setInnerExpanded] = useState(defaultExpanded)
+  const expanded = controlledExpanded ?? innerExpanded
+  const setGrouping = (next: Grouping) => {
+    if (onGroupingChange) onGroupingChange(next)
+    else setInnerGrouping(next)
+  }
+  const setExpanded = useCallback(
+    (next: boolean | ((was: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(expanded) : next
+      if (onExpandedChange) onExpandedChange(resolved)
+      else setInnerExpanded(resolved)
+    },
+    [expanded, onExpandedChange],
+  )
+  const [visibleCount, setVisibleCount] = useState(EXPAND_BATCH_SIZE)
+  // 仅保存当前激活的环形图分片键及提示位置：表格内划过多个“其余项”行时 donutKey 恒为 REST_KEY，可跳过整表重渲染。
+  const [hover, setHover] = useState<{ donutKey: string; at: DOMRect | null } | null>(null)
   const counted = kind === 'requests' || kind === 'turns'
-  const formatCount = (value: number) => tokens(value, tokenUnit)
+  const formatCount = useCallback((value: number) => tokens(value, tokenUnit), [tokenUnit])
   const format = kind === 'cost' && grouping !== 'type' ? usd : formatCount
 
   const { donutLines, allLines, canExpand, all } = useMemo((): {
@@ -179,39 +207,83 @@ export function BreakdownCard({
   }, [grouping, summary, agent, metric, scope, facts.parts, color, t])
 
   const showAll = expanded && canExpand
-  const tableLines = showAll ? allLines : donutLines
-  const total = donutLines.reduce((sum, line) => sum + (line.value ?? 0), 0)
+  const visibleLines = useMemo(
+    () => (showAll ? allLines.slice(0, visibleCount) : donutLines),
+    [showAll, allLines, visibleCount, donutLines],
+  )
+  const remaining = showAll ? Math.max(0, allLines.length - visibleLines.length) : 0
+  const total = useMemo(
+    () => donutLines.reduce((sum, line) => sum + (line.value ?? 0), 0),
+    [donutLines],
+  )
   const noSplit = grouping === 'type' && counted
   const cache = fromCache(facts.parts)
   const tokensTotal = facts.tokens
 
-  const donutActive =
-    hover === null
-      ? null
-      : (tableLines.find((line) => line.key === hover.key)?.donutKey ?? hover.key)
+  const donutActive = hover?.donutKey ?? null
+  // 表格内悬停由纯 CSS tbody:hover 控制暗淡，仅在鼠标悬停环形图时才向行传递高亮分片键。
+  const fromDonutKey = hover?.at ? hover.donutKey : null
 
   const handleGroupingChange = (next: Grouping) => {
     setGrouping(next)
     setExpanded(false)
+    setVisibleCount(EXPAND_BATCH_SIZE)
     setHover(null)
   }
 
-  const drillActionFor = (line: Line): { selected: boolean; run: () => void } | null => {
-    if (line.folded) return null
-    if (grouping === 'model' && onDrillModel) {
-      const selected = selectedModel === line.key
-      return { selected, run: () => onDrillModel(selected ? null : line.key) }
-    }
-    if (grouping === 'project' && onDrillProject) {
-      const selected = selectedProject === line.key
-      return { selected, run: () => onDrillProject(selected ? null : line.key) }
-    }
-    if (grouping === 'agent' && onDrillAgent) {
-      const selected = agent === line.key
-      return { selected, run: () => onDrillAgent(selected ? 'all' : (line.key as AgentId)) }
-    }
-    return null
-  }
+  const handleExpandAll = useCallback(() => {
+    setExpanded(true)
+    setVisibleCount(EXPAND_BATCH_SIZE)
+    setHover(null)
+  }, [setExpanded])
+
+  const handleLoadMore = useCallback(() => {
+    setVisibleCount((count) => Math.min(allLines.length, count + EXPAND_BATCH_SIZE))
+  }, [allLines.length])
+
+  const handleScroll = useCallback(
+    (event: UIEvent<HTMLDivElement>) => {
+      if (!showAll || remaining <= 0) return
+      const el = event.currentTarget
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= EXPAND_PREFETCH_PX) {
+        setVisibleCount((count) => Math.min(allLines.length, count + EXPAND_BATCH_SIZE))
+      }
+    },
+    [showAll, remaining, allLines.length],
+  )
+
+  const handleRowHover = useCallback((donutKey: string) => {
+    setHover((prev) =>
+      prev && prev.at === null && prev.donutKey === donutKey ? prev : { donutKey, at: null },
+    )
+  }, [])
+
+  const handleDonutPoint = useCallback((key: string | null, at: DOMRect | null) => {
+    setHover(key === null ? null : { donutKey: key, at })
+  }, [])
+
+  const handleDrill = useCallback(
+    (key: string, selected: boolean) => {
+      if (grouping === 'model') onDrillModel?.(selected ? null : key)
+      else if (grouping === 'project') onDrillProject?.(selected ? null : key)
+      else if (grouping === 'agent') onDrillAgent?.(selected ? 'all' : (key as AgentId))
+    },
+    [grouping, onDrillModel, onDrillProject, onDrillAgent],
+  )
+
+  const canDrill =
+    (grouping === 'model' && Boolean(onDrillModel)) ||
+    (grouping === 'project' && Boolean(onDrillProject)) ||
+    (grouping === 'agent' && Boolean(onDrillAgent))
+
+  const selectedKey =
+    grouping === 'model'
+      ? selectedModel
+      : grouping === 'project'
+        ? selectedProject
+        : grouping === 'agent'
+          ? agent
+          : null
 
   return (
     <section className={`k-u-card k-u-bd ${className ?? ''}`} aria-labelledby="breakdown-title">
@@ -240,7 +312,7 @@ export function BreakdownCard({
               lines={donutLines}
               total={total}
               active={donutActive}
-              onPoint={(key, at) => setHover(key === null ? null : { key, at })}
+              onPoint={handleDonutPoint}
             />
             <div className="k-u-bd__sum">
               <strong
@@ -284,7 +356,11 @@ export function BreakdownCard({
               </span>
             </div>
           </div>
-          <div className="k-u-bd__scroll" data-expanded={showAll || undefined}>
+          <div
+            className="k-u-bd__scroll"
+            data-expanded={showAll || undefined}
+            onScroll={showAll ? handleScroll : undefined}
+          >
             <table className="k-u-bd__table" data-cols={grouping === 'type' ? 3 : 4}>
               <thead>
                 <tr>
@@ -297,147 +373,37 @@ export function BreakdownCard({
                 </tr>
               </thead>
               <tbody>
-                {tableLines.map((line) => {
-                  const drill = drillActionFor(line)
-                  const clickable = drill !== null || Boolean(line.folded)
-                  const selected = drill?.selected ?? false
-                  const fromDonut = hover !== null && hover.at !== null
-                  const rowActive =
-                    hover !== null &&
-                    (fromDonut ? line.donutKey === hover.key : line.key === hover.key)
-                  const rowDim = hover !== null && !rowActive
-                  const onRowClick = drill
-                    ? drill.run
-                    : line.folded
-                      ? () => {
-                          setExpanded(true)
-                          setHover(null)
-                        }
-                      : undefined
-                  const row = (
-                    <tr
+                {visibleLines.map((line) => {
+                  const selected = canDrill && !line.folded && selectedKey === line.key
+                  const rowActive = fromDonutKey !== null && line.donutKey === fromDonutKey
+                  const rowDim = fromDonutKey !== null && !rowActive
+                  return (
+                    <BreakdownTableRow
                       key={line.key}
-                      data-on={rowActive || undefined}
-                      data-dim={rowDim || undefined}
-                      data-clickable={clickable || undefined}
-                      data-selected={selected || undefined}
-                      onPointerEnter={() => setHover({ key: line.key, at: null })}
-                      onClick={onRowClick}
-                    >
-                      <th scope="row" title={clickable ? undefined : line.title}>
-                        {drill ? (
-                          <button
-                            type="button"
-                            className="k-u-bd__row-btn"
-                            title={line.title}
-                            aria-pressed={selected}
-                            aria-label={
-                              selected
-                                ? t('breakdown.drillClearAction', { name: line.label })
-                                : t('breakdown.drillAction', { name: line.label })
-                            }
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              drill.run()
-                            }}
-                          >
-                            <i style={{ background: line.color }} />
-                            <span className="k-u-bd__label" data-mono={line.mono || undefined}>
-                              {line.label}
-                            </span>
-                            <span
-                              aria-hidden
-                              className="k-u-bd__drill"
-                              data-selected={selected || undefined}
-                            >
-                              {selected ? (
-                                <>
-                                  <span className="k-u-bd__drill-state">
-                                    {t('breakdown.filtered')}
-                                  </span>
-                                  <span className="k-u-bd__drill-hover">
-                                    {t('breakdown.drillClear')}
-                                  </span>
-                                  <Icon icon={Cancel01Icon} size={11} />
-                                </>
-                              ) : (
-                                <>
-                                  <span>{t('breakdown.drillDown')}</span>
-                                  <Icon icon={ArrowUpRight01Icon} size={11} />
-                                </>
-                              )}
-                            </span>
-                          </button>
-                        ) : line.folded ? (
-                          <button
-                            type="button"
-                            className="k-u-bd__row-btn k-u-bd__row-btn--rest"
-                            aria-label={t('breakdown.expandAll', { count: all })}
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              setExpanded(true)
-                              setHover(null)
-                            }}
-                          >
-                            <i style={{ background: line.color }} />
-                            <span className="k-u-bd__label" data-rest="">
-                              {line.label}
-                            </span>
-                          </button>
-                        ) : (
-                          <>
-                            <i style={{ background: line.color }} />
-                            <span data-mono={line.mono || undefined}>{line.label}</span>
-                          </>
-                        )}
-                      </th>
-                      <td
-                        className="k-num"
-                        title={
-                          line.value !== null && (grouping === 'type' || kind !== 'cost')
-                            ? exactCount(line.value)
-                            : undefined
-                        }
-                      >
-                        {line.value === null ? t('noPrice') : format(line.value)}
-                      </td>
-                      {grouping !== 'type' && (
-                        <td
-                          className="k-num"
-                          data-faint=""
-                          title={
-                            line.side != null && kind === 'cost' ? exactCount(line.side) : undefined
-                          }
-                        >
-                          {line.side == null
-                            ? t('noPrice')
-                            : kind === 'cost'
-                              ? formatCount(line.side)
-                              : usd(line.side)}
-                        </td>
-                      )}
-                      <td className="k-num" data-faint="">
-                        {line.value === null ? '—' : shareWhole(line.value / total)}
-                      </td>
-                    </tr>
-                  )
-                  return line.folded ? (
-                    <Tooltip key={line.key}>
-                      <TooltipTrigger render={row} />
-                      <TooltipContent className="max-w-72 flex-col items-start">
-                        {line.folded.slice(0, 12).map((name, index) => (
-                          <span key={`${index}-${name}`}>{name}</span>
-                        ))}
-                        {line.folded.length > 12 &&
-                          t('breakdown.andMore', { count: line.folded.length - 12 })}
-                      </TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    row
+                      line={line}
+                      grouping={grouping}
+                      kind={kind}
+                      total={total}
+                      all={all}
+                      canDrill={canDrill && !line.folded}
+                      selected={selected}
+                      rowActive={rowActive}
+                      rowDim={rowDim}
+                      format={format}
+                      formatCount={formatCount}
+                      onHover={handleRowHover}
+                      onDrill={handleDrill}
+                      onExpand={handleExpandAll}
+                    />
                   )
                 })}
               </tbody>
             </table>
+            {remaining > 0 && (
+              <button type="button" className="k-u-bd__more" onClick={handleLoadMore}>
+                {t('breakdown.andMore', { count: remaining })}
+              </button>
+            )}
           </div>
           {canExpand && (
             <button
@@ -446,6 +412,7 @@ export function BreakdownCard({
               aria-expanded={showAll}
               onClick={() => {
                 setExpanded((open) => !open)
+                setVisibleCount(EXPAND_BATCH_SIZE)
                 setHover(null)
               }}
             >
@@ -464,7 +431,7 @@ export function BreakdownCard({
       <ChartTip at={hover?.at ?? null}>
         {hover?.at &&
           (() => {
-            const line = donutLines.find((l) => l.key === hover.key)
+            const line = donutLines.find((l) => l.key === hover.donutKey)
             if (!line) return null
             return (
               <TipRow
@@ -484,6 +451,155 @@ export function BreakdownCard({
     </section>
   )
 }
+
+/** 经 memo 隔离的单行明细，环形图悬停切换时仅重渲染受影响行。 */
+const BreakdownTableRow = memo(function BreakdownTableRow({
+  line,
+  grouping,
+  kind,
+  total,
+  all,
+  canDrill,
+  selected,
+  rowActive,
+  rowDim,
+  format,
+  formatCount,
+  onHover,
+  onDrill,
+  onExpand,
+}: {
+  line: Line
+  grouping: Grouping
+  kind: MetricKind
+  total: number
+  all: number
+  canDrill: boolean
+  selected: boolean
+  rowActive: boolean
+  rowDim: boolean
+  format: (value: number) => string
+  formatCount: (value: number) => string
+  onHover: (donutKey: string) => void
+  onDrill: (key: string, selected: boolean) => void
+  onExpand: () => void
+}) {
+  const { t } = useTranslation('usage')
+  const clickable = canDrill || Boolean(line.folded)
+  const onRowClick = canDrill
+    ? () => onDrill(line.key, selected)
+    : line.folded
+      ? onExpand
+      : undefined
+  const row = (
+    <tr
+      data-on={rowActive || undefined}
+      data-dim={rowDim || undefined}
+      data-clickable={clickable || undefined}
+      data-selected={selected || undefined}
+      onPointerEnter={() => onHover(line.donutKey)}
+      onClick={onRowClick}
+    >
+      <th scope="row" title={clickable ? undefined : line.title}>
+        {canDrill ? (
+          <button
+            type="button"
+            className="k-u-bd__row-btn"
+            title={line.title}
+            aria-pressed={selected}
+            aria-label={
+              selected
+                ? t('breakdown.drillClearAction', { name: line.label })
+                : t('breakdown.drillAction', { name: line.label })
+            }
+            onClick={(event) => {
+              event.stopPropagation()
+              onDrill(line.key, selected)
+            }}
+          >
+            <i style={{ background: line.color }} />
+            <span className="k-u-bd__label" data-mono={line.mono || undefined}>
+              {line.label}
+            </span>
+            <span aria-hidden className="k-u-bd__drill" data-selected={selected || undefined}>
+              {selected ? (
+                <>
+                  <span className="k-u-bd__drill-state">{t('breakdown.filtered')}</span>
+                  <span className="k-u-bd__drill-hover">{t('breakdown.drillClear')}</span>
+                  <Icon icon={Cancel01Icon} size={11} />
+                </>
+              ) : (
+                <>
+                  <span>{t('breakdown.drillDown')}</span>
+                  <Icon icon={ArrowUpRight01Icon} size={11} />
+                </>
+              )}
+            </span>
+          </button>
+        ) : line.folded ? (
+          <button
+            type="button"
+            className="k-u-bd__row-btn k-u-bd__row-btn--rest"
+            aria-label={t('breakdown.expandAll', { count: all })}
+            onClick={(event) => {
+              event.stopPropagation()
+              onExpand()
+            }}
+          >
+            <i style={{ background: line.color }} />
+            <span className="k-u-bd__label" data-rest="">
+              {line.label}
+            </span>
+          </button>
+        ) : (
+          <>
+            <i style={{ background: line.color }} />
+            <span data-mono={line.mono || undefined}>{line.label}</span>
+          </>
+        )}
+      </th>
+      <td
+        className="k-num"
+        title={
+          line.value !== null && (grouping === 'type' || kind !== 'cost')
+            ? exactCount(line.value)
+            : undefined
+        }
+      >
+        {line.value === null ? t('noPrice') : format(line.value)}
+      </td>
+      {grouping !== 'type' && (
+        <td
+          className="k-num"
+          data-faint=""
+          title={line.side != null && kind === 'cost' ? exactCount(line.side) : undefined}
+        >
+          {line.side == null
+            ? t('noPrice')
+            : kind === 'cost'
+              ? formatCount(line.side)
+              : usd(line.side)}
+        </td>
+      )}
+      <td className="k-num" data-faint="">
+        {line.value === null ? '—' : shareWhole(line.value / total)}
+      </td>
+    </tr>
+  )
+  return line.folded ? (
+    <Tooltip>
+      <TooltipTrigger render={row} />
+      <TooltipContent className="max-w-72 flex-col items-start">
+        {line.folded.slice(0, 12).map((name, index) => (
+          <span key={`${index}-${name}`}>{name}</span>
+        ))}
+        {line.folded.length > 12 && t('breakdown.andMore', { count: line.folded.length - 12 })}
+      </TooltipContent>
+    </Tooltip>
+  ) : (
+    row
+  )
+})
 
 /** The lines as parts of one ring, from the top clockwise, the hovered one lit. */
 function Donut({

@@ -4,7 +4,7 @@ import { McpInstalledHeaderActions, McpServerPageBody } from './mcp-server-page'
 // keep each item like the other sources' and offer the listing's newer version as an update; a
 // workflow added from it has the library's page instead.
 
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   AiBrain01Icon,
   Alert02Icon,
@@ -21,12 +21,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import {
-  kettuId,
-  type BundleRef,
-  type CommunityItem,
-  type CommunityWorkflow,
-} from '@shared/market-community'
+import { kettuId, type BundleRef, type CommunityWorkflow } from '@shared/market-community'
 import type { MarketListing, PublishAdds, PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer } from '@shared/marketplace'
 import type { AgentId } from '@shared/thread'
@@ -50,41 +45,25 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { RunSettings } from './run-settings'
-import {
-  installSkill,
-  updateCommunityServer,
-  updateCommunitySkill,
-  type AgentChoice,
-} from './actions'
+import { updateCommunityServer, updateCommunitySkill } from './actions'
 import { ConnectButton, ConnectionControls } from './connect'
-import { useBusy, useChoosableAgents, useInstallsLabel, useKept, useKeptSkill } from './hooks'
+import { useBusy, useChoosableAgents } from './hooks'
 import { BundleInstallButton, BundleNote, BundleUpdateButton } from './bundle-install'
-import { AgentPicker } from './install'
+import { CommunityRow, CommunitySkillForm } from './community-row'
 import { InstallButton } from './install'
 import { KeptControls, Runs } from './listing'
-import { fromKept, itemKey, oauthFlow, updateFor } from './model'
+import { fromKept, oauthFlow, updateFor } from './model'
 import { ListingFrame, ListingSkeleton } from './parts'
 import { usePublishedStore } from './published-hooks'
 import { publishedItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
-import {
-  AddControl,
-  ItemRow,
-  KettuMark,
-  KindTag,
-  Publisher,
-  QuietNote,
-  StepsCount,
-  StepsLine,
-  type ItemKind,
-} from './rows'
+import { KettuMark, KindTag, QuietNote, type ItemKind } from './rows'
 import { KeptSkillControls } from './skills'
 import {
   PluginFacts,
   PluginListingAction,
   PluginControls,
   PluginListingBody,
-  PluginRowAction,
   PluginSideExtra,
 } from './plugin-ui'
 import { usePluginOfListing } from './plugin-hooks'
@@ -96,6 +75,8 @@ import { FlowChart, FlowSkeleton, StepsOutline } from './workflow-flow'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 
+export { CommunityRow }
+
 const KIND = {
   skill: 'skill',
   workflow: 'workflow',
@@ -104,145 +85,7 @@ const KIND = {
   'agent-plugin': 'plugin',
 } as const satisfies Record<PublishKind, ItemKind>
 
-export function CommunityRow({
-  item,
-  tab,
-  fresh,
-}: {
-  item: CommunityItem
-  tab: MarketplaceTab
-  fresh?: boolean
-}) {
-  const installs = useInstallsLabel()(item.installs)
-  const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
-  const steps = item.kind === 'workflow' ? (item.steps ?? []) : []
-  return (
-    <ItemRow
-      title={item.name}
-      subject={communitySubject(item)}
-      meta={
-        <>
-          <KindTag kind={KIND[item.kind]} />
-          <Publisher name={item.handle} kettu={item.official} />
-          {steps.length > 0 && <StepsCount count={steps.length} />}
-          {installs && <span>{installs}</span>}
-        </>
-      }
-      line={item.description || null}
-      extra={steps.length > 0 ? <StepsLine names={steps} waits={item.waits ?? []} /> : undefined}
-      fresh={fresh}
-      onOpen={open}
-      end={<CommunityAction item={item} tab={tab} onOpen={open} />}
-    />
-  )
-}
-
-/**
- * A row's action: Add for a skill or a workflow, Install for a server, the check once
- * installed.
- */
-function CommunityAction({
-  item,
-  tab,
-  onOpen,
-}: {
-  item: CommunityItem
-  tab: MarketplaceTab
-  onOpen: () => void
-}) {
-  if (item.kind === 'skill') return <SkillAction item={item} onOpen={onOpen} />
-  if (item.kind === 'workflow') return <WorkflowAction item={item} tab={tab} onOpen={onOpen} />
-  if (item.kind === 'agent-plugin') return <PluginRowAction item={item} onOpen={onOpen} />
-  return <ServerAction item={item} onOpen={onOpen} />
-}
-
-function SkillAction({ item, onOpen }: { item: CommunityItem; onOpen: () => void }) {
-  const { t } = useTranslation('marketplace')
-  const id = kettuId(item.id)
-  const kept = useKeptSkill(id)
-  const busy = useBusy(busyKey('skill', id))
-  return (
-    <AddControl
-      name={item.name}
-      label={t('row.add')}
-      state={busy ? 'busy' : kept ? 'on' : 'off'}
-      onOpen={onOpen}
-      form={(close) => <SkillForm item={item} onDone={close} />}
-    />
-  )
-}
-
-/** Add: all agents or some; the host downloads and checks the skill's files, then Kettu keeps it. */
-function SkillForm({
-  item,
-  onDone,
-}: {
-  item: Pick<CommunityItem, 'id' | 'name'>
-  onDone: () => void
-}) {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const [agents, setAgents] = useState<AgentChoice>('all')
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    onDone()
-    void installSkill(scope, { kind: 'kettu', id: item.id }, agents, kettuId(item.id))
-  }
-  return (
-    <form className="k-mkt-install" onSubmit={submit}>
-      <b>{t('install.title', { name: item.name })}</b>
-      <span>{t('community.skillNote')}</span>
-      <div className="k-mkt-install__field">
-        <small>{t('install.useIn')}</small>
-        <AgentPicker value={agents} onChange={setAgents} label={t('install.useIn')} forSkills />
-      </div>
-      <Button size="sm" type="submit">
-        {t('install.submit')}
-      </Button>
-    </form>
-  )
-}
-
-/** Add, with no agent to choose: the workflow goes into the library, where its approval waits. */
-function WorkflowAction({
-  item,
-  tab,
-  onOpen,
-}: {
-  item: CommunityItem
-  tab: MarketplaceTab
-  onOpen: () => void
-}) {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const added = useListingWorkflow(item.id)
-  const busy = useBusy(busyKey('community', item.id))
-  return (
-    <AddControl
-      name={item.name}
-      label={t('row.add')}
-      state={busy ? 'busy' : added ? 'on' : 'off'}
-      onOpen={onOpen}
-      onAdd={() => void addCommunityWorkflow(scope, item, { tab })}
-    />
-  )
-}
-
-function ServerAction({ item, onOpen }: { item: CommunityItem; onOpen: () => void }) {
-  const { t } = useTranslation('marketplace')
-  const id = kettuId(item.id)
-  const kept = useKept(id)
-  const busy = useBusy(busyKey('mcp', id))
-  return (
-    <AddControl
-      name={item.name}
-      label={t('row.install')}
-      state={busy ? 'busy' : kept ? 'on' : 'off'}
-      onOpen={onOpen}
-      onAdd={onOpen}
-    />
-  )
-}
+const SkillForm = CommunitySkillForm
 
 /** A listing's page as the host gave it; `fresh` reads it again even when one was read before. */
 function useCommunityListing(id: string, fresh = false) {
@@ -395,7 +238,7 @@ export function CommunityPreviewPage({ id, tab }: { id: string; tab: Marketplace
   const page = useCommunityListing(id, true)
   const own = () =>
     backTo({ kind: 'marketplace', item: publishedItem(id), tab: 'published' }, () =>
-      openMarketplace({ item: publishedItem(id), tab: 'published' }),
+      openMarketplace({ item: publishedItem(id), tab: 'published', restoreScroll: true }),
     )
   const frame = (line: string | null, children: ReactNode) => (
     <ListingFrame back={own} banner={<PreviewBar line={line} back={own} />} rise>

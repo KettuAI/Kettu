@@ -22,7 +22,12 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import type { AgentId, SlashCommand, UserContent } from '@shared/thread'
-import { usableWorkflow, type Workflow, type WireWorkflowEntry } from '@shared/workflow'
+import {
+  usableWorkflow,
+  type StepPick,
+  type Workflow,
+  type WireWorkflowEntry,
+} from '@shared/workflow'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -72,7 +77,11 @@ import {
   usePlanReadings,
 } from '@renderer/stores/agents'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
-import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
+import {
+  isProjectRepository,
+  needsRepositorySummaries,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
@@ -167,8 +176,8 @@ import {
   useWorkflowChoice,
 } from './new-session/workflow-choice'
 import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
+import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
-import { WorkflowModelPicker } from './new-session/workflow-model-picker'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
 import { WorktreeTrayTag } from './worktree/worktree-tag'
@@ -513,7 +522,6 @@ function DraftComposer({
   const workflows = useHostWorkflows(hostId)
   const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
-  const modelPolicy = useWorkflowChoice((s) => s.modelPolicy)
   const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
@@ -529,18 +537,12 @@ function DraftComposer({
         )
       : undefined
   const marketTarget = selection?.kind === 'market' ? selection : null
-  const aiGenerateMode = selection?.kind === 'ai'
-  const fallbackStepAgent = useMemo(() => {
-    const startable = (onAgents ?? []).filter((a) => canStart(a) && runsSteps(a))
-    if (agentId && startable.some((a) => a.id === agentId)) return agentId
-    return startable[0]?.id ?? agentId
-  }, [onAgents, agentId])
-  const effectiveWorkflowAgentId = modelPolicy === 'auto' ? fallbackStepAgent : agentId
-  const startingTask = workflowMode && !aiGenerateMode
-  // The first step goes to the chosen/auto step agent, which must support workflow steps.
+  // 态①画廊态（selection === null）下若用户直接输入需求发送，平滑走 AI 规划流程图分支。
+  const aiGenerateMode = workflowMode && (selection === null || selection.kind === 'ai')
+  const startingTask = workflowMode && selection !== null && selection.kind !== 'ai'
+  // 首步若为智能体步骤，要求当前所选智能体支持工作流步骤执行。
   const firstOff =
     startingTask &&
-    modelPolicy === 'manual' &&
     (!workflow || workflow.workflow.steps[0]?.by === 'agent') &&
     !!status &&
     !runsSteps(status)
@@ -551,8 +553,8 @@ function DraftComposer({
     !submitting &&
     (workflowMode
       ? aiGenerateMode
-        ? !!effectiveWorkflowAgentId && !!taskProject && holdsMessage && !held
-        : !!effectiveWorkflowAgentId &&
+        ? !!agentId && !!taskProject && holdsMessage && !held
+        : !!agentId &&
           !!taskProject &&
           (!!workflow || !!marketTarget) &&
           !libraryPendingApproval &&
@@ -586,7 +588,25 @@ function DraftComposer({
   useEffect(() => {
     if (role) applyRole(role, agentId, roleAgents, hostId, config)
   }, [role, agentId, roleAgents, hostId, config])
-  const model = config?.find((o) => o.category === 'model' && isSelect(o))
+  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
+  const effort = agentId
+    ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
+    : undefined
+  // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
+  const sessionPick = useMemo<StepPick | null>(() => {
+    if (!agentId) return null
+    const modelVal =
+      model?.pending?.value ??
+      (typeof model?.value === 'string' && model.value ? model.value : null)
+    const effortVal =
+      effort?.pending?.value ??
+      (typeof effort?.value === 'string' && effort.value ? effort.value : null)
+    return {
+      agentId,
+      model: modelVal ? String(modelVal) : null,
+      effort: effortVal ? String(effortVal) : null,
+    }
+  }, [agentId, model, effort])
   // A used-up window of another model does not hold the picked one back.
   const tightest = limits ? tightestLimit(limitsForModel(limits, model), now) : null
   const reached = tightest?.state === 'reached' ? tightest : null
@@ -652,14 +672,13 @@ function DraftComposer({
 
   useEffect(() => onInput(holdsMessage), [holdsMessage, onInput])
 
-  // With a workflow the message starts a task, using Auto pool selection or the manual agent.
+  // 选中工作流后，按用户当前所选模型（及单步 Pin 覆盖）直接启动任务，关闭前台自动选模型。
   const startTask = async (
     entry: WireWorkflowEntry,
     options: Record<string, string | boolean>,
     permissionMode?: WorkflowPermissionMode,
   ) => {
-    const startAgentId = effectiveWorkflowAgentId
-    if (!startAgentId || !taskPath) return
+    if (!agentId || !taskPath) return
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
     const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
@@ -669,9 +688,9 @@ function DraftComposer({
           projectPath: taskPath,
           workflowId: entry.id,
           text: formatAttachedArtifactsPrompt(taken.prompt, taken.artifacts),
-          agentId: startAgentId,
-          autoAgent: modelPolicy === 'auto',
-          options: modelPolicy === 'auto' ? {} : options,
+          agentId,
+          autoAgent: false,
+          options,
           ...(pins ? { pins } : {}),
           ...(permissionMode ? { permissionMode } : {}),
           ...(base ? { worktree: { base } } : {}),
@@ -687,7 +706,7 @@ function DraftComposer({
 
   // The message leaves the draft with the request and comes back to it if the start fails.
   const send = async () => {
-    const activeAgentId = workflowMode ? effectiveWorkflowAgentId : agentId
+    const activeAgentId = agentId
     if (!canSend || !activeAgentId || sending.current) return
     sending.current = true
     setSubmitting(true)
@@ -821,7 +840,7 @@ function DraftComposer({
     }
   }
 
-  const blocked = !(workflowMode ? effectiveWorkflowAgentId : agentId)
+  const blocked = !agentId
     ? t('newSession.chooseAgentFirst')
     : !inScratch && !project
       ? t('newSession.chooseProjectFirst')
@@ -943,10 +962,6 @@ function DraftComposer({
     return pick(optionId, value)
   }
   const modeControl = useModeControl(mode, pickMode)
-  const effort =
-    agentId && !(workflowMode && modelPolicy === 'auto')
-      ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
-      : undefined
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string
@@ -1017,6 +1032,16 @@ function DraftComposer({
         data-variant="new"
       >
         <ChatComposer
+          top={
+            workflowMode && taskPath && selection ? (
+              <WorkflowComposerCap
+                hostId={hostId}
+                projectPath={taskPath}
+                selection={selection}
+                onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+              />
+            ) : undefined
+          }
           field={
             <PromptBox
               box={box}
@@ -1034,11 +1059,13 @@ function DraftComposer({
                       { limit: limitPhrase(reached), time: resetTime(reached.resetsAt) },
                     )
                   : workflowMode
-                    ? aiGenerateMode
-                      ? t('newSession.workflow.aiPromptPlaceholder')
-                      : t('newSession.workflow.promptPlaceholder', {
-                          name: marketTarget?.name ?? (workflow ? workflowName(workflow) : ''),
-                        })
+                    ? selection === null
+                      ? t('newSession.workflow.galleryPromptPlaceholder')
+                      : aiGenerateMode
+                        ? t('newSession.workflow.aiPromptPlaceholder')
+                        : t('newSession.workflow.promptPlaceholder', {
+                            name: marketTarget?.name ?? (workflow ? workflowName(workflow) : ''),
+                          })
                     : t('newSession.describeTask')
               }
               label={name ? t('newSession.messageAgent', { agent: name }) : t('newSession.message')}
@@ -1058,10 +1085,8 @@ function DraftComposer({
           {...modeControl}
           models={[]}
           modelSlot={
-            (workflowMode && modelPolicy === 'auto') || !hasModelMenu || !agentId ? (
-              !(workflowMode && modelPolicy === 'auto') &&
-              config === null &&
-              readingOptions && <ModelMenuLoading />
+            !hasModelMenu || !agentId ? (
+              config === null && readingOptions && <ModelMenuLoading />
             ) : (
               <ModelMenu
                 agentId={agentId}
@@ -1095,7 +1120,7 @@ function DraftComposer({
                     className={cn(
                       'kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full text-meta font-medium transition-colors',
                       canSend
-                        ? 'bg-(--control-on-tint) text-(--control-on) hover:bg-[color-mix(in_srgb,var(--control-on)_14%,transparent)]'
+                        ? 'bg-(--primary-from) text-(--primary-foreground) hover:bg-(--primary-hover-from)'
                         : 'bg-subtle text-tertiary opacity-60',
                     )}
                   >
@@ -1177,20 +1202,13 @@ function DraftComposer({
                     )}
                   </>
                 )}
-                {/* Workflow 模式下始终保留统一双栏模型选择器（含自定义模型输入），旁侧附策略胶囊。 */}
+                {/* 无论 Chat 还是 Workflow 模式，托盘均统一使用原生 AgentPicker（配右下角 ModelMenu）。 */}
                 <AgentPicker
                   agentId={agentId}
                   onChoose={choose}
                   onChooseRole={chooseRole}
                   hostId={hostId}
                 />
-                {workflowMode && (
-                  <WorkflowModelPicker
-                    hostId={hostId}
-                    agentId={effectiveWorkflowAgentId}
-                    onChooseManual={choose}
-                  />
-                )}
                 {startingTask && gitStatus ? (
                   <TaskWorktreeTag base={currentBase(gitStatus)} />
                 ) : canUseWorktree && workingPath ? (
@@ -1224,11 +1242,11 @@ function DraftComposer({
         />
       </div>
       {workflowMode && taskPath && (
-        <div className="w-full max-w-[var(--composer-width,46rem)]">
+        <div className="w-full">
           <WorkflowLaunchCard
             hostId={hostId}
             projectPath={taskPath}
-            firstAgentId={effectiveWorkflowAgentId}
+            sessionPick={sessionPick}
             onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
           />
         </div>
@@ -1461,7 +1479,12 @@ function ParentProject({ project, scratch }: { project: Project | null; scratch:
         {scratch ? (
           <Glyph icon={NO_PROJECT_ICON} size={14} />
         ) : (
-          <ProjectMark icon={project?.icon} open />
+          <ProjectMark
+            icon={project?.icon}
+            open
+            repo={isProjectRepository(project)}
+            folderSize={17}
+          />
         )}
         <span className="kettu-tray-link__text">
           {scratch ? t('newSession.noProject') : project?.name}

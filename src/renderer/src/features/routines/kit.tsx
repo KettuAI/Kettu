@@ -8,23 +8,19 @@ import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as preferencesCss } from '@renderer/components/affect/settings-preferences'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
+import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import './routines.css'
+
+const ROUTINE_SETTINGS_STYLES: readonly PersistentStyleSheet[] = [
+  { id: 'ui-settings-general', css: generalCss },
+  { id: 'ui-settings-security', css: securityCss },
+  { id: 'ui-settings-preferences', css: preferencesCss },
+]
 
 /** The Settings stylesheets the cards, rows, selects and switches come from. */
 export function SettingsStyles() {
-  return (
-    <>
-      <style href="ui-settings-general" precedence="default">
-        {generalCss}
-      </style>
-      <style href="ui-settings-security" precedence="default">
-        {securityCss}
-      </style>
-      <style href="ui-settings-preferences" precedence="default">
-        {preferencesCss}
-      </style>
-    </>
-  )
+  usePersistentStyles(ROUTINE_SETTINGS_STYLES)
+  return null
 }
 
 /** A group's title and what it is for, over its card. */

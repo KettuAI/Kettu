@@ -122,8 +122,20 @@ const PAGE = {
   snapshot: { type: 'string', description: 'The page outline after the action settled.' },
 }
 
-function output(properties: Record<string, Schema>): Tool['outputSchema'] {
-  return { type: 'object', anyOf: [object(properties, Object.keys(properties)), ERROR] }
+// `browser_navigate` 额外返回主文档 HTTP 状态码，需显式声明以通过严格 MCP outputSchema 校验（#4273）。
+const NAVIGATE_PAGE = {
+  ...PAGE,
+  status: {
+    type: ['integer', 'null'],
+    description: 'The HTTP status of the main document, when known.',
+  },
+}
+
+function output(
+  properties: Record<string, Schema>,
+  required: string[] = Object.keys(properties),
+): Tool['outputSchema'] {
+  return { type: 'object', anyOf: [object(properties, required), ERROR] }
 }
 
 const READ_ONLY = { readOnlyHint: true } as const
@@ -198,7 +210,7 @@ export const BROWSER_TOOLS: Tool[] = [
       },
       ['url'],
     ),
-    outputSchema: output(PAGE),
+    outputSchema: output(NAVIGATE_PAGE),
     // Claude Code defers MCP tools behind a search; checking a changed page should not need one.
     _meta: { 'anthropic/alwaysLoad': true },
   },
@@ -461,12 +473,16 @@ export const BROWSER_TOOLS: Tool[] = [
       },
       ['step', 'reason'],
     ),
-    outputSchema: output({
-      outcome: { type: 'string', enum: ['done', 'skipped'] },
-      url: PAGE.url,
-      title: PAGE.title,
-      snapshot: PAGE.snapshot,
-    }),
+    // 用户跳过（skipped）时不返回页面快照，因此仅将 outcome/url/title 标记为必填。
+    outputSchema: output(
+      {
+        outcome: { type: 'string', enum: ['done', 'skipped'] },
+        url: PAGE.url,
+        title: PAGE.title,
+        snapshot: PAGE.snapshot,
+      },
+      ['outcome', 'url', 'title'],
+    ),
     annotations: { openWorldHint: false },
   },
   {

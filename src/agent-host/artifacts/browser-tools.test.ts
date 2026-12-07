@@ -422,3 +422,115 @@ describe('browser tool content text fallback', () => {
     ])
   })
 })
+
+describe('browser tool outputSchema strict validation (#4273)', () => {
+  type JsonSchema = {
+    type?: string | string[]
+    properties?: Record<string, JsonSchema>
+    required?: string[]
+    additionalProperties?: boolean
+    enum?: unknown[]
+    anyOf?: JsonSchema[]
+  }
+
+  /** 轻量严格校验器：验证 MCP 客户端在 additionalProperties: false 下的结构化输出校验。 */
+  function matchesSchema(value: unknown, schema: JsonSchema): boolean {
+    if (schema.anyOf) {
+      return schema.anyOf.some((branch) => matchesSchema(value, branch))
+    }
+    if (schema.enum && !schema.enum.includes(value)) return false
+    if (schema.type) {
+      const types = Array.isArray(schema.type) ? schema.type : [schema.type]
+      const typeOk = types.some((t) => {
+        if (t === 'null') return value === null
+        if (t === 'integer') return typeof value === 'number' && Number.isInteger(value)
+        if (t === 'object')
+          return typeof value === 'object' && value !== null && !Array.isArray(value)
+        return typeof value === t
+      })
+      if (!typeOk) return false
+    }
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      const obj = value as Record<string, unknown>
+      for (const req of schema.required ?? []) {
+        if (!(req in obj)) return false
+      }
+      const props = schema.properties ?? {}
+      for (const [key, val] of Object.entries(obj)) {
+        if (!(key in props)) {
+          if (schema.additionalProperties === false) return false
+          continue
+        }
+        if (!matchesSchema(val, props[key]!)) return false
+      }
+    }
+    return true
+  }
+
+  function schemaOf(name: string): JsonSchema {
+    const tool = BROWSER_TOOLS.find((t) => t.name === name)
+    expect(tool?.outputSchema).toBeDefined()
+    return tool!.outputSchema as JsonSchema
+  }
+
+  it('allows browser_navigate structuredContent with integer or null HTTP status', async () => {
+    const schema = schemaOf('browser_navigate')
+    for (const status of [200, 404, null]) {
+      const service = new BrowserTools({
+        call: vi.fn(async () => ({
+          result: {
+            text: `Opened http://localhost:3000/ (HTTP ${status ?? 'n/a'}).`,
+            value: {
+              url: 'http://localhost:3000/',
+              title: 'Demo',
+              status,
+              snapshot: '- heading "Demo"',
+            },
+          },
+        })),
+        pageOf: (sessionId) => sessionId,
+        projectOf: () => '/project',
+      })
+      const res = await service.call(caller, 'browser_navigate', { url: 'http://localhost:3000/' })
+      expect(res.isError).toBeUndefined()
+      expect(matchesSchema(res.structuredContent, schema)).toBe(true)
+    }
+    expect(
+      matchesSchema(
+        {
+          url: 'http://localhost:3000/',
+          title: 'Demo',
+          status: 200,
+          snapshot: '- heading "Demo"',
+          undeclared: true,
+        },
+        schema,
+      ),
+    ).toBe(false)
+  })
+
+  it('allows browser_ask_user structuredContent both with snapshot (done) and without snapshot (skipped)', () => {
+    const schema = schemaOf('browser_ask_user')
+    expect(
+      matchesSchema(
+        {
+          outcome: 'done',
+          url: 'https://example.com/dashboard',
+          title: 'Dashboard',
+          snapshot: '- heading "Dashboard"',
+        },
+        schema,
+      ),
+    ).toBe(true)
+    expect(
+      matchesSchema(
+        {
+          outcome: 'skipped',
+          url: 'https://example.com/login',
+          title: 'Sign in',
+        },
+        schema,
+      ),
+    ).toBe(true)
+  })
+})

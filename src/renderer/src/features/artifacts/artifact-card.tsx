@@ -1,4 +1,16 @@
-import { memo, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react'
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   Comment01Icon,
   Globe02Icon,
@@ -11,17 +23,13 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactSummary, ArtifactWritingPlace, ThumbnailPart } from '@shared/artifacts'
 import type { AgentId } from '@shared/thread'
-import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { Icon, MenuList, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuTrigger,
-} from '@renderer/components/ui/context-menu'
+import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { useDark } from '@renderer/hooks/use-dark'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { Tooltip, TooltipContent } from '@renderer/components/ui/tooltip'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { isMod } from '@renderer/lib/platform'
@@ -37,7 +45,7 @@ import { useMetaFit } from './meta-fit'
 import { useOutline } from './card-contents'
 import { changeNames } from './change-words'
 import { KIND_ICON } from './kinds'
-import { useArtifactMenu, type MenuOptions } from './menu-entries'
+import { useArtifactMenu, type MenuOptions, type MenuTarget } from './menu-entries'
 import { artifactKind, daysLeft, matchAt, type ArtifactKind } from './model'
 import { ShareButton } from './share-popover'
 import { KindSketch } from './sketch'
@@ -122,10 +130,9 @@ export const ArtifactCard = memo(function ArtifactCard({
   onOpen: (at?: OpenAt) => void
   menu: Omit<MenuOptions, 'onShare'>
   /**
-   * On the Artifacts page: whether the card is the grid's Tab stop, its tooltip, and the search
-   * its title marks.
+   * 产物列表页专用字段：是否为网格的 Tab 焦点锚点、延迟提示内容（支持惰性工厂避免静止期创建 JSX）及搜索高亮词。
    */
-  page?: { tabbable: boolean; tip: ReactNode; query?: string }
+  page?: { tabbable: boolean; tip: ReactNode | (() => ReactNode); query?: string }
   /** On the Artifacts page: multi-select state and toggle handler (also handles Cmd/Ctrl & Shift clicks). */
   selection?: {
     active: boolean
@@ -135,15 +142,17 @@ export const ArtifactCard = memo(function ArtifactCard({
 }) {
   const { t } = useTranslation('artifacts')
   const card = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
   const more = useRef<HTMLButtonElement>(null)
   const inView = useInView(card)
-  const [held, setHeld] = useState(false)
+  const [contextPos, setContextPos] = useState<{ x: number; y: number } | null>(null)
+  const [tipOpen, setTipOpen] = useState(false)
+  const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Mounted once Share... is chosen and kept, so its question about unpublishing outlives the panel.
   const [sharing, setSharing] = useState<boolean | null>(null)
   const kind = summary ? artifactKind(summary) : null
   const live = standing === 'live'
   const access = useAccess(id)
-  const shares = useArtifactShares(id)
   const writing = current && live && (summary?.editing.length ?? 0) > 0
   // Where the agent writes now, as its host tells; else as far as its last version tells, the
   // first place that version changed.
@@ -186,9 +195,20 @@ export const ArtifactCard = memo(function ArtifactCard({
     )
   const replies = useWaitingReplies(id, tile && inView)
   const opensAt = useRef<OpenAt | null>(null)
-  const metaFit = useMetaFit()
+  const kindName = kind && t(`page.kinds.${kind}`)
+  const outlineCount = outline
+    ? outline.kind === 'slides'
+      ? `s:${outline.slides}`
+      : `p:${outline.pages.length}`
+    : ''
+  const metaKey = tile
+    ? writing
+      ? `w:${place ?? ''}`
+      : `${agent ?? ''}|${kindName ?? ''}|${outlineCount}|${seenFrom ?? ''}:${summary.version}|${at ?? ''}|${host ?? ''}|${access ?? ''}|${replies ?? ''}`
+    : undefined
+  const metaFit = useMetaFit(metaKey)
 
-  const target = {
+  const target: MenuTarget = {
     id,
     title,
     version: summary?.version ?? 0,
@@ -198,19 +218,35 @@ export const ArtifactCard = memo(function ArtifactCard({
     deletedAt: summary?.deletedAt ?? null,
     type: summary?.type ?? null,
   }
-  const options: MenuOptions = {
-    ...menu,
-    onShare: shares && live && summary ? () => setSharing(true) : undefined,
-  }
-  const items = useArtifactMenu(target, options)
   const selecting = selection?.active === true
   const isSelected = selecting && selection.selected
   // The thread offers only Restore on a deleted card; the page keeps its menu for Delete permanently.
   const hasMenu =
     !selecting && summary !== null && (live || (form === 'tile' && standing === 'deleted'))
+  const held = hasMenu && contextPos !== null
   const deletion = form === 'deleted'
   const opens = deletion ? live : standing !== 'erased'
-  const kindName = kind && t(`page.kinds.${kind}`)
+  const tip = page?.tip ?? null
+
+  const clearTipTimer = () => {
+    if (tipTimer.current !== null) {
+      clearTimeout(tipTimer.current)
+      tipTimer.current = null
+    }
+  }
+  const hideTip = () => {
+    clearTipTimer()
+    setTipOpen(false)
+  }
+  const scheduleTip = () => {
+    if (!tip) return
+    clearTipTimer()
+    tipTimer.current = setTimeout(() => {
+      tipTimer.current = null
+      setTipOpen(true)
+    }, 700)
+  }
+  useEffect(() => clearTipTimer, [])
 
   let words: readonly string[]
   let time: ReactNode = null
@@ -299,12 +335,14 @@ export const ArtifactCard = memo(function ArtifactCard({
 
   const button = (
     <button
+      ref={buttonRef}
       type="button"
       data-artifact-card={form === 'tile' ? id : undefined}
       tabIndex={page && !page.tabbable ? -1 : undefined}
       disabled={!opens}
       aria-pressed={selecting ? isSelected : pressed}
       onClick={(event) => {
+        hideTip()
         if (selection && (selecting || isMod(event) || event.shiftKey)) {
           event.preventDefault()
           selection.onToggle(event)
@@ -312,6 +350,33 @@ export const ArtifactCard = memo(function ArtifactCard({
         }
         onOpen(opensAt.current ?? undefined)
       }}
+      onContextMenu={
+        hasMenu
+          ? (event) => {
+              event.preventDefault()
+              hideTip()
+              setContextPos({ x: event.clientX, y: event.clientY })
+            }
+          : undefined
+      }
+      onPointerEnter={
+        tip
+          ? (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === 'touch') return
+              scheduleTip()
+            }
+          : undefined
+      }
+      onPointerLeave={tip ? hideTip : undefined}
+      onPointerDown={tip ? hideTip : undefined}
+      onFocus={
+        tip
+          ? (event: FocusEvent<HTMLButtonElement>) => {
+              if (event.currentTarget.matches(':focus-visible')) scheduleTip()
+            }
+          : undefined
+      }
+      onBlur={tip ? hideTip : undefined}
       onKeyDown={(event) => {
         // The context menu key opens the More menu, the card's menu for the keyboard.
         if (
@@ -319,6 +384,7 @@ export const ArtifactCard = memo(function ArtifactCard({
           (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
         ) {
           event.preventDefault()
+          hideTip()
           more.current?.click()
         }
       }}
@@ -438,17 +504,19 @@ export const ArtifactCard = memo(function ArtifactCard({
       data-selecting={selecting || undefined}
       data-selected={isSelected || undefined}
     >
-      {hasMenu ? (
-        <ContextMenu onOpenChange={setHeld}>
-          <Tipped tip={page?.tip}>
-            <ContextMenuTrigger render={button} />
-          </Tipped>
-          <ContextMenuContent>
-            <ArtifactMenuItems target={target} {...options} />
-          </ContextMenuContent>
-        </ContextMenu>
-      ) : (
-        <Tipped tip={page?.tip}>{button}</Tipped>
+      {button}
+      {tip && tipOpen && !held && (
+        <CardTooltip anchor={buttonRef} tip={tip} onClose={() => setTipOpen(false)} />
+      )}
+      {held && contextPos && (
+        <CardContextMenu
+          pos={contextPos}
+          target={target}
+          menu={menu}
+          canShare={live && summary !== null}
+          onShare={() => setSharing(true)}
+          onClose={() => setContextPos(null)}
+        />
       )}
       {changed && live && <span className="k-art__changed">{changed}</span>}
       {standing === 'deleted' && !selecting && (
@@ -468,25 +536,15 @@ export const ArtifactCard = memo(function ArtifactCard({
         </span>
       )}
       {hasMenu && (
-        // Beside the title, outside the card's button; the card's Tab stop is its own.
+        // 位于标题右侧、卡片按钮之外，保持卡片自身的 Tab 焦点序独立；仅点击展开时才计算菜单项与挂载浮层。
         <span className="k-art__more">
-          <Dropdown
-            align="end"
-            items={items}
-            trigger={({ open, toggle }) => (
-              <button
-                ref={more}
-                type="button"
-                tabIndex={-1}
-                className="k-art__more-btn"
-                aria-label={t('card.more', { title })}
-                aria-haspopup="menu"
-                aria-expanded={open}
-                onClick={toggle}
-              >
-                <Icon icon={MoreHorizontalIcon} size={15} />
-              </button>
-            )}
+          <CardMoreMenu
+            buttonRef={more}
+            title={title}
+            target={target}
+            menu={menu}
+            canShare={live && summary !== null}
+            onShare={() => setSharing(true)}
           />
         </span>
       )}
@@ -519,24 +577,185 @@ function Marked({ text, query }: { text: string; query: string }) {
   )
 }
 
-/** The page's tooltip, slow to show, over the card's button. */
-function Tipped({ tip, children }: { tip: ReactNode; children: ReactElement }) {
-  if (!tip) return children
+/** 仅在悬停或键盘聚焦满 700ms 后才挂载 Base UI Tooltip，静止列表零浮层开销。 */
+function CardTooltip({
+  anchor,
+  tip,
+  onClose,
+}: {
+  anchor: RefObject<HTMLButtonElement | null>
+  tip: ReactNode | (() => ReactNode)
+  onClose: () => void
+}) {
   return (
-    <Tooltip>
-      <TooltipTrigger render={children} delay={700} />
-      <TooltipContent className="flex-col items-start gap-0.5">{tip}</TooltipContent>
+    <Tooltip
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+    >
+      <TooltipContent anchor={anchor} className="flex-col items-start gap-0.5">
+        {typeof tip === 'function' ? tip() : tip}
+      </TooltipContent>
     </Tooltip>
   )
 }
 
-/** The publish mark: only when others can open the page, by its code or by its link. */
+/** 仅在用户右键卡片时按光标坐标挂载菜单并订阅分享/会话状态。 */
+function CardContextMenu({
+  pos,
+  target,
+  menu,
+  canShare,
+  onShare,
+  onClose,
+}: {
+  pos: { x: number; y: number }
+  target: MenuTarget
+  menu: Omit<MenuOptions, 'onShare'>
+  canShare: boolean
+  onShare: () => void
+  onClose: () => void
+}) {
+  const shares = useArtifactShares(target.id)
+  const anchor = useMemo(
+    () => ({
+      getBoundingClientRect: () => ({
+        top: pos.y,
+        left: pos.x,
+        right: pos.x,
+        bottom: pos.y,
+        width: 0,
+        height: 0,
+        x: pos.x,
+        y: pos.y,
+        toJSON: () => ({}),
+      }),
+    }),
+    [pos.x, pos.y],
+  )
+  return (
+    <DropdownMenu
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+    >
+      <DropdownMenuContent
+        anchor={anchor}
+        align="start"
+        alignOffset={4}
+        side="right"
+        sideOffset={0}
+      >
+        <ArtifactMenuItems
+          target={target}
+          {...menu}
+          onShare={shares && canShare ? onShare : undefined}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** 仅在点击展开“更多”按钮时才构建菜单项与挂载 Popover，避免静止卡片承担菜单计算与订阅。 */
+function CardMoreMenu({
+  buttonRef,
+  title,
+  target,
+  menu,
+  canShare,
+  onShare,
+}: {
+  buttonRef: RefObject<HTMLButtonElement | null>
+  title: string
+  target: MenuTarget
+  menu: Omit<MenuOptions, 'onShare'>
+  canShare: boolean
+  onShare: () => void
+}) {
+  const { t } = useTranslation('artifacts')
+  const [open, setOpen] = useState(false)
+  const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
+    if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault()
+      setOpen(true)
+    }
+  }
+  return (
+    <span className="ui-as-anchor" onKeyDown={onKeyDown}>
+      <button
+        ref={buttonRef}
+        type="button"
+        tabIndex={-1}
+        className="k-art__more-btn"
+        aria-label={t('card.more', { title })}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Icon icon={MoreHorizontalIcon} size={15} />
+      </button>
+      {open && (
+        <CardMorePopover
+          target={target}
+          menu={menu}
+          canShare={canShare}
+          onShare={onShare}
+          onClose={() => setOpen(false)}
+          onRefocus={() => buttonRef.current?.focus({ preventScroll: true })}
+        />
+      )}
+    </span>
+  )
+}
+
+function CardMorePopover({
+  target,
+  menu,
+  canShare,
+  onShare,
+  onClose,
+  onRefocus,
+}: {
+  target: MenuTarget
+  menu: Omit<MenuOptions, 'onShare'>
+  canShare: boolean
+  onShare: () => void
+  onClose: () => void
+  onRefocus: () => void
+}) {
+  const shares = useArtifactShares(target.id)
+  const items = useArtifactMenu(target, {
+    ...menu,
+    onShare: shares && canShare ? onShare : undefined,
+  })
+  return (
+    <Popover open onClose={onClose} align="end" side="bottom" className="ui-as-menu">
+      <MenuList
+        items={items}
+        onPick={() => {
+          onClose()
+          onRefocus()
+        }}
+      />
+    </Popover>
+  )
+}
+
+/** 产物公开发布状态标识：单次循环扫描避免在 Zustand selector 中分配临时数组。 */
 function useAccess(id: string): Access | null {
   return artifactSharing(id).useSharingStore((s) => {
-    const pages = s.status?.published.filter((page) => page.id === id) ?? []
-    if (pages.some((page) => page.access === 'public')) return 'public'
-    if (pages.some((page) => page.access === 'code')) return 'code'
-    return null
+    const pages = s.status?.published
+    if (!pages || pages.length === 0) return null
+    let hasCode = false
+    for (let i = 0; i < pages.length; i++) {
+      const page = pages[i]!
+      if (page.id !== id) continue
+      if (page.access === 'public') return 'public'
+      if (page.access === 'code') hasCode = true
+    }
+    return hasCode ? 'code' : null
   })
 }
 
