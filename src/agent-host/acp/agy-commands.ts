@@ -8,6 +8,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { BackgroundTaskSchedule, BackgroundTaskView } from '@shared/thread'
+import type { ProcessId } from '../process-tree'
 import { extractAgyTaskLogPath } from './agy-task-log'
 import { commandEnding, fromAgy } from './agy-tools'
 
@@ -53,6 +54,8 @@ interface TrackedTask {
   taskId: string | null
   /** 已观测或解析到的本地后台任务日志文件路径（`.system_generated/tasks/task-<N>.log`）。 */
   logPath: string | null
+  /** 已核验绑定的 OS 进程身份（pid + startedAt），用于精确停止与提前退出确认。 */
+  boundProcess: ProcessId | null
   /** Expiration timer for one-shot `schedule` timers so expired countdowns never linger. */
   expiryTimer: ReturnType<typeof setTimeout> | null
 }
@@ -328,6 +331,7 @@ export class AgyCommands {
           schedule: parsedSchedule.schedule,
           taskId: null,
           logPath: null,
+          boundProcess: null,
           expiryTimer: null,
         }
         this.calls.set(update.toolCallId, known)
@@ -362,6 +366,7 @@ export class AgyCommands {
             : {}),
           taskId: null,
           logPath: null,
+          boundProcess: null,
           expiryTimer: null,
         }
         this.calls.set(update.toolCallId, known)
@@ -575,6 +580,7 @@ export class AgyCommands {
     startedAt: number
     taskId: string | null
     logPath: string | null
+    boundProcess: ProcessId | null
     schedule?: BackgroundTaskSchedule
   } | null {
     const task = this.calls.get(id)
@@ -587,6 +593,7 @@ export class AgyCommands {
       startedAt: task.startedAt,
       taskId: task.taskId,
       logPath: task.logPath,
+      boundProcess: task.boundProcess,
       ...(task.schedule ? { schedule: { ...task.schedule } } : {}),
     }
   }
@@ -597,13 +604,48 @@ export class AgyCommands {
     if (task && !task.logPath) task.logPath = logPath
   }
 
-  /** 当宿主通过进程树主动终止了某条后台命令后，立即同步本地状态以便刷新看板。 */
-  markStopped(id: string, summary: string, now = this.now()): boolean {
+  /** 为运行中的后台命令绑定经核验的 OS 进程身份（pid + startedAt）。 */
+  setBoundProcess(id: string, proc: ProcessId): void {
+    const task = this.calls.get(id)
+    if (task && task.entryKind === 'command' && task.status === 'running' && !task.boundProcess) {
+      task.boundProcess = { pid: proc.pid, startedAt: proc.startedAt }
+    }
+  }
+
+  /** 列出已进入后台可见态（或已分配后台 taskId）但尚未绑定进程身份的运行中命令。 */
+  unboundBackgroundCommands(): { toolCallId: string; command: string; startedAt: number }[] {
+    const list: { toolCallId: string; command: string; startedAt: number }[] = []
+    for (const task of this.calls.values()) {
+      if (task.entryKind !== 'command' || !this.isActivelyRunning(task) || task.boundProcess) {
+        continue
+      }
+      if (!task.carried && !task.shownInWait && task.taskId === null) continue
+      list.push({
+        toolCallId: task.toolCallId,
+        command: task.command,
+        startedAt: task.startedAt,
+      })
+    }
+    return list
+  }
+
+  /** 当宿主确认某条后台命令已停止或提前退出时，立即同步本地状态以便刷新看板与顶部运行计数。 */
+  markEnded(
+    id: string,
+    status: Exclude<BackgroundTaskView['status'], 'running'>,
+    summary: string | null,
+    now = this.now(),
+  ): boolean {
     const task = this.calls.get(id)
     if (!task || task.status !== 'running') return false
     const wasVisible = task.carried || task.shownInWait
-    this.finishTask(task, 'stopped', now, summary)
+    this.finishTask(task, status, now, summary)
     return wasVisible || task.entryKind === 'schedule'
+  }
+
+  /** 当宿主通过进程树主动终止了某条后台命令后，立即同步本地状态以便刷新看板。 */
+  markStopped(id: string, summary: string, now = this.now()): boolean {
+    return this.markEnded(id, 'stopped', summary, now)
   }
 
   /** 为无独立 OS 进程的定时任务构造精准的取消指令文本（尽量带出已捕获的 agy TaskId）。 */

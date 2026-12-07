@@ -22,6 +22,7 @@
     "backgroundTaskProcessMissing": "Could not find this background process in the agent process tree; it may have already exited",
     "backgroundTaskProcessAmbiguous": "Multiple matching background processes were found; skipped termination to avoid stopping the wrong process",
     "backgroundTaskStoppedByUser": "Stopped from board",
+    "backgroundTaskAlreadyExited": "Process had already exited",
     "side": {
       "subagent": "Subagents have no side chat",
       "archived": "Restore the session to ask beside it",

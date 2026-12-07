@@ -22,6 +22,7 @@
     "backgroundTaskProcessMissing": "未在智能体进程树中找到该后台进程，可能已退出或运行在独立进程中",
     "backgroundTaskProcessAmbiguous": "找到多个匹配该命令的后台进程，为避免误杀未自动终止",
     "backgroundTaskStoppedByUser": "已由用户在看板中停止",
+    "backgroundTaskAlreadyExited": "进程已提前退出",
     "side": {
       "subagent": "子智能体没有侧聊",
       "archived": "先恢复这个会话，才能在旁边问",
