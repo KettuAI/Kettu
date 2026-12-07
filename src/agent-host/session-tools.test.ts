@@ -152,6 +152,169 @@ describe("send_message to a Bot's job", () => {
     await t.call(caller, 'send_message', { id: 'job-2', text: 'Hello' })
     expect(send).toHaveBeenCalledWith('job-2', 'Hello', expect.anything(), false)
   })
+
+  it('在向本地或跨主机 bot_work 发送返工消息前调用 rearmBotWork，并在投递失败时执行回滚', async () => {
+    const order: string[] = []
+    const rollback = vi.fn(async () => {
+      order.push('rollback')
+    })
+    const rearmBotWork = vi.fn<NonNullable<SessionToolsDeps['rearmBotWork']>>(
+      async (hostId, sessionId) => {
+        order.push(`rearm:${hostId ?? 'local'}:${sessionId}`)
+        return { rollback }
+      },
+    )
+    const handoffFollowUp = vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
+      async (_caller, target) => (target === 'job-handoff' ? true : null),
+    )
+    const send = vi.fn<SessionToolsDeps['send']>(async (sessionId) => {
+      order.push(`send:${sessionId}`)
+      return { delivered: 'sent' }
+    })
+    const sendFromBot = vi.fn<NonNullable<SessionToolsDeps['sendFromBot']>>(async () => ({
+      delivered: 'sent',
+    }))
+    const sendRemoteFromTool = vi.fn(async (params: { targetSessionId: string }) => {
+      order.push(`remoteSend:${params.targetSessionId}`)
+      return { delivered: 'sent' as const }
+    })
+
+    const sessions: ToolSession[] = [
+      { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-a' },
+      { ...session('starter', null), origin: 'user' },
+      { ...session('job-own', null), origin: 'bot_work', botId: 'bot-a' },
+      { ...session('job-other', null), origin: 'bot_work', botId: 'bot-b' },
+      { ...session('job-handoff', null), origin: 'bot_work', botId: 'bot-a' },
+      { ...session('user-chat', null), origin: 'user', projectPath: '/granted' },
+    ]
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'devbox',
+      name: 'DevBox',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/granted', name: 'granted' }],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+    }
+    const inspectRemoteSession = vi.fn(async (_hostId: string, sessionId: string) => ({
+      summary: {
+        id: sessionId,
+        title: sessionId,
+        agentId: 'codex' as const,
+        status: 'ready' as const,
+        attention: 'none' as const,
+        permissionCount: 0,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: (sessionId.startsWith('remote-user') ? 'user' : 'bot_work') as ToolSessionOrigin,
+        routine: null,
+        bot:
+          sessionId === 'remote-own'
+            ? { botId: 'bot-a', role: 'work' as const, requestId: 'req-r1', homeHostId: null }
+            : sessionId === 'remote-other'
+              ? { botId: 'bot-b', role: 'work' as const, requestId: 'req-r2', homeHostId: null }
+              : null,
+        description: null,
+        missing: false,
+        projectPath: '/granted',
+        archivedAt: null,
+        worktree: null,
+      },
+      mode: null,
+      choices: { model: null, effort: null },
+    }))
+
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: (id: string) => id,
+      send,
+      sendFromBot,
+      handoffFollowUp,
+      rearmBotWork,
+      starterRank: () => null,
+      botIdOfSession: (id: string) => sessions.find((item) => item.id === id)?.botId ?? null,
+      botUserSessionLevel: (_caller: string, target: { projectPath: string }) =>
+        target.projectPath === '/granted' ? 'commands' : null,
+      botSender: () => ({ name: 'Dev Bot' }),
+      dispatcher: {
+        resolveHost: async (ref: string) => (ref === 'devbox' ? remoteHost : null),
+        inspectRemoteSession,
+        isRemoteStartedBy: () => false,
+        sendRemoteFromTool,
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botCaller: Caller = { sessionId: 'bot-main', project: '/repo' }
+
+    // 1. 本地 bot_work：在 send 前触发 rearmBotWork(null, 'job-own')。
+    const localOk = await t.call(botCaller, 'send_message', { id: 'job-own', text: 'Rework' })
+    expect(localOk.isError).toBeUndefined()
+    expect(order).toEqual(['rearm:local:job-own', 'send:job-own'])
+    expect(rollback).not.toHaveBeenCalled()
+
+    // 2. 本地 handoffFollowUp 命中路径不重复触发 rearmBotWork。
+    order.length = 0
+    const handoffOk = await t.call(caller, 'send_message', { id: 'job-handoff', text: 'Follow up' })
+    expect(handoffOk.isError).toBeUndefined()
+    expect(order).toEqual([])
+
+    // 3. 本地鉴权拒绝（跨 Bot 访问）与非 bot_work（普通用户会话 / sendFromBot）不触发 rearmBotWork。
+    order.length = 0
+    const deniedLocal = await t.call(botCaller, 'send_message', { id: 'job-other', text: 'No' })
+    expect(deniedLocal.isError).toBe(true)
+    const userViaBot = await t.call(botCaller, 'send_message', { id: 'user-chat', text: 'Ping' })
+    expect(userViaBot.isError).toBeUndefined()
+    const userToUser = await t.call(caller, 'send_message', { id: 'user-chat', text: 'Hi' })
+    expect(userToUser.isError).toBeUndefined()
+    expect(order).toEqual(['send:user-chat'])
+
+    // 4. 本地发送失败时立即调用 rollback 并向上抛出错误。
+    order.length = 0
+    send.mockRejectedValueOnce(new Error('local send boom'))
+    await expect(
+      t.call(botCaller, 'send_message', { id: 'job-own', text: 'Fail me' }),
+    ).rejects.toThrow('local send boom')
+    expect(order).toEqual(['rearm:local:job-own', 'rollback'])
+
+    // 5. 跨主机 bot_work：鉴权通过后在 sendRemoteFromTool 前触发 rearmBotWork('devbox', 'remote-own')。
+    order.length = 0
+    const remoteOk = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-own',
+      text: 'Rework remote',
+    })
+    expect(remoteOk.isError).toBeUndefined()
+    expect(order).toEqual(['rearm:devbox:remote-own', 'remoteSend:remote-own'])
+
+    // 6. 跨主机鉴权拒绝或 Bot 发给远端普通用户会话时不触发 rearmBotWork。
+    order.length = 0
+    const remoteDenied = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-other',
+      text: 'Nope',
+    })
+    expect(remoteDenied.isError).toBe(true)
+    const remoteUserViaBot = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-user-1',
+      text: 'Status check',
+    })
+    expect(remoteUserViaBot.isError).toBeUndefined()
+    expect(order).toEqual(['remoteSend:remote-user-1'])
+
+    // 7. 跨主机发送失败时调用 rollback 并按 mapHostError 返回工具错误。
+    order.length = 0
+    sendRemoteFromTool.mockRejectedValueOnce(new HostError('unavailable', 'Remote offline'))
+    const remoteFail = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-own',
+      text: 'Fail remote',
+    })
+    expect(remoteFail.isError).toBe(true)
+    expect(order).toEqual(['rearm:devbox:remote-own', 'rollback'])
+  })
 })
 
 function work(sessionId: string, running: Partial<RunningWork> = {}): RunningWork {

@@ -314,6 +314,14 @@ export interface SessionToolsDeps {
     targetSessionId: string,
     text: string,
   ): Promise<true | null>
+  /**
+   * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
+   * 返回幂等回滚句柄，供后续消息投递失败时恢复任务原状态。
+   */
+  rearmBotWork?(
+    targetHostId: string | null,
+    sessionId: string,
+  ): Promise<{ rollback(): Promise<void> } | null>
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
@@ -3490,8 +3498,10 @@ export class SessionTools {
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
       let bot: FromBot | undefined
+      let remoteOrigin: ToolSessionOrigin | undefined
       if (botId) {
         const { session, mode } = await this.inspectForBot(remoteHost, targetId, caller)
+        remoteOrigin = session.origin
         const harness = harnessOf(session.agentId)
         const rank = mode && isRanked(harness) ? modeRank(harness, mode.id) : null
         const level = await this.guardBot(
@@ -3504,6 +3514,12 @@ export class SessionTools {
         )
         if (level !== null) bot = this.fromBot(botId, level)
       }
+      // 鉴权通过后、实际跨主机投递前，若目标可能是本机 Bot 派发的远端工作会话，显式重新武装任务状态。
+      const shouldRearm =
+        !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
+      const rearmed = shouldRearm
+        ? await this.deps.rearmBotWork?.(remoteHost.hostId, targetId)
+        : null
       let delivery: ToolDelivery
       try {
         delivery = await this.deps.dispatcher!.sendRemoteFromTool({
@@ -3516,6 +3532,7 @@ export class SessionTools {
           ...(bot ? { bot } : {}),
         })
       } catch (error) {
+        await rearmed?.rollback().catch(() => {})
         mapHostError(error)
       }
       const label = `session ${targetId} on "${remoteHost.name}"`
@@ -3594,16 +3611,26 @@ export class SessionTools {
         )
       }
     }
-    const { delivered, reason } = await this.deps.send(
-      session.id,
-      value,
-      {
-        sessionId: caller.sessionId,
-        title: this.deps.name(caller.sessionId),
-        ...(reported ? {} : { report: false }),
-      },
-      urgent,
-    )
+    // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
+    const rearmed =
+      session.origin === 'bot_work' ? await this.deps.rearmBotWork?.(null, session.id) : null
+    let delivery: ToolDelivery
+    try {
+      delivery = await this.deps.send(
+        session.id,
+        value,
+        {
+          sessionId: caller.sessionId,
+          title: this.deps.name(caller.sessionId),
+          ...(reported ? {} : { report: false }),
+        },
+        urgent,
+      )
+    } catch (error) {
+      await rearmed?.rollback().catch(() => {})
+      throw error
+    }
+    const { delivered, reason } = delivery
     const title = titleOf(session)
     const label = `"${title}" (id: ${session.id})`
     const message =

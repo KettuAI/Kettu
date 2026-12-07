@@ -2146,6 +2146,8 @@ export class AgentHost {
         sendFromBot: (sessionId, text, from) => this.sessions.sendFromBot(sessionId, text, from),
         handoffFollowUp: (callerSessionId, targetSessionId, text) =>
           this.bots.handoffFollowUp(callerSessionId, targetSessionId, text),
+        rearmBotWork: (targetHostId, sessionId) =>
+          this.bots.rearmForRework(targetHostId, sessionId),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           const started = await this.bots.dispatchAsking(
