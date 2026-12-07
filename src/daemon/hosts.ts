@@ -5,16 +5,10 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // and so are its direct connections.
 
 import type { HostEvent } from '@shared/agent-host'
-import {
-  lastTurnError,
-  type BotAccountContextData,
-  type BotRemoteAnswer,
-  type BotRemoteCall,
-} from '@shared/bots'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TerminalCall } from '@shared/terminal-agent'
-import type { SessionSnapshot } from '@shared/thread'
 import path from 'node:path'
 import type {
   AdminAnswer,
@@ -76,13 +70,7 @@ import type { DirectSettings, SettingsFile } from '@shared/settings'
 import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
-import {
-  checkRemoteBotFolder,
-  deleteRemoteBotSession,
-  detachRemoteBotSession,
-  dispatchRemoteBotSession,
-  listRemoteBotTargets,
-} from '../main/bot-remote-dispatch'
+import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-remote-dispatch'
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
@@ -504,21 +492,7 @@ export class Hosts {
           if (this.wantsBotRemoteEvents) {
             this.agent.post({
               type: 'host:bot-remote-event',
-              event: {
-                kind: 'session_update',
-                hostId,
-                sessionId: summary.id,
-                status: summary.status,
-                permissionCount: summary.permissionCount,
-                error: lastTurnError(summary.lastTurn),
-                title: summary.title,
-                branch: summary.branch,
-                archivedAt: summary.archivedAt,
-                workPending: summary.workPending === true,
-                lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-                lastTurnReason: summary.lastTurn?.reason ?? null,
-                ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
-              },
+              event: botRemoteSessionUpdateEvent(hostId, summary),
             })
           }
           if (this.wantsHostBridgeEvents) {
@@ -1459,94 +1433,36 @@ export class Hosts {
 
   /** 执行来自 agent-host 的 Bot 跨机调度桥调用，与桌面端主进程语义保持完全一致。 */
   private async botRemoteCall(callId: number, call: BotRemoteCall): Promise<void> {
-    const answer = await this.runBotRemoteCall(call)
+    let answer: BotRemoteAnswer
+    try {
+      answer = await this.runBotRemoteCall(call)
+    } catch (error) {
+      answer = {
+        ok: false,
+        code: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
     this.agent.post({ type: 'bot-remote-result', callId, answer })
   }
 
-  private async runBotRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
-    if (call.kind === 'account_context') {
-      const accessToken = this.options.accessToken
-        ? await this.options.accessToken().catch(() => null)
-        : null
-      const data: BotAccountContextData = {
-        hostId: this.hostName() || this.options.hostName,
-        accessToken,
-      }
-      return { ok: true, data }
-    }
-    const open = new Set(this.hostPool.openHosts())
-    if (call.kind === 'list_targets') {
-      const targets = await listRemoteBotTargets({
-        hosts: this.remoteHosts,
-        openHostIds: open,
-        callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
-      })
-      return { ok: true, data: targets }
-    }
-    if (!open.has(call.hostId)) {
-      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
-    }
-    try {
-      if (call.kind === 'dispatch_session') {
-        const targetHost = this.remoteHosts.find((host) => host.id === call.hostId)
-        return await dispatchRemoteBotSession({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'check_folder') {
-        const targetHost = this.remoteHosts.find((host) => host.id === call.hostId)
-        return await checkRemoteBotFolder({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'send_session') {
-        await this.hostPool.call(call.hostId, 'sessions.queue', {
-          sessionId: call.sessionId,
-          content: [{ type: 'text', text: call.text }],
-        })
-        return { ok: true, data: null }
-      }
-      if (call.kind === 'archive_session') {
-        await this.hostPool.call(call.hostId, 'sessions.archive', {
-          sessionId: call.sessionId,
-          subSessions: true,
-        })
-        return { ok: true, data: null }
-      }
-      if (call.kind === 'delete_session') {
-        return await deleteRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'detach_session') {
-        return await detachRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_session_reply') {
-        const snap = (await this.hostPool.call(call.hostId, 'sessions.snapshot', {
-          sessionId: call.sessionId,
-        })) as SessionSnapshot
-        const lastAgent = [...(snap.entries ?? [])]
-          .reverse()
-          .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
+  /** 供内部桥接及单元测试调用的 Bot 跨机调用入口，直接复用全覆盖分发器。 */
+  runBotRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
+    return handleBotRemoteCall({
+      call,
+      hosts: this.remoteHosts,
+      openHostIds: new Set(this.hostPool.openHosts()),
+      getAccountContext: async () => {
+        const accessToken = this.options.accessToken
+          ? await this.options.accessToken().catch(() => null)
+          : null
         return {
-          ok: true,
-          data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
+          hostId: this.hostName() || this.options.hostName,
+          accessToken,
         }
-      }
-      return { ok: false, code: 'failed', message: 'Unknown remote Bot call' }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
-      return { ok: false, code: offline ? 'offline' : 'failed', message }
-    }
+      },
+      callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+    })
   }
 
   /** Runs an agent's terminal call on the terminal host, starting it on the first one. */

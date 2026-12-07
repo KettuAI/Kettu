@@ -4223,6 +4223,12 @@ export class BotManager {
         sessionId: workSessionId,
       })
       if (!res.ok || !Array.isArray(res.data)) {
+        if (!res.ok) {
+          this.deps.log(
+            'warn',
+            `Could not read remote work requests for ${request.id} on ${request.targetHostName} (${res.code}): ${res.message}`,
+          )
+        }
         // Older remote host or transient read failure: surface waiting_user directly so work never stalls silently.
         if (request.status === 'running') {
           request.status = 'waiting_user'
@@ -7717,8 +7723,17 @@ export class BotManager {
       request.sessionId = null
       return this.restartPending(bot, request, { keepWaiting: false })
     }
-    if (probe.kind === 'unavailable' && request.targetHostId !== null) {
+    if (probe.kind === 'offline') {
       throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+    }
+    if (probe.kind === 'failed') {
+      const detail = probe.message.trim()
+      throw new HostError(
+        'unavailable',
+        detail
+          ? `Could not check work session on ${request.targetHostName}: ${detail}`
+          : `Could not check work session on ${request.targetHostName}.`,
+      )
     }
     const prevStatus = request.status
     const now = this.now()
@@ -10371,7 +10386,15 @@ export class BotManager {
         }
         continue
       }
-      if (probe.kind === 'unavailable') continue
+      if (probe.kind !== 'found') {
+        if (probe.kind === 'failed') {
+          this.deps.log(
+            'warn',
+            `Could not probe remote Bot work ${request.id} on ${request.targetHostName}: ${probe.message}`,
+          )
+        }
+        continue
+      }
       await this.applySessionState(request, probe.state)
     }
     if (hostId === undefined || hostId === null) {
@@ -10478,11 +10501,15 @@ export class BotManager {
     await this.finishRequest(bot, request, prevStatus)
   }
 
-  /** 探测工作会话状态，明确区分「已读取」「明确不存在」「主机暂不可达」。 */
+  /** 探测工作会话状态，明确区分「已读取」「明确不存在」「目标离线」「非离线失败」「本机探测不可用」。 */
   private async readWorkStateProbe(
     request: BotRequest,
   ): Promise<
-    { kind: 'found'; state: BotWorkSessionState } | { kind: 'missing' } | { kind: 'unavailable' }
+    | { kind: 'found'; state: BotWorkSessionState }
+    | { kind: 'missing' }
+    | { kind: 'offline'; message: string }
+    | { kind: 'failed'; message: string }
+    | { kind: 'unavailable' }
   > {
     if (!request.sessionId) return { kind: 'missing' }
     if (request.targetHostId === null) {
@@ -10495,13 +10522,22 @@ export class BotManager {
       hostId: request.targetHostId,
       sessionId: request.sessionId,
     })
-    if (res.ok && res.data && typeof res.data === 'object') {
-      return { kind: 'found', state: res.data as BotWorkSessionState }
+    if (res.ok) {
+      if (res.data && typeof res.data === 'object') {
+        return { kind: 'found', state: res.data as BotWorkSessionState }
+      }
+      return {
+        kind: 'failed',
+        message: `Invalid session state response from ${request.targetHostName}.`,
+      }
     }
-    if (!res.ok && (res.code === 'not_found' || /session not found/i.test(res.message))) {
+    if (res.code === 'not_found' || /session not found/i.test(res.message)) {
       return { kind: 'missing' }
     }
-    return { kind: 'unavailable' }
+    if (res.code === 'offline') {
+      return { kind: 'offline', message: res.message }
+    }
+    return { kind: 'failed', message: res.message }
   }
 
   /**

@@ -8708,6 +8708,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     sessions: ReturnType<typeof makeFakeSessionBridge>,
     options: {
       remote?: BotManagerDeps['remote']
+      log?: BotManagerDeps['log']
     } = {},
   ): BotManager {
     const manager = new BotManager({
@@ -8721,7 +8722,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       ...(options.remote ? { remote: options.remote } : {}),
       emit: () => {},
       notify: () => {},
-      log: () => {},
+      log: options.log ?? (() => {}),
       now: () => clock,
       reportDebounceMs: 10,
     })
@@ -9284,5 +9285,241 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     const failedView = await reloaded.get(bot.id)
     expect(failedView.needsYouCount).toBe(1)
     expect(failedView.status).toBe('needs_you')
+  })
+
+  it('readWorkStateProbe 与 resumeInterruptedWaiting 严格区分 offline 与非离线 failed，绝不误报主机离线', async () => {
+    const sessions = makeFakeSessionBridge()
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({ name: 'Ops', handle: 'ops-probe', agentId: 'claude-code' })
+    const storage = new BotStorage(tmpDir, () => {})
+
+    const remoteWaiting: BotRequest = {
+      id: 'req-remote-waiting',
+      botId: bot.id,
+      title: 'Remote waiting job',
+      prompt: 'Remote waiting job',
+      source: { kind: 'main' },
+      targetHostId: 'host-mac',
+      targetHostName: 'Mac Studio',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'work-remote-1',
+      status: 'waiting_user',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: clock - 60_000,
+      updatedAt: clock - 30_000,
+      startedAt: clock - 50_000,
+      endedAt: null,
+      archivedAt: null,
+    }
+    await storage.saveRequests([remoteWaiting])
+    await setup.dispose()
+
+    let sessionStateAnswer: BotRemoteAnswer = {
+      ok: false,
+      code: 'failed',
+      message: 'Unknown remote Bot call',
+    }
+    const warnings: string[] = []
+    const manager = makeRecoveryManager(sessions, {
+      remote: async (call) => {
+        if (call.kind === 'session_state') return sessionStateAnswer
+        return { ok: true, data: null }
+      },
+      log: (level, message) => {
+        if (level === 'warn') warnings.push(message)
+      },
+    })
+    await manager.load()
+
+    // 1. 远端返回 code: 'failed'（非离线失败）：透出可诊断错误，绝不误报 "is still offline."
+    const failedErr = await manager.retryPending('req-remote-waiting').catch((e: unknown) => e)
+    expect(failedErr).toMatchObject({ code: 'unavailable' })
+    expect(String((failedErr as Error).message)).toContain('Unknown remote Bot call')
+    expect(String((failedErr as Error).message)).not.toContain('is still offline.')
+
+    // 2. 远端返回畸形 ok 响应（data 非对象）：同样视为协议失败，绝不误报离线
+    sessionStateAnswer = { ok: true, data: null }
+    const malformedErr = await manager.retryPending('req-remote-waiting').catch((e: unknown) => e)
+    expect(malformedErr).toMatchObject({ code: 'unavailable' })
+    expect(String((malformedErr as Error).message)).toContain('Invalid session state response')
+    expect(String((malformedErr as Error).message)).not.toContain('is still offline.')
+
+    // 3. 仅当远端明确返回 code: 'offline' 时，才抛出 conflict 且提示 "<host> is still offline."
+    sessionStateAnswer = {
+      ok: false,
+      code: 'offline',
+      message: 'Host host-mac is offline.',
+    }
+    await expect(manager.retryPending('req-remote-waiting')).rejects.toMatchObject({
+      code: 'conflict',
+      message: 'Mac Studio is still offline.',
+    })
+
+    // 4. 启动对账（settleCutWork）遇到 code: 'failed' 时，保留任务不误杀为 missing，并记录 warn 日志
+    await manager.dispose()
+    await storage.saveRequests([
+      {
+        ...remoteWaiting,
+        id: 'req-remote-cut-failed',
+        status: 'running',
+        cutAt: clock - 10_000,
+      },
+    ])
+    const cutWarnings: string[] = []
+    const cutManager = makeRecoveryManager(sessions, {
+      remote: async (call) => {
+        if (call.kind === 'session_state') {
+          return { ok: false, code: 'failed', message: 'Remote RPC protocol error' }
+        }
+        return { ok: true, data: null }
+      },
+      log: (level, message) => {
+        if (level === 'warn') cutWarnings.push(message)
+      },
+    })
+    await cutManager.load()
+    await vi.waitFor(() => {
+      expect(cutWarnings.some((m) => m.includes('Remote RPC protocol error'))).toBe(true)
+    })
+    const stillRunning = (await cutManager.list()).requests.find(
+      (r) => r.id === 'req-remote-cut-failed',
+    )
+    expect(stillRunning?.status).toBe('running')
+    expect(stillRunning?.sessionId).toBe('work-remote-1')
+    expect(warnings).toEqual([])
+  })
+
+  it('跨机工作会话进入 awaiting_permission 时拉取 read_work_requests 生成审批卡并通过 respond_permission 转发审批', async () => {
+    const sessions = makeFakeSessionBridge()
+    const escalatedCards: { chatSessionId: string; card: unknown }[] = []
+    sessions.bridge.addBotWorkRequestEntry = async (chatSessionId, card) => {
+      escalatedCards.push({ chatSessionId, card })
+      return 'card-entry-1'
+    }
+
+    const remoteCalls: BotRemoteCall[] = []
+    const manager = makeRecoveryManager(sessions, {
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-mac',
+                name: 'Mac Studio',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/Users/dev/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'work-remote-perm', branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          return {
+            ok: true,
+            data: [
+              {
+                kind: 'tool',
+                id: 'tool-entry-bash',
+                toolCallId: 'call-1',
+                title: 'Run shell command',
+                toolKind: 'execute',
+                status: 'pending',
+                locations: [],
+                permission: {
+                  requestId: 'perm-remote-1',
+                  options: [
+                    { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+                    { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+                  ],
+                },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'respond_permission') {
+          return {
+            ok: true,
+            data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+          }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops-remote-perm',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: 'host-mac', level: 'write' }],
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Deploy' })
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-mac',
+      projectPath: '/Users/dev/app',
+      title: 'Run remote check',
+      prompt: 'Run remote check',
+    })
+    expect(req.status).toBe('running')
+    expect(req.sessionId).toBe('work-remote-perm')
+
+    // 远端进入 awaiting_permission -> 触发 read_work_requests 并唤醒 Bot 主对话
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mac',
+      sessionId: 'work-remote-perm',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+
+    await vi.waitFor(() => {
+      expect(remoteCalls.some((c) => c.kind === 'read_work_requests')).toBe(true)
+      expect(sessions.sent.some((s) => s.sessionId === mainId)).toBe(true)
+    })
+
+    // Bot 升级该远端权限请求 -> 主对话生成审批卡且任务进入带审批卡的 waiting_user
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: 'work-remote-perm',
+      requestId: 'perm-remote-1',
+    })
+    const escalated = (await manager.list()).requests.find((r) => r.id === req.id)
+    expect(escalated?.status).toBe('waiting_user')
+    expect(escalated?.escalatedEntryId).toBe('card-entry-1')
+    expect(escalated?.waitingTitle).toBeTruthy()
+    expect(escalated?.askedAt).toBeDefined()
+    expect(escalatedCards).toHaveLength(1)
+    expect(escalatedCards[0]?.chatSessionId).toBe(mainId)
+
+    // 用户批准审批卡 -> 通过 respond_permission 转发回远端主机
+    const result = await manager.answerEscalatedWorkRequest(mainId, 'perm-remote-1', {
+      optionId: 'allow-once',
+    })
+    expect(result).toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(remoteCalls).toContainEqual({
+      kind: 'respond_permission',
+      hostId: 'host-mac',
+      sessionId: 'work-remote-perm',
+      requestId: 'perm-remote-1',
+      answer: { optionId: 'allow-once' },
+    })
   })
 })

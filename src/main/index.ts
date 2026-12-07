@@ -61,21 +61,7 @@ import { AppStateStore } from './app-state'
 import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
-import {
-  archiveRemoteBotSession,
-  checkRemoteBotFolder,
-  copyRemoteBotWorkSession,
-  deleteRemoteBotSession,
-  detachRemoteBotSession,
-  dispatchRemoteBotSession,
-  listRemoteBotTargets,
-  readRemoteBotSessionState,
-  readRemoteBotWorkRequests,
-  remoteBotWorkDelivery,
-  respondRemoteBotPermission,
-  sendRemoteBotSession,
-  stopRemoteBotSession,
-} from './bot-remote-dispatch'
+import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
@@ -98,15 +84,9 @@ import { broadcast, sendCommand } from './events'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
-import {
-  lastTurnError,
-  type BotAccountContextData,
-  type BotRemoteAnswer,
-  type BotRemoteCall,
-} from '@shared/bots'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
-import type { SessionSnapshot } from '@shared/thread'
 import { DYNAMIC_ISLAND_PLUGIN_ID } from '@shared/native-plugins'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
@@ -1274,22 +1254,7 @@ async function start(): Promise<void> {
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
-          agentHost.pushBotRemoteEvent({
-            kind: 'session_update',
-            hostId,
-            sessionId: s.id,
-            status: s.status,
-            permissionCount: s.permissionCount,
-            error: lastTurnError(s.lastTurn),
-            title: s.title,
-            branch: s.branch,
-            archivedAt: s.archivedAt,
-            workPending: s.workPending === true,
-            lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
-            lastTurnReason: s.lastTurn?.reason ?? null,
-            ...(s.interrupted ? { interrupted: s.interrupted } : {}),
-            ...(s.botDeliveryAt !== undefined ? { deliveryAt: s.botDeliveryAt } : {}),
-          })
+          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s))
         }
         if (wantsBridge) {
           agentHost.pushHostBridgeEvent({
@@ -1329,125 +1294,19 @@ async function start(): Promise<void> {
     })
   }
   botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-    if (call.kind === 'account_context') {
-      const current = accountInUse() ? await account.currentToken().catch(() => null) : null
-      const data: BotAccountContextData = {
-        hostId: hostName() || hostname(),
-        accessToken: current?.token ?? null,
-      }
-      return { ok: true, data }
-    }
-    const open = new Set(hostSessions.openHosts())
-    if (call.kind === 'list_targets') {
-      const targets = await listRemoteBotTargets({
-        hosts: remoteHost.hosts ?? [],
-        openHostIds: open,
-        callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-      })
-      return { ok: true, data: targets }
-    }
-    if (!open.has(call.hostId)) {
-      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
-    }
-    try {
-      if (call.kind === 'dispatch_session') {
-        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
-        return await dispatchRemoteBotSession({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'check_folder') {
-        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
-        return await checkRemoteBotFolder({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'send_session') {
-        return await sendRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'stop_session') {
-        return await stopRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'move_bot') {
-        await hostSessions.call(call.hostId, 'bots.moveIn', call.bundle)
-        return { ok: true, data: null }
-      }
-      if (call.kind === 'session_state') {
-        return await readRemoteBotSessionState({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_work_requests') {
-        return await readRemoteBotWorkRequests({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'respond_permission') {
-        return await respondRemoteBotPermission({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'work_delivery') {
-        return await remoteBotWorkDelivery({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'copy_work_session') {
-        return await copyRemoteBotWorkSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'archive_session') {
-        return await archiveRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'delete_session') {
-        return await deleteRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'detach_session') {
-        return await detachRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_session_reply') {
-        const snap = (await hostSessions.call(call.hostId, 'sessions.snapshot', {
-          sessionId: call.sessionId,
-        })) as SessionSnapshot
-        const lastAgent = [...(snap.entries ?? [])]
-          .reverse()
-          .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
+    return handleBotRemoteCall({
+      call,
+      hosts: remoteHost.hosts ?? [],
+      openHostIds: new Set(hostSessions.openHosts()),
+      getAccountContext: async () => {
+        const current = accountInUse() ? await account.currentToken().catch(() => null) : null
         return {
-          ok: true,
-          data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
+          hostId: hostName() || hostname(),
+          accessToken: current?.token ?? null,
         }
-      }
-      return { ok: false, code: 'failed', message: 'Unknown remote Bot call' }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
-      return { ok: false, code: offline ? 'offline' : 'failed', message }
-    }
+      },
+      callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+    })
   }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
