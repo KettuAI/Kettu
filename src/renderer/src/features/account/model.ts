@@ -1,7 +1,6 @@
 import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import type { HostConnection } from '@shared/remote/hosts'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
 import { windowParts } from '@shared/plan-limits'
@@ -413,87 +412,4 @@ export function settingsAttention({
   const appDismissed =
     (state?.kind === 'ready' || state?.kind === 'available') && status?.dismissed === state.version
   return appDismissed || items.some((item) => item.kind === 'harness' && item.skipped)
-}
-
-/** 侧边栏左下角主机次行的状态圆点类型。 */
-export type AccountHostDotState = HostConnection['state']
-
-/** 侧边栏左下角账号次行的结构化展示数据。 */
-export type AccountHostMeta =
-  | { kind: 'none' }
-  | { kind: 'text'; label: string; title: string }
-  | { kind: 'all'; label: string; title: string }
-  | {
-      kind: 'host'
-      label: string
-      title: string
-      platform: string
-      dotState: AccountHostDotState | null
-    }
-
-/**
- * 解析侧边栏左下角账号次行应展示的主机名、操作系统图标与状态圆点：
- * - 单选远端主机时只显示纯机器名 + 系统图标 + 状态圆点，完整路由或离线时长放入悬停提示；
- * - 选中全部主机时显示全部主机标签与堆叠图标；
- * - 选中本机时展示系统图标，配置了其他主机时补绿色在线圆点以统一状态语言。
- */
-export function resolveAccountHostMeta({
-  plain,
-  isHosted,
-  cloudOff,
-  filter,
-  otherHostCount,
-  selfName,
-  localPlatform,
-  allHostsLabel,
-  selfHostedLabel,
-  onlineLabel,
-  remoteHost,
-  remoteDetail,
-}: {
-  plain: boolean
-  isHosted: boolean
-  cloudOff: boolean
-  filter: string | null
-  otherHostCount: number
-  selfName: string
-  localPlatform: string
-  allHostsLabel: string
-  selfHostedLabel: string
-  onlineLabel: string
-  remoteHost: { name: string; platform: string; connection: HostConnection } | null
-  remoteDetail?: string
-}): AccountHostMeta {
-  if (plain) return { kind: 'none' }
-  if (isHosted) {
-    return {
-      kind: 'host',
-      label: selfName,
-      title: selfName,
-      platform: localPlatform,
-      dotState: null,
-    }
-  }
-  if (remoteHost) {
-    return {
-      kind: 'host',
-      label: remoteHost.name,
-      title: remoteDetail ? `${remoteHost.name} · ${remoteDetail}` : remoteHost.name,
-      platform: remoteHost.platform,
-      dotState: remoteHost.connection.state,
-    }
-  }
-  if (filter === null && otherHostCount > 0) {
-    return { kind: 'all', label: allHostsLabel, title: allHostsLabel }
-  }
-  if (cloudOff) {
-    return { kind: 'text', label: selfHostedLabel, title: selfHostedLabel }
-  }
-  return {
-    kind: 'host',
-    label: selfName,
-    title: otherHostCount > 0 ? `${selfName} · ${onlineLabel}` : selfName,
-    platform: localPlatform,
-    dotState: otherHostCount > 0 ? 'online' : null,
-  }
 }

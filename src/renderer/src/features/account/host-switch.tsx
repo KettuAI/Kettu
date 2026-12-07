@@ -5,8 +5,8 @@ import { useOtherHost } from '@renderer/stores/hosts'
 import { cancelHostSwitch, useHostSwitchStore } from '@renderer/stores/host-switch'
 
 /**
- * A slim bar over the sidebar's list while the host the window switched to connects; the account
- * row already names that host. Esc goes back to the host before.
+ * A slim bar over the sidebar's list while the host the window switched to connects; the host
+ * switcher already names that host. Esc goes back to the host before.
  */
 export function HostSwitchBar() {
   const { t } = useTranslation('sidebar')
