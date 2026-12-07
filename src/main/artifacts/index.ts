@@ -244,6 +244,15 @@ export class Artifacts {
     return this.thumbnails.image(wanted.id, wanted.version, parsePage(page), checked)
   }
 
+  /** Renders a canvas frame of an artifact version as PNG for decision card previews. */
+  async renderFramePng(
+    id: string,
+    version: number,
+    frame: string,
+  ): Promise<{ png: Buffer; width: number; height: number } | null> {
+    return this.thumbnails.framePng(id, version, frame)
+  }
+
   /** `artifact:png`: the page's image where the save dialog says; false when cancelled. */
   async savePng(
     window: BrowserWindow | null,

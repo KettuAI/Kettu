@@ -134,6 +134,7 @@
     "read_session_history": "Read session history",
     "send_message": "Send message",
     "stop_session": "Stop session",
+    "request_decision": "Ask to pick an option",
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
     "browser_navigate": "Open page",
@@ -697,7 +698,16 @@
       "cut": "The computer was cut off; Kettu asked this work to continue from where it stopped",
       "background": "The computer was cut off while background work ran; Kettu asked this work to check it and continue",
       "released": "Started again; Kettu asked this work to continue from where it stopped"
-    }
+    },
+    "decisionAnswer": {
+      "pick": "You picked {{label}}",
+      "pickWithNote": "You picked {{label}} — {{note}}",
+      "revise": "Asked for another version: {{note}}",
+      "reviseBare": "Asked for another version",
+      "none": "None picked",
+      "noneWithNote": "None picked: {{note}}"
+    },
+    "decisionUndo": "Undid the last choice"
   },
   "sessionReport": {
     "agent": "The session",
@@ -2366,6 +2376,51 @@
     "promoteArtifact": "Save as Artifact",
     "promotingArtifact": "Saving…",
     "openArtifact": "Open Artifact"
+  },
+  "decision": {
+    "waitingLabel": "Pick an option",
+    "versions": "Versions",
+    "viewHistory": "View earlier versions",
+    "viewingEarlier": "Viewing v{{version}} (earlier version)",
+    "backToLatest": "Back to v{{version}}",
+    "backToThread": "Back",
+    "currentShort": "Current",
+    "recommended": "Recommended",
+    "ifPicked": "If picked: {{then}}",
+    "compareModes": "Compare mode",
+    "mode": {
+      "swipe": "Swipe",
+      "side": "Side by side",
+      "flip": "Flip"
+    },
+    "swipeSlider": "Drag to compare previews",
+    "flipTabs": "Switch preview",
+    "peekingCurrent": "Current",
+    "openInArtifact": "Open in artifact",
+    "enlarge": "Enlarge",
+    "exitEnlarge": "Exit enlarged view",
+    "enlargeToCompare": "Enlarge to compare",
+    "previewLoading": "Loading preview…",
+    "previewUnavailable": "Preview unavailable",
+    "noteLabel": "Note for the agent",
+    "notePlaceholder": "Anything else? (optional) It goes with your choice to {{agent}}…",
+    "reviseNotePlaceholder": "Say what to change for the next version…",
+    "noneOfThese": "None of these",
+    "askAnotherVersion": "Ask for another version",
+    "sentBackToSession": "Sent back to the session",
+    "pickAny": "Pick an option",
+    "pickCurrentAndGo": "Keep current and go",
+    "pickLetterAndGo": "Pick {{letter}} and go",
+    "pickLabelAndGo": "Pick {{label}} and go",
+    "pickedSummary": "Picked {{label}}",
+    "revisedSummary": "Asked for another version: {{note}}",
+    "revisedSummaryBare": "Asked for another version",
+    "nonePickedSummary": "None picked",
+    "undo": "Undo",
+    "undoGraceHint": "Sending to session… Undo cancels without sending",
+    "answeredOnDevice": "Answered on {{device}}",
+    "withdrawn": "Withdrawn",
+    "expired": "No longer waiting"
   },
   "settingsChange": {
     "title_one": "Change {{count}} setting",

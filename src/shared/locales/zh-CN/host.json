@@ -144,6 +144,13 @@
         "gone": "这张交互卡片已不在这个会话里",
         "answered": "这张交互卡片已经提交或关闭了"
       },
+      "decision": {
+        "gone": "这张方案卡已不在这个会话里",
+        "answered": "这个方案已经回答过了",
+        "invalidOption": "所选方案不存在",
+        "noteRequired": "请先写下修改意见，再让它改一版",
+        "cannotUndo": "这个选择当前无法撤回"
+      },
       "routine": {
         "gone": "这张定时任务卡片已不再等待回答",
         "answered": "这张定时任务卡片已经回答过了"
@@ -345,6 +352,7 @@
     "sshExecProd_other": "生产环境 SSH 命令待审核（{{count}} 台）",
     "sshCanary": "SSH 试跑已完成，等待确认全量执行",
     "genui": "等待确认「{{title}}」",
+    "decision": "等你选方案：{{title}}",
     "routineCreate": "想新建定时任务「{{name}}」",
     "routineUpdate": "想修改定时任务「{{name}}」",
     "routineDelete": "想删除定时任务「{{name}}」",

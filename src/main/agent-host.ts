@@ -147,6 +147,12 @@ export interface AgentHostDeps {
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
   /** Resolves the OS system proxy PAC string for an http(s) URL via Electron's proxy stack. */
   resolveSystemProxy?: (url: string) => Promise<string | null>
+  /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
+  renderDecisionPreview?: (
+    target:
+      | { kind: 'html'; html: string; width: number; height: number }
+      | { kind: 'artifact'; artifactId: string; version: number; frame: string },
+  ) => Promise<{ png: Buffer; width: number; height: number } | null>
   /** An agent's settings tool reads or changes the settings. */
   settingsCall?: (call: unknown) => SettingsCallAnswer
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
@@ -1079,6 +1085,20 @@ export class AgentHost {
         if (!Number.isSafeInteger(callId)) break
         void revealLocalPath(targetPath, isDirectory).then((ok) =>
           this.host.post({ type: 'reveal-path-result', callId, ok }),
+        )
+        break
+      }
+      case 'host:decision-render': {
+        const { callId, target } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.renderDecisionPreview
+        void (run ? run(target).catch(() => null) : Promise.resolve(null)).then((rendered) =>
+          this.host.post({
+            type: 'decision-render-result',
+            callId,
+            pngBase64: rendered ? rendered.png.toString('base64') : null,
+            ...(rendered ? { width: rendered.width, height: rendered.height } : {}),
+          }),
         )
         break
       }

@@ -44,6 +44,7 @@ import type {
   ProviderUpdatePatch,
 } from './providers'
 import type { GenUiState } from './genui'
+import type { DecisionAnswerKind } from './decision'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -3468,6 +3469,22 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: { artifactId: string; version: number }
   }
+  // Answers a visual decision card (`pick`, `revise` with required note, or `none`); first answer wins.
+  'decisions.answer': {
+    params: {
+      sessionId: string
+      entryId: string
+      kind: DecisionAnswerKind
+      optionId?: string
+      note?: string
+    }
+    result: { answeredAt: number; undoUntil: number }
+  }
+  // Undoes the latest decision answer: cancels dispatch within 1.2 s, or sends an undo notice after.
+  'decisions.undo': {
+    params: { sessionId: string; entryId: string }
+    result: { dispatched: boolean }
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -4183,6 +4200,8 @@ export const HOST_METHODS = [
   'genui.submit',
   'genui.dismiss',
   'genui.promote',
+  'decisions.answer',
+  'decisions.undo',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',

@@ -125,6 +125,12 @@ import {
 } from '../bots/tools'
 import { GENUI_TOOL_NAMES, GENUI_TOOLS, isGenUiToolName, type GenUiTools } from '../genui/tools'
 import {
+  DECISION_TOOL_NAMES,
+  DECISION_TOOLS,
+  isDecisionToolName,
+  type DecisionTools,
+} from '../decision/tools'
+import {
   isSshToolName,
   SSH_EXEC,
   SSH_REQUEST_ACCESS,
@@ -254,6 +260,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [TOOLS, 'artifacts'],
       [DATA_TOOLS, 'artifacts'],
       [GENUI_TOOLS, 'genui'],
+      [DECISION_TOOLS, 'sessions'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
       [DEVICE_TOOLS, 'devices'],
@@ -323,6 +330,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   SUGGEST_TOOL,
   REPORT_TOOL,
   ...GENUI_TOOL_NAMES,
+  ...DECISION_TOOL_NAMES,
   'open_settings',
   'browser_ask_user',
   'suggest_workflow',
@@ -440,6 +448,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   bots?: BotTools
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   genui?: GenUiTools
+  /** Visual decision (`request_decision`) tool group. */
+  decision?: DecisionTools
   /** Managed SSH Servers tool group; exposed only while enabled with at least one server. */
   ssh?: SshTools
   /** The tools the plugins that are on give agents; without it the service lists none. */
@@ -630,6 +640,7 @@ function entry(
         ...MCP_TOOL_NAMES,
         ...BOT_TOOL_NAMES,
         ...GENUI_TOOL_NAMES,
+        ...DECISION_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
         ...(tiered ? [GATEWAY_TOOL] : []),
@@ -1319,6 +1330,7 @@ export class ArtifactService {
       ...(this.deps.mcp ? MCP_TOOLS : []),
       ...botTools,
       ...(this.deps.genui ? GENUI_TOOLS : []),
+      ...(this.deps.decision ? DECISION_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
     ]
@@ -2712,6 +2724,15 @@ export class ArtifactService {
     if (genui && isGenUiToolName(name)) {
       try {
         return await genui.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const decision = this.deps.decision
+    if (decision && isDecisionToolName(name)) {
+      try {
+        return await decision.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

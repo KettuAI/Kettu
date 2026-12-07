@@ -3,12 +3,14 @@ import {
   AlertCircleIcon,
   ArrowTurnBackwardIcon,
   ArrowUpRight01Icon,
+  CancelCircleIcon,
   CheckmarkCircle02Icon,
   HelpCircleIcon,
   RefreshIcon,
   SquareLock02Icon,
   StopCircleIcon,
   Task01Icon,
+  Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -145,6 +147,47 @@ export function KettuEventLine({
       <div className={cn('ks-botevent', className)} data-selectable="">
         <HugeiconsIcon icon={RefreshIcon} strokeWidth={1.9} aria-hidden className="size-3.5" />
         <span className="min-w-0 truncate">{t(`kettuEvent.resumed.${event.reason}`)}</span>
+      </div>
+    )
+  }
+  if (event.kind === 'decision_answer') {
+    const icon =
+      event.answer === 'pick'
+        ? CheckmarkCircle02Icon
+        : event.answer === 'revise'
+          ? RefreshIcon
+          : CancelCircleIcon
+    const text =
+      event.answer === 'pick'
+        ? event.note
+          ? t('kettuEvent.decisionAnswer.pickWithNote', {
+              label: event.optionLabel ?? event.optionId ?? '',
+              note: event.note,
+            })
+          : t('kettuEvent.decisionAnswer.pick', {
+              label: event.optionLabel ?? event.optionId ?? '',
+            })
+        : event.answer === 'revise'
+          ? event.note
+            ? t('kettuEvent.decisionAnswer.revise', { note: event.note })
+            : t('kettuEvent.decisionAnswer.reviseBare')
+          : event.note
+            ? t('kettuEvent.decisionAnswer.noneWithNote', { note: event.note })
+            : t('kettuEvent.decisionAnswer.none')
+    return (
+      <div className={cn('ks-botevent', className)} data-selectable="">
+        <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
+        <span className="min-w-0 truncate" title={text}>
+          {text}
+        </span>
+      </div>
+    )
+  }
+  if (event.kind === 'decision_undo') {
+    return (
+      <div className={cn('ks-botevent', className)} data-selectable="">
+        <HugeiconsIcon icon={Undo02Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
+        <span className="min-w-0 truncate">{t('kettuEvent.decisionUndo')}</span>
       </div>
     )
   }

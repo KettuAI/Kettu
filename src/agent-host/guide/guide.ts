@@ -374,10 +374,10 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('sessions', flags)
       ? [
-          'Sessions: start_session delegates work to another Kettu session (another agent from ' +
-            'list_agents when it fits, e.g. a read-only review). Start one when asked for a review or ' +
-            'parallel work; offer one after substantial changes. Kettu reports when a turn ends, so ' +
-            'never poll; stop_session halts one and its nested subagents. Topic sessions.',
+          'Sessions: start_session delegates to another Kettu session (another agent from ' +
+            'list_agents when it fits); Kettu reports when a turn ends, never poll; stop_session ' +
+            'halts one and its subagents. request_decision asks the user to pick between 2-4 ' +
+            'visual previews (text choices stay questions; finished work uses artifacts). Topic sessions.',
         ]
       : []),
     ...(isGuideGroupEnabled('workflows', flags)

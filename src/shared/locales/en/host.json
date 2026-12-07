@@ -144,6 +144,13 @@
         "gone": "This interactive card is no longer in the session",
         "answered": "This interactive card was already submitted or dismissed"
       },
+      "decision": {
+        "gone": "This decision card is no longer in the session",
+        "answered": "This decision was already answered",
+        "invalidOption": "Selected option does not exist on this decision card",
+        "noteRequired": "Add a note saying what to change before asking for another version",
+        "cannotUndo": "This decision cannot be undone"
+      },
       "routine": {
         "gone": "This Routine card is no longer waiting for an answer",
         "answered": "This Routine card was already answered"
@@ -351,6 +358,7 @@
     "sshExecProd_other": "Production SSH command pending review ({{count}} servers)",
     "sshCanary": "SSH canary check finished; confirm rollout",
     "genui": "Waiting on {{title}}",
+    "decision": "Pick an option: {{title}}",
     "routineCreate": "Wants to create the Routine {{name}}",
     "routineUpdate": "Wants to change the Routine {{name}}",
     "routineDelete": "Wants to delete the Routine {{name}}",

@@ -86,7 +86,10 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
     if (entry.kind === 'control_ask' && entry.outcome === null && !tools) return WORKING
     // A blocking GenUI card waits for the user instead of continuing an earlier writing phase.
     if (entry.kind === 'genui' && entry.status === 'waiting' && !tools) return WORKING
-    if (QUIET.has(entry.kind) || entry.kind === 'genui') continue
+    if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting' && !tools) {
+      return WORKING
+    }
+    if (QUIET.has(entry.kind) || entry.kind === 'genui' || entry.kind === 'decision') continue
     if (tools) break
     if (entry.kind === 'thought') return entry.streaming ? { phase: 'thinking', count: 1 } : WORKING
     if (entry.kind === 'agent') return entry.streaming ? { phase: 'writing', count: 1 } : WORKING
@@ -119,7 +122,8 @@ export function writingEntryId(state: ThreadState | null | undefined): string | 
     if (entry.kind === 'control_ask' && entry.outcome === null) return null
     // A blocking GenUI card waits for the user, so TurnStatus owns the indicator.
     if (entry.kind === 'genui' && entry.status === 'waiting') return null
-    if (QUIET.has(entry.kind) || entry.kind === 'genui') continue
+    if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting') return null
+    if (QUIET.has(entry.kind) || entry.kind === 'genui' || entry.kind === 'decision') continue
     return entry.kind === 'agent' && entry.streaming ? entry.id : null
   }
   return null
@@ -136,6 +140,10 @@ export function awaitsAnswer(state: ThreadState | null | undefined): boolean {
   for (let i = order.length - 1; i >= Math.max(0, order.length - LOOKBACK); i--) {
     const entry = byId[order[i]!]
     if (entry?.kind === 'genui' && entry.status === 'waiting') {
+      asked = true
+      continue
+    }
+    if (entry?.kind === 'decision' && entry.blocking && entry.status === 'waiting') {
       asked = true
       continue
     }

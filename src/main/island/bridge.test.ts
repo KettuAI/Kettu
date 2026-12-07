@@ -1238,3 +1238,79 @@ describe('bots', () => {
     expect(currentRows(s).get('cw1')?.title).toBe('OldStudio · Cross-host build')
   })
 })
+
+describe('decision reminders', () => {
+  it('shows waiting decisions as reminder-only requests with no island options and opens the session', async () => {
+    const waiting = summary('d1', {
+      title: 'Polish header',
+      status: 'ready',
+      attention: 'permission',
+      permissionCount: 1,
+    })
+    const decisionEntry: ThreadEntry = {
+      id: 'dec-1',
+      kind: 'decision',
+      format: 1,
+      version: 1,
+      title: 'Which header density?',
+      context: 'Compare before updating.',
+      options: [
+        {
+          id: 'curr',
+          label: 'Current',
+          summary: 'Keep current layout',
+          then: 'Leave untouched',
+          role: 'current',
+          preview: { kind: 'html', htmlBlob: 'a'.repeat(64) },
+        },
+        {
+          id: 'compact',
+          label: 'Compact',
+          summary: 'Reclaims 24px',
+          then: 'Use compact tokens',
+          recommended: true,
+          preview: { kind: 'html', htmlBlob: 'b'.repeat(64) },
+        },
+        {
+          id: 'spacious',
+          label: 'Spacious',
+          summary: 'Adds breathing room',
+          then: 'Use spacious tokens',
+          preview: { kind: 'html', htmlBlob: 'c'.repeat(64) },
+        },
+      ],
+      compare: 'side',
+      blocking: false,
+      status: 'waiting',
+      answer: null,
+      fallbackMarkdown: '### Which header density?',
+      fallbackImages: [],
+      after: null,
+      at: 1_000,
+    }
+    const s = setup([waiting], { d1: [decisionEntry] })
+    await started(s)
+
+    const view = s.helper().of('view').at(-1)!
+    const req = view.requests.find((r) => r.key === 'd1#dec-1')
+    expect(req).toMatchObject({
+      kind: 'decision',
+      lines: ['Which header density?'],
+      code: false,
+      options: [],
+    })
+
+    // Answering from the island is refused because decisions are reminder-only there.
+    s.helper().say({ type: 'answer', id: 'ans-1', request: 'd1#dec-1', option: 'compact' })
+    await vi.waitFor(() =>
+      expect(s.helper().of('answered').at(-1)).toMatchObject({
+        id: 'ans-1',
+        result: 'failed',
+      }),
+    )
+
+    // Clicking View in Kettu opens the session owning the decision.
+    s.helper().say({ type: 'openRequest', request: 'd1#dec-1' })
+    expect(s.opened).toContainEqual({ kind: 'session', hostKey: 'local', sessionId: 'd1' })
+  })
+})

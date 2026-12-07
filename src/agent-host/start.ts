@@ -250,6 +250,21 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.revealPathResult(message.callId, message.ok))
         }
         break
+      case 'decision-render-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.pngBase64 === null || typeof message.pngBase64 === 'string')
+        ) {
+          withCreatedHost((h) =>
+            h.decisionRenderResult(
+              message.callId,
+              message.pngBase64,
+              typeof message.width === 'number' ? message.width : undefined,
+              typeof message.height === 'number' ? message.height : undefined,
+            ),
+          )
+        }
+        break
       case 'proxy-result':
         if (
           Number.isSafeInteger(message.callId) &&

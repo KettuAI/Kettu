@@ -583,7 +583,12 @@ function toolText(entry: ToolEntry): string {
 
 function isSearchableKind(kind: ThreadEntry['kind']): boolean {
   return (
-    kind === 'user' || kind === 'agent' || kind === 'genui' || kind === 'tool' || kind === 'thought'
+    kind === 'user' ||
+    kind === 'agent' ||
+    kind === 'genui' ||
+    kind === 'decision' ||
+    kind === 'tool' ||
+    kind === 'thought'
   )
 }
 
@@ -598,6 +603,12 @@ export function messageText(entry: ThreadEntry): string {
   if (entry.kind === 'tool') return toolText(entry)
   if (entry.kind === 'genui') {
     const parts = [entry.title, entry.fallbackMarkdown ?? '', entry.submission?.summary ?? '']
+      .map((part) => part.trim())
+      .filter(Boolean)
+    return parts.join('\n')
+  }
+  if (entry.kind === 'decision') {
+    const parts = [entry.title, entry.fallbackMarkdown, entry.answer?.note ?? '']
       .map((part) => part.trim())
       .filter(Boolean)
     return parts.join('\n')
@@ -643,6 +654,7 @@ export function indexedMessage(
     entry.kind === 'user' ||
     entry.kind === 'agent' ||
     entry.kind === 'genui' ||
+    entry.kind === 'decision' ||
     (entry.kind === 'tool' && isGlobalToolCard(entry))
   return isGlobal
     ? { pos, entryId: entry.id, role, text }

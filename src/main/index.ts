@@ -57,6 +57,7 @@ import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
+import { renderDecisionHtmlPng } from './genui/render-png'
 import { AppStateStore } from './app-state'
 import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
@@ -664,6 +665,13 @@ async function start(): Promise<void> {
   // Set once the sharing service exists; the host reports ready only after that, at each start.
   let reconcileSharing: (() => void) | null = null
   let sharingArtifactsChanged: (() => void) | null = null
+  let renderArtifactFrame:
+    | ((
+        id: string,
+        version: number,
+        frame: string,
+      ) => Promise<{ png: Buffer; width: number; height: number } | null>)
+    | null = null
   const identityCipher: IdentityCipher = {
     available: () => safeStorage.isAsyncEncryptionAvailable(),
     encrypt: (text) => safeStorage.encryptStringAsync(text),
@@ -988,6 +996,12 @@ async function start(): Promise<void> {
     resolveSystemProxy: async (url) => {
       await systemProxyReady
       return systemProxySession.resolveProxy(url)
+    },
+    renderDecisionPreview: async (target) => {
+      if (target.kind === 'html') {
+        return renderDecisionHtmlPng(target.html, target.width, target.height)
+      }
+      return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
     },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
@@ -1503,6 +1517,7 @@ async function start(): Promise<void> {
     },
   })
   await artifacts.install(session.defaultSession)
+  renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
   const genUiFrames = new GenUiFrames()
   serveGenUiFrames(session.defaultSession, genUiFrames)
   artifactsAccountChanged = () => artifacts.accountChanged()

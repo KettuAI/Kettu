@@ -120,7 +120,8 @@ export interface BuiltView {
 }
 
 export type RequestOwner =
-  { hostKey: string; sessionId: string; taskId?: never } | { hostKey: string; taskId: string }
+  | { hostKey: string; sessionId: string; decisionEntryId?: string; taskId?: never }
+  | { hostKey: string; taskId: string }
 
 const ORIGIN_DECISIONS: BrowserOriginDecision[] = ['session', 'project', 'deny']
 const APP_DECISIONS: ComputerAppDecision[] = ['session', 'always', 'deny']
@@ -393,6 +394,14 @@ function buildRequest(
       return make('kettu', islandT('request.setup'), [], false)
     case 'step':
       return make('kettu', islandT('request.step'), pending.target ? [pending.target] : [], false)
+    case 'decision':
+      // Decision cards are reminder-only on the island: no in-place answering.
+      return make(
+        'decision',
+        islandT('request.decision', { count: pending.optionCount }),
+        [clip(pending.title)],
+        false,
+      )
     case 'other':
       return make('kettu', islandT('request.other'), [], false)
   }
@@ -421,6 +430,8 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
       return islandT('request.setup')
     case 'step':
       return islandT('request.step')
+    case 'decision':
+      return islandT('line.decision', { title: clip(pending.title) })
     case 'other':
       return islandT('request.other')
   }
@@ -753,7 +764,11 @@ export function buildView(
         sessionId: summary.id,
         answers: built.answers,
       })
-      requestOwners.set(built.request.key, { hostKey: state.key, sessionId: summary.id })
+      requestOwners.set(built.request.key, {
+        hostKey: state.key,
+        sessionId: summary.id,
+        ...(pending.kind === 'decision' ? { decisionEntryId: pending.entryId } : {}),
+      })
     }
   }
   for (const state of hosts) {

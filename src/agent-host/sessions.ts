@@ -182,6 +182,26 @@ import {
   type GenUiSubmission,
 } from '@shared/genui'
 import {
+  buildDecisionFallbackMarkdown,
+  DECISION_FORMAT,
+  DECISION_LIMITS,
+  DECISION_UNDO_GRACE_MS,
+  DECISION_WAIT_MS,
+  decisionOptionHeading,
+  formatDecisionResumePrompt,
+  formatDecisionUndoPrompt,
+  type DecisionAnswer,
+  type DecisionAnswerKind,
+  type DecisionSnapshot,
+} from '@shared/decision'
+import type {
+  DecisionCreateRequest,
+  DecisionCreateResult,
+  DecisionUpdateRequest,
+  DecisionUpdateResult,
+  DecisionWaitOutcome,
+} from './decision/tools'
+import {
   applyPatchInPlace,
   backgroundTaskOutputReadable,
   backgroundTaskStopCapability,
@@ -261,6 +281,8 @@ import {
   type BotReceiptJob,
   type BotHandoffEntry,
   type BotWorkRequestEntry,
+  type DecisionEntry,
+  type FromKettuEvent,
   type GenUiEntry,
   type ComputerAppEntry,
   type ComputerSetupEntry,
@@ -685,6 +707,8 @@ export interface SessionTimings {
    * 判定为静默卡死的保守超时时长（毫秒）。
    */
   botReportSilentStallMs: number
+  /** Undo grace window before a decision answer is dispatched to the session. */
+  decisionUndoGraceMs: number
 }
 
 /** The longest a thread's write waits after writes that failed. */
@@ -726,6 +750,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   diskFullCooldownMs: 60_000,
   runningHeartbeatMs: 30_000,
   botReportSilentStallMs: 120_000,
+  decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
 }
 
 /** Bot 汇报/唤醒回合命中静默超时后允许自动执行的最多安全唤醒重试次数。 */
@@ -2335,6 +2360,16 @@ export class SessionManager {
   private readonly dirtyBotContextSessions = new Set<string>()
   /** Blocking GenUI cards waiting for a user submission or dismissal, indexed by entry id. */
   private readonly genuiWaits = new Map<string, (answer: GenUiAnswer) => void>()
+  private readonly decisionWaits = new Map<string, (outcome: DecisionWaitOutcome) => void>()
+  private readonly decisionDispatches = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout>
+      answer: DecisionAnswer
+      portId?: string
+      device?: FromDevice
+    }
+  >()
   /** Each first use of an app that waits, by the computer use service's request id. */
   private readonly appRequests = new Map<number, AppRequest>()
   /** Each session's card holding its folder's own servers and settings while it waits. */
@@ -2855,9 +2890,13 @@ export class SessionManager {
     if (live && this.hasStaleBotTargetOrigin(live, now)) {
       this.scheduleStaleBotTargetReconcile(live.id)
     }
-    // A suggestion waits in the cards file, so it counts whether the session is live or not.
+    // A suggestion waits in the cards file, and a non-blocking decision waits on the record even
+    // while the session is not live.
+    const persistedDecisions =
+      !live && record.archivedAt === undefined ? (record.waitingDecisions?.length ?? 0) : 0
     const permissionCount =
-      (live ? this.waitingCountOf(live, now) : 0) + (this.deps.cards?.waiting(record.id) ?? 0)
+      (live ? this.waitingCountOf(live, now) : persistedDecisions) +
+      (this.deps.cards?.waiting(record.id) ?? 0)
     let attention: SessionAttention = 'none'
     if (permissionCount > 0) attention = 'permission'
     else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
@@ -3681,6 +3720,19 @@ export class SessionManager {
       if (ids.length > 0) waiting[live.id] = ids
       stampWaiting(live, ids, now)
     }
+    for (const record of this.records.values()) {
+      if (
+        this.live.has(record.id) ||
+        record.archivedAt !== undefined ||
+        record.origin === 'bot_work'
+      ) {
+        continue
+      }
+      const pending = record.waitingDecisions
+      if (!pending || pending.length === 0) continue
+      count += pending.length
+      waiting[record.id] = [...pending]
+    }
     // One request can end as another starts, which leaves the count as it was.
     const json = JSON.stringify(waiting)
     if (json !== this.waitingIds) {
@@ -3703,6 +3755,16 @@ export class SessionManager {
         running++
       }
       if (live.record.origin !== 'bot_work' && this.waitingCountOf(live, now) > 0) waiting++
+    }
+    for (const record of this.records.values()) {
+      if (
+        this.live.has(record.id) ||
+        record.archivedAt !== undefined ||
+        record.origin === 'bot_work'
+      ) {
+        continue
+      }
+      if ((record.waitingDecisions?.length ?? 0) > 0) waiting++
     }
     if (running !== this.busyCounts.running || waiting !== this.busyCounts.waiting) {
       this.busyCounts = { running, waiting }
@@ -5226,6 +5288,610 @@ export class SessionManager {
       this.updateBadge()
     }
     resolve?.(answer)
+  }
+
+  /** Reads an existing decision card's title and context so v2+ updates can omit unchanged fields. */
+  decisionTitleAndContext(
+    sessionId: string,
+    entryId: string,
+  ): { title: string; context: string } | null {
+    const entry = this.live.get(sessionId)?.thread.byId[entryId]
+    if (entry?.kind !== 'decision') return null
+    return { title: entry.title, context: entry.context }
+  }
+
+  /** Creates a visual decision card in the session thread; non-blocking by default. */
+  decisionCreated(
+    sessionId: string,
+    req: DecisionCreateRequest,
+    waitMs = DECISION_WAIT_MS,
+  ): DecisionCreateResult | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    for (const blob of req.blobs) live.blobs.set(blob.hash, blob)
+    const entry: DecisionEntry = {
+      kind: 'decision',
+      id: this.nextId(live),
+      format: DECISION_FORMAT,
+      version: 1,
+      title: req.title,
+      context: req.context,
+      options: req.options,
+      compare: req.compare,
+      blocking: req.blocking,
+      status: 'waiting',
+      answer: null,
+      fallbackMarkdown: req.fallbackMarkdown,
+      ...(req.fallbackImages.length > 0 ? { fallbackImages: req.fallbackImages } : {}),
+      after: agentEntryBefore(live.thread),
+      at: this.now(),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    let answer: Promise<DecisionWaitOutcome> | undefined
+    if (req.blocking) {
+      answer = this.armDecisionWait(live, entry.id, entry.title, waitMs)
+    } else {
+      live.origins.set(`decision:${entry.id}`, entry.id)
+      live.lateCards.add(entry.id)
+      this.syncWaitingDecisionsRecord(live)
+      this.touch(live.id)
+      this.updateBadge()
+      this.deps.events.attention(
+        live.id,
+        'permission',
+        this.titleOf(live),
+        t('attention.decision', { title: entry.title }),
+        { id: entry.id },
+      )
+    }
+    this.persist(live)
+    return {
+      entryId: entry.id,
+      version: entry.version,
+      status: entry.status,
+      ...(answer ? { answer } : {}),
+    }
+  }
+
+  /** Posts version +1 of an existing decision card, archiving the previous snapshot into `history`. */
+  decisionUpdated(
+    sessionId: string,
+    entryId: string,
+    req: DecisionUpdateRequest,
+    waitMs = DECISION_WAIT_MS,
+  ): DecisionUpdateResult | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const current = live.thread.byId[entryId]
+    if (current?.kind !== 'decision') return null
+    this.cancelDecisionDispatch(sessionId, entryId)
+    for (const blob of req.blobs) live.blobs.set(blob.hash, blob)
+
+    const snapshot: DecisionSnapshot = {
+      version: current.version,
+      title: current.title,
+      context: current.context,
+      options: current.options,
+      compare: current.compare,
+      status: current.status,
+      answer: current.answer,
+      fallbackMarkdown: current.fallbackMarkdown,
+      at: current.at,
+    }
+    const history = [...(current.history ?? []), snapshot].slice(-DECISION_LIMITS.maxHistory)
+    const nextVersion = current.version + 1
+    const nextTitle = req.title ?? current.title
+    const nextContext = req.context ?? current.context
+
+    // Settle any prior blocking waiter before re-arming or switching to non-blocking.
+    const priorWait = this.decisionWaits.get(entryId)
+    if (priorWait) {
+      this.decisionWaits.delete(entryId)
+      priorWait({ kind: 'withdrawn' })
+    }
+
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          version: nextVersion,
+          title: nextTitle,
+          context: nextContext,
+          options: req.options,
+          compare: req.compare,
+          blocking: req.blocking,
+          status: 'waiting',
+          answer: null,
+          history,
+          fallbackMarkdown: req.fallbackMarkdown,
+          fallbackImages: req.fallbackImages.length > 0 ? req.fallbackImages : undefined,
+          at: this.now(),
+        },
+      },
+    ])
+
+    let answer: Promise<DecisionWaitOutcome> | undefined
+    if (req.blocking) {
+      live.lateCards.delete(entryId)
+      answer = this.armDecisionWait(live, entryId, nextTitle, waitMs)
+      this.syncWaitingDecisionsRecord(live)
+    } else {
+      live.origins.set(`decision:${entryId}`, entryId)
+      live.lateCards.add(entryId)
+      this.syncWaitingDecisionsRecord(live)
+      this.stopWaiting(live)
+      this.touch(live.id)
+      this.updateBadge()
+      this.deps.events.attention(
+        live.id,
+        'permission',
+        this.titleOf(live),
+        t('attention.decision', { title: nextTitle }),
+        { id: entryId },
+      )
+    }
+    this.persist(live)
+    return {
+      entryId,
+      version: nextVersion,
+      status: 'waiting',
+      ...(answer ? { answer } : {}),
+    }
+  }
+
+  /** Marks a decision card withdrawn on behalf of the agent. */
+  decisionWithdrawn(
+    sessionId: string,
+    entryId: string,
+  ): { entryId: string; status: 'withdrawn' } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'decision') return null
+    this.cancelDecisionDispatch(sessionId, entryId)
+    if (this.decisionWaits.has(entryId)) {
+      this.settleDecisionWait(sessionId, entryId, { kind: 'withdrawn' })
+    } else {
+      live.origins.delete(`decision:${entryId}`)
+      live.lateCards.delete(entryId)
+      if (entry.status !== 'withdrawn') {
+        this.emit(live, [
+          { op: 'entry.update', id: entryId, changes: { status: 'withdrawn', blocking: false } },
+        ])
+      }
+      this.syncWaitingDecisionsRecord(live)
+      this.stopWaiting(live)
+      this.touch(live.id)
+      this.updateBadge()
+    }
+    this.persist(live)
+    return { entryId, status: 'withdrawn' }
+  }
+
+  /**
+   * Records the user's answer to a decision card (first answer wins) and schedules dispatch after
+   * the undo grace window (`decisionUndoGraceMs`).
+   */
+  async answerDecision(
+    params: {
+      sessionId: string
+      entryId: string
+      kind: DecisionAnswerKind
+      optionId?: string
+      note?: string
+    },
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<{ answeredAt: number; undoUntil: number }> {
+    this.recordOf(params.sessionId)
+    const live = await this.revive(params.sessionId)
+    const entry = live.thread.byId[params.entryId]
+    if (entry?.kind !== 'decision') throw notFound(t('session.waiting.decision.gone'))
+
+    if (entry.status !== 'waiting') {
+      throw new HostError('not_found', t('session.waiting.decision.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.answer?.device ?? null,
+      })
+    }
+
+    const note = params.note?.trim() || undefined
+    let optionId: string | undefined
+    let optionLabel: string | undefined
+    if (params.kind === 'pick') {
+      const picked = entry.options.find((opt) => opt.id === params.optionId)
+      if (!picked) throw invalidParams(t('session.waiting.decision.invalidOption'))
+      optionId = picked.id
+      optionLabel = decisionOptionHeading(picked, entry.options)
+    } else if (params.kind === 'revise') {
+      if (!note) throw invalidParams(t('session.waiting.decision.noteRequired'))
+    }
+
+    const answeredAt = this.now()
+    const graceMs = Math.max(0, this.timings.decisionUndoGraceMs)
+    const undoUntil = answeredAt + graceMs
+    const answer: DecisionAnswer = {
+      kind: params.kind,
+      ...(optionId !== undefined ? { optionId } : {}),
+      ...(optionLabel !== undefined ? { optionLabel } : {}),
+      ...(note !== undefined ? { note } : {}),
+      answeredAt,
+      ...(device ? { device } : {}),
+      pendingDispatch: true,
+    }
+    const fallbackMarkdown = buildDecisionFallbackMarkdown(
+      entry.title,
+      entry.context,
+      entry.options,
+      answer,
+    )
+
+    live.origins.delete(`decision:${entry.id}`)
+    live.lateCards.delete(entry.id)
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entry.id,
+        changes: {
+          status: 'answered',
+          answer,
+          fallbackMarkdown,
+        },
+      },
+    ])
+    this.syncWaitingDecisionsRecord(live)
+    this.stopWaiting(live)
+    this.persist(live)
+    this.touch(live.id)
+    this.updateBadge()
+
+    const key = this.decisionDispatchKey(params.sessionId, params.entryId)
+    this.cancelDecisionDispatch(params.sessionId, params.entryId)
+    const timer = setTimeout(() => {
+      this.decisionDispatches.delete(key)
+      void this.commitDecisionAnswer(params.sessionId, params.entryId, answer, portId, device)
+    }, graceMs)
+    this.decisionDispatches.set(key, { timer, answer, portId, device })
+    return { answeredAt, undoUntil }
+  }
+
+  /**
+   * Undoes the last decision answer: within the 1.2 s grace window nothing is sent and the card
+   * returns to waiting; after dispatch, sends a hold-on undo notice to the session and reopens it.
+   */
+  async undoDecision(
+    sessionId: string,
+    entryId: string,
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<{ dispatched: boolean }> {
+    this.recordOf(sessionId)
+    const live = await this.revive(sessionId)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'decision') throw notFound(t('session.waiting.decision.gone'))
+    if (entry.status !== 'answered') {
+      throw new HostError('conflict', t('session.waiting.decision.cannotUndo'))
+    }
+
+    const key = this.decisionDispatchKey(sessionId, entryId)
+    const pending = this.decisionDispatches.get(key)
+    const fallbackMarkdown = buildDecisionFallbackMarkdown(
+      entry.title,
+      entry.context,
+      entry.options,
+      null,
+    )
+
+    if (pending) {
+      clearTimeout(pending.timer)
+      this.decisionDispatches.delete(key)
+      const stillBlocking = entry.blocking && this.decisionWaits.has(entryId)
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: entryId,
+          changes: {
+            status: 'waiting',
+            answer: null,
+            blocking: stillBlocking,
+            fallbackMarkdown,
+          },
+        },
+      ])
+      live.origins.set(`decision:${entryId}`, entryId)
+      if (stillBlocking) {
+        live.lateCards.delete(entryId)
+        const status = live.thread.session.status
+        if (status === 'running' || status === 'ready') {
+          this.update(live, { status: 'awaiting_permission' })
+        }
+      } else {
+        live.lateCards.add(entryId)
+      }
+      this.syncWaitingDecisionsRecord(live)
+      this.persist(live)
+      this.touch(live.id)
+      this.updateBadge()
+      return { dispatched: false }
+    }
+
+    // Already dispatched: reopen the card (non-blocking since any blocking wait already resolved)
+    // and tell the session to pause before carrying out the undone choice.
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          status: 'waiting',
+          answer: null,
+          blocking: false,
+          fallbackMarkdown,
+        },
+      },
+    ])
+    live.origins.set(`decision:${entryId}`, entryId)
+    live.lateCards.add(entryId)
+    this.syncWaitingDecisionsRecord(live)
+    this.persist(live)
+    this.touch(live.id)
+    this.updateBadge()
+
+    const undoText = formatDecisionUndoPrompt(entry)
+    await this.queue(sessionId, [{ type: 'text', text: undoText }], portId, device, undefined, {
+      kettu: true,
+      from: {
+        sessionId: '',
+        title: '',
+        report: false,
+        event: {
+          kind: 'decision_undo',
+          decisionId: entry.id,
+          title: entry.title,
+        },
+      },
+    })
+    return { dispatched: true }
+  }
+
+  private decisionDispatchKey(sessionId: string, entryId: string): string {
+    return `${sessionId}:${entryId}`
+  }
+
+  private cancelDecisionDispatch(sessionId: string, entryId: string): void {
+    const key = this.decisionDispatchKey(sessionId, entryId)
+    const pending = this.decisionDispatches.get(key)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.decisionDispatches.delete(key)
+  }
+
+  private async commitDecisionAnswer(
+    sessionId: string,
+    entryId: string,
+    answer: DecisionAnswer,
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<void> {
+    const record = this.records.get(sessionId)
+    if (!record || record.archivedAt !== undefined) return
+    const live = this.live.get(sessionId) ?? (await this.revive(sessionId).catch(() => null))
+    if (!live) return
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'decision' || entry.status !== 'answered') return
+
+    const committedAnswer: DecisionAnswer = { ...answer }
+    delete committedAnswer.pendingDispatch
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          answer: committedAnswer,
+          blocking: false,
+        },
+      },
+    ])
+    this.persist(live)
+
+    const waitResolve = this.decisionWaits.get(entryId)
+    if (waitResolve) {
+      this.decisionWaits.delete(entryId)
+      const picked =
+        committedAnswer.kind === 'pick'
+          ? entry.options.find((opt) => opt.id === committedAnswer.optionId)
+          : undefined
+      waitResolve({
+        kind: 'answered',
+        answer: committedAnswer,
+        ...(picked ? { optionThen: picked.then } : {}),
+      })
+      return
+    }
+
+    const prompt = formatDecisionResumePrompt(entry, committedAnswer)
+    const event: FromKettuEvent = {
+      kind: 'decision_answer',
+      decisionId: entry.id,
+      answer: committedAnswer.kind,
+      ...(committedAnswer.optionId !== undefined ? { optionId: committedAnswer.optionId } : {}),
+      ...(committedAnswer.optionLabel !== undefined
+        ? { optionLabel: committedAnswer.optionLabel }
+        : {}),
+      ...(committedAnswer.note !== undefined ? { note: committedAnswer.note } : {}),
+    }
+    try {
+      await this.queue(sessionId, [{ type: 'text', text: prompt }], portId, device, undefined, {
+        kettu: true,
+        from: { sessionId: '', title: '', report: false, event },
+      })
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not deliver decision answer for ${sessionId}/${entryId}: ${(error as Error).message}`,
+      )
+    }
+  }
+
+  private armDecisionWait(
+    live: Live,
+    entryId: string,
+    title: string,
+    waitMs: number,
+  ): Promise<DecisionWaitOutcome> {
+    live.origins.set(`decision:${entryId}`, entryId)
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    this.deps.events.attention(
+      live.id,
+      'permission',
+      this.titleOf(live),
+      t('attention.decision', { title }),
+      { id: entryId },
+    )
+    return new Promise<DecisionWaitOutcome>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleDecisionWait(live.id, entryId, { kind: 'expired' }),
+        waitMs,
+      )
+      this.decisionWaits.set(entryId, (outcome) => {
+        clearTimeout(timer)
+        resolve(outcome)
+      })
+    })
+  }
+
+  private settleDecisionWait(
+    sessionId: string,
+    entryId: string,
+    outcome: DecisionWaitOutcome,
+  ): void {
+    const resolve = this.decisionWaits.get(entryId)
+    this.decisionWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`decision:${entryId}`)
+      live.lateCards.delete(entryId)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'decision' && entry.status === 'waiting') {
+        const nextStatus = outcome.kind === 'withdrawn' ? 'withdrawn' : 'expired'
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: entryId,
+            changes: { status: nextStatus, blocking: false },
+          },
+        ])
+      }
+      this.syncWaitingDecisionsRecord(live)
+      this.stopWaiting(live)
+      this.touch(live.id)
+      this.updateBadge()
+    }
+    resolve?.(outcome)
+  }
+
+  /** Keeps `record.waitingDecisions` synced with non-blocking waiting decisions for cold summaries. */
+  private syncWaitingDecisionsRecord(live: Live): void {
+    const waiting: string[] = []
+    for (const id of live.thread.order) {
+      const entry = live.thread.byId[id]
+      if (entry?.kind === 'decision' && entry.status === 'waiting' && !entry.blocking) {
+        waiting.push(entry.id)
+      }
+    }
+    const prev = live.record.waitingDecisions ?? []
+    const same = prev.length === waiting.length && prev.every((id, i) => id === waiting[i])
+    if (same) return
+    if (waiting.length > 0) live.record.waitingDecisions = waiting
+    else delete live.record.waitingDecisions
+    if (this.records.has(live.id)) this.saveIndex(live.id)
+  }
+
+  /** Withdraws all waiting decision cards of a session (used on archive and delete). */
+  private async withdrawSessionDecisions(sessionId: string): Promise<void> {
+    const prefix = `${sessionId}:`
+    for (const [key, pending] of [...this.decisionDispatches]) {
+      if (!key.startsWith(prefix)) continue
+      clearTimeout(pending.timer)
+      this.decisionDispatches.delete(key)
+    }
+
+    const record = this.records.get(sessionId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      let changed = false
+      for (const id of live.thread.order) {
+        const entry = live.thread.byId[id]
+        if (entry?.kind !== 'decision' || entry.status !== 'waiting') continue
+        changed = true
+        if (this.decisionWaits.has(entry.id)) {
+          this.settleDecisionWait(live.id, entry.id, { kind: 'withdrawn' })
+        } else {
+          live.origins.delete(`decision:${entry.id}`)
+          live.lateCards.delete(entry.id)
+          this.emit(live, [
+            { op: 'entry.update', id: entry.id, changes: { status: 'withdrawn', blocking: false } },
+          ])
+        }
+      }
+      if (live.record.waitingDecisions) {
+        delete live.record.waitingDecisions
+        changed = true
+      }
+      if (changed) {
+        this.persist(live)
+        this.updateBadge()
+      }
+      return
+    }
+
+    if (!record?.waitingDecisions?.length) return
+    const pendingIds = new Set(record.waitingDecisions)
+    delete record.waitingDecisions
+    if (this.deps.threads) {
+      const stored = await this.readThread(record).catch(() => null)
+      if (stored) {
+        const updated: { pos: number; entry: ThreadEntry }[] = []
+        for (const item of stored.entries) {
+          if (
+            item.entry.kind === 'decision' &&
+            item.entry.status === 'waiting' &&
+            pendingIds.has(item.entry.id)
+          ) {
+            updated.push({
+              pos: item.pos,
+              entry: { ...item.entry, status: 'withdrawn', blocking: false },
+            })
+          }
+        }
+        if (updated.length > 0) {
+          await this.deps.threads
+            .write(sessionId, {
+              head: stored.head,
+              session: stored.session,
+              entries: updated,
+            })
+            .catch(() => {})
+        }
+      }
+    }
+    this.updateBadge()
+  }
+
+  /** Number of waiting requests on `live` excluding non-blocking decision cards. */
+  private nonDecisionWaitingCount(live: Live, now = this.now()): number {
+    let nonBlockingDecisions = 0
+    for (const [requestId, entryId] of live.origins) {
+      if (!requestId.startsWith('decision:')) continue
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'decision' && !entry.blocking) nonBlockingDecisions++
+    }
+    return Math.max(0, this.waitingCountOf(live, now) - nonBlockingDecisions)
   }
 
   /**
@@ -9602,10 +10268,37 @@ export class SessionManager {
   async requests(
     sessionId: string,
     images: ImageMode = 'refs',
-  ): Promise<{ entries: ThreadEntry[] }> {
-    this.recordOf(sessionId)
+  ): Promise<{ entries: ThreadEntry[]; askedAt?: Record<string, number> }> {
+    const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
-    if (!live) return { entries: [] }
+    if (!live) {
+      if (record.archivedAt !== undefined || !record.waitingDecisions?.length) {
+        return { entries: [] }
+      }
+      const stored = await this.readThread(record).catch(() => null)
+      if (!stored) return { entries: [] }
+      const pending = new Set(record.waitingDecisions)
+      const entries = stored.entries
+        .map((item) => item.entry)
+        .filter(
+          (entry): entry is DecisionEntry =>
+            entry.kind === 'decision' && entry.status === 'waiting' && pending.has(entry.id),
+        )
+      const askedAt: Record<string, number> = {}
+      for (const entry of entries) askedAt[entry.id] = entry.at
+      if (images === 'refs' || entries.length === 0) return { entries, askedAt }
+      const bytes = new Map<string, string | null>()
+      await Promise.all(
+        [...imageBlobs(entries)].map(async (hash) => {
+          const blob = await this.storedBlob(sessionId, hash).catch(() => null)
+          bytes.set(hash, blob ? Buffer.from(blob.data).toString('base64') : null)
+        }),
+      )
+      return {
+        entries: entries.map((entry) => withImageBytes(entry, bytes)),
+        askedAt,
+      }
+    }
     this.reconcileBotTargetAccess(live)
     return this.withBytes(live, images, () => {
       // Patches go out first, so the patches after the entries are the ones they do not hold.
@@ -9619,6 +10312,7 @@ export class SessionManager {
             : entry.id
         const at = key === undefined ? undefined : live.waitingSince.get(key)
         if (at !== undefined) askedAt[entry.id] = at
+        else if (entry.kind === 'decision') askedAt[entry.id] = entry.at
       }
       return { entries, askedAt }
     })
@@ -15165,7 +15859,8 @@ export class SessionManager {
     if (live.switchingBranch) return 'branch'
     if (live.background) return 'background'
     if (live.scheduled > 0) return 'scheduled'
-    if (this.waitingCountOf(live) > 0) return 'waiting'
+    // Non-blocking decision cards survive idle release; only blocking or other waits hold the agent.
+    if (this.nonDecisionWaitingCount(live) > 0) return 'waiting'
     if (this.contextRuns.has(live.id)) return 'context'
     if (this.sideRuns.has(live.id)) return 'side question'
     const [first] = this.workingSubagents(live)
@@ -15817,6 +16512,11 @@ export class SessionManager {
       live.positions.set(entry.id, pos)
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(entry.id))
+      if (shown.kind === 'decision' && shown.status === 'waiting' && !shown.blocking) {
+        live.origins.set(`decision:${shown.id}`, shown.id)
+        live.lateCards.add(shown.id)
+        live.waitingSince.set(shown.id, shown.at)
+      }
     }
     for (const [id, pos] of left) {
       live.positions.set(id, pos)
@@ -23751,6 +24451,17 @@ export class SessionManager {
         this.settleGenUi(live.id, entryId, { kind: 'ended' })
         continue
       }
+      // Stopping or ending a turn cancels only blocking decisions; non-blocking decisions stay
+      // waiting until answered, withdrawn by the agent, or the session is archived/deleted.
+      if (requestId.startsWith('decision:')) {
+        const entry = live.thread.byId[entryId]
+        const isBlocking =
+          this.decisionWaits.has(entryId) || (entry?.kind === 'decision' && entry.blocking)
+        if (isBlocking) {
+          this.settleDecisionWait(live.id, entryId, { kind: 'ended' })
+        }
+        continue
+      }
       // End unanswered Managed SSH cards when the turn finishes.
       if (requestId.startsWith('ssh-access:')) {
         this.settleSshAccessWait(live.id, entryId, { decision: 'ended' })
@@ -24697,6 +25408,9 @@ export class SessionManager {
       left.flatMap((child) => [child.id, ...this.descendants(child.id).map((item) => item.id)]),
     )
     const all = [...this.descendants(sessionId).filter((item) => !staying.has(item.id)), record]
+    for (const item of all) {
+      await this.withdrawSessionDecisions(item.id)
+    }
     await this.closeAll(all, true)
     let clearedAnyInterrupted = false
     for (const item of all) {
@@ -27755,8 +28469,11 @@ export class SessionManager {
     }
     const now = this.now()
     const status: SessionStatus = live?.thread.session.status ?? 'closed'
+    const persistedDecisions =
+      !live && record.archivedAt === undefined ? (record.waitingDecisions?.length ?? 0) : 0
     const permissionCount =
-      (live ? this.waitingCountOf(live, now) : 0) + (this.deps.cards?.waiting(record.id) ?? 0)
+      (live ? this.waitingCountOf(live, now) : persistedDecisions) +
+      (this.deps.cards?.waiting(record.id) ?? 0)
     if (permissionCount > 0 || status === 'awaiting_permission') {
       throw new HostError(
         'conflict',
@@ -27935,6 +28652,7 @@ export class SessionManager {
     await this.settled(sessionId)
     const all = [...this.descendants(sessionId), record]
     for (const item of all) {
+      await this.withdrawSessionDecisions(item.id)
       this.clearContinueTimer(item.id)
       this.continueRetries.delete(item.id)
     }

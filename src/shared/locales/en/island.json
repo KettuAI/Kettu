@@ -99,6 +99,7 @@
     "origin": "Wants to open {{origin}}",
     "app": "Wants to use {{app}}",
     "question": "Asks: {{question}}",
+    "decision": "Pick: {{title}}",
     "thinking": "Thinking…",
     "writing": "Writing a reply…",
     "compacting": "Compacting the context",
@@ -125,6 +126,8 @@
     "app": "Wants to use",
     "setup": "Wants to use your computer",
     "step": "Needs you to do a step",
+    "decision_one": "Decision · {{count}} option",
+    "decision_other": "Decision · {{count}} options",
     "other": "Waits for you in Kettu",
     "originDecision": {
       "session": "Allow for this session",
