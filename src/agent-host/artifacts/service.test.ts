@@ -363,6 +363,74 @@ describe('what an agent reads before it searches its tools', () => {
   })
 })
 
+// 会话开始时记忆为空，只作用于已有条目的记忆工具不必每次请求都带上 schema。
+describe('the memory tools of a session whose memory starts empty', () => {
+  const ENTRY_TOOLS = ['read_memory', 'update_memory', 'forget_memory']
+
+  async function withMemory(
+    listsNothing: () => Promise<boolean>,
+    { origin = 'user', bot = null }: { origin?: string; bot?: string | null } = {},
+  ): Promise<ArtifactService> {
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: { info: () => ({ origin, startedBy: null }) },
+      memory: {
+        service: { enabled: true, listsNothing },
+        projectOf: () => '/repo',
+        botOf: () => bot,
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+    return service
+  }
+
+  async function upFront(
+    service: ArtifactService,
+  ): Promise<{ listed: string[]; loaded: string[] }> {
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    return {
+      listed: tools.map((tool) => tool.name),
+      loaded: tools
+        .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
+        .map((tool) => tool.name),
+    }
+  }
+
+  it('lists the entry tools for a search and keeps remember up front', async () => {
+    const { listed, loaded } = await upFront(await withMemory(async () => true))
+    expect(listed).toEqual(expect.arrayContaining([...ENTRY_TOOLS, 'remember']))
+    expect(loaded).toContain('remember')
+    for (const name of ENTRY_TOOLS) expect(loaded).not.toContain(name)
+  })
+
+  it('keeps every memory tool up front when memory has entries, a Bot is in view, or the check fails', async () => {
+    const cases = [
+      await withMemory(async () => false),
+      await withMemory(async () => true, { origin: 'bot_work' }),
+      await withMemory(async () => true, { bot: 'bot-1' }),
+      await withMemory(async () => Promise.reject(new Error('unreadable'))),
+    ]
+    for (const service of cases) {
+      const { loaded } = await upFront(service)
+      expect(loaded).toEqual(expect.arrayContaining([...ENTRY_TOOLS, 'remember']))
+    }
+  })
+
+  // 工具块变化会让预先加载部分失去 prompt cache，所以同一授权内不随记忆变化翻转。
+  it('keeps the first answer while the grant lasts, even once memory gains an entry', async () => {
+    let empty = true
+    const service = await withMemory(async () => empty)
+    const first = await upFront(service)
+    empty = false
+    const again = await upFront(service)
+    expect(again.loaded).toEqual(first.loaded)
+    for (const name of ENTRY_TOOLS) expect(again.loaded).not.toContain(name)
+  })
+})
+
 // Only an agent that cannot fork its session suggests by the tool, so no other is asked to call it.
 describe('the next-message tool', () => {
   async function suggesting(note: (sessionId: string, message: string) => boolean) {

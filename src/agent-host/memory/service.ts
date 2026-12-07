@@ -678,6 +678,17 @@ export class MemoryService {
     return indexText({ project: { name: known.name, entries }, global, tools, botMemory })
   }
 
+  /**
+   * index 会列出的项目层（已知项目时）与全局层是否都没有条目；读取的层与 index 一致，
+   * 供服务端决定空索引时哪些记忆工具无需预先加载。
+   */
+  async listsNothing(project: string | null): Promise<boolean> {
+    if ((await this.list({ layer: 'global' })).length > 0) return false
+    const known = project === null ? null : this.knownProject(project)
+    if (!known) return true
+    return (await this.readLayer(this.projectLayer(known))).length === 0
+  }
+
   /** Builds the Layer 3 Bot memory index injected into the Bot's main conversation. */
   async botIndex(botId: string): Promise<string> {
     const entries = await this.readLayer(this.botLayer(botId))
