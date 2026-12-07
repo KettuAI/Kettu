@@ -9,13 +9,10 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   ComputerIcon,
-  File02Icon,
-  Flowchart01Icon,
   Folder01Icon,
   GithubIcon,
   InformationCircleIcon,
-  PackageIcon,
-  PlugSocketIcon,
+  Link01Icon,
   RefreshIcon,
   Search01Icon,
 } from '@hugeicons/core-free-icons'
@@ -27,6 +24,7 @@ import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useAccountStore } from '@renderer/stores/account'
@@ -55,6 +53,8 @@ import {
   type DiscoverSectionModel,
   type DiscoverSources,
 } from './discover-model'
+import { useAgentName } from './hooks'
+import { buildAgentImportSummary, formatSourceList } from './import-model'
 import { DiscoverCard, MarketCardSkeleton } from './market-card'
 import { MarketShellHeader, type MarketSpace } from './market-shell'
 import { useNativePlugins } from './native-plugin-hooks'
@@ -84,6 +84,15 @@ const LocalBundleInstallDialog = lazy(() =>
 )
 const AddPluginGithubDialog = lazy(() =>
   import('./plugin-install').then((module) => ({ default: module.AddPluginGithubDialog })),
+)
+const ImportFromAgentsDialog = lazy(() =>
+  import('./import-dialog').then((module) => ({ default: module.ImportFromAgentsDialog })),
+)
+const AddFromGithubChooserDialog = lazy(() =>
+  import('./add-dialogs').then((module) => ({ default: module.AddFromGithubChooserDialog })),
+)
+const AddFromLocalChooserDialog = lazy(() =>
+  import('./add-dialogs').then((module) => ({ default: module.AddFromLocalChooserDialog })),
 )
 
 const DISCOVER_KINDS: readonly DiscoverKind[] = ['all', 'plugins', 'skills', 'mcp', 'workflow']
@@ -208,11 +217,31 @@ export function Directory({
   const scope = useHostScope()
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
-  const [dialog, setDialog] = useState<'mcp' | 'skill' | 'workflow' | 'plugin' | null>(null)
+  const [dialog, setDialog] = useState<
+    'mcp' | 'skill' | 'workflow' | 'plugin' | 'github' | 'local' | 'import' | null
+  >(null)
   const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
   const [expanded, setExpanded] = useState<{ scopeKey: string; id: string } | null>(null)
   const pluginInstall = usePluginInstall()
+  const hostName = useHostName()
+  const agentName = useAgentName()
+  const locale = currentLocale()
+  const discovery = useMarketplaceStore((s) => s.discovery)
+  const skillsData = useMarketplaceStore((s) => s.skills)
+  const keptSkills = scope.useSettingsStore((s) => s.settings.marketplace.skills)
+  const importSummary = useMemo(
+    () =>
+      buildAgentImportSummary(
+        discovery,
+        skillsData?.own,
+        keptSkills,
+        agentName,
+        t('mcp.project'),
+        locale,
+      ),
+    [discovery, skillsData?.own, keptSkills, agentName, t, locale],
+  )
 
   const space: MarketSpace =
     tab === 'installed' ? 'installed' : tab === 'published' ? 'you' : 'discover'
@@ -307,66 +336,41 @@ export function Directory({
     }
   }
 
+  const computerLabel =
+    scope.hostId === null ? t('redesign.add.thisComputer') : hostName(scope.hostId)
+  const importAgentsText = formatSourceList(importSummary.sourceNames, locale)
+  const importDescription =
+    importSummary.total > 0
+      ? importAgentsText
+        ? t('redesign.add.importFound', { count: importSummary.total, agents: importAgentsText })
+        : t('redesign.add.importFoundGeneric', { count: importSummary.total })
+      : t('redesign.add.importNone')
+
   const manualAddItems = [
     {
-      label: t('add.mcp'),
-      description: t('add.mcpLine'),
-      icon: PlugSocketIcon,
+      label: t('redesign.add.mcp'),
+      description: t('redesign.add.mcpDesc'),
+      icon: Link01Icon,
       onSelect: () => setDialog('mcp'),
     },
-    ...(isWeb || scope.hostId !== null
-      ? []
-      : [
-          {
-            label: t('add.mcpbFile'),
-            description: t('add.mcpbFileLine'),
-            icon: PackageIcon,
-            onSelect: () => void pickLocalMcpbFile(),
-          },
-        ]),
     {
-      label: t('add.skillGithub'),
-      description: t('add.skillGithubLine'),
+      label: t('redesign.add.github'),
+      description: t('redesign.add.githubDesc'),
       icon: GithubIcon,
-      onSelect: () => setDialog('skill'),
-    },
-    ...(isWeb
-      ? []
-      : [
-          {
-            label: t('add.skillFolder'),
-            description: t('add.skillFolderLine'),
-            icon: Folder01Icon,
-            onSelect: () => void pickLocalSkillFolder(),
-          },
-        ]),
-    {
-      label: t('add.pluginGithub'),
-      description: t('add.pluginGithubLine'),
-      icon: GithubIcon,
-      onSelect: () => setDialog('plugin'),
-    },
-    ...(isWeb
-      ? []
-      : [
-          {
-            label: t('add.pluginFolder'),
-            description: t('add.pluginFolderLine'),
-            icon: Folder01Icon,
-            onSelect: () => void addPluginFolder(),
-          },
-        ]),
-    {
-      label: t('add.workflowGithub'),
-      description: t('add.workflowGithubLine'),
-      icon: Flowchart01Icon,
-      onSelect: () => setDialog('workflow'),
+      onSelect: () => setDialog('github'),
     },
     {
-      label: t('add.workflowFile'),
-      description: t('add.workflowFileLine'),
-      icon: File02Icon,
-      onSelect: () => addWorkflowFromFile(scope),
+      label: t('redesign.add.folder', { computer: computerLabel }),
+      description: t('redesign.add.folderDesc'),
+      icon: Folder01Icon,
+      onSelect: () => setDialog('local'),
+    },
+    {
+      label: t('redesign.add.import'),
+      description: importDescription,
+      icon: Search01Icon,
+      divider: true,
+      onSelect: () => setDialog('import'),
     },
   ]
 
@@ -386,7 +390,7 @@ export function Directory({
         <Dropdown
           align="end"
           className="k-mkt-add"
-          items={[{ label: t('add.heading'), heading: true }, ...manualAddItems]}
+          items={manualAddItems}
           trigger={({ open, toggle }) => (
             <Button
               size="sm"
@@ -415,15 +419,14 @@ export function Directory({
             </Suspense>
           </div>
         ) : space === 'installed' ? (
-          <div key={`installed|${subtab}`}>
+          <div key="installed">
             <Suspense fallback={<SkeletonSection />}>
               <InstalledView
                 query=""
                 subtab={subtab}
                 onSubtabChange={(next) => setMarketplaceSubtab(next)}
-                onAddServer={() => setDialog('mcp')}
-                onAddLocalSkill={() => void pickLocalSkillFolder()}
-                onAddGithubSkill={() => setDialog('skill')}
+                onOpenImport={() => setDialog('import')}
+                onOpenDiscover={() => setMarketplaceTab('all')}
               />
             </Suspense>
           </div>
@@ -436,6 +439,39 @@ export function Directory({
             onExpandSection={onExpandSection}
             manualAddItems={manualAddItems}
           />
+        )}
+
+        {dialog === 'github' && (
+          <Suspense fallback={null}>
+            <AddFromGithubChooserDialog
+              open
+              onOpenChange={(open) => setDialog(open ? 'github' : null)}
+              onPick={(kind) => setDialog(kind)}
+            />
+          </Suspense>
+        )}
+        {dialog === 'local' && (
+          <Suspense fallback={null}>
+            <AddFromLocalChooserDialog
+              open
+              onOpenChange={(open) => setDialog(open ? 'local' : null)}
+              computerName={computerLabel}
+              allowMcpb={!isWeb && scope.hostId === null}
+              allowFolders={!isWeb}
+              onPickSkillFolder={() => void pickLocalSkillFolder()}
+              onPickPluginFolder={() => void addPluginFolder()}
+              onPickWorkflowFile={() => addWorkflowFromFile(scope)}
+              onPickMcpbFile={() => void pickLocalMcpbFile()}
+            />
+          </Suspense>
+        )}
+        {dialog === 'import' && (
+          <Suspense fallback={null}>
+            <ImportFromAgentsDialog
+              open
+              onOpenChange={(open) => setDialog(open ? 'import' : null)}
+            />
+          </Suspense>
         )}
 
         {dialog === 'mcp' && (
@@ -504,7 +540,7 @@ function DiscoverBody({
   manualAddItems: {
     label: string
     description?: string
-    icon?: typeof PlugSocketIcon
+    icon?: typeof Link01Icon
     onSelect: () => void
   }[]
 }) {
@@ -730,7 +766,7 @@ function SearchResultsView({
   manualAddItems: {
     label: string
     description?: string
-    icon?: typeof PlugSocketIcon
+    icon?: typeof Link01Icon
     onSelect: () => void
   }[]
 }) {

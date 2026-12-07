@@ -88,6 +88,7 @@ import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
 import { useIslandDescription } from './island-state'
 import { useStartedSessionRows } from './started-sessions'
+import { useUserCommandsRolesRows } from './user-commands-roles'
 import { useWorkflowRows } from './workflow-settings'
 import { useBotSettingsRows } from './bot-settings'
 import {
@@ -904,6 +905,7 @@ export function useAgentsSection(): SectionDef {
   const startedRows = useStartedSessionRows()
   const workflowRows = useWorkflowRows()
   const botRows = useBotSettingsRows()
+  const userCommandsRolesRows = useUserCommandsRolesRows()
   // The footer goes under the list, so the workflow groups after it keep their own notes.
   const list: GroupDef =
     agents.length === 0
@@ -970,6 +972,7 @@ export function useAgentsSection(): SectionDef {
       ...startedRows,
       ...workflowRows,
       ...botRows,
+      ...userCommandsRolesRows,
     ],
     itemPage: (agentId) => <AgentPage agentId={agentId as AgentId} />,
   }

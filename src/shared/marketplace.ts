@@ -95,6 +95,8 @@ export interface MarketServer {
   toolsOff?: string[]
   // Which projects' sessions get it; absent means every project.
   projects?: McpProjects
+  // Whether terminal/app takeovers also expose this server; absent or true follows takeover state.
+  terminal?: boolean
 }
 
 /**

@@ -14,7 +14,7 @@ import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { count } from '@renderer/lib/format'
 import { listingIdOf } from '@shared/market-community'
-import { missingSettings } from '@shared/plugins'
+import { missingSettings, pluginState } from '@shared/plugins'
 import { errorMessage } from '@renderer/lib/host'
 import {
   catalogEntry,
@@ -81,6 +81,7 @@ export interface AttentionSummary {
   skillsExternal: number
   pluginsUpdates: number
   pluginsNeedsSetup: number
+  pluginsError: number
 }
 
 export function useAttentionSummary(): AttentionSummary {
@@ -130,8 +131,15 @@ export function useAttentionSummary(): AttentionSummary {
     const pluginsNeedsSetup = (plugins ?? []).filter(
       (p) => p.enabled && missingSettings(p).length > 0,
     ).length
+    const pluginsError = (plugins ?? []).filter((p) => pluginState(p) === 'error').length
     const needsAttention =
-      mcpSignIn + mcpError + mcpToolChanges + pluginsNeedsSetup + pluginsUpdates
+      mcpSignIn +
+      mcpError +
+      mcpToolChanges +
+      mcpDrift +
+      pluginsNeedsSetup +
+      pluginsUpdates +
+      pluginsError
     const total =
       mcpSignIn +
       mcpError +
@@ -139,7 +147,9 @@ export function useAttentionSummary(): AttentionSummary {
       mcpDiscovered +
       mcpDrift +
       skillsUpdates +
-      pluginsUpdates
+      pluginsUpdates +
+      pluginsNeedsSetup +
+      pluginsError
 
     return {
       total,
@@ -153,6 +163,7 @@ export function useAttentionSummary(): AttentionSummary {
       skillsExternal,
       pluginsUpdates,
       pluginsNeedsSetup,
+      pluginsError,
     }
   }, [
     servers,

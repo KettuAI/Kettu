@@ -191,7 +191,7 @@ export function McpWhoGets({
 
 type ProjectsMode = 'all' | McpProjects['mode']
 
-function McpProjectsChoice({ server }: { server: MarketServer }) {
+export function McpProjectsChoice({ server }: { server: MarketServer }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const all = useProjectsStore((s) => s.projects)
