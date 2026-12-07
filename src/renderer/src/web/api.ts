@@ -872,6 +872,89 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         await admin('host.restart', { process: 'agent' })
       },
     },
+    providers: {
+      list: () =>
+        link.request('providers.list', undefined) as ReturnType<KettuApi['providers']['list']>,
+      get: (providerId) =>
+        link.request('providers.get', { providerId }) as ReturnType<KettuApi['providers']['get']>,
+      presets: (options) =>
+        link.request('providers.presets', options) as ReturnType<KettuApi['providers']['presets']>,
+      create: (input) =>
+        link.request('providers.create', input) as ReturnType<KettuApi['providers']['create']>,
+      update: (providerId, patch) =>
+        link.request('providers.update', { providerId, patch }) as ReturnType<
+          KettuApi['providers']['update']
+        >,
+      setKey: (providerId, apiKey) =>
+        link.request('providers.setKey', { providerId, apiKey }) as ReturnType<
+          KettuApi['providers']['setKey']
+        >,
+      clearKey: (providerId) =>
+        link.request('providers.clearKey', { providerId }) as ReturnType<
+          KettuApi['providers']['clearKey']
+        >,
+      remove: (providerId) =>
+        link.request('providers.remove', { providerId }) as ReturnType<
+          KettuApi['providers']['remove']
+        >,
+      test: (input) =>
+        link.request('providers.test', input) as ReturnType<KettuApi['providers']['test']>,
+      refreshBalance: (providerId) =>
+        link.request('providers.refreshBalance', { providerId }) as ReturnType<
+          KettuApi['providers']['refreshBalance']
+        >,
+      syncModels: (providerId) =>
+        link.request('providers.syncModels', { providerId }) as ReturnType<
+          KettuApi['providers']['syncModels']
+        >,
+      applyModelSync: (input) =>
+        link.request('providers.applyModelSync', input) as ReturnType<
+          KettuApi['providers']['applyModelSync']
+        >,
+      onChanged: (listener) =>
+        link.onHostEvent((event) => {
+          if ((event as HostEvent).type === 'providers.changed') listener()
+        }),
+    },
+    gateway: {
+      status: () =>
+        link.request('gateway.status', undefined) as ReturnType<KettuApi['gateway']['status']>,
+      retry: () =>
+        link.request('gateway.retry', undefined) as ReturnType<KettuApi['gateway']['retry']>,
+      activeRequests: () =>
+        link.request('gateway.activeRequests', undefined) as ReturnType<
+          KettuApi['gateway']['activeRequests']
+        >,
+      listKeys: () =>
+        link.request('gateway.listKeys', undefined) as ReturnType<KettuApi['gateway']['listKeys']>,
+      createKey: (input) =>
+        link.request('gateway.createKey', input) as ReturnType<KettuApi['gateway']['createKey']>,
+      updateKey: (patch) =>
+        link.request('gateway.updateKey', patch) as ReturnType<KettuApi['gateway']['updateKey']>,
+      revokeKey: (keyId) =>
+        link.request('gateway.revokeKey', { keyId }) as ReturnType<
+          KettuApi['gateway']['revokeKey']
+        >,
+      onStatus: (listener) =>
+        link.onHostEvent((event) => {
+          const e = event as HostEvent
+          if (e.type === 'gateway.status') listener(e.status)
+        }),
+      onKeysChanged: (listener) =>
+        link.onHostEvent((event) => {
+          if ((event as HostEvent).type === 'gateway.keysChanged') listener()
+        }),
+      onRequestStart: (listener) =>
+        link.onHostEvent((event) => {
+          const e = event as HostEvent
+          if (e.type === 'gateway.requestStart') listener(e.request)
+        }),
+      onRequestEnd: (listener) =>
+        link.onHostEvent((event) => {
+          const e = event as HostEvent
+          if (e.type === 'gateway.requestEnd') listener(e.record)
+        }),
+    },
     terminals: {
       request: ((method: string, params: unknown) =>
         link.request(method, params)) as KettuApi['terminals']['request'],
