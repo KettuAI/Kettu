@@ -11,6 +11,7 @@ import { t } from '../i18n'
 import { pathKey } from '../paths'
 import type { WorktreeRecord } from '../storage'
 import type {
+  LinkedWorktreeResolution,
   RemoveWorktreeResult,
   WorktreeBranchRemoval,
   WorktreeGit,
@@ -229,6 +230,11 @@ export class WorktreeManager {
 
   inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection> {
     return this.deps.git.inspect(projectPath, record)
+  }
+
+  /** 经真实 Git 元数据校验目标目录是否为有效 linked worktree 及其所属主仓。 */
+  resolveLinkedWorktree(targetPath: string): Promise<LinkedWorktreeResolution> {
+    return this.deps.git.resolveLinkedWorktree(targetPath)
   }
 
   async remove(

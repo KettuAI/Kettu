@@ -4,6 +4,7 @@ import path from 'node:path'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
 import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
@@ -79,6 +80,7 @@ const log = () => {}
 function manager(
   projects: Partial<Projects> = {},
   extra: {
+    platform?: Platform
     hostId?: string
     agents?: Record<string, unknown>
     outside?: OutsideReader
@@ -105,7 +107,7 @@ function manager(
 ) {
   const added: string[] = []
   const deps = {
-    platform: 'darwin',
+    platform: extra.platform ?? 'darwin',
     ...(extra.hostId ? { hostId: extra.hostId } : {}),
     agents: {
       has: () => true,
@@ -14790,6 +14792,163 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       expect(fx.liveSessions.has(forkedAcpId!)).toBe(true)
     } finally {
       await fx.cleanup()
+    }
+  })
+})
+
+describe('startFromTool existing linked worktree resolution on win32 (#4259)', () => {
+  it('maps case/separator-variant Windows worktree path back to logical project A and launches agent in W without calling projects.add(W)', async () => {
+    const projectA = 'D:\\work\\sample'
+    const worktreeW = 'D:\\work\\sample-worktrees\\kettu-task'
+    const baseOid = 'a'.repeat(40)
+    const headOid = 'b'.repeat(40)
+    const newSessionCwds: string[] = []
+    const addedProjects: string[] = []
+    const isFolderAllowed = new Set([projectA.toLowerCase(), worktreeW.toLowerCase()])
+    const projectRecord = {
+      path: projectA,
+      name: 'sample',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+      sessionSort: 'activity' as const,
+    }
+    const modeOption = (): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'agent',
+      choices: [
+        { value: 'read-only', name: 'Read-only' },
+        { value: 'agent', name: 'Agent' },
+        { value: 'full-access', name: 'Full access' },
+      ],
+    })
+    const connection = {
+      newSession: vi.fn(async (cwd: string) => {
+        newSessionCwds.push(cwd)
+        return { sessionId: `acp-${newSessionCwds.length}`, config: [modeOption()] }
+      }),
+      setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) => [
+        { ...modeOption(), ...(id === 'mode' && typeof value === 'string' ? { value } : {}) },
+      ]),
+      loadSession: vi.fn(async () => ({ config: [modeOption()] })),
+      prompt: vi.fn(async () => ({
+        stopReason: 'end_turn' as StopReason,
+        tokens: null,
+        models: null,
+      })),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      isClosed: false,
+    }
+    const agents = {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Codex',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: () => ({ agentId: 'codex', init: { capabilities: {} }, connection }),
+      ensureReady: async () => ({ agentId: 'codex', init: { capabilities: {} }, connection }),
+    }
+    const projectsMock: Partial<Projects> = {
+      list: () => [projectRecord],
+      find: (value: string) =>
+        value.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() === projectA.toLowerCase()
+          ? ({ ...projectRecord, addedAt: 1 } as never)
+          : undefined,
+      resolveDirectory: async (value: string) => {
+        const normalized = value.replace(/\//g, '\\').replace(/\\+$/, '')
+        if (normalized.toLowerCase() === projectA.toLowerCase()) return projectA
+        if (normalized.toLowerCase() === worktreeW.toLowerCase()) return worktreeW
+        if (isFolderAllowed.has(normalized.toLowerCase())) return normalized
+        throw new Error(`Unexpected path: ${value}`)
+      },
+      add: async (value: string) => {
+        addedProjects.push(value)
+        return projectRecord
+      },
+    }
+    const worktreesMock: Partial<WorktreeManager> = {
+      resolveLinkedWorktree: async (target: string) => {
+        if (target.toLowerCase() === worktreeW.toLowerCase()) {
+          return {
+            kind: 'linked_worktree',
+            mainRepoPath: projectA,
+            worktreePath: worktreeW,
+            requestedPath: worktreeW,
+            branch: 'kettu/task',
+            headOid,
+            base: 'main',
+            baseOid,
+            bareMain: false,
+          }
+        }
+        return { kind: 'not_linked_worktree' }
+      },
+      settings: () => ({ waitForSetup: true }) as never,
+    }
+    // 预置一个在项目 A 且已绑定 worktree W 的父会话（无需真实 Windows 磁盘目录）。
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'win-parent',
+          agentId: 'codex',
+          acpSessionId: 'acp-parent',
+          projectPath: projectA,
+          title: 'Win Parent',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/task',
+          worktree: { path: worktreeW, branch: 'kettu/task', base: 'main', baseOid },
+        },
+      ],
+    })
+    await store.flush()
+    const { sessions } = manager(projectsMock, {
+      platform: 'win32',
+      agents,
+      worktrees: worktreesMock,
+    })
+    await sessions.load()
+
+    // 在 macOS/Linux 上模拟 Windows 路径时，`cwdOf` 会检查本地磁盘文件夹存在；将 `recreate` 标为已存在检查绕过不走磁盘创建。
+    const origCwdOf = (sessions as unknown as { cwdOf(live: unknown): Promise<string> }).cwdOf
+    ;(sessions as unknown as { cwdOf(live: { record: SessionRecord }): Promise<string> }).cwdOf =
+      async (live) =>
+        live.record.worktree?.cwd ?? live.record.worktree?.path ?? live.record.projectPath
+
+    try {
+      const childId = await sessions.startFromTool('win-parent', {
+        prompt: 'Continue on Windows worktree',
+        projectPath: 'd:/Work/Sample-Worktrees/Kettu-Task/',
+        options: {},
+        report: true,
+      })
+      const childSummary = sessions.summary(childId)
+      expect(childSummary.projectPath).toBe(projectA)
+      expect(childSummary.parentId).toBe('win-parent')
+      expect(childSummary.worktree?.path).toBe(worktreeW)
+      expect(childSummary.worktree?.branch).toBe('kettu/task')
+      expect(newSessionCwds).toEqual([worktreeW])
+      expect(addedProjects).toEqual([projectA])
+    } finally {
+      ;(sessions as unknown as { cwdOf: typeof origCwdOf }).cwdOf = origCwdOf
     }
   })
 })

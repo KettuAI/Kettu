@@ -18,6 +18,8 @@ import {
 import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
 import { threadTurns, type RenderedTurn } from './carried-context'
+import { invalidParams } from './errors'
+import { SessionDispatcher } from './session-dispatcher'
 import {
   canStop,
   reportText,
@@ -3108,5 +3110,81 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     const limitErr = await limited.call(caller, 'start_session', { prompt: 'another' })
     expect(limitErr.isError).toBe(true)
     expectValidOutput('start_session', limitErr)
+  })
+})
+
+describe('start_session existing worktree error mapping and Windows path resolution (#4259)', () => {
+  it('maps HostError invalid_params from local start() into a structured invalid tool error even without role', async () => {
+    const start = vi.fn<SessionToolsDeps['start']>(async () => {
+      throw invalidParams('Target path points to an invalid or unregistered Git worktree.')
+    })
+    const t = new SessionTools({
+      info: (id: string) => (id === 'starter' ? session('starter', null) : null),
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      agents: () => [],
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      startMode: () => undefined,
+      role: async () => null,
+      start,
+    } as unknown as SessionToolsDeps)
+
+    const out = await t.call(caller, 'start_session', {
+      project: '/repo-worktrees/broken',
+      prompt: 'continue work',
+    })
+    expect(out.isError).toBe(true)
+    expect(out.structuredContent).toEqual({
+      code: 'invalid',
+      message: 'Target path points to an invalid or unregistered Git worktree.',
+    })
+  })
+
+  it('normalizes Windows casing, separators, and trailing slashes in SessionDispatcher.resolveProject', () => {
+    const dispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/unused',
+      platform: 'win32',
+      hostId: () => 'local-win',
+      hostName: () => 'Windows Box',
+      projects: () => [],
+      agents: () => [],
+      localWorkingSessions: () => 0,
+      sessionTitle: () => 'Session',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unused')
+      },
+      log: () => {},
+    })
+    const winHost: HostBridgeTarget = {
+      hostId: null,
+      name: 'Windows Box',
+      platform: 'win32',
+      online: true,
+      self: true,
+      projects: [{ path: 'D:\\work\\sample', name: 'sample' }],
+      agents: [],
+      load: null,
+    }
+
+    // 大小写、斜杠与尾斜杠不同的已注册项目路径应直接命中已注册项目。
+    expect(dispatcher.resolveProject(winHost, 'd:/Work/Sample/', null)).toEqual({
+      path: 'D:\\work\\sample',
+      name: 'sample',
+    })
+    expect(dispatcher.resolveProject(winHost, undefined, 'd:\\WORK\\SAMPLE\\')).toEqual({
+      path: 'D:\\work\\sample',
+      name: 'sample',
+    })
+    // 未注册的 worktree 绝对路径应原样透传给后端 Git 元数据校验，不被 basename 误匹配。
+    expect(
+      dispatcher.resolveProject(winHost, 'd:/work/sample-worktrees/kettu-task/', null),
+    ).toEqual({
+      path: 'd:/work/sample-worktrees/kettu-task/',
+      name: 'kettu-task',
+    })
   })
 })

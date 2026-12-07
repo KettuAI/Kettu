@@ -2079,7 +2079,11 @@ export class AgentHost {
         archiveAfterTurn: (sessionId, agentName) =>
           this.sessions.archiveWhenIdle(sessionId, agentName),
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
-        start: (callerId, params) => this.sessions.startFromTool(callerId, params),
+        start: async (callerId, params) => {
+          // 传入目标路径或新建 worktree 前先等待 PATH 就绪，确保 Git worktree 归属探测可靠找到 git。
+          if (params.worktree || typeof params.projectPath === 'string') await this.env.ready()
+          return this.sessions.startFromTool(callerId, params)
+        },
         carried: (callerId, agentId) => this.sessions.carriedOptions(callerId, agentId),
         agentOptions: (agentId) => this.agentOptions.get(agentId),
         optionsStale: (agentId) => this.agents.hasStaleConfigOptions(agentId),
@@ -7248,7 +7252,14 @@ export class AgentHost {
         since !== undefined ? sessions.listDelta(since, projectPath) : sessions.list(projectPath),
       'sessions.create': async (params, { portId, device }) => {
         // A worktree is made with git, which is found as the agents find it.
-        if (params.worktree || params.bot) await this.env.ready()
+        if (
+          params.worktree ||
+          params.bot ||
+          (params.projectPath !== null &&
+            (params.remoteStartedBy !== undefined || params.from !== undefined))
+        ) {
+          await this.env.ready()
+        }
         if (params.prompt) this.shareSurfaces(null, params.prompt)
         // Work a Bot sends from another computer records that computer as its home.
         const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot

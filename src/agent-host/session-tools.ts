@@ -45,6 +45,7 @@ import { folded, type Caller } from './artifacts/tools'
 import { formatHistoryTurn, historyPage, HISTORY_TOOL, type RenderedTurn } from './carried-context'
 import { allowsBypassPermissions as allowsClaudeBypass } from './claude/config'
 import { HostError } from './errors'
+import { samePath } from './paths'
 import type { SessionDispatcher } from './session-dispatcher'
 import {
   matchServiceTier,
@@ -593,12 +594,12 @@ const PROJECT_FILTER: Schema = {
 const PROJECT_TARGET: Schema = {
   type: ['string', 'null'],
   maxLength: PROJECT_CHARS,
-  description: 'Project path/name from list_targets; null for scratch.',
+  description: 'Project from list_targets (omit to keep current/worktree); null for scratch.',
 }
 const WORKTREE: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Use isolated git worktree.',
+  description: 'Create new git worktree.',
 }
 const TITLE: Schema = {
   type: 'string',
@@ -2796,7 +2797,7 @@ export class SessionTools {
         report: reported,
       })
     } catch (error) {
-      if (role && error instanceof HostError && error.code === 'invalid_params') {
+      if (error instanceof HostError && error.code === 'invalid_params') {
         throw new SessionToolError('invalid', error.message)
       }
       throw error
@@ -3184,7 +3185,16 @@ export class SessionTools {
     }
 
     const session = summaryToToolSession(created, true, caller.sessionId)
-    const whereProject = resolvedProject.name ? ` / ${resolvedProject.name}` : ' (no project)'
+    const effectiveProjectName =
+      resolvedProject.path === null || created.scratch
+        ? null
+        : (remoteHost.projects.find((p) =>
+            samePath(p.path, created.projectPath, remoteHost.platform),
+          )?.name ??
+          (samePath(resolvedProject.path, created.projectPath, remoteHost.platform)
+            ? resolvedProject.name
+            : basenameOf(created.projectPath)))
+    const whereProject = effectiveProjectName ? ` / ${effectiveProjectName}` : ' (no project)'
     const text =
       `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}. ` +

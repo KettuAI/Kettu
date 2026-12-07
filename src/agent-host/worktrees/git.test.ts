@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -591,5 +591,196 @@ describe('createWorktreeGit', () => {
     expect(removeAttempts).toBe(3)
     expect(result).toEqual({ branchDeleted: true })
     expect(await isThere(record.path)).toBe(false)
+  })
+
+  describe('resolveLinkedWorktree', () => {
+    it('resolves a real linked worktree, its subdir, and detached HEAD via Git metadata', async () => {
+      const wtDir = path.join(dir, 'external-wt')
+      git(project, 'worktree', 'add', '-b', 'feat/handover', wtDir)
+      const canonicalWt = await realpath(wtDir)
+      const subDir = path.join(canonicalWt, 'nested', 'sub')
+      await mkdir(subDir, { recursive: true })
+      await writeFile(path.join(canonicalWt, 'uncommitted.txt'), 'keep me\n')
+
+      const resolved = await worktrees.resolveLinkedWorktree(wtDir)
+      expect(resolved.kind).toBe('linked_worktree')
+      if (resolved.kind !== 'linked_worktree') throw new Error('expected linked_worktree')
+      expect(resolved.mainRepoPath).toBe(project)
+      expect(resolved.worktreePath).toBe(canonicalWt)
+      expect(resolved.requestedPath).toBe(canonicalWt)
+      expect(resolved.branch).toBe('feat/handover')
+      expect(resolved.headOid).toMatch(/^[0-9a-f]{40}$/)
+      expect(resolved.baseOid).toMatch(/^[0-9a-f]{40}$/)
+      expect(resolved.bareMain).toBe(false)
+
+      const subResolved = await worktrees.resolveLinkedWorktree(subDir)
+      expect(subResolved.kind).toBe('linked_worktree')
+      if (subResolved.kind !== 'linked_worktree') throw new Error('expected linked_worktree')
+      expect(subResolved.mainRepoPath).toBe(project)
+      expect(subResolved.worktreePath).toBe(canonicalWt)
+      expect(subResolved.requestedPath).toBe(await realpath(subDir))
+      expect(subResolved.branch).toBe('feat/handover')
+
+      // Detached HEAD worktree 也应被识别为有效 linked worktree（branch 为 null，headOid/baseOid 有效）。
+      const detachedDir = path.join(dir, 'detached-wt')
+      git(project, 'worktree', 'add', '--detach', detachedDir, 'HEAD')
+      const detachedResolved = await worktrees.resolveLinkedWorktree(detachedDir)
+      expect(detachedResolved.kind).toBe('linked_worktree')
+      if (detachedResolved.kind !== 'linked_worktree') throw new Error('expected linked_worktree')
+      expect(detachedResolved.mainRepoPath).toBe(project)
+      expect(detachedResolved.worktreePath).toBe(await realpath(detachedDir))
+      expect(detachedResolved.branch).toBeNull()
+      expect(detachedResolved.headOid).toMatch(/^[0-9a-f]{40}$/)
+      expect(detachedResolved.baseOid).toMatch(/^[0-9a-f]{40}$/)
+    })
+
+    it('returns not_linked_worktree for main repos, plain folders, independent clones, and submodules', async () => {
+      // 主仓自身不是 linked worktree。
+      expect(await worktrees.resolveLinkedWorktree(project)).toEqual({
+        kind: 'not_linked_worktree',
+      })
+
+      // 即使路径命名类似 `<project>-worktrees/kettu-fake`，无真实 Git 元数据时绝不猜测改绑。
+      const lookalikeDir = path.join(dir, 'app-worktrees', 'kettu-fake')
+      await mkdir(lookalikeDir, { recursive: true })
+      expect(await worktrees.resolveLinkedWorktree(lookalikeDir)).toEqual({
+        kind: 'not_linked_worktree',
+      })
+
+      // 即使把独立 Git 仓库放在 `app-worktrees/` 下，它仍是主仓而非 linked worktree。
+      const independentClone = path.join(dir, 'app-worktrees', 'independent-repo')
+      await mkdir(independentClone, { recursive: true })
+      git(independentClone, 'init', '-q', '-b', 'main')
+      await commit(independentClone, 'file.txt', 'independent\n')
+      expect(await worktrees.resolveLinkedWorktree(independentClone)).toEqual({
+        kind: 'not_linked_worktree',
+      })
+
+      // Git submodule 的 `.git` 文件指向 `.git/modules/...`（gitDir === commonDir），绝不误判为 linked worktree。
+      const subOrigin = path.join(dir, 'sub-origin')
+      await mkdir(subOrigin, { recursive: true })
+      git(subOrigin, 'init', '-q', '-b', 'main')
+      await commit(subOrigin, 'lib.txt', 'lib\n')
+      git(project, '-c', 'protocol.file.allow=always', 'submodule', 'add', subOrigin, 'vendor')
+      expect(await worktrees.resolveLinkedWorktree(path.join(project, 'vendor'))).toEqual({
+        kind: 'not_linked_worktree',
+      })
+    })
+
+    it('returns invalid for broken .git worktree pointers and unregistered moved worktrees', async () => {
+      // 断裂的 `.git` worktree 指针文件。
+      const brokenDir = path.join(dir, 'app-worktrees', 'broken-wt')
+      await mkdir(brokenDir, { recursive: true })
+      await writeFile(
+        path.join(brokenDir, '.git'),
+        `gitdir: ${path.join(project, '.git', 'worktrees', 'does-not-exist')}\n`,
+      )
+      const broken = await worktrees.resolveLinkedWorktree(brokenDir)
+      expect(broken.kind).toBe('invalid')
+
+      // 被手动移动脱离主仓 `git worktree list` 登记的目录。
+      const origWt = path.join(dir, 'orig-wt')
+      const movedWt = path.join(dir, 'moved-wt')
+      git(project, 'worktree', 'add', '-b', 'feat/moved', origWt)
+      await mkdir(movedWt, { recursive: true })
+      await writeFile(path.join(movedWt, '.git'), await readFile(path.join(origWt, '.git'), 'utf8'))
+      const moved = await worktrees.resolveLinkedWorktree(movedWt)
+      expect(moved.kind).toBe('invalid')
+    })
+
+    it('normalizes Windows drive-letter casing, separators, and trailing slashes', async () => {
+      const headSha = '1'.repeat(40)
+      const baseSha = '2'.repeat(40)
+      const winWorktrees = createWorktreeGit({
+        platform: 'win32',
+        homeDir: 'C:\\Users\\dev',
+        realpath: async (value) => value,
+        readDotGitPointer: async () => null,
+        exec: async (_cmd, args) => {
+          if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+            return {
+              stdout: [
+                'D:/work/sample-worktrees/kettu-task',
+                'D:/work/sample/.git/worktrees/kettu-task',
+                'D:/work/sample/.git',
+              ].join('\n'),
+              stderr: '',
+              code: 0,
+              signal: null,
+              failure: null,
+              message: '',
+            }
+          }
+          if (args[0] === 'worktree' && args[1] === 'list') {
+            return {
+              stdout: [
+                'worktree D:/work/sample',
+                `HEAD ${baseSha}`,
+                'branch refs/heads/main',
+                '',
+                'worktree D:/work/sample-worktrees/kettu-task',
+                `HEAD ${headSha}`,
+                'branch refs/heads/kettu/task',
+                '',
+              ].join('\0'),
+              stderr: '',
+              code: 0,
+              signal: null,
+              failure: null,
+              message: '',
+            }
+          }
+          if (args[0] === 'rev-parse' && args[1] === '--is-inside-work-tree') {
+            return {
+              stdout: 'true\n',
+              stderr: '',
+              code: 0,
+              signal: null,
+              failure: null,
+              message: '',
+            }
+          }
+          if (args[0] === 'remote') {
+            return { stdout: '', stderr: '', code: 0, signal: null, failure: null, message: '' }
+          }
+          if (args[0] === 'rev-parse' && args.includes('refs/heads/main^{commit}')) {
+            return {
+              stdout: `${baseSha}\n`,
+              stderr: '',
+              code: 0,
+              signal: null,
+              failure: null,
+              message: '',
+            }
+          }
+          if (args[0] === 'merge-base') {
+            return {
+              stdout: `${baseSha}\n`,
+              stderr: '',
+              code: 0,
+              signal: null,
+              failure: null,
+              message: '',
+            }
+          }
+          return { stdout: '', stderr: '', code: 1, signal: null, failure: null, message: '' }
+        },
+      })
+
+      const resolved = await winWorktrees.resolveLinkedWorktree(
+        'd:/Work/Sample-Worktrees/Kettu-Task/',
+      )
+      expect(resolved).toEqual({
+        kind: 'linked_worktree',
+        mainRepoPath: 'D:\\work\\sample',
+        worktreePath: 'D:\\work\\sample-worktrees\\kettu-task',
+        requestedPath: 'd:\\Work\\Sample-Worktrees\\Kettu-Task',
+        branch: 'kettu/task',
+        headOid: headSha,
+        base: 'main',
+        baseOid: baseSha,
+        bareMain: false,
+      })
+    })
   })
 })
