@@ -994,6 +994,7 @@
     "main": "主对话",
     "untitled": "新对话",
     "all": "全部 {{count}}",
+    "allOverflowLabel": "还有 {{hidden}} 个未展示对话，共 {{total}} 个对话",
     "menuTitle": "{{name}} 的对话",
     "sharedMemory": "共用一份记忆",
     "mainHint": "默认对话 · 别的输入框里 @{{handle}} 与任务回报进这里",

@@ -994,6 +994,7 @@
     "main": "Main chat",
     "untitled": "New chat",
     "all": "All {{count}}",
+    "allOverflowLabel": "{{hidden}} more chats hidden, {{total}} total",
     "menuTitle": "{{name}}'s chats",
     "sharedMemory": "One shared memory",
     "mainHint": "Default chat · @{{handle}} from other composers and task reports land here",
