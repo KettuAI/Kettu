@@ -1,7 +1,7 @@
 // Host-local Managed SSH Audit Log sub-page inside Settings › SSH Servers.
 // Supports filtering by action type and free-text query, plus one-click JSONL export.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft01Icon,
   Download01Icon,
@@ -17,6 +17,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { settingsBack } from '@renderer/stores/view'
+import { SshSelect, type SshSelectOption } from './ssh-select'
 
 const ACTION_FILTERS: readonly ('all' | SshAuditAction)[] = [
   'all',
@@ -51,6 +52,15 @@ export function SshAuditPage() {
   const [records, setRecords] = useState<SshAuditRecord[]>([])
   const [settledKey, setSettledKey] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+
+  const actionFilterOptions = useMemo<SshSelectOption<'all' | SshAuditAction>[]>(
+    () =>
+      ACTION_FILTERS.map((kind) => ({
+        value: kind,
+        label: t(`sshServers.audit.actions.${kind}`),
+      })),
+    [t],
+  )
 
   const requestKey = `${action}\0${query.trim()}\0${reloadNonce}`
   const loading = settledKey !== requestKey
@@ -161,17 +171,13 @@ export function SshAuditPage() {
           />
         </div>
 
-        <select
+        <SshSelect
           value={action}
-          onChange={(e) => setAction(e.target.value as 'all' | SshAuditAction)}
-          className="h-8 rounded-lg border border-border-default bg-surface px-2.5 text-hint text-foreground outline-none focus:border-(--focus)"
-        >
-          {ACTION_FILTERS.map((kind) => (
-            <option key={kind} value={kind}>
-              {t(`sshServers.audit.actions.${kind}`)}
-            </option>
-          ))}
-        </select>
+          options={actionFilterOptions}
+          onValueChange={setAction}
+          ariaLabel={t('sshServers.audit.actionFilterLabel')}
+          triggerClassName="min-w-32 max-w-52 text-hint text-foreground"
+        />
       </div>
 
       {loading ? (

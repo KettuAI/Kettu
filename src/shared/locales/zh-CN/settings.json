@@ -3496,6 +3496,7 @@
       "export": "导出 JSONL",
       "exported": "已导出 SSH 审计日志。",
       "searchPlaceholder": "按服务器、命令、路径或智能体筛选…",
+      "actionFilterLabel": "操作类型",
       "loading": "正在加载审计记录…",
       "empty": "没有匹配的 SSH 审计记录。",
       "approvedBy": "批准设备：{{device}}",
