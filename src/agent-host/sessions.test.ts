@@ -6024,6 +6024,403 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       connection.close()
     }
   })
+
+  it('skips destructive pending approvals on root and native subagents when switching to Full access, while auto-allowing plain and non-destructive requests (#4277)', async () => {
+    const repo = path.join(dir, 'repo-4277-full-access')
+    await mkdir(repo, { recursive: true })
+    const configs = new Map<string, ConfigOption[]>()
+    const targets = new Map<string, SessionTarget>()
+    const makeMode = (value: string): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    })
+    const makeToolRequest = (
+      toolEntryId: string,
+      opts: {
+        toolKind?: 'execute' | 'edit' | 'other'
+        risk?: 'safe' | 'risky' | 'destructive'
+      } = {},
+    ) => ({
+      toolEntryId,
+      toolCallId: toolEntryId,
+      ...(opts.risk ? { risk: opts.risk } : {}),
+      options: [
+        { id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const },
+        { id: 'reject', name: 'Deny', kind: 'reject_once' as const },
+      ],
+      output: {
+        patches: [
+          {
+            op: 'entry.add' as const,
+            entry: {
+              id: toolEntryId,
+              kind: 'tool' as const,
+              title: toolEntryId,
+              toolKind: opts.toolKind ?? ('other' as const),
+              status: 'in_progress' as const,
+              locations: [],
+              content: [],
+              permission: null,
+              permissionResult: null,
+            },
+          },
+        ],
+        effects: [],
+      },
+    })
+
+    const connection = {
+      newSession: vi.fn(async () => {
+        const sessionId = 'claude-root-4277'
+        const config = [makeMode('default')]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          has: (id: string) => id === 'claude-code',
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => true,
+          status: () => ({ capabilities: null, limits: [] }),
+          runtime: () => ({
+            agentId: 'claude-code',
+            init: { capabilities: { resumeSession: true, closeSession: true } },
+            connection,
+          }),
+          ensureReady: async () => ({
+            agentId: 'claude-code',
+            init: { capabilities: { resumeSession: true, closeSession: true } },
+            connection,
+          }),
+        },
+        threads: {
+          write: async () => undefined,
+          putOrigin: async () => undefined,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. 创建主会话并在连接上挂载一个原生子代理（origin: 'subagent'）。
+    const parent = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: { mode: 'default' },
+    })
+    const parentTarget = targets.get('claude-root-4277')!
+    expect(parentTarget).toBeDefined()
+    parentTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'claude-sub-4277',
+          title: 'Subagent worker',
+          description: 'subagent',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    const sub = sessions.list().find((s) => s.origin === 'subagent' && s.parentId === parent.id)!
+    const subTarget = targets.get('claude-sub-4277')!
+    expect(sub).toBeDefined()
+    expect(subTarget).toBeDefined()
+
+    // 2. 主会话同时挂起普通安全卡、risky 非高危卡、destructive 高危卡；
+    //    原生子代理同时挂起普通安全卡、destructive 高危卡。
+    let rootDestructiveSettled = false
+    let subDestructiveSettled = false
+    const rootPlain = parentTarget.requestPermission(
+      makeToolRequest('root-plain', { toolKind: 'other' }),
+      new AbortController().signal,
+    )
+    const rootRisky = parentTarget.requestPermission(
+      makeToolRequest('root-risky', { toolKind: 'execute', risk: 'risky' }),
+      new AbortController().signal,
+    )
+    const rootDestructive = parentTarget
+      .requestPermission(
+        makeToolRequest('root-destructive', { toolKind: 'execute', risk: 'destructive' }),
+        new AbortController().signal,
+      )
+      .then((answer) => {
+        rootDestructiveSettled = true
+        return answer
+      })
+    const subPlain = subTarget.requestPermission(
+      makeToolRequest('sub-plain', { toolKind: 'other' }),
+      new AbortController().signal,
+    )
+    const subDestructive = subTarget
+      .requestPermission(
+        makeToolRequest('sub-destructive', { toolKind: 'execute', risk: 'destructive' }),
+        new AbortController().signal,
+      )
+      .then((answer) => {
+        subDestructiveSettled = true
+        return answer
+      })
+
+    // 3. 主会话切换为「完全访问」：普通与 risky 卡自动通过 allow_once 放行，
+    //    主会话与原生子代理的 destructive 高危卡均跳过并保留在待审批栏。
+    await sessions.setConfigOption(parent.id, 'mode', 'bypassPermissions')
+    expect(await rootPlain).toEqual({ optionId: 'allow-once' })
+    expect(await rootRisky).toEqual({ optionId: 'allow-once' })
+    expect(await subPlain).toEqual({ optionId: 'allow-once' })
+
+    // 刷新微任务队列，确认 destructive 高危卡片未被自动结算。
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(rootDestructiveSettled).toBe(false)
+    expect(subDestructiveSettled).toBe(false)
+
+    const rootSnap = await sessions.snapshot(parent.id)
+    expect(rootSnap?.session.status).toBe('awaiting_permission')
+    const rootPending = rootSnap?.entries.filter(
+      (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+        e.kind === 'tool' && e.permission !== null,
+    )
+    expect(rootPending).toHaveLength(1)
+    expect(rootPending?.[0]).toMatchObject({
+      id: 'root-destructive',
+      permission: { risk: 'destructive' },
+      permissionResult: null,
+    })
+
+    const subSnap = await sessions.snapshot(sub.id)
+    expect(subSnap?.session.status).toBe('awaiting_permission')
+    const subPending = subSnap?.entries.filter(
+      (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+        e.kind === 'tool' && e.permission !== null,
+    )
+    expect(subPending).toHaveLength(1)
+    expect(subPending?.[0]).toMatchObject({
+      id: 'sub-destructive',
+      permission: { risk: 'destructive' },
+      permissionResult: null,
+    })
+
+    // 4. 用户手动确认/拒绝保留下来的 destructive 高危卡片后才按用户决定结算。
+    await sessions.respond(parent.id, rootPending![0]!.permission!.requestId, {
+      optionId: 'reject',
+    })
+    await sessions.respond(sub.id, subPending![0]!.permission!.requestId, {
+      optionId: 'allow-once',
+    })
+    expect(await rootDestructive).toEqual({ optionId: 'reject' })
+    expect(await subDestructive).toEqual({ optionId: 'allow-once' })
+    expect((await sessions.snapshot(parent.id))?.session.status).toBe('ready')
+    expect((await sessions.snapshot(sub.id))?.session.status).toBe('running')
+  })
+
+  it('skips queued destructive approvals when upgrading to Full access via session Always allow on another card (#4277)', async () => {
+    const repo = path.join(dir, 'repo-4277-session-allow')
+    await mkdir(repo, { recursive: true })
+    const configs = new Map<string, ConfigOption[]>()
+    const targets = new Map<string, SessionTarget>()
+    const makeMode = (value: string): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    })
+    const makeToolRequest = (
+      toolEntryId: string,
+      opts: {
+        toolKind?: 'execute' | 'edit' | 'other'
+        risk?: 'safe' | 'risky' | 'destructive'
+      } = {},
+    ) => ({
+      toolEntryId,
+      toolCallId: toolEntryId,
+      ...(opts.risk ? { risk: opts.risk } : {}),
+      options: [
+        { id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const },
+        { id: 'reject', name: 'Deny', kind: 'reject_once' as const },
+      ],
+      output: {
+        patches: [
+          {
+            op: 'entry.add' as const,
+            entry: {
+              id: toolEntryId,
+              kind: 'tool' as const,
+              title: toolEntryId,
+              toolKind: opts.toolKind ?? ('other' as const),
+              status: 'in_progress' as const,
+              locations: [],
+              content: [],
+              permission: null,
+              permissionResult: null,
+            },
+          },
+        ],
+        effects: [],
+      },
+    })
+
+    const connection = {
+      newSession: vi.fn(async () => {
+        const sessionId = 'claude-session-allow-4277'
+        const config = [makeMode('default')]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          has: (id: string) => id === 'claude-code',
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => true,
+          status: () => ({ capabilities: null, limits: [] }),
+          runtime: () => ({
+            agentId: 'claude-code',
+            init: { capabilities: { resumeSession: true, closeSession: true } },
+            connection,
+          }),
+          ensureReady: async () => ({
+            agentId: 'claude-code',
+            init: { capabilities: { resumeSession: true, closeSession: true } },
+            connection,
+          }),
+        },
+        threads: {
+          write: async () => undefined,
+          putOrigin: async () => undefined,
+        },
+      },
+    )
+    await sessions.load()
+
+    const session = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: { mode: 'default' },
+    })
+    const target = targets.get('claude-session-allow-4277')!
+
+    // 同时挂起两张普通工具卡与一张 destructive 高危卡。
+    let destructiveSettled = false
+    const plainFirst = target.requestPermission(
+      makeToolRequest('plain-1', { toolKind: 'other' }),
+      new AbortController().signal,
+    )
+    const plainSecond = target.requestPermission(
+      makeToolRequest('plain-2', { toolKind: 'other' }),
+      new AbortController().signal,
+    )
+    const destructiveQueued = target
+      .requestPermission(
+        makeToolRequest('destructive-queued', { toolKind: 'execute', risk: 'destructive' }),
+        new AbortController().signal,
+      )
+      .then((answer) => {
+        destructiveSettled = true
+        return answer
+      })
+
+    const beforeSnap = await sessions.snapshot(session.id)
+    const firstEntry = beforeSnap?.entries.find(
+      (e): e is Extract<ThreadEntry, { kind: 'tool' }> => e.kind === 'tool' && e.id === 'plain-1',
+    )
+    expect(
+      firstEntry?.permission?.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID),
+    ).toBe(true)
+
+    // 在第一张普通卡上点击「本会话始终允许」触发升级到完全访问：
+    // 两张普通卡放行，队列中的 destructive 高危卡必须跳过并保留给用户手动确认。
+    await sessions.respond(session.id, firstEntry!.permission!.requestId, {
+      optionId: KETTU_ALLOW_SESSION_OPTION_ID,
+    })
+    expect(await plainFirst).toEqual({ optionId: 'allow-once' })
+    expect(await plainSecond).toEqual({ optionId: 'allow-once' })
+
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(destructiveSettled).toBe(false)
+
+    const afterSnap = await sessions.snapshot(session.id)
+    expect(afterSnap?.session.config.find((o) => o.id === 'mode')?.value).toBe('bypassPermissions')
+    expect(afterSnap?.session.status).toBe('awaiting_permission')
+    const remaining = afterSnap?.entries.filter(
+      (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+        e.kind === 'tool' && e.permission !== null,
+    )
+    expect(remaining).toHaveLength(1)
+    expect(remaining?.[0]?.id).toBe('destructive-queued')
+
+    await sessions.respond(session.id, remaining![0]!.permission!.requestId, {
+      optionId: 'reject',
+    })
+    expect(await destructiveQueued).toEqual({ optionId: 'reject' })
+  })
 })
 
 describe('Bot main session history, scratch detach, delete, and safe unarchive (#3116)', () => {
@@ -10380,6 +10777,83 @@ describe('Antigravity full-access switching under prompts, background work, and 
       })
 
       // Once cancelled and idle, switching to Full access succeeds immediately.
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      expect(fx.isFullAccessProcess()).toBe(true)
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('rejects entering Full access while waiting on a destructive command approval card, leaving it for manual confirmation (#4277)', async () => {
+    const fx = await setupAgyFixture()
+    try {
+      // 切到托管 Auto 模式，使破坏性命令被标记为 risk: 'destructive'。
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'auto')
+
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'clean files' }])
+      await vi.waitFor(() => expect(fx.sent.some((m) => m.method === 'prompt')).toBe(true))
+
+      let settled = false
+      const permAnswer = fx
+        .client()
+        .request(methods.client.session.requestPermission, {
+          sessionId: fx.acpSessionId,
+          toolCall: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc-destructive-4277',
+            name: 'run_command',
+            kind: 'execute',
+            status: 'pending',
+            title: 'rm -f package.json',
+            rawInput: { CommandLine: 'rm -f package.json' },
+          },
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        })
+        .then((res) => {
+          settled = true
+          return res
+        })
+
+      await vi.waitFor(async () => {
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.status).toBe('awaiting_permission')
+        const entry = snap?.entries.find(
+          (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+            e.kind === 'tool' && e.permission !== null,
+        )
+        expect(entry?.permission?.risk).toBe('destructive')
+      })
+
+      // 存在 destructive 高危待审批卡片时，进入完全访问不得静默放行，应以 busy 拒绝并保留卡片待手动确认。
+      await expect(
+        fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL),
+      ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
+
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      const afterBlocked = await fx.sessions.snapshot(fx.sessionId)
+      expect(afterBlocked?.session.status).toBe('awaiting_permission')
+      expect(afterBlocked?.session.config.find((o) => o.id === 'mode')?.pending).toBeUndefined()
+      const destructiveEntry = afterBlocked!.entries.find(
+        (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+          e.kind === 'tool' && e.permission !== null,
+      )!
+      expect(destructiveEntry.permission?.risk).toBe('destructive')
+
+      // 用户手动拒绝该高危卡片并结束回合后，可正常切入完全访问。
+      fx.sessions.respond(fx.sessionId, destructiveEntry.permission!.requestId, {
+        optionId: 'deny',
+      })
+      expect(await permAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
       expect(fx.isFullAccessProcess()).toBe(true)
     } finally {

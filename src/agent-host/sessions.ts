@@ -22872,7 +22872,7 @@ export class SessionManager {
           }
         }
         // 当模式成功切到完全访问（或已挂起切到完全访问）时，立即放行本会话及其原生子代理中
-        // 正阻塞等待确认的纯工具权限请求，避免用户切换后仍被当前审批卡卡住。
+        // 正阻塞等待确认的普通非 destructive 工具权限请求，跳过 destructive 高危卡片留待用户手动确认。
         if (option.category === 'mode' && typeof value === 'string' && isFullAccessMode(value)) {
           const updated = live.thread.session.config.find((o) => o.id === optionId)
           const activeOrPendingFull =
@@ -23044,7 +23044,10 @@ export class SessionManager {
     return targets
   }
 
-  /** Returns the `allow_once` option for a plain blocking tool permission request that Full access can auto-approve. */
+  /**
+   * 返回完全访问可自动放行的普通阻塞式工具权限请求的 `allow_once` 选项；
+   * 提问、计划、MCP 表单/链接、非阻塞卡片以及标为 `destructive` 的高危待审批卡片均返回 `null`，留待用户手动确认。
+   */
   private autoAllowOptionForFullAccess(
     target: Live,
     pending: PendingRequest,
@@ -23054,15 +23057,15 @@ export class SessionManager {
     }
     const entry = target.thread.byId[pending.toolEntryId]
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
+    if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }
 
   /**
-   * Returns whether an Antigravity session (or its native subagents) has an open blocking prompt
-   * that would leave a full-access switch deadlocked waiting for user input. Entering Full access
-   * during an active turn auto-approves plain tool permissions, so only prompts still requiring
-   * explicit user action (questions, plans, elicitations, Kettu approval cards, or outside-turn
-   * requests) block it; leaving Full access is blocked by any open prompt.
+   * 判断 Antigravity 会话及其原生子代理是否存在会阻塞完全访问切换的未处理卡片。
+   * 回合中进入完全访问会自动放行普通非 `destructive` 工具权限请求，因此仅需用户手动处理的卡片
+   * （提问、计划、MCP 表单/链接、Kettu 审批卡、回合外请求及 `destructive` 高危命令卡）会阻塞进入；
+   * 退出完全访问时任意阻塞式卡片均不允许切换。
    */
   private hasBlockingPromptForAgyAccessSwitch(root: Live, enteringFullAccess: boolean): boolean {
     const canAutoAllowToolRequests = enteringFullAccess && root.turn !== null && !root.turn.ended
@@ -23112,14 +23115,12 @@ export class SessionManager {
   }
 
   /**
-   * Auto-settles plain non-destructive pending tool permission requests on a Kettu-gated session
-   * after the user selects "Always allow in this session".
+   * 在 Kettu 门控会话选择「本会话始终允许」后，自动放行挂起的普通非 `destructive` 工具权限请求，
+   * 跳过提问、计划、MCP 表单/链接、非阻塞及 `destructive` 高危卡片。
    */
   private allowPendingForSessionGate(live: Live): void {
     let changed = false
     for (const [requestId, pending] of [...live.permissions]) {
-      const entry = live.thread.byId[pending.toolEntryId]
-      if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') continue
       const allow = this.autoAllowOptionForFullAccess(live, pending)
       if (!allow) continue
       this.settlePermission(live, requestId, { optionId: allow.id, kind: allow.kind, by: 'task' })
@@ -23131,8 +23132,9 @@ export class SessionManager {
   }
 
   /**
-   * Auto-settles plain blocking tool permission requests on `root` and its native subagents using
-   * `allow_once`, leaving questions, plans, MCP elicitations, and non-blocking cards for the user.
+   * 在切换为完全访问时，对齐 `allowPendingForSessionGate()` 的安全口径，仅对 `root` 及其原生子代理中
+   * 普通非 `destructive` 的阻塞式工具权限请求自动用 `allow_once` 结算放行；
+   * 跳过提问、计划、MCP 表单/链接、非阻塞卡片以及 `risk === 'destructive'` 的高危待审批卡片，留待用户手动确认。
    */
   private allowPendingForFullAccess(root: Live): void {
     for (const target of this.fullAccessTargets(root)) {
