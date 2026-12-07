@@ -84,7 +84,9 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'Use it to find a workflow for work that needs stages or spans several platforms or modules.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
-    _meta: { 'anthropic/alwaysLoad': true },
+    // 它和 suggest_workflow 都不预先加载：Claude Code 每次请求都要带上预加载工具的完整 schema，
+    // 而建议 workflow 只在少数回合发生。对照实测（Sonnet、Opus 共 60 次）中，按需加载时 agent
+    // 读完 kettu-workflows 后照样找到并调用它们，建议率与预先加载相同，没有因缺 schema 失败的调用。
   },
   {
     name: SUGGEST_WORKFLOW_TOOL,
@@ -130,8 +132,6 @@ export const WORKFLOW_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    // Claude Code defers MCP tools behind a search; an entry tool must be listed from the start.
-    _meta: { 'anthropic/alwaysLoad': true },
   },
   {
     name: CREATE_WORKFLOW_TOOL,
