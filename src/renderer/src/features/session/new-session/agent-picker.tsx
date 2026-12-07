@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { Search01Icon, Tick02Icon, UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -46,7 +46,7 @@ import { openAgentSettings } from '@renderer/stores/view'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { agentNeed, canStart, menuAgents } from './start-options'
-import { agentTag, type AgentTag } from './agent-tag'
+import { agentPickerRowModel, agentTag, type AgentTag } from './agent-tag'
 import type { LineTone } from './picker'
 import { refreshOnMenu } from './prepared'
 import { suggestedAgent, useRoleChoice } from './role-choice'
@@ -58,26 +58,77 @@ const LINE_TONE: Record<LineTone, string> = {
   danger: 'text-danger',
 }
 
-/**
- * What stops an agent, at the end of its row; the whole sentence shows while the pointer rests on
- * it. A window's model, group or pool gives way to the agent's name first, with an ellipsis.
- */
-function RowTag({ tag }: { tag: AgentTag }) {
-  const { scope } = tag
-  const label = scope ? (
+/** 第一行右侧展示的状态或紧凑低限额核心百分比，悬停时通过应用内 Tooltip 显示完整说明。 */
+function RowPrimaryTag({ tag, text }: { tag: AgentTag; text: string }) {
+  const isCompact = tag.compact !== null
+  const label = (
     <span
       className={cn(
-        'flex max-w-1/2 min-w-0 items-baseline pl-2 text-small whitespace-nowrap',
+        'text-small whitespace-nowrap',
+        isCompact
+          ? 'shrink-0 font-medium tabular-nums'
+          : 'max-w-[45%] shrink-0 truncate font-normal',
         LINE_TONE[tag.tone],
       )}
     >
-      <span className="shrink-0 whitespace-pre">{scope.before}</span>
-      <span className="min-w-0 truncate">{scope.name}</span>
-      <span className="shrink-0 whitespace-pre">{scope.after}</span>
+      {text}
+    </span>
+  )
+  if (!tag.title) return label
+  return (
+    <Tooltip>
+      <TooltipTrigger render={label} />
+      <TooltipContent side="top">{tag.title}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** 第二行账号徽章：移除无条件原生 title，仅在文本真实被截断时弹出应用内轻量 Tooltip。 */
+function AccountBadge({ label, hasDetail }: { label: string; hasDetail: boolean }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) => {
+        const el = ref.current
+        // 留 1px 容差，避免亚像素渲染下未截断文本误弹出浮层。
+        setOpen(next && !!el && el.scrollWidth > el.clientWidth + 1)
+      }}
+    >
+      <TooltipTrigger
+        render={
+          <span
+            ref={ref}
+            className={cn(
+              'truncate rounded-md border border-subtle bg-subtle px-1.5 py-px text-caption font-normal text-tertiary',
+              hasDetail ? 'max-w-[45%] shrink-0' : 'max-w-full',
+            )}
+          />
+        }
+      >
+        {label}
+      </TooltipTrigger>
+      <TooltipContent side="top">
+        <span>{label}</span>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** 第二行完整限额窗口与模型池明细：窄宽度下优先收缩模型池名称，悬停显示完整详情 Tooltip。 */
+function RowLimitDetail({ tag }: { tag: AgentTag }) {
+  if (!tag.detail) return null
+  const { detailScope } = tag
+  const label = detailScope ? (
+    <span className="inline-flex max-w-full min-w-0 items-baseline text-small font-normal whitespace-nowrap text-tertiary">
+      <span className="shrink-0 whitespace-pre">{detailScope.before}</span>
+      <span className="min-w-0 truncate">{detailScope.name}</span>
+      <span className="shrink-0 whitespace-pre">{detailScope.after}</span>
     </span>
   ) : (
-    <span className={cn('shrink-0 pl-2 text-small whitespace-nowrap', LINE_TONE[tag.tone])}>
-      {tag.text}
+    <span className="max-w-full min-w-0 truncate text-small font-normal whitespace-nowrap text-tertiary">
+      {tag.detail}
     </span>
   )
   if (!tag.title) return label
@@ -229,11 +280,9 @@ export function AgentPicker({
       limits: newestLimits(readings, status),
       model: startModels.get(id),
     })
-    const multiAccount = (harnessCounts.get(status.harnessId) ?? 0) > 1
-    const accountLabel =
-      multiAccount && status.account?.kind !== 'none' ? status.account?.label?.trim() || null : null
-    const showAccountBadge =
-      accountLabel !== null && accountLabel.toLowerCase() !== status.name.trim().toLowerCase()
+    const row = agentPickerRowModel(status, harnessCounts.get(status.harnessId) ?? 0, tag)
+    const selected = id === agentId
+    const ariaName = row.accountLabel ? `${status.name} · ${row.accountLabel}` : status.name
     return (
       <ComboboxItem
         key={id}
@@ -241,25 +290,38 @@ export function AgentPicker({
         aria-label={
           tag
             ? t('newSession.picker.rowState', {
-                name: status.name,
+                name: ariaName,
                 state: tag.title ?? tag.text,
               })
             : undefined
         }
-        className="group/agent h-8 gap-2.5 rounded-xl py-1 pr-2 pl-2 [&>span.absolute]:hidden"
-      >
-        <AgentMark agent={id} size={16} className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-menu text-primary">{status.name}</span>
-        {showAccountBadge && (
-          <span
-            title={accountLabel}
-            className="max-w-28 shrink-0 truncate rounded-md bg-subtle px-1.5 py-0.5 text-[11px] leading-tight text-tertiary"
-          >
-            {accountLabel}
-          </span>
+        className={cn(
+          'group/agent gap-2.5 rounded-xl pr-2 pl-2 [&>span.absolute]:hidden',
+          row.multiline ? 'min-h-12 items-start py-1.5' : 'h-8 items-center py-1',
         )}
-        {tag && <RowTag tag={tag} />}
-        {id === agentId && <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-primary" />}
+      >
+        <AgentMark agent={id} size={16} className={cn('shrink-0', row.multiline && 'mt-px')} />
+        {row.multiline ? (
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-menu text-primary">{status.name}</span>
+              {tag && row.primaryTagText && <RowPrimaryTag tag={tag} text={row.primaryTagText} />}
+              {selected && <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-primary" />}
+            </span>
+            <span className="flex min-w-0 items-center gap-1.5 font-normal">
+              {row.accountLabel && (
+                <AccountBadge label={row.accountLabel} hasDetail={row.detailText !== null} />
+              )}
+              {tag && row.detailText && <RowLimitDetail tag={tag} />}
+            </span>
+          </span>
+        ) : (
+          <>
+            <span className="min-w-0 flex-1 truncate text-menu text-primary">{status.name}</span>
+            {tag && row.primaryTagText && <RowPrimaryTag tag={tag} text={row.primaryTagText} />}
+            {selected && <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-primary" />}
+          </>
+        )}
       </ComboboxItem>
     )
   }
@@ -350,7 +412,7 @@ export function AgentPicker({
         <ComboboxContent
           align="start"
           sideOffset={8}
-          className="kettu-agent-menu flex w-70 flex-col"
+          className="kettu-agent-menu flex w-80 max-w-[min(var(--available-width),calc(100vw-2rem))] flex-col"
         >
           <ComboboxInput
             showTrigger={false}

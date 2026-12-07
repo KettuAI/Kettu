@@ -1211,7 +1211,11 @@
         "resets": "{{window}} · {{time}}",
         "extraUsage": "Extra usage",
         "used": "{{window}} {{percent}}%",
-        "left": "{{window}} {{percent}}% left"
+        "left": "{{window}} {{percent}}% left",
+        "compactUsed": "{{percent}}% used",
+        "compactLeft": "{{percent}}% left",
+        "compactUsedUp": "Used up",
+        "limitWindow": "{{window}} limit"
       },
       "rowState": "{{name}}, {{state}}",
       "manage": "Manage agents…"
