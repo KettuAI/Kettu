@@ -247,12 +247,16 @@ export interface ClientRegions {
    * with a relay token or where the main relay takes none, else the main relay alone.
    */
   allowed(urls: string[]): string[]
+  /** Whether `url` is a verified official Kettu relay origin (domain or signed-list node). */
+  isOfficialUrl?(url: string): boolean
   /** The id the signed list gives the region at `url`, or null. */
   regionId?(url: string): string | null
   /** The name the signed list gives the region at `url`, or null. */
   regionName?(url: string): string | null
   /** Localized name map for the region at `url` from the signed list, or null. */
   regionNames?(url: string): Record<string, string> | null
+  /** Unified RTT for the official region at `url`, or null when unmeasured. */
+  regionRtt?(url: string): number | null
   /** Current client-side relay preference. */
   getPreference?(): RelayPreference
   /** Updates the client-side relay preference; returns true when it changed. */
@@ -887,7 +891,8 @@ class HostLink {
   leaveRelay(): void {
     if (this.closed) return
     // A relay of the host's owner takes no account, so a session through it goes on.
-    const kettu = (via: Via): boolean => 'relay' in via && !this.client.ownRelayUrl(via.relay)
+    const kettu = (via: Via): boolean =>
+      'relay' in via && !(via.own !== undefined ? via.own : this.client.ownRelayUrl(via.relay))
     for (const kept of [this.aside, this.standby]) if (kept && kettu(kept.via)) kept.close()
     if (this.session && kettu(this.session.via)) return this.session.close()
     if (this.host?.relay && this.client.isOwnRelay(this.host.relay)) return
@@ -1107,7 +1112,7 @@ class HostLink {
         key: pathKey({ relay: this.lastRelay ?? this.client.options.relay?.main ?? '' }),
         open: async (signal) => {
           const joined = await relay(signal)
-          return { transport: joined.transport, via: { relay: joined.relay } }
+          return { transport: joined.transport, via: relayViaOf(joined) }
         },
       })
     }
@@ -1133,7 +1138,7 @@ class HostLink {
           key: pathKey({ relay: chosen.url }),
           open: async (signal) => {
             const joined = await chosen.route(signal)
-            return { transport: joined.transport, via: { relay: joined.relay } }
+            return { transport: joined.transport, via: relayViaOf(joined) }
           },
         },
       ]
@@ -1149,7 +1154,7 @@ class HostLink {
         key: pathKey({ relay: url }),
         open: async (signal) => {
           const joined = await route(signal)
-          return { transport: joined.transport, via: { relay: joined.relay } }
+          return { transport: joined.transport, via: relayViaOf(joined) }
         },
       }))
   }
@@ -1213,8 +1218,30 @@ class HostLink {
     })()
   }
 
-  /** The host's regions or this computer's legs to them changed: a session on the relay compares. */
-  regionsChanged(): void {
+  /**
+   * Re-evaluates relay metadata (`own`, `region`, `regionNames`) for an online relay session
+   * after the signed region list updates or a host forwards `relay.regions`.
+   */
+  refreshConnectionMetadata(): boolean {
+    if (this.closed || this.connection.state !== 'online' || !('relay' in this.connection)) {
+      return false
+    }
+    const via =
+      this.session?.open && 'relay' in this.session.via ? this.session.via : viaOf(this.connection)
+    const next = this.online(via, this.connection.terminal === true, this.connection.features)
+    if (sameHostConnection(this.connection, next)) return false
+    this.connection = next
+    return true
+  }
+
+  /**
+   * The host's regions or this computer's legs to them changed: refreshes online relay metadata
+   * and schedules a path comparison when the session is on a relay.
+   */
+  regionsChanged(notify = true): void {
+    if (this.closed) return
+    const updated = this.refreshConnectionMetadata()
+    if (updated && notify) this.client.options.changed()
     const session = this.session
     if (session?.open && 'relay' in session.via) {
       this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
@@ -1644,7 +1671,10 @@ class HostLink {
       const regions = this.client.options.relay?.regions
       if (regions && session.welcome!.features.includes(REGIONS_CHANNEL_FEATURE)) {
         void regions.hostRegions(this.id, value).then(() => {
-          this.regionsChanged()
+          if (this.closed) return
+          const updated = this.client.refreshOnlineRelayMetadata()
+          this.regionsChanged(false)
+          if (updated) this.client.options.changed()
           this.client.options.regionsChanged?.(this.id)
         })
       }
@@ -1671,9 +1701,7 @@ class HostLink {
     }
     // The owner allowed devices the terminal, or stopped allowing it.
     if (type === 'terminal' && this.connection.state === 'online') {
-      return this.set(
-        this.online(viaOf(this.connection), allowed === true, session.welcome?.features),
-      )
+      return this.set(this.online(session.via, allowed === true, session.welcome?.features))
     }
     if (OWN.has(type) || this.forwards.message(value)) return
     this.requests.received(value as Record<string, unknown>)
@@ -1809,7 +1837,8 @@ class HostLink {
       ...(features && features.length > 0 ? { features: [...features] } : {}),
     }
     if (!('relay' in via)) return { state: 'online', address: via.address, ...allowed }
-    if (this.client.ownRelayUrl(via.relay)) {
+    const own = via.own !== undefined ? via.own : this.client.ownRelayUrl(via.relay)
+    if (own) {
       return { state: 'online', relay: via.relay, own: true, ...allowed }
     }
     const region = this.client.options.relay?.regions?.regionName?.(via.relay) ?? null
@@ -1840,8 +1869,54 @@ function networkPrint(): string {
   }
 }
 
+function relayViaOf(joined: { relay: string; own?: boolean }): Via {
+  return { relay: joined.relay, ...(joined.own !== undefined ? { own: joined.own } : {}) }
+}
+
 function viaOf(connection: Extract<HostConnection, { state: 'online' }>): Via {
   return 'relay' in connection ? { relay: connection.relay } : { address: connection.address }
+}
+
+function sameStringRecord(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
+}
+
+function sameStringList(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function sameHostConnection(a: HostConnection, b: HostConnection): boolean {
+  if (a.state !== 'online' || b.state !== 'online') return false
+  if ('relay' in a && 'relay' in b) {
+    return (
+      a.relay === b.relay &&
+      a.own === b.own &&
+      a.region === b.region &&
+      sameStringRecord(a.regionNames, b.regionNames) &&
+      a.terminal === b.terminal &&
+      sameStringList(a.features, b.features)
+    )
+  }
+  return false
 }
 
 /**
@@ -3294,7 +3369,7 @@ export class HostClient {
         url,
         ...(link.connection.region !== undefined ? { name: link.connection.region } : {}),
         ...(link.connection.regionNames ? { names: link.connection.regionNames } : {}),
-        rtt: null,
+        rtt: client?.regions?.regionRtt?.(url) ?? null,
         inUse: true,
       })
     }
@@ -3335,14 +3410,23 @@ export class HostClient {
     return this.options.relay?.regions?.ranked(hostId) ?? null
   }
 
+  /** Re-evaluates relay metadata on every online host link; returns true if any changed. */
+  refreshOnlineRelayMetadata(): boolean {
+    let changed = false
+    for (const link of this.links.values()) {
+      if (link.refreshConnectionMetadata()) changed = true
+    }
+    return changed
+  }
+
   /**
-   * This computer timed its regions again, so every host's rank anew; with `prefer`, its fastest
-   * changed too, which each host that hears of them is told.
+   * This computer's signed region list or RTTs changed: refreshes online relay metadata, pushes
+   * updated preferences when `prefer` is set, and asks relay sessions to compare paths.
    */
   regionsChanged(prefer: boolean): void {
     for (const link of this.links.values()) {
       if (prefer) link.sendPreference()
-      link.regionsChanged()
+      link.regionsChanged(false)
       this.options.regionsChanged?.(link.id)
     }
     this.options.changed()
@@ -3360,6 +3444,12 @@ export class HostClient {
   ): RelayRoute {
     const client = this.options.relay!
     const regions = client.regions
+    const isOwnEndpoint = (endpoint: RelayEndpoint): boolean =>
+      (endpoint.token !== undefined ? endpoint.token : token) === null
+    const isOwnUrl = (url: string): boolean => {
+      const matched = relays.find((endpoint) => endpoint.url === url)
+      return matched ? isOwnEndpoint(matched) : this.ownRelayUrl(url)
+    }
     return async (signal) => {
       let joined: { close(): void } | null = null
       const result = await dialRelay({
@@ -3370,10 +3460,10 @@ export class HostClient {
         timeoutMs: this.timeoutMs,
         signal,
         attempted: (url, outcome) => {
-          if (!this.ownRelayUrl(url)) regions?.dialed(url, outcome)
+          if (!isOwnUrl(url)) regions?.dialed(url, outcome)
         },
         drained: (url) => {
-          if (!this.ownRelayUrl(url)) regions?.drained(url)
+          if (!isOwnUrl(url)) regions?.drained(url)
           drained(url, () => joined?.close())
         },
       })
@@ -3381,7 +3471,7 @@ export class HostClient {
         case 'joined': {
           const transport = await webSocketTransport(result.socket, true)
           joined = transport
-          return { transport, relay: result.relay }
+          return { transport, relay: result.relay, own: isOwnUrl(result.relay) }
         }
         case 'offline':
           throw new RelayMissed('host_offline')
@@ -3397,7 +3487,7 @@ export class HostClient {
             relays.some(
               (endpoint) =>
                 (endpoint.token !== undefined ? endpoint.token : token) === token &&
-                !this.ownRelayUrl(endpoint.url),
+                !isOwnEndpoint(endpoint),
             )
           ) {
             client.unauthorized?.(token)
@@ -3414,19 +3504,32 @@ export class HostClient {
   }
 
   /**
-   * Whether a relay a session joined through is the owner's: declared as `own` by a host, or
-   * neither under the Kettu relay's domain nor a region its signed list names.
+   * Whether a relay origin belongs to a host's own self-hosted relay: false for any domain under
+   * the Kettu relay or any verified official region, and true only when explicitly declared as
+   * `own` by a paired host (via stored `host.relay` or live `relay.own`).
    */
   ownRelayUrl(url: string): boolean {
     const relay = this.options.relay
-    if (!relay || trustedRelay(url, relay.main)) return false
+    if (!relay || this.isOfficialRelayUrl(url)) return false
     for (const entry of this.ownRelays.values()) {
       if (entry.url === url) return true
     }
     for (const host of this.options.hosts.list()) {
       if (host.relay && hostOwnRelay(host.relay, relay.main)?.url === url) return true
     }
-    return !relay.regions?.regionName?.(url)
+    return false
+  }
+
+  private isOfficialRelayUrl(url: string): boolean {
+    const relay = this.options.relay
+    if (!relay) return false
+    if (trustedRelay(url, relay.main)) return true
+    const regions = relay.regions
+    if (!regions) return false
+    if (regions.isOfficialUrl?.(url)) return true
+    if (regions.regionName?.(url) || regions.regionId?.(url)) return true
+    if (regions.activeRegions?.().some((region) => region.url === url)) return true
+    return false
   }
 
   /** Starts a connection to each known host, and watches the network for a change. */

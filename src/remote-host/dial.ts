@@ -11,7 +11,7 @@ import type { Transport } from '@shared/remote/transport'
 export type Connect = (address: DirectAddress, signal: AbortSignal) => Promise<Transport>
 
 /** How a session reached its host: at a direct address, or through the relay at an origin. */
-export type Via = { address: DirectAddress } | { relay: string }
+export type Via = { address: DirectAddress } | { relay: string; own?: boolean }
 
 /** The relay did not join the host, and why. */
 export class RelayMissed extends Error {
@@ -22,7 +22,9 @@ export class RelayMissed extends Error {
 }
 
 /** Joins the host through the relay; rejects with RelayMissed, or once `signal` aborts. */
-export type RelayRoute = (signal: AbortSignal) => Promise<{ transport: Transport; relay: string }>
+export type RelayRoute = (
+  signal: AbortSignal,
+) => Promise<{ transport: Transport; relay: string; own?: boolean }>
 
 export type DialResult =
   | { kind: 'open'; channel: DeviceChannel; via: Via }
@@ -122,7 +124,10 @@ export function dial(options: DialOptions): Promise<DialResult> {
     if (relay) {
       void attempt(async () => {
         const joined = await relay(connecting.signal)
-        return { transport: joined.transport, via: { relay: joined.relay } }
+        return {
+          transport: joined.transport,
+          via: { relay: joined.relay, ...(joined.own !== undefined ? { own: joined.own } : {}) },
+        }
       })
     }
   })
