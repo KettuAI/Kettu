@@ -2506,6 +2506,7 @@
       "connectTo": "连接 {{name}}",
       "available": "可连接",
       "discoveredViaOfficial": "经官方中继区域节点发现",
+      "discoveredViaOwn": "经自建中继 {{relay}} 发现",
       "computer": {
         "added": "已添加",
         "remoteOff": "未开启远程访问",
@@ -2959,6 +2960,7 @@
       "groupDescription": "设备在别的网络怎么连到这台电脑：Kettu 官方中继、自建中继，或者两个同时开启自动择优。",
       "groupDescription_web": "设备在别的网络怎么连到 {{host}}：Kettu 官方中继、自建中继，或者两个同时开启自动择优。",
       "onlyKettu": "只在开启官方 Kettu 中继时可用。",
+      "needAnyRelay": "开启官方 Kettu 中继或自建中继后，设备才能发现这台电脑。",
       "official": {
         "name": "使用官方 Kettu 中继",
         "description": "由 Kettu 运行，使用你的 Kettu 账号；与自建中继同时开启时会自动择优切换。",
@@ -3069,8 +3071,10 @@
     },
     "discoverable": {
       "name": "让账号下的设备找到这台电脑",
-      "description": "登录同一个 Kettu 账号的设备能看到这台电脑并请求连接，每一台仍要你在这里同意。",
-      "description_web": "登录同一个 Kettu 账号的设备能看到 {{host}} 并请求连接，每一台仍要在 {{host}} 上同意。",
+      "description": "登录同一个 Kettu 账号或使用同一自建中继链接的设备能看到这台电脑并请求连接，每一台仍要你在这里同意。",
+      "description_web": "登录同一个 Kettu 账号或使用同一自建中继链接的设备能看到 {{host}} 并请求连接，每一台仍要在 {{host}} 上同意。",
+      "ownDescription": "使用同一自建中继链接的设备可免账号发现这台电脑并请求连接，每一台仍要你在这里同意。",
+      "ownDescription_web": "使用同一自建中继链接的设备可免账号发现 {{host}} 并请求连接，每一台仍要在 {{host}} 上同意。",
       "keywords": "发现 找到 账号 设备 连接 配对 discover"
     },
     "preventSleep": {

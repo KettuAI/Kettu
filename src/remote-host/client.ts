@@ -298,10 +298,12 @@ export interface RelayClient {
    * reached. Without it the account's hosts cannot be listed.
    */
   fetchJson?(url: string, token?: string, pin?: string): Promise<{ status: number; body: unknown }>
+  /** 本机当前启用的自建中继配置（含访问密钥与可选证书指纹），用于免账号发现同中继在线电脑。 */
+  ownRelay?(): { url: string; pin: string | null; key: string } | null
 }
 
-/** A relay endpoint that listed a host on `GET /v1/hosts`, preserving its verified pin if any. */
-type DiscoveredRelay = { url: string; pin?: string }
+/** 经 `GET /v1/hosts` 列出主机的中继端点；`own: true` 表示来自自建中继。 */
+type DiscoveredRelay = { url: string; pin?: string; own?: true }
 
 /** A host of the account that may be paired with, and the relays that listed it. */
 type AccountHost = DiscoveredHost & { relays: DiscoveredRelay[] }
@@ -2323,8 +2325,10 @@ class DiscoveryPairing {
     const found = listed.hosts.find((host) => host.relayId === relayId)
     if (!found) return this.fail('host_offline')
     const relayClient = options.relay
-    const token = relayClient?.token() ?? null
-    if (!relayClient || !token) return this.fail('signed_out')
+    if (!relayClient) return this.fail('unreachable')
+    const token = relayClient.token()
+    const hasOwn = found.relays.some((entry) => entry.own === true)
+    if (!token && !hasOwn) return this.fail('signed_out')
     const endpoints = this.client.discoveryRelayEndpoints(found.relays, token)
     if (endpoints.length === 0) return this.fail('unreachable')
     const relay = this.client.relayVia(relayId, token, endpoints)
@@ -2408,13 +2412,28 @@ class DiscoveryPairing {
 
   private async added(session: HostSession, found: AccountHost, welcome: Welcome): Promise<void> {
     const main = this.client.options.relay?.main
-    const domainUrls = found.relays
+    const ownEntry = found.relays.find((entry) => entry.own === true)
+    const officialRelays = found.relays.filter((entry) => !entry.own)
+    const domainUrls = officialRelays
       .filter((entry) => !entry.pin && (!main || trustedRelay(entry.url, main)))
       .map((entry) => entry.url)
-    const fallbackUrls = domainUrls.length > 0 ? domainUrls : main ? [main] : []
+    const fallbackUrls =
+      domainUrls.length > 0 ? domainUrls : officialRelays.length > 0 && main ? [main] : []
+    const fallbackRelay: HostRelay = {
+      id: found.relayId,
+      urls: fallbackUrls,
+      ...(ownEntry
+        ? {
+            own: {
+              url: ownEntry.url,
+              ...(ownEntry.pin ? { pin: ownEntry.pin } : {}),
+            },
+          }
+        : {}),
+    }
     const kept = await keepHost(this.client, session, welcome, found.publicKey, {
       addresses: [],
-      relay: { id: found.relayId, urls: fallbackUrls },
+      relay: fallbackRelay,
     })
     if (!kept) return this.fail('void')
     if (this.done) return
@@ -3036,18 +3055,23 @@ export class HostClient {
   }
 
   /**
-   * Builds verified `RelayEndpoint` entries for official relays returned by account discovery,
-   * preserving fast regional IP nodes (with verified pins) ahead of main relay fallback.
+   * 为发现结果构建已校验的拨号端点列表：
+   * - 官方中继端点仅在具备账号令牌时携带 `token`（保留已验签的区域 IP 节点指纹）；
+   * - 自建中继端点严格使用 `token: null` 并保留自身证书指纹，绝不向自建中继发送账号令牌。
    */
-  discoveryRelayEndpoints(discovered: readonly DiscoveredRelay[], token: string): RelayEndpoint[] {
+  discoveryRelayEndpoints(
+    discovered: readonly DiscoveredRelay[],
+    token: string | null,
+  ): RelayEndpoint[] {
     const client = this.options.relay
     if (!client) return []
     const activeByUrl = new Map(
       (client.regions?.activeRegions?.() ?? []).map((region) => [region.url, region]),
     )
+    const hasOfficial = discovered.some((entry) => !entry.own)
     const domainCandidates = [
-      ...discovered.filter((entry) => !entry.pin).map((entry) => entry.url),
-      client.main,
+      ...discovered.filter((entry) => !entry.own && !entry.pin).map((entry) => entry.url),
+      ...(hasOfficial ? [client.main] : []),
     ].filter((url) => trustedRelay(url, client.main))
     const allowedDomain = new Set(
       client.regions ? client.regions.allowed(domainCandidates) : domainCandidates,
@@ -3056,6 +3080,16 @@ export class HostClient {
     const seen = new Set<string>()
     for (const entry of discovered) {
       if (seen.has(entry.url)) continue
+      if (entry.own) {
+        seen.add(entry.url)
+        endpoints.push({
+          url: entry.url,
+          ...(entry.pin ? { pin: entry.pin } : {}),
+          token: null,
+        })
+        continue
+      }
+      if (!token) continue
       if (entry.pin) {
         const verified = activeByUrl.get(entry.url)
         if (verified?.pin === entry.pin) {
@@ -3067,7 +3101,7 @@ export class HostClient {
         endpoints.push({ url: entry.url, token })
       }
     }
-    if (!seen.has(client.main) && allowedDomain.has(client.main)) {
+    if (token && hasOfficial && !seen.has(client.main) && allowedDomain.has(client.main)) {
       endpoints.push({ url: client.main, token })
     }
     return endpoints
@@ -3734,47 +3768,74 @@ export class HostClient {
   }
 
   /**
-   * The hosts of this computer's Kettu account that every relay it knows lists, merged by id;
-   * those it is paired with, and this computer's own host by `ownKey`, left out.
+   * 汇总所有可用中继（官方中继 + 本机配置的自建中继）上的可配对在线电脑，按 `relayId` 去重合并，
+   * 排除本机自身公钥与已配对电脑；官方令牌与自建中继访问密钥严格隔离，互不混发。
    */
   async accountHosts(ownKey: string | null): Promise<AccountHosts> {
     const client = this.options.relay
     const fetchJson = client?.fetchJson
     if (!client || !fetchJson) return { state: 'unavailable' }
-    if (!client.token()) return { state: 'signed_out' }
-    let regions: Parameters<typeof relayList>[1] = []
-    try {
-      const { status, body } = await fetchJson(`${client.main}${relayInfoPath()}`)
-      const info = status === 200 ? parseRelayInfo(body) : null
-      if (info && !info.features.includes(HOSTS_FEATURE)) return { state: 'unavailable' }
-      if (info) regions = info.regions
-    } catch {
-      // The main relay alone is asked.
-    }
-    // The token and where it may go, read together: either may have changed meanwhile.
-    const token = client.token()
-    if (!token) return { state: 'signed_out' }
-    const targetsByUrl = new Map<string, DiscoveredRelay>()
-    // Verified active signed regions first (sorted by RTT ascending, including bare-IP pinned nodes).
-    for (const region of client.regions?.activeRegions?.() ?? []) {
-      if (!targetsByUrl.has(region.url)) {
-        targetsByUrl.set(region.url, {
-          url: region.url,
-          ...(region.pin ? { pin: region.pin } : {}),
-        })
+    const own = client.ownRelay?.() ?? null
+    const initialToken = client.token()
+    if (!initialToken && !own) return { state: 'signed_out' }
+
+    const officialTargets: DiscoveredRelay[] = []
+    let officialToken: string | null = null
+    if (initialToken) {
+      let regions: Parameters<typeof relayList>[1] = []
+      let mainSupportsHosts = true
+      try {
+        const { status, body } = await fetchJson(`${client.main}${relayInfoPath()}`)
+        const info = status === 200 ? parseRelayInfo(body) : null
+        if (info && !info.features.includes(HOSTS_FEATURE)) mainSupportsHosts = false
+        else if (info) regions = info.regions
+      } catch {
+        // The main relay alone is asked.
+      }
+      // 读取最新令牌，避免 info 探测期间登出导致使用过期凭据。
+      officialToken = mainSupportsHosts ? client.token() : null
+      if (officialToken) {
+        const targetsByUrl = new Map<string, DiscoveredRelay>()
+        for (const region of client.regions?.activeRegions?.() ?? []) {
+          if (!targetsByUrl.has(region.url)) {
+            targetsByUrl.set(region.url, {
+              url: region.url,
+              ...(region.pin ? { pin: region.pin } : {}),
+            })
+          }
+        }
+        const listed = relayList(client.main, regions).map((region) => region.url)
+        const allowedDomain = client.regions ? client.regions.allowed(listed) : listed
+        for (const url of allowedDomain) {
+          if (!targetsByUrl.has(url)) targetsByUrl.set(url, { url })
+        }
+        officialTargets.push(...targetsByUrl.values())
       }
     }
-    const listed = relayList(client.main, regions).map((region) => region.url)
-    const allowedDomain = client.regions ? client.regions.allowed(listed) : listed
-    for (const url of allowedDomain) {
-      if (!targetsByUrl.has(url)) targetsByUrl.set(url, { url })
+
+    const targets: { target: DiscoveredRelay; bearer: string }[] = officialTargets.map(
+      (target) => ({ target, bearer: officialToken! }),
+    )
+    if (own) {
+      targets.push({
+        target: { url: own.url, ...(own.pin ? { pin: own.pin } : {}), own: true },
+        bearer: own.key,
+      })
     }
-    const targets = [...targetsByUrl.values()]
+    if (targets.length === 0) {
+      return initialToken ? { state: 'unavailable' } : { state: 'signed_out' }
+    }
+
     const answers = await Promise.all(
-      targets.map(async (target) => {
+      targets.map(async ({ target, bearer }) => {
         try {
-          const { status, body } = await fetchJson(`${target.url}${hostsPath()}`, token, target.pin)
-          if (status === 401) return 'unauthorized' as const
+          const { status, body } = await fetchJson(
+            `${target.url}${hostsPath()}`,
+            bearer,
+            target.pin,
+          )
+          if (status === 401)
+            return target.own ? ('own_unauthorized' as const) : ('unauthorized' as const)
           return status === 200 ? parseRelayHosts(body) : null
         } catch {
           return null
@@ -3782,9 +3843,9 @@ export class HostClient {
       }),
     )
     if (!answers.some(Array.isArray)) {
-      if (answers.includes('unauthorized')) {
-        client.unauthorized?.(token)
-        return { state: 'signed_out' }
+      if (officialToken && answers.includes('unauthorized')) {
+        client.unauthorized?.(officialToken)
+        if (!own) return { state: 'signed_out' }
       }
       return { state: 'unavailable' }
     }
@@ -3793,23 +3854,32 @@ export class HostClient {
       if (!host.removed) pairedByKey.set(host.publicKey, host)
     }
     const byId = new Map<string, AccountHost>()
-    const seenPaired = new Map<
+    const seenPairedOfficial = new Map<
       string,
       { host: KnownHost; relayId: string; relays: DiscoveredRelay[] }
     >()
+    const wakeOwnPaired = new Set<string>()
     answers.forEach((answer, i) => {
       if (!Array.isArray(answer)) return
-      const target = targets[i]!
+      const { target } = targets[i]!
       for (const entry of answer) {
         const publicKey = Buffer.from(decodeRelayBytes(entry.key)!).toString('base64')
         if (publicKey === ownKey) continue
         const existing = pairedByKey.get(publicKey)
         if (existing) {
-          const healed = seenPaired.get(existing.id)
-          if (healed) {
-            if (!healed.relays.some((item) => item.url === target.url)) healed.relays.push(target)
+          if (target.own) {
+            wakeOwnPaired.add(existing.id)
           } else {
-            seenPaired.set(existing.id, { host: existing, relayId: entry.id, relays: [target] })
+            const healed = seenPairedOfficial.get(existing.id)
+            if (healed) {
+              if (!healed.relays.some((item) => item.url === target.url)) healed.relays.push(target)
+            } else {
+              seenPairedOfficial.set(existing.id, {
+                host: existing,
+                relayId: entry.id,
+                relays: [target],
+              })
+            }
           }
           continue
         }
@@ -3817,6 +3887,8 @@ export class HostClient {
         if (kept) {
           if (!kept.relays.some((item) => item.url === target.url)) kept.relays.push(target)
           if (!kept.clientId && entry.clientId) kept.clientId = entry.clientId
+          // 若同时经官方中继发现，则保留官方优先语义，清空仅自建中继标记。
+          if (!target.own && kept.ownRelay) delete kept.ownRelay
           continue
         }
         byId.set(entry.id, {
@@ -3825,11 +3897,16 @@ export class HostClient {
           name: entry.name,
           platform: entry.platform as DiscoveredHost['platform'],
           ...(entry.clientId ? { clientId: entry.clientId } : {}),
+          ...(target.own ? { ownRelay: target.url } : {}),
           relays: [target],
         })
       }
     })
-    this.healOfflineHosts(seenPaired.values(), client.main)
+    this.healOfflineHosts(seenPairedOfficial.values(), client.main)
+    for (const hostId of wakeOwnPaired) {
+      const link = this.links.get(hostId)
+      if (link?.connection.state === 'offline') link.retry()
+    }
     return { state: 'ok', hosts: [...byId.values()] }
   }
 
@@ -3901,18 +3978,19 @@ export class HostClient {
     if (updatedAny) this.options.changed()
   }
 
-  /** The hosts of the account this computer may pair with. */
+  /** The hosts of the account or own relay this computer may pair with. */
   async discover(ownKey: string | null): Promise<DiscoveredHosts> {
     const listed = await this.accountHosts(ownKey)
     if (listed.state !== 'ok') return listed
     return {
       state: 'ok',
-      hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId }) => ({
+      hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId, ownRelay }) => ({
         relayId,
         publicKey,
         name,
         platform,
         ...(clientId ? { clientId } : {}),
+        ...(ownRelay ? { ownRelay } : {}),
       })),
     }
   }

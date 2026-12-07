@@ -116,26 +116,37 @@ export function hostsReport(hosts: RemoteHostStatus[]): string {
   ])
 }
 
-/** 格式化 `kettu hosts discover` 的同账号可发现主机表。 */
+/** 格式化 `kettu hosts discover` 的可发现主机表（兼容官方中继与自建中继）。 */
 export function discoveredHostsReport(result: DiscoveredHosts): string {
   if (result.state === 'signed_out') {
-    return 'Not signed in to a Kettu account. Run `kettu login` first.\n'
+    return (
+      'Not signed in to a Kettu account and no self-hosted relay is configured.\n' +
+      'Run `kettu login` or configure your own relay with `kettu relay use <link>` first.\n'
+    )
   }
   if (result.state === 'unavailable') {
-    return 'Could not reach the Kettu relay to list hosts.\n'
+    return 'Could not reach a relay to list discoverable hosts.\n'
   }
   if (result.hosts.length === 0) {
-    return 'No other discoverable hosts of your Kettu account are online right now.\n'
+    return 'No other discoverable hosts are online right now.\n'
   }
+  const hasOwn = result.hosts.some((host) => Boolean(host.ownRelay))
   return (
     formatTable([
-      ['RELAY ID', 'NAME', 'PLATFORM', 'KIND'],
-      ...result.hosts.map((host) => [
-        host.relayId,
-        host.name,
-        platformName(host.platform),
-        host.kind ?? '-',
-      ]),
+      hasOwn
+        ? ['RELAY ID', 'NAME', 'PLATFORM', 'KIND', 'RELAY']
+        : ['RELAY ID', 'NAME', 'PLATFORM', 'KIND'],
+      ...result.hosts.map((host) =>
+        hasOwn
+          ? [
+              host.relayId,
+              host.name,
+              platformName(host.platform),
+              host.kind ?? '-',
+              host.ownRelay ?? 'official',
+            ]
+          : [host.relayId, host.name, platformName(host.platform), host.kind ?? '-'],
+      ),
     ]) + 'Run `kettu hosts pair <relay-id> [--reverse]` to pair.\n'
   )
 }

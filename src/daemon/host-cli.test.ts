@@ -130,6 +130,21 @@ describe('hostsReport 与 discoveredHostsReport', () => {
     expect(foundText).toContain('RELAY ID')
     expect(foundText).toContain('MacBook')
     expect(foundText).toContain('--reverse')
+
+    const ownText = discoveredHostsReport({
+      state: 'ok',
+      hosts: [
+        {
+          relayId: RELAY_ID,
+          publicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          name: 'HomeNAS',
+          platform: 'linux',
+          ownRelay: 'https://relay.example.com',
+        },
+      ],
+    })
+    expect(ownText).toContain('RELAY')
+    expect(ownText).toContain('https://relay.example.com')
   })
 })
 

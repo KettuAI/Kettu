@@ -3,6 +3,7 @@ import { FakeRelays } from '@shared/remote/fake-relay'
 import { importRelayKey, newRelaySeed, relayHostId, type HostRelay } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import { isRelayAtOrigin } from './start'
+import { extractOwnRelayKey, listOwnRelayHosts, relaySupportsHosts } from './discovery'
 
 vi.mock('../hosted/config', () => ({
   relayUrl: 'https://relay.kettu.sh',
@@ -104,5 +105,69 @@ describe('hosted web relayDial with dual-relay own endpoint while signed out', (
     )
     await expect(officialOnlyDial()).rejects.toBeInstanceOf(RelayMiss)
     expect(officialOnlyMissed).toEqual(['signed_out'])
+  })
+})
+
+describe('self-hosted web relay discovery helpers', () => {
+  const ORIGIN = 'https://own.example.com'
+  const KEY = 'krk_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8'
+
+  it('extracts access keys directly or from same-origin relay links and rejects other origins', () => {
+    expect(extractOwnRelayKey(KEY, ORIGIN)).toEqual({ ok: true, key: KEY })
+    expect(extractOwnRelayKey(`${ORIGIN}#key=${KEY}`, ORIGIN)).toEqual({ ok: true, key: KEY })
+    expect(extractOwnRelayKey(`https://other.example.com#key=${KEY}`, ORIGIN)).toEqual({
+      ok: false,
+      reason: 'other_relay',
+    })
+    expect(extractOwnRelayKey('not-a-key', ORIGIN)).toEqual({ ok: false, reason: 'invalid' })
+  })
+
+  it('detects hosts feature and lists online unpaired hosts via Bearer access key', async () => {
+    const hostPub = new Uint8Array(32).fill(7)
+    const relayId = 'aeiscmkbkfqxdamrugy4dupb6e'
+    const keyB64Url = Buffer.from(hostPub).toString('base64url')
+    const fetchJson = vi.fn(async (url: string, token?: string | null) => {
+      if (url.endsWith('/v1')) {
+        return {
+          status: 200,
+          body: {
+            relay: 'kettu',
+            protocol: 1,
+            regions: [],
+            features: ['access-key', 'hosts', 'drain'],
+          },
+        }
+      }
+      if (url.endsWith('/v1/hosts')) {
+        if (token !== KEY) return { status: 401, body: { error: 'unauthorized' } }
+        return {
+          status: 200,
+          body: {
+            hosts: [{ id: relayId, key: keyB64Url, name: 'LinuxBox', platform: 'linux' }],
+          },
+        }
+      }
+      return { status: 404, body: null }
+    })
+
+    expect(await relaySupportsHosts(ORIGIN, fetchJson)).toBe(true)
+    const ok = await listOwnRelayHosts({ origin: ORIGIN, accessKey: KEY, paired: [], fetchJson })
+    expect(ok.state).toBe('ok')
+    if (ok.state === 'ok') {
+      expect(ok.hosts).toHaveLength(1)
+      expect(ok.hosts[0]).toMatchObject({
+        relayId,
+        name: 'LinuxBox',
+        platform: 'linux',
+        relays: [ORIGIN],
+      })
+    }
+    const refused = await listOwnRelayHosts({
+      origin: ORIGIN,
+      accessKey: 'krk_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+      paired: [],
+      fetchJson,
+    })
+    expect(refused).toEqual({ state: 'signed_out' })
   })
 })

@@ -15,9 +15,14 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
 import { readPairingLink } from '../pairing-controller'
-import type { PairingNotice } from '../pairing-page'
+import type { DiscoveryPairController, OwnRelayPairing, PairingNotice } from '../pairing-page'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
+import {
+  pairDiscoveredHost,
+  type DiscoveryPairProgress,
+  type HostedDiscoveredHost,
+} from '../hosted/discovery'
 import {
   currentHost,
   loadHosts,
@@ -26,6 +31,7 @@ import {
   type AccountHosts,
   type HostedHost,
 } from '../hosted/hosts'
+import { extractOwnRelayKey, listOwnRelayHosts, relaySupportsHosts } from './discovery'
 
 export interface RelayPageBase {
   settings: WebSettings
@@ -36,6 +42,9 @@ export interface RelayPageBase {
 
 /** Why the page went back to pairing, for the page it reloads into. */
 const NOTICE_KEY = 'kettu.notice'
+
+/** 仅限当前浏览器标签页会话保存的自建中继访问密钥，供 `GET /v1/hosts` 发现使用。 */
+const OWN_KEY_SESSION = 'kettu.ownRelayKey'
 
 /** How long the relay has to join a host. */
 const RELAY_TIMEOUT_MS = 15_000
@@ -109,20 +118,62 @@ export async function startRelayPage(base: RelayPageBase): Promise<void> {
   return showApp(base, device, hosts, host, null)
 }
 
+function readSessionKey(): string | null {
+  try {
+    return sessionStorage.getItem(OWN_KEY_SESSION)
+  } catch {
+    return null
+  }
+}
+
+function writeSessionKey(key: string | null): void {
+  try {
+    if (key === null) sessionStorage.removeItem(OWN_KEY_SESSION)
+    else sessionStorage.setItem(OWN_KEY_SESSION, key)
+  } catch {
+    // 隐私模式禁用 sessionStorage 时退回内存保存。
+  }
+}
+
 async function showPairing(
   base: RelayPageBase,
   device: WebDevice | null,
   hosts: AccountHosts,
 ): Promise<void> {
-  const [{ createRoot }, { PairingPage }, { pair }, { initSettings }] = await Promise.all([
-    import('react-dom/client'),
-    import('../pairing-page'),
-    import('@shared/remote/pair'),
-    import('@renderer/stores/settings'),
-  ])
+  const [{ createRoot }, { PairingPage }, { pair }, { initSettings }, supportsHosts] =
+    await Promise.all([
+      import('react-dom/client'),
+      import('../pairing-page'),
+      import('@shared/remote/pair'),
+      import('@renderer/stores/settings'),
+      relaySupportsHosts(pageOrigin()),
+    ])
   await initSettings()
   const name = deviceName(base.browser)
   const page = createRoot(base.root)
+  const openPaired = async (
+    key: WebDevice['key'],
+    hostKey: Uint8Array,
+    relay: HostRelay,
+    paired: Paired,
+  ): Promise<void> => {
+    const added: HostedHost = {
+      hostKey,
+      relay: paired.welcome.relay ?? relay,
+      name: paired.welcome.host.name,
+      deviceName: paired.welcome.device.name,
+    }
+    const next = withHost(hosts, added)
+    const kept: WebDevice = { key, host: null }
+    await saveDevice(kept)
+    await saveHosts(recordKey(), next)
+    void keepStorage()
+    // The code is spent; the address alone opens the app from now on.
+    history.replaceState(null, '', '/')
+    page.unmount()
+    await showApp(base, kept, next, added, paired)
+  }
+
   const onPair = async (
     code: PairingPayload,
     progress: (state: PairProgress) => void,
@@ -150,28 +201,94 @@ async function showPairing(
       paired?.opened.channel.close()
       return false
     }
-    const added: HostedHost = {
-      hostKey: code.hostKey,
-      relay: paired.welcome.relay ?? code.relay,
-      name: paired.welcome.host.name,
-      deviceName: paired.welcome.device.name,
-    }
-    const next = withHost(hosts, added)
-    const kept: WebDevice = { key, host: null }
-    await saveDevice(kept)
-    await saveHosts(recordKey(), next)
-    void keepStorage()
-    // The code is spent; the address alone opens the app from now on.
-    history.replaceState(null, '', '/')
-    page.unmount()
-    await showApp(base, kept, next, added, paired)
+    await openPaired(key, code.hostKey, code.relay, paired)
     return true
   }
+
+  let activeAccessKey: string | null = readSessionKey()
+  const existingHost = currentHost(hosts)
+  const ownRelay: OwnRelayPairing | undefined = supportsHosts
+    ? {
+        onBack:
+          existingHost && device
+            ? () => {
+                history.replaceState(null, '', '/')
+                page.unmount()
+                void showApp(base, device, hosts, existingHost, null)
+              }
+            : null,
+        hasKey: activeAccessKey !== null,
+        onSubmitKey: (raw) => {
+          const parsed = extractOwnRelayKey(raw, pageOrigin())
+          if (!parsed.ok) return parsed.reason
+          activeAccessKey = parsed.key
+          writeSessionKey(parsed.key)
+          return null
+        },
+        onClearKey: () => {
+          activeAccessKey = null
+          writeSessionKey(null)
+        },
+        discovery: {
+          list: (signal) =>
+            listOwnRelayHosts({
+              origin: pageOrigin(),
+              accessKey: activeAccessKey ?? '',
+              paired: hosts.hosts,
+              signal,
+            }),
+          pair: (
+            host: HostedDiscoveredHost,
+            progress: (state: DiscoveryPairProgress) => void,
+          ): DiscoveryPairController => {
+            let cancelled = false
+            let activeSession: ReturnType<typeof pairDiscoveredHost> | null = null
+            const done = (async (): Promise<boolean> => {
+              const key = device?.key ?? (await generateKeyPair())
+              if (cancelled) return false
+              const targetRelay: HostRelay = {
+                id: host.relayId,
+                urls: [pageOrigin()],
+                own: { url: pageOrigin() },
+              }
+              const session = pairDiscoveredHost(
+                {
+                  host,
+                  dial: (signal) => dialHere(targetRelay, signal)(),
+                  key,
+                  client: base.client,
+                  device: { name, model: base.browser.browser },
+                },
+                progress,
+              )
+              activeSession = session
+              const paired = await session.done
+              if (!paired || cancelled) {
+                paired?.opened.channel.close()
+                return false
+              }
+              await openPaired(key, host.hostKey, targetRelay, paired)
+              return true
+            })()
+            return {
+              confirm: () => activeSession?.confirm(),
+              cancel: () => {
+                cancelled = true
+                activeSession?.cancel()
+              },
+              done,
+            }
+          },
+        },
+      }
+    : undefined
+
   page.render(
     <PairingPage
       initial={readPairingLink(location)}
       notice={takeNotice()}
       deviceName={name}
+      ownRelay={ownRelay}
       onPair={onPair}
     />,
   )

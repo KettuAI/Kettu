@@ -1244,17 +1244,16 @@ export function registerIpcHandlers({
       : await dialog.showOpenDialog(options)
     return result.canceled ? null : parseIdentityFile(result.filePaths[0])
   })
-  // With Kettu's services off there is no relay to list the account's hosts. The account
-  // service's clients tell why one the relay does not list cannot be connected.
+  // 同时支持官方中继（需开启云服务并登录）与自建中继（本地模式或未登录也可免账号发现）。
   handle('hosts:discover', 0, async (): Promise<DiscoveredHosts> => {
-    if (!settings.get().cloud.enabled) return { state: 'signed_out' }
+    const cloudEnabled = settings.get().cloud.enabled
+    const status = cloudEnabled ? account.status() : null
     const [discovered, clients] = await Promise.all([
       remoteHost.discover(),
-      account.clients().catch(() => null),
+      cloudEnabled && status?.state === 'signed-in' ? account.clients().catch(() => null) : null,
     ])
-    const status = account.status()
-    if (clients && status.state === 'signed-in') void account.syncClientName()
-    if (discovered.state !== 'ok' || !clients || status.state !== 'signed-in') return discovered
+    if (clients && status?.state === 'signed-in') void account.syncClientName()
+    if (discovered.state !== 'ok' || !clients || status?.state !== 'signed-in') return discovered
     const computers = accountComputers({
       listed: discovered.hosts,
       // Folded hosts too: one of this account that turned this computer away is still added.

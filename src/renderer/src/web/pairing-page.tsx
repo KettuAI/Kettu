@@ -65,23 +65,39 @@ export interface HostedPairing {
   discovery?: HostedAccountDiscovery
 }
 
+/** 自建中继网页客户端的免账号发现配置：通过输入当前中继的访问密钥列出在线电脑并一键配对。 */
+export interface OwnRelayPairing {
+  /** 回退到已有电脑页的回调（尚未配对任何电脑时为 null）。 */
+  onBack: (() => void) | null
+  /** 当前浏览器会话是否已填入访问密钥。 */
+  hasKey: boolean
+  /** 校验并保存用户输入的访问密钥或完整自建中继链接，失败返回错误原因。 */
+  onSubmitKey(raw: string): 'invalid' | 'other_relay' | null
+  /** 清除当前会话保存的访问密钥。 */
+  onClearKey(): void
+  /** 使用当前会话密钥列出在线电脑并发起 6 位码发现配对。 */
+  discovery: HostedAccountDiscovery
+}
+
 /**
  * The page an unpaired browser shows: on the hosted client it lists the signed-in account's online
  * computers for one-click pairing with six-digit code confirmation, with the pairing link field as
- * a secondary option; elsewhere it shows the link field directly. A code in the page's own address
- * starts at once.
+ * a secondary option; on a self-hosted relay supporting `hosts` it offers access-key discovery;
+ * elsewhere it shows the link field directly. A code in the page's own address starts at once.
  */
 export function PairingPage({
   initial,
   notice,
   deviceName,
   hosted,
+  ownRelay,
   onPair,
 }: {
   initial: PairingPayload | null
   notice: PairingNotice
   deviceName: string
   hosted?: HostedPairing
+  ownRelay?: OwnRelayPairing
   onPair(
     payload: PairingPayload,
     progress: (state: PairProgress) => void,
@@ -94,13 +110,16 @@ export function PairingPage({
   )
   const [discovered, setDiscovered] = useState<HostedDiscoveredHosts | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [ownKeyDraft, setOwnKeyDraft] = useState('')
+  const [ownKeyError, setOwnKeyError] = useState<'invalid' | 'other_relay' | null>(null)
+  const [ownHasKey, setOwnHasKey] = useState(() => ownRelay?.hasKey === true)
 
   const mounted = useRef(true)
   const listRun = useRef(0)
   const listAbort = useRef<AbortController | null>(null)
   const controllerRef = useRef<PairingController | null>(null)
 
-  const discovery = hosted?.discovery
+  const discovery = hosted?.discovery ?? (ownRelay && ownHasKey ? ownRelay.discovery : undefined)
   const { link, invalid, progress, added, linkOpen, discoveryPairing } = pairing
   const linkBusy = added || progress?.state === 'connecting' || progress?.state === 'waiting'
   const discoveryBusy = discoveryPairing !== null
@@ -215,11 +234,49 @@ export function PairingPage({
     controllerRef.current?.submitLink()
   }
 
+  const submitOwnKey = (event: FormEvent): void => {
+    event.preventDefault()
+    if (!ownRelay) return
+    const err = ownRelay.onSubmitKey(ownKeyDraft)
+    if (err) {
+      setOwnKeyError(err)
+      return
+    }
+    setOwnKeyError(null)
+    setOwnKeyDraft('')
+    setDiscovered(null)
+    setOwnHasKey(true)
+  }
+
+  const clearOwnKey = (): void => {
+    ownRelay?.onClearKey()
+    listAbort.current?.abort()
+    setOwnHasKey(false)
+    setOwnKeyError(null)
+    setDiscovered(null)
+  }
+
   return (
     <PairingView
       notice={notice}
       deviceName={deviceName}
       hosted={hosted}
+      ownRelay={
+        ownRelay
+          ? {
+              hasKey: ownHasKey,
+              keyDraft: ownKeyDraft,
+              keyError: ownKeyError,
+              onKeyDraft: (next) => {
+                setOwnKeyDraft(next)
+                if (ownKeyError) setOwnKeyError(null)
+              },
+              onSubmitKey: submitOwnKey,
+              onClearKey: clearOwnKey,
+              onBack: ownRelay.onBack,
+            }
+          : undefined
+      }
       progress={progress}
       added={added}
       link={link}
@@ -240,11 +297,22 @@ export function PairingPage({
   )
 }
 
+export interface OwnRelayPairingViewProps {
+  hasKey: boolean
+  keyDraft: string
+  keyError: 'invalid' | 'other_relay' | null
+  onKeyDraft(value: string): void
+  onSubmitKey(event: FormEvent): void
+  onClearKey(): void
+  onBack: (() => void) | null
+}
+
 /** The pairing page in one of its states. */
 export function PairingView({
   notice,
   deviceName,
   hosted,
+  ownRelay,
   progress,
   added,
   link,
@@ -266,6 +334,7 @@ export function PairingView({
   notice: PairingNotice
   deviceName: string
   hosted?: HostedPairing
+  ownRelay?: OwnRelayPairingViewProps
   progress: PairProgress | null
   added: boolean
   link: string
@@ -285,8 +354,9 @@ export function PairingView({
   onSubmit(event: FormEvent): void
 }) {
   const { t } = useTranslation('web')
-  const hasDiscovery = hosted?.discovery !== undefined
+  const hasDiscovery = hosted?.discovery !== undefined || ownRelay !== undefined
   const linkBusy = added || progress?.state === 'connecting' || progress?.state === 'waiting'
+  const backAction = hosted?.onBack ?? ownRelay?.onBack ?? null
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-app px-5 py-10 text-primary">
@@ -300,7 +370,7 @@ export function PairingView({
           </h1>
           {!discoveryPairing && (
             <p className="text-sm text-secondary">
-              {t(hosted ? 'pair.introHosted' : 'pair.intro')}
+              {t(hosted ? 'pair.introHosted' : ownRelay ? 'pair.introOwnRelay' : 'pair.intro')}
             </p>
           )}
         </div>
@@ -365,13 +435,24 @@ export function PairingView({
           )
         ) : hasDiscovery ? (
           <div className="flex flex-col gap-5">
-            <AccountHostsSection
-              discovered={discovered}
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              onSelect={onSelectHost}
-              onSwitchAccount={hosted?.onSwitchAccount}
-            />
+            {ownRelay && !ownRelay.hasKey ? (
+              <OwnRelayKeyCard
+                draft={ownRelay.keyDraft}
+                error={ownRelay.keyError}
+                onDraft={ownRelay.onKeyDraft}
+                onSubmit={ownRelay.onSubmitKey}
+              />
+            ) : (
+              <AccountHostsSection
+                discovered={discovered}
+                refreshing={refreshing}
+                ownRelayMode={Boolean(ownRelay)}
+                onRefresh={onRefresh}
+                onSelect={onSelectHost}
+                onSwitchAccount={hosted?.onSwitchAccount}
+                onClearOwnKey={ownRelay?.onClearKey}
+              />
+            )}
 
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
@@ -389,8 +470,8 @@ export function PairingView({
                     aria-hidden
                   />
                 </button>
-                {hosted?.onBack && (
-                  <Button type="button" variant="ghost" size="sm" onClick={hosted.onBack}>
+                {backAction && (
+                  <Button type="button" variant="ghost" size="sm" onClick={backAction}>
                     {t('pair.back')}
                   </Button>
                 )}
@@ -398,7 +479,7 @@ export function PairingView({
 
               {linkOpen && (
                 <LinkPairingForm
-                  hosted
+                  hosted={Boolean(hosted)}
                   progress={progress}
                   link={link}
                   invalid={invalid}
@@ -460,18 +541,61 @@ function PlatformIcon({ platform }: { platform: string }) {
   )
 }
 
+function OwnRelayKeyCard({
+  draft,
+  error,
+  onDraft,
+  onSubmit,
+}: {
+  draft: string
+  error: 'invalid' | 'other_relay' | null
+  onDraft(value: string): void
+  onSubmit(event: FormEvent): void
+}) {
+  const { t } = useTranslation('web')
+  return (
+    <form className="flex flex-col gap-3 rounded-xl bg-card p-4 shadow-card" onSubmit={onSubmit}>
+      <Field data-invalid={error !== null || undefined}>
+        <FieldLabel htmlFor="own-relay-key">{t('pair.ownRelay.keyLabel')}</FieldLabel>
+        <Input
+          id="own-relay-key"
+          type="password"
+          value={draft}
+          onChange={(event) => onDraft(event.target.value)}
+          placeholder={t('pair.ownRelay.keyPlaceholder')}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-invalid={error !== null || undefined}
+        />
+        {error && <FieldError>{t(`pair.ownRelay.error.${error}`)}</FieldError>}
+      </Field>
+      <p className="text-xs text-secondary">{t('pair.ownRelay.keyHint')}</p>
+      <div>
+        <Button type="submit" size="sm" disabled={draft.trim() === ''}>
+          {t('pair.ownRelay.find')}
+        </Button>
+      </div>
+    </form>
+  )
+}
+
 function AccountHostsSection({
   discovered,
   refreshing,
+  ownRelayMode = false,
   onRefresh,
   onSelect,
   onSwitchAccount,
+  onClearOwnKey,
 }: {
   discovered: HostedDiscoveredHosts | null
   refreshing: boolean
+  ownRelayMode?: boolean
   onRefresh?(): void
   onSelect?(host: HostedDiscoveredHost): void
   onSwitchAccount?(): void
+  onClearOwnKey?(): void
 }) {
   const { t } = useTranslation('web')
 
@@ -479,24 +603,31 @@ function AccountHostsSection({
     <section aria-labelledby="account-hosts-heading" className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
         <h2 id="account-hosts-heading" className="text-xs font-medium text-secondary">
-          {t('pair.account.heading')}
+          {t(ownRelayMode ? 'pair.ownRelay.heading' : 'pair.account.heading')}
         </h2>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t('pair.account.refresh')}
-          disabled={refreshing}
-          onClick={onRefresh}
-        >
-          <HugeiconsIcon
-            icon={RefreshIcon}
-            size={14}
-            strokeWidth={1.9}
-            aria-hidden
-            className={cn(refreshing && 'animate-spin')}
-          />
-        </Button>
+        <div className="flex items-center gap-1">
+          {ownRelayMode && onClearOwnKey && (
+            <Button type="button" variant="ghost" size="xs" onClick={onClearOwnKey}>
+              {t('pair.ownRelay.changeKey')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t('pair.account.refresh')}
+            disabled={refreshing}
+            onClick={onRefresh}
+          >
+            <HugeiconsIcon
+              icon={RefreshIcon}
+              size={14}
+              strokeWidth={1.9}
+              aria-hidden
+              className={cn(refreshing && 'animate-spin')}
+            />
+          </Button>
+        </div>
       </div>
 
       <div className="rounded-xl bg-card shadow-card">
@@ -540,9 +671,17 @@ function AccountHostsSection({
           <div className="flex flex-col items-start gap-3 px-4 py-4">
             <div className="flex flex-col gap-1">
               <p className="text-sm font-medium text-primary">
-                {t('pair.account.unavailable.title')}
+                {t(
+                  ownRelayMode
+                    ? 'pair.ownRelay.unavailable.title'
+                    : 'pair.account.unavailable.title',
+                )}
               </p>
-              <p className="text-xs text-secondary">{t('pair.account.unavailable.body')}</p>
+              <p className="text-xs text-secondary">
+                {t(
+                  ownRelayMode ? 'pair.ownRelay.unavailable.body' : 'pair.account.unavailable.body',
+                )}
+              </p>
             </div>
             <Button
               type="button"
@@ -558,20 +697,34 @@ function AccountHostsSection({
           <div className="flex flex-col items-start gap-3 px-4 py-4">
             <div className="flex flex-col gap-1">
               <p className="text-sm font-medium text-primary">
-                {t('pair.account.signedOut.title')}
+                {t(
+                  ownRelayMode ? 'pair.ownRelay.keyRefused.title' : 'pair.account.signedOut.title',
+                )}
               </p>
-              <p className="text-xs text-secondary">{t('pair.account.signedOut.body')}</p>
+              <p className="text-xs text-secondary">
+                {t(ownRelayMode ? 'pair.ownRelay.keyRefused.body' : 'pair.account.signedOut.body')}
+              </p>
             </div>
-            {onSwitchAccount && (
-              <Button type="button" size="sm" variant="secondary" onClick={onSwitchAccount}>
-                {t('hosted.signIn.button')}
+            {ownRelayMode && onClearOwnKey ? (
+              <Button type="button" size="sm" variant="secondary" onClick={onClearOwnKey}>
+                {t('pair.ownRelay.changeKey')}
               </Button>
+            ) : (
+              onSwitchAccount && (
+                <Button type="button" size="sm" variant="secondary" onClick={onSwitchAccount}>
+                  {t('hosted.signIn.button')}
+                </Button>
+              )
             )}
           </div>
         ) : (
           <div className="flex flex-col gap-1 px-4 py-4">
-            <p className="text-sm font-medium text-primary">{t('pair.account.empty.title')}</p>
-            <p className="text-xs text-secondary">{t('pair.account.empty.body')}</p>
+            <p className="text-sm font-medium text-primary">
+              {t(ownRelayMode ? 'pair.ownRelay.empty.title' : 'pair.account.empty.title')}
+            </p>
+            <p className="text-xs text-secondary">
+              {t(ownRelayMode ? 'pair.ownRelay.empty.body' : 'pair.account.empty.body')}
+            </p>
           </div>
         )}
       </div>
