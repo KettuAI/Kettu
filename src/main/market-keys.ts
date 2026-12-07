@@ -11,6 +11,7 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
+import { PROVIDER_ID_RE, PROVIDER_MAX_COUNT } from '@shared/providers'
 import {
   specInputs,
   type MarketKeyState,
@@ -39,6 +40,10 @@ export interface MarketKeysPush {
   botChannelSecrets?: Record<string, Record<string, string>>
   /** The key that seals the backups of agents' MCP files, once one was asked for. */
   backupKey?: string
+  /** Model provider API keys by provider id, left out with none; agent host memory only. */
+  providerKeys?: Record<string, string>
+  /** True when provider keys are stored in an unencrypted owner-only file (e.g. daemon). */
+  providerKeysPlainText?: boolean
 }
 
 // Version 1 held only the input values.
@@ -90,6 +95,7 @@ interface Contents {
   botWebhookSecrets: Map<string, string>
   botChannelSecrets: Keys
   backupKey: string | null
+  providerKeys: Map<string, string>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -187,6 +193,20 @@ function parseWebhookSecrets(raw: unknown): Map<string, string> | null {
   return secrets
 }
 
+function parseProviderKeys(raw: unknown): Map<string, string> | null {
+  if (!isRecord(raw)) return null
+  const entries = Object.entries(raw)
+  if (entries.length > PROVIDER_MAX_COUNT) return null
+  const secrets = new Map<string, string>()
+  for (const [id, secret] of entries) {
+    if (!PROVIDER_ID_RE.test(id) || typeof secret !== 'string') return null
+    if (secret.length === 0 || Buffer.byteLength(secret, 'utf8') > MAX_KEY_BYTES) return null
+    if (/[\r\n\0]/.test(secret)) return null
+    secrets.set(id, secret)
+  }
+  return secrets
+}
+
 function parseChannelSecrets(raw: unknown): Keys | null {
   const secrets = parseValues(raw, MAX_CHANNEL_CONNECTIONS)
   if (!secrets) return null
@@ -221,6 +241,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
         botWebhookSecrets: new Map(),
         botChannelSecrets: new Map(),
         backupKey: null,
+        providerKeys: new Map(),
       }
     )
   }
@@ -238,13 +259,16 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
   // Added within version 3 as well: 32 bytes in base64.
   const backupKey = raw.backupKey === undefined ? null : raw.backupKey
   if (backupKey !== null && !isBackupKey(backupKey)) return null
+  const providerKeys =
+    raw.providerKeys === undefined ? new Map() : parseProviderKeys(raw.providerKeys)
   return (
     keys &&
     oauth &&
     agentEnv &&
     pluginSecrets &&
     botWebhookSecrets &&
-    botChannelSecrets && {
+    botChannelSecrets &&
+    providerKeys && {
       keys,
       oauth,
       agentEnv,
@@ -252,6 +276,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
       botWebhookSecrets,
       botChannelSecrets,
       backupKey,
+      providerKeys,
     }
   )
 }
@@ -270,6 +295,7 @@ function contentsObject({
   botWebhookSecrets,
   botChannelSecrets,
   backupKey,
+  providerKeys,
 }: Contents): MarketKeysPush {
   return {
     values: toObject(keys),
@@ -281,6 +307,7 @@ function contentsObject({
       : {}),
     ...(botChannelSecrets.size > 0 ? { botChannelSecrets: toObject(botChannelSecrets) } : {}),
     ...(backupKey ? { backupKey } : {}),
+    ...(providerKeys.size > 0 ? { providerKeys: Object.fromEntries(providerKeys) } : {}),
   }
 }
 
@@ -308,6 +335,7 @@ function pruned(
     botWebhookSecrets,
     botChannelSecrets,
     backupKey,
+    providerKeys,
   }: Contents,
   servers: readonly MarketServer[],
 ): Contents {
@@ -319,6 +347,7 @@ function pruned(
     botWebhookSecrets,
     botChannelSecrets,
     backupKey,
+    providerKeys,
   }
   for (const server of servers) {
     const inputs = keys.get(server.id)
@@ -406,6 +435,7 @@ export class MarketKeys {
     private contents: Contents,
     /** Why the file is not written this run, as when this system cannot decrypt it now. */
     private readonly readOnly: ReadOnly | null,
+    private storedPlainText: boolean,
   ) {}
 
   static async load(options: MarketKeysOptions): Promise<MarketKeys> {
@@ -419,7 +449,10 @@ export class MarketKeys {
       botWebhookSecrets: new Map(),
       botChannelSecrets: new Map(),
       backupKey: null,
+      providerKeys: new Map(),
     }
+    const canEncrypt = await cipher.available()
+    let storedPlainText = !canEncrypt
     let readOnly: ReadOnly | null = null
     let resave = false
     const quarantine = async (reason: string): Promise<void> => {
@@ -450,8 +483,10 @@ export class MarketKeys {
         await quarantine('not a keys file')
       } else if (!raw.encrypted) {
         const parsed = parseContents(stored, version)
-        if (parsed) contents = parsed
-        else await quarantine('the values are not valid')
+        if (parsed) {
+          contents = parsed
+          storedPlainText = true
+        } else await quarantine('the values are not valid')
         // Encrypted from now on where the system can.
         resave = parsed !== null && (version !== VERSION || !options.plainTextAllowed)
       } else if (!(await cipher.available())) {
@@ -472,13 +507,14 @@ export class MarketKeys {
           const parsed = parseContents(decrypted, version)
           if (!parsed) throw new Error('the values are not valid')
           contents = parsed
+          storedPlainText = false
           resave = shouldReEncrypt || version !== VERSION
         } catch (error) {
           await quarantine((error as Error)?.message ?? String(error))
         }
       }
     }
-    const store = new MarketKeys(options, contents, readOnly)
+    const store = new MarketKeys(options, contents, readOnly, storedPlainText)
     if (resave && !readOnly) {
       void store
         .run(() => store.save(store.contents))
@@ -640,9 +676,40 @@ export class MarketKeys {
     })
   }
 
+  /**
+   * Keeps or, with a null value, clears a model provider's API key. Settles once the file holds
+   * the change; a clearing takes effect immediately.
+   */
+  async setProviderKey(providerId: unknown, value: unknown): Promise<void> {
+    if (typeof providerId !== 'string' || !PROVIDER_ID_RE.test(providerId)) {
+      throw invalid('Not a model provider')
+    }
+    if (value !== null && typeof value !== 'string') throw invalid('An API key is a text')
+    await this.run(async () => {
+      if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
+      const providerKeys = new Map(this.contents.providerKeys)
+      if (value === null) {
+        if (!providerKeys.delete(providerId)) return
+      } else {
+        const trimmed = value.trim()
+        const problem = valueProblem(trimmed, true)
+        if (problem) throw invalid(valueProblemText(problem, providerId))
+        if (!providerKeys.has(providerId) && providerKeys.size >= PROVIDER_MAX_COUNT) {
+          throw invalid('Too many model providers keep keys')
+        }
+        providerKeys.set(providerId, trimmed)
+      }
+      await this.commit({ ...this.contents, providerKeys }, value !== null)
+    })
+  }
+
   /** Everything the agent host is sent: the values, and every OAuth sign-in. */
   contentsForHost(): MarketKeysPush {
-    return contentsObject(this.contents)
+    const out = contentsObject(this.contents)
+    if (this.contents.providerKeys.size > 0 && this.storedPlainText) {
+      out.providerKeysPlainText = true
+    }
+    return out
   }
 
   /**
@@ -784,7 +851,8 @@ export class MarketKeys {
       contents.pluginSecrets.size === 0 &&
       contents.botWebhookSecrets.size === 0 &&
       contents.botChannelSecrets.size === 0 &&
-      contents.backupKey === null
+      contents.backupKey === null &&
+      contents.providerKeys.size === 0
     ) {
       await rm(file, { force: true })
       return
@@ -793,6 +861,7 @@ export class MarketKeys {
     if (!encrypted && !plainTextAllowed) {
       throw new MarketKeysError('unavailable', t('marketKeys.cannotEncrypt'))
     }
+    this.storedPlainText = !encrypted
     const plain = contentsObject(contents)
     const stored: KeysFile = {
       version: VERSION,

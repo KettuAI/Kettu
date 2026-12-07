@@ -1,5 +1,4 @@
-// Host-side model provider library interface and stub implementation.
-// Full storage, preset manifest verification, balance readers, and key encryption follow.
+// Host-side model provider library interface and exports.
 
 import type {
   ModelPrice,
@@ -13,7 +12,21 @@ import type {
   ProviderTestResult,
   ProviderUpdatePatch,
 } from '@shared/providers'
-import { HostError } from '../errors'
+
+export { ProviderLibrary, type ProviderLibraryDeps } from './library'
+export {
+  PROVIDERS_MANIFEST_KEYS,
+  PROVIDERS_MANIFEST_URL,
+  fetchProviderManifest,
+  loadBundledProviderManifest,
+  mergePresetIntoProvider,
+  parseProviderManifest,
+  verifyProviderManifest,
+  type ProviderManifestResult,
+  type SignedProviderManifest,
+} from './manifest'
+export { readProviderBalance, hasBalanceReader } from './balance'
+export { testProviderConnection, modelsEndpointUrl, buildProviderAuthHeaders } from './probe'
 
 export interface ProviderLibraryService {
   list(): ModelProvider[]
@@ -33,74 +46,4 @@ export interface ProviderLibraryService {
   /** Internal price lookup for usage cost calculation. */
   getModelPrice(providerId: string, modelId: string): ModelPrice | null
   onChange(listener: () => void): () => void
-}
-
-const NOT_IMPLEMENTED = 'Model provider library is not yet initialized on this host.'
-
-export class StubProviderLibrary implements ProviderLibraryService {
-  list(): ModelProvider[] {
-    return []
-  }
-
-  get(): ModelProvider | null {
-    return null
-  }
-
-  async presets(): Promise<ProviderPresetsState> {
-    return {
-      sequence: 0,
-      updatedAt: '',
-      pricesAsOf: '',
-      source: 'bundled',
-      presets: [],
-    }
-  }
-
-  async create(): Promise<ModelProvider> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async update(): Promise<ModelProvider> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async setKey(): Promise<ModelProvider> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async clearKey(): Promise<ModelProvider> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async remove(): Promise<void> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async test(): Promise<ProviderTestResult> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async refreshBalance(): Promise<ProviderBalance | null> {
-    return null
-  }
-
-  async syncModels(): Promise<ProviderSyncModelsResult> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  async applyModelSync(): Promise<ModelProvider> {
-    throw new HostError('unavailable', NOT_IMPLEMENTED)
-  }
-
-  getSecretKey(): string | null {
-    return null
-  }
-
-  getModelPrice(): ModelPrice | null {
-    return null
-  }
-
-  onChange(): () => void {
-    return () => {}
-  }
 }

@@ -710,3 +710,37 @@ describe('importing a discovered MCP server', () => {
     }
   })
 })
+
+describe('model provider API keys', () => {
+  it('encrypts provider keys on desktop, persists across reloads, and clears cleanly', async () => {
+    const keys = await load()
+    await keys.setProviderKey('deepseek', 'sk-provider-secret-7f3a')
+    expect(keys.contentsForHost().providerKeys).toEqual({ deepseek: 'sk-provider-secret-7f3a' })
+    expect(keys.contentsForHost().providerKeysPlainText).toBeUndefined()
+    expect(await fileText()).not.toContain('sk-provider-secret-7f3a')
+
+    const reloaded = await load()
+    expect(reloaded.contentsForHost().providerKeys).toEqual({
+      deepseek: 'sk-provider-secret-7f3a',
+    })
+
+    await reloaded.setProviderKey('deepseek', null)
+    expect(reloaded.contentsForHost().providerKeys).toBeUndefined()
+    expect((await load()).contentsForHost().providerKeys).toBeUndefined()
+  })
+
+  it('stores provider keys in an owner-only file when plainTextAllowed (daemon) and refuses when encryption is required', async () => {
+    const strict = await load({ cipher: cipher(false), plainTextAllowed: false })
+    await expect(strict.setProviderKey('deepseek', 'sk-strict-12345678')).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+
+    const daemon = await load({ cipher: cipher(false), plainTextAllowed: true })
+    await daemon.setProviderKey('deepseek', 'sk-daemon-12345678')
+    expect(daemon.contentsForHost().providerKeys).toEqual({ deepseek: 'sk-daemon-12345678' })
+    expect(daemon.contentsForHost().providerKeysPlainText).toBe(true)
+    const reloaded = await load({ cipher: cipher(false), plainTextAllowed: true })
+    expect(reloaded.contentsForHost().providerKeys).toEqual({ deepseek: 'sk-daemon-12345678' })
+    expect(reloaded.contentsForHost().providerKeysPlainText).toBe(true)
+  })
+})
