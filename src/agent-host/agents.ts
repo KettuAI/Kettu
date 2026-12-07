@@ -182,6 +182,14 @@ import {
   readGlmSignInState,
   writeGlmKey,
 } from './glm/credentials'
+import {
+  applyZCodeEnvCompat,
+  ensureZCodeIsolatedSecret,
+  inspectZCodeSignIn,
+  zcodeAccountCacheFile,
+  zcodeCredentialsFile,
+} from './zcode/credentials'
+import { zcodeAuthMethods } from './zcode/auth'
 import { readAccountBalance, type AccountBalance } from './dsh/balance'
 import { allowsBypassPermissions } from './claude/config'
 import {
@@ -1420,6 +1428,11 @@ export class AgentManager {
         if (this.has(slot.id)) await this.readGlmSignIn(slot)
       }
     }
+    if (!uninstalled && h.def.id === 'zcode') {
+      for (const slot of this.agentsOf(h)) {
+        if (this.has(slot.id)) await this.readZCodeSignIn(slot)
+      }
+    }
     if (!uninstalled && h.def.id === 'antigravity') {
       for (const slot of this.agentsOf(h)) {
         if (this.has(slot.id)) await this.readSignInMethod(slot)
@@ -1603,6 +1616,7 @@ export class AgentManager {
       else if (!before && after) {
         const home = this.home(h)
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
+        if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
         this.emit(home)
       }
@@ -1628,6 +1642,8 @@ export class AgentManager {
         this.emit(slot)
       } else if (slot.def.id === 'claude-code' && (!prev || prev.configDir !== added.configDir)) {
         await this.syncClaudeConfiguredAccount(slot)
+      } else if (slot.def.id === 'zcode' && (!prev || prev.configDir !== added.configDir)) {
+        await this.readZCodeSignIn(slot)
       }
     }
     // Turning an agent off stops its process and deletes nothing.
@@ -1883,6 +1899,10 @@ export class AgentManager {
       }
       return stripAgyFileTokenEnv(launchEnv, this.deps.platform)
     }
+    if (slot.def.id === 'zcode') {
+      // 为 ZCode 补充 ZCODE_HTTP_PROXY / ZCODE_NO_PROXY / ZCODE_AGENT_CA_CERT 映射，防止代理被启动清洗。
+      return applyZCodeEnvCompat(launchEnv, this.deps.platform)
+    }
     return slot.added && slot.def.addedEnv ? { ...launchEnv, ...slot.def.addedEnv } : launchEnv
   }
 
@@ -2050,6 +2070,9 @@ export class AgentManager {
       }
       if (slot.def.id === 'glm') {
         await this.readGlmSignIn(slot)
+      }
+      if (slot.def.id === 'zcode') {
+        await this.readZCodeSignIn(slot)
       }
       await this.signInWithKey(slot, connection, init, env)
       void this.readSignInMethod(slot)
@@ -7411,9 +7434,16 @@ export class AgentManager {
   /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
   private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
     if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
-    return !['codex', 'claude-code', 'opencode', 'deepseek', 'glm', 'antigravity', 'grok'].includes(
-      slot.def.id,
-    )
+    return ![
+      'codex',
+      'claude-code',
+      'opencode',
+      'deepseek',
+      'glm',
+      'zcode',
+      'antigravity',
+      'grok',
+    ].includes(slot.def.id)
   }
 
   /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
@@ -7436,6 +7466,11 @@ export class AgentManager {
     if (slot.def.id === 'glm') {
       await this.detectAll()
       await this.readGlmSignIn(slot, { afterSignIn })
+      return
+    }
+    if (slot.def.id === 'zcode') {
+      await this.detectAll()
+      await this.readZCodeSignIn(slot)
       return
     }
     const wasRequired = slot.signIn === 'required'
@@ -8520,6 +8555,45 @@ export class AgentManager {
   }
 
   /**
+   * 零解密探测 ZCode 的 OAuth/个人配置登录态，并在多账号隔离目录首次登录前排他初始化受管密钥文件。
+   */
+  private async readZCodeSignIn(slot: Slot): Promise<void> {
+    const rawEnv = this.deps.env.agentEnv(slot.id)
+    const chosen = this.chosenFolder(slot)
+    const env =
+      chosen && slot.def.configVariable ? { ...rawEnv, [slot.def.configVariable]: chosen } : rawEnv
+    const home =
+      (this.deps.platform === 'win32'
+        ? getEnv(env, 'USERPROFILE', this.deps.platform)
+        : getEnv(env, 'HOME', this.deps.platform)
+      )?.trim() || os.homedir()
+    await ensureZCodeIsolatedSecret({
+      env,
+      home,
+      platform: this.deps.platform,
+    }).catch((error: unknown) => {
+      this.deps.diagnostics.log(
+        'warn',
+        `${slot.name}: isolated credential secret setup failed: ${(error as Error).message}`,
+      )
+    })
+    const credsFile = zcodeCredentialsFile(env, home, this.deps.platform)
+    const kettuDir = path.join(this.deps.adaptersDir, EXTENSIONS_FOLDER, slot.def.id)
+    const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, this.deps.platform)
+    const state = await inspectZCodeSignIn({
+      env,
+      home,
+      platform: this.deps.platform,
+      cacheFile,
+    })
+    if (state.signedIn && state.account) {
+      this.setAccount(slot, state.account)
+    } else {
+      this.signedOut(slot)
+    }
+  }
+
+  /**
    * Signs in with the key Kettu keeps once it changed: the agent reads it from its environment
    * only when asked to sign in with it. A failure is logged and leaves the sign-in to the user.
    */
@@ -9011,6 +9085,27 @@ export class AgentManager {
         envVars: [],
       })
     }
+    if (slot.def.id === 'zcode' && this.has(agentId) && authMethods.length === 0) {
+      // 未启动连接前也提前暴露托管 OAuth（Z.AI / BigModel）与终端回退命令，便于在设置页直接一键登录。
+      const runnable =
+        h.detection?.state === 'available' && (h.detection.spec !== null || this.running(slot))
+      if (runnable) {
+        for (const method of zcodeAuthMethods()) {
+          authMethods.push({
+            id: method.id,
+            name: method.name,
+            ...(method.description ? { description: method.description } : {}),
+            type: method.type,
+            ...(method.type === 'agent' && handsOverPage(slot.def, method.id)
+              ? { delegated: true }
+              : {}),
+            ...(method.type === 'terminal'
+              ? { command: this.signInCommand(slot, display, method, folderEnv, folderArgs) }
+              : {}),
+          })
+        }
+      }
+    }
     const capabilities = init?.capabilities ?? rememberedCapabilities(slot)
     const { launch } = slot.def
     const detection = h.detection
@@ -9122,7 +9217,12 @@ export class AgentManager {
         : null,
       signIn: slot.signIn,
       authMethods,
-      canLogout: (capabilities?.logout ?? false) || (agyOwnHome !== null && slot.agyTokenPresent),
+      canLogout:
+        (capabilities?.logout ?? false) ||
+        (agyOwnHome !== null && slot.agyTokenPresent) ||
+        (slot.def.id === 'zcode' &&
+          slot.signIn === 'signed-in' &&
+          h.detection?.state === 'available'),
       account: slot.account,
       ...(slot.def.id === 'opencode'
         ? {
@@ -9136,7 +9236,10 @@ export class AgentManager {
       ...(limitsReason ? { limitsReason } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
       ...(slot.def.id === 'antigravity' && isolation ? { isolation } : {}),
-      ...(slot.def.sharesSignIn && !this.ownHome(slot) ? { sharesSignIn: true } : {}),
+      ...(slot.def.sharesSignIn &&
+      !(this.ownHome(slot) ?? (slot.def.id === 'zcode' ? this.chosenFolder(slot) : null))
+        ? { sharesSignIn: true }
+        : {}),
       ...(slot.def.movedAccounts
         ? {
             movedAccounts: {

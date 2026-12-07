@@ -1,0 +1,268 @@
+// ZCodeConnection 协议连接生命周期、托管 OAuth、多轮 --resume、图片附件与未登录错误映射测试。
+
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { PassThrough } from 'node:stream'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { AgentAccount } from '@shared/agent-host'
+import { applyPatches, threadFromSnapshot, type ThreadState } from '@shared/thread'
+import { ZCODE } from '../agents/zcode'
+import { AgentRequestError, type ConnectionHooks, type SessionTarget } from '../connection'
+import type { HostedSpawn, HostedSpawnOptions } from '../driver'
+import { newTurnScope, type MapperContext } from '../session-updates'
+import { ZCODE_OAUTH_ZAI } from './auth'
+import { ZCodeConnection } from './connection'
+import { ZCODE_CREDENTIAL_KEYS, zcodeCredentialsFile } from './credentials'
+
+const tempDirs: string[] = []
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-zcode-conn-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+})
+
+function mockChild(
+  run: (io: {
+    stdout: PassThrough
+    stderr: PassThrough
+    close: (code: number | null) => void
+  }) => void,
+  signal?: AbortSignal,
+): ChildProcess {
+  const proc = new EventEmitter() as ChildProcess
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const stderr = new PassThrough()
+  Object.assign(proc, { stdin, stdout, stderr })
+  let done = false
+  const close = (code: number | null): void => {
+    if (done) return
+    done = true
+    stdout.end()
+    stderr.end()
+    proc.emit('close', code, null)
+  }
+  signal?.addEventListener('abort', () => close(null), { once: true })
+  queueMicrotask(() => run({ stdout, stderr, close }))
+  return proc
+}
+
+function createTarget(): { target: SessionTarget; thread: () => ThreadState } {
+  let state = threadFromSnapshot({
+    session: {
+      id: 'sess-1',
+      agentId: 'zcode',
+      projectPath: '/repo',
+      acpSessionId: null,
+      status: 'ready',
+      title: null,
+      config: [],
+      commands: [],
+      usage: null,
+      error: null,
+      turnStartedAt: null,
+      turnStartUsed: null,
+      createdAt: 0,
+      updatedAt: 0,
+      parentId: null,
+      origin: 'user',
+      subagent: null,
+      routine: null,
+      queue: [],
+      queuePaused: false,
+    },
+    entries: [],
+    seq: 0,
+  })
+  const scope = newTurnScope()
+  let seq = 0
+  const target: SessionTarget = {
+    context: (): MapperContext => ({
+      thread: state,
+      replaying: false,
+      cancelling: false,
+      scope,
+      now: Date.now(),
+      nextId: () => `e:${++seq}`,
+      sessionIdFor: () => null,
+    }),
+    apply: (out) => {
+      state = applyPatches(state, out.patches)
+    },
+    requestPermission: async () => 'cancelled',
+    send: () => {},
+    startMode: () => null,
+  }
+  return { target, thread: () => state }
+}
+
+describe('ZCodeConnection', () => {
+  it('支持零启动认证探测、托管 OAuth、多轮 --resume、模式切换、图片附件与未登录错误映射', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const isolated = path.join(root, 'isolated')
+    const kettuDir = path.join(root, 'kettu-ext')
+    await mkdir(home, { recursive: true })
+    await mkdir(isolated, { recursive: true })
+
+    const credsFile = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolated }, home, 'darwin')
+    const accounts: AgentAccount[] = []
+    const authStates: string[] = []
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: (acc) => accounts.push(acc),
+      authState: (state) => authStates.push(state),
+      ignored: () => {},
+      log: () => {},
+    }
+
+    const calls: HostedSpawnOptions[] = []
+    let seenAttachPath: string | null = null
+    let failNextAuth = false
+
+    const spawn: HostedSpawn = (opts) => {
+      calls.push(opts)
+      if (opts.args[0] === 'login') {
+        return mockChild(({ stdout, stderr, close }) => {
+          stderr.write('Open this URL to sign in:\nhttps://zcode.z.ai/oauth/authorize?f=1\n')
+          void mkdir(path.dirname(credsFile), { recursive: true })
+            .then(() =>
+              writeFile(
+                credsFile,
+                JSON.stringify({
+                  [ZCODE_CREDENTIAL_KEYS.zaiAccessToken]: 'enc:v2:env:fp:iv.tag.ct',
+                  [ZCODE_CREDENTIAL_KEYS.sessionRevision]: 'enc:v2:env:fp:r1.tag.ct',
+                }),
+                'utf8',
+              ),
+            )
+            .then(() => {
+              stdout.write(
+                JSON.stringify({
+                  status: 'ready',
+                  provider: 'zai',
+                  user: { user_id: 'u1', email: 'bob@z.ai', name: 'Bob' },
+                  model: 'GLM-5.4',
+                }),
+              )
+              close(0)
+            })
+        }, opts.signal)
+      }
+      if (opts.args[0] === 'logout') {
+        return mockChild(({ stdout, close }) => {
+          void writeFile(credsFile, '{}', 'utf8').then(() => {
+            stdout.write(JSON.stringify({ status: 'logged_out' }))
+            close(0)
+          })
+        }, opts.signal)
+      }
+      const attachIdx = opts.args.indexOf('--attach')
+      if (attachIdx >= 0) seenAttachPath = opts.args[attachIdx + 1] ?? null
+      return mockChild(({ stdout, stderr, close }) => {
+        if (failNextAuth) {
+          stderr.write('Error: HTTP 401 unauthorized - token expired\n')
+          close(1)
+          return
+        }
+        stdout.write(
+          `${JSON.stringify({ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'Done!' } })}\n`,
+        )
+        stdout.write(
+          `${JSON.stringify({
+            type: 'result',
+            sessionId: 'remote-session-123',
+            response: 'Done!',
+            usage: { inputTokens: 10, outputTokens: 5 },
+            projection: { contextUsed: 15, contextWindow: 128_000 },
+          })}\n`,
+        )
+        close(0)
+      }, opts.signal)
+    }
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec: {
+        command: '/usr/local/bin/zcode',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+      },
+      env: { ZCODE_DATA_BASE_DIR: isolated, HTTPS_PROXY: 'http://127.0.0.1:7890' },
+      home,
+      platform: 'darwin',
+      kettuDir,
+      cliVersion: '4.0.0',
+      spawn,
+    })
+
+    const init = await conn.initialize()
+    expect(init.capabilities.logout).toBe(true)
+    expect(init.capabilities.authStatus).toBe(true)
+    expect(authStates.at(-1)).toBe('unauthenticated')
+
+    // 托管 OAuth 登录。
+    const opened: string[] = []
+    await conn.authenticate(ZCODE_OAUTH_ZAI, {
+      openLink: (url) => opened.push(url),
+      signal: new AbortController().signal,
+    })
+    expect(opened).toEqual(['https://zcode.z.ai/oauth/authorize?f=1'])
+    expect(accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'Z.AI Coding Plan',
+      email: 'bob@z.ai',
+    })
+    expect(authStates.at(-1)).toBe('authenticated')
+
+    // 首轮会话与图片附件。
+    const openedSession = await conn.newSession('/repo')
+    const { target, thread } = createTarget()
+    conn.register(openedSession.sessionId, target)
+    const turn1 = await conn.prompt(openedSession.sessionId, [
+      { type: 'text', text: 'Check this screenshot' },
+      { type: 'image', mimeType: 'image/png', data: Buffer.from('png').toString('base64') },
+    ])
+    expect(turn1.stopReason).toBe('end_turn')
+    expect(thread().order).toHaveLength(1)
+    expect(seenAttachPath).toBeTruthy()
+    // 回合结束后临时图片文件应被清理。
+    expect(await stat(seenAttachPath!).catch(() => null)).toBeNull()
+
+    // 切换模式并发起次轮，自动附带 --resume remote-session-123 与 --mode plan。
+    await conn.setConfigOption(openedSession.sessionId, 'mode', 'plan')
+    await conn.prompt(openedSession.sessionId, [{ type: 'text', text: 'Follow up' }])
+    const secondPromptCall = calls.at(-1)!
+    expect(secondPromptCall.args).toContain('--resume')
+    expect(secondPromptCall.args).toContain('remote-session-123')
+    expect(secondPromptCall.args).toContain('--mode')
+    expect(secondPromptCall.args).toContain('plan')
+    expect(secondPromptCall.env.ZCODE_HTTP_PROXY).toBe('http://127.0.0.1:7890')
+
+    // 未登录 / 401 错误精准映射为 auth_required。
+    failNextAuth = true
+    await expect(
+      conn.prompt(openedSession.sessionId, [{ type: 'text', text: 'Retry' }]),
+    ).rejects.toMatchObject({ kind: 'auth_required' } satisfies Partial<AgentRequestError>)
+    expect(authStates.at(-1)).toBe('unauthenticated')
+
+    // 登出清理缓存。
+    await conn.logout()
+    expect(accounts.at(-1)).toEqual({ kind: 'none', label: '', email: null })
+    conn.close()
+  })
+})

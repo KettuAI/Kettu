@@ -472,6 +472,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   vtcode: 'VT Code',
   'fast-agent': 'fast-agent',
   minion: 'Minion Code',
+  zcode: 'ZCode',
   'fake-agent': 'Fake agent',
 }
 

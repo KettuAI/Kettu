@@ -589,7 +589,8 @@
       "archive": "请在「设置 › Harness」中安装。",
       "fakeAgent": "Fake agent 运行仓库中的 tools/fake-agent/main.ts。",
       "claudeCode": "请在「设置 › Harness」中安装 Claude Code，或在那里选择它的程序。",
-      "codex": "请在「设置 › Harness」中安装 Codex，或在那里选择它的程序。"
+      "codex": "请在「设置 › Harness」中安装 Codex，或在那里选择它的程序。",
+      "zcode": "请安装 ZCode CLI（`zcode`），或在「设置 › Harness」中选择它的程序。"
     },
     "cliMissing": "{{agent}} 运行你自己的 {{command}}，但在 PATH 中找不到它。请在「设置 › Harness」中安装。",
     "cliUnsupported": "{{agent}} 找到的 {{path}} 不经 Shell 无法运行。",
@@ -1236,6 +1237,37 @@
       "apiKey": "Z.AI API key",
       "apiKeyDescription": "在下方填写 Z.AI Coding Plan API key，或在环境变量中设置 Z_AI_API_KEY。"
     }
+  },
+  "zcode": {
+    "auth": {
+      "zai": "Z.AI Coding Plan",
+      "zaiDescription": "在浏览器中登录 Z.AI 订阅账号（`zcode login zai`）。",
+      "bigmodel": "BigModel Coding Plan",
+      "bigmodelDescription": "在浏览器中登录智谱 BigModel 订阅账号（`zcode login bigmodel`）。",
+      "terminalZai": "在终端中登录 Z.AI",
+      "terminalBigmodel": "在终端中登录 BigModel",
+      "terminalDescription": "直接在终端运行 `zcode login`。默认 ZCode 实例与 ZCode 桌面端共用 `~/.zcode` 凭据目录，如需独立多账号请在 Kettu 中新增 ZCode 实例。"
+    },
+    "mode": {
+      "name": "模式",
+      "build": "构建",
+      "buildDescription": "标准开发模式",
+      "edit": "编辑",
+      "editDescription": "仅修改项目文件，不执行任意命令",
+      "plan": "计划",
+      "planDescription": "只读规划，不修改文件",
+      "guarded": "受限",
+      "guardedDescription": "更严格的写入与命令限制",
+      "yolo": "完全访问",
+      "yoloDescription": "直接执行命令与文件修改，无需询问"
+    },
+    "model": {
+      "name": "模型"
+    },
+    "loginFailed": "ZCode 登录失败。",
+    "loginCancelled": "ZCode 登录已取消。",
+    "loginTimedOut": "ZCode 授权超时，请重试登录。",
+    "secureStorageUnavailable": "ZCode 无法访问系统凭据存储（CREDENTIAL_SECURE_STORAGE_UNAVAILABLE）。请先解锁系统钥匙串后重试，或配置 ZCODE_CREDENTIAL_SECRET_FILE，或在 Kettu 中新增隔离的 ZCode 实例。"
   },
   "opencode": {
     "option": {

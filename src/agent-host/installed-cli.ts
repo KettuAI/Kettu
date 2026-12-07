@@ -291,6 +291,41 @@ export const OPENCODE_CLI: AdapterCli = {
   },
 }
 
+// ZCode 独立命令行版（zai-org/ZCode）：官方安装脚本默认安装至 ~/.zcode/runtime 并在 ~/.local/bin 创建 zcode。
+export const ZCODE_CLI: AdapterCli = {
+  command: 'zcode',
+  variable: 'ZCODE_EXECUTABLE',
+  pinsVersion: false,
+  installedAt: (env, platform) => {
+    if (platform === 'win32') {
+      const profile = getEnv(env, 'USERPROFILE', platform)
+      if (!profile) return []
+      return [
+        path.win32.join(profile, '.local', 'bin', 'zcode'),
+        path.win32.join(profile, '.zcode', 'runtime', 'bin', 'zcode.mjs'),
+      ]
+    }
+    const home = getEnv(env, 'HOME', platform) ?? os.homedir()
+    return [
+      localBin(env, platform, 'zcode'),
+      path.posix.join(home, '.zcode', 'runtime', 'bin', 'zcode.mjs'),
+    ]
+  },
+  resolve: async (found, platform, files, node) => {
+    const file = await startable(found, platform, files)
+    if (!file) return null
+    if (/\.(?:mjs|cjs|js)$/i.test(file)) {
+      if (platform === 'win32') {
+        const beside = path.win32.join(path.win32.dirname(found), 'node.exe')
+        const runner = (await files.isFile(beside)) ? beside : node
+        return runner ? { path: file, env: {}, runner } : null
+      }
+      return node ? { path: file, env: {}, runner: node } : { path: file, env: {} }
+    }
+    return platform !== 'win32' || isWindowsProgram(file) ? { path: file, env: {} } : null
+  },
+}
+
 /**
  * The user's own install of the command an npm package harness publishes, such as DeepSeek
  * Harness's `dsh`: off Windows as found, which runs by its shebang. On Windows an `.exe`, or the
