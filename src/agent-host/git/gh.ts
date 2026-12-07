@@ -1,14 +1,18 @@
 // Runs the read-only GitHub CLI commands. Nothing here ever writes to GitHub.
 
 import type { AutoFixContext, AutoFixFailedCheckLog } from '@shared/autofix'
-import type {
-  GitTools,
-  Issue,
-  PullRequest,
-  PullRequestStackLookup,
-  RepositoryReferenceSearchResult,
-  RepositoryReferenceUnavailableReason,
-  StackUnavailableReason,
+import {
+  classifyReferenceErrorMessage,
+  GENUINE_GH_AUTH_FAILURE,
+  TRANSIENT_GH_NETWORK_ERROR,
+  type GitTools,
+  type Issue,
+  type PullRequest,
+  type PullRequestStackLookup,
+  type ReferenceErrorKind,
+  type RepositoryReferenceSearchResult,
+  type RepositoryReferenceUnavailableReason,
+  type StackUnavailableReason,
 } from '@shared/git'
 import { t, tEnglish } from '../i18n'
 import { logText } from '../localized-error'
@@ -51,10 +55,90 @@ export type GhOutcome<T> =
   | { ok: true; value: T }
   | { ok: false; reason: 'not-installed' | 'failed'; message: string; log: string }
 
+/** 单个 GitHub 引用（Issue / PR）查询结果：失败时附带精确的语义分类。 */
+export type GhReferenceOutcome<T> =
+  { ok: true; value: T } | { ok: false; kind: ReferenceErrorKind; message: string; log: string }
+
 function failure(result: ExecResult): GhOutcome<never> {
   return {
     ok: false,
     reason: result.failure === 'not-found' ? 'not-installed' : 'failed',
+    message: failureText(result),
+    log: describeFailure(result),
+  }
+}
+
+type GraphQlReferencePayloadClass = 'gh-signed-out' | 'not-found' | 'repository-not-found' | null
+
+/** 解析 GraphQL 响应中的 `errors` 或空节点，区分编号不存在、仓库不可见与认证失效。 */
+function classifyGraphQlReferencePayload(raw: unknown): GraphQlReferencePayloadClass {
+  if (!isPlainObject(raw)) return null
+  if (Array.isArray(raw.errors) && raw.errors.length > 0) {
+    let hasReferenceNotFound = false
+    let hasRepositoryNotFound = false
+    for (const entry of raw.errors) {
+      if (!isPlainObject(entry)) continue
+      const type = typeof entry.type === 'string' ? entry.type.toUpperCase() : ''
+      const message = typeof entry.message === 'string' ? entry.message : ''
+      if (type === 'UNAUTHORIZED' || GENUINE_GH_AUTH_FAILURE.test(message)) {
+        return 'gh-signed-out'
+      }
+      if (type === 'NOT_FOUND') {
+        const path = Array.isArray(entry.path) ? entry.path : null
+        if (path && path.length === 1 && path[0] === 'repository') {
+          hasRepositoryNotFound = true
+        } else if (
+          path &&
+          path.length === 2 &&
+          path[0] === 'repository' &&
+          (path[1] === 'issueOrPullRequest' || path[1] === 'issue' || path[1] === 'pullRequest')
+        ) {
+          hasReferenceNotFound = true
+        }
+      }
+    }
+    if (hasRepositoryNotFound) return 'repository-not-found'
+    if (hasReferenceNotFound) return 'not-found'
+  }
+  // 仓库节点非空但目标引用字段为 null，说明当前账号有仓库权限，仅该编号不存在。
+  if (isPlainObject(raw.data) && isPlainObject(raw.data.repository)) {
+    const repo = raw.data.repository
+    if (
+      ('issueOrPullRequest' in repo && repo.issueOrPullRequest === null) ||
+      ('pullRequest' in repo && repo.pullRequest === null) ||
+      ('issue' in repo && repo.issue === null)
+    ) {
+      return 'not-found'
+    }
+  }
+  return null
+}
+
+/** 将失败的 `gh` Issue/PR 查询结果归类为语义错误类型，避免把编号不存在误报为未登录。 */
+export function classifyReferenceFailure(result: ExecResult): ReferenceErrorKind {
+  if (result.failure === 'not-found') return 'gh-missing'
+  if (result.failure === 'timeout') return 'network'
+  let repositoryNotFound = false
+  const trimmedStdout = result.stdout.trim()
+  if (trimmedStdout.startsWith('{')) {
+    const parsed = parseJson(trimmedStdout)
+    if (parsed.ok) {
+      const graphQlKind = classifyGraphQlReferencePayload(parsed.value)
+      if (graphQlKind === 'gh-signed-out') return 'gh-signed-out'
+      if (graphQlKind === 'not-found') return 'not-found'
+      if (graphQlKind === 'repository-not-found') repositoryNotFound = true
+    }
+  }
+  const detail = `${result.stderr}\n${result.stdout}\n${result.message}`
+  const fromText = classifyReferenceErrorMessage(detail)
+  if (repositoryNotFound && fromText === 'not-found') return 'unreadable'
+  return fromText
+}
+
+function referenceFailure(result: ExecResult): GhReferenceOutcome<never> {
+  return {
+    ok: false,
+    kind: classifyReferenceFailure(result),
     message: failureText(result),
     log: describeFailure(result),
   }
@@ -112,10 +196,14 @@ export async function viewPullRequestByUrl(
   exec: Exec,
   url: string,
   cwd: string,
-): Promise<GhOutcome<PullRequest>> {
+): Promise<GhReferenceOutcome<PullRequest>> {
   const result = await exec('gh', viewArgs(url), { cwd, timeoutMs: GH_TIMEOUT_MS })
-  if (result.failure !== null || result.code !== 0) return failure(result)
-  return mapped(result, mapPullRequest)
+  if (result.failure !== null || result.code !== 0) return referenceFailure(result)
+  const parsed = mapped(result, mapPullRequest)
+  if (!parsed.ok) {
+    return { ok: false, kind: 'unreadable', message: parsed.message, log: parsed.log }
+  }
+  return parsed
 }
 
 /**
@@ -126,10 +214,36 @@ export async function viewIssueByUrl(
   exec: Exec,
   url: string,
   cwd: string,
-): Promise<GhOutcome<Issue | { pullRequestUrl: string }>> {
+): Promise<GhReferenceOutcome<Issue | { pullRequestUrl: string }>> {
   const result = await exec('gh', issueArgs(url), { cwd, timeoutMs: GH_TIMEOUT_MS })
-  if (result.failure !== null || result.code !== 0) return failure(result)
-  return mapped(result, (json) => mapIssue(json, url))
+  if (result.failure !== null || result.code !== 0) return referenceFailure(result)
+  const json = parseJson(result.stdout)
+  if (!json.ok) {
+    return { ok: false, kind: 'unreadable', message: json.message, log: json.log }
+  }
+  const graphQlKind = classifyGraphQlReferencePayload(json.value)
+  if (graphQlKind === 'gh-signed-out') {
+    return {
+      ok: false,
+      kind: 'gh-signed-out',
+      message: t('git.ghSignedOut'),
+      log: tEnglish('git.ghSignedOut'),
+    }
+  }
+  if (graphQlKind === 'not-found') {
+    return {
+      ok: false,
+      kind: 'not-found',
+      message: t('git.noIssue'),
+      log: tEnglish('git.noIssue'),
+    }
+  }
+  try {
+    return { ok: true, value: mapIssue(json.value, url) }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return { ok: false, kind: 'unreadable', message, log: logText(error) }
+  }
 }
 
 /** The avatar URL of the user `login`, which the caller has matched against GITHUB_LOGIN. */
@@ -271,12 +385,6 @@ export async function searchRepositoryReferences(
 }
 
 const AUTH_TOKEN_TIMEOUT_MS = 5_000
-
-const TRANSIENT_GH_NETWORK_ERROR =
-  /\bEOF\b|unexpected EOF|connection reset|connection refused|broken pipe|timed out|i\/o timeout|tls handshake timeout|context deadline exceeded|client\.timeout|no such host|temporary failure in name resolution|network is unreachable|host is unreachable|no route to host|dial tcp|proxyconnect|error connecting to|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|\bHTTP 5\d\d\b|status code:\s*5\d\d|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|too many requests|\bHTTP 429\b|status code:\s*429/i
-
-const GENUINE_GH_AUTH_FAILURE =
-  /not logged in(?:to)?|you are not logged in|gh auth login|no oauth token|populate the GH_TOKEN|failed to find host|\bHTTP 401\b|\b401 Unauthorized\b|status code:\s*401\b|bad credentials|requires authentication|authentication failed|not authenticated|token\b[^.\n]*\b(?:invalid|expired|revoked|missing|not found)/i
 
 const MISSING_LOCAL_TOKEN = /no oauth token found|not logged in(?:to)?|gh auth login/i
 

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  classifyReferenceErrorMessage,
   githubReferenceFromLink,
   githubReferenceOf,
   githubShortReferenceLinks,
   githubTextReferences,
   inlineCodeSpans,
+  isReferenceNotFoundMessage,
   qualifiedGitHubRefUrl,
   schemelessGitHubLinks,
   schemelessGitHubUrl,
@@ -219,5 +221,81 @@ describe('inlineCodeSpans and GitHub short #123 references (#2600)', () => {
     expect(qualifiedGitHubRefUrl('#2600')).toBeNull()
     expect(qualifiedGitHubRefUrl('KettuAI/Kettu#0')).toBeNull()
     expect(qualifiedGitHubRefUrl('See KettuAI/Kettu#2600')).toBeNull()
+  })
+})
+
+describe('classifyReferenceErrorMessage (#4366)', () => {
+  it('精准识别仓库内编号不存在的各类 NOT_FOUND 错误', () => {
+    const notFoundMessages = [
+      'gh: Could not resolve to an issue or pull request with the number of 4.',
+      'GraphQL: Could not resolve to an Issue or PullRequest with the number of 123.',
+      'GraphQL: Could not resolve to a PullRequest with the number of 123. (repository.pullRequest)',
+      'GraphQL: Could not resolve to an Issue with the number of 123. (repository.issue)',
+      'GraphQL: Could not resolve',
+      'gh: Not Found (HTTP 404)',
+      'HTTP 404',
+      '{"message":"Not Found","status":"404"}',
+      'no pull requests found for branch "main"',
+      'no pull request found',
+      'issue not found',
+      'pull request #123 not found',
+      'could not find pull request',
+      '此仓库中未找到 #123',
+      '#123 was not found in this repository',
+    ]
+    for (const message of notFoundMessages) {
+      expect(isReferenceNotFoundMessage(message), message).toBe(true)
+      expect(classifyReferenceErrorMessage(message), message).toBe('not-found')
+    }
+  })
+
+  it('不把真正的未登录、Token 失效或未安装误判为 not-found', () => {
+    const authMessages = [
+      'You are not logged into any GitHub hosts. To log in, run: gh auth login',
+      'gh: Bad credentials (HTTP 401)',
+      'The token in keyring is invalid.',
+      'no oauth token found for github.com',
+      'token not found',
+      'The GitHub CLI is not signed in; run "gh auth login" in a terminal',
+      'GitHub CLI 尚未登录，请在终端中运行 "gh auth login"',
+    ]
+    for (const message of authMessages) {
+      expect(classifyReferenceErrorMessage(message), message).toBe('gh-signed-out')
+    }
+
+    const missingMessages = [
+      'gh not installed',
+      'The GitHub CLI (gh) is not installed',
+      '未安装 GitHub CLI（gh）',
+    ]
+    for (const message of missingMessages) {
+      expect(classifyReferenceErrorMessage(message), message).toBe('gh-missing')
+    }
+  })
+
+  it('精准识别网络与超时错误，且不把仓库本身无权限误判为编号不存在', () => {
+    const networkMessages = [
+      'Post "https://api.github.com/graphql": EOF',
+      'dial tcp: lookup api.github.com: no such host',
+      'getaddrinfo ENOTFOUND api.github.com',
+      'timed out after 10000 ms',
+      'gh: Bad Gateway (HTTP 502)',
+      'gh: too many requests (HTTP 429)',
+    ]
+    for (const message of networkMessages) {
+      expect(classifyReferenceErrorMessage(message), message).toBe('network')
+    }
+
+    // 仓库本身找不到（如当前 gh 账号无权访问私有仓库）或 403 权限不足应保留 unreadable 分类。
+    const unreadableMessages = [
+      "gh: Could not resolve to a Repository with the name 'org/private-repo'.",
+      "GraphQL: Could not resolve to a Repository with the name 'org/private-repo'. (repository)",
+      'gh: Resource not accessible by integration (HTTP 403)',
+      'Resource protected by organization SAML enforcement',
+    ]
+    for (const message of unreadableMessages) {
+      expect(isReferenceNotFoundMessage(message), message).toBe(false)
+      expect(classifyReferenceErrorMessage(message), message).toBe('unreadable')
+    }
   })
 })
