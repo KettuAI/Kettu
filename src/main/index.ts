@@ -660,6 +660,7 @@ async function start(): Promise<void> {
   })
   const terminalHost = new TerminalHost({
     settings: () => terminalSettings(settings.get()),
+    proxy: () => settings.get().proxy,
     onReady: () => broadcast('terminals:ready', null),
     onHandedBack: (sessionId, ms) => hostRef.current?.terminalHandedBack(sessionId, ms),
   })
@@ -2011,6 +2012,7 @@ async function start(): Promise<void> {
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
     if (changed.has('general')) syncLoginItem(next.general.openAtLogin)
     if (changed.has('proxy')) {
+      terminalHost.pushProxy(next.proxy)
       proxyAuth.reset()
       warnIfUnsupportedSocksProxy(next.proxy)
       const nextProxy = sessionProxy(next.proxy)

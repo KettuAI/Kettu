@@ -17,8 +17,10 @@ import type { Env } from '../find-command'
 import { pathKey } from '../paths'
 import { EnvironmentService } from '../shell-env'
 import type { JsonFile } from '../storage'
+import { FakeAppServer } from '../testing/fake-app-server'
 import { tempFolder } from '../testing/temp'
 import type { ConfigOption } from '@shared/thread'
+import { CODEX_DRIVER } from './driver'
 import {
   CODEX_CLI_ORIGINATOR,
   CODEX_ORIGINATOR_ENV,
@@ -868,6 +870,220 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
         'group/kettu-sync-probe',
         'group/after-busy',
       ])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('refreshes an already-running added Codex agent from required to signed-in after external codex login', async () => {
+    const dir = await tempFolder('kettu-codex-signin-refresh-')
+    const addedDir = path.join(dir, 'codex-new')
+    await mkdir(addedDir, { recursive: true })
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+
+    let accountState:
+      | { kind: 'none' }
+      | { kind: 'chatgpt'; email: string; planType: string }
+      | { kind: 'apiKey' } = { kind: 'none' }
+    let accountReads = 0
+    let rateLimitReads = 0
+    const server = new FakeAppServer()
+    server.on('account/read', () => {
+      accountReads++
+      if (accountState.kind === 'none') return { account: null, requiresOpenaiAuth: true }
+      if (accountState.kind === 'apiKey') {
+        return { account: { type: 'apiKey' }, requiresOpenaiAuth: true }
+      }
+      return {
+        account: {
+          type: 'chatgpt',
+          email: accountState.email,
+          planType: accountState.planType,
+        },
+        requiresOpenaiAuth: true,
+      }
+    })
+    server.on('account/rateLimits/read', () => {
+      rateLimitReads++
+      if (accountState.kind !== 'chatgpt') {
+        throw new Error('codex account authentication required to read rate limits')
+      }
+      return {
+        rateLimits: {
+          primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 2_000_000_000 },
+          secondary: { usedPercent: 4, windowDurationMins: 10080, resetsAt: 2_000_500_000 },
+        },
+      }
+    })
+
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { codex: { enabled: true } },
+      addedAgents: [{ id: 'codex~new', name: 'Codex New', configDir: addedDir, created: true }],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const envService = new EnvironmentService({
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {
+        PATH: '',
+        ...(platform === 'win32' ? { USERPROFILE: dir } : { HOME: dir }),
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    envService.setConfigFolders(configFolders([CODEX], settings))
+
+    const signedInEvents: string[] = []
+    const accountChangedEvents: string[] = []
+    let launchCount = 0
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.54',
+      env: envService,
+      diagnostics: new Diagnostics(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: '/usr/local/bin/codex',
+          args: ['app-server'],
+          env: {},
+          shell: false,
+          display: { command: '/usr/local/bin/codex', args: ['app-server'], env: {} },
+        },
+        adapter: null,
+        cli: { path: '/usr/local/bin/codex', version: '0.174.0', variable: null, problem: null },
+      }),
+      launcher: {
+        launch: () => {
+          launchCount++
+          let resolveExited!: (info: { code: number | null; signal: null }) => void
+          let exitedFlag = false
+          const exited = new Promise<{ code: number | null; signal: null }>((resolve) => {
+            resolveExited = resolve
+          })
+          const finish = (): void => {
+            if (exitedFlag) return
+            exitedFlag = true
+            resolveExited({ code: 0, signal: null })
+          }
+          return {
+            transport: server.transport,
+            pid: 2000 + launchCount,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return exitedFlag
+            },
+            stop: async () => {
+              finish()
+              return exited
+            },
+            kill: async () => finish(),
+          }
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      drivers: { 'codex-app-server': CODEX_DRIVER },
+      probeCli: async () => ({ version: '0.174.0' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => 0,
+      activeSessions: () => 0,
+      busySessions: () => 0,
+      agentExited: () => {},
+      signedIn: (id) => signedInEvents.push(id),
+      accountChanged: async (id) => {
+        accountChangedEvents.push(id)
+      },
+      optionsKnown: () => false,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    try {
+      // 1. 打开新建 Codex Agent 的设置页：拉起 app-server，初读账号为未登录，不误调限额接口报错。
+      await agents.refreshAccount('codex~new')
+      expect(launchCount).toBe(1)
+      expect(accountReads).toBe(1)
+      expect(rateLimitReads).toBe(0)
+      expect(agents.status('codex~new')).toMatchObject({
+        signIn: 'required',
+        account: { kind: 'none', email: null },
+      })
+      expect(agents.status('codex~new').limitsError).toBeUndefined()
+
+      // 2. 用户在终端取消登录，仍为未登录态：强制刷新应优雅收敛，不调 rateLimits 报错。
+      await agents.refreshAccount('codex~new', { force: true, afterSignIn: true })
+      expect(accountReads).toBe(2)
+      expect(rateLimitReads).toBe(0)
+      expect(agents.status('codex~new')).toMatchObject({
+        signIn: 'required',
+      })
+      expect(agents.status('codex~new').limitsError).toBeUndefined()
+
+      // 3. 外部终端 codex login 浏览器登录成功并写入 auth.json（无 account/updated 推送）。
+      accountState = { kind: 'chatgpt', email: 'new@example.com', planType: 'plus' }
+      await agents.refreshAccount('codex~new', { force: true, afterSignIn: true })
+      expect(launchCount).toBe(1)
+      expect(accountReads).toBe(3)
+      expect(rateLimitReads).toBe(1)
+      expect(agents.status('codex~new')).toMatchObject({
+        signIn: 'signed-in',
+        account: { kind: 'account', label: 'ChatGPT Plus', email: 'new@example.com' },
+      })
+      expect(agents.status('codex~new').limitsError).toBeUndefined()
+      expect(agents.status('codex~new').limits.map((l) => l.window)).toEqual([
+        'five_hour',
+        'seven_day',
+      ])
+      expect(signedInEvents).toContain('codex~new')
+      expect(accountChangedEvents).toContain('codex~new')
+
+      // 4. 外部切换为 API Key 登录：刷新后清空旧套餐限额，不因 rateLimits 报错。
+      accountState = { kind: 'apiKey' }
+      await agents.refreshAccount('codex~new', { force: true, afterSignIn: true })
+      expect(accountReads).toBe(4)
+      expect(rateLimitReads).toBe(1)
+      expect(agents.status('codex~new')).toMatchObject({
+        signIn: 'signed-in',
+        account: { kind: 'api_key', email: null },
+        limits: [],
+      })
+      expect(agents.status('codex~new').limitsError).toBeUndefined()
     } finally {
       await agents.stopAll()
     }

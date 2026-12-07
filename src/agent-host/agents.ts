@@ -5482,8 +5482,22 @@ export class AgentManager {
       this.emit(slot)
       return
     }
-    if (!force && codexWithoutChatGptAuth(slot)) {
+    if (slot.def.id === 'codex' && slot.signIn === 'required') {
+      // 已明确未登录时直接收敛限额状态，避免强行调 account/rateLimits/read 产生多余报错。
+      const hadLimits = slot.limits.size > 0 || slot.limitsError !== null
+      slot.limits.clear()
+      slot.limitsError = null
+      if (hadLimits) this.emit(slot)
+      return
+    }
+    if (codexWithoutChatGptAuth(slot)) {
+      // API Key 认证的 Codex 没有 ChatGPT 套餐配额，无论是否强制刷新均直接收敛。
+      const now = Date.now()
+      slot.limitsReadAt = now
       slot.limitsUnsupported = true
+      slot.limitsError = null
+      slot.limits.clear()
+      this.emit(slot)
       return
     }
     let limits: PlanLimit[]
@@ -7330,9 +7344,11 @@ export class AgentManager {
       return
     }
     const wasRequired = slot.signIn === 'required'
+    let authStatusRead = false
     if (slot.runtime?.init.capabilities.authStatus && slot.runtime.connection.readAuthStatus) {
       try {
         await slot.runtime.connection.readAuthStatus()
+        authStatusRead = true
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',
@@ -7426,10 +7442,27 @@ export class AgentManager {
       return
     }
     try {
-      if (!force && slot.signIn === 'required') return
+      if ((!force || authStatusRead) && slot.signIn === 'required') {
+        if (slot.limits.size > 0 || slot.limitsError !== null) {
+          slot.limits.clear()
+          slot.limitsError = null
+          this.emit(slot)
+        }
+        return
+      }
+      if (codexWithoutChatGptAuth(slot)) {
+        slot.limitsUnsupported = true
+        if (slot.limits.size > 0 || slot.limitsError !== null) {
+          slot.limits.clear()
+          slot.limitsError = null
+          this.emit(slot)
+        }
+        return
+      }
       if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
         return
-      if (this.hasLimits(agentId)) await this.refreshLimits(agentId, { force })
+      if (afterSignIn || (wasRequired && slot.signIn === 'signed-in')) slot.limitsReadAt = 0
+      if (this.hasLimits(agentId)) await this.refreshLimits(agentId, { force: force || afterSignIn })
       else {
         const runtime = await this.ensureReady(agentId)
         if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {

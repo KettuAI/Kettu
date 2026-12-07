@@ -4,6 +4,7 @@ import type { BusyTerminal } from '@shared/host-control'
 import { t, tEnglish } from '@shared/hosts-text'
 import type { Platform } from '@shared/platform'
 import type { PortErrorCode } from '@shared/port-rpc'
+import type { ProxySettings } from '@shared/settings'
 import {
   replyCommandProblem,
   TERMINAL_QUIET_MS,
@@ -24,6 +25,7 @@ import { plainTail } from '@shared/terminal-text'
 import type { ProjectRegistry } from './projects'
 import { ReplayBuffer } from './replay'
 import {
+  applyTerminalProxy,
   type Environment,
   type FindOnPath,
   pathLookup,
@@ -102,6 +104,10 @@ export interface TerminalManagerOptions {
   log?: ShellLog
   /** Reads the Windows process table once per busy check, or null when it cannot be read. */
   windowsProcesses?: () => Promise<readonly WindowsProcess[] | null>
+  /** Windows 登录终端追踪子进程结束的轮询间隔（毫秒），测试可覆写。 */
+  windowsBusyPollMs?: number
+  /** Windows 登录终端在未检测到子进程时的最长等待时长（毫秒），避免无限空转。 */
+  windowsBusyStartTimeoutMs?: number
   /** Terminates a Windows shell and its descendant processes before closing its ConPTY handle. */
   killWindowsTree?: (pid: number) => Promise<void>
   /** Whether a port serves a paired device, which never pauses the pty; none do when absent. */
@@ -118,6 +124,9 @@ export interface TerminalManagerOptions {
 const TITLE_CHECK_MS = 100
 const READY_QUIET_MS = 150
 const READY_LIMIT_MS = 3000
+const WINDOWS_BUSY_INITIAL_DELAY_MS = 200
+const WINDOWS_BUSY_POLL_MS = 500
+const WINDOWS_BUSY_START_TIMEOUT_MS = 10_000
 const BRACKETED_PASTE_START = '\x1b[200~'
 const BRACKETED_PASTE_END = '\x1b[201~'
 const CTRL_C = '\x03'
@@ -152,6 +161,12 @@ interface Terminal {
   program: string | null // the foreground program the title names, while it runs
   command: TerminalCommand | null // typed once the shell is ready
   agentCommand: boolean // the command is an agent's, which runs: Enter follows it
+  /** 是否为 Kettu 发起的 Agent 登录命令终端（用于代理透传与 Windows 登录结束追踪）。 */
+  authCommand: boolean
+  /** Windows 下是否正在通过进程表追踪登录命令子进程何时结束。 */
+  watchWindowsBusy: boolean
+  /** 开始追踪 Windows 登录子进程的时间戳。 */
+  windowsBusyStartedAt: number
   readyTimer: NodeJS.Timeout | null
   readyLimit: NodeJS.Timeout | null
   /** Resolves once the command is typed, false when it could not be. */
@@ -192,6 +207,9 @@ export class TerminalManager {
   private readonly terminals = new Map<string, Terminal>()
   private shellPath: string | null = null
   private authCommands = new Set<string>()
+  private proxy: ProxySettings = { mode: 'environment' }
+  private windowsBusyTimer: NodeJS.Timeout | null = null
+  private windowsBusyInFlight = false
   private spawnPty: Promise<PtySpawn> | null = null
   private readonly findOnPath: FindOnPath
   // Who uses each terminal an agent started, by terminal id, for the owner's running turn.
@@ -232,6 +250,11 @@ export class TerminalManager {
     this.authCommands = new Set(commands)
   }
 
+  /** 更新 Kettu 代理设置，供后续创建的 Agent 登录终端透传环境变量。 */
+  setProxy(proxy: ProxySettings): void {
+    this.proxy = proxy
+  }
+
   create(port: string, params: TerminalParams<'terminals.create'>): Promise<TerminalInfo> {
     return this.open(params, port, null)
   }
@@ -264,6 +287,8 @@ export class TerminalManager {
       this.findOnPath,
       this.options.log,
     )
+    const authCommand =
+      owner === null && Boolean(params.command?.run && this.authCommands.has(params.command.text))
     const terminal: Terminal = {
       info: {
         id: randomUUID(),
@@ -300,6 +325,9 @@ export class TerminalManager {
       program: null,
       command: params.command ?? null,
       agentCommand: owner !== null && params.command !== undefined,
+      authCommand,
+      watchWindowsBusy: false,
+      windowsBusyStartedAt: 0,
       readyTimer: null,
       readyLimit: null,
       typed: null,
@@ -720,6 +748,7 @@ export class TerminalManager {
 
   kill(id: string): void {
     const terminal = this.get(id)
+    this.stopWindowsBusyWatch(terminal)
     this.stopPty(terminal)
     this.terminals.delete(id)
     this.controls.forget(id)
@@ -728,6 +757,7 @@ export class TerminalManager {
 
   async restart(id: string): Promise<TerminalInfo> {
     const terminal = this.get(id)
+    this.stopWindowsBusyWatch(terminal)
     this.stopPty(terminal)
     terminal.shell = await resolveShell(
       this.options.platform,
@@ -751,6 +781,7 @@ export class TerminalManager {
     // The new shell is the user's: no agent started it, and the user allowed none to use it yet.
     this.controls.forget(id)
     terminal.agentCommand = false
+    terminal.authCommand = false
     terminal.shellProcess = null
     terminal.program = null
     terminal.lastFlushAt = 0
@@ -793,7 +824,14 @@ export class TerminalManager {
   }
 
   dispose(): void {
-    for (const terminal of this.terminals.values()) this.stopPty(terminal, true)
+    if (this.windowsBusyTimer) {
+      clearTimeout(this.windowsBusyTimer)
+      this.windowsBusyTimer = null
+    }
+    for (const terminal of this.terminals.values()) {
+      terminal.watchWindowsBusy = false
+      this.stopPty(terminal, true)
+    }
     this.terminals.clear()
   }
 
@@ -825,12 +863,20 @@ export class TerminalManager {
     const generation = ++terminal.generation
     let pty: PtyProcess
     try {
+      const baseEnv = shellEnvironment(
+        this.options.env,
+        this.options.platform,
+        this.options.appVersion,
+      )
+      const env = terminal.authCommand
+        ? applyTerminalProxy(baseEnv, this.proxy, this.options.platform)
+        : baseEnv
       pty = spawnPty(terminal.shell.file, terminal.shell.args, {
         name: 'xterm-256color',
         cols: terminal.cols,
         rows: terminal.rows,
         cwd: terminal.cwd,
-        env: shellEnvironment(this.options.env, this.options.platform, this.options.appVersion),
+        env,
       })
     } catch (error) {
       const params = { shell: terminal.shell.file, reason: (error as Error).message }
@@ -1014,9 +1060,15 @@ export class TerminalManager {
       typed?.(ok)
       return
     }
-    if (terminal.agentCommand || (command.run && this.authCommands.has(command.text))) {
+    const isAuthRun = !terminal.agentCommand && command.run && this.authCommands.has(command.text)
+    if (terminal.agentCommand || isAuthRun) {
       pty.write(`${command.text}\r`)
       typed?.(true)
+      if (isAuthRun && this.options.platform === 'win32' && this.options.windowsProcesses) {
+        terminal.watchWindowsBusy = true
+        terminal.windowsBusyStartedAt = this.now()
+        this.scheduleWindowsBusyPoll(true)
+      }
       return
     }
     if (!command.text.includes('\n')) {
@@ -1035,6 +1087,7 @@ export class TerminalManager {
   private exited(terminal: Terminal, exitCode: number, signal: number | undefined): void {
     this.flush(terminal)
     terminal.command = null
+    this.stopWindowsBusyWatch(terminal)
     this.clearTimers(terminal)
     terminal.pty = null
     // A shell reports death by signal N as 128 + N.
@@ -1043,6 +1096,84 @@ export class TerminalManager {
     terminal.info.waiting = null
     terminal.info.title = terminal.shell.name
     this.options.sink.info(this.view(terminal))
+  }
+
+  /** 停止追踪指定终端的 Windows 子进程状态，并在已无追踪目标时释放轮询定时器。 */
+  private stopWindowsBusyWatch(terminal: Terminal): void {
+    terminal.watchWindowsBusy = false
+    if (!this.windowsBusyTimer) return
+    for (const candidate of this.terminals.values()) {
+      if (candidate.watchWindowsBusy) return
+    }
+    clearTimeout(this.windowsBusyTimer)
+    this.windowsBusyTimer = null
+  }
+
+  /** 按需调度 Windows 登录终端子进程快照轮询（仅在存在被追踪的登录终端时触发）。 */
+  private scheduleWindowsBusyPoll(immediate: boolean): void {
+    if (this.windowsBusyTimer || this.windowsBusyInFlight || !this.options.windowsProcesses) return
+    let hasWatched = false
+    for (const terminal of this.terminals.values()) {
+      if (terminal.watchWindowsBusy && terminal.pty && terminal.info.exitCode === null) {
+        hasWatched = true
+        break
+      }
+    }
+    if (!hasWatched) return
+    const pollMs = Math.max(10, this.options.windowsBusyPollMs ?? WINDOWS_BUSY_POLL_MS)
+    const delay = immediate ? Math.min(WINDOWS_BUSY_INITIAL_DELAY_MS, pollMs) : pollMs
+    this.windowsBusyTimer = setTimeout(() => {
+      this.windowsBusyTimer = null
+      void this.pollWindowsBusy()
+    }, delay)
+  }
+
+  /** 合并检测所有被追踪的 Windows 登录终端，将前台子进程起停同步到 `info.busy`。 */
+  private async pollWindowsBusy(): Promise<void> {
+    if (this.windowsBusyInFlight || !this.options.windowsProcesses) return
+    const watched = [...this.terminals.values()].filter(
+      (terminal) => terminal.watchWindowsBusy && terminal.pty && terminal.info.exitCode === null,
+    )
+    if (watched.length === 0) return
+    this.windowsBusyInFlight = true
+    try {
+      const processes = await Promise.resolve(this.options.windowsProcesses()).catch(() => null)
+      const now = this.now()
+      const startTimeoutMs =
+        this.options.windowsBusyStartTimeoutMs ?? WINDOWS_BUSY_START_TIMEOUT_MS
+      for (const terminal of watched) {
+        if (
+          !terminal.watchWindowsBusy ||
+          !terminal.pty ||
+          terminal.info.exitCode !== null ||
+          !this.terminals.has(terminal.info.id)
+        ) {
+          continue
+        }
+        if (!processes) {
+          if (!terminal.info.busy && now - terminal.windowsBusyStartedAt >= startTimeoutMs) {
+            terminal.watchWindowsBusy = false
+          }
+          continue
+        }
+        const running = hasRunningChildProcess(terminal.pty.pid, processes)
+        if (running) {
+          if (!terminal.info.busy) {
+            terminal.info.busy = true
+            this.options.sink.info(this.view(terminal))
+          }
+        } else if (terminal.info.busy) {
+          terminal.info.busy = false
+          terminal.watchWindowsBusy = false
+          this.options.sink.info(this.view(terminal))
+        } else if (now - terminal.windowsBusyStartedAt >= startTimeoutMs) {
+          terminal.watchWindowsBusy = false
+        }
+      }
+    } finally {
+      this.windowsBusyInFlight = false
+      this.scheduleWindowsBusyPoll(false)
+    }
   }
 
   private clearTimers(terminal: Terminal): void {
