@@ -49,11 +49,16 @@ jobs:
             [ "$state" = "OPEN" ] || continue
 
             has_label="$(printf '%s' "$info" | jq -r 'any(.labels[]?; .name == "in-progress")')"
+            has_in_dev="$(printf '%s' "$info" | jq -r 'any(.labels[]?; .name == "in-dev")')"
             has_assignee="$(printf '%s' "$info" | jq -r '(.assignees | length) > 0')"
 
             args=()
             if [ "$has_label" != "true" ]; then
               args+=(--add-label in-progress)
+            fi
+            # 若已合入 dev 后再次返工开新 PR，移除 in-dev 保持两态互斥。
+            if [ "$has_in_dev" = "true" ]; then
+              args+=(--remove-label in-dev)
             fi
             if [ "$has_assignee" != "true" ] && [ "$PR_AUTHOR_TYPE" = "User" ] && [ -n "$PR_AUTHOR" ]; then
               args+=(--add-assignee "$PR_AUTHOR")
