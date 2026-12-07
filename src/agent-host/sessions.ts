@@ -9207,10 +9207,11 @@ export class SessionManager {
     if (decision !== 'skip') void this.reattachFolder(card.folder)
   }
 
-  /** Every attached session of the folder lets go of its agent once idle, to attach again. */
+  /** 项目设置获准后，丢弃同目录未采纳的预热草稿，并让同目录其余会话空闲后重新挂载。 */
   private async reattachFolder(folder: string): Promise<void> {
     for (const live of [...this.live.values()]) {
-      if (live.prepared || !live.connection || !this.canReopen(live)) continue
+      const isDraft = Boolean(live.prepared && !live.prepared.adopting)
+      if (!isDraft && (live.prepared || !live.connection || !this.canReopen(live))) continue
       let key: string
       try {
         key = await this.folderKey(workDir(live.record))
@@ -9218,6 +9219,10 @@ export class SessionManager {
         continue
       }
       if (key !== folder || !this.live.has(live.id)) continue
+      if (live.prepared) {
+        if (!live.prepared.adopting) void this.dropPrepared(live).catch(() => {})
+        continue
+      }
       live.releaseAfterIdle = PROJECT_ALLOWED_REASON
       this.refreshRelease(live)
     }
