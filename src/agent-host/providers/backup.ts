@@ -1,6 +1,5 @@
-// Safe config file backup, validation and redaction helpers shared by all harness adapters.
+// Safe config validation, redaction, and endpoint matching helpers shared by all harness adapters.
 
-import { copyFile, stat } from 'node:fs/promises'
 import { isLoopbackUrl, maskKeyLast4, type ProviderEndpoints } from '@shared/providers'
 import type { ProviderPresetHint } from './port'
 
@@ -93,28 +92,6 @@ export function detectLocalSignature(baseUrl: string, token: string | null): str
     return trimmed
   }
   return null
-}
-
-/**
- * Creates a one-time backup of `file` at `<file>.kettu-backup` before Kettu modifies it.
- * Never overwrites an existing backup file so the user's original state stays preserved.
- */
-export async function ensureConfigBackup(file: string): Promise<boolean> {
-  try {
-    const info = await stat(file)
-    if (!info.isFile()) return false
-  } catch {
-    return false
-  }
-  const backup = `${file}.kettu-backup`
-  try {
-    await stat(backup)
-    return false
-  } catch {
-    // Backup does not exist yet; create it.
-  }
-  await copyFile(file, backup)
-  return true
 }
 
 /** Normalizes a URL for endpoint host/path matching against presets and existing providers. */

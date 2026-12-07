@@ -7,7 +7,6 @@ import type {
   AgentProviderBindingUpdateInput,
   AgentProviderSelectionInput,
   AgentProvidersConfig,
-  ConfigImportCleanup,
   DiscoveredConfigProvider,
   TerminalConfigMode,
 } from '@shared/agent-providers'
@@ -15,12 +14,12 @@ import { supportsModelProviders } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
+import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
 import type { Env } from '../find-command'
 import {
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
   discoverConfigProviders,
-  removeDiscoveredConfigEntry,
   requireCompatibleProtocol,
   scanDiscoveredProvidersWithSecrets,
   updateTerminalGatewayUrl,
@@ -50,6 +49,7 @@ export interface AgentProviderManagerDeps {
   platform: Platform
   home?: string
   port: ProviderLibraryPort
+  backups: SealedConfigBackups
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
   onChange?: (agentId: AgentId, config: AgentProvidersConfig) => void
 }
@@ -360,15 +360,24 @@ export class AgentProviderManager {
     return results
   }
 
+  /** Lists encrypted terminal-config backups recorded for an agent, newest first. */
+  listTerminalBackups(agentId: AgentId): Promise<SealedConfigBackupSummary[]> {
+    return this.deps.backups.list(agentId)
+  }
+
+  /** Restores an agent's terminal config file from a recorded encrypted backup. */
+  restoreTerminalBackup(agentId: AgentId, backupId: string): Promise<void> {
+    return this.deps.backups.restore(agentId, backupId)
+  }
+
   /**
-   * Imports a discovered config-file provider into Kettu's provider library, attaches it to the
-   * agent (unless `bindAgent === false`), and optionally removes the original entries after backup.
+   * Imports a discovered config-file provider into Kettu's provider library and attaches it to the
+   * agent (unless `bindAgent === false`). Never modifies the original config file.
    */
   async importDiscoveredProvider(params: {
     agentId: AgentId
     discoveredId: string
     name: string
-    cleanup: ConfigImportCleanup
     bindAgent?: boolean
   }): Promise<{ provider: ModelProvider; config: AgentProvidersConfig }> {
     const ctx = this.terminalContext(params.agentId)
@@ -433,10 +442,6 @@ export class AgentProviderManager {
           ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
         },
       ])
-    }
-
-    if (params.cleanup === 'remove') {
-      await removeDiscoveredConfigEntry(discovered)
     }
 
     return { provider, config }
@@ -520,19 +525,20 @@ export class AgentProviderManager {
       })
       const baseUrl = gatewayProtocolBaseUrl(issued.gatewayUrl, protocol)
       try {
-        const { backedUp } = await writeTerminalProviderConfig({
+        const { backupId } = await writeTerminalProviderConfig({
           ...ctx,
           provider,
           binding,
           protocol,
           baseUrl,
           token: issued.secret,
+          backups: this.deps.backups,
         })
         return {
           enabled: true,
           mode: 'gateway',
           gatewayKeyId: issued.id,
-          backedUp: Boolean(previous?.backedUp || backedUp),
+          backedUp: Boolean(previous?.backedUp || backupId !== null),
         }
       } catch (error) {
         await this.port.revokeGatewayKey(issued.id).catch(() => {})
@@ -548,19 +554,20 @@ export class AgentProviderManager {
     if (!provider.isLocal && !directKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
-    const { backedUp } = await writeTerminalProviderConfig({
+    const { backupId } = await writeTerminalProviderConfig({
       ...ctx,
       provider,
       binding,
       protocol,
       baseUrl: endpoint,
       token: directKey,
+      backups: this.deps.backups,
     })
     return {
       enabled: true,
       mode: 'direct',
       gatewayKeyId: null,
-      backedUp: Boolean(previous?.backedUp || backedUp),
+      backedUp: Boolean(previous?.backedUp || backupId !== null),
     }
   }
 
@@ -572,7 +579,11 @@ export class AgentProviderManager {
       await this.port.revokeGatewayKey(binding.terminal.gatewayKeyId).catch(() => {})
     }
     if (binding.terminal?.enabled) {
-      await clearTerminalProviderConfig({ ...ctx, providerId: binding.providerId }).catch(() => {})
+      await clearTerminalProviderConfig({
+        ...ctx,
+        providerId: binding.providerId,
+        backups: this.deps.backups,
+      }).catch(() => {})
     }
   }
 
@@ -594,6 +605,7 @@ export class AgentProviderManager {
             await clearTerminalProviderConfig({
               ...this.terminalContext(agentId),
               providerId: binding.providerId,
+              backups: this.deps.backups,
             }).catch(() => {})
           }
           bindings.push({
@@ -639,6 +651,7 @@ export class AgentProviderManager {
           providerId: binding.providerId,
           protocol,
           newGatewayBaseUrl,
+          backups: this.deps.backups,
         }).catch(() => {})
       }
     }

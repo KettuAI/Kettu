@@ -431,8 +431,8 @@ import { LOG_READERS } from './usage/readers'
 import { AGY_EXTRA_HOMES_ENV } from './usage/readers/antigravity'
 import { UsageStore, type UsageWorkerFactory } from './usage/store'
 import { createValidators } from './validate'
+import { backupKey, providerTerminalBackupsFile, SealedConfigBackups } from './config-backup'
 import {
-  backupKey,
   bridgeDataArg,
   McpTerminal,
   McpTerminalStale,
@@ -2521,6 +2521,13 @@ export class AgentHost {
       platform,
       home,
       port: createHostProviderLibraryPort(this.providers, this.gateway),
+      backups: new SealedConfigBackups({
+        folder: path.join(options.userDataPath, 'provider-terminal-backups'),
+        ledger: providerTerminalBackupsFile(options.userDataPath, log),
+        log,
+        key: () => this.backupKey,
+        ensureKey: () => this.ensureBackupKey(),
+      }),
       log: (level, message) => this.diagnostics.log(level, message),
       onChange: (agentId) => {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })

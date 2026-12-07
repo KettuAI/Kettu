@@ -38,7 +38,6 @@ import type {
   AgentProviderImportResult,
   AgentProviderSelectionInput,
   AgentProvidersConfig,
-  ConfigImportCleanup,
   DiscoveredConfigProvider,
   ServedModelRouteNotice,
   SessionProviderSwitchResult,
@@ -3739,7 +3738,6 @@ export interface HostContract {
       agentId: AgentId
       discoveredId: string
       name: string
-      cleanup: ConfigImportCleanup
     }
     result: AgentProviderImportResult
   }

@@ -181,9 +181,20 @@ describe('legacy per-agent API key migration', () => {
       key: 'sk-openai-legacy-5678',
     })
 
-    // Legacy Claude settings were backed up and cleaned while preserving unrelated fields.
+    // Migration reads legacy settings without mutating user config files or creating plaintext backups.
     const claudeAfter = JSON.parse(await readFile(path.join(claudeDir, 'settings.json'), 'utf8'))
-    expect(claudeAfter).toEqual({ theme: 'light', env: { KEEP: 'yes' } })
+    expect(claudeAfter).toEqual({
+      theme: 'light',
+      env: {
+        ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+        ANTHROPIC_AUTH_TOKEN: 'sk-deepseek-legacy-1234',
+        ANTHROPIC_MODEL: 'deepseek-chat',
+        KEEP: 'yes',
+      },
+    })
+    await expect(
+      readFile(path.join(claudeDir, 'settings.json.kettu-backup'), 'utf8'),
+    ).rejects.toThrow()
 
     // Hand-written agent config was never touched.
     const manualAfter = JSON.parse(

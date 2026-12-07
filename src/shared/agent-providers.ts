@@ -3,7 +3,6 @@
 
 import {
   PROVIDER_PROTOCOLS,
-  type ConfigImportCleanup,
   type DiscoveredConfigProvider,
   type ModelProvider,
   type ProviderBalance,
@@ -12,7 +11,7 @@ import {
 } from './providers'
 import type { AgentId, HarnessId, SessionProviderView } from './thread'
 
-export type { ConfigImportCleanup, DiscoveredConfigProvider }
+export type { DiscoveredConfigProvider }
 
 /** How "Also write to terminal config" authenticates requests from the user's terminal. */
 export type TerminalConfigMode = 'gateway' | 'direct'
@@ -22,7 +21,7 @@ export interface AgentProviderTerminalConfig {
   mode: TerminalConfigMode
   /** Dedicated gateway key id created for this agent when `mode === 'gateway'`. */
   gatewayKeyId?: string | null
-  /** True once Kettu has created a one-time backup before modifying the terminal config file. */
+  /** True once Kettu has saved an encrypted backup before modifying the terminal config file. */
   backedUp?: boolean
 }
 
@@ -310,7 +309,6 @@ export interface AgentProvidersApi {
     agentId: AgentId
     discoveredId: string
     name: string
-    cleanup: ConfigImportCleanup
   }): Promise<AgentProviderImportResult>
   onChanged(listener: (agentId: AgentId) => void): () => void
 }

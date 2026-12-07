@@ -15,7 +15,6 @@ import {
   type AgentDefaultProviderChoice,
   type AgentProviderBinding,
   type AgentProviderSelectionInput,
-  type ConfigImportCleanup,
   type DiscoveredConfigProvider,
   type TerminalConfigMode,
 } from '@shared/agent-providers'
@@ -37,6 +36,7 @@ import {
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, DangerButton, SetButton, SettingSelect, SettingSwitch } from './controls'
 import { EmptyRow, GroupLabel, RowFrame, RowGroup, RowShell, RowText, Thing } from './rows'
+import { presetDisplayName } from './providers/helpers'
 import {
   Choice,
   DIALOG_FIELD,
@@ -341,6 +341,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             group={{
               id: 'discovered-providers',
               label: t('agents.modelProviders.discoveredTitle'),
+              description: t('providers.discovered.description'),
             }}
           />
           <RowGroup>
@@ -934,6 +935,14 @@ function ProviderBindingDialog({
   )
 }
 
+function compactHomePath(filePath: string, fallback: string): string {
+  const match = /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)([\\/].+)$/.exec(
+    filePath,
+  )
+  if (match) return `~${match[1].replace(/\\/g, '/')}`
+  return fallback
+}
+
 export function ImportConfigProviderDialog({
   open,
   onOpenChange,
@@ -950,12 +959,15 @@ export function ImportConfigProviderDialog({
   const { t } = useTranslation(['settings', 'common'])
   const { request } = useHostScope()
   const nameId = useId()
+  const localizedPresetName =
+    entry.matchedPresetId && entry.matchedPresetName
+      ? presetDisplayName({ id: entry.matchedPresetId, name: entry.matchedPresetName }, (k) =>
+          t(k as 'providers.presetNames.zhipu'),
+        )
+      : entry.matchedPresetName
   const defaultName =
-    entry.matchedProviderName ?? entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel
+    entry.matchedProviderName ?? localizedPresetName ?? entry.configKey ?? entry.hostLabel
   const [name, setName] = useState(defaultName)
-  const [cleanup, setCleanup] = useState<ConfigImportCleanup>(
-    entry.isLocalGateway ? 'keep' : 'remove',
-  )
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -967,7 +979,6 @@ export function ImportConfigProviderDialog({
         agentId: entry.agentId,
         discoveredId: entry.id,
         name: name.trim() || defaultName,
-        cleanup,
         bindAgent: true,
       })
       onImported(result.provider)
@@ -978,56 +989,70 @@ export function ImportConfigProviderDialog({
     }
   }
 
-  const authSummary = entry.isLocalGateway
+  const displayPath = compactHomePath(entry.sourceFile, entry.sourceFileName)
+  const description = localizedPresetName
+    ? t('providers.discovered.dialog.descriptionRecognized', {
+        agent: agentName,
+        path: displayPath,
+        preset: localizedPresetName,
+      })
+    : t('providers.discovered.dialog.descriptionGeneric', {
+        agent: agentName,
+        path: displayPath,
+      })
+
+  const keySummary = entry.isLocalGateway
     ? entry.localSignature
-      ? t('agents.modelProviders.importLocalSigned', { signature: entry.localSignature })
+      ? t('providers.discovered.dialog.keyLocalSignature', { signature: entry.localSignature })
       : t('agents.modelProviders.importLocalNoKey')
     : entry.keyFound
-      ? `••••${entry.keyLast4 ?? ''}`
-      : t('agents.modelProviders.importNoKey')
+      ? entry.keyLast4
+        ? entry.keyField
+          ? t('providers.discovered.dialog.keyFound', {
+              last4: entry.keyLast4,
+              env: entry.keyField,
+            })
+          : t('providers.discovered.dialog.keyFoundNoEnv', { last4: entry.keyLast4 })
+        : t('providers.discovered.dialog.keyFoundShort')
+      : t('providers.discovered.dialog.keyMissing')
+
+  const modelSummary = entry.model
+    ? entry.modelField
+      ? t('providers.discovered.dialog.modelWithField', {
+          model: entry.model,
+          field: entry.modelField,
+        })
+      : entry.fastModel && entry.fastModel !== entry.model
+        ? `${entry.model} · ${entry.fastModel}`
+        : entry.model
+    : null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent className="sm:max-w-135">
-        <SettingsDialogHeader
-          title={t('agents.modelProviders.importTitle', { file: entry.sourceFileName })}
-        >
-          {t('agents.modelProviders.importDescription', { name: agentName })}
+        <SettingsDialogHeader title={t('providers.discovered.dialog.title')}>
+          {description}
         </SettingsDialogHeader>
         <SettingsDialogBody className="grid gap-3.5">
           <dl className="kettu-sd__facts kp-facts">
-            <div>
-              <dt>{t('agents.modelProviders.factEndpoint')}</dt>
-              <dd data-selectable="" className="font-mono text-xs">
+            <div className="kettu-sd__fact">
+              <dt>{t('providers.discovered.dialog.address')}</dt>
+              <dd data-selectable="" className="k-mono">
                 {entry.baseUrl}
               </dd>
             </div>
-            <div>
-              <dt>
-                {entry.isLocalGateway
-                  ? t('agents.modelProviders.factAuth')
-                  : t('agents.modelProviders.factKey')}
-              </dt>
-              <dd
-                className={
-                  entry.keyFound && !entry.isLocalGateway ? 'font-mono text-xs' : undefined
-                }
-              >
-                {authSummary}
-              </dd>
+            <div className="kettu-sd__fact">
+              <dt>{t('providers.discovered.dialog.key')}</dt>
+              <dd>{keySummary}</dd>
             </div>
-            <div>
+            <div className="kettu-sd__fact">
               <dt>{t('agents.modelProviders.factProtocol')}</dt>
               <dd>{protocolDisplayName(entry.protocol)}</dd>
             </div>
-            {entry.model && (
-              <div>
-                <dt>{t('agents.modelProviders.factModel')}</dt>
-                <dd className="font-mono text-xs">
-                  {entry.fastModel && entry.fastModel !== entry.model
-                    ? `${entry.model} · ${entry.fastModel}`
-                    : entry.model}
-                </dd>
+            {modelSummary && (
+              <div className="kettu-sd__fact">
+                <dt>{t('providers.discovered.dialog.model')}</dt>
+                <dd className="k-mono">{modelSummary}</dd>
               </div>
             )}
           </dl>
@@ -1045,7 +1070,7 @@ export function ImportConfigProviderDialog({
               </span>
             </div>
           ) : (
-            <SettingsField label={t('agents.modelProviders.importNameLabel')} htmlFor={nameId}>
+            <SettingsField label={t('providers.discovered.dialog.nameLabel')} htmlFor={nameId}>
               <input
                 id={nameId}
                 type="text"
@@ -1058,42 +1083,9 @@ export function ImportConfigProviderDialog({
             </SettingsField>
           )}
 
-          <SettingsField
-            label={t('agents.modelProviders.importCleanupLabel', {
-              file: entry.sourceFileName,
-            })}
-          >
-            <RadioGroup
-              value={cleanup}
-              onValueChange={(next) => {
-                if (next === 'remove' || next === 'keep') setCleanup(next)
-              }}
-              className="grid gap-2"
-            >
-              <Choice
-                value="remove"
-                checked={cleanup === 'remove'}
-                title={t(
-                  entry.isLocalGateway
-                    ? 'agents.modelProviders.importRemoveTitle'
-                    : 'agents.modelProviders.importRemoveRecommended',
-                )}
-                description={t('agents.modelProviders.importRemoveDesc', {
-                  file: entry.sourceFileName,
-                })}
-              />
-              <Choice
-                value="keep"
-                checked={cleanup === 'keep'}
-                title={t(
-                  entry.isLocalGateway
-                    ? 'agents.modelProviders.importKeepRecommended'
-                    : 'agents.modelProviders.importKeepTitle',
-                )}
-                description={t('agents.modelProviders.importKeepDesc')}
-              />
-            </RadioGroup>
-          </SettingsField>
+          <p className="text-xs leading-relaxed text-secondary">
+            {t('providers.discovered.dialog.readOnlyNote')}
+          </p>
 
           <ControlError error={error} wrap />
         </SettingsDialogBody>
@@ -1107,7 +1099,7 @@ export function ImportConfigProviderDialog({
             disabled={!entry.matchedProviderId && !name.trim()}
             onClick={() => void handleImport()}
           >
-            {t('agents.modelProviders.importConfirm')}
+            {t('providers.discovered.dialog.confirm')}
           </SetButton>
         </SettingsDialogFooter>
       </SettingsDialogContent>
