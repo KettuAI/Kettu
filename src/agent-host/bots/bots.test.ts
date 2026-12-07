@@ -2642,6 +2642,268 @@ describe('BotManager & BotTools', () => {
     }
   })
 
+  it('upgrades lower grant levels (read -> full, commands -> full), expands project scope, and avoids already_authorized false positives (#4272)', async () => {
+    const base = await realpath(tmpDir)
+    const appDir = path.join(base, 'app')
+    const apiDir = path.join(base, 'api')
+    const extraDir = path.join(base, 'notes-dir')
+    await mkdir(appDir, { recursive: true })
+    await mkdir(apiDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+
+    const remotes: BotHostTarget[] = [
+      {
+        hostId: 'host-win',
+        name: 'Win11 Box',
+        platform: 'win32',
+        online: true,
+        self: false,
+        projects: [
+          { path: 'C:\\repo\\alpha', name: 'alpha' },
+          { path: 'C:\\repo\\beta', name: 'beta' },
+        ],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: { cpuPct: 10, memPct: 30, workingSessions: 0 },
+      },
+    ]
+    const projects: Project[] = [
+      { path: appDir, name: 'app', missing: false, lastOpenedAt: 1000 },
+      { path: apiDir, name: 'api', missing: false, lastOpenedAt: 1000 },
+    ]
+
+    const upgradeMgr = new BotManager({
+      userDataPath: path.join(base, 'upgrade-data'),
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') return { ok: true, data: remotes }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'remote-upgrade-1', branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+
+    try {
+      await upgradeMgr.load()
+      // 初始授权：本地整机 read、本地普通文件夹 extraDir read、远端 Win11 项目 alpha（小写路径）commands
+      const bot = await upgradeMgr.create({
+        name: 'Upgrade Bot',
+        handle: 'upgradebot',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, hostName: 'MacBook Pro', level: 'read' },
+          { kind: 'folder', hostId: null, path: extraDir, name: 'notes-dir', level: 'read' },
+          {
+            kind: 'project',
+            hostId: 'host-win',
+            hostName: 'Win11 Box',
+            path: 'c:\\repo\\alpha',
+            name: 'alpha',
+            level: 'commands',
+          },
+        ],
+      })
+      const mainSessionId = await upgradeMgr.ensureMainSession(bot.id)
+      const askedCards: BotTargetAccessAsk[] = []
+      let nextAnswer: BotTargetAccessAnswer = { decision: 'decline' }
+      const tools = new BotTools({
+        list: () => upgradeMgr.list(),
+        get: (id) => upgradeMgr.get(id),
+        findByHandle: () => null,
+        create: (d) => upgradeMgr.create(d),
+        update: (id, c) => upgradeMgr.update(id, c),
+        delete: (id) => upgradeMgr.delete(id),
+        inspectTargetAccess: (p) => upgradeMgr.inspectTargetAccess(p),
+        applyTargetAccessGrant: (p) => upgradeMgr.applyTargetAccessGrant(p),
+        workOf: (id) => upgradeMgr.workOf(id),
+        handoff: (p) => upgradeMgr.handoff(p),
+        countSessions: (id) => upgradeMgr.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) => (sid === mainSessionId ? bot.id : null),
+        sessionAgent: () => 'claude-code',
+        agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+        ask: () => null,
+        settle: () => {},
+        askTargetAccess: (_sessionId, ask) => {
+          askedCards.push(ask)
+          return { entryId: `card-${askedCards.length}`, answer: Promise.resolve(nextAnswer) }
+        },
+      })
+      const caller = { sessionId: mainSessionId, project: '/tmp' }
+
+      // 1. 已有等级已满足（read >= read）：直接返回 already_authorized 且不弹卡
+      const satisfiedRead = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'read',
+        reason: '读取本地项目文件',
+      })
+      expect(satisfiedRead.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(0)
+      expect(satisfiedRead.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
+        level: 'read',
+      })
+
+      // 2. read -> full（本地整机升级）：不得返回 already_authorized，且卡片中低权限项目不应被标记为已授权
+      nextAnswer = {
+        decision: 'allow_permanent',
+        projectMode: 'all_projects',
+        projectPaths: [],
+        level: 'full',
+      }
+      const upgradedComputer = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'full',
+        reason: '需要完整权限执行派活构建',
+      })
+      expect(upgradedComputer.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(1)
+      expect(askedCards[0]).toMatchObject({
+        hostId: null,
+        level: 'full',
+        existingProjects: [],
+      })
+      expect(upgradedComputer.structuredContent).toMatchObject({
+        outcome: 'allow_permanent',
+        projectMode: 'all_projects',
+        level: 'full',
+      })
+
+      // 升级完成后，再次请求 full 应返回 already_authorized，且实际 dispatch 以 full 权限启动
+      const afterComputerUpgrade = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'full',
+        reason: '复核完整权限',
+      })
+      expect(askedCards).toHaveLength(1)
+      expect(afterComputerUpgrade.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
+        level: 'full',
+      })
+      const dispatched = await upgradeMgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: appDir,
+        title: 'Run full task',
+        prompt: 'Verify full level dispatch',
+        source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+      })
+      expect(dispatched.level).toBe('full')
+
+      // 3. 本地整机已为 full，但普通文件夹 extraDir 仍只有 read：请求 extraDir full 不得被整机授权误判为 already_authorized
+      nextAnswer = {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [extraDir],
+        level: 'full',
+      }
+      const upgradedFolder = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        projectPath: extraDir,
+        level: 'full',
+        reason: '需要升级普通文件夹权限为完整访问',
+      })
+      expect(upgradedFolder.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(2)
+      expect(askedCards[1]).toMatchObject({
+        requestedFolder: true,
+        requestedProjectPath: extraDir,
+        level: 'full',
+      })
+      expect(upgradedFolder.structuredContent).toMatchObject({
+        outcome: 'allow_permanent',
+        level: 'full',
+      })
+      // 升级普通文件夹后请求 commands（full >= commands）应返回 already_authorized
+      const satisfiedFolder = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        projectPath: extraDir,
+        level: 'commands',
+        reason: '复核普通文件夹命令权限',
+      })
+      expect(askedCards).toHaveLength(2)
+      expect(satisfiedFolder.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
+        level: 'full',
+      })
+
+      // 4. commands -> full（远端 Win11 单项目升级，含路径大小写差异去重）与项目范围扩大
+      const satisfiedAlphaCmd = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: 'host-win',
+        projectPath: 'C:\\repo\\alpha',
+        level: 'commands',
+        reason: '复核 alpha 命令权限',
+      })
+      expect(askedCards).toHaveLength(2)
+      expect(satisfiedAlphaCmd.structuredContent).toMatchObject({
+        outcome: 'already_authorized',
+        level: 'commands',
+      })
+
+      nextAnswer = {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['C:\\repo\\alpha'],
+        level: 'full',
+      }
+      const upgradedAlpha = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: 'host-win',
+        projectPath: 'C:\\repo\\alpha',
+        level: 'full',
+        reason: '需要将 alpha 从 commands 升级为 full',
+      })
+      expect(upgradedAlpha.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(3)
+      expect(askedCards[2]).toMatchObject({
+        hostId: 'host-win',
+        requestedProjectPath: 'C:\\repo\\alpha',
+        level: 'full',
+        existingProjects: [],
+      })
+      // 确认持久化中按 win32 路径规则替换了旧的小写 read/commands 条目，仅保留一条 full 授权
+      const winAlphaGrants = (await upgradeMgr.get(bot.id)).grants.filter(
+        (g) => g.kind === 'project' && g.hostId === 'host-win',
+      )
+      expect(winAlphaGrants).toHaveLength(1)
+      expect(winAlphaGrants[0]).toMatchObject({
+        kind: 'project',
+        hostId: 'host-win',
+        path: 'C:\\repo\\alpha',
+        level: 'full',
+      })
+
+      // 5. 请求扩大项目范围（未指定 projectPath、要求 full）：已满足 full 的 alpha 在 existingProjects 中，未授权的 beta 保持可选
+      nextAnswer = { decision: 'decline' }
+      const expandScope = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: 'host-win',
+        level: 'full',
+        reason: '扩大到 Win11 主机上的其他项目',
+      })
+      expect(expandScope.isError).toBeUndefined()
+      expect(askedCards).toHaveLength(4)
+      expect(askedCards[3]).toMatchObject({
+        hostId: 'host-win',
+        requestedProjectPath: null,
+        level: 'full',
+        existingProjects: ['C:\\repo\\alpha'],
+      })
+      expect(expandScope.structuredContent).toMatchObject({ outcome: 'decline', authorized: false })
+    } finally {
+      await upgradeMgr.dispose()
+    }
+  })
+
   it('matches a local target typed through a symlink against registered projects and grants', async () => {
     const base = await realpath(tmpDir)
     const realProj = path.join(base, 'real', 'proj')
