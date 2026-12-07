@@ -353,9 +353,25 @@
   background: none;
   color: var(--text-tertiary);
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
   transition:
+    opacity var(--duration-fast) var(--ease-standard),
     background-color var(--duration-fast) var(--ease-standard),
     color var(--duration-fast) var(--ease-standard);
+}
+.kd-code-block:hover .kd-code-copy,
+.kd-code-block:focus-within .kd-code-copy,
+.kd-code-copy[data-copied] {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* No hover on touch, so it stays shown; a width query would read the viewer frame's width. */
+@media (hover: none), (pointer: coarse) {
+  .kd-code-copy {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .kd-code-copy svg {
   width: 13px;
