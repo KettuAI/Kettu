@@ -36,6 +36,16 @@ export const MEMORY_TOOL_NAMES = [
   FORGET_MEMORY_TOOL,
 ] as const
 
+/**
+ * 只作用于已有条目的工具：会话开始时索引一条也没有，就不必让预先加载工具的 agent 每次请求都
+ * 带上它们的 schema，改为按需加载；remember 仍预先加载。
+ */
+export const ENTRY_MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  READ_MEMORY_TOOL,
+  UPDATE_MEMORY_TOOL,
+  FORGET_MEMORY_TOOL,
+])
+
 /** Entries per layer in one list_memories call: a page fits any harness's tool output. */
 export const LIST_PAGE = 100
 /** The longest query list_memories takes. */

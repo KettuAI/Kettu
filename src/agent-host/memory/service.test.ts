@@ -393,6 +393,17 @@ describe('MemoryService index', () => {
     expect(text.match(/<\/kettu-memory>/g)).toHaveLength(1)
   })
 
+  it('lists nothing until the project or global memory holds an entry, as the index reads them', async () => {
+    const memory = service()
+    expect(await memory.listsNothing(project)).toBe(true)
+    expect(await memory.listsNothing(null)).toBe(true)
+    await memory.save(scopeOf(), null, draft('Hosts'), BY)
+    expect(await memory.listsNothing(project)).toBe(false)
+    expect(await memory.listsNothing(null)).toBe(true)
+    await memory.save(GLOBAL, null, draft('Tone'), USER)
+    expect(await memory.listsNothing(null)).toBe(false)
+  })
+
   // 空索引每次请求都会发送，读取与维护已有条目的说明此时用不上。
   it('tells a session with no entries only how to save, unless a Bot memory is in view', async () => {
     const memory = service()

@@ -169,6 +169,7 @@ import {
 } from '../report-tool'
 import { COMPUTER_AUTO_MODE_TOOLS, COMPUTER_READ_TOOLS, COMPUTER_TOOLS } from '../computer/tools'
 import {
+  ENTRY_MEMORY_TOOLS,
   isMemoryToolName,
   MEMORY_TOOL_NAMES,
   MEMORY_TOOLS,
@@ -427,6 +428,11 @@ interface SessionGrant {
   servers: Set<string>
   /** Those of them behind the gateway rather than declared, for an agent that drops tools. */
   gated: Set<string>
+  /**
+   * 首次 attach 时会话可见的记忆是否为空；整个授权期间不再重算，避免工具列表在会话中途变化
+   * 而让预先加载的工具块失去 prompt cache。
+   */
+  memoryEmpty?: Promise<boolean>
 }
 
 /** A token for one agent process and folder, whose calls name their session in `_meta`. */
@@ -842,6 +848,39 @@ export class ArtifactService {
   }
 
   /**
+   * `tools/list` 的回答：会话开始时记忆为空，则只作用于已有条目的记忆工具不再预先加载，
+   * 仍可按需搜到；其余同 `listedTools`。
+   */
+  private async answeredTools(grant: Grant): Promise<Tool[]> {
+    const tools = this.listedTools(grant)
+    if (!('sessionId' in grant) || !(await grant.memoryEmpty)) return tools
+    return tools.map((tool) => {
+      if (!ENTRY_MEMORY_TOOLS.has(tool.name)) return tool
+      // 这几个工具的 _meta 只用来标记预先加载。
+      const deferred: Tool = { ...tool }
+      delete deferred._meta
+      return deferred
+    })
+  }
+
+  /**
+   * 会话可见的记忆（项目层与全局层）是否为空，判断与记忆索引的精简尾注一致：Bot 会话还看得到
+   * Bot 的记忆，按非空处理；读不到时也按非空处理，保持预先加载。
+   */
+  private async memoryListsNothing(grant: SessionGrant): Promise<boolean> {
+    const memory = this.deps.memory
+    if (!memory || !this.memoryOn) return false
+    try {
+      const caller = { sessionId: grant.sessionId, project: grant.project }
+      const { origin } = this.sessionRoleOf(grant.sessionId)
+      if (origin === 'bot_main' || origin === 'bot_work' || memory.botOf?.(caller)) return false
+      return await memory.service.listsNothing(memory.projectOf(caller))
+    } catch {
+      return false
+    }
+  }
+
+  /**
    * Whether a tiered list holds the tool behind the gateway. A Bot's own sessions work through
    * the Bot tools, so those stay listed there.
    */
@@ -993,6 +1032,7 @@ export class ArtifactService {
     grant.skills = skills
     grant.suggests = mode === 'tool'
     grant.plan = plan
+    if ('sessionId' in grant) grant.memoryEmpty ??= this.memoryListsNothing(grant)
     const revision = 'sessions' in grant ? grant.toolsRevision : 0
     return entry(
       url,
@@ -1526,8 +1566,8 @@ export class ArtifactService {
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
       { capabilities: { tools: { listChanged: true } }, instructions },
     )
-    server.setRequestHandler(ListToolsRequestSchema, () => ({
-      tools: this.listedTools(grant),
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: await this.answeredTools(grant),
     }))
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const flags = this.guideFlags
