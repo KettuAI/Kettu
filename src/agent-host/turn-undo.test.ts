@@ -1,7 +1,8 @@
 import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ToolEntry } from '@shared/thread'
+import { compactDiffItem } from '@shared/diff-hunks'
+import type { DiffContent, ToolEntry } from '@shared/thread'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import { tempFolder } from './testing/temp'
 
@@ -701,5 +702,326 @@ describe('turn-undo engine', () => {
 
     expect(await readFile(first, 'utf8')).toBe('first-after\n')
     expect(await readFile(second, 'utf8')).toBe('second-after\n')
+  })
+})
+
+/** 生成用于结构化 Diff 测试的多行源文件文本（每行带唯一标识，超过压缩阈值）。 */
+function buildLargeSource(lineCount: number, trailingNewline = true): string {
+  const lines = Array.from(
+    { length: lineCount },
+    (_, i) => `export const entry_${String(i + 1).padStart(4, '0')} = ${i + 1} // payload-${i + 1}`,
+  )
+  return trailingNewline ? `${lines.join('\n')}\n` : lines.join('\n')
+}
+
+/** 通过 PR 1 归一化内核生成结构化 DiffContent，确保与生产协议严格一致。 */
+function compactEdit(file: string, oldText: string, newText: string): DiffContent {
+  return compactDiffItem(
+    { type: 'diff', path: file, oldText, newText },
+    { threshold: 256, maxRatio: 0.9 },
+  )
+}
+
+describe('turn-undo engine structured diff hunks', () => {
+  it('reverts a large single-hunk inline structured diff and preserves CRLF line endings', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'single-hunk.ts')
+    const v0 = buildLargeSource(400)
+    const v1 = v0.replace(
+      'export const entry_0200 = 200 // payload-200',
+      'export const entry_0200 = 2000 // updated-200\nexport const added_0200 = true',
+    )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.oldStart).toBeDefined()
+    expect(compacted.hunks).toBeUndefined()
+
+    await writeFile(file, v1.replace(/\n/g, '\r\n'), 'utf8')
+    const entries = [tool({ id: 't-single', content: [compacted] })]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'single-hunk.ts',
+      action: 'revert',
+      status: 'ready',
+      beforeText: v1,
+      afterText: v0,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(file, 'utf8')).toBe(v0.replace(/\n/g, '\r\n'))
+  })
+
+  it('atomically reverts a multi-hunk structured diff whose outer oldText/newText are empty', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'multi-hunk.ts')
+    const v0 = buildLargeSource(500)
+    const v1 = v0
+      .replace(
+        'export const entry_0020 = 20 // payload-20',
+        'export const entry_0020 = 200 // changed-top',
+      )
+      .replace('export const entry_0250 = 250 // payload-250\n', '')
+      .replace(
+        'export const entry_0480 = 480 // payload-480',
+        'export const entry_0480 = 4800 // changed-bottom\nexport const extra_bottom = 1',
+      )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.oldText).toBe('')
+    expect(compacted.newText).toBe('')
+    expect(compacted.hunks?.length).toBe(3)
+
+    await writeFile(file, v1, 'utf8')
+    const entries = [tool({ id: 't-multi', content: [compacted] })]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'multi-hunk.ts',
+      action: 'revert',
+      status: 'ready',
+      afterText: v0,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(file, 'utf8')).toBe(v0)
+  })
+
+  it('reverses 3 consecutive structured edits in the same turn (overlapping, adjacent, and disjoint)', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'chain-structured.ts')
+    const v0 = buildLargeSource(500)
+    // 第 1 次编辑：修改中部第 200 行与顶部第 10 行（多 Hunk）。
+    const v1 = v0
+      .replace(
+        'export const entry_0010 = 10 // payload-10',
+        'export const entry_0010 = 11 // step-1',
+      )
+      .replace(
+        'export const entry_0200 = 200 // payload-200',
+        'export const entry_0200 = 201 // step-1',
+      )
+    // 第 2 次编辑：叠加修改第 200 行并改动紧邻的第 201 行（单 Hunk）。
+    const v2 = v1
+      .replace('export const entry_0200 = 201 // step-1', 'export const entry_0200 = 202 // step-2')
+      .replace(
+        'export const entry_0201 = 201 // payload-201',
+        'export const entry_0201 = 202 // adj-step-2',
+      )
+    // 第 3 次编辑：改动独立的尾部第 470 行并再次叠加顶部第 10 行（多 Hunk）。
+    const v3 = v2
+      .replace('export const entry_0010 = 11 // step-1', 'export const entry_0010 = 13 // step-3')
+      .replace(
+        'export const entry_0470 = 470 // payload-470',
+        'export const entry_0470 = 473 // step-3',
+      )
+
+    const d1 = compactEdit(file, v0, v1)
+    const d2 = compactEdit(file, v1, v2)
+    const d3 = compactEdit(file, v2, v3)
+    expect(d1.hunks?.length).toBe(2)
+    expect(d2.oldStart).toBeDefined()
+    expect(d3.hunks?.length).toBe(2)
+
+    await writeFile(file, v3, 'utf8')
+    const entries = [
+      tool({ id: 't1', content: [d1] }),
+      tool({ id: 't2', content: [d2] }),
+      tool({ id: 't3', content: [d3] }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'chain-structured.ts',
+      action: 'revert',
+      status: 'ready',
+      editCount: 3,
+      afterText: v0,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(file, 'utf8')).toBe(v0)
+  })
+
+  it('reverts trailing newline toggling accurately for structured diffs', async () => {
+    const root = await makeWorkspace()
+    const fileA = path.join(root, 'drop-eol.ts')
+    const fileB = path.join(root, 'add-eol.ts')
+
+    // 有尾换行 -> 无尾换行（同时改顶部与尾部形成多 Hunk）。
+    const a0 = buildLargeSource(300, true)
+    const a1 = a0
+      .replace(
+        'export const entry_0015 = 15 // payload-15',
+        'export const entry_0015 = 150 // edited',
+      )
+      .slice(0, -1)
+    const diffA = compactEdit(fileA, a0, a1)
+    expect(diffA.hunks?.at(-1)?.atEnd).toBe(true)
+
+    // 无尾换行 -> 有尾换行（单 Hunk 内联）。
+    const b0 = buildLargeSource(300, false)
+    const b1 = `${b0}\n`
+    const diffB = compactEdit(fileB, b0, b1)
+    expect(diffB.atEnd).toBe(true)
+
+    await writeFile(fileA, a1, 'utf8')
+    await writeFile(fileB, b1, 'utf8')
+
+    const entries = [
+      tool({ id: 't-eol-a', content: [diffA] }),
+      tool({ id: 't-eol-b', content: [diffB] }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(fileA, 'utf8')).toBe(a0)
+    expect(await readFile(fileB, 'utf8')).toBe(b0)
+  })
+
+  it('reports content_mismatch and writes zero bytes when disk content diverged after a structured edit', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'diverged.ts')
+    const v0 = buildLargeSource(300)
+    const v1 = v0
+      .replace(
+        'export const entry_0030 = 30 // payload-30',
+        'export const entry_0030 = 300 // edited',
+      )
+      .replace(
+        'export const entry_0260 = 260 // payload-260',
+        'export const entry_0260 = 2600 // edited',
+      )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.hunks?.length).toBe(2)
+
+    // 外部又改写了第二个 hunk 中的行。
+    const externallyEdited = v1.replace(
+      'export const entry_0260 = 2600 // edited',
+      'export const entry_0260 = 9999 // user-override',
+    )
+    await writeFile(file, externallyEdited, 'utf8')
+
+    const entries = [tool({ id: 't-mismatch', content: [compacted] })]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([{ path: 'diverged.ts', reason: 'content_mismatch' }])
+    expect(preview.affectedFiles[0]).toMatchObject({
+      status: 'conflict',
+      reason: 'content_mismatch',
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('conflict')
+    expect(await readFile(file, 'utf8')).toBe(externallyEdited)
+  })
+
+  it('reports ambiguous_match and refuses to guess when a duplicate block appears on disk', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'ambiguous.ts')
+    const v0 = buildLargeSource(300)
+    const v1 = v0.replace(
+      'export const entry_0150 = 150 // payload-150',
+      'export const entry_0150 = 1500 // changed',
+    )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.oldStart).toBeDefined()
+    expect(compacted.newText.length).toBeGreaterThan(0)
+
+    // 外部在文件末尾额外复制了一份与该 hunk 完全相同的代码块，造成两处匹配歧义。
+    const duplicatedOnDisk = `${v1}${compacted.newText}`
+    await writeFile(file, duplicatedOnDisk, 'utf8')
+
+    const entries = [tool({ id: 't-ambiguous', content: [compacted] })]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([{ path: 'ambiguous.ts', reason: 'ambiguous_match' }])
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('conflict')
+    expect(await readFile(file, 'utf8')).toBe(duplicatedOnDisk)
+  })
+
+  it('deletes a file that was created and then edited via a structured multi-hunk diff in the same turn', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'created-then-edited.ts')
+    const v0 = buildLargeSource(300)
+    const v1 = v0
+      .replace(
+        'export const entry_0010 = 10 // payload-10',
+        'export const entry_0010 = 100 // edited',
+      )
+      .replace(
+        'export const entry_0280 = 280 // payload-280',
+        'export const entry_0280 = 2800 // edited',
+      )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.hunks?.length).toBe(2)
+
+    await writeFile(file, v1, 'utf8')
+    const entries = [
+      tool({ id: 't-create', content: [{ type: 'diff', path: file, oldText: null, newText: v0 }] }),
+      tool({ id: 't-edit', content: [compacted] }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'created-then-edited.ts',
+      action: 'delete',
+      status: 'ready',
+      afterText: null,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied).toEqual({
+      status: 'applied',
+      revertedFiles: [],
+      deletedFiles: ['created-then-edited.ts'],
+      restoredFiles: [],
+    })
+    expect(await exists(file)).toBe(false)
   })
 })

@@ -72,6 +72,10 @@
       "deleteRow": "Delete row",
       "deleteColumn": "Delete column",
       "deleteTable": "Delete table"
+    },
+    "code": {
+      "copy": "Copy",
+      "copied": "Copied"
     }
   },
   "slides": {

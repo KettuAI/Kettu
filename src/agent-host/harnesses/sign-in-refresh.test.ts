@@ -15,6 +15,7 @@ import { GROK } from '../agents/grok'
 import { KIMI } from '../agents/kimi'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { PI } from '../agents/pi'
+import { PI_SIGN_IN_METHOD } from '../pi/connection'
 import { ZCODE } from '../agents/zcode'
 import {
   ZCODE_CREDENTIAL_KEYS,
@@ -763,6 +764,126 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     ])
   })
 
+  it('exposes Pi terminal provider setup before startup without duplicating after initialize', async () => {
+    const { agents, launches, authCommands } = await createTestHarness({
+      def: PI,
+      version: '1.8.0',
+      protocolKey: 'pi-rpc',
+      display: { command: '/usr/local/bin/pi', args: ['--mode', 'rpc'], env: {} },
+      createConnection: (hooks) =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          hiddenSessions: true,
+          unpromptedSessions: true,
+          initialize: async () => ({
+            name: 'Pi',
+            version: '1.8.0',
+            capabilities: BASE_CAPS,
+            authMethods: [
+              {
+                id: PI_SIGN_IN_METHOD,
+                name: 'Launch pi in the terminal',
+                description:
+                  'Start pi in a terminal and use /login to add an API key or sign in to a provider',
+                type: 'terminal',
+                command: '/usr/local/bin/pi',
+                args: [],
+                env: {},
+              },
+            ],
+            raw: {},
+          }),
+          newSession: async () => {
+            hooks.modelProviders?.([{ id: 'anthropic', models: 2 }])
+            return { sessionId: 'pi-hidden', config: [] }
+          },
+          removeHidden: async () => {},
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+
+    // 未启动进程（slot.init 为空）时，status 与 authCommands 仍应暴露不带 --mode rpc 的终端入口。
+    expect(launches()).toBe(0)
+    const beforeStart = agents.status('pi')
+    expect(beforeStart.authMethods).toHaveLength(1)
+    expect(beforeStart.authMethods[0]).toMatchObject({
+      id: PI_SIGN_IN_METHOD,
+      type: 'terminal',
+      command: '/usr/local/bin/pi',
+    })
+    expect(authCommands()).toContain('/usr/local/bin/pi')
+
+    // 进程启动并由 initialize() 返回同名终端方式后，不应重复追加第二条。
+    await agents.ensureReady('pi')
+    expect(launches()).toBe(1)
+    const afterStart = agents.status('pi')
+    expect(afterStart.authMethods).toHaveLength(1)
+    expect(afterStart.authMethods[0]).toMatchObject({
+      id: PI_SIGN_IN_METHOD,
+      type: 'terminal',
+      command: '/usr/local/bin/pi',
+    })
+  })
+
+  it('recovers Pi from auth_required after terminal provider setup and refreshes modelProviders', async () => {
+    let configured = false
+    const { agents } = await createTestHarness({
+      def: PI,
+      version: '1.8.0',
+      protocolKey: 'pi-rpc',
+      display: { command: '/usr/local/bin/pi', args: ['--mode', 'rpc'], env: {} },
+      createConnection: (hooks) =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          hiddenSessions: true,
+          unpromptedSessions: true,
+          initialize: async () => ({
+            name: 'Pi',
+            version: '1.8.0',
+            capabilities: BASE_CAPS,
+            authMethods: [],
+            raw: {},
+          }),
+          newSession: async () => {
+            if (!configured) {
+              hooks.modelProviders?.([])
+              throw new AgentRequestError(
+                'auth_required',
+                'Configure an API key or log in with an OAuth provider.',
+              )
+            }
+            hooks.modelProviders?.([{ id: 'deepseek', models: 2 }])
+            return { sessionId: 'pi-hidden', config: [] }
+          },
+          removeHidden: async () => {},
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+
+    // 首次读取无模型供应商时应标记为 required，同时仍保留终端配置入口。
+    await agents.refreshAccount('pi')
+    expect(agents.status('pi').signIn).toBe('required')
+    expect(agents.status('pi').authMethods).toContainEqual(
+      expect.objectContaining({
+        id: PI_SIGN_IN_METHOD,
+        type: 'terminal',
+        command: '/usr/local/bin/pi',
+      }),
+    )
+
+    // 用户在终端执行 /login 配置完模型厂商后退出，afterSignIn 刷新应恢复 signed-in 并更新厂商列表。
+    configured = true
+    await agents.refreshAccount('pi', { force: true, afterSignIn: true })
+    expect(agents.status('pi').signIn).toBe('signed-in')
+    expect(agents.status('pi').modelProviders).toEqual([{ id: 'deepseek', models: 2 }])
+  })
+
   it('includes Antigravity fallback loginCommands and isolated terminalCommand in authCommands', async () => {
     const workDir = path.join(await tempFolder('kettu-agy-authcmd-'), 'work')
     const { agents, authCommands } = await createTestHarness({
@@ -842,6 +963,31 @@ process.stdin.on('data', (chunk) => {
     buf = buf.subarray(boundary + 4 + len)
     const currentMode = readFileSync(${JSON.stringify(modePath)}, 'utf8').trim()
     if (req.method === 'connect') {
+      const allowed = new Set(['editorName', 'editorVersion', 'extensionName', 'extensionVersion'])
+      const info = req.params?.clientInfo
+      if (info && typeof info === 'object') {
+        for (const key of Object.keys(info)) {
+          if (!allowed.has(key)) {
+            send({
+              jsonrpc: '2.0',
+              id: req.id,
+              error: {
+                code: -32602,
+                message: \`Invalid connect request: unknown field '\${key}', expected one of 'editorName', 'editorVersion', 'extensionName', 'extensionVersion'\`,
+              },
+            })
+            return
+          }
+        }
+      }
+      if (info?.editorName !== 'Kettu' || info?.editorVersion !== '0.0.0-test') {
+        send({
+          jsonrpc: '2.0',
+          id: req.id,
+          error: { code: -32602, message: 'unexpected clientInfo values' },
+        })
+        return
+      }
       send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 3 } })
     } else if (req.method === 'account.getCurrentAuth') {
       if (currentMode === 'signed-out') {

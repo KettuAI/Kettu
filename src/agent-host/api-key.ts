@@ -1,83 +1,31 @@
-// An API key the user gives an agent, handed to its harness to keep: written into the `env` of
-// Claude Code's or Codebuddy Code's settings.json in the agent's folder, or given to
-// `codex login --with-api-key`. Kettu keeps no copy and never reads one back; only the keys it
-// writes are touched.
+// An API key the user gives a vendor-specific agent (such as Codebuddy Code, DeepSeek Harness,
+// or GLM Agent). Kettu hands the key directly to the harness and never keeps a separate copy.
 
 import { t } from './i18n'
 import { isObject, readSettings, writeSettings } from './settings-file'
 
-/** What the user typed; `baseUrl` and `model` only for Claude Code. */
+/** What the user typed for a vendor-specific API key sign-in. */
 export interface ApiKeyInput {
   key: string
   baseUrl?: string
   model?: string
 }
 
-// The variables Claude Code reads from its settings.json `env`, as its documentation names them.
-const CLAUDE_KEYS = [
-  'ANTHROPIC_BASE_URL',
-  'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_MODEL',
-] as const
-
 // The variable Codebuddy Code reads its key from in its settings.json `env`.
 const CODEBUDDY_KEYS = ['CODEBUDDY_API_KEY'] as const
 
 const MAX_KEY_CHARS = 4096
-const MAX_URL_CHARS = 2048
-const MAX_MODEL_CHARS = 256
 
-/** Checks what was typed, so nothing that is not a key, a URL or a model name is written. */
-export function checkApiKey(input: ApiKeyInput, allowProvider: boolean): ApiKeyInput {
+/** Checks what was typed, ensuring the key is a single non-empty token. */
+export function checkApiKey(input: ApiKeyInput): ApiKeyInput {
   const key = input.key.trim()
   if (key.length === 0 || key.length > MAX_KEY_CHARS || /\s/.test(key)) {
     throw new Error(t('apiKey.oneWord'))
   }
-  const checked: ApiKeyInput = { key }
-  const baseUrl = input.baseUrl?.trim()
-  const model = input.model?.trim()
-  if (!allowProvider && (baseUrl || model)) {
+  if (input.baseUrl?.trim() || input.model?.trim()) {
     throw new Error(t('apiKey.keyOnly'))
   }
-  if (baseUrl) {
-    const url = URL.parse(baseUrl)
-    if (baseUrl.length > MAX_URL_CHARS || !url || !['http:', 'https:'].includes(url.protocol)) {
-      throw new Error(t('apiKey.baseUrl'))
-    }
-    checked.baseUrl = baseUrl
-  }
-  if (model) {
-    if (model.length > MAX_MODEL_CHARS || /\s/.test(model)) {
-      throw new Error(t('agentConfig.modelOneWord'))
-    }
-    checked.model = model
-  }
-  return checked
-}
-
-/**
- * Sets Claude Code's variables in the settings file, keeping everything else in it. A key for
- * another provider's address goes in ANTHROPIC_AUTH_TOKEN, sent as a bearer token; Anthropic's own
- * in ANTHROPIC_API_KEY.
- */
-export async function writeClaudeKey(file: string, input: ApiKeyInput): Promise<void> {
-  const settings = await readSettings(file)
-  const env = isObject(settings.env) ? { ...settings.env } : {}
-  for (const name of CLAUDE_KEYS) delete env[name]
-  if (input.baseUrl) {
-    env.ANTHROPIC_BASE_URL = input.baseUrl
-    env.ANTHROPIC_AUTH_TOKEN = input.key
-  } else {
-    env.ANTHROPIC_API_KEY = input.key
-  }
-  if (input.model) env.ANTHROPIC_MODEL = input.model
-  await writeSettings(file, { ...settings, env })
-}
-
-/** Removes the variables `writeClaudeKey` sets, and `env` too once nothing else is in it. */
-export async function clearClaudeKey(file: string): Promise<void> {
-  await clearEnvKeys(file, CLAUDE_KEYS)
+  return { key }
 }
 
 /** Sets Codebuddy Code's key in the settings file, keeping everything else in it. */

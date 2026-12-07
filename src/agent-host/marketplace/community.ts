@@ -656,7 +656,12 @@ export class MarketCommunityService {
     const text = file ? utf8(file.data) : null
     if (text === null) throw refuse(t('marketCommunity.noWorkflow'))
     const entry = await this.addWorkflowVersion(listing, text)
-    if (options?.approve && this.deps.approveWorkflow && entry.workflow && entry.problems.length === 0) {
+    if (
+      options?.approve &&
+      this.deps.approveWorkflow &&
+      entry.workflow &&
+      entry.problems.length === 0
+    ) {
       return this.deps.approveWorkflow(entry.id, entry.hash)
     }
     return entry

@@ -23,13 +23,17 @@ import {
   changesStored,
   EMPTY_SESSION,
   INLINE_MEDIA_LIMIT,
+  LEFT_KINDS,
   PAGE_ENTRIES,
   PAGE_LIMIT,
   storedSession,
   type PositionedEntry,
   type StoredSession,
+  type StoredWindow,
   type ThreadHead,
+  WINDOW_TURNS,
 } from './model'
+import { decodeThreadLoad } from './store'
 
 const head: ThreadHead = { agentId: 'claude-code', acpSessionId: 'acp-1' }
 const dirs: string[] = []
@@ -2673,9 +2677,10 @@ describe("the thread database's token counts", () => {
     const encoded = db.loadEncoded('s-gz')
     expect(encoded?.kind).toBe('raw')
     if (encoded?.kind === 'raw') {
-      const parsed = JSON.parse(
-        new TextDecoder().decode(encoded.payload.entriesJson),
-      ) as PositionedEntry[]
+      const decoder = new TextDecoder()
+      const parsed = encoded.payload.entryChunks.flatMap(
+        (chunk) => JSON.parse(decoder.decode(chunk)) as PositionedEntry[],
+      )
       expect(parsed.map((item) => item.entry)).toEqual([bigTool, bigReply])
     }
     const indexed = db.messagesIn('s-gz', 0, 10)
@@ -2696,5 +2701,372 @@ describe("the thread database's token counts", () => {
     expect(compressedTool.length).toBeLessThan(bigLog.length * 0.15)
     expect(typeof rawReply).toBe('string')
     expect((rawReply as string).startsWith('{')).toBe(true)
+  })
+
+  it('流式分块 loadEncoded 支持多分片切分、单条超大独立成片及混合 KTGZ/明文无损还原', () => {
+    const file = tempFile()
+    const db = ThreadDb.open(file, () => {})
+    try {
+      const entries: PositionedEntry[] = []
+      for (let i = 0; i < 6; i++) {
+        entries.push({
+          pos: i,
+          entry: {
+            kind: 'agent',
+            id: `a-${i}`,
+            markdown: `第 ${i} 条包含中文与代码块的回复：${'性能排查样本-'.repeat(400)}`,
+            attachments: [],
+            streaming: false,
+          },
+        })
+      }
+      // 写入一条远超单分片阈值的超大条目，验证它独立成片而不丢数据。
+      entries.push({
+        pos: 6,
+        entry: {
+          kind: 'tool',
+          id: 't-huge',
+          title: 'Big command',
+          toolKind: 'other',
+          status: 'completed',
+          content: [{ type: 'markdown', markdown: `${'HUGE_LINE_中文\n'.repeat(1500)}END_MARKER` }],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      })
+      db.write('s-chunked', { head, entries })
+
+      // 使用较小的 8 KiB 分片阈值强迫切分为多个分片。
+      const encoded = db.loadEncoded('s-chunked', 8 * 1024)
+      expect(encoded?.kind).toBe('raw')
+      if (encoded?.kind === 'raw') {
+        expect(encoded.payload.entryCount).toBe(entries.length)
+        expect(encoded.payload.entryChunks.length).toBeGreaterThan(2)
+        const decoder = new TextDecoder()
+        const restored = encoded.payload.entryChunks.flatMap(
+          (chunk) => JSON.parse(decoder.decode(chunk)) as PositionedEntry[],
+        )
+        expect(restored).toEqual(entries)
+      }
+    } finally {
+      db.close()
+    }
+  })
+
+  it('head、latestTurnReply 与 titleEntries 轻量查询与全量加载语义一致', () => {
+    const file = tempFile()
+    const db = ThreadDb.open(file, () => {})
+    try {
+      const entries: PositionedEntry[] = [
+        {
+          pos: 0,
+          entry: { kind: 'user', id: 'u-0', content: [{ type: 'text', text: '开场问题' }] },
+        },
+        {
+          pos: 1,
+          entry: {
+            kind: 'agent',
+            id: 'a-0',
+            markdown: '开场回答',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        {
+          pos: 2,
+          entry: {
+            kind: 'tool',
+            id: 't-0',
+            title: 'Heavy tool',
+            toolKind: 'other',
+            status: 'completed',
+            content: [{ type: 'markdown', markdown: 'tool-noise-'.repeat(3000) }],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+          },
+        },
+        {
+          pos: 3,
+          entry: { kind: 'user', id: 'u-1', content: [{ type: 'text', text: '最新追问' }] },
+        },
+        {
+          pos: 4,
+          entry: {
+            kind: 'agent',
+            id: 'a-1',
+            markdown: '第一段答复',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        { pos: 5, entry: { kind: 'thought', id: 'th-1', markdown: '中间思考', streaming: false } },
+        {
+          pos: 6,
+          entry: {
+            kind: 'agent',
+            id: 'a-2',
+            markdown: '第二段答复',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ]
+      db.write('s-light', { head, entries })
+
+      expect(db.head('s-light')).toMatchObject({
+        agentId: head.agentId,
+        acpSessionId: head.acpSessionId,
+      })
+      expect(db.latestTurnReply('s-light')).toEqual({
+        head,
+        reply: '第一段答复\n\n第二段答复',
+      })
+      const titled = db.titleEntries('s-light')
+      expect(titled?.entries.map((e) => e.id)).toEqual(['u-0', 'a-0', 'u-1', 'a-1', 'a-2'])
+
+      // 最新一轮仅有新用户消息和工具而尚无回复时，必须返回 null（不回落到上一轮答复）。
+      db.write('s-light', {
+        head,
+        entries: [
+          { pos: 7, entry: { kind: 'user', id: 'u-2', content: [{ type: 'text', text: '继续' }] } },
+          {
+            pos: 8,
+            entry: {
+              kind: 'tool',
+              id: 't-2',
+              title: 'Run',
+              toolKind: 'other',
+              status: 'completed',
+              content: [],
+              locations: [],
+              permission: null,
+              permissionResult: null,
+            },
+          },
+        ],
+      })
+      expect(db.latestTurnReply('s-light')?.reply).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
+
+  it('outputs 链接缓存按 updated_at 失效，mentions 倒序与含特殊字符路径均可准确命中', () => {
+    const file = tempFile()
+    const clock = 1_000
+    const db = ThreadDb.open(
+      file,
+      () => {},
+      () => clock,
+    )
+    try {
+      db.write('s-opt', {
+        head,
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'agent',
+              id: 'a-0',
+              markdown: 'PR https://github.com/KettuAI/Kettu/pull/4423 and C:\\shots\\win.png',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+      const first = db.outputs('s-opt')
+      expect(first?.outputs.references).toEqual(['https://github.com/KettuAI/Kettu/pull/4423'])
+      // 二次查询命中缓存并保持一致
+      expect(db.outputs('s-opt')?.outputs.references).toEqual([
+        'https://github.com/KettuAI/Kettu/pull/4423',
+      ])
+      // 含反斜杠路径走 mentions 兜底路径、普通路径走 mentionsFast 均应准确命中
+      expect(db.mentions('s-opt', 'C:\\shots\\win.png')).toBe(true)
+      expect(db.mentions('s-opt', 'github.com/KettuAI/Kettu/pull/4423')).toBe(true)
+      expect(db.mentions('s-opt', 'not-mentioned-anywhere')).toBe(false)
+
+      // 写入新链接后（即便同毫秒 clock 不变，write 也会清缓存）立即看到最新链接
+      db.write('s-opt', {
+        head,
+        entries: [
+          {
+            pos: 1,
+            entry: {
+              kind: 'agent',
+              id: 'a-1',
+              markdown: 'Issue https://github.com/KettuAI/Kettu/issues/4424',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+      expect(db.outputs('s-opt')?.outputs.references).toEqual([
+        'https://github.com/KettuAI/Kettu/issues/4424',
+        'https://github.com/KettuAI/Kettu/pull/4423',
+      ])
+    } finally {
+      db.close()
+    }
+  })
+})
+
+describe('history', () => {
+  const takeover = (id: string): ThreadEntry => ({
+    kind: 'takeover',
+    id,
+    agentId: 'codex',
+    turns: 1,
+    omitted: 0,
+    carried: '',
+    after: null,
+  })
+  // Turn 1: u0, a steered message inside it; turn 2: u1 with a large tool output; a takeover;
+  // turn 3: u2; turn 4: u3.
+  const big = {
+    ...tool('t1'),
+    content: [{ type: 'markdown' as const, markdown: 'output '.repeat(6000) }],
+  } as ThreadEntry
+  const thread: PositionedEntry[] = [
+    user('u0'),
+    agent('a0'),
+    user('s0', true),
+    agent('a1'),
+    user('u1'),
+    big,
+    agent('a2'),
+    takeover('k0'),
+    user('u2'),
+    agent('a3'),
+    user('u3'),
+    agent('a4'),
+  ].map((entry, pos) => ({ pos, entry }))
+
+  it('reads only the turns asked for, numbered as the whole thread counts them', () => {
+    const db = open()
+    db.write('s1', { head, entries: thread })
+    expect(db.history('s1', null, 2)).toEqual({
+      head,
+      total: 4,
+      first: 3,
+      agentId: 'codex',
+      entries: thread.slice(8),
+    })
+    const middle = db.history('s1', 3, 1)
+    expect(middle).toMatchObject({ total: 4, first: 2, agentId: null })
+    expect(middle?.entries).toEqual(thread.slice(4, 8))
+    expect(db.history('s1', 2, 5)?.entries.map((item) => item.entry.id)).toEqual([
+      'u0',
+      'a0',
+      's0',
+      'a1',
+    ])
+    expect(db.history('s1', 1, 5)).toMatchObject({ total: 4, entries: [] })
+    expect(db.history('missing', null, 5)).toBeNull()
+    db.close()
+  })
+
+  it('leaves out what an edit cut from the message it names', () => {
+    const db = open()
+    db.write('s1', { head, entries: thread })
+    const cut = db.history('s1', null, 5, 'u2')
+    expect(cut).toMatchObject({ total: 2, first: 1 })
+    expect(cut?.entries.map((item) => item.entry.id)).toEqual(
+      ids(thread.slice(0, 8).map((i) => i.entry)),
+    )
+    db.close()
+  })
+})
+
+describe('byKind', () => {
+  it('reads the entries of one kind, newest first', () => {
+    const db = open()
+    db.write('s1', { head, entries: turns(3, 1) })
+    expect(db.byKind('s1', 'user')).toEqual({
+      head,
+      entries: [
+        { pos: 8, entry: user('u2') },
+        { pos: 4, entry: user('u1') },
+        { pos: 0, entry: user('u0') },
+      ],
+    })
+    expect(db.byKind('s1', 'plan')).toEqual({ head, entries: [] })
+    expect(db.byKind('missing', 'user')).toBeNull()
+    db.close()
+  })
+})
+
+describe('window', () => {
+  /** A window read as the host gets it, in chunks of 1 KiB. */
+  async function windowOf(
+    db: ThreadDb,
+    sessionId: string,
+    linkless = true,
+  ): Promise<StoredWindow | null> {
+    const encoded = db.windowEncoded(sessionId, linkless, 1024)
+    if (!encoded) return null
+    const thread =
+      encoded.kind === 'parsed' ? encoded.thread : await decodeThreadLoad(encoded.payload, () => {})
+    return thread as StoredWindow | null
+  }
+  const left = (entries: PositionedEntry[], from: number): [string, number][] =>
+    entries.flatMap(({ pos, entry }) =>
+      pos < from && LEFT_KINDS.includes(entry.kind) ? [[entry.id, pos] as [string, number]] : [],
+    )
+  const held = (entries: PositionedEntry[], from: number): PositionedEntry[] =>
+    entries.filter(({ pos, entry }) => pos >= from || !LEFT_KINDS.includes(entry.kind))
+
+  it('reads the recent turns whole and only the small entries before them', async () => {
+    const db = open()
+    // 200 turns of five entries: the PAGE_LIMIT-th entry back opens turn 100.
+    const thread = turns(200, 2)
+    const aside = [{ pos: 1000, entry: user('aside') }]
+    db.write('s1', { head, entries: thread, setAside: aside })
+    const from = thread.length - PAGE_LIMIT
+    expect(await windowOf(db, 's1')).toEqual({
+      head,
+      session: EMPTY_SESSION,
+      entries: held(thread, from),
+      setAside: aside,
+      from,
+      left: left(thread, from),
+    })
+    expect(await windowOf(db, 'missing')).toBeNull()
+    db.close()
+  })
+
+  it('reaches back WINDOW_TURNS turns, to the start of a turn, past PAGE_LIMIT entries', async () => {
+    const db = open()
+    // Turns of 303 entries: the last PAGE_LIMIT span two, so the window opens the one before.
+    const thread = turns(5, 300)
+    db.write('s1', { head, entries: thread })
+    const from = 303 * (5 - WINDOW_TURNS)
+    const read = await windowOf(db, 's1')
+    expect(read?.from).toBe(from)
+    expect(read?.entries).toEqual(held(thread, from))
+    expect(read?.left).toEqual(left(thread, from))
+    db.close()
+  })
+
+  it('reads the whole thread when it is short, or may still hold the links of #156', async () => {
+    const db = open()
+    const short = turns(10, 2)
+    db.write('short', { head, entries: short })
+    db.write('long', { head, entries: turns(200, 2) })
+    expect(await windowOf(db, 'short')).toMatchObject({ from: 0, left: [], entries: short })
+    // Written at 0, long before the links went.
+    expect(await windowOf(db, 'long', false)).toMatchObject({ from: 0, left: [] })
+    db.close()
+    const later = ThreadDb.open(
+      tempFile(),
+      () => {},
+      () => Date.UTC(2026, 11, 7),
+    )
+    later.write('long', { head, entries: turns(200, 2) })
+    expect((await windowOf(later, 'long', false))?.from).toBe(1000 - PAGE_LIMIT)
+    later.close()
   })
 })

@@ -22,6 +22,7 @@
     "backgroundTaskProcessMissing": "未在智能体进程树中找到该后台进程，可能已退出或运行在独立进程中",
     "backgroundTaskProcessAmbiguous": "找到多个匹配该命令的后台进程，为避免误杀未自动终止",
     "backgroundTaskStoppedByUser": "已由用户在看板中停止",
+    "backgroundTaskAlreadyExited": "进程已提前退出",
     "side": {
       "subagent": "子智能体没有侧聊",
       "archived": "先恢复这个会话，才能在旁边问",
@@ -93,6 +94,7 @@
     "noWorktreeToRemove": "这个会话没有可以删除的工作树",
     "noAttachments": "这台电脑不接收附件",
     "noEntry": "这一项已不在这个会话里",
+    "earlierUnreadable": "Kettu 暂时没能读取这个会话更早的消息，请稍后再试。",
     "noRequestRecord": "这个会话没有可读的请求记录",
     "noAttachment": "这个会话里没有这个附件",
     "noQueued": "这条消息已不在队列里",
@@ -141,6 +143,13 @@
       "genui": {
         "gone": "这张交互卡片已不在这个会话里",
         "answered": "这张交互卡片已经提交或关闭了"
+      },
+      "decision": {
+        "gone": "这张方案卡已不在这个会话里",
+        "answered": "这个方案已经回答过了",
+        "invalidOption": "所选方案不存在",
+        "noteRequired": "请先写下修改意见，再让它改一版",
+        "cannotUndo": "这个选择当前无法撤回"
       },
       "routine": {
         "gone": "这张定时任务卡片已不再等待回答",
@@ -252,6 +261,10 @@
       "title": "{{agent}} 没有确认取消",
       "description": "Kettu 已在 {{seconds}} 秒后结束本轮对话，智能体可能仍在后台完成工作。"
     },
+    "botReportStalled": {
+      "title": "{{agent}} 未响应工作汇报",
+      "description": "唤醒 Bot 并自动重试一次后仍未收到任何输出或工具活动。可点击重试或发送消息继续。"
+    },
     "lostValues": {
       "fork": {
         "title": "这个副本没能沿用全部设置",
@@ -339,6 +352,7 @@
     "sshExecProd_other": "生产环境 SSH 命令待审核（{{count}} 台）",
     "sshCanary": "SSH 试跑已完成，等待确认全量执行",
     "genui": "等待确认「{{title}}」",
+    "decision": "等你选方案：{{title}}",
     "routineCreate": "想新建定时任务「{{name}}」",
     "routineUpdate": "想修改定时任务「{{name}}」",
     "routineDelete": "想删除定时任务「{{name}}」",
@@ -642,8 +656,16 @@
     "otherName": "此分支跟踪的是名称不同的 {{upstream}}，请在终端中推送",
     "unknownRemote": "此仓库有多个远程仓库，且没有为此分支指定其中一个",
     "commitMessageNoAgent": "没有可用来写提交信息的智能体，请先在设置里添加或开启一个",
+    "commitMessageSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台生成提交信息。请在设置中开启其他支持临时会话清理的智能体或更新 {{agent}}，也可以手动填写。",
+    "commitMessageNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台生成提交信息。请在设置中开启支持临时会话清理的智能体，或手动填写。",
+    "commitMessagePinnedNoHidden": "轻量任务模型已固定为 {{agent}}，但它当前不支持临时会话无痕清理，无法在后台生成提交信息。请在设置中更换轻量任务模型，或更新 {{agent}}。",
+    "commitMessagePinnedUnavailable": "轻量任务模型已固定为 {{agent}}，但它当前未开启或不可用。请在设置中开启该智能体，或更换轻量任务模型。",
     "commitMessageFailed": "{{agent}} 没能写出提交信息：{{reason}}",
     "draftNoAgent": "没有可用来写草稿的智能体，请先在设置里添加或开启一个",
+    "draftSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台起草 PR。请在设置中开启其他支持临时会话清理的智能体或更新 {{agent}}，也可以手动填写。",
+    "draftNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台起草 PR。请在设置中开启支持临时会话清理的智能体，或手动填写。",
+    "draftPinnedNoHidden": "轻量任务模型已固定为 {{agent}}，但它当前不支持临时会话无痕清理，无法在后台起草 PR。请在设置中更换轻量任务模型，或更新 {{agent}}。",
+    "draftPinnedUnavailable": "轻量任务模型已固定为 {{agent}}，但它当前未开启或不可用。请在设置中开启该智能体，或更换轻量任务模型。",
     "draftFailed": "{{agent}} 没能写出草稿：{{reason}}",
     "failure": {
       "timeout": "超时",
@@ -662,6 +684,7 @@
     "notPullRequestUrl": "不是 GitHub PR 的链接：{{url}}",
     "notIssueUrl": "不是 GitHub issue 的链接",
     "noIssue": "GitHub 上没有这个地址对应的 issue，或者读不到它",
+    "referenceNotFound": "此仓库中未找到 #{{number}}",
     "notStackUrl": "不是 GitHub PR 栈的链接",
     "unexpected": {
       "pullRequestObject": "gh 的输出不符合预期：不是一个 PR 对象",
@@ -1318,8 +1341,8 @@
     },
     "auth": {
       "terminal": "在终端里启动 pi",
-      "terminalDescription": "在终端里启动 pi，用 /login 添加 API key 或登录模型供应商",
-      "required": "请配置 API key，或用 OAuth 登录一个模型供应商。"
+      "terminalDescription": "在终端里启动 pi，用 /login 登录模型厂商或添加 API key",
+      "required": "请配置 API key，或用 OAuth 登录一个模型厂商。"
     },
     "start": {
       "failed": "Pi 还没应答就退出了",
@@ -1858,6 +1881,10 @@
   },
   "report": {
     "draftNoAgent": "没有可用来起草描述的智能体",
+    "draftSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台起草描述。请在设置中开启其他支持临时会话清理的智能体或更新 {{agent}}。",
+    "draftNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台起草描述。请在设置中开启支持临时会话清理的智能体。",
+    "draftPinnedNoHidden": "轻量任务模型已固定为 {{agent}}，但它当前不支持临时会话无痕清理，无法在后台起草描述。请在设置中更换轻量任务模型，或更新 {{agent}}。",
+    "draftPinnedUnavailable": "轻量任务模型已固定为 {{agent}}，但它当前未开启或不可用。请在设置中开启该智能体，或更换轻量任务模型。",
     "draftFailed": "{{agent}} 没能起草描述：{{reason}}"
   },
   "thought": {
@@ -1882,7 +1909,7 @@
   },
   "light": {
     "noModel": "它已不再提供模型 {{model}}",
-    "noRemoval": "这个智能体的隐藏会话无法不留痕迹地删除",
+    "noRemoval": "此智能体当前不支持临时会话无痕清理，无法用于后台轻量任务",
     "noAnswer": "{{seconds}} 秒内没有回答",
     "noCommitMessage": "它的回复里没有提交信息",
     "noPullRequestDraft": "它的回复里没有 PR 标题",

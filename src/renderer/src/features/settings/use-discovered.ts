@@ -3,14 +3,15 @@ import type { DiscoveredHosts } from '@shared/remote/discovery'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { useAccountStore } from '@renderer/stores/account'
 import { loadDiscovered, useHostsStore } from '@renderer/stores/hosts'
+import { useSettingsStore } from '@renderer/stores/settings'
 
 const REREAD_MS = 30_000
 
 const SIGNED_OUT: DiscoveredHosts = { state: 'signed_out' }
 
 /**
- * Reads the account's hosts on mount, and again when the paired hosts or the account change.
- * Signed out, or with Kettu's cloud off, there is nothing to ask.
+ * 挂载或在已配对电脑、账号状态、自建中继配置变化时拉取可发现电脑列表。
+ * 开启自建中继时，即使未登录官方账号或处于本地模式也能直接发现同中继在线电脑。
  */
 export function useDiscoveredHosts(enabled = true): DiscoveredHosts | null {
   // Re-read when paired hosts are added, removed or renamed so account computers stay in sync.
@@ -22,23 +23,32 @@ export function useDiscoveredHosts(enabled = true): DiscoveredHosts | null {
     s.status?.state === 'signed-in' ? s.status.account.id : (s.status?.state ?? ''),
   )
   const cloudOff = useCloudOff()
-  const signedOut = account === 'signed-out' || cloudOff
+  const ownRelayKey = useSettingsStore((s) =>
+    s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay
+      ? `${s.settings.remote.ownRelay.url}\0${s.settings.remote.ownRelay.pin ?? ''}`
+      : '',
+  )
+  const noSource = (account === 'signed-out' || cloudOff) && ownRelayKey === ''
   useEffect(() => {
-    if (enabled && !signedOut) void loadDiscovered()
-  }, [enabled, hostKey, account, signedOut])
+    if (enabled && !noSource) void loadDiscovered()
+  }, [enabled, hostKey, account, ownRelayKey, noSource])
   const discovered = useHostsStore((s) => s.discovered)
-  return signedOut ? SIGNED_OUT : discovered
+  return noSource ? SIGNED_OUT : discovered
 }
 
 /**
- * Reads the account's hosts again while the list is on screen: when the window comes back, and
- * every 30 s. A host that goes offline or stops letting devices find it says nothing.
+ * Reads the account's or own relay's hosts again while the list is on screen: when the window
+ * comes back, and every 30 s.
  */
 export function useRereadDiscovered(): void {
   const cloudOff = useCloudOff()
-  const signedOut = useAccountStore((s) => s.status?.state === 'signed-out') || cloudOff
+  const ownRelayActive = useSettingsStore(
+    (s) => s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
+  )
+  const noSource =
+    (useAccountStore((s) => s.status?.state === 'signed-out') || cloudOff) && !ownRelayActive
   useEffect(() => {
-    if (signedOut) return
+    if (noSource) return
     let timer: ReturnType<typeof setInterval> | undefined
     const stop = (): void => {
       clearInterval(timer)
@@ -60,5 +70,5 @@ export function useRereadDiscovered(): void {
       window.removeEventListener('focus', back)
       document.removeEventListener('visibilitychange', back)
     }
-  }, [signedOut])
+  }, [noSource])
 }

@@ -90,27 +90,30 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
       STREAMED_RESPONSE_BYTES,
     )
 
-    const t = await setupServer((method) =>
-      method === 'big.read' ? bigResult : smallResult,
-    )
+    const t = await setupServer((method) => (method === 'big.read' ? bigResult : smallResult))
     const device = await t.connect([RESPONSE_STREAM_FEATURE])
 
     // 1. 小回答走常规 response
     await device.send({ type: 'request', id: 1, method: 'small.read' })
-    await expect.poll(() =>
-      device.messages.find((m) => (m as { id?: number }).id === 1),
-    ).toEqual({ type: 'response', id: 1, result: smallResult })
+    await expect
+      .poll(() => device.messages.find((m) => (m as { id?: number }).id === 1))
+      .toEqual({ type: 'response', id: 1, result: smallResult })
 
     // 2. 超过 64 KiB 的回答走 response.stream 控制头 + bytes 帧 + stream.end
     await device.send({ type: 'request', id: 2, method: 'big.read' })
 
-    let header: { type: string; id: number; stream: number; size: number; encoding?: string } | undefined
-    await expect.poll(() => {
-      header = device.messages.find(
-        (m) => (m as { type?: string; id?: number }).type === 'response.stream' && (m as { id?: number }).id === 2,
-      ) as typeof header
-      return header !== undefined
-    }).toBe(true)
+    let header:
+      { type: string; id: number; stream: number; size: number; encoding?: string } | undefined
+    await expect
+      .poll(() => {
+        header = device.messages.find(
+          (m) =>
+            (m as { type?: string; id?: number }).type === 'response.stream' &&
+            (m as { id?: number }).id === 2,
+        ) as typeof header
+        return header !== undefined
+      })
+      .toBe(true)
 
     expect(header!.encoding).toBe('deflate')
     expect(header!.size).toBeLessThan(Buffer.byteLength(JSON.stringify(bigResult), 'utf8'))
@@ -127,12 +130,12 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
     const legacy = await t.connect([])
 
     await legacy.send({ type: 'request', id: 1, method: 'big.read' })
-    await expect.poll(() =>
-      legacy.messages.find((m) => (m as { id?: number }).id === 1),
-    ).toEqual({ type: 'response', id: 1, result: bigResult })
-    expect(
-      legacy.messages.some((m) => (m as { type?: string }).type === 'response.stream'),
-    ).toBe(false)
+    await expect
+      .poll(() => legacy.messages.find((m) => (m as { id?: number }).id === 1))
+      .toEqual({ type: 'response', id: 1, result: bigResult })
+    expect(legacy.messages.some((m) => (m as { type?: string }).type === 'response.stream')).toBe(
+      false,
+    )
   })
 
   it('LinkRequests 正确接收、解压并还原压缩和未压缩的 response.stream，并在流损坏或取消时返回错误', () => {
@@ -162,7 +165,13 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
     const wireId1 = (sent.at(-1) as { id: number }).id
     const expected1 = { ok: true, payload: 'hello-stream-'.repeat(2000) }
     const deflated = deflateRawSync(Buffer.from(JSON.stringify(expected1), 'utf8'))
-    links.received({ type: 'response.stream', id: wireId1, stream: 2, size: deflated.length, encoding: 'deflate' })
+    links.received({
+      type: 'response.stream',
+      id: wireId1,
+      stream: 2,
+      size: deflated.length,
+      encoding: 'deflate',
+    })
     links.bytes(2, deflated.subarray(0, 20))
     links.bytes(2, deflated.subarray(20))
     links.received({ type: 'stream.end', stream: 2 })
@@ -181,8 +190,18 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
     // 3. 流被对端取消时透传 error，不挂起调用方
     links.request({ type: 'request', id: 12, method: 'files.read', params: {} })
     const wireId3 = (sent.at(-1) as { id: number }).id
-    links.received({ type: 'response.stream', id: wireId3, stream: 6, size: 100, encoding: 'deflate' })
-    links.received({ type: 'stream.cancel', stream: 6, error: { code: 'internal', message: 'cancelled' } })
+    links.received({
+      type: 'response.stream',
+      id: wireId3,
+      stream: 6,
+      size: 100,
+      encoding: 'deflate',
+    })
+    links.received({
+      type: 'stream.cancel',
+      stream: 6,
+      error: { code: 'internal', message: 'cancelled' },
+    })
     expect(delivered.at(-1)).toEqual({
       type: 'error',
       id: 12,

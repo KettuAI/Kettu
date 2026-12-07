@@ -256,4 +256,124 @@ describe('main host-bridge', () => {
     expect(offline.ok).toBe(false)
     if (!offline.ok) expect(offline.code).toBe('offline')
   })
+
+  it('路由 mark_session_read 到 sessions.toolMarkRead，透传 conflict，并对旧版主机执行安全降级', async () => {
+    const hosts: HostStatus[] = [
+      makeHost({ id: 'new-host', name: 'New Host', platform: 'linux' }),
+      makeHost({ id: 'old-host', name: 'Old Host', platform: 'linux' }),
+    ]
+    const openHostIds = new Set(['new-host', 'old-host'])
+    const markedUnreadCalls: unknown[] = []
+
+    const callHost = vi.fn(async (hostId: string, method: string, payload: unknown) => {
+      if (hostId === 'new-host' && method === 'sessions.toolMarkRead') {
+        const { sessionId } = payload as { sessionId: string }
+        if (sessionId === 'waiting-1') {
+          throw new PortRequestError({ code: 'conflict', message: 'waiting for permission' })
+        }
+        return { cleared: true, attention: 'none', when: 'now' }
+      }
+      if (hostId === 'old-host' && method === 'sessions.toolMarkRead') {
+        throw new PortRequestError({
+          code: 'unknown_method',
+          message: 'Unknown method sessions.toolMarkRead',
+        })
+      }
+      if (hostId === 'old-host' && method === 'sessions.list') {
+        return [
+          {
+            id: 'old-unread',
+            title: 'Unread',
+            origin: 'user',
+            status: 'ready',
+            attention: 'unread',
+            permissionCount: 0,
+          },
+          {
+            id: 'old-read',
+            title: 'Read',
+            origin: 'user',
+            status: 'ready',
+            attention: 'none',
+            permissionCount: 0,
+          },
+          {
+            id: 'old-waiting',
+            title: 'Waiting',
+            origin: 'user',
+            status: 'awaiting_permission',
+            attention: 'permission',
+            permissionCount: 1,
+          },
+          {
+            id: 'old-error',
+            title: 'Errored',
+            origin: 'user',
+            status: 'failed',
+            attention: 'error',
+            permissionCount: 0,
+          },
+          {
+            id: 'old-bot-main',
+            title: 'Bot',
+            origin: 'bot_main',
+            status: 'ready',
+            attention: 'unread',
+            permissionCount: 0,
+          },
+        ]
+      }
+      if (hostId === 'old-host' && method === 'sessions.markUnread') {
+        markedUnreadCalls.push(payload)
+        return undefined
+      }
+      return undefined
+    })
+
+    const run = (hostId: string, sessionId: string) =>
+      handleHostBridgeCall({
+        hosts,
+        openHostIds,
+        callHost,
+        call: { kind: 'mark_session_read', hostId, sessionId },
+      })
+
+    // 新版主机走 sessions.toolMarkRead 并正确透传 conflict。
+    expect(await run('new-host', 'sess-1')).toEqual({
+      ok: true,
+      data: { cleared: true, attention: 'none', when: 'now' },
+    })
+    expect(await run('new-host', 'waiting-1')).toEqual({
+      ok: false,
+      code: 'conflict',
+      message: 'waiting for permission',
+    })
+
+    // 旧版主机：仅对 unread 调用 sessions.markUnread(false)，已读幂等，待审批/错误/bot_main 均被安全拦截。
+    expect(await run('old-host', 'old-unread')).toEqual({
+      ok: true,
+      data: { cleared: true, attention: 'none', when: 'now' },
+    })
+    expect(await run('old-host', 'old-read')).toEqual({
+      ok: true,
+      data: { cleared: false, attention: 'none', when: 'now' },
+    })
+    const oldWaiting = await run('old-host', 'old-waiting')
+    expect(oldWaiting.ok).toBe(false)
+    if (!oldWaiting.ok) expect(oldWaiting.code).toBe('conflict')
+
+    const oldError = await run('old-host', 'old-error')
+    expect(oldError.ok).toBe(false)
+    if (!oldError.ok) expect(oldError.code).toBe('failed')
+
+    const oldBotMain = await run('old-host', 'old-bot-main')
+    expect(oldBotMain.ok).toBe(false)
+    if (!oldBotMain.ok) expect(oldBotMain.code).toBe('failed')
+
+    const oldMissing = await run('old-host', 'does-not-exist')
+    expect(oldMissing.ok).toBe(false)
+    if (!oldMissing.ok) expect(oldMissing.code).toBe('not_found')
+
+    expect(markedUnreadCalls).toEqual([{ sessionId: 'old-unread', unread: false }])
+  })
 })

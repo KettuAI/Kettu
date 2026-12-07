@@ -492,6 +492,7 @@ describe('manual cross-host delegation (#2581)', () => {
       'send_message',
       'stop_session',
       'archive_session',
+      'mark_session_read',
       'rename_session',
       'read_session_history',
     ]) {

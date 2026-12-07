@@ -548,8 +548,7 @@ export class PushSender {
               ...(job.sessionId ? { sessionId: job.sessionId } : {}),
             }
           }
-          const titleLimit =
-            tier === 0 ? MAX_PUSH_TITLE : tier === 1 ? 80 : tier === 2 ? 50 : 40
+          const titleLimit = tier === 0 ? MAX_PUSH_TITLE : tier === 1 ? 80 : tier === 2 ? 50 : 40
           const bodyLimit = tier === 0 ? MAX_PUSH_BODY_TEXT : tier === 1 ? 140 : 80
           switch (p.kind) {
             case 'waiting': {
@@ -582,9 +581,7 @@ export class PushSender {
                 ...(includeQuick && p.quickOptions
                   ? {
                       quickOptions:
-                        tier <= 1
-                          ? p.quickOptions
-                          : clipQuickOptions(p.quickOptions, labelLimit),
+                        tier <= 1 ? p.quickOptions : clipQuickOptions(p.quickOptions, labelLimit),
                     }
                   : {}),
               }
@@ -601,9 +598,7 @@ export class PushSender {
                 ...(p.turnStartedAt !== undefined ? { turnStartedAt: p.turnStartedAt } : {}),
                 ...(p.runningCount !== undefined ? { runningCount: p.runningCount } : {}),
                 ...(details && p.phase ? { phase: p.phase } : {}),
-                ...(details && tier <= 2 && p.activityKind
-                  ? { activityKind: p.activityKind }
-                  : {}),
+                ...(details && tier <= 2 && p.activityKind ? { activityKind: p.activityKind } : {}),
                 ...(details && p.plan
                   ? {
                       plan:

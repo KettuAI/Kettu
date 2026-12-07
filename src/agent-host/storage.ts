@@ -29,6 +29,13 @@ import {
   isWorkflowPermissionMode,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
+import type {
+  AgentDefaultProviderChoice,
+  AgentProviderBinding,
+  AgentProvidersConfig,
+  AgentProviderTerminalConfig,
+} from '@shared/agent-providers'
+import { isProviderProtocol } from '@shared/providers'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import type { SessionTaskRef } from '@shared/workflow'
 import {
@@ -42,6 +49,7 @@ import {
   type QueuedPrompt,
   type SessionInterrupted,
   type SessionInterruptedReason,
+  type SessionProviderView,
   type UserContent,
 } from '@shared/thread'
 import {
@@ -508,6 +516,8 @@ export interface SessionRecord {
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
   model?: string // the model option as its last turn left it, which an estimate of the cache needs
+  /** Selected third-party model provider for this session; absent when using official login. */
+  provider?: SessionProviderView
   /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
   config?: Record<string, string | boolean>
   pinnedAt?: number // when the user pinned it, which orders the Pinned group
@@ -583,6 +593,8 @@ export interface SessionRecord {
   branchLeafId?: string | null
   /** Brought into Kettu via `sessions.import`, so its history comes from the agent on first open. */
   imported?: true
+  /** Entry ids of non-blocking decision cards still waiting for an answer while not live. */
+  waitingDecisions?: string[]
   /** True once the session has recorded at least one conversation message or dispatch card. */
   hasMessages?: true
   /** Set when an actively running turn was interrupted by a host restart, update, or crash. */
@@ -1619,6 +1631,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
       ...(isString(item.model) ? { model: item.model } : {}),
+      ...sessionProviderOf(item.provider),
       ...configValuesOf(item.config),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
@@ -1663,6 +1676,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { branchLeafId: item.branchLeafId }
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
+      ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
     })
@@ -2031,6 +2045,12 @@ function leftSubSessionsOf(value: unknown): { leftSubSessions?: string[] } {
   return ids.length > 0 ? { leftSubSessions: ids } : {}
 }
 
+function waitingDecisionsOf(value: unknown): { waitingDecisions?: string[] } {
+  if (!Array.isArray(value)) return {}
+  const ids = [...new Set(value.filter((id): id is string => isString(id) && id !== ''))]
+  return ids.length > 0 ? { waitingDecisions: ids } : {}
+}
+
 const INTERRUPTED_REASONS: ReadonlySet<unknown> = new Set<SessionInterruptedReason>([
   'update',
   'restart',
@@ -2246,6 +2266,124 @@ export function agentUpdatesFile(userDataPath: string, log: LogFn): JsonFile<Age
     migrations: AGENT_UPDATES_MIGRATIONS,
     parse: parseAgentUpdatesFile,
     empty: () => ({ version: 1, agents: {} }),
+    log,
+  })
+}
+
+function sessionProviderOf(value: unknown): { provider?: SessionProviderView } {
+  if (!isRecord(value)) return {}
+  if (!isString(value.providerId) || value.providerId === '') return {}
+  if (!isString(value.model) || value.model === '') return {}
+  const protocol = isProviderProtocol(value.protocol) ? value.protocol : undefined
+  return {
+    provider: {
+      providerId: value.providerId,
+      model: value.model,
+      ...(protocol ? { protocol } : {}),
+    },
+  }
+}
+
+export interface AgentProvidersFile {
+  version: 1
+  legacyMigrated: boolean
+  agents: Partial<Record<AgentId, AgentProvidersConfig>>
+}
+
+const AGENT_PROVIDERS_VERSION = 1
+const AGENT_PROVIDERS_MIGRATIONS: Record<number, Migration> = {}
+
+function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null {
+  if (!isRecord(value) || !Array.isArray(value.bindings)) return null
+  const bindings: AgentProviderBinding[] = []
+  const seen = new Set<string>()
+  for (const item of value.bindings) {
+    if (!isRecord(item) || !isString(item.providerId) || item.providerId === '') continue
+    if (!isString(item.mainModel)) continue
+    if (seen.has(item.providerId)) continue
+    seen.add(item.providerId)
+    let terminal: AgentProviderTerminalConfig | undefined
+    if (isRecord(item.terminal) && typeof item.terminal.enabled === 'boolean') {
+      const mode = item.terminal.mode === 'direct' ? 'direct' : 'gateway'
+      terminal = {
+        enabled: item.terminal.enabled,
+        mode,
+        ...(isString(item.terminal.gatewayKeyId) && item.terminal.gatewayKeyId !== ''
+          ? { gatewayKeyId: item.terminal.gatewayKeyId }
+          : { gatewayKeyId: null }),
+        ...(typeof item.terminal.backedUp === 'boolean'
+          ? { backedUp: item.terminal.backedUp }
+          : {}),
+      }
+    }
+    bindings.push({
+      providerId: item.providerId,
+      mainModel: item.mainModel,
+      ...(isString(item.fastModel) && item.fastModel !== '' ? { fastModel: item.fastModel } : {}),
+      ...(isString(item.subagentModel) && item.subagentModel !== ''
+        ? { subagentModel: item.subagentModel }
+        : {}),
+      ...(typeof item.contextWindow === 'number' &&
+      Number.isSafeInteger(item.contextWindow) &&
+      item.contextWindow > 0
+        ? { contextWindow: item.contextWindow }
+        : {}),
+      ...(terminal ? { terminal } : {}),
+    })
+  }
+  let defaultSelection: AgentDefaultProviderChoice | null | undefined
+  if (isRecord(value.defaultSelection)) {
+    if (value.defaultSelection.kind === 'official') {
+      defaultSelection = {
+        kind: 'official',
+        ...(isString(value.defaultSelection.model) && value.defaultSelection.model !== ''
+          ? { model: value.defaultSelection.model }
+          : {}),
+      }
+    } else if (
+      value.defaultSelection.kind === 'provider' &&
+      isString(value.defaultSelection.providerId) &&
+      value.defaultSelection.providerId !== ''
+    ) {
+      defaultSelection = {
+        kind: 'provider',
+        providerId: value.defaultSelection.providerId,
+        ...(isString(value.defaultSelection.model) && value.defaultSelection.model !== ''
+          ? { model: value.defaultSelection.model }
+          : {}),
+      }
+    }
+  }
+  return {
+    bindings,
+    ...(defaultSelection ? { defaultSelection } : {}),
+  }
+}
+
+function parseAgentProvidersFile(data: Record<string, unknown>): AgentProvidersFile | string {
+  if (data.version !== AGENT_PROVIDERS_VERSION || !isRecord(data.agents)) {
+    return 'invalid agent-providers.json shape'
+  }
+  const agents: Partial<Record<AgentId, AgentProvidersConfig>> = {}
+  for (const [id, raw] of Object.entries(data.agents)) {
+    if (!isAgentId(id)) continue
+    const parsed = parseAgentProvidersConfig(raw)
+    if (parsed) agents[id] = parsed
+  }
+  return {
+    version: 1,
+    legacyMigrated: data.legacyMigrated === true,
+    agents,
+  }
+}
+
+export function agentProvidersFile(userDataPath: string, log: LogFn): JsonFile<AgentProvidersFile> {
+  return new JsonFile<AgentProvidersFile>({
+    file: path.join(userDataPath, 'state', 'agent-providers.json'),
+    version: AGENT_PROVIDERS_VERSION,
+    migrations: AGENT_PROVIDERS_MIGRATIONS,
+    parse: parseAgentProvidersFile,
+    empty: () => ({ version: 1, legacyMigrated: false, agents: {} }),
     log,
   })
 }

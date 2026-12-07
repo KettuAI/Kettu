@@ -688,7 +688,7 @@ function TurnOffDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
 }
 
 /** Entries changed outside Kettu: the user picks, for each, which one stays. */
-function DriftDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
+export function DriftDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const { nameOf, say } = useWording()
@@ -788,6 +788,28 @@ function DriftDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
         </SetButton>
         <SetButton size="md" variant="primary" disabled={!drifts || working} onClick={applyChoices}>
           {t('mcpTerminal.apply')}
+        </SetButton>
+      </SettingsDialogFooter>
+    </McpConfirmation>
+  )
+}
+
+export function TerminalManageDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <McpConfirmation open={open} onOpenChange={onOpenChange} title={t('mcpTerminal.title')}>
+      <SettingsDialogBody className="mx-terminal-manage-body">
+        {open && <TerminalGroup />}
+      </SettingsDialogBody>
+      <SettingsDialogFooter>
+        <SetButton size="md" variant="primary" onClick={() => onOpenChange(false)}>
+          {t('redesign.common.done')}
         </SetButton>
       </SettingsDialogFooter>
     </McpConfirmation>

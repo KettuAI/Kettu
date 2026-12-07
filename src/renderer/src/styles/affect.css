@@ -37,12 +37,17 @@
   color: color-mix(in srgb, var(--ui-prc-on-primary) 72%, transparent);
 }
 .ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary {
-  background: var(--danger);
-  color: var(--destructive-foreground);
+  background: var(--ui-prc-card);
+  box-shadow: var(--ui-prc-shadow);
+  color: var(--ui-prc-danger-fg);
+}
+.ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary:hover {
+  background: var(--ui-prc-danger-bg);
+  opacity: 1;
 }
 .ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary .ui-prc__kbd {
-  background: color-mix(in srgb, var(--destructive-foreground) 18%, transparent);
-  color: color-mix(in srgb, var(--destructive-foreground) 75%, transparent);
+  background: var(--ui-prc-danger-bg);
+  color: var(--ui-prc-danger-fg);
 }
 .ui-apc.ui-apc {
   --ui-apc-primary: var(--primary-from);
@@ -99,6 +104,93 @@
   flex: none;
   align-items: center;
   color: var(--ui-ts-text);
+}
+/* Toast 关闭按钮移至右上角并在最前方卡片默认常驻轻显示，堆叠后方卡片继续隐藏 */
+.ui-ts .ui-ts__content[data-action] {
+  padding-right: 16px;
+}
+.ui-ts .ui-ts__close {
+  top: -7px;
+  right: -7px;
+  left: auto;
+  box-shadow:
+    0 0 0 1px var(--border-default),
+    var(--elevation-card);
+  transition:
+    opacity 160ms ease,
+    transform 200ms var(--ui-ts-ease),
+    color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease;
+}
+/* 向右上方扩展点击热区，同时收敛左下方向，避免误拦截操作按钮右上角 */
+.ui-ts .ui-ts__close::before {
+  inset: -8px -8px -2px -2px;
+}
+.ui-ts .ui-ts__close .ui-ts__glyph {
+  opacity: 0.72;
+  transition: opacity 160ms ease;
+}
+.ui-ts .ui-ts__toast[data-behind] .ui-ts__close {
+  pointer-events: none;
+}
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close {
+  opacity: 1;
+  transform: none;
+}
+.ui-ts .ui-ts__toast:not([data-behind]):hover .ui-ts__close .ui-ts__glyph,
+.ui-ts .ui-ts__toast:not([data-behind]):focus-within .ui-ts__close .ui-ts__glyph {
+  opacity: 0.92;
+}
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:hover,
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:focus-visible {
+  opacity: 1;
+  color: var(--ui-ts-ink);
+  background: var(--ui-ts-button);
+  box-shadow:
+    0 0 0 1px var(--border-strong),
+    var(--elevation-card);
+}
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:hover .ui-ts__glyph,
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:focus-visible .ui-ts__glyph {
+  opacity: 1;
+}
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
+  background: color-mix(in srgb, var(--ui-ts-ink) 8%, var(--ui-ts-button));
+  transform: scale(0.94);
+}
+:root[data-reduce-motion='always'] .ui-ts .ui-ts__close,
+:root[data-reduce-motion='always'] .ui-ts .ui-ts__close .ui-ts__glyph {
+  transition: none;
+}
+:root[data-reduce-motion='always'] .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
+    transform: none;
+  }
+}
+@media (hover: none) and (pointer: coarse) {
+  .ui-ts .ui-ts__close {
+    width: 24px;
+    height: 24px;
+    top: -8px;
+    right: -8px;
+    left: auto;
+  }
+  .ui-ts .ui-ts__close::before {
+    inset: -10px -8px -2px -2px;
+  }
+  .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close .ui-ts__glyph {
+    opacity: 0.9;
+  }
+  .ui-ts .ui-ts__content[data-action] {
+    padding-right: 18px;
+  }
+  .ui-ts .ui-ts__action {
+    margin: -8px 0;
+  }
 }
 
 /* shell: the window frame on AffectUI's App Shell (components/affect/app-shell.tsx). Its variables
@@ -502,8 +594,9 @@
 .kettu-frame > .ui-as-resizer {
   -webkit-app-region: no-drag;
 }
-/* Windows and Linux: the band across the window's top holds the corner's controls and the
-   window's own; the frame starts under it. */
+/* Windows and Linux: the band across the window's top holds the corner's controls, the sidebar's
+   Search and Activity at its right edge, and the window's own, one row as the traffic lights' row
+   is on macOS; the frame starts under it. */
 .kettu-frame.kettu-band {
   padding-top: var(--title-bar);
 }
@@ -523,14 +616,19 @@
   margin-bottom: 0;
 }
 .kettu-frame.kettu-band .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-  height: 30px;
-  margin-top: 4px;
+  position: relative;
+  z-index: 1;
+  height: var(--title-bar);
+  margin-top: calc(-1 * var(--title-bar));
   margin-bottom: 0;
   align-items: center;
   justify-content: flex-end;
 }
 .kettu-frame.kettu-band .ui-as-side:has(> .ui-as-side__head[data-has-actions]) > .ui-as-side__nav {
-  margin-top: 6px;
+  margin-top: 4px;
+}
+.kettu-frame.kettu-band .ui-as-side__ws:has(> .kettu-host-switcher) {
+  margin-top: 4px;
 }
 .kettu-frame.kettu-band .ui-as-side {
   padding-top: 0;
@@ -604,7 +702,42 @@
 /* A sidebar row is a step darker than the shell's text, its icons in the row's color; hovered and
    current rows are ink. Section labels are small semibold, so their faint gray still reads. */
 .ui-as.ui-as .ui-as-side__item {
+  position: relative;
   color: var(--shell-row);
+}
+/* Overview sidebar badge: solid attention pill when requests wait, dot on the collapsed rail. */
+.ui-as .kettu-overview-badge__pill {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--attention-dot);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--on-fill);
+  font-variant-numeric: tabular-nums;
+}
+.ui-as .kettu-overview-badge__dot {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__dot {
+  display: block;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
 .ui-as.ui-as .ui-as-side__item:is(:hover, [aria-current='page'], [data-drop]) {
   color: var(--ink);
@@ -612,8 +745,8 @@
 .ui-as.ui-as .ui-as-side__item svg {
   color: inherit;
 }
-/* The menu at the sidebar's top: its rows stand 2 px apart, so a hovered row's fill never runs into
-   the current row's, and New session, an action, a little further from the pages under it. */
+/* The menu at the sidebar's top: its rows, New session included, stand evenly 2 px apart, so a
+   hovered row's fill never runs into the current row's. */
 .ui-as-side__nav > .ui-as-side__group:first-child {
   gap: 2px;
 }
@@ -621,10 +754,6 @@
 .ui-as.ui-as .ui-as-side__item[data-popup-open] {
   background: var(--hover);
   color: var(--ink);
-}
-/* With every page hidden from the sidebar, New session stands alone and the projects follow it. */
-.ui-as-side__nav > .ui-as-side__group:first-child > .ui-as-side__item:first-child:not(:last-child) {
-  margin-bottom: 4px;
 }
 .ui-as.ui-as .ui-as-side__label {
   font-size: 12px;
@@ -1547,7 +1676,7 @@ li[data-row-exit='dust'] > * {
 .kettu-account .ui-pmc__control:has(.kettu-theme-row) {
   padding: 0 4px 0 8px;
 }
-/* A host's state as a dot on its icon's corner, cut out of the card. */
+/* A host's state as a dot on its icon's corner, cut out of what it sits on. */
 .kettu-host-mark {
   position: relative;
   display: grid;
@@ -1560,7 +1689,7 @@ li[data-row-exit='dust'] > * {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  box-shadow: 0 0 0 1.5px var(--ui-pmc-card);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
 .kettu-host-mark__dot[data-state='online'] {
   background: var(--success);
@@ -1574,51 +1703,127 @@ li[data-row-exit='dust'] > * {
     opacity: 0.35;
   }
 }
-/* 侧边栏左下角账号次行：操作系统图标（含光学尺寸微调）与主机状态小圆点。 */
-.kettu-user-meta-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 12px;
-  height: 12px;
-  color: currentColor;
-  opacity: 0.88;
+/* The host switcher at the sidebar's top (features/account/host-switcher.tsx): App Shell's
+   workspace button, its tile centered on the nav icons' column and its name on their text column,
+   as the account row's avatar and name are. */
+/* With one host the switcher renders nothing, and its slot takes no room. */
+.kettu-frame .ui-as-side__ws:empty {
+  display: none;
 }
-.kettu-user-meta-icon[data-logo='apple'] {
+/* It takes the place where the nav starts with one host; the nav follows 6 px under it. */
+.kettu-frame .ui-as-side__ws:has(> .kettu-host-switcher) {
+  margin: 12px 0 0;
+}
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > .ui-as-side__ws:has(> .kettu-host-switcher)
+  + .ui-as-side__nav {
+  margin-top: 6px;
+}
+.kettu-host-switcher {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.kettu-host-switcher > .ui-as-side__workspace {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px 0 4px;
+}
+.kettu-host-switcher > .ui-as-side__workspace[aria-expanded='true'] {
+  background: var(--hover);
+}
+.kettu-host-switcher > .ui-as-side__workspace > svg:last-child {
+  flex: none;
+  margin-left: auto;
+}
+.kettu-host-switcher .ui-as-side__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-host-switcher__note {
+  flex: none;
+  margin-left: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+}
+.kettu-host-switcher[data-away] .ui-as-side__name,
+.kettu-host-tile[data-away] > svg,
+.kettu-host-switcher[data-away] .kettu-host-tile > svg {
+  opacity: 0.5;
+}
+/* On a hovered row the cut takes the row's fill: the translucent hover over the surface below. */
+.kettu-host-switcher
+  > .ui-as-side__workspace:is(:hover, [aria-expanded='true'])
+  .kettu-host-mark__dot {
+  box-shadow:
+    0 0 0 1.5px var(--hover),
+    0 0 0 1.5px var(--bg-sidebar);
+}
+/* A host's system mark on App Shell's logo tile, in ink, as the menus draw it. */
+.ui-as-side__logo.kettu-host-tile {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border-radius: 6px;
+  color: var(--shell-ink);
+}
+.ui-as .kettu-host-tile > svg {
+  width: 13px;
+  height: 13px;
+  color: var(--shell-ink);
+}
+.ui-as .kettu-host-tile[data-logo='apple'] > svg {
   transform: translateY(-0.5px);
 }
-.kettu-user-meta-icon svg {
-  width: 12px;
-  height: 12px;
+.ui-as .kettu-host-tile[data-logo='windows'] > svg {
+  width: 11px;
+  height: 11px;
 }
-.kettu-user-meta-icon[data-logo='windows'] svg {
-  width: 10.5px;
-  height: 10.5px;
+/* The host menu: as wide as the sidebar, each host on two lines; the rows without the check keep
+   its room, so the shortcuts line up; adding a host is a step quieter. */
+.kettu-host-menu.ui-as-menu {
+  width: 100%;
+  min-width: 240px;
 }
-.kettu-user-meta-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin-left: 1px;
-  border-radius: 50%;
+.kettu-host-menu .ui-as-menu__logo {
+  width: 20px;
+  height: 20px;
 }
-.kettu-user-meta-dot[data-state='online'] {
-  background: var(--success);
+.kettu-host-menu .kettu-host-mark__dot {
+  box-shadow: 0 0 0 1.5px var(--card);
 }
-.kettu-user-meta-dot[data-state='offline'] {
-  background: var(--text-disabled);
+.kettu-host-menu .ui-as-menu__item:is(:hover, :focus-visible) .kettu-host-mark__dot {
+  box-shadow:
+    0 0 0 1.5px var(--hover),
+    0 0 0 1.5px var(--card);
 }
-.kettu-user-meta-dot[data-state='connecting'] {
-  background: var(--limit-warn);
-  animation: kettu-host-dot 1.2s ease-in-out infinite;
+.kettu-host-menu .ui-as-menu__item[aria-checked='false'] > .ui-as-menu__kbd {
+  margin-right: 22px;
 }
-.kettu-user-meta-dot[data-state='stopped'] {
-  background: var(--danger);
+.kettu-host-menu .ui-as-menu__item:has(.kettu-host-tile[data-away]) .ui-as-menu__text {
+  opacity: 0.5;
+}
+.kettu-host-menu .ui-as-menu__item:last-child {
+  color: var(--muted);
+}
+/* The account row is the person alone on one line, the avatar on the nav icons' column and the
+   name on their text column. */
+.kettu-frame .ui-as-side__foot .ui-as-user {
+  height: 36px;
+  gap: 5px;
+  padding: 0 6px 0 3px;
+}
+.kettu-frame .ui-as-side__foot .ui-as-user > :is(img, .ui-as-user__initials) {
+  width: 22px;
+  height: 22px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .kettu-host-mark__dot[data-state='connecting'],
-  .kettu-user-meta-dot[data-state='connecting'] {
+  .kettu-host-mark__dot[data-state='connecting'] {
     animation: none;
   }
 }
@@ -5933,6 +6138,29 @@ li[data-row-exit='dust'] > * {
   color: var(--faint);
 }
 
+/* 设置页与全应用复用的 .ui-ss-switch 开关：轨道使用透明 2px 边框承载四边留白，
+   滑块以 height: 100% + aspect-ratio: 1 随内容区自适应。非整数 DPI（125% / 175% 等）下
+   Chromium 对四边 border 统一向下取整且无视纵坐标亚像素相位，从而彻底消除同列开关滑块
+   上下翻转以及开启态右侧贴边；双类名选择器确保稳定压过组件内联样式表。 */
+.ui-ss-switch.ui-ss-switch {
+  box-sizing: border-box;
+  padding: 0;
+  border: 2px solid transparent;
+  background-clip: border-box;
+}
+/* 保持原 44 × 32 触控热区（加 2px 边框后绝对定位包含块向内缩进 2px，故外扩至 -8px） */
+.ui-ss-switch.ui-ss-switch::before {
+  inset: -8px;
+}
+.ui-ss-switch.ui-ss-switch::after {
+  top: 0;
+  left: 0;
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1;
+  background: var(--switch-thumb);
+}
+
 /* States */
 :is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='warn'] {
   background: var(--settings-warn-bg);
@@ -8288,6 +8516,8 @@ li[data-row-exit='dust'] > * {
 @media (prefers-reduced-motion: reduce) {
   .kettu-settings-scrim,
   .kettu-settings.ui-as,
+  .ui-ss-switch.ui-ss-switch,
+  .ui-ss-switch.ui-ss-switch::after,
   :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
   :is(.kettu-settings, .kettu-sd) :is(.k-sound-timing, .k-sound-select, .k-sound-play),
   .kettu-sd .kettu-sd__output-toggle > svg {
@@ -8310,7 +8540,8 @@ li[data-row-exit='dust'] > * {
   :is(.kettu-settings, .kettu-sd)
   :is(.k-sound-timing, .k-sound-select, .k-sound-play),
 :root[data-reduce-motion='always'] .kettu-sd .kettu-sd__output-toggle > svg,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-ss-switch::after,
+:root[data-reduce-motion='always'] .ui-ss-switch.ui-ss-switch,
+:root[data-reduce-motion='always'] .ui-ss-switch.ui-ss-switch::after,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-provider__head > svg,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-models,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *,
@@ -8421,16 +8652,31 @@ body[data-composer-menu-open] .kettu-toasts {
   line-height: 1.5;
   color: var(--composer-muted);
 }
-/* Kettu's editor in the Chat Composer's type: the size of the message it sends, its caret blue. */
+/* 主输入框正文（含占位提示）与会话正文统一使用 --thread-prose-size，避免发送前后字号跳变。 */
+.kettu-prompt {
+  --prose-size: var(--thread-prose-size, 14px);
+  --text-prose: var(--thread-prose-size, 14px);
+}
 .kettu-prompt .cm-editor {
   color: var(--ui-ccc-strong);
 }
 .kettu-prompt .cm-editor .cm-content {
-  font-size: var(--prose-size);
+  font-size: var(--thread-prose-size, 14px);
   caret-color: var(--ui-ccc-accent);
 }
 .kettu-prompt .cm-editor .cm-placeholder {
   color: var(--ui-ccc-hint);
+}
+/* 任务页等基于原生 textarea 的主输入框，同步对齐 --thread-prose-size、自适应比例行高与自动撑高。 */
+.kettu-composer .ui-ccc__message {
+  height: auto;
+  font-size: var(--thread-prose-size, 14px);
+  line-height: 1.55;
+}
+/* 加载态与禁用态主输入框占位容器，与主输入框共享同一字号基线，不影响外层会话列宽。 */
+[data-slot='input-group'][data-variant='composer'] {
+  --prose-size: var(--thread-prose-size, 14px);
+  --text-prose: var(--thread-prose-size, 14px);
 }
 .kettu-prompt[data-disabled] {
   cursor: default;
@@ -8624,10 +8870,58 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-send-wrap > .ui-ccc__send {
   margin-left: 0;
 }
-/* Workflow mode's Generate flowchart or Start, as tall as the send button it stands in for; its
-   padding is set here for the same reason as the mode switch's. */
+/* 工作流模式下的「生成流程图 / 添加并开始 / 开始」主操作按钮，与同位置发送按钮等高。
+   ChatComposer 的非分层 `:where(.ui-ccc__body) button` 会覆盖 Tailwind `@layer utilities` 的
+   background / color / font / padding / cursor，因此在此统一声明默认、悬停、按下、聚焦与禁用态，
+   复用主按钮语义 token 自动适配浅色、深色及外置主题。 */
 .kettu-workflow-send {
   padding-inline: 12px;
+  background: var(--primary-from);
+  font-size: var(--text-meta);
+  font-weight: 500;
+  line-height: var(--text-meta--line-height);
+  white-space: nowrap;
+  color: var(--primary-foreground);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.kettu-workflow-send:not(:disabled):hover {
+  background: var(--primary-hover-from);
+  color: var(--primary-foreground);
+}
+.kettu-workflow-send:not(:disabled):active {
+  background: var(--primary-hover-from);
+  transform: scale(0.97);
+}
+.ui-ccc__body .kettu-workflow-send:focus-visible,
+.kettu-workflow-send:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kettu-workflow-send:disabled {
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  opacity: 0.6;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .kettu-workflow-send {
+    height: 34px;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-workflow-send {
+  transition-duration: 1ms;
+}
+:root[data-reduce-motion='always'] .kettu-workflow-send:not(:disabled):active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-workflow-send:not(:disabled):active {
+    transform: none;
+  }
 }
 
 /* The tray: the host, the project and the branch on the left, the prompt cache and the context on
@@ -10425,6 +10719,10 @@ button.kettu-ctx__part-row:focus-visible {
   width: 16px;
   height: 16px;
 }
+/* 允许带多账号色点的 AgentMark 完整露出，避免被默认 overflow: hidden 裁切。 */
+.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph {
+  overflow: visible;
+}
 .kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph > :is(svg, img) {
   width: 14px;
   height: 14px;
@@ -10469,6 +10767,38 @@ button.kettu-ctx__part-row:focus-visible {
     transform 280ms var(--ui-mdpc-ease),
     width 280ms var(--ui-mdpc-ease),
     height 280ms var(--ui-mdpc-ease);
+}
+/* 模型选择器内 26 × 16 开关同样采用透明 2px 边框 + 自适应正方形滑块与贴边定位，
+   避免非整数 DPI 下 26px 轨道宽度与 12px 滑块取整不一致导致上下偏移或右侧不对称 */
+.ui-mdpc__switch.ui-mdpc__switch {
+  box-sizing: border-box;
+  padding: 0;
+  border: 2px solid transparent;
+  background-clip: border-box;
+}
+.ui-mdpc__switch.ui-mdpc__switch::after {
+  top: 0;
+  left: 0;
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1;
+  transition:
+    left 280ms var(--ui-mdpc-ease),
+    transform 280ms var(--ui-mdpc-ease);
+}
+.ui-mdpc__toggle[aria-checked='true'] .ui-mdpc__switch.ui-mdpc__switch::after {
+  left: 100%;
+  transform: translateX(-100%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-mdpc__switch.ui-mdpc__switch,
+  .ui-mdpc__switch.ui-mdpc__switch::after {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .ui-mdpc__switch.ui-mdpc__switch,
+:root[data-reduce-motion='always'] .ui-mdpc__switch.ui-mdpc__switch::after {
+  transition: none !important;
 }
 .kettu-model-picker .ui-mdpc__badge {
   display: inline-flex;
@@ -13140,6 +13470,81 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   }
   :is(.kettu-settings, .kettu-sd) .k-bots-manage > .k-line > .ui-sg-label {
     flex: none;
+  }
+}
+
+/* 设置 › 智能体 › 工作流自定义/中转模型管理块：表单行与内嵌模型列表样式。 */
+:is(.kettu-settings, .kettu-sd) .k-custom-models__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__agent {
+  width: 168px;
+}
+:is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input.k-custom-models__input {
+  flex: 1 1 200px;
+  width: auto;
+  min-width: 0;
+  height: 32px;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__list {
+  gap: 4px;
+  padding: 6px 8px 6px 10px;
+  margin: 0;
+  list-style: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__item {
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 34px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__meta {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__agent-name {
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__tier {
+  width: 140px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+@container ui-as-main (max-width: 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-custom-models__form > .ui-as-anchor {
+    width: 100%;
+  }
+  :is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__agent {
+    width: 100%;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input.k-custom-models__input {
+    flex-basis: 140px;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-custom-models__item {
+    flex-wrap: wrap;
+    padding: 4px 0;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-custom-models__actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 

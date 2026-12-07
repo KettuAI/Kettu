@@ -97,6 +97,7 @@
     "origin": "想打开 {{origin}}",
     "app": "想使用 {{app}}",
     "question": "在问你：{{question}}",
+    "decision": "待选方案：{{title}}",
     "thinking": "在想…",
     "writing": "在写回复…",
     "compacting": "正在压缩上下文",
@@ -123,6 +124,8 @@
     "app": "想使用",
     "setup": "想使用你的电脑",
     "step": "需要你操作一步",
+    "decision_one": "方案待选 · {{count}} 个选项",
+    "decision_other": "方案待选 · {{count}} 个选项",
     "other": "在 Kettu 里等你处理",
     "originDecision": {
       "session": "本会话内允许",

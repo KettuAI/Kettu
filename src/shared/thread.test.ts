@@ -6,7 +6,9 @@ import {
   entryMessageId,
   failedAfterTurnEnd,
   hasTrailingRetryableNotice,
+  isDiffHunk,
   isThreadEntry,
+  isToolContent,
   outOfCreditTurn,
   parseAgyInlineWarning,
   parseFromSession,
@@ -23,6 +25,8 @@ import {
   threadFromSnapshot,
   TOOL_OUTPUT_LIMIT,
   UnknownEntryError,
+  type DiffContent,
+  type DiffHunk,
   type Patch,
   type SessionView,
   type ThreadEntry,
@@ -1678,5 +1682,206 @@ describe('a hand-off result in a report (#4061)', () => {
       parseFromSession({ sessionId: 's', title: 't', handoff: { id: 'h', status: 'running' } })
         ?.handoff,
     ).toBeUndefined()
+  })
+})
+
+describe('structured diff protocol guards', () => {
+  const baseTool: ToolEntry = {
+    kind: 'tool',
+    id: 't:diff-1',
+    title: 'Edit file',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [],
+    locations: [{ path: 'src/app.ts' }],
+    permission: null,
+    permissionResult: null,
+  }
+
+  const hunkA: DiffHunk = {
+    oldStart: 10,
+    newStart: 10,
+    oldText: 'a1\na2\na3\n',
+    newText: 'a1\na2-edit\na3\n',
+  }
+
+  const hunkB: DiffHunk = {
+    oldStart: 40,
+    newStart: 40,
+    oldText: 'b1\nb2\nb3',
+    newText: 'b1\nb2-edit\nb3',
+    atEnd: true,
+  }
+
+  it('validates individual DiffHunk entries strictly', () => {
+    expect(isDiffHunk(hunkA)).toBe(true)
+    expect(isDiffHunk({ ...hunkA, atStart: true, atEnd: false })).toBe(true)
+    expect(isDiffHunk(hunkB)).toBe(true)
+
+    expect(isDiffHunk(null)).toBe(false)
+    expect(isDiffHunk({ ...hunkA, oldStart: 0 })).toBe(false)
+    expect(isDiffHunk({ ...hunkA, newStart: -1 })).toBe(false)
+    expect(isDiffHunk({ ...hunkA, oldStart: 1.5 })).toBe(false)
+    expect(isDiffHunk({ ...hunkA, newStart: Number.MAX_SAFE_INTEGER + 1 })).toBe(false)
+    expect(isDiffHunk({ ...hunkA, oldText: null })).toBe(false)
+    expect(isDiffHunk({ ...hunkA, newText: 123 })).toBe(false)
+    expect(isDiffHunk({ ...hunkA, atStart: 'true' })).toBe(false)
+    expect(isDiffHunk({ ...hunkA, atEnd: 1 })).toBe(false)
+  })
+
+  it('accepts valid plain, single-hunk inline, and multi-hunk structured diffs', () => {
+    const validDiffs: DiffContent[] = [
+      // 普通全文件编辑、新建、删除
+      { type: 'diff', path: 'a.ts', oldText: 'old\n', newText: 'new\n' },
+      { type: 'diff', path: 'new.ts', oldText: null, newText: 'hello\n' },
+      { type: 'diff', path: 'del.ts', oldText: 'gone\n', newText: '' },
+      // 单 Hunk 内联（含首尾边界和总行数元数据）
+      {
+        type: 'diff',
+        path: 'big.ts',
+        oldText: 'l1\nl2\nl3\n',
+        newText: 'l1\nl2-x\nl3\n',
+        oldStart: 1,
+        newStart: 1,
+        atStart: true,
+        oldLineCount: 5000,
+        newLineCount: 5000,
+      },
+      // 多 Hunk 数组（严格递增不重叠，外层 oldText/newText 固定为空串）
+      {
+        type: 'diff',
+        path: 'multi.ts',
+        oldText: '',
+        newText: '',
+        hunks: [
+          {
+            oldStart: 1,
+            newStart: 1,
+            oldText: 'h1\nh2\n',
+            newText: 'h1\nh2-a\nh2-b\n',
+            atStart: true,
+          },
+          { oldStart: 50, newStart: 51, oldText: 't1\nt2', newText: 't1\nt2-x', atEnd: true },
+        ],
+        oldLineCount: 51,
+        newLineCount: 52,
+      },
+      // 紧邻但不重叠的多 Hunk（prev 占 1..3，next 从 4 开始）
+      {
+        type: 'diff',
+        path: 'adjacent.ts',
+        oldText: '',
+        newText: '',
+        hunks: [
+          { oldStart: 1, newStart: 1, oldText: 'a\nb\nc\n', newText: 'a\nB\nc\n' },
+          { oldStart: 4, newStart: 4, oldText: 'd\ne\n', newText: 'd\nE\n' },
+        ],
+      },
+    ]
+
+    for (const diff of validDiffs) {
+      expect(isToolContent(diff), diff.path).toBe(true)
+      expect(isThreadEntry({ ...baseTool, content: [diff] }), diff.path).toBe(true)
+    }
+  })
+
+  it('rejects malformed structured diff fields, partial ranges, and invalid hunk arrays', () => {
+    const invalidDiffs: unknown[] = [
+      // 单 Hunk 缺对、非法行号或 oldText 为 null
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldStart: 5 },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', newStart: 5 },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldStart: 0, newStart: 1 },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldStart: 1, newStart: 1.5 },
+      { type: 'diff', path: 'a.ts', oldText: null, newText: 'b\n', oldStart: 1, newStart: 1 },
+      // 未携带 oldStart/newStart 却单独出现边界标志
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', atStart: true },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', atEnd: false },
+      // 非布尔边界标志、非法总行数
+      {
+        type: 'diff',
+        path: 'a.ts',
+        oldText: 'a\n',
+        newText: 'b\n',
+        oldStart: 1,
+        newStart: 1,
+        atStart: 1,
+      },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldLineCount: -1 },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', newLineCount: 2.5 },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldLineCount: '10' },
+      // hunks 长度不足 2 或非数组
+      { type: 'diff', path: 'a.ts', oldText: '', newText: '', hunks: [] },
+      { type: 'diff', path: 'a.ts', oldText: '', newText: '', hunks: [hunkA] },
+      { type: 'diff', path: 'a.ts', oldText: '', newText: '', hunks: 'not-array' },
+      // hunks 与外层文本或单 Hunk 字段冲突
+      { type: 'diff', path: 'a.ts', oldText: null, newText: '', hunks: [hunkA, hunkB] },
+      { type: 'diff', path: 'a.ts', oldText: 'x', newText: '', hunks: [hunkA, hunkB] },
+      { type: 'diff', path: 'a.ts', oldText: '', newText: 'x', hunks: [hunkA, hunkB] },
+      {
+        type: 'diff',
+        path: 'a.ts',
+        oldText: '',
+        newText: '',
+        oldStart: 1,
+        newStart: 1,
+        hunks: [hunkA, hunkB],
+      },
+      {
+        type: 'diff',
+        path: 'a.ts',
+        oldText: '',
+        newText: '',
+        atStart: true,
+        hunks: [hunkA, hunkB],
+      },
+      // hunks 乱序、重叠或边界标志位置非法
+      { type: 'diff', path: 'a.ts', oldText: '', newText: '', hunks: [hunkB, hunkA] },
+      {
+        type: 'diff',
+        path: 'a.ts',
+        oldText: '',
+        newText: '',
+        hunks: [
+          { oldStart: 10, newStart: 10, oldText: '1\n2\n3\n', newText: '1\n2\n3\n' },
+          // 与前一个 old 区间 [10, 13) 重叠
+          { oldStart: 12, newStart: 20, oldText: 'a\n', newText: 'b\n' },
+        ],
+      },
+      {
+        type: 'diff',
+        path: 'a.ts',
+        oldText: '',
+        newText: '',
+        hunks: [
+          { oldStart: 10, newStart: 10, oldText: '1\n2\n3\n', newText: '1\n2\n3\n' },
+          // 与前一个 new 区间 [10, 13) 重叠
+          { oldStart: 20, newStart: 12, oldText: 'a\n', newText: 'b\n' },
+        ],
+      },
+      {
+        type: 'diff',
+        path: 'a.ts',
+        oldText: '',
+        newText: '',
+        hunks: [
+          { ...hunkA, atEnd: true },
+          { ...hunkB, atEnd: true },
+        ],
+      },
+      {
+        type: 'diff',
+        path: 'a.ts',
+        oldText: '',
+        newText: '',
+        hunks: [hunkA, { ...hunkB, atStart: true }],
+      },
+    ]
+
+    for (const invalid of invalidDiffs) {
+      expect(isToolContent(invalid), JSON.stringify(invalid)).toBe(false)
+      expect(isThreadEntry({ ...baseTool, content: [invalid] }), JSON.stringify(invalid)).toBe(
+        false,
+      )
+    }
   })
 })

@@ -479,6 +479,18 @@ export function DocumentSheet({
           // What did not save is kept beyond this viewer, until it saves or is discarded.
           if (doc.kept) keepUnsaved(id, { kind: 'document', kept: doc.kept })
           else if (doc.kept === null || doc.state === 'saved') dropUnsaved(id, 'document')
+          return
+        case 'copy': {
+          // The frame may not write the clipboard, so its code blocks copy through this window.
+          const answer = (ok: boolean) =>
+            link.post({ v: RUNTIME_VERSION, kind: 'select-doc-copied', id: doc.id, ok })
+          const written =
+            navigator.clipboard?.writeText(doc.text) ?? Promise.reject(new Error('No clipboard'))
+          written.then(
+            () => answer(true),
+            () => answer(false),
+          )
+        }
       }
     }
   })

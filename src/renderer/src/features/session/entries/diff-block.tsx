@@ -35,6 +35,13 @@ export function DiffBlock({
           path={relativePath(diff.path, projectPath)}
           oldText={diff.oldText}
           newText={diff.newText}
+          oldStart={diff.oldStart}
+          newStart={diff.newStart}
+          atStart={diff.atStart}
+          atEnd={diff.atEnd}
+          hunks={diff.hunks}
+          oldLineCount={diff.oldLineCount}
+          newLineCount={diff.newLineCount}
         />
       </Clamp>
     </div>

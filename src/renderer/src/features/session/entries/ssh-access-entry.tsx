@@ -109,9 +109,7 @@ function SshAccessCard({
           <div
             className={cn(
               'flex size-7 shrink-0 items-center justify-center rounded-lg',
-              hasProduction
-                ? 'bg-(--danger-tint) text-(--danger)'
-                : 'bg-subtle text-foreground',
+              hasProduction ? 'bg-(--danger-tint) text-(--danger)' : 'bg-subtle text-foreground',
             )}
           >
             <HugeiconsIcon icon={ServerStack02Icon} size={15} strokeWidth={1.8} />

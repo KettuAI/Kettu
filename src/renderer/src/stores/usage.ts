@@ -4,7 +4,18 @@ import { CONTEXT_REFRESH_MS, type ContextReport } from '@shared/context'
 export type { ContextReport } from '@shared/context'
 import type { ResetSpendCode } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import type { UsageScope, UsageStatus, UsageSummary, UsageTotal } from '@shared/usage'
+import type {
+  GatewayRequestLogItem,
+  GatewayRequestLogPage,
+  GatewayUsageSummary,
+  ProviderUsageCardStats,
+  UsageAgentId,
+  UsageScope,
+  UsageStatus,
+  UsageSummary,
+  UsageTotal,
+} from '@shared/usage'
+import { monthWindow } from '@renderer/features/usage/currency'
 import {
   addDays,
   clockZones,
@@ -21,9 +32,16 @@ import {
   type DayRange,
   type Generations,
   type Metric,
+  type ProviderFilter,
   type RangeChoice,
+  type UsageViewMode,
 } from '@renderer/features/usage/model'
-import { addCost, mergeSummaries } from '@renderer/features/usage/merge'
+import {
+  addCost,
+  mergeGatewaySummaries,
+  mergeProviderOverviews,
+  mergeSummaries,
+} from '@renderer/features/usage/merge'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type LimitWay } from '@renderer/lib/plan-readings'
@@ -48,9 +66,17 @@ import { useViewStore } from './view'
 
 /** What the usage page shows; kept while the app runs, back to the defaults on launch. */
 export interface UsageFilters {
+  /** Which view of the Usage page is shown: overall usage or the Kettu gateway view. */
+  view: UsageViewMode
   /** What the figures count: tokens, requests (turns under Kettu only), or cost. */
   metric: Metric
+  /** Metric selected inside the Kettu gateway view (defaults to requests). */
+  gatewayMetric: Metric
   agent: AgentFilter
+  /** Selected provider id, or 'all' for all providers and subscriptions. */
+  provider: ProviderFilter
+  /** Selected gateway source filter ('session:<agentId>' or 'key:<keyId>'), or 'all'. */
+  gatewaySource: string | 'all'
   range: RangeChoice
   scope: UsageScope
   /** Selected model id ('' for unknown model), or null for all models. */
@@ -64,7 +90,7 @@ export interface UsagePage {
   /** The hosts they were read for, as `usageKey` names them. */
   key: string
   /** The range, source and drill-down filters they were read for. */
-  filters: Pick<UsageFilters, 'range' | 'scope' | 'model' | 'project'>
+  filters: Pick<UsageFilters, 'range' | 'scope' | 'model' | 'project' | 'provider'>
   /** The `figures` generation of the range and source they were read for. */
   generation: number
   today: number
@@ -73,6 +99,8 @@ export interface UsagePage {
   starts: number[]
   range: DayRange
   summary: UsageSummary
+  /** Monthly and daily totals for each provider with gateway traffic, for provider cards. */
+  providerCards: ProviderUsageCardStats[]
   /** Each host's agents with usage in the range, by host id, '' for this computer. */
   used: Record<string, AgentId[]>
   /** A one-day range's sums per hour, for its trend; null for a longer range. */
@@ -85,16 +113,43 @@ export interface UsagePage {
   sameTime: UsageSummary | null
 }
 
+/** Kettu gateway view figures and series for the active filters. */
+export interface GatewayPage {
+  key: string
+  filters: {
+    range: RangeChoice
+    provider: ProviderFilter
+    source: string | 'all'
+  }
+  today: number
+  firstDay: number
+  starts: number[]
+  range: DayRange
+  hourly: boolean
+  compare: Comparison
+  summary: GatewayUsageSummary
+}
+
+export interface GatewayLogState {
+  items: GatewayRequestLogItem[]
+  total: number
+  errorTotal: number
+  hasMore: boolean
+  loading: boolean
+  loadingMore: boolean
+  error: string | null
+  errorsOnly: boolean
+}
+
 /** Days the hours of the day cover when the range is one day, whose trend is by hour already. */
 export const CLOCK_DAYS = 30
 
 /** 分解卡片的分组维度。 */
 export type UsageBreakdownGrouping = 'model' | 'project' | 'agent' | 'type'
 
-/** 趋势图图例中被用户手动隐藏的 Agent 集合（按绘制序列标识对齐）。 */
 export interface UsageTrendLegendState {
   drawn: string
-  hidden: readonly AgentId[]
+  hidden: readonly UsageAgentId[]
 }
 
 /** 用量页运行期 UI 状态（分解卡片分组/展开、趋势图图例与滚动位置，非持久化）。 */
@@ -128,15 +183,34 @@ interface UsageStore {
   page: UsagePage | null
   loading: boolean
   error: string | null
+  gatewayPage: GatewayPage | null
+  gatewayLoading: boolean
+  gatewayError: string | null
+  gatewayLog: GatewayLogState
 }
 
 export const DEFAULT_FILTERS: UsageFilters = {
+  view: 'usage',
   metric: 'tokens',
+  gatewayMetric: 'requests',
   agent: 'all',
+  provider: 'all',
+  gatewaySource: 'all',
   range: { kind: '1' },
   scope: 'computer',
   model: null,
   project: null,
+}
+
+const DEFAULT_GATEWAY_LOG: GatewayLogState = {
+  items: [],
+  total: 0,
+  errorTotal: 0,
+  hasMore: false,
+  loading: false,
+  loadingMore: false,
+  error: null,
+  errorsOnly: false,
 }
 
 export const useUsageStore = create<UsageStore>()(() => ({
@@ -150,6 +224,10 @@ export const useUsageStore = create<UsageStore>()(() => ({
   page: null,
   loading: false,
   error: null,
+  gatewayPage: null,
+  gatewayLoading: false,
+  gatewayError: null,
+  gatewayLog: DEFAULT_GATEWAY_LOG,
 }))
 
 /** 更新用量页运行期 UI 状态（分解卡片维度、展开态、趋势图例与滚动位置）。 */
@@ -252,6 +330,7 @@ export function reachable(hostId: string | null): boolean {
 
 /** The last page read for each choice of hosts, shown while a chosen host is away. */
 const keptPages = new BoundedMap<string, UsagePage>(20)
+const keptGatewayPages = new BoundedMap<string, GatewayPage>(20)
 
 /** Each host's answers behind the page, so a change on one host reads only that host again. */
 interface PageParts {
@@ -260,6 +339,8 @@ interface PageParts {
   page: UsagePage
   /** By host; a host that did not answer is absent. */
   summaries: Map<string | null, UsageSummary>
+  /** Monthly/daily provider overviews, by host. */
+  providerCards: Map<string | null, ProviderUsageCardStats[]>
   /** A one-day range's sums per hour, by host. */
   hours: Map<string | null, UsageSummary>
   /** Yesterday up to the same time, by host, when today is set against it. */
@@ -268,6 +349,8 @@ interface PageParts {
 
 let pageOpen = false
 let request = 0
+let gatewayRequest = 0
+let gatewayLogRequest = 0
 let parts: PageParts | null = null
 let reading: Promise<void> | null = null
 let readAgain = false
@@ -305,6 +388,7 @@ export function usagePageShown(shown: boolean): void {
     })
   // 数据仍在新鲜期内或已有整页读取在途时，直接复用缓存，避免切页瞬间重复打出多路 SQL 查询。
   if (!fresh && !reading) readPage()
+  if (filters.view === 'gateway') void loadGatewayPage()
   // 进入用量页时按节流窗口触发后台日志扫描，短时间内反复切页不重复扫盘。
   for (const hostId of targets) {
     const hostKey = hostId ?? ''
@@ -317,22 +401,32 @@ export function usagePageShown(shown: boolean): void {
 }
 
 export function setUsageFilters(patch: Partial<UsageFilters>): void {
-  const { filters: before, generations } = useUsageStore.getState()
+  const { filters: before, generations, gatewayPage } = useUsageStore.getState()
   const filters = { ...before, ...patch }
   // The agent filter is applied to the figures already read.
-  const read =
+  const readUsage =
     filters.range !== before.range ||
     filters.scope !== before.scope ||
     filters.model !== before.model ||
-    filters.project !== before.project
+    filters.project !== before.project ||
+    filters.provider !== before.provider
+  const enteredGateway = filters.view === 'gateway' && before.view !== 'gateway'
+  const readGateway =
+    filters.view === 'gateway' &&
+    (enteredGateway ||
+      !gatewayPage ||
+      filters.range !== before.range ||
+      filters.provider !== before.provider ||
+      filters.gatewaySource !== before.gatewaySource)
   useUsageStore.setState({
     filters,
     generations: {
       agent: generations.agent + (filters.agent !== before.agent ? 1 : 0),
-      figures: generations.figures + (read ? 1 : 0),
+      figures: generations.figures + (readUsage ? 1 : 0),
     },
   })
-  if (read) void loadUsagePage()
+  if (readUsage) void loadUsagePage()
+  if (readGateway) void loadGatewayPage()
 }
 
 /**
@@ -406,16 +500,37 @@ export async function loadUsagePage(): Promise<void> {
                     byHour ? clock : null,
                     filters.model,
                     filters.project,
+                    filters.provider,
                   ),
                 ),
               ] as const,
           ),
         )
+      const month = monthWindow(Date.now())
+      const readProviderOverviews = async () => {
+        const entries = await Promise.all(
+          targets.map(async (hostId) => {
+            try {
+              const list = await hostAt(hostId, 'usage.providersOverview', {
+                monthFrom: month.from,
+                monthTo: month.to,
+                todayFrom: today,
+                todayTo: addDays(today, 1),
+              })
+              return [hostId, list] as const
+            } catch {
+              return [hostId, [] as ProviderUsageCardStats[]] as const
+            }
+          }),
+        )
+        return new Map<string | null, ProviderUsageCardStats[]>(entries)
+      }
       // All time starts at the first day with usage of this scope, known only from the answer, so
       // its hours are read after it; any other range's along with it.
       const settled = filters.range.kind !== 'all'
-      const [summaries, early, before] = await Promise.all([
+      const [summaries, providerCardsMap, early, before] = await Promise.all([
         read(range, starts, true),
+        readProviderOverviews(),
         settled && hourly ? read(range, hourly) : null,
         sameTime ? read(sameTime, [sameTime.from, sameTime.to]) : null,
       ])
@@ -434,6 +549,7 @@ export async function loadUsagePage(): Promise<void> {
           scope: filters.scope,
           model: filters.model,
           project: filters.project,
+          provider: filters.provider,
         },
         generation: generations.figures,
         today,
@@ -441,6 +557,7 @@ export async function loadUsagePage(): Promise<void> {
         starts,
         range,
         summary,
+        providerCards: mergeProviderOverviews([...providerCardsMap.values()]),
         used: usedBy(summaries),
         hours:
           hourly && hours ? { starts: hourly, summary: mergeSummaries([...hours.values()]) } : null,
@@ -452,6 +569,7 @@ export async function loadUsagePage(): Promise<void> {
         request: id,
         page: next,
         summaries,
+        providerCards: providerCardsMap,
         hours: hours ?? new Map(),
         sameTime: before ?? new Map(),
       }
@@ -465,10 +583,181 @@ export async function loadUsagePage(): Promise<void> {
   }
 }
 
+const GATEWAY_LOG_PAGE_SIZE = 20
+
+/** Reads the Kettu gateway view summary and first page of request logs for the active filters. */
+export async function loadGatewayPage(): Promise<void> {
+  const id = ++gatewayRequest
+  const hosts = usageHosts()
+  const key = usageKey(hosts)
+  const targets = hosts.filter(reachable)
+  if (targets.length === 0) {
+    useUsageStore.setState({
+      gatewayPage: keptGatewayPages.get(key) ?? null,
+      gatewayLoading: false,
+      gatewayError: null,
+    })
+    return
+  }
+  const { filters, gatewayPage } = useUsageStore.getState()
+  const now = Date.now()
+  const today = dayOf(now)
+  const firstDay = firstDayOfWeek(currentLocale())
+  useUsageStore.setState({ gatewayLoading: true })
+  try {
+    let first = gatewayPage?.key === key ? gatewayPage.summary.first : null
+    for (let pass = 0; pass < 2; pass++) {
+      const range = rangeOf(filters.range, today, first)
+      const hourly = oneDay(range)
+      const starts = hourly ? hourStarts(range) : dayStarts(range)
+      const compare = comparison(filters.range, range, today, now)
+      const miniBarStarts = hourly
+        ? dayStarts({ from: addDays(range.from, -6), to: range.to })
+        : starts.length <= 32
+          ? starts
+          : dayStarts({ from: addDays(range.to, -14), to: range.to })
+      const compareBounds =
+        compare.kind === 'before' || compare.kind === 'sameTime'
+          ? { compareFrom: compare.range.from, compareTo: compare.range.to }
+          : {}
+      const params = {
+        dayStarts: starts,
+        from: range.from,
+        to: range.to,
+        ...compareBounds,
+        miniBarStarts,
+        ...(filters.provider !== 'all' ? { provider: filters.provider } : {}),
+        ...(filters.gatewaySource !== 'all' ? { sourceKey: filters.gatewaySource } : {}),
+      }
+      const answers = await readEach(targets, (hostId) =>
+        hostAt(hostId, 'usage.gatewaySummary', params),
+      )
+      if (id !== gatewayRequest) return
+      const summary = mergeGatewaySummaries(answers)
+      if (pass === 0 && rangeOf(filters.range, today, summary.first).from !== range.from) {
+        first = summary.first
+        continue
+      }
+      const next: GatewayPage = {
+        key,
+        filters: {
+          range: filters.range,
+          provider: filters.provider,
+          source: filters.gatewaySource,
+        },
+        today,
+        firstDay,
+        starts,
+        range,
+        hourly,
+        compare,
+        summary,
+      }
+      keptGatewayPages.set(key, next)
+      useUsageStore.setState({ gatewayPage: next, gatewayLoading: false, gatewayError: null })
+      void loadGatewayRequests(true)
+      return
+    }
+  } catch (error) {
+    if (id === gatewayRequest) {
+      useUsageStore.setState({ gatewayLoading: false, gatewayError: errorMessage(error) })
+    }
+  }
+}
+
+/** Reads a page of Kettu gateway request log entries for the active gateway filters. */
+export async function loadGatewayRequests(reset = true): Promise<void> {
+  const id = ++gatewayLogRequest
+  const hosts = usageHosts()
+  const targets = hosts.filter(reachable)
+  const { filters, gatewayPage, gatewayLog } = useUsageStore.getState()
+  if (targets.length === 0) return
+
+  const today = dayOf(Date.now())
+  const range =
+    gatewayPage?.range ?? rangeOf(filters.range, today, gatewayPage?.summary.first ?? null)
+  const settledItems = reset ? [] : gatewayLog.items.filter((item) => !item.running)
+  const tail = settledItems.at(-1)
+
+  useUsageStore.setState({
+    gatewayLog: {
+      ...gatewayLog,
+      loading: reset,
+      loadingMore: !reset,
+      error: null,
+    },
+  })
+  try {
+    const params = {
+      from: range.from,
+      to: range.to,
+      ...(filters.provider !== 'all' ? { provider: filters.provider } : {}),
+      ...(filters.gatewaySource !== 'all' ? { sourceKey: filters.gatewaySource } : {}),
+      ...(gatewayLog.errorsOnly ? { errorsOnly: true } : {}),
+      limit: GATEWAY_LOG_PAGE_SIZE,
+      ...(!reset && tail ? { beforeStart: tail.start, beforeId: tail.id } : {}),
+    }
+    const pages: GatewayRequestLogPage[] = await readEach(targets, (hostId) =>
+      hostAt(hostId, 'usage.gatewayRequests', params),
+    )
+    if (id !== gatewayLogRequest) return
+    const total = pages.reduce((sum, p) => sum + p.total, 0)
+    const errorTotal = pages.reduce((sum, p) => sum + p.errorTotal, 0)
+    const hasMore = pages.some((p) => p.hasMore)
+    const freshItems = pages.flatMap((p) => p.items)
+    const combined = reset ? freshItems : [...gatewayLog.items, ...freshItems]
+    const seen = new Set<string>()
+    const deduped: GatewayRequestLogItem[] = []
+    for (const item of combined) {
+      const k = `${item.running ? '1' : '0'}:${item.id}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      deduped.push(item)
+    }
+    deduped.sort((a, b) => {
+      if (a.running !== b.running) return a.running ? -1 : 1
+      return b.start - a.start || b.id.localeCompare(a.id)
+    })
+    useUsageStore.setState((s) => ({
+      gatewayLog: {
+        ...s.gatewayLog,
+        items: deduped,
+        total,
+        errorTotal,
+        hasMore,
+        loading: false,
+        loadingMore: false,
+        error: null,
+      },
+    }))
+  } catch (error) {
+    if (id === gatewayLogRequest) {
+      useUsageStore.setState((s) => ({
+        gatewayLog: {
+          ...s.gatewayLog,
+          loading: false,
+          loadingMore: false,
+          error: errorMessage(error),
+        },
+      }))
+    }
+  }
+}
+
+export function setGatewayErrorsOnly(errorsOnly: boolean): void {
+  useUsageStore.setState((s) => ({
+    gatewayLog: { ...s.gatewayLog, errorsOnly },
+  }))
+  void loadGatewayRequests(true)
+}
+
 /** Each answering host's agents with usage in the range, as `UsagePage.used` holds them. */
 function usedBy(summaries: ReadonlyMap<string | null, UsageSummary>): Record<string, AgentId[]> {
   return Object.fromEntries(
-    [...summaries].map(([hostId, summary]) => [hostId ?? '', summary.agents]),
+    [...summaries].map(([hostId, summary]) => [
+      hostId ?? '',
+      summary.agents.filter((id) => Boolean(id)),
+    ]),
   )
 }
 
@@ -480,6 +769,7 @@ function summaryParams(
   clock: DayRange | null,
   model: string | null,
   project: string | null,
+  provider: ProviderFilter = 'all',
 ) {
   return {
     dayStarts,
@@ -489,6 +779,7 @@ function summaryParams(
     ...(clock && { clock: { ...clock, zones: clockZones(clock.from, clock.to) } }),
     ...(model !== null && { model }),
     ...(project !== null && { project }),
+    ...(provider !== 'all' && { provider }),
   }
 }
 
@@ -520,16 +811,25 @@ async function readHostPart(hostId: string | null): Promise<void> {
         clock,
         page.filters.model,
         page.filters.project,
+        page.filters.provider,
       ),
     )
+  const month = monthWindow(Date.now())
   const sameTime = page.compare.kind === 'sameTime' ? page.compare.range : null
   let summary: UsageSummary | null = null
+  let hostProviderCards: ProviderUsageCardStats[] | null = null
   let hours: UsageSummary | null = null
   let before: UsageSummary | null = null
   let failed: unknown = null
   try {
-    ;[summary, hours, before] = await Promise.all([
+    ;[summary, hostProviderCards, hours, before] = await Promise.all([
       ask(page.starts, page.clock),
+      hostAt(hostId, 'usage.providersOverview', {
+        monthFrom: month.from,
+        monthTo: month.to,
+        todayFrom: page.today,
+        todayTo: addDays(page.today, 1),
+      }).catch(() => null),
       page.hours ? ask(page.hours.starts, null) : null,
       sameTime ? ask([sameTime.from, sameTime.to], null, sameTime) : null,
     ])
@@ -542,10 +842,13 @@ async function readHostPart(hostId: string | null): Promise<void> {
   // As in a whole read, a host that does not answer is left out, and fails the page only when no
   // other host answered.
   const summaries = new Map(base.summaries)
+  const providerCardsMap = new Map(base.providerCards)
   const byHour = new Map(base.hours)
   const sameTimes = new Map(base.sameTime)
   if (summary) summaries.set(hostId, summary)
   else summaries.delete(hostId)
+  if (hostProviderCards) providerCardsMap.set(hostId, hostProviderCards)
+  else if (!summary) providerCardsMap.delete(hostId)
   if (hours) byHour.set(hostId, hours)
   else byHour.delete(hostId)
   if (before) sameTimes.set(hostId, before)
@@ -559,11 +862,13 @@ async function readHostPart(hostId: string | null): Promise<void> {
   const moved = rangeOf(shown.filters.range, shown.today, merged.first).from !== shown.range.from
   if (moved || (shown.hours && byHour.size === 0)) return readPage()
   base.summaries = summaries
+  base.providerCards = providerCardsMap
   base.hours = byHour
   base.sameTime = sameTimes
   const next: UsagePage = {
     ...shown,
     summary: merged,
+    providerCards: mergeProviderOverviews([...providerCardsMap.values()]),
     used: usedBy(summaries),
     hours: shown.hours && {
       starts: shown.hours.starts,
@@ -605,8 +910,11 @@ const todayReads = new Map<string | null, { again: boolean }>()
 
 /** The day turned while the page shows: the heatmap ends today, so the figures are read again. */
 export function usageDayTurned(day: number): void {
-  const { page } = useUsageStore.getState()
+  const { page, filters, gatewayPage } = useUsageStore.getState()
   if (pageOpen && page && page.today !== day) readPage()
+  if (pageOpen && filters.view === 'gateway' && gatewayPage && gatewayPage.today !== day) {
+    void loadGatewayPage()
+  }
 }
 
 export async function loadUsageStatus(): Promise<void> {
@@ -677,6 +985,7 @@ export function usageChanged(hostId: string | null = null): void {
     showToday(hosts, hosts.filter(reachable), today)
   })
   if (!pageOpen) return
+  if (useUsageStore.getState().filters.view === 'gateway') void loadGatewayPage()
   if (reading) changedMeanwhile.add(hostId)
   else oneAtATime(partReads, hostId, () => readHostPart(hostId))
 }
@@ -728,10 +1037,23 @@ export function followUsageHosts(): void {
     if (moved) {
       // An answer still coming is for the hosts shown before.
       request++
-      useUsageStore.setState({ page: keptPages.get(key) ?? null, loading: false, error: null })
+      gatewayRequest++
+      gatewayLogRequest++
+      useUsageStore.setState({
+        page: keptPages.get(key) ?? null,
+        loading: false,
+        error: null,
+        gatewayPage: keptGatewayPages.get(key) ?? null,
+        gatewayLoading: false,
+        gatewayError: null,
+        gatewayLog: DEFAULT_GATEWAY_LOG,
+      })
     }
     void loadToday()
-    if (pageOpen) readPage()
+    if (pageOpen) {
+      readPage()
+      if (useUsageStore.getState().filters.view === 'gateway') void loadGatewayPage()
+    }
   }
   useViewStore.subscribe((state, previous) => {
     if (state.hostFilter !== previous.hostFilter) follow()

@@ -199,6 +199,7 @@ function held(): boolean {
   const root = document.documentElement
   return (
     root.hasAttribute('data-page-hidden') ||
+    root.hasAttribute('data-window-blurred') ||
     root.dataset.reduceMotion === 'always' ||
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   )

@@ -265,7 +265,7 @@
 .kbf[data-rest] :is(.kbf__dot, .kbf-mark--z span, .kbf-mark__ping) {
   animation-name: none !important;
 }
-:root[data-page-hidden] .kbf * {
+:root:is([data-page-hidden], [data-window-blurred]) .kbf * {
   animation-play-state: paused !important;
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1799,6 +1799,13 @@
     :is(
       .kb-floating-rail .kb-project-card,
       .kb-floating-rail .kb-float-sections > .kb-rail-slot,
+      .ks-thread__slot,
+      .ks-column-scroller,
+      .ks-older-loading,
+      .ks-sent-back,
+      .ks-composer-gutter,
+      .ks-width-grips,
+      .ks-drop-overlay,
       .ks-thread__slot > .ks-thread__column,
       .ks-width-grips > .ks-thread__column,
       .ks-column-scroller > :not(.animate-in),
@@ -1839,6 +1846,13 @@
     :is(
       .kb-floating-rail .kb-project-card,
       .kb-floating-rail .kb-float-sections > .kb-rail-slot,
+      .ks-thread__slot,
+      .ks-column-scroller,
+      .ks-older-loading,
+      .ks-sent-back,
+      .ks-composer-gutter,
+      .ks-width-grips,
+      .ks-drop-overlay,
       .ks-thread__slot > .ks-thread__column,
       .ks-width-grips > .ks-thread__column,
       .ks-column-scroller > :not(.animate-in),
@@ -1863,7 +1877,8 @@
   container: ks-stage / inline-size;
 }
 
-.ks-session-stage[data-floating-board='true'] {
+/* 关闭退场动画期间仍保留 --kb-rail-width（含自定义拖拽宽度），防止看板滑出前提前回弹并确保宽度测量准确。 */
+.ks-session-stage:is([data-floating-board='true'], [data-board-glide='true']) {
   --kb-rail-width: clamp(
     260px,
     var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
@@ -1871,7 +1886,10 @@
   );
 }
 
-.ks-session-stage[data-floating-board='true'][data-board-overlay='true'] {
+.ks-session-stage:is(
+    [data-floating-board='true'],
+    [data-board-glide='true']
+  )[data-board-overlay='true'] {
   --kb-rail-width: clamp(
     200px,
     var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
@@ -2110,17 +2128,19 @@
   transition-delay: 0ms;
 }
 
-/* Compositor glide when opening or closing the floating board rail: the layout updates once and
-   cards stagger in sequentially (top-to-bottom from right on open, bottom-to-top to right on close)
-   purely via transform/translate/opacity. */
+/* 悬浮看板开合滑移动效：
+   - 右侧悬浮卡片按打开自上而下、关闭自下而上的顺序交错滑行（纯 transform/opacity）；
+   - 对话侧在列宽不变时（mode=shift）仅走合成层位移零重排，在列宽收缩/扩张时（mode=space）
+     同步平滑过渡外层留白，与右侧卡片轨步调一致。 */
 .ks-session-stage[data-board-glide][data-board-glide-ready='true'] {
   overflow: clip;
 }
 
+.ks-session-stage[data-board-glide] .ks-width-grip,
+.ks-session-stage[data-board-glide] .kb-rail-resizer,
 .ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail,
 .ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail .kb-project-card,
-.ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail .kb-sec,
-.ks-session-stage[data-board-glide-dir='close'] .kb-rail-resizer {
+.ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail .kb-sec {
   pointer-events: none;
 }
 
@@ -2149,7 +2169,8 @@
     kb-board-rail-fade-out 300ms cubic-bezier(0.32, 0, 0.24, 1) var(--kb-card-delay, 0ms) both;
 }
 
-.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
+/* mode=shift：宽屏列宽不变时，对话侧仅做纯合成层平移，避免多余布局计算。 */
+.ks-session-stage[data-board-glide-mode='shift'][data-board-glide-dir='open'][data-board-glide-ready='true']
   :is(
     .ks-thread__slot > .ks-thread__column,
     .ks-width-grips > .ks-thread__column,
@@ -2161,7 +2182,7 @@
   animation: kb-board-content-open 420ms var(--ease) both;
 }
 
-.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
+.ks-session-stage[data-board-glide-mode='shift'][data-board-glide-dir='close'][data-board-glide-ready='true']
   :is(
     .ks-thread__slot > .ks-thread__column,
     .ks-width-grips > .ks-thread__column,
@@ -2170,19 +2191,84 @@
     .ks-composer-gutter > div > div
   ) {
   will-change: transform;
-  animation: kb-board-content-close 420ms var(--ease) both;
+  animation: kb-board-content-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
+}
+
+.ks-session-stage[data-board-glide-mode='shift'][data-board-glide-dir='open'][data-board-glide-ready='true']
+  .ks-older-loading
+  > * {
+  will-change: transform;
+  animation: kb-board-scroller-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-mode='shift'][data-board-glide-dir='close'][data-board-glide-ready='true']
+  .ks-older-loading
+  > * {
+  will-change: transform;
+  animation: kb-board-scroller-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
+}
+
+/* mode=space：列宽实际收窄/扩张时，外层槽位留白与卡片轨同频平滑过渡，避免第 0 帧瞬间缩放。 */
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='open'][data-board-glide-ready='true']
+  :is(.ks-thread__slot, .ks-column-scroller, .ks-older-loading) {
+  animation: kb-board-pad-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='close'][data-board-glide-ready='true']
+  :is(.ks-thread__slot, .ks-column-scroller, .ks-older-loading) {
+  animation: kb-board-pad-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='open'][data-board-glide-ready='true']
+  .ks-sent-back {
+  animation: kb-board-sent-back-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='close'][data-board-glide-ready='true']
+  .ks-sent-back {
+  animation: kb-board-sent-back-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='open'][data-board-glide-ready='true']
+  .ks-composer-gutter {
+  animation: kb-board-composer-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='close'][data-board-glide-ready='true']
+  .ks-composer-gutter {
+  animation: kb-board-composer-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='open'][data-board-glide-ready='true']
+  .ks-width-grips {
+  animation: kb-board-grips-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='close'][data-board-glide-ready='true']
+  .ks-width-grips {
+  animation: kb-board-grips-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='open'][data-board-glide-ready='true']
+  .ks-drop-overlay {
+  animation: kb-board-drop-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-mode='space'][data-board-glide-dir='close'][data-board-glide-ready='true']
+  .ks-drop-overlay {
+  animation: kb-board-drop-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
 }
 
 .ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
-  :is([data-slot='message-scroller-button'], .ks-jump, .ks-older-loading > *) {
+  :is([data-slot='message-scroller-button'], .ks-jump) {
   will-change: transform;
   animation: kb-board-scroller-open 420ms var(--ease) both;
 }
 
 .ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
-  :is([data-slot='message-scroller-button'], .ks-jump, .ks-older-loading > *) {
+  :is([data-slot='message-scroller-button'], .ks-jump) {
   will-change: transform;
-  animation: kb-board-scroller-close 420ms var(--ease) both;
+  animation: kb-board-scroller-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
 }
 
 .ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true'] .ks-find {
@@ -2196,7 +2282,7 @@
   will-change: translate;
   animation:
     ks-find-in var(--duration-fast) var(--ease-standard) both,
-    kb-board-find-close 420ms var(--ease) both;
+    kb-board-find-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
 }
 
 @keyframes kb-board-rail-open {
@@ -2259,6 +2345,96 @@
   }
 }
 
+@keyframes kb-board-pad-open {
+  from {
+    padding-right: var(--kb-pad-from, 0px);
+  }
+  to {
+    padding-right: var(--kb-pad-to, 0px);
+  }
+}
+
+@keyframes kb-board-pad-close {
+  from {
+    padding-right: var(--kb-pad-from, 0px);
+  }
+  to {
+    padding-right: var(--kb-pad-to, 0px);
+  }
+}
+
+@keyframes kb-board-sent-back-open {
+  from {
+    padding-right: calc(2rem + var(--kb-pad-from, 0px));
+  }
+  to {
+    padding-right: calc(2rem + var(--kb-pad-to, 0px));
+  }
+}
+
+@keyframes kb-board-sent-back-close {
+  from {
+    padding-right: calc(2rem + var(--kb-pad-from, 0px));
+  }
+  to {
+    padding-right: calc(2rem + var(--kb-pad-to, 0px));
+  }
+}
+
+@keyframes kb-board-composer-open {
+  from {
+    padding-right: calc(var(--kb-gutter, 0px) + var(--kb-pad-from, 0px));
+  }
+  to {
+    padding-right: calc(var(--kb-gutter, 0px) + var(--kb-pad-to, 0px));
+  }
+}
+
+@keyframes kb-board-composer-close {
+  from {
+    padding-right: calc(var(--kb-gutter, 0px) + var(--kb-pad-from, 0px));
+  }
+  to {
+    padding-right: calc(var(--kb-gutter, 0px) + var(--kb-pad-to, 0px));
+  }
+}
+
+@keyframes kb-board-grips-open {
+  from {
+    right: calc(var(--kb-gutter, 0px) + var(--kb-pad-from, 0px));
+  }
+  to {
+    right: calc(var(--kb-gutter, 0px) + var(--kb-pad-to, 0px));
+  }
+}
+
+@keyframes kb-board-grips-close {
+  from {
+    right: calc(var(--kb-gutter, 0px) + var(--kb-pad-from, 0px));
+  }
+  to {
+    right: calc(var(--kb-gutter, 0px) + var(--kb-pad-to, 0px));
+  }
+}
+
+@keyframes kb-board-drop-open {
+  from {
+    right: var(--kb-pad-from, 0px);
+  }
+  to {
+    right: var(--kb-pad-to, 0px);
+  }
+}
+
+@keyframes kb-board-drop-close {
+  from {
+    right: var(--kb-pad-from, 0px);
+  }
+  to {
+    right: var(--kb-pad-to, 0px);
+  }
+}
+
 @keyframes kb-board-scroller-open {
   from {
     transform: translate3d(var(--kb-scroller-from-x, 0px), 0, 0);
@@ -2296,7 +2472,7 @@
 }
 
 @container ks-stage (inline-size < 720px) {
-  .ks-session-stage[data-floating-board='true'] {
+  .ks-session-stage:is([data-floating-board='true'], [data-board-glide='true']) {
     --kb-rail-width: clamp(
       200px,
       var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
@@ -2337,6 +2513,13 @@
 
   .ks-session-stage[data-board-glide]
     :is(
+      .ks-thread__slot,
+      .ks-column-scroller,
+      .ks-older-loading,
+      .ks-sent-back,
+      .ks-composer-gutter,
+      .ks-width-grips,
+      .ks-drop-overlay,
       .ks-thread__slot > .ks-thread__column,
       .ks-width-grips > .ks-thread__column,
       .ks-column-scroller > :not(.animate-in),

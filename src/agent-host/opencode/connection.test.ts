@@ -577,6 +577,33 @@ describe('what Kettu adds to a session', () => {
     expect(setup.server.posts(/\/api\/experimental\/mcp\//)).toHaveLength(2)
   })
 
+  it('同目录 token 不变但工具修订请求头变化时重新挂载 kettu MCP 以刷新工具列表 (#4271)', async () => {
+    const setup = await connect()
+    await session(setup, { mcpServers: [KETTU] })
+    await session(setup, {
+      mcpServers: [
+        {
+          ...KETTU,
+          headers: [...KETTU.headers, { name: 'X-Kettu-Tools-Revision', value: '1' }],
+        },
+      ],
+    })
+    const puts = setup.server.posts(/\/api\/experimental\/mcp\//)
+    expect(puts).toHaveLength(2)
+    expect(puts[1]).toMatchObject({
+      method: 'PUT',
+      body: {
+        config: {
+          headers: {
+            Authorization: 'Bearer folder-token',
+            'X-Kettu-Tools-Revision': '1',
+          },
+        },
+      },
+    })
+    expect(JSON.stringify(setup.traffic)).not.toContain('folder-token')
+  })
+
   it('names each kind of server as OpenCode configures it', () => {
     expect(
       mcpConfig({

@@ -30,7 +30,14 @@ import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
 import { currentLocale } from '../i18n'
 import type { MarketCommunityService } from '../marketplace/community'
-import type { PickResult, ReportInput, ReportResult } from './engine'
+import {
+  DEFAULT_REPORT_TIMEOUT_MS,
+  ReportAbortError,
+  type PickResult,
+  type ReportInput,
+  type ReportOptions,
+  type ReportResult,
+} from './engine'
 import type { WorkflowLibrary } from './library'
 import type { PickInput } from './picks'
 import { SuggestionRefused, type WorkflowSuggestions } from './suggestions'
@@ -77,7 +84,9 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'Use it to find a workflow for work that needs stages or spans several platforms or modules.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
-    _meta: { 'anthropic/alwaysLoad': true },
+    // 它和 suggest_workflow 都不预先加载：Claude Code 每次请求都要带上预加载工具的完整 schema，
+    // 而建议 workflow 只在少数回合发生。对照实测（Sonnet、Opus 共 60 次）中，按需加载时 agent
+    // 读完 kettu-workflows 后照样找到并调用它们，建议率与预先加载相同，没有因缺 schema 失败的调用。
   },
   {
     name: SUGGEST_WORKFLOW_TOOL,
@@ -123,8 +132,6 @@ export const WORKFLOW_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    // Claude Code defers MCP tools behind a search; an entry tool must be listed from the start.
-    _meta: { 'anthropic/alwaysLoad': true },
   },
   {
     name: CREATE_WORKFLOW_TOOL,
@@ -310,11 +317,18 @@ export function workflowToolStructured(
   return kept
 }
 
+export interface WorkflowCallOptions {
+  /** MCP 请求取消或客户端断连触发的取消信号。 */
+  signal?: AbortSignal
+  /** 服务端单次调用超时上限（毫秒），目前用于 `report_step`。 */
+  timeoutMs?: number
+}
+
 export interface WorkflowToolsDeps {
   library: Pick<WorkflowLibrary, 'list' | 'suggest'>
   marketplace: Pick<MarketCommunityService, 'publicWorkflows'>
   suggestions: Pick<WorkflowSuggestions, 'suggest' | 'draft' | 'keep'>
-  report(sessionId: string, input: ReportInput): Promise<ReportResult>
+  report(sessionId: string, input: ReportInput, options?: ReportOptions): Promise<ReportResult>
   pick(sessionId: string, picks: PickInput[]): Promise<PickResult>
   /** The session works for a workflow step. */
   isStep(sessionId: string): boolean
@@ -324,7 +338,7 @@ export interface WorkflowToolsDeps {
   enabled?(): boolean
 }
 
-type ErrorCode = 'invalid' | 'not_allowed' | 'not_found'
+type ErrorCode = 'invalid' | 'not_allowed' | 'not_found' | 'timeout' | 'cancelled'
 
 class WorkflowToolError extends Error {
   constructor(
@@ -430,6 +444,78 @@ function checksText(lines: { check: string; ok: boolean; detail: string | null }
     .join('\n')
 }
 
+/**
+ * 为 `report_step` 的底层调用提供外层取消与超时兜底：
+ * 真实 `TaskEngine.report` 会在 `timeoutMs` 精准抛出带阶段的 `ReportAbortError`；
+ * 若底层实现未响应超时或取消，此处再加 25ms 余量兜底，防止 MCP 工具静默挂起。
+ */
+async function awaitReportWithGuard(
+  promise: Promise<ReportResult>,
+  options: ReportOptions,
+): Promise<ReportResult> {
+  const signal = options.signal
+  if (signal?.aborted) {
+    promise.catch(() => {})
+    throw new ReportAbortError(
+      'cancelled',
+      'preflight',
+      'report_step was cancelled before execution started.',
+    )
+  }
+  const effectiveTimeoutMs =
+    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.floor(options.timeoutMs)
+      : DEFAULT_REPORT_TIMEOUT_MS
+  promise.catch(() => {})
+  return await new Promise<ReportResult>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(
+        new ReportAbortError(
+          'cancelled',
+          'commit',
+          'report_step was cancelled; the report was not committed.',
+        ),
+      )
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(
+        new ReportAbortError(
+          'timeout',
+          'commit',
+          `report_step timed out after ${effectiveTimeoutMs}ms on the server. Please retry report_step.`,
+        ),
+      )
+    }, effectiveTimeoutMs + 25)
+    timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      },
+    )
+  })
+}
+
 export class WorkflowTools {
   constructor(private readonly deps: WorkflowToolsDeps) {}
 
@@ -441,6 +527,41 @@ export class WorkflowTools {
   /** Whether the user lets agents suggest workflows, which lists the tools for it. */
   get suggests(): boolean {
     return this.enabled && this.deps.library.suggest
+  }
+
+  /** 判断指定会话是否属于工作流步骤会话。 */
+  isStep(sessionId: string): boolean {
+    return this.deps.isStep(sessionId)
+  }
+
+  /** 计算共享目录授权下所有活跃会话的工作流工具暴露形态，用于检测步骤会话加入或离开。 */
+  folderExposure(sessionIds: Iterable<string>): 'ordinary' | 'step' | 'mixed' {
+    let hasStep = false
+    let hasOrdinary = false
+    for (const id of sessionIds) {
+      if (this.deps.isStep(id)) hasStep = true
+      else hasOrdinary = true
+      if (hasStep && hasOrdinary) return 'mixed'
+    }
+    return hasStep ? 'step' : 'ordinary'
+  }
+
+  /**
+   * 共享目录授权（如 OpenCode）的 `tools/list` 工作流工具列表：
+   * - 仅普通会话时列出普通工作流工具；
+   * - 仅步骤会话时列出步骤工具（`report_step` / `pick_step_agents`）；
+   * - 两者共存时列出并集，实际调用时仍由 `call()` 按 `caller.sessionId` 严格鉴权隔离。
+   */
+  listedForSessions(sessionIds: Iterable<string>): Tool[] {
+    const exposure = this.folderExposure(sessionIds)
+    if (exposure === 'ordinary') return this.listed(null)
+    if (exposure === 'step') {
+      return WORKFLOW_TOOLS.filter((tool) => STEP_TOOL_NAMES.includes(tool.name))
+    }
+    const ordinaryNames = new Set(this.listed(null).map((tool) => tool.name))
+    return WORKFLOW_TOOLS.filter(
+      (tool) => ordinaryNames.has(tool.name) || STEP_TOOL_NAMES.includes(tool.name),
+    )
   }
 
   /** The tools the session sees: a step's own two, or the others. */
@@ -456,7 +577,12 @@ export class WorkflowTools {
     )
   }
 
-  async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
+  async call(
+    caller: Caller,
+    name: string,
+    input: unknown,
+    options?: WorkflowCallOptions,
+  ): Promise<CallToolResult> {
     try {
       if (caller.subagent) {
         throw new WorkflowToolError(
@@ -473,7 +599,7 @@ export class WorkflowTools {
           )
         }
         return name === REPORT_TOOL
-          ? await this.report(caller.sessionId, input)
+          ? await this.report(caller.sessionId, input, options)
           : await this.pick(caller.sessionId, input)
       }
       if (step) {
@@ -494,6 +620,13 @@ export class WorkflowTools {
       }
     } catch (error) {
       if (error instanceof WorkflowToolError) return failure(error)
+      if (error instanceof ReportAbortError) {
+        return {
+          content: [{ type: 'text', text: error.message }],
+          structuredContent: { code: error.code, stage: error.stage, message: error.message },
+          isError: true,
+        }
+      }
       if (error instanceof SuggestionRefused) {
         return failure(
           new WorkflowToolError(
@@ -627,7 +760,18 @@ export class WorkflowTools {
     )
   }
 
-  private async report(sessionId: string, input: unknown): Promise<CallToolResult> {
+  private async report(
+    sessionId: string,
+    input: unknown,
+    options?: WorkflowCallOptions,
+  ): Promise<CallToolResult> {
+    if (options?.signal?.aborted) {
+      throw new ReportAbortError(
+        'cancelled',
+        'preflight',
+        'report_step was cancelled before execution started.',
+      )
+    }
     const o = objectOf(input ?? {}, ['outcome', 'note', 'artifact_id', 'deliverables'])
     const report: ReportInput = {
       outcome: text(o, 'outcome', OUTCOME_CHARS, false),
@@ -635,7 +779,14 @@ export class WorkflowTools {
       artifactId: text(o, 'artifact_id', ID_CHARS, false),
       deliverables: deliverablesOf(o.deliverables),
     }
-    const answer = await this.deps.report(sessionId, report)
+    const reportOptions: ReportOptions = {
+      ...(options?.signal ? { signal: options.signal } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    }
+    const answer = await awaitReportWithGuard(
+      this.deps.report(sessionId, report, reportOptions),
+      reportOptions,
+    )
     const structured = { ...answer } as unknown as Record<string, unknown>
     if (!answer.accepted) {
       const hint =

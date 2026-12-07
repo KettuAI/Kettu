@@ -7,13 +7,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
-import {
-  changeHost,
-  hostHasDualRelay,
-  mainRelayOrigin,
-  platformName,
-  routeText,
-} from './host-text'
+import { changeHost, hostHasDualRelay, mainRelayOrigin, platformName, routeText } from './host-text'
 import { Pill, SetButton } from './controls'
 import { DeviceTile, HostIcon } from './remote-parts'
 import {
@@ -48,7 +42,8 @@ export function Added({
   const { t } = useTranslation('settings')
   const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const customSelfName = useSettingsStore((s) => s.settings.remote.name)
-  const selfName = useHostsStore((s) => customSelfName ?? s.status?.self.name) || t('hosts.self.label')
+  const selfName =
+    useHostsStore((s) => customSelfName ?? s.status?.self.name) || t('hosts.self.label')
   const displayName = hostDisplayName(host)
   const dualRelay = hostHasDualRelay(host, mainRelayUrl)
   const [name, setName] = useState(host.deviceName)

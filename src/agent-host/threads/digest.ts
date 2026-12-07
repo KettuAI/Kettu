@@ -1,6 +1,7 @@
 // A device that draws tool calls folded gets their long outputs and inputs as digests in the pages
 // it reads, which are most of their bytes; `sessions.entry` reads an entry whole when it opens one.
 
+import { diffHunkStats, hunksOfDiff } from '@shared/diff-hunks'
 import { workflowToolOfTitle } from '@shared/mcp-call'
 import type {
   DigestedThreadEntry,
@@ -81,6 +82,24 @@ function digestContent(item: ToolContent | ToolContentDigest): ToolContentDigest
     return { type: 'digest', of: 'markdown', size, lines: lineCount(item.markdown) }
   }
   if (item.type === 'diff') {
+    const hunks = hunksOfDiff(item)
+    if (hunks) {
+      let size = 0
+      for (const hunk of hunks) {
+        size += Buffer.byteLength(hunk.oldText) + Buffer.byteLength(hunk.newText)
+      }
+      if (size <= DIGEST_DIFF_BYTES) return null
+      // 结构化 Diff 按 O(H) 逐块精确汇总增删行，彻底避免大文件整文对比超时返回 null。
+      const stats = diffHunkStats(item)
+      return {
+        type: 'digest',
+        of: 'diff',
+        path: item.path,
+        size,
+        added: stats ? stats.additions : null,
+        removed: stats ? stats.deletions : null,
+      }
+    }
     const size = Buffer.byteLength(item.oldText ?? '') + Buffer.byteLength(item.newText)
     if (size <= DIGEST_DIFF_BYTES) return null
     const { added, removed } = diffCounts(item.oldText, item.newText)

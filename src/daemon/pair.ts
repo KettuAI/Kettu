@@ -63,6 +63,8 @@ export interface PairOptions {
   directWeb?: boolean
   /** Omit the terminal QR code (`kettu pair --link` or `--no-qr`). */
   noQr?: boolean
+  /** 仅对本次一次性配对生效：跳过终端交互确认与命名询问，使用设备默认名称自动添加（`kettu pair -y` / `--yes`）。 */
+  yes?: boolean
   /** Warning shown before pairing instructions when no relay is configured or signed in. */
   relayWarning?: string | null
   /** Also subscribe to live same-account discovery requests so Connect taps can be approved here. */
@@ -158,6 +160,17 @@ export function deviceLine(device: PairingDevice): string {
     .join(' · ')
 }
 
+/** 拼装用于终端展示与自动确认日志的设备识别信息（名称 + 类型/型号/平台）。 */
+function formatDeviceLabel(device: PairingDevice, displayName = device.name): string {
+  const info = deviceLine(device)
+  return info ? `${displayName} (${info})` : displayName
+}
+
+/** 将 6 位核对码格式化为 `123 456` 以便在日志或终端中快速核对。 */
+function formatVerificationCode(code: string): string {
+  return `${code.slice(0, 3)} ${code.slice(3)}`
+}
+
 function revokeWithCap(
   revokeShortCode: ((code: string) => Promise<void>) | undefined,
   code: string | null,
@@ -183,6 +196,7 @@ export function pairDevice(
     ownRelayWeb = null,
     directWeb = false,
     noQr = false,
+    yes = false,
     relayWarning = null,
     watchDiscovery = false,
     discoverable = false,
@@ -269,9 +283,16 @@ export function pairDevice(
               `or another computer's Settings › Computers › Add computer…:\n\n  ${pairing.link}\n\n`)
       const discoveryBlock =
         watchDiscovery && discoverable
-          ? 'If your phone is signed in to the same Kettu account, you can also tap Connect there —\n' +
-            'this terminal will show the 6-digit code and let you approve it here.\n\n'
+          ? yes
+            ? 'If your phone is signed in to the same Kettu account, you can also tap Connect there —\n' +
+              'this terminal will automatically approve it because --yes is set.\n\n'
+            : 'If your phone is signed in to the same Kettu account, you can also tap Connect there —\n' +
+              'this terminal will show the 6-digit code and let you approve it here.\n\n'
           : ''
+      const autoApproveBlock = yes
+        ? 'Auto-approve is on (--yes): the device that uses this code will be added automatically\n' +
+          'with its default name. Share the code only with your own device.\n\n'
+        : ''
       terminal.write(
         (relayWarning ? `${relayWarning.trimEnd()}\n\n` : '') +
           (noQr ? shortCodeBlock : '') +
@@ -282,7 +303,8 @@ export function pairDevice(
               'same network, the same VPN or at an address of your own.\n\n'
             : 'It adds one device, which must reach this computer directly: on the same network, the\n' +
               'same VPN, or at an address of your own.\n\n') +
-          discoveryBlock,
+          discoveryBlock +
+          autoApproveBlock,
       )
       waitingExpiresAt = pairing.expiresAt
       startCountdown(pairing.expiresAt)
@@ -312,26 +334,49 @@ export function pairDevice(
       waitingGeneration++
       activePrompt = 'link'
       stopCounting()
-      const codeBlock = verificationCode
-        ? `Verification code: ${verificationCode.slice(0, 3)} ${verificationCode.slice(3)}\n` +
+      const defaultName = normalizeDeviceName(device.name) ?? device.name
+      const label = formatDeviceLabel(device, defaultName)
+      const formattedCode = verificationCode ? formatVerificationCode(verificationCode) : null
+      if (yes) {
+        // 显式指定 -y / --yes 时跳过终端询问，直接以规范化默认名称确认本次配对并输出审计日志。
+        terminal.write(
+          `\n${label} used the code.\n` +
+            (formattedCode ? `Verification code: ${formattedCode}\n` : '') +
+            `Auto-approving ${defaultName} (--yes).\n`,
+        )
+        await client.call('pair.answer', { codeId: codeId!, add: true, name: defaultName })
+        return
+      }
+      const codeBlock = formattedCode
+        ? `Verification code: ${formattedCode}\n` +
           'Confirm that this code matches the one shown on the device before adding it.\n'
         : ''
       terminal.write(
-        `\n${device.name} (${deviceLine(device)}) used the code.\n` +
+        `\n${label} used the code.\n` +
           codeBlock +
           'Add it only if it is the device you just scanned with; one that merely saw the code\n' +
           'cannot connect unless you add it here. Rejecting voids the code.\n\n',
       )
       const add = await terminal.ask('Add this device? [y/N] ')
       if (settled) return
-      if (add === null) return finish(1, '\nNo answer; the code is void.')
+      if (add === null) {
+        return finish(
+          1,
+          '\nNo answer; the code is void. Run kettu pair --yes when there is no interactive terminal.',
+        )
+      }
       if (!/^y(es)?$/i.test(add.trim())) {
         await client.call('pair.answer', { codeId: codeId!, add: false, name: '' })
         return
       }
       const typed = await terminal.ask('Name: ', device.name)
       if (settled) return
-      if (typed === null) return finish(1, '\nNo answer; the code is void.')
+      if (typed === null) {
+        return finish(
+          1,
+          '\nNo answer; the code is void. Run kettu pair --yes when there is no interactive terminal.',
+        )
+      }
       const name = normalizeDeviceName(typed) ?? device.name
       await client.call('pair.answer', { codeId: codeId!, add: true, name })
     }
@@ -345,44 +390,68 @@ export function pairDevice(
       activeDiscoveryId = requestId
       stopCounting()
       const { device, code, deviceConfirmed } = request
-      terminal.write(
-        `\n${device.name} (${deviceLine(device)}) on your Kettu account asks to be added.\n` +
-          `Verification code: ${code.slice(0, 3)} ${code.slice(3)}\n` +
-          (deviceConfirmed
-            ? 'Its user already confirmed the code. Check that it matches before adding.\n\n'
-            : 'Confirm that this code matches the one shown on the device before adding.\n\n'),
-      )
+      const defaultName = normalizeDeviceName(device.name) ?? device.name
+      const label = formatDeviceLabel(device, defaultName)
+      const formattedCode = formatVerificationCode(code)
       try {
-        const add = await terminal.ask('Add this device? [y/N] ')
-        if (settled) return
-        if (add === null) return finish(1, '\nNo answer; stopped.')
-        if (closedDiscovery.has(requestId)) {
-          terminal.write('That request ended before it was answered.\n')
-          return
-        }
-        if (!/^y(es)?$/i.test(add.trim())) {
-          const outcome = await client.call('requests.answer', {
-            requestId,
-            add: false,
-            name: '',
-          })
-          if (outcome === 'gone') {
-            terminal.write('The request was already answered or ended.\n')
-          } else {
-            terminal.write(`Turned down ${device.name}.\n`)
+        let name: string
+        if (yes) {
+          // 显式指定 -y / --yes 时跳过终端询问，采用规范化默认名称自动批准同账号发现请求。
+          name = defaultName
+          terminal.write(
+            `\n${label} on your Kettu account asks to be added.\n` +
+              `Verification code: ${formattedCode}\n` +
+              `Auto-approving ${name} (--yes).\n`,
+          )
+          if (settled || closedDiscovery.has(requestId)) return
+        } else {
+          terminal.write(
+            `\n${label} on your Kettu account asks to be added.\n` +
+              `Verification code: ${formattedCode}\n` +
+              (deviceConfirmed
+                ? 'Its user already confirmed the code. Check that it matches before adding.\n\n'
+                : 'Confirm that this code matches the one shown on the device before adding.\n\n'),
+          )
+          const add = await terminal.ask('Add this device? [y/N] ')
+          if (settled) return
+          if (add === null) {
+            return finish(
+              1,
+              '\nNo answer; stopped. Run kettu pair --yes when there is no interactive terminal.',
+            )
           }
-          return
+          if (closedDiscovery.has(requestId)) {
+            terminal.write('That request ended before it was answered.\n')
+            return
+          }
+          if (!/^y(es)?$/i.test(add.trim())) {
+            const outcome = await client.call('requests.answer', {
+              requestId,
+              add: false,
+              name: '',
+            })
+            if (outcome === 'gone') {
+              terminal.write('The request was already answered or ended.\n')
+            } else {
+              terminal.write(`Turned down ${device.name}.\n`)
+            }
+            return
+          }
+          const typed = await terminal.ask('Name: ', device.name)
+          if (settled) return
+          if (typed === null) {
+            return finish(
+              1,
+              '\nNo answer; stopped. Run kettu pair --yes when there is no interactive terminal.',
+            )
+          }
+          if (closedDiscovery.has(requestId)) {
+            terminal.write('That request ended before it was answered.\n')
+            return
+          }
+          name = normalizeDeviceName(typed) ?? device.name
         }
-        const typed = await terminal.ask('Name: ', device.name)
-        if (settled) return
-        if (typed === null) return finish(1, '\nNo answer; stopped.')
-        if (closedDiscovery.has(requestId)) {
-          terminal.write('That request ended before it was answered.\n')
-          return
-        }
-        const name = normalizeDeviceName(typed) ?? device.name
-        // Record before sending `requests.answer` because the daemon may emit the `closed`
-        // (`added`) notification before the RPC response resolves when the device already confirmed.
+        // 在发送 `requests.answer` 前记录已批准请求，防止对端已确认时 daemon 在 RPC 返回前先推 `closed(added)`。
         approvedDiscovery = { requestId, name }
         const outcome = await client.call('requests.answer', { requestId, add: true, name })
         if (outcome === 'gone') {

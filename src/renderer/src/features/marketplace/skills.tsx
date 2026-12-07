@@ -6,7 +6,7 @@ import {
   Alert02Icon,
   Delete02Icon,
   File01Icon,
-  Folder01Icon,
+  File02Icon,
   MoreHorizontalIcon,
   RefreshIcon,
   Shield01Icon,
@@ -15,6 +15,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { BUILTIN_SKILL_GROUP, type KettuBuiltinGroup } from '@shared/kettu-builtin'
 import type {
   BuiltinSkill,
   CatalogSkill,
@@ -23,7 +24,7 @@ import type {
   SkillTrust,
 } from '@shared/marketplace'
 import { displayTitle } from '@shared/marketplace'
-import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Markdown } from '@renderer/features/session/markdown'
@@ -37,6 +38,7 @@ import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import {
   installSkill,
+  openBuiltinMcpGroup,
   reloadKeptSkill,
   removeSkill,
   setBuiltinSkillOn,
@@ -47,8 +49,18 @@ import {
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
 import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
 import { AgentPicker } from './install'
+import { backLabelForTab, type NeedItem } from './item-page-model'
+import {
+  BeforeYouInstallBox,
+  ItemFactsStrip,
+  ItemHero,
+  PublisherBox,
+  WorksWithValue,
+} from './item-page-parts'
+import { SkillDiscoverCard } from './market-card'
+import { requestQuickAgents } from './quick-agents'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey } from './model'
-import { ExternalLink, ListingFrame, ListingSkeleton, Missing } from './parts'
+import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import type { FolderChoice } from './published-hooks'
 
 const PublishFolderDialog = lazy(() =>
@@ -164,25 +176,6 @@ function SkillInstallForm({ skill, onDone }: { skill: CatalogSkill; onDone: () =
   )
 }
 
-/** A publisher's trust level beside its name: the badge for official and verified ones. */
-function TrustLevel({ trust }: { trust: SkillTrust }) {
-  const { t } = useTranslation('marketplace')
-  const label =
-    trust === 'official'
-      ? t('listing.official')
-      : trust === 'verified'
-        ? t('listing.verified')
-        : t('listing.community')
-  return (
-    <>
-      {trust !== 'community' && <OfficialBadge label={label} />}
-      <span className="k-mkt-head__trust" aria-hidden={trust !== 'community'}>
-        {label}
-      </span>
-    </>
-  )
-}
-
 /** Who a skill goes to, as a list of names, or every agent. */
 function useAgentsLine(agents: AgentChoice): string {
   const { t } = useTranslation('marketplace')
@@ -233,7 +226,7 @@ function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'buil
     )
   }
   const data = state.data
-  if (!data) return null
+  if (!data || typeof data.skillMd !== 'string') return null
   const body = stripFrontmatter(data.skillMd).trim() || data.skillMd
   const hasFiles = data.files.length > 0
   return (
@@ -266,18 +259,25 @@ function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'buil
 
 // 避免缺省配置或技能列表尚未加载时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
 const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
+const EMPTY_DISABLED_MCP_GROUPS: readonly KettuBuiltinGroup[] = []
 const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
 
-/** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）。 */
+/** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）及与内置 MCP 能力组联动。 */
 function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabledList = scope.useSettingsStore(
     (s) => s.settings.marketplace.disabledBuiltinSkills ?? EMPTY_DISABLED_BUILTIN_SKILLS,
   )
+  const disabledGroups = scope.useSettingsStore(
+    (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_DISABLED_MCP_GROUPS,
+  )
   const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? EMPTY_BUILTIN_SKILLS)
   const item = builtIns.find((s) => s.name === name) ?? null
-  const enabled = !disabledList.includes(name)
+  const group = item?.group ?? BUILTIN_SKILL_GROUP[name]
+  const disabledByGroup =
+    item?.disabledByGroup === true || (group !== undefined && disabledGroups.includes(group))
+  const enabled = !disabledByGroup && !disabledList.includes(name)
   const allAgents = useChoosableAgents()
 
   return (
@@ -291,6 +291,7 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
             <span className="k-v2-tag" data-tone="accent">
               {t('kettu.builtIn')}
             </span>
+            {disabledByGroup && <span className="k-v2-tag">{t('skills.disabledByMcp')}</span>}
           </span>
           <span className="k-mkt-head__pub">
             Kettu
@@ -302,9 +303,15 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
           {item?.description && <span className="k-mkt-head__line">{item.description}</span>}
         </span>
         <span className="k-mkt-head__act">
+          {disabledByGroup && group && (
+            <Button size="sm" variant="secondary" onClick={() => openBuiltinMcpGroup(group)}>
+              {t('skills.enableInMcp')}
+            </Button>
+          )}
           <SettingSwitch
             label={t('listing.switch', { name })}
             checked={enabled}
+            disabled={disabledByGroup}
             onChange={(on) => void setBuiltinSkillOn(scope, name, on)}
           />
         </span>
@@ -324,11 +331,23 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
           <small>{t('listing.facts.source')}</small>
           <b>{t('builtin.facts.builtInto')}</b>
         </span>
+        {group && (
+          <span>
+            <small>{t('skills.linkedMcpGroup')}</small>
+            <b>
+              <Button size="sm" variant="ghost" onClick={() => openBuiltinMcpGroup(group)}>
+                {t(`builtin.groups.${group}`)}
+              </Button>
+            </b>
+          </span>
+        )}
       </div>
 
       <div className="k-mkt-body" data-single="">
         <div className="k-mkt-body__main">
-          <p className="k-mkt-section-note">{t('skills.builtinNote')}</p>
+          <p className="k-mkt-section-note">
+            {disabledByGroup ? t('skills.disabledByMcpHint') : t('skills.builtinNote')}
+          </p>
         </div>
       </div>
 
@@ -353,6 +372,81 @@ export function SkillListing({
   return <ManagedSkillListing id={id} tab={tab} back={back} />
 }
 
+/** Compact code preview of SKILL.md with toggle to expand full Markdown + file list. */
+function SkillInstructionsSection({ id }: { id: string }) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const requestKey = `${scope.hostId ?? ''}|installed|${id}`
+  const [state, setState] = useState<{ key: string; data: SkillFilesResult | null } | null>(null)
+  const [expanded, setExpanded] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    scope
+      .request('market.skillFiles', { id, kind: 'installed' })
+      .then((res) => {
+        if (live) setState({ key: requestKey, data: res })
+      })
+      .catch(() => {
+        if (live) setState({ key: requestKey, data: null })
+      })
+    return () => {
+      live = false
+    }
+  }, [scope, id, requestKey])
+
+  if (state?.key !== requestKey) return null
+  const data = state.data
+  if (!data || typeof data.skillMd !== 'string') return null
+
+  const otherFiles = data.files.filter((file) => file.path.toLowerCase() !== 'skill.md')
+  const body = stripFrontmatter(data.skillMd).trim() || data.skillMd
+
+  return (
+    <section>
+      <h2>{t('redesign.skill.whatItTells')}</h2>
+      {expanded ? (
+        <div className="k-v2-skill-viewer" data-single={data.files.length === 0 ? '' : undefined}>
+          <div className="k-v2-skill-md">
+            <Markdown markdown={body} className="markdown-compact" hardBreaks={false} />
+          </div>
+          {data.files.length > 0 && (
+            <aside className="k-v2-skill-tree">
+              <h4>{t('skills.files.treeTitle', { count: data.files.length })}</h4>
+              <ul>
+                {data.files.map((file) => (
+                  <li key={file.path}>
+                    <span className="k-v2-skill-tree__file" title={file.path}>
+                      <Icon icon={File01Icon} size={13} />
+                      <code className="k-mkt-mono">{file.path}</code>
+                    </span>
+                    <span className="k-v2-skill-tree__size">{bytes(file.size)}</span>
+                  </li>
+                ))}
+              </ul>
+            </aside>
+          )}
+        </div>
+      ) : (
+        <pre className="mx-code">{data.skillMd}</pre>
+      )}
+      <div className="mx-code-foot">
+        <button
+          type="button"
+          className="mx-inline-link"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded
+            ? t('redesign.skill.collapseFiles')
+            : otherFiles.length > 0
+              ? t('redesign.skill.openFilesMore', { count: otherFiles.length })
+              : t('redesign.skill.openSkillMd')}
+        </button>
+      </div>
+    </section>
+  )
+}
+
 function ManagedSkillListing({
   id,
   tab,
@@ -370,214 +464,202 @@ function ManagedSkillListing({
   const kept = useSettingsStore((s) => s.settings.marketplace.skills.find((x) => x.id === id))
   const updateInfo = useMarketplaceStore((s) => s.skillUpdates[id])
   const entry = loaded ? catalogSkill(scope, id) : null
-  const allAgents = useChoosableAgents()
   const agentsLine = useAgentsLine(kept?.agents ?? 'all')
   const busy = useBusy(busyKey('skill', id))
+  const backLabel = backLabelForTab(tab, t)
 
   if (!entry && !kept) {
     return (
-      <ListingFrame back={back}>
+      <ListingFrame back={back} label={backLabel}>
         {loading || !loaded ? <ListingSkeleton /> : <Missing back={back} />}
       </ListingFrame>
     )
   }
+
   const name = kept?.name ?? entry!.name
+  const title = displayTitle(name)
   const description = entry?.description ?? kept?.description ?? null
   const publisher = entry?.publisher ?? null
   const official = entry?.official ?? false
   const trust: SkillTrust | null = entry
     ? (entry.trust ?? (official ? 'official' : 'community'))
     : null
+  const verified = Boolean(trust && trust !== 'community')
   const license = entry?.license ?? null
   const tools = entry?.allowedTools ?? []
   const repository = entry?.repository ?? (kept?.source === 'github' ? kept.origin : null)
+  const repoSlug = repository ? repository.replace(/^https?:\/\/github\.com\//i, '') : null
   const version = kept?.version ?? entry?.version ?? null
-  const marks = kept && kept.agents !== 'all' ? kept.agents : allAgents.map((a) => a.id)
   const related =
     kept?.source === 'plugin'
       ? []
       : (loaded?.catalog ?? [])
           .filter((s) => s.id !== id && (publisher ? s.publisher === publisher : true))
-          .slice(0, 4)
-  const source =
-    kept?.source === 'plugin'
-      ? t('plugin.from.source')
-      : kept?.source === 'local'
-        ? t('skill.source.local')
-        : kept?.source === 'github'
-          ? t('skill.source.github')
-          : (entry?.publisher ?? t('skill.source.catalog'))
+          .slice(0, 3)
+
+  const sameName = entry
+    ? scope.useSettingsStore
+        .getState()
+        .settings.marketplace.skills.find((x) => x.name === entry.name && x.id !== entry.id)
+    : null
+
+  const facts = [
+    {
+      label: t('listing.facts.worksWith'),
+      value: <WorksWithValue label={kept ? agentsLine : undefined} />,
+    },
+    {
+      label: t('redesign.item.runs'),
+      value:
+        tools.length > 0
+          ? t('redesign.skill.usesToolsCount', { count: tools.length })
+          : t('redesign.skill.textOnly'),
+    },
+    ...(version
+      ? [
+          {
+            label: t('listing.facts.version'),
+            value: <span className="mx-mono">{version.slice(0, 7)}</span>,
+          },
+        ]
+      : []),
+    ...(license ? [{ label: t('skill.side.license'), value: license }] : []),
+  ]
+
+  const needs: NeedItem[] = [
+    {
+      icon: Tick02Icon,
+      title: t('redesign.needs.nothingToSetUp'),
+      detail: t('redesign.needs.noSignInDetail'),
+      tone: 'ok',
+    },
+    tools.length > 0
+      ? {
+          icon: Shield01Icon,
+          title: t('skill.tools'),
+          detail: tools.join(', '),
+        }
+      : {
+          icon: File02Icon,
+          title: t('redesign.needs.instructionsOnly'),
+          detail: t('redesign.needs.instructionsOnlyDetail'),
+        },
+  ]
+
   return (
-    <ListingFrame back={back} rise>
-      <header className="k-mkt-head">
-        <ItemTile subject={skillSubject(name)} size="big" />
-        <span className="k-mkt-head__title">
-          <span className="k-mkt-head__name">
-            <h1>{name}</h1>
-            <KindTag kind="skill" />
-          </span>
-          {(publisher || kept?.source === 'local') && (
-            <span className="k-mkt-head__pub">
-              {publisher ?? t('listing.addedByYou')}
-              {trust && <TrustLevel trust={trust} />}
-            </span>
-          )}
-          {description && <span className="k-mkt-head__line">{description}</span>}
-        </span>
-        <span className="k-mkt-head__act">
-          {kept && updateInfo?.hasUpdate && (
-            <Button size="md" loading={busy} onClick={() => void updateManagedSkill(scope, kept)}>
-              {t('skills.updateNow')}
-            </Button>
-          )}
-          {kept?.source === 'local' && (
-            <Button
-              size="md"
-              variant="secondary"
-              loading={busy}
-              icon={<Icon icon={RefreshIcon} size={14} />}
-              onClick={() => void reloadKeptSkill(scope, kept)}
-            >
-              {t('skills.reload')}
-            </Button>
-          )}
-          {kept ? (
-            <KeptSkillControls skill={kept} onRemoved={back} compact={!!updateInfo?.hasUpdate} />
-          ) : (
-            entry && <SkillInstallButton skill={entry} />
-          )}
-        </span>
-      </header>
-
-      <div className="k-mkt-facts">
-        <span>
-          <small>{t('listing.facts.worksWith')}</small>
-          <b className="k-mkt-facts__agents">
-            {marks.slice(0, 6).map((agent) => (
-              <AgentMark key={agent} agent={agent} size={15} />
-            ))}
-            <span className="k-mkt-facts__text">{agentsLine}</span>
-          </b>
-        </span>
-        <span>
-          <small>{t('listing.facts.source')}</small>
-          <b>{source}</b>
-        </span>
-        {version && (
-          <span>
-            <small>{t('listing.facts.version')}</small>
-            <b className="k-mkt-mono">{version.slice(0, 7)}</b>
-          </span>
-        )}
-      </div>
-
-      <div className="k-mkt-body">
-        <div className="k-mkt-body__main">
-          {description && <p className="k-mkt-about">{description}</p>}
-          <p className="k-mkt-section-note">{t('skill.howItWorks')}</p>
-          {tools.length > 0 && (
-            <section>
-              <h3>{t('listing.runs')}</h3>
-              <div className="k-mkt-list">
-                <div className="k-mkt-item">
-                  <Icon icon={Shield01Icon} size={15} />
-                  <span>
-                    <b>{t('skill.tools')}</b>
-                    <small className="k-mkt-mono" data-selectable="">
-                      {tools.join(', ')}
-                    </small>
-                  </span>
-                </div>
-              </div>
-            </section>
-          )}
-        </div>
-        <aside className="k-mkt-side">
-          <dl>
-            {publisher && (
-              <>
-                <dt>{t('listing.side.publisher')}</dt>
-                <dd>
-                  {publisher}
-                  {trust && trust !== 'community' && (
-                    <OfficialBadge
-                      label={trust === 'official' ? t('listing.official') : t('listing.verified')}
-                    />
-                  )}
-                </dd>
-              </>
-            )}
-            {license && (
-              <>
-                <dt>{t('skill.side.license')}</dt>
-                <dd>{license}</dd>
-              </>
-            )}
-            {repository && (
-              <>
-                <dt>{t('listing.side.repository')}</dt>
-                <dd>
-                  <ExternalLink href={repository} />
-                </dd>
-              </>
-            )}
-            {entry?.path && (
-              <>
-                <dt>{t('skill.side.path')}</dt>
-                <dd className="k-mkt-mono" data-selectable="">
-                  {entry.path}
-                </dd>
-              </>
+    <ListingFrame back={back} label={backLabel} rise>
+      <ItemHero
+        tile={<ItemTile subject={skillSubject(name)} size="big" />}
+        name={title}
+        publisher={publisher ?? (kept?.source === 'local' ? t('listing.addedByYou') : null)}
+        verified={verified}
+        kindLabel={t('kind.skill')}
+        description={description}
+        actions={
+          <>
+            {kept && updateInfo?.hasUpdate && (
+              <Button size="md" loading={busy} onClick={() => void updateManagedSkill(scope, kept)}>
+                {t('skills.updateNow')}
+              </Button>
             )}
             {kept?.source === 'local' && (
-              <>
-                <dt>{t('skill.side.folder')}</dt>
-                <dd className="k-mkt-mono" data-selectable="">
-                  <Icon icon={Folder01Icon} size={12} />
-                  {kept.origin}
-                </dd>
-              </>
+              <Button
+                size="md"
+                variant="secondary"
+                loading={busy}
+                icon={<Icon icon={RefreshIcon} size={14} />}
+                onClick={() => void reloadKeptSkill(scope, kept)}
+              >
+                {t('skills.reload')}
+              </Button>
             )}
-          </dl>
+            {kept ? (
+              <KeptSkillControls skill={kept} onRemoved={back} compact={!!updateInfo?.hasUpdate} />
+            ) : (
+              entry && (
+                <Button
+                  size="md"
+                  variant="primary"
+                  loading={busy}
+                  disabled={Boolean(sameName)}
+                  onClick={() =>
+                    void installSkill(scope, { kind: 'catalog', id: entry.id }, 'all', entry.id, {
+                      changeAgents: (installedId) =>
+                        requestQuickAgents({
+                          kind: 'skill',
+                          id: installedId,
+                          hostId: scope.hostId,
+                        }),
+                    })
+                  }
+                >
+                  {busy ? t('install.installing') : t('row.install')}
+                </Button>
+              )
+            )}
+          </>
+        }
+      />
+
+      {sameName && !kept && (
+        <div className="mx-note" data-tone="warn">
+          <Icon icon={Alert02Icon} size={15} />
+          <span className="mx-note__text">
+            {t('skill.nameTaken', {
+              name: sameName.name,
+              from: catalogSkill(scope, sameName.id)?.publisher ?? sameName.origin,
+            })}
+          </span>
+        </div>
+      )}
+
+      <ItemFactsStrip facts={facts} />
+
+      <div className="mx-cols">
+        <div className="mx-main">
+          <h2>{t('redesign.skill.whenAgentsUse')}</h2>
+          <p className="mx-prose">{t('skill.howItWorks')}</p>
+
+          {kept && <SkillInstructionsSection id={kept.id} />}
+        </div>
+
+        <aside className="mx-side">
+          <BeforeYouInstallBox
+            title={kept ? t('redesign.item.whatItNeeds') : t('redesign.item.beforeYouInstall')}
+            items={needs}
+          />
+          {publisher && (
+            <PublisherBox
+              name={publisher}
+              verified={verified}
+              subtitle={repoSlug}
+              repository={repository}
+            />
+          )}
+          {kept?.source === 'local' && (
+            <div className="mx-box">
+              <h3>{t('skill.side.folder')}</h3>
+              <p className="mx-mono" data-selectable="">
+                {kept.origin}
+              </p>
+            </div>
+          )}
         </aside>
       </div>
 
-      <SkillFilesPreview id={id} kind="installed" />
-
       {related.length > 0 && (
-        <section className="ui-as-int-section">
-          <h2 className="ui-as-int-section__title">
-            {publisher ? t('listing.relatedFrom', { publisher }) : t('listing.related')}
-          </h2>
-          <div className="ui-as-int-grid">
+        <section className="mx-sec">
+          <div className="mx-sec__head">
+            <h2>{t('redesign.item.oftenInstalled')}</h2>
+          </div>
+          <div className="mx-grid">
             {related.map((s) => (
-              <SkillRow key={s.id} skill={s} tab={tab} />
+              <SkillDiscoverCard key={s.id} skill={s} tab={tab} />
             ))}
           </div>
         </section>
       )}
     </ListingFrame>
-  )
-}
-
-function SkillInstallButton({ skill }: { skill: CatalogSkill }) {
-  const { t } = useTranslation('marketplace')
-  const [open, setOpen] = useState(false)
-  const busy = useBusy(busyKey('skill', skill.id))
-  return (
-    <span className="ui-as-anchor">
-      <Button loading={busy} aria-expanded={open} onClick={() => !busy && setOpen((o) => !o)}>
-        {busy ? t('install.installing') : t('install.submit')}
-      </Button>
-      <Popover
-        open={open}
-        onClose={() => setOpen(false)}
-        align="end"
-        className="ui-as-menu k-mkt-install-pop"
-      >
-        <SkillInstallForm skill={skill} onDone={() => setOpen(false)} />
-      </Popover>
-    </span>
   )
 }
 

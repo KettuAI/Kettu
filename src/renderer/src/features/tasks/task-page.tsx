@@ -601,7 +601,7 @@ function NotesComposer({
                   void send()
                 }
               }}
-              className="ui-ccc__message field-sizing-content max-h-[40vh] min-h-[calc(2*var(--prose-size)+14px)] w-full resize-none bg-transparent outline-none disabled:cursor-default"
+              className="ui-ccc__message field-sizing-content max-h-[40vh] min-h-[calc(var(--thread-prose-size,14px)*3.1)] w-full resize-none bg-transparent outline-none disabled:cursor-default"
             />
           }
           send={

@@ -23,6 +23,7 @@ import { FloatingBoardRail } from '@renderer/features/board/board-pane'
 import {
   clearFloatingBoardGlideDom,
   finishFloatingBoardGlideState,
+  FLOATING_BOARD_CLOSE_EASING,
   FLOATING_BOARD_EASING,
   FLOATING_BOARD_GLIDE_MS,
   FLOATING_CARD_SELECTOR,
@@ -30,6 +31,7 @@ import {
   nextFloatingBoardGlideState,
   prepareFloatingBoardGlideDom,
   readCssOpacity,
+  readCssPx,
   readCssTranslateX,
   type FloatingBoardInterruptedValues,
 } from '@renderer/features/board/floating-board-glide'
@@ -40,6 +42,7 @@ import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { ensureFiles, ensureFreshFiles } from '@renderer/stores/files'
@@ -294,6 +297,7 @@ function SessionBody({
     ) : session && status === 'auth_required' && !empty && !agentRemoved ? (
       <SignInRow
         agent={name}
+        providerManaged={usesModelProviders(agentStatus)}
         error={actionError}
         onRetry={isSubagent || isBotWork ? undefined : retry}
         onSignIn={() => openAgents(summary.agentId)}
@@ -420,7 +424,7 @@ function SessionBody({
     held: mountFloatingBoard,
     open: layoutFloatingBoard,
     glide: boardGlide,
-  } = useFloatingBoardGlide(sessionId, showFloatingBoard, boardAvailable)
+  } = useFloatingBoardGlide(sessionId, showFloatingBoard, boardAvailable, overlayFloatingBoard)
 
   interface OverlayMetricsSnapshot {
     sessionId: string
@@ -505,6 +509,10 @@ function SessionBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- measureOverlayMetrics reads the pre-resize DOM snapshot before setPanelBoardNarrow commits
   }, [boardHost, sessionId])
 
+  const gutterRef = useRef(gutter)
+  useLayoutEffect(() => {
+    gutterRef.current = gutter
+  }, [gutter])
   const interruptedBoardGlide = useRef<FloatingBoardInterruptedValues | null>(null)
   useLayoutEffect(() => {
     const stage = stageRef.current
@@ -515,40 +523,58 @@ function SessionBody({
     }
     const railEl = stage.querySelector<HTMLElement>('.kb-floating-rail')
     const cardEls = [...stage.querySelectorAll<HTMLElement>(FLOATING_CARD_SELECTOR)]
-    const contentEl =
-      stage.querySelector<HTMLElement>('.ks-composer-gutter > div > div') ??
-      stage.querySelector<HTMLElement>('.ks-thread__slot > .ks-thread__column')
+    const composerColEl = stage.querySelector<HTMLElement>('.ks-composer-gutter > div > div')
+    const threadColEl = stage.querySelector<HTMLElement>('.ks-thread__slot > .ks-thread__column')
+    const contentEl = composerColEl ?? threadColEl
+    const slotEl =
+      stage.querySelector<HTMLElement>('.ks-thread__slot') ??
+      stage.querySelector<HTMLElement>('.ks-column-scroller')
+    const composerGutterEl = composerGutterRef.current
     const scrollerBtnEl = stage.querySelector<HTMLElement>(
       ":is([data-slot='message-scroller-button'], .ks-jump)",
     )
     const findEl = stage.querySelector<HTMLElement>('.ks-find')
 
-    const maxColRaw = contentEl
-      ? Number.parseFloat(getComputedStyle(contentEl).maxWidth)
-      : Number.NaN
+    // 优先读取输入框列宽（即 --thread-column）；回退到 .ks-thread__column 时需扣除左右 px-8 内边距。
+    let maxColumnWidth: number | null = null
+    if (contentEl) {
+      const contentStyle = getComputedStyle(contentEl)
+      const maxColRaw = Number.parseFloat(contentStyle.maxWidth)
+      if (Number.isFinite(maxColRaw) && maxColRaw > 0) {
+        const horizontalPadding =
+          contentEl === threadColEl
+            ? readCssPx(contentStyle.paddingLeft) + readCssPx(contentStyle.paddingRight)
+            : 0
+        const resolved = maxColRaw - horizontalPadding
+        if (resolved > 0) maxColumnWidth = resolved
+      }
+    }
+
     const previous = interruptedBoardGlide.current
     interruptedBoardGlide.current = null
+    const railWidth = railEl?.offsetWidth ?? 0
 
     const prepared = prepareFloatingBoardGlideDom({
       stage,
       cards: cardEls,
       glide: boardGlide,
       stageWidth: stage.clientWidth,
-      gutterPx: gutter,
-      railWidth: railEl?.offsetWidth ?? 0,
-      maxColumnWidth: Number.isFinite(maxColRaw) ? maxColRaw : null,
+      gutterPx: gutterRef.current,
+      railWidth,
+      maxColumnWidth,
       overlay: overlayFloatingBoard,
       interrupted: previous,
     })
 
     const scrollerAnimations: Animation[] = []
-    if (prepared.ready && prepared.contentFromX !== 0) {
+    if (prepared.ready && prepared.mode === 'shift' && prepared.contentFromX !== 0) {
+      const easing = boardGlide === 'close' ? FLOATING_BOARD_CLOSE_EASING : FLOATING_BOARD_EASING
       for (const item of stage.querySelectorAll<HTMLElement>('.ks-column-scroller > .animate-in')) {
         if (typeof item.animate === 'function') {
           scrollerAnimations.push(
             item.animate([{ translate: `${prepared.contentFromX}px 0` }, { translate: '0px 0' }], {
               duration: FLOATING_BOARD_GLIDE_MS,
-              easing: FLOATING_BOARD_EASING,
+              easing,
             }),
           )
         }
@@ -565,16 +591,31 @@ function SessionBody({
             opacity: readCssOpacity(style.opacity, boardGlide === 'open' ? 1 : 0),
           }
         })
+        const activeMode = stage.dataset.boardGlideMode === 'space' ? 'space' : 'shift'
+        const fallbackPad = boardGlide === 'open' ? prepared.padTo : prepared.padFrom
+        const currentPadRight = slotEl
+          ? readCssPx(getComputedStyle(slotEl).paddingRight, fallbackPad)
+          : composerGutterEl
+            ? Math.max(
+                0,
+                readCssPx(
+                  getComputedStyle(composerGutterEl).paddingRight,
+                  gutterRef.current + fallbackPad,
+                ) - gutterRef.current,
+              )
+            : fallbackPad
         interruptedBoardGlide.current = {
           direction: boardGlide,
+          mode: activeMode,
+          padRight: currentPadRight,
           railTx: readCssTranslateX(railStyle.transform),
           railOpacity: readCssOpacity(railStyle.opacity, boardGlide === 'open' ? 1 : 0),
           cards: cardSnapshots,
           contentTx: contentEl ? readCssTranslateX(getComputedStyle(contentEl).transform) : 0,
           scrollerTx: scrollerBtnEl
             ? readCssTranslateX(getComputedStyle(scrollerBtnEl).transform)
-            : 0,
-          findTx: findEl ? readCssTranslateX(getComputedStyle(findEl).translate) : 0,
+            : null,
+          findTx: findEl ? readCssTranslateX(getComputedStyle(findEl).translate) : null,
         }
       } else {
         interruptedBoardGlide.current = null
@@ -582,7 +623,7 @@ function SessionBody({
       for (const anim of scrollerAnimations) anim.cancel()
       clearFloatingBoardGlideDom(stage, cardEls)
     }
-  }, [boardGlide, gutter, overlayFloatingBoard])
+  }, [boardGlide, overlayFloatingBoard])
 
   useEffect(
     () => () => {
@@ -737,7 +778,7 @@ function SessionBody({
           ref={stageRef}
           className="ks-session-stage relative flex min-h-0 flex-1"
           data-floating-board={layoutFloatingBoard ? 'true' : undefined}
-          data-board-overlay={overlayFloatingBoard && layoutFloatingBoard ? 'true' : undefined}
+          data-board-overlay={overlayFloatingBoard && mountFloatingBoard ? 'true' : undefined}
           data-board-glide={boardGlide ? 'true' : undefined}
           style={{ '--kb-scrollbar-gutter': `${gutter}px` } as CSSProperties}
         >
@@ -846,17 +887,23 @@ function SessionBody({
 }
 
 /**
- * Controls the floating board rail's compositor slide-in/slide-out and keeps the rail mounted
- * while gliding closed. Snaps immediately on session switch, narrow stage, or reduced motion.
+ * 控制悬浮看板的滑入/滑出过渡，并在关闭动画结束前保持悬浮轨挂载。
+ * 切换会话、切换悬浮可用性、跨越窄窗叠层阈值或启用减少动态效果时直接落位。
  */
-function useFloatingBoardGlide(sessionId: string, open: boolean, available: boolean) {
+function useFloatingBoardGlide(
+  sessionId: string,
+  open: boolean,
+  available: boolean,
+  overlay: boolean,
+) {
   const [state, setState] = useState(() =>
-    initialFloatingBoardGlideState(sessionId, open, available),
+    initialFloatingBoardGlideState(sessionId, open, available, overlay),
   )
   const next = nextFloatingBoardGlideState(state, {
     sessionId,
     open,
     available,
+    overlay,
     reducedMotion: prefersReducedMotion(),
   })
   if (next !== state) setState(next)

@@ -13,6 +13,7 @@ import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
 import {
   CORE_TOOLS,
   declared,
+  FIND_TOOL,
   GATEWAY_TOOL,
   STEP_CORE_TOOLS,
   type ToolListing,
@@ -93,6 +94,7 @@ describe('the servers a session attaches with', () => {
       'get_session',
       'rename_session',
       'archive_session',
+      'mark_session_read',
       'start_session',
       'read_session_history',
       'send_message',
@@ -135,6 +137,8 @@ describe('the servers a session attaches with', () => {
       'delete_bot',
       // Declarative inline GenUI cards are pure safe UI and never execute arbitrary code.
       'render_ui',
+      // Decision cards always wait for the user's explicit choice in Kettu.
+      'request_decision',
       // Managed SSH tools gate access and commands through Kettu's own approval cards.
       'ssh_list_servers',
       'ssh_request_access',
@@ -272,12 +276,12 @@ const INITIALIZE = {
  * A service with memory, the Marketplace, computer use, workflow suggestions and next-message
  * suggestions on.
  */
-async function everythingOn(): Promise<ArtifactService> {
+async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
   const deps = {
     log: () => {},
     plan: {},
     suggest: { note: () => true },
-    sessions: {},
+    sessions,
     memory: { service: { enabled: true } },
     market: { on: true },
     computer: { call: () => Promise.reject(new Error('not in this test')) },
@@ -306,13 +310,28 @@ describe('what an agent reads before it searches its tools', () => {
   it("is Kettu's guide and the plan paragraph in the server's prompt", async () => {
     const service = await everythingOn()
     const [server] = service.servers('s1', '/repo')
-    expect(server?.type === 'http' && server.prompt).toBe(
-      `${service.guidePrompt(true)}\n\n${PLAN_PROMPT}`,
-    )
+    const prompt = server?.type === 'http' ? server.prompt : undefined
+    expect(prompt).toBe(service.guidePrompt(true))
+    expect(prompt?.endsWith(`\n\n${PLAN_PROMPT}`)).toBe(true)
   })
 
-  // Claude Code defers MCP tools behind a search, so an entry tool it does not list goes unused.
-  it('lists the plan tool, the entries to artifacts, sessions, workflows and the browser, and the memory tools from the start', async () => {
+  // set_plan 的描述不再携带规则，所以每种列法、每种引导写法都必须带上它们。
+  it("gives every agent that lists set_plan the plan rules in the guide, not in the tool's description", async () => {
+    const service = await everythingOn()
+    for (const listing of ['all', 'core', 'tiered'] as const) {
+      for (const skills of [true, false]) {
+        expect(service.guidePrompt(skills, listing)).toContain(PLAN_PROMPT)
+        expect(service.guidePrompt(skills, listing, false, false)).not.toContain(PLAN_PROMPT)
+      }
+    }
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const plan = tools.find((tool) => tool.name === PLAN_TOOL)
+    expect(plan?.description).toContain('Subagents must not call this tool.')
+    expect(plan?.description).not.toContain('two or more steps')
+  })
+
+  // Claude Code 把其余 MCP 工具放在搜索后面按需加载；这里固定每次请求都完整发送的那几个。
+  it('lists the plan tool, the entries to artifacts and the browser, and the memory tools from the start', async () => {
     const service = await everythingOn()
     const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
     const loaded = tools
@@ -323,15 +342,125 @@ describe('what an agent reads before it searches its tools', () => {
         'browser_navigate',
         'create_artifact',
         'forget_memory',
-        'list_workflows',
         'read_memory',
         'remember',
         'set_plan',
-        'start_session',
-        'suggest_workflow',
         'update_memory',
       ].sort(),
     )
+  })
+
+  // Claude Code 每次请求都完整发送这些工具：守住 #4435 压下来的体积，新增或加长其中的工具时
+  // 需要有意调整这里的上限。
+  it('keeps the tools Claude Code loads up front in a user session within their budget', async () => {
+    const service = await everythingOn({ info: () => ({ origin: 'user', startedBy: null }) })
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const chars = tools
+      .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
+      .reduce((sum, tool) => sum + JSON.stringify(declared(tool)).length, 0)
+    expect(chars).toBeLessThanOrEqual(6_300)
+  })
+})
+
+// 主机上没有设备工具时，device_* 工具与设备的说明都不列出；还不知道时照常列出。
+describe('the device tools of a host', () => {
+  async function withDevices(found?: () => boolean): Promise<ArtifactService> {
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {},
+      devices: {
+        call: () => Promise.reject(new Error('not in this test')),
+        ...(found ? { found } : {}),
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+    return service
+  }
+
+  it('are listed while device tools are found or not yet known, and left out otherwise', async () => {
+    const cases: [(() => boolean) | undefined, boolean][] = [
+      [undefined, true],
+      [() => true, true],
+      [() => false, false],
+    ]
+    for (const [found, listed] of cases) {
+      const service = await withDevices(found)
+      const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+      expect(tools.some((tool) => tool.name.startsWith('device_'))).toBe(listed)
+      expect(service.guideFlags.devices).toBe(listed)
+      expect(service.guidePrompt(true).includes('kettu-devices')).toBe(listed)
+    }
+  })
+})
+
+// 会话开始时记忆为空，只作用于已有条目的记忆工具不必每次请求都带上 schema。
+describe('the memory tools of a session whose memory starts empty', () => {
+  const ENTRY_TOOLS = ['read_memory', 'update_memory', 'forget_memory']
+
+  async function withMemory(
+    listsNothing: () => Promise<boolean>,
+    { origin = 'user', bot = null }: { origin?: string; bot?: string | null } = {},
+  ): Promise<ArtifactService> {
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: { info: () => ({ origin, startedBy: null }) },
+      memory: {
+        service: { enabled: true, listsNothing },
+        projectOf: () => '/repo',
+        botOf: () => bot,
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+    return service
+  }
+
+  async function upFront(
+    service: ArtifactService,
+  ): Promise<{ listed: string[]; loaded: string[] }> {
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    return {
+      listed: tools.map((tool) => tool.name),
+      loaded: tools
+        .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
+        .map((tool) => tool.name),
+    }
+  }
+
+  it('lists the entry tools for a search and keeps remember up front', async () => {
+    const { listed, loaded } = await upFront(await withMemory(async () => true))
+    expect(listed).toEqual(expect.arrayContaining([...ENTRY_TOOLS, 'remember']))
+    expect(loaded).toContain('remember')
+    for (const name of ENTRY_TOOLS) expect(loaded).not.toContain(name)
+  })
+
+  it('keeps every memory tool up front when memory has entries, a Bot is in view, or the check fails', async () => {
+    const cases = [
+      await withMemory(async () => false),
+      await withMemory(async () => true, { origin: 'bot_work' }),
+      await withMemory(async () => true, { bot: 'bot-1' }),
+      await withMemory(async () => Promise.reject(new Error('unreadable'))),
+    ]
+    for (const service of cases) {
+      const { loaded } = await upFront(service)
+      expect(loaded).toEqual(expect.arrayContaining([...ENTRY_TOOLS, 'remember']))
+    }
+  })
+
+  // 工具块变化会让预先加载部分失去 prompt cache，所以同一授权内不随记忆变化翻转。
+  it('keeps the first answer while the grant lasts, even once memory gains an entry', async () => {
+    let empty = true
+    const service = await withMemory(async () => empty)
+    const first = await upFront(service)
+    empty = false
+    const again = await upFront(service)
+    expect(again.loaded).toEqual(first.loaded)
+    for (const name of ENTRY_TOOLS) expect(again.loaded).not.toContain(name)
   })
 })
 
@@ -1191,6 +1320,7 @@ describe('MCP tool exposure by session role', () => {
     const userTop = await listAndCall('user-top')
     expect(userTop.listed).toContain('list_targets')
     expect(userTop.listed).toContain('start_session')
+    expect(userTop.listed).toContain('mark_session_read')
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
     expect(userTop.listed).not.toContain('read_bot_work')
@@ -1206,6 +1336,7 @@ describe('MCP tool exposure by session role', () => {
     const botMain = await listAndCall('bot-main')
     expect(botMain.listed).toContain('list_targets')
     expect(botMain.listed).toContain('start_session')
+    expect(botMain.listed).toContain('mark_session_read')
     expect(botMain.listed).toContain('read_bot_work')
     expect(botMain.listed).toContain('answer_work_request')
     expect(botMain.listed).toContain('escalate_work_request')
@@ -1225,10 +1356,750 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('start_session')
     expect(child.listed).not.toContain('send_message')
     expect(child.listed).not.toContain('stop_session')
+    expect(child.listed).not.toContain('mark_session_read')
     expect(child.listed).not.toContain('list_bots')
     expect(child.listed).not.toContain('answer_work_request')
     expect(child.listed).not.toContain('escalate_work_request')
     expect(child.listed).not.toContain('handoff_to_bot')
     expect(child.listed).not.toContain('create_bot')
+  })
+})
+
+describe('workflow report_step MCP deadline, AbortSignal propagation, and session close safety (#4362)', () => {
+  it('enforces server-side deadline for hung report_step, propagates HTTP disconnect AbortSignal, and logs sanitized diagnostics', async () => {
+    const logs: { level: string; message: string }[] = []
+    let capturedTimeoutMs: number | undefined
+    let capturedFirstSignal: AbortSignal | undefined
+    let reportStartedResolve: ((signal: AbortSignal | undefined) => void) | null = null
+    let reportStarted: Promise<AbortSignal | undefined> = Promise.resolve(undefined)
+    const nextReportStarted = () => {
+      reportStarted = new Promise<AbortSignal | undefined>((resolve) => {
+        reportStartedResolve = resolve
+      })
+    }
+    const deps = {
+      log: (level: string, message: string) => {
+        logs.push({ level, message })
+      },
+      appVersion: '0.0.0-test',
+      store: { list: async () => [] },
+      types: { list: async () => [], get: async () => null },
+      templates: { list: () => [] },
+      sessionTitle: () => 'Step session',
+      runningTurn: () => false,
+      sessionOf: () => null,
+      subagentCall: () => false,
+      plan: { set: async () => {} },
+      report: { add: async () => ({ id: 'r1' }) },
+      sessions: {},
+      reportStepTimeoutMs: 60,
+      workflow: {
+        library: { suggest: false, list: async () => [] },
+        marketplace: { publicWorkflows: async () => ({ status: 'signed_out', items: [] }) },
+        suggestions: {
+          suggest: async () => {
+            throw new Error('unused')
+          },
+          draft: async () => ({ problems: [] }),
+          keep: async () => ({ problems: [] }),
+        },
+        report: async (
+          _sessionId: string,
+          _input: unknown,
+          options?: { signal?: AbortSignal; timeoutMs?: number },
+        ) => {
+          capturedFirstSignal ??= options?.signal
+          capturedTimeoutMs = options?.timeoutMs
+          reportStartedResolve?.(options?.signal)
+          return await new Promise<never>(() => {})
+        },
+        pick: async () => ({ accepted: true, checks: [], next: { kind: 'start', steps: [] } }),
+        isStep: (sessionId: string) => sessionId === 'step-s1',
+        agentOf: () => 'claude-code',
+      },
+    } as unknown as ArtifactServiceDeps
+
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const [server] = service.servers('step-s1', '/repo', 'all')
+    if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+    const baseHeaders = {
+      ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    }
+
+    // 1. 服务端超时兜底：report_step 卡住时在 reportStepTimeoutMs 内返回明确超时错误，且日志不含敏感 note/路径。
+    const sensitiveNote = 'SECRET_MCP_NOTE_DO_NOT_LOG'
+    const sensitivePath = '/Users/secret/private-deliverable.zip'
+    const timeoutRes = await fetch(server.url, {
+      method: 'POST',
+      headers: baseHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'report_step',
+          arguments: {
+            outcome: 'Done',
+            note: sensitiveNote,
+            deliverables: [{ title: 'Secret', path: sensitivePath }],
+          },
+        },
+      }),
+    })
+    const timeoutBody = (await timeoutRes.json()) as { result: CallToolResult }
+    expect(timeoutBody.result.isError).toBe(true)
+    expect(timeoutBody.result.structuredContent).toMatchObject({ code: 'timeout' })
+    expect(capturedTimeoutMs).toBe(60)
+    expect(capturedFirstSignal).toBeDefined()
+
+    const joinedLogs = logs.map((l) => l.message).join('\n')
+    expect(joinedLogs).toContain('workflow.report_step mcp_received')
+    expect(joinedLogs).toContain('workflow.report_step mcp_responded')
+    expect(joinedLogs).not.toContain(sensitiveNote)
+    expect(joinedLogs).not.toContain(sensitivePath)
+
+    // 2. 有状态 MCP 会话下，客户端主动取消 HTTP 连接（AbortController）会向下透传并触发 signal.aborted。
+    const initRes = await fetch(server.url, {
+      method: 'POST',
+      headers: baseHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'test-client', version: '1.0.0' },
+        },
+      }),
+    })
+    const mcpSessionId = initRes.headers.get('mcp-session-id')
+    expect(mcpSessionId).toBeTruthy()
+    await initRes.text()
+
+    nextReportStarted()
+    // 调长服务端超时以确保是客户端断连而非定时器触发 signal.aborted。
+    ;(deps as { reportStepTimeoutMs?: number }).reportStepTimeoutMs = 5_000
+    const clientAbort = new AbortController()
+    const inFlightFetch = fetch(server.url, {
+      method: 'POST',
+      headers: { ...baseHeaders, 'mcp-session-id': mcpSessionId! },
+      signal: clientAbort.signal,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: { name: 'report_step', arguments: { outcome: 'Done' } },
+      }),
+    })
+    const disconnectSignal = await reportStarted
+    expect(disconnectSignal).toBeDefined()
+    expect(disconnectSignal?.aborted).toBe(false)
+
+    clientAbort.abort()
+    await expect(inFlightFetch).rejects.toThrow()
+    // 等待 Node HTTP 服务端收到 socket close 事件并触发 httpAbort。
+    await new Promise<void>((resolve, reject) => {
+      if (disconnectSignal?.aborted) return resolve()
+      const timer = setTimeout(() => reject(new Error('Expected server signal to abort')), 1_500)
+      disconnectSignal!.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer)
+          resolve()
+        },
+        { once: true },
+      )
+    })
+    expect(disconnectSignal?.aborted).toBe(true)
+
+    // 3. 有状态 MCP 会话在途 POST 遭遇服务端 revoke(session) 时，不会永久悬挂而是立即回 404 并中止 signal。
+    nextReportStarted()
+    const evictedFetch = fetch(server.url, {
+      method: 'POST',
+      headers: { ...baseHeaders, 'mcp-session-id': mcpSessionId! },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/call',
+        params: { name: 'report_step', arguments: { outcome: 'Done' } },
+      }),
+    })
+    const revokeSignal = await reportStarted
+    service.revoke('step-s1')
+    const evictedRes = await evictedFetch
+    expect(evictedRes.status).toBe(404)
+    expect(revokeSignal?.aborted).toBe(true)
+  })
+})
+
+describe('workflow step report_step exposure across FolderGrant, gateway/tiered, release re-attach, and Windows paths (#4271)', () => {
+  const SESSION_META_KEY = 'ai.opencode/sessionID'
+
+  async function postJsonRpc<T>(
+    url: string,
+    headers: Record<string, string>,
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<{ result?: T; error?: { message: string } }> {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    })
+    return (await res.json()) as { result?: T; error?: { message: string } }
+  }
+
+  function makeWorkflowService(options: {
+    stepIds: Set<string>
+    sessionMap?: Map<string, string>
+    subagentIds?: Set<string>
+    platform?: 'win32' | 'darwin' | 'linux'
+    reported?: { sessionId: string; input: unknown }[]
+  }) {
+    const reported = options.reported ?? []
+    const sessionMap = options.sessionMap ?? new Map<string, string>()
+    const subagentIds = options.subagentIds ?? new Set<string>()
+    const deps = {
+      log: () => {},
+      appVersion: '0.1.55',
+      ...(options.platform ? { platform: options.platform } : {}),
+      plan: {},
+      sessions: {
+        info: (id: string) => ({
+          id,
+          origin: options.stepIds.has(id) ? 'task' : 'user',
+          startedBy: null,
+          agentId: 'opencode',
+        }),
+      },
+      sessionOf: (_proc: AgentProcess, externalId: string) => sessionMap.get(externalId) ?? null,
+      subagentCall: (_proc: AgentProcess, externalId: string) => subagentIds.has(externalId),
+      workflow: {
+        library: { suggest: true, list: async () => [] },
+        marketplace: { publicWorkflows: async () => ({ status: 'signed_out', items: [] }) },
+        suggestions: {
+          suggest: async () => {
+            throw new Error('unused')
+          },
+          draft: async () => ({ problems: [] }),
+          keep: async () => ({ problems: [] }),
+        },
+        report: async (sessionId: string, input: unknown) => {
+          reported.push({ sessionId, input })
+          return { accepted: true, checks: [], next: { kind: 'end', end: 'done' }, facts: null }
+        },
+        pick: async () => ({ accepted: true, checks: [], next: { kind: 'start', steps: [] } }),
+        isStep: (sessionId: string) => options.stepIds.has(sessionId),
+        agentOf: () => 'opencode',
+      },
+      settings: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      routines: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      mcp: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      bots: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      libraryServer: (id: string) =>
+        id === 'srv-ext'
+          ? {
+              id: 'srv-ext',
+              name: 'ext',
+              title: 'External',
+              on: true,
+              agents: 'all' as const,
+              spec: {
+                type: 'http' as const,
+                url: 'http://127.0.0.1:9999',
+                transport: 'streamable-http' as const,
+                headers: [],
+              },
+            }
+          : undefined,
+      router: {
+        handle: () => {},
+        upgrade: () => {},
+        upgradeEmpty: () => {},
+        forget: () => {},
+        tools: async () => [],
+        call: async () => ({ content: [] }),
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    return { service, reported }
+  }
+
+  it('OpenCode FolderGrant（tiered）在步骤会话接入、同目录混合共存与 release 重连后均暴露并允许调用 report_step', async () => {
+    const stepIds = new Set(['step-1'])
+    const sessionMap = new Map<string, string>([
+      ['oc-user', 'user-1'],
+      ['oc-step', 'step-1'],
+      ['oc-sub', 'step-1'],
+    ])
+    const subagentIds = new Set(['oc-sub'])
+    const { service, reported } = makeWorkflowService({ stepIds, sessionMap, subagentIds })
+    await service.start()
+
+    const proc: AgentProcess = { closed: new Promise<void>(() => {}) }
+    const headersOf = (srv: { headers: { name: string; value: string }[] }) =>
+      Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+
+    // 1. 同目录先挂载普通会话 user-1：tools/list 不含 report_step，且无修订头。
+    const [userSrv] = service.folderServers(proc, '/repo', 'user-1', 'tiered', false, true, true)
+    if (!userSrv || userSrv.type !== 'http') throw new Error('Expected HTTP server')
+    expect(headersOf(userSrv)['X-Kettu-Tools-Revision']).toBeUndefined()
+
+    // 通过完整 Streamable HTTP 客户端建立有状态 SSE 会话，监听 tools/list_changed 通知。
+    let listChangedCount = 0
+    const client = new Client({ name: 'opencode-test', version: '1' })
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      listChangedCount++
+    })
+    const transport = new StreamableHTTPClientTransport(new URL(userSrv.url), {
+      requestInit: { headers: headersOf(userSrv) },
+    })
+    await client.connect(transport)
+    try {
+      const beforeNames = (await client.listTools()).tools.map((t) => t.name)
+      expect(beforeNames).toContain('list_workflows')
+      expect(beforeNames).not.toContain('report_step')
+      expect(beforeNames).not.toContain('pick_step_agents')
+
+      // 2. 同目录启动工作流步骤会话 step-1：复用同一 Authorization token，但递增修订头并推送 tools/list_changed。
+      const [stepSrv] = service.folderServers(proc, '/repo', 'step-1', 'tiered', false, true, true)
+      if (!stepSrv || stepSrv.type !== 'http') throw new Error('Expected HTTP server')
+      expect(headersOf(stepSrv).Authorization).toBe(headersOf(userSrv).Authorization)
+      expect(headersOf(stepSrv)['X-Kettu-Tools-Revision']).toBe('1')
+
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000
+        const check = () => {
+          if (listChangedCount >= 1) return resolve()
+          if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed on join'))
+          setTimeout(check, 10)
+        }
+        check()
+      })
+
+      // 混合目录的 tools/list 同时暴露普通工作流工具与步骤工具。
+      const mixedNames = (await client.listTools()).tools.map((t) => t.name)
+      expect(mixedNames).toContain('report_step')
+      expect(mixedNames).toContain('pick_step_agents')
+      expect(mixedNames).toContain('list_workflows')
+
+      // 步骤会话可直接调用 report_step，也可以通过 call_kettu_tool 查询参数并执行 report_step。
+      const described = await postJsonRpc<CallToolResult>(
+        stepSrv.url,
+        headersOf(stepSrv),
+        'tools/call',
+        {
+          name: GATEWAY_TOOL,
+          arguments: { tool: 'report_step' },
+          _meta: { [SESSION_META_KEY]: 'oc-step' },
+        },
+      )
+      expect(described.result?.isError).toBeUndefined()
+      expect(texts(described.result!)).toContain('Arguments of report_step (JSON Schema)')
+
+      const viaGatewayCall = await postJsonRpc<CallToolResult>(
+        stepSrv.url,
+        headersOf(stepSrv),
+        'tools/call',
+        {
+          name: GATEWAY_TOOL,
+          arguments: { tool: 'report_step', arguments: { outcome: 'Done', note: 'via gateway' } },
+          _meta: { [SESSION_META_KEY]: 'oc-step' },
+        },
+      )
+      expect(viaGatewayCall.result?.isError).toBeUndefined()
+      expect(reported).toHaveLength(1)
+      expect(reported[0]).toMatchObject({ sessionId: 'step-1' })
+
+      // read_kettu_guide(workflows) 在 tiered 模式下也为步骤会话附上 report_step 参数定义。
+      const guide = await postJsonRpc<CallToolResult>(
+        stepSrv.url,
+        headersOf(stepSrv),
+        'tools/call',
+        {
+          name: 'read_kettu_guide',
+          arguments: { topic: 'workflows' },
+          _meta: { [SESSION_META_KEY]: 'oc-step' },
+        },
+      )
+      expect(texts(guide.result!)).toContain('### report_step')
+
+      // 权限边界校验：同目录普通会话既不能直接调也不能经 call_kettu_tool 调 report_step；
+      // 步骤会话也不能绕过权限边界经 call_kettu_tool 调非收起工具（如 terminal_run）；子代理也不能调 report_step。
+      const userBlockedGateway = await postJsonRpc<CallToolResult>(
+        stepSrv.url,
+        headersOf(stepSrv),
+        'tools/call',
+        {
+          name: GATEWAY_TOOL,
+          arguments: { tool: 'report_step', arguments: { outcome: 'Done' } },
+          _meta: { [SESSION_META_KEY]: 'oc-user' },
+        },
+      )
+      expect(userBlockedGateway.result?.isError).toBe(true)
+      expect(texts(userBlockedGateway.result!)).toContain('not a Kettu tool this session can use')
+
+      const stepBlockedTerminal = await postJsonRpc<CallToolResult>(
+        stepSrv.url,
+        headersOf(stepSrv),
+        'tools/call',
+        {
+          name: GATEWAY_TOOL,
+          arguments: { tool: 'terminal_run', arguments: {} },
+          _meta: { [SESSION_META_KEY]: 'oc-step' },
+        },
+      )
+      expect(stepBlockedTerminal.result?.isError).toBe(true)
+      expect(texts(stepBlockedTerminal.result!)).toContain('call it directly')
+
+      const subagentBlocked = await postJsonRpc<CallToolResult>(
+        stepSrv.url,
+        headersOf(stepSrv),
+        'tools/call',
+        {
+          name: GATEWAY_TOOL,
+          arguments: { tool: 'report_step', arguments: { outcome: 'Done' } },
+          _meta: { [SESSION_META_KEY]: 'oc-sub' },
+        },
+      )
+      expect(subagentBlocked.result?.isError).toBe(true)
+      expect(texts(subagentBlocked.result!)).toContain('Only the main agent')
+
+      // 3. 模拟 account changed 触发 step-1 release（同目录 user-1 仍存活）后再重新 attach：
+      // revoke 期间修订号递增并推送 list_changed；re-attach 后修订号再次递增且 report_step 恢复暴露与可调用。
+      const countBeforeRevoke = listChangedCount
+      service.revoke('step-1')
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000
+        const check = () => {
+          if (listChangedCount > countBeforeRevoke) return resolve()
+          if (Date.now() > deadline)
+            return reject(new Error('Expected tools/list_changed on leave'))
+          setTimeout(check, 10)
+        }
+        check()
+      })
+      const afterRevokeNames = (await client.listTools()).tools.map((t) => t.name)
+      expect(afterRevokeNames).not.toContain('report_step')
+
+      const countBeforeReattach = listChangedCount
+      const [reattachedSrv] = service.folderServers(
+        proc,
+        '/repo',
+        'step-1',
+        'tiered',
+        false,
+        true,
+        true,
+      )
+      if (!reattachedSrv || reattachedSrv.type !== 'http') throw new Error('Expected HTTP server')
+      expect(headersOf(reattachedSrv)['X-Kettu-Tools-Revision']).toBe('3')
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000
+        const check = () => {
+          if (listChangedCount > countBeforeReattach) return resolve()
+          if (Date.now() > deadline) {
+            return reject(new Error('Expected tools/list_changed on re-attach'))
+          }
+          setTimeout(check, 10)
+        }
+        check()
+      })
+      const reattachedNames = (await client.listTools()).tools.map((t) => t.name)
+      expect(reattachedNames).toContain('report_step')
+
+      const directAfterReattach = await postJsonRpc<CallToolResult>(
+        reattachedSrv.url,
+        headersOf(reattachedSrv),
+        'tools/call',
+        {
+          name: 'report_step',
+          arguments: { outcome: 'Done', note: 'after reattach' },
+          _meta: { [SESSION_META_KEY]: 'oc-step' },
+        },
+      )
+      expect(directAfterReattach.result?.isError).toBeUndefined()
+      expect(reported).toHaveLength(2)
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('FolderGrant 在 gateway(core) 模式下按 caller.sessionId 精确服务 find_tools 与 call_kettu_tool', async () => {
+    const stepIds = new Set(['step-1'])
+    const sessionMap = new Map<string, string>([
+      ['oc-user', 'user-1'],
+      ['oc-step', 'step-1'],
+    ])
+    const { service, reported } = makeWorkflowService({ stepIds, sessionMap })
+    await service.start()
+
+    const proc: AgentProcess = { closed: new Promise<void>(() => {}) }
+    service.folderServers(proc, '/repo', 'user-1', 'core', false, true, false)
+    const [stepSrv] = service.folderServers(proc, '/repo', 'step-1', 'core', false, true, false)
+    service.routerAccess('step-1', '/repo', proc)!.gate(['srv-ext'])
+    if (!stepSrv || stepSrv.type !== 'http') throw new Error('Expected HTTP server')
+    const headers = Object.fromEntries(stepSrv.headers.map((h) => [h.name, h.value]))
+
+    const foundByStep = await postJsonRpc<CallToolResult>(stepSrv.url, headers, 'tools/call', {
+      name: FIND_TOOL,
+      arguments: { query: 'report_step' },
+      _meta: { [SESSION_META_KEY]: 'oc-step' },
+    })
+    expect(texts(foundByStep.result!)).toContain('tool "report_step"')
+
+    const foundByUser = await postJsonRpc<CallToolResult>(stepSrv.url, headers, 'tools/call', {
+      name: FIND_TOOL,
+      arguments: { query: 'report_step' },
+      _meta: { [SESSION_META_KEY]: 'oc-user' },
+    })
+    expect(texts(foundByUser.result!)).toContain('No tool has')
+
+    const callByStep = await postJsonRpc<CallToolResult>(stepSrv.url, headers, 'tools/call', {
+      name: GATEWAY_TOOL,
+      arguments: { tool: 'report_step', arguments: { outcome: 'Done', note: 'from core' } },
+      _meta: { [SESSION_META_KEY]: 'oc-step' },
+    })
+    expect(callByStep.result?.isError).toBeUndefined()
+    expect(reported).toHaveLength(1)
+  })
+
+  it('Windows 路径大小写与分隔符变体复用同一 FolderGrant 与 SessionGrant，不会分裂或误撤销 token', async () => {
+    const stepIds = new Set(['step-win'])
+    const sessionMap = new Map<string, string>([
+      ['oc-user', 'user-win'],
+      ['oc-step', 'step-win'],
+    ])
+    const { service } = makeWorkflowService({ stepIds, sessionMap, platform: 'win32' })
+    await service.start()
+
+    const proc: AgentProcess = { closed: new Promise<void>(() => {}) }
+    const [folderA] = service.folderServers(proc, 'C:\\Work\\DemoRepo', 'user-win', 'tiered')
+    const [folderB] = service.folderServers(proc, 'c:/work/demorepo/', 'step-win', 'tiered')
+    if (!folderA || folderA.type !== 'http' || !folderB || folderB.type !== 'http') {
+      throw new Error('Expected HTTP servers')
+    }
+    const authA = folderA.headers.find((h) => h.name === 'Authorization')?.value
+    const authB = folderB.headers.find((h) => h.name === 'Authorization')?.value
+    expect(authB).toBe(authA)
+
+    // SessionGrant（如 Codex）在路径大小写/分隔符变化时也必须保留原 token，不得误 revoke 活跃会话。
+    const [sessA] = service.servers('step-win-codex', 'C:\\Work\\DemoRepo', 'all')
+    const [sessB] = service.servers('step-win-codex', 'c:/work/demorepo/', 'all')
+    if (!sessA || sessA.type !== 'http' || !sessB || sessB.type !== 'http') {
+      throw new Error('Expected HTTP servers')
+    }
+    expect(sessB.headers[0]?.value).toBe(sessA.headers[0]?.value)
+  })
+
+  it('SessionGrant（Codex all 模式）在动态绑定通知与 release 重连后均正确暴露并执行 report_step', async () => {
+    const stepIds = new Set<string>()
+    const { service, reported } = makeWorkflowService({ stepIds })
+    await service.start()
+
+    const [firstSrv] = service.servers('codex-step', '/repo', 'all')
+    if (!firstSrv || firstSrv.type !== 'http') throw new Error('Expected HTTP server')
+    const firstHeaders = Object.fromEntries(firstSrv.headers.map((h) => [h.name, h.value]))
+
+    let notified = 0
+    const client = new Client({ name: 'codex-test', version: '1' })
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      notified++
+    })
+    const transport = new StreamableHTTPClientTransport(new URL(firstSrv.url), {
+      requestInit: { headers: firstHeaders },
+    })
+    await client.connect(transport)
+    try {
+      expect((await client.listTools()).tools.map((t) => t.name)).not.toContain('report_step')
+
+      // 绑定为工作流步骤会话并推送单会话刷新通知。
+      stepIds.add('codex-step')
+      await service.notifySessionToolsChanged('codex-step')
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000
+        const check = () => {
+          if (notified >= 1) return resolve()
+          if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed'))
+          setTimeout(check, 10)
+        }
+        check()
+      })
+      expect((await client.listTools()).tools.map((t) => t.name)).toContain('report_step')
+    } finally {
+      await client.close()
+    }
+
+    // 模拟 release 撤销旧 token 后重新 attach，新 token 依然暴露并可执行 report_step。
+    service.revoke('codex-step')
+    const [reconnectedSrv] = service.servers('codex-step', '/repo', 'all')
+    if (!reconnectedSrv || reconnectedSrv.type !== 'http') throw new Error('Expected HTTP server')
+    const reHeaders = Object.fromEntries(reconnectedSrv.headers.map((h) => [h.name, h.value]))
+    expect(reHeaders.Authorization).not.toBe(firstHeaders.Authorization)
+
+    const listed = await postJsonRpc<{ tools: Tool[] }>(reconnectedSrv.url, reHeaders, 'tools/list')
+    const names = listed.result!.tools.map((t) => t.name)
+    expect(names).toContain('report_step')
+    expect(names).toContain('pick_step_agents')
+
+    const callRes = await postJsonRpc<CallToolResult>(reconnectedSrv.url, reHeaders, 'tools/call', {
+      name: 'report_step',
+      arguments: { outcome: 'Done', note: 'codex reconnected' },
+    })
+    expect(callRes.result?.isError).toBeUndefined()
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toMatchObject({ sessionId: 'codex-step' })
+  })
+})
+
+describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () => {
+  it('按能力组与单工具裁剪 tools/list、autoAllow、网关与系统提示词，并在 tools/call 硬拦截', async () => {
+    let filter: { disabledGroups?: ('devices' | 'plan' | 'genui')[]; disabledTools?: string[] } = {
+      disabledGroups: ['devices', 'plan', 'genui'],
+      disabledTools: ['browser_navigate'],
+    }
+    const deps = {
+      log: () => {},
+      plan: {},
+      suggest: { note: () => true },
+      sessions: {},
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      computer: { call: () => Promise.reject(new Error('not in this test')) },
+      workflow: { library: { suggest: true }, isStep: () => false },
+      genui: {},
+      skills: { of: () => [] },
+      builtinFilter: () => filter,
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    // 1. tools/list 剔除被禁用的整组工具与单工具
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const names = tools.map((tool) => tool.name)
+    expect(names).not.toContain('device_list')
+    expect(names).not.toContain('set_plan')
+    expect(names).not.toContain('render_ui')
+    expect(names).not.toContain('browser_navigate')
+    expect(names).toContain('browser_snapshot')
+
+    // 2. toolSummaries 仍返回全量主机工具并附带 bytes/off/alwaysLoad/core/locked 元数据
+    const summaries = service.toolSummaries()
+    expect(summaries.find((t) => t.name === 'device_list')).toMatchObject({
+      group: 'devices',
+      off: true,
+      core: true,
+    })
+    expect(summaries.find((t) => t.name === 'browser_navigate')).toMatchObject({
+      group: 'browser',
+      off: true,
+      alwaysLoad: true,
+    })
+    expect(summaries.find((t) => t.name === 'render_ui')).toMatchObject({
+      group: 'genui',
+      off: true,
+    })
+    expect(summaries.find((t) => t.name === 'set_plan')).toMatchObject({
+      group: 'plan',
+      off: true,
+    })
+    expect(summaries.find((t) => t.name === 'read_kettu_guide')?.locked).toBe(true)
+    expect(summaries.find((t) => t.name === 'create_artifact')?.bytes).toBeGreaterThan(100)
+
+    // 3. 系统提示词与 autoAllow 同步移除被禁用的能力与 PLAN_PROMPT
+    const [server] = service.servers('s1', '/repo', 'all', false, true, true)
+    expect(server?.type).toBe('http')
+    if (server?.type === 'http') {
+      expect(server.prompt).not.toContain(PLAN_PROMPT)
+      expect(server.prompt).not.toContain('browser_navigate')
+      expect(server.prompt).not.toContain('kettu-devices')
+      expect(server.prompt).not.toContain('kettu-genui')
+      expect(server.autoAllow).not.toContain('device_list')
+      expect(server.autoAllow).not.toContain('set_plan')
+      expect(server.autoAllow).not.toContain('render_ui')
+    }
+
+    // 4. 硬拦截对已关闭工具的直接调用
+    const blocked = await rpc<CallToolResult>(service, 'tools/call', {
+      name: 'device_list',
+      arguments: {},
+    })
+    expect(blocked.isError).toBe(true)
+    expect(blocked.structuredContent).toMatchObject({ code: 'disabled' })
+
+    // 5. 动态恢复配置后立即放行
+    filter = {}
+    const { tools: restored } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(restored.map((t) => t.name)).toContain('device_list')
+    expect(restored.map((t) => t.name)).toContain('render_ui')
+  })
+
+  it('运行时保护：关闭 workflows/bots/sessions 后，步骤会话与 Bot 主会话仍强制保留必需工具', async () => {
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {
+        info: (id: string) =>
+          id === 'bot-main'
+            ? { id, origin: 'bot_main', startedBy: null }
+            : { id, origin: 'user', startedBy: null },
+      },
+      bots: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      workflow: {
+        library: { suggest: true },
+        isStep: (id: string) => id === 'step-1',
+        report: async () => ({ content: [{ type: 'text', text: 'reported' }] }),
+        pick: async () => ({ content: [{ type: 'text', text: 'picked' }] }),
+      },
+      builtinFilter: () => ({ disabledGroups: ['workflows', 'bots', 'sessions'] as const }),
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const listToolsFor = async (sessionId: string): Promise<string[]> => {
+      const [srv] = service.servers(sessionId, '/repo', 'all')
+      if (!srv || srv.type !== 'http') throw new Error('Expected HTTP server')
+      const headers = Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+      const res = await fetch(srv.url, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+      const body = (await res.json()) as { result: { tools: Tool[] } }
+      return body.result.tools.map((t) => t.name)
+    }
+
+    // 普通会话无法看到 workflows / bots / sessions 工具
+    const userNames = await listToolsFor('user-1')
+    expect(userNames).not.toContain('list_bots')
+    expect(userNames).not.toContain('start_session')
+    expect(userNames).not.toContain('list_workflows')
+
+    // Workflow 步骤会话强制保留 report_step / pick_step_agents
+    const stepNames = await listToolsFor('step-1')
+    expect(stepNames).toContain('report_step')
+    expect(stepNames).toContain('pick_step_agents')
+
+    // Bot 主会话强制保留 Bot 与会话派发工具
+    const botNames = await listToolsFor('bot-main')
+    expect(botNames).toContain('list_bots')
+    expect(botNames).toContain('start_session')
   })
 })

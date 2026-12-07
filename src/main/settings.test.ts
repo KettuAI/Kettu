@@ -847,6 +847,16 @@ describe("a server's tools and projects in a patch", () => {
     expect(() => put({ projects: { mode: 'only', paths: ['work/app'] } })).toThrow()
     expect(() => put({ projects: { mode: 'some', paths: [] } })).toThrow()
   })
+
+  it('keeps optional per-server terminal flag and refuses non-booleans', () => {
+    expect(put({ terminal: false })).toEqual({
+      marketplace: { mcpEdit: { put: [{ ...server, terminal: false }] } },
+    })
+    expect(put({ terminal: true })).toEqual({
+      marketplace: { mcpEdit: { put: [{ ...server, terminal: true }] } },
+    })
+    expect(() => put({ terminal: 'yes' })).toThrow()
+  })
 })
 
 describe('removing what a plugin brought', () => {
@@ -3134,6 +3144,89 @@ describe('renaming default and added agents', () => {
     )
     expect(() => withRenamedAgent(withAdded, 'claude-code~missing', 'Other')).toThrow(
       'No added agent "claude-code~missing"',
+    )
+  })
+})
+
+describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', () => {
+  it('按字段增量合并 mcp.kettu，改 disabledGroups/disabledTools 不覆盖 off，反之亦然', () => {
+    const base = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ mcp: { kettu: { off: ['codex'] } } }),
+    )
+    const withFilters = mergeSettings(
+      base,
+      validateSettingsPatch({
+        mcp: {
+          kettu: {
+            disabledGroups: ['devices', 'devices', 'bots'],
+            disabledTools: ['browser_evaluate', 'browser_evaluate'],
+          },
+        },
+      }),
+    )
+    expect(withFilters.mcp.kettu).toMatchObject({
+      off: ['codex'],
+      disabledGroups: ['devices', 'bots'],
+      disabledTools: ['browser_evaluate'],
+    })
+
+    // 仅更新 off 时保留 disabledGroups 与 disabledTools
+    const afterOff = mergeSettings(
+      withFilters,
+      validateSettingsPatch({ mcp: { kettu: { off: [] } } }),
+    )
+    expect(afterOff.mcp.kettu).toMatchObject({
+      off: [],
+      disabledGroups: ['devices', 'bots'],
+      disabledTools: ['browser_evaluate'],
+    })
+
+    // 传入空数组时清理可选字段，保持 settings.json 干净且不破坏 external 等其他字段
+    const cleared = mergeSettings(
+      afterOff,
+      validateSettingsPatch({ mcp: { kettu: { disabledGroups: [], disabledTools: [] } } }),
+    )
+    expect(cleared.mcp.kettu.off).toEqual([])
+    expect('disabledGroups' in cleared.mcp.kettu).toBe(false)
+    expect('disabledTools' in cleared.mcp.kettu).toBe(false)
+    expect(cleared.mcp.kettu.external).toBeDefined()
+  })
+
+  it('拒绝未知内置分组、空对象与非法工具名，并在读取磁盘时宽容过滤非法项', async () => {
+    expect(() =>
+      validateSettingsPatch({ mcp: { kettu: { disabledGroups: ['not-a-group' as never] } } }),
+    ).toThrow()
+    expect(() => validateSettingsPatch({ mcp: { kettu: { disabledTools: [''] } } })).toThrow()
+    expect(() => validateSettingsPatch({ mcp: { kettu: {} } })).toThrow()
+
+    await save({
+      version: 1,
+      mcp: {
+        kettu: {
+          off: ['codex'],
+          disabledGroups: ['devices', 'invalid-group', 'devices'],
+          disabledTools: ['browser_click', '', 'browser_click'],
+        },
+      },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().mcp.kettu).toMatchObject({
+      off: ['codex'],
+      disabledGroups: ['devices'],
+      disabledTools: ['browser_click'],
+    })
+  })
+
+  it('加载旧版 settings.json 时静默忽略已移除的 startedSessions.daily，并拒绝通过 patch 写入', async () => {
+    await save({
+      version: 1,
+      startedSessions: { working: 8, daily: 20, reports: 12 },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().startedSessions).toEqual({ working: 8, reports: 12 })
+    expect(() => validateSettingsPatch({ startedSessions: { daily: 20 } as never })).toThrow(
+      /Unknown setting "startedSessions\.daily"/,
     )
   })
 })

@@ -116,19 +116,21 @@ Kettu drives agents that run shell commands, so these are not negotiable:
 
 ## Commands
 
-| Command                 | What it does                                      |
-| ----------------------- | ------------------------------------------------- |
-| `pnpm dev`              | Run the app with hot reload                       |
-| `pnpm format:check`     | Check formatting (`pnpm format` fixes it)         |
-| `pnpm lint`             | ESLint                                            |
-| `pnpm typecheck`        | Type-check main, preload and renderer             |
-| `pnpm test`             | Run full test suite (capped locally to 50% cores) |
-| `pnpm test:unit`        | Run fast unit & isolated unit tests               |
-| `pnpm test:integration` | Run heavy forked integration tests                |
-| `pnpm test:changed`     | Run tests affected by local git changes           |
-| `pnpm build`            | Type-check and build into `out/`                  |
-| `pnpm package`          | Build an unpacked app into `dist/`                |
-| `pnpm shadcn add x`     | Add a shadcn/ui component                         |
+| Command                 | What it does                                              |
+| ----------------------- | --------------------------------------------------------- |
+| `pnpm dev`              | Run the app with hot reload                               |
+| `pnpm format:check`     | Check formatting (`pnpm format` fixes it)                 |
+| `pnpm lint`             | ESLint                                                    |
+| `pnpm typecheck`        | Type-check main, preload and renderer (incremental `tsc`) |
+| `pnpm typecheck:fast`   | Fast local type-check using `tsgo` (CI gates on `tsc`)    |
+| `pnpm test`             | Run full test suite (capped locally to 50% cores)         |
+| `pnpm test:unit`        | Run fast unit & isolated unit tests                       |
+| `pnpm test:integration` | Run heavy forked integration tests                        |
+| `pnpm test:changed`     | Run tests affected by local git changes                   |
+| `pnpm build`            | Type-check and build into `out/`                          |
+| `pnpm build:only`       | Build into `out/` without re-running `pnpm typecheck`     |
+| `pnpm package`          | Build an unpacked app into `dist/`                        |
+| `pnpm shadcn add x`     | Add a shadcn/ui component                                 |
 
 `pnpm dev` keeps its data in a folder of its own, `Kettu Dev`, so it never touches the installed app's sessions and can run beside it. To run several worktrees at once, give each its own folder and debugging port, such as `KETTU_USER_DATA=/tmp/kettu-feature-x REMOTE_DEBUGGING_PORT=9223 pnpm dev` (set the variables as your shell does on Windows). Electron's `--user-data-dir` is not needed.
 
@@ -136,7 +138,7 @@ Kettu drives agents that run shell commands, so these are not negotiable:
 
 - `pnpm format:check`, `pnpm lint`, `pnpm typecheck` and `pnpm test` pass. Also run `pnpm build` when you touch config, the main process or the preload.
 - Tests cover only the core: the security boundaries (IPC and request validation, permissions, the artifact guards, command safety, the encrypted channel, pairing, the relay and push, where secrets and sign-ins may go, and what the logs and reports mask), the stored data (the thread database and the host files) and the agent protocols (the Claude Code, Codex and ACP mapping and the thread model). Add or change tests only there, where a bug fix starts with a test that fails. UI, styling, copy, wiring, tooling and feature behavior a user would notice in use get none. `pnpm lint` enforces these rules via `tools/lint/test-hygiene.mjs`: keep `src/agent-host/` root tests paired 1:1 with root modules (put host integration tests in `src/agent-host/integration/` and domain tests in their subdirectory), and declare any unit test that mutates mocks, globals or `process.env` in `tools/testing/projects.mjs`.
-- CI on a pull request only type-checks, lints and runs those tests, on Linux; it skips them when no code changed, and only lints when just styles did. Building and packaging every platform is the gate of the release run.
+- CI on a pull request only type-checks, lints, checks formatting and runs those tests, on Linux; it only lints and checks formatting when just styles or docs changed, and skips them all when nothing they check did. A push to `dev` only type-checks and lints, which saves the caches every pull request into `dev` starts from. Building and packaging every platform is the gate of the release run.
 - For UI changes, run the app and look at the result in light and dark themes before reporting the work as done. In development, `REMOTE_DEBUGGING_PORT=9222 pnpm dev` exposes the renderer over the Chrome DevTools Protocol for inspection and screenshots.
 
 ## Conventions

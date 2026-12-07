@@ -46,6 +46,13 @@
     "importingNote": "The page fills in when the logs are read.",
     "loading": "Loading usage",
     "allAgents": "All agents",
+    "providers": "Providers",
+    "allProviders": "All providers",
+    "viewSwitch": "Usage view",
+    "views": {
+      "usage": "Usage",
+      "gateway": "Kettu gateway"
+    },
     "scopeNotes": {
       "computer": "Kettu, and the agents’ own logs",
       "kettu": "Only the turns Kettu ran"
@@ -101,6 +108,9 @@
       "requests": "<b>{{value}}</b> a request",
       "turns": "<b>{{value}}</b> a turn"
     },
+    "costSplit": "Gateway <b>{{gateway}}</b> · Subscription <b>{{subscription}}</b>",
+    "noFxNote": "Currencies totaled separately, no FX",
+    "unpricedProvider": "{{provider}} {{tokens}} not priced",
     "unpricedShort": "{{tokens}} not priced",
     "noPrice": "No model used had a price",
     "saved": "<ok>{{cost}} saved</ok> at API prices",
@@ -466,11 +476,157 @@
       "already_redeemed": "That reset was already used."
     }
   },
+  "providers": {
+    "title": "Providers",
+    "count_one": "{{count}} provider",
+    "count_other": "{{count}} providers",
+    "thisMonth": "This month",
+    "today": "Today",
+    "balanceRead": "Balance read {{ago}}",
+    "passedKey": "Darker track: time passed this month",
+    "apiTier": "API",
+    "localTier": "Local gateway",
+    "budgetPace": "{{percent}}% · heads for {{projected}} by month end",
+    "budgetShare": "{{percent}}% used",
+    "tokensAndRequests": "{{tokens}} tokens · {{requests}} req",
+    "requestsNoPrice": "{{requests}} requests · No price",
+    "tokensCount": "{{tokens}} tokens",
+    "requestsCount": "{{requests}} requests",
+    "daysLeft_one": "{{count}} day",
+    "daysLeft_other": "{{count}} days",
+    "untilMonthEnd": "until month end",
+    "balance": "Balance",
+    "noPriceShort": "No price"
+  },
+  "gateway": {
+    "title": "Kettu gateway",
+    "settings": "Gateway settings",
+    "sourceFilter": "Source",
+    "allSources": "All sources",
+    "keysGroup": "Gateway keys",
+    "runningHint": "Loopback only, metadata only",
+    "stoppedHint": "Figures from before it stopped",
+    "readAt": "Read at {{time}}",
+    "status": {
+      "running": "Running",
+      "starting": "Starting",
+      "stopped": "Stopped"
+    },
+    "stoppedNoticeTitle": "Kettu gateway stopped",
+    "stoppedNoticeBody": "The local gateway process has stopped. Agents using custom providers cannot reach their models; subscription accounts are unaffected.",
+    "stoppedNoticeBodyWithReason": "{{reason}} Agents using custom providers cannot reach their models; subscription accounts are unaffected.",
+    "errorKinds": {
+      "rate_limit": "Rate limit",
+      "timeout": "Timeout",
+      "balance": "Low balance",
+      "auth": "Auth error",
+      "upstream": "Upstream",
+      "cancelled": "Cancelled"
+    },
+    "figures": {
+      "cacheHit": "Cache hit <b>{{rate}}</b>",
+      "ioSplit": "<b>{{input}}</b> in · <b>{{output}}</b> out",
+      "currenciesCount_one": "{{count}} currency",
+      "currenciesCount_other": "{{count}} currencies",
+      "noFxCurrencies": "{{currencies}}, no FX",
+      "providerPrices": "Estimated at provider and API prices",
+      "errors": "Errors",
+      "errorRate": "Error rate",
+      "noErrors": "No errors in this range",
+      "ttftSummary": "TTFT p50 <b>{{p50}}</b> · p95 <b>{{p95}}</b>"
+    },
+    "trend": {
+      "legend": "Providers shown in the chart",
+      "keepOne": "At least one provider stays in the chart",
+      "dominantKey": "{{when}} mostly from <b>{{key}}</b>"
+    },
+    "breakdown": {
+      "source": "Source",
+      "acrossSource_one": "across {{count}} source",
+      "acrossSource_other": "across {{count}} sources",
+      "sessions_one": "{{count}} session",
+      "sessions_other": "{{count}} sessions",
+      "keyTag": "Key"
+    },
+    "providerTable": {
+      "provider": "Provider",
+      "requests": "Requests",
+      "tokens": "Tokens",
+      "cacheHit": "Cache hit",
+      "cost": "Cost",
+      "errors": "Errors",
+      "ttft": "TTFT",
+      "balance": "Balance"
+    },
+    "log": {
+      "title": "Request log",
+      "filterLabel": "Filter request log",
+      "all": "All",
+      "errors": "Errors",
+      "count_one": "{{count}} request",
+      "count_other": "{{count}} requests",
+      "errorCount_one": "{{count}} error",
+      "errorCount_other": "{{count}} errors",
+      "retention": "Last 90 days",
+      "empty": "No gateway requests in this range.",
+      "emptyErrors": "No failed requests in this range.",
+      "inFlight": "In flight",
+      "sessionFallback": "Session",
+      "cols": {
+        "time": "Time",
+        "source": "Source",
+        "model": "Model",
+        "status": "Status",
+        "input": "In",
+        "output": "Out",
+        "cache": "Cache",
+        "timing": "TTFT · Total",
+        "cost": "Cost"
+      },
+      "stream": "stream",
+      "stopReason": "stop",
+      "retryAttempt_one": "Attempt {{count}}",
+      "retryAttempt_other": "Attempt {{count}}",
+      "upstreamResponse": "Provider response",
+      "first2kb": "First 2 KB, keys scrubbed",
+      "copy": "Copy",
+      "copied": "Copied",
+      "after": "After",
+      "retrySucceeded": "Attempt {{attempt}} succeeded ({{status}})",
+      "retryFailed": "Attempt {{attempt}} failed ({{status}})",
+      "ttftInline": "TTFT {{value}}",
+      "reasoningInline": "{{tokens}} reasoning",
+      "timing": {
+        "queue": "Queue",
+        "ttft": "TTFT",
+        "generate": "Generate",
+        "speed": "Speed"
+      },
+      "errorMessages": {
+        "rate_limit": "{{provider}} rate limited this request ({{status}}). The agent will retry automatically.",
+        "timeout": "Timed out waiting for {{provider}} to respond.",
+        "balance": "{{provider}} reported insufficient balance ({{status}}). Check your provider account.",
+        "auth": "{{provider}} rejected the API key ({{status}}). Check your provider settings.",
+        "upstream": "{{provider}} returned an upstream error ({{status}}).",
+        "cancelled": "The request was cancelled before completion."
+      },
+      "noContentNote": "The gateway records metadata only, never prompts or replies.",
+      "openSessionRequests": "Open session Requests",
+      "showMore_one": "Show {{count}} more",
+      "showMore_other": "Show {{count}} more"
+    },
+    "foot": {
+      "pricing": "Provider prices take precedence over the {{date}} price list; currencies are not converted",
+      "retention": "Request logs kept for 90 days; aggregates kept permanently"
+    }
+  },
   "foot": {
     "prices": "Costs are estimates at API prices as of {{date}}",
+    "pricesWithProviders": "Provider prices apply first; subscriptions estimated at {{date}} API prices without FX",
     "unpriced": "{{tokens}} tokens without a price aren’t counted",
     "logs": "{{agents}} from their own logs",
     "kettu": "{{agents}} from Kettu’s record",
+    "gateway": "Custom providers from Kettu gateway",
     "zone": "Times in {{zone}}"
   }
 }

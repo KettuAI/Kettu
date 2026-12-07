@@ -7,6 +7,7 @@ export const KETTU_ITEM = 'builtin:kettu'
 
 const PUBLISHED_PREFIX = 'published:'
 const PREVIEW_PREFIX = 'preview:'
+const PUBLISHER_PREFIX = 'publisher:'
 
 /** The `item` of one of the account's own listings. */
 export function publishedItem(id: string): string {
@@ -26,15 +27,26 @@ export function previewIdOf(item: string): string | null {
   return item.startsWith(PREVIEW_PREFIX) ? item.slice(PREVIEW_PREFIX.length) || null : null
 }
 
+/** Public page of a publisher by handle (e.g. @kettu-labs). */
+export function publisherItem(handle: string): string {
+  return `${PUBLISHER_PREFIX}${handle}`
+}
+
+export function publisherHandleOf(item: string): string | null {
+  return item.startsWith(PUBLISHER_PREFIX) ? item.slice(PUBLISHER_PREFIX.length) || null : null
+}
+
 /**
- * A page's name for the history: one of the account's listings, null while it is not known, or
- * Kettu's server; undefined for any other item.
+ * A page's name for the history: one of the account's listings, a publisher handle, null while it
+ * is not known, or Kettu's server; undefined for any other item.
  */
 export function publishedTitle(
   published: MarketPublished | null,
   item: string,
 ): string | null | undefined {
   if (item === KETTU_ITEM) return 'Kettu'
+  const handle = publisherHandleOf(item)
+  if (handle !== null) return `@${handle}`
   const id = publishedIdOf(item) ?? previewIdOf(item)
   if (id === null) return undefined
   return published?.mine?.listings.find((listing) => listing.id === id)?.name ?? null

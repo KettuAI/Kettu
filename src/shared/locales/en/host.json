@@ -22,6 +22,7 @@
     "backgroundTaskProcessMissing": "Could not find this background process in the agent process tree; it may have already exited",
     "backgroundTaskProcessAmbiguous": "Multiple matching background processes were found; skipped termination to avoid stopping the wrong process",
     "backgroundTaskStoppedByUser": "Stopped from board",
+    "backgroundTaskAlreadyExited": "Process had already exited",
     "side": {
       "subagent": "Subagents have no side chat",
       "archived": "Restore the session to ask beside it",
@@ -93,6 +94,7 @@
     "noWorktreeToRemove": "This session has no worktree to remove",
     "noAttachments": "This host takes no attachments",
     "noEntry": "This item is no longer in the session",
+    "earlierUnreadable": "Kettu couldn’t read this session’s earlier messages. Try again in a moment.",
     "noRequestRecord": "This session has no record of its requests to read",
     "noAttachment": "This session keeps no such attachment",
     "noQueued": "This message is no longer in the queue",
@@ -141,6 +143,13 @@
       "genui": {
         "gone": "This interactive card is no longer in the session",
         "answered": "This interactive card was already submitted or dismissed"
+      },
+      "decision": {
+        "gone": "This decision card is no longer in the session",
+        "answered": "This decision was already answered",
+        "invalidOption": "Selected option does not exist on this decision card",
+        "noteRequired": "Add a note saying what to change before asking for another version",
+        "cannotUndo": "This decision cannot be undone"
       },
       "routine": {
         "gone": "This Routine card is no longer waiting for an answer",
@@ -253,6 +262,10 @@
       "title": "{{agent}} did not confirm the cancellation",
       "description": "Kettu ended the turn after {{seconds}} seconds. The agent may still be finishing work in the background."
     },
+    "botReportStalled": {
+      "title": "{{agent}} did not respond to the work report",
+      "description": "No output or tool activity arrived after waking the Bot and retrying once. Click Retry or send a message to continue."
+    },
     "lostValues": {
       "fork": {
         "title": "This fork could not keep all of its settings",
@@ -345,6 +358,7 @@
     "sshExecProd_other": "Production SSH command pending review ({{count}} servers)",
     "sshCanary": "SSH canary check finished; confirm rollout",
     "genui": "Waiting on {{title}}",
+    "decision": "Pick an option: {{title}}",
     "routineCreate": "Wants to create the Routine {{name}}",
     "routineUpdate": "Wants to change the Routine {{name}}",
     "routineDelete": "Wants to delete the Routine {{name}}",
@@ -649,8 +663,16 @@
     "otherName": "The branch tracks {{upstream}}, which has another name; push it from the terminal",
     "unknownRemote": "This repository has several remotes and none is set for this branch",
     "commitMessageNoAgent": "No agent is available to write the message; add one or turn one on in Settings",
+    "commitMessageSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot generate commit messages in the background. Enable a supported agent or update {{agent}} in Settings, or write the message yourself.",
+    "commitMessageNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot generate commit messages in the background. Enable a supported agent in Settings, or write the message yourself.",
+    "commitMessagePinnedNoHidden": "Lightweight tasks are pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, so it cannot generate commit messages in the background. Choose another lightweight task model or update {{agent}} in Settings.",
+    "commitMessagePinnedUnavailable": "Lightweight tasks are pinned to {{agent}}, which is turned off or unavailable. Turn it on or choose another lightweight task model in Settings.",
     "commitMessageFailed": "{{agent}} could not write the message: {{reason}}",
     "draftNoAgent": "No agent is available to write the draft; add one or turn one on in Settings",
+    "draftSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot draft pull requests in the background. Enable a supported agent or update {{agent}} in Settings, or write the draft yourself.",
+    "draftNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot draft pull requests in the background. Enable a supported agent in Settings, or write the draft yourself.",
+    "draftPinnedNoHidden": "Lightweight tasks are pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, so it cannot draft pull requests in the background. Choose another lightweight task model or update {{agent}} in Settings.",
+    "draftPinnedUnavailable": "Lightweight tasks are pinned to {{agent}}, which is turned off or unavailable. Turn it on or choose another lightweight task model in Settings.",
     "draftFailed": "{{agent}} could not write the draft: {{reason}}",
     "failure": {
       "timeout": "timed out",
@@ -669,6 +691,7 @@
     "notPullRequestUrl": "Not a GitHub pull request URL: {{url}}",
     "notIssueUrl": "Not a GitHub issue URL",
     "noIssue": "GitHub has no issue at this address, or it cannot be read",
+    "referenceNotFound": "#{{number}} was not found in this repository",
     "notStackUrl": "Not a GitHub pull request stack URL",
     "unexpected": {
       "pullRequestObject": "Unexpected gh output: not a pull request object",
@@ -1870,6 +1893,10 @@
   },
   "report": {
     "draftNoAgent": "No agent is available to draft the description",
+    "draftSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot draft problem reports in the background. Enable a supported agent or update {{agent}} in Settings.",
+    "draftNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot draft problem reports in the background. Enable a supported agent in Settings.",
+    "draftPinnedNoHidden": "Lightweight tasks are pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, so it cannot draft problem reports in the background. Choose another lightweight task model or update {{agent}} in Settings.",
+    "draftPinnedUnavailable": "Lightweight tasks are pinned to {{agent}}, which is turned off or unavailable. Turn it on or choose another lightweight task model in Settings.",
     "draftFailed": "{{agent}} could not draft the description: {{reason}}"
   },
   "thought": {
@@ -1894,7 +1921,7 @@
   },
   "light": {
     "noModel": "it no longer offers the model {{model}}",
-    "noRemoval": "the agent's hidden sessions cannot be removed without a trace",
+    "noRemoval": "this agent cannot clean up temporary sessions without leaving history",
     "noAnswer": "no answer within {{seconds}} s",
     "noCommitMessage": "its reply held no commit message",
     "noPullRequestDraft": "its reply held no pull request title",

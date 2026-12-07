@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
+import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
 import { confirmDebugRestart } from '@renderer/stores/debug'
 import { showQuitHint } from '@renderer/stores/quit-hint'
@@ -62,6 +63,9 @@ export function useAppCommands(): void {
             if (summary) openSession(summary.id, summary.projectPath)
             break
           }
+          case 'open-overview-request':
+            openOverviewDecision(command.sessionId, command.entryId, Boolean(command.enlarge))
+            break
           case 'open-routines':
             openRoutines()
             break

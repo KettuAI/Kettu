@@ -2,23 +2,43 @@
 // computer is on, picks the source each agent counts from, and answers the page.
 
 import { harnessOf } from '@shared/agents'
+import type { GatewayRequestRecord, GatewayRequestStart } from '@shared/gateway'
 import type { Platform } from '@shared/platform'
-import { sortAgentIds, type AgentId, type TurnUsage } from '@shared/thread'
+import { sortAgentIds, type AgentId, type TokenTotals, type TurnUsage } from '@shared/thread'
 import {
+  addCurrencyAmounts,
   partsTotal,
   type ClockRequest,
+  type CurrencyAmounts,
+  type GatewayRequestLogItem,
+  type GatewayRequestLogPage,
+  type GatewayUsageSummary,
+  type ProjectUsage,
+  type ProviderUsageCardStats,
   type ScanProgress,
+  type UsageAgentId,
   type UsageLogStatus,
   type UsageScope,
   type UsageStatus,
   type UsageSummary,
   type UsageSummaryFilter,
-  type ProjectUsage,
   type UsageTotal,
 } from '@shared/usage'
 import type { LogFn } from '../storage'
-import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
+import {
+  AntigravitySubagentUsageCollector,
+  type AntigravitySubagentUsageTarget,
+} from './antigravity-subagents'
+import type {
+  DbSummaryFilter,
+  GatewayRequestsQuery,
+  GatewaySummaryParams,
+  SourceMap,
+  SourceStats,
+  UsageDbStatus,
+} from './db'
 import { PRICES, type LogReader, type UsageRow } from './model'
+import type { ProviderPricingInfo } from './provider-pricing'
 import type { ScanResult } from './protocol'
 import type { UsageStore } from './store'
 
@@ -44,6 +64,10 @@ export interface UsageManagerDeps {
   isScratch(path: string): boolean
   /** The project a session's worktree belongs to, so its usage counts there; null for others. */
   worktreeProject?(path: string): string | null
+  /** Directory holding local gateway day logs (`<userData>/gateway`), or null if disabled. */
+  gatewayDir?: string | null
+  /** Resolves a gateway key id to its display name, when available. */
+  gatewayKeyName?: (keyId: string) => string | null
   log: LogFn
   changed(): void
   status(status: UsageStatus): void
@@ -74,6 +98,10 @@ export class UsageManager {
   private stopped = false
   /** The environments the locations are shown with, by agent; the readers see the same ones. */
   private envs: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
+  /** In-flight gateway requests reported by live `request.start` events, keyed by request id. */
+  private readonly liveGateway = new Map<string, GatewayRequestStart>()
+  /** Antigravity subagent on-disk usage collector. */
+  private readonly agySubagents: AntigravitySubagentUsageCollector
 
   constructor(private readonly deps: UsageManagerDeps) {
     this.fromComputer = deps.fromComputer
@@ -82,6 +110,15 @@ export class UsageManager {
     for (const reader of deps.readers) {
       this.logs.set(reader.agentId, { found: null, syncedAt: null, error: null })
     }
+    this.agySubagents = new AntigravitySubagentUsageCollector({
+      home: deps.home,
+      platform: deps.platform,
+      write: async (rows) => {
+        if (rows.length === 0 || !this.deps.store) return
+        await this.deps.store.write(rows)
+      },
+      log: deps.log,
+    })
   }
 
   /** Reads the stored figures, then scans once startup has settled and every interval after. */
@@ -112,6 +149,7 @@ export class UsageManager {
 
   stop(): void {
     this.stopped = true
+    this.agySubagents.stop()
     if (this.firstTimer) clearTimeout(this.firstTimer)
     if (this.interval) clearInterval(this.interval)
     this.firstTimer = null
@@ -143,6 +181,62 @@ export class UsageManager {
       .catch((error: unknown) =>
         this.deps.log('warn', `Could not record a turn's usage: ${(error as Error).message}`),
       )
+  }
+
+  /** Tracks an in-flight gateway request so an open gateway view shows it live. */
+  recordGatewayStart(event: GatewayRequestStart): void {
+    if (!event.id || this.stopped) return
+    this.pruneLiveGateway()
+    this.liveGateway.set(event.id, event)
+    this.deps.changed()
+  }
+
+  /** Persists a finished gateway request from a live `request.end` event and deduplicates it. */
+  recordGatewayEnd(record: GatewayRequestRecord): void {
+    if (!record.id) return
+    this.liveGateway.delete(record.id)
+    if (!this.deps.store || this.stopped) return
+    this.deps.store
+      .writeGateway([record])
+      .catch((error: unknown) =>
+        this.deps.log('warn', `Could not record gateway usage: ${(error as Error).message}`),
+      )
+  }
+
+  /** Updates provider-specific pricing and currency overrides used for cost estimates. */
+  setProviderPricing(providers: readonly ProviderPricingInfo[]): void {
+    if (!this.deps.store || this.stopped) return
+    this.deps.store
+      .setProviderPricing([...providers])
+      .catch((error: unknown) =>
+        this.deps.log('warn', `Could not update provider pricing: ${(error as Error).message}`),
+      )
+  }
+
+  private pruneLiveGateway(): void {
+    const cutoff = this.now() - 10 * 60_000
+    for (const [id, item] of this.liveGateway) {
+      if (item.start < cutoff) this.liveGateway.delete(id)
+    }
+  }
+
+  /**
+   * 采集 Antigravity 子代理（含嵌套子代理）的落盘用量并幂等写入 `source = 'kettu'`。
+   * 返回按小写 `acpSessionId` 键索引的各子代理精确累计 `TokenTotals`；异常时记录日志并安全降级。
+   */
+  async recordAntigravitySubagents(
+    target: AntigravitySubagentUsageTarget,
+  ): Promise<Record<string, TokenTotals>> {
+    if (!this.deps.store || this.unavailable || this.stopped) return {}
+    try {
+      return await this.agySubagents.collect(target)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not record Antigravity subagent usage: ${(error as Error).message}`,
+      )
+      return {}
+    }
   }
 
   /**
@@ -205,8 +299,20 @@ export class UsageManager {
   /** A failure is logged, and the promise resolves with it for the callers that report it. */
   private scan(agents?: AgentId[]): Promise<Error | null> {
     const { store } = this.deps
-    if (!store || !this.fromComputer || this.stopped || this.unavailable) {
+    if (!store || this.stopped || this.unavailable) {
       return this.scanning ?? Promise.resolve(null)
+    }
+    const gatewayDir = this.deps.gatewayDir ?? null
+    if (!this.fromComputer) {
+      if (!gatewayDir || agents) return this.scanning ?? Promise.resolve(null)
+      return store
+        .scanGateway(gatewayDir)
+        .then(() => this.refreshStats())
+        .then(() => null)
+        .catch((error: unknown) => {
+          this.deps.log('warn', `The gateway log scan failed: ${(error as Error).message}`)
+          return error as Error
+        })
     }
     // A full scan asked for while one runs joins it; a scan of chosen agents follows it.
     if (this.scanning && !agents && !this.scanCancelled) return this.scanning
@@ -214,7 +320,14 @@ export class UsageManager {
     const run = (this.scanning ?? Promise.resolve(null))
       .then(async () => {
         // The setting may have been turned off while this scan waited for the one before.
-        if (!this.fromComputer || this.stopped) return null
+        if (this.stopped) return null
+        if (!this.fromComputer) {
+          if (gatewayDir && !agents) {
+            await store.scanGateway(gatewayDir)
+            await this.refreshStats()
+          }
+          return null
+        }
         const scanned = agents ?? this.deps.readers.map((r) => r.agentId)
         const envs = await this.readEnvs(scanned)
         const outcome = await store.scan({
@@ -222,6 +335,7 @@ export class UsageManager {
           envs,
           home: this.deps.home,
           platform: this.deps.platform,
+          gatewayDir: agents ? null : gatewayDir,
         })
         this.applyResults(outcome.results)
         await this.refreshStats()
@@ -271,6 +385,7 @@ export class UsageManager {
   }
 
   async clearRecord(): Promise<void> {
+    this.agySubagents.clear()
     await this.deps.store?.clearRecord()
     await this.refreshStats()
     this.deps.changed()
@@ -311,7 +426,10 @@ export class UsageManager {
   sources(scope: UsageScope): SourceMap {
     const map: SourceMap = {}
     // Every agent with usage, removed and added ones too, and those whose logs are read.
-    const agentIds = new Set<AgentId>([...this.stats.map((s) => s.agentId), ...this.logs.keys()])
+    const agentIds = new Set<AgentId>([
+      ...this.stats.map((s) => s.agentId).filter((id): id is AgentId => id !== ''),
+      ...this.logs.keys(),
+    ])
     for (const agentId of agentIds) {
       map[agentId] = scope === 'computer' && this.countsLogs(agentId) ? 'log' : 'kettu'
     }
@@ -348,7 +466,11 @@ export class UsageManager {
     const sources = this.sources(scope)
     const { store } = this.deps
     const first = this.stats
-      .filter((s) => sources[s.agentId] === s.source)
+      .filter(
+        (s) =>
+          (s.source === 'gateway' && (scope === 'computer' || s.agentId !== '')) ||
+          (s.agentId !== '' && sources[s.agentId] === s.source),
+      )
       .reduce<number | null>((min, s) => (min === null || s.first < min ? s.first : min), null)
     const agents = this.agentsWithUsage()
     const empty: UsageSummary = {
@@ -359,15 +481,21 @@ export class UsageManager {
       sources,
       first,
       agents,
+      providers: [],
+      hasGatewayTraffic: false,
       pricesAsOf: PRICES.asOf,
     }
     if (!store || this.unavailable) {
       return empty
     }
     let dbFilter: DbSummaryFilter | undefined
-    if (filter && (filter.model !== undefined || filter.project !== undefined)) {
+    if (
+      filter &&
+      (filter.model !== undefined || filter.project !== undefined || filter.provider !== undefined)
+    ) {
       dbFilter = {}
       if (filter.model !== undefined) dbFilter.model = filter.model
+      if (filter.provider !== undefined) dbFilter.provider = filter.provider
       if (filter.project !== undefined) {
         const stored = await store.projects()
         const matched =
@@ -383,7 +511,7 @@ export class UsageManager {
         dbFilter.projects = matched
       }
     }
-    const summary = await store.summary(dayStarts, from, to, sources, clock, dbFilter)
+    const summary = await store.summary(dayStarts, from, to, sources, clock, dbFilter, scope)
     const projects = mergeProjects(
       summary.projects.map((p) => ({
         ...p,
@@ -394,11 +522,163 @@ export class UsageManager {
     return { ...summary, projects, sources, first, agents }
   }
 
+  async providersOverview(
+    monthFrom: number,
+    monthTo: number,
+    todayFrom: number,
+    todayTo: number,
+  ): Promise<ProviderUsageCardStats[]> {
+    const { store } = this.deps
+    if (!store || this.unavailable) return []
+    return store.providersOverview(monthFrom, monthTo, todayFrom, todayTo)
+  }
+
+  async gatewaySummary(params: GatewaySummaryParams): Promise<GatewayUsageSummary> {
+    const { store } = this.deps
+    if (!store || this.unavailable) {
+      return {
+        hasTraffic: false,
+        first: null,
+        providers: [],
+        sources: [],
+        totals: {
+          requests: 0,
+          errors: 0,
+          errorRate: 0,
+          errorsByKind: {},
+          tokens: 0,
+          input: 0,
+          output: 0,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheHitRate: null,
+          costs: {},
+          unpricedTokens: 0,
+          unpricedByProvider: {},
+          ttftP50Ms: null,
+          ttftP95Ms: null,
+        },
+        compare: null,
+        miniBars: [],
+        periods: [],
+        bySource: [],
+        byModel: [],
+        byProvider: [],
+        pricesAsOf: PRICES.asOf,
+        readAt: this.now(),
+      }
+    }
+    const summary = await store.gatewaySummary(params)
+    const resolveKeyName = this.deps.gatewayKeyName
+    if (!resolveKeyName) return summary
+    return {
+      ...summary,
+      sources: summary.sources.map((opt) =>
+        opt.kind === 'key' && opt.keyId && !opt.keyName
+          ? { ...opt, keyName: resolveKeyName(opt.keyId) }
+          : opt,
+      ),
+      bySource: summary.bySource.map((row) =>
+        row.kind === 'key' && row.keyId && !row.keyName
+          ? { ...row, keyName: resolveKeyName(row.keyId) }
+          : row,
+      ),
+      periods: summary.periods.map((p) =>
+        p.dominantKey && !p.dominantKey.keyName
+          ? {
+              ...p,
+              dominantKey: {
+                ...p.dominantKey,
+                keyName: resolveKeyName(p.dominantKey.keyId),
+              },
+            }
+          : p,
+      ),
+    }
+  }
+
+  async gatewayRequests(query: GatewayRequestsQuery): Promise<GatewayRequestLogPage> {
+    const { store } = this.deps
+    if (!store || this.unavailable) {
+      return { items: [], hasMore: false, total: 0, errorTotal: 0, errorsByKind: {} }
+    }
+    const rawPage = await store.gatewayRequests(query)
+    const resolveKeyName = this.deps.gatewayKeyName
+    const page: GatewayRequestLogPage = resolveKeyName
+      ? {
+          ...rawPage,
+          items: rawPage.items.map((item) =>
+            item.sourceKind === 'key' && item.keyId && !item.keyName
+              ? { ...item, keyName: resolveKeyName(item.keyId) }
+              : item,
+          ),
+        }
+      : rawPage
+    if (query.beforeStart !== undefined || query.errorsOnly) return page
+    this.pruneLiveGateway()
+    if (this.liveGateway.size === 0) return page
+    const existing = new Set(page.items.map((item) => item.id))
+    const liveItems: GatewayRequestLogItem[] = []
+    for (const live of this.liveGateway.values()) {
+      if (existing.has(live.id)) continue
+      if (live.start < query.from || live.start >= query.to) continue
+      if (query.provider && live.provider !== query.provider) continue
+      const sKey =
+        live.source.kind === 'session' ? `session:${live.source.agent}` : `key:${live.source.key}`
+      if (query.sourceKey && sKey !== query.sourceKey) continue
+      liveItems.push({
+        id: live.id,
+        start: live.start,
+        running: true,
+        ttftMs: null,
+        totalMs: null,
+        queueMs: null,
+        sourceKind: live.source.kind,
+        agentId: live.source.kind === 'session' ? (live.source.agent as UsageAgentId) : '',
+        sessionId: live.source.kind === 'session' ? live.source.session : null,
+        project: live.source.kind === 'session' && live.source.project ? live.source.project : null,
+        keyId: live.source.kind === 'key' ? live.source.key : null,
+        keyName: live.source.kind === 'key' ? (resolveKeyName?.(live.source.key) ?? null) : null,
+        provider: live.provider,
+        protocol: live.protocol ?? 'anthropic',
+        model: live.model,
+        servedModel: null,
+        stream: true,
+        maxTokens: null,
+        stopReason: null,
+        status: null,
+        errorKind: null,
+        errorText: null,
+        responseId: null,
+        input: 0,
+        output: 0,
+        reasoning: null,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cacheWrite1h: 0,
+        cost: null,
+        currency: null,
+      })
+    }
+    if (liveItems.length === 0) return page
+    liveItems.sort((a, b) => b.start - a.start || b.id.localeCompare(a.id))
+    return {
+      ...page,
+      items: [...liveItems, ...page.items],
+    }
+  }
+
   private agentsWithUsage(): AgentId[] {
     const scopes = [this.sources('computer'), this.sources('kettu')]
     return sortAgentIds(
       this.stats
-        .filter((s) => scopes.some((sources) => sources[s.agentId] === s.source))
+        .filter(
+          (s): s is SourceStats & { agentId: AgentId } =>
+            s.agentId !== '' &&
+            (s.source === 'gateway' ||
+              scopes.some((sources) => sources[s.agentId as AgentId] === s.source)),
+        )
         .map((s) => s.agentId),
     )
   }
@@ -418,6 +698,8 @@ export class UsageManager {
     }
     const rows = await store.totals(from, to, this.sources('computer'))
     const byAgent: UsageTotal['byAgent'] = {}
+    const costs: CurrencyAmounts = {}
+    const cacheSavedByCurrency: CurrencyAmounts = {}
     const sum: UsageTotal = {
       total: 0,
       byAgent,
@@ -429,14 +711,21 @@ export class UsageManager {
     }
     for (const row of rows) {
       const tokens = partsTotal(row)
-      byAgent[row.agentId] = (byAgent[row.agentId] ?? 0) + tokens
+      if (row.agentId !== '') {
+        byAgent[row.agentId] = (byAgent[row.agentId] ?? 0) + tokens
+      }
       sum.total += tokens
       sum.requests += row.requests
       sum.turns += row.turns
       sum.unpricedTokens += row.unpricedTokens
       sum.cacheSaved += row.cacheSaved
-      // A priced agent adds up; the cost stays null while every agent it holds is unpriced.
       if (row.cost !== null) sum.cost = (sum.cost ?? 0) + row.cost
+      addCurrencyAmounts(costs, row.costs)
+      addCurrencyAmounts(cacheSavedByCurrency, row.cacheSavedByCurrency)
+    }
+    if (Object.keys(costs).length > 0) sum.costs = costs
+    if (Object.keys(cacheSavedByCurrency).length > 0) {
+      sum.cacheSavedByCurrency = cacheSavedByCurrency
     }
     return sum
   }
@@ -482,6 +771,25 @@ function mergeProjects(rows: ProjectUsage[]): ProjectUsage[] {
     known.cost =
       known.cost === null && row.cost === null ? null : (known.cost ?? 0) + (row.cost ?? 0)
     known.unpricedTokens += row.unpricedTokens
+    known.cacheSaved += row.cacheSaved
+    if (row.costs) {
+      known.costs = addCurrencyAmounts({ ...known.costs }, row.costs)
+    }
+    if (row.gatewayCosts) {
+      known.gatewayCosts = addCurrencyAmounts({ ...known.gatewayCosts }, row.gatewayCosts)
+    }
+    if (row.subscriptionCosts) {
+      known.subscriptionCosts = addCurrencyAmounts(
+        { ...known.subscriptionCosts },
+        row.subscriptionCosts,
+      )
+    }
+    if (row.cacheSavedByCurrency) {
+      known.cacheSavedByCurrency = addCurrencyAmounts(
+        { ...known.cacheSavedByCurrency },
+        row.cacheSavedByCurrency,
+      )
+    }
     known.input += row.input
     known.output += row.output
     known.reasoning += row.reasoning

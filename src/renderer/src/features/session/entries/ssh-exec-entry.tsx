@@ -543,8 +543,7 @@ function SshExecSettledLine({ entry, className }: { entry: Entry; className?: st
   const skipped = nodes.filter((n) => n.status === 'skipped' || n.status === 'cancelled').length
 
   const isOk = outcome?.kind === 'done' && failed === 0
-  const isPartial =
-    outcome?.kind === 'stopped_on_error' || (outcome?.kind === 'done' && failed > 0)
+  const isPartial = outcome?.kind === 'stopped_on_error' || (outcome?.kind === 'done' && failed > 0)
 
   let label: string
   if (!outcome) {

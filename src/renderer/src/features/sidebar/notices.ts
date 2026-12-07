@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { SignInEnd } from '@shared/sign-in-end'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { agentSignInEnd, signInEndNotice } from '@renderer/features/agents/sign-in-end'
 import { updateCardLabel, type UpdateCard } from '@renderer/features/updates/card-model'
 import { useUpdates } from '@renderer/features/updates/use-updates'
@@ -36,11 +37,18 @@ export interface NoticeSummary {
   name: string
 }
 
-/** "Codex needs you to sign in", or how many agents do. */
-export function signInLabel(agents: readonly Pick<AgentStatus, 'name'>[]): string {
-  return agents.length === 1
-    ? i18n.t('sidebar:footer.signInOne', { name: agents[0]!.name })
-    : i18n.t('sidebar:footer.signInMany', { count: agents.length })
+/** "Codex needs you to sign in"、模型厂商配置提示，或汇总需要登录的智能体数量。 */
+export function signInLabel(
+  agents: readonly Pick<AgentStatus, 'name' | 'modelProviders'>[],
+): string {
+  if (agents.length === 1) {
+    const agent = agents[0]!
+    return i18n.t(
+      usesModelProviders(agent) ? 'sidebar:footer.signInProviderOne' : 'sidebar:footer.signInOne',
+      { name: agent.name },
+    )
+  }
+  return i18n.t('sidebar:footer.signInMany', { count: agents.length })
 }
 
 /** The notices' words and their sentence; null while no notice shows. */

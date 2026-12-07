@@ -882,9 +882,8 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     const platform = process.platform === 'win32' ? 'win32' : process.platform
 
     let accountState:
-      | { kind: 'none' }
-      | { kind: 'chatgpt'; email: string; planType: string }
-      | { kind: 'apiKey' } = { kind: 'none' }
+      { kind: 'none' } | { kind: 'chatgpt'; email: string; planType: string } | { kind: 'apiKey' } =
+      { kind: 'none' }
     let accountReads = 0
     let rateLimitReads = 0
     const server = new FakeAppServer()
@@ -1084,6 +1083,189 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
         limits: [],
       })
       expect(agents.status('codex~new').limitsError).toBeUndefined()
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('refreshes Codex subscription plan name via forced limits/account refresh and rateLimits planType', async () => {
+    const dir = await tempFolder('kettu-codex-plan-refresh-')
+    const addedDir = path.join(dir, 'codex-plan')
+    await mkdir(addedDir, { recursive: true })
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+
+    let cachedPlanType = 'plus'
+    let serverPlanType = 'plus'
+    const accountReadFlags: boolean[] = []
+    let rateLimitReads = 0
+    const server = new FakeAppServer()
+    server.on('account/read', (params) => {
+      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
+      accountReadFlags.push(refreshToken)
+      if (refreshToken) cachedPlanType = serverPlanType
+      return {
+        account: {
+          type: 'chatgpt',
+          email: 'plan@example.com',
+          planType: cachedPlanType,
+        },
+        requiresOpenaiAuth: true,
+      }
+    })
+    server.on('account/rateLimits/read', () => {
+      rateLimitReads++
+      return {
+        rateLimits: {
+          limitId: 'codex',
+          limitName: null,
+          planType: serverPlanType,
+          primary: { usedPercent: 18, windowDurationMins: 300, resetsAt: 2_000_000_000 },
+          secondary: { usedPercent: 6, windowDurationMins: 10080, resetsAt: 2_000_500_000 },
+        },
+      }
+    })
+
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { codex: { enabled: true } },
+      addedAgents: [{ id: 'codex~plan', name: 'Codex Plan', configDir: addedDir, created: true }],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const envService = new EnvironmentService({
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {
+        PATH: '',
+        ...(platform === 'win32' ? { USERPROFILE: dir } : { HOME: dir }),
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    envService.setConfigFolders(configFolders([CODEX], settings))
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.56',
+      env: envService,
+      diagnostics: new Diagnostics(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: '/usr/local/bin/codex',
+          args: ['app-server'],
+          env: {},
+          shell: false,
+          display: { command: '/usr/local/bin/codex', args: ['app-server'], env: {} },
+        },
+        adapter: null,
+        cli: { path: '/usr/local/bin/codex', version: '0.174.0', variable: null, problem: null },
+      }),
+      launcher: {
+        launch: () => {
+          let resolveExited!: (info: { code: number | null; signal: null }) => void
+          let exitedFlag = false
+          const exited = new Promise<{ code: number | null; signal: null }>((resolve) => {
+            resolveExited = resolve
+          })
+          const finish = (): void => {
+            if (exitedFlag) return
+            exitedFlag = true
+            resolveExited({ code: 0, signal: null })
+          }
+          return {
+            transport: server.transport,
+            pid: 3001,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return exitedFlag
+            },
+            stop: async () => {
+              finish()
+              return exited
+            },
+            kill: async () => finish(),
+          }
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      drivers: { 'codex-app-server': CODEX_DRIVER },
+      probeCli: async () => ({ version: '0.174.0' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      // 1. 首次打开拉取 Plus 套餐与限额。
+      await agents.refreshAccount('codex~plan')
+      expect(accountReadFlags).toEqual([false])
+      expect(rateLimitReads).toBe(1)
+      expect(agents.status('codex~plan').account).toEqual({
+        kind: 'account',
+        label: 'ChatGPT Plus',
+        email: 'plan@example.com',
+      })
+
+      // 2. 订阅升级到 Pro 100（prolite）：点击强制刷新限额应先刷新令牌并更新套餐名。
+      serverPlanType = 'prolite'
+      await agents.refreshLimits('codex~plan', { force: true })
+      expect(accountReadFlags).toEqual([false, true])
+      expect(rateLimitReads).toBe(2)
+      expect(agents.status('codex~plan').account).toEqual({
+        kind: 'account',
+        label: 'ChatGPT Pro 100',
+        email: 'plan@example.com',
+      })
+
+      // 3. 订阅升级到 Pro 500（promax）：点击强制刷新账号仅触发一次 refreshToken: true，不重复刷新。
+      serverPlanType = 'promax'
+      await agents.refreshAccount('codex~plan', { force: true })
+      expect(accountReadFlags).toEqual([false, true, true])
+      expect(rateLimitReads).toBe(3)
+      expect(agents.status('codex~plan').account).toEqual({
+        kind: 'account',
+        label: 'ChatGPT Pro 500',
+        email: 'plan@example.com',
+      })
+
+      // 4. 订阅变更为 Pro 200（pro）：即使关闭 probePlan 不提前刷账号，限额读取返回的 planType 也会同步套餐名。
+      serverPlanType = 'pro'
+      await agents.refreshLimits('codex~plan', { force: true, probePlan: false })
+      expect(rateLimitReads).toBe(4)
+      expect(agents.status('codex~plan').account).toEqual({
+        kind: 'account',
+        label: 'ChatGPT Pro 200',
+        email: 'plan@example.com',
+      })
     } finally {
       await agents.stopAll()
     }

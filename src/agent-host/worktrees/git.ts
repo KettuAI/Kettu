@@ -27,6 +27,7 @@ import type { WorktreeRecord } from '../storage'
 import type {
   AddRepositoryRequest,
   BranchRename,
+  LinkedWorktreeResolution,
   RemoveWorktreeResult,
   WorktreeBranchRemoval,
   WorktreeGit,
@@ -78,7 +79,20 @@ export interface WorktreeGitDeps {
   random?: () => string
   /** 遇到 Windows EBUSY 等临时占用时的重试退避间隔（毫秒），测试中可缩短。 */
   removeRetryDelaysMs?: readonly number[]
+  /** 可选路径规范化实现，默认使用 fs.realpath；测试模拟跨平台路径时可注入。 */
+  realpath?: (value: string) => Promise<string>
+  /** 可选读取目录 `.git` 指针文件的实现，默认读取磁盘文件；测试可注入。 */
+  readDotGitPointer?: (dir: string) => Promise<string | null>
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
+}
+
+const COMMIT_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+
+/** 判断 `.git` 文件内的 `gitdir:` 指针是否指向 Git linked worktree（排除 submodule）。 */
+function isWorktreeGitdirPointer(pointer: string): boolean {
+  const normalized = pointer.replace(/\\/g, '/')
+  if (/(?:^|\/)modules\//i.test(normalized)) return false
+  return /(?:^|\/)worktrees\/[^/]+(?:\/|$)/i.test(normalized)
 }
 
 function gitError(label: string, result: ExecResult): HostError {
@@ -204,7 +218,24 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   const git = (cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS): Promise<ExecResult> =>
     exec('git', args, { cwd, timeoutMs })
 
-  const canonical = (value: string): Promise<string> => canonicalizePath(value, platform, realpath)
+  const realpathFn = deps.realpath ?? realpath
+  const canonical = (value: string): Promise<string> =>
+    canonicalizePath(value, platform, realpathFn)
+
+  async function readDotGitPointer(dir: string): Promise<string | null> {
+    if (deps.readDotGitPointer) return deps.readDotGitPointer(dir)
+    try {
+      const dotGit = p.join(dir, '.git')
+      const info = await lstat(dotGit)
+      if (!info.isFile()) return null
+      const content = await readFile(dotGit, 'utf8')
+      const line = content.split(/\r?\n/, 1)[0]?.trim() ?? ''
+      const match = /^gitdir:\s*(.+)$/i.exec(line)
+      return match ? match[1]!.trim() : null
+    } catch {
+      return null
+    }
+  }
 
   async function resolveCommit(cwd: string, rev: string): Promise<string | null> {
     if (rev === '' || rev.includes('\0')) return null
@@ -292,7 +323,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   interface ListedWorktree {
     path: string
+    head: string | null
     branch: string | null
+    bare: boolean
+    detached: boolean
+    prunable: boolean
   }
 
   async function listWorktrees(projectPath: string): Promise<ListedWorktree[]> {
@@ -302,10 +337,26 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     let current: ListedWorktree | null = null
     for (const field of result.stdout.split('\0')) {
       if (field.startsWith('worktree ')) {
-        current = { path: field.slice('worktree '.length), branch: null }
+        current = {
+          path: field.slice('worktree '.length),
+          head: null,
+          branch: null,
+          bare: false,
+          detached: false,
+          prunable: false,
+        }
         listed.push(current)
+      } else if (current && field.startsWith('HEAD ')) {
+        const oid = field.slice('HEAD '.length).trim()
+        current.head = COMMIT_OID_RE.test(oid) ? oid : null
       } else if (current && field.startsWith('branch refs/heads/')) {
         current.branch = field.slice('branch refs/heads/'.length)
+      } else if (current && field === 'bare') {
+        current.bare = true
+      } else if (current && field === 'detached') {
+        current.detached = true
+      } else if (current && (field === 'prunable' || field.startsWith('prunable '))) {
+        current.prunable = true
       }
     }
     return Promise.all(
@@ -314,6 +365,133 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         path: await canonical(entry.path).catch(() => entry.path),
       })),
     )
+  }
+
+  /**
+   * 通过真实 Git 元数据校验目标目录是否为有效的 linked worktree：
+   * 1. 利用 `git rev-parse --show-toplevel --absolute-git-dir --git-common-dir` 区分主工作树/submodule 与 linked worktree；
+   * 2. 利用 `git worktree list --porcelain -z` 交叉核验该目录仍有效登记在主仓中，并读取主仓路径、分支与 HEAD；
+   * 3. 识别断裂或脱离登记的 `.git` worktree 指针，返回 `invalid` 避免静默错绑或误建项目。
+   */
+  async function resolveLinkedWorktree(targetPath: string): Promise<LinkedWorktreeResolution> {
+    const requestedPath = await canonical(targetPath).catch(() => p.resolve(targetPath))
+    const rev = await git(requestedPath, [
+      'rev-parse',
+      '--show-toplevel',
+      '--absolute-git-dir',
+      '--git-common-dir',
+    ])
+    if (!ok(rev)) {
+      const pointer = await readDotGitPointer(requestedPath)
+      if (pointer !== null && isWorktreeGitdirPointer(pointer)) {
+        return {
+          kind: 'invalid',
+          reason: 'The .git pointer refers to a missing or broken Git worktree.',
+        }
+      }
+      if (
+        /not a git repository:\s*.*worktrees[\\/]/i.test(rev.stderr) &&
+        !/modules[\\/]/i.test(rev.stderr)
+      ) {
+        return {
+          kind: 'invalid',
+          reason: 'The Git worktree metadata is missing or broken.',
+        }
+      }
+      return { kind: 'not_linked_worktree' }
+    }
+
+    const lines = rev.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+    if (lines.length < 3) return { kind: 'not_linked_worktree' }
+    const [rawTopLevel, rawGitDir, rawCommonDir] = lines
+    const resolveFromRequested = (value: string): string => p.resolve(requestedPath, value)
+    const [toplevel, gitDir, commonDir] = await Promise.all([
+      canonical(resolveFromRequested(rawTopLevel!)).catch(() => resolveFromRequested(rawTopLevel!)),
+      canonical(resolveFromRequested(rawGitDir!)).catch(() => resolveFromRequested(rawGitDir!)),
+      canonical(resolveFromRequested(rawCommonDir!)).catch(() =>
+        resolveFromRequested(rawCommonDir!),
+      ),
+    ])
+
+    // 主工作树或 submodule 的 gitDir 与 commonDir 相同，均不属于 linked worktree。
+    if (samePath(gitDir, commonDir, platform)) {
+      return { kind: 'not_linked_worktree' }
+    }
+    if (!isInside(gitDir, commonDir, platform)) {
+      return {
+        kind: 'invalid',
+        reason: 'The Git worktree metadata does not match its common repository directory.',
+      }
+    }
+
+    let listed: ListedWorktree[]
+    try {
+      listed = await listWorktrees(toplevel)
+    } catch (error) {
+      return {
+        kind: 'invalid',
+        reason: error instanceof Error ? error.message : String(error),
+      }
+    }
+    if (listed.length === 0) {
+      return {
+        kind: 'invalid',
+        reason: 'Git did not report any registered worktrees for this repository.',
+      }
+    }
+    const mainEntry = listed[0]!
+    const matched = listed.slice(1).find((entry) => samePath(entry.path, toplevel, platform))
+    if (!matched) {
+      if (samePath(mainEntry.path, toplevel, platform)) {
+        return { kind: 'not_linked_worktree' }
+      }
+      return {
+        kind: 'invalid',
+        reason:
+          'This folder is not registered as an active linked worktree in its main repository.',
+      }
+    }
+    if (matched.prunable) {
+      return {
+        kind: 'invalid',
+        reason: 'This linked worktree is marked prunable in Git metadata.',
+      }
+    }
+
+    const branch = matched.detached ? null : matched.branch
+    const headOid = matched.head ?? (await resolveCommit(toplevel, 'HEAD').catch(() => null))
+    const defaultResolved = mainEntry.bare
+      ? null
+      : await resolveDefaultBase(mainEntry.path).catch(() => null)
+    let base: string
+    let baseOid: string | null
+    if (defaultResolved !== null) {
+      base = defaultResolved.base
+      baseOid = defaultResolved.baseOid
+      if (headOid !== null) {
+        const mb = await git(mainEntry.path, ['merge-base', defaultResolved.baseOid, headOid])
+        const mergedOid = ok(mb) ? mb.stdout.trim() : ''
+        if (COMMIT_OID_RE.test(mergedOid)) baseOid = mergedOid
+      }
+    } else {
+      base = branch ?? 'HEAD'
+      baseOid = headOid
+    }
+
+    return {
+      kind: 'linked_worktree',
+      mainRepoPath: mainEntry.path,
+      worktreePath: matched.path,
+      requestedPath,
+      branch,
+      headOid,
+      base,
+      baseOid,
+      bareMain: mainEntry.bare,
+    }
   }
 
   async function rootFor(projectPath: string, root: string | null): Promise<string> {
@@ -1224,6 +1402,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   return {
     rootFor,
     defaultBase,
+    resolveLinkedWorktree,
     create,
     renameBranch,
     copyLocalFiles: (projectPath, worktreePath, extra) =>

@@ -9,12 +9,14 @@ import {
   AiBrain01Icon,
   ArrowDown01Icon,
   AtIcon,
+  CommandLineIcon,
   FlashIcon,
   Link01Icon,
   Message01Icon,
   Search01Icon,
   SidebarRightIcon,
   Tick02Icon,
+  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -35,9 +37,11 @@ import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
 import { DangerButton, Pill } from '@renderer/features/settings/controls'
 import { FlashContext } from '@renderer/features/settings/model'
+import { PlaceAction } from '@renderer/features/settings/places'
 import { focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
@@ -375,15 +379,20 @@ function PluginBody({
           (entry.name === row.name || entry.id.endsWith(`:${row.name}`) || entry.id === row.name),
       )
       if (found) {
-        return () => openMarketplace({ item: itemKey({ kind: 'workflow', id: found.id }), tab: 'installed' })
+        return () =>
+          openMarketplace({ item: itemKey({ kind: 'workflow', id: found.id }), tab: 'installed' })
       }
       return () => setMarketplaceTab('installed', 'workflows')
     }
-    if (row.kind === 'command' || row.kind === 'role') {
-      return () => setMarketplaceTab('installed', 'commands')
-    }
     return null
   }
+  const allItemRows = contentsRows(contents)
+  const nonCommandRoleRows = allItemRows.filter(
+    (row) => row.kind !== 'command' && row.kind !== 'role',
+  )
+  const manifestCmdRoleRows = allItemRows.filter(
+    (row) => row.kind === 'command' || row.kind === 'role',
+  )
   return (
     <FlashContext.Provider value={flash}>
       <div className="k-mkt-body__main kettu-sd k-plug-home">
@@ -425,7 +434,8 @@ function PluginBody({
         })}
         <StatusSection plugin={plugin} />
         <WhereSection plugin={plugin} />
-        <PluginItemsSection rows={contentsRows(contents)} resolveOpen={resolveOpenItem} />
+        <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
+        <PluginItemsSection rows={nonCommandRoleRows} resolveOpen={resolveOpenItem} />
         {contents.script && (
           <section className="k-plug-sec">
             <h3>
@@ -474,6 +484,103 @@ function PluginBody({
         />
       </div>
     </FlashContext.Provider>
+  )
+}
+
+/** Commands & Roles provided by this plugin (D4: displayed inline on the plugin's page). */
+function PluginCommandsAndRolesSection({
+  pluginId,
+  fallbackRows,
+}: {
+  pluginId: string
+  fallbackRows: ReturnType<typeof contentsRows>
+}) {
+  const { t } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
+  const data = useMarketplaceStore((s) => s.commandsAndRoles)
+  useEffect(() => {
+    const store = useMarketplaceStore.getState()
+    if (!store.commandsAndRoles && !store.commandsAndRolesLoading) {
+      store.visitAuxiliary({ installed: true })
+    }
+  }, [useMarketplaceStore])
+
+  const commands = (data?.commands ?? []).filter(
+    (item) => item.origin === 'plugin' && item.pluginId === pluginId,
+  )
+  const roles = (data?.roles ?? []).filter(
+    (item) => item.origin === 'plugin' && item.pluginId === pluginId,
+  )
+  const scannedCount = commands.length + roles.length
+  const totalCount = scannedCount > 0 ? scannedCount : fallbackRows.length
+  if (totalCount === 0) return null
+
+  return (
+    <section className="k-plug-sec">
+      <h3>
+        {t('v2.installedTabs.commands')}
+        <span className="k-plug-sec__count">{totalCount}</span>
+      </h3>
+      <div className="mx-list">
+        {scannedCount > 0 ? (
+          <>
+            {commands.map((cmd) => (
+              <div key={`cmd:${cmd.name}`} className="mx-row" data-plain="">
+                <span className="mx-icon-tile mx-icon-tile--sm">
+                  <Icon icon={CommandLineIcon} size={15} />
+                </span>
+                <div className="mx-row__text">
+                  <b>
+                    <code className="mx-mono">/{cmd.name}</code>
+                    {cmd.inputHint && <small>{cmd.inputHint}</small>}
+                  </b>
+                  <small>{cmd.description || homeShort(cmd.file)}</small>
+                </div>
+                {!isWeb && (
+                  <div className="mx-row__end">
+                    <PlaceAction path={cmd.file} icon />
+                  </div>
+                )}
+              </div>
+            ))}
+            {roles.map((role) => (
+              <div key={`role:${role.name}`} className="mx-row" data-plain="">
+                <span className="mx-icon-tile mx-icon-tile--sm">
+                  <Icon icon={UserMultiple02Icon} size={15} />
+                </span>
+                <div className="mx-row__text">
+                  <b>
+                    {role.title}
+                    <code className="mx-mono">{role.name}</code>
+                  </b>
+                  <small>{role.description || homeShort(role.file)}</small>
+                </div>
+                {!isWeb && (
+                  <div className="mx-row__end">
+                    <PlaceAction path={role.file} icon />
+                  </div>
+                )}
+              </div>
+            ))}
+          </>
+        ) : (
+          fallbackRows.map((row, idx) => (
+            <div key={`${row.kind}:${row.title}:${idx}`} className="mx-row" data-plain="">
+              <span className="mx-icon-tile mx-icon-tile--sm">
+                <Icon
+                  icon={row.kind === 'command' ? CommandLineIcon : UserMultiple02Icon}
+                  size={15}
+                />
+              </span>
+              <div className="mx-row__text">
+                <b>{row.kind === 'command' ? `/${row.title.replace(/^\//, '')}` : row.title}</b>
+                {row.line && <small>{row.line}</small>}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
   )
 }
 

@@ -92,6 +92,9 @@ import type {
   SshServerUpsertInput,
   SshVaultSnapshot,
 } from './ssh-vault'
+import type { AgentProvidersApi } from './agent-providers'
+import type { GatewayApi } from './gateway'
+import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
@@ -223,6 +226,7 @@ export type AppCommand =
   | { kind: 'confirm-debug-restart' }
   | { kind: 'toggle-sidebar' }
   | { kind: 'open-session'; sessionId: string }
+  | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
@@ -239,9 +243,9 @@ export type AppCommand =
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
   | { kind: 'report-problem'; span?: { from: number; to: number } }
-  /** macOS: closing hid the window, which keeps its page; none of its sessions counts as seen. */
+  /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
   | { kind: 'window-hidden' }
-  /** The window hidden on close shows again. */
+  /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
 
 /**
@@ -837,6 +841,10 @@ export interface IpcEventContract {
   'app:command': AppCommand
   /** To the focused window: a session's turn ended, failed or waits, in place of a notification. */
   'app:attention': AttentionNotice
+  /** 主窗口进入或退出 macOS 原生全屏状态（全屏时隐藏红绿灯，供渲染进程收回顶栏左侧占位）。 */
+  'window:fullscreen': boolean
+  /** The window gained or lost the system's focus. */
+  'window:focus': boolean
   'report:recording-changed': ReportRecording | null
   'app:shortcut': ForwardedKey
   'artifact:blocked': ArtifactBlockedEvent
@@ -978,6 +986,10 @@ export interface KettuApi {
     setPageVisibility?(hidden: boolean): void
     closeWindow(): void
     onCommand(listener: (command: AppCommand) => void): () => void
+    /** 订阅主窗口原生全屏态变更（仅 macOS 桌面端派发，用于同步红绿灯占位）。 */
+    onFullScreen?(listener: (fullScreen: boolean) => void): () => void
+    /** Whether the window has the system's focus, replayed to a new listener; desktop only. */
+    onWindowFocus?(listener: (focused: boolean) => void): () => void
     /** A session's turn ended, failed or waits for the user while this window is in front. */
     onAttention(listener: (notice: AttentionNotice) => void): () => void
     reportInteractive(): void
@@ -1584,6 +1596,9 @@ export interface KettuApi {
     fromClipboard(files: File[]): Promise<GrantedAttachment[]> | null
   }
   agents: AgentsApi
+  providers: ProvidersApi
+  gateway: GatewayApi
+  agentProviders: AgentProvidersApi
   terminals: TerminalsApi
   /** The mobile devices of this computer, through the device host. */
   devices: DevicesApi & {

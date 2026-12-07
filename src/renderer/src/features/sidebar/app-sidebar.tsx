@@ -115,6 +115,7 @@ import { ImportSessionsDialog } from './import-sessions'
 import { InsecureCard } from './insecure-card'
 import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { signInLabel, useNotices } from './notices'
 import { SignInEndCard } from './sign-in-end-card'
 import { SignInAgentMark, SignInMarkStack } from './sign-in-mark'
@@ -1413,7 +1414,11 @@ function SignInCard({ agents }: { agents: readonly AgentStatus[] }) {
       }
       text={label}
       label={label}
-      detail={t('footer.signInDetail')}
+      detail={t(
+        single && usesModelProviders(single)
+          ? 'footer.signInProviderDetail'
+          : 'footer.signInDetail',
+      )}
       fades={agents.length > 3}
       onOpen={onOpen}
       onDismiss={() => dismissSignIn(agents.map((agent) => agent.id))}

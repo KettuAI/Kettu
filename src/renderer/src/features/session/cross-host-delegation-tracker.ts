@@ -32,8 +32,7 @@ export async function executeCrossHostDelegation(
   if (!promptText) {
     throw new Error(i18n.t('composer:crossHostDelegation.emptyTask'))
   }
-  const rawProjectPath =
-    input.targetProjectPath === null ? null : hostPath(input.targetProjectPath)
+  const rawProjectPath = input.targetProjectPath === null ? null : hostPath(input.targetProjectPath)
   const targetHostId =
     input.originHostId !== null && input.targetHostId === input.originHostId
       ? null

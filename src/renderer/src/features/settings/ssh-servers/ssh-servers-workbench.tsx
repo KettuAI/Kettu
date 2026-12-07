@@ -41,6 +41,7 @@ import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
 import { openSettingsItem } from '@renderer/stores/view'
 import { SshFingerprintDialog } from './ssh-fingerprint-dialog'
 import { SshImportDialog } from './ssh-import-dialog'
+import { SshSelect, type SshSelectOption } from './ssh-select'
 
 function formatRemaining(expiresAt: number | null, now: number, sessionLabel: string): string {
   if (expiresAt === null) return sessionLabel
@@ -132,6 +133,22 @@ export function SshServersWorkbench() {
     }
     return [...set].sort()
   }, [servers])
+
+  const groupFilterOptions = useMemo<SshSelectOption[]>(
+    () => [
+      { value: 'all', label: t('sshServers.filter.allGroups') },
+      ...allGroups.filter((g) => g !== 'all').map((g) => ({ value: g, label: g })),
+    ],
+    [allGroups, t],
+  )
+
+  const credentialOptions = useMemo<SshSelectOption[]>(
+    () => [
+      { value: '', label: t('sshServers.fields.unboundCredential') },
+      ...credentials.map((cred) => ({ value: cred.id, label: cred.name })),
+    ],
+    [credentials, t],
+  )
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -351,18 +368,13 @@ export function SshServersWorkbench() {
             />
           </div>
 
-          <select
+          <SshSelect
             value={groupFilter}
-            onChange={(e) => setGroupFilter(e.target.value)}
-            className="h-8 rounded-lg border border-border-default bg-surface px-2.5 text-hint text-foreground outline-none focus:border-(--focus)"
-          >
-            <option value="all">{t('sshServers.filter.allGroups')}</option>
-            {allGroups.map((g) => (
-              <option key={g} value={g}>
-                {g}
-              </option>
-            ))}
-          </select>
+            options={groupFilterOptions}
+            onValueChange={setGroupFilter}
+            ariaLabel={t('sshServers.fields.group')}
+            triggerClassName="min-w-28 max-w-48 text-hint text-foreground"
+          />
 
           <div className="inline-flex rounded-lg bg-subtle p-0.5 text-[12px] font-medium">
             {(['all', 'standard', 'production'] as const).map((tier) => (
@@ -800,18 +812,14 @@ export function SshServersWorkbench() {
               className="h-9 rounded-lg border border-border-default bg-surface px-3 text-ui text-foreground outline-none focus:border-(--focus)"
             />
           ) : (
-            <select
+            <SshSelect
               value={bulkCredInput}
-              onChange={(e) => setBulkCredInput(e.target.value)}
-              className="h-9 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
-            >
-              <option value="">{t('sshServers.fields.unboundCredential')}</option>
-              {credentials.map((cred) => (
-                <option key={cred.id} value={cred.id}>
-                  {cred.name}
-                </option>
-              ))}
-            </select>
+              options={credentialOptions}
+              onValueChange={setBulkCredInput}
+              ariaLabel={t('sshServers.fields.credential')}
+              disabled={bulkBusy}
+              triggerClassName="w-full data-[size=default]:h-9 text-ui text-foreground"
+            />
           )}
           <DialogFooter>
             <Button type="button" variant="outline" size="dialog" onClick={() => setBulkMode(null)}>

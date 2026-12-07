@@ -375,6 +375,19 @@ describe('ACP v2 mapper', () => {
       ),
     )
     expect(state.thread().session.usage?.cost).toEqual({ amount: 0.5, currency: 'USD' })
+    // 空货币码会被忽略并沿用已有费用，显式 null 才会清空费用。
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'usage_update',
+          used: 2000,
+          size: 100000,
+          cost: { amount: 0.8, currency: '  ' },
+        },
+        state.context(),
+      ),
+    )
+    expect(state.thread().session.usage?.cost).toEqual({ amount: 0.5, currency: 'USD' })
     state.target.apply(
       mapV2SessionUpdate(
         { sessionUpdate: 'usage_update', used: 2000, size: 100000, cost: null },

@@ -66,8 +66,8 @@ export function useWorkflowRows(): RowDef[] {
       id: 'workflow-custom-models',
       setting: 'agents.workflow-custom-models',
       group: workflowGroup,
-      layout: 'custom',
-      render: () => <CustomModelsManager />,
+      layout: 'block',
+      render: (text) => <CustomModelsManager text={text} />,
     },
   ]
   if (!settings) {

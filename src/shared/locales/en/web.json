@@ -3,6 +3,7 @@
     "title": "Use Kettu in this browser",
     "intro": "In Kettu on the computer, or on a device already added to it, open Settings › Remote access › Add device, choose Browser and scan its QR code with this device's camera, or paste its link here.",
     "introHosted": "Choose a computer signed in to your Kettu account, or enter a pairing link or 8-character code from Add device or `kettu pair`.",
+    "introOwnRelay": "Enter this relay’s access key to list online computers with no Kettu account required, or pair with a link.",
     "linkLabel": "Pairing link or 8-character code",
     "linkPlaceholder": "http://…/pair#…",
     "linkPlaceholderHosted": "K7M9-P4X2 or https://kettu.sh/pair#…",
@@ -57,6 +58,30 @@
         "signed_out": "Your sign-in is no longer active. Sign in again to connect.",
         "update_client": "This page is older than Kettu on {{name}}. Reload the page.",
         "update_host": "Kettu on {{name}} is too old for this page. Update Kettu on {{name}}."
+      }
+    },
+    "ownRelay": {
+      "heading": "Computers on this relay",
+      "keyLabel": "Relay access key or link",
+      "keyPlaceholder": "krk_… or https://relay.example.com#key=krk_…",
+      "keyHint": "Kept only in this browser tab to list online computers on this relay.",
+      "find": "Find computers",
+      "changeKey": "Change key",
+      "error": {
+        "invalid": "Enter this relay’s access key (krk_…) or its full link from `kettu-relay link`.",
+        "other_relay": "That link is for a different relay. Paste the access key for this relay."
+      },
+      "keyRefused": {
+        "title": "Access key was refused",
+        "body": "The key does not match this relay, or it was reset. Run `kettu-relay link` on your server and enter the current key."
+      },
+      "unavailable": {
+        "title": "Cannot reach this relay",
+        "body": "Your computers appear here once the relay answers."
+      },
+      "empty": {
+        "title": "No discoverable computers online",
+        "body": "Computers connected to this relay appear here once remote access and “Discoverable” are turned on."
       }
     },
     "failed": {

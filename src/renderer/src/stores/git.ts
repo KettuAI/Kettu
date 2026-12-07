@@ -5,7 +5,9 @@ import type {
   ProjectDeepScanResult,
 } from '@shared/agent-host'
 import {
+  classifyReferenceErrorMessage,
   GITHUB_LOGIN,
+  isReferenceErrorKind,
   type GitOperation,
   type GitStatus,
   type GitHubReference,
@@ -14,6 +16,7 @@ import {
   type PullRequest,
   type PullRequestStack,
   type PushTag,
+  type ReferenceErrorKind,
   type ReferenceLookup,
   type RepositoryReferenceItem,
   type RepositorySummary,
@@ -141,6 +144,8 @@ export interface HostGitState {
   pullRequestAliases: Record<string, string>
   /** By URL, why a reference's details did not load, until they do. */
   referenceErrors: Record<string, string>
+  /** 按引用 URL 记录上次加载失败的语义分类，供预览卡区分未找到、未登录与网络错误。 */
+  referenceErrorKinds: Record<string, ReferenceErrorKind>
   /** By canonical URL, lightweight issue/PR summary remembered from the `#` reference picker. */
   referenceSummaries: Record<string, RepositoryReferenceItem>
   /** By login, a chip author's picture as a data: URL, or null when GitHub has none. */
@@ -157,6 +162,7 @@ const EMPTY_HOST_GIT: HostGitState = {
   stackUnavailable: {},
   pullRequestAliases: {},
   referenceErrors: {},
+  referenceErrorKinds: {},
   referenceSummaries: {},
   avatars: {},
   tools: null,
@@ -293,6 +299,33 @@ export function referenceErrorOf(
   url: string,
 ): string | null {
   return hostGitOf(s, hostId).referenceErrors[url] ?? null
+}
+
+/** 获取 `hostId` 上某引用上次加载失败的语义分类，无失败记录时返回 null。 */
+export function referenceErrorKindOf(
+  s: Pick<GitStore, 'byHost'>,
+  hostId: string | null,
+  url: string,
+): ReferenceErrorKind | null {
+  return hostGitOf(s, hostId).referenceErrorKinds[url] ?? null
+}
+
+/** 根据结构化错误 data/code 与兜底错误文案识别 GitHub 引用加载失败的语义分类。 */
+export function classifyReferenceError(error: unknown): ReferenceErrorKind {
+  if (typeof error === 'object' && error !== null && 'data' in error) {
+    const data = (error as { data?: unknown }).data
+    if (typeof data === 'object' && data !== null && 'reason' in data) {
+      const reason = (data as { reason?: unknown }).reason
+      if (isReferenceErrorKind(reason)) return reason
+    }
+  }
+  const code = errorCode(error)
+  if (code === 'not_found') return 'not-found'
+  if (code === 'auth_required') return 'gh-signed-out'
+  if (code === 'timeout' || code === 'host_offline' || code === 'host_restarted') {
+    return 'network'
+  }
+  return classifyReferenceErrorMessage(errorMessage(error))
 }
 
 /** A lightweight issue/PR summary remembered from the `#` picker until full details load. */
@@ -541,9 +574,22 @@ export function scheduleProjectRepositoriesRefresh(projectPath: string): void {
 
 /** Selects `repoRoot` as the active Git pane repository for `projectPath` and refreshes its state. */
 export function selectProjectRepository(projectPath: string, repoRoot: string): void {
-  useGitStore.setState((s) => ({
-    selectedRepo: { ...s.selectedRepo, [projectPath]: repoRoot },
-  }))
+  useGitStore.setState((s) => {
+    const previous = s.selectedRepo[projectPath]
+    const toClear = previous && previous !== repoRoot ? [previous, repoRoot] : [repoRoot]
+    let nextBox = s.box
+    for (const key of toClear) {
+      const current = nextBox[key]
+      if (current && current.problem !== null) {
+        if (nextBox === s.box) nextBox = { ...s.box }
+        nextBox[key] = { ...current, problem: null }
+      }
+    }
+    return {
+      selectedRepo: { ...s.selectedRepo, [projectPath]: repoRoot },
+      ...(nextBox === s.box ? {} : { box: nextBox }),
+    }
+  })
   refreshGitProject(repoRoot)
 }
 
@@ -712,6 +758,7 @@ function receivePullRequest(pr: PullRequest, asked: string, hostId: string | nul
         ? h.pullRequestAliases
         : setCapped(h.pullRequestAliases, asked, pr.url, MAX_CACHED_REFS),
     referenceErrors: without(h.referenceErrors, asked),
+    referenceErrorKinds: without(h.referenceErrorKinds, asked),
   }))
 }
 
@@ -723,8 +770,10 @@ function loadOnce(hostId: string | null, url: string, run: () => Promise<void>):
     const started: Promise<void> = run()
       .catch((error: unknown) => {
         const message = errorMessage(error)
+        const kind = classifyReferenceError(error)
         updateHostGit(hostId, (h) => ({
           referenceErrors: setCapped(h.referenceErrors, url, message, MAX_CACHED_REFS),
+          referenceErrorKinds: setCapped(h.referenceErrorKinds, url, kind, MAX_CACHED_REFS),
         }))
       })
       .finally(() =>
@@ -804,6 +853,7 @@ export function receiveReference(
       stacks: setCapped(h.stacks, url, found.stack, MAX_CACHED_REFS),
       stackUnavailable: without(h.stackUnavailable, url),
       referenceErrors: without(h.referenceErrors, url),
+      referenceErrorKinds: without(h.referenceErrorKinds, url),
     }))
     return
   }
@@ -812,7 +862,10 @@ export function receiveReference(
     updateHostGit(hostId, (h) => {
       // Keep an already-loaded stack visible on transient refresh issues instead of flashing away.
       if (h.stacks[url] && (found.reason === 'timeout' || found.reason === 'unavailable')) {
-        return { referenceErrors: without(h.referenceErrors, url) }
+        return {
+          referenceErrors: without(h.referenceErrors, url),
+          referenceErrorKinds: without(h.referenceErrorKinds, url),
+        }
       }
       return {
         stacks:
@@ -821,6 +874,7 @@ export function receiveReference(
             : h.stacks,
         stackUnavailable: setCapped(h.stackUnavailable, url, found.reason, MAX_CACHED_REFS),
         referenceErrors: without(h.referenceErrors, url),
+        referenceErrorKinds: without(h.referenceErrorKinds, url),
       }
     })
     return
@@ -829,6 +883,7 @@ export function receiveReference(
   updateHostGit(hostId, (h) => ({
     issues: setCapped(h.issues, url, found.issue, MAX_CACHED_REFS),
     referenceErrors: without(h.referenceErrors, url),
+    referenceErrorKinds: without(h.referenceErrorKinds, url),
   }))
 }
 
@@ -901,6 +956,8 @@ export function isReferenceSettled(
     const unavailable = h.stackUnavailable[ref.url]
     return unavailable !== undefined
   }
+  // 仓库中明确不存在该编号时视为已稳定，停止后台 watcher 持续轮询。
+  if (h.referenceErrorKinds[ref.url] === 'not-found') return true
   const issue = ref.kind === 'issue' ? h.issues[ref.url] : undefined
   return issue !== undefined && issue.state !== 'open'
 }
@@ -1095,6 +1152,38 @@ function clearAuthStackFallbacks(
   return changed ? next : current.stackUnavailable
 }
 
+/** 当 `gh` 恢复就绪时，清除此前因未安装或未登录产生的引用失败缓存以便立即重试。 */
+function clearAuthReferenceErrors(
+  hostId: string | null,
+  current: HostGitState,
+  tools: GitTools,
+): Pick<HostGitState, 'referenceErrors' | 'referenceErrorKinds'> {
+  if (tools.gh.state !== 'ready') {
+    return {
+      referenceErrors: current.referenceErrors,
+      referenceErrorKinds: current.referenceErrorKinds,
+    }
+  }
+  let changed = false
+  const nextErrors: Record<string, string> = { ...current.referenceErrors }
+  const nextKinds: Record<string, ReferenceErrorKind> = {}
+  for (const [url, kind] of Object.entries(current.referenceErrorKinds)) {
+    if (kind === 'gh-missing' || kind === 'gh-signed-out') {
+      delete nextErrors[url]
+      forget(hostId, url)
+      changed = true
+    } else {
+      nextKinds[url] = kind
+    }
+  }
+  return changed
+    ? { referenceErrors: nextErrors, referenceErrorKinds: nextKinds }
+    : {
+        referenceErrors: current.referenceErrors,
+        referenceErrorKinds: current.referenceErrorKinds,
+      }
+}
+
 /** Applies a `git.tools` push event from `hostId` (null for this computer). */
 export function receiveGitTools(hostId: string | null, tools: GitTools): void {
   toolsSeq.set(hostId, (toolsSeq.get(hostId) ?? 0) + 1)
@@ -1102,6 +1191,7 @@ export function receiveGitTools(hostId: string | null, tools: GitTools): void {
     tools,
     toolsError: null,
     stackUnavailable: clearAuthStackFallbacks(hostId, h, tools),
+    ...clearAuthReferenceErrors(hostId, h, tools),
   }))
 }
 
@@ -1119,6 +1209,7 @@ export function loadGitTools(hostId: string | null = null): Promise<void> {
             tools,
             toolsError: null,
             stackUnavailable: clearAuthStackFallbacks(hostId, h, tools),
+            ...clearAuthReferenceErrors(hostId, h, tools),
           }))
         }
       },
@@ -1254,6 +1345,59 @@ export function updateCommitBox(projectPath: string, change: Partial<CommitBox>)
   useGitStore.setState((s) => ({
     box: { ...s.box, [projectPath]: { ...(s.box[projectPath] ?? EMPTY_BOX), ...change } },
   }))
+}
+
+/** 清理指定仓库提交输入框上残留的生成或提交报错，保留用户已输入的草稿文本。 */
+export function clearCommitBoxProblem(projectPath: string): void {
+  useGitStore.setState((s) => {
+    const current = s.box[projectPath]
+    if (!current || current.problem === null) return s
+    return { box: { ...s.box, [projectPath]: { ...current, problem: null } } }
+  })
+}
+
+/** 记录用户手动编辑的提交信息，并顺带清除过时的生成/提交报错。 */
+export function editCommitBoxMessage(projectPath: string, message: string): void {
+  updateCommitBox(projectPath, { message, edited: true, problem: null })
+}
+
+/**
+ * 仅在用户显式点击生成按钮时调用，为已勾选的变更文件生成提交信息。
+ * 打开 Git 面板或切换仓库时不会自动调用此函数；生成过程中先复核当前工作区变更。
+ */
+export async function generateCommitMessage(
+  projectPath: string,
+  tickedPaths: readonly string[],
+  options?: { isVisible?: () => boolean },
+): Promise<boolean> {
+  const asked = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
+  if (asked.writing || tickedPaths.length === 0) return false
+  updateCommitBox(projectPath, { drafted: true, writing: true, problem: null })
+  try {
+    // 列表可能仍停留在上一次提交前，先过滤出当前确实仍有变更的文件路径。
+    const here = new Set((await host('git.changes', { projectPath })).map((file) => file.path))
+    const paths = tickedPaths.filter((path) => here.has(path))
+    if (paths.length === 0) {
+      updateCommitBox(projectPath, { drafted: false, writing: false })
+      return false
+    }
+    const written = await host('git.commitMessage', { projectPath, paths })
+    updateCommitBox(projectPath, {
+      message: written,
+      edited: false,
+      writing: false,
+      problem: null,
+    })
+    return true
+  } catch (failure) {
+    // 若面板在请求返回前已卸载，仅结束生成态而不把无人看到的报错残留到下次打开。
+    const visible = options?.isVisible ? options.isVisible() : true
+    updateCommitBox(projectPath, {
+      writing: false,
+      problem: visible ? errorMessage(failure) : null,
+    })
+    return false
+  }
 }
 
 export function updatePullRequestForm(projectPath: string, change: Partial<PullRequestForm>): void {

@@ -24,6 +24,7 @@ import { invalidateMediaForSession } from '@renderer/features/session/media/gran
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
 import { shareSignatureSlot } from '@renderer/features/session/thread-items'
+import { isPageHidden } from '@renderer/lib/page-visibility'
 import { flushFrame, registerThreadFrameFlush, scheduleFrameFlush } from './frame-batch'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
@@ -81,6 +82,15 @@ const keepWatchedLimit = (): number => (isWebClient() ? KEEP_WATCHED_WEB : KEEP_
 const watched: string[] = [] // most recent last
 // The sessions the split shows, folded panes included; they stay watched however many there are.
 let pinned: string[] = []
+// Until the layout reports its sessions, every replica counts as shown.
+let layoutKnown = false
+/**
+ * Batches of a replica no pane shows apply on a timer rather than an animation frame: a frame
+ * requested for them would restyle and repaint the window up to 120 times a second while nothing
+ * on screen changes. The host sends at this rate, so tool and step times are seen as precisely.
+ */
+const BACKGROUND_FLUSH_MS = 16
+let backgroundTimer: ReturnType<typeof setTimeout> | null = null
 const pending = new Map<string, PatchBatch[]>() // batches that arrived before their snapshot
 const pendingOverflow = new Set<string>()
 const snapshotsInFlight = new Map<string, Promise<void>>()
@@ -356,6 +366,24 @@ function mayHaveMutatedMedia(
   return false
 }
 
+function scheduleFlushFor(sessionId: string): void {
+  // A hidden window keeps the frame path: it runs no frames, so the batches wait until it shows.
+  if (
+    !layoutKnown ||
+    pinned.includes(sessionId) ||
+    isPageHidden() ||
+    typeof requestAnimationFrame !== 'function'
+  ) {
+    scheduleFrameFlush()
+    return
+  }
+  if (backgroundTimer !== null) return
+  backgroundTimer = setTimeout(() => {
+    backgroundTimer = null
+    flushFrame()
+  }, BACKGROUND_FLUSH_MS)
+}
+
 function dropQueuedFor(sessionId: string): void {
   if (queuedLast.delete(sessionId)) {
     queue = queue.filter((queued) => queued.sessionId !== sessionId)
@@ -382,7 +410,7 @@ function markFresh(batch: PatchBatch, echoes: ReadonlySet<UserEntry>): void {
  */
 export function receiveBatch(batch: PatchBatch): void {
   const { sessionId } = batch
-  scheduleFrameFlush()
+  scheduleFlushFor(sessionId)
   // The snapshot read at the next frame holds what this batch changes.
   if (resync.has(sessionId)) return
   const last = queuedLast.get(sessionId)
@@ -502,6 +530,7 @@ function receivePage(sessionId: string, before: number, page: OlderPage): void {
 
 /** The sessions the split holds, which stay watched besides the few recent others. */
 export function keepWatched(sessionIds: readonly string[]): void {
+  layoutKnown = true
   const next = [...sessionIds]
   if (next.length === pinned.length && next.every((id, i) => id === pinned[i])) return
   pinned = next

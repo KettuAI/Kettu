@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,6 +17,11 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import {
+  INITIAL_TOAST_INTERACTION,
+  deriveToastFlags,
+  reduceToastInteraction,
+} from "@renderer/lib/toast-interaction";
 
 /*
  * Toaster – calm toasts with an imperative API, in a single self-contained file.
@@ -508,9 +514,7 @@ export function Toaster({
 }: ToasterProps) {
   const all = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const [heights, setHeights] = useState<Record<string, number>>({});
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [touched, setTouched] = useState(false);
+  const [interaction, dispatchInteraction] = useReducer(reduceToastInteraction, INITIAL_TOAST_INTERACTION);
   const [tabHidden, setTabHidden] = useState(false);
   const [polite, setPolite] = useState("");
   const [assertive, setAssertive] = useState("");
@@ -528,8 +532,7 @@ export function Toaster({
   // Newest first – that's the order for the stack, the DOM and Tab
   const list = all.filter((t) => (t.toaster ?? null) === (id ?? null)).reverse();
   const live = list.filter((t) => !t.removing);
-  const expanded = expand || hovered || focused || touched;
-  const paused = hovered || focused || touched || tabHidden;
+  const { expanded, paused } = deriveToastFlags(interaction, { expand, tabHidden });
   const limit = Number.isFinite(visibleToasts) ? Math.max(1, Math.floor(visibleToasts)) : 3;
   const space = Number.isFinite(gap) ? gap : 10;
 
@@ -568,7 +571,8 @@ export function Toaster({
       return next;
     });
     frozen.current.forEach((_, k) => !keys.has(k) && frozen.current.delete(k));
-    if (!live.length) setTouched(false);
+    // 当所有存活 Toast 关闭后同步复位悬停、焦点与触屏状态，避免未补发 pointerleave 导致新 Toast 卡在暂停态
+    if (!live.length) dispatchInteraction({ type: "clear" });
   }, [all]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Read new and changed toasts out – errors right away, everything else politely
@@ -599,13 +603,13 @@ export function Toaster({
 
   // Touch: a tap fans the stack out, a tap anywhere else folds it again
   useEffect(() => {
-    if (!touched) return;
+    if (!interaction.touched) return;
     const onDown = (e: PointerEvent) => {
-      if (!sectionRef.current?.contains(e.target as Node)) setTouched(false);
+      if (!sectionRef.current?.contains(e.target as Node)) dispatchInteraction({ type: "touch", active: false });
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
-  }, [touched]);
+  }, [interaction.touched]);
 
   const toastNodes = () => Array.from(sectionRef.current?.querySelectorAll<HTMLElement>("[data-toast-id]:not([data-removing])") ?? []);
 
@@ -641,11 +645,15 @@ export function Toaster({
   };
 
   const onFocus = (e: ReactFocusEvent<HTMLElement>) => {
-    // Only keyboard focus fans the stack out – a mouse click shouldn't keep it open after leaving
-    if ((e.target as HTMLElement).matches(":focus-visible")) setFocused(true);
+    // 仅键盘聚焦时展开堆叠，避免鼠标点击在移开后仍保持展开
+    if ((e.target as HTMLElement).matches(":focus-visible")) {
+      dispatchInteraction({ type: "focus", active: true, liveCount: live.length });
+    }
   };
   const onBlur = (e: ReactFocusEvent<HTMLElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      dispatchInteraction({ type: "focus", active: false });
+    }
   };
 
   const style = { "--ui-ts-offset": offset !== undefined && Number.isFinite(offset) ? `${offset}px` : undefined } as CSSProperties;
@@ -667,9 +675,15 @@ export function Toaster({
       onFocus={onFocus}
       onBlur={onBlur}
       onPointerDownCapture={(e) => (pointerType.current = e.pointerType)}
-      onPointerEnter={(e) => e.pointerType === "mouse" && setHovered(true)}
-      onPointerLeave={(e) => e.pointerType === "mouse" && setHovered(false)}
-      onClick={() => pointerType.current !== "mouse" && live.length > 1 && setTouched(true)}
+      onPointerEnter={(e) =>
+        e.pointerType === "mouse" && dispatchInteraction({ type: "hover", active: true, liveCount: live.length })
+      }
+      onPointerLeave={(e) => e.pointerType === "mouse" && dispatchInteraction({ type: "hover", active: false })}
+      onClick={() =>
+        pointerType.current !== "mouse" &&
+        live.length > 1 &&
+        dispatchInteraction({ type: "touch", active: true, liveCount: live.length })
+      }
     >
       {/* React 19 hoists this into <head> once, no matter how many toasters render */}
       <style href="ui-toaster" precedence="default">

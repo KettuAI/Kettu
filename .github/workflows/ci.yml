@@ -6,6 +6,10 @@ on:
   # run's gate, in release.yml.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # A pull request's caches stay with it, so a pull request can only start from caches saved on
+  # its base branch. A push to dev type-checks and lints to save them there, with pnpm's store.
+  push:
+    branches: [dev]
 
 permissions:
   contents: read
@@ -47,8 +51,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      # Docs and images have nothing to check and styles only lint, so downstream jobs skip what
-      # is unneeded while the final CI check still reports passing.
+      # Images have nothing to check, and styles and docs only lint, which checks their formatting,
+      # so downstream jobs skip what is unneeded while the final CI check still reports passing.
       - name: Look for changes
         if: steps.state.outputs.draft == 'false'
         id: changes
@@ -57,7 +61,7 @@ jobs:
           if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "lint=true" >> "$GITHUB_OUTPUT"
-          elif grep -qE '\.(css|html|svg)$' <<< "$changed"; then
+          elif grep -qE '\.(css|html|svg|md)$' <<< "$changed"; then
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "lint=true" >> "$GITHUB_OUTPUT"
           else
@@ -144,6 +148,13 @@ jobs:
           key: eslint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/**', 'tools/testing/projects.mjs') }}-${{ github.sha }}
           restore-keys: |
             eslint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/**', 'tools/testing/projects.mjs') }}-
+      # Prettier keys its cache on its version and options, and on file content here as for ESLint.
+      - uses: actions/cache@v6
+        with:
+          path: node_modules/.cache/prettier
+          key: prettier-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '.prettierrc.yaml', '.prettierignore') }}-${{ github.sha }}
+          restore-keys: |
+            prettier-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '.prettierrc.yaml', '.prettierignore') }}-
       # Use content hashing for the cache because actions/checkout resets file mtimes, and spread
       # linting across all runner cores.
       - name: Run lint
@@ -153,11 +164,16 @@ jobs:
           node tools/lint/css-vars.mjs
           node tools/lint/contrast.mjs
           node tools/lint/test-hygiene.mjs
+      # Runs even when ESLint failed, so one run reports both.
+      - name: Check formatting
+        if: ${{ !cancelled() }}
+        run: pnpm format:check --cache --cache-strategy content
 
   test:
     name: Test (${{ matrix.shard }}/4)
     needs: prepare
-    if: ${{ !cancelled() && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
+    # Tests save no cache, so a push to dev skips them.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false

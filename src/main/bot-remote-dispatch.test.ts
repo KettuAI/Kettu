@@ -2,14 +2,23 @@
 // against older remote hosts that do not advertise SESSION_SCOPE_FEATURE.
 
 import { describe, expect, it, vi } from 'vitest'
-import { countHostWorkingSessions } from '@shared/bots'
+import type { SessionSummary } from '@shared/agent-host'
+import {
+  countHostWorkingSessions,
+  type BotAccountContextData,
+  type BotMoveBundle,
+  type BotRemoteCall,
+} from '@shared/bots'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import {
+  botRemoteErrorAnswer,
+  botRemoteSessionUpdateEvent,
   checkRemoteBotFolder,
   deleteRemoteBotSession,
   dispatchRemoteBotSession,
+  handleBotRemoteCall,
   listRemoteBotTargets,
   stopRemoteBotSession,
   type BotDispatchRemoteCall,
@@ -594,5 +603,340 @@ describe('remote host displayName formatting in Bot dispatch and folder checks',
       expect(data.reason).toContain('"Build Box"')
       expect(data.reason).not.toContain('DESKTOP-RAW')
     }
+  })
+})
+
+describe('handleBotRemoteCall exhaustive dispatcher', () => {
+  const HOST_ID = '0123456789abcdef0123456789abcdef'
+  const OFFLINE_HOST_ID = 'fedcba9876543210fedcba9876543210'
+
+  const sampleMoveBundle: BotMoveBundle = {
+    toHostId: HOST_ID,
+    bot: {
+      id: 'bot-move-1',
+      name: 'Mover',
+      handle: 'mover',
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'indigo' },
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxConcurrent: null,
+        maxDaily: null,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      },
+      paused: false,
+      mainSessionId: null,
+      chats: [],
+      unread: false,
+      createdAt: 1,
+      updatedAt: 2,
+    },
+    roleMarkdown: '# Role',
+    avatar: null,
+    memory: [],
+    workspace: [],
+    requests: [],
+  }
+
+  it('覆盖全部 16 种 BotRemoteCall 分支并正确路由到对应远端 RPC 与结果形态', async () => {
+    const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
+    const accountContext: BotAccountContextData = {
+      hostId: 'home-host',
+      accessToken: 'tok-123',
+    }
+    const rpcCalls: { hostId: string; method: string; payload: unknown }[] = []
+
+    const callHost = vi.fn(async (hostId: string, method: string, payload: unknown) => {
+      rpcCalls.push({ hostId, method, payload })
+      switch (method) {
+        case 'projects.list':
+          return [{ path: '/srv/api', name: 'api', missing: false }]
+        case 'agents.list':
+          return [
+            {
+              id: 'codex',
+              name: 'Codex',
+              state: 'ready',
+              disabled: false,
+              uninstalled: false,
+              kettuServer: { runs: true },
+              capabilities: { mcpHttp: true },
+            },
+          ]
+        case 'sessions.list':
+          return [
+            {
+              id: 'work-1',
+              status: 'awaiting_permission',
+              permissionCount: 1,
+              origin: 'bot_work',
+              archivedAt: null,
+              workPending: true,
+              lastTurn: { endedAt: 1234, reason: 'end_turn', error: null },
+            },
+          ]
+        case 'sessions.create':
+          return { id: 'remote-work-1', branch: 'bot/fix' }
+        case 'bots.checkFolder':
+          return { ok: true, path: '/srv/api', name: 'api' }
+        case 'sessions.toolSend':
+        case 'sessions.toolArchive':
+        case 'sessions.deleteBotWork':
+        case 'bots.detachSession':
+        case 'sessions.toolStop':
+        case 'bots.moveIn':
+          return null
+        case 'sessions.snapshot':
+          return {
+            entries: [
+              { kind: 'agent', markdown: 'First reply' },
+              { kind: 'agent', markdown: '   ' },
+              { kind: 'agent', markdown: 'Latest reply' },
+            ],
+          }
+        case 'sessions.requests':
+          return { entries: [{ kind: 'tool', id: 'entry-1', permission: { requestId: 'perm-1' } }] }
+        case 'sessions.toolRespondPermission':
+          return { permissionResult: { optionId: 'allow', kind: 'allow_once' } }
+        case 'sessions.copyBotWork':
+          return { session: { id: 'copy-1', title: 'Copied' } }
+        case 'sessions.botWorkDelivery':
+          return { delivery: null }
+        default:
+          throw new Error(`Unexpected RPC method: ${method}`)
+      }
+    })
+
+    const run = (call: BotRemoteCall) =>
+      handleBotRemoteCall({
+        call,
+        hosts: [onlineHost],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => accountContext,
+        callHost,
+      })
+
+    const allCalls: Record<BotRemoteCall['kind'], BotRemoteCall> = {
+      account_context: { kind: 'account_context' },
+      list_targets: { kind: 'list_targets' },
+      dispatch_session: makeCall({ hostId: HOST_ID }),
+      check_folder: { kind: 'check_folder', hostId: HOST_ID, path: '/srv/api' },
+      send_session: {
+        kind: 'send_session',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+        text: 'Please continue',
+        from: { sessionId: 'main-1', title: 'Bot' },
+      },
+      archive_session: { kind: 'archive_session', hostId: HOST_ID, sessionId: 'work-1' },
+      delete_session: { kind: 'delete_session', hostId: HOST_ID, sessionId: 'work-1' },
+      detach_session: { kind: 'detach_session', hostId: HOST_ID, sessionId: 'work-1' },
+      stop_session: { kind: 'stop_session', hostId: HOST_ID, sessionId: 'work-1' },
+      read_session_reply: { kind: 'read_session_reply', hostId: HOST_ID, sessionId: 'work-1' },
+      read_work_requests: { kind: 'read_work_requests', hostId: HOST_ID, sessionId: 'work-1' },
+      respond_permission: {
+        kind: 'respond_permission',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+        requestId: 'perm-1',
+        answer: { optionId: 'allow', note: 'ok' },
+      },
+      copy_work_session: { kind: 'copy_work_session', hostId: HOST_ID, sessionId: 'work-1' },
+      session_state: { kind: 'session_state', hostId: HOST_ID, sessionId: 'work-1' },
+      move_bot: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
+      work_delivery: { kind: 'work_delivery', hostId: HOST_ID, sessionId: 'work-1', op: 'read' },
+    }
+
+    const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
+    expect(kinds).toHaveLength(16)
+
+    const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
+    for (const kind of kinds) {
+      results[kind] = await run(allCalls[kind])
+      expect(results[kind].ok, `kind=${kind} should succeed`).toBe(true)
+    }
+
+    expect(results.account_context).toEqual({ ok: true, data: accountContext })
+    expect(results.dispatch_session).toEqual({
+      ok: true,
+      data: { sessionId: 'remote-work-1', branch: 'bot/fix' },
+    })
+    expect(results.read_session_reply).toEqual({ ok: true, data: 'Latest reply' })
+    expect(results.read_work_requests).toEqual({
+      ok: true,
+      data: [{ kind: 'tool', id: 'entry-1', permission: { requestId: 'perm-1' } }],
+    })
+    expect(results.respond_permission).toEqual({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow', kind: 'allow_once' } },
+    })
+    expect(results.copy_work_session).toEqual({ ok: true, data: { id: 'copy-1', title: 'Copied' } })
+    expect(results.work_delivery).toEqual({ ok: true, data: { delivery: null } })
+    expect(results.session_state).toEqual({
+      ok: true,
+      data: {
+        status: 'awaiting_permission',
+        permissionCount: 1,
+        error: null,
+        lastTurnEndedAt: 1234,
+        lastTurnReason: 'end_turn',
+        workPending: true,
+      },
+    })
+
+    // 校验 send_session 精确透传 from，work_delivery 去掉 kind/hostId 仅透传业务字段
+    expect(rpcCalls.find((c) => c.method === 'sessions.toolSend')?.payload).toEqual({
+      sessionId: 'work-1',
+      text: 'Please continue',
+      from: { sessionId: 'main-1', title: 'Bot' },
+      now: false,
+    })
+    expect(rpcCalls.find((c) => c.method === 'sessions.botWorkDelivery')?.payload).toEqual({
+      sessionId: 'work-1',
+      op: 'read',
+    })
+    expect(rpcCalls.find((c) => c.method === 'bots.moveIn')?.payload).toEqual(sampleMoveBundle)
+  })
+
+  it('在旧版远端主机缺失新 RPC 时，send_session / archive_session / respond_permission 自动回退兼容方法', async () => {
+    const unknown = (method: string) =>
+      new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
+    const methods: string[] = []
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      methods.push(method)
+      if (
+        method === 'sessions.toolSend' ||
+        method === 'sessions.toolArchive' ||
+        method === 'sessions.toolRespondPermission'
+      ) {
+        throw unknown(method)
+      }
+      return null
+    })
+
+    const base = {
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    }
+
+    expect(
+      await handleBotRemoteCall({
+        ...base,
+        call: {
+          kind: 'send_session',
+          hostId: HOST_ID,
+          sessionId: 's1',
+          text: 'hi',
+          from: { sessionId: 'main-1', title: 'Bot' },
+        },
+      }),
+    ).toEqual({ ok: true, data: null })
+
+    expect(
+      await handleBotRemoteCall({
+        ...base,
+        call: { kind: 'archive_session', hostId: HOST_ID, sessionId: 's1' },
+      }),
+    ).toEqual({ ok: true, data: null })
+
+    expect(
+      await handleBotRemoteCall({
+        ...base,
+        call: {
+          kind: 'respond_permission',
+          hostId: HOST_ID,
+          sessionId: 's1',
+          requestId: 'req-1',
+          answer: { optionId: 'allow' },
+        },
+      }),
+    ).toEqual({ ok: true, data: null })
+
+    expect(methods).toEqual([
+      'sessions.toolSend',
+      'sessions.queue',
+      'sessions.toolArchive',
+      'sessions.archive',
+      'sessions.toolRespondPermission',
+      'permissions.respond',
+    ])
+  })
+
+  it('目标主机离线时返回 offline，并准确映射纯对象 PortError 避免出现 [object Object] 或误报离线', async () => {
+    const callHost = vi.fn()
+    const offline = await handleBotRemoteCall({
+      call: { kind: 'session_state', hostId: OFFLINE_HOST_ID, sessionId: 's1' },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(offline).toEqual({
+      ok: false,
+      code: 'offline',
+      message: `Host ${OFFLINE_HOST_ID} is offline.`,
+    })
+    expect(callHost).not.toHaveBeenCalled()
+
+    // 纯对象 PortError：host_offline / host_restarted -> offline；not_found -> not_found；internal -> failed
+    expect(botRemoteErrorAnswer({ code: 'host_offline', message: 'Host is offline.' })).toEqual({
+      ok: false,
+      code: 'offline',
+      message: 'Host is offline.',
+    })
+    expect(
+      botRemoteErrorAnswer({
+        code: 'host_restarted',
+        message: 'The connection to the host ended.',
+      }),
+    ).toEqual({ ok: false, code: 'offline', message: 'The connection to the host ended.' })
+    expect(botRemoteErrorAnswer({ code: 'not_found', message: 'Session not found.' })).toEqual({
+      ok: false,
+      code: 'not_found',
+      message: 'Session not found.',
+    })
+    expect(botRemoteErrorAnswer({ code: 'internal', message: 'Database locked' })).toEqual({
+      ok: false,
+      code: 'failed',
+      message: 'Database locked',
+    })
+  })
+
+  it('botRemoteSessionUpdateEvent 完整保留 deliveryAt 与 interrupted 字段', () => {
+    const summary = {
+      id: 'work-9',
+      status: 'awaiting_permission',
+      permissionCount: 2,
+      title: 'Fix build',
+      branch: 'bot/fix-build',
+      archivedAt: null,
+      workPending: true,
+      lastTurn: { endedAt: 5000, reason: 'end_turn', error: null },
+      interrupted: { reason: 'restart', at: 4500 },
+      botDeliveryAt: 6000,
+    } as unknown as SessionSummary
+
+    expect(botRemoteSessionUpdateEvent(HOST_ID, summary)).toEqual({
+      kind: 'session_update',
+      hostId: HOST_ID,
+      sessionId: 'work-9',
+      status: 'awaiting_permission',
+      permissionCount: 2,
+      error: null,
+      title: 'Fix build',
+      branch: 'bot/fix-build',
+      archivedAt: null,
+      workPending: true,
+      lastTurnEndedAt: 5000,
+      lastTurnReason: 'end_turn',
+      interrupted: { reason: 'restart', at: 4500 },
+      deliveryAt: 6000,
+    })
   })
 })

@@ -563,10 +563,7 @@ describe('Cline connection', () => {
     const { connection, logs } = await started(host)
     const before = logs.length
     await connection.newSession('/work/app')
-    expect(logs.slice(before)).toEqual([
-      'auth authenticated',
-      'account api_key OpenAI Compatible',
-    ])
+    expect(logs.slice(before)).toEqual(['auth authenticated', 'account api_key OpenAI Compatible'])
   })
 })
 

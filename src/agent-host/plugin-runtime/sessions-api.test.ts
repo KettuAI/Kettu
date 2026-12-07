@@ -2,9 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import type { AgentId, ThreadEntry } from '@shared/thread'
-import { threadTurns, type RenderedTurn } from '../carried-context'
+import { historyPage, threadTurns, type RenderedTurn } from '../carried-context'
 import type { ToolSession } from '../session-tools'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
+
+const paged = (all: RenderedTurn[], before: number | undefined, limit: number) => ({
+  turns: historyPage(all, before, limit),
+  total: all.length,
+})
 
 const CONTEXT = { pluginId: 'p0123456789ab', permissions: [] }
 
@@ -57,13 +62,17 @@ function api(overrides: Partial<PluginSessionsDeps> = {}) {
       summary('scheduled', { origin: 'routine' } as Partial<SessionSummary>),
       summary('elsewhere', { projectPath: '/other' }),
     ]),
-    turns: vi.fn(async (): Promise<RenderedTurn[]> =>
-      [1, 2, 3].map((number) => ({
-        number,
-        agentId: 'claude-code' as AgentId,
-        user: `question ${number}`,
-        assistant: `answer ${number}`,
-      })),
+    turns: vi.fn(async (_id: string, before: number | undefined, limit: number) =>
+      paged(
+        [1, 2, 3].map((number) => ({
+          number,
+          agentId: 'claude-code' as AgentId,
+          user: `question ${number}`,
+          assistant: `answer ${number}`,
+        })),
+        before,
+        limit,
+      ),
     ),
     info: vi.fn((id: string) => (id === 'a' ? started('a') : null)),
     summary: vi.fn((id: string) => summary(id)),
@@ -191,7 +200,13 @@ describe('sessions.read', () => {
     })
 
     const { run } = api({
-      turns: vi.fn(async () => threadTurns(entries, 'claude-code', () => 'Claude Code')),
+      turns: vi.fn(async (_id: string, before: number | undefined, limit: number) =>
+        paged(
+          threadTurns(entries, 'claude-code', () => 'Claude Code'),
+          before,
+          limit,
+        ),
+      ),
     })
     const out = (await run('sessions.read', { id: 'a', limit: 1 })) as {
       turns: { assistant: string }[]
@@ -249,7 +264,7 @@ describe('sessions.start', () => {
     await expect(none.run('sessions.start', { prompt: 'x' })).rejects.toThrow('default agent')
   })
 
-  it('stops at the limits an agent has, counted for the plugin alone', async () => {
+  it('stops at the working limit an agent has, counted for the plugin alone without a daily cap', async () => {
     const busy = api({
       startedBy: vi.fn(() =>
         Array.from({ length: DEFAULT_STARTED_LIMITS.working }, (_, index) =>
@@ -258,16 +273,17 @@ describe('sessions.start', () => {
       ),
     })
     await expect(busy.run('sessions.start', { prompt: 'x' })).rejects.toThrow('sessions working')
-    const tired = api({
-      startedBy: vi.fn(() =>
-        Array.from({ length: DEFAULT_STARTED_LIMITS.daily }, (_, index) => started(`d${index}`)),
-      ),
+    expect(busy.deps.startedBy).toHaveBeenCalledWith(`plugin:${CONTEXT.pluginId}`)
+    expect(busy.deps.start).not.toHaveBeenCalled()
+
+    // 已完成的历史会话不受自然日数量上限限制。
+    const finished = api({
+      startedBy: vi.fn(() => Array.from({ length: 25 }, (_, index) => started(`d${index}`))),
     })
-    await expect(tired.run('sessions.start', { prompt: 'x' })).rejects.toThrow('in a local day')
-    for (const { deps } of [busy, tired]) {
-      expect(deps.startedBy).toHaveBeenCalledWith(`plugin:${CONTEXT.pluginId}`)
-      expect(deps.start).not.toHaveBeenCalled()
-    }
+    await expect(finished.run('sessions.start', { prompt: 'x' })).resolves.toMatchObject({
+      id: 'new',
+    })
+    expect(finished.deps.start).toHaveBeenCalledTimes(1)
   })
 
   it('takes no option it does not know and no blank prompt', async () => {

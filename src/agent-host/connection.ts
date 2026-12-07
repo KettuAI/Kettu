@@ -26,6 +26,7 @@ import type {
 import type { Shell } from './command-safety'
 import type { AgySuggestMode } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { MapperContext, MapperOutput } from './session-updates'
 
 export interface PermissionRequest {
@@ -525,6 +526,13 @@ export interface SessionOptions {
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
   afterCleanIdleRelease?: boolean
+  /** Per-session model provider override routed through the local Kettu gateway. */
+  providerLaunch?: SessionProviderLaunchSpec
+  /**
+   * When running on an official subscription, isolate the session from third-party provider
+   * env entries left in the user's terminal settings file (e.g. Claude Code settings.json).
+   */
+  officialProviderIsolation?: boolean
   /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
   signal?: AbortSignal
 }
@@ -576,7 +584,7 @@ export interface AgentConnection {
 
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit>
   authenticate(methodId: string, client?: SignInClient): Promise<void>
-  readAuthStatus?(): Promise<void>
+  readAuthStatus?(options?: { force?: boolean }): Promise<void>
   logout(): Promise<void>
 
   /**

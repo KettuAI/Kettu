@@ -363,6 +363,16 @@ export function PermissionRequest({
     onScopeChange?.(next);
   };
   const [open, setOpen] = useState(false);
+  const [mod, setMod] = useState("⌘");
+  // ⌘ on Apple devices, Ctrl elsewhere
+  useEffect(() => {
+    const p =
+      (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
+        ?.platform ??
+      navigator.platform ??
+      "";
+    if (!/mac|iphone|ipad|ipod/i.test(p || navigator.userAgent)) setMod("Ctrl");
+  }, []);
 
   // A tick for the countdown, only while a timed right runs and no clock is passed in
   const [tick, setTick] = useState(() => Date.now());
@@ -394,6 +404,10 @@ export function PermissionRequest({
     if (current || disabled) return;
     const tag = (e.target as HTMLElement).tagName;
     if (e.key === "Enter" && tag !== "BUTTON") {
+      if (risk === "destructive") {
+        // Destructive permissions require Cmd/Ctrl+Enter; plain Enter does nothing.
+        if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      }
       e.preventDefault();
       allow();
     } else if (e.key === "Escape") {
@@ -715,7 +729,9 @@ export function PermissionRequest({
                   <span key={scope} className="ui-prc__btn-label">
                     {allowLabel}
                   </span>
-                  <kbd className="ui-prc__kbd">↵</kbd>
+                  <kbd className="ui-prc__kbd">
+                    {risk === "destructive" ? (mod === "⌘" ? "⌘↵" : "Ctrl ↵") : "↵"}
+                  </kbd>
                 </button>
                 {trailingActions}
               </div>
@@ -835,8 +851,10 @@ const css = /* css */ `
 .ui-prc__btn:disabled { opacity: 0.6; cursor: default; transform: none; }
 .ui-prc__btn--primary { background: var(--ui-prc-primary); box-shadow: none; color: var(--ui-prc-on-primary); }
 .ui-prc__btn--primary:hover { background: var(--ui-prc-primary); opacity: 0.88; }
-/* Destructive: the Allow button carries the warning */
-.ui-prc[data-risk="destructive"] .ui-prc__btn--primary { background: var(--ui-prc-danger-fg); }
+/* Destructive: card surface with danger text so the dangerous action does not look primary */
+.ui-prc[data-risk="destructive"] .ui-prc__btn--primary { background: var(--ui-prc-card); box-shadow: var(--ui-prc-shadow); color: var(--ui-prc-danger-fg); }
+.ui-prc[data-risk="destructive"] .ui-prc__btn--primary:hover { background: var(--ui-prc-danger-bg); opacity: 1; }
+.ui-prc[data-risk="destructive"] .ui-prc__btn--primary .ui-prc__kbd { background: var(--ui-prc-danger-bg); color: var(--ui-prc-danger-fg); }
 .ui-prc__btn-label { animation: ui-prc-swap 220ms var(--ui-prc-ease) both; }
 .ui-prc__kbd { display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 4px; background: var(--ui-prc-fill); font-family: inherit; font-size: 10px; font-weight: 500; line-height: 16px; color: var(--ui-prc-muted); }
 .ui-prc__btn--primary .ui-prc__kbd { background: rgba(255, 255, 255, 0.16); color: rgba(255, 255, 255, 0.72); }
@@ -885,8 +903,9 @@ const css = /* css */ `
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .ui-prc__scope[aria-checked="false"]:hover { background: rgba(255, 255, 255, 0.11); }
 :where(.dark, [data-theme="dark"]) .ui-prc__btn--primary .ui-prc__kbd { background: rgba(0, 0, 0, 0.1); color: rgba(0, 0, 0, 0.55); }
-:where(.dark, [data-theme="dark"]) .ui-prc[data-risk="destructive"] .ui-prc__btn--primary { background: #e5484d; color: #ffffff; }
-:where(.dark, [data-theme="dark"]) .ui-prc[data-risk="destructive"] .ui-prc__btn--primary .ui-prc__kbd { background: rgba(255, 255, 255, 0.18); color: rgba(255, 255, 255, 0.75); }
+:where(.dark, [data-theme="dark"]) .ui-prc[data-risk="destructive"] .ui-prc__btn--primary { background: var(--ui-prc-card); box-shadow: var(--ui-prc-shadow); color: var(--ui-prc-danger-fg); }
+:where(.dark, [data-theme="dark"]) .ui-prc[data-risk="destructive"] .ui-prc__btn--primary:hover { background: var(--ui-prc-danger-bg); opacity: 1; }
+:where(.dark, [data-theme="dark"]) .ui-prc[data-risk="destructive"] .ui-prc__btn--primary .ui-prc__kbd { background: var(--ui-prc-danger-bg); color: var(--ui-prc-danger-fg); }
 :where(.dark, [data-theme="dark"]) .ui-prc {
   --ui-prc-card: #1c1c1f;
   --ui-prc-strong: #ffffff;

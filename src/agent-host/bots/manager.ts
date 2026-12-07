@@ -106,6 +106,7 @@ import {
   type BotHostProjectMode,
   type BotHostTarget,
   type BotList,
+  type BotMentionTarget,
   type BotMoveBundle,
   type BotMoveFile,
   type BotPairingCode,
@@ -169,7 +170,7 @@ import {
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
-import type { ModeRank } from '@shared/permission-modes'
+import { FULL_ACCESS_RANK, type ModeRank } from '@shared/permission-modes'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import {
@@ -300,6 +301,45 @@ function isReleased(request: BotRequest): boolean {
     request.status === 'approval_timeout' ||
     (request.status === 'queued' && request.releasedAt !== undefined)
   )
+}
+
+/** 重启后本机自动恢复中断 bot_work 任务的默认最大并发数，避免冷启动瞬间打满 CPU/内存诱发二次 OOM。 */
+export const DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY = 2
+
+/** 因启动恢复并发节流或并发上限暂缓自动续跑、正在排队等待槽位的中断任务。 */
+function isQueuedResume(request: BotRequest): boolean {
+  return (
+    request.status === 'queued' &&
+    request.cutAt !== undefined &&
+    request.sessionId !== null &&
+    request.releasedAt === undefined
+  )
+}
+
+/** 计算中断任务的最近活跃时间戳（优先取 updatedAt，缺失时回退到 startedAt / createdAt）。 */
+function startupResumeActivityAt(
+  request: Pick<BotRequest, 'updatedAt' | 'startedAt' | 'createdAt'>,
+): number {
+  if (typeof request.updatedAt === 'number' && request.updatedAt > 0) return request.updatedAt
+  if (typeof request.startedAt === 'number' && request.startedAt > 0) return request.startedAt
+  return request.createdAt
+}
+
+/** 排序可自动恢复的中断任务：新中断任务按最近活跃/创建时间倒序优先；此前已排队的保留队列顺序。 */
+function compareAutoResumeCandidates(
+  a: { request: BotRequest; wasQueued: boolean },
+  b: { request: BotRequest; wasQueued: boolean },
+): number {
+  if (a.wasQueued && b.wasQueued) {
+    const queueDiff = compareBotQueue(a.request, b.request)
+    if (queueDiff !== 0) return queueDiff
+  }
+  const activityDiff = startupResumeActivityAt(b.request) - startupResumeActivityAt(a.request)
+  if (activityDiff !== 0) return activityDiff
+  if (a.wasQueued !== b.wasQueued) return a.wasQueued ? 1 : -1
+  const createdDiff = b.request.createdAt - a.request.createdAt
+  if (createdDiff !== 0) return createdDiff
+  return a.request.id.localeCompare(b.request.id)
 }
 
 /** A turn failing this soon after its computer came back failed because of the cut. */
@@ -479,6 +519,8 @@ export interface BotSessionBridge {
   botChatTurns?(
     botId: string,
   ): Promise<{ title: string; createdAt: number; turns: RenderedTurn[] }[]>
+  /** 当本机 Bot 重命名或修改 handle 时，同步更新关联会话中的 `botName` / `botHandle` 快照。 */
+  syncBotIdentity?(botId: string, identity: { botName: string; botHandle: string }): void
   /**
    * Removes local `bot_main` sessions and updates local `bot_work` sessions' `homeHostId` after a
    * Bot moves to another home computer, without turning any Bot session into a regular session.
@@ -639,6 +681,8 @@ export interface BotManagerDeps {
   approvalExpireMs?: number
   /** Maximum wait for remote target discovery while building a Bot main-session preamble; tests shorten it. */
   preambleRemoteTimeoutMs?: number
+  /** 启动恢复阶段本机自动续跑中断 bot_work 的最大并发数（默认 2，可供测试按需注入）。 */
+  startupAutoResumeConcurrency?: number
   /** The folder of a Bot's own memory layer, which moves with it. */
   memoryDir?(botId: string): string
   /** Turns off the Routines that name a deleted Bot; they stay until the user picks another. */
@@ -695,6 +739,37 @@ export interface BotHandoffStarted {
   entryId: string
   requestId?: string
   status?: BotRequestStatus
+}
+
+/** 显式返工重新武装任务后的幂等回滚句柄。 */
+export interface BotReworkRearmHandle {
+  /** 当后续返工消息投递失败时调用，若任务未被其他合法路径推进则完整恢复原状态。 */
+  rollback(): Promise<void>
+}
+
+/** 显式返工重新武装前的任务字段快照，用于失败回滚与并发防覆盖。 */
+interface BotRequestReworkSnapshot {
+  token: symbol
+  status: BotRequest['status']
+  endedAt: BotRequest['endedAt']
+  error: BotRequest['error']
+  archivedAt: BotRequest['archivedAt']
+  updatedAt: BotRequest['updatedAt']
+  delivery: BotRequest['delivery']
+  cutAt: BotRequest['cutAt']
+  reconnectedAt: BotRequest['reconnectedAt']
+  releasedAt: BotRequest['releasedAt']
+  waitingUserSince: BotRequest['waitingUserSince']
+  askedAt: BotRequest['askedAt']
+  waitingTitle: BotRequest['waitingTitle']
+  escalatedEntryId: BotRequest['escalatedEntryId']
+  escalatedSessionId: BotRequest['escalatedSessionId']
+  hadFolderReported: boolean
+  hadPendingReport: boolean
+  heldAnswer:
+    { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | undefined
+  rearmedUpdatedAt: number
+  rearmedDelivery: BotRequest['delivery']
 }
 
 /** Payload constructed by BotManager to open a Just-In-Time target authorization card. */
@@ -1150,6 +1225,8 @@ export class BotManager {
     this.saveRuntimeSoon(),
   )
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
+  private readonly flushingReports = new Map<string, number>()
   /** The queue pass running per Bot, and the Bots whose queue changed during it. */
   private readonly draining = new Map<string, Promise<void>>()
   private readonly drainAgain = new Set<string>()
@@ -1209,6 +1286,9 @@ export class BotManager {
   /** Cached remote host targets from the latest query. */
   private remoteTargetsCache: BotHostTarget[] = []
   private remoteTargetsCacheAt = 0
+  /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
+  private readonly memoryCountCache = new Map<string, number>()
+  private readonly memoryCountInFlight = new Map<string, Promise<number>>()
   /** Deduplicates concurrent `ensureMainSession` calls per Bot and tracks reset/delete generations. */
   private readonly mainSessionOpening = new Map<string, Promise<string>>()
   /** Chats other than the main one whose session is being opened, by `${botId}::${chatId}`. */
@@ -1236,6 +1316,8 @@ export class BotManager {
   private readonly retryCancels = new Set<() => void>()
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
   private readonly folderReported = new Set<string>()
+  /** 记录每条任务最近一次显式返工重新武装的令牌，用于并发回滚防覆盖。 */
+  private readonly reworkRearmTokens = new WeakMap<BotRequest, symbol>()
   /** Fires when the soonest work waiting for a computer expires. */
   private waitTimer: ReturnType<typeof setTimeout> | null = null
   /** Fires when the soonest work waiting for the user gives its slot up or expires. */
@@ -1269,6 +1351,20 @@ export class BotManager {
   private readonly escalatedByRequestId = new Map<string, TrackedWorkPermission>()
   /** Prevents overlapping remote `sessions.requests` polls for the same work session. */
   private readonly remoteRequestSyncs = new Set<string>()
+  /** 启动自动恢复阶段已拉起且仍在运行的本机 bot_work 请求 ID，用于限制冷启动并发度。 */
+  private readonly startupAutoResuming = new Set<string>()
+  /** 正在执行探测/发送续跑指令的中断任务 ID，防止并发重复恢复。 */
+  private readonly resumingInFlight = new Set<string>()
+  /** 因启动节流或并发上限暂缓排队的中断任务恢复元数据（如后台等待提示与是否受启动节流约束）。 */
+  private readonly queuedResumeOptions = new Map<
+    string,
+    { waitingBackground?: boolean; throttledAtStartup: boolean }
+  >()
+  /** 标记当前是否正处于启动恢复统一扫描分类阶段，防止外部会话事件抢跑打乱优先级排序。 */
+  private startupSettling = false
+  /** 串行化跨 Bot 待恢复中断任务队列的补位拉起流程。 */
+  private drainingQueuedResumes: Promise<void> | null = null
+  private drainQueuedResumesAgain = false
 
   constructor(private readonly deps: BotManagerDeps) {
     this.storage = new BotStorage(deps.userDataPath, deps.log)
@@ -1320,6 +1416,8 @@ export class BotManager {
     if (this.disposed) return
     this.bots.clear()
     this.roles.clear()
+    this.memoryCountCache.clear()
+    this.memoryCountInFlight.clear()
     for (const item of storedBots) {
       this.bots.set(item.bot.id, item.bot)
       this.roles.set(item.bot.id, item.roleMarkdown)
@@ -1370,15 +1468,28 @@ export class BotManager {
     this.armApprovalTimer()
     this.startTempSweep()
     for (const botId of this.pendingReports.keys()) this.armReportTimer(botId)
+    void this.runStartupRecovery().catch((error: unknown) => {
+      this.deps.log('warn', `Could not settle interrupted Bot work: ${String(error)}`)
+    })
+    this.deps.webhooks?.changed()
+  }
+
+  /** 启动恢复主入口：先统一探测并限流恢复中断任务，再按序放行各 Bot 排队中的普通任务。 */
+  private async runStartupRecovery(): Promise<void> {
+    if (this.disposed) return
+    await this.settleCutWork(undefined, { startup: true })
+    if (this.disposed) return
+    if (this.hasQueuedResumeWork()) {
+      await this.drainQueuedResumes().catch((error: unknown) => {
+        this.deps.log('warn', `Could not resume queued interrupted Bot work: ${String(error)}`)
+      })
+    }
+    if (this.disposed) return
     for (const botId of this.bots.keys()) {
       void this.drainQueue(botId).catch((error: unknown) => {
         this.deps.log('warn', `Could not start queued work of bot ${botId}: ${String(error)}`)
       })
     }
-    void this.settleCutWork().catch((error: unknown) => {
-      this.deps.log('warn', `Could not settle interrupted Bot work: ${String(error)}`)
-    })
-    this.deps.webhooks?.changed()
   }
 
   /**
@@ -1636,6 +1747,7 @@ export class BotManager {
     this.heldAnswers.clear()
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
+    this.flushingReports.clear()
     for (const cancel of this.retryCancels) cancel()
     this.retryCancels.clear()
     if (flushRuntime) {
@@ -1658,6 +1770,11 @@ export class BotManager {
     this.activeStops.clear()
     this.readingWorkReply.clear()
     this.suppressedDeliveries.clear()
+    this.startupAutoResuming.clear()
+    this.resumingInFlight.clear()
+    this.queuedResumeOptions.clear()
+    this.startupSettling = false
+    this.drainQueuedResumesAgain = false
     await Promise.all([this.drainWrites(), this.channels.dispose()])
   }
 
@@ -1957,11 +2074,29 @@ export class BotManager {
     return slot !== null && slot.kind !== 'other'
   }
 
+  /** 按 `(targetHostId, sessionId)` 查找对应的最新 Bot 任务请求。 */
+  private findLatestRequestForSession(
+    targetHostId: string | null,
+    sessionId: string,
+  ): BotRequest | undefined {
+    let latest: BotRequest | undefined
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== targetHostId || req.sessionId !== sessionId) continue
+      if (
+        !latest ||
+        req.updatedAt > latest.updatedAt ||
+        (req.updatedAt === latest.updatedAt && req.createdAt >= latest.createdAt)
+      ) {
+        latest = req
+      }
+    }
+    return latest
+  }
+
   /** Finds a BotRequest owning a local work session, if any. */
   private findRequestBySession(sessionId: string): BotRequest | undefined {
-    for (const req of this.requests.values()) {
-      if (req.targetHostId === null && req.sessionId === sessionId) return req
-    }
+    const direct = this.findLatestRequestForSession(null, sessionId)
+    if (direct) return direct
     const ref = this.deps.sessions.botRefOf?.(sessionId)
     if (ref?.requestId) return this.requests.get(ref.requestId)
     return undefined
@@ -2204,6 +2339,7 @@ export class BotManager {
     // A chat stays loaded while the work it handed out runs or waits to report back to it.
     const ofChat = (req: BotRequest) => this.chatSessionOfRequest(bot, req) === sessionId
     if ((this.pendingReports.get(bot.id) ?? []).some(ofChat)) return true
+    if ((this.flushingReports.get(bot.id) ?? 0) > 0) return true
     if (this.reportTimers.has(bot.id) && sessionId === bot.mainSessionId) return true
     for (const handoff of this.handoffs.values()) {
       if (handoff.sourceSessionId === sessionId) return true
@@ -2224,6 +2360,31 @@ export class BotManager {
       if (bot.handle === clean) return bot
     }
     return null
+  }
+
+  /**
+   * 按候选 handle 顺序解析当前会话可见的真实 Bot（遵守私密 Bot 隔离规则并按 Bot ID 去重）。
+   */
+  async mentionTargetsForSession(
+    sessionId: string,
+    handles: readonly string[],
+  ): Promise<BotMentionTarget[]> {
+    if (handles.length === 0) return []
+    await this.load()
+    const seen = new Set<string>()
+    const out: BotMentionTarget[] = []
+    for (const handle of handles) {
+      const bot = this.findByHandle(handle)
+      if (!bot || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) continue
+      seen.add(bot.id)
+      out.push({
+        id: bot.id,
+        name: bot.name,
+        handle: bot.handle,
+        ...(bot.paused ? { paused: true } : {}),
+      })
+    }
+    return out
   }
 
   /** Returns the cached ROLE.md markdown for a Bot. */
@@ -2279,6 +2440,40 @@ export class BotManager {
   private chatLevelOf(bot: Bot, sessionId: string | null | undefined): BotGrantLevel {
     const chat = botChatOfSession(bot, sessionId) ?? botChats(bot)[0]!
     return botChatLevel(bot, chat)
+  }
+
+  /** 安全读取会话当前或持久化的权限模式等级；会话不存在或桥接未提供时返回 null。 */
+  private safeStarterRank(sessionId: string | null | undefined): ModeRank | null {
+    if (!sessionId || !this.deps.sessions.starterRank) return null
+    try {
+      return this.deps.sessions.starterRank(sessionId) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /** 将会话原生权限等级映射为 Bot 工作区四档权限级别（1→read, 2→write, 3→commands, 4→full）。 */
+  private grantLevelOfModeRank(rank: ModeRank): BotGrantLevel {
+    if (rank === FULL_ACCESS_RANK) return 'full'
+    if (rank === 3) return 'commands'
+    if (rank === 2) return 'write'
+    return 'read'
+  }
+
+  /**
+   * 解析 Bot 对话在自身工作区允许的基准权限级别：
+   * - 若对应对话会话存在且可读取实时或持久化原生权限等级，则按该实际等级计算；
+   * - 否则回退到该对话或 Bot 的配置级别（`chat.level` / `bot.chatLevel` / `DEFAULT_BOT_CHAT_LEVEL`）；
+   * - 始终不超过该对话自身的入口上限（`botChatCeiling`）。
+   */
+  private workspaceBaseLevel(bot: Bot, chatSessionId: string | null | undefined): BotGrantLevel {
+    const resolvedChat =
+      botChatOfSession(bot, chatSessionId) ?? botDefaultChat(bot) ?? botChats(bot)[0]
+    const ceiling = botChatCeiling(bot, resolvedChat)
+    const sessionId = chatSessionId ?? resolvedChat?.sessionId ?? bot.mainSessionId
+    const rank = this.safeStarterRank(sessionId)
+    const level = rank !== null ? this.grantLevelOfModeRank(rank) : botChatLevel(bot, resolvedChat)
+    return minGrantLevel(level, ceiling)
   }
 
   /**
@@ -2751,16 +2946,24 @@ export class BotManager {
       if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) todayCount++
       if (lastActivityAt === null || req.updatedAt > lastActivityAt) lastActivityAt = req.updatedAt
       if (req.archivedAt !== null) continue
-      if (
-        req.status === 'waiting_user' ||
-        req.status === 'approval_timeout' ||
-        (req.status === 'failed' && sameLocalDay(req.endedAt ?? req.updatedAt, now))
-      ) {
-        needsYouCount++
+      // 已被后续 retry_of 取代的旧尝试不再计入待处理计数，避免重试成功后侧栏残留无法清理的 needs_you 圆点。
+      if (!req.supersededBy) {
+        if (
+          req.status === 'waiting_user' ||
+          req.status === 'approval_timeout' ||
+          (req.status === 'failed' && sameLocalDay(req.endedAt ?? req.updatedAt, now))
+        ) {
+          needsYouCount++
+        }
+        if (req.status === 'delivered' && botDeliveryWaits(req.delivery)) needsYouCount++
       }
-      if (req.status === 'delivered' && botDeliveryWaits(req.delivery)) needsYouCount++
       if (req.status === 'waiting_host') pendingHostCount++
-      if (BOT_WORKING_STATUSES.has(req.status)) activeCount++
+      if (
+        BOT_WORKING_STATUSES.has(req.status) &&
+        !(req.supersededBy && req.status === 'waiting_user')
+      ) {
+        activeCount++
+      }
     }
     // Any open chat running or waiting counts, as the main chat alone did before.
     let mainRunning = false
@@ -2780,7 +2983,7 @@ export class BotManager {
       }),
     )
     needsYouCount += channelReplies.length + this.channels.askingGroups(bot.id)
-    const memoryCount = this.deps.memoryCount ? await this.deps.memoryCount(bot.id) : 0
+    const memoryCount = await this.readMemoryCount(bot.id)
     const grantAsks = this.deps.sessions.pendingTargetAsks?.(bot.id) ?? []
     needsYouCount += grantAsks.filter(
       (ask) => !this.openChatSessions(bot).includes(ask.sessionId),
@@ -2866,11 +3069,39 @@ export class BotManager {
     return view
   }
 
+  /** 带内存缓存与并发单飞的 Bot 记忆条数读取；记忆变更或 Bot 删除时显式失效。 */
+  private readMemoryCount(botId: string): Promise<number> {
+    if (!this.deps.memoryCount) return Promise.resolve(0)
+    const cached = this.memoryCountCache.get(botId)
+    if (cached !== undefined) return Promise.resolve(cached)
+    const existing = this.memoryCountInFlight.get(botId)
+    if (existing) return existing
+    const read = this.deps.memoryCount(botId).then(
+      (count) => {
+        if (this.memoryCountInFlight.get(botId) === read) {
+          this.memoryCountInFlight.delete(botId)
+          if (this.bots.has(botId)) this.memoryCountCache.set(botId, count)
+        }
+        return count
+      },
+      (error) => {
+        if (this.memoryCountInFlight.get(botId) === read) {
+          this.memoryCountInFlight.delete(botId)
+        }
+        throw error
+      },
+    )
+    this.memoryCountInFlight.set(botId, read)
+    return read
+  }
+
   /**
    * Refreshes a Bot's live memory count and marks its main thread context dirty when
    * Bot-scoped memory changes (including undo or edits outside a turn end).
    */
   async onBotMemoryChanged(botId: string): Promise<void> {
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
     if (!this.loaded) return
     const bot = this.bots.get(botId)
     if (!bot) return
@@ -2882,7 +3113,7 @@ export class BotManager {
 
   private emitRequest(request: BotRequest): void {
     this.syncClock(request)
-    this.deps.emit({ type: 'bot.request', request })
+    this.deps.emit({ type: 'bot.request', request: projectRequestForClient(request) })
   }
 
   /** Work someone or something else triggered has a time limit; the owner's own has none. */
@@ -3015,7 +3246,9 @@ export class BotManager {
   async list(): Promise<BotList> {
     await this.load()
     const bots = await Promise.all([...this.bots.values()].map((bot) => this.toView(bot)))
-    const requests = [...this.requests.values()].sort((a, b) => b.createdAt - a.createdAt)
+    const requests = [...this.requests.values()]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(projectRequestForClient)
     return { bots, requests, channels: this.channels.listChannels() }
   }
 
@@ -3266,6 +3499,12 @@ export class BotManager {
     await this.writeBot(botId, () => this.storage.saveBot(next, roleMarkdown))
     this.bots.set(botId, next)
     this.roles.set(botId, roleMarkdown)
+    if (next.name !== current.name || next.handle !== current.handle) {
+      this.deps.sessions.syncBotIdentity?.(botId, {
+        botName: next.name,
+        botHandle: next.handle,
+      })
+    }
     if (next.paused && !current.paused) {
       // What came while it was paused before is old news once it is paused again.
       this.pausedCalls.delete(botId)
@@ -3287,9 +3526,9 @@ export class BotManager {
     }
     await this.channels.syncAll()
     const view = await this.emitBotChanged(next)
-    // 当用户放宽或解除并发上限时，立即尝试放行排队中的任务。
+    // 当用户放宽或解除并发上限时，立即尝试放行排队中的待恢复与普通任务。
     if (changes.limits !== undefined) {
-      void this.drainQueue(botId)
+      this.scheduleDrainForBots([botId])
     }
     return view
   }
@@ -3314,7 +3553,7 @@ export class BotManager {
   async setPaused(botId: string, paused: boolean): Promise<BotView> {
     const view = await this.update(botId, { paused })
     if (!paused) {
-      void this.drainQueue(botId)
+      this.scheduleDrainForBots([botId])
     }
     return view
   }
@@ -3337,6 +3576,8 @@ export class BotManager {
     if (!bot) throw notFound(`Bot ${botId} not found`)
 
     this.invalidateMainSessionOpening(botId)
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
     const retiringMain = bot.mainSessionId
     if (retiringMain) this.retiringMainSessions.add(retiringMain)
     try {
@@ -3390,6 +3631,8 @@ export class BotManager {
     this.mainTurnArmed.delete(botId)
     this.memoryProposals.delete(botId)
     this.invalidateMainSessionOpening(botId)
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
     const botHandoffs = [...this.handoffs.values()].filter((h) => h.botId === botId)
     for (const handoff of botHandoffs) {
       await this.settleHandoff(
@@ -3399,8 +3642,13 @@ export class BotManager {
         false,
       )
     }
+    let releasedStartupSlot = false
     for (const [reqId, req] of this.requests.entries()) {
-      if (req.botId === botId) this.requests.delete(reqId)
+      if (req.botId === botId) {
+        if (this.startupAutoResuming.delete(reqId)) releasedStartupSlot = true
+        this.queuedResumeOptions.delete(reqId)
+        this.requests.delete(reqId)
+      }
     }
     this.bots.delete(botId)
     this.roles.delete(botId)
@@ -3437,6 +3685,9 @@ export class BotManager {
       })
     }
     this.deps.emit({ type: 'bot.removed', botId })
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
+      void this.drainQueuedResumes()
+    }
     if (mode.kind === 'delete') {
       this.deps.log('info', `Bot deleted: ${botId}`)
     }
@@ -4173,6 +4424,12 @@ export class BotManager {
         sessionId: workSessionId,
       })
       if (!res.ok || !Array.isArray(res.data)) {
+        if (!res.ok) {
+          this.deps.log(
+            'warn',
+            `Could not read remote work requests for ${request.id} on ${request.targetHostName} (${res.code}): ${res.message}`,
+          )
+        }
         // Older remote host or transient read failure: surface waiting_user directly so work never stalls silently.
         if (request.status === 'running') {
           request.status = 'waiting_user'
@@ -4695,6 +4952,7 @@ export class BotManager {
         kind: 'already_authorized'
         host: BotHostTarget
         projects: { path: string; name: string }[]
+        level: BotGrantLevel
       }
     | { kind: 'ask'; card: BotTargetAccessCardDraft }
   > {
@@ -4714,6 +4972,9 @@ export class BotManager {
     }
 
     const grants = this.getTemporaryGrants(bot.id, params.sessionId)
+    const enough = (level: BotGrantLevel | null) =>
+      level !== null && grantLevelRank(level) >= grantLevelRank(wanted)
+
     if (params.folder) {
       const had = grantLevelForTarget(
         bot.grants,
@@ -4721,8 +4982,8 @@ export class BotManager {
         { hostId: host.hostId, path: params.folder.path, source: 'extra_folder' },
         host.platform,
       )
-      if (had !== null && grantLevelRank(had) >= grantLevelRank(wanted)) {
-        return { kind: 'already_authorized', host, projects: [params.folder] }
+      if (enough(had)) {
+        return { kind: 'already_authorized', host, projects: [params.folder], level: had! }
       }
       return {
         kind: 'ask',
@@ -4757,19 +5018,27 @@ export class BotManager {
         { hostId: host.hostId, path: projectPath, source: 'project' },
         host.platform,
       )
-    const enough = (level: BotGrantLevel | null) =>
-      level !== null && grantLevelRank(level) >= grantLevelRank(wanted)
-    const hasAllProjects =
-      bot.grants.some(
-        (g) => g.kind === 'computer' && g.hostId === host.hostId && enough(g.level),
-      ) ||
-      grants.some(
-        (g) =>
-          g.hostId === host.hostId && g.projectMode === 'all_projects' && enough(g.level ?? 'read'),
-      )
+
+    // 计算当前主机整机授权（永久 computer 或临时 all_projects）达到的最高等级
+    let computerLevel: BotGrantLevel | null = null
+    for (const grant of bot.grants) {
+      if (grant.kind !== 'computer' || grant.hostId !== host.hostId) continue
+      if (computerLevel === null || grantLevelRank(grant.level) > grantLevelRank(computerLevel)) {
+        computerLevel = grant.level
+      }
+    }
+    for (const grant of grants) {
+      if (grant.hostId !== host.hostId || grant.projectMode !== 'all_projects') continue
+      const tempLevel = grant.level ?? 'read'
+      if (computerLevel === null || grantLevelRank(tempLevel) > grantLevelRank(computerLevel)) {
+        computerLevel = tempLevel
+      }
+    }
+    const hasAllProjects = enough(computerLevel)
 
     const cleanReq = params.projectPath?.trim() || null
     let matchedRequested: { path: string; name: string } | null = null
+    let matchedFolder: { path: string; name: string } | null = null
     if (cleanReq) {
       const wantKeys = (await this.targetPaths(host.hostId, cleanReq)).map((p) =>
         normalizeBotProjectPath(p, host.platform),
@@ -4786,28 +5055,146 @@ export class BotManager {
             botProjectBasename(proj.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
         ) ??
         null
+
+      if (!matchedRequested) {
+        // 未命中注册项目时，检查是否命中已授权的普通文件夹，确保低等级文件夹可正常发起升级卡片
+        const folderCandidates: { path: string; name: string }[] = []
+        for (const grant of bot.grants) {
+          if (grant.kind !== 'folder' || grant.hostId !== host.hostId) continue
+          folderCandidates.push({
+            path: grant.path,
+            name: grant.name || botProjectBasename(grant.path, host.platform),
+          })
+        }
+        for (const grant of grants) {
+          if (grant.hostId !== host.hostId) continue
+          for (const folderPath of grant.folderPaths ?? []) {
+            folderCandidates.push({
+              path: folderPath,
+              name: botProjectBasename(folderPath, host.platform),
+            })
+          }
+        }
+        matchedFolder =
+          wantKeys
+            .map((key) =>
+              folderCandidates.find(
+                (item) => normalizeBotProjectPath(item.path, host.platform) === key,
+              ),
+            )
+            .find((item) => item !== undefined) ??
+          folderCandidates.find(
+            (item) =>
+              item.name.toLowerCase() === cleanReq.toLowerCase() ||
+              botProjectBasename(item.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
+          ) ??
+          null
+      }
+    }
+
+    if (matchedFolder) {
+      const had = grantLevelForTarget(
+        bot.grants,
+        grants,
+        { hostId: host.hostId, path: matchedFolder.path, source: 'extra_folder' },
+        host.platform,
+      )
+      if (enough(had)) {
+        return { kind: 'already_authorized', host, projects: [matchedFolder], level: had! }
+      }
+      return {
+        kind: 'ask',
+        card: {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          hostId: host.hostId,
+          hostName: host.name,
+          platform: host.platform,
+          online: host.online,
+          alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
+          requestedProjectPath: matchedFolder.path,
+          requestedProjectName: matchedFolder.name,
+          requestedFolder: true,
+          availableProjects: [],
+          existingProjects: [],
+          reason: params.reason.trim().slice(0, 500),
+          level: wanted,
+        },
+      }
+    }
+
+    // 显式指定了未注册路径时，整机授权并不覆盖普通文件夹；若目标为安全存在的普通文件夹则走文件夹授权卡片
+    if (cleanReq && !matchedRequested && (host.hostId === null || host.online)) {
+      const folderCheck = await this.checkFolder({ hostId: host.hostId, path: cleanReq })
+      if (folderCheck.ok) {
+        const checkedFolder = { path: folderCheck.path, name: folderCheck.name }
+        const had = grantLevelForTarget(
+          bot.grants,
+          grants,
+          { hostId: host.hostId, path: checkedFolder.path, source: 'extra_folder' },
+          host.platform,
+        )
+        if (enough(had)) {
+          return { kind: 'already_authorized', host, projects: [checkedFolder], level: had! }
+        }
+        return {
+          kind: 'ask',
+          card: {
+            botId: bot.id,
+            botName: bot.name,
+            botHandle: bot.handle,
+            hostId: host.hostId,
+            hostName: host.name,
+            platform: host.platform,
+            online: host.online,
+            alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
+            requestedProjectPath: checkedFolder.path,
+            requestedProjectName: checkedFolder.name,
+            requestedFolder: true,
+            availableProjects: [],
+            existingProjects: [],
+            reason: params.reason.trim().slice(0, 500),
+            level: wanted,
+          },
+        }
+      }
+      if (hasAllProjects) {
+        return { kind: 'denied', reason: folderCheck.reason }
+      }
     }
 
     if (hasAllProjects) {
+      const grantedLevel = matchedRequested
+        ? (levelFor(matchedRequested.path) ?? computerLevel!)
+        : computerLevel!
       return {
         kind: 'already_authorized',
         host,
         projects: [...host.projects],
+        level: grantedLevel,
       }
     }
 
-    if (matchedRequested && existingAuthorizedHost) {
-      if (enough(levelFor(matchedRequested.path))) {
+    if (matchedRequested) {
+      const currentLevel = levelFor(matchedRequested.path)
+      if (enough(currentLevel)) {
+        const qualifiedProjects = existingAuthorizedHost
+          ? existingAuthorizedHost.projects.filter((p) => enough(levelFor(p.path)))
+          : [matchedRequested]
         return {
           kind: 'already_authorized',
-          host: existingAuthorizedHost,
-          projects: existingAuthorizedHost.projects,
+          host: existingAuthorizedHost ?? host,
+          projects: qualifiedProjects.length > 0 ? qualifiedProjects : [matchedRequested],
+          level: currentLevel!,
         }
       }
     }
 
+    // 仅将当前授权等级已满足本次请求等级的项目标为已授权，
+    // 低等级项目保持可选状态，确保用户在卡片中可以勾选并升级其权限。
     const existingProjects = existingAuthorizedHost
-      ? existingAuthorizedHost.projects.map((p) => p.path)
+      ? existingAuthorizedHost.projects.filter((p) => enough(levelFor(p.path))).map((p) => p.path)
       : []
 
     return {
@@ -4906,9 +5293,10 @@ export class BotManager {
               name: p.name,
               level,
             }))
-      // Adding a grant never lowers one the Bot already has for the same resource.
+      // 添加或升级授权时永不降低同一资源的已有权限等级，并按目标平台路径规则替换旧条目以避免大小写/分隔符差异造成的重复记录
+      const replaced = new Set<BotGrant>()
       const raised = added.map((grant) => {
-        const had = bot.grants.find(
+        const matchedOld = bot.grants.filter(
           (g) =>
             g.kind !== 'ssh' &&
             g.kind === grant.kind &&
@@ -4918,19 +5306,24 @@ export class BotManager {
                 normalizeBotProjectPath(g.path, host.platform) ===
                   normalizeBotProjectPath(grant.path, host.platform))),
         )
-        return had && had.kind !== 'ssh' && grantLevelRank(had.level) > grantLevelRank(level)
-          ? { ...grant, level: had.level }
-          : grant
+        let highest = level
+        for (const old of matchedOld) {
+          replaced.add(old)
+          if (old.kind !== 'ssh' && grantLevelRank(old.level) > grantLevelRank(highest)) {
+            highest = old.level
+          }
+        }
+        return highest !== level ? { ...grant, level: highest } : grant
       })
       const next: Bot = {
         ...bot,
-        grants: normalizeBotGrants([...bot.grants, ...raised]),
+        grants: normalizeBotGrants([...bot.grants.filter((g) => !replaced.has(g)), ...raised]),
         updatedAt: this.now(),
       }
       await this.writeBot(bot.id, () => this.storage.saveBot(next, this.roles.get(bot.id) ?? ''))
       this.bots.set(bot.id, next)
-      if (next.mainSessionId) {
-        this.deps.sessions.markBotContextDirty?.(next.mainSessionId)
+      for (const sessionId of this.openChatSessions(next)) {
+        this.deps.sessions.markBotContextDirty?.(sessionId)
       }
       await this.emitBotChanged(next)
     } else if (!params.oneDispatch) {
@@ -4946,6 +5339,7 @@ export class BotManager {
           level,
         },
       ])
+      this.deps.sessions.markBotContextDirty?.(params.sessionId)
     }
 
     return {
@@ -5380,6 +5774,8 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     this.invalidateMainSessionOpening(botId)
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
     const previousMainSessionId = bot.mainSessionId
     let updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
     if (previousMainSessionId) {
@@ -5606,6 +6002,8 @@ export class BotManager {
     next.updatedAt = now
     if (wasDefault) {
       this.invalidateMainSessionOpening(botId)
+      this.memoryCountCache.delete(botId)
+      this.memoryCountInFlight.delete(botId)
       this.unattendedRounds.delete(botId)
       this.unattendedLimitNoticed.delete(botId)
     }
@@ -5641,6 +6039,8 @@ export class BotManager {
     next.updatedAt = now
     if (wasDefault) {
       this.invalidateMainSessionOpening(botId)
+      this.memoryCountCache.delete(botId)
+      this.memoryCountInFlight.delete(botId)
       this.unattendedRounds.delete(botId)
       this.unattendedLimitNoticed.delete(botId)
     }
@@ -5990,11 +6390,12 @@ export class BotManager {
     }
     // A Bot whose line is full takes no more work, from another Bot or session alike.
     this.assertQueueRoom(bot)
-    const callerLevel: BotGrantLevel = sourceMainBotId
-      ? 'full'
+    const sourceMainBot = sourceMainBotId ? this.bots.get(sourceMainBotId) : undefined
+    const callerLevel: BotGrantLevel = sourceMainBot
+      ? this.workspaceBaseLevel(sourceMainBot, params.sessionId)
       : sourceWorkRequest
         ? (sourceWorkRequest.level ?? grantLevelOfScope(sourceWorkRequest.scope.level))
-        : callerLevelOfRank(this.deps.sessions.starterRank?.(params.sessionId) ?? null)
+        : callerLevelOfRank(this.safeStarterRank(params.sessionId))
     const title = botHandoffTitle(params.title, params.text)
     // An agent's hand-off is a job of its own; only the user's own @handle goes to the main chat.
     if (!params.byUser) {
@@ -6850,8 +7251,8 @@ export class BotManager {
   }
 
   /**
-   * Starts work that names no project in the Bot's own folder on its home computer, at the
-   * folder's level or the entry's ceiling, whichever is lower.
+   * 在 Bot 自身工作区启动无需项目授权的工作会话：按目标 Bot 对话/配置级别（或外部入口上限）与发起方上限取较小值，
+   * 双方均允许 full 时继承 Full access，并遵循显式降级的 level / mode 约束。
    */
   private async dispatchToWorkspace(
     bot: Bot,
@@ -6866,7 +7267,8 @@ export class BotManager {
     const fromMainChat = fromMain && this.isMainChatSource(bot, params.source)
     const now = this.now()
     const todayCount = this.todayCount(bot.id, now)
-    const isOwnerDirect = fromMain && !this.outsideChatOf(bot, params.source?.sessionId)
+    const outsideChat = this.outsideChatOf(bot, params.source?.sessionId)
+    const isOwnerDirect = fromMain && !outsideChat
     if (bot.limits.maxDaily !== null && !isOwnerDirect && todayCount >= bot.limits.maxDaily) {
       throw new HostError(
         'conflict',
@@ -6878,9 +7280,24 @@ export class BotManager {
     await this.assertUnattendedPlanQuota(bot, agentId, model, params.source, fromMain, parent)
     const entry = this.entryOf(bot, params.source, fromMainChat)
     const ceiling = entryCeiling(entry)
-    // 外部渠道或 Webhook 在 Bot 工作区运行时，若用户显式设置了 full，则按用户上限放行，不再被工作区默认级别截断。
-    const baseLevel = entry.kind === 'external' ? ceiling : BOT_WORKSPACE_LEVEL
+    // 外部渠道与 Webhook 按用户配置的入口上限运行（若源自外部群聊对话，则同时不高于该对话自身级别）；
+    // 主对话与交接入口按目标 Bot 主对话/配置级别运行，不再硬编码截断为 BOT_WORKSPACE_LEVEL，
+    // 最终仍通过 minGrantLevel 严格受限于发起方 ceiling 与显式 params.level。
+    const targetChatSessionId = fromMain
+      ? (params.source?.sessionId ?? bot.mainSessionId)
+      : (botDefaultChat(bot)?.sessionId ?? bot.mainSessionId)
+    const baseLevel =
+      entry.kind === 'external'
+        ? outsideChat
+          ? minGrantLevel(ceiling, this.workspaceBaseLevel(bot, outsideChat.sessionId))
+          : ceiling
+        : this.workspaceBaseLevel(bot, targetChatSessionId)
     const level = minGrantLevel(baseLevel, ceiling, params.level)
+    // 仅个人主对话派发允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
+    const requestedMode =
+      fromMain && !outsideChat && typeof params.mode === 'string' && params.mode.trim() !== ''
+        ? params.mode.trim()
+        : null
     const effort = this.effortFor(bot, agentId, params.effort)
     if (before || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
     const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
@@ -6913,6 +7330,7 @@ export class BotManager {
       ...(effort ? { effort } : {}),
       scope: scopeOfLevel(level === 'full' ? 'commands' : level),
       level,
+      ...(requestedMode ? { requestedMode } : {}),
       worktree: false,
       branch: null,
       sessionId: null,
@@ -7091,13 +7509,74 @@ export class BotManager {
     }
   }
 
+  /** 返回本机启动自动恢复允许的最大并发数，默认 DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY。 */
+  private startupAutoResumeConcurrency(): number {
+    const configured = this.deps.startupAutoResumeConcurrency
+    if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
+      return Math.floor(configured)
+    }
+    return DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY
+  }
+
+  /** 同步修剪已终结、取消、归档、删除或离开 running 态的启动恢复槽位，彻底避免槽位泄露。 */
+  private activeStartupAutoResumeCount(): number {
+    for (const id of [...this.startupAutoResuming]) {
+      const req = this.requests.get(id)
+      if (
+        !req ||
+        req.targetHostId !== null ||
+        req.archivedAt !== null ||
+        req.status !== 'running'
+      ) {
+        this.startupAutoResuming.delete(id)
+      }
+    }
+    return this.startupAutoResuming.size
+  }
+
+  /** 当前是否还有可用的本机启动自动恢复并发槽位。 */
+  private hasStartupAutoResumeSlot(): boolean {
+    return this.activeStartupAutoResumeCount() < this.startupAutoResumeConcurrency()
+  }
+
+  /** 是否存在正在排队等待自动续跑的中断任务。 */
+  private hasQueuedResumeWork(): boolean {
+    for (const req of this.requests.values()) {
+      if (req.archivedAt === null && isQueuedResume(req)) return true
+    }
+    return false
+  }
+
+  /** 释放指定请求占用的启动恢复槽位与待恢复元数据；返回是否曾占用启动恢复槽位。 */
+  private releaseStartupAutoResumeSlot(requestId: string): boolean {
+    this.queuedResumeOptions.delete(requestId)
+    return this.startupAutoResuming.delete(requestId)
+  }
+
+  /** 统一调度跨 Bot 待恢复中断任务与目标 Bot 的普通排队任务，确保待恢复队列严格按全局优先级补位。 */
+  private scheduleDrainForBots(botIds: Iterable<string>): void {
+    const ids = [...new Set(botIds)]
+    if (this.hasQueuedResumeWork()) {
+      void this.drainQueuedResumes()
+        .catch((error: unknown) => {
+          this.deps.log('warn', `Could not resume queued interrupted Bot work: ${String(error)}`)
+        })
+        .then(() => {
+          if (this.disposed) return
+          for (const botId of ids) void this.drainQueue(botId)
+        })
+      return
+    }
+    for (const botId of ids) void this.drainQueue(botId)
+  }
+
   /** Runs the line of the request's Bot and of every other Bot with work waiting for it. */
   private drainAfter(request: BotRequest, options?: { waitersOnly?: boolean }): void {
     const botIds = new Set(options?.waitersOnly ? [] : [request.botId])
     for (const other of this.requests.values()) {
       if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
     }
-    for (const botId of botIds) void this.drainQueue(botId)
+    this.scheduleDrainForBots(botIds)
   }
 
   /** 检查父请求链中是否包含外部入口或外部群聊来源（不含用户当面发起的 handoff）。 */
@@ -7271,8 +7750,14 @@ export class BotManager {
     if (request.status !== 'queued') {
       throw new HostError('conflict', `Request ${requestId} is not waiting in line.`)
     }
+    const queuedResume = isQueuedResume(request)
     const first = [...this.requests.values()]
-      .filter((r) => r.botId === bot.id && r.status === 'queued' && r.id !== request.id)
+      .filter(
+        (r) =>
+          r.status === 'queued' &&
+          r.id !== request.id &&
+          (r.botId === bot.id || (queuedResume && isQueuedResume(r))),
+      )
       .reduce((min, r) => Math.min(min, botQueueKey(r)), Infinity)
     if (first <= botQueueKey(request)) {
       request.queueAt = first - 1
@@ -7282,17 +7767,19 @@ export class BotManager {
       this.emitRequest(request)
       await this.emitBotChanged(bot)
     }
-    void this.drainQueue(bot.id)
+    this.scheduleDrainForBots([bot.id])
     return request
   }
 
-  private hasConcurrencySlot(bot: Bot): boolean {
+  private hasConcurrencySlot(bot: Bot, options?: { excludeIds?: ReadonlySet<string> }): boolean {
     const botLimit = bot.limits.maxConcurrent
     const globalLimit = this.globalSettings().maxConcurrent
     if (botLimit === null && globalLimit === null) return true
+    const excludeIds = options?.excludeIds
     let botRunning = 0
     let globalRunning = 0
     for (const r of this.requests.values()) {
+      if (excludeIds?.has(r.id)) continue
       if (holdsBotSlot(r)) {
         globalRunning++
         if (r.botId === bot.id) botRunning++
@@ -7314,6 +7801,7 @@ export class BotManager {
     request.escalatedEntryId = null
     request.escalatedSessionId = null
     this.heldAnswers.delete(request.id)
+    this.releaseStartupAutoResumeSlot(request.id)
     delete request.delivery
     delete request.cutAt
     delete request.reconnectedAt
@@ -7502,6 +7990,18 @@ export class BotManager {
       await this.resumeReleased(bot, request)
       return request
     }
+    // 因启动节流或并发上限排队等待自动续跑的中断任务：允许用户显式手动优先启动，绕过启动冷拉起限流但仍尊重单 Bot/全局并发上限。
+    if (isQueuedResume(request)) {
+      if (bot.paused) throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
+      if (!this.hasConcurrencySlot(bot)) return request
+      if (request.waitsFor && this.awaitedState(request).kind === 'wait') return request
+      if (request.inPlace && this.writerAhead(request)) return request
+      this.clearWait(request)
+      delete request.queuedSince
+      delete request.queueAt
+      this.queuedResumeOptions.delete(request.id)
+      return this.resumeInterruptedWaiting(bot, request)
+    }
     return this.restartPending(bot, request, { keepWaiting: false })
   }
 
@@ -7512,8 +8012,17 @@ export class BotManager {
       request.sessionId = null
       return this.restartPending(bot, request, { keepWaiting: false })
     }
-    if (probe.kind === 'unavailable' && request.targetHostId !== null) {
+    if (probe.kind === 'offline') {
       throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+    }
+    if (probe.kind === 'failed') {
+      const detail = probe.message.trim()
+      throw new HostError(
+        'unavailable',
+        detail
+          ? `Could not check work session on ${request.targetHostName}: ${detail}`
+          : `Could not check work session on ${request.targetHostName}.`,
+      )
     }
     const prevStatus = request.status
     const now = this.now()
@@ -7665,8 +8174,11 @@ export class BotManager {
     request.summary = null
     request.error = null
     this.heldAnswers.delete(request.id)
+    const releasedStartupSlot = this.releaseStartupAutoResumeSlot(request.id)
     delete request.cutAt
     delete request.reconnectedAt
+    delete request.queuedSince
+    delete request.queueAt
     request.endedAt = now
     request.updatedAt = now
     this.syncClock(request)
@@ -7703,6 +8215,9 @@ export class BotManager {
     } else {
       this.emitRequest(request)
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+      if (releasedStartupSlot || this.hasQueuedResumeWork()) {
+        void this.drainQueuedResumes()
+      }
     }
     return request
   }
@@ -7921,8 +8436,11 @@ export class BotManager {
       request.escalatedSessionId = null
       request.summary = null
       request.error = null
+      this.releaseStartupAutoResumeSlot(request.id)
       delete request.cutAt
       delete request.reconnectedAt
+      delete request.queuedSince
+      delete request.queueAt
       request.endedAt = now
       request.updatedAt = now
       this.syncClock(request)
@@ -7980,10 +8498,196 @@ export class BotManager {
       for (const request of cancelledRequests) {
         await this.reconcileHandoffsForRequest(request, { allowSettle: true })
       }
-      for (const botId of touchedBots) {
-        void this.drainQueue(botId)
+      const drainBotIds = new Set(touchedBots)
+      for (const request of cancelledRequests) {
+        for (const other of this.requests.values()) {
+          if (other.status === 'queued' && other.waitsFor === request.id) {
+            drainBotIds.add(other.botId)
+          }
+        }
       }
-      for (const request of cancelledRequests) this.drainAfter(request)
+      this.scheduleDrainForBots(drainBotIds)
+    }
+  }
+
+  /** 将任务原地重新武装为运行中状态，并返回用于发送失败时恢复的完整快照。 */
+  private applyReworkRearm(
+    request: BotRequest,
+    options: { clearArchived: boolean },
+  ): BotRequestReworkSnapshot {
+    const token = Symbol('bot-rework-rearm')
+    const hadFolderReported = this.folderReported.delete(request.id)
+    const hadPendingReport = this.dropPendingReport(request.botId, request.id)
+    const heldAnswer = this.heldAnswers.get(request.id)
+    this.heldAnswers.delete(request.id)
+    this.releaseStartupAutoResumeSlot(request.id)
+
+    const snapshot: BotRequestReworkSnapshot = {
+      token,
+      status: request.status,
+      endedAt: request.endedAt,
+      error: request.error,
+      archivedAt: request.archivedAt,
+      updatedAt: request.updatedAt,
+      delivery: request.delivery,
+      cutAt: request.cutAt,
+      reconnectedAt: request.reconnectedAt,
+      releasedAt: request.releasedAt,
+      waitingUserSince: request.waitingUserSince,
+      askedAt: request.askedAt,
+      waitingTitle: request.waitingTitle,
+      escalatedEntryId: request.escalatedEntryId,
+      escalatedSessionId: request.escalatedSessionId,
+      hadFolderReported,
+      hadPendingReport,
+      heldAnswer,
+      rearmedUpdatedAt: 0,
+      rearmedDelivery: undefined,
+    }
+
+    // 在发送前同步切换为 running，避免随后迅速到达的 session_update 被 #3681 终态保护忽略。
+    request.status = 'running'
+    request.endedAt = null
+    request.error = null
+    if (options.clearArchived) request.archivedAt = null
+    delete request.cutAt
+    delete request.reconnectedAt
+    delete request.releasedAt
+    delete request.waitingUserSince
+    delete request.askedAt
+    if (request.waitingTitle !== undefined) request.waitingTitle = null
+    if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
+    if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
+    // 重新开始运行的回合不再处于停滞交付状态，清除 delivery.stoppedAt。
+    if (request.delivery?.stoppedAt !== undefined) {
+      const delivery = { ...request.delivery }
+      delete delivery.stoppedAt
+      request.delivery = delivery
+    }
+    const rearmedUpdatedAt = this.now()
+    request.updatedAt = rearmedUpdatedAt
+    snapshot.rearmedUpdatedAt = rearmedUpdatedAt
+    snapshot.rearmedDelivery = request.delivery
+    this.reworkRearmTokens.set(request, token)
+    return snapshot
+  }
+
+  /** 判断当前任务是否仍停留在本次重新武装后的原始快照，防止回滚覆盖并发新状态。 */
+  private canRollbackReworkRearm(
+    request: BotRequest,
+    snapshot: BotRequestReworkSnapshot,
+    options: { clearArchived: boolean },
+  ): boolean {
+    if (this.requests.get(request.id) !== request) return false
+    if (this.reworkRearmTokens.get(request) !== snapshot.token) return false
+    if (request.status !== 'running') return false
+    if (
+      options.clearArchived
+        ? request.archivedAt !== null
+        : request.archivedAt !== snapshot.archivedAt
+    ) {
+      return false
+    }
+    if (request.updatedAt !== snapshot.rearmedUpdatedAt) return false
+    if (request.cutAt !== undefined || request.reconnectedAt !== undefined) return false
+    if (request.delivery !== snapshot.rearmedDelivery) return false
+    return true
+  }
+
+  /** 根据快照原地还原任务字段与关联内存标记。 */
+  private restoreReworkRearm(request: BotRequest, snapshot: BotRequestReworkSnapshot): void {
+    this.reworkRearmTokens.delete(request)
+    request.status = snapshot.status
+    request.endedAt = snapshot.endedAt
+    request.error = snapshot.error
+    request.archivedAt = snapshot.archivedAt
+    request.updatedAt = snapshot.updatedAt
+    if (snapshot.delivery === undefined) delete request.delivery
+    else request.delivery = snapshot.delivery
+    if (snapshot.cutAt === undefined) delete request.cutAt
+    else request.cutAt = snapshot.cutAt
+    if (snapshot.reconnectedAt === undefined) delete request.reconnectedAt
+    else request.reconnectedAt = snapshot.reconnectedAt
+    if (snapshot.releasedAt === undefined) delete request.releasedAt
+    else request.releasedAt = snapshot.releasedAt
+    if (snapshot.waitingUserSince === undefined) delete request.waitingUserSince
+    else request.waitingUserSince = snapshot.waitingUserSince
+    if (snapshot.askedAt === undefined) delete request.askedAt
+    else request.askedAt = snapshot.askedAt
+    if (snapshot.waitingTitle === undefined) delete request.waitingTitle
+    else request.waitingTitle = snapshot.waitingTitle
+    if (snapshot.escalatedEntryId === undefined) delete request.escalatedEntryId
+    else request.escalatedEntryId = snapshot.escalatedEntryId
+    if (snapshot.escalatedSessionId === undefined) delete request.escalatedSessionId
+    else request.escalatedSessionId = snapshot.escalatedSessionId
+    if (snapshot.hadFolderReported) this.folderReported.add(request.id)
+    if (snapshot.heldAnswer !== undefined) this.heldAnswers.set(request.id, snapshot.heldAnswer)
+    if (snapshot.hadPendingReport) {
+      const bot = this.bots.get(request.botId)
+      if (bot && !bot.paused && request.archivedAt === null && request.status !== 'cancelled') {
+        this.scheduleMainReport(bot, request)
+      }
+    }
+  }
+
+  /**
+   * 显式为通过 `send_message` 返工的 Bot 工作会话重新武装任务状态（仅限显式返工发送路径，
+   * 保留 `#3681` 对被动 `session_update` 的终态/归档保护）。
+   * 若任务处于终态或已归档，则切回 `running`、落盘并刷新主对话派发卡片与前端状态；
+   * 返回幂等回滚句柄，供后续消息投递失败时完整恢复。
+   */
+  async rearmForRework(
+    targetHostId: string | null,
+    sessionId: string,
+  ): Promise<BotReworkRearmHandle | null> {
+    await this.load()
+    if (this.disposed) return null
+    const request = this.findLatestRequestForSession(targetHostId, sessionId)
+    if (!request) return null
+    const bot = this.bots.get(request.botId)
+    if (!bot) return null
+    // 本机工作会话需确认仍归属该 Bot（排除已 detach 转为普通用户会话的历史任务记录）。
+    if (targetHostId === null && this.deps.sessions.botRefOf) {
+      const ref = this.deps.sessions.botRefOf(sessionId)
+      if (!ref || ref.role !== 'work' || ref.botId !== request.botId) return null
+    }
+    if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
+      return null
+    }
+
+    const snapshot = this.applyReworkRearm(request, { clearArchived: true })
+    await this.persistRequests()
+    if (!this.disposed) {
+      const latestBot = this.bots.get(request.botId)
+      if (latestBot) this.syncMainDispatchCard(latestBot, request)
+      this.emitRequest(request)
+      if (latestBot) await this.emitBotChanged(this.bots.get(request.botId) ?? latestBot)
+      if (!this.disposed) {
+        await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+      }
+    }
+
+    let rolledBack = false
+    return {
+      rollback: async () => {
+        if (rolledBack || this.disposed) return
+        rolledBack = true
+        if (!this.canRollbackReworkRearm(request, snapshot, { clearArchived: true })) return
+        this.restoreReworkRearm(request, snapshot)
+        await this.persistRequests()
+        if (this.disposed) return
+        const latestBot = this.bots.get(request.botId)
+        if (latestBot) this.syncMainDispatchCard(latestBot, request)
+        this.emitRequest(request)
+        if (latestBot) await this.emitBotChanged(this.bots.get(request.botId) ?? latestBot)
+        if (this.disposed) return
+        // 回滚仅同步 handoff 视图条目，不重新触发父任务汇报或终态结算。
+        for (const handoff of this.handoffs.values()) {
+          if (handoff.botId === request.botId && handoff.requestIds.includes(request.id)) {
+            await this.syncHandoffEntry(handoff)
+          }
+        }
+      },
     }
   }
 
@@ -8002,29 +8706,7 @@ export class BotManager {
     if (request.archivedAt !== null) {
       throw new HostError('conflict', `Request ${requestId} is archived.`)
     }
-    const before = {
-      status: request.status,
-      endedAt: request.endedAt,
-      error: request.error,
-      updatedAt: request.updatedAt,
-      delivery: request.delivery,
-    }
-    const beforeCutAt = request.cutAt
-    const beforeReconnectedAt = request.reconnectedAt
-    const hadFolderReported = this.folderReported.delete(request.id)
-    // Re-arm before sending so fast session updates during dispatch are not ignored as terminal.
-    request.status = 'running'
-    request.endedAt = null
-    request.error = null
-    delete request.cutAt
-    delete request.reconnectedAt
-    // A turn running again is not a turn that stopped short.
-    if (request.delivery?.stoppedAt !== undefined) {
-      const delivery = { ...request.delivery }
-      delete delivery.stoppedAt
-      request.delivery = delivery
-    }
-    request.updatedAt = this.now()
+    const snapshot = this.applyReworkRearm(request, { clearArchived: false })
     try {
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
@@ -8043,10 +8725,9 @@ export class BotManager {
         if (!res.ok) throw new HostError('conflict', res.message)
       }
     } catch (error) {
-      Object.assign(request, before)
-      if (beforeCutAt !== undefined) request.cutAt = beforeCutAt
-      if (beforeReconnectedAt !== undefined) request.reconnectedAt = beforeReconnectedAt
-      if (hadFolderReported) this.folderReported.add(request.id)
+      if (this.canRollbackReworkRearm(request, snapshot, { clearArchived: false })) {
+        this.restoreReworkRearm(request, snapshot)
+      }
       throw error
     }
     if (request.status === 'running') {
@@ -8136,12 +8817,18 @@ export class BotManager {
         }).catch(() => {})
       }
     }
+    const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
+    delete req.cutAt
+    delete req.reconnectedAt
     req.archivedAt = this.now()
     req.updatedAt = this.now()
     await this.persistRequests()
     this.emitRequest(req)
     const bot = this.bots.get(req.botId)
     if (bot) await this.emitBotChanged(bot)
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
+      void this.drainQueuedResumes()
+    }
     return req
   }
 
@@ -8223,9 +8910,12 @@ export class BotManager {
         req.endedAt = now
       }
       this.heldAnswers.delete(req.id)
+      this.releaseStartupAutoResumeSlot(req.id)
       delete req.cutAt
       delete req.reconnectedAt
       delete req.releasedAt
+      delete req.queuedSince
+      delete req.queueAt
       delete req.waitingUserSince
       delete req.askedAt
       this.syncClock(req)
@@ -9056,8 +9746,14 @@ export class BotManager {
       if (req.botId !== botId) continue
       if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) today++
       if (req.archivedAt !== null) continue
-      if (req.status === 'waiting_user') waiting++
-      if (BOT_WORKING_STATUSES.has(req.status)) active++
+      // 已被后续重试取代的旧尝试不再计入等待或挂起处理计数。
+      if (!req.supersededBy && req.status === 'waiting_user') waiting++
+      if (
+        BOT_WORKING_STATUSES.has(req.status) &&
+        !(req.supersededBy && req.status === 'waiting_user')
+      ) {
+        active++
+      }
     }
     waiting += this.channelReplies.get(botId)?.length ?? 0
     let chatsRunning = 0
@@ -9704,9 +10400,7 @@ export class BotManager {
       }
     }
 
-    const request = [...this.requests.values()].find(
-      (r) => r.targetHostId === null && r.sessionId === update.sessionId,
-    )
+    const request = this.findLatestRequestForSession(null, update.sessionId)
     if (!request) return
     await this.applySessionState(request, update)
   }
@@ -9790,6 +10484,7 @@ export class BotManager {
       sessionId: string
       status: string
       permissionCount?: number
+      error?: string | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
     },
     turnEnded: boolean,
@@ -9823,7 +10518,8 @@ export class BotManager {
     const turn = this.deps.sessions.chatTurn?.(sessionId) ?? null
     if (!turn || turn.origin.kind === 'kettu' || update.lastTurnReason === 'cancelled') return
     await this.replyToChannel(bot, chat, sessionId, turn.origin, {
-      failed: update.status === 'failed',
+      failed:
+        update.status === 'failed' || update.lastTurnReason === 'failed' || Boolean(update.error),
       text: turn.reply?.trim() ?? '',
     })
   }
@@ -10093,9 +10789,7 @@ export class BotManager {
       return
     }
     if (event.kind === 'session_update') {
-      const request = [...this.requests.values()].find(
-        (r) => r.targetHostId === event.hostId && r.sessionId === event.sessionId,
-      )
+      const request = this.findLatestRequestForSession(event.hostId, event.sessionId)
       if (!request) return
       // Read a newer delivery first, so the turn that reported it ends with its card.
       if (
@@ -10136,36 +10830,281 @@ export class BotManager {
 
   /**
    * 恢复或结算因重启/断连中断的任务：覆盖本机与远端会话丢失、建会话前崩溃遗留的半成品请求，以及等待中的本机任务。
+   * 启动阶段（options.startup）对本机可自动恢复任务施加并发上限与按最近活跃优先的有序排队节流。
    */
-  private async settleCutWork(hostId?: string | null): Promise<void> {
+  private async settleCutWork(
+    hostId?: string | null,
+    options?: { startup?: boolean },
+  ): Promise<void> {
     if (this.disposed) return
-    // 启动时若存在卡在 received 或无 sessionId 的 running 僵尸请求（建会话中途进程崩溃），直接结算为失败。
-    if (hostId === undefined) {
-      await this.reconcileStaleUnstartedWork()
-    }
-    const cut = [...this.requests.values()].filter(
-      (r) =>
-        r.cutAt !== undefined &&
-        r.sessionId !== null &&
-        (hostId === undefined || r.targetHostId === hostId),
-    )
-    for (const request of cut) {
-      if (this.disposed) return
-      const probe = await this.readWorkStateProbe(request)
-      if (this.disposed) return
-      if (request.cutAt === undefined) continue
-      if (probe.kind === 'missing') {
-        if (!this.hasOpenFolderWork(request.id)) {
-          await this.failMissingWork(request)
-        }
-        continue
+    const startupThrottle = options?.startup === true
+    if (startupThrottle) this.startupSettling = true
+    const inFlightReserved: string[] = []
+    try {
+      // 启动时若存在卡在 received 或无 sessionId 的 running 僵尸请求（建会话中途进程崩溃），直接结算为失败。
+      if (hostId === undefined) {
+        await this.reconcileStaleUnstartedWork()
       }
-      if (probe.kind === 'unavailable') continue
-      await this.applySessionState(request, probe.state)
+      const cut = [...this.requests.values()].filter(
+        (r) =>
+          r.cutAt !== undefined &&
+          r.sessionId !== null &&
+          (hostId === undefined || r.targetHostId === hostId),
+      )
+      const autoResumable: {
+        request: BotRequest
+        waitingBackground: boolean
+        wasQueued: boolean
+      }[] = []
+      // 阶段 1：探测全部待结算任务，立即结算已结束/仍在运行/丢失/需等用户的任务，并收集可自动恢复候选。
+      for (const request of cut) {
+        if (this.disposed) return
+        if (request.archivedAt !== null || BOT_TERMINAL_STATUSES.has(request.status)) {
+          delete request.cutAt
+          delete request.reconnectedAt
+          this.releaseStartupAutoResumeSlot(request.id)
+          continue
+        }
+        const probe = await this.readWorkStateProbe(request)
+        if (this.disposed) return
+        if (request.cutAt === undefined) continue
+        if (probe.kind === 'missing') {
+          if (!this.hasOpenFolderWork(request.id)) {
+            await this.failMissingWork(request)
+          }
+          continue
+        }
+        if (probe.kind !== 'found') {
+          if (probe.kind === 'failed') {
+            this.deps.log(
+              'warn',
+              `Could not probe remote Bot work ${request.id} on ${request.targetHostName}: ${probe.message}`,
+            )
+          }
+          continue
+        }
+        const verdict = this.classifyCutProbe(request, probe.state)
+        if (verdict.kind === 'settle') {
+          await this.applySessionState(request, probe.state)
+          continue
+        }
+        if (verdict.kind === 'wait_user') {
+          await this.interrupt(request, {
+            requireUser: verdict.requireUser,
+            waitingBackground: verdict.waitingBackground,
+          })
+          continue
+        }
+        autoResumable.push({
+          request,
+          waitingBackground: verdict.waitingBackground,
+          wasQueued: isQueuedResume(request),
+        })
+      }
+
+      // 阶段 2：按最近活跃优先排序可自动恢复任务，在单 Bot/全局/启动并发上限（取更严者）下同步分组并执行。
+      const activeCandidates = autoResumable
+        .filter(
+          (item) =>
+            this.requests.get(item.request.id) === item.request &&
+            item.request.archivedAt === null &&
+            !BOT_TERMINAL_STATUSES.has(item.request.status) &&
+            item.request.cutAt !== undefined &&
+            !this.resumingInFlight.has(item.request.id),
+        )
+        .sort(compareAutoResumeCandidates)
+
+      const toResumeNow: typeof activeCandidates = []
+      const toQueue: typeof activeCandidates = []
+
+      if (activeCandidates.length > 0) {
+        const pendingIds = new Set(activeCandidates.map((item) => item.request.id))
+        const botRunningMap = new Map<string, number>()
+        let globalRunning = 0
+        const activeInPlaceFolders = new Set<string>()
+        for (const r of this.requests.values()) {
+          if (pendingIds.has(r.id)) continue
+          if (holdsBotSlot(r)) {
+            globalRunning++
+            botRunningMap.set(r.botId, (botRunningMap.get(r.botId) ?? 0) + 1)
+          }
+          if (this.holdsFolder(r)) {
+            activeInPlaceFolders.add(this.folderKey(r))
+          }
+        }
+        const globalLimit = this.globalSettings().maxConcurrent
+        const startupLimit = this.startupAutoResumeConcurrency()
+        let startupSlotsUsed = this.activeStartupAutoResumeCount()
+
+        for (const candidate of activeCandidates) {
+          const { request } = candidate
+          const bot = this.bots.get(request.botId)
+          if (!bot || bot.paused) continue
+          const isLocal = request.targetHostId === null
+          const botLimit = bot.limits.maxConcurrent
+          const botRunning = botRunningMap.get(bot.id) ?? 0
+          const hasBotSlot = botLimit === null || botRunning < botLimit
+          const hasGlobalSlot = globalLimit === null || globalRunning < globalLimit
+          const hasStartupSlot = !startupThrottle || !isLocal || startupSlotsUsed < startupLimit
+          const folderBusy =
+            request.inPlace === true && activeInPlaceFolders.has(this.folderKey(request))
+
+          if (hasBotSlot && hasGlobalSlot && hasStartupSlot && !folderBusy) {
+            toResumeNow.push(candidate)
+            globalRunning++
+            botRunningMap.set(bot.id, botRunning + 1)
+            if (startupThrottle && isLocal) startupSlotsUsed++
+            if (request.inPlace === true) activeInPlaceFolders.add(this.folderKey(request))
+          } else {
+            toQueue.push(candidate)
+          }
+        }
+
+        // 在任何 await 前同步更新内存状态，确保队列与槽位对并发事件完全一致。
+        const toQueueIds = new Set(toQueue.map((item) => item.request.id))
+        let minQueuedKey = Infinity
+        for (const r of this.requests.values()) {
+          if (r.status === 'queued' && !toQueueIds.has(r.id)) {
+            minQueuedKey = Math.min(minQueuedKey, botQueueKey(r))
+          }
+        }
+        const baseQueueAt =
+          (Number.isFinite(minQueuedKey) ? minQueuedKey : this.now()) - toQueue.length
+
+        for (let i = 0; i < toQueue.length; i++) {
+          const candidate = toQueue[i]!
+          const { request } = candidate
+          this.markQueued(request)
+          request.queueAt = baseQueueAt + i
+          // 保留 cutAt 且绝不递增 interruptions：尚未拉起的排队任务在再次重启时不会被误判为二次中断。
+          this.queuedResumeOptions.set(request.id, {
+            waitingBackground: candidate.waitingBackground,
+            throttledAtStartup: startupThrottle && request.targetHostId === null,
+          })
+          this.deps.log(
+            'info',
+            `Bot work ${request.id} deferred in startup recovery queue (position ${i + 1}/${toQueue.length})`,
+          )
+        }
+
+        for (const candidate of toResumeNow) {
+          const { request } = candidate
+          request.status = 'running'
+          this.resumingInFlight.add(request.id)
+          inFlightReserved.push(request.id)
+          this.queuedResumeOptions.delete(request.id)
+          if (startupThrottle && request.targetHostId === null) {
+            this.startupAutoResuming.add(request.id)
+          }
+        }
+      }
+
+      if (startupThrottle) this.startupSettling = false
+
+      if (toQueue.length > 0) {
+        await this.persistRequests()
+        if (this.disposed) return
+        const touchedBots = new Set<string>()
+        for (const { request } of toQueue) {
+          const bot = this.bots.get(request.botId)
+          if (bot) {
+            this.syncMainDispatchCard(bot, request)
+            touchedBots.add(bot.id)
+          }
+          this.emitRequest(request)
+        }
+        for (const botId of touchedBots) {
+          const bot = this.bots.get(botId)
+          if (bot) await this.emitBotChanged(bot)
+        }
+        for (const { request } of toQueue) {
+          await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+        }
+      }
+
+      for (const candidate of toResumeNow) {
+        if (this.disposed) return
+        const { request, waitingBackground } = candidate
+        const bot = this.bots.get(request.botId)
+        try {
+          if (!bot) {
+            this.releaseStartupAutoResumeSlot(request.id)
+            continue
+          }
+          await this.resumeCutRequest(bot, request, {
+            waitingBackground,
+            trackStartupSlot: startupThrottle && request.targetHostId === null,
+            requireCutAt: true,
+          })
+        } finally {
+          this.resumingInFlight.delete(request.id)
+        }
+      }
+
+      if (hostId === undefined || hostId === null) {
+        await this.reconcileLocalWaitingWork()
+      }
+    } finally {
+      if (startupThrottle) this.startupSettling = false
+      for (const id of inFlightReserved) this.resumingInFlight.delete(id)
     }
-    if (hostId === undefined || hostId === null) {
-      await this.reconcileLocalWaitingWork()
+  }
+
+  /** 分析中断任务探测结果，区分正常结算、需等用户或可自动恢复，供批量启动扫描与单条中断复用。 */
+  private classifyCutProbe(
+    request: BotRequest,
+    update: {
+      status: string
+      permissionCount: number
+      error?: string | null
+      archivedAt?: number | null
+      workPending?: boolean
+      lastTurnEndedAt?: number | null
+      lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      interrupted?: SessionInterrupted | null
+    },
+  ):
+    | { kind: 'settle' }
+    | { kind: 'wait_user'; requireUser: boolean; waitingBackground: boolean }
+    | { kind: 'auto_resume'; waitingBackground: boolean } {
+    if (
+      BOT_TERMINAL_STATUSES.has(request.status) ||
+      request.archivedAt !== null ||
+      update.archivedAt != null
+    ) {
+      return { kind: 'settle' }
     }
+    const cutAt = request.cutAt
+    if (cutAt === undefined) return { kind: 'settle' }
+    const working =
+      update.status === 'running' ||
+      update.status === 'starting' ||
+      update.status === 'awaiting_permission' ||
+      update.workPending === true
+    const failed = update.status === 'failed' || Boolean(update.error)
+    const sessionInterrupted = update.interrupted ?? null
+    if (working || update.lastTurnReason === 'cancelled') return { kind: 'settle' }
+    if (!failed && this.hasOpenFolderWork(request.id)) return { kind: 'settle' }
+    const ended = update.lastTurnEndedAt
+    // An unknown end (an older computer) counts as cut only when the turn failed.
+    const cutOff =
+      failed ||
+      sessionInterrupted !== null ||
+      ended === null ||
+      (ended !== undefined &&
+        ended < cutAt &&
+        (request.status === 'running' || isQueuedResume(request)))
+    if (!cutOff) return { kind: 'settle' }
+
+    const bot = this.bots.get(request.botId)
+    const requireUser = sessionInterrupted?.waitingForUser === true
+    const waitingBackground = sessionInterrupted?.waitingBackground === true
+    const waitForUser =
+      !bot || requireUser || bot.paused || !request.sessionId || (request.interruptions ?? 0) >= 1
+    if (waitForUser) {
+      return { kind: 'wait_user', requireUser, waitingBackground }
+    }
+    return { kind: 'auto_resume', waitingBackground }
   }
 
   /** 启动恢复：将在建会话阶段意外中断（仍停留在 received 或无 sessionId 的 running）的僵尸请求结算为失败。 */
@@ -10250,9 +11189,12 @@ export class BotManager {
     if (request.sessionId) {
       this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
     }
+    this.releaseStartupAutoResumeSlot(request.id)
     delete request.cutAt
     delete request.reconnectedAt
     delete request.releasedAt
+    delete request.queuedSince
+    delete request.queueAt
     delete request.waitingUserSince
     delete request.askedAt
     request.waitingTitle = null
@@ -10267,11 +11209,15 @@ export class BotManager {
     await this.finishRequest(bot, request, prevStatus)
   }
 
-  /** 探测工作会话状态，明确区分「已读取」「明确不存在」「主机暂不可达」。 */
+  /** 探测工作会话状态，明确区分「已读取」「明确不存在」「目标离线」「非离线失败」「本机探测不可用」。 */
   private async readWorkStateProbe(
     request: BotRequest,
   ): Promise<
-    { kind: 'found'; state: BotWorkSessionState } | { kind: 'missing' } | { kind: 'unavailable' }
+    | { kind: 'found'; state: BotWorkSessionState }
+    | { kind: 'missing' }
+    | { kind: 'offline'; message: string }
+    | { kind: 'failed'; message: string }
+    | { kind: 'unavailable' }
   > {
     if (!request.sessionId) return { kind: 'missing' }
     if (request.targetHostId === null) {
@@ -10284,13 +11230,22 @@ export class BotManager {
       hostId: request.targetHostId,
       sessionId: request.sessionId,
     })
-    if (res.ok && res.data && typeof res.data === 'object') {
-      return { kind: 'found', state: res.data as BotWorkSessionState }
+    if (res.ok) {
+      if (res.data && typeof res.data === 'object') {
+        return { kind: 'found', state: res.data as BotWorkSessionState }
+      }
+      return {
+        kind: 'failed',
+        message: `Invalid session state response from ${request.targetHostName}.`,
+      }
     }
-    if (!res.ok && (res.code === 'not_found' || /session not found/i.test(res.message))) {
+    if (res.code === 'not_found' || /session not found/i.test(res.message)) {
       return { kind: 'missing' }
     }
-    return { kind: 'unavailable' }
+    if (res.code === 'offline') {
+      return { kind: 'offline', message: res.message }
+    }
+    return { kind: 'failed', message: res.message }
   }
 
   /**
@@ -10318,17 +11273,35 @@ export class BotManager {
     const sessionInterrupted = update.interrupted ?? null
     if (request.cutAt !== undefined) {
       const cutAt = request.cutAt
+      const queuedResume = isQueuedResume(request)
       if (working) {
         delete request.cutAt
+        if (queuedResume) {
+          delete request.queuedSince
+          delete request.queueAt
+          this.queuedResumeOptions.delete(request.id)
+        }
         request.reconnectedAt = this.now()
         return false
       }
       if (update.lastTurnReason === 'cancelled') {
         delete request.cutAt
+        if (queuedResume) {
+          delete request.queuedSince
+          delete request.queueAt
+          this.queuedResumeOptions.delete(request.id)
+          request.status = 'running'
+        }
         return false
       }
       if (!failed && this.hasOpenFolderWork(request.id)) {
         delete request.cutAt
+        if (queuedResume) {
+          delete request.queuedSince
+          delete request.queueAt
+          this.queuedResumeOptions.delete(request.id)
+          request.status = 'running'
+        }
         return false
       }
       const ended = update.lastTurnEndedAt
@@ -10337,10 +11310,32 @@ export class BotManager {
         failed ||
         sessionInterrupted !== null ||
         ended === null ||
-        (ended !== undefined && ended < cutAt && request.status === 'running')
+        (ended !== undefined && ended < cutAt && (request.status === 'running' || queuedResume))
       if (!cutOff) {
         delete request.cutAt
+        if (queuedResume) {
+          delete request.queuedSince
+          delete request.queueAt
+          this.queuedResumeOptions.delete(request.id)
+          request.status = 'running'
+        }
         return false
+      }
+      // 仅在仍判定为中断时抑制并发重入，绝不吞掉已恢复运行、已取消或已完成的状态更新。
+      if (this.resumingInFlight.has(request.id)) return true
+      // 启动统一扫描分类期间，可自动恢复任务交由 settleCutWork 按最近活跃度统一分配配额，避免抢跑乱序。
+      if (this.startupSettling && this.classifyCutProbe(request, update).kind === 'auto_resume') {
+        return true
+      }
+      // 已在有序待恢复队列中排队的任务收到持续中断态更新时保持排队，仅在明确需要用户审批时转为 waiting_user。
+      if (queuedResume) {
+        if (sessionInterrupted?.waitingForUser === true) {
+          await this.interrupt(request, {
+            requireUser: true,
+            waitingBackground: sessionInterrupted.waitingBackground === true,
+          })
+        }
+        return true
       }
       await this.interrupt(request, {
         requireUser: sessionInterrupted?.waitingForUser === true,
@@ -10370,19 +11365,23 @@ export class BotManager {
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot) return
+    if (this.resumingInFlight.has(request.id)) return
     const prevStatus = request.status
-    delete request.cutAt
-    delete request.reconnectedAt
     const waitForUser =
       options.requireUser === true ||
       bot.paused ||
       !request.sessionId ||
       (request.interruptions ?? 0) >= 1
-    if (options.requireUser !== true && !bot.paused) {
-      request.interruptions = (request.interruptions ?? 0) + 1
-    }
-    request.updatedAt = this.now()
     if (waitForUser) {
+      const releasedStartupSlot = this.releaseStartupAutoResumeSlot(request.id)
+      delete request.cutAt
+      delete request.reconnectedAt
+      delete request.queuedSince
+      delete request.queueAt
+      if (options.requireUser !== true && !bot.paused) {
+        request.interruptions = (request.interruptions ?? 0) + 1
+      }
+      request.updatedAt = this.now()
       request.status = 'waiting_user'
       this.deps.log(
         'info',
@@ -10392,56 +11391,280 @@ export class BotManager {
             ? `Bot work ${request.id} was cut off while Bot is paused; it waits for the user`
             : `Bot work ${request.id} was cut off again; it waits for the user`,
       )
-    } else {
-      request.status = 'running'
-      const resumeText = options.waitingBackground ? RESUME_BACKGROUND_PROMPT : RESUME_PROMPT
-      const from = resumeFrom(bot, options.waitingBackground ? 'background' : 'cut')
-      try {
-        if (request.targetHostId === null) {
-          await this.deps.sessions.sendMessage(
-            request.sessionId!,
-            [{ type: 'text', text: resumeText }],
-            { kettu: true, from },
-          )
-        } else {
-          const res = await this.callRemote({
-            kind: 'send_session',
-            hostId: request.targetHostId,
-            sessionId: request.sessionId!,
-            text: resumeText,
-            from,
-          })
-          if (!res.ok && res.code === 'offline') {
-            // Gone again before it could resume: settled on the next return.
-            request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
-            if (request.interruptions === 0) delete request.interruptions
-            request.cutAt = this.now()
-          } else if (!res.ok) {
-            throw new Error(res.message)
-          }
-        }
-        this.deps.log('info', `Bot work ${request.id} was cut off and resumed`)
-      } catch (error) {
-        // 自动续跑失败说明原会话已不可用，直接结算为失败释放名额，避免死锁在无审批卡的 waiting_user。
-        const now = this.now()
-        request.status = 'failed'
-        request.error = error instanceof Error ? error.message : String(error)
-        request.summary = null
-        request.endedAt = now
-        request.updatedAt = now
-        await this.finishRequest(bot, request, prevStatus)
-        return
+      await this.persistRequests()
+      this.syncMainDispatchCard(bot, request)
+      this.emitRequest(request)
+      await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
+      if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
+        void this.channels.notifyWaitingApproval(request)
       }
+      if (request.status !== prevStatus) {
+        await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+      }
+      if (releasedStartupSlot && this.hasQueuedResumeWork()) {
+        void this.drainQueuedResumes()
+      }
+      return
+    }
+
+    // 校验单 Bot / 全局并发上限与同目录原地写互斥；超限时平滑转入待恢复队列，不递增 interruptions。
+    const excludeSelf = new Set([request.id])
+    const folderBusy = request.inPlace === true && this.writerAhead(request) !== null
+    if (!this.hasConcurrencySlot(bot, { excludeIds: excludeSelf }) || folderBusy) {
+      request.cutAt ??= this.now()
+      delete request.reconnectedAt
+      this.markQueued(request)
+      let minQueuedKey = Infinity
+      for (const r of this.requests.values()) {
+        if (r.status === 'queued' && r.id !== request.id && !isQueuedResume(r)) {
+          minQueuedKey = Math.min(minQueuedKey, botQueueKey(r))
+        }
+      }
+      let maxQueuedResumeKey = -Infinity
+      for (const r of this.requests.values()) {
+        if (r.id !== request.id && isQueuedResume(r)) {
+          maxQueuedResumeKey = Math.max(maxQueuedResumeKey, botQueueKey(r))
+        }
+      }
+      request.queueAt = Number.isFinite(maxQueuedResumeKey)
+        ? maxQueuedResumeKey + 1
+        : (Number.isFinite(minQueuedKey) ? minQueuedKey : this.now()) - 1
+      this.queuedResumeOptions.set(request.id, {
+        waitingBackground: options.waitingBackground === true,
+        throttledAtStartup: false,
+      })
+      await this.persistRequests()
+      this.syncMainDispatchCard(bot, request)
+      this.emitRequest(request)
+      await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
+      if (request.status !== prevStatus) {
+        await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+      }
+      return
+    }
+
+    this.resumingInFlight.add(request.id)
+    try {
+      await this.resumeCutRequest(bot, request, {
+        waitingBackground: options.waitingBackground === true,
+        trackStartupSlot: false,
+      })
+    } finally {
+      this.resumingInFlight.delete(request.id)
+    }
+  }
+
+  /** 真正向已中断的工作会话发送续跑指令：仅在真正拉起时递增 interruptions 并按需登记本机启动恢复槽位。 */
+  private async resumeCutRequest(
+    bot: Bot,
+    request: BotRequest,
+    options: { waitingBackground: boolean; trackStartupSlot: boolean; requireCutAt?: boolean },
+  ): Promise<void> {
+    if (
+      this.disposed ||
+      this.requests.get(request.id) !== request ||
+      request.archivedAt !== null ||
+      BOT_TERMINAL_STATUSES.has(request.status) ||
+      !request.sessionId ||
+      (options.requireCutAt === true && request.cutAt === undefined)
+    ) {
+      if (this.releaseStartupAutoResumeSlot(request.id) && this.hasQueuedResumeWork()) {
+        void this.drainQueuedResumes()
+      }
+      return
+    }
+    const prevStatus = request.status
+    delete request.cutAt
+    delete request.reconnectedAt
+    delete request.queuedSince
+    delete request.queueAt
+    this.queuedResumeOptions.delete(request.id)
+    request.interruptions = (request.interruptions ?? 0) + 1
+    request.status = 'running'
+    request.updatedAt = this.now()
+    if (options.trackStartupSlot && request.targetHostId === null) {
+      this.startupAutoResuming.add(request.id)
+    }
+
+    const resumeText = options.waitingBackground ? RESUME_BACKGROUND_PROMPT : RESUME_PROMPT
+    const from = resumeFrom(bot, options.waitingBackground ? 'background' : 'cut')
+    try {
+      if (request.targetHostId === null) {
+        await this.deps.sessions.sendMessage(
+          request.sessionId,
+          [{ type: 'text', text: resumeText }],
+          { kettu: true, from },
+        )
+      } else {
+        const res = await this.callRemote({
+          kind: 'send_session',
+          hostId: request.targetHostId,
+          sessionId: request.sessionId,
+          text: resumeText,
+          from,
+        })
+        if (!res.ok && res.code === 'offline') {
+          // Gone again before it could resume: settled on the next return.
+          request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
+          if (request.interruptions === 0) delete request.interruptions
+          request.cutAt = this.now()
+        } else if (!res.ok) {
+          throw new Error(res.message)
+        }
+      }
+      this.deps.log('info', `Bot work ${request.id} was cut off and resumed`)
+    } catch (error) {
+      // 自动续跑失败说明原会话已不可用，直接结算为失败释放名额，避免死锁在无审批卡的 waiting_user。
+      const now = this.now()
+      this.releaseStartupAutoResumeSlot(request.id)
+      request.status = 'failed'
+      request.error = error instanceof Error ? error.message : String(error)
+      request.summary = null
+      request.endedAt = now
+      request.updatedAt = now
+      await this.finishRequest(bot, request, prevStatus)
+      return
+    }
+
+    if (this.disposed) return
+    // 若发送续跑指令期间底层会话已同步推进为非 running 状态，保留最新状态并释放启动恢复槽位。
+    if (request.status !== 'running') {
+      if (this.releaseStartupAutoResumeSlot(request.id) && this.hasQueuedResumeWork()) {
+        void this.drainQueuedResumes()
+      }
+      return
     }
     await this.persistRequests()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
     await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
-    if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
-      void this.channels.notifyWaitingApproval(request)
-    }
     if (request.status !== prevStatus) {
       await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+    }
+  }
+
+  /** 跨 Bot 按全局排队优先级顺序补位拉起待恢复的中断任务，串行执行防止竞态重复拉起。 */
+  private drainQueuedResumes(): Promise<void> {
+    if (this.drainingQueuedResumes) {
+      this.drainQueuedResumesAgain = true
+      return this.drainingQueuedResumes
+    }
+    const pass = (async () => {
+      try {
+        do {
+          this.drainQueuedResumesAgain = false
+          await this.drainQueuedResumesOnce()
+        } while (this.drainQueuedResumesAgain && !this.disposed)
+      } finally {
+        this.drainingQueuedResumes = null
+        this.drainQueuedResumesAgain = false
+      }
+    })()
+    this.drainingQueuedResumes = pass
+    return pass
+  }
+
+  private async drainQueuedResumesOnce(): Promise<void> {
+    if (this.disposed) return
+    const candidates = [...this.requests.values()]
+      .filter((r) => r.archivedAt === null && isQueuedResume(r) && !this.resumingInFlight.has(r.id))
+      .sort((a, b) => compareBotQueue(a, b) || a.id.localeCompare(b.id))
+    if (candidates.length === 0) return
+
+    for (const next of candidates) {
+      if (this.disposed) return
+      if (
+        this.requests.get(next.id) !== next ||
+        next.archivedAt !== null ||
+        !isQueuedResume(next) ||
+        this.resumingInFlight.has(next.id)
+      ) {
+        continue
+      }
+      const bot = this.bots.get(next.botId)
+      if (!bot) continue
+      const due = this.expiryDue(next)
+      if (due !== null && this.now() >= due) {
+        await this.expireInLine(bot, next)
+        continue
+      }
+      if (bot.paused) continue
+      if (next.waitsFor) {
+        const wait = this.awaitedState(next)
+        if (wait.kind === 'wait') continue
+        if (wait.kind === 'fail') {
+          await this.failAwaited(bot, next, wait.before)
+          continue
+        }
+        this.clearWait(next)
+      }
+      if (!this.hasConcurrencySlot(bot)) continue
+      const isLocal = next.targetHostId === null
+      const meta = this.queuedResumeOptions.get(next.id)
+      const throttledAtStartup = meta ? meta.throttledAtStartup : isLocal
+      if (throttledAtStartup && isLocal && !this.hasStartupAutoResumeSlot()) continue
+      const ahead = next.inPlace ? this.writerAhead(next) : null
+      if (ahead) {
+        this.waitBehind(next, ahead, true)
+        await this.queueAgain(bot, next)
+        continue
+      }
+
+      this.resumingInFlight.add(next.id)
+      try {
+        const probe = await this.readWorkStateProbe(next)
+        if (this.disposed) return
+        if (
+          this.requests.get(next.id) !== next ||
+          next.archivedAt !== null ||
+          !isQueuedResume(next)
+        ) {
+          continue
+        }
+        if (probe.kind === 'missing') {
+          this.resumingInFlight.delete(next.id)
+          if (!this.hasOpenFolderWork(next.id)) {
+            await this.failMissingWork(next)
+          }
+          continue
+        }
+        if (probe.kind === 'offline' || probe.kind === 'failed') continue
+        if (probe.kind === 'found') {
+          const verdict = this.classifyCutProbe(next, probe.state)
+          if (verdict.kind === 'settle') {
+            this.resumingInFlight.delete(next.id)
+            await this.applySessionState(next, probe.state)
+            continue
+          }
+          if (verdict.kind === 'wait_user') {
+            this.resumingInFlight.delete(next.id)
+            await this.interrupt(next, {
+              requireUser: verdict.requireUser,
+              waitingBackground: verdict.waitingBackground,
+            })
+            continue
+          }
+        }
+        const freshBot = this.bots.get(next.botId)
+        if (
+          !freshBot ||
+          freshBot.paused ||
+          !this.hasConcurrencySlot(freshBot) ||
+          (throttledAtStartup && isLocal && !this.hasStartupAutoResumeSlot())
+        ) {
+          continue
+        }
+        const waitingBackground =
+          (probe.kind === 'found' && probe.state.interrupted?.waitingBackground === true) ||
+          meta?.waitingBackground === true
+        await this.resumeCutRequest(freshBot, next, {
+          waitingBackground,
+          trackStartupSlot: throttledAtStartup && isLocal,
+          requireCutAt: true,
+        })
+      } finally {
+        this.resumingInFlight.delete(next.id)
+      }
     }
   }
 
@@ -10498,7 +11721,11 @@ export class BotManager {
     request.endedAt = now
     request.updatedAt = now
     this.clearWait(request)
+    this.releaseStartupAutoResumeSlot(request.id)
+    delete request.cutAt
+    delete request.reconnectedAt
     delete request.queuedSince
+    delete request.queueAt
     this.notifyBot(
       bot,
       'failed',
@@ -10688,8 +11915,8 @@ export class BotManager {
     const prevArchivedAt = request.archivedAt
     if (update.branch) request.branch = update.branch
     if (update.archivedAt) request.archivedAt = update.archivedAt
-    // Terminal or archived requests never reopen from passive session updates; only
-    // sendToWorkSession re-arms a completed request for an explicit Bot follow-up.
+    // 处于终态或已归档的任务绝不因被动会话状态更新重新打开；
+    // 仅由 sendToWorkSession 与 rearmForRework 在显式返工发送前重新武装。
     const wasTerminalOrArchived =
       BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null
     if (wasTerminalOrArchived) {
@@ -10864,6 +12091,7 @@ export class BotManager {
       return
     }
     if (request.status === 'cancelled' && prevStatus !== 'cancelled') {
+      this.releaseStartupAutoResumeSlot(request.id)
       await this.persistRequests()
       if (request.worktree && !request.delivery) void this.cleanUpUndelivered(request)
       this.syncMainDispatchCard(bot, request)
@@ -10874,6 +12102,8 @@ export class BotManager {
       this.drainAfter(request)
       return
     }
+    const releasedStartupSlot =
+      request.status !== 'running' && this.releaseStartupAutoResumeSlot(request.id)
     await this.persistRequests()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
@@ -10884,6 +12114,9 @@ export class BotManager {
     if (request.status !== prevStatus) {
       await this.reconcileHandoffsForRequest(request, { allowSettle: false })
     }
+    if (releasedStartupSlot && this.hasQueuedResumeWork()) {
+      void this.drainQueuedResumes()
+    }
   }
 
   /** Records work that ended, done or not, and sends its outcome where it goes. */
@@ -10892,6 +12125,7 @@ export class BotManager {
     request: BotRequest,
     prevStatus: BotRequest['status'],
   ): Promise<void> {
+    this.releaseStartupAutoResumeSlot(request.id)
     this.recordBotWork(bot.id, request.endedAt ?? this.now())
     await this.persistRequests()
     this.syncMainDispatchCard(bot, request)
@@ -11326,6 +12560,22 @@ export class BotManager {
 
   private async flushMainReports(botId: string): Promise<void> {
     if (this.disposed) return
+    const touched = new Set<string>()
+    this.flushingReports.set(botId, (this.flushingReports.get(botId) ?? 0) + 1)
+    try {
+      await this.flushMainReportsInner(botId, touched)
+    } finally {
+      const left = (this.flushingReports.get(botId) ?? 1) - 1
+      if (left <= 0) this.flushingReports.delete(botId)
+      else this.flushingReports.set(botId, left)
+      for (const sessionId of touched) {
+        this.deps.sessions.refreshRelease?.(sessionId)
+      }
+    }
+  }
+
+  private async flushMainReportsInner(botId: string, touched: Set<string>): Promise<void> {
+    if (this.disposed) return
     const rawItems = this.pendingReports.get(botId)
     this.pendingReports.delete(botId)
     if (!rawItems || rawItems.length === 0) return
@@ -11371,11 +12621,12 @@ export class BotManager {
       }
       for (const [chatSessionId, chatItems] of byChat) {
         if (this.disposed) return
+        touched.add(chatSessionId)
         await this.reportToChat(bot, chatSessionId, chatItems)
       }
     }
     if (items.length === 0) {
-      if (bot?.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
+      if (bot?.mainSessionId) touched.add(bot.mainSessionId)
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
@@ -11383,12 +12634,13 @@ export class BotManager {
     }
 
     if (!bot || !bot.mainSessionId || bot.paused) {
-      if (bot?.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
+      if (bot?.mainSessionId) touched.add(bot.mainSessionId)
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
       return
     }
+    touched.add(bot.mainSessionId)
 
     const rounds = this.unattendedRounds.get(botId) ?? 0
     if (bot.limits.maxUnattendedRounds !== null && rounds >= bot.limits.maxUnattendedRounds) {
@@ -11414,7 +12666,6 @@ export class BotManager {
           )
         }
       }
-      this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
@@ -11451,9 +12702,13 @@ export class BotManager {
         if (this.disposed) return
         this.deps.log('warn', `Failed to deliver report to bot ${bot.id}: ${String(error)}`)
         this.removeHandoffFromMainQueue(bot.id, exclusiveHandoff.id)
+        if (
+          (this.mainTurnQueues.get(bot.id)?.length ?? 0) === 0 &&
+          !this.deps.sessions.isSessionRunning(bot.mainSessionId)
+        ) {
+          this.mainTurnArmed.delete(bot.id)
+        }
         await this.settleHandoffFromRequests(exclusiveHandoff)
-      } finally {
-        this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       }
       return
     }
@@ -11466,7 +12721,7 @@ export class BotManager {
     }
 
     if (this.disposed) return
-    this.enqueueMainTurn(bot.id, bot.mainSessionId, { kind: 'other' })
+    const pushedOther = this.enqueueMainTurn(bot.id, bot.mainSessionId, { kind: 'other' })
     this.mainTurnArmed.add(bot.id)
     await this.deps.sessions
       .sendMessage(bot.mainSessionId, [{ type: 'text', text: reportText }], {
@@ -11475,8 +12730,21 @@ export class BotManager {
       })
       .catch((error: unknown) => {
         this.deps.log('warn', `Failed to deliver report to bot ${bot.id}: ${String(error)}`)
+        if (pushedOther) {
+          const queue = this.mainTurnQueues.get(bot.id)
+          if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
+            queue.pop()
+            if (queue.length === 0) this.mainTurnQueues.delete(bot.id)
+            else this.mainTurnQueues.set(bot.id, queue)
+          }
+        }
+        if (
+          (this.mainTurnQueues.get(bot.id)?.length ?? 0) === 0 &&
+          !this.deps.sessions.isSessionRunning(bot.mainSessionId!)
+        ) {
+          this.mainTurnArmed.delete(bot.id)
+        }
       })
-    this.deps.sessions.refreshRelease?.(bot.mainSessionId)
   }
 
   /** Wakes a chat other than the main one with the outcome of work it handed out. */
@@ -11604,6 +12872,11 @@ export class BotManager {
         this.clearWait(next)
         waited = true
       }
+      if (isQueuedResume(next)) {
+        // 中断待恢复任务统一由跨 Bot 有序补位队列按优先级续跑，避免被普通队列新建会话或插队。
+        void this.drainQueuedResumes()
+        continue
+      }
       if (!this.hasConcurrencySlot(freshBot)) {
         // Its wait is over, so it now waits for a slot like any queued work.
         if (waited) await this.queueAgain(bot, next)
@@ -11688,21 +12961,27 @@ export class BotManager {
   // Persistent @Bot handoff state machine
   // ---------------------------------------------------------------------------
 
-  private enqueueMainTurn(botId: string, mainSessionId: string | null, slot: MainTurnSlot): void {
+  private enqueueMainTurn(
+    botId: string,
+    mainSessionId: string | null,
+    slot: MainTurnSlot,
+  ): boolean {
     const queue = this.mainTurnQueues.get(botId) ?? []
     const mainRunning = mainSessionId !== null && this.deps.sessions.isSessionRunning(mainSessionId)
     if (slot.kind === 'other') {
       if (queue.length > 0 || mainRunning) {
         queue.push(slot)
         this.mainTurnQueues.set(botId, queue)
+        return true
       }
-      return
+      return false
     }
     if (queue.length === 0 && mainRunning) {
       queue.push({ kind: 'other' })
     }
     queue.push(slot)
     this.mainTurnQueues.set(botId, queue)
+    return true
   }
 
   private activeMainTurn(botId: string): MainTurnSlot | null {
@@ -12501,6 +13780,45 @@ function remoteToolEntryToSnapshot(
     permission,
     reason,
     requiresUser,
+  }
+}
+
+/** `bots.list` 与 `bot.request` 下发给客户端时的单字段预览上限，防止 500 条历史请求整包膨胀至数 MB；宿主内存与落盘始终保留原文。 */
+const CLIENT_PROMPT_PREVIEW_CHARS = 512
+const CLIENT_SUMMARY_PREVIEW_CHARS = 1024
+const CLIENT_ERROR_PREVIEW_CHARS = 1024
+const CLIENT_ASKED_PREVIEW_CHARS = 512
+
+function clipClientText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars - 1)}…`
+}
+
+/** 构造面向客户端的轻量 `BotRequest` 视图（结构完全兼容四端，仅裁剪超长文本字段）。 */
+function projectRequestForClient(request: BotRequest): BotRequest {
+  const prompt = clipClientText(request.prompt, CLIENT_PROMPT_PREVIEW_CHARS)
+  const summary =
+    request.summary !== null ? clipClientText(request.summary, CLIENT_SUMMARY_PREVIEW_CHARS) : null
+  const error =
+    request.error !== null ? clipClientText(request.error, CLIENT_ERROR_PREVIEW_CHARS) : null
+  const asked =
+    typeof request.source.asked === 'string'
+      ? clipClientText(request.source.asked, CLIENT_ASKED_PREVIEW_CHARS)
+      : request.source.asked
+  if (
+    prompt === request.prompt &&
+    summary === request.summary &&
+    error === request.error &&
+    asked === request.source.asked
+  ) {
+    return request
+  }
+  return {
+    ...request,
+    prompt,
+    summary,
+    error,
+    source: asked === request.source.asked ? request.source : { ...request.source, asked },
   }
 }
 

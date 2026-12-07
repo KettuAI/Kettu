@@ -66,7 +66,11 @@ import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/c
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { AgentStateLine } from '@renderer/features/agents/agent-state'
 import { programCopy } from '@renderer/features/agents/harness-problem'
-import { readiness, type AgentReadiness } from '@renderer/features/agents/readiness'
+import {
+  readiness,
+  usesModelProviders,
+  type AgentReadiness,
+} from '@renderer/features/agents/readiness'
 import { agentSignInEnd, signInEndValue } from '@renderer/features/agents/sign-in-end'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { errorMessage } from '@renderer/lib/host'
@@ -102,6 +106,7 @@ import {
   WithCode,
 } from './agent-parts'
 import { AgentProviders, ModelProviders, ProviderBalances } from './agent-providers'
+import { AgentModelProvidersSection } from './agent-model-providers'
 import {
   currentLimits,
   FOLLOW_AGENT,
@@ -141,7 +146,6 @@ import { AgentCapabilitiesGroup } from './agent-capabilities'
 import { ClaudeSettingsRows } from './claude-settings-rows'
 import { CodebuddySettingsRows } from './codebuddy-settings-rows'
 import { FavoriteModelsGroup } from './favorite-models'
-import { AgentTerminalRow } from '@renderer/features/marketplace/mcp-terminal'
 import { PlaceRow } from './places'
 import {
   Choice,
@@ -154,6 +158,7 @@ import {
   SettingsField,
 } from './settings-dialog'
 import {
+  BlockLine,
   EmptyRow,
   GroupLabel,
   ItemPageHeader,
@@ -204,7 +209,9 @@ function accountIdentity(
   account: AgentAccount | null,
   ready: AgentReadiness,
   reading: boolean,
-  text: (key: 'agents.needsSignInLine' | 'agents.readingAccount') => string,
+  text: (
+    key: 'agents.needsSignInLine' | 'agents.needsProviderLine' | 'agents.readingAccount',
+  ) => string,
 ): { tone: 'clear' | 'quiet' | 'failed'; text: string } | null {
   if (ready.kind === 'failed') return { tone: 'failed', text: ready.message }
   if (ready.kind === 'missing') return { tone: 'clear', text: ready.message }
@@ -212,7 +219,14 @@ function accountIdentity(
   if (email) return { tone: 'clear', text: email }
   const label = account?.label.trim()
   if (label) return { tone: 'clear', text: joinPlanTier(label, account?.tier) }
-  if (ready.kind === 'sign-in') return { tone: 'quiet', text: text('agents.needsSignInLine') }
+  if (ready.kind === 'sign-in') {
+    return {
+      tone: 'quiet',
+      text: text(
+        usesModelProviders(status) ? 'agents.needsProviderLine' : 'agents.needsSignInLine',
+      ),
+    }
+  }
   const providers = status.modelProviders?.map((provider) => provider.id) ?? []
   if (providers.length > 0) return { tone: 'clear', text: providers.join(' · ') }
   if (reading && status.capabilities.account)
@@ -240,7 +254,9 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   const line = [identity?.text, plan].filter(Boolean).join(' · ')
   const end: ReactNode =
     ready.kind === 'sign-in' ? (
-      <Pill tone="attention">{t('agents.signInPill')}</Pill>
+      <Pill tone="attention">
+        {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
+      </Pill>
     ) : limits.length > 0 ? (
       <ListMeter limits={limits} />
     ) : status.capabilities.reports ? (
@@ -371,7 +387,7 @@ function AddAgentDialog({
   const [picked, setPicked] = useState<string | null>(null)
   const [login, setLogin] = useState<Login>('terminal')
   const [site, setSite] = useState<CodebuddySite>('international')
-  const [key, setKey] = useState({ baseUrl: '', key: '', model: '' })
+  const [key, setKey] = useState<KeyValue>({ key: '' })
   const [agyConfigMode, setAgyConfigMode] = useState<AgyConfigMode>('isolated')
   const [agySource, setAgySource] = useState<AgyInitialSource>('oauth')
   const [folderProbe, setFolderProbe] = useState<AgyFolderProbe | null>(null)
@@ -398,7 +414,6 @@ function AddAgentDialog({
     isAddedAgy && selectedFolder === 'existing' && picked !== null && folderProbe?.usable === true
   const trimmed = useDefault ? (chosen?.harnessName ?? '') : name.trim()
   const tooLong = [...trimmed].length > AGENT_NAME_CHARS
-  const providers = chosen?.apiKey?.providers ?? false
   // An added agent of such a harness has no other sign-in, and picks the site its key is from.
   const keyOnly = !useDefault && !!chosen && KEY_ONLY_ADDED_HARNESSES.includes(chosen.harnessId)
   // A harness Kettu hands no key to, such as Google Antigravity, signs in on the agent's page.
@@ -469,7 +484,7 @@ function AddAgentDialog({
     setPicked(null)
     setLogin('terminal')
     setSite('international')
-    setKey({ baseUrl: '', key: '', model: '' })
+    setKey({ key: '' })
     setAgyConfigMode('isolated')
     setAgySource('oauth')
     setFolderProbe(null)
@@ -560,8 +575,6 @@ function AddAgentDialog({
         await request('agents.setApiKey', {
           agentId: id,
           key: key.key.trim(),
-          ...(providers && key.baseUrl.trim() ? { baseUrl: key.baseUrl.trim() } : {}),
-          ...(providers && key.model.trim() ? { model: key.model.trim() } : {}),
         })
       }
       if (isAddedAgy && !existingHasUsableToken) {
@@ -1146,15 +1159,13 @@ function AddAgentDialog({
                     checked={loginMode === 'api-key'}
                     title={t('agents.add.loginKey')}
                     description={t(
-                      providers
-                        ? 'agents.add.loginKeyHint'
-                        : chosen?.harnessId === 'deepseek'
-                          ? 'agents.add.loginKeyHintDeepSeek'
-                          : chosen?.harnessId === 'codebuddy'
-                            ? 'agents.add.loginKeyHintCodebuddy'
-                            : chosen?.harnessId === 'glm'
-                              ? 'agents.add.loginKeyHintGlm'
-                              : 'agents.add.loginKeyHintOpenAi',
+                      chosen?.harnessId === 'deepseek'
+                        ? 'agents.add.loginKeyHintDeepSeek'
+                        : chosen?.harnessId === 'codebuddy'
+                          ? 'agents.add.loginKeyHintCodebuddy'
+                          : chosen?.harnessId === 'glm'
+                            ? 'agents.add.loginKeyHintGlm'
+                            : 'agents.add.loginKeyHintOpenAi',
                     )}
                     extra={
                       loginMode === 'api-key' &&
@@ -1199,12 +1210,10 @@ function AddAgentDialog({
 }
 
 interface KeyValue {
-  baseUrl: string
   key: string
-  model: string
 }
 
-/** The provider's address, the key and the model; Codex takes only an OpenAI key. */
+/** Vendor-specific API key fields for harnesses that sign in directly with one. */
 function ApiKeyFields({
   status,
   value,
@@ -1215,7 +1224,6 @@ function ApiKeyFields({
   onChange: (value: KeyValue) => void
 }) {
   const { t } = useTranslation('settings')
-  const providers = status.apiKey?.providers ?? false
   return (
     <div className="kettu-sd__stack">
       <input
@@ -1227,41 +1235,15 @@ function ApiKeyFields({
         aria-label={t('agents.key.key')}
         placeholder={t('agents.key.key')}
         className={DIALOG_MONO_FIELD}
-        onChange={(event) => onChange({ ...value, key: event.target.value })}
+        onChange={(event) => onChange({ key: event.target.value })}
       />
-      {providers && (
-        <>
-          <input
-            id="agent-base-url"
-            value={value.baseUrl}
-            autoComplete="off"
-            spellCheck={false}
-            aria-label={t('agents.key.baseUrl')}
-            placeholder={t('agents.key.baseUrlOptional')}
-            className={DIALOG_MONO_FIELD}
-            onChange={(event) => onChange({ ...value, baseUrl: event.target.value })}
-          />
-          <input
-            id="agent-model"
-            value={value.model}
-            autoComplete="off"
-            spellCheck={false}
-            aria-label={t('agents.key.model')}
-            placeholder={t('agents.key.modelOptional')}
-            className={DIALOG_MONO_FIELD}
-            onChange={(event) => onChange({ ...value, model: event.target.value })}
-          />
-        </>
-      )}
       <p className="kettu-sd__hint">
         {t(
-          providers
-            ? 'agents.key.noteClaude'
-            : status.harnessId === 'codebuddy'
-              ? 'agents.key.noteCodebuddy'
-              : status.harnessId === 'glm'
-                ? 'agents.key.noteGlm'
-                : 'agents.key.noteCodex',
+          status.harnessId === 'codebuddy'
+            ? 'agents.key.noteCodebuddy'
+            : status.harnessId === 'glm'
+              ? 'agents.key.noteGlm'
+              : 'agents.key.noteDeepSeek',
           { command: status.cli?.command ?? '' },
         )}
       </p>
@@ -1733,6 +1715,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           />
         )}
 
+        <AgentModelProvidersSection status={status} />
+
         {/* Spending is a usage statistic, shown on the Usage page; what is billed by use, as an
             API key, a gateway, a provider or a DeepSeek account, has no plan limits to show here. */}
         {status.disabled ||
@@ -1924,13 +1908,12 @@ function ApiKeyDialog({
 }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
-  const [value, setValue] = useState<KeyValue>({ baseUrl: '', key: '', model: '' })
+  const [value, setValue] = useState<KeyValue>({ key: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const providers = status.apiKey?.providers ?? false
   const close = (): void => {
     onOpenChange(false)
-    setValue({ baseUrl: '', key: '', model: '' })
+    setValue({ key: '' })
     setError(null)
     setBusy(false)
   }
@@ -1943,8 +1926,6 @@ function ApiKeyDialog({
       await request('agents.setApiKey', {
         agentId: status.id,
         key: value.key.trim(),
-        ...(providers && value.baseUrl.trim() ? { baseUrl: value.baseUrl.trim() } : {}),
-        ...(providers && value.model.trim() ? { model: value.model.trim() } : {}),
       })
       clearFirstRead(hostId, status.id)
       void readFirstOptions(hostId, status.id, true)
@@ -2041,7 +2022,6 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
             {t('agents.mcpServers.open')}
           </SetButton>
         </RowFrame>
-        <AgentTerminalRow agentId={status.id} />
         {details?.config.map((item) => (
           <PlaceRow
             key={item.id}
@@ -2115,7 +2095,7 @@ function AntigravityIsolationRows({ status }: { status: AgentStatus }) {
       {isolation.terminalCommand && (
         <RowShell>
           <div className="k-block">
-            <RowLine
+            <BlockLine
               text={
                 <RowText
                   name={t('agents.antigravity.terminalRow')}
@@ -2132,7 +2112,7 @@ function AntigravityIsolationRows({ status }: { status: AgentStatus }) {
                   {t('agents.antigravity.openTerminalButton')}
                 </SetButton>
               )}
-            </RowLine>
+            </BlockLine>
             <CommandLine command={isolation.terminalCommand} />
           </div>
         </RowShell>

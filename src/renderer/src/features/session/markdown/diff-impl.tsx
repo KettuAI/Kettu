@@ -1,11 +1,12 @@
 import { memo, useEffect, useMemo, useState } from 'react'
-import { MultiFileDiff, WorkerPoolContext } from '@pierre/diffs/react'
+import { FileDiff, MultiFileDiff, WorkerPoolContext } from '@pierre/diffs/react'
 import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
 import { useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import { useCodeThemes } from './code-themes'
 import { getDiffsPool } from './diff-pool'
 import type { DiffProps } from './index'
+import { parseStructuredFileDiff } from './structured-diff'
 
 // Side by side needs room for two columns of code, so a diff narrower than this, as in a thread
 // column of the default width, stays unified whatever was chosen.
@@ -27,6 +28,13 @@ function DiffImpl({
   path,
   oldText,
   newText,
+  oldStart,
+  newStart,
+  atStart,
+  atEnd,
+  hunks,
+  oldLineCount,
+  newLineCount,
   overflow = 'wrap',
   layout = 'auto',
   className,
@@ -37,6 +45,23 @@ function DiffImpl({
   const [box, setBox] = useState<HTMLDivElement | null>(null)
   const wideEnough = useWideEnough(box, layout !== 'unified' && chosen === 'split')
   const diffStyle: DiffStyle = wideEnough ? 'split' : 'unified'
+  // 结构化 Diff 走 <FileDiff> 局部渲染路径，保留真实行号与静态未改动行分隔条；解析异常时安全回退 <MultiFileDiff>。
+  const structuredFileDiff = useMemo(
+    () =>
+      parseStructuredFileDiff({
+        path,
+        oldText,
+        newText,
+        oldStart,
+        newStart,
+        atStart,
+        atEnd,
+        hunks,
+        oldLineCount,
+        newLineCount,
+      }),
+    [path, oldText, newText, oldStart, newStart, atStart, atEnd, hunks, oldLineCount, newLineCount],
+  )
   const files = useMemo(
     () => ({
       oldFile: oldText === null ? null : { name: path, contents: oldText },
@@ -62,13 +87,21 @@ function DiffImpl({
   return (
     <WorkerPoolContext.Provider value={pool}>
       <div ref={setBox}>
-        <MultiFileDiff
-          {...(files.oldFile
-            ? { oldFile: files.oldFile, newFile: files.newFile }
-            : { oldFile: null, newFile: files.newFile })}
-          options={options}
-          className={cn('diff', className)}
-        />
+        {structuredFileDiff ? (
+          <FileDiff
+            fileDiff={structuredFileDiff}
+            options={options}
+            className={cn('diff', className)}
+          />
+        ) : (
+          <MultiFileDiff
+            {...(files.oldFile
+              ? { oldFile: files.oldFile, newFile: files.newFile }
+              : { oldFile: null, newFile: files.newFile })}
+            options={options}
+            className={cn('diff', className)}
+          />
+        )}
       </div>
     </WorkerPoolContext.Provider>
   )

@@ -9,7 +9,7 @@ import {
   DatabaseIcon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
-import type { UsageScope } from '@shared/usage'
+import { hasCurrencyAmounts, type CurrencyAmounts, type UsageScope } from '@shared/usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -17,6 +17,7 @@ import { clockTime, percent, tokens, usd } from '@renderer/lib/format'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
 import { ChartTip, TipRow } from './chart'
 import { Count } from './count'
+import { formatCurrencyAmount, formatCurrencyList } from './currency'
 import {
   addDays,
   change,
@@ -32,6 +33,7 @@ import {
   type Metric,
   type TokenPart,
 } from './model'
+import { resolveProviderMeta, type ProviderMeta } from './provider-meta'
 import { COMPOSITION, PART_COLOR, rectIn, topRounded } from './plot'
 import { changePercent, dayText, sharePercent, usePeriodText, useRangeText } from './text'
 
@@ -39,6 +41,15 @@ import { changePercent, dayText, sharePercent, usePeriodText, useRangeText } fro
 const WEEK = 7
 const BARS_WIDTH = 96
 const BARS_HEIGHT = 30
+
+function currencyAmountFor(
+  currency: string,
+  amounts: CurrencyAmounts | undefined,
+  fallbackUsd: number | null,
+): number {
+  if (amounts && currency in amounts) return amounts[currency] ?? 0
+  return currency === 'USD' ? (fallbackUsd ?? 0) : 0
+}
 
 /** One day's totals per hour, the hour starts they were summed over, and whether clocks change. */
 export interface HourTotals {
@@ -54,6 +65,7 @@ export function FigureCards({
   begun,
   agent,
   scope,
+  providers,
 }: {
   page: PageData
   /** The page's days for the agents the filter keeps. */
@@ -63,6 +75,7 @@ export function FigureCards({
   begun: number
   agent: AgentFilter
   scope: UsageScope
+  providers?: ReadonlyMap<string, ProviderMeta>
 }) {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
@@ -113,6 +126,41 @@ export function FigureCards({
   const used = facts.activeDays > 0
   const requests = metricValue(facts.parts, 'requests', scope) ?? 0
   const cost = facts.parts.cost
+  const costSummary = formatCurrencyList(facts.parts.costs, cost)
+  const hasGatewayCosts = hasCurrencyAmounts(facts.parts.gatewayCosts)
+  const hasSubscriptionCosts = hasCurrencyAmounts(facts.parts.subscriptionCosts)
+  const gatewayCostSummary = hasGatewayCosts
+    ? formatCurrencyList(facts.parts.gatewayCosts, null)
+    : null
+  const subscriptionCostSummary = hasSubscriptionCosts
+    ? formatCurrencyList(facts.parts.subscriptionCosts, null)
+    : null
+  const savedSummary = formatCurrencyList(
+    facts.parts.cacheSavedByCurrency,
+    facts.parts.cacheSaved > 0 ? facts.parts.cacheSaved : null,
+  )
+  const primaryCurrency = costSummary.currencies[0] ?? 'USD'
+  const singleCurrency = costSummary.currencies.length === 1 ? primaryCurrency : null
+  const costMiniValues = useMemo(() => {
+    if (singleCurrency && singleCurrency !== 'USD' && week) {
+      return week.map((d) => currencyAmountFor(primaryCurrency, d.parts.costs, d.parts.cost))
+    }
+    return periods.cost.map((p) => p.total)
+  }, [singleCurrency, week, periods.cost, primaryCurrency])
+  const costMiniFormat = (value: number) =>
+    singleCurrency ? formatCurrencyAmount(value, singleCurrency) : usd(value)
+  const unpricedProviders = useMemo(() => {
+    const map = page.summary.unpricedByProvider
+    if (!map) return []
+    return Object.entries(map)
+      .filter(([, tok]) => tok > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([id, tok]) => ({
+        id,
+        name: id ? resolveProviderMeta(id, providers ?? new Map()).name : '',
+        tokens: tok,
+      }))
+  }, [page.summary.unpricedByProvider, providers])
   const per = hours ? 'hour' : 'day'
   const perPeriod = (value: number) => (span.activeDays > 0 ? value / span.activeDays : null)
   const unpriced = facts.parts.unpricedTokens
@@ -149,7 +197,18 @@ export function FigureCards({
     requests,
     before ? (metricValue(before.parts, 'requests', scope) ?? 0) : null,
   )
-  const costChange = cost === null ? null : versus(cost, before ? (before.parts.cost ?? 0) : null)
+  const singleCostTotal =
+    singleCurrency !== null ? currencyAmountFor(primaryCurrency, facts.parts.costs, cost) : null
+  const singleCostBefore =
+    singleCurrency !== null && before
+      ? currencyAmountFor(primaryCurrency, before.parts.costs, before.parts.cost)
+      : null
+  const costChange =
+    hasGatewayCosts && hasSubscriptionCosts
+      ? null
+      : singleCostTotal === null
+        ? null
+        : versus(singleCostTotal, singleCostBefore)
 
   const average = perPeriod(facts.tokens)
   const requestAverage = perPeriod(requests)
@@ -218,29 +277,58 @@ export function FigureCards({
         icon={Coins01Icon}
         label={t('figures.cost')}
         caption={caption}
-        value={cost === null ? null : usd(cost)}
-        side={<MiniBars values={periods.cost.map((p) => p.total)} labels={labels} format={usd} />}
+        value={costSummary.text}
+        side={<MiniBars values={costMiniValues} labels={labels} format={costMiniFormat} />}
         change={costChange}
+        first={
+          gatewayCostSummary?.text && subscriptionCostSummary?.text ? (
+            <Trans
+              t={t}
+              i18nKey="figures.costSplit"
+              values={{
+                gateway: gatewayCostSummary.text,
+                subscription: subscriptionCostSummary.text,
+              }}
+              components={{ b: <b /> }}
+            />
+          ) : costSummary.currencies.length > 1 ? (
+            t('figures.noFxNote')
+          ) : null
+        }
         second={
-          cost === null ? (
+          costSummary.text === null ? (
             used ? (
               t('figures.noPrice')
             ) : (
               t('figures.none')
             )
+          ) : unpricedProviders.length > 0 && unpricedProviders[0]!.name ? (
+            <Tooltip>
+              <TooltipTrigger render={<span className="k-u-fig__hint" />}>
+                {t('figures.unpricedProvider', {
+                  provider: unpricedProviders[0]!.name,
+                  tokens: formatCount(unpricedProviders[0]!.tokens),
+                })}
+              </TooltipTrigger>
+              <TooltipContent className="max-w-72">
+                {t('figures.unpriced', { tokens: formatCount(unpriced) })}
+              </TooltipContent>
+            </Tooltip>
           ) : (
             <>
-              {requests > 0 && (
+              {requests > 0 && singleCostTotal !== null && singleCurrency && (
                 <Trans
                   t={t}
                   i18nKey={`figures.costPer.${requestKind}`}
-                  values={{ value: usd(cost / requests) }}
+                  values={{
+                    value: formatCurrencyAmount(singleCostTotal / requests, singleCurrency),
+                  }}
                   components={{ b: <b /> }}
                 />
               )}
               {unpriced > 0 && (
                 <>
-                  {requests > 0 && ' · '}
+                  {requests > 0 && singleCostTotal !== null && ' · '}
                   <Tooltip>
                     <TooltipTrigger render={<span className="k-u-fig__hint" />}>
                       {t('figures.unpricedShort', { tokens: formatCount(unpriced) })}
@@ -262,11 +350,11 @@ export function FigureCards({
         value={cache.share === null ? null : percent(cache.share)}
         side={<Composition parts={facts.parts} />}
         first={
-          cache.share === null ? null : facts.parts.cacheSaved > 0 ? (
+          cache.share === null ? null : savedSummary.text ? (
             <Trans
               t={t}
               i18nKey="figures.saved"
-              values={{ cost: usd(facts.parts.cacheSaved) }}
+              values={{ cost: savedSummary.text }}
               components={{ ok: <span className="k-u-fig__saved" /> }}
             />
           ) : (

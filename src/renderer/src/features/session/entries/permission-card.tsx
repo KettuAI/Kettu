@@ -225,9 +225,16 @@ export function PermissionEntry({
   }
 
   // Enter takes the allow that lasts shortest; the others follow it as buttons of their own.
+  // Destructive requests never offer "Always allow".
   const first =
     answers.scopes.find((s) => answers.allows[s]?.kind === 'allow_once') ?? answers.scopes[0]
-  const rest = answers.scopes.filter((s) => s !== first)
+  const rest = answers.scopes.filter(
+    (s) => s !== first && (risk !== 'destructive' || answers.allows[s]?.kind !== 'allow_always'),
+  )
+  const others =
+    risk === 'destructive'
+      ? answers.others.filter((option) => option.kind !== 'allow_always')
+      : answers.others
 
   const allowWords = (s: PermissionScope): string => {
     const option = answers.allows[s]
@@ -392,7 +399,7 @@ export function PermissionEntry({
           }}
           revocable={false}
           disabled={busy}
-          actions={answers.others.map((option) => (
+          actions={others.map((option) => (
             <button
               key={option.id}
               type="button"

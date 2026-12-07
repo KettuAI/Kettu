@@ -1157,4 +1157,57 @@ describe('TaskEngine cross-host workflow orchestration', () => {
     }
     expect(host2.host.tasks.list().some((task) => task.id === started.id)).toBe(true)
   })
+
+  it('#4408：远端步骤会话被手动取消后直接收敛为 stuck 且不发 reminder，并允许 pinStep 切回本机接管', async () => {
+    const h = await setupHarness(REMOTE_DOC_WORKFLOW)
+    const started = await h.engine.start({
+      projectPath: '/repo/project',
+      workflowId: h.workflowId,
+      text: 'Cancel remote step then switch locally',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h.flush()
+    const remoteSessionId = h.engine.get(started.id).rounds[0]!.sessionId!
+    const sentBefore = h.bridgeCalls.filter((c) => c.kind === 'send_session').length
+
+    // 模拟远端会话被手动取消结束回合。
+    const rec = h.remoteSessions.get(`host-linux-0002:${remoteSessionId}`)!
+    rec.summary.status = 'ready'
+    rec.summary.permissionCount = 0
+    rec.summary.lastTurn = { reason: 'cancelled', endedAt: 999 }
+    rec.lastReply = ''
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-linux-0002',
+      summary: structuredClone(rec.summary),
+    })
+    await h.flush()
+
+    // 应立即收敛为 stuck(no_report) 且不再向远端发 reminder。
+    expect(h.bridgeCalls.filter((c) => c.kind === 'send_session')).toHaveLength(sentBefore)
+    const stuckView = h.engine.get(started.id)
+    expect(stuckView.rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+
+    // 通过 pinStep 切回本机模型，应干净停止旧远端轮次并仅拉起一次本机替代轮次。
+    await h.engine.pinStep(started.id, 'draft', {
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+      host: 'local',
+    })
+    await h.flush()
+    const afterPin = h.engine.get(started.id)
+    expect(afterPin.rounds.map((r) => r.state)).toEqual(['stopped', 'working'])
+    expect(afterPin.rounds[1]).toMatchObject({
+      by: { agentId: 'claude-code', model: 'opus', effort: null, host: 'local' },
+      pickedBy: { kind: 'task_pin' },
+    })
+    expect(h.createdLocal).toHaveLength(1)
+    h.engine.close()
+  })
 })

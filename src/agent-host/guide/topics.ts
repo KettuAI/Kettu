@@ -2,6 +2,7 @@
 // and serves both the skill file Kettu hands an agent and the read_kettu_guide tool.
 
 import { ARTIFACT_ENTRY, ARTIFACT_RESERVED, VERSION_FILES } from '@shared/artifact-files'
+import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
 import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
@@ -48,8 +49,14 @@ export interface GuideFlags {
   passwords: boolean
   /** Managed SSH servers are enabled and configured on this host. */
   ssh?: boolean
+  /** 主机上找到了设备工具（Xcode 的 simctl、adb 或 emulator）；省略或为 true 时列出设备相关内容。 */
+  devices?: boolean
   /** 用户在 Marketplace 中主动关闭的内置 kettu-* 技能名称列表。 */
   disabledSkills?: readonly string[]
+  /** 用户在内置 Kettu MCP 中关闭（或单工具全部关光）的能力组列表。 */
+  disabledGroups?: readonly KettuBuiltinGroup[]
+  /** `browser_navigate` 是否已禁用（用于同步省略系统提示词末尾的网页预览强制句）。 */
+  browserNavigateOff?: boolean
 }
 
 /** How a text points at another topic: a file or skill beside it, or the guide tool's topic. */
@@ -145,7 +152,7 @@ export const parts = (ref: TopicRef): Record<PartTopic, string> => ({
 
 const artifacts = (ref: TopicRef) => `# Kettu artifacts
 
-An artifact is a page Kettu shows the user beside the conversation, kept with the project in versions. Use one for anything the user should look at or use: a report, a comparison of options, a design draft, a prototype, a document, a slide deck or a spreadsheet. Make it without being asked whenever it fits; it costs the user nothing, and they would read it anyway. Keep short answers in the reply.
+An artifact is a page Kettu shows the user beside the conversation, kept with the project in versions. Use one for anything the user should look at or use: a report, a design draft, a prototype, a finished result to confirm, a document, a slide deck or a spreadsheet. Make it without being asked whenever it fits; it costs the user nothing, and they would read it anyway. Keep short answers in the reply. When you want the user to pick between 2-4 visible options and have your session continue with their choice, use \`request_decision\` (in ${ref('sessions')}) with each option pointing at a canvas frame, image, or HTML preview; confirming a finished result still uses an artifact.
 
 Artifacts are not for the project's own files: write those in the project as usual.
 
@@ -214,12 +221,21 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 - Maximum dispatch depth is 1: a session started by another session cannot start further sessions (preventing cross-host loops).
 - At most ${DEFAULT_UNARCHIVED_CHILD_LIMIT} unarchived child sessions may stay open per parent session. When this cap is reached, \`start_session\` refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.
-- By default, at most ${DEFAULT_STARTED_LIMITS.working} of the sessions you started work at once, and you start at most ${DEFAULT_STARTED_LIMITS.daily} in a local day (local + remote combined); the user can change both in Settings.
+- By default, at most ${DEFAULT_STARTED_LIMITS.working} of the sessions you started work at once (local + remote combined); the user can change this in Settings.
 - By default, after ${DEFAULT_STARTED_LIMITS.reports} reports since the user last wrote in your session, further reports no longer reach you.
+
+## Asking the user to pick between visual options (\`request_decision\`)
+
+Use \`request_decision\` when the user must choose between 2-4 visible options (layouts, UI states, colorways, diagrams, or before/after treatments), each with its own visual preview:
+- Preview each option with \`{ artifact, frame }\` (a frame of an artifact canvas; preferred), \`{ image }\` (an image file in the project), or sandboxed \`{ html }\` (same offline sandbox and size bounds as \`render_ui\`).
+- Include the current state as one option (\`role: "current"\`) whenever a current version exists, and mark at most one option \`recommended: true\`.
+- Plain text choices without visual previews stay normal questions in the thread. Confirming a finished result uses artifacts (\`create_artifact\`), not \`request_decision\`.
+- By default \`request_decision\` returns \`{ id, status: "waiting" }\` right away so you can end your turn or continue independent work; once the user picks, Kettu sends their choice, its \`then\` action, and any note back to wake this session. Pass \`wait: true\` only when this turn must block for the answer (up to 10 minutes).
+- Pass \`id\` to post a revised version (v2+) when the user asks for another version, or \`id\` with \`withdraw: true\` if the choice is no longer needed.
 
 ## Tidying up
 
-\`rename_session\` and \`archive_session\` work locally or on a paired \`host\`. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running).`
+\`rename_session\`, \`mark_session_read\`, and \`archive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running).`
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
 export const WORKFLOW_EXAMPLE = `format: 1
@@ -591,9 +607,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-sessions',
     topic: 'sessions',
     description: () =>
-      'Hand work to another Kettu session or agent: a review of your change by a different ' +
-      'agent, a separate task that runs beside yours, or a follow-up to one you started. Load ' +
-      'it after a substantial change too, to offer a review.',
+      'Hand work to another Kettu session or agent (a review, parallel task, or follow-up), or ' +
+      'ask the user to pick between 2-4 visual options with request_decision. Load after a ' +
+      'substantial change too, to offer a review.',
     body: sessions,
   },
   {
@@ -602,12 +618,13 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     on: ({ workflows }) => workflows !== false,
     description: (flags) =>
       flags.suggest
-        ? 'Load before you read code or build when the user wants work carried through stages, ' +
-          'even stages they spell out for you, such as from research or requirement review to ' +
-          "release or launch, or a spec, failing tests, build and another agent's review, or " +
-          "across several platforms or modules: suggest a Kettu workflow from the user's " +
-          'library or the Kettu Marketplace, or write one, instead of doing it all here. Also to ' +
-          'write a workflow or run a workflow step.'
+        ? 'Load before you read code or build when the work spans several platforms or modules, ' +
+          'such as the same change on web and mobile, or when the user wants work carried through ' +
+          'stages, even stages they spell out for you, such as from research or requirement ' +
+          "review to release or launch, or a spec, failing tests, build and another agent's " +
+          'review. This holds even when the change looks small: suggest a Kettu workflow from ' +
+          "the user's library or the Kettu Marketplace, or write one, instead of doing it all " +
+          'here. Also to write a workflow or run a workflow step.'
         : 'Write a Kettu workflow for the user, or run a step of a task that Kettu runs through ' +
           'a workflow.',
     body: (flags) => workflows(flags.suggest),
@@ -624,6 +641,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
   {
     name: 'kettu-devices',
     topic: 'devices',
+    on: ({ devices }) => devices !== false,
     description: () =>
       'Run and check a phone app on an iOS or Android simulator, emulator or device through ' +
       'Kettu, when building or debugging a mobile app.',
@@ -744,7 +762,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'demos, or custom layouts beyond Tier-1. Users can also promote any card to a full versioned ' +
       'Artifact in one click.\n' +
       'Use `create_artifact` instead for multi-file web apps, design canvases, long documents, or ' +
-      'slide decks.\n\n' +
+      'slide decks, and use `request_decision` when asking the user to pick between 2-4 visual options.\n\n' +
       '## Modes\n\n' +
       '- `interaction: "passive"` (default): renders immediately and returns `{ ok, id, status: "active" }`. ' +
       'The user explores controls locally (zero latency) and clicks a submit button to trigger a ' +

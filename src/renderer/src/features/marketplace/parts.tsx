@@ -47,12 +47,14 @@ export function ListingFrame({
   return (
     <div
       className={
-        rise ? 'ui-as-integrations k-mkt-listing ui-as-rise' : 'ui-as-integrations k-mkt-listing'
+        rise
+          ? 'ui-as-integrations k-mkt-listing mx ui-as-rise'
+          : 'ui-as-integrations k-mkt-listing mx'
       }
     >
       {banner ?? (
-        <button type="button" className="k-mkt-back" onClick={back}>
-          <Icon icon={ArrowLeft01Icon} size={15} />
+        <button type="button" className="mx-back" onClick={back}>
+          <Icon icon={ArrowLeft01Icon} size={14} />
           {label ?? t('listing.back')}
         </button>
       )}

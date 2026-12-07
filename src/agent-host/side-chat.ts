@@ -4,7 +4,7 @@
 
 import { harnessOf } from '@shared/agents'
 import type { AgentId, SideChatEntry, SideChatRoute, SideChatSaw } from '@shared/thread'
-import { removesHiddenSessions } from './acp/hidden-sessions'
+import { removesHiddenSessions, removesHiddenSessionsForVersion } from './acp/hidden-sessions'
 import type { CarriedContext } from './carried-context'
 import {
   SideQuestionUnsupported,
@@ -48,9 +48,11 @@ export function sideRouteWith(
   return route === 'hidden' && capabilities?.forkSession ? 'fork' : route
 }
 
-/** Whether an agent can answer side questions for another agent's session. */
-export function answersForOthers(agentId: AgentId): boolean {
-  return sideRoute(agentId) !== 'none'
+/** 判断智能体是否支持在可无痕清理的隐藏会话中处理侧聊或后台轻量任务；已知版本不支持时提前排除。 */
+export function answersForOthers(agentId: AgentId, version: string | null = null): boolean {
+  const harness = harnessOf(agentId)
+  if (harness === 'claude-code' || harness === 'codex') return true
+  return removesHiddenSessionsForVersion(harness, version)
 }
 
 /** For a fork of the session: what the inherited history is and what is asked of the answer. */

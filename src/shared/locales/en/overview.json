@@ -63,7 +63,88 @@
     "earlier": "Earlier than this"
   },
   "inbox": {
-    "clear": "Nothing needs you right now."
+    "clear": "Nothing needs you right now.",
+    "filterNone": "No waiting requests in this category.",
+    "subBoth": "{{waiting}} waiting · {{ready}} ready to deliver",
+    "subWaiting_one": "{{count}} item needs you",
+    "subWaiting_other": "{{count}} items need you",
+    "subReady_one": "{{count}} ready to deliver",
+    "subReady_other": "{{count}} ready to deliver",
+    "waitingFor": "Waiting {{time}}",
+    "justNow": "Just now",
+    "itJustSaid": "It just said",
+    "destructiveHint": "Destructive permissions cannot be batch-allowed.",
+    "loadingCard": "Loading request…",
+    "loadFailed": "Could not load this request.",
+    "retry": "Retry",
+    "kinds": {
+      "all": "All",
+      "permission": "Permissions",
+      "decision": "Decisions",
+      "question": "Questions",
+      "plan": "Plans",
+      "form": "Forms",
+      "workflow": "Workflows",
+      "task": "Tasks"
+    },
+    "rowKind": {
+      "permission": "Permission",
+      "permissionRisky": "Permission · Risky",
+      "permissionDestructive": "Permission · Destructive",
+      "decision": "Decision",
+      "question": "Question",
+      "plan": "Plan",
+      "form": "Form",
+      "workflow": "Workflow",
+      "access": "Access",
+      "step": "Step",
+      "task": "Task"
+    },
+    "keys": {
+      "move": "move",
+      "primary": "primary",
+      "enlarge": "enlarge",
+      "open": "open"
+    },
+    "batch": {
+      "selectAllSafe": "Select all safe permissions",
+      "clearSelection": "Clear selection",
+      "label": "Batch",
+      "title_one": "{{count}} permission selected",
+      "title_other": "{{count}} permissions selected",
+      "why": "None are flagged risky or destructive. Each session receives the same answer as clicking Allow once in its thread.",
+      "remove": "Remove from selection",
+      "skipDestructive": "{{command}} is destructive and must be reviewed on its own. Risky permissions, questions, plans, and other requests are answered one by one.",
+      "skipOther": "Risky or destructive permissions, questions, plans, and other requests can only be answered one by one.",
+      "notEligible": "Must be answered one by one",
+      "denyAll": "Deny all",
+      "allowAllOnce": "Allow all once",
+      "partialError": "Could not answer {{count}} selected permissions."
+    },
+    "answered": {
+      "allowed": "Allowed once",
+      "denied": "Denied",
+      "answered": "Answered",
+      "batchAllowed_one": "Allowed {{count}} permission once",
+      "batchAllowed_other": "Allowed {{count}} permissions once",
+      "batchDenied_one": "Denied {{count}} permission",
+      "batchDenied_other": "Denied {{count}} permissions",
+      "sentTo": "Sent to \"{{session}}\" — {{agent}} is continuing",
+      "batchSent_one": "Sent to {{count}} session",
+      "batchSent_other": "Sent to {{count}} sessions",
+      "undo": "Undo",
+      "next": "Next",
+      "hint": "Showing the result for 1.2 s before moving to the next item. Press {{key}} to undo.",
+      "undoneToast": "Undone — asked the agent to hold off",
+      "undoFailed": "Could not send undo notice",
+      "undoPrompt": "Hold on — I undid my last approval. Pause before proceeding with that action and wait for my next instruction."
+    }
+  },
+  "badge": {
+    "waiting_one": "{{count}} item needs you",
+    "waiting_other": "{{count}} items need you",
+    "ready_one": "{{count}} ready to deliver",
+    "ready_other": "{{count}} ready to deliver"
   },
   "detail": {
     "outputs": "To take",

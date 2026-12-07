@@ -33,6 +33,10 @@ it('asks the host only for the island’s methods', async () => {
     'sessions.prompt',
     'git.status',
     'tasks.get',
+    'bots.get',
+    'bots.create',
+    'bots.update',
+    'bots.delete',
   ]
   for (const method of [...refused, 'tasks.start', 'tasks.sessions']) {
     await expect(client.request(method as never, {} as never)).rejects.toMatchObject({
@@ -47,6 +51,7 @@ it('asks the host only for the island’s methods', async () => {
     'sessions.list',
     'sessions.requests',
     'tasks.list',
+    'bots.list',
     'permissions.respond',
     'browser.answerOrigin',
     'computer.answerApp',
@@ -56,6 +61,10 @@ it('asks the host only for the island’s methods', async () => {
   expect(p.posted).toEqual([{ type: 'request', id: 1, method: 'sessions.list', params: {} }])
   p.deliver({ type: 'response', id: 1, result: [] })
   await expect(listed).resolves.toEqual([])
+  const bots = client.request('bots.list', undefined)
+  expect(p.posted[1]).toEqual({ type: 'request', id: 2, method: 'bots.list', params: undefined })
+  p.deliver({ type: 'response', id: 2, result: { bots: [], requests: [], channels: [] } })
+  await expect(bots).resolves.toEqual({ bots: [], requests: [], channels: [] })
   p.deliver({ type: 'event', event: { type: 'session.removed', sessionId: 's' } })
   expect(events).toEqual([{ type: 'session.removed', sessionId: 's' }])
 })

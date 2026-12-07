@@ -42,7 +42,8 @@ export function evaluateSshExecPolicy(options: {
   if (options.unattended) {
     return {
       decision: 'deny',
-      reason: 'Unattended sessions (Routines and external Bots) cannot execute managed SSH commands in MVP.',
+      reason:
+        'Unattended sessions (Routines and external Bots) cannot execute managed SSH commands in MVP.',
       hasProduction,
       highRiskMatches,
       defaultCanary,
@@ -51,7 +52,8 @@ export function evaluateSshExecPolicy(options: {
   if (options.mode === 'plan') {
     return {
       decision: 'deny',
-      reason: 'Cannot execute SSH commands in Plan or Read-only mode. Switch to an execution mode first.',
+      reason:
+        'Cannot execute SSH commands in Plan or Read-only mode. Switch to an execution mode first.',
       hasProduction,
       highRiskMatches,
       defaultCanary,
@@ -106,7 +108,10 @@ export class SshLeaseManager {
   private readonly timers = new Map<string, NodeJS.Timeout>()
 
   constructor(
-    private readonly onRevoked: (lease: SshAccessLease, reason: 'expired' | 'manual' | 'session') => void,
+    private readonly onRevoked: (
+      lease: SshAccessLease,
+      reason: 'expired' | 'manual' | 'session',
+    ) => void,
     private readonly onChanged?: (active: SshAccessLease[]) => void,
   ) {}
 
@@ -120,8 +125,7 @@ export class SshLeaseManager {
     approvedByDevice: string
   }): SshAccessLease {
     const now = Date.now()
-    const expiresAt =
-      options.durationMinutes > 0 ? now + options.durationMinutes * 60_000 : null
+    const expiresAt = options.durationMinutes > 0 ? now + options.durationMinutes * 60_000 : null
     const tier: SshServerTier = options.servers.some((s) => s.tier === 'production')
       ? 'production'
       : 'standard'
@@ -142,9 +146,12 @@ export class SshLeaseManager {
 
     this.leases.set(lease.id, lease)
     if (expiresAt !== null) {
-      const timer = setTimeout(() => {
-        this.expireLease(lease.id)
-      }, Math.max(1000, expiresAt - now))
+      const timer = setTimeout(
+        () => {
+          this.expireLease(lease.id)
+        },
+        Math.max(1000, expiresAt - now),
+      )
       this.timers.set(lease.id, timer)
     }
     this.emitChanged()
@@ -152,7 +159,11 @@ export class SshLeaseManager {
   }
 
   /** Finds active leases covering every requested server id at or above `requiredLevel`. */
-  hasAccess(sessionId: string, serverIds: readonly string[], requiredLevel: SshAccessLevel): boolean {
+  hasAccess(
+    sessionId: string,
+    serverIds: readonly string[],
+    requiredLevel: SshAccessLevel,
+  ): boolean {
     const now = Date.now()
     const covered = new Set<string>()
     for (const lease of this.leases.values()) {
@@ -174,7 +185,9 @@ export class SshLeaseManager {
       if (!lease.serverIds.includes(serverId)) continue
       if (!best || (best.level === 'read' && lease.level === 'exec')) best = lease
     }
-    return best ? { ...best, serverIds: [...best.serverIds], serverAliases: [...best.serverAliases] } : null
+    return best
+      ? { ...best, serverIds: [...best.serverIds], serverAliases: [...best.serverAliases] }
+      : null
   }
 
   listActive(sessionId?: string): SshAccessLease[] {
@@ -183,7 +196,11 @@ export class SshLeaseManager {
     for (const lease of this.leases.values()) {
       if (lease.expiresAt !== null && lease.expiresAt <= now) continue
       if (sessionId && lease.sessionId !== sessionId) continue
-      out.push({ ...lease, serverIds: [...lease.serverIds], serverAliases: [...lease.serverAliases] })
+      out.push({
+        ...lease,
+        serverIds: [...lease.serverIds],
+        serverAliases: [...lease.serverAliases],
+      })
     }
     return out
   }

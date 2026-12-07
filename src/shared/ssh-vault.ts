@@ -2,7 +2,9 @@
 // Servers. Servers and credentials stay local to each host; secrets never cross to clients.
 
 export type SshServerTier = 'standard' | 'production'
-export type SshAuthType = 'managed_key' | 'managed_password' | 'key_file'
+export type SshAuthType = 'managed_key' | 'managed_password' | 'key_file' | 'ssh_agent'
+/** SSH Agent 来源预设：1Password、系统环境变量（SSH_AUTH_SOCK）或自定义套接字路径。 */
+export type SshAgentProvider = '1password' | 'system' | 'custom'
 export type SshAccessLevel = 'read' | 'exec'
 /** Lease duration in minutes; 0 means valid until the session ends or is revoked. */
 export type SshLeaseDurationMinutes = 15 | 30 | 0
@@ -47,6 +49,12 @@ export interface SshCredentialMeta {
   hasPassphrase?: boolean
   /** Local file path when `authType === 'key_file'` (host-local only, never synced). */
   keyFilePath?: string
+  /** 当 `authType === 'ssh_agent'` 时的 Agent 来源预设（缺省按 `'1password'` 处理）。 */
+  agentProvider?: SshAgentProvider
+  /** 当 `authType === 'ssh_agent'` 时的自定义本地套接字或 Windows 命名管道路径。 */
+  agentSocketPath?: string
+  /** 可选公钥过滤（OpenSSH 公钥文本或 `SHA256:...` 指纹），用于限定 Agent 仅提供单把密钥。 */
+  agentPublicKey?: string
   updatedAt: number
   /** Soft-delete tombstone retained for forward-compatible sync. */
   deletedAt?: number
@@ -178,6 +186,9 @@ export interface SshCredentialUpsertInput {
   passphrase?: string
   password?: string
   keyFilePath?: string
+  agentProvider?: SshAgentProvider
+  agentSocketPath?: string
+  agentPublicKey?: string
 }
 
 export interface SshBulkUpdatePatch {
@@ -275,6 +286,27 @@ export function isValidSshUsername(username: string): boolean {
 
 export function isValidSshPort(port: number): boolean {
   return Number.isSafeInteger(port) && port >= 1 && port <= 65535
+}
+
+/** 校验 SSH Agent 来源预设值是否合法。 */
+export function isValidSshAgentProvider(value: unknown): value is SshAgentProvider {
+  return value === '1password' || value === 'system' || value === 'custom'
+}
+
+/**
+ * 规范化用户输入的 SSH Agent 套接字/管道路径：
+ * 去除首尾空白，并剥离从 `~/.ssh/config` 复制 `IdentityAgent` 时常附带的成对单/双引号。
+ */
+export function normalizeSshAgentSocketPath(raw: string): string {
+  let trimmed = raw.trim()
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim()
+  }
+  return trimmed
 }
 
 export function normalizeSshGroups(groups: readonly string[] | undefined): string[] {

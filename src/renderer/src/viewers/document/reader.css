@@ -254,12 +254,12 @@
   margin: 0;
   border-collapse: collapse;
   font-size: 0.906em;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 .kd-prose th {
   padding: 0 20px 9px 0;
   border-bottom: 1px solid var(--border-strong);
-  font: 600 12.5px/1.4 var(--font-sans);
+  font: 600 12.5px/1.45 var(--font-sans);
   text-align: left;
   vertical-align: bottom;
   color: var(--text-secondary);
@@ -269,6 +269,25 @@
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: top;
 }
+.kd-prose th,
+.kd-prose td {
+  position: relative;
+  overflow-wrap: break-word;
+}
+/* 4 列及以上宽表在屏幕预览下为各列保留可读最小宽度，含行内代码的列再适当放宽并允许超长代码折行，避免把中文列压成窄竖条或将常规代码片段劈断。 */
+html:not([data-print]) .kd-prose .tableWrapper:has(col:nth-child(4)) :is(th, td) {
+  min-width: 7em;
+}
+html:not([data-print]) .kd-prose .tableWrapper:has(col:nth-child(4)) :is(th, td):has(code) {
+  min-width: 12.5em;
+}
+.kd-prose :is(th, td) code {
+  display: inline-block;
+  max-width: 100%;
+  line-height: 1.4;
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
 .kd-prose th:last-child,
 .kd-prose td:last-child {
   padding-right: 0;
@@ -276,10 +295,6 @@
 .kd-prose th > p,
 .kd-prose td > p {
   margin: 0;
-}
-.kd-prose td,
-.kd-prose th {
-  position: relative;
 }
 .kd-prose .selectedCell::after {
   content: '';
@@ -306,7 +321,91 @@
 :root[data-theme='dark'] .kd-prose pre span[style] {
   color: var(--shiki-dark) !important;
 }
-.kd-prose pre[data-source-hidden] {
+/* A code block's head sits above its scroller, so it stays put while long lines scroll. */
+.kd-prose .kd-code-block {
+  margin: 4px 0 20px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+}
+/* Long lines scroll under the head; this outweighs the editor's own pre-wrap for pre. */
+.kd-prose .kd-code-block > pre {
+  margin: 0;
+  padding-top: 0;
+  border-radius: 0 0 var(--radius-code) var(--radius-code);
+  background: none;
+  white-space: pre;
+}
+.kd-code-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 7px 0 18px;
+  font-family: var(--font-sans);
+  white-space: nowrap;
+  user-select: none;
+}
+.kd-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-ligatures: none;
+  letter-spacing: 0.01em;
+}
+.kd-code-copy {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-tile);
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.kd-code-block:hover .kd-code-copy,
+.kd-code-block:focus-within .kd-code-copy,
+.kd-code-copy[data-copied] {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* No hover on touch, so it stays shown; a width query would read the viewer frame's width. */
+@media (hover: none), (pointer: coarse) {
+  .kd-code-copy {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.kd-code-copy svg {
+  width: 13px;
+  height: 13px;
+}
+.kd-code-copy:hover,
+.kd-code-copy:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kd-code-copy:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.kd-code-copy[data-copied] {
+  color: var(--text-primary);
+}
+.kd-prose pre[data-source-hidden],
+.kd-prose .kd-code-block[data-source-hidden] {
   display: none;
 }
 .kd-diagram {

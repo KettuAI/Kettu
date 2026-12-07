@@ -2,7 +2,8 @@
 
 /** Keeps the most recent items, by count and by total size. */
 export class Ring<T> {
-  private items: { item: T; size: number }[] = []
+  // Slots before `head` are cleared as items leave, not when the array compacts.
+  private items: ({ item: T; size: number } | undefined)[] = []
   private head = 0
   private total = 0
 
@@ -15,8 +16,9 @@ export class Ring<T> {
     this.items.push({ item, size })
     this.total += size
     while (this.items.length - this.head > this.capacity || this.total > this.maxSize) {
-      const dropped = this.items[this.head++]
+      const dropped = this.items[this.head]
       if (!dropped) break
+      this.items[this.head++] = undefined
       this.total -= dropped.size
     }
     // Compact once the dropped prefix dominates, so pushes stay amortized O(1).
@@ -27,7 +29,7 @@ export class Ring<T> {
   }
 
   toArray(): T[] {
-    return this.items.slice(this.head).map((entry) => entry.item)
+    return this.items.slice(this.head).map((entry) => entry!.item)
   }
 
   get length(): number {

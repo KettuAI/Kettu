@@ -130,6 +130,21 @@ describe('hostsReport 与 discoveredHostsReport', () => {
     expect(foundText).toContain('RELAY ID')
     expect(foundText).toContain('MacBook')
     expect(foundText).toContain('--reverse')
+
+    const ownText = discoveredHostsReport({
+      state: 'ok',
+      hosts: [
+        {
+          relayId: RELAY_ID,
+          publicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          name: 'HomeNAS',
+          platform: 'linux',
+          ownRelay: 'https://relay.example.com',
+        },
+      ],
+    })
+    expect(ownText).toContain('RELAY')
+    expect(ownText).toContain('https://relay.example.com')
   })
 })
 
@@ -173,6 +188,9 @@ describe('control socket 出向主机管理端到端交互', () => {
       'hosts.addSsh': stub,
       'hosts.pairMatch': async () => null,
       'hosts.remove': async () => null,
+      'mcp.external.get': stub,
+      'mcp.external.set': stub,
+      'mcp.external.rotateToken': stub,
       ...overrides,
     }
     const server = await serveControl(socketPath, handlers, () => {})

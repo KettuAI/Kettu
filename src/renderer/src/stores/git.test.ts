@@ -587,4 +587,233 @@ describe('host-scoped GitHub gh routing in git store (#2699)', () => {
     git.receiveGitTools(REMOTE_A, makeTools('ready', 'remote-dev'))
     expect(git.stackUnavailableOf(git.useGitStore.getState(), REMOTE_A, STACK_URL)).toBeNull()
   })
+
+  it('打开或切换仓库时不自动触发 git.commitMessage，且清理陈旧提交框报错', async () => {
+    const env = stubGlobals()
+    const git = await import('./git')
+
+    const ownerProject = '/workspace/monorepo'
+    const repoA = '/workspace/monorepo/packages/a'
+    const repoB = '/workspace/monorepo/packages/b'
+
+    env.localRequest.mockImplementation(async (method: string) => {
+      if (method === 'git.status') return makeStatus(repoB)
+      if (method === 'git.currentPullRequest') return null
+      if (method === 'git.tools') return makeTools('ready')
+      return undefined
+    })
+
+    // 预置上次残留的生成报错以及用户已手写的草稿内容。
+    git.updateCommitBox(repoA, {
+      message: 'chore: keep user draft A',
+      edited: true,
+      problem: 'stale error from previous attempt A',
+    })
+    git.updateCommitBox(repoB, {
+      message: 'chore: keep user draft B',
+      edited: true,
+      problem: 'stale error from previous attempt B',
+    })
+
+    // 打开面板时仅清理陈旧报错，不发起 git.commitMessage。
+    git.clearCommitBoxProblem(repoA)
+    expect(git.useGitStore.getState().box[repoA]).toMatchObject({
+      message: 'chore: keep user draft A',
+      edited: true,
+      problem: null,
+      writing: false,
+    })
+
+    // 重新给 repoA 写入报错后，从 repoA 切换到 repoB：两边残留错误均应清零，且绝不自动调用 git.commitMessage。
+    git.updateCommitBox(repoA, { problem: 'stale error A again' })
+    git.useGitStore.setState({ selectedRepo: { [ownerProject]: repoA } })
+    git.selectProjectRepository(ownerProject, repoB)
+    await flushAsync()
+
+    const state = git.useGitStore.getState()
+    expect(state.selectedRepo[ownerProject]).toBe(repoB)
+    expect(state.box[repoA]?.problem).toBeNull()
+    expect(state.box[repoB]?.problem).toBeNull()
+    expect(state.box[repoB]?.message).toBe('chore: keep user draft B')
+    expect(env.localRequest.mock.calls.map(([method]) => method)).not.toContain('git.commitMessage')
+
+    // 用户手动编辑提交信息时也会同步清除旧报错。
+    git.updateCommitBox(repoB, { problem: 'previous commit failure' })
+    git.editCommitBoxMessage(repoB, 'fix: manual message')
+    expect(git.useGitStore.getState().box[repoB]).toMatchObject({
+      message: 'fix: manual message',
+      edited: true,
+      problem: null,
+    })
+  })
+
+  it('仅在显式调用 generateCommitMessage 时发起生成，并正确处理成功、失败、卸载与防重入', async () => {
+    const env = stubGlobals()
+    const git = await import('./git')
+    const repo = '/workspace/app'
+
+    let resolveCommitMessage!: (value: string) => void
+    env.localRequest.mockImplementation((method: string) => {
+      if (method === 'git.changes') {
+        return Promise.resolve([{ path: 'src/index.ts', status: 'modified' }])
+      }
+      if (method === 'git.commitMessage') {
+        return new Promise<string>((resolve) => {
+          resolveCommitMessage = resolve
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    // 显式触发生成，且进行中重复调用会被防重入忽略。
+    const first = git.generateCommitMessage(repo, ['src/index.ts', 'src/gone.ts'])
+    const duplicate = await git.generateCommitMessage(repo, ['src/index.ts'])
+    expect(duplicate).toBe(false)
+    expect(git.useGitStore.getState().box[repo]?.writing).toBe(true)
+
+    await flushAsync()
+    expect(env.localRequest).toHaveBeenCalledWith('git.commitMessage', {
+      projectPath: repo,
+      paths: ['src/index.ts'],
+    })
+
+    resolveCommitMessage('feat: generated commit message')
+    expect(await first).toBe(true)
+    expect(git.useGitStore.getState().box[repo]).toMatchObject({
+      message: 'feat: generated commit message',
+      edited: false,
+      writing: false,
+      problem: null,
+    })
+
+    // 面板可见时生成失败会记录清晰错误；面板已卸载时失败不残留到下次打开。
+    env.localRequest.mockImplementation(async (method: string) => {
+      if (method === 'git.changes') {
+        return [{ path: 'src/index.ts', status: 'modified' }]
+      }
+      if (method === 'git.commitMessage') {
+        throw new Error('clear unsupported agent explanation')
+      }
+      return null
+    })
+
+    expect(await git.generateCommitMessage(repo, ['src/index.ts'], { isVisible: () => true })).toBe(
+      false,
+    )
+    expect(git.useGitStore.getState().box[repo]).toMatchObject({
+      writing: false,
+      problem: 'clear unsupported agent explanation',
+    })
+
+    expect(
+      await git.generateCommitMessage(repo, ['src/index.ts'], { isVisible: () => false }),
+    ).toBe(false)
+    expect(git.useGitStore.getState().box[repo]).toMatchObject({
+      writing: false,
+      problem: null,
+    })
+
+    // 若勾选文件已无工作区变更，则跳过 git.commitMessage 请求。
+    env.localRequest.mockClear()
+    env.localRequest.mockImplementation(async (method: string) => {
+      if (method === 'git.changes') return []
+      return null
+    })
+    expect(await git.generateCommitMessage(repo, ['src/index.ts'])).toBe(false)
+    expect(env.localRequest.mock.calls.map(([method]) => method)).toEqual(['git.changes'])
+  })
+
+  it('精准分类并记录 GitHub 引用错误类型：not-found 视为已稳定，gh 恢复就绪时仅清理认证类失败 (#4366)', async () => {
+    const { env, git } = await setupGitOnly()
+    const { PortRequestError } = await import('@shared/port-rpc')
+
+    const missingRef: GitHubReference = {
+      kind: 'issue',
+      owner: 'acme',
+      repo: 'private-repo',
+      number: 4,
+      url: 'https://github.com/acme/private-repo/issues/4',
+    }
+    const authRef: GitHubReference = {
+      kind: 'issue',
+      owner: 'acme',
+      repo: 'private-repo',
+      number: 5,
+      url: 'https://github.com/acme/private-repo/issues/5',
+    }
+    const networkRef: GitHubReference = {
+      kind: 'pull',
+      owner: 'acme',
+      repo: 'private-repo',
+      number: 6,
+      url: 'https://github.com/acme/private-repo/pull/6',
+    }
+    const legacyNotFoundRef: GitHubReference = {
+      kind: 'issue',
+      owner: 'acme',
+      repo: 'private-repo',
+      number: 7,
+      url: 'https://github.com/acme/private-repo/issues/7',
+    }
+
+    env.localRequest.mockImplementation(async (method: string, params?: unknown) => {
+      const url = (params as { url?: string } | undefined)?.url
+      if (method === 'git.issue' && url === missingRef.url) {
+        throw new PortRequestError({
+          code: 'not_found',
+          message: '#4 was not found in this repository',
+          data: { reason: 'not-found' },
+        })
+      }
+      if (method === 'git.issue' && url === authRef.url) {
+        throw new PortRequestError({
+          code: 'auth_required',
+          message: 'The GitHub CLI is not signed in',
+          data: { reason: 'gh-signed-out' },
+        })
+      }
+      if (method === 'git.pullRequest' && url === networkRef.url) {
+        throw new PortRequestError({
+          code: 'unavailable',
+          message: 'Post "https://api.github.com/graphql": EOF',
+          data: { reason: 'network' },
+        })
+      }
+      if (method === 'git.issue' && url === legacyNotFoundRef.url) {
+        // 兼容未升级的旧版远端 host：仅返回 git_error + 原始 GraphQL 错误文本。
+        throw new PortRequestError({
+          code: 'git_error',
+          message: 'gh: Could not resolve to an issue or pull request with the number of 7.',
+        })
+      }
+      if (method === 'git.tools') return makeTools('ready', 'octocat')
+      return undefined
+    })
+
+    git.loadReference(missingRef, false, null)
+    git.loadReference(authRef, false, null)
+    git.loadReference(networkRef, false, null)
+    git.loadReference(legacyNotFoundRef, false, null)
+    await flushAsync()
+
+    const s1 = git.useGitStore.getState()
+    expect(git.referenceErrorKindOf(s1, null, missingRef.url)).toBe('not-found')
+    expect(git.referenceErrorKindOf(s1, null, authRef.url)).toBe('gh-signed-out')
+    expect(git.referenceErrorKindOf(s1, null, networkRef.url)).toBe('network')
+    expect(git.referenceErrorKindOf(s1, null, legacyNotFoundRef.url)).toBe('not-found')
+
+    // not-found 视为已稳定，停止后台无效轮询；网络/认证失败则保持未稳定以便恢复后刷新。
+    expect(git.isReferenceSettled(s1, missingRef, null)).toBe(true)
+    expect(git.isReferenceSettled(s1, legacyNotFoundRef, null)).toBe(true)
+    expect(git.isReferenceSettled(s1, authRef, null)).toBe(false)
+    expect(git.isReferenceSettled(s1, networkRef, null)).toBe(false)
+
+    // gh 恢复就绪时仅清理 gh-signed-out / gh-missing 失败记录，保留 not-found 与 network。
+    git.receiveGitTools(null, makeTools('ready', 'octocat'))
+    const s2 = git.useGitStore.getState()
+    expect(git.referenceErrorKindOf(s2, null, authRef.url)).toBeNull()
+    expect(git.referenceErrorOf(s2, null, authRef.url)).toBeNull()
+    expect(git.referenceErrorKindOf(s2, null, missingRef.url)).toBe('not-found')
+    expect(git.referenceErrorKindOf(s2, null, networkRef.url)).toBe('network')
+  })
 })

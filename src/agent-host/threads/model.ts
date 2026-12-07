@@ -2,6 +2,7 @@
 // and the content refs that large images are moved out of.
 
 import type { SessionOutputs } from '@shared/agent-host'
+import { collectDecisionBlobHashes } from '@shared/decision'
 import { parseSideChat, type StoredSideChat } from './side-chat'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
@@ -334,10 +335,42 @@ export interface StoredThread {
 }
 
 /**
+ * A thread read from where its recent turns start. Before that it holds only what is small: the
+ * agent, thought and tool entries there stay in the store, known by id and position.
+ */
+export interface StoredWindow extends StoredThread {
+  /** The position from which every entry is read; 0 when the whole thread is. */
+  from: number
+  /** The entries before `from` left out, as `[id, pos]`. */
+  left: [string, number][]
+}
+
+/** Memory holds at least this many recent turns whole, besides PAGE_LIMIT entries. */
+export const WINDOW_TURNS = 3
+/** The kinds of entry a thread keeps out of memory before its recent turns. */
+export const LEFT_KINDS: readonly ThreadEntry['kind'][] = ['agent', 'thought', 'tool']
+
+/** Some of a session's turns, read without the rest of its thread. */
+export interface StoredHistory {
+  head: ThreadHead
+  /** How many turns the session has. */
+  total: number
+  /** The number of the first turn read, counting from 1. */
+  first: number
+  /** The agent that had the session when the first turn read began; null for its first agent. */
+  agentId: AgentId | null
+  entries: PositionedEntry[]
+}
+
+/**
  * An entry as it stands with no agent attached to finish it: nothing streams, an unfinished tool
  * call or compaction was cut off, and a permission request has no one to answer it.
  */
-export function settled(entry: ThreadEntry): ThreadEntry {
+/**
+ * 将条目收敛为会话离线/恢复后的终态表示。
+ * 传入 `now` 时，已过期的未决 `bot_target_access` 卡片会按 `expired` 结算，其余未决卡片按 `ended` 结算。
+ */
+export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
   switch (entry.kind) {
     case 'user':
       return stripLegacyBotContextFromEntry(entry)
@@ -381,8 +414,15 @@ export function settled(entry: ThreadEntry): ThreadEntry {
       // Unanswered Bot confirmation cards end with the turn without applying changes.
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
     case 'bot_target_access':
-      // Unanswered Bot target authorization cards end with the turn without granting access.
-      return entry.outcome === null ? { ...entry, outcome: { decision: 'ended' } } : entry
+      // 未决的 Bot 目标授权卡片在离线/重启恢复后结算为终态（已过超时窗口记 expired，否则记 ended）。
+      return entry.outcome === null
+        ? {
+            ...entry,
+            outcome: {
+              decision: now !== undefined && now >= entry.expiresAt ? 'expired' : 'ended',
+            },
+          }
+        : entry
     case 'bot_ssh_access':
       return entry.outcome === null ? { ...entry, outcome: { decision: 'ended' } } : entry
     case 'bot_work_request':
@@ -392,6 +432,12 @@ export function settled(entry: ThreadEntry): ThreadEntry {
     case 'genui':
       // Blocking GenUI cards waiting on a turn dismiss on disconnect; passive cards stay active.
       return entry.status === 'waiting' ? { ...entry, status: 'dismissed' } : entry
+    case 'decision':
+      // Only a blocking decision bound to a running turn expires on disconnect; non-blocking cards
+      // stay waiting across idle releases and restarts until answered or withdrawn.
+      return entry.status === 'waiting' && entry.blocking
+        ? { ...entry, status: 'expired' as const, blocking: false }
+        : entry
     case 'ssh_access':
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
     case 'ssh_exec':
@@ -512,6 +558,10 @@ const mapContent = (map: (ref: Json) => Json) => (item: Json) => {
 export function storedBlobs(entries: readonly ThreadEntry[]): Set<string> {
   const hashes = new Set<string>()
   for (const entry of entries) {
+    if (entry.kind === 'decision') {
+      for (const hash of collectDecisionBlobHashes(entry)) hashes.add(hash)
+      continue
+    }
     const content =
       entry.kind === 'user' || entry.kind === 'session_message' ? entry.content : undefined
     for (const item of content ?? []) {
@@ -558,6 +608,14 @@ export function withImageBytes(
  * and tool calls, and an agent message's attachments. Parts `map` leaves alone are shared.
  */
 export function mapRefs(entry: Json, map: (ref: Json) => Json): Json {
+  if (entry.kind === 'decision') {
+    const list = mapList(entry.fallbackImages, (item) => {
+      if (!isRecord(item.image)) return item
+      const next = map(item.image)
+      return next === item.image ? item : { ...item, image: next }
+    })
+    return list === entry.fallbackImages ? entry : { ...entry, fallbackImages: list }
+  }
   const key =
     entry.kind === 'agent'
       ? 'attachments'

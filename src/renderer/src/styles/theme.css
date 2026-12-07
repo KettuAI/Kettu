@@ -413,10 +413,10 @@
   /* Windows and Linux: the band across the window's top, where the window controls sit;
      main's title bar overlay has the same height. */
   --title-bar: 40px;
-  /* The page zoom, from settings; the macOS traffic lights keep their size under it. */
+  /* 页面缩放倍率（来自外观设置）；macOS 交通灯尺寸不随页面缩放变化，按 macOS 26+ 60pt 物理灯宽预留占位。 */
   --zoom: 1;
-  --traffic-lights: calc(52px / var(--zoom));
-  /* 交通灯与左上角控件之间的间距。 */
+  --traffic-lights: calc(60px / var(--zoom));
+  /* 交通灯（或 Web 桌面端左起占位）与左上角控件之间的默认间距。 */
   --corner-gap: 12px;
   /* A top bar in the window's top left corner starts where the corner's controls do, from the
      edge of its sheet. */
@@ -460,7 +460,7 @@
 
   /* Type. */
   --prose-size: 15px;
-  /* The thread's prose, a pixel under the composer's; Text size moves both. */
+  /* 会话正文与主输入框共用字号（默认 14px，随外观「文字大小」档位联动）；根级 --prose-size 保留作会话列宽基数。 */
   --thread-prose-size: calc(var(--prose-size) - 1px);
   /* Code size adjustment: 0 px at default so existing textSize presets keep their exact rendering. */
   --code-size-offset: 0px;
@@ -525,9 +525,15 @@
   --diffs-header-font-family: var(--font-sans);
 }
 
-/* macOS 桌面端左上角在前进按钮后增加 2px 间距与 24px 窗口置顶按钮。 */
+/* macOS 桌面端：为红绿灯右侧保留 14px 清晰呼吸间距，并在前进按钮后增加 2px 间距与 24px 窗口置顶按钮。 */
 :root[data-client='desktop'][data-platform='darwin'] {
+  --corner-gap: 14px;
   --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+}
+/* macOS 原生全屏时系统隐藏交通灯，收回左侧红绿灯占位与呼吸间距，避免顶栏及收起态主区留白过宽。 */
+:root[data-client='desktop'][data-platform='darwin'][data-fullscreen] {
+  --traffic-lights: 0px;
+  --corner-gap: 0px;
 }
 /* 调试模式在前进按钮后增加 2px 间距与 24px 调试标记按钮。 */
 :root[data-debug] {

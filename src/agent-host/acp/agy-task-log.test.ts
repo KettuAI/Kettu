@@ -7,6 +7,7 @@ import {
   agyTaskLogFileFromTaskId,
   agyTasksDir,
   extractAgyTaskLogPath,
+  findAgyTaskCompletionFromTranscript,
   findAgyTaskLogFromTranscript,
   formatDisplayLogPath,
   readFileLogSlice,
@@ -153,5 +154,52 @@ describe('agy-task-log', () => {
     expect(tail.output).toContain('line-60 输出内容')
     expect(tail.totalBytes).toBe(Buffer.byteLength(text, 'utf8'))
     expect(tail.output).not.toContain('\uFFFD')
+  })
+
+  it('detects finished background task outcomes from transcript.jsonl tail', async () => {
+    const home = await makeTempHome()
+    const sessionId = 'conv-finish-1'
+    const tasksDir = agyTasksDir(sessionId, home)!
+    const logsDir = path.join(path.dirname(tasksDir), 'logs')
+    await fs.mkdir(tasksDir, { recursive: true })
+    await fs.mkdir(logsDir, { recursive: true })
+
+    const records = [
+      {
+        step_index: 10,
+        content: `Task id "${sessionId}/task-11" finished with result:\nDuration: 5s\nCommand exited with code 0.\n\nCommand output:\nready`,
+      },
+      {
+        step_index: 11,
+        content: `Task id "${sessionId}/task-12" finished with result:\nDuration: 2s\nCommand exited with code 1.\n\nCommand output:\nerror`,
+      },
+      {
+        step_index: 12,
+        content: `Task id "${sessionId}/task-13" finished with result:\nDuration: 8s\nCommand was terminated by signal or canceled.\n`,
+      },
+    ]
+    await fs.writeFile(
+      path.join(logsDir, 'transcript.jsonl'),
+      `${records.map((item) => JSON.stringify(item)).join('\n')}\n`,
+      'utf8',
+    )
+
+    expect(
+      await findAgyTaskCompletionFromTranscript(sessionId, `${sessionId}/task-11`, null, home),
+    ).toEqual({ status: 'completed', summary: 'Command exited with code 0.' })
+    expect(
+      await findAgyTaskCompletionFromTranscript(
+        sessionId,
+        null,
+        path.join(tasksDir, 'task-12.log'),
+        home,
+      ),
+    ).toEqual({ status: 'failed', summary: 'Command exited with code 1.' })
+    expect(
+      await findAgyTaskCompletionFromTranscript(sessionId, `${sessionId}/task-13`, null, home),
+    ).toEqual({ status: 'stopped', summary: 'Command was terminated by signal or canceled.' })
+    expect(
+      await findAgyTaskCompletionFromTranscript(sessionId, `${sessionId}/task-99`, null, home),
+    ).toBeNull()
   })
 })

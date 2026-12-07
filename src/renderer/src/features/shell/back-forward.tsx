@@ -104,7 +104,8 @@ function HistoryButton({ direction }: { direction: Direction }) {
             />
           }
         >
-          <Icon icon={glyph} size={18} />
+          {/* 尖括号在 24×24 网格内仅占 50% 高度，放大至 19px 并按比例收细描边至 1.6 以与同排 16px 图标等重。 */}
+          <Icon icon={glyph} size={19} stroke={1.6} />
         </TooltipTrigger>
         {/* The keys follow the name as plain text, a space after it, outside its truncation. */}
         <TooltipContent

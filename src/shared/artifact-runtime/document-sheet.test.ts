@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { RUNTIME_VERSION } from '../artifact-capabilities'
-import { DOC_HEADINGS, parseDocReport } from './document-sheet'
+import { DOC_COPY_CHARS, DOC_HEADINGS, parseDocReport } from './document-sheet'
 import { parseSelectMessage } from './page-messages'
 
 const message = (doc: unknown, extra: Record<string, unknown> = {}) => ({
@@ -87,6 +87,18 @@ describe("a document viewer's report", () => {
     })
     expect(select).toMatchObject({ text: 'a b' })
     expect(select?.t === 'select' && select.at !== null && select.quote.length).toBe(300)
+  })
+
+  it('passes code to copy as written, and refuses an odd number or code past the cap', () => {
+    const copy = { t: 'copy', id: 7, text: 'pnpm install\n  --frozen-lockfile\t# ok\n' }
+    expect(parseDocReport(copy)).toEqual(copy)
+    expect(parseDocReport({ ...copy, run: 'x' })).toEqual(copy)
+    expect(parseDocReport({ ...copy, text: 'x'.repeat(DOC_COPY_CHARS) })).not.toBeNull()
+    expect(parseDocReport({ ...copy, text: 'x'.repeat(DOC_COPY_CHARS + 1) })).toBeNull()
+    expect(parseDocReport({ ...copy, text: 42 })).toBeNull()
+    expect(parseDocReport({ ...copy, id: -1 })).toBeNull()
+    expect(parseDocReport({ ...copy, id: 1.5 })).toBeNull()
+    expect(parseDocReport({ ...copy, id: '7' })).toBeNull()
   })
 
   it("keeps an agent's cursor only where it is a place", () => {

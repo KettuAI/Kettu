@@ -62,12 +62,17 @@ class MockExtensionClient {
     }
   }
 
-  hello(instanceId = 'profile-work', profileName = 'Work'): void {
+  hello(
+    instanceId = 'profile-work',
+    profileName = 'Work',
+    overrides?: { browserName?: string; browserId?: string },
+  ): void {
     this.send({
       type: 'hello',
       instanceId,
       profileName,
-      browserName: 'Google Chrome',
+      browserName: overrides?.browserName ?? 'Google Chrome',
+      ...(overrides?.browserId ? { browserId: overrides.browserId } : {}),
       browserVersion: '144.0.7500.12',
       extensionVersion: '0.1.0',
       extensionId: 'icabonnjfbldjdjdlidaagfclkhgakhe',
@@ -644,5 +649,71 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
         reason: 'bot-isolated',
       }),
     )
+  })
+
+  it('uses hostInfo browserId to override legacy extension Chrome fallback and preserves multi-profile instances (#4265)', async () => {
+    const { external, server } = await setup({ transport: 'tcp' })
+
+    // 场景 1：Vivaldi 拉起宿主上报 hostBrowserId: 'vivaldi'，旧版扩展仍自报 Google Chrome；
+    // 同一浏览器连接两个 Profile 时应各自保留独立 instanceId，并同时校正为 Vivaldi。
+    const vivaldiDefault = new MockExtensionClient()
+    await vivaldiDefault.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => vivaldiDefault.close())
+    vivaldiDefault.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'vivaldi' })
+    // 后续重复/伪造的 hostInfo 必须被忽略。
+    vivaldiDefault.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'chrome' })
+    vivaldiDefault.hello('vivaldi-default', 'Default', { browserName: 'Google Chrome' })
+
+    const vivaldiWork = new MockExtensionClient()
+    await vivaldiWork.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => vivaldiWork.close())
+    vivaldiWork.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'vivaldi' })
+    vivaldiWork.hello('vivaldi-work', 'Work', { browserName: 'Google Chrome' })
+
+    // 场景 2：宿主确认非已知浏览器（hostBrowserId: 'unknown'），旧版扩展泛化报 Google Chrome ->
+    // 保持连接可用且不再错标为 Google Chrome。
+    const unknownBrowser = new MockExtensionClient()
+    await unknownBrowser.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => unknownBrowser.close())
+    unknownBrowser.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'unknown' })
+    unknownBrowser.hello('unknown-prof', 'Personal', { browserName: 'Google Chrome' })
+
+    // 场景 3：向后兼容旧版 kettu-browser-host（不发 hostInfo 帧）。
+    const legacyHost = new MockExtensionClient()
+    await legacyHost.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => legacyHost.close())
+    legacyHost.hello('legacy-edge', 'Default', { browserName: 'Microsoft Edge' })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(4)
+    })
+
+    const status = await external.status()
+    const byId = new Map(status.extensionInstances.map((inst) => [inst.instanceId, inst]))
+
+    expect(byId.get('vivaldi-default')).toMatchObject({
+      browserId: 'vivaldi',
+      browserName: 'Vivaldi',
+      profileName: 'Default',
+    })
+    expect(byId.get('vivaldi-work')).toMatchObject({
+      browserId: 'vivaldi',
+      browserName: 'Vivaldi',
+      profileName: 'Work',
+    })
+    expect(byId.get('unknown-prof')).toMatchObject({
+      browserId: 'unknown',
+      browserName: 'Chromium',
+      profileName: 'Personal',
+    })
+    expect(byId.get('legacy-edge')).toMatchObject({
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      profileName: 'Default',
+    })
+
+    // 未知浏览器连接仍可正常 ping 通信，且默认会话展示的浏览器名也被正确校正为 Vivaldi。
+    expect((await external.pingExtensionInstance('unknown-prof')).ok).toBe(true)
+    expect(external.sessionState('s-vivaldi').browserName).toBe('Vivaldi')
   })
 })

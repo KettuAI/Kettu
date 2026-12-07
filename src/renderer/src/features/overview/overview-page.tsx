@@ -17,6 +17,7 @@ import { InboxView } from './inbox-view'
 import { countByState, STATES, type OverviewRow, type OverviewState } from './model'
 import { TimelineRow, TimelineTable } from './timeline-view'
 import {
+  useOverviewBadge,
   useOverviewPrefs,
   useOverviewRows,
   useOverviewUiStore,
@@ -33,6 +34,7 @@ export default function OverviewPage() {
   const { t } = useTranslation('overview')
   const loaded = useSessionsStore((s) => s.loaded)
   const rows = useOverviewRows()
+  const badge = useOverviewBadge()
   const [prefs, setPrefs] = useOverviewPrefs()
   const filter = useOverviewUiStore((s) => s.filter)
   const setFilter = useOverviewUiStore((s) => s.setFilter)
@@ -43,6 +45,17 @@ export default function OverviewPage() {
   const counts = countByState(rows)
   const shown = filter === 'all' ? rows : rows.filter((row) => row.state === filter)
   const table = prefs.view !== 'inbox'
+  const hasContent = rows.length > 0 || badge.waiting > 0
+  const subtitle =
+    prefs.view === 'inbox'
+      ? badge.waiting > 0 && badge.ready > 0
+        ? t('inbox.subBoth', { waiting: badge.waiting, ready: badge.ready })
+        : badge.waiting > 0
+          ? t('inbox.subWaiting', { count: badge.waiting })
+          : badge.ready > 0
+            ? t('inbox.subReady', { count: badge.ready })
+            : t('description', { count: rows.length })
+      : t('description', { count: rows.length })
 
   // 从其他会话或页面切回概览页时恢复滚动位置。
   useLayoutEffect(() => {
@@ -75,7 +88,7 @@ export default function OverviewPage() {
         <header className="k-ov__head">
           <span>
             <h1 className="ui-as-page-title">{t('title')}</h1>
-            <p className="ui-as-page-sub">{t('description', { count: rows.length })}</p>
+            <p className="ui-as-page-sub">{subtitle}</p>
           </span>
           <span className="k-ov__tools app-region-no-drag">
             {prefs.view === 'flow' && (
@@ -106,7 +119,7 @@ export default function OverviewPage() {
           </span>
         </header>
 
-        {!loaded ? null : rows.length === 0 ? (
+        {!loaded ? null : !hasContent ? (
           <div className="k-ov-empty">
             <EmptyState bare tall title={t('empty.title')} text={t('empty.text')} />
           </div>
