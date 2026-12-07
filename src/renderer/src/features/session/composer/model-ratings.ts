@@ -18,6 +18,11 @@ const FAMILIES: [RegExp, ModelRating][] = [
   [/luna/i, { speed: 5, quality: 3, cost: 2 }],
   // A vendor's fast tier, such as DeepSeek or Gemini Flash, before the vendor's own row.
   [/flash|lite|turbo/i, { speed: 5, quality: 3, cost: 1 }],
+  // Gemini 4 系列模型分级，使用非字母数字边界避免误匹配包含子串的其他模型名，并置于 /gemini/i 兜底规则之前。
+  [/(?:^|[^a-z0-9])neon(?:$|[^a-z0-9])/i, { speed: 2, quality: 5, cost: 4 }],
+  [/(?:^|[^a-z0-9])carbon(?:$|[^a-z0-9])/i, { speed: 3, quality: 4, cost: 3 }],
+  [/(?:^|[^a-z0-9])argon(?:$|[^a-z0-9])/i, { speed: 4, quality: 4, cost: 2 }],
+  [/(?:^|[^a-z0-9])hydrogen(?:$|[^a-z0-9])/i, { speed: 5, quality: 3, cost: 1 }],
   // Before the mini row, which their names contain.
   [/gemini/i, { speed: 3, quality: 5, cost: 3 }],
   [/minimax/i, { speed: 3, quality: 4, cost: 1 }],
