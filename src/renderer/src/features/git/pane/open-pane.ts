@@ -2,6 +2,7 @@ import type { Project } from '@shared/agent-host'
 import { newSession } from '@renderer/app/actions'
 import { focusedPane } from '@renderer/features/split/layout'
 import {
+  clearCommitBoxProblem,
   selectProjectRepository,
   setGitPaneTab,
   setPaneGraphRepo,
@@ -53,8 +54,9 @@ export function openGitPane(projectPath: string, request: OpenGitPane): void {
   if (targetOwner && request.repoRoot) {
     selectProjectRepository(targetOwner.path, request.repoRoot)
   }
+  const commitKey = request.repoRoot ?? projectPath
+  clearCommitBoxProblem(commitKey)
   if (request.commit) {
-    const commitKey = request.repoRoot ?? projectPath
     useGitStore.setState((s) => ({ commitAsk: { ...s.commitAsk, [commitKey]: request.commit! } }))
   }
   setGitPaneTab(panel, request.tab)
@@ -66,6 +68,7 @@ export function openGitPane(projectPath: string, request: OpenGitPane): void {
  * latest session (or New session if it has none) when the focused pane belongs to another project.
  */
 export function openProjectRepoInGitPane(project: Project, repoRoot: string): void {
+  clearCommitBoxProblem(repoRoot)
   selectProjectRepository(project.path, repoRoot)
   const state = useViewStore.getState()
   const projects = useProjectsStore.getState().projects

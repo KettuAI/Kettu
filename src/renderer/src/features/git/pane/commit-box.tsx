@@ -14,12 +14,14 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
+  clearCommitBoxProblem,
+  editCommitBoxMessage,
   EMPTY_BOX,
+  generateCommitMessage,
   ghStateOf,
   setLeftOut,
   setGitPaneTab,
@@ -36,16 +38,14 @@ const NO_PATHS: readonly string[] = []
 type Then = 'commit' | 'push' | 'pullRequest'
 
 /**
- * The commit's message and its buttons, under the list of files. The agent's small model writes
- * the message from the ticked files, once on its own while the box is untouched and again when
- * asked; what the user typed is never replaced by a draft.
+ * 位于变更文件列表下方的提交输入框与提交操作按钮。
+ * 仅当用户显式点击右上角生成按钮时才请求生成提交信息，打开面板或切换仓库时不自动发起请求。
  */
 export function CommitBox({
   status,
   files,
   panel,
   textarea,
-  agentRunning,
   repoName,
 }: {
   status: GitStatus
@@ -53,8 +53,6 @@ export function CommitBox({
   files: readonly ChangedFile[] | null
   panel: string
   textarea: RefObject<HTMLTextAreaElement | null>
-  /** The session's turn is running, so its files are still changing. */
-  agentRunning: boolean
   /** Active repository name shown in placeholder for multi-repository projects. */
   repoName?: string | null
 }) {
@@ -84,44 +82,19 @@ export function CommitBox({
     pushable && !pr && !!status.remote?.github && gh === 'ready' && status.defaultBranch !== null
   const message = box.message.trim()
 
-  // A draft costs a small-model request, so it is asked for once while the box is untouched, and
-  // not while the agent is still writing the files.
-  const write = async (auto: boolean): Promise<void> => {
-    const asked = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
-    if (asked.writing || busy || ticked.length === 0 || (auto && asked.drafted)) return
-    updateCommitBox(projectPath, { drafted: true, writing: true, problem: null })
-    try {
-      // The list can still be the one from before a commit, so only files that still have changes count.
-      const here = new Set((await host('git.changes', { projectPath })).map((file) => file.path))
-      const paths = ticked.map((file) => file.path).filter((path) => here.has(path))
-      if (paths.length === 0) {
-        updateCommitBox(projectPath, { drafted: false, writing: false })
-        return
-      }
-      const written = await host('git.commitMessage', { projectPath, paths })
-      const now = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
-      updateCommitBox(
-        projectPath,
-        !auto || !now.edited
-          ? { message: written, edited: false, writing: false }
-          : { writing: false },
-      )
-    } catch (failure) {
-      updateCommitBox(projectPath, { writing: false, problem: errorMessage(failure) })
-    }
-  }
-  const wanted =
-    ticked.length > 0 &&
-    !box.edited &&
-    !box.drafted &&
-    box.message === '' &&
-    !blocked &&
-    !agentRunning
+  // 打开 Git 面板或切换仓库时清理陈旧的生成/提交报错，不自动触发生成请求。
   useEffect(() => {
-    if (wanted) void write(true)
-    // `write` is rebuilt every render; `wanted` and the list say when a draft is called for.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wanted, files])
+    clearCommitBoxProblem(projectPath)
+  }, [projectPath])
+
+  const write = async (): Promise<void> => {
+    if (busy || ticked.length === 0) return
+    await generateCommitMessage(
+      projectPath,
+      ticked.map((file) => file.path),
+      { isVisible: () => alive.current },
+    )
+  }
 
   const reason = blocked
     ? t(`sync.step.${stepOf(status)}`)
@@ -173,9 +146,7 @@ export function CommitBox({
                 ? t('dialog.commit.placeholderForRepo', { name: repoName })
                 : t('dialog.commit.placeholder')
           }
-          onChange={(event) =>
-            updateCommitBox(projectPath, { message: event.target.value, edited: true })
-          }
+          onChange={(event) => editCommitBoxMessage(projectPath, event.target.value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return
             if (event.key === 'Enter' && isMod(event)) {
@@ -193,7 +164,7 @@ export function CommitBox({
                 size="icon-xs"
                 aria-label={t('dialog.commit.write')}
                 disabled={ticked.length === 0 || !!busy || writing}
-                onClick={() => void write(false)}
+                onClick={() => void write()}
                 className="absolute top-0.5 right-0.5 text-tertiary"
               />
             }

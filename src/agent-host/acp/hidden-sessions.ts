@@ -46,6 +46,18 @@ export function removesHiddenSessions(harness: HarnessId): boolean {
   return promptsHidden(REMOVALS[harness] ?? null)
 }
 
+/**
+ * 判断该 harness 在已知版本下是否支持可无痕删除的隐藏会话；
+ * 当 version 为 null 时按静态最高能力判定（运行时再以 initialize 能力为准）。
+ */
+export function removesHiddenSessionsForVersion(
+  harness: HarnessId,
+  version: string | null,
+): boolean {
+  if (version === null) return removesHiddenSessions(harness)
+  return promptsHidden(hiddenRemoval(harness, { closeSession: true, deleteSession: true }, version))
+}
+
 // The removals checked on one version alone, as the agent names it in `initialize`.
 const REMOVAL_VERSIONS: Partial<Record<AgentId, string>> = {
   junie: JUNIE_USAGE_VERSION,
