@@ -100,6 +100,93 @@
   align-items: center;
   color: var(--ui-ts-text);
 }
+/* Toast 关闭按钮移至右上角并在最前方卡片默认常驻轻显示，堆叠后方卡片继续隐藏 */
+.ui-ts .ui-ts__content[data-action] {
+  padding-right: 16px;
+}
+.ui-ts .ui-ts__close {
+  top: -7px;
+  right: -7px;
+  left: auto;
+  box-shadow:
+    0 0 0 1px var(--border-default),
+    var(--elevation-card);
+  transition:
+    opacity 160ms ease,
+    transform 200ms var(--ui-ts-ease),
+    color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease;
+}
+/* 向右上方扩展点击热区，同时收敛左下方向，避免误拦截操作按钮右上角 */
+.ui-ts .ui-ts__close::before {
+  inset: -8px -8px -2px -2px;
+}
+.ui-ts .ui-ts__close .ui-ts__glyph {
+  opacity: 0.72;
+  transition: opacity 160ms ease;
+}
+.ui-ts .ui-ts__toast[data-behind] .ui-ts__close {
+  pointer-events: none;
+}
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close {
+  opacity: 1;
+  transform: none;
+}
+.ui-ts .ui-ts__toast:not([data-behind]):hover .ui-ts__close .ui-ts__glyph,
+.ui-ts .ui-ts__toast:not([data-behind]):focus-within .ui-ts__close .ui-ts__glyph {
+  opacity: 0.92;
+}
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:hover,
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:focus-visible {
+  opacity: 1;
+  color: var(--ui-ts-ink);
+  background: var(--ui-ts-button);
+  box-shadow:
+    0 0 0 1px var(--border-strong),
+    var(--elevation-card);
+}
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:hover .ui-ts__glyph,
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:focus-visible .ui-ts__glyph {
+  opacity: 1;
+}
+.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
+  background: color-mix(in srgb, var(--ui-ts-ink) 8%, var(--ui-ts-button));
+  transform: scale(0.94);
+}
+:root[data-reduce-motion='always'] .ui-ts .ui-ts__close,
+:root[data-reduce-motion='always'] .ui-ts .ui-ts__close .ui-ts__glyph {
+  transition: none;
+}
+:root[data-reduce-motion='always'] .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
+    transform: none;
+  }
+}
+@media (hover: none) and (pointer: coarse) {
+  .ui-ts .ui-ts__close {
+    width: 24px;
+    height: 24px;
+    top: -8px;
+    right: -8px;
+    left: auto;
+  }
+  .ui-ts .ui-ts__close::before {
+    inset: -10px -8px -2px -2px;
+  }
+  .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close .ui-ts__glyph {
+    opacity: 0.9;
+  }
+  .ui-ts .ui-ts__content[data-action] {
+    padding-right: 18px;
+  }
+  .ui-ts .ui-ts__action {
+    margin: -8px 0;
+  }
+}
 
 /* shell: the window frame on AffectUI's App Shell (components/affect/app-shell.tsx). Its variables
    point at the shell's tokens; the page is the desk, which <html> paints once. */
