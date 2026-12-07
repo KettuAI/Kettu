@@ -121,6 +121,8 @@ import type { PortDevice } from '@shared/remote/device'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   botSessionTitle,
+  buildBotMentionGuidance,
+  extractBotMentionHandles,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
   type Bot,
@@ -128,6 +130,8 @@ import {
   type BotGrantAsk,
   type BotGrantLevel,
   type BotHostProjectMode,
+  type BotMentionGuidanceMode,
+  type BotMentionTarget,
   type BotSessionRef,
   type BotSshGrantLevel,
   type BotTargetAccessDecision,
@@ -1054,6 +1058,8 @@ export interface SessionManagerDeps {
   botMainContext?(botId: string, sessionId: string): Promise<string | null>
   /** The hidden block for a Bot's work session: how its change is checked and delivered. */
   botWorkContext?(botId: string, sessionId: string): Promise<string | null>
+  /** 按候选 handle 解析普通会话当前可见的真实 Bot，用于注入隐藏的句中提及交接引导。 */
+  botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
@@ -10274,6 +10280,47 @@ export class SessionManager {
     }
   }
 
+  /**
+   * 为普通顶层用户会话中句中提及真实可见 Bot 的消息构造仅走线缆（wire-only）的
+   * `<kettu-bot-mention>` 隐藏引导块；无命中或非普通用户消息时返回 null，避免额外 token 开销。
+   */
+  private async botMentionGuidanceFor(
+    live: Live,
+    shown: readonly UserContent[],
+    isUserMessage: boolean,
+  ): Promise<string | null> {
+    const lookup = this.deps.botMentionTargets
+    if (!lookup || !isUserMessage) return null
+    const { origin, parentId, startedBy } = live.record
+    // 仅针对普通顶层用户会话；bot_main/bot_work/routine/task/subagent 及派生子会话不注入。
+    if (origin !== 'user' || parentId || startedBy) return null
+    const text = shown.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+    const handles = extractBotMentionHandles(text)
+    if (handles.length === 0) return null
+    let targets: BotMentionTarget[]
+    try {
+      targets = await lookup(live.id, handles)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not resolve mentioned Bots for ${live.id}: ${(error as Error).message}`,
+      )
+      return null
+    }
+    if (targets.length === 0) return null
+    const allowAgentHandoff = this.deps.settings().bots?.allowAgentHandoff !== false
+    const runtime = this.deps.agents.runtime(live.record.agentId)
+    const mcpAvailable = runtime
+      ? runtime.init.capabilities.mcpHttp !== false && runtime.kettu !== false
+      : true
+    const mode: BotMentionGuidanceMode = !allowAgentHandoff
+      ? 'disabled_by_setting'
+      : mcpAvailable
+        ? 'enabled'
+        : 'mcp_unavailable'
+    return buildBotMentionGuidance(targets, mode)
+  }
+
   private dropLive(live: Live, options?: { unload?: boolean }): void {
     this.dirtyBotContextSessions.delete(live.id)
     this.staleBotTargetReconciles.delete(live.id)
@@ -17180,11 +17227,19 @@ export class SessionManager {
     live.autoSteering = true
     try {
       const resolved = await this.resolveAttachments(live, item.content)
+      const isUserMessage = !item.approval && !item.kettu && !item.from
+      const botMentionGuidance = opensWithCommand(resolved.wire)
+        ? null
+        : await this.botMentionGuidanceFor(live, resolved.shown, isUserMessage)
+      if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
       }
-      const outcome = await live.connection.steer(live.record.acpSessionId, resolved.wire)
+      const steerWire: PromptBlock[] = botMentionGuidance
+        ? [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...resolved.wire]
+        : resolved.wire
+      const outcome = await live.connection.steer(live.record.acpSessionId, steerWire)
       if (outcome === 'promptRequired') return queueAtFront()
       const now = this.now()
       // A follow-up sent while idle waiting on background work begins a new turn rather than
@@ -17390,12 +17445,22 @@ export class SessionManager {
     }
     const fromWaiting = live.thread.session.waitingBackground === true
     const resolved = await this.resolveAttachments(live, item.content)
+    const isUserMessage = !item.approval && !item.kettu && !item.from
+    const botMentionGuidance = opensWithCommand(resolved.wire)
+      ? null
+      : await this.botMentionGuidanceFor(live, resolved.shown, isUserMessage)
+    if (!live.turn || live.turn.ended || !live.connection) {
+      throw new HostError('busy', t('session.noTurn'))
+    }
     if (fromWaiting && live.turn && !live.turn.ended && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
+    const steerWire: PromptBlock[] = botMentionGuidance
+      ? [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...resolved.wire]
+      : resolved.wire
     let outcome
     try {
-      outcome = await live.connection.steer(live.record.acpSessionId, resolved.wire)
+      outcome = await live.connection.steer(live.record.acpSessionId, steerWire)
     } catch (error) {
       throw agentError(error)
     }
@@ -18793,6 +18858,18 @@ export class SessionManager {
         const slash = opensWithCommand(resolved.wire)
         const ahead = slash ? null : await this.aheadText(live, connection)
         if (turn.ended) return
+        const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+        const isUserMessage =
+          opening?.kind === 'user' &&
+          !opening.approval &&
+          !opening.kettu &&
+          !opening.from &&
+          !turn.interSession &&
+          turn.autoCompact === undefined
+        const botMentionGuidance = slash
+          ? null
+          : await this.botMentionGuidanceFor(live, resolved.shown, isUserMessage)
+        if (turn.ended) return
         let wire = carried
         if (ahead) {
           live.record.memorySentTo = live.record.acpSessionId
@@ -18809,20 +18886,25 @@ export class SessionManager {
           else delete live.record.memorySentAt
           this.dirtyBotContextSessions.delete(live.id)
           this.persist(live)
-          wire = [{ type: 'text', text: `${ahead}\n\n` }, ...carried]
-        } else if (!slash && this.dirtyBotContextSessions.has(live.id)) {
-          const botContext = await this.botMainContextFor(live.id, live.record)
-          if (turn.ended) return
-          this.dirtyBotContextSessions.delete(live.id)
-          if (botContext) {
-            wire = [{ type: 'text', text: `${botContext}\n\n` }, ...carried]
+          const preamble = botMentionGuidance ? `${ahead}\n\n${botMentionGuidance}` : ahead
+          wire = [{ type: 'text', text: `${preamble}\n\n` }, ...carried]
+        } else {
+          if (!slash && this.dirtyBotContextSessions.has(live.id)) {
+            const botContext = await this.botMainContextFor(live.id, live.record)
+            if (turn.ended) return
+            this.dirtyBotContextSessions.delete(live.id)
+            if (botContext) {
+              wire = [{ type: 'text', text: `${botContext}\n\n` }, ...wire]
+            }
+          }
+          if (botMentionGuidance) {
+            wire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...wire]
           }
         }
         const attached =
           attempt === 0 ? await this.pluginAttachments(live, turn, resolved.wire) : []
         if (turn.ended) return
         if (attached.length > 0) wire = [...wire, ...attached]
-        const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
         // Someone else's message the owner replied to in a chat channel goes as data after theirs.
         if (opening?.kind === 'user' && opening.channel?.quoted) {
           wire = [...wire, { type: 'text', text: quotedDataBlock(opening.channel.quoted) }]

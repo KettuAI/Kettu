@@ -372,6 +372,8 @@
     "files": "文件",
     "filesDisambiguated": "文件 · 已为同名文件标亮差异目录",
     "usedDisambiguated": "本会话用过 · 已为同名文件标亮差异目录",
+    "bots": "Bots",
+    "botsDirectHint": "句首 @ 直达 Bot",
     "browserTabs": "浏览器标签页",
     "folder": "文件夹",
     "keysMove": "↑↓ 移动",

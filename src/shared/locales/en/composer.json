@@ -388,6 +388,8 @@
     "files": "Files",
     "filesDisambiguated": "Files · Distinct folders highlighted",
     "usedDisambiguated": "Used in this session · Distinct folders highlighted",
+    "bots": "Bots",
+    "botsDirectHint": "Start with @ to hand off directly",
     "browserTabs": "Browser tabs",
     "folder": "Folder",
     "keysMove": "↑↓ to move",

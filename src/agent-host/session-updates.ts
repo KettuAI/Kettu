@@ -190,10 +190,10 @@ export function repeatsFirstMessage(title: string, message: string | null): bool
 
 /**
  * One Kettu internal preamble block sent ahead of a prompt (guide, memory index, role, workspace,
- * or Bot main context) and any blank lines the host added after it.
+ * Bot main context, or mid-message Bot mention guidance) and any blank lines the host added after it.
  */
 const AHEAD_BLOCK =
-  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>)(?:[ \t]*\r?\n)*/
+  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>)(?:[ \t]*\r?\n)*/
 
 /** A replayed user message's text without any internal Kettu preamble blocks sent ahead of it. */
 export function withoutAhead(text: string): string {
@@ -208,7 +208,8 @@ export function withoutAhead(text: string): string {
   return rest
 }
 
-const AHEAD_TAG = /^\s*(?:<kettu-(?:guide|memory|workspace|bot-context)>|<kettu-role(?:[\s>]|$))/
+const AHEAD_TAG =
+  /^\s*(?:<kettu-(?:guide|memory|workspace|bot-context|bot-mention)>|<kettu-role(?:[\s>]|$))/
 
 /**
  * A title an agent made from the first prompt, without what Kettu sent ahead of it. Empty when

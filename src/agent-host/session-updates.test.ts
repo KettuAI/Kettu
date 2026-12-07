@@ -13,12 +13,20 @@ const ROLE = '<kettu-role name="Release Manager">\nCheck all builds.\n</kettu-ro
 const WORKSPACE = '<kettu-workspace>\n- kettu (primary cwd): /repo/kettu\n</kettu-workspace>'
 const BOT_CONTEXT =
   '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager" (@dev).\n## Role instructions (ROLE.md)\nLead.\n</kettu-bot-context>'
+const BOT_MENTION =
+  '<kettu-bot-mention>\nThe user mentioned existing Kettu Bot(s):\n- "审查专家" (@auditor)\n</kettu-bot-mention>'
 
 describe('withoutAhead', () => {
   it('strips all Kettu internal preamble blocks in any order or combination', () => {
     expect(
-      withoutAhead(`${GUIDE}\n\n${MEMORY}\n\n${ROLE}\n\n${WORKSPACE}\n\n${BOT_CONTEXT}\n\nShip it`),
+      withoutAhead(
+        `${GUIDE}\n\n${MEMORY}\n\n${ROLE}\n\n${WORKSPACE}\n\n${BOT_CONTEXT}\n\n${BOT_MENTION}\n\nShip it`,
+      ),
     ).toBe('Ship it')
+    expect(withoutAhead(`${BOT_MENTION}\n\n让 @auditor 审查一下`)).toBe('让 @auditor 审查一下')
+    expect(withoutAhead(`${GUIDE}\n\n${BOT_MENTION}\n\n让 @auditor 审查一下`)).toBe(
+      '让 @auditor 审查一下',
+    )
     expect(withoutAhead(`${BOT_CONTEXT}\n\n${ROLE}\n\n${WORKSPACE}\n\nFix tests`)).toBe('Fix tests')
     expect(withoutAhead(`${ROLE}\n\nReview PR`)).toBe('Review PR')
     expect(withoutAhead('<kettu-role>\nPlain role\n</kettu-role>\n\nDo work')).toBe('Do work')
@@ -31,11 +39,16 @@ describe('withoutAhead', () => {
       '  const x = 1',
     )
     expect(withoutAhead(`${BOT_CONTEXT}\n\n`)).toBe('')
+    expect(withoutAhead(`${BOT_MENTION}\n\n`)).toBe('')
     expect(withoutAhead(`  ${GUIDE}\n\n${BOT_CONTEXT}   \n\n  `)).toBe('')
   })
 
   it('preserves inline mentions, unclosed blocks, normal indentation, and non-preamble Bot triggers', () => {
     expect(withoutAhead(`Please inspect ${BOT_CONTEXT}`)).toBe(`Please inspect ${BOT_CONTEXT}`)
+    expect(withoutAhead(`Please inspect ${BOT_MENTION}`)).toBe(`Please inspect ${BOT_MENTION}`)
+    expect(withoutAhead('<kettu-bot-mention>\nUnclosed block')).toBe(
+      '<kettu-bot-mention>\nUnclosed block',
+    )
     expect(withoutAhead(`Quote ${ROLE}`)).toBe(`Quote ${ROLE}`)
     expect(withoutAhead(`Quote ${WORKSPACE}`)).toBe(`Quote ${WORKSPACE}`)
     expect(withoutAhead('<kettu-bot-context>\nUnclosed block')).toBe(
@@ -72,11 +85,14 @@ describe('titleWithoutAhead', () => {
       ROLE,
       WORKSPACE,
       BOT_CONTEXT,
+      BOT_MENTION,
       '<kettu-role name="Release Manager">\nCheck all builds…',
       '<kettu-role name="Release…',
       '<kettu-workspace>\n- kettu (primary cwd): /repo…',
       '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager"…',
+      '<kettu-bot-mention>\nThe user mentioned existing Kettu Bot…',
       `${GUIDE}\n\n<kettu-bot-context>\nYou are Kettu Bot…`,
+      `${GUIDE}\n\n<kettu-bot-mention>\nThe user mentioned…`,
       `${WORKSPACE}\n\n<kettu-role name="Review`,
     ]) {
       expect(titleWithoutAhead(cut), cut).toBe('')
