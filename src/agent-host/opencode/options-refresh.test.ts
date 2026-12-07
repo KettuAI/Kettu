@@ -643,6 +643,7 @@ describe('OpenCode model cache auto-refresh on config changes (#4012)', () => {
       work: () => [],
       archiveAfterTurn: () => {},
       archiveNow: () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
       start: async () => '',
       carried: () => ({}),
       agentOptions: (id: AgentId) => env.options.get(id),

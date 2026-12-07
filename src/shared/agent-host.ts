@@ -98,6 +98,7 @@ import type {
   RemoteSessionInspect,
   RemoteStarterRef,
   RemoteToolDelivery,
+  RemoteToolMarkReadResult,
   RemoteToolStopResult,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
@@ -2810,6 +2811,11 @@ export interface HostContract {
     params: { sessionId: string; title: string | null }
     result: void
   }
+  /** 统一跨机调度 RPC：受控清除目标会话的未读标记（严禁误清除等待审批或错误状态）。 */
+  'sessions.toolMarkRead': {
+    params: { sessionId: string }
+    result: RemoteToolMarkReadResult
+  }
   /** Internal Bot RPC forwarding a Bot or escalated user decision back to a remote work session. */
   'sessions.toolRespondPermission': {
     params: {
@@ -3796,6 +3802,7 @@ export const HOST_METHODS = [
   'sessions.toolStop',
   'sessions.toolArchive',
   'sessions.toolRename',
+  'sessions.toolMarkRead',
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',

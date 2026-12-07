@@ -29,6 +29,7 @@ import type {
   HostBridgeTarget,
   RemoteAgentCatalogEntry,
   RemoteHistoryTurn,
+  RemoteToolMarkReadResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_UNARCHIVED_CHILD_LIMIT, type StartedSessionLimits } from '@shared/started-sessions'
@@ -160,6 +161,8 @@ export interface SessionToolsDeps {
   archiveAfterTurn(sessionId: string, agentName: string): void
   /** Archives a session, not working, at once; its waiting reports go too. */
   archiveNow(sessionId: string, agentName: string): Promise<void>
+  /** 受控清除目标会话的未读标记（仅清未读，不清除待审批或错误状态）。 */
+  markRead(sessionId: string, options?: { deferIfRunning?: boolean }): ToolMarkReadResult
   /** Starts a local session (same-project or cross-project) with its first prompt; returns its id. */
   start(
     callerId: string,
@@ -358,6 +361,9 @@ export interface ToolStopResult {
   stoppedTasks: string[]
   alreadyIdle: boolean
 }
+
+/** 受控标记会话已读的返回结果。 */
+export type ToolMarkReadResult = RemoteToolMarkReadResult
 
 /** The tool's view of a status; a session waiting to sign in reads as failed, which needs the user. */
 export type ToolSessionStatus =
@@ -999,6 +1005,28 @@ export const SESSION_TOOLS: Tool[] = [
     inputSchema: object({ id: ID, host: HOST }),
     outputSchema: output({ id: ID, archived: { type: 'string', enum: ['now', 'after_turn'] } }),
     annotations: { destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: 'mark_session_read',
+    title: 'Mark session read',
+    description:
+      'Clears the unread marker on a session (local or on a paired remote host), or keeps your ' +
+      'own session read when its current turn ends normally. Idempotent when already read; ' +
+      'refuses sessions waiting for user input/permission or requiring error attention.',
+    inputSchema: object({
+      id: {
+        ...ID,
+        description: 'Session id from list_sessions; omit for your own session locally.',
+      },
+      host: HOST,
+    }),
+    outputSchema: output({
+      id: ID,
+      cleared: { type: 'boolean' },
+      attention: { type: 'string', enum: ['none', 'permission', 'unread', 'error'] },
+      when: { type: 'string', enum: ['now', 'after_turn'] },
+    }),
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'start_session',
@@ -1644,6 +1672,8 @@ export class SessionTools {
         return this.rename(caller, args(input, ['title', 'id', 'host']))
       case 'archive_session':
         return this.archive(caller, args(input, ['id', 'host']))
+      case 'mark_session_read':
+        return this.markRead(caller, args(input, ['id', 'host']))
       case 'start_session':
         return this.start(
           caller,
@@ -2608,6 +2638,74 @@ export class SessionTools {
     return result(`Archived "${titleOf(session)}" (id: ${session.id}).`, {
       id: session.id,
       archived: 'now',
+    })
+  }
+
+  /** 受控清除目标会话的未读状态（支持本机与已配对远端主机，严禁清除待审批或报错状态）。 */
+  private async markRead(caller: Caller, o: Args): Promise<CallToolResult> {
+    const callerInfo = this.deps.info(caller.sessionId)
+    // 派生叶节点子会话不应擅自消除自身或父/兄弟会话的未读提醒，仅由编排会话或 Bot 受控调用。
+    if (
+      callerInfo &&
+      callerInfo.startedBy !== null &&
+      callerInfo.origin !== 'bot_work' &&
+      callerInfo.origin !== 'bot_main'
+    ) {
+      throw notAllowed('A session started by another session cannot mark sessions as read.')
+    }
+    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
+    if (remoteHost && remoteHost.hostId) {
+      const targetId = id(o, true)!
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        await this.guardBot(caller, botId, session, remoteHost, 'manage')
+      }
+      let outcome: ToolMarkReadResult
+      try {
+        outcome = await this.deps.dispatcher!.markRemoteSessionRead(remoteHost.hostId, targetId)
+      } catch (error) {
+        mapHostError(error)
+      }
+      const text = outcome.cleared
+        ? `Marked session ${targetId} on "${remoteHost.name}" as read.`
+        : `Session ${targetId} on "${remoteHost.name}" is already read.`
+      return result(text, {
+        id: targetId,
+        cleared: outcome.cleared,
+        attention: outcome.attention,
+        when: outcome.when,
+      })
+    }
+
+    const session = this.localTarget(caller, id(o))
+    const isSelf = session.id === caller.sessionId
+    if (!isSelf) {
+      if (session.origin === 'bot_main') {
+        throw notAllowed('You cannot mark a Bot main conversation as read.')
+      }
+      if (botId) await this.guardBot(caller, botId, session, null, 'manage')
+      if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
+        throw notAllowed('You cannot mark an ancestor session as read.')
+      }
+    }
+    let outcome: ToolMarkReadResult
+    try {
+      outcome = this.deps.markRead(session.id, { deferIfRunning: isSelf })
+    } catch (error) {
+      mapHostError(error)
+    }
+    const text =
+      outcome.when === 'after_turn'
+        ? `Session ${session.id} will stay marked as read when its turn ends, unless it fails or needs user input.`
+        : outcome.cleared
+          ? `Marked "${titleOf(session)}" (id: ${session.id}) as read.`
+          : `"${titleOf(session)}" (id: ${session.id}) is already read.`
+    return result(text, {
+      id: session.id,
+      cleared: outcome.cleared,
+      attention: outcome.attention,
+      when: outcome.when,
     })
   }
 

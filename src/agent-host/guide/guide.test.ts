@@ -296,4 +296,11 @@ describe('what the guide says about stopping child sessions and subagents', () =
     expect(sessions).toContain('fresh review perspective')
     expect(sessions).toContain('worktree')
   })
+
+  it('documents mark_session_read with safe unread semantics in kettu-sessions', () => {
+    const sessions = guideText('sessions', ALL)!
+    expect(sessions).toContain('`mark_session_read`')
+    expect(sessions).toContain('idempotent')
+    expect(sessions).toContain('waiting for user input/permission')
+  })
 })

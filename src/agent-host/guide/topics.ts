@@ -219,7 +219,7 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 ## Tidying up
 
-\`rename_session\` and \`archive_session\` work locally or on a paired \`host\`. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running).`
+\`rename_session\`, \`mark_session_read\`, and \`archive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running).`
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
 export const WORKFLOW_EXAMPLE = `format: 1

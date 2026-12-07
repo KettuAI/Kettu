@@ -5522,6 +5522,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       work: (id) => sessions.runningWork([id]),
       archiveAfterTurn: (id, agentName) => sessions.archiveWhenIdle(id, agentName),
       archiveNow: (id, agentName) => sessions.archiveStarted(id, agentName),
+      markRead: (id, options) => sessions.markReadFromTool(id, options),
       start: (callerId, params) => sessions.startFromTool(callerId, params),
       carried: (callerId, agentId) => sessions.carriedOptions(callerId, agentId),
       agentOptions: () => null,
@@ -11828,6 +11829,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       work: (id) => sessions.runningWork([id]),
       archiveAfterTurn: (id, agentName) => sessions.archiveWhenIdle(id, agentName),
       archiveNow: (id, agentName) => sessions.archiveStarted(id, agentName),
+      markRead: (id, options) => sessions.markReadFromTool(id, options),
       start: (callerId, params) => sessions.startFromTool(callerId, params),
       carried: (callerId, agentId) => sessions.carriedOptions(callerId, agentId),
       agentOptions: () => null,
@@ -15607,6 +15609,333 @@ describe('startFromTool existing linked worktree resolution on win32 (#4259)', (
       expect(addedProjects).toEqual([projectA])
     } finally {
       ;(sessions as unknown as { cwdOf: typeof origCwdOf }).cwdOf = origCwdOf
+    }
+  })
+})
+
+describe('SessionManager.markReadFromTool (#4309)', () => {
+  it('安全清除持久化与内存未读态、保持已读幂等、绝不误清待审批或报错态，并支持本轮结束后保持已读', async () => {
+    const repo = path.join(dir, 'repo-mark-read-safe')
+    await mkdir(repo, { recursive: true })
+
+    const makeSeed = (overrides: Partial<SessionRecord> & { id: string }): SessionRecord => ({
+      agentId: 'claude-code',
+      acpSessionId: `acp-${overrides.id}`,
+      projectPath: repo,
+      title: overrides.id,
+      titleSource: 'written',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      lastViewedAt: 1_000,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...overrides,
+    })
+
+    const makePermissionReq = (toolEntryId: string) => ({
+      toolEntryId,
+      toolCallId: toolEntryId,
+      options: [
+        { id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const },
+        { id: 'reject', name: 'Deny', kind: 'reject_once' as const },
+      ],
+      output: {
+        patches: [
+          {
+            op: 'entry.add' as const,
+            entry: {
+              id: toolEntryId,
+              kind: 'tool' as const,
+              title: toolEntryId,
+              toolKind: 'other' as const,
+              status: 'in_progress' as const,
+              locations: [],
+              content: [],
+              permission: null,
+              permissionResult: null,
+            },
+          },
+        ],
+        effects: [],
+      },
+    })
+
+    const targets = new Map<string, SessionTarget>()
+    let nextAcp = 1
+    let rejectNextPrompt = false
+    const pendingPrompts = new Map<
+      string,
+      {
+        resolve: (value: { stopReason: 'end_turn'; tokens: null; models: [] }) => void
+        reject: (error: Error) => void
+      }
+    >()
+    const connection = {
+      newSession: vi.fn(async () => ({ sessionId: `acp-mr-${nextAcp++}`, config: [] })),
+      loadSession: vi.fn(async (acpSessionId: string) => ({ sessionId: acpSessionId, config: [] })),
+      prompt: vi.fn((acpSessionId: string) => {
+        if (rejectNextPrompt) {
+          rejectNextPrompt = false
+          return Promise.reject(new Error('Agent turn exploded'))
+        }
+        return new Promise((resolve, reject) => {
+          pendingPrompts.set(acpSessionId, { resolve, reject })
+        })
+      }),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (acpSessionId: string, target: SessionTarget) => targets.set(acpSessionId, target),
+      unregister: (acpSessionId: string) => targets.delete(acpSessionId),
+      isClosed: false,
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          prompt: { image: false, audio: false, embeddedContext: false },
+          resumeSession: true,
+          closeSession: true,
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({
+        capabilities: { prompt: { image: false, audio: false, embeddedContext: false } },
+        limits: [],
+      }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    // 预置持久化未读会话、已读会话与 bot_main 会话。
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        makeSeed({
+          id: 'persisted-unread',
+          title: 'Persisted unread',
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+        }),
+        makeSeed({
+          id: 'persisted-read',
+          title: 'Persisted read',
+          updatedAt: 5_000,
+          lastViewedAt: 5_000,
+        }),
+        makeSeed({
+          id: 'persisted-bot-main',
+          origin: 'bot_main',
+          title: 'Persisted bot main',
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+        }),
+      ],
+    })
+    await store.flush()
+
+    const seenIds: string[] = []
+    const attentions: { sessionId: string; kind: string }[] = []
+    const { sessions } = manager(
+      { list: () => [{ path: repo, name: 'repo', missing: false, lastOpenedAt: 1 }] },
+      {
+        agents,
+        threads: {
+          write: async () => undefined,
+          putOrigin: async () => undefined,
+        },
+        events: {
+          seen: (sessionId) => seenIds.push(sessionId),
+          attention: (sessionId, kind) => attentions.push({ sessionId, kind }),
+        },
+      },
+    )
+    await sessions.load()
+
+    try {
+      // 1. 清除持久化未读会话：unread -> none，并触发 seen；再次调用幂等且不重复触发 seen。
+      expect(sessions.summary('persisted-unread').attention).toBe('unread')
+      expect(sessions.markReadFromTool('persisted-unread')).toEqual({
+        cleared: true,
+        attention: 'none',
+        when: 'now',
+      })
+      expect(sessions.summary('persisted-unread').attention).toBe('none')
+      expect(seenIds).toEqual(['persisted-unread'])
+
+      expect(sessions.markReadFromTool('persisted-unread')).toEqual({
+        cleared: false,
+        attention: 'none',
+        when: 'now',
+      })
+      expect(sessions.markReadFromTool('persisted-read')).toEqual({
+        cleared: false,
+        attention: 'none',
+        when: 'now',
+      })
+      expect(seenIds).toEqual(['persisted-unread'])
+
+      // 2. 未知会话报错 not_found；allowBotMain: false 拒绝 bot_main。
+      expect(() => sessions.markReadFromTool('unknown-session')).toThrow()
+      expect(() =>
+        sessions.markReadFromTool('persisted-bot-main', { allowBotMain: false }),
+      ).toThrow(/Bot main conversation/)
+      expect(sessions.summary('persisted-bot-main').attention).toBe('unread')
+
+      // 3. 活跃会话正常结束后产生 live 未读，通过 markReadFromTool 清除为 none，再次调用幂等。
+      const liveUnread = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'finish background work' }],
+      })
+      await vi.waitFor(() => {
+        const acpId = sessions.summary(liveUnread.id).acpSessionId
+        expect(acpId && pendingPrompts.has(acpId)).toBe(true)
+      })
+      const liveUnreadAcp = sessions.summary(liveUnread.id).acpSessionId!
+      const livePrompt = pendingPrompts.get(liveUnreadAcp)!
+      pendingPrompts.delete(liveUnreadAcp)
+      livePrompt.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      await vi.waitFor(() => expect(sessions.summary(liveUnread.id).attention).toBe('unread'))
+      seenIds.length = 0
+      expect(sessions.markReadFromTool(liveUnread.id)).toEqual({
+        cleared: true,
+        attention: 'none',
+        when: 'now',
+      })
+      expect(sessions.summary(liveUnread.id).attention).toBe('none')
+      expect(seenIds).toEqual([liveUnread.id])
+
+      // 4. 等待人工审批态（permission / awaiting_permission）：严禁清除，抛出 conflict，且不触碰 seen。
+      const waitingSession = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: { mode: 'default' },
+      })
+      const waitingTarget = targets.get(sessions.summary(waitingSession.id).acpSessionId!)!
+      const permPromise = waitingTarget.requestPermission(
+        makePermissionReq('perm-block-read'),
+        new AbortController().signal,
+      )
+      expect(sessions.summary(waitingSession.id).attention).toBe('permission')
+      expect(sessions.summary(waitingSession.id).status).toBe('awaiting_permission')
+      seenIds.length = 0
+      expect(() => sessions.markReadFromTool(waitingSession.id)).toThrow(/waiting for user input/)
+      expect(sessions.summary(waitingSession.id).attention).toBe('permission')
+      expect(seenIds).toEqual([])
+      const waitingSnap = await sessions.snapshot(waitingSession.id)
+      const pendingEntry = waitingSnap.entries.find(
+        (entry): entry is Extract<ThreadEntry, { kind: 'tool' }> =>
+          entry.kind === 'tool' && entry.permission !== null,
+      )
+      await sessions.respond(waitingSession.id, pendingEntry!.permission!.requestId, {
+        optionId: 'allow-once',
+      })
+      await permPromise
+
+      // 5. 错误状态（attention === 'error'）：严禁清除 errorSeen 或错误态。
+      rejectNextPrompt = true
+      const erroredSession = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'trigger failure' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(erroredSession.id).attention).toBe('error'))
+      seenIds.length = 0
+      expect(() => sessions.markReadFromTool(erroredSession.id)).toThrow(/error requiring user/)
+      expect(sessions.summary(erroredSession.id).attention).toBe('error')
+      expect(seenIds).toEqual([])
+
+      // 6. 当前运行轮次预约本轮结束后保持已读（deferIfRunning: true）：正常结束不标未读、不发 turn-ended 通知。
+      const selfSession = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'orchestrator turn 1' }],
+      })
+      await vi.waitFor(() => {
+        const acpId = sessions.summary(selfSession.id).acpSessionId
+        expect(acpId && pendingPrompts.has(acpId)).toBe(true)
+      })
+      const selfAcp = sessions.summary(selfSession.id).acpSessionId!
+      attentions.length = 0
+      expect(sessions.markReadFromTool(selfSession.id, { deferIfRunning: true })).toEqual({
+        cleared: false,
+        attention: 'none',
+        when: 'after_turn',
+      })
+      const firstPrompt = pendingPrompts.get(selfAcp)!
+      pendingPrompts.delete(selfAcp)
+      firstPrompt.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      await vi.waitFor(() => expect(sessions.summary(selfSession.id).status).toBe('ready'))
+      expect(sessions.summary(selfSession.id).attention).toBe('none')
+      expect(
+        attentions.filter((a) => a.sessionId === selfSession.id && a.kind === 'turn-ended'),
+      ).toEqual([])
+
+      // 7. 预约保持已读后，若期间出现权限审批请求，预约失效，审批完成后本轮结束正常标回未读。
+      await sessions.queue(selfSession.id, [{ type: 'text', text: 'orchestrator turn perm' }])
+      await vi.waitFor(() => expect(pendingPrompts.has(selfAcp)).toBe(true))
+      expect(sessions.markReadFromTool(selfSession.id, { deferIfRunning: true })).toEqual({
+        cleared: false,
+        attention: 'none',
+        when: 'after_turn',
+      })
+      const selfTarget = targets.get(selfAcp)!
+      const midPerm = selfTarget.requestPermission(
+        makePermissionReq('perm-invalidate-after-turn'),
+        new AbortController().signal,
+      )
+      expect(sessions.summary(selfSession.id).attention).toBe('permission')
+      const midSnap = await sessions.snapshot(selfSession.id)
+      const midEntry = midSnap.entries.find(
+        (entry): entry is Extract<ThreadEntry, { kind: 'tool' }> =>
+          entry.kind === 'tool' && entry.permission !== null,
+      )
+      await sessions.respond(selfSession.id, midEntry!.permission!.requestId, {
+        optionId: 'allow-once',
+      })
+      await midPerm
+      const permTurnPrompt = pendingPrompts.get(selfAcp)!
+      pendingPrompts.delete(selfAcp)
+      permTurnPrompt.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      await vi.waitFor(() => expect(sessions.summary(selfSession.id).status).toBe('ready'))
+      expect(sessions.summary(selfSession.id).attention).toBe('unread')
+
+      // 8. 预约保持已读后，若期间出现新的人工用户输入（queue），预约失效，结束时正常标回未读。
+      await sessions.queue(selfSession.id, [{ type: 'text', text: 'orchestrator turn 2' }])
+      await vi.waitFor(() => expect(pendingPrompts.has(selfAcp)).toBe(true))
+      expect(sessions.markReadFromTool(selfSession.id, { deferIfRunning: true })).toEqual({
+        cleared: false,
+        attention: 'none',
+        when: 'after_turn',
+      })
+      // 模拟用户在当前轮次运行期间发出一条新的人工输入。
+      await sessions.queue(selfSession.id, [{ type: 'text', text: 'user follow-up' }])
+      const turn2Prompt = pendingPrompts.get(selfAcp)!
+      pendingPrompts.delete(selfAcp)
+      turn2Prompt.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      // 第一轮结束后紧接着处理排队的用户消息；第二轮结束时不应压制未读。
+      await vi.waitFor(() => expect(pendingPrompts.has(selfAcp)).toBe(true))
+      const followUpPrompt = pendingPrompts.get(selfAcp)!
+      pendingPrompts.delete(selfAcp)
+      followUpPrompt.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      await vi.waitFor(() => expect(sessions.summary(selfSession.id).status).toBe('ready'))
+      expect(sessions.summary(selfSession.id).attention).toBe('unread')
+    } finally {
+      sessions.shutdown()
     }
   })
 })
