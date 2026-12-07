@@ -2751,16 +2751,24 @@ export class BotManager {
       if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) todayCount++
       if (lastActivityAt === null || req.updatedAt > lastActivityAt) lastActivityAt = req.updatedAt
       if (req.archivedAt !== null) continue
-      if (
-        req.status === 'waiting_user' ||
-        req.status === 'approval_timeout' ||
-        (req.status === 'failed' && sameLocalDay(req.endedAt ?? req.updatedAt, now))
-      ) {
-        needsYouCount++
+      // 已被后续 retry_of 取代的旧尝试不再计入待处理计数，避免重试成功后侧栏残留无法清理的 needs_you 圆点。
+      if (!req.supersededBy) {
+        if (
+          req.status === 'waiting_user' ||
+          req.status === 'approval_timeout' ||
+          (req.status === 'failed' && sameLocalDay(req.endedAt ?? req.updatedAt, now))
+        ) {
+          needsYouCount++
+        }
+        if (req.status === 'delivered' && botDeliveryWaits(req.delivery)) needsYouCount++
       }
-      if (req.status === 'delivered' && botDeliveryWaits(req.delivery)) needsYouCount++
       if (req.status === 'waiting_host') pendingHostCount++
-      if (BOT_WORKING_STATUSES.has(req.status)) activeCount++
+      if (
+        BOT_WORKING_STATUSES.has(req.status) &&
+        !(req.supersededBy && req.status === 'waiting_user')
+      ) {
+        activeCount++
+      }
     }
     // Any open chat running or waiting counts, as the main chat alone did before.
     let mainRunning = false
@@ -9056,8 +9064,14 @@ export class BotManager {
       if (req.botId !== botId) continue
       if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) today++
       if (req.archivedAt !== null) continue
-      if (req.status === 'waiting_user') waiting++
-      if (BOT_WORKING_STATUSES.has(req.status)) active++
+      // 已被后续重试取代的旧尝试不再计入等待或挂起处理计数。
+      if (!req.supersededBy && req.status === 'waiting_user') waiting++
+      if (
+        BOT_WORKING_STATUSES.has(req.status) &&
+        !(req.supersededBy && req.status === 'waiting_user')
+      ) {
+        active++
+      }
     }
     waiting += this.channelReplies.get(botId)?.length ?? 0
     let chatsRunning = 0

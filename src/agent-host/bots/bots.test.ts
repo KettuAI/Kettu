@@ -5134,6 +5134,119 @@ describe('Bot topics and grouped retries (#3696)', () => {
       manager.dispatch({ botId: bot.id, ...work('Review', 'req-unknown') }),
     ).rejects.toThrow(/retry_of/)
   })
+
+  it('同一任务多次失败后通过 retry_of 重试并最终成功时，旧失败尝试不计入 needsYouCount 且重启后仍归零', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run deploy checks' })
+
+    // 第 1 次尝试当日失败：未被取代时应正常计入 needsYouCount。
+    const r1 = await manager.dispatch({ botId: bot.id, ...work('Deploy check') })
+    await manager.onLocalSessionUpdate({
+      sessionId: r1.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Network timeout #1',
+    })
+    let view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(1)
+    expect(view.status).toBe('needs_you')
+
+    // 通过 retry_of 发起第 2 次尝试：r1 已被取代，运行中不应继续残留 needs_you。
+    const r2 = await manager.dispatch({ botId: bot.id, ...work('Deploy check', r1.id) })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('running')
+
+    // 第 2 次尝试再次失败：仅最新失败尝试计 1，不累加已被取代的 r1。
+    await manager.onLocalSessionUpdate({
+      sessionId: r2.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Network timeout #2',
+    })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(1)
+    expect(view.status).toBe('needs_you')
+
+    // 第 3 次尝试最终成功交付：所有旧失败尝试均带 supersededBy，needsYouCount 归 0 且无 needs_you 残留。
+    const r3 = await manager.dispatch({ botId: bot.id, ...work('Deploy check', r2.id) })
+    await manager.onLocalSessionUpdate({
+      sessionId: r3.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.activeCount).toBe(0)
+    expect(view.status).toBe('idle')
+
+    // 同期另有一条未被取代的当日失败任务，仍应正常计入 needsYouCount。
+    const unretried = await manager.dispatch({ botId: bot.id, ...work('Unretried task') })
+    await manager.onLocalSessionUpdate({
+      sessionId: unretried.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Still broken',
+    })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(1)
+    expect(view.status).toBe('needs_you')
+
+    // 重启恢复后，持久化账本中旧失败尝试依然带 supersededBy，仅保留未取代的那 1 条。
+    await manager.dispose()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(1)
+    expect(view.status).toBe('needs_you')
+
+    // 当未取代的失败任务也被重试并最终成功后，needsYouCount 彻底归 0，重启后亦不反弹。
+    const fixed = await manager.dispatch({
+      botId: bot.id,
+      ...work('Unretried task', unretried.id),
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: fixed.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('idle')
+
+    await manager.dispose()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('idle')
+  })
 })
 
 describe('Bot terminal and archived request guard (#3681)', () => {
@@ -8742,5 +8855,136 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     const retriedCancelled = await manager.retryPending('req-cancelled-job')
     expect(retriedCancelled.status).toBe('running')
     expect(retriedCancelled.archivedAt).toBeNull()
+  })
+
+  it('重启恢复时已被 supersededBy 取代的旧失败、审批超时、等待审批与待确认交付均不计入 needsYouCount', async () => {
+    const sessions = makeFakeSessionBridge()
+    const setup = makeRecoveryManager(sessions)
+    const bot = await setup.create({
+      name: 'Ops',
+      handle: 'ops-superseded',
+      agentId: 'claude-code',
+    })
+    const storage = new BotStorage(tmpDir, () => {})
+    const base: BotRequest = {
+      id: 'req-chain-1',
+      botId: bot.id,
+      title: 'Sync release',
+      prompt: 'Sync release',
+      source: { kind: 'main' },
+      targetHostId: 'remote-linux',
+      targetHostName: 'Linux Box',
+      targetPlatform: 'linux',
+      projectPath: '/srv/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'work-chain-1',
+      status: 'failed',
+      summary: null,
+      error: 'Transient failure',
+      dedupKey: null,
+      createdAt: clock - 30_000,
+      updatedAt: clock - 20_000,
+      startedAt: clock - 29_000,
+      endedAt: clock - 20_000,
+      archivedAt: null,
+    }
+    await storage.saveRequests([
+      // 已被取代的当日 failed
+      { ...base, id: 'req-chain-1', supersededBy: 'req-chain-2' },
+      // 已被取代的 approval_timeout
+      {
+        ...base,
+        id: 'req-chain-2',
+        taskId: 'req-chain-1',
+        attempt: 2,
+        sessionId: 'work-chain-2',
+        status: 'approval_timeout',
+        error: null,
+        endedAt: null,
+        supersededBy: 'req-chain-3',
+      },
+      // 已被取代的 waiting_user
+      {
+        ...base,
+        id: 'req-chain-3',
+        taskId: 'req-chain-1',
+        attempt: 3,
+        sessionId: 'work-chain-3',
+        status: 'waiting_user',
+        error: null,
+        endedAt: null,
+        supersededBy: 'req-chain-4',
+      },
+      // 已被取代的待确认交付 delivered
+      {
+        ...base,
+        id: 'req-chain-4',
+        taskId: 'req-chain-1',
+        attempt: 4,
+        sessionId: 'work-chain-4',
+        status: 'delivered',
+        error: null,
+        summary: 'Ready',
+        delivery: {
+          summary: 'Ready',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'dev',
+          added: 2,
+          removed: 0,
+          files: 1,
+          reportedAt: clock - 10_000,
+        },
+        supersededBy: 'req-chain-5',
+      },
+      // 最终成功交付的最新尝试（无 supersededBy）
+      {
+        ...base,
+        id: 'req-chain-5',
+        taskId: 'req-chain-1',
+        attempt: 5,
+        sessionId: 'work-chain-5',
+        status: 'delivered',
+        error: null,
+        summary: 'All done',
+        endedAt: clock - 1_000,
+        updatedAt: clock - 1_000,
+      },
+    ])
+    await setup.dispose()
+
+    const manager = makeRecoveryManager(sessions)
+    await manager.load()
+
+    const cleanView = await manager.get(bot.id)
+    expect(cleanView.needsYouCount).toBe(0)
+    expect(cleanView.status).toBe('idle')
+
+    // 再额外写入一条未被取代的当日失败，应正常计入 needsYouCount=1 且状态为 needs_you。
+    await manager.dispose()
+    await storage.saveRequests([
+      ...(await storage.loadRequests()),
+      {
+        ...base,
+        id: 'req-real-fail',
+        title: 'Real failure',
+        sessionId: 'work-real-fail',
+        status: 'failed',
+        endedAt: clock - 500,
+        updatedAt: clock - 500,
+      },
+    ])
+    const reloaded = makeRecoveryManager(sessions)
+    await reloaded.load()
+    const failedView = await reloaded.get(bot.id)
+    expect(failedView.needsYouCount).toBe(1)
+    expect(failedView.status).toBe('needs_you')
   })
 })
