@@ -348,6 +348,63 @@ export type PullRequestStackLookup =
 /** What any watched GitHub reference lookup produces for the renderer cache. */
 export type ReferenceLookup = IssueLookup | PullRequestStackLookup
 
+/** 单个 GitHub 引用（Issue / PR）加载失败的语义分类，供前后端精准区分未找到、未登录与网络错误。 */
+export type ReferenceErrorKind =
+  'gh-missing' | 'gh-signed-out' | 'not-found' | 'network' | 'unreadable'
+
+/** 匹配 `gh` 瞬态网络故障、超时或服务端 5xx/429 错误。 */
+export const TRANSIENT_GH_NETWORK_ERROR =
+  /\bEOF\b|unexpected EOF|connection reset|connection refused|broken pipe|timed out|i\/o timeout|tls handshake timeout|context deadline exceeded|client\.timeout|no such host|temporary failure in name resolution|network is unreachable|host is unreachable|no route to host|dial tcp|proxyconnect|error connecting to|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|\bHTTP 5\d\d\b|status code:\s*5\d\d|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|too many requests|\bHTTP 429\b|status code:\s*429/i
+
+/** 匹配 `gh` 真正的未登录或 Token 失效/被撤销类认证错误。 */
+export const GENUINE_GH_AUTH_FAILURE =
+  /not logged in(?:to)?|you are not logged in|gh auth login|no oauth token|populate the GH_TOKEN|failed to find host|\bHTTP 401\b|\b401 Unauthorized\b|status code:\s*401\b|bad credentials|requires authentication|authentication failed|not authenticated|token\b[^.\n]*\b(?:invalid|expired|revoked|missing|not found)/i
+
+const GH_MISSING_MESSAGE =
+  /\bgh\b[^\n]*\bnot installed\b|GitHub CLI(?:\s*\(gh\))?\s+is not installed|未安装\s*GitHub CLI/i
+
+const LOCALIZED_GH_SIGNED_OUT_MESSAGE = /GitHub CLI\s*(?:is not signed in|尚未登录)/i
+
+const REFERENCE_ENTITY_NOT_RESOLVED =
+  /Could not resolve to an?\s+(?:issue\s+or\s+pull\s*request|issue|pull\s*request)\b/i
+
+const REPOSITORY_NOT_RESOLVED = /Could not resolve to a Repository\b/i
+
+const REFERENCE_NOT_FOUND_FALLBACK =
+  /GraphQL:\s*Could not resolve\b|\bHTTP 404\b|"status"\s*:\s*"404"|no pull requests? found|\b(?:issue|pull\s*request)\s+(?:#\d+\s+)?not\s+found\b|\bcould not find (?:an?\s+)?(?:issue|pull\s*request)\b|此仓库中未找到\s*#\d+|#\d+\s+was not found in this repository/i
+
+/** 判断字符串是否为合法的 `ReferenceErrorKind`。 */
+export function isReferenceErrorKind(value: unknown): value is ReferenceErrorKind {
+  return (
+    value === 'gh-missing' ||
+    value === 'gh-signed-out' ||
+    value === 'not-found' ||
+    value === 'network' ||
+    value === 'unreadable'
+  )
+}
+
+/**
+ * 判断错误文本是否明确表示仓库中不存在该 Issue/PR 编号。
+ * 排除仅指向仓库本身不可见的 `Could not resolve to a Repository`（例如无权访问的私有仓库）。
+ */
+export function isReferenceNotFoundMessage(text: string): boolean {
+  if (REFERENCE_ENTITY_NOT_RESOLVED.test(text)) return true
+  if (REPOSITORY_NOT_RESOLVED.test(text)) return false
+  return REFERENCE_NOT_FOUND_FALLBACK.test(text)
+}
+
+/** 按优先级将 `gh` 或主机返回的引用错误文本归类为明确的语义类型。 */
+export function classifyReferenceErrorMessage(text: string): ReferenceErrorKind {
+  if (GH_MISSING_MESSAGE.test(text)) return 'gh-missing'
+  if (GENUINE_GH_AUTH_FAILURE.test(text) || LOCALIZED_GH_SIGNED_OUT_MESSAGE.test(text)) {
+    return 'gh-signed-out'
+  }
+  if (TRANSIENT_GH_NETWORK_ERROR.test(text)) return 'network'
+  if (isReferenceNotFoundMessage(text)) return 'not-found'
+  return 'unreadable'
+}
+
 /** A GitHub repository identified by its owner and repository name. */
 export interface GitHubRepository {
   owner: string

@@ -5,6 +5,7 @@ import type {
   Issue,
   PullRequest,
   PullRequestStack,
+  ReferenceErrorKind,
   StackUnavailableReason,
 } from '@shared/git'
 import { PreviewFileContext, ProjectPathContext } from '@renderer/features/files/file-refs'
@@ -14,6 +15,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   issueOf,
   pullRequestOf,
+  referenceErrorKindOf,
   referenceErrorOf,
   stackOf,
   stackUnavailableOf,
@@ -59,6 +61,7 @@ export function useReferenceData(
 ): {
   data: ReferenceData | null
   error: string | null
+  errorKind: ReferenceErrorKind | null
   stackUnavailable: StackUnavailableReason | null
 } {
   const hostId = useGitHostId(explicitHostId)
@@ -71,10 +74,14 @@ export function useReferenceData(
     ref.kind === 'stack' ? stackUnavailableOf(s, hostId, ref.url) : null,
   )
   const error = useGitStore((s) => referenceErrorOf(s, hostId, ref.url))
-  if (pr) return { data: { kind: 'pull', pr }, error: null, stackUnavailable: null }
-  if (issue) return { data: { kind: 'issue', issue }, error: null, stackUnavailable: null }
-  if (stack) return { data: { kind: 'stack', stack }, error: null, stackUnavailable: null }
-  return { data: null, error, stackUnavailable }
+  const errorKind = useGitStore((s) => referenceErrorKindOf(s, hostId, ref.url))
+  if (pr)
+    return { data: { kind: 'pull', pr }, error: null, errorKind: null, stackUnavailable: null }
+  if (issue)
+    return { data: { kind: 'issue', issue }, error: null, errorKind: null, stackUnavailable: null }
+  if (stack)
+    return { data: { kind: 'stack', stack }, error: null, errorKind: null, stackUnavailable: null }
+  return { data: null, error, errorKind, stackUnavailable }
 }
 
 import {

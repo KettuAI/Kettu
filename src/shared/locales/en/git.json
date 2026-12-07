@@ -97,6 +97,8 @@
     "comments_other": "{{count}} comments",
     "installGh": "Install the <cli>GitHub CLI</cli> to see its state and author.",
     "signInGh": "Sign in to the GitHub CLI to see its state and author:",
+    "notFound": "#{{number}} was not found in this repository.",
+    "networkFailed": "Couldn't reach GitHub right now.",
     "unreadable": "Kettu can't read this one. It may be private to an account the GitHub CLI isn't signed in to, or deleted.",
     "autofix": {
       "isolated": "Isolated worktree",

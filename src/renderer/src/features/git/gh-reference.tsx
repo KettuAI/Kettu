@@ -23,6 +23,7 @@ import {
   type PullRequestStack,
   type PullRequestStackState,
   type PullRequestState,
+  type ReferenceErrorKind,
   type StackUnavailableReason,
 } from '@shared/git'
 import { Avatar, AvatarFallback, AvatarImage } from '@renderer/components/ui/avatar'
@@ -800,19 +801,23 @@ function Loading() {
 function Missing({
   reference,
   error,
+  errorKind,
   hostId,
 }: {
   reference: GitHubReference
   error: string | null
+  errorKind: ReferenceErrorKind | null
   hostId: string | null
 }) {
   const { t } = useTranslation('git')
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   const [retrying, setRetrying] = useState(false)
+  const ghMissing = gh === 'not-installed' || errorKind === 'gh-missing'
+  const ghSignedOut = !ghMissing && (gh === 'signed-out' || errorKind === 'gh-signed-out')
   return (
     <>
       <Head reference={reference} data={null} pill={null} when={null} />
-      {gh === 'not-installed' ? (
+      {ghMissing ? (
         <p className="text-small text-secondary">
           <Trans
             t={t}
@@ -829,7 +834,7 @@ function Missing({
             }}
           />
         </p>
-      ) : gh === 'signed-out' ? (
+      ) : ghSignedOut ? (
         <div className="flex flex-col items-start gap-2 text-small text-secondary">
           <p>{t('ref.signInGh')}</p>
           <span className="inline-flex items-center gap-1">
@@ -839,9 +844,15 @@ function Missing({
             <CopyButton text="gh auth login" label={t('prPart.copyCommand')} />
           </span>
         </div>
+      ) : errorKind === 'not-found' ? (
+        <p className="text-small text-secondary">
+          {t('ref.notFound', { number: reference.number })}
+        </p>
       ) : (
         <div className="flex flex-col items-start gap-2">
-          <p className="text-small text-secondary">{t('ref.unreadable')}</p>
+          <p className="text-small text-secondary">
+            {errorKind === 'network' ? t('ref.networkFailed') : t('ref.unreadable')}
+          </p>
           {error && <p className="font-mono text-meta text-tertiary wrap-anywhere">{error}</p>}
           <Button
             variant="outline"
@@ -880,7 +891,7 @@ export function ReferenceCard({
   sessionId?: string | null
 }) {
   const hostId = useGitHostId(explicitHostId)
-  const { data, error, stackUnavailable } = useReferenceData(reference, hostId)
+  const { data, error, errorKind, stackUnavailable } = useReferenceData(reference, hostId)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   // Shown again a while later, a live one is read again behind what it shows.
   useEffect(() => {
@@ -909,7 +920,7 @@ export function ReferenceCard({
     ) : stackReason !== null ? (
       <StackUnavailable reference={reference} reason={stackReason} hostId={hostId} />
     ) : error !== null || gh === 'not-installed' || gh === 'signed-out' ? (
-      <Missing reference={reference} error={error} hostId={hostId} />
+      <Missing reference={reference} error={error} errorKind={errorKind} hostId={hostId} />
     ) : (
       <Loading />
     )

@@ -678,6 +678,7 @@
     "notPullRequestUrl": "Not a GitHub pull request URL: {{url}}",
     "notIssueUrl": "Not a GitHub issue URL",
     "noIssue": "GitHub has no issue at this address, or it cannot be read",
+    "referenceNotFound": "#{{number}} was not found in this repository",
     "notStackUrl": "Not a GitHub pull request stack URL",
     "unexpected": {
       "pullRequestObject": "Unexpected gh output: not a pull request object",

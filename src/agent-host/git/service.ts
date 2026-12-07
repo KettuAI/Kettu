@@ -25,6 +25,7 @@ import {
   type PullRequestStackLookup,
   type PullRequestState,
   type PushTarget,
+  type ReferenceErrorKind,
   type ReferenceLookup,
   type RepositoryReferenceSearchResult,
 } from '@shared/git'
@@ -1213,14 +1214,40 @@ export function createGitService(
     }
   }
 
+  /** 按引用查询失败语义抛出结构化 HostError，并同步失效陈旧的 gh 工具探测状态。 */
+  function throwReferenceFailure(kind: ReferenceErrorKind, message: string, url: string): never {
+    if (kind === 'gh-missing') {
+      if (currentTools?.gh.state === 'ready') {
+        setTools({ ...currentTools, gh: { state: 'not-installed', version: null, account: null } })
+      }
+      throw new HostError('unavailable', t('git.ghMissing'), { reason: 'gh-missing' })
+    }
+    if (kind === 'gh-signed-out') {
+      toolsTransient = true
+      toolsProbedAt = 0
+      throw new HostError('auth_required', t('git.ghSignedOut'), { reason: 'gh-signed-out' })
+    }
+    if (kind === 'not-found') {
+      const ref = githubReferenceOf(url)
+      const text = ref ? t('git.referenceNotFound', { number: String(ref.number) }) : message
+      throw new HostError('not_found', text, { reason: 'not-found' })
+    }
+    if (kind === 'network') {
+      throw new HostError('unavailable', message, { reason: 'network' })
+    }
+    throw new HostError('git_error', message, { reason: 'unreadable' })
+  }
+
   async function loadPullRequest(url: string, fresh = false): Promise<PullRequest> {
     const tools = await getTools(fresh)
-    if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
+    if (tools.gh.state === 'not-installed') {
+      throw new HostError('unavailable', t('git.ghMissing'), { reason: 'gh-missing' })
+    }
     if (tools.gh.state === 'signed-out') {
-      throw new Error(t('git.ghSignedOut'))
+      throw new HostError('auth_required', t('git.ghSignedOut'), { reason: 'gh-signed-out' })
     }
     const outcome = await viewPullRequestByUrl(exec, url, homedir())
-    if (!outcome.ok) throw new Error(outcome.message)
+    if (!outcome.ok) throwReferenceFailure(outcome.kind, outcome.message, url)
     const previous = pullRequestCache.get(url)?.value
     pullRequestCache.set(url, { at: now(), value: outcome.value })
     trimCache(pullRequestCache)
@@ -1233,10 +1260,14 @@ export function createGitService(
 
   async function loadIssue(url: string, fresh = false): Promise<IssueLookup> {
     const tools = await getTools(fresh)
-    if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
-    if (tools.gh.state === 'signed-out') throw new Error(t('git.ghSignedOut'))
+    if (tools.gh.state === 'not-installed') {
+      throw new HostError('unavailable', t('git.ghMissing'), { reason: 'gh-missing' })
+    }
+    if (tools.gh.state === 'signed-out') {
+      throw new HostError('auth_required', t('git.ghSignedOut'), { reason: 'gh-signed-out' })
+    }
     const outcome = await viewIssueByUrl(exec, url, homedir())
-    if (!outcome.ok) throw new Error(outcome.message)
+    if (!outcome.ok) throwReferenceFailure(outcome.kind, outcome.message, url)
     const value: IssueLookup =
       'pullRequestUrl' in outcome.value
         ? { kind: 'pull', pullRequest: await api.pullRequest(outcome.value.pullRequestUrl, fresh) }
