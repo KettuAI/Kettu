@@ -29,6 +29,7 @@ import type {
   StoredOutputs,
   StoredSession,
   StoredThread,
+  StoredWindow,
   ThreadHead,
   ThreadPage,
   ThreadWrite,
@@ -152,6 +153,7 @@ export async function decodeThreadLoad(
     return null
   }
   return {
+    ...payload.window,
     head: payload.head,
     session: payload.session,
     entries,
@@ -535,6 +537,14 @@ export class ThreadStore {
   /** The whole thread; null when the session has none, or part of it does not parse. */
   load(sessionId: string): Promise<StoredThread | null> {
     return this.request({ op: 'load', sessionId })
+  }
+
+  /**
+   * The thread from where its recent turns start, with only the small entries before that, read
+   * by the reader; null when the session has none, or part of what is read does not parse.
+   */
+  window(sessionId: string, linkless = false): Promise<StoredWindow | null> {
+    return this.read({ op: 'window', sessionId, linkless }, sessionId)
   }
 
   write(sessionId: string, change: ThreadWrite): Promise<void> {

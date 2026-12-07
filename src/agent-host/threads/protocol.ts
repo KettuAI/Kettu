@@ -80,6 +80,7 @@ export type ThreadRequest =
       cutAt: string | null
     }
   | { id: number; op: 'load'; sessionId: string }
+  | { id: number; op: 'window'; sessionId: string; linkless: boolean }
   | { id: number; op: 'write'; sessionId: string; change: ThreadWrite }
   | { id: number; op: 'remove'; sessionIds: string[] }
   | { id: number; op: 'blob'; sessionId: string; hash: string }
@@ -109,6 +110,8 @@ export interface EncodedThreadLoad {
   entryChunks: Uint8Array[]
   entryCount: number
   setAside: PositionedEntry[]
+  /** For a window read: where it starts, and the entries before that left out. */
+  window?: { from: number; left: [string, number][] }
 }
 
 export type ThreadReply =

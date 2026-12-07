@@ -102,27 +102,10 @@ function run(
   reads: IndexReads | null,
 ): RunResult {
   switch (request.op) {
-    case 'load': {
-      // 大线程条目以分片原始 JSON UTF-8 + Transferable 零拷贝回传，避免 worker 解析、巨型单块拼接与 Structured Clone 双重编解码。
-      const loaded = db.loadEncoded(request.sessionId)
-      if (!loaded) return { value: null }
-      if (loaded.kind === 'parsed') return { value: loaded.thread }
-      const transfers: ArrayBuffer[] = []
-      const seen = new Set<ArrayBuffer>()
-      const entryChunks = loaded.payload.entryChunks.map((chunk) => {
-        const { view, transfer } = prepareTransferable(chunk)
-        if (transfer && !seen.has(transfer)) {
-          seen.add(transfer)
-          transfers.push(transfer)
-        }
-        return view
-      })
-      return {
-        value: { ...loaded.payload, entryChunks },
-        encoding: 'thread-load',
-        ...(transfers.length > 0 ? { transfer: transfers } : {}),
-      }
-    }
+    case 'load':
+      return encodedResult(db.loadEncoded(request.sessionId))
+    case 'window':
+      return encodedResult(db.windowEncoded(request.sessionId, request.linkless))
     case 'blob': {
       // 大于阈值的二进制附件使用 Transferable 零拷贝回传宿主线程。
       const blob = db.blob(request.sessionId, request.hash)
@@ -138,9 +121,30 @@ function run(
   }
 }
 
+// 大线程条目以分片原始 JSON UTF-8 + Transferable 零拷贝回传，避免 worker 解析、巨型单块拼接与 Structured Clone 双重编解码。
+function encodedResult(loaded: ReturnType<ThreadDb['loadEncoded']>): RunResult {
+  if (!loaded) return { value: null }
+  if (loaded.kind === 'parsed') return { value: loaded.thread }
+  const transfers: ArrayBuffer[] = []
+  const seen = new Set<ArrayBuffer>()
+  const entryChunks = loaded.payload.entryChunks.map((chunk) => {
+    const { view, transfer } = prepareTransferable(chunk)
+    if (transfer && !seen.has(transfer)) {
+      seen.add(transfer)
+      transfers.push(transfer)
+    }
+    return view
+  })
+  return {
+    value: { ...loaded.payload, entryChunks },
+    encoding: 'thread-load',
+    ...(transfers.length > 0 ? { transfer: transfers } : {}),
+  }
+}
+
 function runPlain(
   db: ThreadDb,
-  request: Exclude<ThreadRequest, { op: 'load' } | { op: 'blob' }>,
+  request: Exclude<ThreadRequest, { op: 'load' } | { op: 'window' } | { op: 'blob' }>,
   indexer: Indexer | null,
   reads: IndexReads | null,
 ): unknown {
