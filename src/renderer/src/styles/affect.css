@@ -612,8 +612,8 @@
 .ui-as.ui-as .ui-as-side__item svg {
   color: inherit;
 }
-/* The menu at the sidebar's top: its rows stand 2 px apart, so a hovered row's fill never runs into
-   the current row's, and New session, an action, a little further from the pages under it. */
+/* The menu at the sidebar's top: its rows, New session included, stand evenly 2 px apart, so a
+   hovered row's fill never runs into the current row's. */
 .ui-as-side__nav > .ui-as-side__group:first-child {
   gap: 2px;
 }
@@ -621,10 +621,6 @@
 .ui-as.ui-as .ui-as-side__item[data-popup-open] {
   background: var(--hover);
   color: var(--ink);
-}
-/* With every page hidden from the sidebar, New session stands alone and the projects follow it. */
-.ui-as-side__nav > .ui-as-side__group:first-child > .ui-as-side__item:first-child:not(:last-child) {
-  margin-bottom: 4px;
 }
 .ui-as.ui-as .ui-as-side__label {
   font-size: 12px;
