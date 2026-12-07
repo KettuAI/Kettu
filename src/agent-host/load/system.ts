@@ -2,7 +2,8 @@
 // CPU from the cores' times, memory as idle release reads it, the free space of the fullest volume
 // that holds a project or Kettu's data, disk reads and writes (IOKit's block storage statistics on
 // macOS, `/proc/diskstats` on Linux), network traffic (`netstat` over the `en*` interfaces on
-// macOS, `/proc/net/dev` over those backed by a device on Linux, `netstat -e` on Windows),
+// macOS, `/proc/net/dev` over those backed by a device on Linux, per-adapter physical counters
+// with safe fallback to `netstat -e` on Windows),
 // unprivileged power consumption (`AppleSmartBattery` on macOS, Intel/AMD RAPL and
 // `/sys/class/power_supply` on Linux, `root/wmi` `BatteryStatus` on Windows) and the battery
 // (`pmset` on macOS, `/sys/class/power_supply` on Linux, only whether it is on battery on
@@ -18,6 +19,16 @@ import type { HostBattery, HostBatteryPowerState, HostLoad, HostPowerLoad } from
 import type { MemoryState } from '@shared/idle-release'
 import type { Platform } from '@shared/platform'
 import { readMemory, type MemoryReading } from '../idle-release'
+import {
+  parseWindowsNetworkSnapshot,
+  resolveWindowsNetstatPath,
+  resolveWindowsPowerShellPath,
+  selectWindowsNetworkCounters,
+  WINDOWS_NET_ONESHOT_SCRIPT,
+  WindowsNetworkSampler,
+  windowsNetworkRates,
+  type WindowsNetworkAdapter,
+} from './windows-network'
 
 /** Busy and total times of the cores, or a container's CPU use, at one moment. */
 export interface CpuSample {
@@ -910,8 +921,12 @@ const PURGEABLE_MS = 60_000
 const BATTERY_MS = 10_000
 /** Windows 上通过 powershell.exe 查询 WMI BatteryStatus 开销较大，拉长缓存间隔至 60s。 */
 const WIN_POWER_MS = 60_000
-/** Windows 上 netstat.exe -e 拉起子进程的最小间隔（毫秒），短于此窗口复用上次计数器。 */
+/** Windows 降级回退到 netstat.exe -e 时拉起子进程的最小间隔（毫秒），短于此窗口复用上次计数器与时间戳。 */
 const WIN_NETSTAT_MIN_MS = 5_000
+/** Windows 按接口 PowerShell 采样失败后的冷却时间（毫秒），冷却期间直接使用 netstat -e 兜底。 */
+const WIN_NET_SAMPLER_COOLDOWN_MS = 60_000
+/** Windows 单次 PowerShell 网络快照命令超时（毫秒）。 */
+const WIN_NET_ONESHOT_TIMEOUT_MS = 5_000
 
 /** Each volume's space available to important files, null where it could not be read. */
 async function macAvailable(paths: string[]): Promise<(number | null)[]> {
@@ -948,6 +963,8 @@ export interface SystemReaderDeps {
   readSupplies?: () => Promise<PowerSupply[]>
   readRapl?: () => Promise<RaplSample | null>
   readCommand?: (file: string, args: string[], timeoutMs?: number) => Promise<string>
+  /** Windows 平台按接口采集网络适配器的可注入钩子（默认使用按需常驻 PowerShell 采样器）。 */
+  readWindowsNetwork?: () => Promise<WindowsNetworkAdapter[] | null>
   log(level: 'warn', message: string): void
 }
 
@@ -973,7 +990,14 @@ export class SystemReader {
   private raplUnavailable = false
   private winPowerUnavailable = false
   private winPowerRead: { at: number; power: Promise<HostPowerLoad | null> } | null = null
-  private winNetstatRead: { at: number; values: Map<string, [number, number]> | null } | null = null
+  /** Windows 按需常驻网络采样器，无观察者时在 forget() 中释放。 */
+  private winNetSampler: WindowsNetworkSampler | null = null
+  /** Windows 按接口采样失败后的冷却起始时间，0 表示未处于冷却中。 */
+  private winNetSamplerFailedAt = 0
+  /** Windows 降级到 netstat.exe -e 时保留的真实采样点（连同原始时间戳，避免节流造成速率倍增）。 */
+  private winNetstatRead: Counters | null = null
+  /** Windows 最近一次有效算出的网络速率，用于在 netstat -e 节流窗口内平滑沿用。 */
+  private winLastNetworkRate: { at: number; rate: [number, number] } | null = null
 
   constructor(private readonly deps: SystemReaderDeps) {
     this.mounts = new Mounts(deps.platform)
@@ -992,7 +1016,11 @@ export class SystemReader {
     this.raplUnavailable = false
     this.winPowerUnavailable = false
     this.winPowerRead = null
+    this.winNetSampler?.close()
+    this.winNetSampler = null
+    this.winNetSamplerFailedAt = 0
     this.winNetstatRead = null
+    this.winLastNetworkRate = null
   }
 
   /** The counters now. */
@@ -1000,7 +1028,7 @@ export class SystemReader {
     const [cpu, io, network, rapl] = await Promise.all([
       this.cpuSample(),
       this.counters('io', () => this.ioValues()),
-      this.counters('network', () => this.networkValues()),
+      this.networkCounters(),
       this.raplSample(),
     ])
     return { cpu, io, network, ...(rapl ? { rapl } : {}) }
@@ -1021,7 +1049,7 @@ export class SystemReader {
     ])
     const { battery, power } = batteryAndPower
     const io = from.io && to.io ? counterRates(from.io, to.io) : null
-    const network = from.network && to.network ? counterRates(from.network, to.network) : null
+    const network = this.networkRates(from.network, to.network)
     return {
       at: Date.now(),
       cpu: {
@@ -1096,6 +1124,38 @@ export class SystemReader {
     return null
   }
 
+  /** 计算两帧网络计数器速率：macOS / Linux 保持原有逻辑，Windows 按接口钳制单卡回退并兼容降级节流。 */
+  private networkRates(from: Counters | null, to: Counters | null): [number, number] | null {
+    if (!from || !to) return null
+    if (this.deps.platform !== 'win32') return counterRates(from, to)
+    // 降级到 netstat -e 并在节流窗口内复用了同一采样点时，沿用保鲜期内的上次有效速率，避免闪烁或跳 0
+    if (from === to || from.at === to.at) {
+      if (
+        this.winLastNetworkRate &&
+        Date.now() - this.winLastNetworkRate.at <= WIN_NETSTAT_MIN_MS * 2
+      ) {
+        return this.winLastNetworkRate.rate
+      }
+      return null
+    }
+    const rate = windowsNetworkRates(from, to)
+    if (rate) this.winLastNetworkRate = { at: to.at, rate }
+    return rate
+  }
+
+  /** 采集网络计数器：Windows 返回带真实采样时间戳的 Counters，其余平台走原有通用逻辑。 */
+  private async networkCounters(): Promise<Counters | null> {
+    if (this.deps.platform === 'win32') {
+      try {
+        return await this.windowsNetworkCounters()
+      } catch (error) {
+        this.warnOnce('network', `Could not read the network counters: ${(error as Error).message}`)
+        return null
+      }
+    }
+    return this.counters('network', () => this.networkValues())
+  }
+
   /** The network's counters, a container's its own since `/proc/net/dev` follows its namespace. */
   private async networkValues(): Promise<Map<string, [number, number]> | null> {
     const { platform } = this.deps
@@ -1107,19 +1167,83 @@ export class SystemReader {
       const physical = await physicalInterfaces()
       return parseNetDev(text, physical.size > 0 ? physical : undefined)
     }
-    if (platform === 'win32') {
-      const now = Date.now()
-      if (this.winNetstatRead && now - this.winNetstatRead.at < WIN_NETSTAT_MIN_MS) {
-        return this.winNetstatRead.values
-      }
-      const system = process.env.SystemRoot ?? 'C:\\Windows'
-      const values = parseNetstatE(
-        await this.exec(path.win32.join(system, 'System32', 'netstat.exe'), ['-e']),
-      )
-      this.winNetstatRead = { at: Date.now(), values }
-      return values
-    }
     return null
+  }
+
+  /**
+   * Windows 网络计数器采集：
+   * 1. 优先按接口读取并过滤虚拟 / TUN / VPN / 容器 / 回环适配器（全过滤时在内部按三级兜底保留有效网卡）；
+   * 2. 若按接口采样超时、失败或受环境策略限制无有效结果，进入冷却并安全降级回退至 `netstat.exe -e`。
+   */
+  private async windowsNetworkCounters(): Promise<Counters | null> {
+    const adapters = await this.readWindowsAdapters()
+    if (adapters && adapters.length > 0) {
+      const values = selectWindowsNetworkCounters(adapters)
+      if (values.size > 0) {
+        this.winNetSamplerFailedAt = 0
+        this.winNetstatRead = null
+        return { at: Date.now(), values }
+      }
+    }
+
+    // 注入了纯 readWindowsNetwork 且未注入 readCommand 时，在非 Windows 宿主机单测下不尝试执行真实 netstat.exe
+    if (this.deps.readWindowsNetwork && !this.deps.readCommand && process.platform !== 'win32') {
+      return null
+    }
+    return this.windowsNetstatFallback()
+  }
+
+  /** 读取 Windows 全量网络适配器快照；处于失败冷却期时直接跳过，避免反复拉起失败子进程。 */
+  private async readWindowsAdapters(): Promise<WindowsNetworkAdapter[] | null> {
+    if (this.deps.readWindowsNetwork) {
+      return this.deps.readWindowsNetwork().catch(() => null)
+    }
+    const now = Date.now()
+    if (
+      this.winNetSamplerFailedAt > 0 &&
+      now - this.winNetSamplerFailedAt < WIN_NET_SAMPLER_COOLDOWN_MS
+    ) {
+      return null
+    }
+
+    let adapters: WindowsNetworkAdapter[] | null
+    if (this.deps.readCommand) {
+      try {
+        const text = await this.exec(
+          resolveWindowsPowerShellPath(),
+          ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_NET_ONESHOT_SCRIPT],
+          WIN_NET_ONESHOT_TIMEOUT_MS,
+        )
+        adapters = parseWindowsNetworkSnapshot(text)
+      } catch {
+        adapters = null
+      }
+    } else {
+      this.winNetSampler ??= new WindowsNetworkSampler()
+      adapters = await this.winNetSampler.sample()
+    }
+
+    if (!adapters || adapters.length === 0) {
+      this.winNetSamplerFailedAt = Date.now()
+      return null
+    }
+    return adapters
+  }
+
+  /** Windows 降级路径：通过 `netstat.exe -e` 读取总计字节数，并严格保留采样时的真实时间戳。 */
+  private async windowsNetstatFallback(): Promise<Counters> {
+    const now = Date.now()
+    if (
+      this.winNetstatRead &&
+      this.winLastNetworkRate !== null &&
+      now - this.winNetstatRead.at < WIN_NETSTAT_MIN_MS
+    ) {
+      return this.winNetstatRead
+    }
+    const values = parseNetstatE(await this.exec(resolveWindowsNetstatPath(), ['-e']))
+    const reading: Counters = { at: Date.now(), values }
+    if (values.size > 0) this.winNetstatRead = reading
+    return reading
   }
 
   private async memory(
