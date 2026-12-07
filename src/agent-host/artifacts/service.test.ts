@@ -329,7 +329,7 @@ describe('what an agent reads before it searches its tools', () => {
   })
 
   // Claude Code defers MCP tools behind a search, so an entry tool it does not list goes unused.
-  it('lists the plan tool, the entries to artifacts, sessions, workflows and the browser, and the memory tools from the start', async () => {
+  it('lists the plan tool, the entries to artifacts, workflows and the browser, and the memory tools from the start', async () => {
     const service = await everythingOn()
     const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
     const loaded = tools
@@ -344,7 +344,6 @@ describe('what an agent reads before it searches its tools', () => {
         'read_memory',
         'remember',
         'set_plan',
-        'start_session',
         'suggest_workflow',
         'update_memory',
       ].sort(),
@@ -359,7 +358,7 @@ describe('what an agent reads before it searches its tools', () => {
     const chars = tools
       .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
       .reduce((sum, tool) => sum + JSON.stringify(declared(tool)).length, 0)
-    expect(chars).toBeLessThanOrEqual(9_300)
+    expect(chars).toBeLessThanOrEqual(7_800)
   })
 })
 

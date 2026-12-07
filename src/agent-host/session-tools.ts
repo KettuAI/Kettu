@@ -1082,8 +1082,9 @@ export const SESSION_TOOLS: Tool[] = [
       ],
     },
     annotations: { destructiveHint: false, openWorldHint: true },
-    // Claude Code defers MCP tools behind a search; an entry tool must be listed from the start.
-    _meta: { 'anthropic/alwaysLoad': true },
+    // 不预先加载：Claude Code 每次请求都要带上预加载工具的完整 schema，而委派只在少数回合发生。
+    // 对照实测（Sonnet、Opus 各 9 次委派请求）中，按需加载时 agent 都先搜到它再调用，委派率与
+    // 预先加载相同，没有因缺 schema 失败的调用。
   },
   {
     name: HISTORY_TOOL,
