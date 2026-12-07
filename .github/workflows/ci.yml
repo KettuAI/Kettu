@@ -6,6 +6,10 @@ on:
   # run's gate, in release.yml.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # A pull request's caches stay with it, so a pull request can only start from caches saved on
+  # its base branch. A push to dev type-checks and lints to save them there, with pnpm's store.
+  push:
+    branches: [dev]
 
 permissions:
   contents: read
@@ -168,7 +172,8 @@ jobs:
   test:
     name: Test (${{ matrix.shard }}/4)
     needs: prepare
-    if: ${{ !cancelled() && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
+    # Tests save no cache, so a push to dev skips them.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
