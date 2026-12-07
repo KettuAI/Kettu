@@ -1,48 +1,41 @@
 <div align="center">
 
-<h1>
+<p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/lockup-horizontal-dark.svg">
-    <img src="./assets/lockup-horizontal.svg" alt="Kettu" width="280">
+    <img src="./assets/lockup-horizontal.svg" alt="Kettu — The desktop workbench for coding agents" width="230">
   </picture>
-</h1>
-
-<p>
-  <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=release&style=flat-square&labelColor=3f3f46&color=fa5615" alt="Latest release"></a>
-  <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=downloads&style=flat-square&labelColor=3f3f46&color=15803d" alt="Downloads"></a>
-  <a href="#install"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android%20%7C%20Web-2563eb?style=flat-square&labelColor=3f3f46" alt="Supported platforms"></a>
-  <a href="#agents"><img src="https://img.shields.io/badge/agents-48-0f766e?style=flat-square&labelColor=3f3f46" alt="48 coding agents"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?style=flat-square&labelColor=3f3f46&color=71717a" alt="License"></a>
-  <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-ffb003?style=flat-square&labelColor=3f3f46" alt="LINUX DO"></a>
 </p>
 
 <h3>Beauty is productivity.</h3>
 
 <p>
-  One native-feeling workbench for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode</b>, <b>Pi</b>, and 44 more coding agents —<br>
-  side by side on your desktop, and in your pocket wherever you go.
+  One native-feeling workbench for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode</b>, <b>Pi</b>, and 44 more coding agents — side by side on your desktop, and in your pocket wherever you go.
 </p>
 
 <p>
-  <a href="#install"><b>Download</b></a> ·
-  <a href="https://app.kettu.sh">Web App</a> ·
-  <a href="https://www.kettu.sh">Website</a> ·
-  <a href="https://www.kettu.sh/docs/">Docs</a> ·
-  <a href="https://github.com/KettuAI/relay">Self-Hosted Relay</a> ·
-  <a href="./ROADMAP.md">Roadmap</a> ·
-  <a href="https://www.kettu.sh/contributors/">Contributors</a> ·
-  <a href="https://kettu.sh/discord">Discord</a> ·
-  <a href="https://t.me/KettuAI">Telegram</a> ·
-  <a href="https://www.kettu.sh/community/">Community</a> ·
+  <a href="#install"><b>Download</b></a> &nbsp;·&nbsp;
+  <a href="https://app.kettu.sh">Web App</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh/docs/">Docs</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh">Website</a> &nbsp;·&nbsp;
+  <a href="#community">Community</a> &nbsp;·&nbsp;
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
 <p>
-  <sub>Sponsors</sub><br>
+  <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=release&style=flat-square&labelColor=27272a&color=fa5615" alt="Latest release"></a>
+  <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=downloads&style=flat-square&labelColor=27272a&color=52525b" alt="Downloads"></a>
+  <a href="#agents"><img src="https://img.shields.io/badge/agents-48-52525b?style=flat-square&labelColor=27272a" alt="48 coding agents"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
+</p>
+
+<p>
+  <sub>Sponsored by</sub><br>
   <a href="https://www.kettu.sh/go/yuyu-api/readme-en" rel="sponsored nofollow noopener noreferrer">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-en-dark.svg">
-      <img src="./assets/sponsors/yuyu-api-en-light.svg" alt="YUYU.API — Unified LLM API" height="36">
+      <img src="./assets/sponsors/yuyu-api-en-light.svg" alt="YUYU.API — Unified LLM API" height="32">
     </picture>
   </a>
 </p>
@@ -62,15 +55,15 @@
 
 Kettu is free and open source. Everything on your own computers and local network works **without an account**.
 
-| Platform          | Target & Requirements                                                                | Download                                                                                                                                                                                                                                        |
-| :---------------- | :----------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**         | Apple silicon & Intel · Signed and notarized `.dmg`                                  | [**Download for macOS**](https://www.kettu.sh/download/) · [GitHub Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                                  |
-| **Windows**       | x64 & Arm64 · `setup.exe` _(unsigned preview: click **More info → Run anyway**)_     | [**Download for Windows**](https://www.kettu.sh/download/) · [GitHub Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                                |
-| **Linux**         | x64 & Arm64 · `.AppImage` _(requires `libfuse2`, or `libfuse2t64` on Ubuntu 24.04+)_ | [**x64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
-| **iPhone & iPad** | Native SwiftUI app · Requires iOS 18+ and Kettu on a computer                        | [**Join Public Beta on TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [Source](https://github.com/KettuAI/ios)                                                                                                                     |
-| **Android**       | Native Kotlin app with in-app updates · Android 8.0+                                 | [**Download `Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [GitHub Releases](https://github.com/KettuAI/android/releases/latest)                                                                                 |
-| **HarmonyOS**     | Community-driven native ArkTS & ArkUI app · HarmonyOS NEXT (API 12+)                 | [**Source & Contribute (`KettuAI/harmonyos`)**](https://github.com/KettuAI/harmonyos)                                                                                                                                                           |
-| **Web**           | Any modern browser · Reach your computers from any network                           | [**Open `app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                                                 |
+| Platform       | Target & Requirements                                              | Download                                                                                                                                                                                                                |
+| :------------- | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS**      | Apple silicon & Intel · Signed & notarized `.dmg`                  | [**Download**](https://www.kettu.sh/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                           |
+| **Windows**    | x64 & Arm64 · `setup.exe` _(unsigned: **More info → Run anyway**)_ | [**Download**](https://www.kettu.sh/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                           |
+| **Linux**      | x64 & Arm64 · `.AppImage` _(`libfuse2` / `libfuse2t64`)_           | [**x64**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
+| **iOS & iPad** | Native SwiftUI · iOS 18+ · Public beta (pairs with desktop)        | [**TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [Source](https://github.com/KettuAI/ios)                                                                                                                 |
+| **Android**    | Native Kotlin with in-app updates · Android 8.0+                   | [**`Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [Releases](https://github.com/KettuAI/android/releases/latest)                                                                         |
+| **HarmonyOS**  | Community-driven native ArkTS & ArkUI · HarmonyOS NEXT (API 23+)   | [**`KettuAI/harmonyos`**](https://github.com/KettuAI/harmonyos)                                                                                                                                                         |
+| **Web**        | Any modern browser · End-to-end encrypted remote access            | [**`app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                              |
 
 <details>
 <summary><b>Headless servers, Docker & self-hosted relay</b></summary>
@@ -103,14 +96,14 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## Highlights
 
-### Run Every Agent Side by Side, Under Your Control
+### Side-by-Side Agents, Full Control
 
-- **Bring your own agents**: Drives 48 coding agents — Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek, Google Antigravity, and more — using the CLIs, subscriptions, and credentials already on your machine.
-- **Parallel panes & Git worktrees**: Split a window into up to nine panes and isolate parallel sessions in dedicated Git worktrees that Kettu creates and cleans up. Sidebar indicators show at a glance which session is working, waiting for you, or finished.
-- **Seamless hand-offs & steering**: Hand a conversation to another agent between turns with full context carried over, fork from any reply even mid-run, queue follow-ups, or steer a running turn.
-- **Transparent approvals**: Inspect syntax-highlighted file diffs and flagged risky commands before anything runs. Answer multi-step agent questions in structured option cards and track live step plans in the top bar.
+- **Bring your own agents**: Drives 48 coding agents — Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek, Google Antigravity, and more — using your existing CLIs, plans, and credentials.
+- **Parallel panes & Git worktrees**: Split a window into up to nine panes with automatic per-session Git worktrees; sidebar dots show at a glance what is running, waiting for you, or done.
+- **Hand-offs, forks & steering**: Hand a thread to another agent with full context, fork from any reply even mid-run, queue follow-ups, or steer a running turn.
+- **Clear approvals & question cards**: Review syntax-highlighted file diffs and flagged commands before anything runs, answer multi-step questions in structured cards, and track live step plans.
 
-### A Complete Workbench Right Beside the Session
+### Integrated Workbench Beside Every Session
 
 <p align="center">
   <picture>
@@ -119,12 +112,12 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
   </picture>
 </p>
 
-- **Unified side panel**: Files, diffs, Git status, per-session terminals, the session board, side chat, and artifacts live in one clean row of tabs right next to the thread.
-- **Interactive artifacts & publishing**: Preview pages, documents, slide decks, and canvases as agents build them. Annotate elements for the agent, edit directly, export to Word or PowerPoint, or publish to `kettu.page` (private, access-code protected, or public).
-- **Code, PDF & Office previews**: Browse and edit project files in tabs with built-in previews for PDFs, Word documents, and Excel spreadsheets, plus live GitHub PR and issue status badges inside replies.
-- **Browser, mobile simulators & computer use**: Let agents drive a built-in browser or interact with iOS simulators, Android emulators, physical phones, and desktop apps — and take over control yourself at any moment.
+- **Unified side panel**: Files, diffs, Git status, per-session terminals, the session board, side chat, and artifacts share one clean row of tabs right beside the thread.
+- **Interactive artifacts & publishing**: Preview pages, docs, slide decks, and canvases live; annotate elements for the agent, export to Word or PowerPoint, or publish to `kettu.page`.
+- **Code, PDF & Office previews**: Edit source files in tabs, preview PDFs, Word docs, and spreadsheets natively, and see live GitHub PR and issue status badges inside replies.
+- **Browser, devices & computer use**: Let agents drive a built-in browser, iOS simulators, Android emulators, physical phones, or desktop apps — and take over yourself at any moment.
 
-### Multi-Agent Workflows, Universal Plugins & Usage Insights
+### Visual Multi-Agent Workflows
 
 <p align="center">
   <picture>
@@ -133,6 +126,11 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
   </picture>
 </p>
 
+- **Multi-stage flowcharts**: Orchestrate tasks across agents — e.g., build with Claude Code, cross-review on Codex — pausing at human review gates with a unified **Overview** across every task.
+- **Routines & Usage**: Schedule recurring runs as **Routines**, and track daily token spend plus real-time subscription rate-limit rings on the **Usage** grid.
+
+### Universal Marketplace for Plugins, Skills & MCP
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/marketplace-dark.webp">
@@ -140,9 +138,7 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
   </picture>
 </p>
 
-- **Visual multi-agent workflows**: Run complex tasks through multi-stage flowcharts — such as research, design, implementation on Claude Code, and cross-review on Codex — pausing automatically at human review gates, with a unified **Overview** for every active task.
-- **Install once, use across every agent**: The built-in **Marketplace** brings together sandboxed Kettu plugins (Linear, Feishu / Lark, Sentry, ntfy, and more), skills, workflows, and one-click OAuth MCP servers — shared across all your agents from one place.
-- **Routines & plan-limit rings**: Schedule recurring agent runs as **Routines**, and monitor token usage, daily costs, and real-time subscription rate-limit windows across every account on the **Usage** grid.
+- **Install once, use everywhere**: Discover sandboxed Kettu plugins (Linear, Feishu / Lark, Sentry, ntfy, and more), skills, workflows, and one-click OAuth MCP servers — shared across all your agents from one place.
 
 ### Everywhere You Go — End-to-End Encrypted
 
@@ -153,10 +149,10 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
   </picture>
 </p>
 
-- **Native iOS & Android apps**: Keep every computer's sessions in your pocket with needs-you requests surfaced first. Approve edits, answer questions, inspect artifacts, or start new tasks from anywhere — including lock-screen notifications.
-- **Any browser, local network, or SSH**: Connect from [`app.kettu.sh`](https://app.kettu.sh) with zero port forwarding or VPN, pair directly over Wi-Fi / Tailscale / SSH with a QR code and no account, or link another desktop Kettu instance.
-- **Self-hostable relay**: Need strict compliance or full infrastructure ownership? Deploy [`kettu-relay`](https://github.com/KettuAI/relay) — a single Go binary or Docker container that also serves the web client — on your own server in one command.
-- **Local-first privacy**: Your code, sessions, and agent credentials stay on your own machines. Kettu collects no telemetry on your conversations or usage, and every remote connection is end-to-end encrypted so relays only forward ciphertext they cannot read. _(Download counts record version, OS, region, and IP; switch **Settings › About › Download source** to **GitHub only** to opt out.)_
+- **Native iOS & Android apps**: Keep every computer's sessions in your pocket with needs-you requests surfaced first — approve diffs, answer questions, inspect artifacts, or start tasks from anywhere.
+- **Browser, LAN or SSH**: Reach your machines via [`app.kettu.sh`](https://app.kettu.sh) with zero port forwarding, pair over Wi-Fi / Tailscale / SSH without an account, or link desktop instances directly.
+- **Self-hosted relay**: Deploy [`kettu-relay`](https://github.com/KettuAI/relay) — a single Go binary or Docker container that also serves the web client — on your own infrastructure in one command.
+- **Local-first privacy**: Code, sessions, and agent credentials never leave your machines. Kettu collects no conversation telemetry, and remote traffic is end-to-end encrypted so relays only forward ciphertext. _(Download counts log version, OS, region, and IP; switch **Settings › About › Download source** to **GitHub only** to opt out.)_
 
 <a id="agents"></a>
 
@@ -190,16 +186,16 @@ Missing an agent you use? [Request it in an issue](https://github.com/KettuAI/Ke
 
 ## Open-Source Ecosystem
 
-| Repository                                                    | Description                                                                                    |
-| :------------------------------------------------------------ | :--------------------------------------------------------------------------------------------- |
-| [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)         | Desktop workbench (macOS, Windows, Linux), headless daemon, and web client                     |
-| [**KettuAI/ios**](https://github.com/KettuAI/ios)             | Native SwiftUI app for iPhone and iPad (iOS 18+)                                               |
-| [**KettuAI/android**](https://github.com/KettuAI/android)     | Native Kotlin & Jetpack Compose app for Android (Android 8.0+)                                 |
-| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos) | Community-driven native ArkTS & ArkUI app for HarmonyOS NEXT (API 12+)                         |
-| [**KettuAI/relay**](https://github.com/KettuAI/relay)         | Lightweight Go self-hosted relay server (`kettu-relay`) for end-to-end encrypted remote access |
-| [**KettuAI/plugins**](https://github.com/KettuAI/plugins)     | Official sandboxed plugins published to the Kettu Marketplace (`@kettu-labs`)                  |
-| [**KettuAI/workflows**](https://github.com/KettuAI/workflows) | Official multi-agent workflow definitions for the Kettu Marketplace                            |
-| [**KettuAI/themes**](https://github.com/KettuAI/themes)       | Community and official color themes catalog                                                    |
+| Repository                                                    | Description                                                                      |
+| :------------------------------------------------------------ | :------------------------------------------------------------------------------- |
+| [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)         | Desktop workbench (macOS, Windows, Linux), headless daemon, and web client       |
+| [**KettuAI/ios**](https://github.com/KettuAI/ios)             | Native SwiftUI app for iPhone and iPad (iOS 18+)                                 |
+| [**KettuAI/android**](https://github.com/KettuAI/android)     | Native Kotlin & Jetpack Compose app for Android (Android 8.0+)                   |
+| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos) | Community-driven native ArkTS & ArkUI app for HarmonyOS NEXT (API 23+)           |
+| [**KettuAI/relay**](https://github.com/KettuAI/relay)         | Lightweight Go self-hosted relay server (`kettu-relay`) for E2E encrypted remote |
+| [**KettuAI/plugins**](https://github.com/KettuAI/plugins)     | Official sandboxed plugins for the Kettu Marketplace (`@kettu-labs`)             |
+| [**KettuAI/workflows**](https://github.com/KettuAI/workflows) | Official multi-agent workflow definitions for the Kettu Marketplace              |
+| [**KettuAI/themes**](https://github.com/KettuAI/themes)       | Community and official color themes catalog                                      |
 
 ## Contributors
 
@@ -325,11 +321,15 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 
 <!-- contributors:end -->
 
+[See the full contributors wall on kettu.sh →](https://www.kettu.sh/contributors/)
+
+<a id="community"></a>
+
 ## Community & Contributing
 
 - **Issues & feedback**: Open an [issue](https://github.com/KettuAI/Kettu/issues/new/choose) in any language, or use **Help › Report a Problem…** inside the app.
 - **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
-- **Development & security**: See [CONTRIBUTING.md](./CONTRIBUTING.md) to build from source, and [SECURITY.md](./SECURITY.md) to report vulnerabilities privately.
+- **Roadmap, development & security**: Check [ROADMAP.md](./ROADMAP.md) for what is coming next, [CONTRIBUTING.md](./CONTRIBUTING.md) to build from source, and [SECURITY.md](./SECURITY.md) to report vulnerabilities privately.
 
 ## Support & Sponsors
 
