@@ -209,59 +209,43 @@
   align-items: center;
   justify-content: flex-end;
 }
-/* macOS 侧边栏较窄时同步收紧顶栏左右控件间距与按钮盒宽，保证五个按钮恒驻同一行永不折行。 */
+/* macOS 侧边栏略窄时仅收紧右侧操作钮，不改动左上角 .ui-as-corner，避免收起/悬停浮出/展开时边距跳动。 */
 :root[data-client='desktop'][data-platform='darwin']
   .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-corner[data-side-fit] {
-  --corner-gap: 8px;
-}
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-corner[data-side-fit]
-  .ui-as-corner__tools
-  > [data-sidebar-toggle] {
-  width: 26px;
-}
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-corner[data-side-fit]
-  .ui-as-corner__tools
-  > [data-history] {
-  width: 22px;
-}
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-corner[data-side-fit]
-  .ui-as-corner__tools
-  > [data-pin-window] {
-  width: 22px;
-  margin-left: 0;
-}
-/* 仅在 Debug 额外图标或极低缩放导致物理超限时保护性隐藏前进钮，防止与右侧按钮重叠。 */
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-corner[data-side-fit='overflow']
-  .ui-as-corner__tools
-  > [data-history='forward'] {
-  display: none;
-}
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side[data-side-fit] {
-  padding-right: 6px;
-}
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side[data-side-fit]
+  > .ui-as-side[data-side-fit='tight']
   .kettu-side-head-actions {
   gap: 0;
+  margin-right: -2px;
 }
 :root[data-client='desktop'][data-platform='darwin']
   .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side[data-side-fit]
+  > .ui-as-side[data-side-fit='tight']
   .kettu-side-head-actions
   .ui-as-icon-btn {
-  width: 26px;
+  width: 24px;
+}
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit='tight']
+  .kettu-side-head-actions
+  [data-activity-dot] {
+  right: 3px;
+}
+/* 极窄侧栏、Debug 额外图标或极低缩放导致单行物理超限时，将右侧操作钮下移至顶栏下方独立一行，保持左上角全部按钮纹丝不动且不隐藏前进钮。 */
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit='overflow']
+  > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
+  height: 72px;
+  padding-top: 44px;
+}
+:root[data-client='desktop'][data-platform='darwin']
+  .kettu-frame.ui-as-app:not(.kettu-band)
+  > .ui-as-side[data-side-fit='overflow']:has(
+    > .ui-as-side__head[data-chrome='mac'][data-has-actions]
+  )
+  > .ui-as-side__nav {
+  margin-top: 6px;
 }
 .kettu-side-head-actions {
   display: inline-flex;
