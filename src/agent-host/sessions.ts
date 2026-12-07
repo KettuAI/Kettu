@@ -19509,13 +19509,14 @@ export class SessionManager {
     this.persist(live)
     this.touch(live.id)
     if (!autoCompactContinues) {
+      const cancelledStep = stopReason === 'cancelled' && !chosen && !chosenInterSession
       const routineTurn =
         this.reportRun(live, {
           stopReason,
           error: null,
           usage: turnTokens ?? null,
           turn,
-        }) || this.reportStep(live, turn)
+        }) || this.reportStep(live, turn, cancelledStep)
       this.resolveAutoFixTurn(live.id, {
         ok: stopReason === 'end_turn',
         error: stopReason === 'end_turn' ? null : `Turn ended with ${stopReason}`,
@@ -19945,12 +19946,13 @@ export class SessionManager {
     }
   }
 
-  /** Tells the task engine a step's turn ended; true for a step's session, which stays quiet. */
-  private reportStep(live: Live, turn?: Turn | null): boolean {
+  /** 通知工作流引擎某步骤会话回合已结束；步骤会话返回 true 以抑制普通会话通知。 */
+  private reportStep(live: Live, turn?: Turn | null, cancelled = false): boolean {
     if (live.record.origin !== 'task') return false
     const output = turn ? this.turnAnswer(live, turn) : null
     this.deps.task?.current?.turnEnded(live.id, {
       byUser: live.userTurn,
+      ...(cancelled ? { cancelled: true } : {}),
       limit: stepLimit(live.record),
       ...(output !== null ? { output } : {}),
       ...(live.stepStructuredReport ? { structuredReport: true } : {}),
@@ -25312,6 +25314,7 @@ export class SessionManager {
         })
         this.persist(live)
         this.touch(live.id)
+        this.reportStep(live, null, true)
       }
     }
     // Settle any remaining non-blocking permission cards after the turn ends.
