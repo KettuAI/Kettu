@@ -55,10 +55,7 @@ describe('SkillTerminalService — 终端目录受管软链同步', () => {
     await mkdir(userBetaDir, { recursive: true })
     await writeFile(path.join(userBetaDir, 'SKILL.md'), 'User own beta')
 
-    let skills: MarketSkill[] = [
-      makeSkill('s-alpha', 'alpha'),
-      makeSkill('s-beta', 'beta'),
-    ]
+    let skills: MarketSkill[] = [makeSkill('s-alpha', 'alpha'), makeSkill('s-beta', 'beta')]
 
     const service = new SkillTerminalService({
       log: () => {},

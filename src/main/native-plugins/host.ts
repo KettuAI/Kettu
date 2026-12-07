@@ -212,7 +212,9 @@ class NativeLineBuffer {
         continue
       }
       const full =
-        this.chunks.length === 0 ? part : Buffer.concat([...this.chunks, part], this.bytes + part.length)
+        this.chunks.length === 0
+          ? part
+          : Buffer.concat([...this.chunks, part], this.bytes + part.length)
       this.chunks.length = 0
       this.bytes = 0
       const line = full.toString('utf8').replace(/\r$/, '')
@@ -395,11 +397,7 @@ export class NativeProcessGuard {
     proc.kill('SIGKILL')
   }
 
-  private handleExit(
-    proc: ManagedNativeProcess,
-    code: number | null,
-    signal: string | null,
-  ): void {
+  private handleExit(proc: ManagedNativeProcess, code: number | null, signal: string | null): void {
     if (this.stoppingProc === proc) {
       this.finishStopping(proc)
       return
@@ -413,10 +411,7 @@ export class NativeProcessGuard {
 
   private recordCrash(detail: string): void {
     const now = this.now()
-    this.crashes = [
-      ...this.crashes.filter((at) => now - at < NATIVE_PLUGIN_CRASH_WINDOW_MS),
-      now,
-    ]
+    this.crashes = [...this.crashes.filter((at) => now - at < NATIVE_PLUGIN_CRASH_WINDOW_MS), now]
     if (this.crashes.length >= NATIVE_PLUGIN_MAX_CRASHES) {
       const summary = `1 分钟内连续崩溃 ${NATIVE_PLUGIN_MAX_CRASHES} 次已自动停用（${detail}）`
       this.log.error(`原生插件 ${this.options.id}: ${summary}`)
@@ -534,9 +529,8 @@ function emptyStoredEntry(): StoredNativePluginEntry {
 
 /** 生成首个官方 Tier 3 插件：Dynamic Island（macOS 灵动岛）的默认内置目录条目。 */
 export function createDynamicIslandManifestEntry(appVersion: string): NativePluginManifestEntry {
-  const version = appVersion && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(appVersion)
-    ? appVersion
-    : '0.1.51'
+  const version =
+    appVersion && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(appVersion) ? appVersion : '0.1.51'
   const assetName = 'kettu-island-darwin-universal'
   return {
     id: DYNAMIC_ISLAND_PLUGIN_ID,
@@ -570,7 +564,8 @@ export function createDynamicIslandManifestEntry(appVersion: string): NativePlug
       },
       'zh-CN': {
         title: '灵动岛',
-        summary: '在 macOS 屏幕刘海或菜单栏顶部实时展示会话进度、卡住提醒、套餐额度与交互式审批卡。',
+        summary:
+          '在 macOS 屏幕刘海或菜单栏顶部实时展示会话进度、卡住提醒、套餐额度与交互式审批卡。',
         description:
           '基于原生 Swift 编写的 macOS 顶部刘海扩展。无需切换窗口即可实时查看会话状态、处理授权审批、接收更新与套餐额度提醒；卸载后自动彻底清理二进制并恢复系统通知。',
       },
@@ -599,8 +594,7 @@ function dynamicIslandPermissions(
       },
       'zh-CN': {
         title: '受限 stdio JSON 通道 · 无需任何 macOS 系统敏感权限',
-        description:
-          '仅通过受限管道接收会话摘要与审批选项，绝不读取本地文件、凭据密钥或屏幕画面。',
+        description: '仅通过受限管道接收会话摘要与审批选项，绝不读取本地文件、凭据密钥或屏幕画面。',
       },
     },
   }
@@ -1260,8 +1254,7 @@ export class ClientNativePluginHost {
         : (guard?.getState() ?? { state: 'off' })
 
     const runDetail =
-      driver?.getRunDetail?.() ??
-      (runState.state === 'failed' ? (runState.detail ?? null) : null)
+      driver?.getRunDetail?.() ?? (runState.state === 'failed' ? (runState.detail ?? null) : null)
 
     const sha256Verified = Boolean(isInstalledOnDisk && state?.sha256)
     const permissions = driver?.getPermissions

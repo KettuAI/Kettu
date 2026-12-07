@@ -31,7 +31,15 @@ function IslandRowTile() {
           strokeWidth="1.2"
         />
         <circle cx="8" cy="14" r="2.2" fill="var(--attention-dot)" />
-        <rect x="13" y="12.75" width="9" height="2.5" rx="1.25" fill="currentColor" fillOpacity="0.88" />
+        <rect
+          x="13"
+          y="12.75"
+          width="9"
+          height="2.5"
+          rx="1.25"
+          fill="currentColor"
+          fillOpacity="0.88"
+        />
       </svg>
     </span>
   )

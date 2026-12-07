@@ -1139,8 +1139,7 @@ export class TerminalManager {
     try {
       const processes = await Promise.resolve(this.options.windowsProcesses()).catch(() => null)
       const now = this.now()
-      const startTimeoutMs =
-        this.options.windowsBusyStartTimeoutMs ?? WINDOWS_BUSY_START_TIMEOUT_MS
+      const startTimeoutMs = this.options.windowsBusyStartTimeoutMs ?? WINDOWS_BUSY_START_TIMEOUT_MS
       for (const terminal of watched) {
         if (
           !terminal.watchWindowsBusy ||

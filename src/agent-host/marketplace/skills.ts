@@ -662,8 +662,7 @@ export class MarketSkillsService {
     if (strategy === 'rename') {
       targetName = params.newName ?? uniqueSkillName(incoming.name, kept)
     }
-    const finalFiles =
-      targetName === incoming.name ? files : rewriteSkillName(files, targetName)
+    const finalFiles = targetName === incoming.name ? files : rewriteSkillName(files, targetName)
     const id = `local:${randomUUID()}`
     await this.keep(id, targetName, finalFiles)
     return {

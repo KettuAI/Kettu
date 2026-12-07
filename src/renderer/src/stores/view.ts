@@ -1731,9 +1731,7 @@ function handed<T>(panels: Record<string, T>, from: string, to: string): Record<
 
 /** 判断视图是否属于产出品板块（产出品列表、最近删除或由产出品列表打开的查看器）。 */
 function isArtifactsSection(view: MainView): view is ArtifactsSectionView {
-  return (
-    view.kind === 'artifacts' || (view.kind === 'artifact' && view.back.kind === 'artifacts')
-  )
+  return view.kind === 'artifacts' || (view.kind === 'artifact' && view.back.kind === 'artifacts')
 }
 
 /** 校验待恢复的产出品板块视图：若记忆中的产出品已被隐藏或永久删除，则回落回列表页。 */
@@ -1988,17 +1986,15 @@ export function openBotEditor(
  *   - 若当前仅被设置浮层遮挡，关闭设置并保持底层市场页面原样；
  *   - 若当前已停留在市场页内，再次点击则回到市场首页（保留当前显式选中的主机，已在首页则不变）。
  */
-export function openMarketplace(
-  options?: {
-    item?: string
-    tab?: MarketplaceTab
-    subtab?: MarketplaceInstalledTab
-    hostId?: string | null
-    from?: SessionView
-    /** 返回目录页时是否恢复离开前的滚动位置。 */
-    restoreScroll?: boolean
-  },
-): void {
+export function openMarketplace(options?: {
+  item?: string
+  tab?: MarketplaceTab
+  subtab?: MarketplaceInstalledTab
+  hostId?: string | null
+  from?: SessionView
+  /** 返回目录页时是否恢复离开前的滚动位置。 */
+  restoreScroll?: boolean
+}): void {
   const hasExplicitTarget =
     options !== undefined &&
     (options.item !== undefined ||
@@ -2014,10 +2010,7 @@ export function openMarketplace(
       // 当前已经在市场页且未被设置浮层遮挡时，再次点击市场入口回到市场首页。
       if (s.main.kind === 'marketplace' && !s.settings.open) {
         const alreadyHome =
-          !s.main.item &&
-          (!s.main.tab || s.main.tab === 'all') &&
-          !s.main.subtab &&
-          !s.main.from
+          !s.main.item && (!s.main.tab || s.main.tab === 'all') && !s.main.subtab && !s.main.from
         if (alreadyHome) {
           return s.lastMarketplaceView === s.main ? s : { lastMarketplaceView: s.main }
         }
@@ -2330,7 +2323,9 @@ export function closeHiddenArtifacts(hidden: ReadonlySet<string>): void {
         const sideArtifactPage = { ...s.sideArtifactPage }
         if (hideMain) delete sideArtifactPage[MAIN_ARTIFACT_PANEL]
         return {
-          ...(hideMain && s.main.kind === 'artifact' ? { main: s.main.back, sideArtifactPage } : {}),
+          ...(hideMain && s.main.kind === 'artifact'
+            ? { main: s.main.back, sideArtifactPage }
+            : {}),
           ...(hideLast && s.lastArtifactsView?.kind === 'artifact'
             ? { lastArtifactsView: s.lastArtifactsView.back }
             : {}),

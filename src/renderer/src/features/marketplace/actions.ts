@@ -382,9 +382,13 @@ export async function updateManagedSkill(scope: HostScope, kept: MarketSkill): P
       delete next[kept.id]
       return { skillUpdates: next }
     })
-    toast(t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }), undefined, {
-      tone: 'success',
-    })
+    toast(
+      t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }),
+      undefined,
+      {
+        tone: 'success',
+      },
+    )
   } catch (e) {
     warnRetry(
       t('toast.updateFailed', { name: kept.name, error: errorMessage(e) }),

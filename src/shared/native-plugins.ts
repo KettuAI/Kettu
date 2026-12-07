@@ -95,11 +95,7 @@ export interface SignedReleaseManifest {
 
 /** 客户端原生插件在当前电脑上的安装状态。 */
 export type NativePluginInstallState =
-  | 'not-installed'
-  | 'downloading'
-  | 'verifying'
-  | 'installed'
-  | 'error'
+  'not-installed' | 'downloading' | 'verifying' | 'installed' | 'error'
 
 /** 客户端原生插件运行失败的具体原因。 */
 export type NativePluginFailureReason = 'crashed' | 'protocol' | 'missing' | 'untrusted'

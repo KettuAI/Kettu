@@ -1189,7 +1189,9 @@ describe('sending a push', () => {
       },
     })
     // Long CJK body and options that would exceed MAX_SEALED in full form.
-    const longBody = '请确认是否继续执行生产环境数据库迁移脚本并同步更新所有关联服务的配置文件：' + '配置内容明细'.repeat(120)
+    const longBody =
+      '请确认是否继续执行生产环境数据库迁移脚本并同步更新所有关联服务的配置文件：' +
+      '配置内容明细'.repeat(120)
     const longOption = '推荐执行方案包含完整的回滚校验与灰度发布步骤以及自动健康检查'.repeat(6)
 
     t.sender.send({
