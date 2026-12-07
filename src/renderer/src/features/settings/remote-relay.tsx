@@ -104,18 +104,20 @@ export function RelaySignIn() {
 }
 
 /**
- * Let devices on the account find this computer and ask to be added; only through the official
- * Kettu relay, which names the computer to the account.
+ * 允许同账号设备或同一自建中继上的设备发现这台电脑并请求添加；
+ * 只要官方 Kettu 中继（云服务开启时）或自建中继任一开启即可生效。
  */
 export function DiscoverableSwitch({ label }: { label: string }) {
   const { hostId, useSettingsStore } = useHostScope()
   const readOnly = isWeb || hostId !== null
+  const cloudOff = useCloudOffHere()
   const checked = useSettingsStore((s) => s.settings.remote.discoverable)
-  const officialOff = useSettingsStore((s) => !s.settings.remote.relay)
+  const hasRelay = useSettingsStore(
+    (s) => (!cloudOff && s.settings.remote.relay) || s.settings.remote.ownRelayEnabled,
+  )
   const [apply, error] = useApply()
-  if (readOnly) return <RemoteBooleanPill value={!officialOff && checked} />
-  if (officialOff)
-    return <SettingSwitch label={label} checked={false} disabled onChange={() => {}} />
+  if (readOnly) return <RemoteBooleanPill value={hasRelay && checked} />
+  if (!hasRelay) return <SettingSwitch label={label} checked={false} disabled onChange={() => {}} />
   return (
     <>
       <ControlError error={error} />

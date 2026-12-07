@@ -617,4 +617,121 @@ describe('pairing with a host of the account through the relay', () => {
       publicKey: desktopReverseHost.publicKey,
     })
   })
+
+  it('supports account-free discovery and 6-digit pairing over a self-hosted own relay', async () => {
+    const OWN = 'https://own.example.com'
+    const ACCESS_KEY = 'krk_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8'
+    const relays = new FakeRelays()
+    relays.relay(OWN).useAccessKey(ACCESS_KEY, true)
+
+    const hostDir = tempDir()
+    const hostKey = await generateKeyPair()
+    const relayKey = await importRelayKey(await newRelaySeed())
+    const relayId = await relayHostId(relayKey.publicKey)
+    const events: DiscoveryRequestEvent[] = []
+    const discovery = new DiscoveryRequests({ send: (event) => events.push(event) })
+    discovery.setEnabled(true)
+
+    const server = new RemoteServer({
+      staticKey: hostKey,
+      devices: await DeviceStore.load(hostDir, log),
+      activity: await ActivityLog.load(hostDir, log),
+      pairing: new PairingCodes({
+        hostKey: hostKey.publicKey,
+        addresses: () => [],
+        send: () => {},
+      }),
+      discovery,
+      host: { name: 'HomeNAS', platform: 'linux', version: '0.1.56' },
+      uploads: path.join(hostDir, 'uploads'),
+      openAgentPort: async () => memoryPorts()[0],
+      account: () => null,
+      relay: () => ({ id: relayId, urls: [], own: { url: OWN } }),
+      relayId: () => relayId,
+      changed: () => {},
+      log,
+    })
+    cleanups.push(() => server.stop('stopping'))
+
+    const ownHost = new RelayHost({
+      main: OWN,
+      own: { id: 'own', url: OWN },
+      id: relayId,
+      key: relayKey,
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: (socket) =>
+        void webSocketTransport(socket, true).then(
+          (transport) => server.accept(transport, 'relay'),
+          () => {},
+        ),
+      profile: () => (discovery.on ? hostProfile(hostKey.publicKey, 'HomeNAS', 'linux') : null),
+      changed: () => {},
+      log,
+    })
+    ownHost.start()
+    ownHost.setToken(ACCESS_KEY)
+    cleanups.push(() => ownHost.stop())
+    await expect
+      .poll(() => relays.relay(OWN).hosts.get(relayId)?.profile?.name, POLL)
+      .toBe('HomeNAS')
+
+    // 未登录任何官方 Kettu 账号（token = null, account = null），仅凭自建中继配置即可发现并完成 6 位码配对。
+    const unauthorizedCalls: string[] = []
+    const states: HostPairingState[] = []
+    const clientHosts = await HostStore.load(tempDir(), log)
+    const client = new HostClient({
+      key: await generateKeyPair(),
+      hosts: clientHosts,
+      client: { kind: 'desktop', version: '0.1.56', platform: 'macOS 26' },
+      name: () => 'MacBook',
+      account: () => null,
+      changed: () => {},
+      pairing: (_id, state) => states.push(state),
+      log,
+      relay: {
+        main: MAIN,
+        token: () => null,
+        ownRelay: () => ({ url: OWN, pin: null, key: ACCESS_KEY }),
+        openSocket: relays.openSocket,
+        fetchJson: relays.fetchJson,
+        unauthorized: (tok) => unauthorizedCalls.push(tok),
+      },
+      timeoutMs: 5000,
+    })
+    cleanups.push(() => client.stop())
+
+    const discovered = await client.discover(null)
+    expect(discovered).toEqual({
+      state: 'ok',
+      hosts: [
+        {
+          relayId,
+          publicKey: base64(hostKey.publicKey),
+          name: 'HomeNAS',
+          platform: 'linux',
+          ownRelay: OWN,
+        },
+      ],
+    })
+
+    client.pairDiscovered(1, relayId, null, 'MacBook Pro')
+    await expect.poll(() => states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => events.length, POLL).toBe(1)
+    const deviceStep = states.at(-1)!
+    const hostEvent = events[0]!
+    expect(deviceStep.state === 'compare' && hostEvent.request.state === 'confirm').toBe(true)
+    if (deviceStep.state === 'compare' && hostEvent.request.state === 'confirm') {
+      expect(deviceStep.code).toBe(hostEvent.request.code)
+    }
+
+    client.matchPairing(1, true)
+    discovery.answer(1, true, 'MacBook')
+    await expect.poll(() => states.at(-1)?.state, POLL).toBe('added')
+    // 设备连接自建中继时严格不发令牌，官方中继零请求，且不会误触发 unauthorized。
+    expect(relays.relay(OWN).deviceTokens).toEqual([null])
+    expect(relays.relay(MAIN).sockets).toHaveLength(0)
+    expect(unauthorizedCalls).toEqual([])
+    expect(clientHosts.list()[0]?.relay?.own).toEqual({ url: OWN })
+  })
 })

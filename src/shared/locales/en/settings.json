@@ -2526,6 +2526,7 @@
       "connectTo": "Connect to {{name}}",
       "available": "Available",
       "discoveredViaOfficial": "Discovered via official relay",
+      "discoveredViaOwn": "Discovered via {{relay}}",
       "computer": {
         "added": "Added",
         "remoteOff": "Remote access off",
@@ -2989,6 +2990,7 @@
       "groupDescription": "How your devices reach this computer from other networks: Kettu’s official relay, a relay you run yourself, or both at once.",
       "groupDescription_web": "How your devices reach {{host}} from other networks: Kettu’s official relay, a relay you run yourself, or both at once.",
       "onlyKettu": "Only while the official Kettu relay is on.",
+      "needAnyRelay": "Turn on the official Kettu relay or your own relay to let devices find this computer.",
       "official": {
         "name": "Use official Kettu relay",
         "description": "Run by Kettu using your Kettu account. Works alongside your own relay with automatic fastest-path switching.",
@@ -3109,8 +3111,10 @@
     },
     "discoverable": {
       "name": "Let devices on your account find this computer",
-      "description": "Your devices signed in to the same Kettu account list this computer and can ask to connect. You still approve each one here.",
-      "description_web": "Your devices signed in to the same Kettu account list {{host}} and can ask to connect. You still approve each one on {{host}}.",
+      "description": "Devices signed in to the same Kettu account, or using the same self-hosted relay link, can list this computer and ask to connect. You still approve each one here.",
+      "description_web": "Devices signed in to the same Kettu account, or using the same self-hosted relay link, can list {{host}} and ask to connect. You still approve each one on {{host}}.",
+      "ownDescription": "Devices using the same self-hosted relay link can list this computer and ask to connect — no Kettu account required. You still approve each one here.",
+      "ownDescription_web": "Devices using the same self-hosted relay link can list {{host}} and ask to connect — no Kettu account required. You still approve each one on {{host}}.",
       "keywords": "discover find account devices connect pair list"
     },
     "preventSleep": {

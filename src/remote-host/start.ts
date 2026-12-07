@@ -547,6 +547,11 @@ export function startRemoteHost(
             (transport) => server.accept(transport, 'relay'),
             () => {},
           ),
+        // 自建中继若宣告 `hosts` feature，则在开启可发现时上报主机 profile，供同中继免账号发现。
+        profile: () =>
+          discovery.on
+            ? hostProfile(staticKey.publicKey, server.options.host.name, platform)
+            : null,
         changed: ownChanged,
         legsChanged: () => {
           changed()
@@ -572,20 +577,24 @@ export function startRemoteHost(
       changed()
     }
     const ownHost = (): ReverseHost | null => {
-      if (!relayEnabled || !relayUrl) return null
       const served = onRelay()
       const profile = hostProfile(staticKey.publicKey, server.options.host.name, platform)
-      if (!served || served.urls.length === 0 || !profile) return null
-      const official = served.urls.filter((url) => url === relayUrl || url.startsWith('https:'))
-      if (official.length === 0) return null
+      if (!served || profile === null) return null
+      // 优先使用官方中继地址；仅启用自建中继时，回退使用自建中继地址及 pin 支持反向互加。
+      const official =
+        relayEnabled && relayUrl
+          ? served.urls.filter((url) => url === relayUrl || url.startsWith('https:'))
+          : []
+      const relays = official.length > 0 ? official : served.own ? [served.own.url] : served.urls
+      const pin = official.length > 0 ? served.pin : (served.own?.pin ?? served.pin)
+      if (relays.length === 0) return null
       return {
         relayId: served.id,
         publicKey,
         name: profile.name,
         platform,
-        relays: official,
-        // The owner's own relay at an IP address, which the other computer checks by its pin.
-        ...(served.pin ? { pin: served.pin } : {}),
+        relays,
+        ...(pin ? { pin } : {}),
         version: appVersion,
       }
     }
@@ -685,12 +694,13 @@ export function startRemoteHost(
     }
   }
 
-  /** Takes discovery requests while discoverable on the official Kettu relay and signed in. */
-  function applyDiscovery({ discovery, relay }: Serving): void {
-    discovery.setEnabled(
-      discoverable && relay.current !== null && relayEnabled && relayCredential() !== null,
-    )
+  /** 只要官方中继（已登录）或自建中继任一就绪且开启可发现，即接收发现请求并同步上报 profile。 */
+  function applyDiscovery({ discovery, relay, ownSwitch }: Serving): void {
+    const officialReady = relay.current !== null && relayEnabled && relayCredential() !== null
+    const ownReady = ownSwitch.current !== null && ownRelay !== null
+    discovery.setEnabled(discoverable && (officialReady || ownReady))
     relay.current?.profileChanged()
+    ownSwitch.current?.profileChanged()
   }
 
   async function stopServing(
@@ -733,6 +743,7 @@ export function startRemoteHost(
             relay: {
               main: relayUrl,
               token: relayCredential,
+              ownRelay: () => ownRelay,
               openSocket: openRelaySocket,
               fetchJson: fetchRelayJson,
               unauthorized: reportRelayUnauthorized,

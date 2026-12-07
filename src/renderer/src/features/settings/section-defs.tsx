@@ -1476,6 +1476,9 @@ function useDesktopHostsSection(): SectionDef {
   const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
   const discovered = useDiscoveredHosts(active)
   const cloudOff = useCloudOff()
+  const ownRelayActive = useSettingsStore(
+    (s) => s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
+  )
   // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
   useEffect(() => {
     if (!active) return
@@ -1567,8 +1570,8 @@ function useDesktopHostsSection(): SectionDef {
     actions: <AccountHostsActions signedOut={discovered?.state === 'signed_out'} />,
     note: <GroupNote>{t('hosts.account.note')}</GroupNote>,
   })
-  // Placed directly below connected computers so 1-click account discovery is never buried.
-  if (!cloudOff) {
+  // Placed directly below connected computers so 1-click discovery (account or own relay) is never buried.
+  if (!cloudOff || ownRelayActive) {
     rows.push(
       {
         id: 'account-hosts',
