@@ -273,12 +273,12 @@ const INITIALIZE = {
  * A service with memory, the Marketplace, computer use, workflow suggestions and next-message
  * suggestions on.
  */
-async function everythingOn(): Promise<ArtifactService> {
+async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
   const deps = {
     log: () => {},
     plan: {},
     suggest: { note: () => true },
-    sessions: {},
+    sessions,
     memory: { service: { enabled: true } },
     market: { on: true },
     computer: { call: () => Promise.reject(new Error('not in this test')) },
@@ -307,9 +307,24 @@ describe('what an agent reads before it searches its tools', () => {
   it("is Kettu's guide and the plan paragraph in the server's prompt", async () => {
     const service = await everythingOn()
     const [server] = service.servers('s1', '/repo')
-    expect(server?.type === 'http' && server.prompt).toBe(
-      `${service.guidePrompt(true)}\n\n${PLAN_PROMPT}`,
-    )
+    const prompt = server?.type === 'http' ? server.prompt : undefined
+    expect(prompt).toBe(service.guidePrompt(true))
+    expect(prompt?.endsWith(`\n\n${PLAN_PROMPT}`)).toBe(true)
+  })
+
+  // set_plan 的描述不再携带规则，所以每种列法、每种引导写法都必须带上它们。
+  it("gives every agent that lists set_plan the plan rules in the guide, not in the tool's description", async () => {
+    const service = await everythingOn()
+    for (const listing of ['all', 'core', 'tiered'] as const) {
+      for (const skills of [true, false]) {
+        expect(service.guidePrompt(skills, listing)).toContain(PLAN_PROMPT)
+        expect(service.guidePrompt(skills, listing, false, false)).not.toContain(PLAN_PROMPT)
+      }
+    }
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const plan = tools.find((tool) => tool.name === PLAN_TOOL)
+    expect(plan?.description).toContain('Subagents must not call this tool.')
+    expect(plan?.description).not.toContain('two or more steps')
   })
 
   // Claude Code defers MCP tools behind a search, so an entry tool it does not list goes unused.
@@ -333,6 +348,17 @@ describe('what an agent reads before it searches its tools', () => {
         'update_memory',
       ].sort(),
     )
+  })
+
+  // Claude Code 每次请求都完整发送这些工具：守住 #4435 压下来的体积，新增或加长其中的工具时
+  // 需要有意调整这里的上限。
+  it('keeps the tools Claude Code loads up front in a user session within their budget', async () => {
+    const service = await everythingOn({ info: () => ({ origin: 'user', startedBy: null }) })
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const chars = tools
+      .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
+      .reduce((sum, tool) => sum + JSON.stringify(declared(tool)).length, 0)
+    expect(chars).toBeLessThanOrEqual(9_300)
   })
 })
 

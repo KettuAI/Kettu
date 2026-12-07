@@ -822,18 +822,8 @@ export class ArtifactService {
     plan = true,
   ): string {
     const text = guidePrompt(this.guideFlags, skills, listing)
-    // Another ACP agent reads the plan's rules in set_plan's description, which this one may drop.
-    const withPlan = listing === 'core' && plan ? `${text}\n\n${PLAN_PROMPT}` : text
-    const mode = normalizeSuggestMode(suggests)
-    if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
-    if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
-    return withPlan
-  }
-
-  /** The prompt an agent that reads the servers' prompts puts into its instructions. */
-  private prompt(listing: ToolListing, suggests: ServiceSuggestMode, plan: boolean): string {
-    const base = guidePrompt(this.guideFlags, true, listing)
-    const withPlan = plan ? `${base}\n\n${PLAN_PROMPT}` : base
+    // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则。
+    const withPlan = plan ? `${text}\n\n${PLAN_PROMPT}` : text
     const mode = normalizeSuggestMode(suggests)
     if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
     if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
@@ -911,7 +901,8 @@ export class ArtifactService {
     const folderSessions =
       callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
     const role = this.sessionRoleOf(sessionId)
-    const allowedSessionNames = new Set(sessionToolsForRole(role).map((tool) => tool.name))
+    // 按名字取该角色的版本：同名工具的声明可能随角色收窄（如非 Bot 会话的 start_session）。
+    const roleSessionTools = new Map(sessionToolsForRole(role).map((tool) => [tool.name, tool]))
     // Without a session, as for the Marketplace's page, every tool some agent gets.
     const skills = grant
       ? sessionId !== null
@@ -920,9 +911,11 @@ export class ArtifactService {
           [...folderSessions].some((id) => this.skillTools?.listed(id) === true)
       : this.skillTools
     const base = this.terminalTools?.listed(this.serviceTools) ?? this.serviceTools
-    const filteredBase = base.filter(
-      (tool) => !isSessionToolName(tool.name) || allowedSessionNames.has(tool.name),
-    )
+    const filteredBase = base.flatMap((tool) => {
+      if (!isSessionToolName(tool.name)) return [tool]
+      const own = roleSessionTools.get(tool.name)
+      return own ? [own] : []
+    })
     const serviceTools =
       grant && !grant.plan
         ? filteredBase.filter((tool) => !isPlanToolName(tool.name))
@@ -1004,7 +997,7 @@ export class ArtifactService {
     return entry(
       url,
       grant.token,
-      this.prompt(listing, mode, plan),
+      this.guidePrompt(true, listing, mode, plan),
       plan,
       mode,
       grant.tiered,

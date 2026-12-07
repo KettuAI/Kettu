@@ -829,7 +829,8 @@ export interface SessionRoles {
 /** Kettu's memory as sessions hand it to their agents and write what their agents propose. */
 export interface SessionMemoryDeps {
   readonly enabled: boolean
-  index(project: string | null, tools: boolean): Promise<string>
+  /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
+  index(project: string | null, tools: boolean, botMemory?: boolean): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
   botIndex?(botId: string): Promise<string>
   save(
@@ -9734,7 +9735,11 @@ export class SessionManager {
     if (!memory?.enabled) return null
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
     try {
-      const text = await memory.index(project, tools)
+      const text = await memory.index(
+        project,
+        tools,
+        record.origin === 'bot_main' || Boolean(record.bot),
+      )
       // The main chat gets its Bot's memory in its own context block.
       const bot = record.origin === 'bot_main' ? null : record.bot
       if (!bot || !memory.botIndex) return { text }

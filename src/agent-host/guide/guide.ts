@@ -261,8 +261,8 @@ export function serviceInstructions(
       'first message and reports with report_step. Topic workflows.',
     ...(plan
       ? [
-          `Plan: ${PLAN_TOOL} shows the progress of a task of two or more steps; its description ` +
-            'has the rules.',
+          `Plan: ${PLAN_TOOL} shows the progress of a task of two or more steps; your ` +
+            'instructions have the rules.',
         ]
       : []),
     "Browser: the browser_* tools open and check, in Kettu's browser the user watches, the web " +

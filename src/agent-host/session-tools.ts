@@ -1137,6 +1137,20 @@ const LEVEL_NAMES: Record<BotGrantLevel, string> = {
   full: 'full access',
 }
 
+// retry_of 与 after 只对 Bot 派发的工作生效，其他会话传了也会被拒绝；Claude Code 每次请求都发送
+// start_session 的完整 schema，所以已知不是 Bot 的会话不再声明这两个参数，调用时照常校验。
+const BOT_ONLY_START_ARGS: ReadonlySet<string> = new Set(['retry_of', 'after'])
+
+const START_OUTSIDE_BOTS: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {}).filter(
+      ([key]) => !BOT_ONLY_START_ARGS.has(key),
+    ),
+  )
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+})()
+
 /** The self-management tools a started (leaf) sub-session may use. */
 const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_session',
@@ -1164,6 +1178,10 @@ export function sessionToolsForRole(params: {
   // Routine runs only expose `start_session` when explicitly opted in via `allowSubsessions`.
   if (origin === 'routine' && routineAllowSubsessions !== true) {
     return SESSION_TOOLS.filter((tool) => tool.name !== 'start_session')
+  }
+  // 来源未知时（如共享目录授权或 Marketplace 页面）保留完整声明。
+  if (origin !== null && origin !== 'bot_main' && origin !== 'bot_work') {
+    return SESSION_TOOLS.map((tool) => (tool.name === 'start_session' ? START_OUTSIDE_BOTS : tool))
   }
   return SESSION_TOOLS
 }
