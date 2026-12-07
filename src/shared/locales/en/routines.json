@@ -317,6 +317,7 @@
       "claude-code": "Claude Code asks before edits and most commands, so Kettu answers each.",
       "codex": "Codex keeps its own sandbox: Edit the project also runs commands inside the project without asking; leaving the project or reaching the network asks.",
       "antigravity": "Google Antigravity asks in its default mode for edits, commands and MCP calls, so Kettu answers inside this scope and asks for anything outside it.",
+      "grok": "Grok asks before edits and commands in its default mode, so Kettu answers inside this scope and asks for anything outside it.",
       "deepseek": "DeepSeek uses read-only for Read and workspace-write for Edit and Commands, with Kettu answering permission requests inside this scope.",
       "opencode": "OpenCode asks only for what its own permission settings mark “ask”; by default it asks nothing, so Kettu cannot hold it to this scope.",
       "pi": "Kettu checks every Pi tool call through its extension, answering inside this scope and asking for anything outside it (requires Pi 1.0 or later).",

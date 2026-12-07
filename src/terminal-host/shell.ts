@@ -3,6 +3,7 @@ import { access, constants, lstat, readlink, stat } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
 import { withLongPaths } from '@shared/git'
 import type { Platform } from '@shared/platform'
+import type { ProxySettings } from '@shared/settings'
 
 export interface ShellSpec {
   file: string
@@ -382,4 +383,76 @@ export function shellEnvironment(
   env.TERM_PROGRAM_VERSION = appVersion
   if (platform === 'darwin' && !env.LANG) env.LANG = 'en_US.UTF-8'
   return withLongPaths(env, platform)
+}
+
+const PROXY_ENV_NAMES = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'ZCODE_HTTP_PROXY',
+  'ZCODE_NO_PROXY',
+] as const
+const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1', '::1'] as const
+
+function deleteEnvKey(env: Record<string, string>, name: string, platform: Platform): void {
+  if (platform !== 'win32') {
+    delete env[name]
+    return
+  }
+  const target = name.toUpperCase()
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === target) delete env[key]
+  }
+}
+
+/** 合并用户 NO_PROXY 与本机回环地址，确保浏览器 OAuth 回调（如 localhost:1455）始终直连。 */
+function mergeLoopbackNoProxy(noProxy: string): string {
+  const entries: string[] = []
+  const seen = new Set<string>()
+  const add = (value: string): void => {
+    const trimmed = value.trim()
+    if (!trimmed) return
+    const normalized = trimmed.toLowerCase()
+    if (seen.has(normalized)) return
+    seen.add(normalized)
+    entries.push(trimmed)
+  }
+  for (const entry of noProxy.split(/[,;\r\n]+/)) add(entry)
+  for (const loopback of LOOPBACK_NO_PROXY) add(loopback)
+  return entries.join(',')
+}
+
+/**
+ * 为 Agent 登录终端注入 Kettu 自定义代理变量：仅通过子进程环境变量透传，不暴露到命令行文本与历史，
+ * 同时保证本机回环地址在 NO_PROXY 中，避免本地 OAuth 回调被错误转发到代理。
+ */
+export function applyTerminalProxy(
+  env: Record<string, string>,
+  proxy: ProxySettings,
+  platform: Platform,
+): Record<string, string> {
+  if (proxy.mode !== 'custom') return env
+  const url = proxy.url.trim()
+  if (!url) return env
+  const out = { ...env }
+  for (const name of PROXY_ENV_NAMES) {
+    deleteEnvKey(out, name, platform)
+    deleteEnvKey(out, name.toLowerCase(), platform)
+  }
+  const noProxy = mergeLoopbackNoProxy(proxy.noProxy)
+  const values: [string, string][] = [
+    ['HTTP_PROXY', url],
+    ['HTTPS_PROXY', url],
+    ['NO_PROXY', noProxy],
+  ]
+  if (/^socks/i.test(url)) values.push(['ALL_PROXY', url])
+  for (const [name, value] of values) {
+    out[name] = value
+    if (platform !== 'win32') out[name.toLowerCase()] = value
+  }
+  // ZCode CLI 启动时会主动清洗标准 HTTP_PROXY/HTTPS_PROXY，仅读取 ZCODE_HTTP_PROXY 与 ZCODE_NO_PROXY。
+  out.ZCODE_HTTP_PROXY = url
+  out.ZCODE_NO_PROXY = noProxy
+  return out
 }

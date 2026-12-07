@@ -29,6 +29,7 @@ export const VENDORS: Partial<Record<HarnessId, string>> = {
   muse: 'Meta',
   codewhale: 'Codewhale',
   deepseek: 'DeepSeek',
+  zcode: 'Z.ai',
 }
 
 export function useAction(): [(run: () => Promise<unknown>) => void, boolean, string | null] {

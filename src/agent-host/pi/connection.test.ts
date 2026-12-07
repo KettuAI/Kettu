@@ -484,6 +484,20 @@ describe('starting a session', () => {
     expect(spawned[0]!.exitCode).toBe(0)
   })
 
+  it('reports model providers for hidden options sessions used after terminal sign-in', async () => {
+    const { connection, cwd, providers } = await connect({
+      script: (pi) => {
+        pi.models = [...MODELS, { provider: 'openai', id: 'gpt-5', name: 'GPT-5' }]
+      },
+    })
+    const opened = await connection.newSession(cwd, { hidden: 'options' })
+    expect(providers.at(-1)).toEqual([
+      { id: 'example', models: 2 },
+      { id: 'openai', models: 1 },
+    ])
+    await connection.removeHidden(opened.sessionId, () => {})
+  })
+
   it('says why pi went when it exits before it answers', async () => {
     const { connection, cwd } = await connect({
       script: (pi) => {

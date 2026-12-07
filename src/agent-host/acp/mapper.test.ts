@@ -1172,6 +1172,26 @@ describe("Kettu's memory in an agent's title", () => {
     expect(titled('Fix the build errors').thread.session.title).toBe('Fix the build errors')
     expect(titled(null).effects).toEqual([{ kind: 'title', title: null }])
   })
+
+  it('ignores LLM-summarized preamble titles like "Kettu Memory Guide" (#4276)', () => {
+    const { thread, effects } = titled('Kettu Memory Guide')
+    expect(thread.session.title).toBeNull()
+    expect(effects).toEqual([])
+
+    // 若用户本人的第一条消息提到了 Kettu，则不误杀。
+    const genuine = run(
+      [
+        {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'Revise Kettu memory guide' },
+        },
+        { sessionUpdate: 'session_info_update', title: 'Kettu Memory Guide' },
+      ],
+      { replaying: true },
+    )
+    expect(genuine.thread.session.title).toBe('Kettu Memory Guide')
+    expect(genuine.effects).toEqual([{ kind: 'title', title: 'Kettu Memory Guide' }])
+  })
 })
 
 describe('notices and compactions', () => {
@@ -1495,6 +1515,15 @@ describe('extensions and helpers', () => {
     expect(mapReportedAuthStatus({ state: 'unauthenticated', accounts: [] })).toEqual({
       state: 'unauthenticated',
       account: null,
+    })
+    expect(
+      mapReportedAuthStatus({
+        state: 'authenticated',
+        accounts: [{ login: 'octocat', email: 'octocat@github.com', active: true }],
+      }),
+    ).toEqual({
+      state: 'authenticated',
+      account: { kind: 'account', label: 'octocat', email: 'octocat@github.com' },
     })
     expect(mapReportedAuthStatus({ state: 'unexpected' })).toBeNull()
   })

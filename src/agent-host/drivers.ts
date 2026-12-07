@@ -11,6 +11,7 @@ import type { AgentDriver } from './driver'
 import { heldBack, inNpmRange, letThrough, type HarnessRule } from './harness-manifest'
 import { OPENCODE_SERVER_DRIVER } from './opencode/driver'
 import { PI_DRIVER } from './pi/driver'
+import { ZCODE_DRIVER } from './zcode/driver'
 
 export const DRIVERS: Readonly<Record<AgentProtocol, AgentDriver>> = {
   acp: ACP_DRIVER,
@@ -21,6 +22,7 @@ export const DRIVERS: Readonly<Record<AgentProtocol, AgentDriver>> = {
   'dsh-sdk': DSH_DRIVER,
   'opencode-server': OPENCODE_SERVER_DRIVER,
   'pi-rpc': PI_DRIVER,
+  'zcode-cli': ZCODE_DRIVER,
 }
 
 /** What replaces the catalog's protocols or the built-in drivers, as a test does. */

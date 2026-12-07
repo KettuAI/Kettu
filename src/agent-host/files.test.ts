@@ -10,7 +10,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT } from '@shared/files'
+import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT, isDirectoryReadError } from '@shared/files'
 import { copyName, FilesService } from './files'
 import { createExec, type Exec } from './git/exec'
 import { tempFolder } from './testing/temp'
@@ -1001,5 +1001,23 @@ describe('FilesService read and write size limits', () => {
       size: 51,
       limit: 50,
     })
+  })
+
+  it('tags directory read errors with reason is_directory for renderer fallback', async () => {
+    const { root, files } = await setup()
+    await mkdir(path.join(root, 'internal', 'acert'), { recursive: true })
+    await writeFile(path.join(root, 'internal', 'acert', 'service.go'), 'package acert\n')
+
+    const err = await files.read(root, 'internal/acert').catch((error: unknown) => error)
+    expect(err).toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'is_directory' },
+    })
+    expect(isDirectoryReadError(err)).toBe(true)
+
+    const allowedErr = await files
+      .readAllowed(path.join(root, 'internal', 'acert'), 'internal/acert')
+      .catch((error: unknown) => error)
+    expect(isDirectoryReadError(allowedErr)).toBe(true)
   })
 })

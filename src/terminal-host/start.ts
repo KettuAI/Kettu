@@ -95,6 +95,7 @@ export function startTerminalHost(
       },
     })
     terminals.setShellPath(message.settings.shellPath)
+    if (message.proxy) terminals.setProxy(message.proxy)
     terminals.setAuthCommands(message.authCommands)
     manager = terminals
     server = new PortServer(
@@ -134,6 +135,9 @@ export function startTerminalHost(
         break
       case 'terminal-host:settings':
         manager?.setShellPath(message.settings.shellPath)
+        break
+      case 'terminal-host:proxy':
+        manager?.setProxy(message.proxy)
         break
       case 'terminal-host:projects':
         projects?.set(message.paths)

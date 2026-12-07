@@ -149,8 +149,8 @@ describe('side questions', () => {
     expect(sideRoute('pi')).toBe('hidden')
     expect(sideRoute('deepseek')).toBe('none')
     expect(sideRoute('auggie')).toBe('none')
-    // agy's hidden sessions may only be opened and read, never asked anything.
-    expect(sideRoute('antigravity')).toBe('none')
+    // agy 1.5.19+ 通过 close + `agy conversations clean --yes` 静默清理隐藏会话。
+    expect(sideRoute('antigravity')).toBe('hidden')
   })
 
   it('go to an agent that can fork its session through the fork, never past its own way', () => {
@@ -159,6 +159,8 @@ describe('side questions', () => {
     expect(sideRouteWith('opencode', { forkSession: false })).toBe('hidden')
     expect(sideRouteWith('opencode', null)).toBe('hidden')
     expect(sideRouteWith('pi', { forkSession: false })).toBe('hidden')
+    expect(sideRouteWith('antigravity', forks)).toBe('fork')
+    expect(sideRouteWith('antigravity', { forkSession: false })).toBe('hidden')
     expect(sideRouteWith('claude-code', forks)).toBe('claude')
     expect(sideRouteWith('codex', forks)).toBe('codex')
     // A fork of a session whose hidden sessions leave a trace would leave one too.

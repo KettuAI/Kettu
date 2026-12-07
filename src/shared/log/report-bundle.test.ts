@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { DiagnosticsBundle, SessionSummary } from '../agent-host'
 import { parseReportRequest, ReportRequestError, type ReportExtra } from '../report'
 import { DEFAULT_SETTINGS, type SettingsFile } from '../settings'
-import { buildReportFiles, settingsForReport, type ReportParts } from './report-bundle'
+import {
+  agentForReport,
+  buildReportFiles,
+  settingsForReport,
+  type ReportParts,
+} from './report-bundle'
 import { createRedactor } from './redact'
 
 const NOW = Date.parse('2026-11-07T12:00:00.000Z')
@@ -70,6 +75,13 @@ const host = {
 
 const settings: SettingsFile = {
   ...structuredClone(DEFAULT_SETTINGS),
+  agents: {
+    'claude-code': {
+      enabled: true,
+      name: 'Ann Private Claude',
+      binaryPath: '/usr/local/bin/claude',
+    },
+  },
   proxy: { mode: 'custom', url: 'http://ann:pa55word@proxy.example.com:8080', noProxy: '' },
   addedAgents: [
     { id: 'claude-code~work', name: 'Ann at Acme', configDir: '/Users/ann/.acme', created: true },
@@ -81,7 +93,12 @@ const settings: SettingsFile = {
   remote: {
     ...DEFAULT_SETTINGS.remote,
     name: "Ann's MacBook",
-    direct: { enabled: true, web: false, port: 60021, addresses: [{ host: 'home.example.com', port: 60021 }] },
+    direct: {
+      enabled: true,
+      web: false,
+      port: 60021,
+      addresses: [{ host: 'home.example.com', port: 60021 }],
+    },
     ownRelay: { url: 'https://relay.ann-lee.dev', pin: null },
   },
 } as SettingsFile
@@ -233,6 +250,7 @@ describe('buildReportFiles and personal details', () => {
           status: {
             id: 'claude-code',
             name: 'Claude Code',
+            harnessName: 'Claude Code',
             isDefault: true,
             state: 'ready',
             account: { kind: 'account', label: 'Claude Max', email: EMAIL, tier: '5x' },
@@ -352,13 +370,48 @@ describe('buildReportFiles and personal details', () => {
 describe('settingsForReport', () => {
   it('drops who the user is and where they go, and keeps how things are set up', () => {
     const shown = JSON.stringify(settingsForReport(settings))
-    for (const kept of ['pa55word', 'ann:', 'Ann at Acme', "Ann's MacBook", 'bank.example.com']) {
+    for (const kept of [
+      'pa55word',
+      'ann:',
+      'Ann at Acme',
+      'Ann Private Claude',
+      "Ann's MacBook",
+      'bank.example.com',
+    ]) {
       expect(shown).not.toContain(kept)
     }
     expect(shown).not.toContain('home.example.com')
     expect(shown).not.toContain('ann-lee.dev')
     expect(shown).toContain('proxy.example.com:8080')
     expect(shown).toContain('/Users/ann/.acme')
+    expect(shown).toContain('/usr/local/bin/claude')
+  })
+
+  it('redacts renamed default agent names in agentForReport while keeping unchanged harness names', () => {
+    const baseAgent = host.agents[0]!
+    const renamed = agentForReport({
+      ...baseAgent,
+      status: {
+        ...baseAgent.status,
+        id: 'claude-code',
+        name: 'Ann Private Claude',
+        harnessName: 'Claude Code',
+        isDefault: true,
+      },
+    } as never) as { status: { name: string } }
+    expect(renamed.status.name).toBe('<set>')
+
+    const unchanged = agentForReport({
+      ...baseAgent,
+      status: {
+        ...baseAgent.status,
+        id: 'claude-code',
+        name: 'Claude Code',
+        harnessName: 'Claude Code',
+        isDefault: true,
+      },
+    } as never) as { status: { name: string } }
+    expect(unchanged.status.name).toBe('Claude Code')
   })
 })
 

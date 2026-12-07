@@ -50,7 +50,7 @@ export type ModeRank = 1 | 2 | 3 | 4
 export const FULL_ACCESS_RANK: ModeRank = 4
 
 /** Harnesses whose permission modes Kettu ranks on a shared 1..4 scale. */
-export type RankedHarness = 'claude-code' | 'codex' | 'deepseek' | 'antigravity'
+export type RankedHarness = 'claude-code' | 'codex' | 'deepseek' | 'antigravity' | 'grok'
 
 /** Collaboration option id used by Codex for plan mode alongside its permission mode. */
 export const CODEX_COLLABORATION_OPTION_ID = 'collaboration_mode'
@@ -85,6 +85,12 @@ const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
     auto: 3,
     [ANTIGRAVITY_FULL_ACCESS]: 4,
   },
+  grok: {
+    plan: 1,
+    default: 1,
+    auto: 3,
+    bypassPermissions: 4,
+  },
 }
 
 /** Modes offered by each ranked harness, ordered narrow to wide (matching agent menus). */
@@ -93,6 +99,7 @@ const RANKED_MODES: Record<RankedHarness, readonly string[]> = {
   codex: ['read-only', 'workspace-write', 'agent', 'agent-full-access'],
   deepseek: ['plan', 'read-only', 'workspace-write', 'danger-full-access'],
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
+  grok: ['default', 'auto', 'plan', 'bypassPermissions'],
 }
 
 export function isRankedHarness(harness: HarnessId): harness is RankedHarness {

@@ -9207,10 +9207,11 @@ export class SessionManager {
     if (decision !== 'skip') void this.reattachFolder(card.folder)
   }
 
-  /** Every attached session of the folder lets go of its agent once idle, to attach again. */
+  /** 项目设置获准后，丢弃同目录未采纳的预热草稿，并让同目录其余会话空闲后重新挂载。 */
   private async reattachFolder(folder: string): Promise<void> {
     for (const live of [...this.live.values()]) {
-      if (live.prepared || !live.connection || !this.canReopen(live)) continue
+      const isDraft = Boolean(live.prepared && !live.prepared.adopting)
+      if (!isDraft && (live.prepared || !live.connection || !this.canReopen(live))) continue
       let key: string
       try {
         key = await this.folderKey(workDir(live.record))
@@ -9218,6 +9219,10 @@ export class SessionManager {
         continue
       }
       if (key !== folder || !this.live.has(live.id)) continue
+      if (live.prepared) {
+        if (!live.prepared.adopting) void this.dropPrepared(live).catch(() => {})
+        continue
+      }
       live.releaseAfterIdle = PROJECT_ALLOWED_REASON
       this.refreshRelease(live)
     }
@@ -20492,7 +20497,13 @@ export class SessionManager {
   private sideRouteOf(agentId: AgentId): SideChatRoute {
     if (!this.deps.agents.has(agentId)) return 'none'
     const capabilities = this.deps.agents.status(agentId).capabilities
-    return sideRouteWith(agentId, capabilities)
+    const route = sideRouteWith(agentId, capabilities)
+    if (route === 'hidden' || route === 'fork') {
+      const runtime = this.deps.agents.runtime(agentId)
+      // 已初始化但当前版本不支持无痕清理隐藏会话（如旧版 agy < 1.5.19）时回退为 none。
+      if (runtime && !runtime.connection.hiddenSessions) return 'none'
+    }
+    return route
   }
 
   /** The session's side chat; null for a subagent, which has none. */
@@ -20878,12 +20889,17 @@ export class SessionManager {
   lightAgents(): LightAgent[] {
     return this.deps.agents
       .ids()
-      .filter(
-        (agentId) =>
-          !this.deps.agents.isDisabled(agentId) &&
-          answersForOthers(agentId) &&
-          this.sideUsable(agentId),
-      )
+      .filter((agentId) => {
+        if (
+          this.deps.agents.isDisabled(agentId) ||
+          !answersForOthers(agentId) ||
+          !this.sideUsable(agentId)
+        ) {
+          return false
+        }
+        const runtime = this.deps.agents.runtime(agentId)
+        return runtime === null || runtime.connection.hiddenSessions
+      })
       .map((agentId) => ({ agentId, name: this.deps.agents.name(agentId) }))
   }
 

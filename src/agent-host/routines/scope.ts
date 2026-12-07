@@ -11,8 +11,10 @@ const ASKING_MODES: Partial<Record<HarnessId, Record<PermissionScope['level'], s
   'claude-code': { read: 'default', edit: 'default', commands: 'default' },
   codex: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
   antigravity: { read: 'default', edit: 'default', commands: 'default' },
+  grok: { read: 'default', edit: 'default', commands: 'default' },
   deepseek: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
   opencode: { read: 'plan', edit: 'build', commands: 'build' },
+  zcode: { read: 'plan', edit: 'edit', commands: 'build' },
   'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
 }
 

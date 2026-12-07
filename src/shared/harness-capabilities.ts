@@ -40,7 +40,6 @@ export type CapabilityNoteKey =
   | 'acpNoRewind'
   | 'acpStdioAlwaysHttpDepends'
   | 'acpStdioOnlyNoHttp'
-  | 'agyNoSilentDelete'
   | 'clineModelRequestsOnly'
   | 'clineSdkOnly'
   | 'codexEstimatesOnly'
@@ -301,16 +300,26 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     sideChat: NO_SILENT_DELETE,
     workflowsAndRoutines: SUPPORTED,
   },
+  zcode: {
+    steering: UPSTREAM_UNAVAILABLE,
+    rewind: UPSTREAM_UNAVAILABLE,
+    fileRewind: UPSTREAM_UNAVAILABLE,
+    fork: UPSTREAM_UNAVAILABLE,
+    imageInput: SUPPORTED,
+    mcp: UPSTREAM_UNAVAILABLE,
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
+    contextBreakdown: UNAVAILABLE,
+    usageHistory: UNAVAILABLE,
+    planLimits: LIMITS_NOT_YET_SUPPORTED,
+    sideChat: NO_SILENT_DELETE,
+    workflowsAndRoutines: SUPPORTED,
+  },
   antigravity: acpProfile(SUPPORTED, {
     steering: SUPPORTED,
     mcp: SUPPORTED,
     contextBreakdown: SUPPORTED,
     usageHistory: SUPPORTED,
-    sideChat: {
-      status: 'unavailable',
-      gapReason: 'upstream',
-      note: 'agyNoSilentDelete',
-    },
+    sideChat: SUPPORTED,
   }),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,
@@ -340,7 +349,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified upstream plan-limits constraints.
   gemini: acpProfile(LIMITS_VENDOR_DISALLOWS),
-  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER),
+  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER, { contextBreakdown: SUPPORTED }),
   muse: acpProfile(LIMITS_HARNESS_NO_OFFER),
   poolside: acpProfile(LIMITS_HARNESS_NO_OFFER),
   qwen: acpProfile(LIMITS_HARNESS_NO_OFFER),

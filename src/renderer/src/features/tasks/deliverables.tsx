@@ -12,7 +12,7 @@ import { ConfirmedLink } from '@renderer/features/session/link-confirm'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
-import { openFile } from '@renderer/stores/files'
+import { openFile, revealFolder, useFilesStore } from '@renderer/stores/files'
 import { openArtifactTab } from '@renderer/stores/view'
 
 function deliverableKey(item: TaskDeliverable): string {
@@ -114,39 +114,60 @@ function Row({
           <Detail text={t('deliverables.version', { version: item.version })} />
         </>
       )
-    case 'file': {
-      const inside = projectPath ? parseFileRef(item.path, projectPath, true) : null
-      const open =
-        projectPath && inside
-          ? () => openFile(projectPath, inside.path, null, { preview: true })
-          : local
-            ? () => void window.kettu.shell.showItem(item.path)
-            : null
-      const label = (
-        <>
-          <FileTypeIcon
-            path={item.path}
-            className="relative -top-[1.5px] mr-1.5 inline-block size-4 align-middle"
-          />
-          {item.title}
-        </>
-      )
-      return (
-        <>
-          {open ? (
-            <button type="button" title={item.path} className="text-left" onClick={open}>
-              <span className="thread-link">{label}</span>
-            </button>
-          ) : (
-            <span title={item.path}>{label}</span>
-          )}
-          <Detail
-            text={item.detail ?? (nameOf(item.path) === item.title ? null : nameOf(item.path))}
-          />
-        </>
-      )
-    }
+    case 'file':
+      return <FileDeliverableRow item={item} projectPath={projectPath} local={local} />
   }
+}
+
+function FileDeliverableRow({
+  item,
+  projectPath,
+  local,
+}: {
+  item: Extract<TaskDeliverable, { kind: 'file' }>
+  projectPath: string | null
+  local: boolean
+}) {
+  const inside = projectPath ? parseFileRef(item.path, projectPath, true) : null
+  const knownFolder = useFilesStore((s) =>
+    projectPath && inside
+      ? s.byProject[projectPath]?.knownFolders.has(inside.path) === true
+      : false,
+  )
+  const isFolder = inside?.trailingSlash === true || knownFolder
+  const displayPath = item.path.replace(/\/+$/, '') || item.path
+  const open =
+    projectPath && inside
+      ? isFolder
+        ? () => revealFolder(projectPath, inside.path)
+        : () => openFile(projectPath, inside.path, null, { preview: true })
+      : local
+        ? () => void window.kettu.shell.showItem(item.path)
+        : null
+  const label = (
+    <>
+      <FileTypeIcon
+        path={displayPath}
+        folder={isFolder}
+        className="relative -top-[1.5px] mr-1.5 inline-block size-4 align-middle"
+      />
+      {item.title}
+    </>
+  )
+  return (
+    <>
+      {open ? (
+        <button type="button" title={item.path} className="text-left" onClick={open}>
+          <span className="thread-link">{label}</span>
+        </button>
+      ) : (
+        <span title={item.path}>{label}</span>
+      )}
+      <Detail
+        text={item.detail ?? (nameOf(displayPath) === item.title ? null : nameOf(displayPath))}
+      />
+    </>
+  )
 }
 
 function Detail({ text }: { text: string | null }) {

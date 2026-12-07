@@ -221,4 +221,37 @@ describe('started-options service_tier and unranked mode helpers (#3089, #3460)'
     )
     expect('error' in invalid && invalid.error).toContain('offers no choice of effort')
   })
+
+  it('does not treat context_window model_config selects as speed service_tier (#4321)', () => {
+    const cbOpts: AgentOptions = {
+      agentId: 'codebuddy',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'glm-5.3-flash',
+          choices: [{ value: 'glm-5.3-flash', name: 'GLM-5.3 Flash' }],
+        },
+        {
+          id: 'context_window',
+          name: 'Context',
+          category: 'model_config',
+          type: 'select',
+          value: '300000',
+          choices: [
+            { value: '300000', name: '300K' },
+            { value: '1000000', name: '1M' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    expect(offeredServiceTierMeta(cbOpts)).toBeNull()
+    expect(offeredServiceTiers(cbOpts)).toBeNull()
+    expect(offered(cbOpts).serviceTiers).toBeNull()
+  })
 })

@@ -35,6 +35,7 @@ import {
 import {
   AgentRequestError,
   optionAnswer,
+  SideQuestionUnsupported,
   type AgentConnection,
   type AgentInit,
   type ForkPoint,
@@ -55,6 +56,13 @@ import type { AgentTransport } from '../../driver'
 import { t } from '../../i18n'
 import { addTokenTotals, isStopReason } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
+import type { Platform } from '@shared/platform'
+import {
+  agyDirectCli,
+  createAgySessionCleaner,
+  WAIT_EXIT_META,
+  type AgySessionCleaner,
+} from '../agy-clean'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import {
   DELETE_AGAIN_MS,
@@ -265,6 +273,9 @@ export class AcpV2Connection implements AgentConnection {
   private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
   private readonly acpMetrics: AcpMetrics
   private readonly unprompted = new Set<string>()
+  private readonly agyHidden = new Set<string>()
+  private readonly agyDirtyHidden = new Set<string>()
+  private readonly agyCleaner: AgySessionCleaner | null = null
   private removal: Removal | null = null
   private signIn: SignInClient | null = null
   private readonly signInRequests = new Map<string, SignInClient>()
@@ -278,6 +289,22 @@ export class AcpV2Connection implements AgentConnection {
     private readonly hooks: AcpHooks,
     private readonly skipTraffic = false,
   ) {
+    if (hooks.agentId === 'antigravity') {
+      const platform = hooks.platform ?? (process.platform as Platform)
+      const directCli = agyDirectCli(hooks.spec)
+      this.agyCleaner =
+        hooks.agyCleaner !== undefined
+          ? hooks.agyCleaner
+          : directCli
+            ? createAgySessionCleaner({
+                program: directCli.program,
+                args: directCli.args,
+                env: hooks.env,
+                platform,
+                ...(hooks.home ? { home: hooks.home } : {}),
+              })
+            : null
+    }
     const app = client({ name: 'Kettu' })
       .onNotification(methods.client.session.update, (ctx) => {
         this.deliver(ctx.params.sessionId, ctx.params.update)
@@ -943,7 +970,10 @@ export class AcpV2Connection implements AgentConnection {
         ...(meta ? { _meta: meta } : {}),
       }),
     )
-    if (options.hidden && !promptsHidden(this.removal)) this.unprompted.add(response.sessionId)
+    if (options.hidden) {
+      if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
+      if (this.hooks.agentId === 'antigravity') this.agyHidden.add(response.sessionId)
+    }
     // In v2, setup responses carry the authoritative `availableCommands` (omitted means none).
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
     return {
@@ -1012,6 +1042,9 @@ export class AcpV2Connection implements AgentConnection {
     options: SessionOptions = {},
     point?: ForkPoint,
   ): Promise<OpenedSession> {
+    if (this.hooks.agentId === 'antigravity' && options.hidden && !this.hiddenSessions) {
+      throw new SideQuestionUnsupported('Antigravity hidden sessions require agy 1.5.19 or later')
+    }
     const meta = sessionMeta(this.hooks.agentId, options)
     const forkMeta = point ? { ...meta, ...forkPointMeta(point) } : meta
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
@@ -1024,6 +1057,10 @@ export class AcpV2Connection implements AgentConnection {
         ...(forkMeta ? { _meta: forkMeta } : {}),
       }),
     )
+    if (this.hooks.agentId === 'antigravity' && options.hidden) {
+      this.agyHidden.add(response.sessionId)
+      this.agyDirtyHidden.add(response.sessionId)
+    }
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
     return {
       sessionId: response.sessionId,
@@ -1031,10 +1068,13 @@ export class AcpV2Connection implements AgentConnection {
     }
   }
 
-  async closeSession(sessionId: string): Promise<void> {
+  async closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void> {
     try {
       await this.call(() =>
-        this.connection.agent.request(methods.agent.session.close, { sessionId }),
+        this.connection.agent.request(methods.agent.session.close, {
+          sessionId,
+          ...(options?.waitExit ? { _meta: { [WAIT_EXIT_META]: true } } : {}),
+        }),
       )
     } finally {
       this.forgetSession(sessionId)
@@ -1062,6 +1102,8 @@ export class AcpV2Connection implements AgentConnection {
     this.pending.delete(sessionId)
     this.acpMetrics.forget(sessionId)
     this.unprompted.delete(sessionId)
+    this.agyHidden.delete(sessionId)
+    this.agyDirtyHidden.delete(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -1095,6 +1137,9 @@ export class AcpV2Connection implements AgentConnection {
   ): Promise<PromptResult> {
     if (this.unprompted.has(sessionId)) {
       throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
+    }
+    if (this.hooks.agentId === 'antigravity' && this.agyHidden.has(sessionId)) {
+      this.agyDirtyHidden.add(sessionId)
     }
     const run = this.runOf(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -1349,6 +1394,7 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   get hiddenSessions(): boolean {
+    if (this.removal === 'close-and-clean') return this.agyCleaner !== null
     return promptsHidden(this.removal)
   }
 
@@ -1357,14 +1403,22 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
+    const removal = this.removal
+    const needsAgyClean = removal === 'close-and-clean' && this.agyDirtyHidden.has(sessionId)
     this.unregister(sessionId)
     this.unprompted.delete(sessionId)
-    const removal = this.removal
     if (!removal) return
     const failed = (error: unknown): void => {
       if (!this.isClosed) log((error as Error).message)
     }
-    if (removal === 'close' || removal === 'close-unprompted') {
+    if (needsAgyClean) {
+      await this.closeSession(sessionId, { waitExit: true }).catch(failed)
+      if (this.agyCleaner) {
+        await this.agyCleaner(sessionId).catch(failed)
+      }
+      return
+    }
+    if (removal === 'close' || removal === 'close-unprompted' || removal === 'close-and-clean') {
       await this.closeSession(sessionId).catch(failed)
       return
     }

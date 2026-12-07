@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -137,6 +137,160 @@ describe('the settings a folder declares for one harness', () => {
     expect(settings?.items).toEqual([{ kind: 'command', target: 'zsh' }])
     await writeFile(path.join(dir, 'opencode.json'), JSON.stringify({ plugin: ['outside'] }))
     expect((await folderSettings('opencode', inner, platform))?.items).toHaveLength(1)
+  })
+
+  it('发现 OpenCode 的 .opencode/skill(s) 项目级技能（含嵌套目录、单文件与深度上限，忽略辅助文件）', async () => {
+    await put('.opencode/skills/git-release/SKILL.md', '---\nname: git-release\n---\n')
+    await put('.opencode/skills/git-release/scripts/run.sh', '#!/bin/sh\necho hi\n')
+    await put('.opencode/skills/git-release/references/policy.md', '# policy\n')
+    await put('.opencode/skill/singular/SKILL.md', '---\nname: singular\n---\n')
+    await put('.opencode/skills/review.md', '# review\n')
+    await put('.opencode/skills/a/b/c/d/e/f/SKILL.md', '# depth-6\n')
+    await put('.opencode/skills/x/b/c/d/e/f/g/SKILL.md', '# depth-7-too-deep\n')
+    await put('.opencode/skills/.hidden/SKILL.md', '# hidden\n')
+    await put('.opencode/skills/node_modules/pkg/SKILL.md', '# ignored\n')
+
+    const settings = await folderSettings('opencode', repo, platform, dir)
+    const expectedFiles = [
+      path.join('.opencode', 'skill', 'singular', 'SKILL.md'),
+      path.join('.opencode', 'skills', 'a', 'b', 'c', 'd', 'e', 'f', 'SKILL.md'),
+      path.join('.opencode', 'skills', 'git-release', 'SKILL.md'),
+      path.join('.opencode', 'skills', 'review.md'),
+    ]
+    expect(settings?.files).toEqual(expectedFiles)
+    expect(settings?.items).toEqual(
+      expectedFiles.map((file) => ({ kind: 'setting', target: file })),
+    )
+
+    // 修改 SKILL.md 内容应令 digest 变化，从而触发重新确认。
+    const before = settings?.digest
+    await put('.opencode/skills/git-release/SKILL.md', '---\nname: git-release\n---\nupdated\n')
+    const after = await folderSettings('opencode', repo, platform, dir)
+    expect(after?.digest).not.toBe(before)
+  })
+
+  it('发现 OpenCode 与 Kilo Code 的 .claude/skills、.agents/skills 等项目级技能并支持授权放行', async () => {
+    await put('.claude/skills/deploy/SKILL.md', '# deploy\n')
+    await put('.agents/skills/lint/SKILL.md', '# lint\n')
+    await put('.kilo/skills/kilo-only/SKILL.md', '# kilo\n')
+
+    const openCode = await folderSettings('opencode', repo, platform, dir)
+    expect(openCode?.files).toEqual([
+      path.join('.claude', 'skills', 'deploy', 'SKILL.md'),
+      path.join('.agents', 'skills', 'lint', 'SKILL.md'),
+    ])
+    // 仅有项目级 skill 时也能生成授权卡片，授权后 trusted 变为 true。
+    const pending = folderHandOff(
+      {
+        servers: [],
+        settings: openCode,
+        harnessServers: [],
+        harnessDigests: [],
+        turnsOff: false,
+      },
+      () => null,
+      null,
+    )
+    expect(pending.askSettings).toEqual(openCode)
+    expect(pending.trusted).toBe(false)
+    const allowed = folderHandOff(
+      {
+        servers: [],
+        settings: openCode,
+        harnessServers: [],
+        harnessDigests: [],
+        turnsOff: false,
+      },
+      () => null,
+      true,
+    )
+    expect(allowed.trusted).toBe(true)
+
+    const kilo = await folderSettings('kilo', repo, platform, dir)
+    expect(kilo?.files).toEqual([
+      path.join('.kilo', 'skills', 'kilo-only', 'SKILL.md'),
+      path.join('.claude', 'skills', 'deploy', 'SKILL.md'),
+      path.join('.agents', 'skills', 'lint', 'SKILL.md'),
+    ])
+  })
+
+  it('在 monorepo 子目录中向上发现仓库根项目级技能，并排除 $HOME 下的全局技能目录', async () => {
+    const inner = path.join(repo, 'packages', 'app')
+    await mkdir(inner, { recursive: true })
+    await put('.agents/skills/root-skill/SKILL.md', '# root\n')
+    await writeFile(path.join(dir, 'outside-marker'), 'keep')
+    await mkdir(path.join(dir, '.agents', 'skills', 'outside-skill'), { recursive: true })
+    await writeFile(path.join(dir, '.agents', 'skills', 'outside-skill', 'SKILL.md'), '# outside\n')
+
+    const fromInner = await folderSettings('opencode', inner, platform, dir)
+    expect(fromInner?.files).toEqual([
+      path.join('..', '..', '.agents', 'skills', 'root-skill', 'SKILL.md'),
+    ])
+
+    // 模拟在用户主目录打开会话：~/.claude/skills 与 ~/.agents/skills 属于全局目录，不能误判为项目配置。
+    const fakeHome = path.join(dir, 'fake-home')
+    await mkdir(path.join(fakeHome, '.claude', 'skills', 'global-claude'), { recursive: true })
+    await writeFile(
+      path.join(fakeHome, '.claude', 'skills', 'global-claude', 'SKILL.md'),
+      '# global\n',
+    )
+    await mkdir(path.join(fakeHome, '.agents', 'skills', 'global-agents'), { recursive: true })
+    await writeFile(
+      path.join(fakeHome, '.agents', 'skills', 'global-agents', 'SKILL.md'),
+      '# global\n',
+    )
+    expect(await folderSettings('opencode', fakeHome, platform, fakeHome)).toBeNull()
+  })
+
+  it('支持符号链接技能目录与 SKILL.md，并安全跳过损坏软链与软链环', async () => {
+    const external = path.join(dir, 'shared-skill')
+    await mkdir(external, { recursive: true })
+    await writeFile(path.join(external, 'SKILL.md'), '# linked v1\n')
+    const externalFile = path.join(dir, 'standalone.md')
+    await writeFile(externalFile, '# standalone v1\n')
+    const skillsRoot = path.join(repo, '.agents', 'skills')
+    await mkdir(skillsRoot, { recursive: true })
+    await symlink(external, path.join(skillsRoot, 'shared'))
+    await mkdir(path.join(skillsRoot, 'file-link'), { recursive: true })
+    await symlink(externalFile, path.join(skillsRoot, 'file-link', 'SKILL.md'))
+    await symlink(path.join(dir, 'does-not-exist'), path.join(skillsRoot, 'broken'))
+    await symlink(skillsRoot, path.join(skillsRoot, 'loop'))
+
+    const before = await folderSettings('opencode', repo, platform, dir)
+    expect(before?.files).toEqual([
+      path.join('.agents', 'skills', 'file-link', 'SKILL.md'),
+      path.join('.agents', 'skills', 'shared', 'SKILL.md'),
+    ])
+
+    await writeFile(path.join(external, 'SKILL.md'), '# linked v2\n')
+    const afterDir = await folderSettings('opencode', repo, platform, dir)
+    expect(afterDir?.digest).not.toBe(before?.digest)
+
+    await writeFile(externalFile, '# standalone v2\n')
+    const afterFile = await folderSettings('opencode', repo, platform, dir)
+    expect(afterFile?.digest).not.toBe(afterDir?.digest)
+  })
+
+  it('opencode.json 仅声明 mcp 且项目含技能时，仍会要求授权并在全部允许后信任项目', async () => {
+    await put('opencode.json', JSON.stringify({ mcp: { db: { type: 'local', command: ['x'] } } }))
+    await put('.claude/skills/deploy/SKILL.md', '# deploy\n')
+
+    const servers = await folderServers(repo, platform)
+    const settings = await folderSettings('opencode', repo, platform, dir)
+    expect(settings?.files).toEqual([path.join('.claude', 'skills', 'deploy', 'SKILL.md')])
+
+    const declared = {
+      servers,
+      settings,
+      harnessServers: servers.map((server) => server.name),
+      harnessDigests: servers.map((server) => server.digest),
+      turnsOff: false,
+    }
+    expect(folderHandOff(declared, () => false, true).trusted).toBe(false)
+    expect(folderHandOff(declared, () => true, false).trusted).toBe(false)
+    const trustedPlan = folderHandOff(declared, () => true, true)
+    expect(trustedPlan.trusted).toBe(true)
+    expect(trustedPlan.servers).toEqual([])
   })
 
   it('lists the variables Qwen Code would take from the folder, never their values', async () => {

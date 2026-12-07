@@ -17,7 +17,16 @@ import { parseFactoryLimits, readFactoryLimits } from './droid'
 import billing from './fixtures/grok-billing.json'
 import signedIn from './fixtures/grok-auth-info-signed-in.json'
 import signedOut from './fixtures/grok-auth-info-signed-out.json'
-import { parseGrokAuthInfo, parseGrokBilling } from './grok'
+import {
+  formatGrokAccount,
+  grokSignInProvider,
+  parseGrokAuthInfo,
+  parseGrokBilling,
+  parseGrokCliUsage,
+  parseGrokResetDate,
+  parseGrokUsageJson,
+  parseGrokUsageText,
+} from './grok'
 import { parseJunieUsage } from './junie'
 import { parseKiloProfile } from './kilo'
 import { parseMistralAccount } from './mistral-vibe'
@@ -463,6 +472,136 @@ describe('grok', () => {
       expect(
         parseGrokBilling({ config: { ...billing.config, creditUsagePercent: 'lots' } }, NOW),
       ).toBeNull()
+    })
+  })
+
+  describe('Grok Cursor sign-in & CLI usage fallback (#4304)', () => {
+    it('extracts subscription provider name and formats Cursor account labels', () => {
+      const provider = grokSignInProvider([
+        { id: 'cached_token', name: 'cached_token', type: 'agent' },
+        { id: 'grok.com', name: 'Cursor', description: 'Sign in with Cursor', type: 'agent' },
+      ])
+      expect(provider).toBe('Cursor')
+
+      // 无邮箱且有套餐名时拼接为 "Cursor Pro"，同时标明登录方式与套餐。
+      expect(
+        formatGrokAccount({ kind: 'account', label: '', email: null }, { provider, tier: 'Pro' }),
+      ).toEqual({ kind: 'account', label: 'Cursor Pro', email: null })
+
+      // 无邮箱且读不到套餐名时回退展示提供方名，避免账号栏空白。
+      expect(formatGrokAccount({ kind: 'account', label: '', email: null }, { provider })).toEqual({
+        kind: 'account',
+        label: 'Cursor',
+        email: null,
+      })
+
+      // 原生 Grok 带邮箱登录仍直接展示套餐名。
+      expect(
+        formatGrokAccount(
+          { kind: 'account', label: '', email: 'user@example.com' },
+          { provider: 'Grok', tier: 'X Premium' },
+        ),
+      ).toEqual({ kind: 'account', label: 'X Premium', email: 'user@example.com' })
+    })
+
+    it('parses natural reset dates with and without year rollover', () => {
+      const dec29 = parseGrokResetDate('December 29, 23:39', NOW)
+      expect(dec29).toBe(new Date(2026, 11, 29, 23, 39, 0).getTime())
+
+      // 12 月底看到次年 1 月重置时间时自动跨年到 2027 年。
+      const lateDec = new Date(2026, 11, 28, 12, 0, 0).getTime()
+      expect(parseGrokResetDate('January 5, 08:00', lateDec)).toBe(
+        new Date(2027, 0, 5, 8, 0, 0).getTime(),
+      )
+    })
+
+    it('parses plain `grok usage` output from Grok 2.0 / Sign in with Cursor', () => {
+      const output = ['Plan: Pro', 'Monthly limit: 0%', 'Next reset: December 29, 23:39'].join('\n')
+      const result = parseGrokUsageText(output, NOW)
+      expect(result).toEqual({
+        kind: 'usage',
+        usage: {
+          tier: 'Pro',
+          limits: [
+            {
+              window: 'monthly',
+              label: 'Monthly',
+              usedPercent: 0,
+              resetsAt: new Date(2026, 11, 29, 23, 39, 0).getTime(),
+              state: 'ok',
+              observedAt: NOW,
+            },
+          ],
+          balances: [],
+        },
+      })
+    })
+
+    it('parses `left` percentages, pay-as-you-go spend, credits, and team-managed notice', () => {
+      const output = [
+        'Plan: SuperGrok',
+        'Weekly limit left: 75%',
+        'Pay-as-you-go: $12.50 used of $50.00 limit',
+        'Credits left: $8.00',
+      ].join('\n')
+      const result = parseGrokUsageText(output, NOW)
+      expect(result?.kind).toBe('usage')
+      if (result?.kind === 'usage') {
+        expect(result.usage.tier).toBe('SuperGrok')
+        expect(result.usage.limits[0]).toMatchObject({ window: 'seven_day', usedPercent: 25 })
+        expect(result.usage.limits[1]).toMatchObject({
+          window: 'on_demand',
+          usedPercent: 25,
+          amount: { used: 12.5, total: 50, unit: 'USD' },
+        })
+        expect(result.usage.balances).toEqual([
+          { label: 'Prepaid balance', amount: 8, currency: 'USD' },
+        ])
+      }
+      expect(parseGrokUsageText('Usage limits are managed by your team.\n', NOW)).toEqual({
+        kind: 'team_managed',
+      })
+    })
+
+    it('parses structured JSON from `grok usage --json`', () => {
+      const flat = parseGrokUsageJson(
+        {
+          plan: 'Pro',
+          monthly_limit: { used_percent: 14, next_reset: '2026-12-29T23:39:00Z' },
+        },
+        NOW,
+      )
+      expect(flat).toEqual({
+        kind: 'usage',
+        usage: {
+          tier: 'Pro',
+          limits: [
+            {
+              window: 'monthly',
+              label: 'Monthly',
+              usedPercent: 14,
+              resetsAt: Date.parse('2026-12-29T23:39:00Z'),
+              state: 'ok',
+              observedAt: NOW,
+            },
+          ],
+          balances: [],
+        },
+      })
+
+      expect(
+        parseGrokCliUsage({ code: 1, stdout: '', stderr: 'Error: not signed in' }, NOW),
+      ).toEqual({ kind: 'unauthenticated' })
+      expect(
+        parseGrokCliUsage(
+          {
+            code: 1,
+            stdout: '',
+            stderr: "Error: `grok usage` can't show your plan's usage here yet.",
+          },
+          NOW,
+        ),
+      ).toEqual({ kind: 'unavailable' })
     })
   })
 })

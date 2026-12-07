@@ -20,8 +20,15 @@ import {
   type SessionTarget,
 } from './connection'
 import { Diagnostics } from './diagnostics'
+import type { HostedContext } from './driver'
+import { OpenCodeFolders } from './opencode/folders'
+import type { RunningServer } from './opencode/server'
+import { FakeServer } from './opencode/testing'
 import type { LastRequest, OutsideReader } from './outside-sessions'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
+import { ProjectHooksAnswers } from './project-hooks'
+import { ProjectMcpAnswers } from './project-mcp'
+import { folderSettings } from './project-settings'
 import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
@@ -35,6 +42,8 @@ import {
   type SessionTimings,
 } from './sessions'
 import {
+  projectHooksFile,
+  projectMcpFile,
   projectsFile,
   returnedFile,
   sessionsFile,
@@ -84,6 +93,9 @@ function manager(
     botMainContext?: SessionManagerDeps['botMainContext']
     mcp?: SessionManagerDeps['mcp']
     task?: SessionManagerDeps['task']
+    projectMcp?: SessionManagerDeps['projectMcp']
+    projectHooks?: SessionManagerDeps['projectHooks']
+    folderDeclared?: SessionManagerDeps['folderDeclared']
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
@@ -138,6 +150,9 @@ function manager(
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
     ...(extra.task ? { task: extra.task } : {}),
+    ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
+    ...(extra.projectHooks ? { projectHooks: extra.projectHooks } : {}),
+    ...(extra.folderDeclared ? { folderDeclared: extra.folderDeclared } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
   managers.push(sessions)
@@ -13694,6 +13709,113 @@ describe('worktree teardown releases closed shared-process sessions and supports
       expect(finalSummary.worktree?.state).toBe('gone')
     } finally {
       sessions.shutdown()
+    }
+  })
+})
+
+describe('OpenCode 项目级 skill 授权与实例切换', () => {
+  it('仅有 .agents/skills 时触发授权卡片，允许后清理同目录预热草稿并切换至未禁用项目配置的实例', async () => {
+    const repo = path.join(dir, 'repo-with-skill')
+    await mkdir(path.join(repo, '.git'), { recursive: true })
+    await mkdir(path.join(repo, '.agents', 'skills', 'team-release'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.agents', 'skills', 'team-release', 'SKILL.md'),
+      '---\nname: team-release\ndescription: release helper\n---\n',
+    )
+
+    const started: { env: Record<string, string | undefined>; server: FakeServer }[] = []
+    const openCode = new OpenCodeFolders(
+      {
+        def: { id: 'opencode', name: 'OpenCode' },
+        env: { PATH: '/usr/bin' },
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async (given) => {
+        const server = new FakeServer()
+        // 仅未禁用项目配置的第二个实例返回项目级技能，模拟真实 OpenCode 行为。
+        const disabled = given.env.OPENCODE_DISABLE_PROJECT_CONFIG === '1'
+        server.on('GET', /^\/api\/skill\?/, () => ({
+          data: disabled
+            ? []
+            : [{ id: 'team-release', name: 'team-release', description: 'release helper' }],
+        }))
+        started.push({ env: { ...given.env }, server })
+        const running: RunningServer = {
+          api: server.api,
+          version: '2.4.2',
+          exited: new Promise(() => {}),
+          stop: () => {},
+        }
+        return running
+      },
+    )
+    const init = await openCode.initialize('0.0.0')
+    const runtime = {
+      agentId: 'opencode' as const,
+      connection: openCode,
+      init,
+      kettu: false,
+    }
+    const agents = {
+      name: () => 'OpenCode',
+      ensureReady: async () => runtime,
+      runtime: () => runtime,
+      signedIn: () => {},
+      sessionActivityChanged: () => {},
+    }
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        projectMcp,
+        projectHooks,
+        folderDeclared: async (cwd) => ({
+          servers: [],
+          settings: await folderSettings('opencode', cwd, 'darwin', dir),
+          harnessServers: [],
+          harnessDigests: [],
+          turnsOff: false,
+        }),
+      },
+    )
+
+    try {
+      await sessions.load()
+      // 打开一个会话并额外创建一个同目录未采纳的预热草稿会话。
+      const created = await sessions.create({ agentId: 'opencode', projectPath: repo })
+      const opened = await sessions.open(created.id)
+      const draft = await sessions.prepare({ agentId: 'opencode', projectPath: repo }, 'port-draft')
+
+      // 初始阶段应仅启动带 OPENCODE_DISABLE_PROJECT_CONFIG=1 的隔离实例，且弹出授权卡片。
+      expect(started).toHaveLength(1)
+      expect(started[0]!.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe('1')
+      const card = opened.entries.find((entry) => entry.kind === 'project_mcp')
+      expect(card).toBeDefined()
+      expect(card?.kind === 'project_mcp' ? card.files : []).toEqual([
+        path.join('.agents', 'skills', 'team-release', 'SKILL.md'),
+      ])
+      expect(opened.session.commands.some((command) => command.name === 'team-release')).toBe(false)
+
+      // 允许项目设置后：同目录预热草稿应被丢弃，活跃会话应在空闲释放后于再次挂载时切到正常实例。
+      sessions.answerProjectMcp(created.id, card!.id, 'use')
+      await vi.waitFor(() => {
+        expect(() => sessions.summary(draft.id)).toThrow()
+      })
+      // 等待原会话空闲释放，再重新打开触发 attach 切到未禁用项目配置的实例。
+      await vi.waitFor(() => {
+        expect(sessions.summary(created.id).status).toBe('closed')
+      })
+      const reopened = await sessions.open(created.id)
+      expect(started).toHaveLength(2)
+      expect(started[1]!.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBeUndefined()
+      expect(reopened.session.commands.some((command) => command.name === 'team-release')).toBe(
+        true,
+      )
+    } finally {
+      sessions.shutdown()
+      openCode.close()
     }
   })
 })

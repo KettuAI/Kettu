@@ -282,6 +282,10 @@ describe('P0 connection and relay fixes', () => {
       state: 'added',
       host: { connection: { state: 'online', relay: SH } },
     })
+    const pairedState = states.at(-1)
+    if (pairedState?.state === 'added' && pairedState.host.connection.state === 'online') {
+      expect('relay' in pairedState.host.connection && pairedState.host.connection.own).toBeFalsy()
+    }
   })
 
   it('discovers and pairs directly over bare-IP pinned regional nodes when main is down', async () => {
@@ -403,6 +407,12 @@ describe('P0 connection and relay fixes', () => {
       state: 'added',
       host: { connection: { state: 'online', relay: SH } },
     })
+    const discoveredState = states.at(-1)
+    if (discoveredState?.state === 'added' && discoveredState.host.connection.state === 'online') {
+      expect(
+        'relay' in discoveredState.host.connection && discoveredState.host.connection.own,
+      ).toBeFalsy()
+    }
   })
 
   it('auto-heals an offline already-paired host when account discovery finds it on a new relay', async () => {
@@ -531,6 +541,8 @@ describe('P0 connection and relay fixes', () => {
     await expect
       .poll(() => client.list().find((h) => h.id === known.id)?.connection, POLL)
       .toMatchObject({ state: 'online', relay: SH })
+    const healedConn = client.list().find((h) => h.id === known.id)?.connection
+    expect(healedConn?.state === 'online' && 'relay' in healedConn && healedConn.own).toBeFalsy()
     expect(hosts.get(known.id)?.relay).toEqual({ id: relayId, urls: [MAIN] })
   })
 })

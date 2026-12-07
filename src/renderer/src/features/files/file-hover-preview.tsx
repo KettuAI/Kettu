@@ -2,6 +2,7 @@ import {
   cloneElement,
   isValidElement,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -21,7 +22,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { FileContent } from '@shared/files'
+import { isDirectoryReadError, type FileContent, type FolderList } from '@shared/files'
 import type { MediaGrant } from '@shared/media'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -38,15 +39,22 @@ import { errorCode, errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useThemesStore } from '@renderer/stores/themes'
 import {
+  folderPreviewKey,
   getCachedFilePreview,
+  getCachedFolderPreview,
+  isDetectedDirectory,
+  markDetectedDirectory,
   previewSourceKey,
   readFilePreview,
+  readFolderPreview,
   type FilePreviewSource,
+  type FolderPreviewSource,
 } from './file-hover-cache'
 import { highlightPreviewLines, previewTokenStyle, type PreviewToken } from './file-hover-highlight'
 import {
   computePreviewScrollTop,
   FILE_HOVER_CLOSE_DELAY_MS,
+  FILE_HOVER_MAX_FOLDER_ITEMS,
   FILE_HOVER_OPEN_DELAY_MS,
   FILE_HOVER_POPUP_SIZE,
   formatLineRange,
@@ -78,8 +86,14 @@ export interface FileHoverPreviewCardProps {
   missingMessage?: string | null
   /** Opens the file in the Files pane (or default target); shown as a compact header button. */
   onOpen?: (() => void) | null
+  /** 点击文件夹预览内的子文件或子目录时的回调。 */
+  onOpenEntry?: ((path: string, folder: boolean) => void) | null
+  /** 运行期读取文件时发现目标实际为目录时的通知回调。 */
+  onDetectedFolder?: () => void
   /** Preloaded content override, mainly useful for deterministic rendering and tests. */
   initialContent?: FileContent | null
+  /** 预加载的文件夹内容，便于确定性渲染。 */
+  initialFolder?: FolderList | null
   /** Preloaded error override, mainly useful for deterministic rendering and tests. */
   initialError?: unknown
 }
@@ -115,6 +129,7 @@ export function FileHoverPreview({
   trigger,
   children,
   onOpen,
+  onOpenEntry,
   ...cardProps
 }: FileHoverPreviewProps) {
   const noHover = useNoHover()
@@ -144,6 +159,12 @@ export function FileHoverPreview({
         onOpen()
       }
     : null
+  const handleOpenEntry = onOpenEntry
+    ? (entryPath: string, folder: boolean) => {
+        setOpen(false)
+        onOpenEntry(entryPath, folder)
+      }
+    : null
 
   return (
     <HoverCard open={isOpen} onOpenChange={(next) => setOpen(next && !suppressed)}>
@@ -164,7 +185,9 @@ export function FileHoverPreview({
         collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
         className={cn('flex flex-col overflow-hidden p-0', FILE_HOVER_POPUP_SIZE)}
       >
-        {isOpen && <FileHoverPreviewCard {...cardProps} onOpen={handleOpen} />}
+        {isOpen && (
+          <FileHoverPreviewCard {...cardProps} onOpen={handleOpen} onOpenEntry={handleOpenEntry} />
+        )}
       </HoverCardContent>
     </HoverCard>
   )
@@ -176,9 +199,15 @@ interface LoadState {
   error: unknown
 }
 
+interface FolderLoadState {
+  key: string
+  list: FolderList | null
+  error: unknown
+}
+
 /**
  * Scrollable file preview card shown inside the hover popover: compact path header, optional
- * line-range badge, quick open action, and bounded scrollable code/image/meta preview body.
+ * line-range badge, quick open action, and bounded scrollable code/image/folder/meta preview body.
  */
 export function FileHoverPreviewCard({
   source,
@@ -189,16 +218,23 @@ export function FileHoverPreviewCard({
   size = null,
   missingMessage = null,
   onOpen = null,
+  onOpenEntry = null,
+  onDetectedFolder,
   initialContent,
+  initialFolder,
   initialError,
 }: FileHoverPreviewCardProps) {
   const { t } = useTranslation('files')
   const [reloadCount, setReloadCount] = useState(0)
   const [loaded, setLoaded] = useState<LoadState | null>(null)
+  const [folderLoaded, setFolderLoaded] = useState<FolderLoadState | null>(null)
+  const normalizedPath = path.replace(/\/+$/, '') || path
+  const cachedDetected = kind === 'file' && isDetectedDirectory(source)
   const shouldFetch =
     source !== null &&
     kind !== 'folder' &&
     kind !== 'missing' &&
+    !cachedDetected &&
     initialContent === undefined &&
     initialError === undefined
   const cacheKey = source ? previewSourceKey(source) : null
@@ -232,7 +268,7 @@ export function FileHoverPreviewCard({
         : loaded?.key === requestKey
           ? loaded.content
           : null
-  const error =
+  const fileError =
     initialError !== undefined
       ? initialError
       : cached !== null
@@ -240,21 +276,91 @@ export function FileHoverPreviewCard({
         : loaded?.key === requestKey
           ? loaded.error
           : null
-  const loading = shouldFetch && content === null && error === null
 
-  const fileName = nameOf(path) || path
-  const folder = folderOf(path)
-  const lineRangeText = formatLineRange(range)
+  const detectedFolder = kind === 'file' && (cachedDetected || isDirectoryReadError(fileError))
+  const effectiveKind: FileHoverPreviewKind = detectedFolder ? 'folder' : kind
+  const notifyDetectedFolder = useEffectEvent(() => onDetectedFolder?.())
+
+  useEffect(() => {
+    if (!source || kind !== 'file' || !isDirectoryReadError(fileError)) return
+    markDetectedDirectory(source)
+    notifyDetectedFolder()
+  }, [source, kind, fileError])
+
+  const folderSource = useMemo<FolderPreviewSource | null>(
+    () =>
+      effectiveKind === 'folder' && source?.kind === 'project'
+        ? { projectPath: source.projectPath, path: normalizedPath }
+        : null,
+    [effectiveKind, source, normalizedPath],
+  )
+  const shouldFetchFolder =
+    folderSource !== null &&
+    initialFolder === undefined &&
+    !(kind === 'folder' && initialError !== undefined)
+  const folderRequestKey = folderSource ? `${folderPreviewKey(folderSource)}#${reloadCount}` : null
+  const cachedFolder = useMemo(
+    () =>
+      shouldFetchFolder && folderSource && reloadCount === 0
+        ? getCachedFolderPreview(folderSource)
+        : null,
+    [shouldFetchFolder, folderSource, reloadCount],
+  )
+
+  useEffect(() => {
+    if (!shouldFetchFolder || !folderSource || !folderRequestKey || cachedFolder !== null) return
+    let active = true
+    void readFolderPreview(folderSource, { force: reloadCount > 0 }).then(
+      (list) => {
+        if (active) setFolderLoaded({ key: folderRequestKey, list, error: null })
+      },
+      (error: unknown) => {
+        if (active) setFolderLoaded({ key: folderRequestKey, list: null, error })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [shouldFetchFolder, folderSource, folderRequestKey, cachedFolder, reloadCount])
+
+  const folderContent =
+    initialFolder !== undefined
+      ? initialFolder
+      : cachedFolder !== null
+        ? cachedFolder
+        : folderLoaded?.key === folderRequestKey
+          ? folderLoaded.list
+          : null
+  const folderError =
+    kind === 'folder' && initialError !== undefined
+      ? initialError
+      : cachedFolder !== null
+        ? null
+        : folderLoaded?.key === folderRequestKey
+          ? folderLoaded.error
+          : null
+  const loading =
+    effectiveKind === 'folder'
+      ? shouldFetchFolder && folderContent === null && folderError === null
+      : shouldFetch && content === null && fileError === null
+  const error = effectiveKind === 'folder' ? folderError : fileError
+
+  const fileName = nameOf(normalizedPath) || normalizedPath
+  const folder = folderOf(normalizedPath)
+  const lineRangeText = effectiveKind === 'folder' ? null : formatLineRange(range)
 
   return (
     <div data-file-hover-preview="" className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-subtle px-3 py-2">
-        {kind === 'folder' ? (
-          <FileTypeIcon path={path.replace(/\/+$/, '')} folder className="size-4 shrink-0" />
+        {effectiveKind === 'folder' ? (
+          <FileTypeIcon path={normalizedPath} folder className="size-4 shrink-0" />
         ) : (
-          <FileTypeIcon path={path} className="size-4 shrink-0" />
+          <FileTypeIcon path={normalizedPath} className="size-4 shrink-0" />
         )}
-        <div className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden" title={path}>
+        <div
+          className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden"
+          title={normalizedPath}
+        >
           <span className="max-w-full shrink-0 truncate text-small font-medium text-primary">
             {fileName}
           </span>
@@ -285,17 +391,20 @@ export function FileHoverPreviewCard({
       </div>
 
       <PreviewBody
-        path={path}
-        kind={kind}
+        path={normalizedPath}
+        kind={effectiveKind}
         range={range}
         thumb={thumb}
         size={size}
         missingMessage={missingMessage}
         loading={loading}
         content={content}
+        folderContent={folderContent}
+        hasFolderSource={folderSource !== null || initialFolder !== undefined}
         error={error}
-        contentKey={requestKey ?? path}
+        contentKey={(effectiveKind === 'folder' ? folderRequestKey : requestKey) ?? normalizedPath}
         onOpen={onOpen}
+        onOpenEntry={onOpenEntry}
         onRetry={() => setReloadCount((c) => c + 1)}
       />
     </div>
@@ -311,9 +420,12 @@ function PreviewBody({
   missingMessage,
   loading,
   content,
+  folderContent,
+  hasFolderSource,
   error,
   contentKey,
   onOpen,
+  onOpenEntry,
   onRetry,
 }: {
   path: string
@@ -324,14 +436,52 @@ function PreviewBody({
   missingMessage: string | null
   loading: boolean
   content: FileContent | null
+  folderContent: FolderList | null
+  hasFolderSource: boolean
   error: unknown
   contentKey: string
   onOpen: (() => void) | null
+  onOpenEntry: ((path: string, folder: boolean) => void) | null
   onRetry: () => void
 }) {
   const { t } = useTranslation('files')
 
   if (kind === 'folder') {
+    if (!hasFolderSource) {
+      return (
+        <MetaNotice
+          icon={Folder01Icon}
+          title={t('hoverPreview.folderTitle')}
+          description={t('hoverPreview.folderDescription')}
+        />
+      )
+    }
+    if (loading) return <PreviewSkeleton />
+    if (error !== null) {
+      const missing = errorCode(error) === 'not_found'
+      return (
+        <MetaNotice
+          icon={missing ? FileNotFoundIcon : Alert02Icon}
+          title={t('hoverPreview.loadFailed')}
+          description={missing ? t('preview.missing') : errorMessage(error)}
+        >
+          {!missing && (
+            <button
+              type="button"
+              data-preview-retry=""
+              onClick={onRetry}
+              className="mt-2 inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-1 text-caption font-medium text-primary transition-colors hover:bg-hover focus-visible:focus-ring"
+            >
+              <HugeiconsIcon icon={RotateClockwiseIcon} size={12} strokeWidth={1.9} aria-hidden />
+              {t('hoverPreview.retry')}
+            </button>
+          )}
+        </MetaNotice>
+      )
+    }
+    if (folderContent !== null) {
+      return <FolderPreview list={folderContent} onOpen={onOpen} onOpenEntry={onOpenEntry} />
+    }
     return (
       <MetaNotice
         icon={Folder01Icon}
@@ -453,6 +603,89 @@ function PreviewSkeleton() {
       <Skeleton className="h-3 w-4/5" />
       <Skeleton className="h-3 w-1/2" />
     </div>
+  )
+}
+
+/** 渲染项目内文件夹的直接子目录与子文件列表，支持点击子项快速打开或定位。 */
+function FolderPreview({
+  list,
+  onOpen,
+  onOpenEntry,
+}: {
+  list: FolderList
+  onOpen: (() => void) | null
+  onOpenEntry: ((path: string, folder: boolean) => void) | null
+}) {
+  const { t } = useTranslation('files')
+  const totalCount = list.folders.length + list.files.length
+  if (totalCount === 0) {
+    return (
+      <div data-preview-empty="" className="px-3.5 py-4 text-caption text-tertiary">
+        {t('hoverPreview.folderEmpty')}
+      </div>
+    )
+  }
+  const entries = [
+    ...list.folders.map((entryPath) => ({ path: entryPath, folder: true })),
+    ...list.files.map((entryPath) => ({ path: entryPath, folder: false })),
+  ]
+  const visible = entries.slice(0, FILE_HOVER_MAX_FOLDER_ITEMS)
+  const clipped = list.truncated || totalCount > visible.length
+
+  return (
+    <>
+      <div
+        data-preview-folder=""
+        className="min-h-0 flex-1 overflow-auto overscroll-contain py-1.5"
+      >
+        {visible.map((entry) => {
+          const entryName = nameOf(entry.path)
+          const rowClass =
+            'flex w-full items-center gap-2 px-3 py-1 text-left text-small text-primary transition-colors'
+          return onOpenEntry ? (
+            <button
+              key={`${entry.folder ? 'd' : 'f'}:${entry.path}`}
+              type="button"
+              onClick={() => onOpenEntry(entry.path, entry.folder)}
+              className={cn(rowClass, 'hover:bg-hover focus-visible:focus-ring')}
+            >
+              <FileTypeIcon path={entry.path} folder={entry.folder} className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{entryName}</span>
+            </button>
+          ) : (
+            <div key={`${entry.folder ? 'd' : 'f'}:${entry.path}`} className={rowClass}>
+              <FileTypeIcon path={entry.path} folder={entry.folder} className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{entryName}</span>
+            </div>
+          )
+        })}
+      </div>
+
+      {clipped && (
+        <div
+          data-preview-truncated=""
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-subtle bg-subtle px-3 py-1.5 text-caption text-tertiary"
+        >
+          <span className="min-w-0 truncate tabular">
+            {list.truncated
+              ? t('hoverPreview.folderTruncatedMore', { shown: visible.length })
+              : t('hoverPreview.folderTruncated', {
+                  shown: visible.length,
+                  total: totalCount,
+                })}
+          </span>
+          {onOpen && (
+            <button
+              type="button"
+              onClick={onOpen}
+              className="shrink-0 font-medium text-secondary hover:text-primary focus-visible:focus-ring"
+            >
+              {t('hoverPreview.openInFiles')}
+            </button>
+          )}
+        </div>
+      )}
+    </>
   )
 }
 

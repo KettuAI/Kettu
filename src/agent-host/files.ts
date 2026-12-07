@@ -1509,7 +1509,13 @@ export class FilesService {
     } catch (error) {
       throw this.fsError(error, relative)
     }
-    if (!info.isFile()) throw invalidParams(t('files.notFile', { path: relative }))
+    if (!info.isFile()) {
+      throw invalidParams(
+        t('files.notFile', { path: relative }),
+        // 附带结构化原因，便于前端把误判为文件的目录降级为文件夹预览或定位。
+        info.isDirectory() ? { reason: 'is_directory' } : undefined,
+      )
+    }
     return info
   }
 

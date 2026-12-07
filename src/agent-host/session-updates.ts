@@ -224,6 +224,176 @@ export function titleWithoutAhead(title: string): string {
   return text === title ? title : text.trim()
 }
 
+// 上游模型将 Kettu 注入的 `<kettu-guide>` / `<kettu-memory>` / `<kettu-workspace>` 等前置块总结成标题时的关键词集合。
+const PREAMBLE_CORE_WORDS = new Set([
+  'memory',
+  'memories',
+  'guide',
+  'guides',
+  'context',
+  'workspace',
+  'preamble',
+  'instruction',
+  'instructions',
+  'role',
+  'bot',
+  '记忆',
+  '指南',
+  '指引',
+  '上下文',
+  '工作区',
+  '角色',
+])
+
+const PREAMBLE_ALLOWED_WORDS = new Set([
+  'kettu',
+  ...PREAMBLE_CORE_WORDS,
+  'and',
+  'or',
+  'for',
+  'the',
+  'of',
+  'in',
+  'on',
+  'to',
+  'with',
+  'a',
+  'an',
+  'session',
+  'sessions',
+  'tool',
+  'tools',
+  'system',
+  'prompt',
+  'prompts',
+  'rule',
+  'rules',
+  'note',
+  'notes',
+  'overview',
+  'summary',
+  'reference',
+  'info',
+  'information',
+  'setup',
+  'config',
+  'configuration',
+  'usage',
+  'assistant',
+  'agent',
+  'agents',
+  'project',
+  'global',
+  'index',
+  'mcp',
+  'desktop',
+  'app',
+  '说明',
+  '工具',
+  '规则',
+  '提示',
+  '提示词',
+  '系统',
+  '会话',
+  '配置',
+  '项目',
+  '全局',
+  '信息',
+  '概览',
+  '摘要',
+  '使用',
+  '助手',
+  '智能体',
+  '与',
+  '和',
+  '及',
+  '的',
+])
+
+const PREAMBLE_CJK_TOKENS = [
+  '提示词',
+  '工作区',
+  '上下文',
+  '智能体',
+  '记忆',
+  '指南',
+  '指引',
+  '角色',
+  '说明',
+  '工具',
+  '规则',
+  '提示',
+  '系统',
+  '会话',
+  '配置',
+  '项目',
+  '全局',
+  '信息',
+  '概览',
+  '摘要',
+  '使用',
+  '助手',
+  '与',
+  '和',
+  '及',
+  '的',
+] as const
+
+/** 将中英文混排标题拆分为可供前置块摘要检测的词元；遇到无法归类的中文片段返回 null。 */
+function tokenizePreambleTitle(raw: string): string[] | null {
+  const normalized = raw
+    .replace(/['’]s\b/gi, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .toLowerCase()
+  if (!normalized) return null
+  const tokens: string[] = []
+  for (const part of normalized.split(/\s+/)) {
+    if (/^[a-z0-9]+$/i.test(part)) {
+      tokens.push(part)
+      continue
+    }
+    // 拆分混合片段中的 ASCII 与中文子段
+    const segments = part.match(/[a-z0-9]+|[\u4e00-\u9fff]+|[^\s]/gi)
+    if (!segments) return null
+    for (const segment of segments) {
+      if (/^[a-z0-9]+$/i.test(segment)) {
+        tokens.push(segment)
+        continue
+      }
+      if (!/^[\u4e00-\u9fff]+$/.test(segment)) return null
+      let rest = segment
+      while (rest.length > 0) {
+        const hit = PREAMBLE_CJK_TOKENS.find((word) => rest.startsWith(word))
+        if (!hit) return null
+        tokens.push(hit)
+        rest = rest.slice(hit.length)
+      }
+    }
+  }
+  return tokens
+}
+
+/**
+ * 判断上游给出的会话标题是否只是对 Kettu 注入前置块（`<kettu-guide>` / `<kettu-memory>` 等）
+ * 的总结（例如 Cursor 自动生成的 `"Kettu Memory Guide"`）。
+ * 若用户的首条消息本身提到了 `kettu`，则放行不误杀。
+ */
+export function isPreambleSummaryTitle(title: string, firstMessage: string | null): boolean {
+  if (!/kettu/i.test(title)) return false
+  if (firstMessage !== null && /kettu/i.test(firstMessage)) return false
+  const tokens = tokenizePreambleTitle(title)
+  if (!tokens || tokens.length < 2) return false
+  let hasKettu = false
+  let hasCore = false
+  for (const token of tokens) {
+    if (!PREAMBLE_ALLOWED_WORDS.has(token)) return false
+    if (token === 'kettu') hasKettu = true
+    if (PREAMBLE_CORE_WORDS.has(token)) hasCore = true
+  }
+  return hasKettu && hasCore
+}
+
 /**
  * A session's totals with one more turn in them. The adapters report each turn's own counts, though
  * ACP's schema calls them totals. A count no turn has reported yet stays null.

@@ -117,6 +117,22 @@ describe('permission mode inheritance mapping', () => {
         targetConfig: [modeSelect('workspace-write', DSH_CHOICES)],
       }),
     ).toEqual({ optionId: 'mode', value: 'danger-full-access' })
+    expect(
+      resolveInheritedParentMode({
+        parentAgentId: 'claude-code',
+        parentConfig: [modeSelect('bypassPermissions', CLAUDE_CHOICES)],
+        targetAgentId: 'grok',
+        targetConfig: [modeSelect('default', ['default', 'auto', 'plan', 'bypassPermissions'])],
+      }),
+    ).toEqual({ optionId: 'mode', value: 'bypassPermissions' })
+    expect(
+      resolveInheritedParentMode({
+        parentAgentId: 'grok',
+        parentConfig: [modeSelect('auto', ['default', 'auto', 'plan', 'bypassPermissions'])],
+        targetAgentId: 'codex',
+        targetConfig: [modeSelect('read-only', CODEX_CHOICES)],
+      }),
+    ).toEqual({ optionId: 'mode', value: 'agent' })
 
     // Rank 3 (auto) clamps to rank 2 (workspace-write) on DeepSeek rather than widening to rank 4.
     expect(
@@ -624,12 +640,15 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     // full 上限放行全部模式。
     expect(botModeAllowedByCeiling('antigravity', ANTIGRAVITY_FULL_ACCESS, 'full')).toBe(true)
     expect(botModeAllowedByCeiling('claude-code', 'bypassPermissions', 'full')).toBe(true)
+    expect(botModeAllowedByCeiling('grok', 'bypassPermissions', 'full')).toBe(true)
 
     // commands 上限禁止所有 Full access，允许 auto / agent / accept-edits / default。
     expect(botModeAllowedByCeiling('antigravity', ANTIGRAVITY_FULL_ACCESS, 'commands')).toBe(false)
     expect(botModeAllowedByCeiling('antigravity', 'auto', 'commands')).toBe(true)
     expect(botModeAllowedByCeiling('claude-code', 'bypassPermissions', 'commands')).toBe(false)
     expect(botModeAllowedByCeiling('claude-code', 'auto', 'commands')).toBe(true)
+    expect(botModeAllowedByCeiling('grok', 'bypassPermissions', 'commands')).toBe(false)
+    expect(botModeAllowedByCeiling('grok', 'auto', 'commands')).toBe(true)
     expect(botModeAllowedByCeiling('codex', 'agent-full-access', 'commands')).toBe(false)
     expect(botModeAllowedByCeiling('codex', 'agent', 'commands')).toBe(true)
 
@@ -638,6 +657,8 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     expect(botModeAllowedByCeiling('antigravity', 'auto', 'write')).toBe(false)
     expect(botModeAllowedByCeiling('claude-code', 'acceptEdits', 'write')).toBe(true)
     expect(botModeAllowedByCeiling('claude-code', 'auto', 'write')).toBe(false)
+    expect(botModeAllowedByCeiling('grok', 'default', 'write')).toBe(true)
+    expect(botModeAllowedByCeiling('grok', 'auto', 'write')).toBe(false)
     expect(botModeAllowedByCeiling('codex', 'workspace-write', 'write')).toBe(true)
     expect(botModeAllowedByCeiling('codex', 'agent', 'write')).toBe(false)
 
@@ -647,6 +668,9 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     expect(botModeAllowedByCeiling('antigravity', 'accept-edits', 'read')).toBe(false)
     expect(botModeAllowedByCeiling('claude-code', 'default', 'read')).toBe(true)
     expect(botModeAllowedByCeiling('claude-code', 'acceptEdits', 'read')).toBe(false)
+    expect(botModeAllowedByCeiling('grok', 'default', 'read')).toBe(true)
+    expect(botModeAllowedByCeiling('grok', 'plan', 'read')).toBe(true)
+    expect(botModeAllowedByCeiling('grok', 'auto', 'read')).toBe(false)
     expect(botModeAllowedByCeiling('codex', 'read-only', 'read')).toBe(true)
     expect(botModeAllowedByCeiling('codex', 'workspace-write', 'read')).toBe(false)
   })

@@ -617,4 +617,65 @@ describe('the remote host’s relay regions', () => {
       t.regions.availableRegions(connectedStatus(), connectedLegs()).map((r) => [r.id, r.rtt]),
     ).toEqual(t.regions.officialNodes().map((r) => [r.id, r.rtt]))
   })
+
+  it('recognizes cross-region bare-IP official nodes from host-forwarded relay.regions and updates metadata on refresh', async () => {
+    const LA = 'https://la-1.relay.kettu.sh'
+    const GZ = 'https://203.0.113.8:7443'
+    const PIN = vectors.regions.list.regions[1]!.pin!
+
+    // Local client list (overseas/proxy) does not include the mainland bare-IP Guangzhou node.
+    answers.signedList = signedList(20, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'la-1', name: 'Los Angeles', url: LA, state: 'active' },
+    ])
+    const t = await regions({
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      device: true,
+    })
+    await expect.poll(() => t.regions.source.list?.serial).toBe(20)
+    expect(t.regions.isOfficialUrl(GZ)).toBe(false)
+    expect(t.regions.regionName(GZ)).toBeNull()
+    expect(t.regions.regionNames(GZ)).toBeNull()
+
+    // Remote host forwards a verified list containing the bare-IP Guangzhou node.
+    const hostForwarded = signedList(20, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      {
+        id: 'gz-1',
+        name: 'Guangzhou',
+        names: { en: 'Guangzhou', 'zh-CN': '广州' },
+        url: GZ,
+        pin: PIN,
+        state: 'active',
+      },
+    ])
+    await t.regions.hostRegions(DEVICE, {
+      type: 'relay.regions',
+      list: hostForwarded,
+      regions: [{ id: 'gz-1', rtt: 18 }],
+    })
+
+    expect(t.regions.isOfficialUrl(GZ)).toBe(true)
+    expect(t.regions.isOfficialUrl('https://own.example.com')).toBe(false)
+    expect(t.regions.regionId(GZ)).toBe('gz-1')
+    expect(t.regions.regionName(GZ)).toBe('Guangzhou')
+    expect(t.regions.regionNames(GZ)).toEqual({ en: 'Guangzhou', 'zh-CN': '广州' })
+
+    // Local list refreshes to serial 21 with updated names for gz-1.
+    answers.signedList = signedList(21, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      {
+        id: 'gz-1',
+        name: 'Guangzhou CN',
+        names: { en: 'Guangzhou CN', 'zh-CN': '广州一区' },
+        url: GZ,
+        pin: PIN,
+        state: 'active',
+      },
+    ])
+    await t.regions.source.refresh()
+    expect(t.regions.regionName(GZ)).toBe('Guangzhou CN')
+    expect(t.regions.regionNames(GZ)).toEqual({ en: 'Guangzhou CN', 'zh-CN': '广州一区' })
+  })
 })

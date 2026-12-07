@@ -505,7 +505,7 @@ export class HostedRelay {
   }
 
   private idOf(url: string): string | null {
-    const listed = this.source.list?.regions.find((region) => region.url === url)
+    const listed = this.source.regionByUrl(url)
     return listed?.id ?? (url === this.main ? 'main' : null)
   }
 
