@@ -141,6 +141,7 @@ export function PublisherBox({
   avatar,
   website,
   repository,
+  onOpenPublisher,
   onReport,
   reportDisabled,
 }: {
@@ -150,6 +151,7 @@ export function PublisherBox({
   avatar?: ReactNode
   website?: string | null
   repository?: string | null
+  onOpenPublisher?: () => void
   onReport?: () => void
   reportDisabled?: boolean
 }) {
@@ -162,24 +164,45 @@ export function PublisherBox({
   return (
     <div className="mx-box">
       <h3>{t('listing.side.publisher')}</h3>
-      <div className="mx-pub">
-        {avatar ?? (
-          <span
-            className="mx-av"
-            data-tone={verified && name === 'Kettu' ? 'kettu' : 'plain'}
-            aria-hidden="true"
-          >
-            {initial}
-          </span>
-        )}
-        <div>
-          <b>
-            <span>{name}</span>
-            {verified && <VerifiedBadge />}
-          </b>
-          {subtitle && <small>{subtitle}</small>}
+      {onOpenPublisher ? (
+        <button type="button" className="mx-pub mx-pub--btn" onClick={onOpenPublisher}>
+          {avatar ?? (
+            <span
+              className="mx-av"
+              data-tone={verified && name === 'Kettu' ? 'kettu' : 'plain'}
+              aria-hidden="true"
+            >
+              {initial}
+            </span>
+          )}
+          <div>
+            <b>
+              <span>{name}</span>
+              {verified && <VerifiedBadge />}
+            </b>
+            {subtitle && <small>{subtitle}</small>}
+          </div>
+        </button>
+      ) : (
+        <div className="mx-pub">
+          {avatar ?? (
+            <span
+              className="mx-av"
+              data-tone={verified && name === 'Kettu' ? 'kettu' : 'plain'}
+              aria-hidden="true"
+            >
+              {initial}
+            </span>
+          )}
+          <div>
+            <b>
+              <span>{name}</span>
+              {verified && <VerifiedBadge />}
+            </b>
+            {subtitle && <small>{subtitle}</small>}
+          </div>
         </div>
-      </div>
+      )}
       {hasLinks && (
         <div className="mx-links">
           {website && (
