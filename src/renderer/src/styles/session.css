@@ -859,8 +859,14 @@
 .ks-thread .ui-tcc-group__head:hover {
   color: var(--ui-tcc-ink);
 }
+/* 摘要文字跟随会话列宽在剩余空间内自然收缩截断，同时保留右侧失败数、耗时与缩略图完整显示。 */
 .ks-thread .ui-tcc-group__label {
-  max-width: 36em;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* Room left of the rail, so the fold's clip leaves the running dot's pulse whole. */
 .ks-thread .ui-tcc-group > .ui-tcc__body > .ui-tcc__clip {
