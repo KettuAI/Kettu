@@ -3197,4 +3197,64 @@ describe('Workflow v2 P0: Follow session default, custom models and deadlock rec
     await h.settle()
     expect(reopened.rounds.filter((r) => r.stepId === 'split').length).toBe(2)
   })
+
+  it('reopenRound 在 stuck(no_report) 下不触发非重入锁自死锁，能恢复执行且放行后续引擎锁操作', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const sid = h.sessionOf(task.id, 'split')
+
+    // 连续两次未交件结束回合，使轮次进入 stuck(no_report)。
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    const stuckRound = h.engine.get(task.id).rounds[0]!
+    expect(stuckRound.state).toBe('stuck')
+    expect(stuckRound.stuck?.reason).toBe('no_report')
+
+    // 关键回归：在 stuck 回合调用 reopenRound 不得在 this.locked() 内重入 retry() 导致永久死锁。
+    const reopened = await h.engine.reopenRound(task.id, stuckRound.id, 'Please report now')
+    expect(reopened.rounds[0]).toMatchObject({
+      id: stuckRound.id,
+      state: 'working',
+      stuck: null,
+    })
+    expect(h.sent.at(-1)?.sessionId).toBe(sid)
+    expect(h.sent.at(-1)?.text).toContain('Please report now')
+
+    // 验证全局 TaskEngine 锁链未被冻结：同引擎新建其他任务以及取消当前任务都能正常完成。
+    const otherTask = await h.start('parallel')
+    expect(otherTask.status).toBe('running')
+    const cancelled = await h.engine.cancel(task.id)
+    expect(cancelled.status).toBe('cancelled')
+  })
+
+  it('reopenRound 在 stuck(session_gone) 下不触发自死锁，可终止旧轮次并拉起新轮次且放行后续锁操作', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const oldSid = h.sessionOf(task.id, 'split')
+
+    // 模拟步骤会话丢失进入 stuck(session_gone)。
+    h.engine.sessionGone(oldSid)
+    await h.settle()
+    const stuckRound = h.engine.get(task.id).rounds[0]!
+    expect(stuckRound.state).toBe('stuck')
+    expect(stuckRound.stuck?.reason).toBe('session_gone')
+
+    // 重开卡死轮次：旧轮次变为 stopped，新建第 2 轮并由 pump() 拉起新会话。
+    const reopened = await h.engine.reopenRound(task.id, stuckRound.id, 'Restart after crash')
+    expect(reopened.rounds).toHaveLength(2)
+    expect(reopened.rounds[0]).toMatchObject({ id: stuckRound.id, state: 'stopped' })
+    expect(reopened.rounds[1]).toMatchObject({ stepId: 'split', n: 2 })
+    await h.settle()
+
+    const latest = h.engine.get(task.id)
+    expect(latest.rounds[1]?.state).toBe('working')
+    expect(latest.rounds[1]?.sessionId).toBeTruthy()
+    expect(latest.rounds[1]?.sessionId).not.toBe(oldSid)
+
+    // 后续持锁操作（cancel）应立即放行。
+    const cancelled = await h.engine.cancel(task.id)
+    expect(cancelled.status).toBe('cancelled')
+  })
 })
