@@ -10281,22 +10281,33 @@ export class SessionManager {
   }
 
   /**
-   * 为普通顶层用户会话中句中提及真实可见 Bot 的消息构造仅走线缆（wire-only）的
-   * `<kettu-bot-mention>` 隐藏引导块；无命中或非普通用户消息时返回 null，避免额外 token 开销。
+   * 同步提取需要解析的句中 Bot 候选 handle；非普通顶层用户会话、非用户消息或无 `@handle` 时
+   * 直接返回 null，避免引入多余的 Promise/microtask 开销。
    */
-  private async botMentionGuidanceFor(
+  private mentionedBotHandlesFor(
     live: Live,
     shown: readonly UserContent[],
     isUserMessage: boolean,
-  ): Promise<string | null> {
-    const lookup = this.deps.botMentionTargets
-    if (!lookup || !isUserMessage) return null
+  ): string[] | null {
+    if (!this.deps.botMentionTargets || !isUserMessage) return null
     const { origin, parentId, startedBy } = live.record
     // 仅针对普通顶层用户会话；bot_main/bot_work/routine/task/subagent 及派生子会话不注入。
     if (origin !== 'user' || parentId || startedBy) return null
     const text = shown.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
     const handles = extractBotMentionHandles(text)
-    if (handles.length === 0) return null
+    return handles.length > 0 ? handles : null
+  }
+
+  /**
+   * 为普通顶层用户会话中句中提及真实可见 Bot 的消息构造仅走线缆（wire-only）的
+   * `<kettu-bot-mention>` 隐藏引导块；无命中时返回 null，避免额外 token 开销。
+   */
+  private async botMentionGuidanceFor(
+    live: Live,
+    handles: readonly string[],
+  ): Promise<string | null> {
+    const lookup = this.deps.botMentionTargets
+    if (!lookup || handles.length === 0) return null
     let targets: BotMentionTarget[]
     try {
       targets = await lookup(live.id, handles)
@@ -17228,9 +17239,12 @@ export class SessionManager {
     try {
       const resolved = await this.resolveAttachments(live, item.content)
       const isUserMessage = !item.approval && !item.kettu && !item.from
-      const botMentionGuidance = opensWithCommand(resolved.wire)
+      const mentionHandles = opensWithCommand(resolved.wire)
         ? null
-        : await this.botMentionGuidanceFor(live, resolved.shown, isUserMessage)
+        : this.mentionedBotHandlesFor(live, resolved.shown, isUserMessage)
+      const botMentionGuidance = mentionHandles
+        ? await this.botMentionGuidanceFor(live, mentionHandles)
+        : null
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
@@ -17446,9 +17460,12 @@ export class SessionManager {
     const fromWaiting = live.thread.session.waitingBackground === true
     const resolved = await this.resolveAttachments(live, item.content)
     const isUserMessage = !item.approval && !item.kettu && !item.from
-    const botMentionGuidance = opensWithCommand(resolved.wire)
+    const mentionHandles = opensWithCommand(resolved.wire)
       ? null
-      : await this.botMentionGuidanceFor(live, resolved.shown, isUserMessage)
+      : this.mentionedBotHandlesFor(live, resolved.shown, isUserMessage)
+    const botMentionGuidance = mentionHandles
+      ? await this.botMentionGuidanceFor(live, mentionHandles)
+      : null
     if (!live.turn || live.turn.ended || !live.connection) {
       throw new HostError('busy', t('session.noTurn'))
     }
@@ -18866,9 +18883,12 @@ export class SessionManager {
           !opening.from &&
           !turn.interSession &&
           turn.autoCompact === undefined
-        const botMentionGuidance = slash
+        const mentionHandles = slash
           ? null
-          : await this.botMentionGuidanceFor(live, resolved.shown, isUserMessage)
+          : this.mentionedBotHandlesFor(live, resolved.shown, isUserMessage)
+        const botMentionGuidance = mentionHandles
+          ? await this.botMentionGuidanceFor(live, mentionHandles)
+          : null
         if (turn.ended) return
         let wire = carried
         if (ahead) {
