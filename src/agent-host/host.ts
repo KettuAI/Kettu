@@ -431,6 +431,17 @@ import {
   writeConnectFile,
 } from './marketplace/mcp-terminal'
 import { SkillTerminalService, skillTerminalLedgerFile } from './marketplace/skill-terminal'
+import {
+  loadOrCreateExternalMcpToken,
+  readExternalMcpToken,
+  rotateExternalMcpToken,
+} from './external-mcp-token'
+import {
+  EXTERNAL_MCP_SERVER_NAME,
+  isExternalStarter,
+  resolveExternalMcpSettings,
+  type ExternalMcpStatus,
+} from '@shared/external-mcp'
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import {
@@ -824,6 +835,10 @@ export class AgentHost {
   private readonly mcpTerminal: McpTerminal
   /** The connect file's key, which a terminal's bridge brings; new at each start of the service. */
   private terminalKey: string | null = null
+  /** 外部 MCP 本地 HTTP 端点的独立 Bearer Token 内存缓存。 */
+  private externalMcpToken: string | null = null
+  /** 串行追踪最新一次外部 MCP 配置同步，确保状态查询总能读到落稳结果。 */
+  private externalMcpSyncChain: Promise<void> = Promise.resolve()
   private appsSeen: { at: number; apps: Promise<McpTerminalApp[]> } | null = null
   private backupKey: Buffer | null = null
   private readonly mcpBackupKeyCalls = new Map<number, (error: string | null) => void>()
@@ -2016,7 +2031,10 @@ export class AgentHost {
       wrote: (sessionId, write) => this.sessions.artifactWritten(sessionId, write),
       browserCall: (request, caller) => this.browserCall(request, caller),
       browserAccess: {
-        fullAccess: (sessionId) => this.sessions.surfaceAccessOf(sessionId).fullAccess,
+        fullAccess: (sessionId) =>
+          isExternalStarter(sessionId)
+            ? false
+            : this.sessions.surfaceAccessOf(sessionId).fullAccess,
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2030,11 +2048,15 @@ export class AgentHost {
       browserSession: (sessionId) => this.sessions.browserSession(sessionId),
       devices: {
         call: (call) => this.deviceCall(call),
-        agentName: (sessionId) => this.sessions.agentName(sessionId),
+        agentName: (sessionId) =>
+          isExternalStarter(sessionId) ? 'External MCP' : this.sessions.agentName(sessionId),
         ask: (sessionId, deviceId, deviceName) =>
           this.sessions.deviceAccessAsked(sessionId, deviceId, deviceName, DEVICE_ACCESS_WAIT_MS),
         alwaysAllowed: (deviceId) => this.deviceAccess.has(deviceId),
-        fullAccess: (sessionId) => this.sessions.surfaceAccessOf(sessionId).fullAccess,
+        fullAccess: (sessionId) =>
+          isExternalStarter(sessionId)
+            ? false
+            : this.sessions.surfaceAccessOf(sessionId).fullAccess,
         used: (sessionId, name) => this.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
@@ -2042,8 +2064,14 @@ export class AgentHost {
       },
       terminals: {
         call: (call) => this.terminalCall(call),
-        agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
-        accessOf: (sessionId) => this.sessions.surfaceAccessOf(sessionId),
+        agentOf: (sessionId) =>
+          isExternalStarter(sessionId)
+            ? (this.settings.defaultAgent ?? 'claude-code')
+            : this.sessions.sessionAgent(sessionId),
+        accessOf: (sessionId) =>
+          isExternalStarter(sessionId)
+            ? { planning: false, fullAccess: false }
+            : this.sessions.surfaceAccessOf(sessionId),
         ask: (sessionId, terminal, ask) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2069,6 +2097,7 @@ export class AgentHost {
       plugins: this.pluginTools,
       skills: {
         of: (sessionId) => {
+          if (isExternalStarter(sessionId)) return this.marketSkills.externalSkills()
           const agentId = this.sessions.sessionAgent(sessionId)
           if (!agentId) return null
           const task = this.sessions.sessionTask(sessionId)
@@ -2081,6 +2110,10 @@ export class AgentHost {
       terminal: {
         key: () => this.terminalKey,
         caller: (agent, cwd) => this.terminalCaller(agent, cwd),
+      },
+      external: {
+        resolveContext: (rawDir) => this.resolveExternalMcpContext(rawDir),
+        onDisconnect: (connId) => this.releaseExternalMcpResources(connId),
       },
       libraryServer: (serverId) =>
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
@@ -2121,6 +2154,7 @@ export class AgentHost {
         agentName: (sessionId) => this.sessions.agentName(sessionId),
         agentLabel: (agentId) => this.agents.name(agentId),
         agents: () => this.agents.statuses(),
+        defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
         history: (sessionId) => this.sessions.historyTurns(sessionId),
@@ -3658,7 +3692,8 @@ export class AgentHost {
     }
     host.artifacts.start()
     host.idleRelease.start()
-    options.send({ type: 'host:service-port', port: host.artifactService.listeningPort })
+    await host.syncExternalMcp()
+    host.sendServicePorts()
     await host.writeConnect()
     options.send({ type: 'host:ready' })
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
@@ -4086,6 +4121,12 @@ export class AgentHost {
     this.startModesChanged(previous, next)
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
+    }
+    if (
+      JSON.stringify(resolveExternalMcpSettings(previous.mcp.kettu.external)) !==
+      JSON.stringify(resolveExternalMcpSettings(next.mcp.kettu.external))
+    ) {
+      await this.syncExternalMcp()
     }
     if (previous.workflow.enabled !== next.workflow.enabled) {
       void this.ownSkillsChanged()
@@ -4726,6 +4767,183 @@ export class AgentHost {
         return !server || serverFor(server, agentId)
       }),
     )
+  }
+
+  /** 通知主进程当前内置 MCP 端口与外部 HTTP MCP 端口，防止浏览器页面访问本机服务端点。 */
+  private sendServicePorts(): void {
+    this.options.send({
+      type: 'host:service-port',
+      port: this.artifactService.listeningPort,
+      externalPort: this.artifactService.externalListeningPort,
+    })
+  }
+
+  /** 将 `mcp.kettu.external` 设置同步到 `ArtifactService`（必要时生成 0600 令牌并启停独立 HTTP 服务）。 */
+  private syncExternalMcp(): Promise<void> {
+    const task = this.externalMcpSyncChain.then(async () => {
+      const external = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
+      if (external.enabled && external.httpEnabled) {
+        this.externalMcpToken = await loadOrCreateExternalMcpToken(this.options.userDataPath)
+      } else if (this.externalMcpToken === null) {
+        this.externalMcpToken = await readExternalMcpToken(this.options.userDataPath)
+      }
+      await this.artifactService.configureExternal(external, this.externalMcpToken)
+      this.sendServicePorts()
+    })
+    this.externalMcpSyncChain = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
+  /** 响应 daemon 主进程的状态查询或令牌轮换请求，等待配置落稳后回传最新状态。 */
+  async externalMcpStatusForHost(requestId: number, rotateToken = false): Promise<void> {
+    if (rotateToken) {
+      const task = this.externalMcpSyncChain.then(async () => {
+        this.externalMcpToken = await rotateExternalMcpToken(this.options.userDataPath)
+        const external = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
+        await this.artifactService.configureExternal(external, this.externalMcpToken)
+        this.sendServicePorts()
+      })
+      this.externalMcpSyncChain = task.then(
+        () => undefined,
+        () => undefined,
+      )
+      await task
+    }
+    const status = await this.externalMcpStatus()
+    this.options.send({ type: 'host:external-mcp-status', requestId, status })
+  }
+
+  /** 将外部 MCP 客户端传入的工作目录解析为最深匹配的已注册项目与规范目录。 */
+  private resolveExternalMcpContext(rawDir: string | null): { project: string; folder: string } {
+    const trimmed = rawDir?.trim() ?? ''
+    if (!trimmed || !path.isAbsolute(trimmed)) return { project: '', folder: '' }
+    const folder = path.resolve(trimmed)
+    const project = this.projects
+      .list()
+      .map((item) => item.path)
+      .filter(
+        (item) =>
+          folder === item || folder.startsWith(item.endsWith(path.sep) ? item : item + path.sep),
+      )
+      .sort((a, b) => b.length - a.length)[0]
+    return { project: project ?? '', folder }
+  }
+
+  /** 外部 MCP 连接断开时回收该连接占用的设备租约、终端与浏览器标签，防止资源泄漏。 */
+  private async releaseExternalMcpResources(connId: string): Promise<void> {
+    const tasks: Promise<unknown>[] = []
+    tasks.push(
+      this.deviceCall({ kind: 'list', sessionId: connId })
+        .then(async (answer) => {
+          if (!('result' in answer)) return
+          const devices = (
+            answer.result.value as { devices?: { id: string; sessionId: string | null }[] }
+          )?.devices
+          if (!Array.isArray(devices)) return
+          for (const device of devices) {
+            if (device.sessionId === connId) {
+              await this.deviceCall({
+                kind: 'close',
+                sessionId: connId,
+                deviceId: device.id,
+                shutdown: false,
+              }).catch(() => {})
+            }
+          }
+        })
+        .catch(() => {}),
+    )
+    tasks.push(
+      this.terminalCall({ kind: 'list', sessionId: connId })
+        .then(async (answer) => {
+          if (!('result' in answer) || answer.result.kind !== 'list') return
+          for (const terminal of answer.result.terminals) {
+            if (terminal.opener === 'agent') {
+              await this.terminalCall({
+                kind: 'stop',
+                sessionId: connId,
+                terminalId: terminal.id,
+                close: true,
+              }).catch(() => {})
+            }
+          }
+        })
+        .catch(() => {}),
+    )
+    if (this.browserSites.has(connId)) {
+      this.browserTurnEnded(connId)
+      this.browserSites.delete(connId)
+      if (this.options.hasMainBrowser === true) {
+        tasks.push(
+          this.mainBrowserCall({
+            callId: -Math.floor(Math.random() * 1_000_000_000) - 1,
+            sessionId: connId,
+            tool: 'browser_tabs',
+            args: { action: 'list' },
+            projectPath: '',
+          })
+            .then(async (answer) => {
+              if (!('result' in answer)) return
+              const tabs = (answer.result.value as { tabs?: { id: string }[] })?.tabs
+              if (!Array.isArray(tabs)) return
+              for (const tab of tabs) {
+                await this.mainBrowserCall({
+                  callId: -Math.floor(Math.random() * 1_000_000_000) - 1,
+                  sessionId: connId,
+                  tool: 'browser_tabs',
+                  args: { action: 'close', tabId: tab.id },
+                  projectPath: '',
+                }).catch(() => {})
+              }
+            })
+            .catch(() => {}),
+        )
+      }
+    }
+    await Promise.allSettled(tasks)
+  }
+
+  /** 汇总对外开放 Kettu MCP 的当前状态与连接配置，供界面与 CLI 展示。 */
+  private async externalMcpStatus(): Promise<ExternalMcpStatus> {
+    await this.externalMcpSyncChain
+    const config = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
+    if (config.enabled && config.httpEnabled && this.externalMcpToken === null) {
+      this.externalMcpToken = await loadOrCreateExternalMcpToken(this.options.userDataPath)
+    } else if (this.externalMcpToken === null) {
+      this.externalMcpToken = await readExternalMcpToken(this.options.userDataPath)
+    }
+    if (this.mcpCommand === null && this.mcpBridge === null) {
+      await this.findBridge(this.options.mcpBridgePath ?? null)
+    }
+    const command = this.mcpCommand ?? this.mcpBridge
+    const dataArg = bridgeDataArg(
+      this.options.platform ?? process.platform,
+      this.options.homeDir ?? os.homedir(),
+      process.env,
+      this.options.userDataPath,
+    )
+    const bridgeArgs = [
+      'mcp',
+      'connect',
+      EXTERNAL_MCP_SERVER_NAME,
+      ...(dataArg ? ['--data', dataArg] : []),
+    ]
+    return {
+      enabled: config.enabled,
+      httpEnabled: config.httpEnabled,
+      configuredPort: config.port,
+      httpUrl: this.artifactService.externalHttpUrl,
+      httpPort: this.artifactService.externalListeningPort,
+      httpToken: config.enabled && config.httpEnabled ? this.externalMcpToken : null,
+      httpError: this.artifactService.externalError,
+      bridgeCommand: command,
+      bridgeArgs,
+      toolCount: this.artifactService.externalTools().length,
+      activeConnections: this.artifactService.externalActiveConnections,
+    }
   }
 
   /** The connect file a terminal's bridge reads: this start's port and a fresh key. */
@@ -6304,6 +6522,16 @@ export class AgentHost {
 
   /** `host:browser-origin-ask`: main's page waits for a new origin, which the thread shows. */
   browserOriginAsked(requestId: number, sessionId: string, origin: string): void {
+    // 外部 MCP 没有 Kettu 会话线程承载域名审批卡，立即拒绝未预授权的外部站点，避免卡死超时。
+    if (isExternalStarter(sessionId)) {
+      this.options.send({
+        type: 'host:browser-origin-decide',
+        sessionId,
+        requestId,
+        decision: 'deny',
+      })
+      return
+    }
     this.sessions.browserOriginAsked(sessionId, requestId, origin)
   }
 
@@ -6913,6 +7141,7 @@ export class AgentHost {
         },
       ],
       places: await this.agents.mcpPlaces(),
+      external: await this.externalMcpStatus(),
     }
   }
 
@@ -7194,8 +7423,15 @@ export class AgentHost {
       'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
       'mcp.retry': async () => {
         await this.artifactService.start()
-        this.options.send({ type: 'host:service-port', port: this.artifactService.listeningPort })
+        await this.syncExternalMcp()
         await this.writeConnect()
+        return this.mcpStatus()
+      },
+      'mcp.rotateExternalToken': async () => {
+        this.externalMcpToken = await rotateExternalMcpToken(this.options.userDataPath)
+        const external = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
+        await this.artifactService.configureExternal(external, this.externalMcpToken)
+        this.sendServicePorts()
         return this.mcpStatus()
       },
       'agents.listSessions': ({ agentId, projectPath, cursor, allFolders }) =>

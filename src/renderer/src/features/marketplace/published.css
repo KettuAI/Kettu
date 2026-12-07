@@ -795,6 +795,178 @@
   color: var(--ink);
 }
 
+/* 对外开放内置 MCP 配置卡片 */
+.k-ext-mcp {
+  margin: 18px 0 20px;
+}
+.k-ext-mcp__card {
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  overflow: hidden;
+}
+.k-ext-mcp__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+}
+.k-ext-mcp__head-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.k-ext-mcp__head-text > b {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.k-ext-mcp__head-text > small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+}
+.k-ext-mcp__error {
+  margin: 0 15px 12px;
+}
+.k-ext-mcp__body {
+  display: grid;
+  gap: 12px;
+  padding: 12px 15px 14px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-ext-mcp__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.k-ext-mcp__block {
+  display: grid;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.k-ext-mcp__block-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.k-ext-mcp__block-head > div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.k-ext-mcp__block-head b {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.k-ext-mcp__block-head small {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.k-ext-mcp__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+}
+.k-ext-mcp__btn {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.k-ext-mcp__btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5%, var(--card));
+}
+.k-ext-mcp__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.k-ext-mcp__code {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--ink);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.k-ext-mcp__http {
+  display: grid;
+  gap: 8px;
+  padding-top: 4px;
+}
+.k-ext-mcp__port-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.k-ext-mcp__port-row label {
+  flex: none;
+}
+.k-ext-mcp__input {
+  width: 110px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  color: var(--ink);
+  font-size: 12px;
+}
+.k-ext-mcp__kv {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.k-ext-mcp__kv > span {
+  color: var(--muted);
+}
+.k-ext-mcp__kv > code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.k-ext-mcp__http-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+.k-ext-mcp__note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--faint);
+}
+
 /* Dialogs: a folder's check and confirmation, the publisher name and a version's files */
 .k-pub-dialog.kettu-sd {
   max-width: min(600px, calc(100% - 64px));

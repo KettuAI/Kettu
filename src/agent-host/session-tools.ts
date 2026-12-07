@@ -179,6 +179,8 @@ export interface SessionToolsDeps {
       projectPath?: string | null
       /** Start in a worktree of its own. */
       worktree?: boolean
+      /** 外部 MCP 发起时的来源展示名。 */
+      externalTitle?: string
     },
   ): Promise<string>
   /**
@@ -250,6 +252,8 @@ export interface SessionToolsDeps {
   agentLabel(agentId: AgentId): string
   /** The host's agents as Settings lists them, for list_agents and the agent a start names. */
   agents(): AgentStatus[]
+  /** 宿主设置的默认 Agent（外部 MCP 未指定 agent 时用于兜底）。 */
+  defaultAgent?(): AgentId | null
   /** The roles a session can start as. */
   roles(): Promise<KettuRole[]>
   /** The role a reference names; null when none does. */
@@ -1743,8 +1747,42 @@ export class SessionTools {
     return resolved
   }
 
+  /** 归属标识：外部 MCP 跨连接稳定使用 `starterId`，内部会话使用自身 `sessionId`。 */
+  private ownerId(caller: Caller): string {
+    return caller.external?.starterId ?? caller.sessionId
+  }
+
+  /** 外部 MCP 严格归属校验：禁止操控（发消息/停止/改名/归档）用户已有的非外部会话。 */
+  private ensureExternalOwnership(caller: Caller, session: ToolSession, action: string): void {
+    if (!caller.external) return
+    if (session.startedBy !== caller.external.starterId) {
+      throw notAllowed(
+        `External MCP can only ${action} sessions it started, not existing user sessions. ` +
+          'Start a new session with start_session first.',
+      )
+    }
+  }
+
+  /** 外部 MCP 远端会话严格归属校验：仅允许操控外部 MCP 自己发起的远端会话。 */
+  private ensureExternalRemoteOwnership(
+    caller: Caller,
+    hostId: string,
+    targetId: string,
+    action: string,
+  ): void {
+    if (!caller.external) return
+    if (!this.deps.dispatcher?.isRemoteStartedBy(caller.external.starterId, hostId, targetId)) {
+      throw notAllowed(
+        `External MCP can only ${action} remote sessions it started, not existing user sessions.`,
+      )
+    }
+  }
+
   /** Finds a local target session in any project, not only the caller's. */
   private localTarget(caller: Caller, sessionId: string | undefined): ToolSession {
+    if (sessionId === undefined && caller.external) {
+      throw invalid('id is required when calling from external MCP.')
+    }
     const id = sessionId ?? caller.sessionId
     const session = this.deps.info(id)
     if (!session) throw notFound(id)
@@ -2353,6 +2391,7 @@ export class SessionTools {
   }
 
   private async list(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
     const match = query(o)
     const archived = includeArchived(o)
     const limit =
@@ -2390,15 +2429,19 @@ export class SessionTools {
         .map((s) =>
           summaryToToolSession(
             s,
-            this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId!, s.id),
-            caller.sessionId,
+            this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, s.id),
+            ownerId,
           ),
         )
       showProject = !resolvedProject
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
       const botId = this.callerBot(caller)
       if (botId) source = source.filter((s) => this.listedForBot(caller, botId, s, remoteHost))
-    } else if (projectFilter === '*' || projectFilter?.toLowerCase() === 'all') {
+    } else if (
+      projectFilter === '*' ||
+      projectFilter?.toLowerCase() === 'all' ||
+      (projectFilter === undefined && caller.external !== undefined && caller.project === '')
+    ) {
       source = this.deps.listAll ? this.deps.listAll() : this.deps.list(caller.project)
       showProject = true
     } else if (projectFilter !== undefined) {
@@ -2428,7 +2471,7 @@ export class SessionTools {
       match === '' ? all : all.filter((session) => folded(titleOf(session)).includes(match))
     const listed = matching.slice(0, limit)
     const sessions = listed.map((session) =>
-      infoOf(session, caller.sessionId, undefined, undefined, undefined, remoteMeta),
+      infoOf(session, ownerId, undefined, undefined, undefined, remoteMeta),
     )
     const scopeSuffix = remoteMeta
       ? ` on "${remoteMeta.hostName}"`
@@ -2448,7 +2491,7 @@ export class SessionTools {
         ? header
         : `${header}\n${listed
             .map((session) =>
-              sessionLine(session, caller.sessionId, {
+              sessionLine(session, ownerId, {
                 ...(remoteMeta ? { hostName: remoteMeta.hostName } : {}),
                 showProject,
               }),
@@ -2458,6 +2501,7 @@ export class SessionTools {
   }
 
   private async get(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
     const replyOffset =
       o.reply_offset === undefined || o.reply_offset === null
         ? 0
@@ -2484,8 +2528,8 @@ export class SessionTools {
       }
       session = summaryToToolSession(
         inspected.summary,
-        this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId, targetId),
-        caller.sessionId,
+        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId),
+        ownerId,
       )
       whole = inspected.lastReply
       current = inspected.mode
@@ -2535,7 +2579,7 @@ export class SessionTools {
     return result(text, {
       ...infoOf(
         session,
-        caller.sessionId,
+        ownerId,
         slice && slice.text !== '' ? slice.text : null,
         current,
         choices,
@@ -2553,11 +2597,13 @@ export class SessionTools {
   }
 
   private async rename(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
     const value = title(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'rename')
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
@@ -2570,12 +2616,12 @@ export class SessionTools {
         )
         const updated = summaryToToolSession(
           inspected.summary,
-          this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId, targetId),
-          caller.sessionId,
+          this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId),
+          ownerId,
         )
         return result(
           `Renamed session ${updated.id} on "${remoteHost.name}" to "${value}".`,
-          infoOf(updated, caller.sessionId, undefined, undefined, undefined, {
+          infoOf(updated, ownerId, undefined, undefined, undefined, {
             hostId: remoteHost.hostId,
             hostName: remoteHost.name,
           }),
@@ -2585,6 +2631,7 @@ export class SessionTools {
       }
     }
     const session = this.localTarget(caller, id(o))
+    this.ensureExternalOwnership(caller, session, 'rename')
     if (session.origin === 'bot_main' && session.id !== caller.sessionId) {
       throw notAllowed('You cannot rename a Bot main conversation.')
     }
@@ -2593,22 +2640,26 @@ export class SessionTools {
     }
     this.deps.rename(session.id, value)
     const updated = this.deps.info(session.id) ?? session
-    return result(`Renamed session ${updated.id} to "${value}".`, infoOf(updated, caller.sessionId))
+    return result(`Renamed session ${updated.id} to "${value}".`, infoOf(updated, ownerId))
   }
 
   private async archive(caller: Caller, o: Args): Promise<CallToolResult> {
-    const agentName = this.deps.agentName(caller.sessionId)
+    const ownerId = this.ownerId(caller)
+    const agentName = caller.external
+      ? caller.external.label
+      : this.deps.agentName(caller.sessionId)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'archive')
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
       }
       try {
         await this.deps.dispatcher!.archiveRemoteSession(
-          caller.sessionId,
+          ownerId,
           remoteHost.hostId,
           targetId,
           agentName,
@@ -2623,6 +2674,7 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o))
+    this.ensureExternalOwnership(caller, session, 'archive')
     if (session.id === caller.sessionId) {
       const running = workNames(this.deps.work(session.id), session.id, true)
       if (running.length > 0) throw stillRunningHere(running)
@@ -2665,6 +2717,7 @@ export class SessionTools {
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'mark as read')
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
@@ -2687,6 +2740,7 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o))
+    this.ensureExternalOwnership(caller, session, 'mark as read')
     const isSelf = session.id === caller.sessionId
     if (!isSelf) {
       if (session.origin === 'bot_main') {
@@ -2718,6 +2772,8 @@ export class SessionTools {
   }
 
   private async start(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const external = caller.external !== undefined
     const prompt = text(o, 'prompt')
     const value = o.title === undefined || o.title === null ? undefined : title(o)
     const asked = agent(o)
@@ -2727,18 +2783,19 @@ export class SessionTools {
       serviceTier: option(o, 'service_tier'),
     }
     const rawWantedMode = mode(o)
-    const reported = report(o)
+    // 外部 MCP 无法接收 Kettu 内部回合完成回调，始终关闭 report 并指引外部按需查询。
+    const reported = external ? false : report(o)
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
 
-    const callerInfo = this.deps.info(caller.sessionId)
-    if (!callerInfo) throw notFound(caller.sessionId)
+    const callerInfo = external ? null : this.deps.info(caller.sessionId)
+    if (!external && !callerInfo) throw notFound(caller.sessionId)
 
     // Routines must explicitly enable `allowSubsessions` before calling `start_session`.
-    if (callerInfo.origin === 'routine' && callerInfo.routineAllowSubsessions !== true) {
+    if (callerInfo?.origin === 'routine' && callerInfo.routineAllowSubsessions !== true) {
       throw new SessionToolError(
         'not_allowed',
         'This Routine is not allowed to start sub-sessions. Enable "Allow sub-sessions" in the Routine settings first.',
@@ -2746,11 +2803,11 @@ export class SessionTools {
     }
 
     const botMainId =
-      callerInfo.origin === 'bot_main' && this.deps.botDispatch && this.deps.botIdOfSession
+      callerInfo?.origin === 'bot_main' && this.deps.botDispatch && this.deps.botIdOfSession
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
     const botFolderId =
-      callerInfo.origin === 'bot_work' &&
+      callerInfo?.origin === 'bot_work' &&
       this.deps.botDispatch &&
       this.deps.botIdOfSession &&
       this.deps.botFolderWork?.(caller.sessionId) === true
@@ -2794,14 +2851,14 @@ export class SessionTools {
 
     // A started session may not start another, which rules out loops across hosts; a Bot work
     // session may start only a local sub-session in its own project.
-    if (callerInfo.origin === 'bot_work') {
+    if (callerInfo?.origin === 'bot_work') {
       if (remoteHost !== null || projectParam !== undefined) {
         throw new SessionToolError(
           'not_allowed',
           "A Bot work session in a project may only start a local sub-session inside that project; only work in the Bot's own folder may start work in another project or computer.",
         )
       }
-    } else if (callerInfo.startedBy !== null) {
+    } else if (callerInfo && callerInfo.startedBy !== null) {
       throw new SessionToolError(
         'not_allowed',
         'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
@@ -2810,13 +2867,13 @@ export class SessionTools {
 
     // Enforce concurrency, daily, and per-parent unarchived child limits.
     const localStarted = this.deps
-      .started(caller.sessionId)
-      .filter((session) => session.startedBy === caller.sessionId && session.origin !== 'subagent')
+      .started(ownerId)
+      .filter((session) => session.startedBy === ownerId && session.origin !== 'subagent')
     const candidates: StartCandidate[] = [
       ...localStarted,
-      ...(this.deps.dispatcher?.remoteStartedCandidates(caller.sessionId) ?? []),
+      ...(this.deps.dispatcher?.remoteStartedCandidates(ownerId) ?? []),
     ]
-    const limit = startLimit(caller.sessionId, candidates, this.now(), {
+    const limit = startLimit(ownerId, candidates, this.now(), {
       ...this.deps.limits(),
       unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
     })
@@ -2858,6 +2915,16 @@ export class SessionTools {
       } else {
         targetProjectPath = projectParam
       }
+    } else if (external) {
+      if (caller.project !== '') {
+        targetProjectPath = caller.project
+      } else {
+        throw invalid(
+          'project is required when calling start_session from external MCP without a project ' +
+            'directory. Pass a registered project path or name from list_targets, or null for a ' +
+            'no-project scratch session.',
+        )
+      }
     }
 
     const role = named === undefined ? null : await this.deps.role(named)
@@ -2876,17 +2943,36 @@ export class SessionTools {
     if (asked === undefined && wantedAgent !== undefined) {
       if (suggested) {
         agentId = suggested.id
-        if (suggested.id !== callerInfo.agentId) set.push(`the agent ${suggested.name}`)
+        if (suggested.id !== callerInfo?.agentId) set.push(`the agent ${suggested.name}`)
       } else {
         left.push(`the agent ${wantedAgent}`)
       }
     }
-    if (agentId !== undefined && agentId !== callerInfo.agentId) this.checkAgent(agentId)
-    const target = agentId ?? callerInfo.agentId
+    if (agentId !== undefined && agentId !== callerInfo?.agentId) this.checkAgent(agentId)
+    let target = agentId ?? callerInfo?.agentId
+    if (!target) {
+      const configuredDefault = this.deps.defaultAgent?.()
+      const defaultUsable = configuredDefault ? this.startableAgent(configuredDefault) : null
+      const fallback =
+        defaultUsable ??
+        this.deps.agents().find((status) => toolAgentStatus(status) === 'ready') ??
+        this.deps.agents().find((status) => {
+          const state = toolAgentStatus(status)
+          return state !== null && state !== 'not_installed'
+        })
+      if (!fallback) {
+        throw new SessionToolError(
+          'not_allowed',
+          'No installed agent is available on this computer. Call list_agents to inspect agents.',
+        )
+      }
+      target = fallback.id
+      agentId = target
+    }
     const resolvedWanted =
       rawWantedMode === undefined ? undefined : await this.resolveWantedMode(target, rawWantedMode)
     const wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
-    const carried = this.deps.carried(caller.sessionId, target)
+    const carried = external ? {} : this.deps.carried(caller.sessionId, target)
     const fits = role !== null && (wantedAgent === undefined || suggested?.id === target)
     const wished = fits ? await this.wishedPick(target, role.suggests, pick) : null
     let options: Record<string, string | boolean>
@@ -2909,7 +2995,7 @@ export class SessionTools {
 
     let started: string
     try {
-      started = await this.deps.start(caller.sessionId, {
+      started = await this.deps.start(ownerId, {
         prompt,
         ...(value === undefined ? {} : { title: value }),
         ...(agentId === undefined ? {} : { agentId }),
@@ -2917,6 +3003,7 @@ export class SessionTools {
         ...(role ? { role: role.ref } : {}),
         ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
         ...(useWorktree ? { worktree: true } : {}),
+        ...(caller.external ? { externalTitle: caller.external.label } : {}),
         options,
         report: reported,
       })
@@ -2945,9 +3032,11 @@ export class SessionTools {
         (held
           ? ' Kettu could not set every value it starts with, so its first message waits for ' +
             'the user in that session, and no report comes until they send it.'
-          : ''),
+          : external
+            ? ' Use get_session or read_session_history to check progress and read the reply.'
+            : ''),
       {
-        ...infoOf(session, caller.sessionId, undefined, current, choices),
+        ...infoOf(session, ownerId, undefined, current, choices),
         ...(lowered ? { mode_lowered: true } : {}),
         ...(held ? { held: true } : {}),
         ...(role ? { role: role.title } : {}),
@@ -3144,7 +3233,7 @@ export class SessionTools {
   /** Starts a session on a paired host, with an inherited or named mode, a worktree and a report. */
   private async startRemote(
     caller: Caller,
-    callerInfo: ToolSession,
+    callerInfo: ToolSession | null,
     remoteHost: HostBridgeTarget,
     params: {
       projectParam: string | null | undefined
@@ -3158,6 +3247,8 @@ export class SessionTools {
       report: boolean
     },
   ): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const external = caller.external !== undefined
     const dispatcher = this.deps.dispatcher!
     let resolvedProject: { path: string | null; name: string | null }
     try {
@@ -3189,10 +3280,15 @@ export class SessionTools {
         )
       }
     } else {
-      const callerHarness = harnessOf(callerInfo.agentId)
+      const preferredAgent = callerInfo?.agentId ?? this.deps.defaultAgent?.() ?? null
+      const preferredHarness = preferredAgent ? harnessOf(preferredAgent) : null
       chosenAgent =
-        usable.find((a) => a.id === callerInfo.agentId && a.status === 'ready') ??
-        usable.find((a) => harnessOf(a.id) === callerHarness && a.status === 'ready') ??
+        (preferredAgent
+          ? usable.find((a) => a.id === preferredAgent && a.status === 'ready')
+          : undefined) ??
+        (preferredHarness
+          ? usable.find((a) => harnessOf(a.id) === preferredHarness && a.status === 'ready')
+          : undefined) ??
         usable.find((a) => a.status === 'ready') ??
         usable[0]
       if (!chosenAgent) {
@@ -3290,7 +3386,7 @@ export class SessionTools {
     let created: SessionSummary
     try {
       const started = await dispatcher.startRemoteFromTool({
-        originSessionId: caller.sessionId,
+        originSessionId: ownerId,
         targetHost: remoteHost,
         targetProjectPath: resolvedProject.path,
         targetProjectName: resolvedProject.name,
@@ -3308,7 +3404,7 @@ export class SessionTools {
       mapHostError(error)
     }
 
-    const session = summaryToToolSession(created, true, caller.sessionId)
+    const session = summaryToToolSession(created, true, ownerId)
     const effectiveProjectName =
       resolvedProject.path === null || created.scratch
         ? null
@@ -3322,9 +3418,11 @@ export class SessionTools {
     const text =
       `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}. ` +
-      'Kettu will report back when its turn ends; do not poll in a loop.'
+      (external
+        ? 'Use get_session or read_session_history to check progress and read the reply.'
+        : 'Kettu will report back when its turn ends; do not poll in a loop.')
     return result(text, {
-      ...infoOf(session, caller.sessionId, undefined, resolvedMode, undefined, {
+      ...infoOf(session, ownerId, undefined, resolvedMode, undefined, {
         hostId: remoteHost.hostId,
         hostName: remoteHost.name,
       }),
@@ -3489,14 +3587,17 @@ export class SessionTools {
   }
 
   private async send(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const external = caller.external !== undefined
     const value = text(o, 'text')
-    const reported = report(o)
+    const reported = external ? false : report(o)
     const urgent = now(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
 
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'send messages to')
       let bot: FromBot | undefined
       let remoteOrigin: ToolSessionOrigin | undefined
       if (botId) {
@@ -3523,7 +3624,7 @@ export class SessionTools {
       let delivery: ToolDelivery
       try {
         delivery = await this.deps.dispatcher!.sendRemoteFromTool({
-          originSessionId: caller.sessionId,
+          originSessionId: ownerId,
           targetHost: remoteHost,
           targetSessionId: targetId,
           text: value,
@@ -3555,6 +3656,7 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o, true))
+    this.ensureExternalOwnership(caller, session, 'send messages to')
     if (session.id === caller.sessionId) {
       throw notAllowed('You cannot send a message to your own session.')
     }
@@ -3620,8 +3722,8 @@ export class SessionTools {
         session.id,
         value,
         {
-          sessionId: caller.sessionId,
-          title: this.deps.name(caller.sessionId),
+          sessionId: ownerId,
+          title: caller.external ? caller.external.label : this.deps.name(caller.sessionId),
           ...(reported ? {} : { report: false }),
         },
         urgent,
@@ -3680,11 +3782,13 @@ export class SessionTools {
   }
 
   private async stop(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
     const cascade = cascadeArg(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       const targetId = id(o, true)!
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'stop')
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
@@ -3693,7 +3797,7 @@ export class SessionTools {
       let updatedTitle = targetId
       let updatedStatus: ToolSessionStatus = 'ready'
       const stopId = this.deps.beginStop?.({
-        callerSessionId: caller.sessionId,
+        callerSessionId: ownerId,
         targetHostId: remoteHost.hostId,
         sessionId: targetId,
         cascade,
@@ -3703,7 +3807,7 @@ export class SessionTools {
           remoteHost.hostId,
           targetId,
           cascade,
-          caller.sessionId,
+          ownerId,
         )
       } catch (error) {
         if (stopId !== undefined) this.deps.cancelStop?.(stopId)
@@ -3712,12 +3816,12 @@ export class SessionTools {
       const stoppedIds = [targetId, ...outcome.stoppedSessions.map((item) => item.id)]
       await this.deps.finishStop?.({
         ...(stopId !== undefined ? { stopId } : {}),
-        callerSessionId: caller.sessionId,
+        callerSessionId: ownerId,
         targetHostId: remoteHost.hostId,
         sessionIds: stoppedIds,
         cascade,
       })
-      this.deps.dropPendingReports?.(caller.sessionId, stoppedIds, remoteHost.hostId)
+      this.deps.dropPendingReports?.(ownerId, stoppedIds, remoteHost.hostId)
       const inspected = await this.deps
         .dispatcher!.inspectRemoteSession(remoteHost.hostId, targetId)
         .catch(() => null)
@@ -3736,6 +3840,7 @@ export class SessionTools {
     }
 
     const session = this.localTarget(caller, id(o, true))
+    this.ensureExternalOwnership(caller, session, 'stop')
     if (session.id === caller.sessionId) {
       throw new SessionToolError('not_allowed', 'You cannot stop your own session.')
     }
@@ -3747,7 +3852,7 @@ export class SessionTools {
     }
     if (botId) await this.guardBot(caller, botId, session, null, 'manage')
     const stopId = this.deps.beginStop?.({
-      callerSessionId: caller.sessionId,
+      callerSessionId: ownerId,
       targetHostId: null,
       sessionId: session.id,
       cascade,
@@ -3762,12 +3867,12 @@ export class SessionTools {
     const stoppedIds = [session.id, ...outcome.stoppedSessions.map((item) => item.id)]
     await this.deps.finishStop?.({
       ...(stopId !== undefined ? { stopId } : {}),
-      callerSessionId: caller.sessionId,
+      callerSessionId: ownerId,
       targetHostId: null,
       sessionIds: stoppedIds,
       cascade,
     })
-    this.deps.dropPendingReports?.(caller.sessionId, stoppedIds, null)
+    this.deps.dropPendingReports?.(ownerId, stoppedIds, null)
     const updated = this.deps.info(session.id) ?? session
     return this.formatStopResult(
       updated.id,

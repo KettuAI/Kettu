@@ -116,6 +116,7 @@ import type {
 } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/plugins'
+import { isExternalStarter } from '@shared/external-mcp'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
 import {
@@ -13392,7 +13393,7 @@ export class SessionManager {
   ): StartedModeHold {
     const starterId = params.startedBy
     const starterRecord =
-      starterId !== undefined && !isPluginStarter(starterId)
+      starterId !== undefined && !isPluginStarter(starterId) && !isExternalStarter(starterId)
         ? (this.live.get(starterId)?.record ?? this.records.get(starterId))
         : undefined
     const parentHostId = params.parentHostId ?? (starterRecord ? this.hostId : null)
@@ -24811,8 +24812,56 @@ export class SessionManager {
       targetHostId?: string
       /** Optional: start the new session in an isolated git worktree (when not sharing parent worktree). */
       worktree?: boolean
+      /** 外部 MCP 发起时的来源展示名（写入会话 `from.title`）。 */
+      externalTitle?: string
     },
   ): Promise<string> {
+    if (isExternalStarter(callerId)) {
+      if (!params.agentId) {
+        throw new HostError('invalid_params', 'agent is required when starting from external MCP')
+      }
+      const targetHostId = params.targetHostId ?? this.hostId
+      let resolvedTarget: string | null
+      let existingWorktree: WorktreeRecord | undefined
+      if (params.projectPath === null || params.projectPath === undefined) {
+        resolvedTarget = null
+      } else {
+        const canonicalTarget = await this.deps.projects.resolveDirectory(params.projectPath)
+        const resolved = await this.resolveExistingWorktreeTarget(canonicalTarget, {
+          requestedNewWorktree: params.worktree === true,
+        })
+        resolvedTarget = resolved.projectPath
+        if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
+      }
+      const from: FromSession = {
+        sessionId: callerId,
+        title: params.externalTitle ?? 'External MCP',
+        report: false,
+      }
+      const options = {
+        ...this.startModeOf(params.agentId),
+        ...this.rememberedModelOptions(params.agentId),
+        ...params.options,
+      }
+      const summary = await this.create({
+        agentId: params.agentId,
+        projectPath: resolvedTarget,
+        ...(existingWorktree ? { existingWorktree } : {}),
+        options,
+        prompt: [{ type: 'text', text: params.prompt }],
+        startedBy: callerId,
+        startedMode: { starter: null, wanted: params.mode ?? null },
+        parentHostId: this.hostId,
+        targetHostId,
+        from,
+        ...(params.worktree && !existingWorktree && resolvedTarget !== null
+          ? { worktree: { base: 'HEAD' } }
+          : {}),
+        ...(params.role === undefined ? {} : { role: params.role }),
+        ...(params.title === undefined ? {} : { title: params.title }),
+      })
+      return summary.id
+    }
     const caller = this.recordOf(callerId)
     const agentId = params.agentId ?? caller.agentId
     const targetHostId = params.targetHostId ?? this.hostId

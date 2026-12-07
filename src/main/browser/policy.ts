@@ -5,19 +5,23 @@ import type { Session, WebContents } from 'electron'
 import { refuseRequests } from '../request-filter'
 
 /** A request that never leaves the partition: a local file or one of Kettu's own schemes. */
-export function isForbiddenRequest(url: string, servicePort: number | null): boolean {
+export function isForbiddenRequest(
+  url: string,
+  servicePort: number | null,
+  extraPorts?: readonly number[],
+): boolean {
   if (url.startsWith('file:') || url.startsWith('kettu-')) return true
-  if (servicePort === null) return false
+  const hasExtra = extraPorts !== undefined && extraPorts.length > 0
+  if (servicePort === null && !hasExtra) return false
   let parsed: URL
   try {
     parsed = new URL(url)
   } catch {
     return false
   }
-  return (
-    (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
-    parsed.port === String(servicePort)
-  )
+  if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false
+  if (servicePort !== null && parsed.port === String(servicePort)) return true
+  return hasExtra && extraPorts.some((port) => parsed.port === String(port))
 }
 
 /** Whether a top-level navigation may happen: http(s), and an empty document. */
@@ -98,6 +102,7 @@ export interface BrowserPolicyDeps {
 /** The partition's rules, set once for every page. */
 export class BrowserPolicy {
   private servicePort: number | null = null
+  private externalServicePort: number | null = null
   private installed = false
 
   constructor(
@@ -123,12 +128,19 @@ export class BrowserPolicy {
       event.preventDefault()
       this.deps.downloadBlocked(contents)
     })
-    refuseRequests(this.session, (details) => isForbiddenRequest(details.url, this.servicePort))
+    refuseRequests(this.session, (details) =>
+      isForbiddenRequest(
+        details.url,
+        this.servicePort,
+        this.externalServicePort === null ? undefined : [this.externalServicePort],
+      ),
+    )
   }
 
-  /** The artifacts service's port, which a page must never reach; null while it does not run. */
-  setServicePort(port: number | null): void {
+  /** The artifacts service's port (and optional external MCP HTTP port), which a page must never reach. */
+  setServicePort(port: number | null, externalPort?: number | null): void {
     this.servicePort = port
+    if (externalPort !== undefined) this.externalServicePort = externalPort
   }
 }
 

@@ -47,6 +47,7 @@ import {
   type CommentAuthor,
   type CommentThread,
 } from '@shared/artifact-comments'
+import { isExternalStarter } from '@shared/external-mcp'
 import {
   ARTIFACT_TYPES,
   type ArtifactTypeInfo,
@@ -94,6 +95,16 @@ export class ToolError extends Error {
   }
 }
 
+/** 外部 MCP 客户端的上下文元数据（无对应的 Kettu 内部会话）。 */
+export interface ExternalCallerInfo {
+  /** 跨连接稳定的归属标识，写入外部创建会话的 `startedBy` 并用于严格归属校验。 */
+  starterId: string
+  /** 客户端展示名（如 `claude-code`、`cursor` 或 `External MCP`）。 */
+  label: string
+  /** 接入传输类型。 */
+  transport: 'bridge' | 'http'
+}
+
 /**
  * The session a call is from, and its project or scratch folder: all it reaches, and the working
  * directory its sources are read from.
@@ -105,6 +116,8 @@ export interface Caller {
   folder?: string
   /** The call came from a subagent that runs under the session instead of being a session. */
   subagent?: boolean
+  /** 来自对外开放的 Kettu MCP 连接时存在；此时 `sessionId` 为连接级资源隔离 ID。 */
+  external?: ExternalCallerInfo
 }
 
 export interface ArtifactToolsDeps {
@@ -1291,9 +1304,29 @@ export class ArtifactTools {
 
   private sessionName(sessionId: string | null): string {
     if (sessionId === null || sessionId === NO_SESSION) return 'user'
+    if (isExternalStarter(sessionId)) return 'External MCP'
     const known = this.deps.sessionTitle(sessionId)
     if (known === undefined) return 'Deleted session'
     return known ?? 'Untitled session'
+  }
+
+  /**
+   * 外部 MCP 未绑定项目目录时省略 `project`（跨项目按 ID 查找），其余情况限定在调用方项目内。
+   */
+  private projectReach(caller: Caller): { project: string } | Record<string, never> {
+    if (caller.external && caller.project === '') return {}
+    return { project: caller.project }
+  }
+
+  /** 创建产物必须落入明确的项目目录，禁止生成 `project: ''` 孤儿产物。 */
+  private requireProject(caller: Caller): string {
+    if (caller.external && caller.project === '') {
+      throw invalid(
+        'Creating an artifact from external MCP requires a project directory. Connect from a ' +
+          'registered project folder (stdio bridge) or pass the X-Kettu-Project HTTP header.',
+      )
+    }
+    return caller.project
   }
 
   /** The text and code for what the store refused. */
@@ -1322,7 +1355,7 @@ export class ArtifactTools {
         if (typeof o.version === 'number' && typeof o.id === 'string') {
           // The artifact may be there without the version asked for.
           const head = await this.deps.store
-            .get(o.id, { project: caller.project })
+            .get(o.id, this.projectReach(caller))
             .then((found) => found.artifact.head)
             .catch(() => null)
           if (head !== null) {
@@ -1534,13 +1567,16 @@ export class ArtifactTools {
 
   /** A file of the caller's working directory, as a write's source for `path`. */
   private async source(caller: Caller, path: string, source: string): Promise<Buffer> {
-    try {
-      return await readSource(
-        caller.folder ?? caller.project,
-        source,
-        DISK_FILE_BYTES,
-        this.deps.platform,
+    const dir = caller.folder ?? caller.project
+    if (caller.external && dir === '') {
+      throw new ToolError(
+        'invalid',
+        `${path}: reading local source files requires a working directory (connect from a ` +
+          'project folder or set the X-Kettu-Project HTTP header).',
       )
+    }
+    try {
+      return await readSource(dir, source, DISK_FILE_BYTES, this.deps.platform)
     } catch (error) {
       if (!(error instanceof SourceError)) throw error
       throw new ToolError(
@@ -1561,21 +1597,19 @@ export class ArtifactTools {
       )
     }
     const specs = fileSpecs(o, false, hasHtml)
+    const project = this.requireProject(caller)
     return this.limited(caller, async () => {
       const draft = await this.draft(caller, null, specs, [])
       const editor = this.turn(caller)
       const { id, version } = await this.deps.store.create({
         ...input,
-        project: caller.project,
-        sessionId: caller.sessionId,
+        project,
+        sessionId: caller.external?.starterId ?? caller.sessionId,
         files: draft.changes.map(({ path, data }) => ({ path, data: data! })),
         pages: draft.pages,
         ...(editor ? { editor } : {}),
       })
-      const places = await placesOf(
-        this.deps.store,
-        await this.deps.store.get(id, { project: caller.project }),
-      )
+      const places = await placesOf(this.deps.store, await this.deps.store.get(id, { project }))
       return result(
         `Created ${id} version ${version}, ${pagesText(draft.pages, draft.canvas)}${filesText(draft.files)}.` +
           placesText(id, places, 'Its places'),
@@ -1592,7 +1626,7 @@ export class ArtifactTools {
     const limit = optionalNumber(o, 'limit', 1, MAX_READ_CHARS) ?? READ_CHARS
     const reader = this.turn(caller)
     const found = await this.deps.store.read(artifactId, {
-      project: caller.project,
+      ...this.projectReach(caller),
       ...(version === undefined ? {} : { version }),
       ...(reader ? { reader, focus: { path: asked, offset: null, page: null } } : {}),
     })
@@ -1616,7 +1650,7 @@ export class ArtifactTools {
     const type = artifactFileType(path)
     const declared = await this.deps.store.runtime('declaration', {
       id: artifactId,
-      project: caller.project,
+      project: caller.external && caller.project === '' ? null : caller.project,
       version: n,
     })
     const decoded = isTextType(type) ? utf8(await this.deps.store.bytes(found, stored)) : null
@@ -1720,11 +1754,11 @@ export class ArtifactTools {
       const editor = this.turn(caller)
       await this.limited(caller, () =>
         store.rename(artifactId, newTitle, {
-          project: caller.project,
+          ...this.projectReach(caller),
           ...(editor ? { editor } : {}),
         }),
       )
-      const { version } = await store.get(artifactId, { project: caller.project })
+      const { version } = await store.get(artifactId, this.projectReach(caller))
       return result(
         `Renamed ${artifactId} to "${newTitle}"; it stays at version ${version.version}.`,
         {
@@ -1758,7 +1792,7 @@ export class ArtifactTools {
       )
     }
     return this.limited(caller, async () => {
-      const reached = await store.get(artifactId, { project: caller.project })
+      const reached = await store.get(artifactId, this.projectReach(caller))
       if (
         ops &&
         (reached.type ||
@@ -1805,7 +1839,7 @@ export class ArtifactTools {
     {
       // The latest version: a write lands on it when no file it writes changed since its base,
       // which the store checks.
-      const base = await store.get(artifactId, { project: caller.project })
+      const base = await store.get(artifactId, this.projectReach(caller))
       // A typed version keeps its format; Kettu moves it to a new one when it is opened.
       if (base.type && input.html) {
         throw invalid(
@@ -1833,17 +1867,17 @@ export class ArtifactTools {
         baseVersion,
         changes: draft.changes,
         pages: draft.pages,
-        author: caller.sessionId,
+        author: caller.external?.starterId ?? caller.sessionId,
         note: versionNote,
-        project: caller.project,
+        ...this.projectReach(caller),
         ...(declared ? { declaration: declared } : {}),
         type: base.type,
         ...(canvas ? { unchecked: [CANVAS_FILE] } : {}),
         ...(editor ? { editor, ...pointer(draft.focus, input.ops) } : {}),
       })
-      const written = await store.get(artifactId, { project: caller.project, version })
+      const written = await store.get(artifactId, { ...this.projectReach(caller), version })
       const changes = await store
-        .changes(artifactId, version - 1, version, { project: caller.project })
+        .changes(artifactId, version - 1, version, this.projectReach(caller))
         .catch(() => null)
       const changed = changedPlaces(await placesOf(store, written), changes)
       return result(
@@ -1865,7 +1899,7 @@ export class ArtifactTools {
     }
     const query = typeof o.query === 'string' ? folded(o.query.trim()) : ''
     const limit = optionalNumber(o, 'limit', 1, LIST_LIMIT) ?? LIST_DEFAULT
-    const all = await this.deps.store.list({ project: caller.project })
+    const all = await this.deps.store.list(this.projectReach(caller))
     const matching = query === '' ? all : all.filter((a) => folded(a.title).includes(query))
     const artifacts = matching.slice(0, limit).map((a) => ({
       id: a.id,
@@ -1896,7 +1930,7 @@ export class ArtifactTools {
   private async delete(caller: Caller, o: Args): Promise<CallToolResult> {
     const artifactId = id(o)
     const { purgeAt } = await this.limited(caller, () =>
-      this.deps.store.delete(artifactId, { project: caller.project }),
+      this.deps.store.delete(artifactId, this.projectReach(caller)),
     )
     return result(
       `Moved ${artifactId} to Recently deleted; the user can restore it until ${iso(purgeAt)}.`,
@@ -1908,7 +1942,7 @@ export class ArtifactTools {
     const artifactId = id(o)
     const reader = this.turn(caller)
     const records = await this.deps.store.versions(artifactId, {
-      project: caller.project,
+      ...this.projectReach(caller),
       ...(reader ? { reader } : {}),
     })
     const versions = records.map((record) => ({
@@ -1944,8 +1978,8 @@ export class ArtifactTools {
         id: artifactId,
         version,
         baseVersion,
-        author: caller.sessionId,
-        project: caller.project,
+        author: caller.external?.starterId ?? caller.sessionId,
+        ...this.projectReach(caller),
         ...(editor ? { editor } : {}),
       }),
     )
@@ -1974,10 +2008,10 @@ export class ArtifactTools {
     }
     const reader = this.turn(caller)
     const found = await this.deps.store.read(artifactId, {
-      project: caller.project,
+      ...this.projectReach(caller),
       ...(reader ? { reader } : {}),
     })
-    const all = await this.deps.store.threads(artifactId, { project: caller.project })
+    const all = await this.deps.store.threads(artifactId, this.projectReach(caller))
     const shown = o.resolved === true ? all : all.filter((t) => t.resolvedAt === null)
     const threads = shown.map((t: CommentThread) => ({
       thread: t.id,
@@ -2032,8 +2066,11 @@ export class ArtifactTools {
         .reply(
           artifactId,
           thread,
-          { body: text, author: { person: OWNER, session: caller.sessionId } },
-          { project: caller.project },
+          {
+            body: text,
+            author: { person: OWNER, session: caller.external?.starterId ?? caller.sessionId },
+          },
+          this.projectReach(caller),
         )
         .catch((error: unknown) => this.noThread(error, artifactId, thread)),
     )
@@ -2045,7 +2082,7 @@ export class ArtifactTools {
     const thread = this.threadOf(o)
     await this.limited(caller, () =>
       this.deps.store
-        .resolve(artifactId, thread, true, { project: caller.project })
+        .resolve(artifactId, thread, true, this.projectReach(caller))
         .catch((error: unknown) => this.noThread(error, artifactId, thread)),
     )
     return result(`Resolved ${thread}.`, { id: artifactId, thread })
@@ -2198,23 +2235,21 @@ export class ArtifactTools {
         ...given,
       ]
     }
+    const project = this.requireProject(caller)
     const type = { name, format: this.types.current(name) }
     return this.limited(caller, async () => {
       const draft = await this.draft(caller, null, specs, [], type)
       const editor = this.turn(caller)
       const { id, version } = await this.deps.store.create({
         ...input,
-        project: caller.project,
-        sessionId: caller.sessionId,
+        project,
+        sessionId: caller.external?.starterId ?? caller.sessionId,
         files: draft.changes.map(({ path, data }) => ({ path, data: data! })),
         pages: draft.pages,
         type,
         ...(editor ? { editor } : {}),
       })
-      const places = await placesOf(
-        this.deps.store,
-        await this.deps.store.get(id, { project: caller.project }),
-      )
+      const places = await placesOf(this.deps.store, await this.deps.store.get(id, { project }))
       const projectFile =
         name === 'document' ? ((await this.deps.documentCreated?.(id)) ?? null) : null
       return result(

@@ -29,6 +29,15 @@ import {
   type TerminalToolDeps,
 } from '../terminals/tools'
 import { addLogSecret } from '@shared/log/process-log'
+import {
+  DEFAULT_EXTERNAL_MCP_SETTINGS,
+  EXTERNAL_MCP_CLIENT_HEADER,
+  EXTERNAL_MCP_CONN_PREFIX,
+  EXTERNAL_MCP_PROJECT_HEADER,
+  EXTERNAL_MCP_SERVER_NAME,
+  EXTERNAL_MCP_STARTER,
+  type ExternalMcpSettings,
+} from '@shared/external-mcp'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
@@ -48,6 +57,7 @@ import {
   McpRouter,
   type RouterCaller,
 } from '../mcp-router/router'
+import { LineTransport } from '../mcp-router/transports'
 import type { Duplex } from 'node:stream'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
 import type { MarketServer } from '@shared/marketplace'
@@ -291,6 +301,48 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   SSH_EXEC,
 ])
 
+/**
+ * 对外开放给本机外部 Agent 时必须屏蔽的工具集合：
+ * 包括强绑定 Kettu 会话审批卡片的 `ASKING_TOOLS`、纯会话内 UI 工具、工作流步骤工具、
+ * Bot 内部专用工具、无审批租约的 SSH 读取以及依赖用户活跃回合的桌面操控工具。
+ */
+const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
+  ...ASKING_TOOLS,
+  PLAN_TOOL,
+  SUGGEST_TOOL,
+  REPORT_TOOL,
+  ...GENUI_TOOL_NAMES,
+  'open_settings',
+  'browser_ask_user',
+  'suggest_workflow',
+  'create_workflow',
+  ...STEP_TOOL_NAMES,
+  'answer_work_request',
+  'escalate_work_request',
+  'report_delivery',
+  'handoff_to_bot',
+  'ssh_read_file',
+  ...COMPUTER_TOOLS.map((tool) => tool.name),
+])
+
+/** 单个外部 HTTP MCP 端点允许同时保留的有状态会话数上限。 */
+const EXTERNAL_HTTP_SESSIONS_LIMIT = 32
+
+/** 外部 MCP 协议的简明能力与安全边界说明，写入 initialize instructions。 */
+function externalInstructions(flags: GuideFlags): string {
+  const notes = [
+    'You are connected to Kettu over its local external MCP server.',
+    'You can orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session), read/write artifacts and project memory, and drive Kettu browser/devices/terminals when available.',
+    'Ownership boundary: send_message, stop_session, rename_session, and archive_session apply only to sessions started through external MCP — never to existing user sessions.',
+    'External MCP callers do not receive push completion callbacks; poll progress with get_session or read_session_history.',
+    'Call read_kettu_guide with a topic name before using specialized tools.',
+  ]
+  if (!flags.memory) {
+    notes.push('Memory is currently turned off in Kettu settings.')
+  }
+  return notes.join(' ')
+}
+
 /** Serves the computer use tools, on a host that carries the driver. */
 export interface ComputerCalls {
   call(sessionId: string, name: string, input: unknown): Promise<CallToolResult>
@@ -396,6 +448,13 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   }
   /** The library's servers by id, for the gateway's calls to the ones behind it. */
   libraryServer?(serverId: string): MarketServer | null
+  /** 对外开放 Kettu 内置 MCP 时的项目目录解析与连接断开资源清理回调。 */
+  external?: {
+    /** 将外部客户端传入的工作目录/项目头解析为 `{ project, folder }`。 */
+    resolveContext(rawDir: string | null): { project: string; folder: string }
+    /** 外部连接关闭时回收该连接创建的浏览器标签、设备租约与终端。 */
+    onDisconnect?(connId: string): void | Promise<void>
+  }
 }
 
 /** How a session receives next-message suggestions: via MCP tool, hidden marker, or none. */
@@ -467,6 +526,21 @@ interface McpHttpSession {
   at: number
   /** 当前在途 POST 响应及其取消控制器，供会话关闭/淘汰时中止工具并兜底回包。 */
   inFlight: Map<http.ServerResponse, AbortController>
+}
+
+interface ExternalHttpSession {
+  connId: string
+  caller: Caller
+  server: Server
+  transport: StreamableHTTPServerTransport
+  at: number
+  inFlight: Map<http.ServerResponse, AbortController>
+}
+
+interface ExternalBridgeConnection {
+  connId: string
+  server: Server
+  transport: LineTransport
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -592,6 +666,18 @@ export class ArtifactService {
   private readonly folders = new Map<AgentProcess, Map<string, string>>()
   /** Live stateful MCP sessions by `mcp-session-id`, for server-initiated notifications. */
   private readonly mcpSessions = new Map<string, McpHttpSession>()
+  /** 对外开放 Kettu MCP 配置、独立 HTTP 服务与连接状态。 */
+  private externalConfig: ExternalMcpSettings = { ...DEFAULT_EXTERNAL_MCP_SETTINGS }
+  private externalToken: string | null = null
+  private externalServer: http.Server | null = null
+  private externalPort: number | null = null
+  private externalHttpError: string | null = null
+  private readonly externalHttpSessions = new Map<string, ExternalHttpSession>()
+  private readonly externalBridges = new Map<string, ExternalBridgeConnection>()
+  /** 外部连接 ID 对应的工作目录与项目路径，供浏览器/设备/终端工具读取。 */
+  private readonly externalContexts = new Map<string, { project: string; folder: string }>()
+  /** 串行化外部 HTTP 端口启停与重绑，避免快速切换配置产生竞态。 */
+  private externalConfigureChain: Promise<void> = Promise.resolve()
   /** 将当前 HTTP 请求的客户端断连 AbortSignal 关联至对应的 MCP 工具分派。 */
   private readonly requestAbortStorage = new AsyncLocalStorage<AbortSignal>()
   private readonly tools: ArtifactTools
@@ -636,7 +722,8 @@ export class ArtifactService {
               },
             }),
       pageOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
-      projectOf: (sessionId) => deps.sessionProject?.(sessionId) ?? '',
+      projectOf: (sessionId) =>
+        this.externalContexts.get(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
       ...(deps.browserAccess ? { access: deps.browserAccess } : {}),
     })
     const devices = deps.devices
@@ -645,7 +732,11 @@ export class ArtifactService {
           ...devices,
           sessionOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
           projectOf: (sessionId) =>
-            deps.sessionFolder?.(sessionId) ?? deps.sessionProject?.(sessionId) ?? null,
+            this.externalContexts.get(sessionId)?.folder ||
+            this.externalContexts.get(sessionId)?.project ||
+            deps.sessionFolder?.(sessionId) ||
+            deps.sessionProject?.(sessionId) ||
+            null,
         })
       : null
     const terminals = deps.terminals
@@ -654,7 +745,11 @@ export class ArtifactService {
           ...terminals,
           sessionOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
           folderOf: (sessionId) =>
-            deps.sessionFolder?.(sessionId) ?? deps.sessionProject?.(sessionId) ?? null,
+            this.externalContexts.get(sessionId)?.folder ||
+            this.externalContexts.get(sessionId)?.project ||
+            deps.sessionFolder?.(sessionId) ||
+            deps.sessionProject?.(sessionId) ||
+            null,
         })
       : null
   }
@@ -711,6 +806,8 @@ export class ArtifactService {
     const server = this.server
     this.server = null
     this.port = null
+    await this.stopExternalServer()
+    await this.closeAllExternalConnections()
     const live = [...this.mcpSessions.values()]
     this.mcpSessions.clear()
     await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
@@ -723,11 +820,158 @@ export class ArtifactService {
   }
 
   /**
+   * 同步更新对外开放 Kettu MCP 配置与本地 HTTP 令牌；
+   * 仅操作独立外部 HTTP 端点与外部连接，绝不中断任何内部 Kettu 会话。
+   */
+  async configureExternal(
+    settings: ExternalMcpSettings,
+    token: string | null,
+  ): Promise<{ port: number | null; error: string | null }> {
+    const task = this.externalConfigureChain.then(() => this.applyExternalConfig(settings, token))
+    this.externalConfigureChain = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
+  private async applyExternalConfig(
+    settings: ExternalMcpSettings,
+    token: string | null,
+  ): Promise<{ port: number | null; error: string | null }> {
+    const prev = this.externalConfig
+    const prevToken = this.externalToken
+    this.externalConfig = { ...settings }
+    this.externalToken = token
+
+    if (!settings.enabled) {
+      await this.stopExternalServer()
+      await this.closeAllExternalConnections()
+      this.externalHttpError = null
+      return { port: null, error: null }
+    }
+
+    if (prevToken !== null && prevToken !== token) {
+      await this.closeExternalHttpSessions()
+    }
+
+    if (!settings.httpEnabled) {
+      await this.stopExternalServer()
+      await this.closeExternalHttpSessions()
+      this.externalHttpError = null
+      return { port: null, error: null }
+    }
+
+    const needRestart =
+      !this.externalServer || prev.port !== settings.port || !prev.enabled || !prev.httpEnabled
+    if (needRestart) {
+      await this.stopExternalServer()
+      await this.closeExternalHttpSessions()
+      await this.startExternalServer(settings.port)
+    }
+    return { port: this.externalPort, error: this.externalHttpError }
+  }
+
+  private async startExternalServer(port: number): Promise<void> {
+    const server = http.createServer((req, res) => {
+      this.handleExternalHttp(req, res).catch((error: unknown) => {
+        this.deps.log('error', `The external MCP service failed: ${(error as Error).message}`)
+        if (!res.headersSent) refuse(res, 500, 'The external MCP service failed')
+        else res.destroy()
+      })
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(port, '127.0.0.1', () => {
+          server.off('error', reject)
+          resolve()
+        })
+      })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      this.externalHttpError =
+        code === 'EADDRINUSE' && port > 0
+          ? `Port ${port} is already in use on 127.0.0.1`
+          : (error as Error).message
+      this.externalPort = null
+      this.deps.log('warn', `External MCP HTTP server cannot listen: ${this.externalHttpError}`)
+      return
+    }
+    this.externalHttpError = null
+    server.on('error', (error) => {
+      this.deps.log('error', `The external MCP service: ${error.message}`)
+    })
+    server.unref()
+    this.externalServer = server
+    this.externalPort = (server.address() as AddressInfo).port
+  }
+
+  private async stopExternalServer(): Promise<void> {
+    const server = this.externalServer
+    this.externalServer = null
+    this.externalPort = null
+    if (!server) return
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+
+  /** 外部 MCP HTTP 端点当前监听端口；未启动时为 null。 */
+  get externalListeningPort(): number | null {
+    return this.externalPort
+  }
+
+  /** 外部 MCP HTTP 端点完整 URL；未启动时为 null。 */
+  get externalHttpUrl(): string | null {
+    return this.externalPort === null
+      ? null
+      : `http://127.0.0.1:${this.externalPort}${SERVICE_PATH}`
+  }
+
+  /** 外部 MCP HTTP 端点最近一次启动失败原因。 */
+  get externalError(): string | null {
+    return this.externalHttpError
+  }
+
+  /** 当前活跃的外部连接数（含 stdio 桥接与有状态 HTTP 会话）。 */
+  get externalActiveConnections(): number {
+    return this.externalBridges.size + this.externalHttpSessions.size
+  }
+
+  /** 对外开放给外部 Agent 的工具列表（过滤强会话 UI 与审批卡片工具）。 */
+  externalTools(): Tool[] {
+    const raw: Tool[] = [
+      guideTool(this.guideFlags),
+      ...(this.skillTools ? SKILL_TOOLS : []),
+      ...this.serviceTools,
+      ...(this.memoryOn ? MEMORY_TOOLS : []),
+      ...(this.marketOn ? MARKET_TOOLS : []),
+      ...(this.workflowTools?.enabled !== false ? WORKFLOW_TOOLS : []),
+      ...(this.deps.settings ? SETTINGS_TOOLS : []),
+      ...(this.deps.routines ? ROUTINE_TOOLS : []),
+      ...(this.deps.mcp ? MCP_TOOLS : []),
+      ...(this.deps.bots ? BOT_TOOLS : []),
+      ...(this.deps.ssh?.listed() ?? []),
+    ]
+    const base = this.terminalTools?.listed(raw) ?? raw
+    return base.filter((tool) => !EXTERNAL_EXCLUDED_TOOLS.has(tool.name))
+  }
+
+  /**
    * Notifies every live stateful MCP session that the tool list changed, without interrupting
    * running sessions or failing if a client did not open an SSE stream.
    */
   async notifyToolsChanged(): Promise<void> {
     await this.notifyMcpSessions([...this.mcpSessions.values()])
+    const externalServers = [
+      ...[...this.externalHttpSessions.values()].map((session) => session.server),
+      ...[...this.externalBridges.values()].map((conn) => conn.server),
+    ]
+    if (externalServers.length > 0) {
+      await Promise.allSettled(
+        externalServers.map((server) => server.sendToolListChanged().catch(() => {})),
+      )
+    }
   }
 
   /**
@@ -1354,8 +1598,7 @@ export class ArtifactService {
     if (req.headers.origin !== undefined) return deny(403, 'Requests from web pages are refused')
     if (req.headers.host !== `127.0.0.1:${this.port}`) return deny(403, 'Unknown host')
     const path = (req.url ?? '').split('?')[0]!
-    const router = this.deps.router
-    if (!router || !path.startsWith(BRIDGE_PREFIX)) return deny(404, 'Not found')
+    if (!path.startsWith(BRIDGE_PREFIX)) return deny(404, 'Not found')
     if (req.headers.upgrade?.toLowerCase() !== BRIDGE_UPGRADE) return deny(404, 'Not found')
     let name: string
     try {
@@ -1364,11 +1607,6 @@ export class ArtifactService {
       return deny(404, 'Not found')
     }
     if (this.isTerminalKey(req.headers.authorization)) {
-      // A copy of an entry Kettu wrote, started inside one of Kettu's own sessions, which already
-      // has the server through its own token.
-      if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
-        return router.upgradeEmpty(socket, head, name)
-      }
       const header = (value: string | string[] | undefined): string | null => {
         if (typeof value !== 'string') return null
         try {
@@ -1377,6 +1615,33 @@ export class ArtifactService {
           return null
         }
       }
+      // 保留名 `kettu`：直连对外开放的 Kettu 内置 MCP，不再经第三方 MCP router 转发。
+      if (name === EXTERNAL_MCP_SERVER_NAME) {
+        if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
+          if (this.deps.router) return this.deps.router.upgradeEmpty(socket, head, name)
+          return deny(403, 'Kettu is already provided inside Kettu sessions')
+        }
+        if (!this.externalConfig.enabled) {
+          return deny(
+            403,
+            'External Kettu MCP is disabled. Enable it in Kettu (Marketplace -> Installed -> Kettu) or run `kettu mcp on`.',
+          )
+        }
+        void this.upgradeExternalBridge(
+          socket,
+          head,
+          header(req.headers[BRIDGE_AGENT_HEADER]),
+          header(req.headers[BRIDGE_CWD_HEADER]),
+        )
+        return
+      }
+      const router = this.deps.router
+      if (!router) return deny(404, 'Not found')
+      // A copy of an entry Kettu wrote, started inside one of Kettu's own sessions, which already
+      // has the server through its own token.
+      if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
+        return router.upgradeEmpty(socket, head, name)
+      }
       const caller = this.deps.terminal!.caller(
         header(req.headers[BRIDGE_AGENT_HEADER]),
         header(req.headers[BRIDGE_CWD_HEADER]) ?? '',
@@ -1384,9 +1649,366 @@ export class ArtifactService {
       if (!caller) return router.upgradeEmpty(socket, head, name)
       return router.upgrade(socket, head, caller, name)
     }
+    const router = this.deps.router
+    if (!router) return deny(404, 'Not found')
     const caller = this.routerCaller(req.headers.authorization)
     if (!caller) return deny(401, 'Kettu does not know this token; reconnect the server')
     router.upgrade(socket, head, caller, name)
+  }
+
+  /** 将 `/bridge/kettu` 升级为基于 `LineTransport` 的外部内置 MCP 连接，断连自动回收资源。 */
+  private async upgradeExternalBridge(
+    socket: Duplex,
+    head: Buffer,
+    agent: string | null,
+    cwd: string | null,
+  ): Promise<void> {
+    try {
+      this.sdk ??= loadSdk().catch((error: unknown) => {
+        this.sdk = null
+        throw error
+      })
+      const sdk = await this.sdk
+      if (socket.destroyed || !this.externalConfig.enabled) {
+        socket.destroy()
+        return
+      }
+      const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
+      const context = this.resolveExternalContext(cwd)
+      this.externalContexts.set(connId, context)
+      const label = agent && agent.trim() !== '' ? agent.trim() : 'External MCP'
+      const caller: Caller = {
+        sessionId: connId,
+        project: context.project,
+        ...(context.folder && context.folder !== context.project ? { folder: context.folder } : {}),
+        external: {
+          starterId: EXTERNAL_MCP_STARTER,
+          label,
+          transport: 'bridge',
+        },
+      }
+      const transport = new LineTransport(socket)
+      const server = this.externalMcpServer(sdk, caller)
+      const connection: ExternalBridgeConnection = { connId, server, transport }
+      this.externalBridges.set(connId, connection)
+      let cleaned = false
+      const cleanup = (): void => {
+        if (cleaned) return
+        cleaned = true
+        this.externalBridges.delete(connId)
+        void server.close().catch(() => {})
+        this.cleanupExternalConnection(connId)
+      }
+      transport.onclose = cleanup
+      transport.onerror = (error) => {
+        this.deps.log('warn', `External MCP bridge stream error: ${error.message}`)
+      }
+      await server.connect(transport)
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`,
+      )
+      transport.push(head)
+    } catch (error) {
+      this.deps.log('error', `External MCP bridge failed: ${(error as Error).message}`)
+      if (!socket.destroyed) socket.destroy()
+    }
+  }
+
+  /** 处理独立本地 HTTP 端点上的 Streamable HTTP MCP 请求（强制校验回环 Host、禁 Origin 与 Bearer 令牌）。 */
+  private async handleExternalHttp(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    if (req.headers.origin !== undefined) {
+      return refuse(res, 403, 'Requests from web pages are refused')
+    }
+    const host = req.headers.host
+    if (
+      this.externalPort === null ||
+      (host !== `127.0.0.1:${this.externalPort}` && host !== `localhost:${this.externalPort}`)
+    ) {
+      return refuse(res, 403, 'Unknown host')
+    }
+    const path = (req.url ?? '').split('?')[0]!
+    if (path !== SERVICE_PATH) return refuse(res, 404, 'Not found')
+    if (!this.externalConfig.enabled || !this.externalConfig.httpEnabled) {
+      return refuse(res, 403, 'External Kettu MCP HTTP endpoint is disabled')
+    }
+    if (!this.isExternalToken(req.headers.authorization)) {
+      return refuse(res, 401, 'A valid external MCP bearer token is required', {
+        'WWW-Authenticate': 'Bearer',
+      })
+    }
+    const sessionId = req.headers['mcp-session-id']
+    if (typeof sessionId === 'string') {
+      const held = this.externalHttpSessions.get(sessionId)
+      if (!held) return refuse(res, 404, 'Session not found')
+      held.at = Date.now()
+      if (req.method !== 'POST') {
+        await held.transport.handleRequest(req, res)
+        return
+      }
+      const httpAbort = new AbortController()
+      const onClose = () => {
+        if (!res.writableEnded && !httpAbort.signal.aborted) {
+          httpAbort.abort(new Error('HTTP client disconnected'))
+        }
+      }
+      held.inFlight.set(res, httpAbort)
+      res.once('close', onClose)
+      try {
+        await this.requestAbortStorage.run(httpAbort.signal, () =>
+          held.transport.handleRequest(req, res),
+        )
+      } finally {
+        res.off('close', onClose)
+        held.inFlight.delete(res)
+      }
+      return
+    }
+    if (req.method !== 'POST') {
+      return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
+    }
+    this.sdk ??= loadSdk().catch((error: unknown) => {
+      this.sdk = null
+      throw error
+    })
+    const sdk = await this.sdk
+    let parsed: unknown = undefined
+    if (isJsonContentType(req.headers['content-type'])) {
+      try {
+        parsed = await readJsonBody(req)
+      } catch (error) {
+        if (error instanceof RangeError) return refuse(res, 413, error.message)
+        return refuse(res, 400, 'Parse error: Invalid JSON')
+      }
+    }
+    const rawHeader = (name: string): string | null => {
+      const value = req.headers[name]
+      if (typeof value !== 'string' || value.trim() === '') return null
+      try {
+        return decodeURIComponent(value.trim())
+      } catch {
+        return value.trim()
+      }
+    }
+    const rawProject = rawHeader(EXTERNAL_MCP_PROJECT_HEADER) ?? rawHeader(BRIDGE_CWD_HEADER)
+    const clientLabel = rawHeader(EXTERNAL_MCP_CLIENT_HEADER) ?? 'External MCP'
+    const messages = Array.isArray(parsed) ? parsed : parsed === undefined ? [] : [parsed]
+    const opens = messages.some((item) => isRecord(item) && item.method === 'initialize')
+    if (opens) {
+      await this.openExternalHttpSession(sdk, req, res, rawProject, clientLabel, parsed)
+      return
+    }
+    // 无状态单次 POST 回退（不持久化连接上下文，完成后自动清理）。
+    const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
+    const context = this.resolveExternalContext(rawProject)
+    this.externalContexts.set(connId, context)
+    const caller: Caller = {
+      sessionId: connId,
+      project: context.project,
+      ...(context.folder && context.folder !== context.project ? { folder: context.folder } : {}),
+      external: {
+        starterId: EXTERNAL_MCP_STARTER,
+        label: clientLabel,
+        transport: 'http',
+      },
+    }
+    const server = this.externalMcpServer(sdk, caller)
+    const transport = new sdk.StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+      maxRequestBodySize: BODY_BYTES,
+    })
+    const httpAbort = new AbortController()
+    let finished = false
+    const finishStateless = () => {
+      if (finished) return
+      finished = true
+      this.externalContexts.delete(connId)
+      this.tools.forget(connId)
+      this.dataTools?.forget(connId)
+      this.deviceTools?.forget(connId)
+      void transport.close().catch(() => {})
+      void server.close().catch(() => {})
+    }
+    res.once('close', () => {
+      if (!res.writableEnded && !httpAbort.signal.aborted) {
+        httpAbort.abort(new Error('HTTP client disconnected'))
+      }
+      finishStateless()
+    })
+    await server.connect(transport)
+    try {
+      await this.requestAbortStorage.run(httpAbort.signal, () =>
+        transport.handleRequest(req, res, parsed),
+      )
+    } finally {
+      finishStateless()
+    }
+  }
+
+  private async openExternalHttpSession(
+    sdk: Sdk,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    rawProject: string | null,
+    clientLabel: string,
+    parsed: unknown,
+  ): Promise<void> {
+    const existing = [...this.externalHttpSessions.entries()].sort(
+      ([, a], [, b]) => a.inFlight.size - b.inFlight.size || a.at - b.at,
+    )
+    for (const [id, held] of existing.slice(
+      0,
+      Math.max(0, existing.length - EXTERNAL_HTTP_SESSIONS_LIMIT + 1),
+    )) {
+      this.externalHttpSessions.delete(id)
+      await this.closeExternalHttpSession(held)
+    }
+    const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
+    const context = this.resolveExternalContext(rawProject)
+    this.externalContexts.set(connId, context)
+    const caller: Caller = {
+      sessionId: connId,
+      project: context.project,
+      ...(context.folder && context.folder !== context.project ? { folder: context.folder } : {}),
+      external: {
+        starterId: EXTERNAL_MCP_STARTER,
+        label: clientLabel,
+        transport: 'http',
+      },
+    }
+    let opened: string | null = null
+    let cleaned = false
+    const cleanup = (): void => {
+      if (cleaned) return
+      cleaned = true
+      if (opened !== null) this.externalHttpSessions.delete(opened)
+      void server.close().catch(() => {})
+      this.cleanupExternalConnection(connId)
+    }
+    const server = this.externalMcpServer(sdk, caller)
+    const transport = new sdk.StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      enableJsonResponse: true,
+      maxRequestBodySize: BODY_BYTES,
+      onsessioninitialized: (id) => {
+        opened = id
+        this.externalHttpSessions.set(id, {
+          connId,
+          caller,
+          server,
+          transport,
+          at: Date.now(),
+          inFlight: new Map(),
+        })
+      },
+      onsessionclosed: () => {
+        cleanup()
+      },
+    })
+    transport.onclose = cleanup
+    await server.connect(transport)
+    await transport.handleRequest(req, res, parsed)
+    if (opened === null) {
+      await transport.close().catch(() => {})
+      cleanup()
+    }
+  }
+
+  private async closeExternalHttpSession(session: ExternalHttpSession): Promise<void> {
+    for (const [res, controller] of [...session.inFlight]) {
+      session.inFlight.delete(res)
+      if (!controller.signal.aborted) controller.abort(new Error('External MCP session closed'))
+      if (!res.headersSent && !res.writableEnded) {
+        refuse(res, 404, 'Session closed')
+      } else if (!res.writableEnded) {
+        res.end()
+      }
+    }
+    await Promise.allSettled([session.transport.close(), session.server.close()])
+    this.cleanupExternalConnection(session.connId)
+  }
+
+  private async closeExternalHttpSessions(): Promise<void> {
+    const sessions = [...this.externalHttpSessions.values()]
+    this.externalHttpSessions.clear()
+    await Promise.allSettled(sessions.map((session) => this.closeExternalHttpSession(session)))
+  }
+
+  private async closeAllExternalConnections(): Promise<void> {
+    await this.closeExternalHttpSessions()
+    const bridges = [...this.externalBridges.values()]
+    this.externalBridges.clear()
+    await Promise.allSettled(
+      bridges.map(async (conn) => {
+        await Promise.allSettled([conn.transport.close(), conn.server.close()])
+        this.cleanupExternalConnection(conn.connId)
+      }),
+    )
+  }
+
+  private cleanupExternalConnection(connId: string): void {
+    const existed = this.externalContexts.delete(connId)
+    this.tools.forget(connId)
+    this.dataTools?.forget(connId)
+    this.deviceTools?.forget(connId)
+    if (existed) {
+      void Promise.resolve(this.deps.external?.onDisconnect?.(connId)).catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Failed to release resources for external MCP connection ${connId}: ${(error as Error).message}`,
+        )
+      })
+    }
+  }
+
+  private resolveExternalContext(rawDir: string | null): { project: string; folder: string } {
+    if (this.deps.external) return this.deps.external.resolveContext(rawDir)
+    const dir = rawDir?.trim() ?? ''
+    return { project: dir, folder: dir }
+  }
+
+  /** 常量时间比对外部 HTTP 端点的 Bearer Token。 */
+  private isExternalToken(header: string | undefined): boolean {
+    const token = this.externalToken
+    const match = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(header ?? '')
+    if (!token || !match) return false
+    const given = createHash('sha256').update(match[1]!).digest()
+    return timingSafeEqual(given, createHash('sha256').update(token).digest())
+  }
+
+  /** 构造对外开放的 MCP Server 实例，严格按外部工具白名单校验每次调用。 */
+  private externalMcpServer(sdk: Sdk, caller: Caller): Server {
+    const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
+    const server = new sdk.Server(
+      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
+      {
+        capabilities: { tools: { listChanged: true } },
+        instructions: externalInstructions(this.guideFlags),
+      },
+    )
+    server.setRequestHandler(ListToolsRequestSchema, () => ({
+      tools: this.externalTools(),
+    }))
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+      if (!this.externalConfig.enabled) {
+        throw new McpError(ErrorCode.InvalidRequest, 'External Kettu MCP has been turned off.')
+      }
+      const flags = this.guideFlags
+      const { name, arguments: input } = request.params
+      const allowed = new Set(this.externalTools().map((tool) => tool.name))
+      if (!allowed.has(name)) {
+        throw new McpError(
+          ErrorCode.MethodNotFound,
+          `Tool "${name}" is not available over external Kettu MCP.`,
+        )
+      }
+      const signal = this.combineRequestSignal(extra.signal)
+      return withTextFallback(await this.callTool(sdk, null, caller, name, input, flags, signal))
+    })
+    return server
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -1731,7 +2353,7 @@ export class ArtifactService {
 
   /** A guide topic; for an agent behind the gateway, with the topic's tools it calls by it. */
   private guideCall(
-    grant: Grant,
+    grant: Grant | null,
     callerSessionId: string,
     input: unknown,
     flags: GuideFlags,
@@ -1739,7 +2361,9 @@ export class ArtifactService {
     const result = callGuide(input, flags)
     const topic = result.structuredContent?.topic as GuideTopic | undefined
     const group = topic === undefined ? undefined : TOPIC_GROUPS[topic]
-    if (!(grant.gateway || grant.tiered) || result.isError || group === undefined) return result
+    if (!grant || !(grant.gateway || grant.tiered) || result.isError || group === undefined) {
+      return result
+    }
     const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
     const extra = topicTools(
       this.allTools(grant, callerSessionId).filter(
@@ -1759,7 +2383,7 @@ export class ArtifactService {
   /** Runs one of Kettu's tools for the caller. */
   private async callTool(
     sdk: Sdk,
-    grant: Grant,
+    grant: Grant | null,
     caller: Caller,
     name: string,
     input: unknown,

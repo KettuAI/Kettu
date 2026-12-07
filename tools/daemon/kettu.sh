@@ -14,7 +14,7 @@ done
 package=$(cd "$(dirname "$self")/.." && pwd -P)
 
 # kettu mcp connect runs once per MCP server a client uses, so it is the bridge itself, never Node.js.
-if [ "${1:-}" = mcp ] && [ -x "$package/helpers/kettu-mcp-bridge" ]; then
+if [ "${1:-}" = mcp ] && [ "${2:-}" = connect ] && [ -x "$package/helpers/kettu-mcp-bridge" ]; then
   exec "$package/helpers/kettu-mcp-bridge" "$@"
 fi
 

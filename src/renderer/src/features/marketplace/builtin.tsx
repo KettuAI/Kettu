@@ -30,6 +30,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useKettuSwitches } from './hooks'
+import { ExternalMcpSection } from './external-mcp'
 import { AgentSwitchRow } from './installed'
 import { ListingFrame, ListingSkeleton } from './parts'
 import { usePublishedStore, useShowsPublished } from './published-hooks'
@@ -121,6 +122,7 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
       <div className="k-mkt-body">
         <div className="k-mkt-body__main">
           <p className="k-mkt-about">{t('builtin.about')}</p>
+          <ExternalMcpSection status={status?.external} />
           <section>
             <h3>{t('builtin.tools')}</h3>
             <div className="k-mkt-list k-pub-groups">

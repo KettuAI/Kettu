@@ -2,6 +2,11 @@
 
 import { parseArgs } from 'node:util'
 import type { LogLevel } from '@shared/log/process-log'
+import {
+  EXTERNAL_MCP_PORT_MAX,
+  EXTERNAL_MCP_PORT_MIN,
+  type ExternalMcpSettings,
+} from '@shared/external-mcp'
 import { parseAddress, parsePort } from '@shared/remote/address'
 import {
   parseIdentityFile,
@@ -87,6 +92,12 @@ export type Command =
   | { kind: 'verbose'; on: boolean }
   /** `mcp connect`: the bridge's own command line, which `bin/kettu` hands it without Node.js. */
   | { kind: 'mcp'; args: string[] }
+  /** `mcp` / `mcp status`: 查看对外开放的 Kettu 内置 MCP 状态与接入信息。 */
+  | { kind: 'mcp-status' }
+  /** `mcp on|off|http on|http off|port <n|auto>`: 变更对外开放 Kettu 内置 MCP 配置。 */
+  | { kind: 'mcp-set'; patch: Partial<ExternalMcpSettings> }
+  /** `mcp rotate-token`: 轮换本地 HTTP 端点的独立 Bearer Token。 */
+  | { kind: 'mcp-rotate-token' }
   /** What was wrong with the command line, in a short sentence. */
   | { kind: 'usage'; message: string }
 
@@ -136,6 +147,12 @@ Commands:
   verbose off                  Turn detailed records off
   ssh-setup [<request>]        Run by Kettu's desktop app when it adds this computer over SSH
   mcp connect <server>         Connect an MCP client that speaks stdio to a server Kettu runs
+                               (pass "kettu" to connect to Kettu's own built-in MCP server)
+  mcp [status]                 Show external Kettu MCP status, stdio command, HTTP URL and token
+  mcp on|off                   Enable or disable Kettu's built-in MCP for external local agents
+  mcp http on|off              Enable or disable the local Streamable HTTP MCP endpoint
+  mcp port <port|auto>         Set the local HTTP MCP port (1024-65535, or auto for random)
+  mcp rotate-token             Rotate the bearer token for the local HTTP MCP endpoint
 
 Options:
   --debug                      With run or restart: open the daemon's and its hosts' Node.js
@@ -233,8 +250,8 @@ const quote = (value: string): string => `'${value}'`
 type Given = Map<OptionName, { raw: string; value: string | undefined }>
 
 export function parseCommand(argv: readonly string[]): Command {
-  // The bridge reads its own arguments, --agent among them.
-  if (argv[0] === 'mcp') return { kind: 'mcp', args: [...argv] }
+  // 仅 `kettu mcp connect ...` 原样透传给轻量原生桥接二进制，其余 `kettu mcp ...` 子命令交由守护进程管理。
+  if (argv[0] === 'mcp' && argv[1] === 'connect') return { kind: 'mcp', args: [...argv] }
   const { tokens } = parseArgs({
     args: [...argv],
     options: OPTIONS,
@@ -508,9 +525,61 @@ function parseWords(words: string[], yes: boolean): Command {
       if (rest[0] === 'uninstall') return extra(1) ?? { kind: 'service-uninstall' }
       if (rest[0] === undefined) return { kind: 'usage', message: 'Name install or uninstall' }
       return { kind: 'usage', message: `Unknown service command ${quote(rest[0])}` }
+    case 'mcp':
+      return parseMcp(rest)
     default:
       return { kind: 'usage', message: `Unknown command ${quote(name)}` }
   }
+}
+
+function parseMcp(rest: string[]): Command {
+  const [action, value, extra] = rest
+  if (action === undefined || action === 'status') {
+    return value !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(value)}` }
+      : { kind: 'mcp-status' }
+  }
+  if (action === 'on' || action === 'off') {
+    return value !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(value)}` }
+      : { kind: 'mcp-set', patch: { enabled: action === 'on' } }
+  }
+  if (action === 'rotate-token') {
+    return value !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(value)}` }
+      : { kind: 'mcp-rotate-token' }
+  }
+  if (action === 'http') {
+    if (value === undefined) return { kind: 'usage', message: 'Name on or off' }
+    if (extra !== undefined)
+      return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+    if (value !== 'on' && value !== 'off') {
+      return { kind: 'usage', message: `Unknown mcp http command ${quote(value)}` }
+    }
+    return { kind: 'mcp-set', patch: { httpEnabled: value === 'on' } }
+  }
+  if (action === 'port') {
+    if (value === undefined) {
+      return {
+        kind: 'usage',
+        message: `Name a port (${EXTERNAL_MCP_PORT_MIN}-${EXTERNAL_MCP_PORT_MAX}) or auto`,
+      }
+    }
+    if (extra !== undefined)
+      return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+    if (value === 'auto' || value === '0') {
+      return { kind: 'mcp-set', patch: { port: 0 } }
+    }
+    const port = parsePort(value)
+    if (port === null || port < EXTERNAL_MCP_PORT_MIN || port > EXTERNAL_MCP_PORT_MAX) {
+      return {
+        kind: 'usage',
+        message: `Port must be auto (0) or an integer from ${EXTERNAL_MCP_PORT_MIN} to ${EXTERNAL_MCP_PORT_MAX}`,
+      }
+    }
+    return { kind: 'mcp-set', patch: { port } }
+  }
+  return { kind: 'usage', message: `Unknown mcp command ${quote(action)}` }
 }
 
 function parseDirect(rest: string[], yes: boolean): Command {

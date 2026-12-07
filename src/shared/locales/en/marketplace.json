@@ -1262,6 +1262,33 @@
       "runsOn": "Inside Kettu on {{host}}",
       "signedIn": "Signed in",
       "notSignedIn": "Not signed in"
+    },
+    "external": {
+      "title": "External agents",
+      "enableTitle": "Expose Kettu MCP to external local agents",
+      "enableDesc": "Let external MCP clients on this computer (such as Claude Desktop, Cursor, or CLI assistants) orchestrate Kettu sessions, artifacts, memory, browser, devices, and terminals.",
+      "exposedTools": "{{count}} tools exposed",
+      "activeConnections": "{{count}} active connections",
+      "stdioTitle": "Stdio bridge (recommended)",
+      "stdioDesc": "Zero-config local bridge that discovers Kettu’s port and private key automatically.",
+      "copyCommand": "Copy command",
+      "copyJson": "Copy JSON",
+      "httpTitle": "Local Streamable HTTP endpoint",
+      "httpDesc": "Loopback HTTP endpoint on 127.0.0.1 protected by a private bearer token.",
+      "portLabel": "Port",
+      "portAuto": "Auto",
+      "savePort": "Apply",
+      "portInvalid": "Port must be blank (auto) or an integer from {{min}} to {{max}}.",
+      "endpointLabel": "Endpoint",
+      "tokenLabel": "Bearer token",
+      "showToken": "Show",
+      "hideToken": "Hide",
+      "copy": "Copy",
+      "copied": "Copied",
+      "rotateToken": "Rotate",
+      "rotating": "Rotating…",
+      "copyHttpJson": "Copy HTTP JSON",
+      "boundaryNote": "Security boundary: off by default, loopback only. External agents can only send messages to, stop, rename, or archive sessions started through external MCP — never existing user sessions."
     }
   },
   "bundle": {

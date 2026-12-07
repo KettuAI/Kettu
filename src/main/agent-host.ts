@@ -185,7 +185,7 @@ export interface AgentHostDeps {
   /** The host stopped or crashed; it may start again, and `onReady` says when. */
   onDown?(): void
   /** The artifacts service's port, which the browser's pages must never reach. */
-  onServicePort?(port: number | null): void
+  onServicePort?(port: number | null, externalPort?: number | null): void
   /**
    * A browser tool call for main to run on the session's page. Set after construction, since the
    * pages need the host to send their state.
@@ -1365,14 +1365,18 @@ export class AgentHost {
         }
         break
       case 'host:service-port': {
-        const port = message.port
+        const validPort = (value: unknown): number | null =>
+          typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value < 65_536
+            ? value
+            : null
         this.deps.onServicePort?.(
-          typeof port === 'number' && Number.isSafeInteger(port) && port > 0 && port < 65_536
-            ? port
-            : null,
+          validPort(message.port),
+          message.externalPort === undefined ? undefined : validPort(message.externalPort),
         )
         break
       }
+      case 'host:external-mcp-status':
+        break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
     }
@@ -1469,7 +1473,7 @@ export class AgentHost {
     }
     this.runtimeRequests.clear()
     this.deps.onMediaRevoke(null)
-    this.deps.onServicePort?.(null)
+    this.deps.onServicePort?.(null, null)
     this.deps.onRoutinesWorking(false)
     this.deps.onBotWorkWorking(false)
     this.deps.onBadge(0)

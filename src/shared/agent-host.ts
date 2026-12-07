@@ -20,6 +20,7 @@ import type {
   AutoFixWatch,
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
+import type { ExternalMcpStatus } from './external-mcp'
 import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
 import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
@@ -1018,6 +1019,8 @@ export interface McpStatus {
     project: string // a project's own file, relative to its folder, such as .mcp.json
     listCommand: string | null // what lists them with their status in a session, /mcp, or null
   }[]
+  /** 对外开放给本机其他 Agent 的 Kettu 内置 MCP 实时状态与连接信息。 */
+  external?: ExternalMcpStatus
 }
 
 /** Where the agent environment came from, for Settings › Agents. */
@@ -1717,6 +1720,8 @@ export interface HostContract {
   'mcp.status': { params: void; result: McpStatus }
   // Listens again when Kettu's MCP server does not, then sends main its port.
   'mcp.retry': { params: void; result: McpStatus }
+  // 轮换对外开放 Kettu MCP 本地 HTTP 端点的 Bearer Token，立即踢掉旧令牌会话。
+  'mcp.rotateExternalToken': { params: void; result: McpStatus }
   // The Marketplace's catalog of MCP servers from the registry, cached for a day; refresh skips the
   // cache, and cached answers from it however old, unless there is none.
   'market.catalog': { params: { refresh?: boolean; cached?: boolean }; result: MarketCatalog }
@@ -3642,6 +3647,7 @@ export const HOST_METHODS = [
   'agents.draftReport',
   'mcp.status',
   'mcp.retry',
+  'mcp.rotateExternalToken',
   'market.catalog',
   'market.search',
   'market.keys',
