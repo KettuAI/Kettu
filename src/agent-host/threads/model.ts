@@ -337,7 +337,11 @@ export interface StoredThread {
  * An entry as it stands with no agent attached to finish it: nothing streams, an unfinished tool
  * call or compaction was cut off, and a permission request has no one to answer it.
  */
-export function settled(entry: ThreadEntry): ThreadEntry {
+/**
+ * 将条目收敛为会话离线/恢复后的终态表示。
+ * 传入 `now` 时，已过期的未决 `bot_target_access` 卡片会按 `expired` 结算，其余未决卡片按 `ended` 结算。
+ */
+export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
   switch (entry.kind) {
     case 'user':
       return stripLegacyBotContextFromEntry(entry)
@@ -381,8 +385,15 @@ export function settled(entry: ThreadEntry): ThreadEntry {
       // Unanswered Bot confirmation cards end with the turn without applying changes.
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
     case 'bot_target_access':
-      // Unanswered Bot target authorization cards end with the turn without granting access.
-      return entry.outcome === null ? { ...entry, outcome: { decision: 'ended' } } : entry
+      // 未决的 Bot 目标授权卡片在离线/重启恢复后结算为终态（已过超时窗口记 expired，否则记 ended）。
+      return entry.outcome === null
+        ? {
+            ...entry,
+            outcome: {
+              decision: now !== undefined && now >= entry.expiresAt ? 'expired' : 'ended',
+            },
+          }
+        : entry
     case 'bot_ssh_access':
       return entry.outcome === null ? { ...entry, outcome: { decision: 'ended' } } : entry
     case 'bot_work_request':

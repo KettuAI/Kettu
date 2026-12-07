@@ -1626,35 +1626,14 @@ const BOT_ATTENTION: Record<BotChangeAction, HostKey> = {
   role_edit: 'attention.botRoleEdit',
 }
 
-/** The requests that wait for the user: permissions, escalated work requests, new sites, first uses of apps and setups. */
-function waitingCount(live: Live): number {
-  return (
-    live.permissions.size +
-    live.workRequests.size +
-    live.origins.size +
-    live.apps.size +
-    live.setups.size +
-    (live.ask ? 1 : 0)
-  )
-}
-
-/** The entries of what waits, in thread order: the same requests `waitingCount` counts. */
-function waitingEntries(live: Live): ThreadEntry[] {
-  const ids = new Set([
-    ...[...live.permissions.values()].map(({ toolEntryId }) => toolEntryId),
-    ...[...live.workRequests.values()].map(({ entryId }) => entryId),
-    ...live.origins.values(),
-    ...live.apps.values(),
-    ...live.setups.values(),
-    ...(live.ask ? [live.ask.entryId] : []),
-  ])
-  const at = (id: string): number => live.positions.get(id) ?? Number.MAX_SAFE_INTEGER
-  return [...ids]
-    .sort((a, b) => at(a) - at(b))
-    .flatMap((id) => {
-      const entry = live.thread.byId[id]
-      return entry ? [entry] : []
-    })
+/** 单条 Bot 目标授权卡片的活跃等待者，按 `(sessionId, entryId)` 隔离以避免跨会话冲突并统一管理超时句柄。 */
+interface BotTargetWait {
+  readonly sessionId: string
+  readonly entryId: string
+  readonly botId: string
+  readonly expiresAt: number
+  readonly timer: ReturnType<typeof setTimeout>
+  readonly resolve: (answer: BotTargetAccessAnswer) => void
 }
 
 /** The latest plan's progress; null without a plan, or for one without steps. */
@@ -1708,18 +1687,6 @@ function stampWaiting(live: Live, ids: readonly string[], now: number): void {
   const current = new Set(ids)
   for (const id of live.waitingSince.keys()) if (!current.has(id)) live.waitingSince.delete(id)
   for (const id of ids) if (!live.waitingSince.has(id)) live.waitingSince.set(id, now)
-}
-
-/** The ids of what waits: each permission's request id, and the entry id of the others. */
-function waitingIds(live: Live): string[] {
-  return [
-    ...live.permissions.keys(),
-    ...live.workRequests.keys(),
-    ...live.origins.values(),
-    ...live.apps.values(),
-    ...live.setups.values(),
-    ...(live.ask ? [live.ask.entryId] : []),
-  ]
 }
 
 /** A first use of an app that waits for the user, and the first answer a window or device gave. */
@@ -2170,8 +2137,12 @@ export class SessionManager {
   private readonly mcpWaits = new Map<string, (answer: McpAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
-  /** Pending Bot Just-In-Time target authorization cards, indexed by entry id. */
-  private readonly botTargetWaits = new Map<string, (answer: BotTargetAccessAnswer) => void>()
+  /** 待决的 Bot 目标授权卡片等待者，按 `${sessionId}\n${entryId}` 索引避免跨会话冲突。 */
+  private readonly botTargetWaits = new Map<string, BotTargetWait>()
+  /** 正在将 SQLite 中未结算的历史 `bot_target_access` 卡片写回终态的去重任务表。 */
+  private readonly settlingStoredBotTargets = new Map<string, Promise<void>>()
+  /** 已排期异步收敛僵尸 `bot_target_access` 卡片的会话集合，避免在 summary 热路径中同步重入。 */
+  private readonly staleBotTargetReconciles = new Set<string>()
   /** A Bot's SSH server asks that wait for the user, by entry id. */
   private readonly botSshWaits = new Map<string, (answer: BotSshAnswer) => void>()
   /** Pending Managed SSH access lease cards, indexed by entry id. */
@@ -2658,7 +2629,7 @@ export class SessionManager {
       !live.agentTurn &&
       !live.background &&
       live.scheduled === 0 &&
-      waitingCount(live) === 0
+      this.waitingCountOf(live) === 0
     ) {
       return false
     }
@@ -2666,7 +2637,7 @@ export class SessionManager {
     if (WORKING_STATUSES.has(status)) return true
     if (live.turn !== null || live.agentTurn) return true
     if (live.opening || live.attaching || live.rewinding) return true
-    if (waitingCount(live) > 0) return true
+    if (this.waitingCountOf(live) > 0) return true
     if (live.background || live.scheduled > 0 || waitingBackground === true) return true
     if ((background ?? []).some((task) => task.status === 'running')) return true
     if (this.sideRuns.has(live.id)) return true
@@ -2676,7 +2647,7 @@ export class SessionManager {
     if (this.workingSubagents(live).length > 0) return true
     for (const record of this.descendants(live.id, 'subagent')) {
       const child = this.live.get(record.id)
-      if (child && waitingCount(child) > 0) return true
+      if (child && this.waitingCountOf(child) > 0) return true
     }
     return false
   }
@@ -2707,9 +2678,13 @@ export class SessionManager {
     const record = live?.record ?? this.recordOf(sessionId)
     const session = live?.thread.session
     const status: SessionStatus = session?.status ?? 'closed'
+    const now = this.now()
+    if (live && this.hasStaleBotTargetOrigin(live, now)) {
+      this.scheduleStaleBotTargetReconcile(live.id)
+    }
     // A suggestion waits in the cards file, so it counts whether the session is live or not.
     const permissionCount =
-      (live ? waitingCount(live) : 0) + (this.deps.cards?.waiting(record.id) ?? 0)
+      (live ? this.waitingCountOf(live, now) : 0) + (this.deps.cards?.waiting(record.id) ?? 0)
     let attention: SessionAttention = 'none'
     if (permissionCount > 0) attention = 'permission'
     else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
@@ -3212,8 +3187,8 @@ export class SessionManager {
     for (const live of this.live.values()) {
       // Bot work session requests are handled by the owning Bot or escalated into its main chat.
       if (live.record.origin === 'bot_work') continue
-      count += waitingCount(live)
-      const ids = waitingIds(live)
+      count += this.waitingCountOf(live, now)
+      const ids = this.waitingIdsOf(live, now)
       if (ids.length > 0) waiting[live.id] = ids
       stampWaiting(live, ids, now)
     }
@@ -3232,12 +3207,13 @@ export class SessionManager {
   private updateBusy(): void {
     let running = 0
     let waiting = 0
+    const now = this.now()
     for (const live of this.live.values()) {
       const { status, waitingBackground } = live.thread.session
       if (status === 'awaiting_permission' || (status === 'running' && !waitingBackground)) {
         running++
       }
-      if (live.record.origin !== 'bot_work' && waitingCount(live) > 0) waiting++
+      if (live.record.origin !== 'bot_work' && this.waitingCountOf(live, now) > 0) waiting++
     }
     if (running !== this.busyCounts.running || waiting !== this.busyCounts.waiting) {
       this.busyCounts = { running, waiting }
@@ -3279,7 +3255,10 @@ export class SessionManager {
       const { keeper } = live
       if (keeper && patch.op === 'entry.add') {
         for (const entry of keeper.before(patch.entry)) {
-          const kept = this.applyWithPlanLinks(live, { op: 'entry.add', entry })
+          const kept = this.applyWithPlanLinks(live, {
+            op: 'entry.add',
+            entry: this.normalizeReplayedEntry(live, entry),
+          })
           plan ||= kept.changedPlan
         }
       }
@@ -3291,7 +3270,10 @@ export class SessionManager {
       activity = live.activity.follow(live.thread, patch, this.now()) || activity
       if (keeper && patch.op === 'entry.add') {
         for (const entry of keeper.after(patch.entry)) {
-          const kept = this.applyWithPlanLinks(live, { op: 'entry.add', entry })
+          const kept = this.applyWithPlanLinks(live, {
+            op: 'entry.add',
+            entry: this.normalizeReplayedEntry(live, entry),
+          })
           plan ||= kept.changedPlan
         }
       }
@@ -4886,7 +4868,7 @@ export class SessionManager {
         }
       }
       this.stopWaiting(live)
-      if (live.record.origin === 'routine' && waitingCount(live) === 0) {
+      if (live.record.origin === 'routine' && this.waitingCountOf(live) === 0) {
         this.deps.routine?.current?.waiting(live.id, false)
       }
       this.touch(live.id)
@@ -5045,7 +5027,7 @@ export class SessionManager {
         }
       }
       this.stopWaiting(live)
-      if (live.record.origin === 'routine' && waitingCount(live) === 0) {
+      if (live.record.origin === 'routine' && this.waitingCountOf(live) === 0) {
         this.deps.routine?.current?.waiting(live.id, false)
       }
       this.touch(live.id)
@@ -5168,24 +5150,292 @@ export class SessionManager {
     resolve?.(answer)
   }
 
+  /** 生成按会话隔离的 Bot 目标授权卡片等待键，防止多会话同 entryId 冲突。 */
+  private botTargetWaitKey(sessionId: string, entryId: string): string {
+    return `${sessionId}\n${entryId}`
+  }
+
+  /** 判断某条 `bot_target_access` 卡片是否仍有活跃等待者且尚未超过超时时间。 */
+  private isActiveBotTargetWait(live: Live, entryId: string, now = this.now()): boolean {
+    const wait = this.botTargetWaits.get(this.botTargetWaitKey(live.id, entryId))
+    if (!wait) return false
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'bot_target_access' || entry.outcome !== null) return false
+    return now < entry.expiresAt
+  }
+
+  /** 快速检测 `live.origins` 中是否存在已无活跃 waiter 或已过期的 `bot-target:*` 残留（O(origins.size)）。 */
+  private hasStaleBotTargetOrigin(live: Live, now = this.now()): boolean {
+    for (const [requestId, entryId] of live.origins) {
+      if (requestId.startsWith('bot-target:') && !this.isActiveBotTargetWait(live, entryId, now)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** 将热路径发现的僵尸 `bot_target_access` 卡片排期到微任务中收敛，避免在 `summary()` 内同步重入。 */
+  private scheduleStaleBotTargetReconcile(sessionId: string): void {
+    if (this.stopped || this.staleBotTargetReconciles.has(sessionId)) return
+    this.staleBotTargetReconciles.add(sessionId)
+    queueMicrotask(() => {
+      this.staleBotTargetReconciles.delete(sessionId)
+      if (this.stopped) return
+      const live = this.live.get(sessionId)
+      if (live) this.reconcileBotTargetAccess(live)
+    })
+  }
+
+  /** 返回当前仍然有效等待中的 origin 条目 ID（自动排除无 waiter 或已过期的 `bot-target:*`）。 */
+  private activeOriginEntryIds(live: Live, now = this.now()): string[] {
+    const ids: string[] = []
+    for (const [requestId, entryId] of live.origins) {
+      if (requestId.startsWith('bot-target:') && !this.isActiveBotTargetWait(live, entryId, now)) {
+        continue
+      }
+      ids.push(entryId)
+    }
+    return ids
+  }
+
+  /** 当前真正在等待用户操作的请求总数（权限、上报请求、有效卡片等）。 */
+  private waitingCountOf(live: Live, now = this.now()): number {
+    let activeOrigins = 0
+    for (const [requestId, entryId] of live.origins) {
+      if (requestId.startsWith('bot-target:') && !this.isActiveBotTargetWait(live, entryId, now)) {
+        continue
+      }
+      activeOrigins++
+    }
+    return (
+      live.permissions.size +
+      live.workRequests.size +
+      activeOrigins +
+      live.apps.size +
+      live.setups.size +
+      (live.ask ? 1 : 0)
+    )
+  }
+
+  /** 按线程顺序返回当前真正在等待用户处理的条目列表，与 `waitingCountOf` 口径一致。 */
+  private waitingEntriesOf(live: Live, now = this.now()): ThreadEntry[] {
+    const ids = new Set([
+      ...[...live.permissions.values()].map(({ toolEntryId }) => toolEntryId),
+      ...[...live.workRequests.values()].map(({ entryId }) => entryId),
+      ...this.activeOriginEntryIds(live, now),
+      ...live.apps.values(),
+      ...live.setups.values(),
+      ...(live.ask ? [live.ask.entryId] : []),
+    ])
+    const at = (id: string): number => live.positions.get(id) ?? Number.MAX_SAFE_INTEGER
+    return [...ids]
+      .sort((a, b) => at(a) - at(b))
+      .flatMap((id) => {
+        const entry = live.thread.byId[id]
+        return entry ? [entry] : []
+      })
+  }
+
+  /** 返回当前等待中请求的标识列表：权限用 requestId，其余用条目 ID。 */
+  private waitingIdsOf(live: Live, now = this.now()): string[] {
+    return [
+      ...live.permissions.keys(),
+      ...live.workRequests.keys(),
+      ...this.activeOriginEntryIds(live, now),
+      ...live.apps.values(),
+      ...live.setups.values(),
+      ...(live.ask ? [live.ask.entryId] : []),
+    ]
+  }
+
+  /**
+   * 校验并收敛 live 会话中所有 `bot_target_access` 卡片：
+   * - 正常存活（存在活跃 waiter 且未过 `expiresAt`）且未强制结束的卡片保持可交互，不破坏回合后答复；
+   * - 无活跃 waiter、已超时过期、或会话关闭/卸载/退出强制结算的未决卡片统一结算为终态（`expired`/`ended`），
+   *   同步清理 `live.origins` / `live.lateCards` / `botTargetWaits` 定时器，并持久化与刷新 `needsYou`。
+   */
+  private reconcileBotTargetAccess(
+    live: Live,
+    options: {
+      force?: 'ended' | 'expired'
+      notify?: boolean
+      persistNow?: boolean
+    } = {},
+  ): boolean {
+    const now = this.now()
+    const force = options.force
+    const candidates = new Set<string>()
+    for (const [requestId, entryId] of live.origins) {
+      if (requestId.startsWith('bot-target:')) candidates.add(entryId)
+    }
+    for (const id of live.thread.order) {
+      const entry = live.thread.byId[id]
+      if (entry?.kind === 'bot_target_access' && entry.outcome === null) candidates.add(entry.id)
+    }
+    for (const wait of this.botTargetWaits.values()) {
+      if (wait.sessionId === live.id) candidates.add(wait.entryId)
+    }
+    if (candidates.size === 0) return false
+
+    let changed = false
+    let updatedEntries = false
+    const resolves: Array<{
+      resolve: (answer: BotTargetAccessAnswer) => void
+      decision: 'ended' | 'expired'
+    }> = []
+
+    for (const entryId of candidates) {
+      const waitKey = this.botTargetWaitKey(live.id, entryId)
+      const wait = this.botTargetWaits.get(waitKey)
+      const entry = live.thread.byId[entryId]
+      const openEntry = entry?.kind === 'bot_target_access' && entry.outcome === null ? entry : null
+      const expiresAt = openEntry?.expiresAt ?? wait?.expiresAt
+      const expired = expiresAt !== undefined && now >= expiresAt
+
+      if (!force && wait && openEntry && !expired) continue
+
+      const decision: 'ended' | 'expired' =
+        force === 'expired' || expired ? 'expired' : (force ?? 'ended')
+
+      if (wait) {
+        clearTimeout(wait.timer)
+        this.botTargetWaits.delete(waitKey)
+        resolves.push({ resolve: wait.resolve, decision })
+        changed = true
+      }
+      if (live.origins.delete(`bot-target:${entryId}`)) changed = true
+      if (live.lateCards.delete(entryId)) changed = true
+      if (openEntry) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: entryId,
+            changes: { outcome: { decision } },
+          },
+        ])
+        changed = true
+        updatedEntries = true
+      }
+    }
+
+    if (!changed) return false
+    this.stopWaiting(live)
+    if (options.notify !== false) {
+      this.touch(live.id)
+      this.updateBadge()
+    }
+    if (updatedEntries && options.persistNow !== false && !this.stopped) {
+      this.checkpoint(live)
+    }
+    for (const item of resolves) item.resolve({ decision: item.decision })
+    return true
+  }
+
+  /**
+   * 非 live 会话从 SQLite 读到未结算的 `bot_target_access` 卡片（无活跃 waiter）时，
+   * 将其按超时或会话结束结算为终态并写回 SQLite，避免重启后历史记录持续停留在 `outcome: null`。
+   */
+  private async persistStaleBotTargetCards(
+    record: SessionRecord,
+    entries?: readonly ThreadEntry[],
+  ): Promise<void> {
+    if (this.stopped || !this.deps.threads || this.live.has(record.id)) return
+    if (
+      entries &&
+      !entries.some((entry) => entry.kind === 'bot_target_access' && entry.outcome === null)
+    ) {
+      return
+    }
+    const existing = this.settlingStoredBotTargets.get(record.id)
+    if (existing) {
+      await existing
+      return
+    }
+    const run = (async () => {
+      const stored = await this.readThread(record)
+      if (!stored || this.stopped || this.live.has(record.id) || !this.has(record.id)) return
+      const now = this.now()
+      const updated: PositionedEntry[] = []
+      for (const item of stored.entries) {
+        if (item.entry.kind !== 'bot_target_access' || item.entry.outcome !== null) continue
+        if (this.botTargetWaits.has(this.botTargetWaitKey(record.id, item.entry.id))) continue
+        const next = settled(item.entry, now)
+        if (next !== item.entry) updated.push({ pos: item.pos, entry: next })
+      }
+      if (updated.length === 0) return
+      try {
+        await this.deps.threads!.write(record.id, { head: stored.head, entries: updated })
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not persist settled bot_target_access cards for session ${record.id}: ${(error as Error).message}`,
+        )
+      }
+    })().finally(() => {
+      if (this.settlingStoredBotTargets.get(record.id) === run) {
+        this.settlingStoredBotTargets.delete(record.id)
+      }
+    })
+    this.settlingStoredBotTargets.set(record.id, run)
+    await run
+  }
+
+  /** 线程回放恢复宿主条目时，若 `bot_target_access` 已无活跃等待者或已超时，立即收敛为终态。 */
+  private normalizeReplayedEntry(live: Live, entry: ThreadEntry): ThreadEntry {
+    if (entry.kind !== 'bot_target_access' || entry.outcome !== null) return entry
+    const now = this.now()
+    const waitKey = this.botTargetWaitKey(live.id, entry.id)
+    const wait = this.botTargetWaits.get(waitKey)
+    if (wait && now < entry.expiresAt) return entry
+    if (wait) {
+      clearTimeout(wait.timer)
+      this.botTargetWaits.delete(waitKey)
+      const decision: 'ended' | 'expired' = now >= entry.expiresAt ? 'expired' : 'ended'
+      queueMicrotask(() => wait.resolve({ decision }))
+    }
+    live.origins.delete(`bot-target:${entry.id}`)
+    live.lateCards.delete(entry.id)
+    return settled(entry, now)
+  }
+
   /** Prompts a Just-In-Time target authorization card for a Bot accessing an unassigned host/project. */
   botTargetAccessAsked(
     sessionId: string,
     ask: BotTargetAccessAsk,
     waitMs: number,
   ): { entryId: string; answer: Promise<BotTargetAccessAnswer> } | null {
+    if (this.stopped) return null
     const live = this.live.get(sessionId)
-    if (!live) return null
+    // 会话已开始关闭或移除时不再挂入新的授权卡片，避免落盘出无法响应的孤儿卡片。
+    if (!live || live.closing || live.removing) return null
+    const expiresAt = this.now() + waitMs
     const entry: BotTargetAccessEntry = {
       kind: 'bot_target_access',
       id: this.nextId(live),
       ...ask,
-      expiresAt: Date.now() + waitMs,
+      expiresAt,
       outcome: null,
       after: agentEntryBefore(live.thread),
     }
-    live.origins.set(`bot-target:${entry.id}`, entry.id)
+    const waitKey = this.botTargetWaitKey(sessionId, entry.id)
+    // 先注册活跃 waiter 并将条目写入线程，再登记 live.origins 与触发 touch/badge，
+    // 保证任意时刻 live.origins 中存在 bot-target:* 时，thread 条目与 botTargetWaits 均已就绪。
+    const answer = new Promise<BotTargetAccessAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleBotTargetAccess(sessionId, entry.id, { decision: 'expired' }),
+        waitMs,
+      )
+      this.botTargetWaits.set(waitKey, {
+        sessionId,
+        entryId: entry.id,
+        botId: ask.botId,
+        expiresAt,
+        timer,
+        resolve,
+      })
+    })
     this.emit(live, [{ op: 'entry.add', entry }])
+    live.origins.set(`bot-target:${entry.id}`, entry.id)
     const status = live.thread.session.status
     if (status === 'running' || status === 'ready') {
       this.update(live, { status: 'awaiting_permission' })
@@ -5194,16 +5444,6 @@ export class SessionManager {
     this.updateBadge()
     const body = t('attention.botTargetAccess', { bot: ask.botName, host: ask.hostName })
     this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
-    const answer = new Promise<BotTargetAccessAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleBotTargetAccess(sessionId, entry.id, { decision: 'expired' }),
-        waitMs,
-      )
-      this.botTargetWaits.set(entry.id, (given) => {
-        clearTimeout(timer)
-        resolve(given)
-      })
-    })
     return { entryId: entry.id, answer }
   }
 
@@ -5217,13 +5457,34 @@ export class SessionManager {
     device?: FromDevice,
     level?: BotGrantLevel,
   ): void {
-    this.recordOf(sessionId)
+    const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
-    const entry = live?.thread.byId[entryId]
-    if (!live || entry?.kind !== 'bot_target_access') {
+    if (!live) {
+      // 会话已不在内存中时，顺带异步收敛 SQLite 中可能残留的未决卡片，再返回 gone。
+      void this.persistStaleBotTargetCards(record)
       throw notFound(t('session.waiting.botTarget.gone'))
     }
-    if (entry.outcome !== null || !this.botTargetWaits.has(entryId)) {
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'bot_target_access') {
+      throw notFound(t('session.waiting.botTarget.gone'))
+    }
+    const waitKey = this.botTargetWaitKey(sessionId, entryId)
+    const wait = this.botTargetWaits.get(waitKey)
+    const expired = this.now() >= entry.expiresAt
+    if (entry.outcome === null && (!wait || expired)) {
+      // 卡片已无活跃 waiter 或已过超时时间：立刻收敛为终态并清除 needsYou，避免界面残留可点击按钮。
+      this.settleBotTargetAccess(sessionId, entryId, {
+        decision: expired ? 'expired' : 'ended',
+      })
+      throw new HostError('not_found', t('session.waiting.botTarget.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    if (entry.outcome !== null || !wait) {
+      if (live.origins.has(`bot-target:${entryId}`) || live.lateCards.has(entryId)) {
+        this.reconcileBotTargetAccess(live)
+      }
       throw new HostError('not_found', t('session.waiting.botTarget.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -5271,17 +5532,31 @@ export class SessionManager {
   ): void {
     const live = this.live.get(sessionId)
     if (live?.thread.byId[entryId]?.kind !== 'bot_target_access') return
+    const waitKey = this.botTargetWaitKey(sessionId, entryId)
+    const wait = this.botTargetWaits.get(waitKey)
+    if (wait) {
+      clearTimeout(wait.timer)
+      this.botTargetWaits.delete(waitKey)
+    }
+    live.origins.delete(`bot-target:${entryId}`)
+    live.lateCards.delete(entryId)
     this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
+    this.stopWaiting(live)
+    this.touch(live.id)
+    this.updateBadge()
+    if (!this.stopped && !live.closing) this.checkpoint(live)
   }
 
   /** The grant cards still waiting in a Bot's live sessions. */
   pendingBotTargetAsks(botId: string): BotGrantAsk[] {
     const asks: BotGrantAsk[] = []
+    const now = this.now()
     for (const live of this.live.values()) {
+      this.reconcileBotTargetAccess(live)
       for (const id of live.thread.order) {
         const entry = live.thread.byId[id]
         if (entry?.kind !== 'bot_target_access' || entry.botId !== botId) continue
-        if (entry.outcome !== null || !this.botTargetWaits.has(entry.id)) continue
+        if (!this.isActiveBotTargetWait(live, entry.id, now)) continue
         asks.push({
           sessionId: live.id,
           entryId: entry.id,
@@ -5312,7 +5587,9 @@ export class SessionManager {
   /** Whether a live local session is currently waiting on any user permission or confirmation card. */
   isSessionWaiting(sessionId: string): boolean {
     const live = this.live.get(sessionId)
-    return live ? waitingCount(live) > 0 : false
+    if (!live) return false
+    this.reconcileBotTargetAccess(live)
+    return this.waitingCountOf(live) > 0
   }
 
   private settleBotTargetAccess(
@@ -5321,13 +5598,18 @@ export class SessionManager {
     answer: BotTargetAccessAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.botTargetWaits.get(entryId)
-    this.botTargetWaits.delete(entryId)
+    const waitKey = this.botTargetWaitKey(sessionId, entryId)
+    const wait = this.botTargetWaits.get(waitKey)
+    if (wait) {
+      clearTimeout(wait.timer)
+      this.botTargetWaits.delete(waitKey)
+    }
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`bot-target:${entryId}`)
       live.lateCards.delete(entryId)
       const entry = live.thread.byId[entryId]
+      let updated = false
       if (entry?.kind === 'bot_target_access' && entry.outcome === null) {
         const outcome: BotTargetAccessOutcome =
           answer.decision === 'allow_once' || answer.decision === 'allow_permanent'
@@ -5345,12 +5627,18 @@ export class SessionManager {
             changes: { outcome, ...(device ? { device } : {}) },
           },
         ])
+        updated = true
       }
       this.stopWaiting(live)
       this.touch(live.id)
       this.updateBadge()
+      // 终态变更立刻落盘，避免在 checkpoint 防抖窗口内进程强杀导致 SQLite 残留 outcome=null。
+      if (updated && !this.stopped && !live.closing) this.checkpoint(live)
+    } else {
+      const record = this.records.get(sessionId)
+      if (record) void this.persistStaleBotTargetCards(record)
     }
-    resolve?.(answer)
+    wait?.resolve(answer)
   }
 
   /**
@@ -7621,7 +7909,10 @@ export class SessionManager {
     live.keeper = null
     this.emit(
       live,
-      keeper.rest().map((entry) => ({ op: 'entry.add', entry })),
+      keeper.rest().map((entry) => ({
+        op: 'entry.add',
+        entry: this.normalizeReplayedEntry(live, entry),
+      })),
     )
   }
 
@@ -8144,7 +8435,10 @@ export class SessionManager {
     digest = false,
   ): Promise<SessionSnapshot> {
     const live = this.live.get(sessionId)
-    if (live) return this.withBytes(live, images, () => this.liveSnapshot(live, from))
+    if (live) {
+      this.reconcileBotTargetAccess(live)
+      return this.withBytes(live, images, () => this.liveSnapshot(live, from))
+    }
     const record = this.recordOf(sessionId)
     const page = await this.readPage(record, (store) =>
       from === undefined
@@ -8155,7 +8449,12 @@ export class SessionManager {
     if (this.live.has(sessionId) || !this.has(sessionId)) {
       return this.snapshot(sessionId, from, images, digest)
     }
-    return this.storedSnapshot(record, await this.hydratePage(sessionId, page))
+    const hydrated = await this.hydratePage(sessionId, page)
+    await this.persistStaleBotTargetCards(record, hydrated?.entries)
+    if (this.live.has(sessionId) || !this.has(sessionId)) {
+      return this.snapshot(sessionId, from, images, digest)
+    }
+    return this.storedSnapshot(record, hydrated)
   }
 
   /**
@@ -8215,6 +8514,7 @@ export class SessionManager {
             cache: { ...page.session.usage.cache, ttl: record.cache.ttl },
           }
         : page?.session.usage
+    const now = this.now()
     const snapshot: SessionSnapshot = {
       session: page
         ? {
@@ -8228,7 +8528,7 @@ export class SessionManager {
             ...storedMetrics(page.session.speed, page.session.lastRequest, page.session.turnCache),
           }
         : view,
-      entries: page ? page.entries.map(settled) : [],
+      entries: page ? page.entries.map((entry) => settled(entry, now)) : [],
       seq: this.seqs.get(record.id) ?? 0,
       older: page?.older ?? null,
       plan: page?.plan ?? null,
@@ -8302,7 +8602,15 @@ export class SessionManager {
     }
     const hydrated = await this.hydratePage(sessionId, page)
     if (!hydrated) return { entries: [], older: null }
-    const result: OlderPage = { entries: hydrated.entries.map(settled), older: hydrated.older }
+    await this.persistStaleBotTargetCards(record, hydrated.entries)
+    if (this.live.has(sessionId) || !this.has(sessionId)) {
+      return this.page(sessionId, before, from, images, digest)
+    }
+    const now = this.now()
+    const result: OlderPage = {
+      entries: hydrated.entries.map((entry) => settled(entry, now)),
+      older: hydrated.older,
+    }
     return hydrated.digested ? markPageDigested(result) : result
   }
 
@@ -8314,6 +8622,7 @@ export class SessionManager {
   ): Promise<ThreadEntry> {
     const live = this.live.get(sessionId)
     if (live) {
+      this.reconcileBotTargetAccess(live)
       const { entries } = await this.withBytes(live, images, () => {
         // Patches go out first, so the patches after the entry are the ones it does not hold.
         this.flushPatches(live)
@@ -8347,7 +8656,10 @@ export class SessionManager {
           )
         : undefined
     if (!entry) throw notFound(t('session.noEntry'))
-    return settled(entry)
+    if (entry.kind === 'bot_target_access' && entry.outcome === null) {
+      await this.persistStaleBotTargetCards(record, [entry])
+    }
+    return settled(entry, this.now())
   }
 
   /** What waits for the user's answer in a session, for a client that shows only that. */
@@ -8358,10 +8670,11 @@ export class SessionManager {
     this.recordOf(sessionId)
     const live = this.live.get(sessionId)
     if (!live) return { entries: [] }
+    this.reconcileBotTargetAccess(live)
     return this.withBytes(live, images, () => {
       // Patches go out first, so the patches after the entries are the ones they do not hold.
       this.flushPatches(live)
-      const entries = waitingEntries(live)
+      const entries = this.waitingEntriesOf(live)
       const askedAt: Record<string, number> = {}
       for (const entry of entries) {
         const key =
@@ -9388,7 +9701,10 @@ export class SessionManager {
 
   private dropLive(live: Live, options?: { unload?: boolean }): void {
     this.dirtyBotContextSessions.delete(live.id)
+    this.staleBotTargetReconciles.delete(live.id)
     this.stopSuggesting(live.id)
+    // 兜底结算并清理任何残留的 Bot 目标授权卡片与定时器，防止绕过 closeOne 的路径遗留未决状态。
+    this.reconcileBotTargetAccess(live, { force: 'ended', notify: false, persistNow: false })
     // A card still waiting goes unanswered; the session's next start asks again.
     const card = this.projectCards.get(live.id)
     const waiting = card ? live.thread.byId[card.entryId] : undefined
@@ -12666,8 +12982,14 @@ export class SessionManager {
     if (page) {
       if (!isEmptyStoredThread(record, page.entries.length, page.from, page.older)) {
         // A program outside Kettu holds the session or wrote to it: it comes back through its revive.
-        if ((await this.outsideState(record)) === 'current')
-          return this.storedSnapshot(record, await this.hydratePage(sessionId, page))
+        if ((await this.outsideState(record)) === 'current') {
+          const hydrated = await this.hydratePage(sessionId, page)
+          await this.persistStaleBotTargetCards(record, hydrated?.entries)
+          if (this.live.has(sessionId) || !this.has(sessionId)) {
+            return this.open(sessionId, images, digest)
+          }
+          return this.storedSnapshot(record, hydrated)
+        }
         await this.revive(sessionId)
         return this.snapshot(sessionId, undefined, images, digest)
       }
@@ -12675,7 +12997,9 @@ export class SessionManager {
     // A removed agent cannot replay a session; show what is stored without entering a retryable
     // failed state.
     if (!this.deps.agents.has(record.agentId)) {
-      return this.storedSnapshot(record, await this.hydratePage(sessionId, page))
+      const hydrated = await this.hydratePage(sessionId, page)
+      await this.persistStaleBotTargetCards(record, hydrated?.entries)
+      return this.storedSnapshot(record, hydrated)
     }
     if (record.origin === 'subagent' && record.parentId) {
       // agy 历史子代理在本地无缓存时，使用一次性独立临时进程单条回放并落盘，避免污染父 agy 进程。
@@ -13413,7 +13737,11 @@ export class SessionManager {
       this.clearPendingConfig(live)
       live.agentTurn = false
       const status = live.thread.session.status
-      if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') continue
+      if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') {
+        // 即使会话处于 auth_required/failed/closed 等非活跃态，若仍有未决目标授权卡片，连接断开后须立即结算。
+        if (status !== 'starting') this.reconcileBotTargetAccess(live, { force: 'ended' })
+        continue
+      }
       const turn = live.turn?.ended === false ? live.turn : null
       // Its attach fails with the exit and ends the turn as a failed attach does, so Retry sends
       // the prompt that never went out, and only once that attach has settled.
@@ -13546,7 +13874,7 @@ export class SessionManager {
         !live.rewinding &&
         !live.background &&
         live.scheduled === 0 &&
-        waitingCount(live) === 0 &&
+        this.waitingCountOf(live) === 0 &&
         this.workingSubagents(live).length === 0
       ) {
         // Detach the stale connection while keeping the auth_required failure so retry reconnects.
@@ -13769,7 +14097,7 @@ export class SessionManager {
     if (live.switchingBranch) return 'branch'
     if (live.background) return 'background'
     if (live.scheduled > 0) return 'scheduled'
-    if (waitingCount(live) > 0) return 'waiting'
+    if (this.waitingCountOf(live) > 0) return 'waiting'
     if (this.contextRuns.has(live.id)) return 'context'
     if (this.sideRuns.has(live.id)) return 'side question'
     const [first] = this.workingSubagents(live)
@@ -13881,7 +14209,7 @@ export class SessionManager {
   private workOf(live: Live): RunningWork | null {
     const status = live.thread.session.status
     const turn = live.turn !== null || status === 'running'
-    const waiting = waitingCount(live)
+    const waiting = this.waitingCountOf(live)
     const background = this.backgroundWork(live)
     if (!turn && waiting === 0 && !background) return null
     return {
@@ -14406,9 +14734,14 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(entry.id))
     }
+    const now = this.now()
+    let settledBotTarget = false
     for (const { pos, entry } of entries) {
-      const shown = settled(entry)
-      if (shown !== entry) live.dirty.add(entry.id)
+      const shown = settled(entry, now)
+      if (shown !== entry) {
+        live.dirty.add(entry.id)
+        if (entry.kind === 'bot_target_access') settledBotTarget = true
+      }
       order.push(entry.id)
       byId[entry.id] = shown
       live.positions.set(entry.id, pos)
@@ -14433,7 +14766,9 @@ export class SessionManager {
     }
     live.planProgressDirty = true
     live.lastCompletedRequest = lastRequest
-    this.scheduleCheckpoint(live)
+    // 重启恢复若发现了遗留的未决 bot_target_access 卡片，立即写盘落库而不等待防抖延迟。
+    if (settledBotTarget) this.checkpoint(live)
+    else this.scheduleCheckpoint(live)
   }
 
   /**
@@ -17712,7 +18047,7 @@ export class SessionManager {
       [...live.permissions.values()].filter((p) => p.nonBlocking).length +
       live.workRequests.size +
       live.lateCards.size
-    return Math.max(0, waitingCount(live) - nonBlocking)
+    return Math.max(0, this.waitingCountOf(live) - nonBlocking)
   }
 
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
@@ -21516,8 +21851,16 @@ export class SessionManager {
       // A Bot target authorization card waits its own time past the turn; closing or stopping the
       // session settles it as ended without granting access.
       if (requestId.startsWith('bot-target:')) {
-        if (keepNonBlocking) live.lateCards.add(entryId)
-        else this.settleBotTargetAccess(live.id, entryId, { decision: 'ended' })
+        if (keepNonBlocking && this.isActiveBotTargetWait(live, entryId)) {
+          live.lateCards.add(entryId)
+        } else {
+          const entry = live.thread.byId[entryId]
+          const decision: 'ended' | 'expired' =
+            entry?.kind === 'bot_target_access' && this.now() >= entry.expiresAt
+              ? 'expired'
+              : 'ended'
+          this.settleBotTargetAccess(live.id, entryId, { decision })
+        }
         continue
       }
       if (requestId.startsWith('bot-ssh:')) {
@@ -21570,6 +21913,10 @@ export class SessionManager {
         this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome: 'timeout' } }])
       }
     }
+    if (!keepNonBlocking) {
+      // 兜底收敛未在 origins 中登记的孤儿 bot_target_access 卡片。
+      this.reconcileBotTargetAccess(live, { force: 'ended', notify: false, persistNow: false })
+    }
     this.stopWaiting(live)
     this.updateBadge()
   }
@@ -21578,7 +21925,7 @@ export class SessionManager {
   private stopWaiting(live: Live): void {
     if (this.blockingWaitingCount(live) > 0) return
     if (live.thread.session.status !== 'awaiting_permission') {
-      if (waitingCount(live) === 0) this.refreshRelease(live)
+      if (this.waitingCountOf(live) === 0) this.refreshRelease(live)
       return
     }
     const nextStatus: SessionStatus = live.turn || live.childRunning ? 'running' : 'ready'
@@ -22224,6 +22571,7 @@ export class SessionManager {
   private hasBlockingPromptForAgyAccessSwitch(root: Live, enteringFullAccess: boolean): boolean {
     const canAutoAllowToolRequests = enteringFullAccess && root.turn !== null && !root.turn.ended
     for (const target of this.fullAccessTargets(root)) {
+      this.reconcileBotTargetAccess(target)
       const blockingOrigins = Math.max(0, target.origins.size - target.lateCards.size)
       if (
         blockingOrigins > 0 ||
@@ -24147,7 +24495,7 @@ export class SessionManager {
           subLive.childRunning ||
           subLive.background ||
           subLive.permissions.size > 0 ||
-          waitingCount(subLive) > 0 ||
+          this.waitingCountOf(subLive) > 0 ||
           WORKING_STATUSES.has(subStatus)
         if (!running) continue
 
@@ -24394,14 +24742,17 @@ export class SessionManager {
     const hadFirst = live.first !== null
     if (hadFirst) live.first = null
     const activeTurn = live.turn && !live.turn.ended ? live.turn : null
-    const hadWaiting = waitingCount(live) > 0
+    const hadWaiting = this.waitingCountOf(live) > 0
     const wasWorking =
       activeTurn !== null ||
       live.agentTurn ||
       hadFirst ||
       hadWaiting ||
       WORKING_STATUSES.has(live.thread.session.status)
-    if (!wasWorking) return false
+    if (!wasWorking) {
+      this.reconcileBotTargetAccess(live, { force: 'ended' })
+      return false
+    }
 
     if (hadWaiting) this.clearPermissions(live, 'cancelled')
     if (activeTurn) {
@@ -24458,7 +24809,8 @@ export class SessionManager {
       }
     }
     // Settle any remaining non-blocking permission cards after the turn ends.
-    if (waitingCount(live) > 0) this.clearPermissions(live, 'cancelled')
+    if (this.waitingCountOf(live) > 0) this.clearPermissions(live, 'cancelled')
+    this.reconcileBotTargetAccess(live, { force: 'ended' })
     return true
   }
 
@@ -25512,6 +25864,8 @@ export class SessionManager {
       if (harnessOf(live.record.agentId) === 'pi') {
         await this.noteOutsideTail(live.record)
       }
+      // 落盘前兜底结算任何残留的 bot_target_access 卡片，确保关闭后的持久化状态不含 outcome=null。
+      this.reconcileBotTargetAccess(live, { force: 'ended', notify: false, persistNow: false })
       // A renderer still showing it keeps it, closed.
       if (live.thread.session.status !== 'closed') {
         this.update(live, { status: 'closed', turnStartedAt: null, turnStartUsed: null })
@@ -26540,7 +26894,7 @@ export class SessionManager {
       if (
         !canSend(live.thread.session.status) ||
         live.turn !== null ||
-        waitingCount(live) > 0 ||
+        this.waitingCountOf(live) > 0 ||
         this.waitsForWorktree(live)
       ) {
         throw busyError(live.thread.session.status)
@@ -26567,6 +26921,8 @@ export class SessionManager {
     this.stopRunningHeartbeat()
     this.stopped = true
     for (const live of this.live.values()) {
+      // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
+      this.reconcileBotTargetAccess(live, { force: 'ended', notify: false, persistNow: false })
       this.holdFirst(live)
       this.flushPatches(live)
       if (live.turn?.fallback) {
@@ -26595,6 +26951,12 @@ export class SessionManager {
       }
       this.checkpoint(live, { afterShutdown: true, final: true })
     }
+    for (const wait of this.botTargetWaits.values()) {
+      clearTimeout(wait.timer)
+      wait.resolve({ decision: this.now() >= wait.expiresAt ? 'expired' : 'ended' })
+    }
+    this.botTargetWaits.clear()
+    this.staleBotTargetReconciles.clear()
     for (const timer of this.autoFixTurnTimers.values()) clearTimeout(timer)
     this.autoFixTurnTimers.clear()
     for (const resolve of this.autoFixTurnWaits.values()) {

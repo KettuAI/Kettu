@@ -4,6 +4,7 @@ import path from 'node:path'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { needsYou } from '@shared/session-groups'
 import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
@@ -99,6 +100,7 @@ function manager(
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
+    now?: () => number
   } = {},
 ) {
   const added: string[] = []
@@ -153,6 +155,7 @@ function manager(
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
     ...(extra.projectHooks ? { projectHooks: extra.projectHooks } : {}),
     ...(extra.folderDeclared ? { folderDeclared: extra.folderDeclared } : {}),
+    ...(extra.now ? { now: extra.now } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
   managers.push(sessions)
@@ -13816,6 +13819,614 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
     } finally {
       sessions.shutdown()
       openCode.close()
+    }
+  })
+})
+
+describe('bot_target_access 卡片在关闭、超时与重启加载后的终态收敛 (#4275)', () => {
+  /** 构造带真实 SQLite ThreadDb 与可控时钟的 Bot 主会话测试夹具。 */
+  function createBotTargetFixture(options?: {
+    now?: () => number
+    closeDelayMs?: number
+    onCloseStart?: () => void
+  }) {
+    const dbFile = path.join(dir, 'bot-target-threads.db')
+    const now = options?.now ?? (() => Date.now())
+    const db = ThreadDb.open(dbFile, () => {}, now)
+    const threads: Partial<ThreadStore> = {
+      page: async (sessionId, before, from, images) =>
+        db.page(sessionId, before ?? null, from, images),
+      tail: async (sessionId, from, images) => db.tail(sessionId, from, images),
+      entry: async (sessionId, entryId, images) => db.entry(sessionId, entryId, images),
+      load: async (sessionId) => db.load(sessionId),
+      write: async (sessionId, change) => db.write(sessionId, change),
+      origins: async (sessionId) => db.origins(sessionId),
+      putOrigin: async (sessionId, origin) => db.putOrigin(sessionId, origin),
+    }
+
+    let acpSeq = 0
+    const pendingTurns = new Map<string, () => void>()
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-bot-main-${++acpSeq}`, config: [] }),
+      resumeSession: async (acpSessionId: string) => ({ sessionId: acpSessionId, config: [] }),
+      closeSession: async () => {
+        options?.onCloseStart?.()
+        if (options?.closeDelayMs) {
+          await new Promise((resolve) => setTimeout(resolve, options.closeDelayMs))
+        }
+      },
+      prompt: async (acpSessionId: string) => {
+        await new Promise<void>((resolve) => {
+          pendingTurns.set(acpSessionId, resolve)
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async (acpSessionId: string) => {
+        pendingTurns.get(acpSessionId)?.()
+        pendingTurns.delete(acpSessionId)
+      },
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          closeSession: true,
+        },
+      },
+      connection,
+      harnessVersion: '1.0.0',
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+    }
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+
+    const makeBot = (id: string) => ({
+      id,
+      name: `Bot ${id}`,
+      handle: id,
+      description: '',
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+      agentId: 'claude-code' as const,
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxConcurrent: null,
+        maxDaily: null,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+
+    const makeAsk = (botId: string, projectPath: string) => ({
+      botId,
+      botName: `Bot ${botId}`,
+      botHandle: botId,
+      hostId: null,
+      hostName: 'Mac',
+      platform: 'darwin' as const,
+      online: true,
+      alreadyAuthorizedHost: false,
+      requestedProjectPath: projectPath,
+      requestedProjectName: 'repo',
+      availableProjects: [{ path: projectPath, name: 'repo' }],
+      existingProjects: [],
+      reason: 'Inspect repository',
+      level: 'write' as const,
+    })
+
+    const finishTurn = async (acpSessionId: string) => {
+      await vi.waitFor(() => expect(pendingTurns.has(acpSessionId)).toBe(true))
+      const done = pendingTurns.get(acpSessionId)!
+      pendingTurns.delete(acpSessionId)
+      done()
+    }
+
+    return { db, threads, agents, scratch, makeBot, makeAsk, finishTurn }
+  }
+
+  it('回合结束后卡片仍可点击批准（不回归 #3825），且多会话相同 entryId 的 waiter 互不冲突', async () => {
+    const repo = path.join(dir, 'repo-post-turn-isolated')
+    const ws1 = path.join(dir, 'bot-ws-1')
+    const ws2 = path.join(dir, 'bot-ws-2')
+    await Promise.all([
+      mkdir(repo, { recursive: true }),
+      mkdir(ws1, { recursive: true }),
+      mkdir(ws2, { recursive: true }),
+    ])
+
+    const fixture = createBotTargetFixture()
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          agents: fixture.agents,
+          threads: fixture.threads,
+          scratch: fixture.scratch,
+          timings: { checkpointMs: 10 },
+        },
+      )
+      await sessions.load()
+
+      const { sessionId: s1 } = await sessions.createBotMainSession({
+        bot: fixture.makeBot('bot-1'),
+        workspaceDir: ws1,
+        workspaceScoped: true,
+        title: 'Bot 1',
+      })
+      const { sessionId: s2 } = await sessions.createBotMainSession({
+        bot: fixture.makeBot('bot-2'),
+        workspaceDir: ws2,
+        workspaceScoped: true,
+        title: 'Bot 2',
+      })
+
+      await sessions.prompt(s1, [{ type: 'text', text: 'Ask for access 1' }])
+      await sessions.prompt(s2, [{ type: 'text', text: 'Ask for access 2' }])
+
+      // 两个会话在相同计数阶段弹出 bot_target_access，生成相同的局部 entryId（如 e:2）。
+      const asked1 = sessions.botTargetAccessAsked(s1, fixture.makeAsk('bot-1', repo), 10 * 60_000)!
+      const asked2 = sessions.botTargetAccessAsked(s2, fixture.makeAsk('bot-2', repo), 10 * 60_000)!
+      expect(asked1.entryId).toBe(asked2.entryId)
+
+      // 回合结束后两张卡片均保留在 lateCards 中，仍保持待处理状态。
+      await fixture.finishTurn(sessions.summary(s1).acpSessionId!)
+      await fixture.finishTurn(sessions.summary(s2).acpSessionId!)
+      await vi.waitFor(() => {
+        expect(sessions.summary(s1).status).toBe('ready')
+        expect(sessions.summary(s2).status).toBe('ready')
+      })
+      expect(sessions.isSessionWaiting(s1)).toBe(true)
+      expect(sessions.isSessionWaiting(s2)).toBe(true)
+      expect(needsYou(sessions.summary(s1))).toBe(true)
+      expect(needsYou(sessions.summary(s2))).toBe(true)
+
+      // 关闭会话 2 仅结算会话 2，绝不误删会话 1 的 waiter。
+      await sessions.close(s2)
+      await expect(asked2.answer).resolves.toEqual({ decision: 'ended' })
+      expect(sessions.isSessionWaiting(s2)).toBe(false)
+      expect(needsYou(sessions.summary(s2))).toBe(false)
+
+      // 会话 1 的卡片在回合结束后依然可正常批准并持久化结果。
+      sessions.answerBotTargetAccess(s1, asked1.entryId, 'allow_permanent', 'selected_projects', [
+        repo,
+      ])
+      await expect(asked1.answer).resolves.toEqual({
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [repo],
+        level: 'write',
+      })
+      expect(sessions.isSessionWaiting(s1)).toBe(false)
+      expect(sessions.summary(s1).permissionCount).toBe(0)
+      expect(needsYou(sessions.summary(s1))).toBe(false)
+    } finally {
+      fixture.db.close()
+    }
+  })
+
+  it('超时过期（含定时器到期与休眠唤醒墙钟超时）自动结算为 expired、落盘并清零 needsYou', async () => {
+    const repo = path.join(dir, 'repo-expiry')
+    const ws = path.join(dir, 'bot-ws-expiry')
+    await Promise.all([mkdir(repo, { recursive: true }), mkdir(ws, { recursive: true })])
+
+    let clock = 1_000_000
+    const fixture = createBotTargetFixture({ now: () => clock })
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          agents: fixture.agents,
+          threads: fixture.threads,
+          scratch: fixture.scratch,
+          now: () => clock,
+          timings: { checkpointMs: 10 },
+        },
+      )
+      await sessions.load()
+      const { sessionId } = await sessions.createBotMainSession({
+        bot: fixture.makeBot('bot-exp'),
+        workspaceDir: ws,
+        workspaceScoped: true,
+        title: 'Bot Expiry',
+      })
+
+      // 场景 1：真实 setTimeout 到期自动结算为 expired 并写盘。
+      await sessions.prompt(sessionId, [{ type: 'text', text: 'First turn' }])
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('running'))
+      const shortAsked = sessions.botTargetAccessAsked(
+        sessionId,
+        fixture.makeAsk('bot-exp', repo),
+        150,
+      )!
+      await fixture.finishTurn(sessions.summary(sessionId).acpSessionId!)
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+      expect(sessions.summary(sessionId).permissionCount).toBe(1)
+      expect(needsYou(sessions.summary(sessionId))).toBe(true)
+
+      await expect(shortAsked.answer).resolves.toEqual({ decision: 'expired' })
+      expect(sessions.isSessionWaiting(sessionId)).toBe(false)
+      expect(sessions.summary(sessionId).permissionCount).toBe(0)
+      expect(sessions.summary(sessionId).attention).not.toBe('permission')
+      expect(needsYou(sessions.summary(sessionId))).toBe(false)
+      expect((await sessions.requests(sessionId)).entries).toEqual([])
+      await vi.waitFor(() => {
+        const stored = fixture.db.load(sessionId)
+        const card = stored?.entries.find((item) => item.entry.id === shortAsked.entryId)?.entry
+        expect(card).toMatchObject({
+          kind: 'bot_target_access',
+          outcome: { decision: 'expired' },
+        })
+      })
+
+      // 场景 2：模拟休眠唤醒，墙钟已越过 expiresAt 但长定时器尚未触发。
+      const sleepAsked = sessions.botTargetAccessAsked(
+        sessionId,
+        fixture.makeAsk('bot-exp', repo),
+        10 * 60_000,
+      )!
+      expect(sessions.isSessionWaiting(sessionId)).toBe(true)
+      clock += 15 * 60_000
+
+      // 任意查询或点击应立刻识别已超时并收敛为 expired，清零 needsYou。
+      expect(sessions.isSessionWaiting(sessionId)).toBe(false)
+      await expect(sleepAsked.answer).resolves.toEqual({ decision: 'expired' })
+      expect(sessions.summary(sessionId).permissionCount).toBe(0)
+      expect(needsYou(sessions.summary(sessionId))).toBe(false)
+      expect(() =>
+        sessions.answerBotTargetAccess(sessionId, sleepAsked.entryId, 'decline'),
+      ).toThrow(/already answered/i)
+      await vi.waitFor(() => {
+        const stored = fixture.db.load(sessionId)
+        const card = stored?.entries.find((item) => item.entry.id === sleepAsked.entryId)?.entry
+        expect(card).toMatchObject({
+          kind: 'bot_target_access',
+          outcome: { decision: 'expired' },
+        })
+      })
+    } finally {
+      fixture.db.close()
+    }
+  })
+
+  it('会话关闭、异步关闭竞态与 shutdown() 均会结算未决卡片并持久化终态', async () => {
+    const repo = path.join(dir, 'repo-close-shutdown')
+    const ws = path.join(dir, 'bot-ws-close-shutdown')
+    await Promise.all([mkdir(repo, { recursive: true }), mkdir(ws, { recursive: true })])
+
+    let raceAskedResult: ReturnType<SessionManager['botTargetAccessAsked']> | undefined
+    let activeSessions: SessionManager | null = null
+    let closingSessionId = ''
+    const fixture = createBotTargetFixture({
+      closeDelayMs: 25,
+      onCloseStart: () => {
+        if (activeSessions && closingSessionId) {
+          raceAskedResult = activeSessions.botTargetAccessAsked(
+            closingSessionId,
+            fixture.makeAsk('bot-close', repo),
+            10 * 60_000,
+          )
+        }
+      },
+    })
+
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          agents: fixture.agents,
+          threads: fixture.threads,
+          scratch: fixture.scratch,
+          timings: { checkpointMs: 10 },
+        },
+      )
+      activeSessions = sessions
+      await sessions.load()
+      const { sessionId } = await sessions.createBotMainSession({
+        bot: fixture.makeBot('bot-close'),
+        workspaceDir: ws,
+        workspaceScoped: true,
+        title: 'Bot Close',
+      })
+      closingSessionId = sessionId
+
+      await sessions.prompt(sessionId, [{ type: 'text', text: 'Ask before close' }])
+      const asked = sessions.botTargetAccessAsked(
+        sessionId,
+        fixture.makeAsk('bot-close', repo),
+        10 * 60_000,
+      )!
+      await fixture.finishTurn(sessions.summary(sessionId).acpSessionId!)
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+
+      // 关闭会话：原卡片应结算为 ended 并落盘，关闭异步期间并发发卡应被拒绝返回 null。
+      await sessions.close(sessionId)
+      await expect(asked.answer).resolves.toEqual({ decision: 'ended' })
+      expect(raceAskedResult).toBeNull()
+      expect(sessions.summary(sessionId).permissionCount).toBe(0)
+      expect(needsYou(sessions.summary(sessionId))).toBe(false)
+      const storedAfterClose = fixture.db.load(sessionId)
+      const cardsAfterClose =
+        storedAfterClose?.entries.filter((item) => item.entry.kind === 'bot_target_access') ?? []
+      expect(cardsAfterClose).toHaveLength(1)
+      expect(cardsAfterClose[0]!.entry).toMatchObject({
+        id: asked.entryId,
+        outcome: { decision: 'ended' },
+      })
+
+      // 再次创建活跃会话并在未答复状态直接 shutdown()：卡片必须先结算为 ended 再落盘。
+      closingSessionId = ''
+      const { sessionId: shutdownSid } = await sessions.createBotMainSession({
+        bot: fixture.makeBot('bot-shut'),
+        workspaceDir: ws,
+        workspaceScoped: true,
+        title: 'Bot Shutdown',
+      })
+      const shutdownAsked = sessions.botTargetAccessAsked(
+        shutdownSid,
+        fixture.makeAsk('bot-shut', repo),
+        10 * 60_000,
+      )!
+      sessions.shutdown()
+      await sessions.flush()
+      await expect(shutdownAsked.answer).resolves.toEqual({ decision: 'ended' })
+      expect(
+        sessions.botTargetAccessAsked(shutdownSid, fixture.makeAsk('bot-shut', repo), 10 * 60_000),
+      ).toBeNull()
+      const storedAfterShutdown = fixture.db.load(shutdownSid)
+      const shutdownCard = storedAfterShutdown?.entries.find(
+        (item) => item.entry.id === shutdownAsked.entryId,
+      )?.entry
+      expect(shutdownCard).toMatchObject({
+        kind: 'bot_target_access',
+        outcome: { decision: 'ended' },
+      })
+    } finally {
+      fixture.db.close()
+    }
+  })
+
+  it('模拟进程崩溃重启后从 SQLite 加载无活跃 waiter 的未决卡片：自动结算并写回磁盘，且 needsYou 归 0', async () => {
+    const repo = path.join(dir, 'repo-restart-stale')
+    const ws = path.join(dir, 'bot-ws-restart-stale')
+    await Promise.all([mkdir(repo, { recursive: true }), mkdir(ws, { recursive: true })])
+
+    const clock = 2_000_000
+    const fixture = createBotTargetFixture({ now: () => clock })
+    try {
+      // 第一阶段：正常创建两个 Bot 主会话并落盘索引。
+      const first = manager(
+        {},
+        {
+          agents: fixture.agents,
+          threads: fixture.threads,
+          scratch: fixture.scratch,
+          now: () => clock,
+          timings: { checkpointMs: 10 },
+        },
+      )
+      await first.sessions.load()
+      const { sessionId: sOpen } = await first.sessions.createBotMainSession({
+        bot: fixture.makeBot('bot-open'),
+        workspaceDir: ws,
+        workspaceScoped: true,
+        title: 'Bot Open Reload',
+      })
+      const { sessionId: sRevive } = await first.sessions.createBotMainSession({
+        bot: fixture.makeBot('bot-revive'),
+        workspaceDir: ws,
+        workspaceScoped: true,
+        title: 'Bot Revive Reload',
+      })
+      const acpOpen = first.sessions.summary(sOpen).acpSessionId!
+      const acpRevive = first.sessions.summary(sRevive).acpSessionId!
+      first.sessions.shutdown()
+      await first.sessions.flush()
+
+      // 直接往 SQLite 注入进程被强杀遗留的 outcome=null 卡片（含未过期与已过期各一条）。
+      const injectCrashThread = (sessionId: string, acpSessionId: string, botId: string) => {
+        fixture.db.write(sessionId, {
+          head: { agentId: 'claude-code', acpSessionId },
+          session: EMPTY_SESSION,
+          replace: true,
+          entries: [
+            {
+              pos: 0,
+              entry: {
+                kind: 'user',
+                id: 'e:1',
+                content: [{ type: 'text', text: 'Check repo' }],
+                at: clock - 120_000,
+              },
+            },
+            {
+              pos: 1,
+              entry: {
+                kind: 'bot_target_access',
+                id: 'e:2',
+                ...fixture.makeAsk(botId, repo),
+                expiresAt: clock - 60_000,
+                outcome: null,
+                after: 'e:1',
+              },
+            },
+            {
+              pos: 2,
+              entry: {
+                kind: 'bot_target_access',
+                id: 'e:3',
+                ...fixture.makeAsk(botId, repo),
+                expiresAt: clock + 300_000,
+                outcome: null,
+                after: 'e:1',
+              },
+            },
+          ],
+        })
+      }
+      injectCrashThread(sOpen, acpOpen, 'bot-open')
+      injectCrashThread(sRevive, acpRevive, 'bot-revive')
+
+      // 第二阶段：启动全新 SessionManager（内存 botTargetWaits 为空），模拟应用重启。
+      const restarted = manager(
+        {},
+        {
+          agents: fixture.agents,
+          threads: fixture.threads,
+          scratch: fixture.scratch,
+          now: () => clock,
+          timings: { checkpointMs: 60_000 },
+        },
+      )
+      await restarted.sessions.load()
+
+      // 路径 A：通过 open() 读取离线历史会话 -> 返回已结算终态，且同步写回 SQLite，needsYou 归 0。
+      const opened = await restarted.sessions.open(sOpen)
+      const openCardExpired = opened.entries.find((e) => e.id === 'e:2')
+      const openCardEnded = opened.entries.find((e) => e.id === 'e:3')
+      expect(openCardExpired).toMatchObject({
+        kind: 'bot_target_access',
+        outcome: { decision: 'expired' },
+      })
+      expect(openCardEnded).toMatchObject({
+        kind: 'bot_target_access',
+        outcome: { decision: 'ended' },
+      })
+      expect(restarted.sessions.isSessionWaiting(sOpen)).toBe(false)
+      expect(restarted.sessions.summary(sOpen).permissionCount).toBe(0)
+      expect(restarted.sessions.summary(sOpen).attention).not.toBe('permission')
+      expect(needsYou(restarted.sessions.summary(sOpen))).toBe(false)
+      expect(restarted.sessions.pendingBotTargetAsks('bot-open')).toEqual([])
+      const persistedOpen = fixture.db.load(sOpen)
+      expect(persistedOpen?.entries.find((i) => i.entry.id === 'e:2')?.entry).toMatchObject({
+        outcome: { decision: 'expired' },
+      })
+      expect(persistedOpen?.entries.find((i) => i.entry.id === 'e:3')?.entry).toMatchObject({
+        outcome: { decision: 'ended' },
+      })
+
+      // 路径 B：通过 prompt() 触发 revive()/fill() 激活会话 -> 立即结算并落盘，不阻塞也不报告 needsYou。
+      await restarted.sessions.prompt(sRevive, [{ type: 'text', text: 'Continue after restart' }])
+      await fixture.finishTurn(acpRevive)
+      await vi.waitFor(() => expect(restarted.sessions.summary(sRevive).status).toBe('ready'))
+      const revivedSnap = await restarted.sessions.snapshot(sRevive)
+      expect(revivedSnap.entries.find((e) => e.id === 'e:2')).toMatchObject({
+        kind: 'bot_target_access',
+        outcome: { decision: 'expired' },
+      })
+      expect(revivedSnap.entries.find((e) => e.id === 'e:3')).toMatchObject({
+        kind: 'bot_target_access',
+        outcome: { decision: 'ended' },
+      })
+      expect(restarted.sessions.isSessionWaiting(sRevive)).toBe(false)
+      expect(restarted.sessions.summary(sRevive).permissionCount).toBe(0)
+      expect(needsYou(restarted.sessions.summary(sRevive))).toBe(false)
+      expect(restarted.sessions.pendingBotTargetAsks('bot-revive')).toEqual([])
+      const persistedRevived = fixture.db.load(sRevive)
+      expect(persistedRevived?.entries.find((i) => i.entry.id === 'e:2')?.entry).toMatchObject({
+        outcome: { decision: 'expired' },
+      })
+      expect(persistedRevived?.entries.find((i) => i.entry.id === 'e:3')?.entry).toMatchObject({
+        outcome: { decision: 'ended' },
+      })
+    } finally {
+      fixture.db.close()
+    }
+  })
+
+  it('活会话中存在无活跃 waiter 的孤儿卡片时，点击操作按钮会自动收敛终态并发出更新补丁', async () => {
+    const repo = path.join(dir, 'repo-orphan-live')
+    const ws = path.join(dir, 'bot-ws-orphan-live')
+    await Promise.all([mkdir(repo, { recursive: true }), mkdir(ws, { recursive: true })])
+
+    const patchesSent: unknown[] = []
+    const fixture = createBotTargetFixture()
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          agents: fixture.agents,
+          threads: fixture.threads,
+          scratch: fixture.scratch,
+          events: {
+            patches: (batch) => patchesSent.push(batch),
+          },
+          timings: { checkpointMs: 10 },
+        },
+      )
+      await sessions.load()
+      const { sessionId } = await sessions.createBotMainSession({
+        bot: fixture.makeBot('bot-orphan'),
+        workspaceDir: ws,
+        workspaceScoped: true,
+        title: 'Bot Orphan',
+      })
+      sessions.watch(sessionId, 'port-1')
+      const asked = sessions.botTargetAccessAsked(
+        sessionId,
+        fixture.makeAsk('bot-orphan', repo),
+        10 * 60_000,
+      )!
+
+      // 模拟内存 botTargetWaits 丢失对应 waiter，但 live.origins 与卡片条目仍滞留 outcome=null。
+      const internalWaits = (
+        sessions as unknown as {
+          botTargetWaits: Map<string, { timer: ReturnType<typeof setTimeout> }>
+        }
+      ).botTargetWaits
+      for (const wait of internalWaits.values()) clearTimeout(wait.timer)
+      internalWaits.clear()
+
+      // 点击卡片后抛出 ALREADY_ANSWERED，同时自动结算为 ended、发送 entry.update 补丁并清空 needsYou。
+      expect(() =>
+        sessions.answerBotTargetAccess(
+          sessionId,
+          asked.entryId,
+          'allow_permanent',
+          'selected_projects',
+          [repo],
+        ),
+      ).toThrow(/already answered/i)
+      expect(sessions.isSessionWaiting(sessionId)).toBe(false)
+      expect(sessions.summary(sessionId).permissionCount).toBe(0)
+      expect(needsYou(sessions.summary(sessionId))).toBe(false)
+      expect(
+        (await sessions.snapshot(sessionId)).entries.find((e) => e.id === asked.entryId),
+      ).toMatchObject({
+        kind: 'bot_target_access',
+        outcome: { decision: 'ended' },
+      })
+      expect(patchesSent.length).toBeGreaterThan(0)
+      const persisted = fixture.db.load(sessionId)
+      expect(persisted?.entries.find((i) => i.entry.id === asked.entryId)?.entry).toMatchObject({
+        outcome: { decision: 'ended' },
+      })
+    } finally {
+      fixture.db.close()
     }
   })
 })
