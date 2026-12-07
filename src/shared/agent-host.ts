@@ -1,3 +1,4 @@
+import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
   McpTerminalBackup,
@@ -961,24 +962,8 @@ export interface AgentConfigItem {
   chosen: boolean // the agent's own folder, set by Kettu, whose env is then null
 }
 
-/** The groups Kettu's own tools are listed in, on its server's page in the Marketplace. */
-export type McpToolGroup =
-  | 'marketplace'
-  | 'sessions'
-  | 'artifacts'
-  | 'browser'
-  | 'computer'
-  | 'devices'
-  | 'terminal'
-  | 'memory'
-  | 'reports'
-  | 'workflows'
-  | 'settings'
-  | 'routines'
-  | 'mcp'
-  | 'bots'
-  | 'ssh'
-  | 'plugins'
+/** Kettu 内置 MCP 工具在市场详情页上的能力分组。 */
+export type McpToolGroup = KettuBuiltinGroup | 'plugins'
 
 export interface McpToolSummary {
   name: string
@@ -986,6 +971,20 @@ export interface McpToolSummary {
   group: McpToolGroup
   /** It waits for the user's answer in the session before it acts. */
   asks: boolean
+  /** 工具声明序列化为 JSON 后的 UTF-8 字节数（与第三方 MCP 同口径），旧宿主可缺省。 */
+  bytes?: number
+  /** 当前是否被主机全局配置关闭（整组关闭或单工具关闭），旧宿主可缺省。 */
+  off?: boolean
+  /** 是否标记为 Claude Code 首轮预加载（anthropic/alwaysLoad）。 */
+  alwaysLoad?: boolean
+  /** 是否属于 Antigravity 核心直出工具清单（CORE_TOOLS）。 */
+  core?: boolean
+  /** 是否在全量声明型 Agent 中折叠至网关后（TIERED_TOOLS）。 */
+  tiered?: boolean
+  /** 是否带有只读标注（annotations.readOnlyHint）。 */
+  readOnly?: boolean
+  /** 协议基础设施工具（如 read_kettu_guide、list_skills、suggest_next_message），随上层开关自动显隐不可单独关闭。 */
+  locked?: boolean
 }
 
 /**

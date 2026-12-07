@@ -16,6 +16,7 @@ import {
   GUIDE_TOOL,
   guidePrompt,
   guideTool,
+  guideTopics,
   serviceInstructions,
   type GuideFlags,
   type GuideTopic,
@@ -60,6 +61,12 @@ import {
 import { LineTransport } from '../mcp-router/transports'
 import type { Duplex } from 'node:stream'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
+import {
+  isBuiltinToolDisabled,
+  KETTU_BUILTIN_GROUPS,
+  type BuiltinMcpFilter,
+  type KettuBuiltinGroup,
+} from '@shared/kettu-builtin'
 import type { MarketServer } from '@shared/marketplace'
 import {
   isMarketToolName,
@@ -71,6 +78,7 @@ import {
 } from '../marketplace/publish-tools'
 import { SERVICE_NAME } from '../service-name'
 import {
+  CORE_TOOLS,
   described,
   FIND_TOOL,
   findTools,
@@ -232,17 +240,20 @@ const SERVICE_TOOLS: Tool[] = [
   ...TERMINAL_TOOLS,
 ]
 
+/** 协议基础设施工具：随上层功能开关或剩余主题自动显隐，不接受用户手动禁用以免破坏基础能力。 */
+const INFRA_TOOLS: ReadonlySet<string> = new Set([GUIDE_TOOL, ...SKILL_TOOL_NAMES, SUGGEST_TOOL])
+
 /** The group each of Kettu's tools is listed in on its server's page in the Marketplace. */
 const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
   (
     [
       [MARKET_TOOLS, 'marketplace'],
       [SESSION_TOOLS, 'sessions'],
-      [PLAN_TOOLS, 'sessions'],
+      [PLAN_TOOLS, 'plan'],
       [SUGGEST_TOOLS, 'sessions'],
       [TOOLS, 'artifacts'],
       [DATA_TOOLS, 'artifacts'],
-      [GENUI_TOOLS, 'artifacts'],
+      [GENUI_TOOLS, 'genui'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
       [DEVICE_TOOLS, 'devices'],
@@ -286,7 +297,7 @@ const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
   routines: 'routines',
   mcp: 'mcp',
   bots: 'bots',
-  genui: 'artifacts',
+  genui: 'genui',
   ssh: 'ssh',
 }
 /** The tools that wait for the user's answer in the session before they act. */
@@ -455,6 +466,10 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
     /** 外部连接关闭时回收该连接创建的浏览器标签、设备租约与终端。 */
     onDisconnect?(connId: string): void | Promise<void>
   }
+  /** 主机全局的内置 MCP 裁剪配置（按能力组与按单工具关闭）。 */
+  builtinFilter?(): BuiltinMcpFilter | undefined
+  /** 用户在 Marketplace 中单独关闭的内置 `kettu-*` 技能名称列表（同步裁剪系统提示词）。 */
+  disabledBuiltinSkills?(): readonly string[] | undefined
 }
 
 /** How a session receives next-message suggestions: via MCP tool, hidden marker, or none. */
@@ -577,7 +592,9 @@ function entry(
   suggestMode: 'none' | 'tool' | 'marker' = 'none',
   tiered = false,
   toolsRevision = 0,
+  isDisabled?: (name: string) => boolean,
 ): McpServer[] {
+  const keep = (name: string): boolean => !isDisabled?.(name)
   return [
     {
       type: 'http',
@@ -616,7 +633,7 @@ function entry(
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
         ...(tiered ? [GATEWAY_TOOL] : []),
-      ],
+      ].filter(keep),
       // 仅在 Auto 权限模式下自动放行的可回滚内置工具（不可逆删除、高危终端命令、桌面点击/键入与插件工具仍需确认）。
       autoModeAllow: [
         ...ARTIFACT_AUTO_MODE_TOOLS,
@@ -624,7 +641,7 @@ function entry(
         ...DEVICE_AUTO_MODE_TOOLS,
         ...TERMINAL_AUTO_MODE_TOOLS,
         ...COMPUTER_AUTO_MODE_TOOLS,
-      ],
+      ].filter(keep),
       prompt,
       secret: true,
     },
@@ -974,6 +991,14 @@ export class ArtifactService {
     }
   }
 
+  /** 内置 MCP 组/工具裁剪配置变化后，递增所有目录授权修订号并通知所有活跃 MCP 会话刷新工具清单。 */
+  async notifyBuiltinConfigChanged(): Promise<void> {
+    for (const grant of this.grants.values()) {
+      if ('sessions' in grant) grant.toolsRevision++
+    }
+    await this.notifyToolsChanged()
+  }
+
   /**
    * 通知指定 Kettu 会话所关联授权下的所有活跃有状态 MCP 会话刷新工具列表（例如工作流步骤绑定或状态切换时）。
    */
@@ -1048,8 +1073,63 @@ export class ArtifactService {
     return this.deps.market?.on === true
   }
 
+  /**
+   * 运行时安全兜底：
+   * - Workflow 步骤会话强制保留 `report_step` / `pick_step_agents`，防止工作流执行卡死；
+   * - Bot 主会话与工作会话强制保留 Bot 协作工具与基础会话派发工具，防止日常裁剪影响后台 Bot。
+   */
+  private isRuntimeProtected(name: string, sessionId: string | null): boolean {
+    if (sessionId === null) return false
+    if (STEP_TOOL_NAMES.includes(name) && this.workflowTools?.isStep(sessionId) === true) {
+      return true
+    }
+    const { origin } = this.sessionRoleOf(sessionId)
+    if (origin === 'bot_main' || origin === 'bot_work') {
+      if (isBotToolName(name) || isSessionToolName(name)) return true
+    }
+    return false
+  }
+
+  /** 判断指定内置工具对某会话是否被主机全局裁剪配置禁用（协议基础工具与受保护会话工具永不禁用）。 */
+  private isToolDisabledForSession(name: string, sessionId: string | null): boolean {
+    if (INFRA_TOOLS.has(name)) return false
+    if (this.deps.plugins?.has(name)) return false
+    if (this.isRuntimeProtected(name, sessionId)) return false
+    const filter = this.deps.builtinFilter?.()
+    if (!filter) return false
+    const group = TOOL_GROUPS.get(name)
+    return isBuiltinToolDisabled(filter, group, name)
+  }
+
+  /** 计算当前实际关闭的内置能力组集合（含显式整组关闭以及组内工具已被单工具项全关的分组）。 */
+  private effectiveDisabledGroups(): KettuBuiltinGroup[] {
+    const filter = this.deps.builtinFilter?.()
+    const explicit = new Set<KettuBuiltinGroup>(filter?.disabledGroups ?? [])
+    if (filter?.disabledTools?.length) {
+      const disabledTools = new Set(filter.disabledTools)
+      const byGroup = new Map<KettuBuiltinGroup, string[]>()
+      for (const tool of this.availableTools(undefined, undefined, false)) {
+        if (INFRA_TOOLS.has(tool.name) || this.deps.plugins?.has(tool.name)) continue
+        const group = TOOL_GROUPS.get(tool.name)
+        if (!group || group === 'plugins') continue
+        const list = byGroup.get(group) ?? []
+        list.push(tool.name)
+        byGroup.set(group, list)
+      }
+      for (const [group, names] of byGroup) {
+        if (names.length > 0 && names.every((name) => disabledTools.has(name))) {
+          explicit.add(group)
+        }
+      }
+    }
+    return KETTU_BUILTIN_GROUPS.filter((group) => explicit.has(group))
+  }
+
   /** The features that are on, which decide what agents are told and which skills they get. */
   get guideFlags(): GuideFlags {
+    const disabledGroups = this.effectiveDisabledGroups()
+    const disabledSkills = this.deps.disabledBuiltinSkills?.()
+    const browserNavigateOff = this.isToolDisabledForSession('browser_navigate', null)
     return {
       computer: this.deps.computer !== undefined,
       market: this.marketOn,
@@ -1059,6 +1139,9 @@ export class ArtifactService {
       passwords: this.deps.terminals?.passwords?.() === true,
       ssh: (this.deps.ssh?.listed().length ?? 0) > 0,
       devices: this.devicesOn,
+      ...(disabledGroups.length > 0 ? { disabledGroups } : {}),
+      ...(disabledSkills && disabledSkills.length > 0 ? { disabledSkills } : {}),
+      ...(browserNavigateOff ? { browserNavigateOff: true } : {}),
     }
   }
 
@@ -1077,9 +1160,11 @@ export class ArtifactService {
     suggests: ServiceSuggestMode = false,
     plan = true,
   ): string {
-    const text = guidePrompt(this.guideFlags, skills, listing)
-    // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则。
-    const withPlan = plan ? `${text}\n\n${PLAN_PROMPT}` : text
+    const flags = this.guideFlags
+    const text = guidePrompt(flags, skills, listing)
+    // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
+    const planActive = plan && !this.isToolDisabledForSession(PLAN_TOOL, null)
+    const withPlan = planActive ? `${text}\n\n${PLAN_PROMPT}` : text
     const mode = normalizeSuggestMode(suggests)
     if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
     if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
@@ -1176,11 +1261,14 @@ export class ArtifactService {
   }
 
   /**
-   * Every tool the session may use now; a step's session alone gets the step's tools.
-   * 当已知具体调用方 `callerSessionId`（`tools/call` 阶段）时严格按该会话解析；
-   * 共享目录授权（`FolderGrant`）在 `tools/list` 阶段无调用方会话 ID，则按目录内全部活跃会话汇总工作流工具。
+   * 返回当前主机与会话角色在应用用户禁用配置前的全量可用工具；
+   * `includeGuide` 为 false 时跳过 `guideTool`（避免 `effectiveDisabledGroups` 计算 `guideFlags` 递归）。
    */
-  private allTools(grant?: Grant, callerSessionId?: string | null): Tool[] {
+  private availableTools(
+    grant?: Grant,
+    callerSessionId?: string | null,
+    includeGuide = true,
+  ): Tool[] {
     const sessionId =
       callerSessionId !== undefined
         ? callerSessionId
@@ -1216,8 +1304,9 @@ export class ArtifactService {
       folderSessions !== null
         ? (this.workflowTools?.listedForSessions(folderSessions) ?? [])
         : (this.workflowTools?.listed(sessionId) ?? [])
+    const guide = includeGuide ? [guideTool(this.guideFlags)] : []
     return [
-      guideTool(this.guideFlags),
+      ...guide,
       ...(skills ? SKILL_TOOLS : []),
       ...serviceTools,
       // Without a session, as for the Marketplace's page, while some agent may get it.
@@ -1235,16 +1324,57 @@ export class ArtifactService {
     ]
   }
 
-  /** Each tool's name, the first sentence of its description and its group, for the Marketplace. */
+  /**
+   * Every tool the session may use now; a step's session alone gets the step's tools.
+   * 当已知具体调用方 `callerSessionId`（`tools/call` 阶段）时严格按该会话解析；
+   * 共享目录授权（`FolderGrant`）在 `tools/list` 阶段无调用方会话 ID，则按目录内全部活跃会话汇总工作流工具。
+   */
+  private allTools(grant?: Grant, callerSessionId?: string | null): Tool[] {
+    const sessionId =
+      callerSessionId !== undefined
+        ? callerSessionId
+        : grant && 'sessionId' in grant
+          ? grant.sessionId
+          : null
+    const folderSessions =
+      callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
+    const flags = this.guideFlags
+    const hasGuideTopics = guideTopics(flags).length > 0
+    return this.availableTools(grant, callerSessionId, !grant || hasGuideTopics).filter((tool) => {
+      if (folderSessions !== null) {
+        // 共享目录授权下只要目录内任一活跃会话对该工具受保护（或全局未禁用），就保留在清单中，调用阶段再按具体会话把关。
+        if (!this.isToolDisabledForSession(tool.name, null)) return true
+        for (const id of folderSessions) {
+          if (!this.isToolDisabledForSession(tool.name, id)) return true
+        }
+        return false
+      }
+      return !this.isToolDisabledForSession(tool.name, sessionId)
+    })
+  }
+
+  /** 返回主机全量可用内置工具摘要（含字节数、开关状态与加载层级标注），供市场详情页管理。 */
   toolSummaries(): McpToolSummary[] {
-    return this.listedTools().map((tool) => ({
-      name: tool.name,
-      description: firstSentence(tool.description ?? ''),
-      group: this.deps.plugins?.has(tool.name)
-        ? 'plugins'
-        : (TOOL_GROUPS.get(tool.name) ?? 'sessions'),
-      asks: ASKING_TOOLS.has(tool.name),
-    }))
+    return this.availableTools().map((tool) => {
+      const locked = INFRA_TOOLS.has(tool.name)
+      const isPlugin = this.deps.plugins?.has(tool.name) === true
+      const group: McpToolGroup = isPlugin ? 'plugins' : (TOOL_GROUPS.get(tool.name) ?? 'sessions')
+      const off = !locked && !isPlugin && this.isToolDisabledForSession(tool.name, null)
+      const readOnly = tool.annotations?.readOnlyHint === true
+      return {
+        name: tool.name,
+        description: firstSentence(tool.description ?? ''),
+        group,
+        asks: ASKING_TOOLS.has(tool.name),
+        bytes: Buffer.byteLength(JSON.stringify(tool), 'utf8'),
+        off,
+        ...(tool._meta?.['anthropic/alwaysLoad'] === true ? { alwaysLoad: true } : {}),
+        ...(CORE_TOOLS.has(tool.name) ? { core: true } : {}),
+        ...(TIERED_TOOLS.has(tool.name) ? { tiered: true } : {}),
+        ...(readOnly ? { readOnly: true } : {}),
+        ...(locked ? { locked: true } : {}),
+      }
+    })
   }
 
   /**
@@ -1286,14 +1416,23 @@ export class ArtifactService {
     grant.plan = plan
     if ('sessionId' in grant) grant.memoryEmpty ??= this.memoryListsNothing(grant)
     const revision = 'sessions' in grant ? grant.toolsRevision : 0
+    const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const effectivePlan = plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
+    const hasTieredHeld =
+      grant.tiered &&
+      this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
     return entry(
       url,
       grant.token,
-      this.guidePrompt(true, listing, mode, plan),
-      plan,
+      this.guidePrompt(true, listing, mode, effectivePlan),
+      effectivePlan,
       mode,
-      grant.tiered,
+      hasTieredHeld,
       revision,
+      (name) =>
+        grantSessionId !== null
+          ? this.isToolDisabledForSession(name, grantSessionId)
+          : !STEP_TOOL_NAMES.includes(name) && this.isToolDisabledForSession(name, null),
     )
   }
 
@@ -2188,7 +2327,9 @@ export class ArtifactService {
   /** A server for a session or a stateless fallback request under `grant`. */
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
-    const instructions = serviceInstructions(this.guideFlags, grant.plan, {
+    const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const effectivePlan = grant.plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
+    const instructions = serviceInstructions(this.guideFlags, effectivePlan, {
       skills: grant.skills,
       tiered: grant.tiered,
     })
@@ -2392,6 +2533,21 @@ export class ArtifactService {
   ): Promise<CallToolResult> {
     const { ErrorCode, McpError } = sdk
     if (name === GUIDE_TOOL) return this.guideCall(grant, caller.sessionId, input, flags)
+    if (this.isToolDisabledForSession(name, caller.sessionId)) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Tool "${name}" is disabled in Kettu built-in MCP settings.`,
+          },
+        ],
+        structuredContent: {
+          code: 'disabled',
+          message: `Tool "${name}" is disabled in Kettu built-in MCP settings.`,
+        },
+        isError: true,
+      }
+    }
     if (this.skillTools && isSkillToolName(name)) return this.skillTools.call(caller, name, input)
     if (isSessionToolName(name)) {
       try {

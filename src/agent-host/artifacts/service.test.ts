@@ -1962,3 +1962,144 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
     expect(reported[0]).toMatchObject({ sessionId: 'codex-step' })
   })
 })
+
+describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () => {
+  it('按能力组与单工具裁剪 tools/list、autoAllow、网关与系统提示词，并在 tools/call 硬拦截', async () => {
+    let filter: { disabledGroups?: ('devices' | 'plan' | 'genui')[]; disabledTools?: string[] } = {
+      disabledGroups: ['devices', 'plan', 'genui'],
+      disabledTools: ['browser_navigate'],
+    }
+    const deps = {
+      log: () => {},
+      plan: {},
+      suggest: { note: () => true },
+      sessions: {},
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      computer: { call: () => Promise.reject(new Error('not in this test')) },
+      workflow: { library: { suggest: true }, isStep: () => false },
+      genui: {},
+      skills: { of: () => [] },
+      builtinFilter: () => filter,
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    // 1. tools/list 剔除被禁用的整组工具与单工具
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const names = tools.map((tool) => tool.name)
+    expect(names).not.toContain('device_list')
+    expect(names).not.toContain('set_plan')
+    expect(names).not.toContain('render_ui')
+    expect(names).not.toContain('browser_navigate')
+    expect(names).toContain('browser_snapshot')
+
+    // 2. toolSummaries 仍返回全量主机工具并附带 bytes/off/alwaysLoad/core/locked 元数据
+    const summaries = service.toolSummaries()
+    expect(summaries.find((t) => t.name === 'device_list')).toMatchObject({
+      group: 'devices',
+      off: true,
+      core: true,
+    })
+    expect(summaries.find((t) => t.name === 'browser_navigate')).toMatchObject({
+      group: 'browser',
+      off: true,
+      alwaysLoad: true,
+    })
+    expect(summaries.find((t) => t.name === 'render_ui')).toMatchObject({
+      group: 'genui',
+      off: true,
+    })
+    expect(summaries.find((t) => t.name === 'set_plan')).toMatchObject({
+      group: 'plan',
+      off: true,
+    })
+    expect(summaries.find((t) => t.name === 'read_kettu_guide')?.locked).toBe(true)
+    expect(summaries.find((t) => t.name === 'create_artifact')?.bytes).toBeGreaterThan(100)
+
+    // 3. 系统提示词与 autoAllow 同步移除被禁用的能力与 PLAN_PROMPT
+    const [server] = service.servers('s1', '/repo', 'all', false, true, true)
+    expect(server?.type).toBe('http')
+    if (server?.type === 'http') {
+      expect(server.prompt).not.toContain(PLAN_PROMPT)
+      expect(server.prompt).not.toContain('browser_navigate')
+      expect(server.prompt).not.toContain('kettu-devices')
+      expect(server.prompt).not.toContain('kettu-genui')
+      expect(server.autoAllow).not.toContain('device_list')
+      expect(server.autoAllow).not.toContain('set_plan')
+      expect(server.autoAllow).not.toContain('render_ui')
+    }
+
+    // 4. 硬拦截对已关闭工具的直接调用
+    const blocked = await rpc<CallToolResult>(service, 'tools/call', {
+      name: 'device_list',
+      arguments: {},
+    })
+    expect(blocked.isError).toBe(true)
+    expect(blocked.structuredContent).toMatchObject({ code: 'disabled' })
+
+    // 5. 动态恢复配置后立即放行
+    filter = {}
+    const { tools: restored } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(restored.map((t) => t.name)).toContain('device_list')
+    expect(restored.map((t) => t.name)).toContain('render_ui')
+  })
+
+  it('运行时保护：关闭 workflows/bots/sessions 后，步骤会话与 Bot 主会话仍强制保留必需工具', async () => {
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {
+        info: (id: string) =>
+          id === 'bot-main'
+            ? { id, origin: 'bot_main', startedBy: null }
+            : { id, origin: 'user', startedBy: null },
+      },
+      bots: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      workflow: {
+        library: { suggest: true },
+        isStep: (id: string) => id === 'step-1',
+        report: async () => ({ content: [{ type: 'text', text: 'reported' }] }),
+        pick: async () => ({ content: [{ type: 'text', text: 'picked' }] }),
+      },
+      builtinFilter: () => ({ disabledGroups: ['workflows', 'bots', 'sessions'] as const }),
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const listToolsFor = async (sessionId: string): Promise<string[]> => {
+      const [srv] = service.servers(sessionId, '/repo', 'all')
+      if (!srv || srv.type !== 'http') throw new Error('Expected HTTP server')
+      const headers = Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+      const res = await fetch(srv.url, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+      const body = (await res.json()) as { result: { tools: Tool[] } }
+      return body.result.tools.map((t) => t.name)
+    }
+
+    // 普通会话无法看到 workflows / bots / sessions 工具
+    const userNames = await listToolsFor('user-1')
+    expect(userNames).not.toContain('list_bots')
+    expect(userNames).not.toContain('start_session')
+    expect(userNames).not.toContain('list_workflows')
+
+    // Workflow 步骤会话强制保留 report_step / pick_step_agents
+    const stepNames = await listToolsFor('step-1')
+    expect(stepNames).toContain('report_step')
+    expect(stepNames).toContain('pick_step_agents')
+
+    // Bot 主会话强制保留 Bot 与会话派发工具
+    const botNames = await listToolsFor('bot-main')
+    expect(botNames).toContain('list_bots')
+    expect(botNames).toContain('start_session')
+  })
+})

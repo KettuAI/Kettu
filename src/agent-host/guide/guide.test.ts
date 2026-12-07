@@ -328,3 +328,85 @@ describe('what the guide says about stopping child sessions and subagents', () =
     expect(sessions).toContain('waiting for user input/permission')
   })
 })
+
+describe('内置 MCP 能力组与内置 Skill 联动裁剪', () => {
+  it('关闭内置 MCP 能力组时同步过滤内置 Skill、read_kettu_guide 主题、系统提示词与服务说明', () => {
+    const trimmed: GuideFlags = {
+      ...ALL,
+      disabledGroups: ['devices', 'browser', 'bots', 'reports'],
+    }
+    const activeSkills = names(trimmed)
+    expect(activeSkills).not.toContain('kettu-devices')
+    expect(activeSkills).not.toContain('kettu-browser')
+    expect(activeSkills).not.toContain('kettu-bots')
+    expect(activeSkills).toContain('kettu-artifacts')
+
+    const topics = guideTopics(trimmed)
+    expect(topics).not.toContain('devices')
+    expect(topics).not.toContain('browser')
+    expect(topics).not.toContain('bots')
+    expect(guideTool(trimmed).description).not.toContain('devices')
+    expect(guideTool(trimmed).description).not.toContain('browser')
+
+    const promptSkills = guidePrompt(trimmed, true)
+    expect(promptSkills).not.toContain('kettu-devices')
+    expect(promptSkills).not.toContain('kettu-browser')
+    expect(promptSkills).not.toContain('browser_navigate')
+    expect(promptSkills).not.toContain('kettu-bots')
+
+    const inst = serviceInstructions(trimmed, true, { skills: false })
+    expect(inst).not.toContain('Devices:')
+    expect(inst).not.toContain('Browser:')
+    expect(inst).not.toContain('Bots:')
+    expect(inst).not.toContain('Problems:')
+  })
+
+  it('单独关闭内置 Skill 时系统提示词不再引导加载该 Skill，关闭 browser_navigate 时省略网页预览提示', () => {
+    const soloSkillOff: GuideFlags = {
+      ...ALL,
+      disabledSkills: ['kettu-artifacts', 'kettu-routines'],
+      browserNavigateOff: true,
+    }
+    const prompt = guidePrompt(soloSkillOff, true)
+    expect(prompt).not.toContain('kettu-artifacts')
+    expect(prompt).not.toContain('kettu-routines')
+    expect(prompt).not.toContain('browser_navigate')
+    // 不走 Skill 的 Agent 仍可按 topic 读到开启的 MCP 能力
+    expect(guidePrompt(soloSkillOff, false)).toContain('artifacts')
+    expect(guidePrompt(soloSkillOff, false)).not.toContain('browser_navigate')
+  })
+
+  it('全部 tiered 能力组关闭时省略网关提示，全部能力组关闭时提示词语法仍保持完整', () => {
+    const allTieredOff: GuideFlags = {
+      ...ALL,
+      disabledGroups: ['bots', 'routines', 'marketplace', 'mcp', 'settings'],
+    }
+    expect(guidePrompt(allTieredOff, true, 'tiered')).not.toContain('call_kettu_tool')
+    expect(serviceInstructions(allTieredOff, true, { skills: true, tiered: true })).not.toContain(
+      'call_kettu_tool',
+    )
+
+    const allOff: GuideFlags = {
+      ...NONE,
+      disabledGroups: [
+        'artifacts',
+        'genui',
+        'sessions',
+        'workflows',
+        'browser',
+        'devices',
+        'terminal',
+        'settings',
+        'routines',
+        'mcp',
+        'bots',
+        'plan',
+        'reports',
+      ],
+    }
+    expect(guideTopics(allOff)).toEqual([])
+    const prompt = guidePrompt(allOff, true)
+    expect(prompt).not.toContain('before you')
+    expect(prompt).toContain('mermaid')
+  })
+})

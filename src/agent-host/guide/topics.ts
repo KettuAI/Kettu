@@ -2,6 +2,7 @@
 // and serves both the skill file Kettu hands an agent and the read_kettu_guide tool.
 
 import { ARTIFACT_ENTRY, ARTIFACT_RESERVED, VERSION_FILES } from '@shared/artifact-files'
+import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
 import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
@@ -52,6 +53,10 @@ export interface GuideFlags {
   devices?: boolean
   /** 用户在 Marketplace 中主动关闭的内置 kettu-* 技能名称列表。 */
   disabledSkills?: readonly string[]
+  /** 用户在内置 Kettu MCP 中关闭（或单工具全部关光）的能力组列表。 */
+  disabledGroups?: readonly KettuBuiltinGroup[]
+  /** `browser_navigate` 是否已禁用（用于同步省略系统提示词末尾的网页预览强制句）。 */
+  browserNavigateOff?: boolean
 }
 
 /** How a text points at another topic: a file or skill beside it, or the guide tool's topic. */

@@ -4,6 +4,7 @@ import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './exter
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleSessionsSettings } from './idle-release'
+import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import {
@@ -244,13 +245,16 @@ export interface SettingsFile {
   // worktreeRoot: where sessions' worktrees go; null puts them beside each project.
   // autoFixMaxFailures: default consecutive AutoFix failure threshold before circuit-breaking.
   git: { backgroundFetch: boolean; worktreeRoot: string | null; autoFixMaxFailures: number }
+  // Kettu 内置 MCP 的主机全局开关：off 按 Agent 整服关闭，disabledGroups / disabledTools 按组或单工具精细裁剪，external 控制本机对外开放。
   mcp: {
     kettu: {
       off: AgentId[]
       /** 对外开放 Kettu 内置 MCP 给本机其他 Agent 的配置（旧版主机/测试缺省时按默认关闭处理）。 */
       external?: ExternalMcpSettings
+      disabledGroups?: KettuBuiltinGroup[]
+      disabledTools?: string[]
     }
-  } // the agents whose sessions get no Kettu MCP server
+  }
   // What the Marketplace installed that Kettu keeps and hands to agents; keys live apart.
   // disabledBuiltinSkills 记录用户主动关闭的内置 kettu-* 技能名，关闭后不注入 Agent。
   marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
@@ -706,8 +710,10 @@ export interface SettingsPatch {
     kettu?: {
       off?: AgentId[]
       external?: Partial<ExternalMcpSettings>
+      disabledGroups?: KettuBuiltinGroup[]
+      disabledTools?: string[]
     }
-  } // off 整表替换，external 按字段合并
+  } // off / disabledGroups / disabledTools 按需替换，external 按字段合并，未传入的字段保留现有值
   // Each list is replaced whole, then its edit is applied; an edit is for a client that must not
   // overwrite what another changed meanwhile.
   marketplace?: {

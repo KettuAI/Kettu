@@ -14,6 +14,7 @@ import {
   Upload04Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { BUILTIN_SKILL_GROUP, type KettuBuiltinGroup } from '@shared/kettu-builtin'
 import {
   displayTitle,
   type AgentOwnSkill,
@@ -35,6 +36,7 @@ import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, setMarketplaceSubtab } from '@renderer/stores/view'
 import {
   importExternalSkillAction,
+  openBuiltinMcpGroup,
   reloadKeptSkill,
   setBuiltinSkillOn,
   setSkillOn,
@@ -205,6 +207,7 @@ function ManagedSkillRow({
 
 // 避免缺省配置时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
 const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
+const EMPTY_DISABLED_MCP_GROUPS: readonly KettuBuiltinGroup[] = []
 
 function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
   const { t } = useTranslation('marketplace')
@@ -212,7 +215,14 @@ function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
   const disabled = scope.useSettingsStore(
     (s) => s.settings.marketplace.disabledBuiltinSkills ?? EMPTY_DISABLED_BUILTIN_SKILLS,
   )
-  const enabled = !disabled.includes(skill.name)
+  const disabledGroups = scope.useSettingsStore(
+    (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_DISABLED_MCP_GROUPS,
+  )
+  const group = skill.group ?? BUILTIN_SKILL_GROUP[skill.name]
+  const disabledByGroup =
+    skill.disabledByGroup === true || (group !== undefined && disabledGroups.includes(group))
+  const soloOff = !disabledByGroup && disabled.includes(skill.name)
+  const enabled = !disabledByGroup && !soloOff
   const allAgents = useChoosableAgents()
   const agentName = useAgentName()
   const open = () => openMarketplace({ item: builtinSkillItemKey(skill.name), tab: 'installed' })
@@ -225,16 +235,29 @@ function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
           <span className="k-v2-tag" data-tone="accent">
             {t('kettu.builtIn')}
           </span>
+          {disabledByGroup && <span className="k-v2-tag">{t('skills.disabledByMcp')}</span>}
+          {soloOff && (
+            <span className="k-v2-tag" data-tone="attention">
+              {t('skills.soloOffTag')}
+            </span>
+          )}
         </span>
         <span className="k-v2-mgmt-row__facts">
           <span>{t('builtin.facts.builtInto')}</span>
           <code className="k-mkt-mono">{skill.name}</code>
-          {!enabled && <span>{t('installed.off')}</span>}
+          {group && <span>{t(`builtin.groups.${group}`)}</span>}
+          {!enabled && !disabledByGroup && <span>{t('installed.off')}</span>}
         </span>
         {skill.description && <span className="k-v2-mgmt-row__desc">{skill.description}</span>}
       </button>
       <div className="k-v2-mgmt-end">
-        <div className="k-v2-slot-act" />
+        <div className="k-v2-slot-act">
+          {disabledByGroup && group && (
+            <Button size="sm" variant="secondary" onClick={() => openBuiltinMcpGroup(group)}>
+              {t('skills.enableInMcp')}
+            </Button>
+          )}
+        </div>
         <span className="k-v2-slot-agents">
           {allAgents.slice(0, 4).map((agent) => (
             <span key={agent.id} title={agentName(agent.id)}>
@@ -242,10 +265,14 @@ function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
             </span>
           ))}
         </span>
-        <span className="k-v2-slot-switch">
+        <span
+          className="k-v2-slot-switch"
+          title={disabledByGroup ? t('skills.disabledByMcpHint') : undefined}
+        >
           <SettingSwitch
             label={t('listing.switch', { name: skill.name })}
             checked={enabled}
+            disabled={disabledByGroup}
             onChange={(on) => void setBuiltinSkillOn(scope, skill.name, on)}
           />
         </span>
