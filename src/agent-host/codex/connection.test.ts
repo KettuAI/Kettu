@@ -207,6 +207,7 @@ describe('the handshake', () => {
       steering: true,
       ownTitles: null,
       logout: true,
+      authStatus: true,
       mcpHttp: true,
     })
     expect(init.authMethods.map((m) => [m.id, m.type, m.command, m.args])).toEqual([
@@ -4028,5 +4029,90 @@ describe('inter-session notifications', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('reuses the initial account/read once and re-reads account + models on readAuthStatus after external login', async () => {
+    const server = new FakeAppServer()
+    let signedIn = false
+    let accountReads = 0
+    let modelReads = 0
+    server.on('account/read', () => {
+      accountReads++
+      if (!signedIn) return { account: null, requiresOpenaiAuth: true }
+      return {
+        account: { type: 'chatgpt', email: 'after@example.com', planType: 'pro' },
+        requiresOpenaiAuth: true,
+      }
+    })
+    server.on('model/list', () => {
+      modelReads++
+      return { data: FAKE_MODELS, nextCursor: null }
+    })
+
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'darwin',
+    })
+    const init = await connection.initialize('1.2.3')
+    expect(init.capabilities.authStatus).toBe(true)
+
+    // 启动阶段紧随 initialize 的 readAuthStatus 应复用首轮 account/read，不发重复 RPC。
+    await connection.readAuthStatus()
+    expect(accountReads).toBe(1)
+    expect(h.accounts.at(-1)).toMatchObject({ kind: 'none', email: null })
+
+    // 模拟外部终端运行 codex login 写入 auth.json（app-server 不推送 account/updated）。
+    signedIn = true
+    await connection.readAuthStatus()
+    expect(accountReads).toBe(2)
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Pro',
+      email: 'after@example.com',
+    })
+    // 账号从 none 变为 ChatGPT 账号时，应主动失效模型缓存并在后台重新拉取 model/list。
+    await until(() => modelReads > 0)
+    expect(modelReads).toBe(1)
+  })
+
+  it('ignores stale out-of-order account/read replies during concurrent readAuthStatus calls', async () => {
+    const server = new FakeAppServer()
+    const resolvers: Array<(value: unknown) => void> = []
+    server.on('account/read', () => new Promise((resolve) => resolvers.push(resolve)))
+
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'darwin',
+    })
+    await connection.initialize('1.2.3')
+    // 消耗 initialize 发起的首轮读取（先放行使其返回未登录）。
+    const initialDone = connection.readAuthStatus()
+    await until(() => resolvers.length === 1)
+    resolvers[0]!({ account: null, requiresOpenaiAuth: true })
+    await initialDone
+
+    // 并发触发两次 readAuthStatus，让后发出的新请求先返回，先发出的旧请求后返回。
+    const stale = connection.readAuthStatus()
+    await until(() => resolvers.length === 2)
+    const fresh = connection.readAuthStatus()
+    await until(() => resolvers.length === 3)
+
+    resolvers[2]!({
+      account: { type: 'chatgpt', email: 'fresh@example.com', planType: 'plus' },
+      requiresOpenaiAuth: true,
+    })
+    await fresh
+    resolvers[1]!({ account: null, requiresOpenaiAuth: true })
+    await stale
+
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'fresh@example.com',
+    })
   })
 })

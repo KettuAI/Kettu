@@ -888,3 +888,154 @@ describe('Windows terminal shutdown and process tree teardown (#3326)', () => {
     expect(ptys[0]!.killCalls).toBe(1)
   })
 })
+
+describe('Windows auth terminal completion tracking and custom proxy passthrough', () => {
+  it('emits busy true then false on Windows when an auth login child process starts and exits', async () => {
+    vi.useFakeTimers()
+    try {
+      const ptys: FakePty[] = []
+      const infos: TerminalInfo[] = []
+      let nextPid = 5000
+      let childRunning = true
+      const snapshot = vi.fn(async (): Promise<readonly WindowsProcess[] | null> => {
+        const shellPid = ptys[0]!.pid
+        return childRunning
+          ? [
+              { pid: shellPid, parentPid: 500, name: 'pwsh.exe' },
+              { pid: 6001, parentPid: shellPid, name: 'conhost.exe' },
+              { pid: 6002, parentPid: shellPid, name: 'codex.exe' },
+            ]
+          : [
+              { pid: shellPid, parentPid: 500, name: 'pwsh.exe' },
+              { pid: 6001, parentPid: shellPid, name: 'conhost.exe' },
+            ]
+      })
+
+      const projects = new ProjectRegistry('win32', async (p) => p)
+      projects.set(['C:\\work\\app'])
+      const manager = new TerminalManager({
+        platform: 'win32',
+        appVersion: '0.1.54',
+        env: { SystemRoot: 'C:\\Windows' },
+        projects,
+        findOnPath: async (program) =>
+          program === 'pwsh.exe' ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' : null,
+        loadPty: async () => () => {
+          const pty = new FakePty(nextPid++)
+          pty.process = 'pwsh.exe'
+          ptys.push(pty)
+          return pty
+        },
+        sink: {
+          data: () => undefined,
+          replay: () => undefined,
+          info: (info) => infos.push(info),
+          removed: () => undefined,
+        },
+        windowsProcesses: snapshot,
+        windowsBusyPollMs: 50,
+        now: () => Date.now(),
+      })
+
+      const loginCmd = "$env:CODEX_HOME='C:\\Users\\a\\.kettu\\agents\\codex~new'; codex login"
+      manager.setAuthCommands([loginCmd])
+
+      const created = await manager.create('window', {
+        projectPath: 'C:\\work\\app',
+        cols: 80,
+        rows: 24,
+        command: { text: loginCmd, run: true },
+      })
+      // 模拟 shell 就绪并触发登录命令输入。
+      ptys[0]!.emit('PS C:\\work\\app> ')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(ptys[0]!.written.join('')).toBe(`${loginCmd}\r`)
+
+      // 首次轮询检测到 codex.exe 正在运行 -> busy: true。
+      await vi.advanceTimersByTimeAsync(60)
+      expect(infos.filter((i) => i.id === created.id).map((i) => i.busy)).toContain(true)
+
+      // 模拟浏览器回调成功、codex.exe 退出返回 PowerShell 提示符 -> busy: false，且自动停止轮询。
+      childRunning = false
+      await vi.advanceTimersByTimeAsync(60)
+      const busyHistory = infos.filter((i) => i.id === created.id).map((i) => i.busy)
+      expect(busyHistory.slice(-2)).toEqual([true, false])
+
+      const callsAfterDone = snapshot.mock.calls.length
+      await vi.advanceTimersByTimeAsync(300)
+      expect(snapshot.mock.calls.length).toBe(callsAfterDone)
+
+      // 普通非登录终端不应触发任何进程表轮询。
+      await manager.create('window', { projectPath: 'C:\\work\\app', cols: 80, rows: 24 })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(snapshot.mock.calls.length).toBe(callsAfterDone)
+
+      manager.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('passes custom proxy env vars (with loopback NO_PROXY) only to auth login terminals without leaking credentials in command text', async () => {
+    vi.useFakeTimers()
+    try {
+      const spawnedEnvs: Record<string, string>[] = []
+      const ptys: FakePty[] = []
+      const projects = new ProjectRegistry('darwin', async (p) => p)
+      projects.set(['/work/app'])
+      const manager = new TerminalManager({
+        platform: 'darwin',
+        appVersion: '0.1.54',
+        env: { SHELL: '/bin/zsh', PATH: '/usr/bin' },
+        projects,
+        loadPty: async () => (_file, _args, options) => {
+          spawnedEnvs.push(options.env)
+          const pty = new FakePty(7000 + ptys.length)
+          pty.process = 'zsh'
+          ptys.push(pty)
+          return pty
+        },
+        sink: {
+          data: () => undefined,
+          replay: () => undefined,
+          info: () => undefined,
+          removed: () => undefined,
+        },
+      })
+
+      const loginCmd = 'CODEX_HOME=/tmp/codex-new /usr/local/bin/codex login'
+      manager.setAuthCommands([loginCmd])
+      manager.setProxy({
+        mode: 'custom',
+        url: 'http://alice:secret@127.0.0.1:7890',
+        noProxy: '.corp.local',
+      })
+
+      // 1. 普通终端不受 Kettu 自定义代理覆盖。
+      await manager.create('window', { projectPath: '/work/app', cols: 80, rows: 24 })
+      expect(spawnedEnvs[0]?.HTTPS_PROXY).toBeUndefined()
+
+      // 2. Agent 登录终端注入自定义代理环境变量与回环 NO_PROXY，但写入 PTY 的命令不含凭据。
+      await manager.create('window', {
+        projectPath: '/work/app',
+        cols: 80,
+        rows: 24,
+        command: { text: loginCmd, run: true },
+      })
+      expect(spawnedEnvs[1]?.HTTP_PROXY).toBe('http://alice:secret@127.0.0.1:7890')
+      expect(spawnedEnvs[1]?.HTTPS_PROXY).toBe('http://alice:secret@127.0.0.1:7890')
+      expect(spawnedEnvs[1]?.https_proxy).toBe('http://alice:secret@127.0.0.1:7890')
+      expect(spawnedEnvs[1]?.NO_PROXY).toBe('.corp.local,localhost,127.0.0.1,::1')
+      expect(spawnedEnvs[1]?.no_proxy).toBe('.corp.local,localhost,127.0.0.1,::1')
+
+      ptys[1]!.emit('% ')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(ptys[1]!.written.join('')).toBe(`${loginCmd}\r`)
+      expect(ptys[1]!.written.join('')).not.toContain('alice:secret')
+
+      manager.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

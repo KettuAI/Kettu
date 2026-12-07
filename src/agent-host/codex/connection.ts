@@ -648,6 +648,10 @@ export class CodexConnection implements AgentConnection {
   /** The skill folders last set on app-server, as JSON. */
   private skillRoots: string | null = null
   private account: AgentAccount | null = null
+  /** 首轮 initialize 发起的账号查询，供启动阶段 readAuthStatus 复用，避免重复发 RPC。 */
+  private initialAccountRead: Promise<AgentAccount | null> | null = null
+  /** 递增序号，防止并发 account/read 乱序返回时用旧结果覆盖新结果。 */
+  private accountReadSeq = 0
   private readonly startup = new McpStartup()
 
   constructor(
@@ -755,7 +759,7 @@ export class CodexConnection implements AgentConnection {
         : null
     // `<client>/<Codex version> (...)`, the only place app-server says its version.
     const version = /^[^/\s]+\/(\S+)/.exec(response.userAgent ?? '')?.[1] ?? null
-    void this.refreshAccount()
+    this.initialAccountRead = this.refreshAccount()
     return {
       name: 'Codex',
       version,
@@ -771,6 +775,7 @@ export class CodexConnection implements AgentConnection {
         // app-server names no thread by itself; Codex's own clients write the titles.
         ownTitles: null,
         logout: this.launch !== null,
+        authStatus: true,
         steering: true,
         rewind: true,
         additionalDirectories: true,
@@ -825,16 +830,42 @@ export class CodexConnection implements AgentConnection {
     })
     const failure = programFailure('codex logout', run, timeoutMs)
     if (failure) throw new AgentRequestError('agent_error', failure)
+    this.initialAccountRead = null
     void this.refreshAccount()
   }
 
+  /**
+   * 主动向运行中的 app-server 读取最新认证状态：外部终端运行 `codex login` 写入 auth.json 后
+   * app-server 不会主动推送 `account/updated`，必须显式发一次 `account/read` 重载凭据。
+   */
+  async readAuthStatus(): Promise<void> {
+    const initial = this.initialAccountRead
+    if (initial) {
+      this.initialAccountRead = null
+      await initial
+      return
+    }
+    await this.refreshAccount()
+  }
+
   private async refreshAccount(): Promise<AgentAccount | null> {
+    const seq = ++this.accountReadSeq
     try {
       const account = mapAccount(
         await this.call<GetAccountResponse>('account/read', { refreshToken: false }),
       )
+      if (seq !== this.accountReadSeq) return this.account
+      const prev = this.account
       this.account = account
       this.hooks.account(account)
+      // 账号登录态或身份发生变化时失效模型缓存，重新拉取新账号对应的模型与档位。
+      if (
+        prev !== null &&
+        (prev.kind !== account.kind || prev.label !== account.label || prev.email !== account.email)
+      ) {
+        this.modelsReadAt = null
+        void this.readModels()
+      }
       return account
     } catch (error) {
       if (!this.isClosed) {
@@ -846,6 +877,8 @@ export class CodexConnection implements AgentConnection {
 
   /** Rejects with `auth_required` before a session opens on an install with no sign-in. */
   private async requireSignIn(): Promise<void> {
+    this.initialAccountRead = null
+    const seq = ++this.accountReadSeq
     let response: GetAccountResponse
     try {
       response = await this.call<GetAccountResponse>('account/read', { refreshToken: false })
@@ -854,8 +887,10 @@ export class CodexConnection implements AgentConnection {
       if (error instanceof AgentRequestError && error.kind === 'closed') throw error
       return
     }
-    this.account = mapAccount(response)
-    this.hooks.account(this.account)
+    if (seq === this.accountReadSeq) {
+      this.account = mapAccount(response)
+      this.hooks.account(this.account)
+    }
     if (response.requiresOpenaiAuth && !response.account) {
       throw new AgentRequestError('auth_required', t('codex.signInNeeded'))
     }
@@ -1694,6 +1729,7 @@ export class CodexConnection implements AgentConnection {
         this.rpc.withdraw(p.requestId as RequestId)
         return
       case 'account/updated':
+        this.initialAccountRead = null
         void this.refreshAccount()
         this.modelsReadAt = null
         void this.readModels()
