@@ -773,7 +773,7 @@ function prepareAll(db: DatabaseSync) {
     messagesIn: sql(`
       SELECT pos, json FROM entries
       WHERE session_id = ? AND pos >= ? AND pos < ?
-        AND kind IN ('user', 'agent', 'tool', 'thought', 'genui')
+        AND kind IN ('user', 'agent', 'tool', 'thought', 'genui', 'decision')
       ORDER BY pos`),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
     threadMarks: sql('SELECT session_id, updated_at FROM threads'),

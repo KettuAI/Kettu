@@ -54,6 +54,7 @@ const AFTER_END = new Set([
   'ssh_exec',
   'ssh_alert',
   'genui',
+  'decision',
 ])
 
 interface Ending {

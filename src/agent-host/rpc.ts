@@ -101,6 +101,8 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'genui.submit',
   'genui.dismiss',
   'genui.promote',
+  'decisions.answer',
+  'decisions.undo',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',

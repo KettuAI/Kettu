@@ -10,6 +10,7 @@ import {
   Globe02Icon,
   HelpCircleIcon,
   Key01Icon,
+  Layers01Icon,
   NoteEditIcon,
   SquareLock02Icon,
   TaskDaily01Icon,
@@ -21,11 +22,13 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { answeredBy, respondToPermission } from '@renderer/features/session/entries/helpers'
+import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { shortAgo } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { agentName } from '@renderer/stores/agents'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
@@ -59,6 +62,7 @@ import { useRowFacts } from './use-row-facts'
 const REST: readonly OverviewState[] = ['running', 'waiting', 'stopped']
 const FILTER_ORDER: readonly Exclude<InboxFilterKind, 'all'>[] = [
   'permission',
+  'decision',
   'question',
   'plan',
   'form',
@@ -70,6 +74,7 @@ const ACTION_WINDOW_MS = 8_000
 
 const KIND_ICON: Record<InboxRequestKind, typeof SquareLock02Icon> = {
   permission: SquareLock02Icon,
+  decision: Layers01Icon,
   question: HelpCircleIcon,
   plan: TaskDaily01Icon,
   form: NoteEditIcon,
@@ -103,12 +108,15 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
   const { t, i18n } = useTranslation('overview')
   const picked = useOverviewUiStore((s) => s.inboxPicked)
   const setPicked = useOverviewUiStore((s) => s.setInboxPicked)
+  const enlargedKey = useOverviewUiStore((s) => s.inboxEnlargedKey)
+  const setEnlargedKey = useOverviewUiStore((s) => s.setInboxEnlargedKey)
   const kindFilter = useOverviewUiStore((s) => s.inboxKindFilter)
   const setKindFilter = useOverviewUiStore((s) => s.setInboxKindFilter)
   const unfolded = useOverviewUiStore((s) => s.inboxUnfolded)
   const toggleUnfolded = useOverviewUiStore((s) => s.toggleInboxUnfolded)
 
   const liveWaiting = useInboxRequests(rows, i18n.language)
+  const replicas = useThreadsStore((s) => s.replicas)
   const [batchKeys, setBatchKeys] = useState<string[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
@@ -220,6 +228,28 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
     return visibleKeys[0] ?? null
   }, [answeredHold, picked, visibleKeys])
 
+  const enlargedDecision = useMemo(() => {
+    if (!enlargedKey) return null
+    const match = liveWaiting.find(
+      (item): item is InboxEntryItem =>
+        item.source === 'entry' && item.key === enlargedKey && item.entry.kind === 'decision',
+    )
+    if (!match) return null
+    const liveEntry = replicas[match.sessionId]?.state?.byId[match.entryId]
+    const entry =
+      liveEntry?.kind === 'decision'
+        ? liveEntry
+        : match.entry.kind === 'decision'
+          ? match.entry
+          : null
+    if (!entry || entry.status !== 'waiting') return null
+    return {
+      item: match,
+      entry,
+      agentDisplay: agentName(match.agentId, match.agentHostId),
+    }
+  }, [enlargedKey, liveWaiting, replicas])
+
   const selectedRequest = useMemo(
     () => filteredWaiting.find((item) => item.key === activeKey) ?? null,
     [filteredWaiting, activeKey],
@@ -282,6 +312,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
     if (liveWaiting.some((candidate) => candidate.key === acted.item.key)) return
 
     lastActedRef.current = null
+    if (enlargedKey === acted.item.key) setEnlargedKey(null)
     refreshSessionRequests(acted.item.sessionId)
 
     let outcome: SettledOutcome | null = null
@@ -320,7 +351,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
       nextKey,
       startedAt: Date.now(),
     })
-  }, [liveWaiting, kindFilter, readyRows, startHold])
+  }, [liveWaiting, kindFilter, readyRows, startHold, enlargedKey, setEnlargedKey])
 
   const toggleBatchKey = useCallback(
     (key: string) => {
@@ -401,6 +432,19 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
     if (!answeredHold) return
     const hold = answeredHold
     clearHold()
+    if (hold.item?.source === 'entry' && hold.item.entry.kind === 'decision') {
+      try {
+        await host('decisions.undo', {
+          sessionId: hold.item.sessionId,
+          entryId: hold.item.entryId,
+        })
+        refreshSessionRequests(hold.item.sessionId)
+        setPicked(hold.item.key)
+      } catch {
+        toast(t('inbox.answered.undoFailed'))
+      }
+      return
+    }
     const uniqueSessions = [...new Set(hold.sessionIds)]
     const prompt = t('inbox.answered.undoPrompt')
     const results = await Promise.allSettled(
@@ -470,6 +514,28 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
         return
       }
 
+      // F: Enlarge or collapse the active decision card inside Overview.
+      if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && lower === 'f') {
+        if (enlargedDecision) {
+          event.preventDefault()
+          setEnlargedKey(null)
+          return
+        }
+        if (
+          !picking &&
+          !answeredHold &&
+          selectedRequest?.source === 'entry' &&
+          selectedRequest.entry.kind === 'decision'
+        ) {
+          event.preventDefault()
+          setEnlargedKey(selectedRequest.key)
+          return
+        }
+      }
+
+      // While enlarged, let DecisionFullCard handle its own shortcuts (1-4, Cmd+Enter, Esc, Space).
+      if (enlargedDecision) return
+
       // Cmd/Ctrl+Enter: Primary action (Allow all once in batch mode, or the active card's primary).
       if (event.key === 'Enter' && isMod(event) && !event.altKey) {
         if (picking) {
@@ -478,7 +544,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
           return
         }
         const primary = detailRef.current?.querySelector<HTMLButtonElement>(
-          '.ui-prc__btn--primary:not(:disabled), .ui-apc__btn--primary:not(:disabled), .ui-xcc__action:not(:disabled)',
+          '.ui-prc__btn--primary:not(:disabled), .ui-apc__btn--primary:not(:disabled), .ui-xcc__action:not(:disabled), .ks-dec__btn--primary:not(:disabled)',
         )
         if (primary) {
           event.preventDefault()
@@ -531,11 +597,11 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
         return
       }
 
-      // 1-4: Pick an option in the active question card.
+      // 1-4: Pick an option in the active question or decision card.
       if (/^[1-4]$/.test(event.key)) {
         const optionIndex = Number(event.key) - 1
         const options = detailRef.current?.querySelectorAll<HTMLButtonElement>(
-          'button.ui-xcc__row:not(:disabled)',
+          'button.ui-xcc__row:not(:disabled), button.ks-dec__opt:not(:disabled)',
         )
         const targetBtn = options?.[optionIndex]
         if (targetBtn) {
@@ -575,6 +641,8 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
     markActed,
     selectedRequest,
     selectedOverviewRow,
+    enlargedDecision,
+    setEnlargedKey,
   ])
 
   const nextPreview = useMemo(() => {
@@ -589,6 +657,36 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
 
   const modKey = isMac ? '⌘' : 'Ctrl'
   const showFilters = liveWaiting.length > 0 || kindFilter !== 'all'
+  const isDecisionSelected =
+    selectedRequest?.source === 'entry' && selectedRequest.entry.kind === 'decision'
+
+  if (enlargedDecision) {
+    return (
+      <div
+        className="k-ov-dec-enlarged"
+        onClickCapture={(event) => {
+          const btn = (event.target as HTMLElement | null)?.closest('button')
+          if (btn?.closest('.ks-dec__actions')) {
+            markActed(enlargedDecision.item)
+          }
+        }}
+        onKeyDownCapture={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+            markActed(enlargedDecision.item)
+          }
+        }}
+      >
+        <DecisionFullCard
+          sessionId={enlargedDecision.item.sessionId}
+          entry={enlargedDecision.entry}
+          agentName={enlargedDecision.agentDisplay}
+          enlarged
+          backLabel={t('views.inbox')}
+          onCloseEnlarge={() => setEnlargedKey(null)}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="k-ov-inbox-wrap">
@@ -619,7 +717,14 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
           <span className="k-ov-keys" aria-hidden>
             <kbd>J</kbd>
             <kbd>K</kbd> {t('inbox.keys.move')} · <kbd>{modKey}</kbd>
-            <kbd>↵</kbd> {t('inbox.keys.primary')} · <kbd>E</kbd> {t('inbox.keys.open')}
+            <kbd>↵</kbd> {t('inbox.keys.primary')}
+            {isDecisionSelected && (
+              <>
+                {' '}
+                · <kbd>F</kbd> {t('inbox.keys.enlarge')}
+              </>
+            )}{' '}
+            · <kbd>E</kbd> {t('inbox.keys.open')}
           </span>
         </div>
       )}
@@ -632,11 +737,9 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
                 <i />
                 <b>{t('states.you')}</b>
                 <span>{liveWaiting.length}</span>
-                {safePermissions.length > 0 && (
+                {safePermissions.length > 0 && pickedBatchItems.length < safePermissions.length && (
                   <button type="button" className="k-ov-link k-ov-gh__tool" onClick={selectAllSafe}>
-                    {pickedBatchItems.length === safePermissions.length
-                      ? t('inbox.batch.clearSelection')
-                      : t('inbox.batch.selectAllSafe')}
+                    {t('inbox.batch.selectAllSafe')}
                   </button>
                 )}
               </h2>
@@ -748,6 +851,11 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
               key={selectedRequest.key}
               item={selectedRequest}
               onMarkActed={(hint) => markActed(selectedRequest, hint)}
+              onEnlarge={
+                selectedRequest.entry.kind === 'decision'
+                  ? () => setEnlargedKey(selectedRequest.key)
+                  : undefined
+              }
             />
           ) : selectedRequest?.source === 'suggestion' ? (
             <InboxSuggestionDetail

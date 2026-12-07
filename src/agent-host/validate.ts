@@ -98,6 +98,7 @@ import {
   validateFolderName,
 } from '@shared/folder-name'
 import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState } from '@shared/genui'
+import { DECISION_LIMITS } from '@shared/decision'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import {
   isMemoryScope,
@@ -2836,6 +2837,31 @@ export function createValidators(platform: Platform): Validators {
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },
     'genui.promote': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'decisions.answer': (params) => {
+      const o = fields(params)
+      if (o.kind !== 'pick' && o.kind !== 'revise' && o.kind !== 'none') {
+        throw invalidParams('kind must be pick, revise, or none')
+      }
+      const optionId = optionalString(o, 'optionId', DECISION_LIMITS.maxOptionIdChars)
+      const note = optionalString(o, 'note', DECISION_LIMITS.maxNoteChars)
+      if (o.kind === 'pick' && !optionId) {
+        throw invalidParams('optionId is required when kind is pick')
+      }
+      if (o.kind === 'revise' && (!note || note.trim() === '')) {
+        throw invalidParams('note is required when kind is revise')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        kind: o.kind,
+        ...(optionId !== undefined ? { optionId } : {}),
+        ...(note !== undefined ? { note } : {}),
+      }
+    },
+    'decisions.undo': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },

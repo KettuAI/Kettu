@@ -152,7 +152,7 @@ export const parts = (ref: TopicRef): Record<PartTopic, string> => ({
 
 const artifacts = (ref: TopicRef) => `# Kettu artifacts
 
-An artifact is a page Kettu shows the user beside the conversation, kept with the project in versions. Use one for anything the user should look at or use: a report, a comparison of options, a design draft, a prototype, a document, a slide deck or a spreadsheet. Make it without being asked whenever it fits; it costs the user nothing, and they would read it anyway. Keep short answers in the reply.
+An artifact is a page Kettu shows the user beside the conversation, kept with the project in versions. Use one for anything the user should look at or use: a report, a design draft, a prototype, a finished result to confirm, a document, a slide deck or a spreadsheet. Make it without being asked whenever it fits; it costs the user nothing, and they would read it anyway. Keep short answers in the reply. When you want the user to pick between 2-4 visible options and have your session continue with their choice, use \`request_decision\` (in ${ref('sessions')}) with each option pointing at a canvas frame, image, or HTML preview; confirming a finished result still uses an artifact.
 
 Artifacts are not for the project's own files: write those in the project as usual.
 
@@ -223,6 +223,15 @@ After you took a session over from another agent, \`read_session_history\` also 
 - At most ${DEFAULT_UNARCHIVED_CHILD_LIMIT} unarchived child sessions may stay open per parent session. When this cap is reached, \`start_session\` refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.
 - By default, at most ${DEFAULT_STARTED_LIMITS.working} of the sessions you started work at once (local + remote combined); the user can change this in Settings.
 - By default, after ${DEFAULT_STARTED_LIMITS.reports} reports since the user last wrote in your session, further reports no longer reach you.
+
+## Asking the user to pick between visual options (\`request_decision\`)
+
+Use \`request_decision\` when the user must choose between 2-4 visible options (layouts, UI states, colorways, diagrams, or before/after treatments), each with its own visual preview:
+- Preview each option with \`{ artifact, frame }\` (a frame of an artifact canvas; preferred), \`{ image }\` (an image file in the project), or sandboxed \`{ html }\` (same offline sandbox and size bounds as \`render_ui\`).
+- Include the current state as one option (\`role: "current"\`) whenever a current version exists, and mark at most one option \`recommended: true\`.
+- Plain text choices without visual previews stay normal questions in the thread. Confirming a finished result uses artifacts (\`create_artifact\`), not \`request_decision\`.
+- By default \`request_decision\` returns \`{ id, status: "waiting" }\` right away so you can end your turn or continue independent work; once the user picks, Kettu sends their choice, its \`then\` action, and any note back to wake this session. Pass \`wait: true\` only when this turn must block for the answer (up to 10 minutes).
+- Pass \`id\` to post a revised version (v2+) when the user asks for another version, or \`id\` with \`withdraw: true\` if the choice is no longer needed.
 
 ## Tidying up
 
@@ -598,9 +607,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-sessions',
     topic: 'sessions',
     description: () =>
-      'Hand work to another Kettu session or agent: a review of your change by a different ' +
-      'agent, a separate task that runs beside yours, or a follow-up to one you started. Load ' +
-      'it after a substantial change too, to offer a review.',
+      'Hand work to another Kettu session or agent (a review, parallel task, or follow-up), or ' +
+      'ask the user to pick between 2-4 visual options with request_decision. Load after a ' +
+      'substantial change too, to offer a review.',
     body: sessions,
   },
   {
@@ -753,7 +762,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'demos, or custom layouts beyond Tier-1. Users can also promote any card to a full versioned ' +
       'Artifact in one click.\n' +
       'Use `create_artifact` instead for multi-file web apps, design canvases, long documents, or ' +
-      'slide decks.\n\n' +
+      'slide decks, and use `request_decision` when asking the user to pick between 2-4 visual options.\n\n' +
       '## Modes\n\n' +
       '- `interaction: "passive"` (default): renders immediately and returns `{ ok, id, status: "active" }`. ' +
       'The user explores controls locally (zero latency) and clicks a submit button to trigger a ' +

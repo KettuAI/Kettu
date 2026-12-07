@@ -73,14 +73,14 @@
     "waitingFor": "Waiting {{time}}",
     "justNow": "Just now",
     "itJustSaid": "It just said",
-    "sameCardHint": "Same card as in the session thread — the first answer wins.",
-    "destructiveHint": "Same card as in the session thread — the first answer wins. Destructive permissions cannot be batch-allowed.",
+    "destructiveHint": "Destructive permissions cannot be batch-allowed.",
     "loadingCard": "Loading request…",
     "loadFailed": "Could not load this request.",
     "retry": "Retry",
     "kinds": {
       "all": "All",
       "permission": "Permissions",
+      "decision": "Decisions",
       "question": "Questions",
       "plan": "Plans",
       "form": "Forms",
@@ -91,6 +91,7 @@
       "permission": "Permission",
       "permissionRisky": "Permission · Risky",
       "permissionDestructive": "Permission · Destructive",
+      "decision": "Decision",
       "question": "Question",
       "plan": "Plan",
       "form": "Form",
@@ -102,6 +103,7 @@
     "keys": {
       "move": "move",
       "primary": "primary",
+      "enlarge": "enlarge",
       "open": "open"
     },
     "batch": {

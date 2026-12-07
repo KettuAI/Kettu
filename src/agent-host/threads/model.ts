@@ -2,6 +2,7 @@
 // and the content refs that large images are moved out of.
 
 import type { SessionOutputs } from '@shared/agent-host'
+import { collectDecisionBlobHashes } from '@shared/decision'
 import { parseSideChat, type StoredSideChat } from './side-chat'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
@@ -431,6 +432,12 @@ export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
     case 'genui':
       // Blocking GenUI cards waiting on a turn dismiss on disconnect; passive cards stay active.
       return entry.status === 'waiting' ? { ...entry, status: 'dismissed' } : entry
+    case 'decision':
+      // Only a blocking decision bound to a running turn expires on disconnect; non-blocking cards
+      // stay waiting across idle releases and restarts until answered or withdrawn.
+      return entry.status === 'waiting' && entry.blocking
+        ? { ...entry, status: 'expired' as const, blocking: false }
+        : entry
     case 'ssh_access':
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
     case 'ssh_exec':
@@ -551,6 +558,10 @@ const mapContent = (map: (ref: Json) => Json) => (item: Json) => {
 export function storedBlobs(entries: readonly ThreadEntry[]): Set<string> {
   const hashes = new Set<string>()
   for (const entry of entries) {
+    if (entry.kind === 'decision') {
+      for (const hash of collectDecisionBlobHashes(entry)) hashes.add(hash)
+      continue
+    }
     const content =
       entry.kind === 'user' || entry.kind === 'session_message' ? entry.content : undefined
     for (const item of content ?? []) {
@@ -597,6 +608,14 @@ export function withImageBytes(
  * and tool calls, and an agent message's attachments. Parts `map` leaves alone are shared.
  */
 export function mapRefs(entry: Json, map: (ref: Json) => Json): Json {
+  if (entry.kind === 'decision') {
+    const list = mapList(entry.fallbackImages, (item) => {
+      if (!isRecord(item.image)) return item
+      const next = map(item.image)
+      return next === item.image ? item : { ...item, image: next }
+    })
+    return list === entry.fallbackImages ? entry : { ...entry, fallbackImages: list }
+  }
   const key =
     entry.kind === 'agent'
       ? 'attachments'

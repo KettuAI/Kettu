@@ -174,6 +174,8 @@ import {
 import { buildGenUiStandaloneArtifactHtml } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
+import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
+import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
 import { probeManagedSshServers } from './ssh/client-pool'
 import { SshTools } from './ssh/tools'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
@@ -915,6 +917,12 @@ export class AgentHost {
   /** Pending reveal-path requests awaiting main's answer. */
   private readonly revealCalls = new Map<number, (ok: boolean) => void>()
   private nextRevealCall = 1
+  /** Pending offscreen PNG renders for decision card previews awaiting main's answer. */
+  private readonly decisionRenderCalls = new Map<
+    number,
+    (png: DecisionRenderedPng | null) => void
+  >()
+  private nextDecisionRenderCall = 1
   /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
   private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
   private nextProxyCall = 1
@@ -933,6 +941,8 @@ export class AgentHost {
   readonly dispatcher: SessionDispatcher
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   private readonly genuiTools: GenUiTools
+  /** Visual decision (`request_decision`) tool group. */
+  private readonly decisionTools: DecisionTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
   /** Host-local model provider library. */
@@ -1337,6 +1347,19 @@ export class AgentHost {
       create: (sessionId, request) => this.sessions.genuiCreated(sessionId, request, GENUI_WAIT_MS),
       update: (sessionId, entryId, request) =>
         this.sessions.genuiUpdated(sessionId, entryId, request, GENUI_WAIT_MS),
+    })
+    this.decisionTools = new DecisionTools({
+      platform: options.platform,
+      resolveArtifactFrame: (_sessionId, projectPath, artifactId, frame) =>
+        this.resolveDecisionArtifactFrame(projectPath, artifactId, frame),
+      renderPreviewPng: (target) => this.renderDecisionPreviewPng(target),
+      create: (sessionId, request) =>
+        this.sessions.decisionCreated(sessionId, request, DECISION_WAIT_MS),
+      update: (sessionId, entryId, request) =>
+        this.sessions.decisionUpdated(sessionId, entryId, request, DECISION_WAIT_MS),
+      withdraw: (sessionId, entryId) => this.sessions.decisionWithdrawn(sessionId, entryId),
+      existingTitleAndContext: (sessionId, entryId) =>
+        this.sessions.decisionTitleAndContext(sessionId, entryId),
     })
     this.sshTools = new SshTools({
       hostName: () => this.localHostName() || 'This computer',
@@ -2138,6 +2161,7 @@ export class AgentHost {
       mcp: this.mcpTools,
       bots: this.botTools,
       genui: this.genuiTools,
+      decision: this.decisionTools,
       ssh: this.sshTools,
       plugins: this.pluginTools,
       skills: {
@@ -2747,6 +2771,7 @@ export class AgentHost {
           this.mcpTools.turnEnded(sessionId)
           this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
+          this.decisionTools.turnEnded(sessionId)
           this.sshTools.abortSession(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
             this.options.send({ type: 'host:device-turn-ended', sessionId })
@@ -4484,6 +4509,86 @@ export class AgentHost {
     if (!resolve) return
     this.revealCalls.delete(callId)
     resolve(ok)
+  }
+
+  private async resolveDecisionArtifactFrame(
+    projectPath: string,
+    artifactId: string,
+    frame: string,
+  ): Promise<{ version: number; width?: number; height?: number } | { error: string }> {
+    try {
+      const found = await this.artifacts.read(
+        artifactId,
+        projectPath ? { project: projectPath } : {},
+      )
+      const canvasFile = found.files.find((file) => file.path === CANVAS_FILE)
+      if (!canvasFile) {
+        return {
+          error: `Artifact "${artifactId}" is not a canvas artifact (missing ${CANVAS_FILE}).`,
+        }
+      }
+      const raw = (await this.artifacts.bytes(found, canvasFile)).toString('utf8')
+      const doc = parseCanvasDoc(raw)
+      const page = doc.pages.find((item) => item.id === frame)
+      if (!page) {
+        const available = doc.pages.map((item) => item.id).join(', ')
+        return {
+          error: available
+            ? `Artifact "${artifactId}" has no frame "${frame}". Available frames: ${available}.`
+            : `Artifact "${artifactId}" has no frames in its canvas.`,
+        }
+      }
+      return {
+        version: found.version.version,
+        width: page.width,
+        height: page.height,
+      }
+    } catch (error) {
+      if (error instanceof ArtifactError) return { error: error.english }
+      return { error: (error as Error).message || `Could not read artifact "${artifactId}".` }
+    }
+  }
+
+  private renderDecisionPreviewPng(
+    target:
+      | { kind: 'html'; html: string; width: number; height: number }
+      | { kind: 'artifact'; artifactId: string; version: number; frame: string },
+  ): Promise<DecisionRenderedPng | null> {
+    const callId = this.nextDecisionRenderCall++
+    return new Promise<DecisionRenderedPng | null>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.decisionRenderCalls.delete(callId)) return
+        resolve(null)
+      }, 15_000)
+      timer.unref?.()
+      this.decisionRenderCalls.set(callId, (result) => {
+        clearTimeout(timer)
+        resolve(result)
+      })
+      this.options.send({ type: 'host:decision-render', callId, target })
+    })
+  }
+
+  /** `decision-render-result`: main's offscreen PNG capture for a decision card preview. */
+  decisionRenderResult(
+    callId: number,
+    pngBase64: string | null,
+    width?: number,
+    height?: number,
+  ): void {
+    const resolve = this.decisionRenderCalls.get(callId)
+    if (!resolve) return
+    this.decisionRenderCalls.delete(callId)
+    if (!pngBase64) {
+      resolve(null)
+      return
+    }
+    const buf = Buffer.from(pngBase64, 'base64')
+    resolve({
+      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+    })
   }
 
   /** Asks main or the daemon to resolve the OS system proxy for an http(s) URL. */
@@ -6915,6 +7020,8 @@ export class AgentHost {
     this.trashCalls.clear()
     for (const resolve of this.revealCalls.values()) resolve(false)
     this.revealCalls.clear()
+    for (const resolve of this.decisionRenderCalls.values()) resolve(null)
+    this.decisionRenderCalls.clear()
     for (const resolve of this.proxyCalls.values()) resolve(null)
     this.proxyCalls.clear()
     for (const resolve of this.pluginSecretCalls.values())
@@ -7481,6 +7588,10 @@ export class AgentHost {
       'genui.dismiss': ({ sessionId, entryId }, { device }) =>
         this.sessions.dismissGenUi(sessionId, entryId, fromDevice(device)),
       'genui.promote': ({ sessionId, entryId }) => this.promoteGenUi(sessionId, entryId),
+      'decisions.answer': (params, { portId, device }) =>
+        this.sessions.answerDecision(params, portId, fromDevice(device)),
+      'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
+        this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
       'market.answerPublish': ({ sessionId, entryId, ...answer }, { device }) =>
         this.sessions.answerMarket(
           sessionId,

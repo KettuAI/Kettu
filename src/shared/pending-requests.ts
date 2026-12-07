@@ -25,6 +25,8 @@ export type PendingRequest =
   | { kind: 'setup'; entryId: string }
   /** A step the agent asked the user to do on a surface, where it is when known. */
   | { kind: 'step'; entryId: string; step: ControlStep; target: string | null }
+  /** A visual decision card waiting on the user; reminder-only on the island. */
+  | { kind: 'decision'; entryId: string; title: string; optionCount: number }
   /** Any other card that waits, which only the window answers: its entry's kind. */
   | { kind: 'other'; entryId: string; entry: ThreadEntry['kind'] }
 
@@ -66,6 +68,15 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
     case 'genui':
       return entry.status === 'waiting'
         ? { kind: 'other', entryId: entry.id, entry: entry.kind }
+        : null
+    case 'decision':
+      return entry.status === 'waiting'
+        ? {
+            kind: 'decision',
+            entryId: entry.id,
+            title: entry.title,
+            optionCount: entry.options.length,
+          }
         : null
     default:
       return { kind: 'other', entryId: entry.id, entry: entry.kind }

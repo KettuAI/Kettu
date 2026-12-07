@@ -303,6 +303,14 @@ export type MainToHost =
   // 通用跨机调度桥的远端主机与会话事件（主进程推送给 AgentHost）。
   | { type: 'host:bridge-event'; event: HostBridgeEvent }
   | { type: 'host:window-pace'; windowId: number; paceMs: number }
+  // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
+  | {
+      type: 'decision-render-result'
+      callId: number
+      pngBase64: string | null
+      width?: number
+      height?: number
+    }
   | { type: 'host:shutdown' }
 
 /**
@@ -654,6 +662,14 @@ export type HostToMain =
   | { type: 'host:plugin-themes' }
   // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
+  // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.
+  | {
+      type: 'host:decision-render'
+      callId: number
+      target:
+        | { kind: 'html'; html: string; width: number; height: number }
+        | { kind: 'artifact'; artifactId: string; version: number; frame: string }
+    }
   | { type: 'host:stopped' }
 
 export type MainToTerminalHost =

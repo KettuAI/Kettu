@@ -23,6 +23,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
   sessionReportFrom,
+  type FromKettuEvent,
   type FromSession,
   type FromSessionEnded,
   type QueuedPrompt,
@@ -503,8 +504,9 @@ function QueueItem({
 }) {
   const { t } = useTranslation('session')
   const report = sessionReportFrom(item)
+  const decisionText = decisionEventText(item.from?.event, t)
   const tags = itemTags(item, t)
-  const text = item.comments ? item.comments.text : promptText(item)
+  const text = decisionText ?? (item.comments ? item.comments.text : promptText(item))
   return (
     <div
       className="ks-qi"
@@ -555,6 +557,34 @@ function QueueItem({
 
 type Translate = ReturnType<typeof useTranslation<'session'>>['t']
 
+function decisionEventText(event: FromKettuEvent | undefined, t: Translate): string | null {
+  if (!event) return null
+  if (event.kind === 'decision_answer') {
+    if (event.answer === 'pick') {
+      return event.note
+        ? t('kettuEvent.decisionAnswer.pickWithNote', {
+            label: event.optionLabel ?? event.optionId ?? '',
+            note: event.note,
+          })
+        : t('kettuEvent.decisionAnswer.pick', {
+            label: event.optionLabel ?? event.optionId ?? '',
+          })
+    }
+    if (event.answer === 'revise') {
+      return event.note
+        ? t('kettuEvent.decisionAnswer.revise', { note: event.note })
+        : t('kettuEvent.decisionAnswer.reviseBare')
+    }
+    return event.note
+      ? t('kettuEvent.decisionAnswer.noneWithNote', { note: event.note })
+      : t('kettuEvent.decisionAnswer.none')
+  }
+  if (event.kind === 'decision_undo') {
+    return t('kettuEvent.decisionUndo')
+  }
+  return null
+}
+
 /** Attachments, comments and where the message came from, as the tags under it. */
 function itemTags(item: QueuedPrompt, t: Translate): QueueTag[] {
   const tags: QueueTag[] = []
@@ -583,14 +613,16 @@ function itemTags(item: QueuedPrompt, t: Translate): QueueTag[] {
     })
   }
   const report = sessionReportFrom(item)
-  if (item.from && !report) {
+  const decisionEvent =
+    item.from?.event?.kind === 'decision_answer' || item.from?.event?.kind === 'decision_undo'
+  if (item.from && !report && !decisionEvent && (item.from.bot?.name || item.from.title)) {
     tags.push({
       key: 'session',
       icon: LinkSquare02Icon,
       label: t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
     })
   }
-  if (item.kettu && !report) {
+  if (item.kettu && !report && !decisionEvent) {
     tags.push({ key: 'kettu', label: t('queue.fromKettu'), short: 'Kettu' })
   }
   return tags
@@ -599,7 +631,8 @@ function itemTags(item: QueuedPrompt, t: Translate): QueueTag[] {
 /** The whole of a queued message for its tooltip. */
 function itemTitle(item: QueuedPrompt, t: Translate): string | undefined {
   if (sessionReportFrom(item)) return undefined
-  const text = item.comments ? item.comments.text : promptText(item)
+  const decisionText = decisionEventText(item.from?.event, t)
+  const text = decisionText ?? (item.comments ? item.comments.text : promptText(item))
   const tags = itemTags(item, t).map((tag) => tag.label)
   return [text, ...tags].filter(Boolean).join(' · ') || undefined
 }
@@ -609,6 +642,8 @@ function QueueLine({ item }: { item: QueuedPrompt }) {
   const { t } = useTranslation('session')
   const report = sessionReportFrom(item)
   if (report) return <QueueReportRow from={report} ended={report.ended} />
+  const decisionText = decisionEventText(item.from?.event, t)
+  if (decisionText) return <>{decisionText}</>
   const attachments = queuedAttachments(item).length
   const text = item.comments
     ? t('queue.comments', { count: item.comments.count, text: item.comments.text })

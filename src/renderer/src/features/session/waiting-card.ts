@@ -27,6 +27,7 @@ export function firstWaiting(sessionId: string): string | null {
       (entry?.kind === 'ssh_exec' &&
         (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')) ||
       (entry?.kind === 'genui' && entry.status === 'waiting') ||
+      (entry?.kind === 'decision' && entry.status === 'waiting') ||
       (entry?.kind === 'bot_channel_reply' && entry.state === 'waiting')
     if (waiting) return id
   }

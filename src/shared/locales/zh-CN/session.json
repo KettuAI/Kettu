@@ -118,6 +118,7 @@
     "read_session_history": "读取会话历史",
     "send_message": "发送消息",
     "stop_session": "停止会话",
+    "request_decision": "请你选方案",
     "set_plan": "更新计划",
     "report_problem": "起草问题报告",
     "browser_navigate": "打开网页",
@@ -671,7 +672,16 @@
       "cut": "电脑断开过，Kettu 让它从断开的地方接着做",
       "background": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做",
       "released": "重新发起，Kettu 让它从停下的地方接着做"
-    }
+    },
+    "decisionAnswer": {
+      "pick": "你选了 {{label}}",
+      "pickWithNote": "你选了 {{label}} — {{note}}",
+      "revise": "已要求改一版：{{note}}",
+      "reviseBare": "已要求改一版",
+      "none": "都没选",
+      "noneWithNote": "都没选：{{note}}"
+    },
+    "decisionUndo": "撤回了上一次选择"
   },
   "sessionReport": {
     "agent": "该会话",
@@ -2262,6 +2272,51 @@
     "promoteArtifact": "升格为 Artifact",
     "promotingArtifact": "保存中…",
     "openArtifact": "打开 Artifact"
+  },
+  "decision": {
+    "waitingLabel": "等你选一个方案",
+    "versions": "历史版本",
+    "viewHistory": "查看历史版本",
+    "viewingEarlier": "正在查看 v{{version}}（历史版本）",
+    "backToLatest": "回到 v{{version}}",
+    "backToThread": "返回",
+    "currentShort": "现状",
+    "recommended": "推荐",
+    "ifPicked": "选了这个会做：{{then}}",
+    "compareModes": "对比方式",
+    "mode": {
+      "swipe": "拉帘",
+      "side": "并排",
+      "flip": "叠切"
+    },
+    "swipeSlider": "拖动对比两版预览",
+    "flipTabs": "切换预览",
+    "peekingCurrent": "现状",
+    "openInArtifact": "在产物中打开",
+    "enlarge": "放大对比",
+    "exitEnlarge": "退出放大",
+    "enlargeToCompare": "放大对比",
+    "previewLoading": "正在加载预览…",
+    "previewUnavailable": "预览不可用",
+    "noteLabel": "给智能体的补充说明",
+    "notePlaceholder": "还有补充吗？（可选）会和你的选择一起发给 {{agent}}…",
+    "reviseNotePlaceholder": "写明下一版要怎么改…",
+    "noneOfThese": "都不选",
+    "askAnotherVersion": "再给一版",
+    "sentBackToSession": "会发回原会话继续",
+    "pickAny": "选一个并继续",
+    "pickCurrentAndGo": "保持现状并继续",
+    "pickLetterAndGo": "选 {{letter}} 并继续",
+    "pickLabelAndGo": "选「{{label}}」并继续",
+    "pickedSummary": "已选 {{label}}",
+    "revisedSummary": "已要求改一版：{{note}}",
+    "revisedSummaryBare": "已要求改一版",
+    "nonePickedSummary": "都没选",
+    "undo": "撤回",
+    "undoGraceHint": "即将发回会话… 撤回不会发出",
+    "answeredOnDevice": "在 {{device}} 上已选",
+    "withdrawn": "已撤回",
+    "expired": "已超时结束"
   },
   "settingsChange": {
     "title_other": "修改 {{count}} 项设置",

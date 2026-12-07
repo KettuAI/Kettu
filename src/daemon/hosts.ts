@@ -1891,6 +1891,16 @@ export class Hosts {
           })
         }
         break
+      case 'host:decision-render':
+        if (Number.isSafeInteger(message.callId)) {
+          // Headless daemon has no offscreen Electron renderer; reply null immediately.
+          this.agent.post({
+            type: 'decision-render-result',
+            callId: message.callId,
+            pngBase64: null,
+          })
+        }
+        break
       case 'host:browser-call':
         if (Number.isSafeInteger(message.callId)) {
           this.agent.post({

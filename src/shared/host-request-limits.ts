@@ -537,6 +537,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'genui.submit': AGENT_MS,
   'genui.dismiss': HOST_MS,
   'genui.promote': HOST_MS,
+  'decisions.answer': AGENT_MS,
+  'decisions.undo': AGENT_MS,
   'sessions.answerSshAccess': AGENT_MS,
   'sessions.answerSshExec': AGENT_MS,
   'sessions.answerSshRollout': AGENT_MS,

@@ -522,7 +522,9 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
     // A notice, a marker, a git event or a card.
     default: {
       const entry = byId?.[item.id]
-      return entry?.kind === 'artifact' ? ARTIFACT_CARD_PX[entry.action] : 20
+      if (entry?.kind === 'artifact') return ARTIFACT_CARD_PX[entry.action]
+      if (entry?.kind === 'decision') return entry.status === 'waiting' ? 210 : 44
+      return 20
     }
   }
 }

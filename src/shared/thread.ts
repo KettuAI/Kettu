@@ -92,6 +92,19 @@ import {
   type GenUiStatus,
   type GenUiSubmission,
 } from './genui'
+import {
+  DECISION_FORMAT,
+  DECISION_LIMITS,
+  isDecisionAnswer,
+  isDecisionOption,
+  isDecisionSnapshot,
+  type DecisionAnswer,
+  type DecisionAnswerKind,
+  type DecisionCompareMode,
+  type DecisionOption,
+  type DecisionSnapshot,
+  type DecisionStatus,
+} from './decision'
 
 export {
   AUTO_AGENT_HARNESSES,
@@ -459,10 +472,23 @@ export interface FromSession {
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
 export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
 
-/** What a message Kettu sent to a Bot's session on its own was for. */
+/** What a message Kettu sent to a session on its own was for. */
 export type FromKettuEvent =
   | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
   | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
+  | {
+      kind: 'decision_answer'
+      decisionId: string
+      answer: DecisionAnswerKind
+      optionId?: string
+      optionLabel?: string
+      note?: string
+    }
+  | {
+      kind: 'decision_undo'
+      decisionId: string
+      title?: string
+    }
 
 /** The most characters of a work request's label an event line carries. */
 export const FROM_EVENT_LABEL_CHARS = 200
@@ -487,6 +513,42 @@ function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
       return undefined
     }
     return { kind: 'resumed', reason: raw.reason }
+  }
+  if (raw.kind === 'decision_answer') {
+    if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
+    if (raw.answer !== 'pick' && raw.answer !== 'revise' && raw.answer !== 'none') return undefined
+    const optionId =
+      typeof raw.optionId === 'string' && raw.optionId !== ''
+        ? raw.optionId.slice(0, DECISION_LIMITS.maxOptionIdChars)
+        : undefined
+    const optionLabel =
+      typeof raw.optionLabel === 'string' && raw.optionLabel !== ''
+        ? raw.optionLabel.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    const note =
+      typeof raw.note === 'string' && raw.note !== ''
+        ? raw.note.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    return {
+      kind: 'decision_answer',
+      decisionId: raw.decisionId.slice(0, DECISION_LIMITS.maxIdChars),
+      answer: raw.answer,
+      ...(optionId !== undefined ? { optionId } : {}),
+      ...(optionLabel !== undefined ? { optionLabel } : {}),
+      ...(note !== undefined ? { note } : {}),
+    }
+  }
+  if (raw.kind === 'decision_undo') {
+    if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
+    const title =
+      typeof raw.title === 'string' && raw.title !== ''
+        ? raw.title.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    return {
+      kind: 'decision_undo',
+      decisionId: raw.decisionId.slice(0, DECISION_LIMITS.maxIdChars),
+      ...(title !== undefined ? { title } : {}),
+    }
   }
   return undefined
 }
@@ -988,6 +1050,7 @@ export type ThreadEntry =
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
   | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
   | GenUiEntry // In-session interactive Generative UI card rendered by the agent
+  | DecisionEntry // Visual option comparison card posted by `request_decision`
   | SshAccessEntry // Managed SSH session lease request card and folded decision row
   | SshExecEntry // Managed SSH command execution approval, canary confirmation and rollout summary
   | SshAlertEntry // Hard security block for SSH host key mismatch or unverified server
@@ -1142,6 +1205,42 @@ export interface GenUiEntry {
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
   at?: number
+}
+
+/** One option's PNG fallback reference carried on a `DecisionEntry` for older clients and phones. */
+export interface DecisionFallbackImage {
+  optionId: string
+  label: string
+  image: ContentRef
+}
+
+/**
+ * A visual decision card created or versioned by `request_decision`.
+ * Stores copied images/HTML in session blobs and keeps a Markdown + PNG fallback for older clients.
+ */
+export interface DecisionEntry {
+  kind: 'decision'
+  id: string
+  format: typeof DECISION_FORMAT
+  /** Starts at 1 and increments whenever the agent posts a revised version under the same id. */
+  version: number
+  title: string
+  context: string
+  options: DecisionOption[]
+  compare: DecisionCompareMode
+  /** True only while a `wait: true` call is actively waiting on this card. */
+  blocking: boolean
+  status: DecisionStatus
+  answer: DecisionAnswer | null
+  /** Earlier versions of this card, oldest first. */
+  history?: DecisionSnapshot[]
+  /** Markdown fallback for older clients and mobile devices. */
+  fallbackMarkdown: string
+  /** Rendered PNG/image references per option for older clients and mobile devices. */
+  fallbackImages?: DecisionFallbackImage[]
+  /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+  at: number
 }
 
 /**
@@ -3747,6 +3846,40 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.submission === undefined || isGenUiSubmission(value.submission)) &&
         (value.fallbackMarkdown === undefined || typeof value.fallbackMarkdown === 'string') &&
         (value.at === undefined || typeof value.at === 'number') &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'decision':
+      return (
+        value.format === DECISION_FORMAT &&
+        typeof value.version === 'number' &&
+        Number.isSafeInteger(value.version) &&
+        value.version >= 1 &&
+        typeof value.title === 'string' &&
+        typeof value.context === 'string' &&
+        Array.isArray(value.options) &&
+        value.options.length >= DECISION_LIMITS.minOptions &&
+        value.options.length <= DECISION_LIMITS.maxOptions &&
+        value.options.every(isDecisionOption) &&
+        (value.compare === 'swipe' || value.compare === 'side' || value.compare === 'flip') &&
+        typeof value.blocking === 'boolean' &&
+        (value.status === 'waiting' ||
+          value.status === 'answered' ||
+          value.status === 'withdrawn' ||
+          value.status === 'expired') &&
+        (value.answer === null || isDecisionAnswer(value.answer)) &&
+        (value.history === undefined ||
+          (Array.isArray(value.history) && value.history.every(isDecisionSnapshot))) &&
+        typeof value.fallbackMarkdown === 'string' &&
+        (value.fallbackImages === undefined ||
+          isListOf(
+            value.fallbackImages,
+            (item): item is DecisionFallbackImage =>
+              isRecord(item) &&
+              typeof item.optionId === 'string' &&
+              typeof item.label === 'string' &&
+              isContentRef(item.image),
+          )) &&
+        typeof value.at === 'number' &&
         (value.after === null || typeof value.after === 'string')
       )
     default:

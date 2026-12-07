@@ -12,11 +12,13 @@ import {
   RotateLeft01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { decisionOptionHeading } from '@shared/decision'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Entry } from '@renderer/features/session/entries/entry'
+import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { basename, shortAgo, shortDuration } from '@renderer/lib/format'
@@ -126,9 +128,11 @@ function RequestOriginBar({
 export function InboxEntryDetail({
   item,
   onMarkActed,
+  onEnlarge,
 }: {
   item: InboxEntryItem
   onMarkActed: (hint?: 'allowed' | 'denied') => void
+  onEnlarge?: () => void
 }) {
   const { t } = useTranslation('overview')
   const replica = useThreadsStore((s) => s.replicas[item.sessionId])
@@ -145,6 +149,13 @@ export function InboxEntryDetail({
   }, [item.sessionId, item.entry])
 
   const agentDisplay = agentName(item.agentId, item.agentHostId)
+  const isDecision = item.entry.kind === 'decision'
+  const decisionEntry =
+    isDecision && liveEntry?.kind === 'decision'
+      ? liveEntry
+      : item.entry.kind === 'decision'
+        ? item.entry
+        : null
   const lastMessage = item.showLastMessage
     ? (lastAgentMessageBefore(replica?.state, item.entryId) ??
       (item.entry.kind === 'bot_work_request'
@@ -162,7 +173,12 @@ export function InboxEntryDetail({
     <article className="ui-sg-card k-ov-detail k-ov-detail--inbox" aria-label={item.title}>
       <div className="k-ov-detail__body k-ov-detail__body--inbox">
         <RequestOriginBar item={item} onOpen={() => openRequestSession(item)} />
-        <span className="k-ov-verdict" data-state="you">
+        <span
+          className="k-ov-verdict"
+          data-state="you"
+          data-kind={item.requestKind}
+          data-risk={item.risk ?? undefined}
+        >
           <i />
           {kindLabel}
         </span>
@@ -178,16 +194,30 @@ export function InboxEntryDetail({
           className="ks-thread k-ov-card-host"
           data-inbox-card-host=""
           onClickCapture={(event) => {
-            if ((event.target as HTMLElement | null)?.closest('button')) {
-              onMarkActed(buttonActionHint(event.target))
-            }
+            const btn = (event.target as HTMLElement | null)?.closest('button')
+            if (!btn) return
+            if (isDecision && !btn.closest('.ks-dec__actions')) return
+            onMarkActed(buttonActionHint(event.target))
           }}
           onKeyDownCapture={(event) => {
+            if (isDecision) {
+              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') onMarkActed()
+              return
+            }
             if (event.key === 'Escape') onMarkActed('denied')
             else if (event.key === 'Enter') onMarkActed('allowed')
           }}
         >
-          {liveEntry ? (
+          {decisionEntry ? (
+            <DecisionFullCard
+              sessionId={item.sessionId}
+              entry={decisionEntry}
+              agentName={agentDisplay}
+              embedded
+              hideHeaderStatus
+              onEnlarge={onEnlarge}
+            />
+          ) : liveEntry ? (
             <Entry
               sessionId={item.sessionId}
               entryId={item.entryId}
@@ -218,10 +248,8 @@ export function InboxEntryDetail({
           )}
         </div>
 
-        {item.requestKind === 'permission' && (
-          <p className="k-ov-hint">
-            {item.risk === 'destructive' ? t('inbox.destructiveHint') : t('inbox.sameCardHint')}
-          </p>
+        {item.requestKind === 'permission' && item.risk === 'destructive' && (
+          <p className="k-ov-hint">{t('inbox.destructiveHint')}</p>
         )}
       </div>
     </article>
@@ -263,7 +291,6 @@ export function InboxSuggestionDetail({
         >
           <WorkflowSuggestionCard card={live} hostId={item.hostId} agent={agentDisplay} />
         </div>
-        <p className="k-ov-hint">{t('inbox.sameCardHint')}</p>
       </div>
     </article>
   )
@@ -398,6 +425,7 @@ export function InboxAnsweredDetail({
   onSkipWait: () => void
 }) {
   const { t } = useTranslation('overview')
+  const { t: ts } = useTranslation('session')
   const [undoing, setUndoing] = useState(false)
   const firstSessionId = hold.sessionIds[0] ?? null
   const replica = useThreadsStore((s) => (firstSessionId ? s.replicas[firstSessionId] : undefined))
@@ -406,8 +434,30 @@ export function InboxAnsweredDetail({
     hold.item && replica?.state ? liveActivityOf(replica.state, hold.item.projectPath) : null
   const undoKey = formatShortcut('Mod+Z')
 
+  const decisionHeadline = (() => {
+    if (hold.item?.source !== 'entry' || hold.item.entry.kind !== 'decision') return null
+    const live = replica?.state?.byId[hold.item.entryId]
+    const entry = live?.kind === 'decision' ? live : hold.item.entry
+    const ans = entry.answer
+    if (!ans) return null
+    if (ans.kind === 'pick') {
+      const picked = entry.options.find((o) => o.id === ans.optionId)
+      const label = picked
+        ? decisionOptionHeading(picked, entry.options)
+        : (ans.optionLabel ?? ans.optionId ?? '')
+      return ts('decision.pickedSummary', { label })
+    }
+    if (ans.kind === 'revise') {
+      return ans.note
+        ? ts('decision.revisedSummary', { note: ans.note })
+        : ts('decision.revisedSummaryBare')
+    }
+    return ts('decision.nonePickedSummary')
+  })()
+
   const headline =
-    hold.batchCount !== undefined
+    decisionHeadline ??
+    (hold.batchCount !== undefined
       ? hold.outcome.kind === 'denied'
         ? t('inbox.answered.batchDenied', { count: hold.batchCount })
         : t('inbox.answered.batchAllowed', { count: hold.batchCount })
@@ -415,7 +465,7 @@ export function InboxAnsweredDetail({
         ? t('inbox.answered.denied')
         : hold.outcome.kind === 'allowed'
           ? t('inbox.answered.allowed')
-          : t('inbox.answered.answered')
+          : t('inbox.answered.answered'))
 
   const subline =
     hold.batchCount !== undefined

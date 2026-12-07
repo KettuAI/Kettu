@@ -68,14 +68,14 @@
     "waitingFor": "等了 {{time}}",
     "justNow": "刚刚",
     "itJustSaid": "它刚才说",
-    "sameCardHint": "这和对话里的是同一张卡片，在哪里答都算数，先答的生效。",
-    "destructiveHint": "这和对话里的是同一张授权卡，在哪里答都算数，先答的生效。破坏性的操作不能批量允许。",
+    "destructiveHint": "破坏性操作不能批量允许。",
     "loadingCard": "正在读取请求…",
     "loadFailed": "未能读取这条请求。",
     "retry": "重试",
     "kinds": {
       "all": "全部",
       "permission": "授权",
+      "decision": "方案",
       "question": "提问",
       "plan": "计划",
       "form": "表单",
@@ -86,6 +86,7 @@
       "permission": "授权",
       "permissionRisky": "授权 · 有风险",
       "permissionDestructive": "授权 · 破坏性",
+      "decision": "方案",
       "question": "提问",
       "plan": "计划",
       "form": "表单",
@@ -97,6 +98,7 @@
     "keys": {
       "move": "上下",
       "primary": "主操作",
+      "enlarge": "放大对比",
       "open": "打开会话"
     },
     "batch": {
