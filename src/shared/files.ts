@@ -98,3 +98,14 @@ export function isLargeHtmlPreview(path: string, content: FileContent | null): b
     content.size <= HTML_PREVIEW_LIMIT
   )
 }
+
+/** 判断文件读取错误是否因为目标路径实际为文件夹。 */
+export function isDirectoryReadError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('data' in error)) return false
+  const data = (error as { data?: unknown }).data
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { reason?: unknown }).reason === 'is_directory'
+  )
+}

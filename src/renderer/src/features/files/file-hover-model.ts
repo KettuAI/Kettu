@@ -21,6 +21,8 @@ export const FILE_HOVER_MAX_CHARS = 40_000
 export const FILE_HOVER_MAX_LINE_CHARS = 2_000
 /** Lines of context kept before a targeted line when slicing a long file around it. */
 export const FILE_HOVER_CONTEXT_BEFORE = 120
+/** 文件夹悬浮预览中单次最多渲染的子项条数，避免超大目录卡顿。 */
+export const FILE_HOVER_MAX_FOLDER_ITEMS = 100
 
 /** Inclusive 1-based line range. */
 export interface LineRange {

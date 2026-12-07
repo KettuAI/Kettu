@@ -34,6 +34,7 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
+import { agentFileRef, classifyProjectRef, parseFileRef } from '@renderer/features/files/file-refs'
 import {
   ensureFiles,
   filesChanged,
@@ -42,6 +43,7 @@ import {
   openFile,
   readIgnoredFolder,
   refreshWatchedFiles,
+  revealFolder,
   rewatchFiles,
   useFilesStore,
   watchFiles,
@@ -107,7 +109,14 @@ describe('files store multi-directory refresh and cache invalidation', () => {
     vi.useFakeTimers()
     hostMock.mockReset()
     setUnsavedMock.mockReset()
-    useFilesStore.setState({ byProject: {}, open: {}, folderReads: {}, diffs: {}, pending: null })
+    useFilesStore.setState({
+      byProject: {},
+      open: {},
+      folderReads: {},
+      revealedFolder: {},
+      diffs: {},
+      pending: null,
+    })
     useGitStore.setState({ status: {} })
   })
 
@@ -424,5 +433,120 @@ describe('files store multi-directory refresh and cache invalidation', () => {
     expect(
       useViewStore.getState().sideDocs[mainSessionId]?.some((tab) => tab.id === 'report.md'),
     ).toBe(true)
+  })
+
+  it('derives knownFolders and classifies folder vs file references accurately', async () => {
+    hostMock.mockImplementation(async (method: string) => {
+      if (method === 'files.list') {
+        return listOf(['internal/acert/service.go', 'cmd/carad/main.go'], {
+          folders: ['empty/nested'],
+          ignored: ['logs/app.log'],
+          ignoredFolders: ['dist'],
+        })
+      }
+      if (method === 'files.listFolder') {
+        return {
+          files: ['dist/bundle.js'],
+          folders: ['dist/assets'],
+          truncated: false,
+        } satisfies FolderList
+      }
+      return undefined
+    })
+
+    const project = '/work/repo'
+    await loadFiles(project)
+    await readIgnoredFolder(project, 'dist')
+
+    const files = useFilesStore.getState().byProject[project]
+    const reads = useFilesStore.getState().folderReads[project]
+    expect(files?.knownFolders.has('internal')).toBe(true)
+    expect(files?.knownFolders.has('internal/acert')).toBe(true)
+    expect(files?.knownFolders.has('empty')).toBe(true)
+    expect(files?.knownFolders.has('empty/nested')).toBe(true)
+    expect(files?.knownFolders.has('logs')).toBe(true)
+    expect(files?.knownFolders.has('dist')).toBe(true)
+
+    // 绝对路径 Markdown 链接指向项目内目录应分类为 folder，而非 file。
+    const absFolderRef = parseFileRef('file:///work/repo/internal/acert', project, true)
+    expect(absFolderRef).toMatchObject({
+      path: 'internal/acert',
+      absolute: true,
+      trailingSlash: false,
+    })
+    expect(classifyProjectRef(absFolderRef!, files, reads, true)).toBe('folder')
+
+    // 带尾斜杠的 Markdown 链接显式指向目录；行内代码仍拒绝尾斜杠与目录。
+    const slashFolderRef = parseFileRef('file:///work/repo/internal/acert/', project, true)
+    expect(slashFolderRef).toMatchObject({ path: 'internal/acert', trailingSlash: true })
+    expect(classifyProjectRef(slashFolderRef!, files, reads, true)).toBe('folder')
+    expect(parseFileRef('cmd/carad/', project, false)).toBeNull()
+    const inlineDirRef = parseFileRef('internal/acert', project, false)
+    expect(classifyProjectRef(inlineDirRef!, files, reads, false)).toBeNull()
+
+    // 相对路径目录链接与已展开忽略目录内的子目录/子文件均能正确区分。
+    const relFolderRef = parseFileRef('internal/acert', project, true)
+    expect(classifyProjectRef(relFolderRef!, files, reads, true)).toBe('folder')
+    expect(
+      classifyProjectRef(parseFileRef('dist/assets', project, true)!, files, reads, true),
+    ).toBe('folder')
+    expect(
+      classifyProjectRef(parseFileRef('dist/bundle.js', project, true)!, files, reads, true),
+    ).toBe('file')
+    expect(
+      classifyProjectRef(
+        parseFileRef('file:///work/repo/internal/acert/service.go', project, true)!,
+        files,
+        reads,
+        true,
+      ),
+    ).toBe('file')
+
+    // Agent 私有目录下的尾斜杠路径也标记为 folder。
+    expect(agentFileRef('file:///agent/brain/notes/', '/agent/brain')).toEqual({
+      path: '/agent/brain/notes',
+      line: null,
+      folder: true,
+    })
+  })
+
+  it('reveals a folder in Files pane and falls back when openFile hits a directory error', async () => {
+    const project = '/work/folder-reveal'
+    const panel = botPanel('bot-folder-1')
+    openBot('bot-folder-1')
+    useViewStore.setState({ botPagePanel: { botId: 'bot-folder-1', panel } })
+    notePanel(panel, project)
+
+    revealFolder(project, 'internal/acert/')
+    expect(useViewStore.getState().sidePane[panel]).toBe('files')
+    expect(useFilesStore.getState().open[project]).toBeUndefined()
+    const firstReveal = useFilesStore.getState().revealedFolder[panel]
+    expect(firstReveal).toMatchObject({ root: project, path: 'internal/acert' })
+
+    // 未提前识别为目录而误调 openFile 时，遇到后端 is_directory 错误应关闭报错标签并转为目录定位。
+    hostMock.mockImplementation(async (method: string) => {
+      if (method === 'files.read') {
+        const error = new Error('internal/harness 不是文件') as Error & {
+          code: string
+          data: { reason: string }
+        }
+        error.code = 'invalid_params'
+        error.data = { reason: 'is_directory' }
+        throw error
+      }
+      return undefined
+    })
+
+    openFile(project, 'internal/harness', null, { preview: true })
+    await flushMicrotasks()
+
+    expect(useFilesStore.getState().open[project]).toBeUndefined()
+    expect(
+      useViewStore.getState().sideDocs[panel]?.some((tab) => tab.id === 'internal/harness'),
+    ).toBeFalsy()
+    expect(useViewStore.getState().sidePane[panel]).toBe('files')
+    const secondReveal = useFilesStore.getState().revealedFolder[panel]
+    expect(secondReveal).toMatchObject({ root: project, path: 'internal/harness' })
+    expect(secondReveal!.seq).toBeGreaterThan(firstReveal!.seq)
   })
 })
