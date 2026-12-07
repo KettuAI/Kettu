@@ -134,6 +134,23 @@ export function SuggestionCard({
   )
 }
 
+/** Renders a live WorkflowSuggestion card directly (e.g. inside the Overview Inbox). */
+export function WorkflowSuggestionCard({
+  card,
+  hostId,
+  agent,
+}: {
+  card: WorkflowSuggestion
+  hostId: string | null
+  agent: string
+}) {
+  return (
+    <HostScopeContext.Provider value={hostId === null ? LOCAL_SCOPE : hostScope(hostId)}>
+      <Card card={card} agent={agent} />
+    </HostScopeContext.Provider>
+  )
+}
+
 function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const answer = card.answer
   const pressed = useSuggestionsStore((s) => s.pressed[card.id] === true)
