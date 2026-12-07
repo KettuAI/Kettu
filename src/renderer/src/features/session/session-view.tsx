@@ -40,6 +40,7 @@ import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { ensureFiles, ensureFreshFiles } from '@renderer/stores/files'
@@ -294,6 +295,7 @@ function SessionBody({
     ) : session && status === 'auth_required' && !empty && !agentRemoved ? (
       <SignInRow
         agent={name}
+        providerManaged={usesModelProviders(agentStatus)}
         error={actionError}
         onRetry={isSubagent || isBotWork ? undefined : retry}
         onSignIn={() => openAgents(summary.agentId)}

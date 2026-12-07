@@ -36,6 +36,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { ChoiceName } from '@renderer/features/session/composer/control-row'
 import { EffortDial } from '@renderer/features/session/composer/effort-dial'
 import {
@@ -731,7 +732,11 @@ function RailRow({ status, model }: { status: AgentStatus; model: ConfigOption |
           : need === 'failed'
             ? t('newSession.agentMenu.failed')
             : need === 'sign-in'
-              ? t('newSession.agentMenu.signIn')
+              ? t(
+                  usesModelProviders(status)
+                    ? 'newSession.agentMenu.addProvider'
+                    : 'newSession.agentMenu.signIn',
+                )
               : null
 
   return (
@@ -930,13 +935,27 @@ function Pane({
     } else if (need === 'sign-in' && hostId !== null) {
       notice = (
         <Notice
-          text={t('newSession.agentMenu.signInOnHost', { agent: name, host: hostLabel })}
+          text={t(
+            usesModelProviders(status)
+              ? 'newSession.agentMenu.addProviderOnHost'
+              : 'newSession.agentMenu.signInOnHost',
+            { agent: name, host: hostLabel },
+          )}
           tone="warning"
         />
       )
     } else if (need === 'sign-in') {
+      const modelProviders = usesModelProviders(status)
       notice = (
-        <Notice text={t('newSession.agentMenu.signInLong', { agent: name })} tone="warning">
+        <Notice
+          text={t(
+            modelProviders
+              ? 'newSession.agentMenu.addProviderLong'
+              : 'newSession.agentMenu.signInLong',
+            { agent: name },
+          )}
+          tone="warning"
+        >
           <Button
             variant="outline"
             size="xs"
@@ -945,7 +964,11 @@ function Pane({
               openAgentSettings(status.id)
             }}
           >
-            {t('newSession.agentMenu.signInAction')}
+            {t(
+              modelProviders
+                ? 'newSession.agentMenu.addProviderAction'
+                : 'newSession.agentMenu.signInAction',
+            )}
           </Button>
         </Notice>
       )

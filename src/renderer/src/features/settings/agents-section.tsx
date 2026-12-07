@@ -66,7 +66,11 @@ import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/c
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { AgentStateLine } from '@renderer/features/agents/agent-state'
 import { programCopy } from '@renderer/features/agents/harness-problem'
-import { readiness, type AgentReadiness } from '@renderer/features/agents/readiness'
+import {
+  readiness,
+  usesModelProviders,
+  type AgentReadiness,
+} from '@renderer/features/agents/readiness'
 import { agentSignInEnd, signInEndValue } from '@renderer/features/agents/sign-in-end'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { errorMessage } from '@renderer/lib/host'
@@ -204,7 +208,9 @@ function accountIdentity(
   account: AgentAccount | null,
   ready: AgentReadiness,
   reading: boolean,
-  text: (key: 'agents.needsSignInLine' | 'agents.readingAccount') => string,
+  text: (
+    key: 'agents.needsSignInLine' | 'agents.needsProviderLine' | 'agents.readingAccount',
+  ) => string,
 ): { tone: 'clear' | 'quiet' | 'failed'; text: string } | null {
   if (ready.kind === 'failed') return { tone: 'failed', text: ready.message }
   if (ready.kind === 'missing') return { tone: 'clear', text: ready.message }
@@ -212,7 +218,14 @@ function accountIdentity(
   if (email) return { tone: 'clear', text: email }
   const label = account?.label.trim()
   if (label) return { tone: 'clear', text: joinPlanTier(label, account?.tier) }
-  if (ready.kind === 'sign-in') return { tone: 'quiet', text: text('agents.needsSignInLine') }
+  if (ready.kind === 'sign-in') {
+    return {
+      tone: 'quiet',
+      text: text(
+        usesModelProviders(status) ? 'agents.needsProviderLine' : 'agents.needsSignInLine',
+      ),
+    }
+  }
   const providers = status.modelProviders?.map((provider) => provider.id) ?? []
   if (providers.length > 0) return { tone: 'clear', text: providers.join(' · ') }
   if (reading && status.capabilities.account)
@@ -240,7 +253,9 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   const line = [identity?.text, plan].filter(Boolean).join(' · ')
   const end: ReactNode =
     ready.kind === 'sign-in' ? (
-      <Pill tone="attention">{t('agents.signInPill')}</Pill>
+      <Pill tone="attention">
+        {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
+      </Pill>
     ) : limits.length > 0 ? (
       <ListMeter limits={limits} />
     ) : status.capabilities.reports ? (

@@ -537,8 +537,10 @@
   },
   "footer": {
     "signInOne": "{{name}} needs you to sign in",
+    "signInProviderOne": "{{name}} needs a model provider",
     "signInMany": "{{count}} agents need you to sign in",
     "signInDetail": "Open Settings › Agents to sign in",
+    "signInProviderDetail": "Open Settings › Agents to add a provider",
     "noticesName": "Notices: {{list}}",
     "listSeparator": ", "
   },

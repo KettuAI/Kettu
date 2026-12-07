@@ -1102,6 +1102,7 @@
     "signOut": "Sign out",
     "needsSignIn": "{{name}} needs you to sign in.",
     "signInTitle": "Sign in to {{name}} to use it",
+    "addProviderTitle": "Add a model provider to use {{name}}",
     "signInOnComputer": "{{method}} opens a browser on the computer {{name}} runs on, so sign in there.",
     "launch": "Launch",
     "copyLaunch": "Copy launch command",
@@ -1548,7 +1549,9 @@
       "envSet": "Set. Kettu keeps it and passes it only to {{name}} when it starts."
     },
     "needsSignInLine": "Needs you to sign in",
+    "needsProviderLine": "Needs a model provider",
     "signInPill": "Sign in",
+    "addProviderPill": "Add provider",
     "notCreatedLine": "Not created yet.",
     "createdByKettu": "created by Kettu",
     "chosenInKettu": "chosen in Kettu",

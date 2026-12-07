@@ -5,6 +5,7 @@ import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host
 import { holdingLimit, windowParts } from '@shared/plan-limits'
 import type { ConfigOption } from '@shared/thread'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { agentSignInEnd, signInEndSentence } from '@renderer/features/agents/sign-in-end'
 import {
   limitPhrase,
@@ -188,10 +189,19 @@ export function agentTag(
     )
   }
   if (need === 'sign-in') {
+    const modelProviders = usesModelProviders(status)
     return tag(
-      t('session:newSession.picker.tag.signIn'),
+      t(
+        modelProviders
+          ? 'session:newSession.picker.tag.addProvider'
+          : 'session:newSession.picker.tag.signIn',
+      ),
       'attention',
-      t('session:newSession.picker.signedOut'),
+      t(
+        modelProviders
+          ? 'session:newSession.picker.noProvider'
+          : 'session:newSession.picker.signedOut',
+      ),
     )
   }
   if (need === 'installing')

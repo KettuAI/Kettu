@@ -10421,6 +10421,10 @@ button.kettu-ctx__part-row:focus-visible {
   width: 16px;
   height: 16px;
 }
+/* 允许带多账号色点的 AgentMark 完整露出，避免被默认 overflow: hidden 裁切。 */
+.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph {
+  overflow: visible;
+}
 .kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph > :is(svg, img) {
   width: 14px;
   height: 14px;

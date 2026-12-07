@@ -133,11 +133,14 @@ export function AccountMovedRow({
 /** The agent asks to be signed in again; the history stays. */
 export function SignInRow({
   agent,
+  providerManaged = false,
   error,
   onRetry,
   onSignIn,
 }: {
   agent: string
+  /** 是否为自行管理底层模型厂商的智能体（如 Pi），用于区分“配置厂商”与“账号登录”文案。 */
+  providerManaged?: boolean
   error: string | null
   onRetry?: () => void
   onSignIn: () => void
@@ -148,7 +151,7 @@ export function SignInRow({
       tone="amber"
       data-state="sign-in"
       mark={ALERT}
-      title={t('view.signInToContinue', { agent })}
+      title={t(providerManaged ? 'view.addProviderToContinue' : 'view.signInToContinue', { agent })}
       note={t('stateRow.signInNote')}
       error={error}
       actions={
@@ -159,7 +162,7 @@ export function SignInRow({
             </TrayButton>
           )}
           <TrayButton variant="amber" onClick={onSignIn}>
-            {t('view.signIn')}
+            {t(providerManaged ? 'view.addProvider' : 'view.signIn')}
           </TrayButton>
         </>
       }

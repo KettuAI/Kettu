@@ -190,6 +190,7 @@ import {
   zcodeCredentialsFile,
 } from './zcode/credentials'
 import { zcodeAuthMethods } from './zcode/auth'
+import { PI_SIGN_IN_METHOD } from './pi/connection'
 import { readAccountBalance, type AccountBalance } from './dsh/balance'
 import { allowsBypassPermissions } from './claude/config'
 import {
@@ -9106,6 +9107,31 @@ export class AgentManager {
               : {}),
           })
         }
+      }
+    }
+    if (
+      slot.def.id === 'pi' &&
+      this.has(agentId) &&
+      !authMethods.some((method) => method.type === 'terminal')
+    ) {
+      // 未启动连接前也提前暴露终端配置入口，避免 slot.init 为空时设置页和会话页的登录/添加厂商按钮消失。
+      const runnable =
+        h.detection?.state === 'available' && (h.detection.spec !== null || this.running(slot))
+      if (runnable) {
+        authMethods.push({
+          id: PI_SIGN_IN_METHOD,
+          name: t('pi.auth.terminal'),
+          description: t('pi.auth.terminalDescription'),
+          type: 'terminal',
+          command: formatCommand(
+            {
+              command: display.command,
+              args: [],
+              env: { ...display.env, ...folderEnv },
+            },
+            platform,
+          ),
+        })
       }
     }
     const capabilities = init?.capabilities ?? rememberedCapabilities(slot)
