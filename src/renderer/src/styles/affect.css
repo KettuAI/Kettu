@@ -13139,6 +13139,81 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   }
 }
 
+/* 设置 › 智能体 › 工作流自定义/中转模型管理块：表单行与内嵌模型列表样式。 */
+:is(.kettu-settings, .kettu-sd) .k-custom-models__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__agent {
+  width: 168px;
+}
+:is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input.k-custom-models__input {
+  flex: 1 1 200px;
+  width: auto;
+  min-width: 0;
+  height: 32px;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__list {
+  gap: 4px;
+  padding: 6px 8px 6px 10px;
+  margin: 0;
+  list-style: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__item {
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 34px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__meta {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__agent-name {
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__tier {
+  width: 140px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+@container ui-as-main (max-width: 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-custom-models__form > .ui-as-anchor {
+    width: 100%;
+  }
+  :is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__agent {
+    width: 100%;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input.k-custom-models__input {
+    flex-basis: 140px;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-custom-models__item {
+    flex-wrap: wrap;
+    padding: 4px 0;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-custom-models__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
 /* Refined soft-blue primary buttons and full-width matched-width selects across Settings dialogs */
 :is(.kettu-settings, .kettu-sd) .ui-buttonc.ui-buttonc[data-variant='primary'] {
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--control-on) 28%, transparent);

@@ -154,6 +154,7 @@ import {
   SettingsField,
 } from './settings-dialog'
 import {
+  BlockLine,
   EmptyRow,
   GroupLabel,
   ItemPageHeader,
@@ -2115,7 +2116,7 @@ function AntigravityIsolationRows({ status }: { status: AgentStatus }) {
       {isolation.terminalCommand && (
         <RowShell>
           <div className="k-block">
-            <RowLine
+            <BlockLine
               text={
                 <RowText
                   name={t('agents.antigravity.terminalRow')}
@@ -2132,7 +2133,7 @@ function AntigravityIsolationRows({ status }: { status: AgentStatus }) {
                   {t('agents.antigravity.openTerminalButton')}
                 </SetButton>
               )}
-            </RowLine>
+            </BlockLine>
             <CommandLine command={isolation.terminalCommand} />
           </div>
         </RowShell>

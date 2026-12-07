@@ -328,6 +328,7 @@ export function SettingSelect<T extends string>({
   disabled,
   className,
   fullWidth,
+  align,
 }: {
   label: string
   value: T
@@ -347,13 +348,15 @@ export function SettingSelect<T extends string>({
   className?: string
   /** Matches the popover menu width to the full-width trigger and aligns it to the start edge. */
   fullWidth?: boolean
+  /** 弹出菜单相对触发器的对齐边，默认满宽时左对齐、其余场景右对齐。 */
+  align?: 'start' | 'end'
 }) {
   const chosen = options.find((o) => o.value === value)
   const isFull = fullWidth || !!className?.split(/\s+/).includes('k-select--full')
   return (
     <>
       <Dropdown
-        align={isFull ? 'start' : 'end'}
+        align={align ?? (isFull ? 'start' : 'end')}
         className={isFull ? 'k-select-anchor--full' : undefined}
         items={options.map((o) => ({
           label: o.label,
