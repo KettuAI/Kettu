@@ -32,6 +32,7 @@ import {
   type ToolDelivery,
   type ToolMode,
   type ToolSession,
+  type ToolSessionOrigin,
   type ToolStopResult,
 } from './session-tools'
 import type { ModeRank, StartedScope } from './started-mode'
@@ -2549,6 +2550,27 @@ describe('unranked target modes, service_tier, and Routine subsession guard', ()
     })
     expect(badTier.isError).toBe(true)
     expect(badTier.structuredContent).toMatchObject({ code: 'invalid' })
+  })
+
+  // 预先加载的工具每次请求都发送完整 schema，只对 Bot 生效的参数不该出现在其他会话里。
+  it('declares the Bot-only start_session arguments only where a Bot may use them', () => {
+    const startArgs = (origin: ToolSessionOrigin | null) => {
+      const tool = sessionToolsForRole({
+        origin,
+        isDerived: false,
+        routineAllowSubsessions: true,
+      }).find((item) => item.name === 'start_session')
+      return Object.keys(tool?.inputSchema.properties ?? {})
+    }
+    for (const origin of ['user', 'task', 'routine', 'subagent'] as const) {
+      const keys = startArgs(origin)
+      expect(keys).toContain('prompt')
+      expect(keys).not.toContain('retry_of')
+      expect(keys).not.toContain('after')
+    }
+    for (const origin of ['bot_main', 'bot_work', null] as const) {
+      expect(startArgs(origin)).toEqual(expect.arrayContaining(['prompt', 'retry_of', 'after']))
+    }
   })
 
   it('hides and blocks start_session for routines unless allowSubsessions is explicitly enabled (#2885)', async () => {
