@@ -489,7 +489,7 @@ export function BotTopBar({
 
   return (
     <TopBar>
-      <NoDrag className="min-w-0">
+      <NoDrag className="kbw-ident-wrap min-w-0">
         <button
           type="button"
           className="kbw-ident"

@@ -203,6 +203,11 @@
 .kbn .kbn-res-head h2 {
   font-size: 15px;
 }
+/* 创建页「资源」各分组标题（工作区 / 项目和电脑 / SSH 服务器）补足 8px 底距，
+   避免受 .kettu-sd .ui-sg-card { margin-top: 0 } 影响而紧贴下方卡片 */
+.kbn .k-groups > .k-group > .ui-sg-head {
+  margin-bottom: 8px;
+}
 
 /* The role's text, on a card with its purpose along the foot */
 .kbn-role {
@@ -692,6 +697,11 @@
 
 /* ---------- Bot Workbench (top bar & empty state) ---------- */
 
+/* 负左边距置于外层包裹器而非按钮自身，避免与 .kbw-ident 的 max-width: 100% 冲突导致宽屏恒定截断 6px */
+.kbw-ident-wrap {
+  min-width: 0;
+  margin-left: -6px;
+}
 .kbw-ident {
   display: inline-flex;
   align-items: center;
@@ -699,7 +709,6 @@
   max-width: 100%;
   min-width: 0;
   height: 30px;
-  margin-left: -6px;
   padding: 0 8px 0 6px;
   border-radius: 8px;
   overflow-x: clip;
@@ -718,6 +727,7 @@
   outline-offset: 1px;
 }
 .kbw-ident__name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   font-size: 14px;
@@ -735,11 +745,15 @@
   color: var(--text-tertiary);
 }
 .kbw-ident__handle {
-  flex: none;
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 16px;
   color: var(--shell-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .kbw-ident__dot {
   flex: none;
@@ -905,6 +919,11 @@
   .kbw-bar-btn {
     width: 28px;
     padding: 0;
+  }
+}
+@container top-bar (max-width: 420px) {
+  .kbw-ident__handle {
+    display: none;
   }
 }
 
