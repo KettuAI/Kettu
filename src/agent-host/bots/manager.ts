@@ -699,6 +699,37 @@ export interface BotHandoffStarted {
   status?: BotRequestStatus
 }
 
+/** 显式返工重新武装任务后的幂等回滚句柄。 */
+export interface BotReworkRearmHandle {
+  /** 当后续返工消息投递失败时调用，若任务未被其他合法路径推进则完整恢复原状态。 */
+  rollback(): Promise<void>
+}
+
+/** 显式返工重新武装前的任务字段快照，用于失败回滚与并发防覆盖。 */
+interface BotRequestReworkSnapshot {
+  token: symbol
+  status: BotRequest['status']
+  endedAt: BotRequest['endedAt']
+  error: BotRequest['error']
+  archivedAt: BotRequest['archivedAt']
+  updatedAt: BotRequest['updatedAt']
+  delivery: BotRequest['delivery']
+  cutAt: BotRequest['cutAt']
+  reconnectedAt: BotRequest['reconnectedAt']
+  releasedAt: BotRequest['releasedAt']
+  waitingUserSince: BotRequest['waitingUserSince']
+  askedAt: BotRequest['askedAt']
+  waitingTitle: BotRequest['waitingTitle']
+  escalatedEntryId: BotRequest['escalatedEntryId']
+  escalatedSessionId: BotRequest['escalatedSessionId']
+  hadFolderReported: boolean
+  hadPendingReport: boolean
+  heldAnswer:
+    { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | undefined
+  rearmedUpdatedAt: number
+  rearmedDelivery: BotRequest['delivery']
+}
+
 /** Payload constructed by BotManager to open a Just-In-Time target authorization card. */
 export type BotTargetAccessCardDraft = Pick<
   BotTargetAccessEntry,
@@ -1243,6 +1274,8 @@ export class BotManager {
   private readonly retryCancels = new Set<() => void>()
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
   private readonly folderReported = new Set<string>()
+  /** 记录每条任务最近一次显式返工重新武装的令牌，用于并发回滚防覆盖。 */
+  private readonly reworkRearmTokens = new WeakMap<BotRequest, symbol>()
   /** Fires when the soonest work waiting for a computer expires. */
   private waitTimer: ReturnType<typeof setTimeout> | null = null
   /** Fires when the soonest work waiting for the user gives its slot up or expires. */
@@ -1967,11 +2000,29 @@ export class BotManager {
     return slot !== null && slot.kind !== 'other'
   }
 
+  /** 按 `(targetHostId, sessionId)` 查找对应的最新 Bot 任务请求。 */
+  private findLatestRequestForSession(
+    targetHostId: string | null,
+    sessionId: string,
+  ): BotRequest | undefined {
+    let latest: BotRequest | undefined
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== targetHostId || req.sessionId !== sessionId) continue
+      if (
+        !latest ||
+        req.updatedAt > latest.updatedAt ||
+        (req.updatedAt === latest.updatedAt && req.createdAt >= latest.createdAt)
+      ) {
+        latest = req
+      }
+    }
+    return latest
+  }
+
   /** Finds a BotRequest owning a local work session, if any. */
   private findRequestBySession(sessionId: string): BotRequest | undefined {
-    for (const req of this.requests.values()) {
-      if (req.targetHostId === null && req.sessionId === sessionId) return req
-    }
+    const direct = this.findLatestRequestForSession(null, sessionId)
+    if (direct) return direct
     const ref = this.deps.sessions.botRefOf?.(sessionId)
     if (ref?.requestId) return this.requests.get(ref.requestId)
     return undefined
@@ -8256,6 +8307,186 @@ export class BotManager {
     }
   }
 
+  /** 将任务原地重新武装为运行中状态，并返回用于发送失败时恢复的完整快照。 */
+  private applyReworkRearm(
+    request: BotRequest,
+    options: { clearArchived: boolean },
+  ): BotRequestReworkSnapshot {
+    const token = Symbol('bot-rework-rearm')
+    const hadFolderReported = this.folderReported.delete(request.id)
+    const hadPendingReport = this.dropPendingReport(request.botId, request.id)
+    const heldAnswer = this.heldAnswers.get(request.id)
+    this.heldAnswers.delete(request.id)
+
+    const snapshot: BotRequestReworkSnapshot = {
+      token,
+      status: request.status,
+      endedAt: request.endedAt,
+      error: request.error,
+      archivedAt: request.archivedAt,
+      updatedAt: request.updatedAt,
+      delivery: request.delivery,
+      cutAt: request.cutAt,
+      reconnectedAt: request.reconnectedAt,
+      releasedAt: request.releasedAt,
+      waitingUserSince: request.waitingUserSince,
+      askedAt: request.askedAt,
+      waitingTitle: request.waitingTitle,
+      escalatedEntryId: request.escalatedEntryId,
+      escalatedSessionId: request.escalatedSessionId,
+      hadFolderReported,
+      hadPendingReport,
+      heldAnswer,
+      rearmedUpdatedAt: 0,
+      rearmedDelivery: undefined,
+    }
+
+    // 在发送前同步切换为 running，避免随后迅速到达的 session_update 被 #3681 终态保护忽略。
+    request.status = 'running'
+    request.endedAt = null
+    request.error = null
+    if (options.clearArchived) request.archivedAt = null
+    delete request.cutAt
+    delete request.reconnectedAt
+    delete request.releasedAt
+    delete request.waitingUserSince
+    delete request.askedAt
+    if (request.waitingTitle !== undefined) request.waitingTitle = null
+    if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
+    if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
+    // 重新开始运行的回合不再处于停滞交付状态，清除 delivery.stoppedAt。
+    if (request.delivery?.stoppedAt !== undefined) {
+      const delivery = { ...request.delivery }
+      delete delivery.stoppedAt
+      request.delivery = delivery
+    }
+    const rearmedUpdatedAt = this.now()
+    request.updatedAt = rearmedUpdatedAt
+    snapshot.rearmedUpdatedAt = rearmedUpdatedAt
+    snapshot.rearmedDelivery = request.delivery
+    this.reworkRearmTokens.set(request, token)
+    return snapshot
+  }
+
+  /** 判断当前任务是否仍停留在本次重新武装后的原始快照，防止回滚覆盖并发新状态。 */
+  private canRollbackReworkRearm(
+    request: BotRequest,
+    snapshot: BotRequestReworkSnapshot,
+    options: { clearArchived: boolean },
+  ): boolean {
+    if (this.requests.get(request.id) !== request) return false
+    if (this.reworkRearmTokens.get(request) !== snapshot.token) return false
+    if (request.status !== 'running') return false
+    if (
+      options.clearArchived
+        ? request.archivedAt !== null
+        : request.archivedAt !== snapshot.archivedAt
+    ) {
+      return false
+    }
+    if (request.updatedAt !== snapshot.rearmedUpdatedAt) return false
+    if (request.cutAt !== undefined || request.reconnectedAt !== undefined) return false
+    if (request.delivery !== snapshot.rearmedDelivery) return false
+    return true
+  }
+
+  /** 根据快照原地还原任务字段与关联内存标记。 */
+  private restoreReworkRearm(request: BotRequest, snapshot: BotRequestReworkSnapshot): void {
+    this.reworkRearmTokens.delete(request)
+    request.status = snapshot.status
+    request.endedAt = snapshot.endedAt
+    request.error = snapshot.error
+    request.archivedAt = snapshot.archivedAt
+    request.updatedAt = snapshot.updatedAt
+    if (snapshot.delivery === undefined) delete request.delivery
+    else request.delivery = snapshot.delivery
+    if (snapshot.cutAt === undefined) delete request.cutAt
+    else request.cutAt = snapshot.cutAt
+    if (snapshot.reconnectedAt === undefined) delete request.reconnectedAt
+    else request.reconnectedAt = snapshot.reconnectedAt
+    if (snapshot.releasedAt === undefined) delete request.releasedAt
+    else request.releasedAt = snapshot.releasedAt
+    if (snapshot.waitingUserSince === undefined) delete request.waitingUserSince
+    else request.waitingUserSince = snapshot.waitingUserSince
+    if (snapshot.askedAt === undefined) delete request.askedAt
+    else request.askedAt = snapshot.askedAt
+    if (snapshot.waitingTitle === undefined) delete request.waitingTitle
+    else request.waitingTitle = snapshot.waitingTitle
+    if (snapshot.escalatedEntryId === undefined) delete request.escalatedEntryId
+    else request.escalatedEntryId = snapshot.escalatedEntryId
+    if (snapshot.escalatedSessionId === undefined) delete request.escalatedSessionId
+    else request.escalatedSessionId = snapshot.escalatedSessionId
+    if (snapshot.hadFolderReported) this.folderReported.add(request.id)
+    if (snapshot.heldAnswer !== undefined) this.heldAnswers.set(request.id, snapshot.heldAnswer)
+    if (snapshot.hadPendingReport) {
+      const bot = this.bots.get(request.botId)
+      if (bot && !bot.paused && request.archivedAt === null && request.status !== 'cancelled') {
+        this.scheduleMainReport(bot, request)
+      }
+    }
+  }
+
+  /**
+   * 显式为通过 `send_message` 返工的 Bot 工作会话重新武装任务状态（仅限显式返工发送路径，
+   * 保留 `#3681` 对被动 `session_update` 的终态/归档保护）。
+   * 若任务处于终态或已归档，则切回 `running`、落盘并刷新主对话派发卡片与前端状态；
+   * 返回幂等回滚句柄，供后续消息投递失败时完整恢复。
+   */
+  async rearmForRework(
+    targetHostId: string | null,
+    sessionId: string,
+  ): Promise<BotReworkRearmHandle | null> {
+    await this.load()
+    if (this.disposed) return null
+    const request = this.findLatestRequestForSession(targetHostId, sessionId)
+    if (!request) return null
+    const bot = this.bots.get(request.botId)
+    if (!bot) return null
+    // 本机工作会话需确认仍归属该 Bot（排除已 detach 转为普通用户会话的历史任务记录）。
+    if (targetHostId === null && this.deps.sessions.botRefOf) {
+      const ref = this.deps.sessions.botRefOf(sessionId)
+      if (!ref || ref.role !== 'work' || ref.botId !== request.botId) return null
+    }
+    if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
+      return null
+    }
+
+    const snapshot = this.applyReworkRearm(request, { clearArchived: true })
+    await this.persistRequests()
+    if (!this.disposed) {
+      const latestBot = this.bots.get(request.botId)
+      if (latestBot) this.syncMainDispatchCard(latestBot, request)
+      this.emitRequest(request)
+      if (latestBot) await this.emitBotChanged(this.bots.get(request.botId) ?? latestBot)
+      if (!this.disposed) {
+        await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+      }
+    }
+
+    let rolledBack = false
+    return {
+      rollback: async () => {
+        if (rolledBack || this.disposed) return
+        rolledBack = true
+        if (!this.canRollbackReworkRearm(request, snapshot, { clearArchived: true })) return
+        this.restoreReworkRearm(request, snapshot)
+        await this.persistRequests()
+        if (this.disposed) return
+        const latestBot = this.bots.get(request.botId)
+        if (latestBot) this.syncMainDispatchCard(latestBot, request)
+        this.emitRequest(request)
+        if (latestBot) await this.emitBotChanged(this.bots.get(request.botId) ?? latestBot)
+        if (this.disposed) return
+        // 回滚仅同步 handoff 视图条目，不重新触发父任务汇报或终态结算。
+        for (const handoff of this.handoffs.values()) {
+          if (handoff.botId === request.botId && handoff.requestIds.includes(request.id)) {
+            await this.syncHandoffEntry(handoff)
+          }
+        }
+      },
+    }
+  }
+
   /** Sends follow-up instructions to a running or completed Bot work session. */
   async sendToWorkSession(
     requestId: string,
@@ -8271,29 +8502,7 @@ export class BotManager {
     if (request.archivedAt !== null) {
       throw new HostError('conflict', `Request ${requestId} is archived.`)
     }
-    const before = {
-      status: request.status,
-      endedAt: request.endedAt,
-      error: request.error,
-      updatedAt: request.updatedAt,
-      delivery: request.delivery,
-    }
-    const beforeCutAt = request.cutAt
-    const beforeReconnectedAt = request.reconnectedAt
-    const hadFolderReported = this.folderReported.delete(request.id)
-    // Re-arm before sending so fast session updates during dispatch are not ignored as terminal.
-    request.status = 'running'
-    request.endedAt = null
-    request.error = null
-    delete request.cutAt
-    delete request.reconnectedAt
-    // A turn running again is not a turn that stopped short.
-    if (request.delivery?.stoppedAt !== undefined) {
-      const delivery = { ...request.delivery }
-      delete delivery.stoppedAt
-      request.delivery = delivery
-    }
-    request.updatedAt = this.now()
+    const snapshot = this.applyReworkRearm(request, { clearArchived: false })
     try {
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
@@ -8312,10 +8521,9 @@ export class BotManager {
         if (!res.ok) throw new HostError('conflict', res.message)
       }
     } catch (error) {
-      Object.assign(request, before)
-      if (beforeCutAt !== undefined) request.cutAt = beforeCutAt
-      if (beforeReconnectedAt !== undefined) request.reconnectedAt = beforeReconnectedAt
-      if (hadFolderReported) this.folderReported.add(request.id)
+      if (this.canRollbackReworkRearm(request, snapshot, { clearArchived: false })) {
+        this.restoreReworkRearm(request, snapshot)
+      }
       throw error
     }
     if (request.status === 'running') {
@@ -9979,9 +10187,7 @@ export class BotManager {
       }
     }
 
-    const request = [...this.requests.values()].find(
-      (r) => r.targetHostId === null && r.sessionId === update.sessionId,
-    )
+    const request = this.findLatestRequestForSession(null, update.sessionId)
     if (!request) return
     await this.applySessionState(request, update)
   }
@@ -10370,9 +10576,7 @@ export class BotManager {
       return
     }
     if (event.kind === 'session_update') {
-      const request = [...this.requests.values()].find(
-        (r) => r.targetHostId === event.hostId && r.sessionId === event.sessionId,
-      )
+      const request = this.findLatestRequestForSession(event.hostId, event.sessionId)
       if (!request) return
       // Read a newer delivery first, so the turn that reported it ends with its card.
       if (
@@ -10986,8 +11190,8 @@ export class BotManager {
     const prevArchivedAt = request.archivedAt
     if (update.branch) request.branch = update.branch
     if (update.archivedAt) request.archivedAt = update.archivedAt
-    // Terminal or archived requests never reopen from passive session updates; only
-    // sendToWorkSession re-arms a completed request for an explicit Bot follow-up.
+    // 处于终态或已归档的任务绝不因被动会话状态更新重新打开；
+    // 仅由 sendToWorkSession 与 rearmForRework 在显式返工发送前重新武装。
     const wasTerminalOrArchived =
       BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null
     if (wasTerminalOrArchived) {
