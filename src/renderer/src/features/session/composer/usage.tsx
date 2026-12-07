@@ -207,8 +207,9 @@ export function CacheButton({
   const authoritative = authoritativeExpiry(cache)
   const trayTimed = authoritative ?? (!lastRequest && !turnCache ? timed : null)
   const phase = useCachePhase(trayTimed)
-  // 剩余时间大于 5 分钟时按分钟节拍刷新，仅在最后 5 分钟内切秒级倒计时，避免 59 分钟持续每秒重渲染。
-  const time = useCacheLeft(trayTimed?.expiresAt ?? null, cacheCountdown, false)
+  // 底栏通过 cacheCountdown 全程展示到秒，必须按秒订阅以保持显示精度与刷新节拍一致；
+  // CacheButton 为独立叶子组件，不会触发父级 Composer 重渲染，且共享秒钟在页面隐藏时自动停表、到期后自动退订。
+  const time = useCacheLeft(trayTimed?.expiresAt ?? null, cacheCountdown, true)
   const turnHit = turnCacheHitOf(turnCache)
   const lastHit = cacheHitOf(lastRequest)
   const hit = turnHit ?? lastHit
