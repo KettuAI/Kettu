@@ -9,6 +9,7 @@ import {
   safeStorage,
   session,
   shell,
+  systemPreferences,
   webContents,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
@@ -224,12 +225,15 @@ import {
   createHiddenBrowserHostWindow,
   createMainWindow,
   currentWindow,
+  isAppHidden,
   isDevToolsWindow,
   isHiddenBrowserHostWindow,
+  isHiddenOnClose,
   isOverlayWindow,
   setBeforeShowWindow,
   showMainWindow,
   watchTheme,
+  watchWindowVisibility,
   WindowStateStore,
 } from './window'
 
@@ -2102,7 +2106,11 @@ async function start(): Promise<void> {
     onSessionEnd: handleSystemShutdown,
     onSessionEndCancelled: handleSessionEndCancelled,
   })
+  // 延迟绑定退出清理，在应用退出前注销 macOS 应用级隐藏通知订阅。
+  let stopWindowVisibilityWatch: (() => void) | null = null
   app.on('will-quit', () => {
+    stopWindowVisibilityWatch?.()
+    stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
     void externalBrowser.shutdown()
@@ -2114,6 +2122,7 @@ async function start(): Promise<void> {
   const isWindowVisible = (window: BrowserWindow, appHidden: boolean): boolean =>
     !appHidden &&
     !window.isDestroyed() &&
+    !isHiddenOnClose(window) &&
     window.isVisible() &&
     !window.isMinimized() &&
     pageHiddenByWindow.get(window.id) !== true
@@ -2124,7 +2133,7 @@ async function start(): Promise<void> {
     remoteHost.setWindowPace(window.id, pace)
   }
   const syncAllWindowPaces = (): void => {
-    const appHidden = process.platform === 'darwin' && app.isHidden()
+    const appHidden = isAppHidden()
     const windows = appWindows()
     let anyVisible = false
     for (const w of windows) {
@@ -2143,10 +2152,12 @@ async function start(): Promise<void> {
     agentHost.setWindowPace(window.id, 0)
     remoteHost.setWindowPace(window.id, 0)
   })
-  if (process.platform === 'darwin') {
-    app.on('did-resign-active', syncAllWindowPaces)
-    app.on('did-become-active', syncAllWindowPaces)
-  }
+  // 统一挂载应用级隐藏/恢复监听，同时同步渲染进程 window-hidden/window-shown 与推流节拍。
+  stopWindowVisibilityWatch = watchWindowVisibility({
+    app,
+    systemPreferences,
+    onChange: syncAllWindowPaces,
+  })
 
   app.on('browser-window-created', (_, window) => {
     // 跳过离屏缩略图窗口、Computer use 悬浮覆盖层及后台内置浏览器隐藏宿主窗口
@@ -2203,7 +2214,7 @@ async function start(): Promise<void> {
     window.on('minimize', syncAllWindowPaces)
     window.on('restore', wakeWindow)
     // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
-    syncWindowPace(window, process.platform === 'darwin' && app.isHidden())
+    syncWindowPace(window, isAppHidden())
     window.on('closed', () => {
       browserViews.setHtmlFullscreen(window, false)
       pageHiddenByWindow.delete(window.id)

@@ -239,9 +239,9 @@ export type AppCommand =
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
   | { kind: 'report-problem'; span?: { from: number; to: number } }
-  /** macOS: closing hid the window, which keeps its page; none of its sessions counts as seen. */
+  /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
   | { kind: 'window-hidden' }
-  /** The window hidden on close shows again. */
+  /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
 
 /**

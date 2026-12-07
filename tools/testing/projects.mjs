@@ -68,6 +68,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/update-resume.test.ts',
   'src/main/updater-shutdown.test.ts',
   'src/main/updater-stall.test.ts',
+  'src/main/window.test.ts',
   'src/preload/tray.test.ts',
   'src/renderer/src/lib/host-platform.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
