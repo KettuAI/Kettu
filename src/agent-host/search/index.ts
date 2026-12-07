@@ -10,12 +10,18 @@ import { transaction } from '../sqlite'
 import type { IndexedMessage } from './messages'
 import { snippetOf } from './snippet'
 
-/** The format of the tables; a newer format uses a file name of its own. */
-export const INDEX_FORMAT = 2
+/** 索引库表与存储格式版本；升级格式时使用独立文件名，便于安全重建并释放旧版膨胀库空间。 */
+export const INDEX_FORMAT = 3
 export const INDEX_FILE = `search-${INDEX_FORMAT}.db`
 
 // A word of fewer characters has no trigram, so it is matched by `instr` instead.
 const TRIGRAM = 3
+// 限制单连接页缓存上限为 16 MB，并将临时表落盘，防止检索操作推高工作线程内存。
+const SEARCH_DB_CACHE_PRAGMAS = 'PRAGMA cache_size = -16000; PRAGMA temp_store = FILE;'
+// SQLite PRAGMA auto_vacuum 的枚举值：2 表示 INCREMENTAL。
+const AUTO_VACUUM_INCREMENTAL = 2
+// 单次增量回收最多搬运的空闲页数，与 threads/db.ts 惯例一致，避免阻塞 writer worker。
+const INCREMENTAL_VACUUM_PAGES = 200
 
 const SQLITE_CORRUPT = 11
 const SQLITE_NOTADB = 26
@@ -136,6 +142,7 @@ export class SearchIndex {
     private readonly db: DatabaseSync,
     /** Whether the trigram index exists; without it every word is matched by `instr`. */
     readonly hasFts: boolean,
+    private readonly readOnly: boolean,
   ) {}
 
   /**
@@ -163,9 +170,9 @@ export class SearchIndex {
     let db: DatabaseSync | null = null
     try {
       db = new DatabaseSync(file, { readOnly: true })
-      db.exec('PRAGMA busy_timeout = 5000')
+      db.exec(`PRAGMA busy_timeout = 5000; ${SEARCH_DB_CACHE_PRAGMAS}`)
       const { fts } = SearchIndex.readMeta(db)
-      return new SearchIndex(db, fts && runsTrigram(db))
+      return new SearchIndex(db, fts && runsTrigram(db), true)
     } catch (error) {
       db?.close()
       if (resultCode(error) !== SQLITE_CANTOPEN) {
@@ -205,17 +212,33 @@ export class SearchIndex {
   private static connect(file: string, log: IndexLog, withFts: boolean): SearchIndex {
     const db = new DatabaseSync(file)
     try {
-      db.exec('PRAGMA journal_mode = WAL')
-      db.exec('PRAGMA synchronous = NORMAL')
       db.exec('PRAGMA busy_timeout = 5000')
       const empty = db.prepare('SELECT count(*) AS n FROM sqlite_master').get()?.n === 0
       if (!empty) {
+        db.exec(
+          `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; ${SEARCH_DB_CACHE_PRAGMAS}`,
+        )
         const { fts } = SearchIndex.readMeta(db)
+        const autoVacuum = Number(db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum ?? 0)
+        if (autoVacuum !== AUTO_VACUUM_INCREMENTAL) {
+          throw new WrongIndexError(
+            `auto_vacuum is ${autoVacuum}, not incremental (${AUTO_VACUUM_INCREMENTAL})`,
+          )
+        }
         if (fts && !runsTrigram(db)) {
           throw new WrongIndexError('its trigram index needs an FTS5 this SQLite does not have')
         }
-        return new SearchIndex(db, fts)
+        return new SearchIndex(db, fts, false)
       }
+      // auto_vacuum 仅在首次建表与写入页头之前设置才生效。
+      db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+      const autoVacuum = Number(db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum ?? 0)
+      if (autoVacuum !== AUTO_VACUUM_INCREMENTAL) {
+        throw new WrongIndexError(
+          `empty database has auto_vacuum ${autoVacuum}, not incremental (${AUTO_VACUUM_INCREMENTAL})`,
+        )
+      }
+      db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; ${SEARCH_DB_CACHE_PRAGMAS}`)
       db.exec('BEGIN')
       db.exec(TABLES)
       let fts = false
@@ -229,7 +252,7 @@ export class SearchIndex {
       put.run('format', String(INDEX_FORMAT))
       put.run('fts', fts ? '1' : '0')
       db.exec('COMMIT')
-      return new SearchIndex(db, fts)
+      return new SearchIndex(db, fts, false)
     } catch (error) {
       db.close()
       throw error
@@ -296,11 +319,13 @@ export class SearchIndex {
 
   /** Replaces everything a session has with these messages, as after its thread was rewritten. */
   replace(sessionId: string, messages: readonly IndexedMessage[], updatedAt: number): void {
+    let deleted = 0
     this.transaction(() => {
-      this.sql('DELETE FROM message WHERE session_id = ?').run(sessionId)
+      deleted = Number(this.sql('DELETE FROM message WHERE session_id = ?').run(sessionId).changes)
       this.upsert(sessionId, messages)
       this.setMark(sessionId, updatedAt)
     })
+    if (deleted > 0) this.reclaim()
   }
 
   /** Drops a session's messages before they are read in again; its mark stays until then. */
@@ -322,14 +347,40 @@ export class SearchIndex {
 
   remove(sessionIds: readonly string[]): void {
     if (sessionIds.length === 0) return
+    let deleted = 0
     this.transaction(() => {
       const messages = this.sql('DELETE FROM message WHERE session_id = ?')
       const sources = this.sql('DELETE FROM source WHERE session_id = ?')
       for (const sessionId of sessionIds) {
-        messages.run(sessionId)
+        deleted += Number(messages.run(sessionId).changes)
         sources.run(sessionId)
       }
     })
+    if (deleted > 0) this.reclaim()
+  }
+
+  /** 增量回收最多 `pages` 个空闲页，避免删除或重建会话索引后长期占据磁盘空间且不阻塞 writer worker。 */
+  reclaim(pages = INCREMENTAL_VACUUM_PAGES): void {
+    if (this.readOnly) return
+    const count = Math.max(1, Math.trunc(pages))
+    this.db.exec(`PRAGMA incremental_vacuum(${count})`)
+  }
+
+  /** 读取当前 SQLite 连接的空间与缓存参数（auto_vacuum/cache_size/temp_store 及页统计）。 */
+  pragmas(): {
+    autoVacuum: number
+    cacheSize: number
+    tempStore: number
+    pageCount: number
+    freelistCount: number
+  } {
+    return {
+      autoVacuum: Number(this.sql('PRAGMA auto_vacuum').get()?.auto_vacuum ?? 0),
+      cacheSize: Number(this.sql('PRAGMA cache_size').get()?.cache_size ?? 0),
+      tempStore: Number(this.sql('PRAGMA temp_store').get()?.temp_store ?? 0),
+      pageCount: Number(this.sql('PRAGMA page_count').get()?.page_count ?? 0),
+      freelistCount: Number(this.sql('PRAGMA freelist_count').get()?.freelist_count ?? 0),
+    }
   }
 
   /** When each indexed session's thread last changed, as the index saw it. */

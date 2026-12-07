@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { queryWords } from '@shared/search-fold'
-import { INDEX_FILE, SearchIndex } from './index'
+import { INDEX_FILE, INDEX_FORMAT, SearchIndex } from './index'
 import type { IndexedMessage } from './messages'
 
 const dirs: string[] = []
@@ -322,19 +322,131 @@ describe('reading the search index from another connection', () => {
   })
 
   it('removes obsolete index format files without touching the current index file', () => {
+    expect(INDEX_FORMAT).toBe(3)
+    expect(INDEX_FILE).toBe('search-3.db')
+
     const file = tempFile()
     const dir = path.dirname(file)
-    const legacy = path.join(dir, 'search-1.db')
-    const legacyWal = `${legacy}-wal`
-    writeFileSync(legacy, 'old')
-    writeFileSync(legacyWal, 'old-wal')
+    const legacyV1 = path.join(dir, 'search-1.db')
+    const legacyV1Wal = `${legacyV1}-wal`
+    const legacyV2 = path.join(dir, 'search-2.db')
+    const legacyV2Wal = `${legacyV2}-wal`
+    const legacyV2Shm = `${legacyV2}-shm`
+    writeFileSync(legacyV1, 'old-v1')
+    writeFileSync(legacyV1Wal, 'old-v1-wal')
+    writeFileSync(legacyV2, 'bloated-v2'.repeat(1_000))
+    writeFileSync(legacyV2Wal, 'old-v2-wal')
+    writeFileSync(legacyV2Shm, 'old-v2-shm')
 
     const current = SearchIndex.open(file, log)
     SearchIndex.removeObsolete(dir)
 
-    expect(existsSync(legacy)).toBe(false)
-    expect(existsSync(legacyWal)).toBe(false)
+    expect(existsSync(legacyV1)).toBe(false)
+    expect(existsSync(legacyV1Wal)).toBe(false)
+    expect(existsSync(legacyV2)).toBe(false)
+    expect(existsSync(legacyV2Wal)).toBe(false)
+    expect(existsSync(legacyV2Shm)).toBe(false)
     expect(existsSync(file)).toBe(true)
     current.close()
+  })
+
+  it('enforces auto_vacuum=INCREMENTAL, cache_size=-16000, and temp_store=FILE on writer and reader', () => {
+    const file = tempFile()
+    const writer = SearchIndex.open(file, log)
+    expect(writer.pragmas()).toMatchObject({
+      autoVacuum: 2,
+      cacheSize: -16_000,
+      tempStore: 1,
+    })
+
+    const reader = SearchIndex.openReader(file, log)!
+    expect(reader.pragmas()).toMatchObject({
+      autoVacuum: 2,
+      cacheSize: -16_000,
+      tempStore: 1,
+    })
+    // 只读连接调用 reclaim 应安全跳过，不抛出异常。
+    expect(() => reader.reclaim()).not.toThrow()
+    reader.close()
+    writer.close()
+
+    // 重新打开持久化库后，auto_vacuum 与连接级缓存限制依然保持生效。
+    const reopened = SearchIndex.open(file, log)
+    expect(reopened.pragmas()).toMatchObject({
+      autoVacuum: 2,
+      cacheSize: -16_000,
+      tempStore: 1,
+    })
+    reopened.close()
+  })
+
+  it('reclaims freed pages incrementally when sessions are removed or replaced', () => {
+    const file = tempFile()
+    const index = SearchIndex.open(file, log)
+    const bigPayload = 'incremental vacuum payload '.repeat(300)
+    const sessionIds: string[] = []
+    for (let i = 0; i < 20; i++) {
+      const sid = `s-${i}`
+      sessionIds.push(sid)
+      fill(index, sid, i + 1, [
+        { ...message(0, `${sid} ${bigPayload}`), global: false },
+        { ...message(1, `${sid} second ${bigPayload}`), global: false },
+      ])
+    }
+    const beforeRemove = index.pragmas()
+    expect(beforeRemove.pageCount).toBeGreaterThan(50)
+
+    index.remove(sessionIds)
+    const afterRemove = index.pragmas()
+    expect(afterRemove.pageCount).toBeLessThan(beforeRemove.pageCount)
+    expect(afterRemove.freelistCount).toBeLessThan(beforeRemove.pageCount)
+    index.close()
+  })
+
+  it('rebuilds a legacy database lacking auto_vacuum=INCREMENTAL so bloated files shrink automatically', () => {
+    const file = tempFile()
+    // 模拟历史未开启 auto_vacuum 的膨胀索引库（即使 format 与当前一致）。
+    const legacy = new DatabaseSync(file)
+    legacy.exec('PRAGMA journal_mode = WAL')
+    legacy.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;
+      CREATE TABLE source (session_id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+      CREATE TABLE message (
+        id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, pos INTEGER NOT NULL,
+        entry_id TEXT NOT NULL, role TEXT NOT NULL, global INTEGER NOT NULL,
+        text TEXT NOT NULL, folded TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO meta (key, value) VALUES ('format', '${INDEX_FORMAT}'), ('fts', '0');
+    `)
+    const insert = legacy.prepare(
+      'INSERT INTO message (session_id, pos, entry_id, role, global, text, folded) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    const bloated = 'bloated legacy tool output '.repeat(1_000)
+    for (let i = 0; i < 30; i++) {
+      insert.run(`legacy-${i}`, 0, `e${i}`, 'agent', 0, bloated, bloated)
+    }
+    legacy.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    expect(Number(legacy.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum)).toBe(0)
+    legacy.close()
+
+    const legacyBytes = statSync(file).size
+    expect(legacyBytes).toBeGreaterThan(200_000)
+
+    const rebuilt = SearchIndex.open(file, log)
+    expect(rebuilt.pragmas()).toMatchObject({
+      autoVacuum: 2,
+      cacheSize: -16_000,
+      tempStore: 1,
+    })
+    expect(rebuilt.marks().size).toBe(0)
+    expect(logs.some((entry) => entry.level === 'warn' && /auto_vacuum/.test(entry.message))).toBe(
+      true,
+    )
+    fill(rebuilt, 'fresh', 1, [message(0, 'slimmed search index')])
+    expect(find(rebuilt, 'slimmed')).toEqual([['fresh', 0, 1]])
+    rebuilt.close()
+
+    const rebuiltBytes = statSync(file).size
+    expect(rebuiltBytes).toBeLessThan(legacyBytes / 2)
   })
 })

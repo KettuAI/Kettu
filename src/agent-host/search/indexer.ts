@@ -170,6 +170,8 @@ export class Indexer {
       await this.rest()
     }
     if (announce) this.index.setBuild(null)
+    // 本轮重建或覆盖旧会话索引后执行一次受限增量回收，避免空闲页长期滞留。
+    if (!this.stopped) this.index.reclaim()
   }
 
   /** The sessions whose index is behind their thread, newest first; drops those that are gone. */
