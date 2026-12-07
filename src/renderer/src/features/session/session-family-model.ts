@@ -381,7 +381,9 @@ export function rollupFamilyUsage(
 
     if (costOk && usage?.cost) {
       costKnown++
-      const code = usage.cost.currency.trim().toUpperCase()
+      // 3 位字母货币码统一转大写聚合，其余计费单位（如 credits）按小写聚合，避免展示为全大写。
+      const trimmed = usage.cost.currency.trim()
+      const code = /^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : trimmed.toLowerCase()
       costByCurrency.set(code, (costByCurrency.get(code) ?? 0) + usage.cost.amount)
     } else {
       costMissing++

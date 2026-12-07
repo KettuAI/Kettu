@@ -1079,6 +1079,52 @@ describe('session-level updates', () => {
     ])
   })
 
+  it('忽略空货币码或非有限金额的 usage_update.cost，并保留非 ISO 计费单位与已有费用', () => {
+    // 首次收到空货币码时不写入脏 cost；随后收到 credits 正常保存；再收到空白货币码或 NaN 时保留原值。
+    const { thread } = run([
+      {
+        sessionUpdate: 'usage_update',
+        used: 1000,
+        size: 200_000,
+        cost: { amount: 0.1, currency: '' },
+      },
+      {
+        sessionUpdate: 'usage_update',
+        used: 1200,
+        size: 200_000,
+        cost: { amount: 0.25, currency: ' credits ' },
+      },
+      {
+        sessionUpdate: 'usage_update',
+        used: 1500,
+        size: 200_000,
+        cost: { amount: 0.5, currency: '   ' },
+      },
+      {
+        sessionUpdate: 'usage_update',
+        used: 1800,
+        size: 200_000,
+        cost: { amount: Number.NaN, currency: 'USD' },
+      },
+    ])
+    expect(thread.session.usage).toMatchObject({
+      used: 1800,
+      size: 200_000,
+      cost: { amount: 0.25, currency: 'credits' },
+    })
+
+    // 若此前无费用且仅收到空货币码，cost 保持为 null。
+    const emptyOnly = run([
+      {
+        sessionUpdate: 'usage_update',
+        used: 500,
+        size: 200_000,
+        cost: { amount: 0, currency: '' },
+      },
+    ])
+    expect(emptyOnly.thread.session.usage?.cost).toBeNull()
+  })
+
   it('lists each command name once, the first the agent sent', () => {
     // agy 1.5.17 sends a skill once for each folder it found it in.
     const { thread } = run([

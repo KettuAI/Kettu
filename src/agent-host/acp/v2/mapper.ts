@@ -51,7 +51,7 @@ import {
   type MapperOutput,
   type SubagentState,
 } from '../../session-updates'
-import { CARRIED_DATA_LIMIT, cachedInInput } from '../mapper'
+import { CARRIED_DATA_LIMIT, cachedInInput, normalizeUsageCost } from '../mapper'
 import type { V2TerminalTracker } from './terminals'
 
 class Output implements MapperOutput {
@@ -1149,13 +1149,8 @@ export function mapV2SessionUpdate(
       : request
         ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
         : previous?.cache
-    // In v2, `cost` has three-state patch semantics: omitted leaves previous cost unchanged.
-    const cost =
-      update.cost === undefined
-        ? (previous?.cost ?? null)
-        : update.cost === null
-          ? null
-          : { amount: update.cost.amount, currency: update.cost.currency }
+    // ACP v2 中 `cost` 具备三态语义：省略沿用旧值、null 显式清空、无效空货币码忽略并保留旧值。
+    const cost = normalizeUsageCost(update.cost, previous?.cost)
     out.patches.push({
       op: 'session.update',
       changes: {
