@@ -10,7 +10,7 @@ import {
 } from 'streamdown'
 import { BlockAction, BlockCopy } from './block-frame'
 import { downloadText } from './download'
-import { applyTableColumnMarks, numericColumns, proseColumnKinds } from './table-columns'
+import { applyTableColumnMarks, numericColumns, tableColumnLayouts } from './table-columns'
 
 type Overflow = { left: boolean; right: boolean }
 
@@ -90,14 +90,14 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
   const scroller = useRef<HTMLDivElement>(null)
   const overflow = useOverflow(scroller)
   const numeric = useMemo(() => numericColumns(node), [node])
-  const prose = useMemo(() => proseColumnKinds(node), [node])
+  const layouts = useMemo(() => tableColumnLayouts(node), [node])
 
-  // Streamdown draws the cells, so the column marks go on them once they are in the page.
+  // Streamdown 渲染单元格后，在页面绘制前将数值对齐与折行/最小宽度标记统一写入表头和正文单元格。
   useLayoutEffect(() => {
     const el = table.current
     if (!el) return
-    applyTableColumnMarks(el, numeric, prose)
-  }, [numeric, prose, children])
+    applyTableColumnMarks(el, numeric, layouts)
+  }, [numeric, layouts, children])
 
   const scrollable = overflow.left || overflow.right
   const data = () => (table.current ? extractTableDataFromElement(table.current) : null)
