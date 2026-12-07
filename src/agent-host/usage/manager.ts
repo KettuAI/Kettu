@@ -3,7 +3,7 @@
 
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
-import { sortAgentIds, type AgentId, type TurnUsage } from '@shared/thread'
+import { sortAgentIds, type AgentId, type TokenTotals, type TurnUsage } from '@shared/thread'
 import {
   partsTotal,
   type ClockRequest,
@@ -17,6 +17,10 @@ import {
   type UsageTotal,
 } from '@shared/usage'
 import type { LogFn } from '../storage'
+import {
+  AntigravitySubagentUsageCollector,
+  type AntigravitySubagentUsageTarget,
+} from './antigravity-subagents'
 import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
 import { PRICES, type LogReader, type UsageRow } from './model'
 import type { ScanResult } from './protocol'
@@ -74,6 +78,8 @@ export class UsageManager {
   private stopped = false
   /** The environments the locations are shown with, by agent; the readers see the same ones. */
   private envs: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
+  /** Antigravity 子代理落盘用量采集器（补齐 `source = 'kettu'` 的子代理消耗并幂等去重）。 */
+  private readonly agySubagents: AntigravitySubagentUsageCollector
 
   constructor(private readonly deps: UsageManagerDeps) {
     this.fromComputer = deps.fromComputer
@@ -82,6 +88,15 @@ export class UsageManager {
     for (const reader of deps.readers) {
       this.logs.set(reader.agentId, { found: null, syncedAt: null, error: null })
     }
+    this.agySubagents = new AntigravitySubagentUsageCollector({
+      home: deps.home,
+      platform: deps.platform,
+      write: async (rows) => {
+        if (rows.length === 0 || !this.deps.store) return
+        await this.deps.store.write(rows)
+      },
+      log: deps.log,
+    })
   }
 
   /** Reads the stored figures, then scans once startup has settled and every interval after. */
@@ -112,6 +127,7 @@ export class UsageManager {
 
   stop(): void {
     this.stopped = true
+    this.agySubagents.stop()
     if (this.firstTimer) clearTimeout(this.firstTimer)
     if (this.interval) clearInterval(this.interval)
     this.firstTimer = null
@@ -143,6 +159,25 @@ export class UsageManager {
       .catch((error: unknown) =>
         this.deps.log('warn', `Could not record a turn's usage: ${(error as Error).message}`),
       )
+  }
+
+  /**
+   * 采集 Antigravity 子代理（含嵌套子代理）的落盘用量并幂等写入 `source = 'kettu'`。
+   * 返回按小写 `acpSessionId` 键索引的各子代理精确累计 `TokenTotals`；异常时记录日志并安全降级。
+   */
+  async recordAntigravitySubagents(
+    target: AntigravitySubagentUsageTarget,
+  ): Promise<Record<string, TokenTotals>> {
+    if (!this.deps.store || this.unavailable || this.stopped) return {}
+    try {
+      return await this.agySubagents.collect(target)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not record Antigravity subagent usage: ${(error as Error).message}`,
+      )
+      return {}
+    }
   }
 
   /**
@@ -271,6 +306,7 @@ export class UsageManager {
   }
 
   async clearRecord(): Promise<void> {
+    this.agySubagents.clear()
     await this.deps.store?.clearRecord()
     await this.refreshStats()
     this.deps.changed()

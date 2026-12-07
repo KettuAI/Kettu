@@ -619,6 +619,7 @@ import { isSubscriptionAccount, type TurnUsage } from '@shared/turn-usage'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
+import type { AntigravitySubagentUsageTarget } from './usage/antigravity-subagents'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
 import { buildTurnUsage, recordRows } from './usage/record'
 
@@ -983,6 +984,10 @@ export interface SessionManagerDeps {
       sessionId: string,
       turnEntryIds?: readonly string[],
     ): Promise<Record<string, TurnUsage>>
+    /** 采集 Antigravity 子代理（含嵌套后代）的落盘用量并幂等写入 `source = 'kettu'`。 */
+    recordAntigravitySubagents?(
+      target: AntigravitySubagentUsageTarget,
+    ): Promise<Record<string, TokenTotals>>
   }
   /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
   cacheTtl?: CacheTtlReader
@@ -11022,13 +11027,17 @@ export class SessionManager {
         }
         if (!child.replaying) {
           if (harnessOf(child.record.agentId) === 'antigravity') {
+            const root = this.rootOf(child)
             // 仅统计在当前 agy 进程周期内实际运行过并刚结束的子代理，避免静态历史登记误触发热回收。
             if (startedAt !== null && child.record.acpSessionId) {
-              const root = this.rootOf(child)
               if (root && root !== child) {
                 root.agyCompletedSubagentIds.add(child.record.acpSessionId)
                 this.refreshRelease(root)
               }
+            }
+            // 子代理进入终态时，异步采集该子代理（及其嵌套后代）的落盘用量并幂等写入 usage.db。
+            if (child.record.acpSessionId) {
+              this.syncAntigravitySubagentUsage(root ?? child, { child, retryIfEmpty: true })
             }
           }
           // 全 harness 统一在 applySubagent 完成 update/persist 后触发落盘与按需卸载。
@@ -19995,6 +20004,9 @@ export class SessionManager {
         }),
       )
     }
+    if (live.record.origin !== 'subagent' && harnessOf(live.record.agentId) === 'antigravity') {
+      this.syncAntigravitySubagentUsage(live)
+    }
     const effectiveUsage = changes.usage ?? live.thread.session.usage
     if (stopReason !== 'cancelled' && !effectiveUsage?.pending) {
       const currentSample = turnCacheSample(turn, live.thread.session, tokens, models, now)
@@ -20771,6 +20783,9 @@ export class SessionManager {
     this.pauseQueue(live)
     this.persist(live)
     this.touch(live.id)
+    if (live.record.origin !== 'subagent' && harnessOf(live.record.agentId) === 'antigravity') {
+      this.syncAntigravitySubagentUsage(live)
+    }
     if (givenBack) this.giveBack(live, turn)
     else if (
       autoCompact?.replay?.entryId &&
@@ -21858,6 +21873,160 @@ export class SessionManager {
         model: result.model ?? null,
       }),
     )
+  }
+
+  /** 沿父链收集所有祖先会话的 `acpSessionId`，供子代理用量采集严格排除父会话自身。 */
+  private ancestorAcpSessionIds(record: SessionRecord): string[] {
+    const out: string[] = []
+    const visited = new Set<string>([record.id])
+    let curId = record.parentId
+    while (curId && !visited.has(curId)) {
+      visited.add(curId)
+      const parent = this.live.get(curId)?.record ?? this.records.get(curId)
+      if (!parent) break
+      if (parent.acpSessionId) out.push(parent.acpSessionId)
+      curId = parent.parentId
+    }
+    return out
+  }
+
+  /** 递归收集宿主索引与活跃内存中挂在 `sessionId` 下的所有子代理 `acpSessionId`。 */
+  private descendantSubagentAcpIds(sessionId: string): string[] {
+    const childrenByParent = new Map<string, SessionRecord[]>()
+    const seenRecords = new Set<string>()
+    const addRecord = (rec: SessionRecord): void => {
+      if (seenRecords.has(rec.id) || rec.origin !== 'subagent' || !rec.parentId) return
+      seenRecords.add(rec.id)
+      let list = childrenByParent.get(rec.parentId)
+      if (!list) {
+        list = []
+        childrenByParent.set(rec.parentId, list)
+      }
+      list.push(rec)
+    }
+    for (const live of this.live.values()) addRecord(live.record)
+    for (const rec of this.records.values()) addRecord(rec)
+
+    const acpIds: string[] = []
+    const visited = new Set<string>([sessionId])
+    const queue: string[] = [sessionId]
+    while (queue.length > 0) {
+      const parentId = queue.shift()!
+      const children = childrenByParent.get(parentId)
+      if (!children) continue
+      for (const child of children) {
+        if (visited.has(child.id)) continue
+        visited.add(child.id)
+        if (child.acpSessionId) acpIds.push(child.acpSessionId)
+        queue.push(child.id)
+      }
+    }
+    return acpIds
+  }
+
+  /** 将采集到的 Antigravity 子代理累计 token 精确同步到仍在活跃内存中的子代理视图（不重复累加）。 */
+  private applySubagentTokenTotals(
+    agentId: AgentId,
+    totalsByAcpId: Record<string, TokenTotals>,
+  ): void {
+    if (this.stopped || Object.keys(totalsByAcpId).length === 0) return
+    for (const live of this.live.values()) {
+      if (live.record.agentId !== agentId || live.record.origin !== 'subagent') continue
+      const acpId = live.record.acpSessionId
+      if (!acpId) continue
+      const totals = totalsByAcpId[acpId.toLowerCase()]
+      if (!totals) continue
+      const usage = live.thread.session.usage
+      const prev = usage?.tokens
+      if (
+        prev &&
+        prev.total === totals.total &&
+        prev.input === totals.input &&
+        prev.output === totals.output &&
+        prev.thought === totals.thought &&
+        prev.cacheRead === totals.cacheRead &&
+        prev.cacheWrite === totals.cacheWrite
+      ) {
+        continue
+      }
+      this.update(live, {
+        usage: {
+          used: usage?.used ?? 0,
+          size: usage?.size ?? 0,
+          cost: usage?.cost ?? null,
+          tokens: totals,
+          ...(usage?.cache ? { cache: usage.cache } : {}),
+          ...(usage?.pending ? { pending: true } : {}),
+        },
+      })
+      this.persist(live)
+    }
+  }
+
+  /**
+   * 异步采集 Antigravity 子代理（含嵌套后代）落盘用量并幂等写入 `usage.db` (`source = 'kettu'`)。
+   * - 传入 `child` 时仅采集该子代理及其后代（并严格排除所有祖先）；
+   * - 未传 `child` 时以 `owner` 作为父会话兜底采集整个子代理树（并严格排除 `owner` 自身）。
+   */
+  private syncAntigravitySubagentUsage(
+    owner: Live,
+    options: { child?: Live; retryIfEmpty?: boolean } = {},
+  ): void {
+    const usage = this.deps.usage
+    if (!usage?.recordAntigravitySubagents || this.stopped) return
+    const subject = options.child ?? owner
+    const { agentId } = subject.record
+    if (harnessOf(agentId) !== 'antigravity') return
+    const configDir =
+      subject.record.configDir ??
+      owner.record.configDir ??
+      this.deps.agents.runningConfig(agentId)?.chosen ??
+      this.deps.agents.environmentConfig(agentId) ??
+      null
+
+    let target: AntigravitySubagentUsageTarget
+    if (options.child) {
+      const child = options.child
+      if (!child.record.acpSessionId) return
+      const exclude = this.ancestorAcpSessionIds(child.record)
+      if (owner.id !== child.id && owner.record.acpSessionId) {
+        exclude.push(owner.record.acpSessionId)
+      }
+      target = {
+        agentId,
+        configDir,
+        excludeSessionIds: exclude,
+        parentSessionIds: [child.record.acpSessionId],
+        childSessionIds: [child.record.acpSessionId, ...this.descendantSubagentAcpIds(child.id)],
+        project: child.record.projectPath ?? owner.record.projectPath,
+        includeDescendants: true,
+        retryIfEmpty: options.retryIfEmpty === true,
+      }
+    } else {
+      if (!owner.record.acpSessionId) return
+      target = {
+        agentId,
+        configDir,
+        excludeSessionIds: [owner.record.acpSessionId],
+        parentSessionIds: [owner.record.acpSessionId],
+        childSessionIds: this.descendantSubagentAcpIds(owner.id),
+        project: owner.record.projectPath,
+        includeDescendants: true,
+        retryIfEmpty: options.retryIfEmpty === true,
+      }
+    }
+
+    void usage
+      .recordAntigravitySubagents(target)
+      .then((totalsByAcpId) => {
+        this.applySubagentTokenTotals(agentId, totalsByAcpId)
+      })
+      .catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not sync Antigravity subagent usage for ${owner.id}: ${logText(error)}`,
+        )
+      })
   }
 
   /** Stops the fork asked for the session's suggestion; true when one was running. */
