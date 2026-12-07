@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ThreadEntry, ToolEntry } from '@shared/thread'
-import { messageChanges, messageText } from './messages'
+import { MAX_ORDINARY_TOOL_CHARS, messageChanges, messageText } from './messages'
 
 function makeTool(overrides: Partial<ToolEntry> = {}): ToolEntry {
   return {
@@ -252,14 +252,26 @@ describe('search message extraction for plan and tool entries', () => {
     expect(upserts[0]!.global).not.toBe(false)
   })
 
-  it('caps ordinary tool text while keeping full plan card markdown searchable', () => {
-    const padding = 'x'.repeat(70_000)
+  it('caps ordinary tool text to 4 KB while keeping global user, agent, plan, and workflow messages intact', () => {
+    const padding = 'x'.repeat(10_000)
     const hugeTool = makeTool({
       id: 'tool-huge',
       title: 'Read large file',
       toolKind: 'read',
       content: [{ type: 'markdown', markdown: `${padding}\nTAIL_OUTSIDE_CAP` }],
     })
+    const hugeUser: ThreadEntry = {
+      kind: 'user',
+      id: 'user-huge',
+      content: [{ type: 'text', text: `${padding}\nUSER_TAIL_PRESERVED` }],
+    }
+    const hugeAgent: ThreadEntry = {
+      kind: 'agent',
+      id: 'agent-huge',
+      markdown: `${padding}\nAGENT_TAIL_PRESERVED`,
+      attachments: [],
+      streaming: false,
+    }
     const hugePlan = makeTool({
       id: 'plan-huge',
       title: 'Plan',
@@ -267,10 +279,146 @@ describe('search message extraction for plan and tool entries', () => {
       planVersion: 1,
       content: [{ type: 'markdown', markdown: `${padding}\nPLAN_TAIL_PRESERVED` }],
     })
+    const hugeWorkflow = makeTool({
+      id: 'wf-huge',
+      title: 'kettu:report_step',
+      content: [{ type: 'markdown', markdown: `${padding}\nWORKFLOW_TAIL_PRESERVED` }],
+    })
 
-    expect(messageText(hugeTool).length).toBeLessThanOrEqual(65_536)
+    expect(MAX_ORDINARY_TOOL_CHARS).toBe(4_096)
+    expect(messageText(hugeTool).length).toBeLessThanOrEqual(MAX_ORDINARY_TOOL_CHARS)
     expect(messageText(hugeTool)).not.toContain('TAIL_OUTSIDE_CAP')
+    expect(messageText(hugeUser)).toContain('USER_TAIL_PRESERVED')
+    expect(messageText(hugeAgent)).toContain('AGENT_TAIL_PRESERVED')
     expect(messageText(hugePlan)).toContain('PLAN_TAIL_PRESERVED')
+    expect(messageText(hugeWorkflow)).toContain('WORKFLOW_TAIL_PRESERVED')
+  })
+
+  it('indexes only changed lines for large modified diffs without letting unchanged regions consume the 4 KB cap', () => {
+    // 构造首尾两处修改、中间夹杂 1200 行未改代码（远超 4 KB）的大文件 diff。
+    const middleUnchanged = Array.from(
+      { length: 1_200 },
+      (_, i) => `const unchangedLine${i} = "UNCHANGED_SENTINEL_${i}_padding_text"`,
+    )
+    const oldLines = [
+      'import { alpha } from "./alpha"',
+      'const topValue = "TOP_OLD_TOKEN"',
+      ...middleUnchanged,
+      'const bottomValue = "BOTTOM_OLD_TOKEN"',
+      'export default bottomValue',
+    ]
+    const newLines = [
+      'import { alpha } from "./alpha"',
+      'const topValue = "TOP_NEW_TOKEN"',
+      ...middleUnchanged,
+      'const bottomValue = "BOTTOM_NEW_TOKEN"',
+      'export default bottomValue',
+    ]
+    const editTool = makeTool({
+      id: 'tool-huge-diff',
+      title: 'Edit large file',
+      toolKind: 'edit',
+      // 模拟携带整份大文件原文的 rawInput，验证真实变更行仍优先保留且总长受 4 KB 上限保护。
+      rawInput: JSON.stringify({
+        file_path: '/repo/src/large.ts',
+        content: newLines.join('\n'),
+      }),
+      content: [
+        {
+          type: 'diff',
+          path: '/repo/src/large.ts',
+          oldText: oldLines.join('\n'),
+          newText: newLines.join('\n'),
+        },
+      ],
+    })
+
+    const text = messageText(editTool)
+    expect(text.length).toBeLessThanOrEqual(MAX_ORDINARY_TOOL_CHARS)
+    expect(text).toContain('/repo/src/large.ts')
+    expect(text).toContain('TOP_OLD_TOKEN')
+    expect(text).toContain('TOP_NEW_TOKEN')
+    expect(text).toContain('BOTTOM_OLD_TOKEN')
+    expect(text).toContain('BOTTOM_NEW_TOKEN')
+
+    // 不带巨型 rawInput 时，未改行不应进入索引文本，结果保持极小体积。
+    const pureDiffTool = makeTool({
+      id: 'tool-pure-diff',
+      title: 'Edit large file',
+      toolKind: 'edit',
+      content: [
+        {
+          type: 'diff',
+          path: '/repo/src/large.ts',
+          oldText: oldLines.join('\n'),
+          newText: newLines.join('\n'),
+        },
+      ],
+    })
+    const pureText = messageText(pureDiffTool)
+    expect(pureText.length).toBeLessThan(512)
+    expect(pureText).toContain('/repo/src/large.ts')
+    expect(pureText).toContain('TOP_OLD_TOKEN')
+    expect(pureText).toContain('TOP_NEW_TOKEN')
+    expect(pureText).toContain('BOTTOM_OLD_TOKEN')
+    expect(pureText).toContain('BOTTOM_NEW_TOKEN')
+    expect(pureText).not.toContain('UNCHANGED_SENTINEL_')
+  })
+
+  it('falls back to linear frequency diff on massive rewrites while keeping path, both sides, and 4 KB budget', () => {
+    // 超过 Myers 256 步编辑距离阈值，同时混入大量未改行，验证降级路径跳过未改行且兼顾删改双方。
+    const unchanged = Array.from({ length: 400 }, (_, i) => `// keep_marker_${i}`)
+    const oldChanged = Array.from(
+      { length: 220 },
+      (_, i) => `const removed_${i} = "REMOVED_SIDE_${i}_${'a'.repeat(30)}"`,
+    )
+    const newChanged = Array.from(
+      { length: 220 },
+      (_, i) => `const added_${i} = "ADDED_SIDE_${i}_${'b'.repeat(30)}"`,
+    )
+    const rewriteTool = makeTool({
+      id: 'tool-massive-rewrite',
+      title: 'Rewrite file',
+      toolKind: 'edit',
+      content: [
+        {
+          type: 'diff',
+          path: '/repo/src/rewritten.ts',
+          oldText: [...unchanged.slice(0, 200), ...oldChanged, ...unchanged.slice(200)].join('\n'),
+          newText: [...unchanged.slice(0, 200), ...newChanged, ...unchanged.slice(200)].join('\n'),
+        },
+      ],
+    })
+
+    const text = messageText(rewriteTool)
+    expect(text.length).toBeLessThanOrEqual(MAX_ORDINARY_TOOL_CHARS)
+    expect(text).toContain('/repo/src/rewritten.ts')
+    expect(text).toContain('REMOVED_SIDE_0')
+    expect(text).toContain('ADDED_SIDE_0')
+    expect(text).not.toContain('keep_marker_')
+  })
+
+  it('preserves file path and enforces the 4 KB cap for newly created large files (oldText === null)', () => {
+    const newFileContent = `${'export const line = "created"\n'.repeat(500)}NEW_FILE_TAIL_EXCLUDED`
+    const createTool = makeTool({
+      id: 'tool-create-large',
+      title: 'Write file',
+      toolKind: 'edit',
+      content: [
+        {
+          type: 'diff',
+          path: '/repo/src/brand-new-file.ts',
+          oldText: null,
+          newText: newFileContent,
+        },
+      ],
+    })
+
+    const text = messageText(createTool)
+    expect(text.length).toBeLessThanOrEqual(MAX_ORDINARY_TOOL_CHARS)
+    expect(text).toContain('/repo/src/brand-new-file.ts')
+    expect(text).toContain('export const line = "created"')
+    expect(text).not.toContain('NEW_FILE_TAIL_EXCLUDED')
   })
 
   it('skips in_progress ordinary tool outputs during streaming and indexes once completed', () => {

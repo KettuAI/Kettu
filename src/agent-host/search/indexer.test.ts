@@ -1,13 +1,15 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
 import { queryWords } from '@shared/search-fold'
 import type { ThreadEntry } from '@shared/thread'
 import { ThreadDb } from '../threads/db'
 import type { ThreadWrite } from '../threads/model'
-import { INDEX_FILE, SearchIndex } from './index'
+import { INDEX_FILE, INDEX_FORMAT, SearchIndex } from './index'
 import { Indexer } from './indexer'
+import { MAX_ORDINARY_TOOL_CHARS } from './messages'
 
 const head = { agentId: 'claude-code', acpSessionId: 'acp-1' } as const
 const dirs: string[] = []
@@ -330,4 +332,112 @@ it('indexes plan cards and tool contents on live writes and full reconciles', as
       .findIn('s2', queryWords('TOOL_OUTPUT_TOKEN'), 10)
       .matches.map((m) => m.entryId),
   ).toEqual(['bash-1'])
+})
+
+it('auto-rebuilds a legacy non-incremental index and slims ordinary tool rows while preserving global messages', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-indexer-upgrade-'))
+  dirs.push(dir)
+  const db = ThreadDb.open(
+    path.join(dir, 'threads.db'),
+    () => {},
+    () => ++clock,
+  )
+  open.push(db)
+
+  const longGlobalText = `${'global body '.repeat(600)}GLOBAL_TAIL_PRESERVED`
+  const hugeToolOutput = `${'log line '.repeat(2_000)}TOOL_TAIL_DROPPED`
+  const unchangedBody = Array.from({ length: 600 }, (_, i) => `const keep_${i} = ${i}`).join('\n')
+  db.write('s-upgrade', {
+    head,
+    entries: [
+      { pos: 0, entry: say('u0', longGlobalText) },
+      { pos: 1, entry: reply('a0', `${'reply '.repeat(1_000)}AGENT_TAIL_PRESERVED`) },
+      {
+        pos: 2,
+        entry: {
+          kind: 'tool',
+          id: 'tool-big-log',
+          title: 'Run long log',
+          toolKind: 'execute',
+          status: 'completed',
+          content: [{ type: 'markdown', markdown: hugeToolOutput }],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+      {
+        pos: 3,
+        entry: {
+          kind: 'tool',
+          id: 'tool-big-diff',
+          title: 'Edit file',
+          toolKind: 'edit',
+          status: 'completed',
+          content: [
+            {
+              type: 'diff',
+              path: '/repo/src/upgraded.ts',
+              oldText: `const before = "DIFF_OLD_ONLY"\n${unchangedBody}`,
+              newText: `const after = "DIFF_NEW_ONLY"\n${unchangedBody}`,
+            },
+          ],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+    ],
+  })
+
+  // 预先放置一个未开启 auto_vacuum 的旧库，验证打开后自动删建并由 Indexer 后台完成瘦身重建。
+  const indexFile = path.join(dir, INDEX_FILE)
+  const legacy = new DatabaseSync(indexFile)
+  legacy.exec(`
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;
+    INSERT INTO meta (key, value) VALUES ('format', '${INDEX_FORMAT}'), ('fts', '1');
+  `)
+  legacy.close()
+
+  const index = SearchIndex.open(indexFile, (_level, message) => logs.push(message))
+  expect(index.pragmas().autoVacuum).toBe(2)
+
+  let wake: () => void = () => {}
+  const idle = (): Promise<void> => new Promise((resolve) => (wake = resolve))
+  const indexer = new Indexer(db, index, indexFile, (_level, message) => logs.push(message), {
+    startDelayMs: 0,
+    retryMs: 5,
+    sliceRestMs: 0,
+    onIdle: () => wake(),
+  })
+  open.push({ close: () => indexer.stop() })
+  const done = idle()
+  indexer.start()
+  await done
+
+  // 全局用户消息与 AI 回复完整保留，尾部关键词依然可搜。
+  expect(indexer.current().find(queryWords('GLOBAL_TAIL_PRESERVED'))).toHaveLength(1)
+  expect(indexer.current().find(queryWords('AGENT_TAIL_PRESERVED'))).toHaveLength(1)
+  // 普通工具被裁剪在 4 KB 内，尾部日志不再膨胀进索引；修改型 diff 仅保留路径与真实变更行。
+  expect(
+    indexer.current().findIn('s-upgrade', queryWords('TOOL_TAIL_DROPPED'), 10).matches,
+  ).toEqual([])
+  expect(
+    indexer
+      .current()
+      .findIn('s-upgrade', queryWords('DIFF_NEW_ONLY'), 10)
+      .matches.map((m) => m.entryId),
+  ).toEqual(['tool-big-diff'])
+  expect(indexer.current().findIn('s-upgrade', queryWords('keep_300'), 10).matches).toEqual([])
+
+  // 核实磁盘中落库的普通工具行长度严格受 MAX_ORDINARY_TOOL_CHARS 约束。
+  const verify = new DatabaseSync(indexFile, { readOnly: true })
+  const toolRows = verify
+    .prepare('SELECT entry_id, length(text) AS len FROM message WHERE global = 0')
+    .all()
+  verify.close()
+  expect(toolRows).toHaveLength(2)
+  for (const row of toolRows) {
+    expect(Number(row.len)).toBeLessThanOrEqual(MAX_ORDINARY_TOOL_CHARS)
+  }
 })
