@@ -2280,12 +2280,12 @@
   --heat-hue: var(--attention-dot);
   /* Folded "other" slice in the usage breakdown, kept neutral so it does not compete with series hues. */
   --share-rest: var(--agent-other);
-  /* The kinds of tokens: the cache's in the first chart color, the rest in grays of the text. */
-  --part-cache-read: var(--context-1);
-  --part-cache-write: color-mix(in srgb, var(--context-1) 55%, var(--bg-surface));
-  --part-input: color-mix(in oklab, var(--fill-ink) 32%, var(--bg-surface));
-  --part-output: color-mix(in oklab, var(--fill-ink) 66%, var(--bg-surface));
-  --part-reasoning: color-mix(in oklab, var(--fill-ink) 48%, var(--bg-surface));
+  /* Token 构成五类配色：缓存读/写为深浅蓝，输入、输出、推理分别为翡翠绿、狐狸橙与紫罗兰。 */
+  --part-cache-read: light-dark(#2a78d6, #3987e5);
+  --part-cache-write: light-dark(#7cb6f4, #7bb6f8);
+  --part-input: light-dark(#1baf7a, #22b57f);
+  --part-output: light-dark(#eb6834, #ee7444);
+  --part-reasoning: light-dark(#8b5cf6, #a17dff);
   /* The Usage page: its wells, a figure's earlier bars, the weekends behind a chart of days, the
      busiest hours behind the time of day, and its other hours. */
   --usage-well: light-dark(
