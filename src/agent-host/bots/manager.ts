@@ -4695,6 +4695,7 @@ export class BotManager {
         kind: 'already_authorized'
         host: BotHostTarget
         projects: { path: string; name: string }[]
+        level: BotGrantLevel
       }
     | { kind: 'ask'; card: BotTargetAccessCardDraft }
   > {
@@ -4714,6 +4715,9 @@ export class BotManager {
     }
 
     const grants = this.getTemporaryGrants(bot.id, params.sessionId)
+    const enough = (level: BotGrantLevel | null) =>
+      level !== null && grantLevelRank(level) >= grantLevelRank(wanted)
+
     if (params.folder) {
       const had = grantLevelForTarget(
         bot.grants,
@@ -4721,8 +4725,8 @@ export class BotManager {
         { hostId: host.hostId, path: params.folder.path, source: 'extra_folder' },
         host.platform,
       )
-      if (had !== null && grantLevelRank(had) >= grantLevelRank(wanted)) {
-        return { kind: 'already_authorized', host, projects: [params.folder] }
+      if (enough(had)) {
+        return { kind: 'already_authorized', host, projects: [params.folder], level: had! }
       }
       return {
         kind: 'ask',
@@ -4757,19 +4761,27 @@ export class BotManager {
         { hostId: host.hostId, path: projectPath, source: 'project' },
         host.platform,
       )
-    const enough = (level: BotGrantLevel | null) =>
-      level !== null && grantLevelRank(level) >= grantLevelRank(wanted)
-    const hasAllProjects =
-      bot.grants.some(
-        (g) => g.kind === 'computer' && g.hostId === host.hostId && enough(g.level),
-      ) ||
-      grants.some(
-        (g) =>
-          g.hostId === host.hostId && g.projectMode === 'all_projects' && enough(g.level ?? 'read'),
-      )
+
+    // 计算当前主机整机授权（永久 computer 或临时 all_projects）达到的最高等级
+    let computerLevel: BotGrantLevel | null = null
+    for (const grant of bot.grants) {
+      if (grant.kind !== 'computer' || grant.hostId !== host.hostId) continue
+      if (computerLevel === null || grantLevelRank(grant.level) > grantLevelRank(computerLevel)) {
+        computerLevel = grant.level
+      }
+    }
+    for (const grant of grants) {
+      if (grant.hostId !== host.hostId || grant.projectMode !== 'all_projects') continue
+      const tempLevel = grant.level ?? 'read'
+      if (computerLevel === null || grantLevelRank(tempLevel) > grantLevelRank(computerLevel)) {
+        computerLevel = tempLevel
+      }
+    }
+    const hasAllProjects = enough(computerLevel)
 
     const cleanReq = params.projectPath?.trim() || null
     let matchedRequested: { path: string; name: string } | null = null
+    let matchedFolder: { path: string; name: string } | null = null
     if (cleanReq) {
       const wantKeys = (await this.targetPaths(host.hostId, cleanReq)).map((p) =>
         normalizeBotProjectPath(p, host.platform),
@@ -4786,28 +4798,146 @@ export class BotManager {
             botProjectBasename(proj.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
         ) ??
         null
+
+      if (!matchedRequested) {
+        // 未命中注册项目时，检查是否命中已授权的普通文件夹，确保低等级文件夹可正常发起升级卡片
+        const folderCandidates: { path: string; name: string }[] = []
+        for (const grant of bot.grants) {
+          if (grant.kind !== 'folder' || grant.hostId !== host.hostId) continue
+          folderCandidates.push({
+            path: grant.path,
+            name: grant.name || botProjectBasename(grant.path, host.platform),
+          })
+        }
+        for (const grant of grants) {
+          if (grant.hostId !== host.hostId) continue
+          for (const folderPath of grant.folderPaths ?? []) {
+            folderCandidates.push({
+              path: folderPath,
+              name: botProjectBasename(folderPath, host.platform),
+            })
+          }
+        }
+        matchedFolder =
+          wantKeys
+            .map((key) =>
+              folderCandidates.find(
+                (item) => normalizeBotProjectPath(item.path, host.platform) === key,
+              ),
+            )
+            .find((item) => item !== undefined) ??
+          folderCandidates.find(
+            (item) =>
+              item.name.toLowerCase() === cleanReq.toLowerCase() ||
+              botProjectBasename(item.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
+          ) ??
+          null
+      }
+    }
+
+    if (matchedFolder) {
+      const had = grantLevelForTarget(
+        bot.grants,
+        grants,
+        { hostId: host.hostId, path: matchedFolder.path, source: 'extra_folder' },
+        host.platform,
+      )
+      if (enough(had)) {
+        return { kind: 'already_authorized', host, projects: [matchedFolder], level: had! }
+      }
+      return {
+        kind: 'ask',
+        card: {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          hostId: host.hostId,
+          hostName: host.name,
+          platform: host.platform,
+          online: host.online,
+          alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
+          requestedProjectPath: matchedFolder.path,
+          requestedProjectName: matchedFolder.name,
+          requestedFolder: true,
+          availableProjects: [],
+          existingProjects: [],
+          reason: params.reason.trim().slice(0, 500),
+          level: wanted,
+        },
+      }
+    }
+
+    // 显式指定了未注册路径时，整机授权并不覆盖普通文件夹；若目标为安全存在的普通文件夹则走文件夹授权卡片
+    if (cleanReq && !matchedRequested && (host.hostId === null || host.online)) {
+      const folderCheck = await this.checkFolder({ hostId: host.hostId, path: cleanReq })
+      if (folderCheck.ok) {
+        const checkedFolder = { path: folderCheck.path, name: folderCheck.name }
+        const had = grantLevelForTarget(
+          bot.grants,
+          grants,
+          { hostId: host.hostId, path: checkedFolder.path, source: 'extra_folder' },
+          host.platform,
+        )
+        if (enough(had)) {
+          return { kind: 'already_authorized', host, projects: [checkedFolder], level: had! }
+        }
+        return {
+          kind: 'ask',
+          card: {
+            botId: bot.id,
+            botName: bot.name,
+            botHandle: bot.handle,
+            hostId: host.hostId,
+            hostName: host.name,
+            platform: host.platform,
+            online: host.online,
+            alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
+            requestedProjectPath: checkedFolder.path,
+            requestedProjectName: checkedFolder.name,
+            requestedFolder: true,
+            availableProjects: [],
+            existingProjects: [],
+            reason: params.reason.trim().slice(0, 500),
+            level: wanted,
+          },
+        }
+      }
+      if (hasAllProjects) {
+        return { kind: 'denied', reason: folderCheck.reason }
+      }
     }
 
     if (hasAllProjects) {
+      const grantedLevel = matchedRequested
+        ? (levelFor(matchedRequested.path) ?? computerLevel!)
+        : computerLevel!
       return {
         kind: 'already_authorized',
         host,
         projects: [...host.projects],
+        level: grantedLevel,
       }
     }
 
-    if (matchedRequested && existingAuthorizedHost) {
-      if (enough(levelFor(matchedRequested.path))) {
+    if (matchedRequested) {
+      const currentLevel = levelFor(matchedRequested.path)
+      if (enough(currentLevel)) {
+        const qualifiedProjects = existingAuthorizedHost
+          ? existingAuthorizedHost.projects.filter((p) => enough(levelFor(p.path)))
+          : [matchedRequested]
         return {
           kind: 'already_authorized',
-          host: existingAuthorizedHost,
-          projects: existingAuthorizedHost.projects,
+          host: existingAuthorizedHost ?? host,
+          projects: qualifiedProjects.length > 0 ? qualifiedProjects : [matchedRequested],
+          level: currentLevel!,
         }
       }
     }
 
+    // 仅将当前授权等级已满足本次请求等级的项目标为已授权，
+    // 低等级项目保持可选状态，确保用户在卡片中可以勾选并升级其权限。
     const existingProjects = existingAuthorizedHost
-      ? existingAuthorizedHost.projects.map((p) => p.path)
+      ? existingAuthorizedHost.projects.filter((p) => enough(levelFor(p.path))).map((p) => p.path)
       : []
 
     return {
@@ -4906,9 +5036,10 @@ export class BotManager {
               name: p.name,
               level,
             }))
-      // Adding a grant never lowers one the Bot already has for the same resource.
+      // 添加或升级授权时永不降低同一资源的已有权限等级，并按目标平台路径规则替换旧条目以避免大小写/分隔符差异造成的重复记录
+      const replaced = new Set<BotGrant>()
       const raised = added.map((grant) => {
-        const had = bot.grants.find(
+        const matchedOld = bot.grants.filter(
           (g) =>
             g.kind !== 'ssh' &&
             g.kind === grant.kind &&
@@ -4918,19 +5049,24 @@ export class BotManager {
                 normalizeBotProjectPath(g.path, host.platform) ===
                   normalizeBotProjectPath(grant.path, host.platform))),
         )
-        return had && had.kind !== 'ssh' && grantLevelRank(had.level) > grantLevelRank(level)
-          ? { ...grant, level: had.level }
-          : grant
+        let highest = level
+        for (const old of matchedOld) {
+          replaced.add(old)
+          if (old.kind !== 'ssh' && grantLevelRank(old.level) > grantLevelRank(highest)) {
+            highest = old.level
+          }
+        }
+        return highest !== level ? { ...grant, level: highest } : grant
       })
       const next: Bot = {
         ...bot,
-        grants: normalizeBotGrants([...bot.grants, ...raised]),
+        grants: normalizeBotGrants([...bot.grants.filter((g) => !replaced.has(g)), ...raised]),
         updatedAt: this.now(),
       }
       await this.writeBot(bot.id, () => this.storage.saveBot(next, this.roles.get(bot.id) ?? ''))
       this.bots.set(bot.id, next)
-      if (next.mainSessionId) {
-        this.deps.sessions.markBotContextDirty?.(next.mainSessionId)
+      for (const sessionId of this.openChatSessions(next)) {
+        this.deps.sessions.markBotContextDirty?.(sessionId)
       }
       await this.emitBotChanged(next)
     } else if (!params.oneDispatch) {
@@ -4946,6 +5082,7 @@ export class BotManager {
           level,
         },
       ])
+      this.deps.sessions.markBotContextDirty?.(params.sessionId)
     }
 
     return {

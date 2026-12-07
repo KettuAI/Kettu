@@ -20,6 +20,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_SSH_GRANT_LEVELS,
+  botProjectBasename,
   deriveLegacyTargetsFromAuthorizedHosts,
   isBotAvatarPalette,
   botAvatarPreset,
@@ -28,6 +29,7 @@ import {
   isBotGrantLevel,
   isBotHandle,
   normalizeBotLimits,
+  normalizeBotProjectPath,
   slugifyBotHandle,
   type BotAvatar,
   type BotCardFields,
@@ -51,6 +53,7 @@ import {
 } from '@shared/bots'
 import {
   authorizedHostsFromGrants,
+  grantLevelForTarget,
   grantLevelRank,
   highestGrantLevel,
   normalizeBotGrants,
@@ -689,6 +692,8 @@ export interface BotToolsDeps {
         kind: 'already_authorized'
         host: BotHostTarget
         projects: { path: string; name: string }[]
+        /** 当前已生效的最高授权等级；若低于本次请求等级则仍需发起升级授权卡片。 */
+        level?: BotGrantLevel
       }
     | { kind: 'ask'; card: BotTargetAccessAsk }
   >
@@ -1222,9 +1227,168 @@ export class BotTools {
       }
     }
     if (data.outcome === 'already_authorized') {
-      return { kind: 'granted', level: params.level, once: false }
+      return {
+        kind: 'granted',
+        level: isBotGrantLevel(data.level) ? data.level : params.level,
+        once: false,
+      }
     }
     return { kind: 'not_granted', message: text, waiting: data.outcome === 'waiting' }
+  }
+
+  /** 按路径或名称在目标主机的注册项目列表中查找请求的项目。 */
+  private matchHostProject(
+    host: BotHostTarget,
+    cleanReq: string,
+  ): { path: string; name: string } | null {
+    const wantKey = normalizeBotProjectPath(cleanReq, host.platform)
+    return (
+      host.projects.find((proj) => normalizeBotProjectPath(proj.path, host.platform) === wantKey) ??
+      host.projects.find(
+        (proj) =>
+          proj.name.toLowerCase() === cleanReq.toLowerCase() ||
+          botProjectBasename(proj.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
+      ) ??
+      null
+    )
+  }
+
+  /** 在 Bot 永久授权列表中查找覆盖指定普通文件夹路径或名称的授权项。 */
+  private matchBotFolderGrant(
+    grants: readonly BotGrant[],
+    host: BotHostTarget,
+    cleanReq: string,
+  ): { path: string; name: string } | null {
+    const wantKey = normalizeBotProjectPath(cleanReq, host.platform)
+    const folders: { path: string; name: string }[] = []
+    for (const grant of grants) {
+      if (grant.kind !== 'folder' || grant.hostId !== host.hostId) continue
+      folders.push({
+        path: grant.path,
+        name: grant.name || botProjectBasename(grant.path, host.platform),
+      })
+    }
+    return (
+      folders.find((item) => normalizeBotProjectPath(item.path, host.platform) === wantKey) ??
+      folders.find(
+        (item) =>
+          item.name.toLowerCase() === cleanReq.toLowerCase() ||
+          botProjectBasename(item.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
+      ) ??
+      null
+    )
+  }
+
+  /** 估算 Bot 永久授权对目标主机/项目/文件夹当前已授予的最高等级；无匹配永久授权时返回 null。 */
+  private existingPermanentGrantLevel(params: {
+    grants: readonly BotGrant[]
+    host: BotHostTarget
+    projectPath: string | null
+    folder?: { path: string; name: string }
+  }): BotGrantLevel | null {
+    const { grants, host } = params
+    if (params.folder) {
+      return grantLevelForTarget(
+        grants,
+        [],
+        { hostId: host.hostId, path: params.folder.path, source: 'extra_folder' },
+        host.platform,
+      )
+    }
+    const cleanReq = params.projectPath?.trim() || null
+    if (cleanReq) {
+      const matchedProject = this.matchHostProject(host, cleanReq)
+      if (matchedProject) {
+        return grantLevelForTarget(
+          grants,
+          [],
+          { hostId: host.hostId, path: matchedProject.path, source: 'project' },
+          host.platform,
+        )
+      }
+      const matchedFolder = this.matchBotFolderGrant(grants, host, cleanReq)
+      if (matchedFolder) {
+        return grantLevelForTarget(
+          grants,
+          [],
+          { hostId: host.hostId, path: matchedFolder.path, source: 'extra_folder' },
+          host.platform,
+        )
+      }
+    }
+    let highest: BotGrantLevel | null = null
+    for (const grant of grants) {
+      if (grant.kind === 'ssh' || grant.hostId !== host.hostId) continue
+      if (grant.kind !== 'computer' && grant.kind !== 'project') continue
+      if (highest === null || grantLevelRank(grant.level) > grantLevelRank(highest)) {
+        highest = grant.level
+      }
+    }
+    return highest
+  }
+
+  /** 当已有授权等级低于本次请求等级时，构造 bot_target_access 升级授权卡片。 */
+  private buildUpgradeTargetCard(params: {
+    bot: BotView
+    host: BotHostTarget
+    projectPath: string | null
+    folder?: { path: string; name: string }
+    reason: string
+    level: BotGrantLevel
+  }): BotTargetAccessAsk {
+    const { bot, host } = params
+    const cleanReq = params.projectPath?.trim() || null
+    const matchedProject = !params.folder && cleanReq ? this.matchHostProject(host, cleanReq) : null
+    const targetFolder =
+      params.folder ??
+      (!matchedProject && cleanReq ? this.matchBotFolderGrant(bot.grants, host, cleanReq) : null)
+    if (targetFolder) {
+      return {
+        botId: bot.id,
+        botName: bot.name,
+        botHandle: bot.handle,
+        hostId: host.hostId,
+        hostName: host.name,
+        platform: host.platform,
+        online: host.online,
+        alreadyAuthorizedHost: true,
+        requestedProjectPath: targetFolder.path,
+        requestedProjectName: targetFolder.name,
+        requestedFolder: true,
+        availableProjects: [],
+        existingProjects: [],
+        reason: params.reason,
+        level: params.level,
+      }
+    }
+    // 仅将当前已达到请求等级的项目标记为已授权，低等级项目保持可选以便用户勾选升级
+    const existingProjects = host.projects
+      .filter((proj) => {
+        const held = grantLevelForTarget(
+          bot.grants,
+          [],
+          { hostId: host.hostId, path: proj.path, source: 'project' },
+          host.platform,
+        )
+        return held !== null && grantLevelRank(held) >= grantLevelRank(params.level)
+      })
+      .map((proj) => proj.path)
+    return {
+      botId: bot.id,
+      botName: bot.name,
+      botHandle: bot.handle,
+      hostId: host.hostId,
+      hostName: host.name,
+      platform: host.platform,
+      online: host.online,
+      alreadyAuthorizedHost: true,
+      requestedProjectPath: matchedProject?.path ?? null,
+      requestedProjectName: matchedProject?.name ?? null,
+      availableProjects: host.projects.map((p) => ({ path: p.path, name: p.name })),
+      existingProjects,
+      reason: params.reason,
+      level: params.level,
+    }
   }
 
   private async requestTargetAccess(
@@ -1271,22 +1435,63 @@ export class BotTools {
     if (inspected.kind === 'denied') {
       throw new Refusal(inspected.reason)
     }
+
+    let card: BotTargetAccessAsk
     if (inspected.kind === 'already_authorized') {
-      const list = inspected.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
-      return okResult(
-        `Computer "${inspected.host.name}" is already authorized for this Bot. Authorized projects: ${list}`,
-        {
-          outcome: 'already_authorized',
-          hostId: inspected.host.hostId,
-          hostName: inspected.host.name,
-          unlockedProjects: inspected.projects,
-        },
-      )
+      // 核对已有授权等级是否满足本次请求等级；若等级不足（如 read -> full），继续发起授权升级卡片
+      let currentLevel: BotGrantLevel | null = inspected.level ?? null
+      let loadedBot: BotView | null = null
+      if (currentLevel === null) {
+        loadedBot = await this.deps.get(botId).catch(() => null)
+        if (loadedBot) {
+          currentLevel = this.existingPermanentGrantLevel({
+            grants: loadedBot.grants,
+            host: inspected.host,
+            projectPath,
+            folder,
+          })
+        }
+      }
+      if (currentLevel !== null && grantLevelRank(currentLevel) < grantLevelRank(level)) {
+        const bot = loadedBot ?? (await this.deps.get(botId))
+        card = this.buildUpgradeTargetCard({
+          bot,
+          host: inspected.host,
+          projectPath,
+          folder,
+          reason,
+          level,
+        })
+      } else {
+        const grantedLevel = currentLevel ?? level
+        const list = inspected.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
+        return okResult(
+          `Computer "${inspected.host.name}" is already authorized for this Bot at level ${grantedLevel}. Authorized projects: ${list}`,
+          {
+            outcome: 'already_authorized',
+            hostId: inspected.host.hostId,
+            hostName: inspected.host.name,
+            unlockedProjects: inspected.projects,
+            level: grantedLevel,
+          },
+        )
+      }
+    } else {
+      card = inspected.card
     }
 
-    const key = `target_access:${botId}:${hostId ?? 'local'}:${folder ? 'folder:' : ''}${projectPath ?? ''}:${level}`
+    const cardFolder =
+      folder ??
+      (card.requestedFolder && card.requestedProjectPath
+        ? {
+            path: card.requestedProjectPath,
+            name: card.requestedProjectName ?? card.requestedProjectPath,
+          }
+        : undefined)
+
+    const key = `target_access:${botId}:${hostId ?? 'local'}:${cardFolder ? 'folder:' : ''}${projectPath ?? ''}:${level}`
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
-    return this.runTargetAccessCard(caller, key, inspected.card, waitMs, {
+    return this.runTargetAccessCard(caller, key, card, waitMs, {
       onApproved: async (grant, { late }) => {
         // The user may only lower the level the card asked for.
         const allowed =
@@ -1301,10 +1506,10 @@ export class BotTools {
           projectPaths: grant.projectPaths,
           level: allowed,
           ...(oneDispatch ? { oneDispatch: true } : {}),
-          ...(folder ? { folder } : {}),
+          ...(cardFolder ? { folder: cardFolder } : {}),
         })
-        const scopeDesc = folder
-          ? `folder ${folder.path}`
+        const scopeDesc = cardFolder
+          ? `folder ${cardFolder.path}`
           : applied.projectMode === 'all_projects'
             ? 'entire computer (all registered projects)'
             : `${applied.unlockedProjects.length} selected project(s)`
@@ -1331,10 +1536,10 @@ export class BotTools {
       onRejected: (decision) => {
         const msg =
           decision === 'decline'
-            ? `The user declined access to "${inspected.card.hostName}". Do not attempt to access this target.`
+            ? `The user declined access to "${card.hostName}". Do not attempt to access this target.`
             : decision === 'expired'
-              ? `No answer arrived in time for "${inspected.card.hostName}"; access was not granted.`
-              : `The session ended before the user answered for "${inspected.card.hostName}"; access was not granted.`
+              ? `No answer arrived in time for "${card.hostName}"; access was not granted.`
+              : `The session ended before the user answered for "${card.hostName}"; access was not granted.`
         return okResult(msg, { outcome: decision, authorized: false })
       },
     })
