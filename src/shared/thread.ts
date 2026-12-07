@@ -2234,6 +2234,22 @@ export interface ToolEntry {
   undone?: boolean
 }
 
+/** 结构化 Diff 中的单个变更块（含自适应唯一上下文与精确 1-based 行号）。 */
+export interface DiffHunk {
+  /** 1-based 修改前起始行号。 */
+  oldStart: number
+  /** 1-based 修改后起始行号。 */
+  newStart: number
+  /** 修改前 hunk 文本（含自适应唯一上下文，严格保留行尾 `\n` 语义）。 */
+  oldText: string
+  /** 修改后 hunk 文本（含自适应唯一上下文，严格保留行尾 `\n` 语义）。 */
+  newText: string
+  /** 是否紧贴文件首行（供 Turn Undo 严格边界锚定）。 */
+  atStart?: boolean
+  /** 是否紧贴文件尾行（供 Turn Undo 严格边界锚定）。 */
+  atEnd?: boolean
+}
+
 export type ToolContent =
   | {
       type: 'markdown'
@@ -2244,8 +2260,33 @@ export type ToolContent =
        */
       trailingNewline?: boolean
     }
-  | { type: 'diff'; path: string; oldText: string | null; newText: string }
+  | {
+      type: 'diff'
+      path: string
+      oldText: string | null
+      newText: string
+      /** 单 Hunk 内联时的 1-based 修改前起始行号（与 `newStart` 成对出现，与 `hunks` 互斥）。 */
+      oldStart?: number
+      /** 单 Hunk 内联时的 1-based 修改后起始行号（与 `oldStart` 成对出现，与 `hunks` 互斥）。 */
+      newStart?: number
+      /** 单 Hunk 内联时是否紧贴文件首行（供 Turn Undo 严格边界锚定）。 */
+      atStart?: boolean
+      /** 单 Hunk 内联时是否紧贴文件尾行（供 Turn Undo 严格边界锚定）。 */
+      atEnd?: boolean
+      /**
+       * 多 Hunk 结构化列表（`length >= 2`，严格按行号递增且互不重叠）。
+       * 存在时外层 `oldText` 与 `newText` 固定为 `''`，与外层单 Hunk 字段互斥。
+       */
+      hunks?: DiffHunk[]
+      /** 归一化前修改前文件的总行数（可选）。 */
+      oldLineCount?: number
+      /** 归一化前修改后文件的总行数（可选）。 */
+      newLineCount?: number
+    }
   | { type: 'ref'; ref: ContentRef }
+
+/** `ToolContent` 中 `type: 'diff'` 分支的类型别名，便于全栈复用。 */
+export type DiffContent = Extract<ToolContent, { type: 'diff' }>
 
 export interface PendingPermission {
   requestId: string
@@ -3002,7 +3043,58 @@ export function isUserContent(value: unknown): value is UserContent {
   return value.type === 'ref' && isContentRef(value.ref)
 }
 
-function isToolContent(value: unknown): value is ToolContent {
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** 计算结构化 hunk 文本覆盖的逻辑行数（空串为 0，非空串剥离单个末尾 `\n` 后按 `\n` 计数）。 */
+function diffHunkLineCount(text: string): number {
+  if (text === '') return 0
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text
+  let count = 1
+  for (let i = 0; i < body.length; i++) {
+    if (body.charCodeAt(i) === 10) count++
+  }
+  return count
+}
+
+/** 校验单个结构化 Diff Hunk 是否满足协议约束。 */
+export function isDiffHunk(value: unknown): value is DiffHunk {
+  return (
+    isRecord(value) &&
+    isPositiveSafeInt(value.oldStart) &&
+    isPositiveSafeInt(value.newStart) &&
+    typeof value.oldText === 'string' &&
+    typeof value.newText === 'string' &&
+    (value.atStart === undefined || typeof value.atStart === 'boolean') &&
+    (value.atEnd === undefined || typeof value.atEnd === 'boolean')
+  )
+}
+
+/** 校验多 Hunk 列表：至少 2 项、元素合法、按旧/新行号严格递增且互不重叠、首尾边界标志位置合法。 */
+function isValidDiffHunkList(value: unknown): value is DiffHunk[] {
+  if (!Array.isArray(value) || value.length < 2) return false
+  for (let i = 0; i < value.length; i++) {
+    const hunk = value[i]
+    if (!isDiffHunk(hunk)) return false
+    if (hunk.atStart === true && i !== 0) return false
+    if (hunk.atEnd === true && i !== value.length - 1) return false
+    if (i > 0) {
+      const prev = value[i - 1] as DiffHunk
+      const prevOldEnd = prev.oldStart + diffHunkLineCount(prev.oldText)
+      const prevNewEnd = prev.newStart + diffHunkLineCount(prev.newText)
+      if (hunk.oldStart <= prev.oldStart || hunk.oldStart < prevOldEnd) return false
+      if (hunk.newStart <= prev.newStart || hunk.newStart < prevNewEnd) return false
+    }
+  }
+  return true
+}
+
+export function isToolContent(value: unknown): value is ToolContent {
   if (!isRecord(value)) return false
   switch (value.type) {
     case 'markdown':
@@ -3010,12 +3102,42 @@ function isToolContent(value: unknown): value is ToolContent {
         typeof value.markdown === 'string' &&
         (value.trailingNewline === undefined || typeof value.trailingNewline === 'boolean')
       )
-    case 'diff':
-      return (
-        typeof value.path === 'string' &&
-        typeof value.newText === 'string' &&
-        (value.oldText === null || typeof value.oldText === 'string')
-      )
+    case 'diff': {
+      if (
+        typeof value.path !== 'string' ||
+        typeof value.newText !== 'string' ||
+        (value.oldText !== null && typeof value.oldText !== 'string')
+      ) {
+        return false
+      }
+      if (value.oldLineCount !== undefined && !isNonNegativeSafeInt(value.oldLineCount)) {
+        return false
+      }
+      if (value.newLineCount !== undefined && !isNonNegativeSafeInt(value.newLineCount)) {
+        return false
+      }
+      if (value.atStart !== undefined && typeof value.atStart !== 'boolean') return false
+      if (value.atEnd !== undefined && typeof value.atEnd !== 'boolean') return false
+
+      const hasInlineRange = value.oldStart !== undefined || value.newStart !== undefined
+      const hasInlineBoundary = value.atStart !== undefined || value.atEnd !== undefined
+      const hasHunks = value.hunks !== undefined
+
+      if (hasHunks) {
+        // 多 Hunk 形态与外层单 Hunk 字段互斥，且外层 oldText/newText 必须固定为 ''。
+        if (hasInlineRange || hasInlineBoundary) return false
+        if (value.oldText !== '' || value.newText !== '') return false
+        return isValidDiffHunkList(value.hunks)
+      }
+
+      if (hasInlineRange || hasInlineBoundary) {
+        // 单 Hunk 内联形态要求 oldStart/newStart 成对合法，且编辑操作 oldText 不可为 null。
+        if (!isPositiveSafeInt(value.oldStart) || !isPositiveSafeInt(value.newStart)) return false
+        if (value.oldText === null) return false
+      }
+
+      return true
+    }
     case 'ref':
       return isContentRef(value.ref)
     default:
