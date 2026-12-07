@@ -1336,11 +1336,11 @@ interface Live {
   nextPos: number
   /** Entries changed since the last checkpoint. */
   dirty: Set<string>
-  /** The stored part of the session view changed since the last checkpoint. */
+  /** The stored part of the session view, or the head, changed since the last checkpoint. */
   sessionDirty: boolean
   /**
-   * The next checkpoint replaces the stored thread: after a replay, or a write that failed after
-   * which another had gone.
+   * The next checkpoint replaces the stored thread: after a replay, or a write that conflicted or
+   * replaced it. Only a thread memory holds whole is written so (`holdsWholeThread`).
    */
   rewrite: boolean
   /** Checkpoints sent to the thread store, which the writes that fail compare. */
@@ -1525,7 +1525,10 @@ interface Live {
   setAside: PositionedEntry[] | null
   /** The set-aside entries changed since the last checkpoint, which writes them whole. */
   setAsideDirty: boolean
-  /** The position the next checkpoint drops the stored thread from, as an edit cut it there. */
+  /**
+   * The position the next checkpoint drops the stored thread from, as an edit cut it there or a
+   * failed write is written again from there (`rewriteFrom`).
+   */
   cutAt: number | null
   /** The cut of the agent's own session for an edit, while it runs. */
   rewinding: Promise<void> | null
@@ -8578,7 +8581,18 @@ export class SessionManager {
       this.scheduleCheckpoint(live)
       return
     }
-    const replace = live.rewrite
+    let replace = live.rewrite
+    if (replace && !this.holdsWholeThread(live)) {
+      // Replacing the stored thread with part of it would drop the rest.
+      live.rewrite = false
+      replace = false
+      this.rewriteFrom(live, 0)
+      live.setAsideDirty = true
+      this.deps.diagnostics.log(
+        'warn',
+        `Session ${live.id} holds only part of its thread; storing it again from position ${live.cutAt}`,
+      )
+    }
     if (replace || live.cutAt !== null) {
       this.deps.onThreadHistoryChanged?.(live.id)
     }
@@ -8664,25 +8678,52 @@ export class SessionManager {
     if (live.lastWrite !== inFlight) await live.lastWrite
   }
 
+  /** Whether memory holds every entry of the thread, as replacing the stored one needs. */
+  private holdsWholeThread(live: Live): boolean {
+    const { order } = live.thread
+    return live.positions.size === order.length && order.every((id) => live.positions.has(id))
+  }
+
+  /** The lowest position from which memory holds every entry of the thread. */
+  private heldFrom(live: Live): number {
+    let from = 0
+    for (const [id, pos] of live.positions) {
+      if (!(id in live.thread.byId)) from = Math.max(from, pos + 1)
+    }
+    return from
+  }
+
   /**
-   * A write changes nothing when it fails, so the next one takes its entries again, or the whole
-   * thread when another write went after it, which may have stored entries placed by its.
+   * The next checkpoint drops the stored thread from this position on, or from the first memory
+   * holds everything after, and writes again what memory holds there.
+   */
+  private rewriteFrom(live: Live, pos: number): void {
+    const from = Math.max(pos, this.heldFrom(live))
+    const cut = Math.min(live.cutAt ?? from, from)
+    live.cutAt = cut
+    for (const [id, at] of live.positions) {
+      if (at >= cut && id in live.thread.byId) live.dirty.add(id)
+    }
+  }
+
+  /**
+   * A write changes nothing when it fails, so the next one takes what it held again. A cut goes
+   * again with what follows it, as does a write another went after, since that one's rows took
+   * their turn from the rows before them; one that conflicted or replaced the thread goes whole.
    */
   private writeFailed(live: Live, change: ThreadWrite, write: number, error: unknown): void {
     const code = error instanceof ThreadStoreError ? error.code : null
-    // A cut or the set-aside entries go again with the whole thread, which carries both.
-    const edit = change.cut !== undefined || change.setAside !== undefined
-    if (
-      change.replace ||
-      edit ||
-      write !== live.writes ||
-      code === 'conflict' ||
-      code === 'corrupt'
-    ) {
+    if (change.replace || code === 'conflict' || code === 'corrupt') {
       live.rewrite = true
     } else {
       for (const { entry } of change.entries) live.dirty.add(entry.id)
       if (change.session) live.sessionDirty = true
+      if (change.setAside !== undefined) live.setAsideDirty = true
+      let from = change.cut ?? Infinity
+      if (write !== live.writes) {
+        for (const { pos } of change.entries) from = Math.min(from, pos)
+      }
+      if (from !== Infinity) this.rewriteFrom(live, from)
     }
     // Kept for the next write, which takes only the bytes it is handed.
     for (const blob of change.blobs ?? []) {
@@ -15979,7 +16020,8 @@ export class SessionManager {
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId)
     this.stampConfig(live.record)
-    live.rewrite = true
+    // Every write stores the head, so the next one takes it; the entries stay as stored.
+    live.sessionDirty = true
     this.update(live, { acpSessionId: setup.sessionId })
     this.save(live)
     return setup.config

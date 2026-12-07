@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
@@ -57,8 +58,8 @@ import { FakeAppServer, threadResponse, turn as codexTurn } from './testing/fake
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
 import { historyPage } from './carried-context'
-import { EMPTY_SESSION, type StoredThread } from './threads/model'
-import type { ThreadStore } from './threads/store'
+import { EMPTY_SESSION, type StoredThread, type ThreadWrite } from './threads/model'
+import { ThreadStoreError, type ThreadStore } from './threads/store'
 import type { WorktreeInspection } from './worktrees/api'
 import type { WorktreeManager } from './worktrees/manager'
 
@@ -1142,6 +1143,212 @@ describe('answering a problem report', () => {
         total: all.length,
       })),
     )
+    db.close()
+  })
+})
+
+describe('storing a thread again', () => {
+  const record: SessionRecord = {
+    id: 's1',
+    agentId: 'claude-code',
+    acpSessionId: 'acp-1',
+    projectPath: '/repo',
+    title: 'Fix the build',
+    createdAt: 1,
+    updatedAt: 1,
+    lastViewedAt: null,
+    parentId: null,
+    origin: 'user',
+    description: null,
+    branch: null,
+  }
+  const head = { agentId: 'claude-code' as const, acpSessionId: 'acp-1' }
+  const user = (id: string): ThreadEntry => ({
+    kind: 'user',
+    id,
+    content: [{ type: 'text', text: id }],
+  })
+  const reply = (id: string): ThreadEntry => ({
+    kind: 'agent',
+    id,
+    markdown: id,
+    attachments: [],
+    streaming: false,
+  })
+  type Live = {
+    thread: { order: string[]; byId: Record<string, ThreadEntry> }
+    lastWrite: Promise<boolean>
+  }
+  type Internals = {
+    revive(sessionId: string): Promise<Live>
+    emit(live: Live, patches: unknown[]): boolean
+    checkpoint(live: Live, options?: { final?: boolean }): void
+  }
+
+  /** A stored session of two turns over a real thread database, whose writes `fail` may refuse. */
+  async function stored(
+    fail: (change: ThreadWrite) => Error | Promise<Error> | null,
+    agents?: Record<string, unknown>,
+  ) {
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: [record] })
+    await file.flush()
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    const entries = [user('e:1'), reply('e:2'), user('e:3'), reply('e:4')]
+    db.write('s1', { head, entries: entries.map((entry, pos) => ({ pos, entry })) })
+    const writes: ThreadWrite[] = []
+    const { sessions } = manager(
+      {},
+      {
+        ...(agents ? { agents } : {}),
+        timings: { checkpointMs: 1 },
+        threads: {
+          load: async (id) => db.load(id),
+          write: async (id, change) => {
+            writes.push(change)
+            const error = await fail(change)
+            if (error) throw error
+            db.write(id, change)
+          },
+          find: async () => ({ matches: [], capped: false, indexing: null }),
+        },
+      },
+    )
+    await sessions.load()
+    return { sessions, db, writes, internals: sessions as unknown as Internals }
+  }
+
+  const storedIds = (db: ThreadDb) => db.load('s1')?.entries.map(({ entry }) => entry.id)
+
+  it('stores the head of a session its agent renewed, not its whole thread again', async () => {
+    const newSession = vi.fn(async () => ({ sessionId: 'acp-2', config: [] }))
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+      },
+      connection: {
+        isClosed: false,
+        register: () => {},
+        unregister: () => {},
+        reopen: () => {},
+        newSession,
+        resumeSession: async () => {
+          throw new AgentRequestError('agent_error', 'No conversation found', -32002)
+        },
+        prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      },
+    }
+    const { sessions, db, writes } = await stored(() => null, {
+      name: () => 'Claude Code',
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      environmentConfig: () => null,
+      signedIn: () => {},
+    })
+    await sessions.queue('s1', [{ type: 'text', text: 'Continue' }])
+    await vi.waitFor(() => expect(newSession).toHaveBeenCalled())
+    await sessions.find('s1', 'Continue')
+    expect(writes.some((change) => change.replace)).toBe(false)
+    expect(db.load('s1')?.head).toEqual({ agentId: 'claude-code', acpSessionId: 'acp-2' })
+    expect(storedIds(db)?.slice(0, 4)).toEqual(['e:1', 'e:2', 'e:3', 'e:4'])
+    db.close()
+  })
+
+  it('writes an edit whose write failed again from its cut, not whole', async () => {
+    let failed = false
+    const { sessions, db, writes } = await stored(
+      (change) => {
+        if (change.cut === undefined || failed) return null
+        failed = true
+        return new Error('disk I/O error')
+      },
+      { name: () => 'Claude Code', status: () => ({ capabilities: { rewind: true } }) },
+    )
+    await sessions.rewind('s1', 'e:3', [])
+    await vi.waitFor(() =>
+      expect(writes.filter((change) => change.cut !== undefined)).toHaveLength(2),
+    )
+    const retry = writes.findLast((change) => change.cut !== undefined)!
+    expect(retry.cut).toBe(2)
+    expect(retry.replace).toBeUndefined()
+    expect(retry.setAside?.map(({ entry }) => entry.id)).toEqual(['e:3', 'e:4'])
+    await vi.waitFor(() => expect(storedIds(db)).toEqual(['e:1', 'e:2']))
+    expect(db.load('s1')?.setAside.map(({ pos, entry }) => [pos, entry.id])).toEqual([
+      [2, 'e:3'],
+      [3, 'e:4'],
+    ])
+    db.close()
+  })
+
+  it('writes again from the first entry of a failed write another went after', async () => {
+    let release = (): void => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let failed = false
+    const { db, writes, internals } = await stored((change) => {
+      if (failed || !change.entries.some(({ entry }) => entry.id === 'e:5')) return null
+      failed = true
+      return held.then(() => new Error('disk I/O error'))
+    })
+    const live = await internals.revive('s1')
+    internals.emit(live, [{ op: 'entry.add', entry: user('e:5') }])
+    internals.checkpoint(live)
+    internals.emit(live, [{ op: 'entry.add', entry: reply('e:6') }])
+    internals.checkpoint(live, { final: true })
+    await vi.waitFor(() => expect(storedIds(db)).toEqual(['e:1', 'e:2', 'e:3', 'e:4', 'e:6']))
+    release()
+    await vi.waitFor(() => expect(storedIds(db)).toHaveLength(6))
+    const retry = writes.at(-1)!
+    expect(retry.cut).toBe(4)
+    expect(retry.replace).toBeUndefined()
+    expect(retry.entries.map(({ pos, entry }) => [pos, entry.id])).toEqual([
+      [4, 'e:5'],
+      [5, 'e:6'],
+    ])
+    // The reply stored before its message takes that message's turn once written again.
+    const raw = new DatabaseSync(path.join(dir, 'threads.db'))
+    const rows = raw
+      .prepare('SELECT entry_id, turn FROM entries WHERE session_id = ? ORDER BY pos')
+      .all('s1')
+      .map((row) => [row.entry_id, row.turn])
+    raw.close()
+    expect(rows).toEqual([
+      ['e:1', 0],
+      ['e:2', 0],
+      ['e:3', 2],
+      ['e:4', 2],
+      ['e:5', 4],
+      ['e:6', 4],
+    ])
+    db.close()
+  })
+
+  it('never replaces the stored thread with the part of it memory holds', async () => {
+    let failed = false
+    const { db, writes, internals } = await stored((change) => {
+      if (failed || !change.entries.some(({ entry }) => entry.id === 'e:5')) return null
+      failed = true
+      return new ThreadStoreError('Entry e:5 is stored elsewhere', 'conflict')
+    })
+    const live = await internals.revive('s1')
+    // As a bounded window leaves it: the first turn is stored, and only its positions are known.
+    const { order, byId } = live.thread
+    const held = Object.fromEntries(
+      Object.entries(byId).filter(([id]) => !order.slice(0, 2).includes(id)),
+    )
+    live.thread = { ...live.thread, order: order.slice(2), byId: held }
+    internals.emit(live, [{ op: 'entry.add', entry: user('e:5') }])
+    await vi.waitFor(() => expect(writes).toHaveLength(2))
+    await live.lastWrite
+    expect(writes[1]!.cut).toBe(2)
+    expect(writes[1]!.replace).toBeUndefined()
+    expect(storedIds(db)).toEqual(['e:1', 'e:2', 'e:3', 'e:4', 'e:5'])
     db.close()
   })
 })
