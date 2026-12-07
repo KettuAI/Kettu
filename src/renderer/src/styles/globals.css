@@ -549,9 +549,12 @@
   }
 }
 
-/* Pause infinite decorative animations while the page is hidden (minimized / another Space / hidden panel). */
-:root[data-page-hidden] {
+/* Pause infinite decorative animations while the page is hidden (minimized / another Space / hidden
+   panel) or another app has the focus. */
+:root:is([data-page-hidden], [data-window-blurred]) {
   & .animate-pulse,
+  & .motion-safe\:animate-pulse,
+  & .motion-safe\:animate-ping,
   & .animate-spin,
   & .animate-attention,
   & .animate-breathe,
