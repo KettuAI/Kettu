@@ -30,7 +30,7 @@ import {
   type BotWorkspaceEntry,
   type BotWorkspaceFileContent,
 } from '@shared/bots'
-import type { MemoryEntry, MemoryScope } from '@shared/memory'
+import type { MemoryEntry } from '@shared/memory'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { toast } from '@renderer/components/ui/toast'
@@ -39,7 +39,7 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes, clockTime, fullTime, monthDay } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { isMac } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -49,6 +49,7 @@ import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useMemoryChanges } from '@renderer/stores/memory'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSettings } from '@renderer/stores/view'
+import { refreshBotMemory, useBotMemoryStore } from './bot-memory-store'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 
 type T = TFunction<'bots'>
@@ -165,24 +166,21 @@ export function BotMemorySection({
   const memoryChanges = useMemoryChanges(home)
   const chatName = useChatNameOf(bot)
   const now = useNow()
-  const [entries, setEntries] = useState<MemoryEntry[] | null>(null)
+  // 使用持久化 SWR 缓存，切回 Memory 首帧立即呈现上次列表，避免先闪空再跳出条目。
+  const entries = useBotMemoryStore((s) => s.entries[bot.id])
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
 
-  const scope = useMemo<MemoryScope>(() => ({ layer: 'bot', botId: bot.id }), [bot.id])
   useEffect(() => {
-    let stale = false
-    host('memory.list', { scope })
-      .then((list) => {
-        if (!stale) setEntries(list)
-      })
-      .catch(() => {
-        if (!stale) setEntries([])
-      })
-    return () => {
-      stale = true
-    }
-  }, [scope, home, memoryChanges])
+    void refreshBotMemory(bot.id).catch(() => {
+      // 仅在尚无任何缓存时落为空数组，保留已有缓存避免瞬时报错闪空。
+      if (useBotMemoryStore.getState().entries[bot.id] === undefined) {
+        useBotMemoryStore.setState((s) => ({
+          entries: { ...s.entries, [bot.id]: [] as MemoryEntry[] },
+        }))
+      }
+    })
+  }, [bot.id, home, memoryChanges])
 
   const sorted = useMemo(
     () => [...(entries ?? [])].sort((a, b) => b.updatedAt - a.updatedAt),
@@ -197,8 +195,7 @@ export function BotMemorySection({
   }, [sorted, query])
 
   const reload = async () => {
-    const list = await host('memory.list', { scope }).catch(() => entries ?? [])
-    setEntries(list)
+    await refreshBotMemory(bot.id).catch(() => entries ?? [])
     await useBotsStore
       .getState()
       .load(home)
@@ -226,7 +223,8 @@ export function BotMemorySection({
   }
 
   const trimmedQuery = query.trim()
-  const isEmpty = entries !== null && entries.length === 0 && proposals.length === 0
+  const loaded = entries !== undefined
+  const isEmpty = loaded && entries.length === 0 && proposals.length === 0
 
   return (
     <>
@@ -300,7 +298,7 @@ export function BotMemorySection({
             {t('memory.addFirst')}
           </button>
         </div>
-      ) : (
+      ) : loaded ? (
         <div className="kbp-grp-v">
           <div className="kbp-grp-v__h">
             <span>
@@ -315,7 +313,7 @@ export function BotMemorySection({
             </button>
           </div>
 
-          {entries !== null && entries.length > 0 && shown.length === 0 && trimmedQuery && (
+          {entries.length > 0 && shown.length === 0 && trimmedQuery && (
             <div className="kbp-none-v">
               <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
               <button
@@ -374,7 +372,7 @@ export function BotMemorySection({
             )
           })}
         </div>
-      )}
+      ) : null}
     </>
   )
 }

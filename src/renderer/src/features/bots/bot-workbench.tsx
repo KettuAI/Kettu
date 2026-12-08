@@ -125,6 +125,7 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { SHEET } from '@renderer/features/shell/sheet'
+import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { botHost, errorMessage, hostAt } from '@renderer/lib/host'
@@ -190,6 +191,10 @@ import { useChannelView } from './channel-view'
 import './bot-pages.css'
 
 const NO_COMMANDS: SlashCommand[] = []
+/** 右侧 Bot 独立列纯合成器滑入/滑出动画时长（毫秒），与 CSS 动画保持一致。 */
+const BOT_COLUMN_GLIDE_MS = 320
+/** 窄窗浮层模式进出场动画时长（毫秒）。 */
+const BOT_FLOAT_GLIDE_MS = 220
 
 const BotSettings = lazy(() => import('./bot-settings'))
 const TerminalBottomDock = lazy(() =>
@@ -259,24 +264,116 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const columnOpen = floating ? overlayOpen : dockedOpen
   const showColumnArea = settingsPage === null && memoryDoc === null && !recordShown
 
-  // Keep column content mounted while the 200ms collapse transition runs, then unmount cleanly.
-  const [closingBot, setClosingBot] = useState<string | null>(null)
-  const [prevDocked, setPrevDocked] = useState({ botId, open: dockedOpen })
-  if (prevDocked.botId !== botId || prevDocked.open !== dockedOpen) {
-    const wasOpenSameBot = prevDocked.botId === botId && prevDocked.open && !dockedOpen
-    setPrevDocked({ botId, open: dockedOpen })
-    setClosingBot(
-      wasOpenSameBot && !floating && showColumnArea && !prefersReducedMotion() ? botId : null,
-    )
+  // 使用纯 GPU 合成器动画驱动展开/收起，避免逐帧 width 过渡引发左侧会话区全量重排；
+  // 收起后保留已打开过的列实例（隐藏且 inert），再次展开时零重挂载、零重复拉取。
+  const [dockedGlide, setDockedGlide] = useState<'open' | 'close' | null>(null)
+  const [floatGlide, setFloatGlide] = useState<'open' | 'close' | null>(null)
+  const [slotHydrated, setSlotHydrated] = useState({ botId, ready: dockedOpen })
+  const [prevColumn, setPrevColumn] = useState({
+    botId,
+    dockedOpen,
+    overlayOpen,
+    floating,
+    showColumnArea,
+  })
+  if (
+    slotHydrated.botId !== botId ||
+    (dockedOpen && !floating && showColumnArea && !slotHydrated.ready)
+  ) {
+    setSlotHydrated({ botId, ready: dockedOpen && !floating && showColumnArea })
+  }
+  if (
+    prevColumn.botId !== botId ||
+    prevColumn.dockedOpen !== dockedOpen ||
+    prevColumn.overlayOpen !== overlayOpen ||
+    prevColumn.floating !== floating ||
+    prevColumn.showColumnArea !== showColumnArea
+  ) {
+    const sameContext =
+      prevColumn.botId === botId &&
+      prevColumn.floating === floating &&
+      prevColumn.showColumnArea &&
+      showColumnArea &&
+      !prefersReducedMotion()
+    const nextDockedGlide: 'open' | 'close' | null =
+      sameContext && !floating && prevColumn.dockedOpen !== dockedOpen
+        ? dockedOpen
+          ? 'open'
+          : 'close'
+        : null
+    const nextFloatGlide: 'open' | 'close' | null =
+      sameContext && floating && prevColumn.overlayOpen !== overlayOpen
+        ? overlayOpen
+          ? 'open'
+          : 'close'
+        : null
+    setPrevColumn({ botId, dockedOpen, overlayOpen, floating, showColumnArea })
+    setDockedGlide(nextDockedGlide)
+    setFloatGlide(nextFloatGlide)
   }
 
+  // 在首帧绘制前写入一次性合成器起点偏移，支持连续点击时中途无缝反向折返。
+  const interruptedTxRef = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const one = oneRef.current
+    const slot = slotRef.current
+    if (!one || !dockedGlide || !showColumnArea || floating) {
+      interruptedTxRef.current = null
+      if (one) {
+        delete one.dataset.glide
+        one.style.removeProperty('--kbp-glide-w')
+        one.style.removeProperty('--kbp-glide-open-x')
+        one.style.removeProperty('--kbp-glide-from-x')
+      }
+      return
+    }
+    const width =
+      slot && slot.offsetWidth > 0
+        ? slot.offsetWidth
+        : sheetWidth > 0
+          ? clampBotPanelWidth(preferredWidth, sheetWidth)
+          : preferredWidth
+    const previousTx = interruptedTxRef.current
+    interruptedTxRef.current = null
+    const clampedTx = previousTx === null ? null : Math.min(Math.max(previousTx, 0), width)
+    one.style.setProperty('--kbp-glide-w', `${width}px`)
+    if (dockedGlide === 'open') {
+      one.style.setProperty('--kbp-glide-open-x', `${clampedTx ?? width}px`)
+      one.style.removeProperty('--kbp-glide-from-x')
+    } else {
+      one.style.setProperty('--kbp-glide-from-x', `${clampedTx ?? 0}px`)
+      one.style.removeProperty('--kbp-glide-open-x')
+    }
+    one.dataset.glide = dockedGlide
+    return () => {
+      if (one.dataset.glide && slot) {
+        interruptedTxRef.current = readTranslateX(getComputedStyle(slot).transform)
+      } else {
+        interruptedTxRef.current = null
+      }
+      delete one.dataset.glide
+      one.style.removeProperty('--kbp-glide-w')
+      one.style.removeProperty('--kbp-glide-open-x')
+      one.style.removeProperty('--kbp-glide-from-x')
+    }
+  }, [dockedGlide, floating, preferredWidth, sheetWidth, showColumnArea])
+
   useEffect(() => {
-    if (closingBot !== botId) return
+    if (!dockedGlide) return
     const timer = window.setTimeout(() => {
-      setClosingBot((current) => (current === botId ? null : current))
-    }, 210)
+      interruptedTxRef.current = null
+      setDockedGlide(null)
+    }, BOT_COLUMN_GLIDE_MS)
     return () => window.clearTimeout(timer)
-  }, [botId, closingBot])
+  }, [dockedGlide])
+
+  useEffect(() => {
+    if (!floatGlide) return
+    const timer = window.setTimeout(() => {
+      setFloatGlide(null)
+    }, BOT_FLOAT_GLIDE_MS)
+    return () => window.clearTimeout(timer)
+  }, [floatGlide])
 
   // Escape closes the floating column when no higher overlay/dialog is open.
   useEffect(() => {
@@ -459,6 +556,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     else setBotPanelOpen(bot.id, true)
   }
   const handleCloseColumn = () => {
+    // 收起前释放列内按钮焦点，避免在祖先挂上 aria-hidden 时触发无障碍焦点阻塞警告。
+    const active = document.activeElement
+    if (active instanceof HTMLElement && slotRef.current?.contains(active)) {
+      active.blur()
+    }
     if (floating) setBotPanelOverlay(bot.id, false)
     else setBotPanelOpen(bot.id, false)
   }
@@ -571,7 +673,8 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     : ''
   const bodyResetKey = `${bot.id}:${memoryDocKey}:${settingsPage ?? ''}:${recordShown ? 'record' : ''}:${chat.id}:${chatSessionId ?? ''}`
   const slotOpenNow = dockedOpen
-  const slotMountedNow = dockedOpen || closingBot === botId
+  const slotMountedNow = dockedOpen || (slotHydrated.botId === botId && slotHydrated.ready)
+  const floatMountedNow = columnOpen || floatGlide === 'close'
 
   return (
     <div
@@ -617,8 +720,8 @@ export default function BotWorkbench({ botId }: { botId: string }) {
             key={bot.id}
             ref={slotRef}
             className={cn(
-              'kbp-slot kbp-slot--anim',
-              slotOpenNow && 'kbp-slot--open',
+              'kbp-slot',
+              slotOpenNow ? 'kbp-slot--open' : 'kbp-slot--closed',
               resizing && 'kbp-slot--resizing',
             )}
             style={{ '--kbp-w': `${dockedWidth}px` } as CSSProperties}
@@ -631,7 +734,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                   botId={bot.id}
                   containerRef={oneRef}
                   slotRef={slotRef}
-                  onResizeStart={() => setResizing(true)}
+                  onResizeStart={() => {
+                    setDockedGlide(null)
+                    setResizing(true)
+                  }}
                   onLiveWidth={setLiveWidth}
                   onResizeEnd={() => setResizing(false)}
                 />
@@ -648,12 +754,17 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           </div>
         )}
 
-        {showColumnArea && floating && columnOpen && (
+        {showColumnArea && floating && floatMountedNow && (
           <>
-            <div className="kbp-float-backdrop" aria-hidden="true" onClick={handleCloseColumn} />
+            {columnOpen && (
+              <div className="kbp-float-backdrop" aria-hidden="true" onClick={handleCloseColumn} />
+            )}
             <div
               className="kbp-float-wrap"
+              data-closing={floatGlide === 'close' ? '' : undefined}
               style={{ '--kbp-w': `${floatWidth}px` } as CSSProperties}
+              aria-hidden={!columnOpen}
+              inert={!columnOpen || undefined}
             >
               <BotProfileColumn
                 bot={bot}

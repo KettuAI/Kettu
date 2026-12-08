@@ -4726,6 +4726,20 @@
 
 /* ---------- Bot profile column (single sheet: chat | 1px rule | Bot's own column) ---------- */
 
+/* 仅向直接子列传递合成器滑轨变量，阻断向深层消息 DOM 树的级联样式失效。 */
+@property --kbp-glide-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --kbp-glide-open-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kbp-glide-from-x {
+  syntax: '*';
+  inherits: false;
+}
+
 .kbp-one {
   position: relative;
   display: flex;
@@ -4733,6 +4747,13 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
+  overflow: clip;
+}
+.kbp-one > .kbp-chat,
+.kbp-one > .kbp-slot {
+  --kbp-glide-w: inherit;
+  --kbp-glide-open-x: inherit;
+  --kbp-glide-from-x: inherit;
 }
 .kbp-one[data-resizing] {
   cursor: col-resize;
@@ -4756,22 +4777,24 @@
   min-height: 0;
 }
 
-/* Docked column slot: animates width 0 <-> target (200ms ease-out) without reflowing inner content. */
+/* Docked column slot: single-pass target layout + pure GPU compositor transform glide (no per-frame width reflow). */
 .kbp-slot {
   position: relative;
   flex: none;
-  width: 0;
+  width: var(--kbp-w, 400px);
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
-}
-.kbp-slot--open {
-  width: var(--kbp-w, 400px);
   overflow: visible;
 }
-.kbp-slot--anim {
-  overflow: hidden;
-  transition: width 200ms ease-out;
+.kbp-slot--closed {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(100%, 0, 0);
+  contain: layout style paint;
 }
 .kbp-slot--resizing {
   transition: none;
@@ -4779,17 +4802,84 @@
 .kbp-slot__inner {
   position: relative;
   display: flex;
-  width: var(--kbp-w, 400px);
+  width: 100%;
   height: 100%;
   min-height: 0;
 }
-@media (prefers-reduced-motion: reduce) {
-  .kbp-slot--anim {
-    transition: none;
+.kbp-one[data-glide='open'] > .kbp-slot {
+  z-index: 4;
+  visibility: visible;
+  will-change: transform;
+  animation: kbp-glide-open 320ms var(--ease) both;
+}
+.kbp-one[data-glide='open'] > .kbp-slot .kbp-body {
+  will-change: opacity;
+  animation: kbp-glide-fade-in 200ms ease both;
+}
+.kbp-one[data-glide='close'] > .kbp-chat {
+  will-change: clip-path;
+  animation: kbp-glide-close-chat 320ms var(--ease) both;
+}
+.kbp-one[data-glide='close'] > .kbp-slot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  width: var(--kbp-glide-w, var(--kbp-w, 400px));
+  visibility: visible;
+  pointer-events: none;
+  will-change: transform;
+  animation: kbp-glide-close 320ms var(--ease) both;
+}
+@keyframes kbp-glide-open {
+  from {
+    transform: translate3d(var(--kbp-glide-open-x, 100%), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
   }
 }
-:root[data-reduce-motion='always'] .kbp-slot--anim {
-  transition: none;
+@keyframes kbp-glide-close {
+  from {
+    transform: translate3d(var(--kbp-glide-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+@keyframes kbp-glide-close-chat {
+  from {
+    clip-path: inset(0 calc(var(--kbp-glide-w, 0px) - var(--kbp-glide-from-x, 0px)) 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes kbp-glide-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kbp-one[data-glide] > .kbp-chat,
+  .kbp-one[data-glide] > .kbp-slot,
+  .kbp-one[data-glide] > .kbp-slot .kbp-body {
+    animation: none !important;
+    clip-path: none !important;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(
+    .kbp-one[data-glide] > .kbp-chat,
+    .kbp-one[data-glide] > .kbp-slot,
+    .kbp-one[data-glide] > .kbp-slot .kbp-body
+  ) {
+  animation: none !important;
+  clip-path: none !important;
 }
 
 /* Invisible resize handle centered on the 1px divider between chat and Bot column. */
@@ -4848,16 +4938,31 @@
   display: flex;
   width: var(--kbp-w, 400px);
   max-width: calc(100% - 12px);
-  animation: kbp-float-in 200ms ease-out both;
+  will-change: transform, opacity;
+  animation: kbp-float-in 220ms var(--ease) both;
+}
+.kbp-float-wrap[data-closing] {
+  pointer-events: none;
+  animation: kbp-float-out 200ms ease-in both;
 }
 @keyframes kbp-float-in {
   from {
     opacity: 0;
-    transform: translateX(16px);
+    transform: translate3d(20px, 0, 0);
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes kbp-float-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -4894,6 +4999,7 @@
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 /* Full profile identity header (64px avatar, name, status · computer, first sentence of role). */
