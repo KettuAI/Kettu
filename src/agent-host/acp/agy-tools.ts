@@ -359,7 +359,11 @@ export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?
     const remembered = unwrappedCalls.get(scope)?.get(update.toolCallId)
     if (remembered && !toolInput(update)) return restoreRemembered(update, remembered)
   }
-  if (currentName.startsWith('mcp_') && scope && !unwrappedCalls.get(scope)?.has(update.toolCallId)) {
+  if (
+    currentName.startsWith('mcp_') &&
+    scope &&
+    !unwrappedCalls.get(scope)?.has(update.toolCallId)
+  ) {
     rememberUnwrapped(scope, update.toolCallId, {
       name: currentName,
       title: update.title ?? `Run ${currentName}`,

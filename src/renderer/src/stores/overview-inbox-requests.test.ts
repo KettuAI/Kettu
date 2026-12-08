@@ -222,7 +222,7 @@ import {
   receiveInboxSuggestion,
   resetInboxRequestsStore,
   useInboxRequests,
-} from './use-inbox-requests'
+} from '@renderer/features/overview/use-inbox-requests'
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {

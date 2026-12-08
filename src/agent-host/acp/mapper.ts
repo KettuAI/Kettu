@@ -543,7 +543,9 @@ function mapToolCall(
   const effectiveStatus =
     changes.status ?? (existing?.kind === 'tool' ? existing.status : undefined)
   const effectiveRawInput =
-    update.rawInput ?? changes.rawInput ?? (existing?.kind === 'tool' ? existing.rawInput : undefined)
+    update.rawInput ??
+    changes.rawInput ??
+    (existing?.kind === 'tool' ? existing.rawInput : undefined)
   if (
     (effectiveStatus === 'completed' || effectiveStatus === 'failed') &&
     update.rawOutput != null

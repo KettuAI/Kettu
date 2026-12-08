@@ -5,7 +5,7 @@ import {
   suggestionFallbackName,
   workflowCardOf,
   workflowToolOf,
-} from './workflow-tools'
+} from '@renderer/features/session/entries/workflow-tools'
 
 function makeToolEntry(overrides: Partial<ToolEntry> = {}): ToolEntry {
   return {

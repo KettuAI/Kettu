@@ -43,7 +43,10 @@ interface InboxRequestsStore {
   versions: Record<string, number>
   setBucket(sessionId: string, bucket: SessionRequestsBucket): void
   removeSessions(keep: ReadonlySet<string>): void
-  invalidateSession(sessionId: string, options?: { clearBucket?: boolean; bumpVersion?: boolean }): void
+  invalidateSession(
+    sessionId: string,
+    options?: { clearBucket?: boolean; bumpVersion?: boolean },
+  ): void
   invalidateSessions(sessionIds: readonly string[], options?: { clearBucket?: boolean }): void
   receiveSuggestion(suggestion: WorkflowSuggestion): void
   forgetSession(sessionId: string): void
