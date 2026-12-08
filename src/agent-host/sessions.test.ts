@@ -17503,5 +17503,15 @@ describe('frozen system prompt prefix snapshot & non-claude cache TTL release (#
     now += 16 * 60_000
     expect(releaseAtOf(agy.id).plan?.why).toBe('out of view')
     expect(releaseAtOf(codex.id).plan?.why).toBe('out of view')
+
+    // 5. 未携带显式 TTL（ttl: null）的非 claude-code 会话不被默认 5 分钟兜底拖住空闲释放。
+    const agyLive = agyNormal.live as unknown as {
+      thread: { session: { usage: { cache?: { lastRequestAt: number; ttl: number | null } } } }
+    }
+    agyLive.thread.session.usage = {
+      ...agyLive.thread.session.usage,
+      cache: { lastRequestAt: now, ttl: null },
+    }
+    expect(releaseAtOf(agy.id).plan?.why).toBe('out of view')
   })
 })

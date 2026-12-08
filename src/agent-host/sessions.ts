@@ -1717,6 +1717,12 @@ function cacheExpiresAt(live: Live): number | null {
   return cache ? cache.lastRequestAt + (cache.ttl ?? CACHE_TTL_MS) : null
 }
 
+/** 非 claude-code 会话仅在显式携带正数 `usage.cache.ttl` 时才返回缓存过期时间，避免无显式 TTL 的会话被默认 5 分钟兜底拖住空闲释放。 */
+function explicitCacheExpiresAt(live: Live): number | null {
+  const cache = live.thread.session.usage?.cache
+  return cache && cache.ttl !== null && cache.ttl > 0 ? cache.lastRequestAt + cache.ttl : null
+}
+
 /**
  * Claude Code takes its effort from the command line it resumes with, not from the session, so a
  * resumed session's effort and model go out again even when they look unchanged. A default needs
@@ -16397,7 +16403,7 @@ export class SessionManager {
     if (!idle || harness !== 'claude-code') {
       const rule = idle?.rule()
       const critical = rule?.now === true || idle?.memoryState() === 'critical'
-      const expiry = cacheExpiresAt(live)
+      const expiry = explicitCacheExpiresAt(live)
       if (harness === 'antigravity' || harness === 'codebuddy') {
         if (critical) return { due: now, why: 'memory critical' }
         const tight = idle?.memoryState() === 'tight' && rule
