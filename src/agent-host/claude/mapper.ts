@@ -10,6 +10,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
+import { kettuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { t } from '../i18n'
 import { isSleepToolName } from '../interruptible-wait'
@@ -882,7 +883,10 @@ export class ClaudeMapper {
     const status: ToolEntry['status'] = block.is_error === true ? 'failed' : 'completed'
     const content = resultContent(name, block, structured, entry.content)
     const own = name.startsWith(KETTU_PREFIX)
-      ? workflowToolStructured(name.slice(KETTU_PREFIX.length), structured)
+      ? workflowToolStructured(
+          kettuGatewayCallOf(name, tool?.input)?.tool ?? name.slice(KETTU_PREFIX.length),
+          structured,
+        )
       : undefined
     const changes = {
       status,

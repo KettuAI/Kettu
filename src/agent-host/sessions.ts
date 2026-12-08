@@ -315,7 +315,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import type { AgentProviderManager } from './providers/manager'
-import { WORKFLOW_CARD_TOOLS, workflowToolOfTitle, type WorkflowCardTool } from '@shared/mcp-call'
+import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import {
   attachSessionToPlanItems,
   latestPlanInThread,
@@ -4132,7 +4132,7 @@ export class SessionManager {
     for (const id of thread.order) {
       const entry = thread.byId[id]
       if (entry?.kind !== 'tool') continue
-      if (!workflowToolOfTitle(entry.title)) continue
+      if (!workflowToolOfCall(entry.title, entry.rawInput)) continue
       if (entry.structured === undefined && entry.content.length === 0) continue
       kept.set(entry.id, {
         content: entry.content,
@@ -4151,7 +4151,7 @@ export class SessionManager {
       if (entry.kind !== 'tool' || (entry.status !== 'completed' && entry.status !== 'failed')) {
         return patch
       }
-      if (!workflowToolOfTitle(entry.title)) return patch
+      if (!workflowToolOfCall(entry.title, entry.rawInput)) return patch
       const prior = saved.get(entry.id)
       if (!prior) return patch
       const needStructured = entry.structured === undefined && prior.structured !== undefined
@@ -4173,7 +4173,8 @@ export class SessionManager {
       const nextStatus = changes.status ?? existing.status
       if (nextStatus !== 'completed' && nextStatus !== 'failed') return patch
       const title = typeof changes.title === 'string' ? changes.title : existing.title
-      if (!workflowToolOfTitle(title)) return patch
+      const rawInput = changes.rawInput ?? existing.rawInput
+      if (!workflowToolOfCall(title, rawInput)) return patch
       const prior = saved.get(patch.id)
       if (!prior) return patch
       const effectiveStructured = changes.structured ?? existing.structured
@@ -4206,7 +4207,7 @@ export class SessionManager {
       if (entry.kind !== 'tool' || (entry.status !== 'completed' && entry.status !== 'failed')) {
         return patch
       }
-      const cardTool = workflowToolOfTitle(entry.title)
+      const cardTool = workflowToolOfCall(entry.title, entry.rawInput)
       if (!cardTool) return patch
       const pending = take(cardTool)
       if (!pending) return patch
@@ -4235,7 +4236,8 @@ export class SessionManager {
       }
       const changes = patch.changes as Partial<Omit<ToolEntry, 'id' | 'kind'>>
       const title = typeof changes.title === 'string' ? changes.title : existing.title
-      const cardTool = workflowToolOfTitle(title)
+      const rawInput = changes.rawInput ?? existing.rawInput
+      const cardTool = workflowToolOfCall(title, rawInput)
       if (!cardTool) return patch
       const pending = take(cardTool)
       if (!pending) return patch

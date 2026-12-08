@@ -4,7 +4,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
-import { WORKFLOW_CARD_TOOLS, workflowToolOfTitle } from '@shared/mcp-call'
+import { WORKFLOW_CARD_TOOLS, workflowToolOfCall } from '@shared/mcp-call'
 import type {
   ConfigOption,
   ContentRef,
@@ -482,15 +482,28 @@ function startsBackgroundWork(update: acp.ToolCallUpdate): boolean {
 function acpWorkflowStructured(
   title: string | undefined,
   rawOutput: unknown,
+  rawInput?: unknown,
 ): Record<string, unknown> | undefined {
   if (!title || rawOutput == null) return undefined
-  const cardTool = workflowToolOfTitle(title)
+  const cardTool = workflowToolOfCall(title, rawInput)
   if (!cardTool) return undefined
   const toolName = WORKFLOW_CARD_TOOLS[cardTool]
-  const raw =
-    typeof rawOutput === 'object' && rawOutput !== null && !Array.isArray(rawOutput)
-      ? (rawOutput as Record<string, unknown>)
-      : null
+  let raw: Record<string, unknown> | null = null
+  if (typeof rawOutput === 'object' && rawOutput !== null && !Array.isArray(rawOutput)) {
+    raw = rawOutput as Record<string, unknown>
+  } else if (typeof rawOutput === 'string') {
+    const trimmed = rawOutput.trim()
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+          raw = parsed as Record<string, unknown>
+        }
+      } catch {
+        // 忽略非 JSON 文本输出。
+      }
+    }
+  }
   if (raw && 'structuredContent' in raw && raw.structuredContent !== undefined) {
     return workflowToolStructured(toolName, raw.structuredContent)
   }
@@ -529,11 +542,15 @@ function mapToolCall(
   const effectiveTitle = changes.title ?? (existing?.kind === 'tool' ? existing.title : undefined)
   const effectiveStatus =
     changes.status ?? (existing?.kind === 'tool' ? existing.status : undefined)
+  const effectiveRawInput =
+    update.rawInput ??
+    changes.rawInput ??
+    (existing?.kind === 'tool' ? existing.rawInput : undefined)
   if (
     (effectiveStatus === 'completed' || effectiveStatus === 'failed') &&
     update.rawOutput != null
   ) {
-    const own = acpWorkflowStructured(effectiveTitle, update.rawOutput)
+    const own = acpWorkflowStructured(effectiveTitle, update.rawOutput, effectiveRawInput)
     if (own) changes.structured = own
   }
   if (!ctx.replaying && startsBackgroundWork(update)) out.effects.push({ kind: 'background' })
