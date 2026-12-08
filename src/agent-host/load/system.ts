@@ -962,6 +962,8 @@ export interface SystemReaderDeps {
   readMemory?: (platform: Platform) => Promise<MemoryReading>
   readSupplies?: () => Promise<PowerSupply[]>
   readRapl?: () => Promise<RaplSample | null>
+  /** Optional container-limit probe override (defaults to detecting Linux container markers). */
+  readContainerLimits?: (platform: Platform) => Promise<ContainerLimits | null>
   readCommand?: (file: string, args: string[], timeoutMs?: number) => Promise<string>
   /** Windows 平台按接口采集网络适配器的可注入钩子（默认使用按需常驻 PowerShell 采样器）。 */
   readWindowsNetwork?: () => Promise<WindowsNetworkAdapter[] | null>
@@ -1067,7 +1069,9 @@ export class SystemReader {
   }
 
   private limits(): Promise<ContainerLimits | null> {
-    return (this.container ??= containerLimits(this.deps.platform))
+    return (this.container ??= (this.deps.readContainerLimits ?? containerLimits)(
+      this.deps.platform,
+    ))
   }
 
   /** A sample to measure the CPU from, the container's when it has a CPU limit. */
@@ -1449,7 +1453,7 @@ export class SystemReader {
   }
 }
 
-interface ContainerLimits {
+export interface ContainerLimits {
   /** The CPU limit in cores; null without one. */
   cores: number | null
   /** Whether the group has a memory limit. */
