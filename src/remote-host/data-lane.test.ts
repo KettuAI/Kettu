@@ -633,7 +633,11 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
   const BULK_1 = 'https://bulk-1.relay.kettu.sh'
   const BULK_2 = 'https://bulk-2.relay.kettu.sh'
 
-  async function setupRelayCluster(options: { hasBulkNodes: boolean; directReachable?: boolean }) {
+  async function setupRelayCluster(options: {
+    hasBulkNodes: boolean
+    directReachable?: boolean
+    directHeadStartMs?: number
+  }) {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-datalane-relay-'))
     const log = () => {}
     const hostDir = path.join(dir, 'host')
@@ -785,7 +789,8 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
       pairing: () => {},
       log,
       networkCheckMs: null,
-      dataLaneDirectHeadStartMs: 100,
+      // 给予充足的直连优先窗口，避免高并发 CI 下 Noise 握手偶发超过 100ms 时提前触发中继竞速拨号
+      dataLaneDirectHeadStartMs: options.directHeadStartMs ?? 2000,
       relay: {
         main: MAIN,
         token: () => 'tok-device',
