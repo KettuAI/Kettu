@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { islandLine, LineReader, MAX_LINE_BYTES, parseIslandLine } from './protocol'
+import {
+  islandLine,
+  LineReader,
+  MAX_ID_CHARS,
+  MAX_LINE_BYTES,
+  parseIslandLine,
+  parseIslandLineResult,
+} from './protocol'
 
 describe('parseIslandLine', () => {
   it('takes the messages the helper may send', () => {
@@ -57,7 +64,8 @@ describe('parseIslandLine', () => {
       '{"type":"answer","id":"","request":"r","option":"o"}',
       '{"type":"answer","id":1,"request":"r","option":"o"}',
       '{"type":"answer","id":"a","request":"r"}',
-      `{"type":"answer","id":"a","request":"${'r'.repeat(129)}","option":"o"}`,
+      `{"type":"answer","id":"a","request":"${'r'.repeat(MAX_ID_CHARS + 1)}","option":"o"}`,
+      `{"type":"answer","id":"a","request":"r","option":"${'o'.repeat(MAX_ID_CHARS + 1)}"}`,
       '{"type":"answer","id":"a","request":{"key":"r"},"option":"o"}',
       '{"type":"open","row":7}',
       '{"type":"open","row":""}',
@@ -65,11 +73,47 @@ describe('parseIslandLine', () => {
       '{"type":"notice"}',
       '{"type":"notice","notice":""}',
       '{"type":"notice","notice":{"action":"restart"}}',
-      `{"type":"notice","notice":"${'n'.repeat(129)}"}`,
+      `{"type":"notice","notice":"${'n'.repeat(MAX_ID_CHARS + 1)}"}`,
       '{"type":"openRequest","request":""}',
       '{"type":"openRequest","request":{"taskId":"t1"}}',
     ]
     for (const line of refused) expect(parseIslandLine(line), line).toBeNull()
+  })
+
+  it('accepts long request keys and option ids up to MAX_ID_CHARS (e.g. >128 chars)', () => {
+    const longRequest = `${'h'.repeat(32)}/${'s'.repeat(64)}#${'t'.repeat(300)}`
+    const longOption = `allow_always:${'cmd_rule_'.repeat(30)}`
+    expect(longRequest.length).toBeGreaterThan(128)
+    expect(longOption.length).toBeGreaterThan(128)
+    expect(
+      parseIslandLine(
+        JSON.stringify({ type: 'answer', id: 'a1', request: longRequest, option: longOption }),
+      ),
+    ).toEqual({ type: 'answer', id: 'a1', request: longRequest, option: longOption })
+    const atLimit = 'r'.repeat(MAX_ID_CHARS)
+    expect(
+      parseIslandLine(JSON.stringify({ type: 'answer', id: 'a2', request: atLimit, option: 'p0' })),
+    ).toEqual({ type: 'answer', id: 'a2', request: atLimit, option: 'p0' })
+  })
+
+  it('surfaces rejection reasons and valid answer ids for invalid answer lines', () => {
+    const oversizedRequest = 'r'.repeat(MAX_ID_CHARS + 1)
+    const parsed = parseIslandLineResult(
+      JSON.stringify({ type: 'answer', id: 'a9', request: oversizedRequest, option: 'p0' }),
+    )
+    expect(parsed).toEqual({
+      ok: false,
+      reason: `answer.request length ${MAX_ID_CHARS + 1} exceeds ${MAX_ID_CHARS}`,
+      answerId: 'a9',
+    })
+    const missingOption = parseIslandLineResult(
+      JSON.stringify({ type: 'answer', id: 'a10', request: 's1#t1' }),
+    )
+    expect(missingOption).toEqual({
+      ok: false,
+      reason: 'answer.option is not a string',
+      answerId: 'a10',
+    })
   })
 })
 

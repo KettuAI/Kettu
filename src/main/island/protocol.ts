@@ -204,11 +204,102 @@ export type IslandToMain =
   | { type: 'expanded' }
   | { type: 'resync' }
 
-const MAX_ID_CHARS = 128
+export const MAX_ID_CHARS = 2_048
 const MAX_VERSION_CHARS = 64
 
 function isId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_CHARS
+}
+
+function idFailure(field: string, value: unknown): string {
+  if (typeof value !== 'string') return `${field} is not a string`
+  if (value.length === 0) return `${field} is empty`
+  return `${field} length ${value.length} exceeds ${MAX_ID_CHARS}`
+}
+
+export type ParseIslandLineResult =
+  { ok: true; message: IslandToMain } | { ok: false; reason: string; answerId?: string }
+
+/**
+ * Parses one line from the helper with a human-readable rejection reason and, when an invalid
+ * `answer` carries a usable `id`, surfaces that id so the bridge can release the helper's pending
+ * state instead of leaving buttons locked forever.
+ */
+export function parseIslandLineResult(line: string): ParseIslandLineResult {
+  let value: unknown
+  try {
+    value = JSON.parse(line)
+  } catch {
+    return { ok: false, reason: 'invalid JSON' }
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { ok: false, reason: 'message is not an object' }
+  }
+  const message = value as Record<string, unknown>
+  switch (message.type) {
+    case 'ready': {
+      const { protocol, version } = message
+      if (typeof protocol !== 'number' || !Number.isSafeInteger(protocol)) {
+        return { ok: false, reason: 'ready.protocol must be a safe integer' }
+      }
+      if (typeof version !== 'string' || version.length > MAX_VERSION_CHARS) {
+        return {
+          ok: false,
+          reason: `ready.version must be a string up to ${MAX_VERSION_CHARS} chars`,
+        }
+      }
+      return { ok: true, message: { type: 'ready', protocol, version } }
+    }
+    case 'answer': {
+      const { id, request, option } = message
+      const answerId = isId(id) ? id : undefined
+      if (!isId(id)) {
+        return { ok: false, reason: `answer.${idFailure('id', id)}` }
+      }
+      if (!isId(request)) {
+        return { ok: false, reason: `answer.${idFailure('request', request)}`, answerId }
+      }
+      if (!isId(option)) {
+        return { ok: false, reason: `answer.${idFailure('option', option)}`, answerId }
+      }
+      return { ok: true, message: { type: 'answer', id, request, option } }
+    }
+    case 'open': {
+      const { row } = message
+      if (row !== null && row !== undefined && !isId(row)) {
+        return { ok: false, reason: `open.${idFailure('row', row)}` }
+      }
+      return { ok: true, message: { type: 'open', row: row ?? null } }
+    }
+    case 'openRequest': {
+      const { request } = message
+      if (!isId(request)) {
+        return { ok: false, reason: `openRequest.${idFailure('request', request)}` }
+      }
+      return { ok: true, message: { type: 'openRequest', request } }
+    }
+    case 'notice': {
+      const { notice } = message
+      if (!isId(notice)) {
+        return { ok: false, reason: `notice.${idFailure('notice', notice)}` }
+      }
+      return { ok: true, message: { type: 'notice', notice } }
+    }
+    case 'newSession':
+      return { ok: true, message: { type: 'newSession' } }
+    case 'expanded':
+      return { ok: true, message: { type: 'expanded' } }
+    case 'resync':
+      return { ok: true, message: { type: 'resync' } }
+    default:
+      return {
+        ok: false,
+        reason:
+          typeof message.type === 'string'
+            ? `unknown message type "${message.type.slice(0, 32)}"`
+            : 'missing or invalid message type',
+      }
+  }
 }
 
 /**
@@ -217,50 +308,8 @@ function isId(value: unknown): value is string {
  * names exists is the bridge's to check.
  */
 export function parseIslandLine(line: string): IslandToMain | null {
-  let value: unknown
-  try {
-    value = JSON.parse(line)
-  } catch {
-    return null
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const message = value as Record<string, unknown>
-  switch (message.type) {
-    case 'ready': {
-      const { protocol, version } = message
-      if (typeof protocol !== 'number' || !Number.isSafeInteger(protocol)) return null
-      if (typeof version !== 'string' || version.length > MAX_VERSION_CHARS) return null
-      return { type: 'ready', protocol, version }
-    }
-    case 'answer': {
-      const { id, request, option } = message
-      if (!isId(id) || !isId(request) || !isId(option)) return null
-      return { type: 'answer', id, request, option }
-    }
-    case 'open': {
-      const { row } = message
-      if (row !== null && row !== undefined && !isId(row)) return null
-      return { type: 'open', row: row ?? null }
-    }
-    case 'openRequest': {
-      const { request } = message
-      if (!isId(request)) return null
-      return { type: 'openRequest', request }
-    }
-    case 'notice': {
-      const { notice } = message
-      if (!isId(notice)) return null
-      return { type: 'notice', notice }
-    }
-    case 'newSession':
-      return { type: 'newSession' }
-    case 'expanded':
-      return { type: 'expanded' }
-    case 'resync':
-      return { type: 'resync' }
-    default:
-      return null
-  }
+  const parsed = parseIslandLineResult(line)
+  return parsed.ok ? parsed.message : null
 }
 
 /** A message as the line main writes, newline included; null when it would be too long. */
