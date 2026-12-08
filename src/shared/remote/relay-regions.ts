@@ -77,6 +77,8 @@ export interface ListedRegion {
   /** The pin of a region at an IP address; null for a region under the main relay's domain. */
   pin: string | null
   state: RegionState
+  /** 是否为可承载大流量数据面（Data Lane）的节点；未标记或为 false 时省略以保持向后兼容。 */
+  bulk?: boolean
 }
 
 /** A list that verified. */
@@ -293,7 +295,7 @@ export function regionOrigin(url: string, pin: string | null, main: string): str
 function parseRegion(value: unknown, main: string): ListedRegion | null {
   const fields = record(value)
   if (!fields) return null
-  const { id, name, names, country, url, pin, state } = fields
+  const { id, name, names, country, url, pin, state, bulk } = fields
   if (typeof id !== 'string' || !REGION_ID.test(id)) return null
   if (!isRegionName(name)) return null
   const parsedNames = parseRegionNames(names)
@@ -301,6 +303,7 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
   if (country !== undefined && (typeof country !== 'string' || !COUNTRY.test(country))) return null
   if (state !== 'active' && state !== 'probe') return null
   if (pin !== undefined && !isPin(pin)) return null
+  if (bulk !== undefined && typeof bulk !== 'boolean') return null
   if (typeof url !== 'string') return null
   const origin = regionOrigin(url, pin ?? null, main)
   if (!origin) return null
@@ -312,6 +315,7 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
     url: origin,
     pin: pin ?? null,
     state,
+    ...(bulk === true ? { bulk: true } : {}),
   }
 }
 
@@ -402,13 +406,14 @@ export class RegionSerial {
   }
 }
 
-/** 将签名清单中的区域转换为中继连接项，保留展示名称、多语言名称及裸 IP 节点所需的证书指纹。 */
+/** 将签名清单中的区域转换为中继连接项，保留展示名称、多语言名称、证书指纹及大流量标记。 */
 export const asRelay = (region: ListedRegion): RelayRegion => ({
   id: region.id,
   url: region.url,
   name: region.name,
   ...(region.names ? { names: region.names } : {}),
   ...(region.pin ? { pin: region.pin } : {}),
+  ...(region.bulk ? { bulk: true } : {}),
 })
 
 export interface HostRegionsInput {
@@ -484,6 +489,11 @@ export interface RankedRegion extends RelayRegion {
   rtt: number | null
 }
 
+export interface RankRegionsOptions {
+  /** 是否优先将带 `bulk: true` 标记的大流量节点排在普通节点之前，供数据面选路使用。 */
+  preferBulk?: boolean
+}
+
 /**
  * The host's regions in the order to try them: by the device's leg plus the host's, those with
  * either unknown after those with both, in the host's order.
@@ -491,15 +501,23 @@ export interface RankedRegion extends RelayRegion {
 export function rankRegions(
   regions: readonly HostLegRegion[],
   deviceRtt: (region: RelayRegion) => number | null,
+  options?: RankRegionsOptions,
 ): RankedRegion[] {
+  const preferBulk = options?.preferBulk === true
   const ranked = regions.map((region, order) => {
     const device = deviceRtt(region)
     const rtt = device === null || region.hostRtt === null ? null : device + region.hostRtt
     const entry: RankedRegion = { id: region.id, url: region.url, rtt }
     if (region.pin) entry.pin = region.pin
+    if (region.bulk) entry.bulk = true
     return { entry, order }
   })
   ranked.sort((a, b) => {
+    if (preferBulk) {
+      const aBulk = a.entry.bulk === true
+      const bBulk = b.entry.bulk === true
+      if (aBulk !== bBulk) return aBulk ? -1 : 1
+    }
     const x = a.entry.rtt
     const y = b.entry.rtt
     if (x !== null && y !== null && x !== y) return x - y
@@ -508,6 +526,103 @@ export function rankRegions(
     return a.order - b.order
   })
   return ranked.map(({ entry }) => entry)
+}
+
+/** 数据面选路配置项。 */
+export interface BulkRegionSelectionOptions {
+  /** 可选 RTT 查询函数（总往返时间或客户端单程 RTT），已知 RTT 升序优先于未知。 */
+  rtt?: (region: ListedRegion) => number | null
+  /** 当前正在排空的节点 origin 集合；新建数据面连接优先绕开排空节点。 */
+  draining?: ReadonlySet<string>
+  /** 是否允许包含带证书指纹的裸 IP 节点；默认 true。 */
+  pinned?: boolean
+  /** 可选白名单（区域 ID 或 origin），用于限定在主机实际已登录的区域集合内挑选。 */
+  available?: ReadonlySet<string>
+}
+
+/** 数据面中继区域挑选结果。 */
+export interface BulkRegionSelection {
+  /** 按优先顺序排好的候选区域列表。 */
+  regions: ListedRegion[]
+  /** 为 true 时表示当前无健康的 bulk 节点，已回落至常规 active 节点并应启用温和限速。 */
+  fallbackRateLimited: boolean
+}
+
+/**
+ * 为数据面（Data Lane）挑选官方中继区域：
+ * 1) 仅考虑 `state === 'active'` 的区域（并按 `pinned` / `available` 过滤）；
+ * 2) 优先使用未排空的 `bulk: true` 节点（`fallbackRateLimited: false`），不混入小配额常规节点；
+ * 3) 当列表内无任何健康的 `bulk` 节点时，平滑回落至常规活跃节点并标记 `fallbackRateLimited: true`。
+ */
+export function selectBulkRegions(
+  list: RegionList | readonly ListedRegion[],
+  preferred?: readonly string[] | null,
+  options: BulkRegionSelectionOptions = {},
+): BulkRegionSelection {
+  const source = 'regions' in list ? list.regions : list
+  const { rtt, draining, pinned = true, available } = options
+  const preferredOrder = new Map<string, number>()
+  if (preferred) {
+    for (const [index, key] of preferred.entries()) {
+      if (!preferredOrder.has(key)) preferredOrder.set(key, index)
+    }
+  }
+
+  interface Candidate {
+    region: ListedRegion
+    order: number
+    preferredRank: number
+    rtt: number | null
+    drained: boolean
+  }
+
+  const candidates: Candidate[] = []
+  for (const [order, region] of source.entries()) {
+    if (region.state !== 'active') continue
+    if (!pinned && region.pin) continue
+    if (available && !available.has(region.id) && !available.has(region.url)) continue
+    const idRank = preferredOrder.get(region.id)
+    const urlRank = preferredOrder.get(region.url)
+    const preferredRank =
+      idRank !== undefined && urlRank !== undefined
+        ? Math.min(idRank, urlRank)
+        : (idRank ?? urlRank ?? Number.POSITIVE_INFINITY)
+    candidates.push({
+      region,
+      order,
+      preferredRank,
+      rtt: rtt ? rtt(region) : null,
+      drained: draining?.has(region.url) === true,
+    })
+  }
+
+  const compare = (a: Candidate, b: Candidate): number => {
+    if (a.preferredRank !== b.preferredRank) return a.preferredRank - b.preferredRank
+    if (a.rtt !== null && b.rtt !== null && a.rtt !== b.rtt) return a.rtt - b.rtt
+    if (a.rtt === null && b.rtt !== null) return 1
+    if (a.rtt !== null && b.rtt === null) return -1
+    return a.order - b.order
+  }
+
+  const healthyBulk = candidates.filter((c) => c.region.bulk === true && !c.drained).sort(compare)
+  const drainingBulk = candidates.filter((c) => c.region.bulk === true && c.drained).sort(compare)
+  if (healthyBulk.length > 0) {
+    return {
+      regions: [...healthyBulk, ...drainingBulk].map((c) => c.region),
+      fallbackRateLimited: false,
+    }
+  }
+
+  const healthyRegular = candidates
+    .filter((c) => c.region.bulk !== true && !c.drained)
+    .sort(compare)
+  const drainingRegular = candidates
+    .filter((c) => c.region.bulk !== true && c.drained)
+    .sort(compare)
+  return {
+    regions: [...healthyRegular, ...drainingBulk, ...drainingRegular].map((c) => c.region),
+    fallbackRateLimited: true,
+  }
 }
 
 /** A device's fastest active regions by its own round trip, fastest first. */

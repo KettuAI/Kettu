@@ -24,8 +24,10 @@ import { writeLog } from '@shared/log/process-log'
 import type { FromHosts } from '@shared/host-sessions'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
-import { isPortError } from '@shared/port-rpc'
+import { isPortError, PortRequestError } from '@shared/port-rpc'
+import type { LaneTarget } from '@shared/remote/data-lane'
 import { DEVICE_ID, type PortDevice } from '@shared/remote/device'
+import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
@@ -69,6 +71,7 @@ import type { DirectSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
+import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
@@ -148,6 +151,15 @@ export interface StartedRemoteHost {
   accept(transport: Transport): void
   /** 注册一个桌面窗口的远端事件直连端口。 */
   connectWindow(windowId: number, port: PortChannel<FromHosts>): void
+  /** 主机侧持久化数据面流路由器（跨 `serve` 重启保留已注册的核心服务与插件处理器）。 */
+  readonly dataLaneRouter: DataLaneRouter
+  /** 作为客户端按需向目标已配对主机打开独立数据面逻辑流。 */
+  openDataStream(
+    hostId: string,
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options?: OpenDataStreamOptions,
+  ): Promise<MuxStream>
 }
 
 interface Serving {
@@ -192,6 +204,7 @@ export function startRemoteHost(
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
+  const dataLaneRouter = new DataLaneRouter()
   const windowEvents = new DirectWindowEvents()
   let hostName = ''
   let systemName = ''
@@ -415,6 +428,7 @@ export function startRemoteHost(
       admin,
       changed,
       log,
+      dataLaneRouter,
       relay: onRelay,
       relayId: () => relayId,
       reverseHosts: () => init?.reverseHosts === true && client !== null,
@@ -1522,6 +1536,17 @@ export function startRemoteHost(
     },
     connectWindow: (windowId, port) => {
       windowEvents.connectWindow(windowId, port)
+    },
+    dataLaneRouter,
+    openDataStream: async (hostId, target, meta, options) => {
+      if (running) await running
+      if (!client) {
+        throw new PortRequestError({
+          code: 'unavailable',
+          message: 'Host client is not enabled for outbound data streams',
+        })
+      }
+      return client.openDataStream(hostId, target, meta, options)
     },
   }
 }
