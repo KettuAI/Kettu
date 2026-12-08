@@ -187,7 +187,9 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                       >
                         {saved.length > 0 && (
                           <DropdownMenuGroup>
-                            <DropdownMenuLabel>Custom</DropdownMenuLabel>
+                            <DropdownMenuLabel>
+                              {t('agents.workflow.defaultStepAgent.customGroup')}
+                            </DropdownMenuLabel>
                             {saved.map((modelId) => (
                               <DropdownMenuRadioItem
                                 key={modelId}

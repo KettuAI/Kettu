@@ -2387,6 +2387,7 @@
     "filterAll": "All",
     "selectAll": "Select all rows",
     "emptyTable": "No matching rows",
+    "chartTotal": "Total",
     "copied": "Copied to clipboard",
     "copyFailed": "Could not copy",
     "promoteArtifact": "Save as Artifact",

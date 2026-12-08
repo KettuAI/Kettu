@@ -870,6 +870,7 @@ function TableView({ node, ctx }: { node: GenUiTableNode; ctx: GenUiRenderContex
 }
 
 function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContext }) {
+  const { t } = useTranslation('session')
   const [localSelected, setLocalSelected] = useState<string | null>(null)
   const selectedLabel =
     node.bindSelected && typeof ctx.state[node.bindSelected] === 'string'
@@ -954,7 +955,7 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
               fill="var(--text-tertiary)"
               fontSize="10.5"
             >
-              {activePoint ? activePoint.label : 'Total'}
+              {activePoint ? activePoint.label : t('genui.chartTotal')}
             </text>
           </svg>
           <div className="ks-genui-chart__legend">

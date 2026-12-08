@@ -1557,7 +1557,7 @@
     "elapsed": "{{ms}} 毫秒",
     "step": {
       "start": "启动或连接",
-      "initialize": "initialize",
+      "initialize": "初始化",
       "tools": "工具列表"
     },
     "timeout": "每步等待时间（秒）",
@@ -1720,6 +1720,8 @@
     },
     "addServer": "添加服务器",
     "addHeader": "添加请求头",
+    "headerNamePlaceholder": "请求头名称",
+    "headerValuePlaceholder": "值",
     "removeHeader": "移除",
     "managedByPlugin": "由插件提供，如需移除请前往所属插件主页卸载整套插件。"
   },

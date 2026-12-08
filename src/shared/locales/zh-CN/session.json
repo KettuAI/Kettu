@@ -488,7 +488,7 @@
     "stopLabel": "这一轮不再使用电脑，回合继续"
   },
   "computerPane": {
-    "title": "Computer",
+    "title": "电脑",
     "live": "实时",
     "paused": "已暂停",
     "show": "显示 {{app}}",
@@ -2283,6 +2283,7 @@
     "filterAll": "全部",
     "selectAll": "全选",
     "emptyTable": "无匹配数据",
+    "chartTotal": "总计",
     "copied": "已复制到剪贴板",
     "copyFailed": "复制失败",
     "promoteArtifact": "升格为 Artifact",
