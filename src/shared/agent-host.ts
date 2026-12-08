@@ -1247,6 +1247,8 @@ export interface SessionSummary {
   scratch: boolean // started with No project: projectPath is its own scratch folder
   title: string | null
   status: SessionStatus
+  /** 会话当前或最近一次失败的具体错误信息（仅存在错误时提供，旧版本宿主可能省略）。 */
+  error?: string | null
   attention: SessionAttention
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
