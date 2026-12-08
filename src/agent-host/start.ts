@@ -302,6 +302,23 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withHost((h) => void h.applyConfigSyncChanges(message.requestId, message.request))
         }
         break
+      case 'host:sync-backend-call':
+        if (
+          Number.isSafeInteger(message.requestId) &&
+          typeof message.call === 'object' &&
+          message.call !== null
+        ) {
+          const { requestId, call } = message
+          const dispatched = withHost((h) => void h.handleSyncBackendCall(requestId, call))
+          if (!dispatched) {
+            send({
+              type: 'host:sync-backend-result',
+              requestId,
+              answer: { ok: false, code: 'unavailable', message: 'Agent host is not ready' },
+            })
+          }
+        }
+        break
       case 'host:report-request':
         if (Number.isSafeInteger(message.requestId)) withHost((h) => void h.report(message))
         break
@@ -377,6 +394,25 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:bridge-event':
         if (typeof message.event === 'object' && message.event !== null) {
           withHost((h) => h.hostBridgeEvent(message.event))
+        }
+        break
+      case 'plugin-remote-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          typeof message.answer === 'object' &&
+          message.answer !== null
+        ) {
+          withCreatedHost((h) => h.pluginRemoteResult(message.callId, message.answer))
+        }
+        break
+      case 'host:plugin-remote-message':
+        if (
+          typeof message.pluginId === 'string' &&
+          typeof message.fromHostId === 'string' &&
+          typeof message.channel === 'string'
+        ) {
+          const { pluginId, fromHostId, channel, payload } = message
+          withHost((h) => h.deliverPluginRemoteMessage(pluginId, fromHostId, channel, payload))
         }
         break
       case 'host:browser-waiting':

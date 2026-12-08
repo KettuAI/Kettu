@@ -47,6 +47,12 @@ import {
   type SessionMcpServer,
 } from '@shared/mcp-insight'
 import { channelTrigger, PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
+import {
+  PLUGIN_REMOTE_MESSAGE_EVENT,
+  type PluginRemoteAnswer,
+  type PluginRemoteCall,
+} from '@shared/plugin-remote'
+import type { PluginSyncBackendCall } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import type { AgentToPluginHost, PluginDeadline } from '@shared/plugin-host'
 import { pluginText, type InstalledKettuPlugin } from '@shared/plugins'
@@ -318,6 +324,7 @@ import {
   type HttpTransport,
 } from './plugin-runtime/network'
 import { PluginStorage } from './plugin-runtime/storage'
+import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
@@ -518,6 +525,10 @@ const FAILURE_CHECK_MS = 60_000
 const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
 /** Timeout for remote bridge RPC calls forwarded to another host. */
 const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
+/** 插件常规远程数据原语调用超时（毫秒）。 */
+const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
+/** 插件流式文件发送（`remote.inbox.send`）调用超时（毫秒）。 */
+const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
 
 /** The address of Kettu's connector service, which development may point elsewhere. */
 function connectorUrl(): string {
@@ -605,6 +616,8 @@ export interface HostOptions {
   usageWorker?: UsageWorkerFactory
   /** 可选跨机调度桥覆盖（测试可直接直连另一台 TestHost，无需经过 Electron 主进程）。 */
   hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>
+  /** 可选插件远程数据原语调用覆盖（便于单元测试直连模拟端，无需经主进程转发）。 */
+  pluginRemote?: (pluginId: string, call: PluginRemoteCall) => Promise<PluginRemoteAnswer>
   usageTimings?: Partial<UsageTimings>
   /** The agents' log readers, for the manager; the worker has its own. */
   usageReaders?: readonly LogReader[]
@@ -796,6 +809,11 @@ export class AgentHost {
   private nextBotRemoteCall = 1
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
+  /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
+  private readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
+  private nextPluginRemoteCall = 1
+  private lastPluginStateJson = ''
+  private enabledPluginIds = new Set<string>()
   private dispatcherNeedsBridgeEvents = false
   private botWorking = false
   private tasksNeedBridgeEvents = false
@@ -1067,6 +1085,9 @@ export class AgentHost {
           }
         },
       },
+      remote: {
+        call: (pluginId, call) => this.pluginRemoteCall(pluginId, call),
+      },
     }),
     onStatus: (statuses) => {
       for (const st of statuses) {
@@ -1150,6 +1171,12 @@ export class AgentHost {
     views: (pluginId) => this.plugins.views(pluginId),
     actions: (pluginId) => this.plugins.actions(pluginId),
     locale: () => this.settings.locale,
+    log: (level, message) => writeLog(level, 'plugins', message),
+  })
+  /** 第三方插件提供的可插拔 E2EE 云同步存储后端调度器。 */
+  private readonly pluginSyncBackends = new PluginSyncBackendDispatcher({
+    client: this.readyPluginHost,
+    syncBackendOf: (pluginId) => this.plugins.syncBackendOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   private lastProcesses = '[]'
@@ -3824,6 +3851,10 @@ export class AgentHost {
     host.plugins.start()
     host.lastPluginTools = JSON.stringify(host.plugins.tools())
     await host.pluginScripts.sync(host.plugins.scripts())
+    host.enabledPluginIds = new Set(
+      Object.keys(host.plugins.pluginPermissionSnapshot().permissions),
+    )
+    host.pushPluginState()
     void host.pluginThemes.sync()
     host.sendFolders()
     void host.sessions.checkWorktrees()
@@ -4315,6 +4346,7 @@ export class AgentHost {
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
       this.pluginEvent('app.locale', { locale: next.locale })
+      this.pushPluginState()
     }
     if (JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)) {
       this.env.setProxy(next.proxy)
@@ -5926,9 +5958,19 @@ export class AgentHost {
    * when plugin tools changed so clients never hit an unload/register race window.
    */
   private syncPluginsChanged(): void {
+    // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
+    const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
+    for (const prevId of this.enabledPluginIds) {
+      if (!currentEnabled.has(prevId)) {
+        this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })
+      }
+    }
+    this.enabledPluginIds = currentEnabled
+
     const seq = ++this.pluginSyncSeq
     void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
+      this.pushPluginState()
       this.hub.broadcast({ type: 'plugins.changed' })
       const nextTools = JSON.stringify(this.plugins.tools())
       if (nextTools !== this.lastPluginTools) {
@@ -5936,6 +5978,17 @@ export class AgentHost {
         void this.artifactService.notifyToolsChanged()
       }
     })
+  }
+
+  /** 向主进程上报当前已启用插件的同步后端列表与权限快照（带序列化去重）。 */
+  private pushPluginState(): void {
+    const syncBackends = this.plugins.syncBackends(this.settings.locale)
+    const { permissions, titles } = this.plugins.pluginPermissionSnapshot()
+    const payload = { syncBackends, permissions, titles }
+    const serialized = JSON.stringify(payload)
+    if (serialized === this.lastPluginStateJson) return
+    this.lastPluginStateJson = serialized
+    this.options.send({ type: 'host:plugin-state', ...payload })
   }
 
   /** Sets or, with null, clears a secret of a plugin in the key store, which main or the daemon keeps. */
@@ -5984,6 +6037,7 @@ export class AgentHost {
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
     this.pluginFiles.clear(pluginId)
+    this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
     if (this.pluginSecrets[pluginId] === undefined) return
     this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
       writeLog(
@@ -7124,6 +7178,62 @@ export class AgentHost {
     this.tasks.onRemoteEvent(event)
   }
 
+  /** `host:sync-backend-call`: 响应主进程发起的第三方插件云同步后端调用并回传结果。 */
+  async handleSyncBackendCall(requestId: number, call: PluginSyncBackendCall): Promise<void> {
+    const answer = await this.pluginSyncBackends.invoke(call)
+    this.options.send({ type: 'host:sync-backend-result', requestId, answer })
+  }
+
+  /** 将插件发起的远程数据原语调用转发给主进程（或测试直连回调），并实施超时保护。 */
+  pluginRemoteCall(pluginId: string, call: PluginRemoteCall): Promise<PluginRemoteAnswer> {
+    if (this.options.pluginRemote) {
+      return this.options.pluginRemote(pluginId, call)
+    }
+    const callId = this.nextPluginRemoteCall++
+    const timeoutMs =
+      call.kind === 'inbox.send' ? PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS : PLUGIN_REMOTE_TIMEOUT_MS
+    return new Promise<PluginRemoteAnswer>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.pluginRemoteCalls.delete(callId)) return
+        resolve({
+          ok: false,
+          code: 'timeout',
+          message: `Plugin remote call timed out after ${timeoutMs} ms (${call.kind}).`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+      this.pluginRemoteCalls.set(callId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
+      this.options.send({ type: 'host:plugin-remote-call', callId, pluginId, call })
+    })
+  }
+
+  /** `plugin-remote-result`: 接收主进程返回的插件远程数据原语执行结果。 */
+  pluginRemoteResult(callId: number, answer: PluginRemoteAnswer): void {
+    const resolve = this.pluginRemoteCalls.get(callId)
+    if (!resolve) return
+    this.pluginRemoteCalls.delete(callId)
+    resolve(answer)
+  }
+
+  /** `host:plugin-remote-message`: 将远端同插件发来的 Tier 2 轻量消息按命名空间隔离投递。 */
+  deliverPluginRemoteMessage(
+    pluginId: string,
+    fromHostId: string,
+    channel: string,
+    payload: unknown,
+  ): void {
+    if (!this.plugins.on(pluginId)) return
+    if (!this.plugins.permissionsOf(pluginId).includes('remote.stream')) return
+    this.pluginHooks.tell(pluginId, PLUGIN_REMOTE_MESSAGE_EVENT, PLUGIN_REMOTE_MESSAGE_EVENT, {
+      fromHostId,
+      channel,
+      payload,
+    })
+  }
+
   /** `host:terminal-handed-back`: the user handed a terminal back; the thread says for how long. */
   terminalHandedBack(sessionId: string, durationMs: number): void {
     this.sessions.controlHandedBack(sessionId, 'terminal', durationMs)
@@ -7186,6 +7296,14 @@ export class AgentHost {
       })
     }
     this.hostBridgeCalls.clear()
+    for (const resolve of this.pluginRemoteCalls.values()) {
+      resolve({
+        ok: false,
+        code: 'unavailable',
+        message: 'Kettu stopped before the remote host answered.',
+      })
+    }
+    this.pluginRemoteCalls.clear()
     for (const resolve of this.marketCalls.values()) {
       resolve({
         error: { code: 'network', status: null, message: 'Kettu stopped before it answered.' },

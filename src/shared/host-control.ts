@@ -52,6 +52,12 @@ import type {
   HostSyncApplyResult,
   HostSyncSnapshot,
 } from './config-sync-bridge'
+import type { PluginRemoteAnswer, PluginRemoteCall } from './plugin-remote'
+import type {
+  PluginSyncBackendAnswer,
+  PluginSyncBackendCall,
+  PluginSyncBackendInfo,
+} from './plugin-sync'
 import type { ActiveUserForwardTunnel } from './remote/user-forwards'
 import type { InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
@@ -324,6 +330,18 @@ export type MainToHost =
   | { type: 'host:sync-snapshot-request'; requestId: number }
   // 主进程下发 5 个配置同步域的远端增量落盘与内存态刷新请求，由 host:sync-apply 应答。
   | { type: 'host:sync-apply-request'; requestId: number; request: HostSyncApplyRequest }
+  // 主进程调用 agent-host 执行已启用第三方同步后端插件的 `sync.*` 事件，由 host:sync-backend-result 应答。
+  | { type: 'host:sync-backend-call'; requestId: number; call: PluginSyncBackendCall }
+  // 主进程向 agent-host 返回插件远程数据原语调用结果。
+  | { type: 'plugin-remote-result'; callId: number; answer: PluginRemoteAnswer }
+  // 主进程将来自远端配对主机的同插件 Tier 2 轻量消息派发给 agent-host。
+  | {
+      type: 'host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
+    }
   | { type: 'host:shutdown' }
 
 /**
@@ -698,6 +716,19 @@ export type HostToMain =
       result: HostSyncApplyResult | null
       error?: string
     }
+  // agent-host 推送当前已启用插件的同步后端列表与权限快照（插件启停/增删或语言变化时触发）。
+  | {
+      type: 'host:plugin-state'
+      syncBackends: PluginSyncBackendInfo[]
+      permissions: Record<string, string[]>
+      titles?: Record<string, string>
+    }
+  // agent-host 回传第三方同步后端插件执行 `sync.*` 事件的校验结果。
+  | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
+  // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
+  | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
+  // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
+  | { type: 'host:plugin-tunnels-close'; pluginId: string }
   | { type: 'host:stopped' }
 
 export type MainToTerminalHost =
@@ -1063,6 +1094,16 @@ export type MainToRemoteHost =
   | { type: 'remote-host:sync-handoff-confirm'; prompt: RemoteSyncHandoffConfirmPrompt }
   // 对出向 `remote-host:sync-handoff-request` 的应答。
   | { type: 'remote-host:sync-handoff-result'; requestId: number; result: RemoteSyncHandoffResult }
+  // 对 `remote-host:plugin-remote-call` 的应答。
+  | { type: 'remote-host:plugin-remote-result'; requestId: number; answer: PluginRemoteAnswer }
+  // 收到对端已配对主机发往本机同 ID 插件的 Tier 2 轻量消息。
+  | {
+      type: 'remote-host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
+    }
   | { type: 'remote-host:reset'; requestId: number }
   // The answer to remote-host:admin-call under the same id.
   | ({ type: 'remote-host:admin-result'; requestId: number } & AdminAnswer)
@@ -1094,6 +1135,21 @@ export type MainToRemoteHost =
   | { type: 'remote-host:window-pace'; windowId: number; paceMs: number }
   // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
   | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
+  // 主进程向 remote-host 同步已启用插件的权限快照与标题（用于 PluginStreamBus 鉴权与活跃隧道展示）。
+  | {
+      type: 'remote-host:plugin-permissions'
+      permissions: Record<string, string[]>
+      titles?: Record<string, string>
+    }
+  // 主进程向 remote-host 转发插件远程数据原语调用，由 remote-host:plugin-remote-result 应答。
+  | {
+      type: 'remote-host:plugin-remote-call'
+      requestId: number
+      pluginId: string
+      call: PluginRemoteCall
+    }
+  // 插件被禁用或卸载时，要求 remote-host 立即关闭该插件归属的全部端口隧道。
+  | { type: 'remote-host:plugin-tunnels-close'; pluginId: string }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1284,6 +1340,16 @@ export type RemoteHostToMain =
   | { type: 'remote-host:sync-handoff-confirm'; prompt: RemoteSyncHandoffConfirmPrompt }
   // 对出向 `remote-host:sync-handoff-request` 的应答。
   | { type: 'remote-host:sync-handoff-result'; requestId: number; result: RemoteSyncHandoffResult }
+  // 对 `remote-host:plugin-remote-call` 的应答。
+  | { type: 'remote-host:plugin-remote-result'; requestId: number; answer: PluginRemoteAnswer }
+  // 收到对端已配对主机发往本机同 ID 插件的 Tier 2 轻量消息。
+  | {
+      type: 'remote-host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
+    }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

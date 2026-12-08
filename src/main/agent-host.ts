@@ -66,6 +66,12 @@ import {
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { electronNodeRuntime } from '@shared/node-runtime'
+import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
+import type {
+  PluginSyncBackendAnswer,
+  PluginSyncBackendCall,
+  PluginSyncBackendInfo,
+} from '@shared/plugin-sync'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
@@ -195,6 +201,12 @@ export interface AgentHostDeps {
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
+  /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
+  onPluginStateChanged?(): void
+  /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
+  onPluginTunnelsClose?(pluginId: string): void
+  /** 处理插件发起的远程数据原语调用（`remote.*`）。 */
+  pluginRemote?: (pluginId: string, call: PluginRemoteCall) => Promise<PluginRemoteAnswer>
   onAttention(message: Extract<HostToMain, { type: 'host:attention' }>): void
   onSound?(scenario: NotificationSoundScenario): void
   /** What waits for the user by session, and a session seen, for the devices' notifications. */
@@ -271,6 +283,8 @@ const REPORT_TIMEOUT_MS = 120_000
 const SYNC_SNAPSHOT_TIMEOUT_MS = 15_000
 /** 云同步应用（含远端插件下载安装）等待超时（毫秒）。 */
 const SYNC_APPLY_TIMEOUT_MS = 120_000
+/** 第三方插件云同步后端单次调用超时（毫秒）。 */
+const PLUGIN_SYNC_BACKEND_TIMEOUT_MS = 45_000
 const MAX_FORMAT = 1_000
 const MAX_ARTIFACTS = 1_000_000
 
@@ -486,6 +500,16 @@ export class AgentHost {
     (result: HostSyncApplyResult | null) => void
   >()
   private nextSyncApplyId = 1
+  /** 等待 agent-host 回复的插件云同步后端调用请求。 */
+  private readonly syncBackendRequests = new Map<
+    number,
+    (answer: PluginSyncBackendAnswer) => void
+  >()
+  private nextSyncBackendId = 1
+  /** 最近一次由 agent-host 同步上来的插件同步后端列表与权限快照。 */
+  private pluginSyncBackends: PluginSyncBackendInfo[] = []
+  private pluginPermissions: Record<string, string[]> = {}
+  private pluginTitles: Record<string, string> = {}
   private readonly frameRequests = new Map<number, (frame: ComputerFrame | null) => void>()
   private nextFrameId = 1
   private readonly reportRequests = new Map<number, (result: ReportBuildResult) => void>()
@@ -801,6 +825,73 @@ export class AgentHost {
     })
   }
 
+  /** 返回当前已启用插件声明的同步后端列表副本。 */
+  listPluginSyncBackends(): PluginSyncBackendInfo[] {
+    return this.pluginSyncBackends.map((item) => ({ ...item }))
+  }
+
+  /** 返回当前已启用插件的权限与标题快照，供 remote-host 同步鉴权使用。 */
+  pluginPermissionSnapshot(): {
+    permissions: Record<string, string[]>
+    titles: Record<string, string>
+  } {
+    const permissions: Record<string, string[]> = {}
+    for (const [id, list] of Object.entries(this.pluginPermissions)) {
+      permissions[id] = [...list]
+    }
+    return { permissions, titles: { ...this.pluginTitles } }
+  }
+
+  /** 经 agent-host 调用指定第三方同步后端插件的 `sync.*` 事件处理器。 */
+  invokePluginSyncBackend(
+    call: PluginSyncBackendCall,
+    timeoutMs = PLUGIN_SYNC_BACKEND_TIMEOUT_MS,
+  ): Promise<PluginSyncBackendAnswer> {
+    const down: PluginSyncBackendAnswer = {
+      ok: false,
+      code: 'unavailable',
+      message: 'The agent host is down',
+    }
+    if (this.host.state !== 'ready') return Promise.resolve(down)
+    const requestId = this.nextSyncBackendId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.syncBackendRequests.delete(requestId)
+        log.warn(`No plugin sync backend answer within ${timeoutMs} ms (${call.action})`)
+        resolve({
+          ok: false,
+          code: 'timeout',
+          message: `Sync backend plugin did not answer ${call.action} within ${timeoutMs} ms`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+      this.syncBackendRequests.set(requestId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
+      if (!this.host.post({ type: 'host:sync-backend-call', requestId, call })) {
+        this.syncBackendRequests.get(requestId)?.(down)
+        this.syncBackendRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** 向 agent-host 投递来自远端同插件的 Tier 2 轻量消息。 */
+  deliverPluginRemoteMessage(
+    pluginId: string,
+    fromHostId: string,
+    channel: string,
+    payload: unknown,
+  ): void {
+    this.host.post({
+      type: 'host:plugin-remote-message',
+      pluginId,
+      fromHostId,
+      channel,
+      payload,
+    })
+  }
+
   /** The floating label's buttons and the stop shortcut, for the session holding the computer. */
   computerControl(sessionId: string, action: ComputerControlAction): void {
     this.host.post({ type: 'host:computer-control', sessionId, action })
@@ -1087,6 +1178,89 @@ export class AgentHost {
       }
       case 'host:plugin-themes': {
         this.deps.onPluginThemes?.()
+        break
+      }
+      case 'host:plugin-state': {
+        this.pluginSyncBackends = Array.isArray(message.syncBackends)
+          ? message.syncBackends.filter(
+              (item): item is PluginSyncBackendInfo =>
+                typeof item === 'object' &&
+                item !== null &&
+                typeof item.id === 'string' &&
+                typeof item.pluginId === 'string' &&
+                typeof item.name === 'string',
+            )
+          : []
+        const nextPermissions: Record<string, string[]> = {}
+        if (
+          typeof message.permissions === 'object' &&
+          message.permissions !== null &&
+          !Array.isArray(message.permissions)
+        ) {
+          for (const [id, perms] of Object.entries(message.permissions)) {
+            if (Array.isArray(perms)) {
+              nextPermissions[id] = perms.filter((p): p is string => typeof p === 'string')
+            }
+          }
+        }
+        const nextTitles: Record<string, string> = {}
+        if (
+          typeof message.titles === 'object' &&
+          message.titles !== null &&
+          !Array.isArray(message.titles)
+        ) {
+          for (const [id, title] of Object.entries(message.titles)) {
+            if (typeof title === 'string') nextTitles[id] = title
+          }
+        }
+        this.pluginPermissions = nextPermissions
+        this.pluginTitles = nextTitles
+        this.deps.onPluginStateChanged?.()
+        break
+      }
+      case 'host:sync-backend-result': {
+        const resolve = this.syncBackendRequests.get(message.requestId)
+        if (!resolve) break
+        this.syncBackendRequests.delete(message.requestId)
+        resolve(
+          typeof message.answer === 'object' && message.answer !== null
+            ? message.answer
+            : { ok: false, code: 'invalid_response', message: 'Invalid sync backend response' },
+        )
+        break
+      }
+      case 'host:plugin-remote-call': {
+        const { callId, pluginId, call } = message
+        if (
+          !Number.isSafeInteger(callId) ||
+          typeof pluginId !== 'string' ||
+          typeof call !== 'object' ||
+          call === null
+        ) {
+          break
+        }
+        const run = this.deps.pluginRemote
+        void (
+          run
+            ? run(pluginId, call)
+            : Promise.resolve<PluginRemoteAnswer>({
+                ok: false,
+                code: 'unavailable',
+                message: 'Remote host bridge is not available.',
+              })
+        )
+          .catch<PluginRemoteAnswer>((error: unknown) => ({
+            ok: false,
+            code: 'failed',
+            message: error instanceof Error ? error.message : String(error),
+          }))
+          .then((answer) => this.host.post({ type: 'plugin-remote-result', callId, answer }))
+        break
+      }
+      case 'host:plugin-tunnels-close': {
+        if (typeof message.pluginId === 'string' && message.pluginId.length > 0) {
+          this.deps.onPluginTunnelsClose?.(message.pluginId)
+        }
         break
       }
       case 'host:device-call': {
@@ -1611,6 +1785,20 @@ export class AgentHost {
     this.syncSnapshotRequests.clear()
     for (const resolve of this.syncApplyRequests.values()) resolve(null)
     this.syncApplyRequests.clear()
+    for (const resolve of this.syncBackendRequests.values()) {
+      resolve({
+        ok: false,
+        code: 'unavailable',
+        message: 'The agent host stopped before answering',
+      })
+    }
+    this.syncBackendRequests.clear()
+    const hadPluginState =
+      this.pluginSyncBackends.length > 0 || Object.keys(this.pluginPermissions).length > 0
+    this.pluginSyncBackends = []
+    this.pluginPermissions = {}
+    this.pluginTitles = {}
+    if (hadPluginState) this.deps.onPluginStateChanged?.()
     this.grants.failAll()
     for (const resolve of this.contentRequests.values()) resolve({ kind: 'failed' })
     this.contentRequests.clear()

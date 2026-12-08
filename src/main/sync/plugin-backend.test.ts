@@ -1,0 +1,616 @@
+// 可插拔 E2EE 云同步存储后端插件端到端测试：
+// 将模拟第三方 syncBackend 插件脚本运行在真实 QuickJS PluginManager 沙箱内，串联
+// PluginSyncBackendDispatcher -> PluginSyncStorageBackend -> ConfigSyncService，验证：
+// 1. Free 账号选中第三方插件后端不依赖 Pro 订阅完成 E2EE 初始化、加密上传、分页增量拉取、冲突检测与重置加密库；
+// 2. 零知识约束：插件侧只收到密文 Base64 与元数据，绝无明文配置或主密钥泄露；
+// 3. 宿主严格校验：拦截非法 domain、超过 2 MiB 的密文 Base64、非法返回结构与插件抛错，绝不崩主进程；
+// 4. 动态刷新：插件启停/增删触发 onPluginBackendsChanged() 实时更新 availableBackends。
+
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { AccountStatus } from '@shared/account'
+import type { ConfigSyncBackendOption, SyncStorageBackend } from '@shared/config-sync'
+import type { PluginScript } from '@shared/plugin-host'
+import {
+  PLUGIN_SYNC_LIMITS,
+  pluginSyncBackendId,
+  syncBackendTrigger,
+  type PluginSyncBackendCall,
+  type PluginSyncBackendDecl,
+} from '@shared/plugin-sync'
+import { PluginSyncBackendDispatcher } from '../../agent-host/plugin-runtime/sync-backend'
+import { loadEngine, type Engine } from '../../plugin-host/engine'
+import { HOST_FUNCTIONS } from '../../plugin-host/host-functions'
+import { PluginManager } from '../../plugin-host/plugins'
+import { InMemorySyncKeyStore } from './crypto'
+import type { LocalSyncAdapter, SyncApplyBatch } from './manager'
+import { PluginSyncStorageBackend } from './plugin-backend'
+import {
+  applyPortableSettings,
+  type ExportedSyncItems,
+  type LocalCommandRoleInput,
+  type LocalSyncInput,
+} from './provider'
+import { ConfigSyncService } from './service'
+
+let engine: Engine
+const tempDirs: string[] = []
+
+beforeAll(async () => {
+  const wasm = createRequire(import.meta.url).resolve('@jitl/quickjs-wasmfile-release-sync/wasm')
+  engine = await loadEngine(new Uint8Array(await readFile(wasm)))
+})
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+function makeFreeAccount(): AccountStatus {
+  return {
+    state: 'signed-in',
+    account: { id: 'acc_free_plugin', email: 'free@kettu.sh', name: 'Free User', avatar: null },
+    plan: {
+      id: 'free',
+      name: 'Free',
+      maxDevices: 5,
+      storageBytes: 100 * 1024 * 1024,
+    },
+    usage: { devices: 1, storageBytes: 0 },
+    subscription: 'none',
+    points: 0,
+    manageUrl: 'https://www.kettu.sh/pricing',
+    pointsUrl: 'https://www.kettu.sh/points',
+    plainText: false,
+  }
+}
+
+class MemoryLocalAdapter implements LocalSyncAdapter {
+  settings: Record<string, unknown> = {
+    appearance: { theme: 'solarized-secret-theme', zoom: 1 },
+  }
+  commandsRoles = new Map<string, LocalCommandRoleInput>([
+    [
+      'deploy',
+      {
+        id: 'deploy',
+        kind: 'command',
+        name: 'deploy',
+        content: 'TOP_SECRET_DEPLOY_PLAYBOOK_PLAINTEXT',
+      },
+    ],
+  ])
+
+  async readLocalInput(): Promise<LocalSyncInput> {
+    return {
+      settings: structuredClone(this.settings),
+      commandsRoles: [...this.commandsRoles.values()].map((item) => structuredClone(item)),
+      mcp: { servers: [] },
+      workflows: [],
+    }
+  }
+
+  async applyRemoteChanges(batch: SyncApplyBatch): Promise<void> {
+    if (Object.keys(batch.settings).length > 0) {
+      this.settings = applyPortableSettings(this.settings, batch.settings)
+    }
+    for (const u of batch.upserts) {
+      if (u.domain === 'commands-roles') {
+        const val = u.value as LocalCommandRoleInput
+        this.commandsRoles.set(val.id, val)
+      }
+    }
+    for (const d of batch.deletes) {
+      if (d.domain === 'commands-roles') {
+        this.commandsRoles.delete(d.itemId.replace(/^(?:command|role):/, ''))
+      }
+    }
+  }
+
+  async restoreBackupState(snapshot: ExportedSyncItems): Promise<void> {
+    this.settings = applyPortableSettings(this.settings, snapshot.settings)
+    this.commandsRoles.clear()
+    for (const item of Object.values(snapshot['commands-roles'])) {
+      this.commandsRoles.set(item.id, {
+        id: item.id,
+        kind: item.kind,
+        name: item.name,
+        content: item.content,
+      })
+    }
+  }
+}
+
+/**
+ * 运行在 QuickJS 沙箱内的零知识内存存储后端插件脚本：
+ * - 实现全部 6 个 `sync.*` 事件；
+ * - 刻意每次 `sync.listItems` 最多返回 1 条并设置 `hasMore: true`，顺带测试宿主自动分页；
+ * - 通过 `exports.dumpObserved()` 暴露插件实际见到的全部入参用于零知识断言。
+ */
+const MOCK_WEBDAV_PLUGIN_SCRIPT = `
+  let generation = 1
+  let nextRevision = 1
+  const items = new Map()
+  const observedPuts = []
+
+  const keyOf = (domain, itemId) => domain + '\\0' + itemId
+  const calcUsedBytes = () => {
+    let sum = 0
+    for (const entry of items.values()) {
+      if (!entry.deleted) sum += entry.sizeBytes
+    }
+    return sum
+  }
+  const approxDecodedBytes = (b64) => {
+    const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
+    return Math.max(0, Math.floor((b64.length * 3) / 4) - padding)
+  }
+
+  kettu.on('sync.getStatus', () => ({
+    generation,
+    nextRevision,
+    itemCount: [...items.values()].filter((it) => !it.deleted).length,
+    usedBytes: calcUsedBytes(),
+    quotaBytes: null,
+  }))
+
+  kettu.on('sync.listItems', (req) => {
+    const since = req.sinceRevision || 0
+    const all = [...items.values()]
+      .filter((it) => it.revision > since)
+      .sort((a, b) => a.revision - b.revision)
+    // 故意按每页 1 条分页，验证 PluginSyncStorageBackend 的 hasMore 自动续拉
+    const pageSize = Math.min(req.limit || 1, 1)
+    const slice = all.slice(0, pageSize)
+    const latestRevision = slice.length > 0 ? slice[slice.length - 1].revision : Math.max(since, nextRevision - 1)
+    return {
+      generation,
+      latestRevision,
+      hasMore: all.length > slice.length,
+      items: slice.map(({ ciphertextBase64, ...meta }) => meta),
+    }
+  })
+
+  kettu.on('sync.getItem', (req) => {
+    const entry = items.get(keyOf(req.domain, req.itemId))
+    if (!entry) return null
+    return { ...entry }
+  })
+
+  kettu.on('sync.putItem', (req) => {
+    observedPuts.push({ ...req })
+    const key = keyOf(req.domain, req.itemId)
+    const existing = items.get(key)
+    if (req.expectedEtag === null && existing && !existing.deleted) {
+      return {
+        ok: false,
+        conflict: true,
+        currentEtag: existing.etag,
+        currentRevision: existing.revision,
+      }
+    }
+    if (typeof req.expectedEtag === 'string' && existing && !existing.deleted && existing.etag !== req.expectedEtag) {
+      return {
+        ok: false,
+        conflict: true,
+        currentEtag: existing.etag,
+        currentRevision: existing.revision,
+      }
+    }
+    const revision = nextRevision++
+    const etag = '"rev-' + revision + '-' + req.itemId + '"'
+    const sizeBytes = approxDecodedBytes(req.ciphertextBase64)
+    const updatedAt = Date.now()
+    items.set(key, {
+      domain: req.domain,
+      itemId: req.itemId,
+      revision,
+      etag,
+      schemaVersion: req.schemaVersion,
+      sizeBytes,
+      deleted: false,
+      tombstoneExpiresAt: null,
+      deviceId: req.deviceId || null,
+      updatedAt,
+      ciphertextBase64: req.ciphertextBase64,
+    })
+    return { ok: true, revision, etag, sizeBytes, updatedAt }
+  })
+
+  kettu.on('sync.deleteItem', (req) => {
+    const key = keyOf(req.domain, req.itemId)
+    const existing = items.get(key)
+    if (typeof req.expectedEtag === 'string' && existing && !existing.deleted && existing.etag !== req.expectedEtag) {
+      return {
+        ok: false,
+        conflict: true,
+        currentEtag: existing.etag,
+        currentRevision: existing.revision,
+      }
+    }
+    const revision = nextRevision++
+    const etag = '"del-' + revision + '"'
+    const tombstoneExpiresAt = Date.now() + 86400000
+    items.set(key, {
+      domain: req.domain,
+      itemId: req.itemId,
+      revision,
+      etag,
+      schemaVersion: existing ? existing.schemaVersion : 1,
+      sizeBytes: 0,
+      deleted: true,
+      tombstoneExpiresAt,
+      deviceId: req.deviceId || null,
+      updatedAt: Date.now(),
+      ciphertextBase64: '',
+    })
+    return { ok: true, revision, etag, tombstoneExpiresAt }
+  })
+
+  kettu.on('sync.resetVault', () => {
+    items.clear()
+    generation += 1
+    nextRevision = 1
+    return { generation, nextRevision, updatedAt: Date.now() }
+  })
+
+  exports.dumpObserved = () => observedPuts
+`
+
+function createSandboxDispatcher(
+  plugins: Record<string, { decl: PluginSyncBackendDecl; source: string }>,
+) {
+  const scripts = new Map<string, string>()
+  const decls = new Map<string, PluginSyncBackendDecl>()
+  const manager = new PluginManager({
+    engine,
+    functions: HOST_FUNCTIONS,
+    forward: async () => null,
+    readScript: async (file) => scripts.get(file)!,
+    log: () => {},
+    onStatus: () => {},
+    limits: { callMs: 2_000, answerMs: 5_000, memoryBytes: 32 * 1024 * 1024 },
+  })
+  const specs = new Map<string, PluginScript>()
+  for (const [pluginId, cfg] of Object.entries(plugins)) {
+    const scriptPath = `/${pluginId}.js`
+    scripts.set(scriptPath, cfg.source)
+    decls.set(pluginId, cfg.decl)
+    specs.set(pluginId, {
+      id: pluginId,
+      scriptPath,
+      activation: [syncBackendTrigger(cfg.decl.id)],
+    })
+  }
+  const dispatcher = new PluginSyncBackendDispatcher({
+    client: {
+      activate: (pluginId, trigger) => manager.activate(specs.get(pluginId)!, trigger),
+      hookReply: (pluginId, name, payload, deadline) =>
+        manager.hook(pluginId, name, payload, deadline),
+    },
+    syncBackendOf: (pluginId) => decls.get(pluginId) ?? null,
+    log: () => {},
+  })
+  return { manager, dispatcher, decls }
+}
+
+describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零知识 + 严格校验）', () => {
+  it('Free 账号选中第三方插件后端完成初始化、加密上传、分页增量拉取、冲突检测、重置加密库与动态刷新', async () => {
+    const pluginId = 'p112233445566'
+    const backendId = pluginSyncBackendId(pluginId, 'webdav')
+    const { manager, dispatcher } = createSandboxDispatcher({
+      [pluginId]: {
+        decl: { id: 'webdav', title: { en: 'WebDAV Vault' } },
+        source: MOCK_WEBDAV_PLUGIN_SCRIPT,
+      },
+    })
+
+    let pluginEnabled = true
+    const listPluginBackends = (): ConfigSyncBackendOption[] =>
+      pluginEnabled
+        ? [
+            {
+              id: backendId,
+              name: 'WebDAV Vault',
+              kind: 'plugin',
+              pluginId,
+              description: 'Zero-knowledge WebDAV backend',
+              requiresPro: false,
+            },
+          ]
+        : []
+
+    const unusedOfficialBackend: SyncStorageBackend = {
+      id: 'kettu-cloud',
+      status: async () => ({
+        enabled: false,
+        vaultGeneration: 1,
+        cursor: 0,
+        usedBytes: 0,
+        quotaBytes: 0,
+      }),
+      list: async () => ({ vaultGeneration: 1, nextCursor: 0, items: [] }),
+      get: async () => null,
+      put: async () => ({ ok: false, reason: 'vault_generation_mismatch', serverGeneration: 1 }),
+      delete: async () => ({ ok: false, reason: 'vault_generation_mismatch', serverGeneration: 1 }),
+      reset: async () => ({ vaultGeneration: 1, usedBytes: 0 }),
+    }
+    const createBackend = (id: string) => {
+      if (id === 'kettu-cloud') return unusedOfficialBackend
+      if (id !== backendId) throw new Error(`Unexpected backend ${id}`)
+      return new PluginSyncStorageBackend({
+        backendId: id,
+        invoke: (call) => dispatcher.invoke(call),
+      })
+    }
+
+    const dirA = await mkdtemp(join(tmpdir(), 'kettu-sync-plugin-a-'))
+    const dirB = await mkdtemp(join(tmpdir(), 'kettu-sync-plugin-b-'))
+    tempDirs.push(dirA, dirB)
+
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const adapterA = new MemoryLocalAdapter()
+    const adapterB = new MemoryLocalAdapter()
+    adapterB.settings = { appearance: { theme: 'default-light', zoom: 0 } }
+    adapterB.commandsRoles.clear()
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-free-a',
+      getDeviceName: () => 'MacBook A',
+      getAccountStatus: () => makeFreeAccount(),
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'free-token',
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      listPluginBackends,
+      createBackend,
+    })
+    await serviceA.start()
+
+    // 1. Free 账号的 availableBackends 包含第三方插件后端且 requiresPro === false
+    const initialState = await serviceA.getState()
+    expect(initialState.plan).toBe('free')
+    expect(initialState.availableBackends).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: backendId,
+          kind: 'plugin',
+          pluginId,
+          requiresPro: false,
+        }),
+      ]),
+    )
+
+    // 2. Free 账号在默认官方后端下受 Pro 订阅限制，切换至第三方插件后端后免 Pro 直接完成加密上传
+    await expect(serviceA.enableFresh()).rejects.toThrow()
+    await serviceA.setBackend(backendId)
+    const { state: enabledState, recovery } = await serviceA.enableFresh()
+    const recoveryCode = recovery.recoveryCode
+    expect(enabledState.enabled).toBe(true)
+    expect(enabledState.backendId).toBe(backendId)
+    expect(enabledState.status).toBe('idle')
+    expect(enabledState.lastSyncAt).not.toBeNull()
+    expect(recoveryCode.length).toBeGreaterThan(20)
+
+    // 3. 零知识核查：插件侧仅收到合法 Base64 密文，绝不含明文配置或主密钥
+    const loadedKeyA = await keyStoreA.loadKey('acc_free_plugin')
+    expect(loadedKeyA).not.toBeNull()
+    const masterKeyHex = Buffer.from(loadedKeyA!.masterKey).toString('hex')
+    const masterKeyB64 = Buffer.from(loadedKeyA!.masterKey).toString('base64')
+    const observedPuts = (await manager.call(pluginId, 'dumpObserved', [], 'call')) as Array<{
+      domain: string
+      itemId: string
+      ciphertextBase64: string
+    }>
+    expect(observedPuts.length).toBeGreaterThanOrEqual(2)
+    for (const put of observedPuts) {
+      const serialized = JSON.stringify(put)
+      expect(serialized).not.toContain('solarized-secret-theme')
+      expect(serialized).not.toContain('TOP_SECRET_DEPLOY_PLAYBOOK_PLAINTEXT')
+      expect(serialized).not.toContain(masterKeyHex)
+      expect(serialized).not.toContain(masterKeyB64)
+      const rawBytes = Buffer.from(put.ciphertextBase64, 'base64')
+      expect(rawBytes.toString('utf8')).not.toContain('solarized-secret-theme')
+      expect(rawBytes.toString('utf8')).not.toContain('TOP_SECRET_DEPLOY_PLAYBOOK_PLAINTEXT')
+    }
+
+    // 4. 第二台 Free 账号设备选中同一插件后端并用恢复码恢复 + 自动分页增量拉取（hasMore 分页）
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-free-b',
+      getDeviceName: () => 'MacBook B',
+      getAccountStatus: () => makeFreeAccount(),
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'free-token',
+      keyStore: keyStoreB,
+      adapter: adapterB,
+      listPluginBackends,
+      createBackend,
+    })
+    await serviceB.start()
+    await serviceB.setBackend(backendId)
+    const restoredState = await serviceB.restoreWithRecoveryCode(recoveryCode)
+    expect(restoredState.enabled).toBe(true)
+    expect(restoredState.status).toBe('idle')
+    expect(restoredState.lastSyncAt).not.toBeNull()
+    expect(adapterB.settings).toMatchObject({
+      appearance: { theme: 'solarized-secret-theme', zoom: 1 },
+    })
+    expect(adapterB.commandsRoles.get('deploy')?.content).toBe(
+      'TOP_SECRET_DEPLOY_PLAYBOOK_PLAINTEXT',
+    )
+
+    // 5. 并发冲突检测：设备 A 与设备 B 分别修改同一命令内容，A 先推送后 B 同步触发冲突（etag_mismatch）
+    adapterA.commandsRoles.set('deploy', {
+      id: 'deploy',
+      kind: 'command',
+      name: 'deploy',
+      content: 'Edit from device A',
+    })
+    await serviceA.syncNow()
+
+    adapterB.commandsRoles.set('deploy', {
+      id: 'deploy',
+      kind: 'command',
+      name: 'deploy',
+      content: 'Concurrent edit from device B',
+    })
+    const afterConflictB = await serviceB.syncNow()
+    expect(afterConflictB.conflicts.length).toBeGreaterThanOrEqual(1)
+    expect(afterConflictB.conflicts[0]).toMatchObject({
+      domain: 'commands-roles',
+    })
+
+    // 6. 重置加密库：触发 sync.resetVault 递增代次清空远端
+    const afterReset = await serviceA.resetCloudVault()
+    expect(afterReset.vaultGeneration).toBe(2)
+
+    // 7. 插件禁用后调用 onPluginBackendsChanged()，availableBackends 实时移除该插件后端
+    const observedStates: ConfigSyncBackendOption[][] = []
+    serviceA.onChange((s) => observedStates.push(s.availableBackends))
+    pluginEnabled = false
+    await serviceA.onPluginBackendsChanged()
+    expect(observedStates.at(-1)?.some((b) => b.id === backendId)).toBe(false)
+
+    serviceA.stop()
+    serviceB.stop()
+    manager.clear()
+  })
+
+  it('严格校验拦截非法 domain、超过 2 MiB 密文、非法返回结构与插件抛错而不崩主进程', async () => {
+    const pluginId = 'paabbccddeeff'
+    const backendId = pluginSyncBackendId(pluginId, 'faulty')
+    const { manager, dispatcher } = createSandboxDispatcher({
+      [pluginId]: {
+        decl: { id: 'faulty', title: { en: 'Faulty Backend' } },
+        source: `
+          kettu.on('sync.getStatus', () => ({
+            generation: -5,
+            nextRevision: 'bad',
+            itemCount: 0,
+            usedBytes: 0,
+            quotaBytes: null,
+          }))
+          kettu.on('sync.listItems', () => ({
+            generation: 1,
+            latestRevision: 1,
+            hasMore: false,
+            items: [{
+              domain: 'hacked_unknown_domain',
+              itemId: 'x',
+              revision: 1,
+              etag: '"1"',
+              schemaVersion: 1,
+              sizeBytes: 4,
+              deleted: false,
+              tombstoneExpiresAt: null,
+              deviceId: null,
+              updatedAt: 1,
+            }],
+          }))
+          kettu.on('sync.getItem', (req) => {
+            if (req.itemId === 'huge') {
+              return {
+                domain: 'settings',
+                itemId: 'huge',
+                revision: 1,
+                etag: '"huge"',
+                schemaVersion: 1,
+                sizeBytes: 10,
+                deleted: false,
+                tombstoneExpiresAt: null,
+                deviceId: null,
+                updatedAt: 1,
+                ciphertextBase64: 'A'.repeat(${PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes + 4}),
+              }
+            }
+            if (req.itemId === 'boom') {
+              throw new Error('Upstream WebDAV 503')
+            }
+            return null
+          })
+        `,
+      },
+    })
+
+    // 1. 非法 status 返回结构 -> invalid_response
+    const badStatus = await dispatcher.invoke({
+      backendId,
+      action: 'getStatus',
+      payload: {},
+    })
+    expect(badStatus).toMatchObject({ ok: false, code: 'invalid_response' })
+
+    // 2. listItems 返回非白名单 domain -> invalid_response
+    const badDomainResp = await dispatcher.invoke({
+      backendId,
+      action: 'listItems',
+      payload: { sinceRevision: 0 },
+    })
+    expect(badDomainResp).toMatchObject({ ok: false, code: 'invalid_response' })
+
+    // 3. 入参携带非法 domain -> 直接在预检阶段拦截 invalid_params
+    const badDomainReq = await dispatcher.invoke({
+      backendId,
+      action: 'getItem',
+      payload: { domain: 'not-a-domain' as unknown as 'settings', itemId: 'k' },
+    })
+    expect(badDomainReq).toMatchObject({ ok: false, code: 'invalid_params' })
+
+    // 4. 入参密文 Base64 超过 2 MiB -> 预检拦截 invalid_params
+    const hugePutReq = await dispatcher.invoke({
+      backendId,
+      action: 'putItem',
+      payload: {
+        domain: 'settings',
+        itemId: 'big',
+        generation: 1,
+        expectedEtag: null,
+        schemaVersion: 1,
+        ciphertextBase64: 'A'.repeat(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes + 4),
+      },
+    } as PluginSyncBackendCall)
+    expect(hugePutReq).toMatchObject({ ok: false, code: 'invalid_params' })
+
+    // 5. 插件返回超过 2 MiB 的密文 Base64 -> invalid_response（且沙箱进程不崩）
+    const hugeGetResp = await dispatcher.invoke({
+      backendId,
+      action: 'getItem',
+      payload: { domain: 'settings', itemId: 'huge' },
+    })
+    expect(hugeGetResp.ok).toBe(false)
+
+    // 6. 插件抛错 -> 安全收敛为清晰错误消息
+    const boomResp = await dispatcher.invoke({
+      backendId,
+      action: 'getItem',
+      payload: { domain: 'settings', itemId: 'boom' },
+    })
+    expect(boomResp).toMatchObject({ ok: false })
+    expect((boomResp as { ok: false; message: string }).message).toContain('Upstream WebDAV 503')
+
+    // 7. getItem 返回 null（合法表示不存在）-> ok: true, result: null
+    const missingResp = await dispatcher.invoke({
+      backendId,
+      action: 'getItem',
+      payload: { domain: 'settings', itemId: 'nonexistent' },
+    })
+    expect(missingResp).toEqual({ ok: true, result: null })
+
+    // 8. 未注册处理器的事件（resetVault）-> 清晰错误而不崩
+    const unhandledResp = await dispatcher.invoke({
+      backendId,
+      action: 'resetVault',
+      payload: {},
+    })
+    expect(unhandledResp).toMatchObject({ ok: false })
+
+    manager.clear()
+  })
+})

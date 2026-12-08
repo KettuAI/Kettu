@@ -19,6 +19,7 @@ import {
   effectiveSetting,
   pluginItemId,
   pluginStatusText,
+  pluginText,
   pluginToolName,
   toolTrigger,
   type InstalledKettuPlugin,
@@ -30,6 +31,13 @@ import {
   type PluginSource,
   type PluginTool,
 } from '@shared/plugins'
+import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
+import {
+  pluginSyncBackendId,
+  syncBackendTrigger,
+  type PluginSyncBackendDecl,
+  type PluginSyncBackendInfo,
+} from '@shared/plugin-sync'
 import { linkTrigger, mentionTrigger, type PluginRefSource } from '@shared/plugin-refs'
 import { channelTrigger, isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
@@ -445,6 +453,12 @@ export class PluginsService {
                       botChannelTrigger(channel.id),
                     )
                   : []),
+                ...(record.contents.syncBackend
+                  ? [syncBackendTrigger(record.contents.syncBackend.id)]
+                  : []),
+                ...(record.contents.permissions.includes('remote.stream')
+                  ? [PLUGIN_REMOTE_MESSAGE_EVENT]
+                  : []),
               ],
               // Track only the installed package copy so setting changes deliver
               // `settings.changed` without unloading and restarting a running script.
@@ -539,6 +553,56 @@ export class PluginsService {
           missingRequiredSettings,
         }))
       })
+  }
+
+  /** 列出所有已启用且带脚本的插件声明的 E2EE 云同步存储后端摘要（按安装顺序稳定排序）。 */
+  syncBackends(locale: string): PluginSyncBackendInfo[] {
+    return Object.values(this.data?.plugins ?? {})
+      .filter(
+        (record) =>
+          record.enabled &&
+          record.contents.script !== null &&
+          record.contents.syncBackend !== null &&
+          record.contents.syncBackend !== undefined,
+      )
+      .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
+      .map((record) => {
+        const decl = record.contents.syncBackend!
+        const name = pluginText(decl.title, record.contents.title, locale)
+        const description = decl.description ? pluginText(decl.description, '', locale).trim() : ''
+        return {
+          id: pluginSyncBackendId(record.id, decl.id),
+          pluginId: record.id,
+          backendId: decl.id,
+          name,
+          ...(description ? { description } : {}),
+        }
+      })
+  }
+
+  /** 返回指定已启用插件声明的云同步存储后端；未安装、未启用、无脚本或未声明时返回 null。 */
+  syncBackendOf(id: string): PluginSyncBackendDecl | null {
+    const record = this.data?.plugins[id]
+    if (!record?.enabled || !record.contents.script) return null
+    return record.contents.syncBackend ?? null
+  }
+
+  /**
+   * 导出所有已启用且带脚本的插件权限映射与展示标题，供主进程同步至 `remote-host`
+   * 执行 `PluginStreamBus` 鉴权与活跃隧道展示。
+   */
+  pluginPermissionSnapshot(): {
+    permissions: Record<string, string[]>
+    titles: Record<string, string>
+  } {
+    const permissions: Record<string, string[]> = {}
+    const titles: Record<string, string> = {}
+    for (const record of Object.values(this.data?.plugins ?? {})) {
+      if (!record.enabled || !record.contents.script) continue
+      permissions[record.id] = [...record.contents.permissions]
+      titles[record.id] = record.contents.title
+    }
+    return { permissions, titles }
   }
 
   /** Granted permissions of the installed version of a plugin; empty when missing or off. */

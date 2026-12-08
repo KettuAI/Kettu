@@ -12,12 +12,16 @@ export const PLUGIN_BEFORE_SEND_DEADLINE_MS = 500
 export const PLUGIN_ANSWER_TIMEOUT_MS = 30_000
 /** How long `network.download` waits for the response when its `timeoutMs` is left out. */
 export const PLUGIN_DOWNLOAD_TIMEOUT_MS = 60_000
+/** 流式文件投递 `remote.inbox.send` 的宿主等待超时（120 秒）。 */
+export const PLUGIN_INBOX_SEND_WAIT_MS = 120_000
 const PLUGIN_NETWORK_WAIT_MAX_MS = 65_000
 export const PLUGIN_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
 // Below the stack the engine's own WebAssembly instance has, which a deeper script would overflow.
 export const PLUGIN_STACK_LIMIT_BYTES = 256 * 1024
 /** The JSON of one value crossing between a plugin and the host, either way, in characters. */
 export const PLUGIN_MESSAGE_LIMIT_CHARS = 1024 * 1024
+/** 同步后端钩子（`sync.*`）跨沙箱 JSON 载荷上限（3 MiB，可完整承载 2 MiB 密文 Base64 与元数据）。 */
+export const PLUGIN_SYNC_MESSAGE_LIMIT_CHARS = 3 * 1024 * 1024
 export const PLUGIN_SCRIPT_LIMIT_BYTES = 8 * 1024 * 1024
 /** Timers and unanswered host calls one plugin may hold at a time. */
 export const PLUGIN_PENDING_LIMIT = 256
@@ -170,6 +174,7 @@ export type PluginHostToMain =
  * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s.
  */
 export function pluginCallWaitMs(name: string, args: readonly unknown[]): number {
+  if (name === 'remote.inbox.send') return PLUGIN_INBOX_SEND_WAIT_MS
   if (name !== 'network.fetch' && name !== 'network.download') return PLUGIN_ANSWER_TIMEOUT_MS
   const init = args[1]
   const asked =

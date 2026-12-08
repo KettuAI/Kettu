@@ -3,7 +3,7 @@
 // 恢复码导出与恢复、基于 Noise 数据面的 6 位安全码主密钥转交、可执行资产门禁、
 // 并发冲突处理、本地回滚快照及状态实时广播。
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { AccountStatus } from '@shared/account'
 import { ACCOUNT_URL } from '@shared/account-api'
@@ -304,6 +304,13 @@ export class ConfigSyncService {
   onOnlinePeersChanged(): void {
     if (this.stopped || this.listeners.size === 0) return
     void this.emitChanged()
+  }
+
+  /** 已安装或启停的第三方同步后端插件列表发生变化时，实时刷新并推送下拉列表状态。 */
+  async onPluginBackendsChanged(): Promise<void> {
+    if (this.stopped) return
+    await this.ensureLoaded()
+    await this.emitChanged()
   }
 
   /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
@@ -847,10 +854,19 @@ export class ConfigSyncService {
       this.syncDir,
       accountId === LOCAL_ACCOUNT_FALLBACK ? 'local' : accountId,
     )
+    // 为非官方第三方插件后端隔离游标、ETag 与快照目录，避免切换存储后端时产生游标或代次串扰。
+    const backendDir =
+      backendId === OFFICIAL_BACKEND_ID
+        ? accountDir
+        : join(
+            accountDir,
+            'backends',
+            createHash('sha256').update(backendId).digest('hex').slice(0, 16),
+          )
     const nextManager = new ConfigSyncManager({
       accountId,
       deviceId: this.deps.getDeviceId(),
-      dataDir: accountDir,
+      dataDir: backendDir,
       keyStore: this.keyStore,
       backend,
       adapter: this.deps.adapter,
@@ -931,12 +947,14 @@ export class ConfigSyncService {
     }))
 
     const quotaBytes =
-      summary?.quotaBytes ??
-      (accountStatus.state === 'signed-in' && accountStatus.plan
-        ? accountStatus.plan.storageBytes
-        : plan === 'pro'
-          ? PRO_DEFAULT_QUOTA_BYTES
-          : null)
+      this.config.backendId !== OFFICIAL_BACKEND_ID
+        ? (summary?.quotaBytes ?? null)
+        : (summary?.quotaBytes ??
+          (accountStatus.state === 'signed-in' && accountStatus.plan
+            ? accountStatus.plan.storageBytes
+            : plan === 'pro'
+              ? PRO_DEFAULT_QUOTA_BYTES
+              : null))
 
     const managePlanUrl =
       accountStatus.state === 'signed-in'
