@@ -220,6 +220,11 @@ function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null
   return hostId !== null && listedOrigin(summary) && !summary.prepared
 }
 
+/** 活动视图纳入的会话来源：普通用户/子代理会话、Bot 对话（bot_main）以及由 Bot 启动的工作会话（bot_work）。 */
+function isActivityOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
+  return listedOrigin(summary) || summary.origin === 'bot_main' || summary.origin === 'bot_work'
+}
+
 function isActivityActiveNode(summary: SessionSummary): boolean {
   if (summary.archivedAt != null) return false
   return (
@@ -389,7 +394,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     if (!archived) {
       activeBrowserIds.push(s.id)
       if (!root.archivedAt) {
-        if (listedOrigin(root) && isActivityActiveNode(s)) {
+        if (isActivityOrigin(root) && isActivityActiveNode(s)) {
           activityRoots.add(root.id)
         }
         if ((listedOrigin(root) || root.origin === 'bot_work') && isOverviewActiveNode(s)) {
@@ -1228,7 +1233,7 @@ export function liveTree(byId: Record<string, SessionSummary>): readonly Session
   return tree
 }
 
-/** 仅针对当前处于活跃/待办/未读状态的非归档会话子树建树，避免每次更新全表扫描。 */
+/** 仅针对当前处于活跃/待办/未读状态的非归档会话子树（含 Bot 对话与 Bot 工作会话）建树，避免每次更新全表扫描。 */
 export function activeActivityTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
   const index = indexOf(byId)
   if (!index.activityTree) {
@@ -1236,7 +1241,7 @@ export function activeActivityTree(byId: Record<string, SessionSummary>): readon
     index.activityTree = buildTree(
       byId,
       candidates,
-      (s) => listedOrigin(s),
+      (s) => isActivityOrigin(s),
       (s) => !s.archivedAt,
     )
   }

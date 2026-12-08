@@ -13,7 +13,8 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, type FigureState } from './bot-figure'
 
-export type BotAvatarSize = 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
+export type BotAvatarSize =
+  12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
 
 /** Palette background/foreground token styles for monogram and subtle backing fills. */
 const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -94,7 +95,7 @@ function useFigureState(status: BotStatus | undefined): FigureState {
 
 /** Computes squircle radius (26%) and monogram font size for any standard avatar size. */
 function boxGeometry(size: BotAvatarSize): { radius: number; fontSize: number } {
-  const radius = Math.max(4, Math.round(size * 0.26))
+  const radius = size <= 12 ? 3.5 : Math.max(4, Math.round(size * 0.26))
   const fontSize = Math.max(8, Math.round(size * 0.44))
   return { radius, fontSize }
 }
@@ -192,7 +193,8 @@ export function BotAvatar({
         )}
         style={{
           ...paletteStyle,
-          borderRadius: `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`,
+          borderRadius:
+            size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`,
         }}
       >
         {avatar.kind === 'image' && resolvedImage ? (

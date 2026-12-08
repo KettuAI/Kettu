@@ -169,6 +169,20 @@ export function sessionMenuGroups(
       .map((group) => group.filter((item) => !missing.has(item)))
       .filter((group) => group.length > 0)
   }
+  // Bot 主对话归所属 Bot 页面及 Bot 对话菜单管理，侧栏会话行仅保留状态恢复、未读切换、只读导出与停止。
+  if (summary.origin === 'bot_main') {
+    const recovery: SessionMenuItem[] =
+      !running && (summary.status === 'failed' || summary.status === 'auth_required')
+        ? ['retry']
+        : []
+    const groups: SessionMenuItem[][] = [
+      recovery,
+      ['unread'],
+      ['copySessionId', 'exportConversation'],
+      running ? ['stop'] : [],
+    ]
+    return groups.filter((group) => group.length > 0)
+  }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
   const { status } = summary
   const forks: SessionMenuItem[] =
@@ -243,7 +257,9 @@ export function multiSessionMenuGroups(
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
     summaries.length > 0 && summaries.every(test)
-  const own = every((s) => s.origin !== 'subagent' && s.origin !== 'bot_work')
+  const own = every(
+    (s) => s.origin !== 'subagent' && s.origin !== 'bot_work' && s.origin !== 'bot_main',
+  )
   const topLevel = own && every((s) => s.parentId === null)
   const running = every(isRunning)
   const reading: MultiSessionMenuItem[] = every((s) => s.attention === 'unread')

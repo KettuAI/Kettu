@@ -777,6 +777,20 @@
 .ui-as-chat-row:has(> .kettu-activity-row__link) > .ui-as-chat-row__tools {
   top: 4px;
 }
+/* 活动视图次要副标题带迷你 Bot 头像或渠道标志时保持同行垂直居中对齐 */
+.kettu-activity-row__context--rich {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.kettu-activity-row__context-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transform: translateY(-0.5px);
+}
 .kettu-activity-head {
   display: flex;
   align-items: center;
