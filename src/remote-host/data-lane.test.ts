@@ -7,10 +7,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
+import type { Channel, ChannelMessage } from '@shared/remote/channel'
 import { DATA_LANE_FEATURE, DATA_LANE_IDLE_MS } from '@shared/remote/data-lane'
+import type { PairedDevice } from '@shared/remote/device'
+import type { DeviceChannel } from '@shared/remote/device-channel'
 import { FakeRelays } from '@shared/remote/fake-relay'
+import type { KeepaliveTimings } from '@shared/remote/keepalive'
 import { generateKeyPair } from '@shared/remote/noise'
-import { PROTOCOL_VERSION } from '@shared/remote/protocol'
+import { PROTOCOL_VERSION, type Welcome } from '@shared/remote/protocol'
 import {
   DRAIN_FEATURE,
   encodeRelayBytes,
@@ -21,10 +25,11 @@ import {
 import { RelayHost } from '@shared/remote/relay-host'
 import type { RankedRegion } from '@shared/remote/relay-regions'
 import type { MuxStream } from '@shared/remote/stream-mux'
+import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { ActivityLog } from './activity'
 import { HostClient, type ClientRegions } from './client'
-import { DataLaneRouter } from './data-lane'
+import { ClientDataLane, DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
@@ -75,6 +80,7 @@ async function readStreamAll(stream: MuxStream): Promise<Uint8Array> {
 async function setupPair(
   options: {
     dataLaneIdleMs?: number
+    keepalive?: KeepaliveTimings
     directConnect?: boolean
     account?: string
     clientAccount?: string
@@ -137,6 +143,7 @@ async function setupPair(
     },
     dataLaneRouter: router,
     dataLaneIdleMs: options.dataLaneIdleMs,
+    keepalive: options.keepalive,
     account: () => options.account ?? null,
     changed: () => {},
     log,
@@ -162,6 +169,7 @@ async function setupPair(
     log,
     networkCheckMs: null,
     dataLaneIdleMs: options.dataLaneIdleMs,
+    keepalive: options.keepalive,
     connect: async () => {
       const [deviceSide, hostSide] = memoryTransports()
       server.accept(hostSide, 'direct')
@@ -338,9 +346,146 @@ describe('端到端 Data Lane 握手、路由与安全隔离', () => {
   })
 })
 
-describe('Data Lane 60 秒空闲回收（假时钟）', () => {
-  it('有活跃流时不回收，零活跃流满 60 秒后自动断开并在下次开流时透明重建', async () => {
-    const env = await setupPair({ dataLaneIdleMs: DATA_LANE_IDLE_MS })
+describe('Data Lane 60 秒空闲回收与透明重建', () => {
+  it('默认 60 秒空闲阈值：有活跃流时不回收，零活跃流满 60 秒准确触发双端断开（假时钟）', async () => {
+    expect(DATA_LANE_IDLE_MS).toBe(60_000)
+    vi.useFakeTimers()
+
+    const router = new DataLaneRouter()
+    router.registerCore('sync', (req) => {
+      const s = req.accept()
+      s.onEnd(() => void s.end())
+    })
+
+    // 使用纯同步内存通道直连 ClientDataLane 与 HostDataLane，避开假时钟与异步 WebCrypto 线程池竞态。
+    let clientJsonListener: ((value: unknown) => void) | null = null
+    let clientBytesListener: ((stream: number, data: Uint8Array) => void) | null = null
+    let resolveClientClosed!: () => void
+    const clientClosed = new Promise<void>((resolve) => {
+      resolveClientClosed = resolve
+    })
+    let transportClosed = false
+    const closePair = (): void => {
+      if (transportClosed) return
+      transportClosed = true
+      resolveClientClosed()
+      hostLane.end()
+    }
+
+    const hostChannel = {
+      send: async (message: ChannelMessage) => {
+        if (transportClosed) return
+        if (message.kind === 'json') clientJsonListener?.(message.value)
+        else clientBytesListener?.(message.stream, message.data)
+      },
+    } as unknown as Channel
+    const hostTransport = {
+      buffered: () => 0,
+      drained: () => Promise.resolve(),
+      close: closePair,
+    } as unknown as Transport
+    const clientChannel: DeviceChannel = {
+      handshakeHash: new Uint8Array(32),
+      handshakeMs: 0,
+      onMessage: (listener) => {
+        clientJsonListener = listener
+      },
+      onBytes: (listener) => {
+        clientBytesListener = listener
+      },
+      closed: clientClosed,
+      send: async (value) => {
+        if (transportClosed) return
+        hostLane.receive({ kind: 'json', value })
+      },
+      sendBytes: async (stream, data) => {
+        if (transportClosed) return
+        hostLane.receive({ kind: 'bytes', stream, data })
+      },
+      buffered: () => 0,
+      drained: () => Promise.resolve(),
+      close: closePair,
+    }
+
+    const device: PairedDevice = {
+      id: 'dev-idle-1',
+      publicKey: 'pk-idle-1',
+      name: 'Laptop',
+      kind: 'desktop',
+      platform: 'macOS',
+      model: 'MacBook Pro',
+      addedAt: 0,
+      lastConnectedAt: null,
+      account: null,
+    }
+    const welcome: Welcome = {
+      type: 'welcome',
+      protocol: PROTOCOL_VERSION,
+      host: { name: 'BuildBox', platform: process.platform, version: '1.0.0-test' },
+      features: [DATA_LANE_FEATURE],
+      role: 'owner',
+      device: { id: device.id, name: device.name },
+      terminal: false,
+      addresses: [],
+    }
+    const keepalive: KeepaliveTimings = { quietMs: 600_000, answerMs: 60_000 }
+    let hostEnded = 0
+    let clientEnded = 0
+
+    const hostLane = new HostDataLane({
+      device,
+      via: 'direct',
+      version: PROTOCOL_VERSION,
+      channel: hostChannel,
+      transport: hostTransport,
+      router,
+      log: () => {},
+      keepalive,
+      onEnded: () => {
+        hostEnded++
+      },
+    })
+    const clientLane = new ClientDataLane({
+      hostId: 'host-idle-1',
+      channel: clientChannel,
+      via: { address: { host: '127.0.0.1', port: 47821 } },
+      welcome,
+      rateLimited: false,
+      rateLimiter: null,
+      log: () => {},
+      keepalive,
+      onEnded: () => {
+        clientEnded++
+      },
+    })
+    cleanups.push(async () => {
+      clientLane.close()
+      hostLane.end()
+    })
+
+    // 活跃流持有 120 秒（2 倍默认空闲阈值），双端绝不断开。
+    const stream = await clientLane.openStream({ kind: 'core', service: 'sync' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(clientLane.closed).toBe(false)
+    expect(hostLane.isClosed).toBe(false)
+
+    // 结束活跃流后，59,999ms 仍存活，满 60,000ms 双端自动断开。
+    await stream.end()
+    await stream.done
+    await vi.advanceTimersByTimeAsync(DATA_LANE_IDLE_MS - 1)
+    expect(clientLane.closed).toBe(false)
+    expect(hostLane.isClosed).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(clientLane.closed).toBe(true)
+    expect(hostLane.isClosed).toBe(true)
+    expect(clientEnded).toBe(1)
+    expect(hostEnded).toBe(1)
+  })
+
+  it('端到端空闲回收：有活跃流时不回收，零活跃流超时后自动断开并在下次开流时透明重建', async () => {
+    const idleMs = 250
+    const env = await setupPair({ dataLaneIdleMs: idleMs })
     env.router.registerCore('sync', (req) => {
       const s = req.accept()
       s.onData((chunk) => {
@@ -349,101 +494,56 @@ describe('Data Lane 60 秒空闲回收（假时钟）', () => {
       })
       s.onEnd(() => void s.end())
     })
-    // 假化定时器前保存真实 setTimeout，供假时钟模式下等待 WebCrypto 线程池加解密落地。
-    const realSetTimeout = globalThis.setTimeout
-    const realYield = (ms = 2): Promise<void> =>
-      new Promise<void>((resolve) => {
-        realSetTimeout(resolve, ms)
-      })
-    vi.useFakeTimers({
-      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+
+    const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+    const waitUntil = async (cond: () => boolean, timeoutMs = 5_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (!cond()) {
+        if (Date.now() > deadline) throw new Error('Timed out waiting for condition')
+        await sleep(15)
+      }
+    }
+
+    // 开启一条长流并持有超过空闲阈值（450ms > 250ms），验证期间绝不断开。
+    const stream1 = await env.client.openDataStream(env.knownHost.id, {
+      kind: 'core',
+      service: 'sync',
     })
-
-    const pump = async (rounds = 6): Promise<void> => {
-      for (let i = 0; i < rounds; i++) {
-        await realYield(2)
-        await vi.advanceTimersByTimeAsync(0)
-      }
-    }
-    const settleWithPump = async <T>(promise: Promise<T>): Promise<T> => {
-      let settled = false
-      let value!: T
-      let failure: unknown
-      let failed = false
-      promise.then(
-        (v) => {
-          value = v
-          settled = true
-        },
-        (e) => {
-          failure = e
-          failed = true
-          settled = true
-        },
-      )
-      for (let i = 0; i < 500 && !settled; i++) {
-        await realYield(2)
-        await vi.advanceTimersByTimeAsync(0)
-      }
-      if (!settled) throw new Error('Timed out pumping fake timers for async handshake')
-      if (failed) throw failure
-      return value
-    }
-    // 按 5 秒步长推进假时钟并在每步冲刷异步通道，确保 Keepalive ping/pong 正常往返。
-    const advanceStepped = async (totalMs: number): Promise<void> => {
-      let remaining = totalMs
-      while (remaining > 0) {
-        const step = Math.min(remaining, 5_000)
-        remaining -= step
-        await vi.advanceTimersByTimeAsync(step)
-        await pump(4)
-      }
-    }
-
-    // 开启一条长流并持有 120 秒（远超 60 秒空闲阈值），验证期间绝不断开
-    const stream1 = await settleWithPump(
-      env.client.openDataStream(env.knownHost.id, {
-        kind: 'core',
-        service: 'sync',
-      }),
-    )
     const lane1 = env.client.dataLane(env.knownHost.id)
     expect(lane1).not.toBeNull()
     expect(env.server.dataLaneCount(env.paired.id)).toBe(1)
 
-    await advanceStepped(120_000)
+    await sleep(450)
     expect(lane1?.closed).toBe(false)
     expect(env.server.dataLaneCount(env.paired.id)).toBe(1)
 
-    // 结束该流使活跃流数归零，推进 55 秒仍应存活，推进到 60 秒自动断开双端连接
-    await settleWithPump(stream1.end().then(() => stream1.done))
-
-    await advanceStepped(55_000)
+    // 结束该流使活跃流数归零：初始仍存活，超过 idleMs 后双端自动断开连接。
+    await stream1.end()
+    await stream1.done
     expect(lane1?.closed).toBe(false)
     expect(env.client.dataLaneCount(env.knownHost.id)).toBe(1)
     expect(env.server.dataLaneCount(env.paired.id)).toBe(1)
 
-    await advanceStepped(6_000)
-    expect(lane1?.closed).toBe(true)
-    expect(env.client.dataLaneCount(env.knownHost.id)).toBe(0)
-    expect(env.server.dataLaneCount(env.paired.id)).toBe(0)
-
-    // 再次调用 openDataStream 透明重建一条全新的数据面连接并成功传输
-    const stream2 = await settleWithPump(
-      env.client.openDataStream(env.knownHost.id, {
-        kind: 'core',
-        service: 'sync',
-      }),
+    await waitUntil(
+      () =>
+        lane1?.closed === true &&
+        env.client.dataLaneCount(env.knownHost.id) === 0 &&
+        env.server.dataLaneCount(env.paired.id) === 0,
     )
+
+    // 再次调用 openDataStream 透明重建一条全新的数据面连接并成功回显传输。
+    const stream2 = await env.client.openDataStream(env.knownHost.id, {
+      kind: 'core',
+      service: 'sync',
+    })
     const lane2 = env.client.dataLane(env.knownHost.id)
     expect(lane2).not.toBeNull()
     expect(lane2).not.toBe(lane1)
 
     const echoPromise = readStreamAll(stream2)
-    await settleWithPump(
-      stream2.write(new TextEncoder().encode('after-idle-reconnect')).then(() => stream2.end()),
-    )
-    const echoed = await settleWithPump(echoPromise)
+    await stream2.write(new TextEncoder().encode('after-idle-reconnect'))
+    await stream2.end()
+    const echoed = await echoPromise
     expect(new TextDecoder().decode(echoed)).toBe('after-idle-reconnect')
   })
 })
