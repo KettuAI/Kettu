@@ -618,7 +618,6 @@
     "cliUnsupported": "{{agent}} found {{path}}, which cannot be run without a shell.",
     "cliFailed": "{{agent}} could not read the version of its program: {{reason}}",
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",
-    "uninstalled": "{{agent}} was uninstalled. Install it to use it again.",
     "notInstalledByKettu": "{{agent}} is not installed by Kettu.",
     "why": {
       "chosenUnusable": "{{path}} is missing or not executable",

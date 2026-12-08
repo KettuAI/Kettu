@@ -3446,7 +3446,6 @@
       "pillBroken": "不能用",
       "pillUnsupported": "版本不支持"
     },
-    "removedLine": "已从 Kettu 卸载",
     "movedAccounts": {
       "title": "{{name}} 适合谁用",
       "refused": "{{agent}} 用不了这个账号",
@@ -3458,8 +3457,7 @@
       "button": "卸载…",
       "title": "卸载 {{name}}？",
       "body": "Kettu 会删除为 {{name}} 安装的包，并移除你在这里添加的智能体；正在运行的回合会停止。它们的会话仍保留、能查看。你自己的程序、登录和配置目录都不动。",
-      "program": "同时用这条命令卸载程序",
-      "installAgain": "重新安装后即可使用；配置和会话都保留着。"
+      "program": "同时用这条命令卸载程序"
     }
   },
   "memory": {

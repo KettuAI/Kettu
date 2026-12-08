@@ -1392,9 +1392,10 @@ export class AgentManager {
     if (uninstalled) {
       // Never probe or execute binaries for an uninstalled harness, even if a stale binaryPath
       // remains in settings.json; only compute filesystem-only install plans.
+      // 展示层与状态详情统一按普通“未安装”表述，不区分曾经是否卸载过。
       effective = {
         state: 'not-installed',
-        detail: t('detect.uninstalled', { agent: h.def.name }),
+        detail: t('agent.notInstalled', { agent: h.def.name }),
         reason: { kind: 'not-installed' },
       }
       plans = h.def.installs

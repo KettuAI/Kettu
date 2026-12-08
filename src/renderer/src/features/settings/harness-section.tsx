@@ -330,8 +330,6 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
       <span className="k-danger">{status.task.error}</span>
     ) : taskError ? (
       <span className="k-danger">{taskError.message}</span>
-    ) : status.uninstalled ? (
-      t('harnesses.removedLine')
     ) : problem?.reason.kind === 'too-old' ? (
       [version, problem.label].filter(Boolean).join(' · ')
     ) : awaitsPackage(status) && status.package?.isSdk ? (
@@ -508,7 +506,6 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
             </span>
           </Notice>
         )}
-        {status.uninstalled && <UninstalledNotice status={status} />}
         {kind && !ownNotice && <InstallNotice status={status} kind={kind} />}
 
         <VersionGroup status={status} />
@@ -1146,26 +1143,6 @@ function ProblemNotice({ status, problem }: { status: AgentStatus; problem: Harn
       <span data-selectable="">
         <WithCode text={status.detail ?? problem.text} />
       </span>
-    </Notice>
-  )
-}
-
-/** A harness that was uninstalled: Install brings it back with its configuration. */
-function UninstalledNotice({ status }: { status: AgentStatus }) {
-  const { hostId } = useHostScope()
-  const { t } = useTranslation('settings')
-  return (
-    <Notice
-      variant="info"
-      icon={<Icon icon={Download04Icon} size={16} />}
-      title={t('harnesses.removedLine')}
-      action={
-        <SetButton variant="primary" onClick={() => void openInstall(status.harnessId, hostId)}>
-          {t('agents.install.button')}
-        </SetButton>
-      }
-    >
-      {t('harnesses.uninstall.installAgain')}
     </Notice>
   )
 }

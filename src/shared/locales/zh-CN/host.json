@@ -611,7 +611,6 @@
     "cliUnsupported": "{{agent}} 找到的 {{path}} 不经 Shell 无法运行。",
     "cliFailed": "{{agent}} 无法读取它的程序的版本：{{reason}}",
     "cliOutdated": "{{agent}} 需要 {{command}} {{required}} 或更高版本，当前安装的是 {{installed}}。请在「设置 › Harness」中更新。",
-    "uninstalled": "{{agent}} 已卸载。要再次使用，请重新安装。",
     "notInstalledByKettu": "{{agent}} 不由 Kettu 安装。",
     "why": {
       "chosenUnusable": "{{path}} 不存在或不可执行",
