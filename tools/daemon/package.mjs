@@ -187,13 +187,10 @@ export async function packageDaemon({
       }
     }
     for (const name of runtime) await copyPackage(name, root)
-    // The helpers built by tools/install/device-helpers.mjs into out/helpers; the gateway is required.
-    const gatewayName = platform === 'win32' ? 'kettu-gateway.exe' : 'kettu-gateway'
-    must(
-      path.join(build, 'helpers', gatewayName),
-      "The gateway helper's build; run pnpm fetch:device-helpers first. It",
-    )
-    await cp(path.join(build, 'helpers'), path.join(dir, 'helpers'), { recursive: true })
+    // The device host's helpers, which tools/install/device-helpers.mjs puts in out/helpers.
+    if (existsSync(path.join(build, 'helpers'))) {
+      await cp(path.join(build, 'helpers'), path.join(dir, 'helpers'), { recursive: true })
+    }
 
     const nodeDir = node ?? (await downloadNode(platform, arch, stage))
     must(path.join(nodeDir, 'bin', 'node'), 'Node.js')

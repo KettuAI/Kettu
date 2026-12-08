@@ -58,7 +58,6 @@ const SECTIONS: readonly SettingsSection[] = [
   'browser',
   'agents',
   'harnesses',
-  'providers',
   'memory',
   'usage',
   'git',

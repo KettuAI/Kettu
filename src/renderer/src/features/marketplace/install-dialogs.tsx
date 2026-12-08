@@ -8,7 +8,6 @@ import { useEffect, useState, type FormEvent } from 'react'
 import {
   ArrowDown01Icon,
   ComputerIcon,
-  InformationCircleIcon,
   Link04Icon,
   Login02Icon,
   RefreshIcon,
@@ -36,10 +35,11 @@ import { useHostName } from '@renderer/stores/window-host'
 import {
   cancelConnect,
   connectServer,
-  connectsHere,
   dismissConnect,
   installServer,
   openPage,
+  opensBrowserOnHost,
+  reopenConnect,
   type AgentChoice,
 } from './actions'
 import { AgentsDialog, SkillAgentsDialog } from './dialogs'
@@ -164,6 +164,7 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
   const [pickedAgents, setPickedAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>({})
   const [stage, setStage] = useState<'form' | 'oauth' | 'ready'>('form')
+  const [reopening, setReopening] = useState(false)
 
   const oauth = oauthFlow(server.spec)
   const inputs = specInputs(server.spec)
@@ -185,7 +186,8 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
 
   const chosenAgents: AgentChoice = mode === 'all' ? 'all' : pickedAgents
   const missingInputs = inputs.some((input) => input.required && !values[input.name]?.trim())
-  const canConnectHere = !oauth || connectsHere(targetScope, server.spec)
+  const remoteBrowser = oauth === 'browser' && opensBrowserOnHost(targetScope, server.spec)
+  const targetHostLabel = hostName(targetHostId)
 
   const currentHostLabel =
     targetHostId === null
@@ -203,7 +205,6 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
     event.preventDefault()
     if (missingInputs) return
     if (oauth) {
-      if (!canConnectHere) return
       setStage('oauth')
       void connectServer(targetScope, server, chosenAgents)
       return
@@ -265,6 +266,17 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
       void cancelConnect(targetScope, server.id, server.title)
       onClose()
     }
+    const onHost = opensBrowserOnHost(targetScope)
+    const openedOnHost = flow?.start?.kind === 'browser' && flow.start.openedOnHost === true
+    const canReopen = !onHost || openedOnHost
+    const handleReopen = async () => {
+      setReopening(true)
+      try {
+        await reopenConnect(targetScope, server.id)
+      } finally {
+        setReopening(false)
+      }
+    }
     return (
       <>
         <SettingsDialogHeader title={t('install.title', { name: server.title })} />
@@ -273,18 +285,29 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
             <div className="k-mkt-connect" role="status">
               <span className="k-mkt-connect__wait">
                 <span className="ui-as-spinner" aria-hidden="true" />
-                {t('connect.browserWaiting')}
+                {onHost
+                  ? t('connect.browserWaitingOnHost', { host: targetHostLabel })
+                  : t('connect.browserWaiting')}
               </span>
-              <small>{t('connect.browserHint')}</small>
+              <small>
+                {!onHost
+                  ? t('connect.browserHint')
+                  : openedOnHost
+                    ? t('connect.browserHintOnHost', { host: targetHostLabel })
+                    : t('connect.browserFallbackOnHost', { host: targetHostLabel })}
+              </small>
               <div className="k-mkt-connect__actions">
                 <CopyInlineButton text={flow.start.url} label={t('connect.copyLink')} />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => openPage(flow.start!.kind === 'browser' ? flow.start!.url : '')}
-                >
-                  {t('redesign.install.openAgain')}
-                </Button>
+                {canReopen && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={reopening}
+                    onClick={() => void handleReopen()}
+                  >
+                    {t('redesign.install.openAgain')}
+                  </Button>
+                )}
               </div>
             </div>
           ) : flow?.phase === 'waiting' && flow.start?.kind === 'device' ? (
@@ -331,16 +354,14 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
               <Button size="md" variant="ghost" onClick={handleClose}>
                 {t('common:actions.close')}
               </Button>
-              {canConnectHere && (
-                <Button
-                  size="md"
-                  variant="primary"
-                  icon={<Icon icon={RefreshIcon} size={14} />}
-                  onClick={() => void connectServer(targetScope, server, chosenAgents)}
-                >
-                  {t('common:actions.retry')}
-                </Button>
-              )}
+              <Button
+                size="md"
+                variant="primary"
+                icon={<Icon icon={RefreshIcon} size={14} />}
+                onClick={() => void connectServer(targetScope, server, chosenAgents)}
+              >
+                {t('common:actions.retry')}
+              </Button>
             </>
           ) : (
             <Button size="md" variant="ghost" onClick={cancel}>
@@ -477,12 +498,20 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
 
         {oauth && (
           <div className="mx-info">
-            <Icon icon={canConnectHere ? Login02Icon : InformationCircleIcon} size={15} />
+            <Icon icon={Login02Icon} size={15} />
             <span>
-              {!canConnectHere
-                ? t('connect.browserOnHost')
-                : oauth === 'device'
-                  ? t('connect.deviceNote', { service: server.title })
+              {oauth === 'device'
+                ? t('connect.deviceNote', { service: server.title })
+                : remoteBrowser
+                  ? siteHost
+                    ? t('redesign.install.oauthBrowserNextOnHost', {
+                        host: siteHost,
+                        computer: targetHostLabel,
+                      })
+                    : t('connect.browserNoteOnHost', {
+                        service: server.title,
+                        host: targetHostLabel,
+                      })
                   : siteHost
                     ? t('redesign.install.oauthBrowserNext', { host: siteHost })
                     : t('connect.browserNote', { service: server.title })}
@@ -499,7 +528,7 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
           variant="primary"
           type="submit"
           loading={installing}
-          disabled={missingInputs || !canConnectHere}
+          disabled={missingInputs}
         >
           {oauth ? t('redesign.install.continueTo', { name: server.title }) : t('row.install')}
         </Button>

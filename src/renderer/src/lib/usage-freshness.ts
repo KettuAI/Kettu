@@ -11,7 +11,6 @@ export interface UsageFilterSnapshot {
   scope: UsageScope
   model: string | null
   project: string | null
-  provider?: string | 'all'
 }
 
 export interface UsagePageSnapshot {
@@ -58,8 +57,7 @@ export function isUsagePageFresh({
     page.filters.range === filters.range &&
     page.filters.scope === filters.scope &&
     page.filters.model === filters.model &&
-    page.filters.project === filters.project &&
-    (page.filters.provider ?? 'all') === (filters.provider ?? 'all')
+    page.filters.project === filters.project
   )
 }
 

@@ -19,13 +19,15 @@ import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostName } from '@renderer/stores/window-host'
 import {
   cancelConnect,
   connectServer,
-  connectsHere,
   disconnectServer,
   dismissConnect,
   openPage,
+  opensBrowserOnHost,
+  reopenConnect,
   setServerOn,
   type AgentChoice,
 } from './actions'
@@ -71,8 +73,10 @@ function ConnectPanel({
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
+  const hostName = useHostName()
   const flow = useConnectFlow(server.id)
   const [agents, setAgents] = useState<AgentChoice>(kept?.agents ?? 'all')
+  const [reopening, setReopening] = useState(false)
   // Whether this popover has seen a Connect, so that its end closes it.
   const [seen, setSeen] = useState(flow !== null)
   useEffect(() => {
@@ -80,8 +84,9 @@ function ConnectPanel({
   }, [seen, flow, onClose])
 
   const name = server.title
+  const hostLabel = hostName(scope.hostId)
   const device = oauthFlow(server.spec) === 'device'
-  const here = connectsHere(scope, server.spec)
+  const remoteBrowser = opensBrowserOnHost(scope, server.spec)
   const start = () => {
     setSeen(true)
     void connectServer(scope, server, kept?.agents ?? agents)
@@ -94,15 +99,43 @@ function ConnectPanel({
 
   if (flow?.phase === 'waiting' && flow.start?.kind === 'browser') {
     const url = flow.start.url
+    const onHost = opensBrowserOnHost(scope)
+    const openedOnHost = flow.start.openedOnHost === true
+    const handleReopen = async () => {
+      setReopening(true)
+      try {
+        await reopenConnect(scope, server.id)
+      } finally {
+        setReopening(false)
+      }
+    }
     return (
       <div className="k-mkt-connect" role="status">
         <b>{t('connect.title', { name })}</b>
         <span className="k-mkt-connect__wait">
           <span className="ui-as-spinner" aria-hidden />
-          {t('connect.browserWaiting')}
+          {onHost
+            ? t('connect.browserWaitingOnHost', { host: hostLabel })
+            : t('connect.browserWaiting')}
         </span>
-        <small>{t('connect.browserHint')}</small>
+        <small>
+          {!onHost
+            ? t('connect.browserHint')
+            : openedOnHost
+              ? t('connect.browserHintOnHost', { host: hostLabel })
+              : t('connect.browserFallbackOnHost', { host: hostLabel })}
+        </small>
         <div className="k-mkt-connect__actions">
+          {onHost && openedOnHost && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={reopening}
+              onClick={() => void handleReopen()}
+            >
+              {t('connect.openAgain')}
+            </Button>
+          )}
           <CopyButton text={url} label={t('connect.copyLink')} />
           <Button size="sm" variant="ghost" onClick={cancel}>
             {t('common:actions.cancel')}
@@ -149,11 +182,9 @@ function ConnectPanel({
           {t('connect.failed', { error: flow.error })}
         </span>
         <div className="k-mkt-connect__actions">
-          {here && (
-            <Button size="sm" icon={<Icon icon={RefreshIcon} size={14} />} onClick={start}>
-              {t('common:actions.retry')}
-            </Button>
-          )}
+          <Button size="sm" icon={<Icon icon={RefreshIcon} size={14} />} onClick={start}>
+            {t('common:actions.retry')}
+          </Button>
           <Button size="sm" variant="ghost" onClick={onClose}>
             {t('common:actions.close')}
           </Button>
@@ -166,13 +197,13 @@ function ConnectPanel({
       {!kept && <McpRunPreview spec={server.spec} />}
       <b>{t('connect.title', { name })}</b>
       <span>
-        {!here
-          ? t('connect.browserOnHost')
-          : device
-            ? t('connect.deviceNote', { service: name })
+        {device
+          ? t('connect.deviceNote', { service: name })
+          : remoteBrowser
+            ? t('connect.browserNoteOnHost', { service: name, host: hostLabel })
             : t('connect.browserNote', { service: name })}
       </span>
-      {!kept && here && (
+      {!kept && (
         <div className="k-mkt-install__field">
           <small>{t('install.useIn')}</small>
           <AgentPicker value={agents} onChange={setAgents} label={t('install.useIn')} />
@@ -181,7 +212,6 @@ function ConnectPanel({
       <Button
         size="sm"
         type="submit"
-        disabled={!here}
         // A server that needs no sign-in is connected as soon as the host's event arrives.
         loading={flow?.phase === 'starting' || flow?.start?.kind === 'open'}
       >

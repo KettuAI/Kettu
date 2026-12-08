@@ -495,6 +495,20 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       }),
     )
 
+    // 2.5 无头 daemon 收到 host:open-browser 时安全回复 open-browser-result { ok: false }
+    internal.receive({
+      type: 'host:open-browser',
+      callId: 43,
+      url: 'https://auth.example.com/authorize',
+    })
+    await vi.waitFor(() =>
+      expect(posted).toContainEqual({
+        type: 'open-browser-result',
+        callId: 43,
+        ok: false,
+      }),
+    )
+
     // 3. 远端 session.summary 事件转发到 agent-host 时保留 botDeliveryAt -> deliveryAt
     internal.receive({ type: 'host:bot-remote-events', needed: true })
     remote.send({

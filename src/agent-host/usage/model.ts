@@ -3,8 +3,7 @@
 
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
-import type { UsageAgentId, UsageSource } from '@shared/usage'
-import type { ProviderModelPricing, ProviderPricingInfo } from './provider-pricing'
+import type { UsageSource } from '@shared/usage'
 import prices from './prices.json'
 
 export type { UsageSource }
@@ -13,14 +12,8 @@ export interface UsageRow {
   /** Unique across sources; importing the same request again changes nothing. */
   key: string
   source: UsageSource
-  agentId: UsageAgentId
-  /** Provider id for gateway requests, or '' for subscription / non-provider usage. */
-  provider?: string
-  /** Upstream provider response id used for exact deduplication across sources. */
-  responseId?: string | null
-  /** Gateway row key that superseded this log or kettu row; null while counted in buckets. */
-  matchedGateway?: string | null
-  /** The agent's own session id, or Kettu session id / gateway key id for gateway rows. */
+  agentId: AgentId
+  /** The agent's own session id. */
   sessionId: string | null
   /** The working folder, when known. */
   project: string | null
@@ -47,7 +40,7 @@ export interface UsageRow {
 export interface FileCursor {
   /** The file's path, or a name that survives the file moving (Codex rollouts). */
   id: string
-  agentId: AgentId | 'gateway'
+  agentId: AgentId
   size: number
   mtimeNs: bigint
   /** Bytes of complete lines read. */
@@ -152,95 +145,6 @@ export function priceFor(model: string): ModelPrice | null {
   return null
 }
 
-export interface ResolvedModelPrice {
-  currency: string
-  price: ModelPrice
-  fromProvider: boolean
-}
-
-/**
- * Resolves pricing for a `(provider, model)` pair:
- * 1. Local loopback gateways (`local: true`) have no API pricing and return null.
- * 2. Provider-specific pricing (exact or normalized model name) takes precedence with its currency.
- * 3. Falls back to the bundled public price table in USD.
- */
-export function resolveModelPricing(
-  model: string,
-  provider: string,
-  providerPricing: ReadonlyMap<string, ProviderPricingInfo>,
-): ResolvedModelPrice | null {
-  const norm = normalizeModel(model)
-  const info = provider ? providerPricing.get(provider) : undefined
-  if (info?.local) return null
-
-  if (info && info.models.length > 0) {
-    const rawLower = model.trim().toLowerCase()
-    const match = findProviderModelPrice(info.models, rawLower, norm)
-    if (match && match.currency) {
-      return {
-        currency: match.currency.toUpperCase(),
-        price: {
-          input: match.input,
-          output: match.output,
-          cacheRead: match.cacheRead,
-          cacheWrite: match.cacheWrite,
-          ...(match.cacheWrite1h !== undefined ? { cacheWrite1h: match.cacheWrite1h } : {}),
-        },
-        fromProvider: true,
-      }
-    }
-  }
-
-  const fallback = priceFor(norm)
-  if (!fallback) return null
-  return { currency: 'USD', price: fallback, fromProvider: false }
-}
-
-function findProviderModelPrice(
-  models: readonly ProviderModelPricing[],
-  rawLower: string,
-  normalized: string,
-): ProviderModelPricing | null {
-  if (!rawLower && !normalized) return null
-  let byNormalized: ProviderModelPricing | null = null
-  for (const item of models) {
-    const itemLower = item.model.trim().toLowerCase()
-    if (itemLower === rawLower) return item
-    if (!byNormalized && normalized && normalizeModel(item.model) === normalized) {
-      byNormalized = item
-    }
-  }
-  return byNormalized
-}
-
-/** Computes cost and cache savings for one token bucket using a resolved price. */
-export function computeTokenCost(
-  tokens: {
-    input: number
-    output: number
-    reasoning: number
-    cacheRead: number
-    cacheWrite: number
-    cacheWrite1h: number
-  },
-  price: ModelPrice,
-): { cost: number; cacheSaved: number } {
-  const write1h = Math.min(Math.max(0, tokens.cacheWrite1h), Math.max(0, tokens.cacheWrite))
-  const write5m = Math.max(0, tokens.cacheWrite - write1h)
-  const hourPrice = price.cacheWrite1h ?? price.cacheWrite
-  const cost =
-    tokens.input * price.input +
-    (tokens.output + tokens.reasoning) * price.output +
-    tokens.cacheRead * price.cacheRead +
-    write5m * price.cacheWrite +
-    write1h * hourPrice
-  const cacheSaved = Math.max(0, tokens.cacheRead * (price.input - price.cacheRead))
-  return {
-    cost: Number.isFinite(cost) && cost >= 0 ? cost : 0,
-    cacheSaved: Number.isFinite(cacheSaved) && cacheSaved >= 0 ? cacheSaved : 0,
-  }
-}
-
 /**
  * Estimates a single usage row's USD cost using reported log cost when present, otherwise API list
  * prices from `PRICES`. Returns null when the model is unpriced (never fabricates $0.00).
@@ -263,16 +167,17 @@ export function estimateRowCost(
   }
   const price = priceFor(row.model)
   if (!price) return { costUsd: null, fromPriceList: false }
-  const { cost } = computeTokenCost(
-    {
-      input: row.input,
-      output: row.output,
-      reasoning: row.reasoning ?? 0,
-      cacheRead: row.cacheRead,
-      cacheWrite: row.cacheWrite,
-      cacheWrite1h: row.cacheWrite1h,
-    },
-    price,
-  )
-  return { costUsd: cost, fromPriceList: true }
+  const reasoning = row.reasoning ?? 0
+  const write1h = Math.min(Math.max(0, row.cacheWrite1h), Math.max(0, row.cacheWrite))
+  const write5m = Math.max(0, row.cacheWrite - write1h)
+  const hourPrice = price.cacheWrite1h ?? price.cacheWrite
+  const cost =
+    row.input * price.input +
+    (row.output + reasoning) * price.output +
+    row.cacheRead * price.cacheRead +
+    write5m * price.cacheWrite +
+    write1h * hourPrice
+  return Number.isFinite(cost) && cost >= 0
+    ? { costUsd: cost, fromPriceList: true }
+    : { costUsd: null, fromPriceList: false }
 }

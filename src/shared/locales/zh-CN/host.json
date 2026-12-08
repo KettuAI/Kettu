@@ -2136,6 +2136,7 @@
     "renewRefused": "服务拒绝为 token 续期：{{reason}}",
     "renewExpired": "token 已过期，无法续期",
     "noServer": "Kettu 里没有这个需要登录的服务器",
+    "noLogin": "该浏览器登录已失效或不存在",
     "landing": {
       "done": "已登录。可以关掉这个标签页，回到 Kettu。",
       "failed": "登录没有完成。可以关掉这个标签页，回到 Kettu 重试。"

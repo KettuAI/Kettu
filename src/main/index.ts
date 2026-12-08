@@ -878,6 +878,7 @@ async function start(): Promise<void> {
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
+    openBrowser: (url) => shell.openExternal(url),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
@@ -896,11 +897,6 @@ async function start(): Promise<void> {
       ),
     botChannelSecret: (connectionId, values) =>
       marketKeys.setBotChannelSecrets(connectionId, values).then(
-        () => null,
-        (error: unknown) => (error as Error).message,
-      ),
-    providerKey: (providerId, value) =>
-      marketKeys.setProviderKey(providerId, value).then(
         () => null,
         (error: unknown) => (error as Error).message,
       ),

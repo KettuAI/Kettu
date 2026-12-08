@@ -250,7 +250,7 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
 }
 
 /** The legend's ring: its track, the part passed a step darker, and a short use. */
-export function PassedKey() {
+function PassedKey() {
   return (
     <PlanRings
       rings={[{ id: 'key', percent: 25, level: 'ok', passed: 0.62 }]}

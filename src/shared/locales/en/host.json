@@ -2148,6 +2148,7 @@
     "renewExpired": "The token expired and cannot be renewed",
     "renewRefused": "The service refused to renew the token: {{reason}}",
     "noServer": "Kettu keeps no server of that id that signs in",
+    "noLogin": "That browser sign-in is no longer active",
     "landing": {
       "done": "Signed in. You can close this tab and return to Kettu.",
       "failed": "The sign-in did not finish. You can close this tab and try again in Kettu."

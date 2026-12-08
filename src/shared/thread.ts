@@ -27,7 +27,6 @@ import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
 import type { PromptCacheDrop, TurnCacheTotals } from './prompt-cache'
-import type { ProviderProtocol } from './providers'
 import type {
   HighRiskMatch,
   SshAccessLevel,
@@ -133,13 +132,6 @@ export type SessionStatus =
   | 'failed' // could not start or recover; needs user action
   | 'closed'
 
-/** Active third-party model provider bound to a session (absent/null for official subscription). */
-export interface SessionProviderView {
-  providerId: string
-  model: string
-  protocol?: ProviderProtocol
-}
-
 export interface SessionView {
   id: string // Kettu id; ACP ids are only unique per agent
   agentId: AgentId
@@ -147,8 +139,6 @@ export interface SessionView {
   acpSessionId: string | null
   status: SessionStatus
   title: string | null
-  /** Selected third-party model provider for this session; null/absent uses official login. */
-  provider?: SessionProviderView | null
   config: ConfigOption[]
   commands: SlashCommand[]
   usage: SessionUsage | null
