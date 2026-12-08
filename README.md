@@ -348,6 +348,16 @@ Kettu’s desktop app, mobile apps, and self-hosted relay are free and open sour
 - **Voluntary tip (WeChat Reward)**: Visit [kettu.sh/sponsor](https://www.kettu.sh/sponsor/) for the reward QR code, thank-you perks, and the supporter wall.
 - **Relay nodes & corporate sponsorship**: Reach out at [hello@kettu.sh](mailto:hello@kettu.sh).
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=kettuai%2Fkettu&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=kettuai/kettu&type=date&legend=top-left" />
+ </picture>
+</a>
+
 ## License
 
 [AGPL-3.0](./LICENSE) (with the affectUI exception in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)). The plugin API types and examples in [`packages/plugin-api`](./packages/plugin-api) are licensed under [MIT](./packages/plugin-api/LICENSE).
