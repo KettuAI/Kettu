@@ -172,6 +172,10 @@ export type MainToHost =
       botChannelSecrets?: Record<string, Record<string, string>>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
+      // 模型服务商 API Key 映射（按服务商 ID 索引），仅驻留 agent-host 内存。
+      providerKeys?: Record<string, string>
+      // 为 true 表示密钥保存在仅本人可读的明文文件中（如 daemon 模式）。
+      providerKeysPlainText?: boolean
     }
   // Host-local Managed SSH Servers metadata and secret pushes (secrets go to agent-host memory only).
   | { type: 'host:ssh-vault'; vault: SshVaultSnapshot }
@@ -265,6 +269,8 @@ export type MainToHost =
   | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
   // The answer to a host:bot-channel-secret: null once the key store holds the change, else why not.
   | { type: 'bot-channel-secret-result'; callId: number; error: string | null }
+  // 对 host:provider-key 的应答：成功落盘返回 null，否则返回错误原因。
+  | { type: 'provider-key-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -632,6 +638,13 @@ export type HostToMain =
       callId: number
       connectionId: string
       values: Record<string, string> | null
+    }
+  // 保存或清除（null）某个模型服务商的 API Key；写盘并下发 host:market-keys 后以 provider-key-result 应答。
+  | {
+      type: 'host:provider-key'
+      callId: number
+      providerId: string
+      value: string | null
     }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.

@@ -1,0 +1,402 @@
+// Signed model provider preset manifest: Ed25519 envelope verification, rollback protection,
+// remote refresh, and preset merge rules following the same format as harness-manifest.ts.
+
+import {
+  PROVIDER_ID_RE,
+  PROVIDER_PROTOCOLS,
+  isModelReasoningLevel,
+  isProviderAuthKind,
+  isProviderProtocol,
+  type ModelPrice,
+  type ModelProvider,
+  type ProviderBalanceSpec,
+  type ProviderEndpoints,
+  type ProviderModel,
+  type ProviderPreset,
+  type ProviderPresetCategory,
+  type ProviderPresetManifest,
+  type ProviderPresetModel,
+} from '@shared/providers'
+import { verifySignature } from '../../main/update-sources'
+import KEYS from '../../main/update-keys.json'
+import type { Fetch } from '../proxy-fetch'
+import { readLimited } from '../registry'
+import bundledPresets from './presets.json'
+
+export const PROVIDERS_MANIFEST_URL = 'https://download.kettu.sh/providers.json'
+
+const keyBag = KEYS as Record<string, { current: string; next: string } | undefined>
+const signingPair = keyBag.providers ?? keyBag.harnesses!
+
+/** A signature under either key is accepted for rotation without stranding existing installs. */
+export const PROVIDERS_MANIFEST_KEYS: readonly string[] = [signingPair.current, signingPair.next]
+
+/** Signed envelope as served by download.kettu.sh and cached locally. */
+export interface SignedProviderManifest {
+  payload: string // base64url of the document's JSON
+  signature: string // base64url of the Ed25519 signature over the payload's bytes
+}
+
+export type ProviderManifestResult =
+  | { ok: true; manifest: ProviderPresetManifest; signed: SignedProviderManifest }
+  | { ok: false; reason: string }
+
+const MAX_PAYLOAD = 512 * 1024
+const MAX_BODY = 2 * MAX_PAYLOAD
+const BASE64URL = /^[A-Za-z0-9_-]+$/
+const CURRENCY_RE = /^[A-Z]{3,8}$/
+const MAX_PRESETS = 200
+const MAX_MODELS = 200
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isCategory(value: unknown): value is ProviderPresetCategory {
+  return value === 'official' || value === 'coding_plan' || value === 'aggregator'
+}
+
+function readHttpsUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return null
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+    return value
+  } catch {
+    return null
+  }
+}
+
+function readPrice(value: unknown): ModelPrice | null | 'invalid' {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value)) return 'invalid'
+  const { currency, input, output, cacheRead, cacheWrite } = value
+  if (typeof currency !== 'string' || !CURRENCY_RE.test(currency)) return 'invalid'
+  if (typeof input !== 'number' || !Number.isFinite(input) || input < 0) return 'invalid'
+  if (typeof output !== 'number' || !Number.isFinite(output) || output < 0) return 'invalid'
+  if (
+    cacheRead !== undefined &&
+    (typeof cacheRead !== 'number' || !Number.isFinite(cacheRead) || cacheRead < 0)
+  ) {
+    return 'invalid'
+  }
+  if (
+    cacheWrite !== undefined &&
+    (typeof cacheWrite !== 'number' || !Number.isFinite(cacheWrite) || cacheWrite < 0)
+  ) {
+    return 'invalid'
+  }
+  return {
+    currency,
+    input,
+    output,
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+  }
+}
+
+function readPresetModel(value: unknown): ProviderPresetModel | null {
+  if (!isRecord(value)) return null
+  if (typeof value.id !== 'string' || value.id.length === 0 || value.id.length > 256) return null
+  if (/\s|\0/.test(value.id)) return null
+  const contextWindow = value.contextWindow ?? null
+  if (
+    contextWindow !== null &&
+    (typeof contextWindow !== 'number' ||
+      !Number.isSafeInteger(contextWindow) ||
+      contextWindow <= 0)
+  ) {
+    return null
+  }
+  const price = readPrice(value.price)
+  if (price === 'invalid') return null
+  const model: ProviderPresetModel = {
+    id: value.id,
+    contextWindow,
+    price,
+  }
+  if (typeof value.name === 'string' && value.name.length > 0 && value.name.length <= 128) {
+    model.name = value.name
+  }
+  if (
+    value.maxOutputTokens === null ||
+    (typeof value.maxOutputTokens === 'number' &&
+      Number.isSafeInteger(value.maxOutputTokens) &&
+      value.maxOutputTokens > 0)
+  ) {
+    model.maxOutputTokens = value.maxOutputTokens
+  }
+  if (typeof value.reasoning === 'boolean') model.reasoning = value.reasoning
+  if (Array.isArray(value.reasoningLevels) && value.reasoningLevels.every(isModelReasoningLevel)) {
+    model.reasoningLevels = [...new Set(value.reasoningLevels)]
+  }
+  if (
+    Array.isArray(value.protocols) &&
+    value.protocols.length > 0 &&
+    value.protocols.every(isProviderProtocol)
+  ) {
+    model.protocols = [...new Set(value.protocols)]
+  }
+  if (typeof value.recommended === 'boolean') model.recommended = value.recommended
+  return model
+}
+
+function readBalanceSpec(value: unknown): ProviderBalanceSpec | null | 'invalid' {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value) || typeof value.reader !== 'string' || !PROVIDER_ID_RE.test(value.reader)) {
+    return 'invalid'
+  }
+  if (value.url !== undefined) {
+    const url = readHttpsUrl(value.url)
+    if (!url) return 'invalid'
+    return { reader: value.reader, url }
+  }
+  return { reader: value.reader }
+}
+
+function readPreset(value: unknown): ProviderPreset | null {
+  if (!isRecord(value)) return null
+  if (typeof value.id !== 'string' || !PROVIDER_ID_RE.test(value.id)) return null
+  if (typeof value.name !== 'string' || value.name.trim().length === 0 || value.name.length > 128) {
+    return null
+  }
+  if (typeof value.icon !== 'string' || !PROVIDER_ID_RE.test(value.icon)) return null
+  if (!isCategory(value.category)) return null
+  if (!isProviderAuthKind(value.authKind)) return null
+  if (!isRecord(value.endpoints)) return null
+
+  const endpoints: ProviderEndpoints = {}
+  let endpointCount = 0
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const raw = value.endpoints[protocol]
+    if (raw === undefined || raw === null || raw === '') continue
+    const url = readHttpsUrl(raw)
+    if (!url) return null
+    endpoints[protocol] = url
+    endpointCount++
+  }
+  if (endpointCount === 0) return null
+
+  const balance = readBalanceSpec(value.balance)
+  if (balance === 'invalid') return null
+
+  if (!Array.isArray(value.models) || value.models.length > MAX_MODELS) return null
+  const models: ProviderPresetModel[] = []
+  const seenModels = new Set<string>()
+  for (const item of value.models) {
+    const parsed = readPresetModel(item)
+    if (!parsed || seenModels.has(parsed.id)) return null
+    seenModels.add(parsed.id)
+    models.push(parsed)
+  }
+
+  let headers: Record<string, string> | undefined
+  if (value.headers !== undefined) {
+    if (!isRecord(value.headers)) return null
+    headers = {}
+    for (const [k, v] of Object.entries(value.headers)) {
+      if (typeof v !== 'string' || /[\r\n\0]/.test(v) || /[\r\n\0]/.test(k)) return null
+      headers[k] = v
+    }
+  }
+
+  const preset: ProviderPreset = {
+    id: value.id,
+    name: value.name.trim(),
+    icon: value.icon,
+    category: value.category,
+    endpoints,
+    authKind: value.authKind,
+    balance,
+    models,
+  }
+  if (typeof value.currency === 'string' && CURRENCY_RE.test(value.currency)) {
+    preset.currency = value.currency
+  }
+  if (value.keyUrl !== undefined) {
+    const keyUrl = readHttpsUrl(value.keyUrl)
+    if (keyUrl) preset.keyUrl = keyUrl
+  }
+  if (typeof value.isCodingPlan === 'boolean') preset.isCodingPlan = value.isCodingPlan
+  if (headers && Object.keys(headers).length > 0) preset.headers = headers
+  return preset
+}
+
+export function readProviderManifestDocument(document: unknown): ProviderPresetManifest | string {
+  if (!isRecord(document)) return 'it is not an object'
+  const { sequence, updatedAt, pricesAsOf, presets } = document
+  if (!Number.isSafeInteger(sequence) || (sequence as number) < 1) {
+    return 'its sequence is not a positive integer'
+  }
+  if (typeof updatedAt !== 'string' || updatedAt.length === 0) return 'it has no updatedAt'
+  if (typeof pricesAsOf !== 'string' || pricesAsOf.length === 0) return 'it has no pricesAsOf'
+  if (!Array.isArray(presets) || presets.length > MAX_PRESETS) return 'it has no valid presets list'
+
+  const parsed: ProviderPreset[] = []
+  const seen = new Set<string>()
+  for (const entry of presets) {
+    const preset = readPreset(entry)
+    if (!preset || seen.has(preset.id)) continue
+    seen.add(preset.id)
+    parsed.push(preset)
+  }
+  return {
+    sequence: sequence as number,
+    updatedAt,
+    pricesAsOf,
+    presets: parsed,
+  }
+}
+
+export function verifyProviderManifest(
+  envelope: unknown,
+  minSequence: number,
+  keys: readonly string[] = PROVIDERS_MANIFEST_KEYS,
+): ProviderManifestResult {
+  if (!isRecord(envelope)) return { ok: false, reason: 'it is not a signed manifest' }
+  const { payload, signature } = envelope
+  if (
+    typeof payload !== 'string' ||
+    typeof signature !== 'string' ||
+    payload.length === 0 ||
+    payload.length > MAX_PAYLOAD ||
+    !BASE64URL.test(payload) ||
+    !BASE64URL.test(signature)
+  ) {
+    return { ok: false, reason: 'it is not a signed manifest' }
+  }
+  const bytes = Buffer.from(payload, 'base64url')
+  if (!verifySignature(bytes, Buffer.from(signature, 'base64url'), keys)) {
+    return { ok: false, reason: 'its signature does not hold' }
+  }
+  let document: unknown
+  try {
+    document = JSON.parse(bytes.toString('utf8'))
+  } catch {
+    return { ok: false, reason: 'its document is not JSON' }
+  }
+  const manifest = readProviderManifestDocument(document)
+  if (typeof manifest === 'string') return { ok: false, reason: manifest }
+  if (manifest.sequence < minSequence) {
+    return {
+      ok: false,
+      reason: `its sequence ${manifest.sequence} is older than ${minSequence}`,
+    }
+  }
+  return { ok: true, manifest, signed: { payload, signature } }
+}
+
+export function parseProviderManifest(
+  body: string,
+  minSequence: number,
+  keys: readonly string[] = PROVIDERS_MANIFEST_KEYS,
+): ProviderManifestResult {
+  if (body.length > MAX_BODY) return { ok: false, reason: 'it is too long' }
+  let envelope: unknown
+  try {
+    envelope = JSON.parse(body)
+  } catch {
+    return { ok: false, reason: 'it is not JSON' }
+  }
+  return verifyProviderManifest(envelope, minSequence, keys)
+}
+
+export interface ProviderManifestFetchOptions {
+  timeoutMs: number
+  signal?: AbortSignal
+  userAgent?: string
+  url?: string
+  fetch?: Fetch
+}
+
+export async function fetchProviderManifest(
+  options: ProviderManifestFetchOptions,
+): Promise<string> {
+  const url = options.url ?? PROVIDERS_MANIFEST_URL
+  const timeout = AbortSignal.timeout(options.timeoutMs)
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+  let response: Response
+  try {
+    response = await (options.fetch ?? fetch)(url, {
+      signal,
+      redirect: 'error',
+      ...(options.userAgent ? { headers: { 'User-Agent': options.userAgent } } : {}),
+    })
+  } catch (error) {
+    if (timeout.aborted) {
+      throw new Error(`${url} did not answer within ${options.timeoutMs} ms`, { cause: error })
+    }
+    throw new Error(`${url} could not be reached: ${(error as Error).message}`, { cause: error })
+  }
+  if (!response.ok) {
+    void response.body?.cancel()
+    throw new Error(`${url} answered ${response.status}`)
+  }
+  const text = await readLimited(response, MAX_BODY)
+  if (text === null) throw new Error(`${url} sent more than a provider manifest`)
+  return text
+}
+
+/** Parses the presets bundled with this build. */
+export function loadBundledProviderManifest(): ProviderPresetManifest {
+  const parsed = readProviderManifestDocument(bundledPresets)
+  if (typeof parsed === 'string') {
+    return { sequence: 1, updatedAt: '', pricesAsOf: '', presets: [] }
+  }
+  return parsed
+}
+
+export function presetModelsToProviderModels(
+  models: readonly ProviderPresetModel[],
+): ProviderModel[] {
+  return models.map((model) => ({
+    ...model,
+    enabled: model.recommended === true,
+    source: 'preset',
+  }))
+}
+
+/**
+ * Merges updated preset definitions into a provider that opted into `followPresetUpdates`.
+ * Preserves user-modified models, custom models, and enabled/disabled choices.
+ */
+export function mergePresetIntoProvider(
+  provider: ModelProvider,
+  preset: ProviderPreset,
+): { changed: boolean; endpoints: ProviderEndpoints; models: ProviderModel[] } {
+  const endpoints: ProviderEndpoints = { ...preset.endpoints, ...provider.endpoints }
+  const existingById = new Map(provider.models.map((model) => [model.id, model]))
+  const merged: ProviderModel[] = []
+  const handled = new Set<string>()
+
+  for (const presetModel of preset.models) {
+    handled.add(presetModel.id)
+    const current = existingById.get(presetModel.id)
+    if (!current) {
+      merged.push({
+        ...presetModel,
+        enabled: false,
+        source: 'preset',
+      })
+    } else if (current.userModified) {
+      merged.push(current)
+    } else {
+      merged.push({
+        ...presetModel,
+        enabled: current.enabled,
+        source: current.source,
+        ...(current.missingUpstream !== undefined
+          ? { missingUpstream: current.missingUpstream }
+          : {}),
+      })
+    }
+  }
+  for (const model of provider.models) {
+    if (!handled.has(model.id)) merged.push(model)
+  }
+
+  const changed =
+    JSON.stringify(endpoints) !== JSON.stringify(provider.endpoints) ||
+    JSON.stringify(merged) !== JSON.stringify(provider.models)
+  return { changed, endpoints, models: merged }
+}

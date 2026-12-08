@@ -3767,3 +3767,47 @@ describe('artifact export requests', () => {
     }
   })
 })
+
+describe('static model provider requests', () => {
+  it('validates provider creation, updates, key mutations, and tests without gateway methods', () => {
+    expect(
+      posix['providers.create']({
+        name: 'DeepSeek',
+        endpoints: { anthropic: 'https://api.deepseek.com/anthropic' },
+        authKind: 'bearer',
+        apiKey: 'sk-deepseek-12345678',
+      }),
+    ).toEqual({
+      name: 'DeepSeek',
+      endpoints: { anthropic: 'https://api.deepseek.com/anthropic' },
+      authKind: 'bearer',
+      apiKey: 'sk-deepseek-12345678',
+    })
+    expect(posix['providers.presets'](undefined)).toBeUndefined()
+    expect(posix['providers.presets']({ refresh: true })).toEqual({ refresh: true })
+    expect(posix['providers.setKey']({ providerId: 'deepseek', apiKey: '  sk-1234  ' })).toEqual({
+      providerId: 'deepseek',
+      apiKey: 'sk-1234',
+    })
+    expect(
+      posix['providers.test']({
+        endpoints: { anthropic: 'http://127.0.0.1:3425' },
+        authKind: 'bearer',
+        apiKey: 'magpie-claude-code',
+      }),
+    ).toEqual({
+      endpoints: { anthropic: 'http://127.0.0.1:3425' },
+      authKind: 'bearer',
+      apiKey: 'magpie-claude-code',
+    })
+    rejects(() => posix['providers.create']({ name: '', endpoints: {} }))
+    rejects(() =>
+      posix['providers.create']({
+        name: 'Bad',
+        endpoints: { chat: 'ftp://example.com/v1' },
+      }),
+    )
+    rejects(() => posix['providers.setKey']({ providerId: 'BAD ID', apiKey: 'sk-1234' }))
+    rejects(() => posix['providers.test']({}))
+  })
+})

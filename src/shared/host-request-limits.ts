@@ -543,6 +543,18 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'ssh.listLeases': HOST_MS,
   'ssh.revokeLease': HOST_MS,
   'ssh.probeServers': null,
+  'providers.list': HOST_MS,
+  'providers.get': HOST_MS,
+  'providers.presets': AGENT_MS,
+  'providers.create': HOST_MS,
+  'providers.update': HOST_MS,
+  'providers.setKey': HOST_MS,
+  'providers.clearKey': HOST_MS,
+  'providers.remove': HOST_MS,
+  'providers.test': AGENT_MS,
+  'providers.refreshBalance': AGENT_MS,
+  'providers.syncModels': AGENT_MS,
+  'providers.applyModelSync': HOST_MS,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */

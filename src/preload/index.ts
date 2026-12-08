@@ -19,6 +19,8 @@ const agents = new PortClient<HostEvent>({
   limitMs: hostRequestLimit,
 })
 
+const requestHost = agents.request.bind(agents) as AgentsApi['request']
+
 const otherHosts = new HostsClient({
   requestPort: () => ipcRenderer.send('host-sessions:connect'),
   onPort: (listener) => {
@@ -530,6 +532,24 @@ const api: KettuApi = {
     onConnection: (listener) => agents.onConnection(listener),
     restart: () => invoke('agent-host:restart'),
   } as AgentsApi,
+  providers: {
+    list: () => requestHost('providers.list', undefined),
+    get: (providerId) => requestHost('providers.get', { providerId }),
+    presets: (options) => requestHost('providers.presets', options),
+    create: (input) => requestHost('providers.create', input),
+    update: (providerId, patch) => requestHost('providers.update', { providerId, patch }),
+    setKey: (providerId, apiKey) => requestHost('providers.setKey', { providerId, apiKey }),
+    clearKey: (providerId) => requestHost('providers.clearKey', { providerId }),
+    remove: (providerId) => requestHost('providers.remove', { providerId }),
+    test: (input) => requestHost('providers.test', input),
+    refreshBalance: (providerId) => requestHost('providers.refreshBalance', { providerId }),
+    syncModels: (providerId) => requestHost('providers.syncModels', { providerId }),
+    applyModelSync: (input) => requestHost('providers.applyModelSync', input),
+    onChanged: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'providers.changed') listener()
+      }),
+  },
   terminals: {
     request: (method, params) => terminals.request(method, params),
     notify: (method, params) => terminals.notify(method, params),
