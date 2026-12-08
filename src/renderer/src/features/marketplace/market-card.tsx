@@ -4,7 +4,12 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { CheckmarkBadge01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { kettuId, type CommunityItem } from '@shared/market-community'
+import {
+  communityDescription,
+  communityName,
+  kettuId,
+  type CommunityItem,
+} from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
@@ -356,7 +361,10 @@ export function CommunityDiscoverCard({
   tab: MarketplaceTab
   hideKind?: boolean
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
+  const locale = i18n.language
+  const name = communityName(item, locale)
+  const description = communityDescription(item, locale)
   const installsLabel = useInstallsLabel()
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const publisher = formatPublisherLabel(item.handle, item.official)
@@ -370,34 +378,36 @@ export function CommunityDiscoverCard({
   return (
     <MarketCardFrame
       tile={<ItemTile subject={communitySubject(item)} />}
-      name={item.name}
+      name={name}
       verified={item.official}
       publisher={publisher}
       kindLabel={hideKind ? null : t(`kind.${kindKey}`)}
       communityInstalls={installsText}
-      description={item.description || null}
+      description={description}
       onOpen={open}
-      action={<CommunityCardAction item={item} tab={tab} onOpen={open} />}
+      action={<CommunityCardAction item={item} name={name} tab={tab} onOpen={open} />}
     />
   )
 }
 
 function CommunityCardAction({
   item,
+  name,
   tab,
   onOpen,
 }: {
   item: CommunityItem
+  name: string
   tab: MarketplaceTab
   onOpen: () => void
 }) {
-  if (item.kind === 'skill') return <CommunitySkillAction item={item} />
-  if (item.kind === 'workflow') return <CommunityWorkflowAction item={item} tab={tab} />
-  if (item.kind === 'agent-plugin') return <CommunityPluginAction item={item} />
-  return <CommunityServerAction item={item} onOpen={onOpen} />
+  if (item.kind === 'skill') return <CommunitySkillAction item={item} name={name} />
+  if (item.kind === 'workflow') return <CommunityWorkflowAction item={item} name={name} tab={tab} />
+  if (item.kind === 'agent-plugin') return <CommunityPluginAction item={item} name={name} />
+  return <CommunityServerAction item={item} name={name} onOpen={onOpen} />
 }
 
-function CommunitySkillAction({ item }: { item: CommunityItem }) {
+function CommunitySkillAction({ item, name }: { item: CommunityItem; name: string }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const id = kettuId(item.id)
@@ -409,7 +419,7 @@ function CommunitySkillAction({ item }: { item: CommunityItem }) {
       size="sm"
       variant="secondary"
       loading={busy}
-      aria-label={t('row.action', { action: t('row.install'), name: item.name })}
+      aria-label={t('row.action', { action: t('row.install'), name })}
       onClick={() =>
         void installSkill(scope, { kind: 'kettu', id: item.id }, 'all', id, {
           changeAgents: (installedId) =>
@@ -422,7 +432,15 @@ function CommunitySkillAction({ item }: { item: CommunityItem }) {
   )
 }
 
-function CommunityWorkflowAction({ item, tab }: { item: CommunityItem; tab: MarketplaceTab }) {
+function CommunityWorkflowAction({
+  item,
+  name,
+  tab,
+}: {
+  item: CommunityItem
+  name: string
+  tab: MarketplaceTab
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const added = useListingWorkflow(item.id)
@@ -433,7 +451,7 @@ function CommunityWorkflowAction({ item, tab }: { item: CommunityItem; tab: Mark
       size="sm"
       variant="secondary"
       loading={busy}
-      aria-label={t('row.action', { action: t('row.install'), name: item.name })}
+      aria-label={t('row.action', { action: t('row.install'), name })}
       onClick={() => void addCommunityWorkflow(scope, item, { tab, stay: true, approve: true })}
     >
       {t('row.install')}
@@ -441,7 +459,7 @@ function CommunityWorkflowAction({ item, tab }: { item: CommunityItem; tab: Mark
   )
 }
 
-function CommunityPluginAction({ item }: { item: CommunityItem }) {
+function CommunityPluginAction({ item, name }: { item: CommunityItem; name: string }) {
   const { t } = useTranslation('marketplace')
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
@@ -454,7 +472,7 @@ function CommunityPluginAction({ item }: { item: CommunityItem }) {
         size="sm"
         variant="secondary"
         loading={reading}
-        aria-label={t('row.action', { action: t('row.install'), name: item.name })}
+        aria-label={t('row.action', { action: t('row.install'), name })}
         onClick={() =>
           void install.start(source, { meta: { publisher: item.handle, official: item.official } })
         }
@@ -466,7 +484,15 @@ function CommunityPluginAction({ item }: { item: CommunityItem }) {
   )
 }
 
-function CommunityServerAction({ item, onOpen }: { item: CommunityItem; onOpen: () => void }) {
+function CommunityServerAction({
+  item,
+  name,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  onOpen: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const id = kettuId(item.id)
   const kept = useKept(id)
@@ -477,7 +503,7 @@ function CommunityServerAction({ item, onOpen }: { item: CommunityItem; onOpen: 
       size="sm"
       variant="secondary"
       loading={busy}
-      aria-label={t('row.action', { action: t('row.install'), name: item.name })}
+      aria-label={t('row.action', { action: t('row.install'), name })}
       onClick={onOpen}
     >
       {t('row.install')}

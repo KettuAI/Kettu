@@ -2,6 +2,7 @@
 
 import { useId, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { communityName } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Textarea } from '@renderer/components/ui/textarea'
@@ -26,7 +27,7 @@ export function ReportDialog({
   open,
   onOpenChange,
 }: {
-  listing: Pick<MarketListing, 'id' | 'name'>
+  listing: Pick<MarketListing, 'id' | 'name' | 'locales'>
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -43,10 +44,10 @@ function ReportForm({
   listing,
   onDone,
 }: {
-  listing: Pick<MarketListing, 'id' | 'name'>
+  listing: Pick<MarketListing, 'id' | 'name' | 'locales'>
   onDone: () => void
 }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t, i18n } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const id = useId()
   const [message, setMessage] = useState('')
@@ -69,7 +70,9 @@ function ReportForm({
   }
   return (
     <form onSubmit={(event) => void submit(event)}>
-      <SettingsDialogHeader title={t('community.reportTitle', { name: listing.name })}>
+      <SettingsDialogHeader
+        title={t('community.reportTitle', { name: communityName(listing, i18n.language) })}
+      >
         {t('community.reportDescription')}
       </SettingsDialogHeader>
       <SettingsDialogBody>

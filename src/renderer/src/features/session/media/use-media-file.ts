@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type RefObject } from 'react'
+import { useContext, useEffect, useReducer, useRef, useState, type RefObject } from 'react'
 import { sameMediaGrant, type MediaGrant, type MediaOpenResult } from '@shared/media'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { errorMessage } from '@renderer/lib/host'
@@ -112,6 +112,189 @@ export function useTextMedia(paths: readonly string[], near: boolean): ReadonlyM
   return answers
 }
 
+/** 单个媒体预览实例的纯状态机状态，用于区分自身失败重申与外部刷新并阻断死循环。 */
+export interface MediaFileState {
+  shown: Shown
+  /** 主动发起 `fresh: true` 重申/重试的次数。 */
+  asked: number
+  /** 当前磁盘版本是否已因加载或解码失败自动重申过一次。 */
+  renewed: boolean
+  /** 正在等待自身 `failed()` 触发重申的旧 grant；非自身重申期间为 null。 */
+  renewingGrant: MediaGrant | null
+  /** 已落入 `unsupported`/`failed` 终态时对应的 grant，用于防止同版本外部 forced 广播将其拉回。 */
+  terminalGrant: MediaGrant | null
+}
+
+export type MediaFileAction =
+  | { type: 'peek'; result: MediaOpenResult; path: string; origin: MediaOrigin }
+  | {
+      type: 'subscribed'
+      result: MediaOpenResult
+      forced: boolean
+      path: string
+      origin: MediaOrigin
+    }
+  | { type: 'ask_resolved'; next: Shown; fresh: boolean; asked: number }
+  | { type: 'retry' }
+  | { type: 'failed'; grant: MediaGrant; message: string | null }
+
+/** 构造媒体预览状态机的初始状态。 */
+export function createMediaFileState(known?: Shown): MediaFileState {
+  return {
+    shown: known ?? { kind: 'asking' },
+    asked: 0,
+    renewed: false,
+    renewingGrant: null,
+    terminalGrant: null,
+  }
+}
+
+/**
+ * 媒体预览状态机转移函数：
+ * 1. 自身 `failed()` 发起的 `fresh: true` 重申回调若仍返回同一磁盘版本，保留 `renewed = true`，
+ *    确保持续解码/读取失败最多自动重申 1 次即稳定落入 `unsupported`/`failed` 终态；
+ * 2. 已落入终态的实例忽略来自其他实例的同磁盘版本 `forced: true` 广播，避免联动闪烁；
+ * 3. 外部非 `forced` 刷新或磁盘版本真正变化时自动重置 `renewed` 并恢复展示。
+ */
+export function reduceMediaFileState(
+  state: MediaFileState,
+  action: MediaFileAction,
+): MediaFileState {
+  switch (action.type) {
+    case 'peek': {
+      if (state.asked !== 0) return state
+      return reduceMediaFileState(state, {
+        type: 'subscribed',
+        result: action.result,
+        forced: false,
+        path: action.path,
+        origin: action.origin,
+      })
+    }
+    case 'subscribed': {
+      const next = shownOf(action.result, action.path, action.origin)
+      if (next.kind !== 'granted') {
+        const shown = sameShown(state.shown, next, action.forced) ? state.shown : next
+        if (
+          shown === state.shown &&
+          !state.renewed &&
+          state.renewingGrant === null &&
+          state.terminalGrant === null
+        ) {
+          return state
+        }
+        return {
+          ...state,
+          shown,
+          renewed: false,
+          renewingGrant: null,
+          terminalGrant: null,
+        }
+      }
+
+      // 自身 failed() 发起的续期回调：若磁盘版本未变，不清空 renewed，防止进入死循环。
+      if (state.renewingGrant !== null) {
+        const sameVersion = sameMediaGrant(state.renewingGrant, next.grant)
+        const shown = sameShown(state.shown, next, action.forced) ? state.shown : next
+        return {
+          ...state,
+          shown,
+          renewed: sameVersion ? state.renewed : false,
+          renewingGrant: null,
+          terminalGrant: null,
+        }
+      }
+
+      // 已落入终态且磁盘版本未变化：忽略同版本广播，避免多实例联动拉回闪烁。
+      if (state.terminalGrant !== null && sameMediaGrant(state.terminalGrant, next.grant)) {
+        return state
+      }
+
+      const shown = sameShown(state.shown, next, action.forced) ? state.shown : next
+      if (action.forced) {
+        // 外部 forced 广播（例如同路径另一实例续期）在同磁盘版本下不应重置本实例的 renewed。
+        const sameAsShown =
+          state.shown.kind === 'granted' && sameMediaGrant(state.shown.grant, next.grant)
+        const nextRenewed = sameAsShown ? state.renewed : false
+        if (
+          shown === state.shown &&
+          nextRenewed === state.renewed &&
+          state.terminalGrant === null
+        ) {
+          return state
+        }
+        return {
+          ...state,
+          shown,
+          renewed: nextRenewed,
+          terminalGrant: null,
+        }
+      }
+
+      // 外部常规刷新（文件变更或首次获取）：重置 renewed 并清除终态。
+      if (shown === state.shown && !state.renewed && state.terminalGrant === null) {
+        return state
+      }
+      return {
+        ...state,
+        shown,
+        renewed: false,
+        terminalGrant: null,
+      }
+    }
+    case 'ask_resolved': {
+      if (action.asked !== state.asked) return state
+      if (
+        action.next.kind === 'granted' &&
+        state.terminalGrant !== null &&
+        sameMediaGrant(state.terminalGrant, action.next.grant)
+      ) {
+        return state.renewingGrant === null ? state : { ...state, renewingGrant: null }
+      }
+      const shown = sameShown(state.shown, action.next, action.fresh) ? state.shown : action.next
+      if (shown === state.shown && state.renewingGrant === null) return state
+      return {
+        ...state,
+        shown,
+        renewingGrant: null,
+      }
+    }
+    case 'retry': {
+      return {
+        shown: { kind: 'asking' },
+        asked: state.asked + 1,
+        renewed: false,
+        renewingGrant: null,
+        terminalGrant: null,
+      }
+    }
+    case 'failed': {
+      // 同一旧 URL 正在等待自身重申返回期间，忽略重复触发的错误回调。
+      if (state.renewingGrant !== null && state.renewingGrant.url === action.grant.url) {
+        return state
+      }
+      if (!state.renewed) {
+        return {
+          shown: { kind: 'asking' },
+          asked: state.asked + 1,
+          renewed: true,
+          renewingGrant: action.grant,
+          terminalGrant: null,
+        }
+      }
+      const nextShown: Shown = action.message
+        ? { kind: 'failed', message: action.message }
+        : { kind: 'unsupported', grant: action.grant }
+      return {
+        ...state,
+        shown: nextShown,
+        renewingGrant: null,
+        terminalGrant: action.grant,
+      }
+    }
+  }
+}
+
 /**
  * A media file a reply names by its path, from the media scheme: what the host answers for it once
  * `near`, the element shown while it asks, comes near the view, and the viewer it opens in. A
@@ -133,11 +316,8 @@ export function useMediaFile(
   const image = origin === 'image'
   // A known answer was asked for near the view, so asking again needs no wait.
   const isNear = useNearView(near, enabled && !known) || !!known
-  const [shown, setShown] = useState<Shown>(known ?? { kind: 'asking' })
-  // Each retry, and a grant main no longer holds, asks the host again.
-  const [asked, setAsked] = useState(0)
-  // A file that fails to load is asked for once more, since main may have dropped its grant.
-  const [renewed, setRenewed] = useState(false)
+  const [state, dispatch] = useReducer(reduceMediaFileState, known, createMediaFileState)
+  const { shown, asked } = state
   const name = fileName(path)
   const viewerKey = fileKey(entryId ?? '', path)
 
@@ -147,54 +327,42 @@ export function useMediaFile(
   )
 
   const startsKnown = useRef(!!known)
+  // 仅随目标文件与可见性订阅 grant 更新，避免 asked 递增导致无谓退订重订。
   useEffect(() => {
     if (!projectPath || !sessionId || !isNear) return
     let current = true
-    const apply = (result: MediaOpenResult, forced: boolean) => {
-      if (!current) return
-      const next = shownOf(result, path, origin)
-      setShown((prev) => (sameShown(prev, next, forced) ? prev : next))
-      if (next.kind === 'granted') setRenewed(false)
-    }
     const unsubscribe = subscribeMedia(projectPath, path, sessionId, (result, { forced }) => {
-      apply(result, forced)
+      if (!current) return
+      dispatch({ type: 'subscribed', result, forced, path, origin })
     })
     const cached = peekMedia(projectPath, path, sessionId)
-    if (cached && asked === 0) apply(cached, false)
+    if (cached) dispatch({ type: 'peek', result: cached, path, origin })
     return () => {
       current = false
       unsubscribe()
     }
-  }, [projectPath, sessionId, path, origin, isNear, asked])
+  }, [projectPath, sessionId, path, origin, isNear])
 
   useEffect(() => {
     if (!projectPath || !sessionId || !isNear) return
     if (asked === 0 && startsKnown.current) return
     let current = true
-    void askMedia(projectPath, path, sessionId, origin, asked > 0).then((next) => {
+    const fresh = asked > 0
+    void askMedia(projectPath, path, sessionId, origin, fresh).then((next) => {
       if (!current) return
-      setShown((prev) => (sameShown(prev, next, asked > 0) ? prev : next))
+      dispatch({ type: 'ask_resolved', next, fresh, asked })
     })
     return () => {
       current = false
     }
   }, [projectPath, sessionId, path, origin, asked, isNear])
 
-  const ask = () => {
-    setShown({ kind: 'asking' })
-    setAsked((n) => n + 1)
-  }
   const retry = () => {
-    setRenewed(false)
-    ask()
+    dispatch({ type: 'retry' })
   }
   // A grant main dropped answers 404; a fresh one tells that apart from a bad file.
   const failed = (grant: MediaGrant, message: string | null) => {
-    if (!renewed) {
-      setRenewed(true)
-      ask()
-    } else if (message) setShown({ kind: 'failed', message })
-    else setShown({ kind: 'unsupported', grant })
+    dispatch({ type: 'failed', grant, message })
   }
   const open = (from: HTMLElement, alt = '') =>
     openViewer({

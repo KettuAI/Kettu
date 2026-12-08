@@ -1,16 +1,18 @@
 // The workflow library's reads and changes the Marketplace makes: reading it again, adding a workflow
 // from a .yaml file picked on this computer, and adding or updating one from the Kettu Marketplace.
 
+import { communityName } from '@shared/market-community'
+import type { MarketLocaleText } from '@shared/market-publish'
 import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { itemKey, updateFor } from './model'
-import { listingOrigin, WORKFLOW_FILE_KB } from './workflow-model'
+import { communityWorkflowName, listingOrigin, WORKFLOW_FILE_KB } from './workflow-model'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
@@ -53,7 +55,7 @@ export function useWorkflowStanding(entry: WireWorkflowEntry): {
  */
 export async function addCommunityWorkflow(
   scope: HostScope,
-  listing: { id: string; name: string },
+  listing: { id: string; name: string; locales?: Record<string, MarketLocaleText> },
   how: { update?: boolean; tab?: MarketplaceTab; stay?: boolean; approve?: boolean } = {},
 ): Promise<void> {
   const busy = busyKey('community', listing.id)
@@ -76,12 +78,17 @@ export async function addCommunityWorkflow(
     await retryWorkflows(scope)
     void market.getState().loadCommunityInstalled(true)
     const version = listingOrigin(entry)?.version ?? ''
+    const displayName = communityWorkflowName(
+      { name: entry.name || listing.name, locales: listing.locales },
+      entry.workflow,
+      currentLocale(),
+    )
     toast(
       how.update
-        ? tm('toast.workflowUpdated', { name: entry.name, version })
+        ? tm('toast.workflowUpdated', { name: displayName, version })
         : how.approve && entry.approval === 'approved'
-          ? tm('toast.workflowInstalledApproved', { name: entry.name })
-          : tm('toast.workflowAdded', { name: entry.name }),
+          ? tm('toast.workflowInstalledApproved', { name: displayName })
+          : tm('toast.workflowAdded', { name: displayName }),
       undefined,
       { tone: 'success' },
     )
@@ -94,7 +101,7 @@ export async function addCommunityWorkflow(
   } catch (error) {
     toast(
       tm(how.update ? 'toast.updateFailed' : 'toast.installFailed', {
-        name: listing.name,
+        name: communityName(listing, currentLocale()),
         error: errorMessage(error),
       }),
       {

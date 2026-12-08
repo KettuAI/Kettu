@@ -19,7 +19,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { kettuId, type BundleRef, type CommunityWorkflow } from '@shared/market-community'
+import {
+  communityDescription,
+  communityName,
+  kettuId,
+  type BundleRef,
+  type CommunityWorkflow,
+} from '@shared/market-community'
 import type { MarketListing, PublishAdds, PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer } from '@shared/marketplace'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -82,7 +88,7 @@ import { communitySubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { addCommunityWorkflow } from './workflow-actions'
 import { FlowSkeleton } from './workflow-flow'
-import { waitsForYou } from './workflow-model'
+import { communityWorkflowDescription, communityWorkflowName, waitsForYou } from './workflow-model'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 
@@ -460,7 +466,8 @@ function Listed({
   /** As others see it: no sign of the owner, nothing installed here, Install and Report off. */
   preview?: boolean
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
+  const locale = i18n.language
   const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
   const scope = useHostScope()
@@ -522,6 +529,14 @@ function Listed({
   const pluginAddItems = pluginAddsList(listing.adds, t)
 
   const wf = workflowPreview.flow?.workflow ?? null
+  const localizedName =
+    listing.kind === 'workflow'
+      ? communityWorkflowName(listing, wf, locale)
+      : communityName(listing, locale)
+  const localizedDescription =
+    listing.kind === 'workflow'
+      ? communityWorkflowDescription(listing, wf, locale)
+      : communityDescription(listing, locale)
   const wfStepCount = wf ? wf.steps.length : ofAdds('steps').length
   const wfWaitCount = wf ? wf.steps.filter(waitsForYou).length : ofAdds('waits').length
   const wfTools = [...ofAdds('servers'), ...ofAdds('skills')]
@@ -645,7 +660,7 @@ function Listed({
         },
       ]
     }
-    if (server) return mcpNeedsFromSpec(server.spec, listing.name, t)
+    if (server) return mcpNeedsFromSpec(server.spec, localizedName, t)
     return []
   })()
 
@@ -676,12 +691,12 @@ function Listed({
     <>
       <ItemHero
         tile={<ItemTile subject={communitySubject({ ...listing, icon })} size="big" />}
-        name={listing.name}
+        name={localizedName}
         publisher={publisherName}
         verified={listing.official}
         kindLabel={t(`kind.${kindKey}`)}
         installs={installsText}
-        description={listing.description || null}
+        description={localizedDescription}
         actions={
           <>
             {preview ? (
@@ -698,7 +713,7 @@ function Listed({
                     size="md"
                     variant="ghost"
                     icon={<Icon icon={MoreHorizontalIcon} size={16} />}
-                    aria-label={t('listing.more', { name: listing.name })}
+                    aria-label={t('listing.more', { name: localizedName })}
                     aria-haspopup="menu"
                     aria-expanded={open}
                     onClick={toggle}
@@ -772,7 +787,13 @@ function Listed({
         </aside>
       </div>
 
-      {!preview && <ReportDialog listing={listing} open={reporting} onOpenChange={setReporting} />}
+      {!preview && (
+        <ReportDialog
+          listing={{ id: listing.id, name: localizedName }}
+          open={reporting}
+          onOpenChange={setReporting}
+        />
+      )}
       <Related listing={listing} tab={tab} />
     </>
   )
@@ -939,13 +960,14 @@ function ListedSteps({
 
 /** A bundle's page: what it runs once installed, before that how it installs. */
 function BundleRuns({ listing, bundle }: { listing: MarketListing; bundle: BundleRef }) {
+  const { i18n } = useTranslation('marketplace')
   const { useSettingsStore } = useHostScope()
   const kept = useSettingsStore((s) =>
     s.settings.marketplace.mcp.find((x) => x.id === kettuId(listing.id)),
   )
   return kept ? (
     <>
-      <Runs spec={kept.spec} serverId={kept.id} service={listing.name} />
+      <Runs spec={kept.spec} serverId={kept.id} service={communityName(listing, i18n.language)} />
       <RunSettings server={kept} />
     </>
   ) : (
@@ -954,13 +976,18 @@ function BundleRuns({ listing, bundle }: { listing: MarketListing; bundle: Bundl
 }
 
 function ServerRuns({ listing, server }: { listing: MarketListing; server: CatalogServer }) {
+  const { i18n } = useTranslation('marketplace')
   const { useSettingsStore } = useHostScope()
   const kept = useSettingsStore((s) =>
     s.settings.marketplace.mcp.find((x) => x.id === kettuId(listing.id)),
   )
   return (
     <>
-      <Runs spec={kept?.spec ?? server.spec} serverId={kept?.id ?? null} service={listing.name} />
+      <Runs
+        spec={kept?.spec ?? server.spec}
+        serverId={kept?.id ?? null}
+        service={communityName(listing, i18n.language)}
+      />
       {kept && <RunSettings server={kept} />}
     </>
   )
