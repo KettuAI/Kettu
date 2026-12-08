@@ -352,15 +352,26 @@ export function DiscoveredProviderRow({
 }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
-  const ownerName = agentName(entry.agentId, hostId)
-  const titleName = entry.matchedProviderName ?? entry.matchedPresetName ?? entry.hostLabel
-  const detailParts: string[] = [
-    t('providers.discovered.fieldInFile', {
-      path: entry.sourceFileName,
-      field: entry.endpointField,
-    }),
-    entry.hostLabel,
-  ]
+  const uniqueAgentIds = useMemo(() => {
+    const ids = entry.sources?.map((s) => s.agentId) ?? [entry.agentId]
+    return [...new Set(ids)]
+  }, [entry.agentId, entry.sources])
+  const ownerName = formatNameList(uniqueAgentIds.map((id) => agentName(id, hostId)))
+  const titleName =
+    entry.matchedProviderName ?? entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel
+  const detailParts: string[] = []
+  if (entry.sources && entry.sources.length > 1) {
+    const files = [...new Set(entry.sources.map((s) => s.sourceFileName))]
+    detailParts.push(formatNameList(files))
+  } else {
+    detailParts.push(
+      t('providers.discovered.fieldInFile', {
+        path: entry.sourceFileName,
+        field: entry.endpointField,
+      }),
+    )
+  }
+  detailParts.push(entry.hostLabel)
   if (entry.isLocalGateway) {
     detailParts.push(t('providers.discovered.localRecognized'))
   } else if (entry.matchedPresetName) {

@@ -711,4 +711,385 @@ describe('external config discovery, read-only import, redaction and revocation 
     expect(await manager.listTerminalBackups('claude-code')).toHaveLength(2)
     manager.dispose()
   })
+
+  it('merges Claude Code and Pi pointing to the same local gateway, hides lingering entries after import, and allows OpenAI-only providers on Claude Code', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const backups = makeBackups(root)
+    const claudeDir = path.join(home, '.claude')
+    const piDir = path.join(home, '.pi', 'agent')
+    await mkdir(claudeDir, { recursive: true })
+    await mkdir(piDir, { recursive: true })
+
+    await writeFile(
+      path.join(claudeDir, 'settings.json'),
+      JSON.stringify({
+        model: 'sonnet',
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          ANTHROPIC_AUTH_TOKEN: 'magpie-claude',
+          ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek/deepseek-flash',
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: 'auto/fast-model',
+        },
+      }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(piDir, 'settings.json'),
+      JSON.stringify({
+        defaultProvider: 'magpie',
+        defaultModel: 'deepseek/deepseek-flash',
+      }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(piDir, 'models.json'),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            api: 'openai-completions',
+            apiKey: 'magpie',
+            baseUrl: 'http://127.0.0.1:3425/v1',
+            models: [
+              {
+                id: 'auto/gpt-6-luna',
+                name: 'GPT-6 Luna',
+                api: 'openai-responses',
+                contextWindow: 922_000,
+                maxTokens: 128_000,
+                reasoning: true,
+              },
+              {
+                id: 'deepseek/deepseek-flash',
+                name: 'DeepSeek Flash',
+                contextWindow: 1_048_576,
+                maxTokens: 393_216,
+                reasoning: true,
+              },
+            ],
+          },
+        },
+      }),
+      'utf8',
+    )
+
+    const importedProviders: ModelProvider[] = []
+    const store: Record<string, { bindings: AgentProviderBinding[] }> = {}
+    const port: ProviderLibraryPort = {
+      async listProviders() {
+        return importedProviders
+      },
+      async getProvider(id) {
+        return importedProviders.find((p) => p.id === id) ?? null
+      },
+      async listPresets() {
+        return []
+      },
+      async readProviderKey() {
+        return null
+      },
+      gatewayStatus() {
+        return RUNNING_GATEWAY
+      },
+      async issueSessionToken() {
+        return { token: 'sess_tok', gatewayUrl: 'http://127.0.0.1:7425' }
+      },
+      async revokeSessionToken() {},
+      async createTerminalGatewayKey() {
+        return { id: 'gw_1', secret: 'kgw_1', gatewayUrl: 'http://127.0.0.1:7425' }
+      },
+      async revokeGatewayKey() {},
+      async importProvider(input) {
+        const created: ModelProvider = {
+          ...DEEPSEEK,
+          id: input.name.toLowerCase(),
+          name: input.name,
+          kind: 'local',
+          isLocal: true,
+          presetId: null,
+          endpoints: { ...input.endpoints },
+          authKind: input.authKind ?? 'none',
+          key: { set: false, last4: null },
+          models: (input.models ?? []).map((m) => ({
+            id: m.id,
+            name: m.name,
+            contextWindow: m.contextWindow ?? null,
+            maxOutputTokens: m.maxOutputTokens,
+            reasoning: m.reasoning,
+            protocols: m.protocols,
+            price: m.price ?? null,
+            enabled: true,
+            source: 'custom',
+          })),
+        }
+        importedProviders.push(created)
+        return created
+      },
+      async updateProvider(id, patch) {
+        const idx = importedProviders.findIndex((p) => p.id === id)
+        if (idx < 0) throw new Error('not found')
+        const next: ModelProvider = {
+          ...importedProviders[idx]!,
+          ...(patch.endpoints ? { endpoints: { ...patch.endpoints } } : {}),
+          ...(patch.models ? { models: [...patch.models] } : {}),
+        }
+        importedProviders[idx] = next
+        return next
+      },
+      onGatewayKeyRevoked() {
+        return () => {}
+      },
+      onGatewayPortChanged() {
+        return () => {}
+      },
+    }
+
+    const offlineFetch = (async () => {
+      throw new Error('ECONNREFUSED')
+    }) as unknown as typeof fetch
+
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : id === 'pi' ? 'pi' : null),
+        nameOf: (id) => (id === 'claude-code' ? 'Claude Code' : 'Pi'),
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code', 'pi'],
+      },
+      persistence: {
+        read: (id) => store[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          store[id] = cfg
+        },
+        readAll: () => store,
+      },
+      platform: 'darwin',
+      home,
+      port,
+      backups,
+      fetch: offlineFetch,
+    })
+
+    // 1. discoverAll merges Claude Code + Pi into ONE entry with all 3 protocols and rich models.
+    const discovered = await manager.discoverAll()
+    expect(discovered).toHaveLength(1)
+    expect(discovered[0]).toMatchObject({
+      configKey: 'magpie',
+      isLocalGateway: true,
+      endpoints: {
+        anthropic: 'http://127.0.0.1:3425',
+        chat: 'http://127.0.0.1:3425/v1',
+        responses: 'http://127.0.0.1:3425/v1',
+      },
+    })
+    expect(discovered[0]?.sources?.map((s) => s.agentId)).toEqual(['claude-code', 'pi'])
+    expect(discovered[0]?.discoveredModels?.map((m) => m.id)).toEqual(
+      expect.arrayContaining(['deepseek/deepseek-flash', 'auto/gpt-6-luna', 'auto/fast-model']),
+    )
+
+    // 2. Importing from Claude Code with bindAllMatchedAgents binds both Claude Code and Pi,
+    // and leaves ZERO lingering entries in discoverAll().
+    const imported = await manager.importDiscoveredProvider({
+      agentId: discovered[0]!.agentId,
+      discoveredId: discovered[0]!.id,
+      name: 'magpie',
+      bindAllMatchedAgents: true,
+    })
+    expect(imported.provider.endpoints).toEqual({
+      anthropic: 'http://127.0.0.1:3425',
+      chat: 'http://127.0.0.1:3425/v1',
+      responses: 'http://127.0.0.1:3425/v1',
+    })
+    expect(imported.provider.models.find((m) => m.id === 'auto/gpt-6-luna')?.contextWindow).toBe(
+      922_000,
+    )
+    expect(store['claude-code']?.bindings[0]?.providerId).toBe('magpie')
+    expect(store['pi']?.bindings[0]?.providerId).toBe('magpie')
+    expect(await manager.discoverAll()).toEqual([])
+
+    // 3. Even a Chat-only OpenAI provider works on Claude Code via Kettu gateway translation,
+    // while direct terminal mode cleanly explains a native Anthropic endpoint is required.
+    importedProviders.push({
+      ...DEEPSEEK,
+      id: 'openai-only',
+      name: 'OpenAI Only',
+      endpoints: { chat: 'http://127.0.0.1:9999/v1' },
+      isLocal: true,
+      kind: 'local',
+    })
+    const updatedClaude = await manager.setSelectedProviders('claude-code', [
+      ...store['claude-code']!.bindings,
+      { providerId: 'openai-only', mainModel: 'deepseek-chat' },
+    ])
+    expect(updatedClaude.bindings.some((b) => b.providerId === 'openai-only')).toBe(true)
+
+    const lease = await manager.prepareSessionLaunch({
+      agentId: 'claude-code',
+      providerId: 'openai-only',
+      model: 'deepseek-chat',
+      sessionId: 'sess-translated',
+      projectPath: '/tmp/demo',
+    })
+    expect(lease.protocol).toBe('anthropic')
+    expect(lease.launch.claudeFlagEnv?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:7425')
+    await lease.release()
+
+    await expect(
+      manager.updateBinding('claude-code', {
+        providerId: 'openai-only',
+        mainModel: 'deepseek-chat',
+        terminal: { enabled: true, mode: 'direct' },
+      }),
+    ).rejects.toThrow(/native anthropic endpoint/i)
+
+    manager.dispose()
+  })
+
+  it('auto-discovers all local gateway endpoints from GET / apis when only Pi has the gateway configured', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const backups = makeBackups(root)
+    const piDir = path.join(home, '.pi', 'agent')
+    await mkdir(piDir, { recursive: true })
+    await writeFile(
+      path.join(piDir, 'models.json'),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            api: 'openai-completions',
+            apiKey: 'magpie',
+            baseUrl: 'http://127.0.0.1:3425/v1',
+            models: [{ id: 'deepseek/deepseek-flash', contextWindow: 128_000 }],
+          },
+        },
+      }),
+      'utf8',
+    )
+
+    const mockFetch = (async (url: string | URL) => {
+      const s = String(url)
+      if (s === 'http://127.0.0.1:3425/') {
+        return new Response(
+          JSON.stringify({
+            name: 'magpie',
+            apis: ['/v1/chat/completions', '/v1/responses', '/v1/messages'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (s === 'http://127.0.0.1:3425/v1/models') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: 'deepseek/deepseek-flash', context_window: 1_048_576, reasoning: true },
+              { id: 'codex/gpt-6.2-sol', context_window: 400_000, reasoning: true },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response('not found', { status: 404 })
+    }) as unknown as typeof fetch
+
+    const importedProviders: ModelProvider[] = []
+    const store: Record<string, { bindings: AgentProviderBinding[] }> = {}
+    const port: ProviderLibraryPort = {
+      async listProviders() {
+        return importedProviders
+      },
+      async getProvider(id) {
+        return importedProviders.find((p) => p.id === id) ?? null
+      },
+      async listPresets() {
+        return []
+      },
+      async readProviderKey() {
+        return null
+      },
+      gatewayStatus() {
+        return RUNNING_GATEWAY
+      },
+      async issueSessionToken() {
+        return { token: 'sess_tok', gatewayUrl: 'http://127.0.0.1:7425' }
+      },
+      async revokeSessionToken() {},
+      async createTerminalGatewayKey() {
+        throw new Error('unused')
+      },
+      async revokeGatewayKey() {},
+      async importProvider(input) {
+        const created: ModelProvider = {
+          ...DEEPSEEK,
+          id: 'magpie',
+          name: input.name,
+          kind: 'local',
+          isLocal: true,
+          presetId: null,
+          endpoints: { ...input.endpoints },
+          models: (input.models ?? []).map((m) => ({
+            id: m.id,
+            name: m.name,
+            contextWindow: m.contextWindow ?? null,
+            reasoning: m.reasoning,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          })),
+        }
+        importedProviders.push(created)
+        return created
+      },
+      onGatewayKeyRevoked() {
+        return () => {}
+      },
+      onGatewayPortChanged() {
+        return () => {}
+      },
+    }
+
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'pi' ? 'pi' : null),
+        nameOf: () => 'Pi',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['pi'],
+      },
+      persistence: {
+        read: (id) => store[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          store[id] = cfg
+        },
+        readAll: () => store,
+      },
+      platform: 'darwin',
+      home,
+      port,
+      backups,
+      fetch: mockFetch,
+    })
+
+    const discovered = await manager.discoverAll()
+    expect(discovered).toHaveLength(1)
+    expect(discovered[0]?.endpoints).toEqual({
+      anthropic: 'http://127.0.0.1:3425',
+      chat: 'http://127.0.0.1:3425/v1',
+      responses: 'http://127.0.0.1:3425/v1',
+    })
+
+    const imported = await manager.importDiscoveredProvider({
+      agentId: 'pi',
+      discoveredId: discovered[0]!.id,
+      name: 'magpie',
+    })
+    expect(imported.provider.endpoints).toEqual({
+      anthropic: 'http://127.0.0.1:3425',
+      chat: 'http://127.0.0.1:3425/v1',
+      responses: 'http://127.0.0.1:3425/v1',
+    })
+    expect(imported.provider.models.map((m) => m.id)).toEqual(
+      expect.arrayContaining(['deepseek/deepseek-flash', 'codex/gpt-6.2-sol']),
+    )
+    manager.dispose()
+  })
 })

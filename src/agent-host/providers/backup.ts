@@ -94,6 +94,17 @@ export function detectLocalSignature(baseUrl: string, token: string | null): str
   return null
 }
 
+const PROTOCOL_PATH_SUFFIX_RE =
+  /(?:\/v\d+(?:\/(?:chat\/completions|messages|responses))?|\/(?:chat\/completions|messages|responses)|\/anthropic(?:\/v\d+)?|\/openai(?:\/v\d+)?|\/v1beta)$/i
+
+/** Normalizes loopback hostnames (`localhost`, `[::1]`, `127.0.0.1`) to one canonical host for matching. */
+function canonicalHost(parsed: URL): string {
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const normalizedHost =
+    host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1' ? '127.0.0.1' : host
+  return parsed.port ? `${normalizedHost}:${parsed.port}` : normalizedHost
+}
+
 /** Normalizes a URL for endpoint host/path matching against presets and existing providers. */
 export function normalizeEndpointForMatch(rawUrl: string): string | null {
   try {
@@ -106,17 +117,34 @@ export function normalizeEndpointForMatch(rawUrl: string): string | null {
   }
 }
 
+/**
+ * Canonical provider root key ignoring trailing protocol suffixes (`/v1`, `/anthropic`, `/openai`,
+ * `/chat/completions`, `/messages`, `/responses`) and loopback hostname aliases (`localhost` vs
+ * `127.0.0.1`), while preserving custom path prefixes (e.g. `/team-a` vs `/team-b`) and ports.
+ */
+export function canonicalProviderEndpointKey(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    const path = parsed.pathname.replace(/\/+$/, '').replace(PROTOCOL_PATH_SUFFIX_RE, '')
+    return `${parsed.protocol}//${canonicalHost(parsed)}${path.toLowerCase()}`
+  } catch {
+    return null
+  }
+}
+
 /** Checks whether `rawUrl` matches any endpoint in `endpoints`. */
 export function matchesEndpointMap(rawUrl: string, endpoints: ProviderEndpoints): boolean {
   const target = normalizeEndpointForMatch(rawUrl)
   if (!target) return false
+  const targetCanonical = canonicalProviderEndpointKey(rawUrl)
   for (const candidate of [endpoints.anthropic, endpoints.chat, endpoints.responses]) {
     if (!candidate) continue
     const normalized = normalizeEndpointForMatch(candidate)
     if (!normalized) continue
     if (target === normalized) return true
-    // Also match when one omits trailing `/v1` and the other includes it.
     if (target.replace(/\/v1$/, '') === normalized.replace(/\/v1$/, '')) return true
+    if (targetCanonical && targetCanonical === canonicalProviderEndpointKey(candidate)) return true
   }
   return false
 }

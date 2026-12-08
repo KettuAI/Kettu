@@ -72,26 +72,34 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var protocol string
+	isCountTokens := false
 	switch r.URL.Path {
-	case "/v1/messages":
+	case "/v1/messages", "/messages":
 		if r.Method != http.MethodPost {
 			writeJSONError(w, r.URL.Path, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
 			return
 		}
 		protocol = ProtocolAnthropic
-	case "/v1/chat/completions":
+	case "/v1/messages/count_tokens", "/messages/count_tokens":
+		if r.Method != http.MethodPost {
+			writeJSONError(w, r.URL.Path, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
+			return
+		}
+		protocol = ProtocolAnthropic
+		isCountTokens = true
+	case "/v1/chat/completions", "/chat/completions":
 		if r.Method != http.MethodPost {
 			writeJSONError(w, r.URL.Path, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
 			return
 		}
 		protocol = ProtocolChat
-	case "/v1/responses":
+	case "/v1/responses", "/responses":
 		if r.Method != http.MethodPost {
 			writeJSONError(w, r.URL.Path, http.StatusMethodNotAllowed, "method_not_allowed", "POST required")
 			return
 		}
 		protocol = ProtocolResponses
-	case "/v1/models":
+	case "/v1/models", "/models":
 		if r.Method != http.MethodGet {
 			writeJSONError(w, r.URL.Path, http.StatusMethodNotAllowed, "method_not_allowed", "GET required")
 			return
@@ -114,6 +122,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isCountTokens {
+		g.handleCountTokens(w, r, auth)
+		return
+	}
 	g.handleForward(w, r, protocol, auth, rawToken)
 }
 
@@ -136,16 +148,14 @@ func (g *Gateway) handleForward(w http.ResponseWriter, r *http.Request, protocol
 		return
 	}
 
-	endpoint := provider.Endpoints.ForProtocol(protocol)
+	upstreamProtocol, endpoint, translated := selectUpstreamProtocol(provider, upstreamModel, protocol)
 	if endpoint == "" {
-		supported := provider.Endpoints.SupportedProtocols()
-		var msg string
-		if len(supported) == 0 {
-			msg = fmt.Sprintf("provider %q has no configured protocol endpoints", provider.ID)
-		} else {
-			msg = fmt.Sprintf("provider %q does not support %s; supported protocols: %s", provider.ID, protocol, strings.Join(supported, ", "))
-		}
+		msg := fmt.Sprintf("provider %q has no configured protocol endpoints", provider.ID)
 		writeJSONError(w, r.URL.Path, http.StatusBadRequest, "unsupported_protocol", msg)
+		return
+	}
+	if translated {
+		g.handleTranslated(w, r, protocol, upstreamProtocol, endpoint, provider, upstreamModel, auth, clientToken, body)
 		return
 	}
 
@@ -338,16 +348,12 @@ func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
 		if len(supported) == 0 {
 			continue
 		}
+		// Kettu gateway translates across Anthropic Messages, OpenAI Chat, and OpenAI Responses
+		// whenever a provider exposes at least one endpoint.
+		gatewayProtocols := append([]string(nil), allProtocols...)
 		if p.Models != nil {
 			items := make([]modelListItem, 0, len(p.Models))
 			for _, m := range p.Models {
-				protos := supported
-				if len(m.Protocols) > 0 {
-					protos = intersectProtocols(supported, m.Protocols)
-					if len(protos) == 0 {
-						continue
-					}
-				}
 				id := m.ID
 				if !bareNames {
 					id = p.ID + "/" + m.ID
@@ -357,7 +363,7 @@ func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
 					Object:    "model",
 					OwnedBy:   p.ID,
 					Provider:  p.ID,
-					Protocols: protos,
+					Protocols: gatewayProtocols,
 				})
 			}
 			results[idx] = items
@@ -387,7 +393,7 @@ func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			results[i] = items
-		}(idx, p, supported)
+		}(idx, p, gatewayProtocols)
 	}
 	wg.Wait()
 
@@ -645,15 +651,25 @@ func connectionTokens(h http.Header) map[string]struct{} {
 }
 
 func applyProviderAuthAndHeaders(dst http.Header, provider *Provider, protocol string) {
-	if provider.Key != "" {
-		if protocol == ProtocolAnthropic {
+	if provider.Key != "" && provider.Auth != "none" {
+		switch provider.Auth {
+		case "x-api-key":
 			dst.Set("x-api-key", provider.Key)
-		} else {
+		case "bearer":
 			dst.Set("Authorization", "Bearer "+provider.Key)
+		default:
+			if protocol == ProtocolAnthropic {
+				dst.Set("x-api-key", provider.Key)
+			} else {
+				dst.Set("Authorization", "Bearer "+provider.Key)
+			}
 		}
 	}
 	for k, v := range provider.Headers {
 		dst.Set(k, v)
+	}
+	if protocol == ProtocolAnthropic && dst.Get("anthropic-version") == "" {
+		dst.Set("anthropic-version", "2023-06-01")
 	}
 }
 
@@ -780,10 +796,14 @@ func isNetTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
+func isAnthropicPath(path string) bool {
+	return path == "/v1/messages" || path == "/messages" || path == "/v1/messages/count_tokens" || path == "/messages/count_tokens"
+}
+
 func writeJSONError(w http.ResponseWriter, path string, status int, errType string, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if path == "/v1/messages" {
+	if isAnthropicPath(path) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"type": "error",
 			"error": map[string]any{

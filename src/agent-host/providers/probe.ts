@@ -2,6 +2,7 @@
 
 import {
   isLocalEndpoints,
+  isLoopbackUrl,
   isModelReasoningLevel,
   isProviderProtocol,
   type ModelReasoningLevel,
@@ -356,5 +357,72 @@ export async function testProviderConnection(
         ? 'Local gateway is not running or could not be reached.'
         : sanitizeErrorText((error as Error).message, options.apiKey),
     }
+  }
+}
+
+const LOCAL_GATEWAY_INFO_TIMEOUT_MS = 1_500
+const MAX_LOCAL_INFO_BYTES = 64 * 1024
+
+export interface LocalGatewayProbeInfo {
+  name?: string
+  endpoints: ProviderEndpoints
+}
+
+/**
+ * Queries a running loopback gateway's root metadata endpoint (`GET /`) to discover all wire
+ * protocols it advertises (e.g. `apis: ["/v1/chat/completions", "/v1/responses", "/v1/messages"]`).
+ * Completely generic and non-fatal; returns empty endpoints if unreachable or unsupported.
+ */
+export async function probeLocalGatewayInfo(
+  baseUrl: string,
+  fetchFn: Fetch = fetch,
+  timeoutMs = LOCAL_GATEWAY_INFO_TIMEOUT_MS,
+): Promise<LocalGatewayProbeInfo> {
+  if (!isLoopbackUrl(baseUrl)) return { endpoints: {} }
+  let origin: string
+  try {
+    const parsed = new URL(baseUrl.trim())
+    origin = `${parsed.protocol}//${parsed.host}`
+  } catch {
+    return { endpoints: {} }
+  }
+  try {
+    const response = await fetchFn(`${origin}/`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) {
+      void response.body?.cancel()
+      return { endpoints: {} }
+    }
+    const text = await readLimited(response, MAX_LOCAL_INFO_BYTES)
+    if (!text) return { endpoints: {} }
+    const parsed: unknown = JSON.parse(text)
+    if (!isRecord(parsed)) return { endpoints: {} }
+    const endpoints: ProviderEndpoints = {}
+    if (Array.isArray(parsed.apis)) {
+      const apiSet = new Set(
+        parsed.apis
+          .filter((item): item is string => typeof item === 'string')
+          .map((s) => s.trim().toLowerCase()),
+      )
+      if (apiSet.has('/v1/messages') || apiSet.has('/messages')) {
+        endpoints.anthropic = origin
+      }
+      if (apiSet.has('/v1/chat/completions') || apiSet.has('/chat/completions')) {
+        endpoints.chat = `${origin}/v1`
+      }
+      if (apiSet.has('/v1/responses') || apiSet.has('/responses')) {
+        endpoints.responses = `${origin}/v1`
+      }
+    }
+    const name =
+      typeof parsed.name === 'string' && parsed.name.trim().length > 0 && parsed.name.length <= 64
+        ? parsed.name.trim()
+        : undefined
+    return { ...(name ? { name } : {}), endpoints }
+  } catch {
+    return { endpoints: {} }
   }
 }

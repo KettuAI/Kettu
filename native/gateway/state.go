@@ -14,6 +14,7 @@ type Provider struct {
 	ID        string
 	Endpoints Endpoints
 	Key       string
+	Auth      string
 	Headers   map[string]string
 	Local     bool
 	// nil when omitted from config; non-nil (possibly empty) when explicitly provided.
@@ -114,6 +115,7 @@ func (s *State) SetProviders(configs []ProviderConfig) {
 			ID:        id,
 			Endpoints: cfg.Endpoints,
 			Key:       cfg.Key,
+			Auth:      strings.ToLower(strings.TrimSpace(cfg.Auth)),
 			Headers:   headers,
 			Local:     cfg.Local,
 			Models:    models,

@@ -320,6 +320,10 @@ func TestRoutingPrefixStrippingHeadersAndNoRetry(t *testing.T) {
 			Endpoints: Endpoints{Chat: localUpstream.URL},
 			Local:     true,
 		},
+		{
+			ID:        "empty",
+			Endpoints: Endpoints{},
+		},
 	})
 	state.SetKeys([]KeyConfig{
 		{
@@ -413,14 +417,24 @@ func TestRoutingPrefixStrippingHeadersAndNoRetry(t *testing.T) {
 		t.Fatalf("session openrouter vendor slash: status=%d body=%s", resp.StatusCode, string(lastBody))
 	}
 
-	// 6. Unsupported protocol returns 400 naming supported protocols.
-	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"deepseek/deepseek-chat"}`))
+	// 6. Cross-protocol request translates automatically when provider lacks the native endpoint,
+	// while a provider with zero configured endpoints returns 400 unsupported_protocol.
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"deepseek/deepseek-chat","input":"hello"}`))
+	req.Header.Set("Authorization", "Bearer kgw_all")
+	resp, _ = http.DefaultClient.Do(req)
+	transBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(transBody), `"object":"response"`) {
+		t.Fatalf("translated responses->chat: status=%d body=%s", resp.StatusCode, string(transBody))
+	}
+
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"empty/foo"}`))
 	req.Header.Set("Authorization", "Bearer kgw_all")
 	resp, _ = http.DefaultClient.Do(req)
 	errBody, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(errBody), "anthropic, chat") {
-		t.Fatalf("unsupported protocol: status=%d body=%s", resp.StatusCode, string(errBody))
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(errBody), "no configured protocol endpoints") {
+		t.Fatalf("empty endpoints: status=%d body=%s", resp.StatusCode, string(errBody))
 	}
 
 	// 7. Local provider receives no gateway token or Authorization header.
@@ -452,10 +466,10 @@ func TestRoutingPrefixStrippingHeadersAndNoRetry(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || len(listAll.Data) != 4 {
 		t.Fatalf("models all: status=%d data=%+v", resp.StatusCode, listAll.Data)
 	}
-	if listAll.Data[0].ID != "deepseek/deepseek-chat" || strings.Join(listAll.Data[0].Protocols, ",") != "anthropic,chat" {
+	if listAll.Data[0].ID != "deepseek/deepseek-chat" || strings.Join(listAll.Data[0].Protocols, ",") != "anthropic,chat,responses" {
 		t.Fatalf("unexpected first model: %+v", listAll.Data[0])
 	}
-	if listAll.Data[3].ID != "localgw/local-llama" || strings.Join(listAll.Data[3].Protocols, ",") != "chat" {
+	if listAll.Data[3].ID != "localgw/local-llama" || strings.Join(listAll.Data[3].Protocols, ",") != "anthropic,chat,responses" {
 		t.Fatalf("unexpected local model: %+v", listAll.Data[3])
 	}
 

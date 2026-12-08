@@ -7,11 +7,12 @@ import {
   encodeProviderModelChoice,
   formatContextTokens,
   formatProviderBalance,
+  hasNativeHarnessEndpoint,
   supportsModelProviders,
 } from './agent-providers'
 
 describe('agent-providers compatibility rules', () => {
-  it('enforces per-harness protocol compatibility (Codex speaks Responses only in P0)', () => {
+  it('prefers native protocol matches and falls back to gateway translation across OpenAI and Anthropic', () => {
     expect(supportsModelProviders('claude-code')).toBe(true)
     expect(supportsModelProviders('codex')).toBe(true)
     expect(supportsModelProviders('opencode')).toBe(true)
@@ -22,26 +23,47 @@ describe('agent-providers compatibility rules', () => {
         anthropic: 'https://api.deepseek.com/anthropic',
         chat: 'https://api.deepseek.com/v1',
       }),
-    ).toEqual({ compatible: true, protocol: 'anthropic' })
+    ).toEqual({
+      compatible: true,
+      protocol: 'anthropic',
+      translated: false,
+      upstreamProtocol: 'anthropic',
+    })
+
+    // OpenAI Chat/Responses-only providers work on Claude Code via gateway translation.
+    expect(
+      checkHarnessProviderCompatibility('claude-code', {
+        chat: 'http://127.0.0.1:3425/v1',
+      }),
+    ).toEqual({
+      compatible: true,
+      protocol: 'anthropic',
+      translated: true,
+      upstreamProtocol: 'chat',
+    })
+    expect(hasNativeHarnessEndpoint('claude-code', { chat: 'http://127.0.0.1:3425/v1' })).toBeNull()
 
     expect(
       checkHarnessProviderCompatibility('claude-code', {
         responses: 'https://gateway.internal/v1',
       }),
     ).toEqual({
-      compatible: false,
-      availableProtocols: ['responses'],
-      supportedProtocols: ['anthropic'],
+      compatible: true,
+      protocol: 'anthropic',
+      translated: true,
+      upstreamProtocol: 'responses',
     })
 
+    // Chat-only and Anthropic-only providers work on Codex via gateway translation.
     expect(
       checkHarnessProviderCompatibility('codex', {
         chat: 'https://api.deepseek.com/v1',
       }),
     ).toEqual({
-      compatible: false,
-      availableProtocols: ['chat'],
-      supportedProtocols: ['responses'],
+      compatible: true,
+      protocol: 'responses',
+      translated: true,
+      upstreamProtocol: 'chat',
     })
 
     expect(
@@ -49,13 +71,36 @@ describe('agent-providers compatibility rules', () => {
         chat: 'https://api.example.com/v1',
         responses: 'https://api.example.com/v1',
       }),
-    ).toEqual({ compatible: true, protocol: 'responses' })
+    ).toEqual({
+      compatible: true,
+      protocol: 'responses',
+      translated: false,
+      upstreamProtocol: 'responses',
+    })
+    expect(
+      hasNativeHarnessEndpoint('codex', {
+        chat: 'https://api.example.com/v1',
+        responses: 'https://api.example.com/v1',
+      }),
+    ).toBe('responses')
 
     expect(
       checkHarnessProviderCompatibility('opencode', {
         chat: 'https://api.example.com/v1',
       }),
-    ).toEqual({ compatible: true, protocol: 'chat' })
+    ).toEqual({
+      compatible: true,
+      protocol: 'chat',
+      translated: false,
+      upstreamProtocol: 'chat',
+    })
+
+    // Providers with no configured endpoints remain incompatible.
+    expect(checkHarnessProviderCompatibility('claude-code', {})).toEqual({
+      compatible: false,
+      availableProtocols: [],
+      supportedProtocols: ['anthropic'],
+    })
   })
 
   it('classifies session provider switches between in-place, same-protocol and handoff', () => {

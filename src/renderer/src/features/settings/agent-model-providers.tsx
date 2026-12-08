@@ -10,6 +10,7 @@ import {
   CONTEXT_WINDOW_PRESETS,
   formatContextTokens,
   formatProviderBalance,
+  hasNativeHarnessEndpoint,
   isProviderUnreachable,
   supportsModelProviders,
   type AgentDefaultProviderChoice,
@@ -18,7 +19,7 @@ import {
   type DiscoveredConfigProvider,
   type TerminalConfigMode,
 } from '@shared/agent-providers'
-import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import { PROVIDER_PROTOCOLS, type ModelProvider, type ProviderProtocol } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
@@ -26,6 +27,7 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { RadioGroup } from '@renderer/components/ui/radio-group'
 import { errorMessage } from '@renderer/lib/host'
+import { agentName as resolveAgentName } from '@renderer/stores/agents'
 import {
   openProvidersSettings,
   reloadAgentProviderConfig,
@@ -36,7 +38,7 @@ import {
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, DangerButton, SetButton, SettingSelect, SettingSwitch } from './controls'
 import { EmptyRow, GroupLabel, RowFrame, RowGroup, RowShell, RowText, Thing } from './rows'
-import { presetDisplayName } from './providers/helpers'
+import { formatNameList, presetDisplayName } from './providers/helpers'
 import {
   Choice,
   DIALOG_FIELD,
@@ -548,7 +550,11 @@ function PickProvidersDialog({
                 ? [
                     provider.isLocal
                       ? t('agents.modelProviders.localTag')
-                      : protocolDisplayName(compat.protocol),
+                      : compat.translated && compat.upstreamProtocol
+                        ? t('agents.modelProviders.protocolTranslatedTag', {
+                            protocol: protocolDisplayName(compat.upstreamProtocol),
+                          })
+                        : protocolDisplayName(compat.protocol),
                     models.length > 0
                       ? t('agents.modelProviders.modelCount', { count: models.length })
                       : null,
@@ -728,6 +734,9 @@ function ProviderBindingDialog({
   const [error, setError] = useState<string | null>(null)
 
   const compat = checkHarnessProviderCompatibility(status.harnessId, provider.endpoints)
+  const nativeProtocol = hasNativeHarnessEndpoint(status.harnessId, provider.endpoints)
+  const canUseDirectTerminal = nativeProtocol !== null
+  const effectiveTerminalMode: TerminalConfigMode = canUseDirectTerminal ? terminalMode : 'gateway'
   const models = useMemo(() => selectableModelsFor(provider, mainModel), [provider, mainModel])
   const contextOptions = useMemo(() => {
     const presetSet = new Set<number>(CONTEXT_WINDOW_PRESETS)
@@ -765,7 +774,7 @@ function ProviderBindingDialog({
               : null,
           terminal: {
             enabled: terminalEnabled,
-            mode: terminalMode,
+            mode: effectiveTerminalMode,
           },
         },
       })
@@ -807,9 +816,14 @@ function ProviderBindingDialog({
       <SettingsDialogContent className="sm:max-w-135">
         <SettingsDialogHeader title={`${status.name} · ${provider.name}`}>
           {compat.compatible
-            ? t('agents.modelProviders.bindingDescription', {
-                protocol: protocolDisplayName(compat.protocol),
-              })
+            ? compat.translated && compat.upstreamProtocol
+              ? t('agents.modelProviders.bindingDescriptionTranslated', {
+                  protocol: protocolDisplayName(compat.protocol),
+                  upstream: protocolDisplayName(compat.upstreamProtocol),
+                })
+              : t('agents.modelProviders.bindingDescription', {
+                  protocol: protocolDisplayName(compat.protocol),
+                })
             : t('agents.modelProviders.bindingDescriptionGeneric')}
         </SettingsDialogHeader>
         <SettingsDialogBody className="grid gap-3.5">
@@ -878,23 +892,34 @@ function ProviderBindingDialog({
             {terminalEnabled && (
               <div className="kettu-sd__choice-extra kp-term__extra">
                 <RadioGroup
-                  value={terminalMode}
+                  value={effectiveTerminalMode}
                   onValueChange={(next) => {
-                    if (next === 'gateway' || next === 'direct') setTerminalMode(next)
+                    if (next === 'gateway' || (next === 'direct' && canUseDirectTerminal)) {
+                      setTerminalMode(next)
+                    }
                   }}
                   className="grid gap-2"
                 >
                   <Choice
                     value="gateway"
-                    checked={terminalMode === 'gateway'}
+                    checked={effectiveTerminalMode === 'gateway'}
                     title={t('agents.modelProviders.terminalGatewayTitle')}
                     description={t('agents.modelProviders.terminalGatewayDesc')}
                   />
                   <Choice
                     value="direct"
-                    checked={terminalMode === 'direct'}
+                    checked={effectiveTerminalMode === 'direct'}
+                    disabled={!canUseDirectTerminal}
                     title={t('agents.modelProviders.terminalDirectTitle')}
-                    description={t('agents.modelProviders.terminalDirectDesc')}
+                    description={
+                      canUseDirectTerminal
+                        ? t('agents.modelProviders.terminalDirectDesc')
+                        : t('agents.modelProviders.terminalDirectRequiresNative', {
+                            protocol: compat.compatible
+                              ? protocolDisplayName(compat.protocol)
+                              : 'Anthropic',
+                          })
+                    }
                   />
                 </RadioGroup>
               </div>
@@ -948,16 +973,18 @@ export function ImportConfigProviderDialog({
   onOpenChange,
   agentName,
   entry,
+  bindAllMatchedAgents = false,
   onImported,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   agentName: string
   entry: DiscoveredConfigProvider
+  bindAllMatchedAgents?: boolean
   onImported: (provider: ModelProvider) => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
-  const { request } = useHostScope()
+  const { hostId, request } = useHostScope()
   const nameId = useId()
   const localizedPresetName =
     entry.matchedPresetId && entry.matchedPresetName
@@ -980,6 +1007,7 @@ export function ImportConfigProviderDialog({
         discoveredId: entry.id,
         name: name.trim() || defaultName,
         bindAgent: true,
+        ...(bindAllMatchedAgents ? { bindAllMatchedAgents: true } : {}),
       })
       onImported(result.provider)
     } catch (e: unknown) {
@@ -990,16 +1018,31 @@ export function ImportConfigProviderDialog({
   }
 
   const displayPath = compactHomePath(entry.sourceFile, entry.sourceFileName)
-  const description = localizedPresetName
-    ? t('providers.discovered.dialog.descriptionRecognized', {
-        agent: agentName,
-        path: displayPath,
-        preset: localizedPresetName,
-      })
-    : t('providers.discovered.dialog.descriptionGeneric', {
-        agent: agentName,
-        path: displayPath,
-      })
+  const sourceAgents = useMemo(() => {
+    if (!entry.sources || entry.sources.length <= 1) return []
+    const unique = [...new Set(entry.sources.map((s) => s.agentId))]
+    return unique.map((id) => resolveAgentName(id, hostId))
+  }, [entry.sources, hostId])
+  const description =
+    sourceAgents.length > 1
+      ? t('providers.discovered.dialog.descriptionMulti', {
+          agents: formatNameList(sourceAgents),
+        })
+      : localizedPresetName
+        ? t('providers.discovered.dialog.descriptionRecognized', {
+            agent: agentName,
+            path: displayPath,
+            preset: localizedPresetName,
+          })
+        : t('providers.discovered.dialog.descriptionGeneric', {
+            agent: agentName,
+            path: displayPath,
+          })
+
+  const detectedProtocols = useMemo(() => {
+    const protos = PROVIDER_PROTOCOLS.filter((p) => Boolean(entry.endpoints?.[p]?.trim()))
+    return protos.length > 0 ? protos : [entry.protocol]
+  }, [entry.endpoints, entry.protocol])
 
   const keySummary = entry.isLocalGateway
     ? entry.localSignature
@@ -1016,16 +1059,24 @@ export function ImportConfigProviderDialog({
         : t('providers.discovered.dialog.keyFoundShort')
       : t('providers.discovered.dialog.keyMissing')
 
+  const totalModels = entry.discoveredModels?.length ?? 0
   const modelSummary = entry.model
-    ? entry.modelField
-      ? t('providers.discovered.dialog.modelWithField', {
+    ? totalModels > 1
+      ? t('providers.discovered.dialog.modelWithCount', {
           model: entry.model,
-          field: entry.modelField,
+          count: totalModels,
         })
-      : entry.fastModel && entry.fastModel !== entry.model
-        ? `${entry.model} · ${entry.fastModel}`
-        : entry.model
-    : null
+      : entry.modelField
+        ? t('providers.discovered.dialog.modelWithField', {
+            model: entry.model,
+            field: entry.modelField,
+          })
+        : entry.fastModel && entry.fastModel !== entry.model
+          ? `${entry.model} · ${entry.fastModel}`
+          : entry.model
+    : totalModels > 0
+      ? t('agents.modelProviders.modelCount', { count: totalModels })
+      : null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1047,7 +1098,7 @@ export function ImportConfigProviderDialog({
             </div>
             <div className="kettu-sd__fact">
               <dt>{t('agents.modelProviders.factProtocol')}</dt>
-              <dd>{protocolDisplayName(entry.protocol)}</dd>
+              <dd>{detectedProtocols.map(protocolDisplayName).join(' · ')}</dd>
             </div>
             {modelSummary && (
               <div className="kettu-sd__fact">

@@ -11,6 +11,7 @@ import {
   isLocalEndpoints,
   maskKeyLast4,
   modelProtocols,
+  providerProtocols,
   type ModelPrice,
   type ModelProvider,
   type ProviderAuthKind,
@@ -373,12 +374,16 @@ export class ProviderLibrary implements ProviderLibraryService {
     for (const stored of this.entries.values()) {
       const local = isLocalEndpoints(stored.endpoints)
       const key = this.secretKeys.get(stored.id) ?? ''
+      const fallbackProtocols = providerProtocols(stored)
       const enabledModels = stored.models
         .filter((model) => model.enabled)
-        .map((model) => ({
-          id: model.id,
-          protocols: modelProtocols(stored, model),
-        }))
+        .map((model) => {
+          const matched = modelProtocols(stored, model)
+          return {
+            id: model.id,
+            protocols: matched.length > 0 ? matched : fallbackProtocols,
+          }
+        })
         .filter((model) => model.protocols.length > 0)
       out.push({
         id: stored.id,

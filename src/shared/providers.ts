@@ -265,6 +265,34 @@ export interface ProviderSyncApplyInput {
   remove?: readonly string[]
 }
 
+/** One model extracted from a harness's external config file during discovery. */
+export interface DiscoveredConfigModel {
+  id: string
+  name?: string
+  contextWindow?: number | null
+  maxOutputTokens?: number | null
+  reasoning?: boolean
+  reasoningLevels?: readonly ModelReasoningLevel[]
+  protocols?: readonly ProviderProtocol[]
+  price?: ModelPrice | null
+}
+
+/** One agent config file entry contributing to a discovered provider (possibly merged across agents). */
+export interface DiscoveredProviderSource {
+  agentId: AgentId
+  harnessId: HarnessId
+  discoveredId: string
+  sourceFile: string
+  sourceFileName: string
+  protocol: ProviderProtocol
+  baseUrl: string
+  endpointField: string
+  model?: string | null
+  fastModel?: string | null
+  subagentModel?: string | null
+  contextWindow?: number | null
+}
+
 /** Safe, redacted view of a third-party provider found in a harness's own config file. */
 export interface DiscoveredConfigProvider {
   /** Stable identifier within the agent for import actions. */
@@ -277,6 +305,8 @@ export interface DiscoveredConfigProvider {
   sourceFileName: string
   protocol: ProviderProtocol
   baseUrl: string
+  /** All protocol endpoints found across this config (or merged across multiple agents). */
+  endpoints?: ProviderEndpoints
   /** Hostname + path summary shown in notices (e.g. "open.bigmodel.cn/api/anthropic"). */
   hostLabel: string
   /** Env var or config field that held the endpoint (e.g. "ANTHROPIC_BASE_URL"). */
@@ -295,6 +325,10 @@ export interface DiscoveredConfigProvider {
   fastModel?: string | null
   subagentModel?: string | null
   contextWindow?: number | null
+  /** Full model list extracted from config files (e.g. Pi models.json / OpenCode / Claude Code). */
+  discoveredModels?: readonly DiscoveredConfigModel[]
+  /** All agent config sources merged into this discovered provider when found across multiple agents. */
+  sources?: readonly DiscoveredProviderSource[]
   /** Known provider key in the harness's config table (e.g. Codex `[model_providers.<key>]`). */
   configKey?: string | null
   /** Preset id matched by endpoint host/path, if any. */
@@ -316,6 +350,8 @@ export interface ProviderImportInput {
   name: string
   /** Also attach the imported provider to `agentId` (defaults to true). */
   bindAgent?: boolean
+  /** Also attach the imported provider to every other agent whose config points to the same provider. */
+  bindAllMatchedAgents?: boolean
 }
 
 export interface ProviderImportResult {

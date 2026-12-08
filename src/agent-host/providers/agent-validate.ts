@@ -211,6 +211,7 @@ export function validateAgentProviderImport(params: unknown): {
   discoveredId: string
   name: string
   bindAgent?: boolean
+  bindAllMatchedAgents?: boolean
 } {
   const o = fields(params)
   const agentId = validateAgentId(o.agentId)
@@ -231,10 +232,16 @@ export function validateAgentProviderImport(params: unknown): {
   if (o.bindAgent !== undefined && typeof o.bindAgent !== 'boolean') {
     throw invalidParams('bindAgent must be a boolean')
   }
+  if (o.bindAllMatchedAgents !== undefined && typeof o.bindAllMatchedAgents !== 'boolean') {
+    throw invalidParams('bindAllMatchedAgents must be a boolean')
+  }
   return {
     agentId,
     discoveredId: o.discoveredId.trim(),
     name: o.name.trim(),
     ...(o.bindAgent !== undefined ? { bindAgent: o.bindAgent } : {}),
+    ...(o.bindAllMatchedAgents !== undefined
+      ? { bindAllMatchedAgents: o.bindAllMatchedAgents }
+      : {}),
   }
 }

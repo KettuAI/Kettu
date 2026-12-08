@@ -3,12 +3,16 @@
 
 import type { GatewayStatus } from '@shared/gateway'
 import type {
+  ModelPrice,
   ModelProvider,
+  ModelReasoningLevel,
+  ProviderAuthKind,
   ProviderCreateInput,
   ProviderEndpoints,
   ProviderModel,
   ProviderPreset,
   ProviderProtocol,
+  ProviderUpdatePatch,
 } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import type { GatewayManagerService } from '../gateway'
@@ -35,17 +39,24 @@ export interface ImportProviderPayload {
   name: string
   presetId?: string | null
   endpoints: ProviderEndpoints
+  authKind?: ProviderAuthKind
   key?: string | null
   local?: boolean
   models?: readonly {
     id: string
     name?: string
     contextWindow?: number | null
+    maxOutputTokens?: number | null
     reasoning?: boolean
+    reasoningLevels?: readonly ModelReasoningLevel[]
+    protocols?: readonly ProviderProtocol[]
+    price?: ModelPrice | null
   }[]
 }
 
-export type ProviderPresetHint = Pick<ProviderPreset, 'id' | 'name' | 'endpoints'>
+export type ProviderPresetHint = Pick<ProviderPreset, 'id' | 'name' | 'endpoints'> & {
+  models?: ProviderPreset['models']
+}
 
 /** Structured error thrown when Kettu's local gateway cannot serve a session or terminal setup. */
 export class GatewayUnavailableError extends Error {
@@ -87,6 +98,8 @@ export interface ProviderLibraryPort {
   revokeGatewayKey(keyId: string): Promise<void>
   /** Imports a discovered/migrated provider into the library and returns its view. */
   importProvider(input: ImportProviderPayload): Promise<ModelProvider>
+  /** Updates an existing library provider (e.g. merging newly discovered endpoints or models). */
+  updateProvider?(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider>
   /** Subscribes to gateway key revocations initiated from Settings > Model providers. */
   onGatewayKeyRevoked(listener: (keyId: string) => void): () => void
   /** Subscribes to gateway port changes so managed terminal configs stay updated. */
@@ -98,8 +111,13 @@ function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
     id: m.id,
     ...(m.name ? { name: m.name } : {}),
     contextWindow: m.contextWindow ?? null,
+    ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
     ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
-    price: null,
+    ...(m.reasoningLevels && m.reasoningLevels.length > 0
+      ? { reasoningLevels: [...m.reasoningLevels] }
+      : {}),
+    ...(m.protocols && m.protocols.length > 0 ? { protocols: [...m.protocols] } : {}),
+    price: m.price ?? null,
     enabled: true,
     source: 'custom',
   }))
@@ -108,7 +126,11 @@ function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
     ...(input.presetId ? { presetId: input.presetId } : {}),
     endpoints: input.endpoints,
     ...(input.key ? { apiKey: input.key } : {}),
-    ...(input.local ? { authKind: 'none' as const } : {}),
+    ...(input.authKind
+      ? { authKind: input.authKind }
+      : input.local
+        ? { authKind: 'none' as const }
+        : {}),
     ...(models && models.length > 0 ? { models } : {}),
   }
 }
@@ -175,6 +197,9 @@ export function createHostProviderLibraryPort(
     },
     async importProvider(input) {
       return library.create(toCreateInput(input))
+    },
+    async updateProvider(providerId, patch) {
+      return library.update(providerId, patch)
     },
     onGatewayKeyRevoked(listener) {
       return gateway.onKeyRevoked((key) => listener(key.id))

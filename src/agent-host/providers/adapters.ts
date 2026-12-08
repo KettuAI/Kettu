@@ -15,7 +15,15 @@ import {
 import type { AgentProviderBinding, DiscoveredConfigProvider } from '@shared/agent-providers'
 import { checkHarnessProviderCompatibility } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
-import { isLoopbackUrl, type ModelProvider, type ProviderProtocol } from '@shared/providers'
+import {
+  isLoopbackUrl,
+  PROVIDER_MAX_MODELS,
+  type DiscoveredConfigModel,
+  type ModelPrice,
+  type ModelProvider,
+  type ProviderEndpoints,
+  type ProviderProtocol,
+} from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import {
   CODEX_CLI_ORIGINATOR,
@@ -838,6 +846,43 @@ function positiveInt(value: unknown): number | null {
   return null
 }
 
+function positiveNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value
+  return null
+}
+
+function parsePiApiProtocol(api: string | null): ProviderProtocol | null {
+  if (api === 'anthropic-messages') return 'anthropic'
+  if (api === 'openai-responses') return 'responses'
+  if (api === 'openai-completions') return 'chat'
+  return null
+}
+
+function endpointForProtocolFromBase(baseUrl: string, protocol: ProviderProtocol): string {
+  const clean = baseUrl.replace(/\/+$/, '')
+  if (protocol === 'anthropic') {
+    return clean.replace(/\/v1$/i, '')
+  }
+  return clean
+}
+
+function parsePiModelCost(raw: unknown): ModelPrice | null {
+  if (!isObject(raw)) return null
+  const input = positiveNumber(raw.input)
+  const output = positiveNumber(raw.output)
+  if (input === null || output === null) return null
+  if (input === 0 && output === 0) return null
+  const cacheRead = positiveNumber(raw.cacheRead)
+  const cacheWrite = positiveNumber(raw.cacheWrite)
+  return {
+    currency: 'USD',
+    input,
+    output,
+    ...(cacheRead !== null && cacheRead > 0 ? { cacheRead } : {}),
+    ...(cacheWrite !== null && cacheWrite > 0 ? { cacheWrite } : {}),
+  }
+}
+
 function isOfficialAnthropicUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl.trim())
@@ -900,12 +945,68 @@ export async function scanDiscoveredProvidersWithSecrets(
         const keyField = authToken ? 'ANTHROPIC_AUTH_TOKEN' : apiKey ? 'ANTHROPIC_API_KEY' : null
         const local = isLoopbackUrl(baseUrl)
         const signature = detectLocalSignature(baseUrl, rawKey)
-        const model = nonEmpty(settings.env.ANTHROPIC_MODEL)
-        const fastModel =
-          nonEmpty(settings.env.ANTHROPIC_SMALL_FAST_MODEL) ??
-          nonEmpty(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
+        const cleanBaseUrl = baseUrl.replace(/\/+$/, '')
+        const envModel = nonEmpty(settings.env.ANTHROPIC_MODEL)
+        const sonnetDefault = nonEmpty(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL)
+        const opusDefault = nonEmpty(settings.env.ANTHROPIC_DEFAULT_OPUS_MODEL)
+        const haikuDefault = nonEmpty(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
+        const settingsModel = nonEmpty(settings.model)
+        let model: string | null = envModel
+        let modelField: string | null = envModel ? 'ANTHROPIC_MODEL' : null
+        if (!model && settingsModel) {
+          const lower = settingsModel.toLowerCase()
+          if (lower === 'sonnet' && sonnetDefault) {
+            model = sonnetDefault
+            modelField = 'ANTHROPIC_DEFAULT_SONNET_MODEL'
+          } else if (lower === 'opus' && opusDefault) {
+            model = opusDefault
+            modelField = 'ANTHROPIC_DEFAULT_OPUS_MODEL'
+          } else if (lower === 'haiku' && haikuDefault) {
+            model = haikuDefault
+            modelField = 'ANTHROPIC_DEFAULT_HAIKU_MODEL'
+          } else if (
+            lower !== 'sonnet' &&
+            lower !== 'opus' &&
+            lower !== 'haiku' &&
+            lower !== 'default'
+          ) {
+            model = settingsModel
+            modelField = 'model'
+          }
+        }
+        if (!model) {
+          if (sonnetDefault) {
+            model = sonnetDefault
+            modelField = 'ANTHROPIC_DEFAULT_SONNET_MODEL'
+          } else if (opusDefault) {
+            model = opusDefault
+            modelField = 'ANTHROPIC_DEFAULT_OPUS_MODEL'
+          } else if (haikuDefault) {
+            model = haikuDefault
+            modelField = 'ANTHROPIC_DEFAULT_HAIKU_MODEL'
+          }
+        }
+        const fastModel = nonEmpty(settings.env.ANTHROPIC_SMALL_FAST_MODEL) ?? haikuDefault
         const subagentModel = nonEmpty(settings.env.CLAUDE_CODE_SUBAGENT_MODEL)
         const contextWindow = positiveInt(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS)
+        const discoveredModels: DiscoveredConfigModel[] = []
+        const seenModels = new Set<string>()
+        for (const candidate of [
+          model,
+          opusDefault,
+          sonnetDefault,
+          haikuDefault,
+          fastModel,
+          subagentModel,
+        ]) {
+          if (!candidate || seenModels.has(candidate)) continue
+          seenModels.add(candidate)
+          discoveredModels.push({
+            id: candidate,
+            name: candidate,
+            ...(candidate === model && contextWindow ? { contextWindow } : {}),
+          })
+        }
         results.push({
           discovered: {
             id: `claude:${name}`,
@@ -914,7 +1015,8 @@ export async function scanDiscoveredProvidersWithSecrets(
             sourceFile: file,
             sourceFileName: name,
             protocol: 'anthropic',
-            baseUrl: baseUrl.replace(/\/+$/, ''),
+            baseUrl: cleanBaseUrl,
+            endpoints: { anthropic: cleanBaseUrl },
             hostLabel: hostLabelOf(baseUrl),
             endpointField: 'ANTHROPIC_BASE_URL',
             keyField,
@@ -923,10 +1025,11 @@ export async function scanDiscoveredProvidersWithSecrets(
             isLocalGateway: local,
             localSignature: signature,
             model,
-            modelField: model ? 'ANTHROPIC_MODEL' : null,
+            modelField,
             fastModel,
             subagentModel,
             contextWindow,
+            ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
             ...enrichMatch(baseUrl, ctx),
           },
           key: signature ? null : rawKey,
@@ -967,6 +1070,8 @@ export async function scanDiscoveredProvidersWithSecrets(
         const local = isLoopbackUrl(baseUrl)
         const signature = detectLocalSignature(baseUrl, rawKey)
         const model = activeProvider === key ? defaultModel : null
+        const cleanBaseUrl = baseUrl.replace(/\/+$/, '')
+        const modelCtx = activeProvider === key ? contextWindow : null
         results.push({
           discovered: {
             id: `codex:${key}`,
@@ -975,7 +1080,8 @@ export async function scanDiscoveredProvidersWithSecrets(
             sourceFile: file,
             sourceFileName: 'config.toml',
             protocol,
-            baseUrl: baseUrl.replace(/\/+$/, ''),
+            baseUrl: cleanBaseUrl,
+            endpoints: { [protocol]: cleanBaseUrl },
             hostLabel: hostLabelOf(baseUrl),
             endpointField: `model_providers.${key}.base_url`,
             keyField,
@@ -985,7 +1091,18 @@ export async function scanDiscoveredProvidersWithSecrets(
             localSignature: signature,
             model,
             modelField: model ? 'model' : null,
-            contextWindow: activeProvider === key ? contextWindow : null,
+            contextWindow: modelCtx,
+            ...(model
+              ? {
+                  discoveredModels: [
+                    {
+                      id: model,
+                      name: model,
+                      ...(modelCtx ? { contextWindow: modelCtx } : {}),
+                    },
+                  ],
+                }
+              : {}),
             configKey: key,
             ...enrichMatch(baseUrl, ctx),
           },
@@ -1027,7 +1144,30 @@ export async function scanDiscoveredProvidersWithSecrets(
           const rawKey = nonEmpty(options?.apiKey)
           const local = isLoopbackUrl(baseUrl)
           const signature = detectLocalSignature(baseUrl, rawKey)
-          const models = isObject(entry.models) ? Object.keys(entry.models) : []
+          const cleanBaseUrl = baseUrl.replace(/\/+$/, '')
+          const discoveredModels: DiscoveredConfigModel[] = []
+          if (isObject(entry.models)) {
+            for (const [mid, mval] of Object.entries(entry.models)) {
+              if (discoveredModels.length >= PROVIDER_MAX_MODELS) break
+              const id = mid.trim()
+              if (!id) continue
+              const mObj = isObject(mval) ? mval : null
+              const limit = mObj && isObject(mObj.limit) ? mObj.limit : null
+              const ctxWin = positiveInt(limit?.context)
+              const maxOut = positiveInt(limit?.output)
+              const label = mObj ? nonEmpty(mObj.name) : null
+              discoveredModels.push({
+                id,
+                ...(label && label !== id ? { name: label } : {}),
+                ...(ctxWin ? { contextWindow: ctxWin } : {}),
+                ...(maxOut ? { maxOutputTokens: maxOut } : {}),
+              })
+            }
+          }
+          const topModel = nonEmpty(parsed.model)
+          const activeModel =
+            topModel && topModel.startsWith(`${key}/`) ? topModel.slice(key.length + 1) : null
+          const mainModel = activeModel || discoveredModels[0]?.id || null
           results.push({
             discovered: {
               id: `opencode:${fileName}:${key}`,
@@ -1036,7 +1176,8 @@ export async function scanDiscoveredProvidersWithSecrets(
               sourceFile: file,
               sourceFileName: fileName,
               protocol,
-              baseUrl: baseUrl.replace(/\/+$/, ''),
+              baseUrl: cleanBaseUrl,
+              endpoints: { [protocol]: cleanBaseUrl },
               hostLabel: hostLabelOf(baseUrl),
               endpointField: `provider.${key}.options.baseURL`,
               keyField: rawKey ? `provider.${key}.options.apiKey` : null,
@@ -1044,8 +1185,9 @@ export async function scanDiscoveredProvidersWithSecrets(
               keyLast4: signature ? null : redactKeyLast4(rawKey),
               isLocalGateway: local,
               localSignature: signature,
-              model: models[0] ?? null,
-              modelField: models[0] ? `provider.${key}.models` : null,
+              model: mainModel,
+              modelField: activeModel ? 'model' : mainModel ? `provider.${key}.models` : null,
+              ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
               configKey: key,
               ...enrichMatch(baseUrl, ctx),
             },
@@ -1069,23 +1211,65 @@ export async function scanDiscoveredProvidersWithSecrets(
       }
       const providers = isObject(parsed.providers) ? parsed.providers : null
       if (!providers) break
+      // Read Pi's sibling settings.json to detect the active defaultProvider/defaultModel.
+      let piDefaultProvider: string | null = null
+      let piDefaultModel: string | null = null
+      try {
+        const settingsFile = p.join(p.dirname(file), 'settings.json')
+        const settingsText = await readTextOrEmpty(settingsFile)
+        if (settingsText.trim() !== '') {
+          const settingsParsed = parseJsoncObject(settingsFile, settingsText)
+          piDefaultProvider = nonEmpty(settingsParsed.defaultProvider)
+          piDefaultModel = nonEmpty(settingsParsed.defaultModel)
+        }
+      } catch {
+        // Optional sibling file; ignore parse/read errors.
+      }
       for (const [key, entry] of Object.entries(providers)) {
         if (key.startsWith('kettu_') || !isObject(entry)) continue
         const baseUrl = nonEmpty(entry.baseUrl)
         if (!baseUrl || isKettuGatewayUrl(baseUrl, ctx.gatewayBaseUrl)) continue
         const api = nonEmpty(entry.api)
-        const protocol: ProviderProtocol =
-          api === 'anthropic-messages'
-            ? 'anthropic'
-            : api === 'openai-responses'
-              ? 'responses'
-              : 'chat'
+        const protocol: ProviderProtocol = parsePiApiProtocol(api) ?? 'chat'
+        const cleanBaseUrl = baseUrl.replace(/\/+$/, '')
+        const endpoints: ProviderEndpoints = {
+          [protocol]: endpointForProtocolFromBase(cleanBaseUrl, protocol),
+        }
         const rawKey = nonEmpty(entry.apiKey)
         const local = isLoopbackUrl(baseUrl)
         const signature = detectLocalSignature(baseUrl, rawKey)
         const modelList = Array.isArray(entry.models) ? entry.models : []
-        const firstModel =
-          modelList.length > 0 && isObject(modelList[0]) ? nonEmpty(modelList[0].id) : null
+        const discoveredModels: DiscoveredConfigModel[] = []
+        const seenModelIds = new Set<string>()
+        for (const item of modelList) {
+          if (discoveredModels.length >= PROVIDER_MAX_MODELS) break
+          if (!isObject(item)) continue
+          const id = nonEmpty(item.id)
+          if (!id || seenModelIds.has(id)) continue
+          seenModelIds.add(id)
+          const modelApi = parsePiApiProtocol(nonEmpty(item.api))
+          const effectiveProto = modelApi ?? protocol
+          if (!endpoints[effectiveProto]) {
+            endpoints[effectiveProto] = endpointForProtocolFromBase(cleanBaseUrl, effectiveProto)
+          }
+          const label = nonEmpty(item.name)
+          const ctxWin = positiveInt(item.contextWindow)
+          const maxOut = positiveInt(item.maxTokens) ?? positiveInt(item.maxOutputTokens)
+          const reasoning = typeof item.reasoning === 'boolean' ? item.reasoning : undefined
+          const price = parsePiModelCost(item.cost)
+          discoveredModels.push({
+            id,
+            ...(label && label !== id ? { name: label } : {}),
+            ...(ctxWin ? { contextWindow: ctxWin } : {}),
+            ...(maxOut ? { maxOutputTokens: maxOut } : {}),
+            ...(reasoning !== undefined ? { reasoning } : {}),
+            ...(modelApi ? { protocols: [modelApi] } : {}),
+            ...(price ? { price } : {}),
+          })
+        }
+        const defaultForProvider = piDefaultProvider === key ? piDefaultModel : null
+        const mainModel = defaultForProvider ?? discoveredModels[0]?.id ?? null
+        const mainEntry = mainModel ? discoveredModels.find((m) => m.id === mainModel) : undefined
         results.push({
           discovered: {
             id: `pi:${key}`,
@@ -1094,7 +1278,8 @@ export async function scanDiscoveredProvidersWithSecrets(
             sourceFile: file,
             sourceFileName: 'models.json',
             protocol,
-            baseUrl: baseUrl.replace(/\/+$/, ''),
+            baseUrl: cleanBaseUrl,
+            endpoints,
             hostLabel: hostLabelOf(baseUrl),
             endpointField: `providers.${key}.baseUrl`,
             keyField: rawKey ? `providers.${key}.apiKey` : null,
@@ -1102,8 +1287,14 @@ export async function scanDiscoveredProvidersWithSecrets(
             keyLast4: signature ? null : redactKeyLast4(rawKey),
             isLocalGateway: local,
             localSignature: signature,
-            model: firstModel,
-            modelField: firstModel ? `providers.${key}.models` : null,
+            model: mainModel,
+            modelField: defaultForProvider
+              ? 'settings.json (defaultModel)'
+              : mainModel
+                ? `providers.${key}.models`
+                : null,
+            contextWindow: mainEntry?.contextWindow ?? null,
+            ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
             configKey: key,
             ...enrichMatch(baseUrl, ctx),
           },

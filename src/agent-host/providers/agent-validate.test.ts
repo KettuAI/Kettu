@@ -26,13 +26,23 @@ describe('agent provider RPC validation', () => {
         discoveredId: 'disc-1',
         name: 'DeepSeek',
         bindAgent: true,
+        bindAllMatchedAgents: true,
       }),
     ).toEqual({
       agentId: 'claude-code',
       discoveredId: 'disc-1',
       name: 'DeepSeek',
       bindAgent: true,
+      bindAllMatchedAgents: true,
     })
+    expect(() =>
+      validateAgentProviderImport({
+        agentId: 'claude-code',
+        discoveredId: 'disc-1',
+        name: 'DeepSeek',
+        bindAllMatchedAgents: 'all',
+      }),
+    ).toThrow()
     // Extra legacy fields such as cleanup are stripped so import never triggers file mutation.
     const stripped = validateAgentProviderImport({
       agentId: 'claude-code',

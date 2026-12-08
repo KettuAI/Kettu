@@ -12,10 +12,20 @@ import type {
 } from '@shared/agent-providers'
 import { supportsModelProviders } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
-import type { ModelProvider } from '@shared/providers'
+import {
+  PROVIDER_MAX_MODELS,
+  PROVIDER_PROTOCOLS,
+  type DiscoveredConfigModel,
+  type DiscoveredProviderSource,
+  type ModelProvider,
+  type ProviderAuthKind,
+  type ProviderEndpoints,
+  type ProviderModel,
+} from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
 import type { Env } from '../find-command'
+import type { Fetch } from '../proxy-fetch'
 import {
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
@@ -24,10 +34,13 @@ import {
   scanDiscoveredProvidersWithSecrets,
   updateTerminalGatewayUrl,
   writeTerminalProviderConfig,
+  type DiscoveredSecret,
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import { canonicalProviderEndpointKey } from './backup'
 import { gatewayProtocolBaseUrl, type ProviderLibraryPort, type SessionTokenSource } from './port'
+import { probeLocalGatewayInfo, testProviderConnection } from './probe'
 
 export interface AgentContextResolver {
   harnessOf(agentId: AgentId): HarnessId | null
@@ -50,8 +63,207 @@ export interface AgentProviderManagerDeps {
   home?: string
   port: ProviderLibraryPort
   backups: SealedConfigBackups
+  fetch?: Fetch
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
   onChange?: (agentId: AgentId, config: AgentProvidersConfig) => void
+}
+
+function discoveryGroupKey(item: DiscoveredConfigProvider): string {
+  if (item.matchedProviderId) return `provider:${item.matchedProviderId}`
+  if (item.matchedPresetId) return `preset:${item.matchedPresetId}`
+  const canonical = canonicalProviderEndpointKey(item.baseUrl)
+  return `endpoint:${canonical ?? item.baseUrl.toLowerCase()}`
+}
+
+function endpointsOfDiscovered(item: DiscoveredConfigProvider): ProviderEndpoints {
+  return {
+    [item.protocol]: item.baseUrl,
+    ...(item.endpoints ?? {}),
+  }
+}
+
+function mergeEndpointMaps(...maps: readonly (ProviderEndpoints | undefined)[]): ProviderEndpoints {
+  const out: ProviderEndpoints = {}
+  for (const map of maps) {
+    if (!map) continue
+    for (const proto of PROVIDER_PROTOCOLS) {
+      const url = map[proto]?.trim()
+      if (url) out[proto] = url
+    }
+  }
+  return out
+}
+
+function modelsOfDiscovered(item: DiscoveredConfigProvider): DiscoveredConfigModel[] {
+  if (item.discoveredModels && item.discoveredModels.length > 0) {
+    return [...item.discoveredModels]
+  }
+  const out: DiscoveredConfigModel[] = []
+  if (item.model) {
+    out.push({
+      id: item.model,
+      name: item.model,
+      ...(item.contextWindow ? { contextWindow: item.contextWindow } : {}),
+    })
+  }
+  if (item.fastModel && item.fastModel !== item.model) {
+    out.push({ id: item.fastModel, name: item.fastModel })
+  }
+  return out
+}
+
+function mergeDiscoveredModels(
+  ...lists: readonly (readonly DiscoveredConfigModel[] | undefined)[]
+): DiscoveredConfigModel[] {
+  const byId = new Map<string, DiscoveredConfigModel>()
+  for (const list of lists) {
+    if (!list) continue
+    for (const model of list) {
+      const id = model.id.trim()
+      if (!id) continue
+      const existing = byId.get(id)
+      if (!existing) {
+        if (byId.size >= PROVIDER_MAX_MODELS) continue
+        byId.set(id, { ...model, id })
+        continue
+      }
+      const mergedProtocols =
+        existing.protocols && model.protocols
+          ? [...new Set([...existing.protocols, ...model.protocols])]
+          : (existing.protocols ?? model.protocols)
+      byId.set(id, {
+        ...existing,
+        id,
+        name:
+          existing.name && existing.name !== id
+            ? existing.name
+            : model.name && model.name !== id
+              ? model.name
+              : existing.name,
+        contextWindow: existing.contextWindow ?? model.contextWindow ?? null,
+        maxOutputTokens: existing.maxOutputTokens ?? model.maxOutputTokens,
+        reasoning: existing.reasoning ?? model.reasoning,
+        reasoningLevels: existing.reasoningLevels ?? model.reasoningLevels,
+        protocols: mergedProtocols,
+        price: existing.price ?? model.price,
+      })
+    }
+  }
+  return [...byId.values()]
+}
+
+function toDiscoveredSource(item: DiscoveredConfigProvider): DiscoveredProviderSource {
+  return {
+    agentId: item.agentId,
+    harnessId: item.harnessId,
+    discoveredId: item.id,
+    sourceFile: item.sourceFile,
+    sourceFileName: item.sourceFileName,
+    protocol: item.protocol,
+    baseUrl: item.baseUrl,
+    endpointField: item.endpointField,
+    model: item.model ?? null,
+    fastModel: item.fastModel ?? null,
+    subagentModel: item.subagentModel ?? null,
+    contextWindow: item.contextWindow ?? null,
+  }
+}
+
+function mergeDiscoveredGroup(
+  items: readonly DiscoveredConfigProvider[],
+): DiscoveredConfigProvider {
+  const primary = items[0]!
+  const mergedEndpoints = mergeEndpointMaps(...items.map(endpointsOfDiscovered))
+  const mergedModels = mergeDiscoveredModels(...items.map(modelsOfDiscovered))
+  const seenSources = new Set<string>()
+  const sources: DiscoveredProviderSource[] = []
+  for (const item of items) {
+    const key = `${item.agentId}\0${item.sourceFile}\0${item.protocol}`
+    if (seenSources.has(key)) continue
+    seenSources.add(key)
+    sources.push(toDiscoveredSource(item))
+  }
+  const withRealKey = items.find((item) => item.keyFound && !item.localSignature)
+  const withSignature = items.find((item) => Boolean(item.localSignature))
+  const withConfigKey = items.find((item) => Boolean(item.configKey))
+  const withModel = items.find((item) => Boolean(item.model))
+  const withFastModel = items.find((item) => Boolean(item.fastModel))
+  const withSubagentModel = items.find((item) => Boolean(item.subagentModel))
+  const withContextWindow = items.find((item) => Boolean(item.contextWindow))
+
+  return {
+    ...primary,
+    endpoints: mergedEndpoints,
+    keyFound: Boolean(withRealKey ?? primary.keyFound),
+    keyField: withRealKey?.keyField ?? primary.keyField ?? null,
+    keyLast4: withRealKey?.keyLast4 ?? primary.keyLast4 ?? null,
+    localSignature: withRealKey ? null : (withSignature?.localSignature ?? primary.localSignature),
+    configKey: withConfigKey?.configKey ?? primary.configKey ?? null,
+    model: primary.model ?? withModel?.model ?? null,
+    modelField: primary.model ? primary.modelField : (withModel?.modelField ?? null),
+    fastModel: primary.fastModel ?? withFastModel?.fastModel ?? null,
+    subagentModel: primary.subagentModel ?? withSubagentModel?.subagentModel ?? null,
+    contextWindow: primary.contextWindow ?? withContextWindow?.contextWindow ?? null,
+    ...(mergedModels.length > 0 ? { discoveredModels: mergedModels } : {}),
+    sources,
+  }
+}
+
+function mergeExistingProviderModels(
+  existing: readonly ProviderModel[],
+  discovered: readonly DiscoveredConfigModel[],
+): { models: ProviderModel[]; changed: boolean } {
+  const next = existing.map((m) => ({ ...m }))
+  const byId = new Map<string, number>()
+  next.forEach((m, idx) => byId.set(m.id, idx))
+  let changed = false
+  for (const item of discovered) {
+    const idx = byId.get(item.id)
+    if (idx !== undefined) {
+      const cur = next[idx]!
+      const updated: ProviderModel = {
+        ...cur,
+        ...(cur.contextWindow === null && item.contextWindow
+          ? { contextWindow: item.contextWindow }
+          : {}),
+        ...(cur.maxOutputTokens == null && item.maxOutputTokens
+          ? { maxOutputTokens: item.maxOutputTokens }
+          : {}),
+        ...(cur.reasoning === undefined && item.reasoning !== undefined
+          ? { reasoning: item.reasoning }
+          : {}),
+        ...(cur.price === null && item.price ? { price: item.price } : {}),
+      }
+      if (
+        updated.contextWindow !== cur.contextWindow ||
+        updated.maxOutputTokens !== cur.maxOutputTokens ||
+        updated.reasoning !== cur.reasoning ||
+        updated.price !== cur.price
+      ) {
+        next[idx] = updated
+        changed = true
+      }
+      continue
+    }
+    if (next.length >= PROVIDER_MAX_MODELS) continue
+    next.push({
+      id: item.id,
+      ...(item.name ? { name: item.name } : {}),
+      contextWindow: item.contextWindow ?? null,
+      ...(item.maxOutputTokens !== undefined ? { maxOutputTokens: item.maxOutputTokens } : {}),
+      ...(item.reasoning !== undefined ? { reasoning: item.reasoning } : {}),
+      ...(item.reasoningLevels && item.reasoningLevels.length > 0
+        ? { reasoningLevels: [...item.reasoningLevels] }
+        : {}),
+      ...(item.protocols && item.protocols.length > 0 ? { protocols: [...item.protocols] } : {}),
+      price: item.price ?? null,
+      enabled: true,
+      source: 'custom',
+    })
+    byId.set(item.id, next.length - 1)
+    changed = true
+  }
+  return { models: next, changed }
 }
 
 export interface ActiveSessionProviderLease {
@@ -328,8 +540,10 @@ export class AgentProviderManager {
   }
 
   /**
-   * Read-only scan across every registered provider-capable agent's config folder, deduplicating
-   * shared config files so Settings > Model providers shows each discovered entry once.
+   * Read-only scan across every registered provider-capable agent's config folder.
+   * Groups entries pointing to the same upstream provider or local gateway across agents
+   * (e.g. Claude Code + Pi both using Magpie) into one unified discovery item, and hides
+   * providers that have already been imported into Kettu's provider library.
    */
   async discoverAll(): Promise<DiscoveredConfigProvider[]> {
     const [presets, existingProviders] = await Promise.all([
@@ -337,12 +551,12 @@ export class AgentProviderManager {
       this.port.listProviders().catch(() => []),
     ])
     const gatewayBaseUrl = this.port.gatewayStatus().url
-    const results: DiscoveredConfigProvider[] = []
-    const seen = new Set<string>()
+    const groups = new Map<string, DiscoveredConfigProvider[]>()
+    const groupOrder: string[] = []
+
     for (const agentId of this.deps.agents.listAgentIds()) {
       const harnessId = this.deps.agents.harnessOf(agentId)
       if (!harnessId || !supportsModelProviders(harnessId)) continue
-      const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
       const found = await discoverConfigProviders({
         ...this.terminalContext(agentId),
         gatewayBaseUrl,
@@ -350,14 +564,38 @@ export class AgentProviderManager {
         existingProviders,
       }).catch(() => [])
       for (const item of found) {
-        if (item.matchedProviderId && boundIds.has(item.matchedProviderId)) continue
-        const dedupKey = `${item.sourceFile}\0${item.protocol}\0${item.baseUrl}`
-        if (seen.has(dedupKey)) continue
-        seen.add(dedupKey)
-        results.push(item)
+        // Providers already present in Kettu's library should not linger in Settings > Model providers
+        // just because another agent still keeps its original read-only config file on disk.
+        if (item.matchedProviderId) continue
+        const key = discoveryGroupKey(item)
+        const bucket = groups.get(key)
+        if (bucket) {
+          bucket.push(item)
+        } else {
+          groups.set(key, [item])
+          groupOrder.push(key)
+        }
       }
     }
-    return results
+
+    const merged = groupOrder.map((key) => mergeDiscoveredGroup(groups.get(key)!))
+    const fetchFn = this.deps.fetch ?? fetch
+
+    // Enrich running loopback gateways with advertised protocols/name when reachable.
+    await Promise.all(
+      merged.map(async (entry) => {
+        if (!entry.isLocalGateway) return
+        const info = await probeLocalGatewayInfo(entry.baseUrl, fetchFn, 600)
+        if (Object.keys(info.endpoints).length > 0) {
+          entry.endpoints = mergeEndpointMaps(info.endpoints, entry.endpoints)
+        }
+        if (!entry.configKey && info.name) {
+          entry.configKey = info.name
+        }
+      }),
+    )
+
+    return merged
   }
 
   /** Lists encrypted terminal-config backups recorded for an agent, newest first. */
@@ -372,23 +610,26 @@ export class AgentProviderManager {
 
   /**
    * Imports a discovered config-file provider into Kettu's provider library and attaches it to the
-   * agent (unless `bindAgent === false`). Never modifies the original config file.
+   * agent (and optionally all other agents whose configs point to the same provider). Never
+   * modifies the original config files.
    */
   async importDiscoveredProvider(params: {
     agentId: AgentId
     discoveredId: string
     name: string
     bindAgent?: boolean
+    bindAllMatchedAgents?: boolean
   }): Promise<{ provider: ModelProvider; config: AgentProvidersConfig }> {
     const ctx = this.terminalContext(params.agentId)
     const [presets, existingProviders] = await Promise.all([
       this.port.listPresets().catch(() => []),
       this.port.listProviders().catch(() => []),
     ])
+    const gatewayBaseUrl = this.port.gatewayStatus().url
     const found = (
       await scanDiscoveredProvidersWithSecrets({
         ...ctx,
-        gatewayBaseUrl: this.port.gatewayStatus().url,
+        gatewayBaseUrl,
         presets,
         existingProviders,
       })
@@ -397,51 +638,166 @@ export class AgentProviderManager {
       throw new Error('The discovered provider entry is no longer present in the config file')
     }
 
-    const { discovered, key } = found
+    const { discovered } = found
+    const targetGroupKey = discoveryGroupKey(discovered)
+
+    // Collect sibling entries from every other registered agent pointing to the same provider/gateway
+    // so importing from one agent captures all native protocol endpoints and model metadata.
+    const siblings: DiscoveredSecret[] = []
+    for (const otherAgentId of this.deps.agents.listAgentIds()) {
+      if (otherAgentId === params.agentId) continue
+      const harnessId = this.deps.agents.harnessOf(otherAgentId)
+      if (!harnessId || !supportsModelProviders(harnessId)) continue
+      const scanned = await scanDiscoveredProvidersWithSecrets({
+        ...this.terminalContext(otherAgentId),
+        gatewayBaseUrl,
+        presets,
+        existingProviders,
+      }).catch(() => [])
+      for (const entry of scanned) {
+        if (discoveryGroupKey(entry.discovered) === targetGroupKey) {
+          siblings.push(entry)
+        }
+      }
+    }
+
+    const allSecrets: DiscoveredSecret[] = [found, ...siblings]
+    const matchedPreset = discovered.matchedPresetId
+      ? presets.find((p) => p.id === discovered.matchedPresetId)
+      : undefined
+    const fetchFn = this.deps.fetch ?? fetch
+
+    // Probe running local gateway for additional native protocol endpoints and live model catalog.
+    let probedEndpoints: ProviderEndpoints = {}
+    let probedModels: DiscoveredConfigModel[] = []
+    if (discovered.isLocalGateway) {
+      const info = await probeLocalGatewayInfo(discovered.baseUrl, fetchFn, 1_200)
+      probedEndpoints = info.endpoints
+    }
+
+    const mergedEndpoints = mergeEndpointMaps(
+      matchedPreset?.endpoints,
+      probedEndpoints,
+      ...allSecrets.map((s) => endpointsOfDiscovered(s.discovered)),
+    )
+
+    if (discovered.isLocalGateway) {
+      const probe = await testProviderConnection({
+        endpoints: mergedEndpoints,
+        authKind: 'none',
+        apiKey: null,
+        probeMode: 'models',
+        timeoutMs: 1_500,
+        fetch: fetchFn,
+      }).catch(() => null)
+      if (probe?.outcome === 'ok' && probe.models.length > 0) {
+        probedModels = probe.models.map((m) => ({
+          id: m.id,
+          ...(m.name ? { name: m.name } : {}),
+          contextWindow: m.contextWindow,
+          ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
+          ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
+          ...(m.reasoningLevels ? { reasoningLevels: m.reasoningLevels } : {}),
+          ...(m.protocols ? { protocols: m.protocols } : {}),
+        }))
+      }
+    }
+
+    const presetModels: DiscoveredConfigModel[] | undefined = matchedPreset?.models?.map((m) => ({
+      id: m.id,
+      ...(m.name ? { name: m.name } : {}),
+      contextWindow: m.contextWindow,
+      ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
+      ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
+      ...(m.reasoningLevels ? { reasoningLevels: m.reasoningLevels } : {}),
+      ...(m.protocols ? { protocols: m.protocols } : {}),
+      price: m.price,
+    }))
+
+    const mergedModels = mergeDiscoveredModels(
+      presetModels,
+      ...allSecrets.map((s) => modelsOfDiscovered(s.discovered)),
+      probedModels,
+    )
+
+    const effectiveKey = allSecrets.find((s) => Boolean(s.key))?.key ?? null
+    const authKind: ProviderAuthKind | undefined =
+      discovered.isLocalGateway && !effectiveKey
+        ? 'none'
+        : discovered.keyField === 'ANTHROPIC_API_KEY'
+          ? 'x-api-key'
+          : undefined
+
     let provider: ModelProvider
     if (discovered.matchedProviderId) {
       const existing = await this.port.getProvider(discovered.matchedProviderId)
       if (!existing) throw new Error('Matched provider no longer exists')
       provider = existing
+      if (this.port.updateProvider) {
+        const nextEndpoints = mergeEndpointMaps(mergedEndpoints, existing.endpoints)
+        const endpointsChanged = PROVIDER_PROTOCOLS.some(
+          (proto) => (nextEndpoints[proto] ?? '') !== (existing.endpoints[proto] ?? ''),
+        )
+        const { models: nextModels, changed: modelsChanged } = mergeExistingProviderModels(
+          existing.models,
+          mergedModels,
+        )
+        if (endpointsChanged || modelsChanged) {
+          provider = await this.port.updateProvider(existing.id, {
+            ...(endpointsChanged ? { endpoints: nextEndpoints } : {}),
+            ...(modelsChanged ? { models: nextModels } : {}),
+          })
+        }
+      }
     } else {
       provider = await this.port.importProvider({
-        name: params.name.trim() || discovered.matchedPresetName || discovered.hostLabel,
+        name:
+          params.name.trim() ||
+          discovered.matchedPresetName ||
+          allSecrets.find((s) => Boolean(s.discovered.configKey))?.discovered.configKey ||
+          discovered.hostLabel,
         ...(discovered.matchedPresetId ? { presetId: discovered.matchedPresetId } : {}),
-        endpoints: { [discovered.protocol]: discovered.baseUrl },
-        ...(key ? { key } : {}),
+        endpoints: mergedEndpoints,
+        ...(authKind ? { authKind } : {}),
+        ...(effectiveKey ? { key: effectiveKey } : {}),
         local: discovered.isLocalGateway,
-        ...(discovered.model
-          ? {
-              models: [
-                {
-                  id: discovered.model,
-                  name: discovered.model,
-                  ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
-                },
-                ...(discovered.fastModel && discovered.fastModel !== discovered.model
-                  ? [{ id: discovered.fastModel, name: discovered.fastModel }]
-                  : []),
-              ],
-            }
-          : {}),
+        ...(mergedModels.length > 0 ? { models: mergedModels } : {}),
       })
     }
 
-    // Attach to the agent if requested, compatible, and not already bound.
-    const current = this.getConfig(params.agentId)
-    let config = current
-    if (params.bindAgent !== false && !current.bindings.some((b) => b.providerId === provider.id)) {
-      const mainModel = discovered.model ?? provider.models[0]?.id ?? ''
-      config = await this.setSelectedProviders(params.agentId, [
+    const bindOne = async (
+      agentId: AgentId,
+      entry: DiscoveredConfigProvider,
+    ): Promise<AgentProvidersConfig> => {
+      const current = this.getConfig(agentId)
+      if (current.bindings.some((b) => b.providerId === provider.id)) {
+        return current
+      }
+      const mainModel = entry.model ?? provider.models[0]?.id ?? ''
+      return this.setSelectedProviders(agentId, [
         ...current.bindings,
         {
           providerId: provider.id,
           mainModel,
-          ...(discovered.fastModel ? { fastModel: discovered.fastModel } : {}),
-          ...(discovered.subagentModel ? { subagentModel: discovered.subagentModel } : {}),
-          ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
+          ...(entry.fastModel ? { fastModel: entry.fastModel } : {}),
+          ...(entry.subagentModel ? { subagentModel: entry.subagentModel } : {}),
+          ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
         },
       ])
+    }
+
+    // Attach to the requested agent (and sibling matched agents when importing a merged entry).
+    let config = this.getConfig(params.agentId)
+    if (params.bindAgent !== false) {
+      config = await bindOne(params.agentId, discovered)
+      if (params.bindAllMatchedAgents) {
+        const boundAgents = new Set<AgentId>([params.agentId])
+        for (const sibling of siblings) {
+          if (boundAgents.has(sibling.discovered.agentId)) continue
+          boundAgents.add(sibling.discovered.agentId)
+          await bindOne(sibling.discovered.agentId, sibling.discovered).catch(() => {})
+        }
+      }
     }
 
     return { provider, config }
@@ -548,7 +904,9 @@ export class AgentProviderManager {
 
     const endpoint = provider.endpoints[protocol]
     if (!endpoint) {
-      throw new Error(`${provider.name} has no ${protocol} endpoint`)
+      throw new Error(
+        `${provider.name} has no native ${protocol} endpoint; use Kettu gateway mode for terminal config instead`,
+      )
     }
     const directKey = provider.isLocal ? null : await this.port.readProviderKey(provider.id)
     if (!provider.isLocal && !directKey) {

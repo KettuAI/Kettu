@@ -208,21 +208,27 @@ export const DIALOG_FIELD = 'ui-sg-input kettu-sd__input'
 export function Choice({
   value,
   checked,
+  disabled,
   title,
   description,
   extra,
 }: {
   value: string
   checked: boolean
+  disabled?: boolean
   title: string
   description: string
   extra?: ReactNode
 }) {
   const id = useId()
   return (
-    <div className="kettu-sd__choice" data-checked={checked || undefined}>
+    <div
+      className="kettu-sd__choice"
+      data-checked={checked || undefined}
+      data-off={disabled || undefined}
+    >
       <label htmlFor={id}>
-        <RadioGroupItem id={id} value={value} className="mt-0.5" />
+        <RadioGroupItem id={id} value={value} disabled={disabled} className="mt-0.5" />
         <span className="ui-sg-label">
           <b>{title}</b>
           <small>{description}</small>

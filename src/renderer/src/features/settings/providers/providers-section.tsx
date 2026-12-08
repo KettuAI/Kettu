@@ -204,12 +204,17 @@ export function useProvidersSection(): SectionDef {
           }}
           agentName={agentName(importing.agentId, hostId)}
           entry={importing}
+          bindAllMatchedAgents
           onImported={() => {
-            const importedAgentId = importing.agentId
+            const affectedAgents = [
+              ...new Set([importing.agentId, ...(importing.sources?.map((s) => s.agentId) ?? [])]),
+            ]
             setImporting(null)
             toast(t('providers.toast.providerAdded'))
             void actions.refresh()
-            void reloadAgentProviderConfig(hostId, importedAgentId)
+            for (const aid of affectedAgents) {
+              void reloadAgentProviderConfig(hostId, aid)
+            }
             void refreshDiscovered()
           }}
         />
@@ -371,7 +376,11 @@ export function useProvidersSection(): SectionDef {
         id: `providers-discovered:${entry.agentId}:${entry.id}`,
         setting: 'providers.discovered',
         item: {
-          name: entry.matchedProviderName ?? entry.matchedPresetName ?? entry.hostLabel,
+          name:
+            entry.matchedProviderName ??
+            entry.matchedPresetName ??
+            entry.configKey ??
+            entry.hostLabel,
           description: entry.sourceFileName,
         },
         group: discoveredGroup,

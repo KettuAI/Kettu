@@ -114,7 +114,7 @@ export interface ProviderDownNoticeState {
   message?: string | null
 }
 
-/** Protocols each built-in harness adapter speaks in P0. */
+/** Native wire protocols each built-in harness adapter speaks directly. */
 export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly ProviderProtocol[]>> =
   {
     'claude-code': ['anthropic'],
@@ -132,14 +132,58 @@ export function supportsModelProviders(harnessId: HarnessId): boolean {
 }
 
 export type HarnessCompatibilityResult =
-  | { compatible: true; protocol: ProviderProtocol }
+  | {
+      compatible: true
+      /** Wire protocol the harness speaks to Kettu gateway. */
+      protocol: ProviderProtocol
+      /** True when Kettu gateway translates between `protocol` and `upstreamProtocol`. */
+      translated?: boolean
+      /** Upstream protocol endpoint selected on the provider (same as `protocol` when native). */
+      upstreamProtocol?: ProviderProtocol
+    }
   | {
       compatible: false
       availableProtocols: ProviderProtocol[]
       supportedProtocols: readonly ProviderProtocol[]
     }
 
-/** Picks the preferred compatible wire protocol for a harness and a provider's endpoints. */
+function pickTranslationUpstream(
+  clientProtocol: ProviderProtocol,
+  available: readonly ProviderProtocol[],
+): ProviderProtocol {
+  const prefs: readonly ProviderProtocol[] =
+    clientProtocol === 'anthropic'
+      ? ['chat', 'responses']
+      : clientProtocol === 'responses'
+        ? ['chat', 'anthropic']
+        : ['responses', 'anthropic']
+  for (const candidate of prefs) {
+    if (available.includes(candidate)) return candidate
+  }
+  return available[0]!
+}
+
+/**
+ * Returns the first protocol that both the harness and the provider support natively
+ * (required only for direct terminal config without Kettu gateway), or null if translation is needed.
+ */
+export function hasNativeHarnessEndpoint(
+  harnessId: HarnessId,
+  endpoints: ProviderEndpoints,
+): ProviderProtocol | null {
+  const supported = supportedProtocolsForHarness(harnessId)
+  for (const proto of supported) {
+    const url = endpoints[proto]
+    if (typeof url === 'string' && url.trim() !== '') return proto
+  }
+  return null
+}
+
+/**
+ * Picks the preferred wire protocol for a harness and a provider's endpoints.
+ * Prefers a native protocol match; when none exists, falls back to Kettu gateway's
+ * built-in cross-protocol translation so OpenAI and Anthropic providers work with every harness.
+ */
 export function checkHarnessProviderCompatibility(
   harnessId: HarnessId,
   endpoints: ProviderEndpoints,
@@ -149,15 +193,29 @@ export function checkHarnessProviderCompatibility(
     const url = endpoints[proto]
     return typeof url === 'string' && url.trim() !== ''
   })
-  for (const proto of supported) {
-    if (available.includes(proto)) {
-      return { compatible: true, protocol: proto }
+  if (supported.length === 0 || available.length === 0) {
+    return {
+      compatible: false,
+      availableProtocols: available,
+      supportedProtocols: supported,
     }
   }
+  for (const proto of supported) {
+    if (available.includes(proto)) {
+      return {
+        compatible: true,
+        protocol: proto,
+        translated: false,
+        upstreamProtocol: proto,
+      }
+    }
+  }
+  const clientProtocol = supported[0]!
   return {
-    compatible: false,
-    availableProtocols: available,
-    supportedProtocols: supported,
+    compatible: true,
+    protocol: clientProtocol,
+    translated: true,
+    upstreamProtocol: pickTranslationUpstream(clientProtocol, available),
   }
 }
 

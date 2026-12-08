@@ -81,6 +81,7 @@ type ProviderConfig struct {
 	ID        string            `json:"id"`
 	Endpoints Endpoints         `json:"endpoints"`
 	Key       string            `json:"key"`
+	Auth      string            `json:"auth,omitempty"`
 	Headers   map[string]string `json:"headers"`
 	Local     bool              `json:"local"`
 	// Optional list of models served by /v1/models without hitting upstream.
