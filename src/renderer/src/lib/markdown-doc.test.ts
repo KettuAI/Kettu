@@ -1,9 +1,17 @@
 import { getSchema } from '@tiptap/core'
-import { EditorState, NodeSelection } from '@tiptap/pm/state'
+import { EditorState, NodeSelection, TextSelection } from '@tiptap/pm/state'
+import type { DecorationSet } from '@tiptap/pm/view'
 import { describe, expect, it } from 'vitest'
 import { hasHtmlImages } from '@renderer/features/files/markdown-reader-html-images'
-import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
-import { documentExtensions, RawBlock } from '@renderer/viewers/document/schema'
+import { renderTex } from '@renderer/features/session/markdown/tex'
+import { pictures } from '@renderer/viewers/document/doc-plugins'
+import { documentBlocks, DocumentCodec } from '@renderer/viewers/document/markdown-doc'
+import {
+  documentExtensions,
+  hydrateRawMath,
+  isMathCodeLanguage,
+  RawBlock,
+} from '@renderer/viewers/document/schema'
 
 const codec = new DocumentCodec()
 
@@ -171,5 +179,319 @@ describe('DocumentCodec & RawBlock (#4572)', () => {
     if (allowedState.selection instanceof NodeSelection) {
       expect(allowedState.selection.node.type.name).toBe('rawBlock')
     }
+  })
+})
+
+describe('Markdown 预览数学公式对齐 (#4663)', () => {
+  it('InlineMaths 与 BlockMaths 均对齐 tex.ts 安全选项，且 BlockMaths 开启 displayMode', () => {
+    const extensions = documentExtensions()
+    const inlineExt = extensions.find((ext) => ext.name === 'inlineMath') as {
+      options?: { katexOptions?: Record<string, unknown> }
+    }
+    const blockExt = extensions.find((ext) => ext.name === 'blockMath') as {
+      options?: { katexOptions?: Record<string, unknown> }
+    }
+
+    expect(inlineExt?.options?.katexOptions).toEqual({
+      throwOnError: true,
+      trust: false,
+      strict: 'ignore',
+      output: 'htmlAndMathml',
+      maxSize: 20,
+      maxExpand: 1000,
+      displayMode: false,
+    })
+    expect(blockExt?.options?.katexOptions).toEqual({
+      throwOnError: true,
+      trust: false,
+      strict: 'ignore',
+      output: 'htmlAndMathml',
+      maxSize: 20,
+      maxExpand: 1000,
+      displayMode: true,
+    })
+
+    // 验证 display-only 环境在 displayMode: true 下可成功渲染，而在 displayMode: false 下报错
+    const alignLatex = '\\begin{align}\ny &= ax + b \\\\\nz &= cx + d\n\\end{align}'
+    expect(renderTex(alignLatex, true).ok).toBe(true)
+    expect(renderTex(alignLatex, false).ok).toBe(false)
+  })
+
+  it('完整解析行内 \\(...\\) / \\[...\\] / $$...$$ / $...$，同时保留价格与反引号代码不误判', () => {
+    const md = [
+      '行内反斜杠公式：\\(E = mc^2\\)，行内方括号：\\[a + b\\]，行内双美元：$$x^2 + 1$$，单美元：$y = \\$5 + z$。',
+      '',
+      '价格 $5 and $10 与反引号代码 `$HOME` 和 `\\(raw\\)` 以及 $5. Use `$HOME` 不应被误判为公式。',
+    ].join('\n')
+
+    const readView = codec.readForView(md, hasHtmlImages)
+    const paragraphs = readView.content.content ?? []
+    expect(paragraphs.map((n) => n.type)).toEqual(['paragraph', 'paragraph'])
+
+    const mathNodes = (paragraphs[0]?.content ?? []).filter((n) => n.type === 'inlineMath')
+    expect(mathNodes.map((n) => n.attrs?.latex)).toEqual([
+      'E = mc^2',
+      'a + b',
+      'x^2 + 1',
+      'y = \\$5 + z',
+    ])
+
+    // 第二段不应产生任何 inlineMath
+    expect(collectTypes(paragraphs[1]!)).not.toContain('inlineMath')
+
+    // 可编辑态不降级且未改动时字节级无损写回（保留原 \(...\) / \[...\] / $$...$$ 分隔符）
+    const readEdit = codec.read(md)
+    expect(readEdit.content.content?.map((n) => n.type)).toEqual(['paragraph', 'paragraph'])
+    const doc = codec.schema.nodeFromJSON(readEdit.content)
+    const base = codec.base(readEdit, doc)
+    expect(codec.write(doc, base).text).toBe(md)
+  })
+
+  it('拆解紧邻正文（无空行）的 $$ 与 \\[...\\] 块级公式，兼容缩进、内部 \\$ 与多行 align 环境并保持无损写回', () => {
+    const md = [
+      '块级反斜杠公式：',
+      '\\[',
+      '\\int_0^1 x^2\\,dx = \\frac{1}{3}',
+      '\\]',
+      '',
+      '紧邻正文（无空行）的 `$$` 块级公式：',
+      '$$',
+      'a^2 + b^2 = c^2',
+      '$$',
+      '紧跟下一行正文。',
+      '',
+      '  $$',
+      '  \\text{price} = \\$100',
+      '  $$',
+      '',
+      '$$',
+      '\\begin{align}',
+      'y &= ax + b \\\\',
+      'z &= cx + d',
+      '\\end{align}',
+      '$$',
+    ].join('\n')
+
+    const blocks = documentBlocks(md)
+    expect(blocks.map((b) => b.kind)).toEqual([
+      'Paragraph',
+      'MathBlock',
+      'Paragraph',
+      'MathBlock',
+      'Paragraph',
+      'MathBlock',
+      'MathBlock',
+    ])
+
+    const readView = codec.readForView(md, hasHtmlImages)
+    const nodes = readView.content.content ?? []
+    expect(nodes.map((n) => n.type)).toEqual([
+      'paragraph',
+      'blockMath',
+      'paragraph',
+      'blockMath',
+      'paragraph',
+      'blockMath',
+      'blockMath',
+    ])
+    expect(nodes[1]?.attrs?.latex).toBe('\\int_0^1 x^2\\,dx = \\frac{1}{3}')
+    expect(nodes[3]?.attrs?.latex).toBe('a^2 + b^2 = c^2')
+    expect(nodes[5]?.attrs?.latex).toBe('\\text{price} = \\$100')
+    expect(nodes[6]?.attrs?.latex).toBe(
+      '\\begin{align}\ny &= ax + b \\\\\nz &= cx + d\n\\end{align}',
+    )
+
+    // 可编辑态全部识别为真实节点不降级，且未改动时原样写回（含单换行与 \[...\] 分隔符）
+    const readEdit = codec.read(md)
+    expect(readEdit.content.content?.map((n) => n.type)).toEqual([
+      'paragraph',
+      'blockMath',
+      'paragraph',
+      'blockMath',
+      'paragraph',
+      'blockMath',
+      'blockMath',
+    ])
+    const doc = codec.schema.nodeFromJSON(readEdit.content)
+    const base = codec.base(readEdit, doc)
+    expect(codec.write(doc, base).text).toBe(md)
+  })
+
+  it('反引号包裹的多行代码内的 $$ 不被 documentBlocks 误拆', () => {
+    const md = ['示例：`代码开始', '$$', 'x = 1', '$$', '代码结束`'].join('\n')
+    expect(documentBlocks(md).map((b) => b.kind)).toEqual(['Paragraph'])
+  })
+
+  it('pictures 插件将可渲染的 math/latex/tex 围栏代码块渲染为公式，无法渲染时保留原源码', () => {
+    expect(isMathCodeLanguage('math')).toBe(true)
+    expect(isMathCodeLanguage('LaTeX')).toBe(true)
+    expect(isMathCodeLanguage('tex')).toBe(true)
+    expect(isMathCodeLanguage('ts')).toBe(false)
+
+    const schema = getSchema(documentExtensions())
+    let isEditable = false
+    const ext = pictures(
+      () => {},
+      () => 'light',
+    )
+    const pluginCtx = {
+      name: ext.name,
+      options: {},
+      storage: {},
+      editor: {
+        get isEditable() {
+          return isEditable
+        },
+      },
+      parent: undefined,
+    }
+    const plugins = ext.config.addProseMirrorPlugins?.call(pluginCtx as never) ?? []
+    expect(plugins).toHaveLength(1)
+
+    const doc = schema.nodeFromJSON({
+      type: 'doc',
+      content: [
+        {
+          type: 'codeBlock',
+          attrs: { language: 'math' },
+          content: [{ type: 'text', text: '\\frac{a}{b}' }],
+        },
+        {
+          type: 'codeBlock',
+          attrs: { language: 'latex' },
+          content: [
+            { type: 'text', text: '\\documentclass{article}\n\\begin{document}x\\end{document}' },
+          ],
+        },
+      ],
+    })
+    const plugin = plugins[0]!
+    const state = EditorState.create({ doc, plugins })
+    const decos = plugin.props.decorations?.call(plugin, state) as DecorationSet | null | undefined
+    const found = decos?.find() ?? []
+    // 合法 math 围栏产生 1 个隐藏源码节点装饰 + 1 个渲染 widget；非法 latex 文档不隐藏源码
+    const firstEnd = doc.child(0).nodeSize
+    expect(found.filter((d) => d.from === 0 && d.to === firstEnd)).toHaveLength(1)
+    expect(found.filter((d) => d.from === firstEnd && d.to === firstEnd)).toHaveLength(1)
+    expect(found.filter((d) => d.from >= firstEnd && d.to > firstEnd)).toHaveLength(0)
+
+    // 可编辑态下光标移入 math 围栏内时显示源码（不再附加 data-source-hidden）
+    isEditable = true
+    const insideState = state.apply(state.tr.setSelection(TextSelection.create(doc, 2)))
+    const insideDecos = plugin.props.decorations?.call(plugin, insideState) as
+      DecorationSet | null | undefined
+    const insideFound = insideDecos?.find() ?? []
+    expect(insideFound.filter((d) => d.from === 0 && d.to === firstEnd)).toHaveLength(0)
+    expect(insideFound.filter((d) => d.from === firstEnd && d.to === firstEnd)).toHaveLength(1)
+  })
+
+  it('hydrateRawMath 为 rawBlock 静态 DOM 渲染行内/块级与围栏公式，非法公式回退文本不留白', () => {
+    interface MockEl {
+      tagName: string
+      className: string
+      attrs: Map<string, string>
+      dataset: Record<string, string>
+      classes: Set<string>
+      textContent: string
+      innerHTML: string
+      children: MockEl[]
+      replacedWith: MockEl | null
+      ownerDocument: { createElement: (tag: string) => MockEl }
+      classList: { add: (c: string) => void; remove: (c: string) => void }
+      getAttribute: (name: string) => string | null
+      append: (...nodes: MockEl[]) => void
+      replaceChildren: (...nodes: MockEl[]) => void
+      replaceWith: (node: MockEl) => void
+      querySelector: (selector: string) => MockEl | null
+      querySelectorAll: (selector: string) => MockEl[]
+    }
+
+    const makeEl = (
+      tagName: string,
+      init?: { className?: string; latex?: string; text?: string },
+    ): MockEl => {
+      const attrs = new Map<string, string>()
+      if (init?.latex !== undefined) attrs.set('data-latex', init.latex)
+      const classes = new Set<string>(init?.className ? init.className.split(/\s+/) : [])
+      const el: MockEl = {
+        tagName: tagName.toLowerCase(),
+        className: init?.className ?? '',
+        attrs,
+        dataset: {},
+        classes,
+        textContent: init?.text ?? '',
+        innerHTML: '',
+        children: [],
+        replacedWith: null,
+        ownerDocument: { createElement: (tag: string) => makeEl(tag) },
+        classList: {
+          add: (c: string) => {
+            classes.add(c)
+            el.className = [...classes].join(' ')
+          },
+          remove: (c: string) => {
+            classes.delete(c)
+            el.className = [...classes].join(' ')
+          },
+        },
+        getAttribute: (name: string) => attrs.get(name) ?? null,
+        append: (...nodes: MockEl[]) => {
+          el.children.push(...nodes)
+        },
+        replaceChildren: (...nodes: MockEl[]) => {
+          el.children = [...nodes]
+        },
+        replaceWith: (node: MockEl) => {
+          el.replacedWith = node
+        },
+        querySelector: (selector: string) =>
+          el.children.find((child) => child.tagName === selector.toLowerCase()) ?? null,
+        querySelectorAll: () => [],
+      }
+      return el
+    }
+
+    const inlineOk = makeEl('span', { latex: 'E = mc^2' })
+    const inlineBad = makeEl('span', { latex: '\\invalidcmd{' })
+    const blockOk = makeEl('div', { latex: '\\begin{align}a &= 1\\\\b &= 2\\end{align}' })
+    const blockBad = makeEl('div', { latex: '\\frac{1}{' })
+    const preMath = makeEl('pre')
+    preMath.append(makeEl('code', { className: 'language-math', text: 'x^2 + y^2 = r^2' }))
+    const preBadLatex = makeEl('pre')
+    preBadLatex.append(
+      makeEl('code', { className: 'language-latex', text: '\\documentclass{article}' }),
+    )
+
+    const root = makeEl('div')
+    root.querySelectorAll = (selector: string) => {
+      if (selector === 'span[data-type="inline-math"]') return [inlineOk, inlineBad]
+      if (selector === 'div[data-type="block-math"]') return [blockOk, blockBad]
+      if (selector === 'pre') return [preMath, preBadLatex]
+      return []
+    }
+
+    const drawViaRenderTex = (tex: string, display: boolean, target: HTMLElement) => {
+      const res = renderTex(tex, display)
+      if (!res.ok) return { message: res.message, start: res.start, end: res.end }
+      ;(target as unknown as MockEl).innerHTML = res.html
+      return null
+    }
+
+    hydrateRawMath(root as unknown as HTMLElement, drawViaRenderTex)
+
+    expect(inlineOk.innerHTML).toContain('katex')
+    expect(inlineOk.classes.has('inline-math-error')).toBe(false)
+    expect(inlineBad.textContent).toBe('\\invalidcmd{')
+    expect(inlineBad.classes.has('inline-math-error')).toBe(true)
+
+    expect(blockOk.children[0]?.innerHTML).toContain('katex')
+    expect(blockOk.classes.has('block-math-error')).toBe(false)
+    expect(blockBad.textContent).toBe('\\frac{1}{')
+    expect(blockBad.classes.has('block-math-error')).toBe(true)
+
+    expect(preMath.replacedWith?.dataset.type).toBe('block-math')
+    expect(preMath.replacedWith?.children[0]?.innerHTML).toContain('katex')
+    // 不可由 KaTeX 渲染的完整 LaTeX 源码代码块保持原样不替换
+    expect(preBadLatex.replacedWith).toBeNull()
   })
 })

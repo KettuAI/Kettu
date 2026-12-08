@@ -10,6 +10,7 @@ import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import { TableKit } from '@tiptap/extension-table'
 import { StarterKit } from '@tiptap/starter-kit'
+import { drawTex, KATEX_OPTIONS } from '@renderer/features/session/markdown/tex'
 
 /** The callouts GitHub's Markdown knows, written `> [!NOTE]`. */
 export const CALLOUT_KINDS = ['note', 'tip', 'important', 'warning', 'caution'] as const
@@ -325,20 +326,319 @@ export const RawBlock = Node.create<{
   renderMarkdown: (node: JSONContent) => String(node.attrs?.source ?? ''),
 })
 
-// Inline maths only where it cannot be a price: `$` then no space, and a closing `$` after no space
-// and before no digit, so "$5 and $10" stays text.
+const INLINE_KATEX_OPTIONS = { ...KATEX_OPTIONS, displayMode: false } as const
+const BLOCK_KATEX_OPTIONS = { ...KATEX_OPTIONS, displayMode: true } as const
+
+/** 可作为块级数学公式渲染的围栏代码块语言标识。 */
+const MATH_CODE_LANGUAGES = new Set(['math', 'latex', 'tex'])
+
+/** 判断围栏代码块的语言标识是否属于数学公式语言（大小写不敏感）。 */
+export function isMathCodeLanguage(language: string | null | undefined): boolean {
+  return !!language && MATH_CODE_LANGUAGES.has(language.trim().toLowerCase())
+}
+
+/** 判断 `src[index]` 前方是否存在奇数个连续反斜杠（即处于转义状态）。 */
+function isEscaped(src: string, index: number): boolean {
+  let slashes = 0
+  for (let i = index - 1; i >= 0 && src[i] === '\\'; i--) slashes++
+  return (slashes & 1) === 1
+}
+
+/** 判断字符是否为水平空白或换行。 */
+function isWhitespaceChar(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
+}
+
+/** 判断自 `nlIndex`（指向 `\n`）起是否构成段落分隔空行（`\n[ \t]*\r?\n`）。 */
+function isBlankLineBreak(src: string, nlIndex: number): boolean {
+  let j = nlIndex + 1
+  while (j < src.length && (src[j] === ' ' || src[j] === '\t' || src[j] === '\r')) j++
+  return j < src.length && src[j] === '\n'
+}
+
+/** 在 `src` 中定位最早出现的未转义行内公式起点（`$`、`\\(` 或 `\\[`）。 */
+function findInlineMathStart(src: string): number {
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === '$') {
+      if (!isEscaped(src, i)) return i
+    } else if (ch === '\\') {
+      const next = src[i + 1]
+      if ((next === '(' || next === '[') && !isEscaped(src, i)) return i
+    }
+  }
+  return -1
+}
+
+/** 解析行内 `\(...\)` 或 `\[...\]` 公式（不跨反引号与空行，兼容内部 `\\` 换行）。 */
+function tokenizeBackslashInlineMath(
+  src: string,
+): { type: 'inlineMath'; raw: string; latex: string } | undefined {
+  const opener = src[1]
+  if (src[0] !== '\\' || (opener !== '(' && opener !== '[')) return undefined
+  const closer = opener === '(' ? ')' : ']'
+  for (let i = 2; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === '`') return undefined
+    if (ch === '\n' && isBlankLineBreak(src, i)) return undefined
+    if (ch === '\\') {
+      const next = src[i + 1]
+      if (next === closer) {
+        const latex = src.slice(2, i).trim()
+        if (!latex) return undefined
+        return { type: 'inlineMath', raw: src.slice(0, i + 2), latex }
+      }
+      // 连续两个反斜杠（如 LaTeX 换行 `\\`）作为整体跳过，避免误把 `\\)` 识别为闭合。
+      if (next === '\\') i++
+    }
+  }
+  return undefined
+}
+
+/** 解析嵌入段落中的行内 `$$...$$` 公式（不跨反引号与空行，兼容内部 `\$`）。 */
+function tokenizeDoubleDollarInlineMath(
+  src: string,
+): { type: 'inlineMath'; raw: string; latex: string } | undefined {
+  if (!src.startsWith('$$') || src[2] === '$') return undefined
+  for (let i = 2; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === '`') return undefined
+    if (ch === '\n' && isBlankLineBreak(src, i)) return undefined
+    if (ch === '\\') {
+      const next = src[i + 1]
+      if (next && next !== '\n' && next !== '`') i++
+      continue
+    }
+    if (ch === '$' && src[i + 1] === '$' && src[i + 2] !== '$') {
+      const latex = src.slice(2, i).trim()
+      if (!latex) return undefined
+      return { type: 'inlineMath', raw: src.slice(0, i + 2), latex }
+    }
+  }
+  return undefined
+}
+
+/** 解析遵循 Pandoc 规则的单 `$...$` 行内公式（避免误判 `$5 and $10` 价格与跨反引号代码）。 */
+function tokenizeSingleDollarInlineMath(
+  src: string,
+): { type: 'inlineMath'; raw: string; latex: string } | undefined {
+  if (src[0] !== '$' || src[1] === '$' || !src[1]) return undefined
+  if (src[1] === '`' || isWhitespaceChar(src[1])) return undefined
+  for (let i = 1; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === '`') return undefined
+    if (ch === '\n' && isBlankLineBreak(src, i)) return undefined
+    if (ch === '\\') {
+      const next = src[i + 1]
+      if (next && next !== '\n' && next !== '`') i++
+      continue
+    }
+    if (ch === '$') {
+      if (isWhitespaceChar(src[i - 1])) return undefined
+      const after = src[i + 1]
+      if (after === '$' || (after !== undefined && after >= '0' && after <= '9')) return undefined
+      const latex = src.slice(1, i).trim()
+      if (!latex) return undefined
+      return { type: 'inlineMath', raw: src.slice(0, i + 1), latex }
+    }
+  }
+  return undefined
+}
+
+/** 判断从 `index` 到行尾（`\r?\n` 或字符串结尾）是否仅含水平空白，并返回包含换行的行尾偏移。 */
+function trailingBlankLineEnd(src: string, index: number): number {
+  let i = index
+  while (i < src.length && (src[i] === ' ' || src[i] === '\t')) i++
+  if (i === src.length) return i
+  if (src[i] === '\r' && src[i + 1] === '\n') return i + 2
+  if (src[i] === '\n') return i + 1
+  return -1
+}
+
+/** 返回从 `start` 起当前行的内容结束位置（不含 `\r?\n`）及下一行起始位置。 */
+function lineBounds(src: string, start: number): { end: number; next: number } {
+  const nl = src.indexOf('\n', start)
+  if (nl < 0) return { end: src.length, next: src.length }
+  const end = nl > start && src[nl - 1] === '\r' ? nl - 1 : nl
+  return { end, next: nl + 1 }
+}
+
+/**
+ * 在 `src` 开头（允许 0–3 空格缩进）匹配独立的块级公式 `$$...$$` 或 `\[...\]`（单行或多行）。
+ * 若同一行闭合标记后仍有正文内容，返回 `null`，交由段落 + 行内公式规则处理。
+ */
+export function matchBlockMath(src: string): { raw: string; latex: string } | null {
+  let indent = 0
+  while (indent < 3 && src[indent] === ' ') indent++
+  const isDollar = src.startsWith('$$', indent) && src[indent + 2] !== '$'
+  const isBracket = !isDollar && src.startsWith('\\[', indent)
+  if (!isDollar && !isBracket) return null
+
+  const openerEnd = indent + 2
+  const first = lineBounds(src, openerEnd)
+
+  // 1. 尝试单行块级公式：闭合标记位于同一行且其后到行尾仅有空白。
+  if (isDollar) {
+    for (let i = openerEnd; i < first.end; i++) {
+      const ch = src[i]
+      if (ch === '\\') {
+        i++
+        continue
+      }
+      if (ch === '$' && src[i + 1] === '$' && src[i + 2] !== '$') {
+        const lineEnd = trailingBlankLineEnd(src, i + 2)
+        if (lineEnd < 0) return null
+        const latex = src.slice(openerEnd, i).trim()
+        return latex ? { raw: src.slice(0, lineEnd), latex } : null
+      }
+    }
+  } else {
+    for (let i = openerEnd; i < first.end; i++) {
+      if (src[i] === '\\') {
+        if (src[i + 1] === ']') {
+          const lineEnd = trailingBlankLineEnd(src, i + 2)
+          if (lineEnd < 0) return null
+          const latex = src.slice(openerEnd, i).trim()
+          return latex ? { raw: src.slice(0, lineEnd), latex } : null
+        }
+        if (src[i + 1] === '\\') i++
+      }
+    }
+  }
+
+  // 2. 多行块级公式：向下逐行寻找独立闭合行或行尾闭合标记。
+  if (first.next >= src.length) return null
+  let pos = first.next
+  while (pos < src.length) {
+    const { end, next } = lineBounds(src, pos)
+    let trimEnd = end
+    while (trimEnd > pos && (src[trimEnd - 1] === ' ' || src[trimEnd - 1] === '\t')) trimEnd--
+
+    if (isDollar) {
+      let lineIndent = pos
+      while (lineIndent < trimEnd && lineIndent - pos < 3 && src[lineIndent] === ' ') lineIndent++
+      if (trimEnd - lineIndent === 2 && src.startsWith('$$', lineIndent)) {
+        const latex = src.slice(openerEnd, pos).trim()
+        return latex ? { raw: src.slice(0, next), latex } : null
+      }
+      if (
+        trimEnd >= pos + 2 &&
+        src[trimEnd - 2] === '$' &&
+        src[trimEnd - 1] === '$' &&
+        src[trimEnd - 3] !== '$' &&
+        !isEscaped(src, trimEnd - 2)
+      ) {
+        const latex = src.slice(openerEnd, trimEnd - 2).trim()
+        return latex ? { raw: src.slice(0, next), latex } : null
+      }
+    } else {
+      let lineIndent = pos
+      while (lineIndent < trimEnd && lineIndent - pos < 3 && src[lineIndent] === ' ') lineIndent++
+      if (trimEnd - lineIndent === 2 && src.startsWith('\\]', lineIndent)) {
+        const latex = src.slice(openerEnd, pos).trim()
+        return latex ? { raw: src.slice(0, next), latex } : null
+      }
+      if (
+        trimEnd >= pos + 2 &&
+        src[trimEnd - 2] === '\\' &&
+        src[trimEnd - 1] === ']' &&
+        !isEscaped(src, trimEnd - 2)
+      ) {
+        const latex = src.slice(openerEnd, trimEnd - 2).trim()
+        return latex ? { raw: src.slice(0, next), latex } : null
+      }
+    }
+
+    if (next <= pos) break
+    pos = next
+  }
+  return null
+}
+
+// 对齐对话区的行内数学公式识别能力：支持 Pandoc 规则单 `$...$`、`\(...\)`、行内 `\[...\]` 与行内 `$$...$$`。
 const InlineMaths = InlineMath.extend({
   markdownTokenizer: {
     name: 'inlineMath',
     level: 'inline',
-    start: (src: string) => src.indexOf('$'),
+    start: (src: string) => findInlineMathStart(src),
+    tokenize: (src: string) =>
+      tokenizeBackslashInlineMath(src) ??
+      tokenizeDoubleDollarInlineMath(src) ??
+      tokenizeSingleDollarInlineMath(src),
+  },
+})
+
+// 扩展块级数学公式：支持 0–3 空格缩进、内部 `\$`、多行 display 环境及 `\[...\]` 语法。
+const BlockMaths = BlockMath.extend({
+  markdownTokenizer: {
+    name: 'blockMath',
+    level: 'block',
+    start: (src: string) => {
+      const match = /^ {0,3}(?:\$\$(?!\$)|\\\[)/m.exec(src)
+      return match ? match.index : -1
+    },
     tokenize: (src: string) => {
-      const match = /^\$(?!\$)(?=\S)((?:\\.|[^$\\\n])*?\S)\$(?![\d$])/.exec(src)
-      if (!match) return undefined
-      return { type: 'inlineMath', raw: match[0], latex: match[1]!.trim() }
+      const matched = matchBlockMath(src)
+      if (!matched) return undefined
+      return { type: 'blockMath', raw: matched.raw, latex: matched.latex }
     },
   },
 })
+
+/**
+ * 为 `rawBlock` 的静态序列化 DOM 补齐 KaTeX 公式渲染：
+ * `DOMSerializer.fromSchema` 只会输出空的 `[data-type="*-math"]` 节点及原始 `pre > code`，
+ * 此函数将其水合为真实的 KaTeX DOM，渲染失败时保留原 LaTeX 源码而非空白。
+ */
+export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = drawTex): void {
+  const doc = container.ownerDocument
+  for (const el of Array.from(
+    container.querySelectorAll<HTMLElement>('span[data-type="inline-math"]'),
+  )) {
+    const latex = el.getAttribute('data-latex') ?? ''
+    el.classList.add('tiptap-mathematics-render')
+    const error = draw(latex, false, el)
+    if (error) {
+      el.textContent = latex
+      el.classList.add('inline-math-error')
+    } else {
+      el.classList.remove('inline-math-error')
+    }
+  }
+  for (const el of Array.from(
+    container.querySelectorAll<HTMLElement>('div[data-type="block-math"]'),
+  )) {
+    const latex = el.getAttribute('data-latex') ?? ''
+    el.classList.add('tiptap-mathematics-render')
+    const inner = doc.createElement('div')
+    inner.className = 'block-math-inner'
+    const error = draw(latex, true, inner)
+    if (error) {
+      el.textContent = latex
+      el.classList.add('block-math-error')
+    } else {
+      el.classList.remove('block-math-error')
+      el.replaceChildren(inner)
+    }
+  }
+  for (const pre of Array.from(container.querySelectorAll<HTMLElement>('pre'))) {
+    const code = pre.querySelector('code')
+    if (!code) continue
+    const langMatch = /\blanguage-([^\s]+)/i.exec(code.className)
+    if (!langMatch || !isMathCodeLanguage(langMatch[1])) continue
+    const latex = (code.textContent ?? '').trim()
+    if (!latex) continue
+    const wrapper = doc.createElement('div')
+    wrapper.className = 'tiptap-mathematics-render kd-math-block'
+    wrapper.dataset.type = 'block-math'
+    const inner = doc.createElement('div')
+    inner.className = 'block-math-inner'
+    if (draw(latex, true, inner) === null) {
+      wrapper.append(inner)
+      pre.replaceWith(wrapper)
+    }
+  }
+}
 
 // 放宽行内代码 mark 互斥规则（仅排斥自身）并降低优先级使其始终作为最内层 mark，
 // 兼容 GFM 加粗/斜体/删除线/链接与行内代码共存且确保 Markdown 往返序列化层级正确。
@@ -387,8 +687,8 @@ export function documentExtensions({
     TaskList,
     TaskItem.configure({ nested: true }),
     Image.configure({ inline: false, allowBase64: false }),
-    InlineMaths.configure({ onClick: onMaths }),
-    BlockMath.configure({ onClick: onMaths }),
+    InlineMaths.configure({ onClick: onMaths, katexOptions: INLINE_KATEX_OPTIONS }),
+    BlockMaths.configure({ onClick: onMaths, katexOptions: BLOCK_KATEX_OPTIONS }),
     Callout.configure({ heads }),
     FootnoteReference,
     FootnoteDefinition,

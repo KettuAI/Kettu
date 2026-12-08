@@ -19,7 +19,6 @@ import { EditorContent, useEditor, type Editor } from '@tiptap/react'
 import type { JSONContent } from '@tiptap/core'
 import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model'
 import { useTranslation } from 'react-i18next'
-import { markdownBlocks } from '@shared/artifact-document'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
@@ -32,10 +31,11 @@ import {
   redrawPictures,
   type Highlight,
 } from '@renderer/viewers/document/doc-plugins'
-import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
+import { documentBlocks, DocumentCodec } from '@renderer/viewers/document/markdown-doc'
 import {
   CALLOUT_KINDS,
   documentExtensions,
+  hydrateRawMath,
   type CalloutKind,
 } from '@renderer/viewers/document/schema'
 import { previewImagePath, type PreviewFile } from './file-refs'
@@ -163,7 +163,7 @@ function useGrantedImages(sources: readonly string[], preview: PreviewFile | nul
 
 /** Where each top-level block of `text` starts and ends, as the codec reads them. */
 function blockSpans(text: string) {
-  return markdownBlocks(text).map((block) => [block.from, block.to] as const)
+  return documentBlocks(text).map((block) => [block.from, block.to] as const)
 }
 
 /** The passage the editor's selection holds, with the lines of the blocks it lies in. */
@@ -245,6 +245,7 @@ export default function MarkdownReader({
             const doc = schema.nodeFromJSON({ type: 'doc', content: codec.nodesOf(source) })
             const dom = document.createElement('div')
             dom.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
+            hydrateRawMath(dom)
             replaceInlineHtmlImages(dom, NO_GRANTS)
             return dom
           } catch {
