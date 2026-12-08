@@ -15,6 +15,7 @@ import {
   PLUGIN_MESSAGE_LIMIT_CHARS,
   PLUGIN_PENDING_LIMIT,
   PLUGIN_STACK_LIMIT_BYTES,
+  PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
   PluginRequestError,
   type PluginCrashReason,
   type PluginDeadline,
@@ -231,6 +232,8 @@ interface PendingCall {
   resolve(value: unknown): void
   reject(error: PluginRequestError): void
   timer: NodeJS.Timeout
+  /** 本次请求允许回传的最大 JSON 字符数（常规 1 MiB，`sync.*` 钩子扩展至 3 MiB 以承载 2 MiB 密文 Base64）。 */
+  maxChars: number
 }
 
 function failure(code: PluginRequestError['code'], message: string): PluginRequestError {
@@ -339,9 +342,14 @@ export class PluginEnvironment {
     quick: boolean,
   ): Promise<unknown> {
     if (this.disposed) return Promise.reject(failure('crashed', 'The plugin has stopped'))
+    // `sync.*` 同步后端钩子需支持传输最大 2 MiB 的密文 Base64 载荷，其他调用保持默认 1 MiB 限制。
+    const maxChars =
+      kind === 'hook' && name.startsWith('sync.')
+        ? Math.max(this.limits.messageChars, PLUGIN_SYNC_MESSAGE_LIMIT_CHARS)
+        : this.limits.messageChars
     let text: string
     try {
-      text = this.encode(value)
+      text = this.encode(value, maxChars)
     } catch (error) {
       return Promise.reject(error as Error)
     }
@@ -353,7 +361,7 @@ export class PluginEnvironment {
         this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`)
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
       }, answerMs)
-      this.calls.set(id, { resolve, reject, timer })
+      this.calls.set(id, { resolve, reject, timer, maxChars })
       const failed = this.dispatch(quick ? this.limits.beforeSendMs : this.limits.callMs, [
         kind,
         id,
@@ -396,9 +404,9 @@ export class PluginEnvironment {
     return true
   }
 
-  private encode(value: unknown): string {
+  private encode(value: unknown, maxChars = this.limits.messageChars): string {
     const text = JSON.stringify(value) ?? 'null'
-    if (text.length > this.limits.messageChars) {
+    if (text.length > maxChars) {
       throw failure('too_large', `A value of ${text.length} characters is too large to pass`)
     }
     return text
@@ -517,7 +525,7 @@ export class PluginEnvironment {
     const call = this.finish(id)
     if (!call) return
     if (!ok) return call.reject(failure('failed', text.slice(0, PLUGIN_LOG_LINE_CHARS)))
-    if (text.length > this.limits.messageChars) {
+    if (text.length > call.maxChars) {
       return call.reject(failure('too_large', 'The answer is too large to pass'))
     }
     try {

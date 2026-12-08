@@ -35,7 +35,14 @@ import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@s
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
-import type { ConfigSyncOnlinePeer } from '@shared/config-sync'
+import type { ConfigSyncBackendOption, ConfigSyncOnlinePeer } from '@shared/config-sync'
+import type {
+  PluginRemoteAnswer,
+  PluginRemoteCall,
+  PluginRemoteHostSummary,
+  PluginRemoteInboxStatus,
+} from '@shared/plugin-remote'
+import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
@@ -162,7 +169,13 @@ import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
-import { ConfigSyncService, DesktopLocalSyncAdapter } from './sync'
+import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
+import {
+  ConfigSyncService,
+  DesktopLocalSyncAdapter,
+  KettuCloudSyncBackend,
+  PluginSyncStorageBackend,
+} from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
@@ -874,6 +887,9 @@ async function start(): Promise<void> {
     code: 'offline',
     message: 'Remote host sessions are still starting.',
   })
+  let remoteHostRef: RemoteHost | null = null
+  let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
+  let configSyncRef: ConfigSyncService | null = null
   const agentHost = new AgentHost({
     settings: () => hostSettings(settings.get(), systemLocale),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
@@ -918,6 +934,71 @@ async function start(): Promise<void> {
       void themes.refresh().catch((error: unknown) => {
         log.error('Could not read the themes plugins bring', error)
       }),
+    onPluginStateChanged: () => {
+      const snapshot = agentHost.pluginPermissionSnapshot()
+      remoteHostRef?.pushPluginPermissions(snapshot.permissions, snapshot.titles)
+      void configSyncRef?.onPluginBackendsChanged()
+    },
+    onPluginTunnelsClose: (pluginId) => {
+      remoteHostRef?.closePluginTunnels(pluginId)
+    },
+    pluginRemote: async (pluginId: string, call: PluginRemoteCall): Promise<PluginRemoteAnswer> => {
+      const requiredPermission =
+        call.kind === 'hosts.list'
+          ? 'remote.hosts'
+          : call.kind.startsWith('forward.')
+            ? 'remote.forward'
+            : 'remote.stream'
+      const granted = agentHost.pluginPermissionSnapshot().permissions[pluginId]
+      if (!granted || !granted.includes(requiredPermission)) {
+        return {
+          ok: false,
+          code: 'forbidden',
+          message: `Plugin ${pluginId} lacks required permission "${requiredPermission}"`,
+        }
+      }
+      if (call.kind === 'inbox.status') {
+        const readInbox = inboxStatusRef
+        if (!readInbox) {
+          return { ok: false, code: 'unavailable', message: 'Inbox status is not ready' }
+        }
+        const status = await readInbox()
+        const result: PluginRemoteInboxStatus = {
+          displayDir: formatDisplayInboxDir(status.resolvedDir),
+          requireConfirm: status.requireConfirm,
+          freeBytes: status.freeBytes,
+          minFreeBytes: status.minFreeBytes,
+          recent: status.recent.map((item) => ({
+            transferId: item.transferId,
+            fileName: item.filename,
+            sizeBytes: item.sizeBytes,
+            fromDeviceId: item.deviceId,
+            fromDeviceName: item.deviceName,
+            receivedAt: item.receivedAt,
+            sha256Verified: item.sha256Verified,
+          })),
+        }
+        return { ok: true, result }
+      }
+      if (call.kind === 'hosts.list') {
+        const known = remoteHostRef?.hosts
+        if (known !== null && known !== undefined) {
+          const hosts: PluginRemoteHostSummary[] = known
+            .filter((host) => !host.removed)
+            .map((host) => ({
+              id: host.id,
+              name: hostDisplayName(host),
+              platform: host.platform,
+              online: host.connection.state === 'online',
+            }))
+          return { ok: true, result: hosts }
+        }
+      }
+      if (!remoteHostRef) {
+        return { ok: false, code: 'unavailable', message: 'Remote host is not initialized' }
+      }
+      return remoteHostRef.pluginRemoteCall(pluginId, call)
+    },
     onAttention: (message) => {
       // While the island runs, it shows what needs the user in place of a notification.
       if (!repeatedNotices.repeated(message)) {
@@ -1047,7 +1128,6 @@ async function start(): Promise<void> {
   // Set once the sharing and artifacts services exist, which follow the signed-in account.
   let sharingKettuChanged: (() => void) | null = null
   let artifactsAccountChanged: (() => void) | null = null
-  let configSyncRef: ConfigSyncService | null = null
   let recentInboxItems: InboxRecentItem[] = []
   const defaultInboxDir = join(homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
   /** 读取目标目录所在卷的可用字节数；目录尚未创建时向上逐级回溯已存在的父目录。 */
@@ -1502,6 +1582,10 @@ async function start(): Promise<void> {
     syncHandoffConfirm: (prompt) => {
       configSyncRef?.handleIncomingKeyHandoffConfirm(prompt)
     },
+    pluginPermissions: () => agentHost.pluginPermissionSnapshot(),
+    onPluginRemoteMessage: (msg) => {
+      agentHost.deliverPluginRemoteMessage(msg.pluginId, msg.fromHostId, msg.channel, msg.payload)
+    },
     openPort: (device) => agentHost.connectDevice(device),
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
@@ -1543,6 +1627,7 @@ async function start(): Promise<void> {
     hostOpened: (hostId, port) => hostSessions.opened(hostId, port),
     hostClosed: (hostId, port) => hostSessions.closed(hostId, port),
   })
+  remoteHostRef = remoteHost
   const userForwardsStatus = (): UserForwardsStatus => ({
     enabled: settings.get().remote.allowUserForwards,
     activeTunnels: remoteHost.activeUserForwards,
@@ -1572,6 +1657,7 @@ async function start(): Promise<void> {
       recent: [...recentInboxItems],
     }
   }
+  inboxStatusRef = inboxStatus
   const broadcastInboxChanged = async (): Promise<void> => {
     const status = await inboxStatus()
     broadcast('remote:inbox-changed', status)
@@ -1600,16 +1686,22 @@ async function start(): Promise<void> {
   }
   const resolvedAccountDeviceId = (await accountDeviceId()) ?? hostname()
   const configSyncLog = createLogger('config-sync')
+  const configSyncFetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    return accountFetch(url, init ?? {})
+  }) as typeof fetch
+  const configSyncAccessToken = async (): Promise<string | null> => {
+    if (!accountInUse()) return null
+    return (await account.currentToken().catch(() => null))?.token ?? null
+  }
   const configSync = new ConfigSyncService({
     userDataPath,
     getDeviceId: () => resolvedAccountDeviceId,
     getDeviceName: hostName,
     getAccountStatus: () => account.status(),
     isCloudEnabled: cloudOn,
-    getAccessToken: async () => {
-      if (!accountInUse()) return null
-      return (await account.currentToken().catch(() => null))?.token ?? null
-    },
+    getAccessToken: configSyncAccessToken,
     accountBaseUrl: accountBase,
     identityCipher,
     adapter: new DesktopLocalSyncAdapter({
@@ -1623,6 +1715,32 @@ async function start(): Promise<void> {
       },
       log: configSyncLog,
     }),
+    listPluginBackends: (): ConfigSyncBackendOption[] =>
+      agentHost.listPluginSyncBackends().map((backend) => ({
+        id: backend.id,
+        name: backend.name,
+        kind: 'plugin',
+        pluginId: backend.pluginId,
+        ...(backend.description ? { description: backend.description } : {}),
+        requiresPro: false,
+      })),
+    createBackend: (backendId) => {
+      if (backendId === 'kettu-cloud') {
+        return new KettuCloudSyncBackend({
+          accountUrl: accountBase,
+          getAccessToken: configSyncAccessToken,
+          deviceId: resolvedAccountDeviceId,
+          fetch: configSyncFetch,
+        })
+      }
+      if (parsePluginSyncBackendId(backendId)) {
+        return new PluginSyncStorageBackend({
+          backendId,
+          invoke: (call) => agentHost.invokePluginSyncBackend(call),
+        })
+      }
+      throw new Error(`Unsupported sync storage backend: ${backendId}`)
+    },
     listOnlinePeers: (): ConfigSyncOnlinePeer[] =>
       (remoteHost.hosts ?? [])
         .filter((host) => !host.removed && host.connection.state === 'online')
@@ -1635,11 +1753,7 @@ async function start(): Promise<void> {
     requestRemoteKeyHandoff: (params) => remoteHost.requestSyncKeyHandoff(params),
     answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
       remoteHost.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
-    fetch: ((input: string | URL | Request, init?: RequestInit) => {
-      const url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      return accountFetch(url, init ?? {})
-    }) as typeof fetch,
+    fetch: configSyncFetch,
     log: configSyncLog,
   })
   configSyncRef = configSync

@@ -747,3 +747,101 @@ describe('Bot channels with a connection per Bot', () => {
     expect(botChannelMode(decl({ direct: true, pairing: true }))).toBe('legacy')
   })
 })
+
+describe('syncBackend 与 remote.* 权限清单校验', () => {
+  it('解析合法的 syncBackend（含多语言标题与描述）及远程数据原语权限', () => {
+    const parsed = read(
+      kettu({
+        script: './sh.kettu/main.js',
+        api: 1,
+        permissions: [
+          'network:dav.example.com',
+          'network.custom',
+          'remote.hosts',
+          'remote.forward',
+          'remote.stream',
+        ],
+        syncBackend: {
+          id: 'webdav',
+          title: { en: 'WebDAV Vault', 'zh-CN': 'WebDAV 同步库' },
+          description: { en: 'Zero-knowledge WebDAV backend', 'zh-CN': '零知识 WebDAV 后端' },
+        },
+      }),
+    )
+    expect(parsed.kettu?.syncBackend).toEqual({
+      id: 'webdav',
+      title: { en: 'WebDAV Vault', 'zh-CN': 'WebDAV 同步库' },
+      description: { en: 'Zero-knowledge WebDAV backend', 'zh-CN': '零知识 WebDAV 后端' },
+    })
+    expect(parsed.kettu?.permissions).toEqual([
+      'network:dav.example.com',
+      'network.custom',
+      'remote.hosts',
+      'remote.forward',
+      'remote.stream',
+    ])
+    expect(parsed.warnings).toEqual([])
+  })
+
+  it('支持单语言字符串标题与描述，并忽略未知扩展字段且记录告警', () => {
+    const parsed = read(
+      kettu({
+        script: './main.js',
+        api: 1,
+        syncBackend: {
+          id: 's3-custom-1',
+          title: 'S3 Compatible',
+          description: 'Self-hosted S3 bucket',
+          futureFlag: true,
+        },
+      }),
+    )
+    expect(parsed.kettu?.syncBackend).toEqual({
+      id: 's3-custom-1',
+      title: { en: 'S3 Compatible' },
+      description: { en: 'Self-hosted S3 bucket' },
+    })
+    expect(parsed.warnings).toHaveLength(1)
+    expect(parsed.warnings[0]).toContain('futureFlag')
+  })
+
+  it('拒绝声明了 syncBackend 但缺少 script 的插件清单', () => {
+    expect(() =>
+      read(
+        kettu({
+          syncBackend: {
+            id: 'webdav',
+            title: 'WebDAV',
+          },
+        }),
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'invalid_params' }))
+  })
+
+  it.each([
+    ['syncBackend 非对象（数组）', { script: './main.js', api: 1, syncBackend: [] }],
+    ['syncBackend 非对象（字符串）', { script: './main.js', api: 1, syncBackend: 'webdav' }],
+    [
+      'id 包含大写或冒号',
+      { script: './main.js', api: 1, syncBackend: { id: 'WebDAV:1', title: 'W' } },
+    ],
+    [
+      'id 包含下划线',
+      { script: './main.js', api: 1, syncBackend: { id: 's3_custom', title: 'S3' } },
+    ],
+    ['id 为空字符串', { script: './main.js', api: 1, syncBackend: { id: '', title: 'W' } }],
+    ['缺少 title', { script: './main.js', api: 1, syncBackend: { id: 'webdav' } }],
+    [
+      'title 为空空白',
+      { script: './main.js', api: 1, syncBackend: { id: 'webdav', title: '   ' } },
+    ],
+    [
+      'description 类型非法',
+      { script: './main.js', api: 1, syncBackend: { id: 'webdav', title: 'W', description: 123 } },
+    ],
+  ])('拒绝非法 syncBackend：%s', (_, entry) => {
+    expect(() => read(kettu(entry))).toThrowError(
+      expect.objectContaining({ code: 'invalid_params' }),
+    )
+  })
+})

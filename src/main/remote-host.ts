@@ -21,6 +21,7 @@ import type {
   OwnRelayInit,
 } from '@shared/host-control'
 import type { InboxRecentItem } from '@shared/remote/inbox'
+import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { ActiveUserForwardTunnel } from '@shared/remote/user-forwards'
 import { pushedAttention } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
@@ -90,6 +91,10 @@ const MANAGE_SSH_TIMEOUT_MS = 13 * 60_000
 const DISCOVER_TIMEOUT_MS = 20_000
 /** How long probing latency to every official relay region may take. */
 const MEASURE_TIMEOUT_MS = 20_000
+/** 插件常规远程数据原语调用超时（毫秒）。 */
+const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
+/** 插件流式文件发送（`remote.inbox.send`）调用超时（毫秒）。 */
+const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
 
 export interface RemoteHostDeps {
   userDataPath: string
@@ -158,6 +163,15 @@ export interface RemoteHostDeps {
   syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
   /** 收到新设备发起的 Noise 密钥交接确认请求。 */
   syncHandoffConfirm?(prompt: RemoteSyncHandoffConfirmPrompt): void
+  /** 读取当前已启用插件的权限快照与标题（随 remote-host 启动/重启自动下发）。 */
+  pluginPermissions?(): { permissions: Record<string, string[]>; titles?: Record<string, string> }
+  /** 收到远端同插件经 Tier 2 通道发来的轻量消息。 */
+  onPluginRemoteMessage?(message: {
+    pluginId: string
+    fromHostId: string
+    channel: string
+    payload: unknown
+  }): void
   /** A port to the agent host for a device's session, or null while it is not running. */
   openPort(device: PortDevice): MessagePortMain | null
   /**
@@ -307,9 +321,9 @@ export class RemoteHost {
     return this.serving && this.latest ? this.latest.devices : this.paired
   }
 
-  /** 当前所有活跃的受控回环端口转发隧道列表。 */
+  /** 当前所有活跃的受控回环端口转发隧道列表（包含主机入站与插件出站隧道）。 */
   get activeUserForwards(): ActiveUserForwardTunnel[] {
-    return this.serving ? this.activeTunnels.map((item) => ({ ...item })) : []
+    return this.host ? this.activeTunnels.map((item) => ({ ...item })) : []
   }
 
   get state(): RemoteHostState {
@@ -430,9 +444,13 @@ export class RemoteHost {
     ) {
       this.allowUserForwardsOn = allowed
     }
-    if (!allowed && this.activeTunnels.length > 0) {
-      this.activeTunnels = []
-      this.deps.userForwardsChanged?.()
+    if (!allowed) {
+      // 关闭本机入站端口隧道开关时，仅清除入站设备隧道，保留本机插件连往其他主机的出站隧道
+      const remaining = this.activeTunnels.filter((item) => item.deviceId.startsWith('plugin:'))
+      if (remaining.length !== this.activeTunnels.length) {
+        this.activeTunnels = remaining
+        this.deps.userForwardsChanged?.()
+      }
     }
   }
 
@@ -454,6 +472,57 @@ export class RemoteHost {
     if (this.host?.post({ type: 'remote-host:inbox', inbox })) {
       this.inboxOn = serialized
     }
+  }
+
+  /** 将最新已启用插件权限快照与标题下发给 remote-host。 */
+  pushPluginPermissions(
+    permissions: Record<string, string[]>,
+    titles?: Record<string, string>,
+  ): void {
+    this.host?.post({
+      type: 'remote-host:plugin-permissions',
+      permissions,
+      ...(titles ? { titles } : {}),
+    })
+  }
+
+  /** 通知 remote-host 关闭指定插件归属的全部活跃端口隧道。 */
+  closePluginTunnels(pluginId: string): void {
+    this.host?.post({ type: 'remote-host:plugin-tunnels-close', pluginId })
+  }
+
+  /** 向 remote-host 转发插件远程数据原语调用并返回结果。 */
+  async pluginRemoteCall(
+    pluginId: string,
+    call: PluginRemoteCall,
+    timeoutMs?: number,
+  ): Promise<PluginRemoteAnswer> {
+    if (!this.host) {
+      if (call.kind === 'hosts.list' || call.kind === 'forward.list') {
+        return { ok: true, result: [] }
+      }
+      return { ok: false, code: 'unavailable', message: 'Remote host is not running' }
+    }
+    const effectiveTimeout =
+      timeoutMs ??
+      (call.kind === 'inbox.send' ? PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS : PLUGIN_REMOTE_TIMEOUT_MS)
+    const answer = await this.request(
+      (requestId) => ({
+        type: 'remote-host:plugin-remote-call',
+        requestId,
+        pluginId,
+        call,
+      }),
+      effectiveTimeout,
+    )
+    if (answer?.type !== 'remote-host:plugin-remote-result') {
+      return {
+        ok: false,
+        code: 'timeout',
+        message: `Remote host did not answer ${call.kind} in time`,
+      }
+    }
+    return answer.answer
   }
 
   /** 经 remote-host 向在线配对主机热推配置同步变更通知。 */
@@ -1179,6 +1248,18 @@ export class RemoteHost {
       modulePath: remoteHostPath,
       serviceName: 'Kettu Remote Host',
       initMessage: () => this.initMessage(),
+      startMessages: () => {
+        const snapshot = this.deps.pluginPermissions?.()
+        return snapshot
+          ? [
+              {
+                type: 'remote-host:plugin-permissions' as const,
+                permissions: snapshot.permissions,
+                ...(snapshot.titles ? { titles: snapshot.titles } : {}),
+              },
+            ]
+          : []
+      },
       shutdownMessage: { type: 'remote-host:shutdown', reason: 'stopping' },
       readyType: 'remote-host:ready',
       stoppedType: 'remote-host:stopped',
@@ -1313,8 +1394,9 @@ export class RemoteHost {
     const stopped = this.request((requestId) => ({ type: 'remote-host:stop-serving', requestId }))
     this.serving = false
     this.latest = null
-    if (this.activeTunnels.length > 0) {
-      this.activeTunnels = []
+    const remaining = this.activeTunnels.filter((item) => item.deviceId.startsWith('plugin:'))
+    if (remaining.length !== this.activeTunnels.length) {
+      this.activeTunnels = remaining
       this.deps.userForwardsChanged?.()
     }
     this.voidCodes()
@@ -1595,6 +1677,21 @@ export class RemoteHost {
           this.deps.syncHandoffConfirm?.(message.prompt)
         }
         break
+      case 'remote-host:plugin-remote-message':
+        if (
+          this.host === host &&
+          typeof message.pluginId === 'string' &&
+          typeof message.fromHostId === 'string' &&
+          typeof message.channel === 'string'
+        ) {
+          this.deps.onPluginRemoteMessage?.({
+            pluginId: message.pluginId,
+            fromHostId: message.fromHostId,
+            channel: message.channel,
+            payload: message.payload,
+          })
+        }
+        break
       case 'remote-host:activity':
       case 'remote-host:discovery-answer':
       case 'remote-host:reverse-host':
@@ -1606,6 +1703,7 @@ export class RemoteHost {
       case 'remote-host:ssh-managed':
       case 'remote-host:discovered':
       case 'remote-host:sync-handoff-result':
+      case 'remote-host:plugin-remote-result':
         if (this.host === host) this.requests.get(message.requestId)?.(message)
         break
       case 'remote-host:admin-call':

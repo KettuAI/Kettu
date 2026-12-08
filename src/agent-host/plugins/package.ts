@@ -310,6 +310,7 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     links: kettu?.links ?? [],
     channels: kettu?.channels ?? [],
     botChannels: kettu?.botChannels ?? [],
+    syncBackend: kettu?.syncBackend ?? null,
     hooks,
     warnings,
   }

@@ -336,6 +336,8 @@ export interface ConfigSyncBackendOption {
   id: string
   name: string
   kind: 'official' | 'plugin'
+  /** 当 `kind === 'plugin'` 时指向提供该存储后端的已安装插件 ID。 */
+  pluginId?: string
   description?: string
   requiresPro?: boolean
 }
