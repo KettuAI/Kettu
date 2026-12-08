@@ -43,7 +43,7 @@ const open: OpenCodeConnection[] = []
 
 async function connect(
   server = new FakeServer(),
-  options: { platform?: Platform; offerRetryMs?: number } = {},
+  options: { platform?: Platform; offerRetryMs?: number; handoffMs?: number } = {},
 ): Promise<Setup> {
   const traffic: unknown[] = []
   const log: string[] = []
@@ -63,11 +63,10 @@ async function connect(
     exited: new Promise(() => {}),
     stop: () => {},
   }
-  const connection = new OpenCodeConnection(
-    context,
-    async () => running,
-    options.offerRetryMs !== undefined ? { offerRetryMs: options.offerRetryMs } : {},
-  )
+  const connection = new OpenCodeConnection(context, async () => running, {
+    ...(options.offerRetryMs !== undefined ? { offerRetryMs: options.offerRetryMs } : {}),
+    ...(options.handoffMs !== undefined ? { handoffMs: options.handoffMs } : {}),
+  })
   open.push(connection)
   await connection.initialize('0.0.0')
   return { server, connection, traffic, log }
@@ -1378,6 +1377,183 @@ describe('subagents', () => {
       thread.effects.flatMap((effect) => (effect.kind === 'agentTurn' ? [effect.phase] : [])),
     ).toEqual(['started', 'joined'])
   })
+
+  it('多子代理最后一个完成时通过交接保活与 session.inbox.enqueued 消除 0ms 释放竞态并可靠回流主窗口 (#4378)', async () => {
+    const setup = await connect(new FakeServer(), { handoffMs: 200 })
+    const { id, thread } = await session(setup)
+
+    // 模拟宿主会话层状态与挂起的 releaseAfterIdle 0ms 释放定时器：任一时刻只要 holdReason 变 null 就立即拆连。
+    const workingChildren = new Set<string>()
+    let background = false
+    let agentTurnActive = false
+    let promptTurnActive = true
+    let releaseTimer: ReturnType<typeof setTimeout> | null = null
+    let released = false
+    const checkRelease = (): void => {
+      if (releaseTimer) {
+        clearTimeout(releaseTimer)
+        releaseTimer = null
+      }
+      const held = promptTurnActive || agentTurnActive || background || workingChildren.size > 0
+      if (held || released) return
+      releaseTimer = setTimeout(() => {
+        releaseTimer = null
+        if (promptTurnActive || agentTurnActive || background || workingChildren.size > 0) return
+        released = true
+        void setup.connection.closeSession(id)
+      }, 0)
+    }
+    const baseApply = thread.apply.bind(thread)
+    thread.apply = (output) => {
+      baseApply(output)
+      for (const effect of output.effects) {
+        if (effect.kind === 'backgroundRunning') background = effect.running
+        else if (effect.kind === 'subagent' && effect.state) {
+          if (effect.state.kind === 'running') workingChildren.add(effect.sessionId)
+          else workingChildren.delete(effect.sessionId)
+        } else if (effect.kind === 'agentTurn') {
+          if (effect.phase === 'started') agentTurnActive = true
+          else if (effect.phase === 'ended' || effect.phase === 'failed') agentTurnActive = false
+        }
+        checkRelease()
+      }
+    }
+
+    const firstTurn = setup.connection.prompt(id, text('dispatch two subagents'))
+    await settle()
+    setup.server.push(
+      { type: 'session.execution.started', data: { sessionID: id } },
+      {
+        type: 'session.created',
+        data: { sessionID: 'ses_child_1', parentID: id, title: 'Worker 1' },
+      },
+      { type: 'session.execution.started', data: { sessionID: 'ses_child_1' } },
+      {
+        type: 'session.created',
+        data: { sessionID: 'ses_child_2', parentID: id, title: 'Worker 2' },
+      },
+      { type: 'session.execution.started', data: { sessionID: 'ses_child_2' } },
+      { type: 'session.execution.succeeded', data: { sessionID: id } },
+    )
+    expect((await firstTurn).stopReason).toBe('end_turn')
+    promptTurnActive = false
+    checkRelease()
+    expect(workingChildren.size).toBe(2)
+
+    // 第一个子代理完成并回流总结。
+    setup.server.push(
+      { type: 'session.execution.succeeded', data: { sessionID: 'ses_child_1' } },
+      {
+        type: 'session.inbox.enqueued',
+        data: {
+          inboxID: 'msg_in_1',
+          sessionID: id,
+          item: {
+            type: 'synthetic',
+            payload: { metadata: { source: 'subagent', childID: 'ses_child_1' } },
+          },
+        },
+      },
+      { type: 'session.execution.started', data: { sessionID: id } },
+      { type: 'session.inbox.delivered', data: { sessionID: id, inboxID: 'msg_in_1' } },
+      {
+        type: 'session.text.ended',
+        data: { sessionID: id, assistantMessageID: 'msg_sum_1', ordinal: 0, text: 'Worker 1 done' },
+      },
+      { type: 'session.execution.succeeded', data: { sessionID: id } },
+    )
+    await settle()
+    expect(released).toBe(false)
+
+    // 最后一个子代理完成：刻意跨过宏任务 tick 才推送 session.inbox.enqueued，验证 0ms 释放定时器不会拆连。
+    setup.server.push({ type: 'session.execution.succeeded', data: { sessionID: 'ses_child_2' } })
+    expect(workingChildren.size).toBe(0)
+    expect(background).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(released).toBe(false)
+
+    // 收到 `<subagent>` 入队事件后立即进入 own turn 并解除 backgroundRunning，跨宏任务等待 execution.started 同样不会释放。
+    setup.server.push({
+      type: 'session.inbox.enqueued',
+      data: {
+        inboxID: 'msg_in_2',
+        sessionID: id,
+        item: {
+          type: 'synthetic',
+          payload: { metadata: { source: 'subagent', childID: 'ses_child_2' } },
+        },
+      },
+    })
+    expect(agentTurnActive).toBe(true)
+    expect(background).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(released).toBe(false)
+
+    // 主会话真正启动并输出最后一个子代理的最终总结，期间未误发任何 interrupt。
+    setup.server.push(
+      { type: 'session.execution.started', data: { sessionID: id } },
+      { type: 'session.inbox.delivered', data: { sessionID: id, inboxID: 'msg_in_2' } },
+      {
+        type: 'session.text.ended',
+        data: {
+          sessionID: id,
+          assistantMessageID: 'msg_sum_2',
+          ordinal: 0,
+          text: 'All workers finished: Worker 2 summary',
+        },
+      },
+      { type: 'session.execution.succeeded', data: { sessionID: id } },
+    )
+    expect(setup.server.posts(/\/interrupt$/)).toEqual([])
+    expect(thread.lines).toContain('agent All workers finished: Worker 2 summary')
+    expect(
+      thread.effects.flatMap((effect) => (effect.kind === 'agentTurn' ? [effect.phase] : [])),
+    ).toEqual(['started', 'ended', 'started', 'ended'])
+
+    // 全部汇总真正结束后才允许挂起的 releaseAfterIdle 释放。
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(released).toBe(true)
+  })
+
+  it('子代理交接超时时按服务端 /inbox 与 /active 状态兜底唤醒或释放保活 (#4378)', async () => {
+    // 场景 A：子代理结束后服务端既无 active 也无 inbox，超时后自动释放 backgroundRunning 避免永久卡住。
+    const idleSetup = await connect(new FakeServer(), { handoffMs: 25 })
+    const idleMain = await session(idleSetup)
+    idleSetup.server.push(
+      { type: 'session.created', data: { sessionID: 'ses_c_idle', parentID: idleMain.id } },
+      { type: 'session.execution.started', data: { sessionID: 'ses_c_idle' } },
+      { type: 'session.execution.succeeded', data: { sessionID: 'ses_c_idle' } },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(
+      idleMain.thread.effects
+        .filter((effect) => effect.kind === 'backgroundRunning')
+        .map((effect) => effect.running),
+    ).toEqual([true, false])
+
+    // 场景 B：SSE 漏掉 session.inbox.enqueued 但服务端 /inbox 存在待处理项，超时核验自动补开 own turn。
+    const queuedSetup = await connect(new FakeServer(), { handoffMs: 25 })
+    const queuedMain = await session(queuedSetup)
+    queuedSetup.server.on('GET', /\/inbox$/, () => ({
+      data: [{ id: 'msg_missed_subagent', type: 'synthetic' }],
+    }))
+    queuedSetup.server.push(
+      { type: 'session.created', data: { sessionID: 'ses_c_missed', parentID: queuedMain.id } },
+      { type: 'session.execution.started', data: { sessionID: 'ses_c_missed' } },
+      { type: 'session.execution.succeeded', data: { sessionID: 'ses_c_missed' } },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(
+      queuedMain.thread.effects.flatMap((effect) =>
+        effect.kind === 'agentTurn' ? [effect.phase] : [],
+      ),
+    ).toEqual(['started'])
+    expect(
+      queuedMain.thread.effects
+        .filter((effect) => effect.kind === 'backgroundRunning')
+        .map((effect) => effect.running),
+    ).toEqual([true, false])
+  })
 })
 
 describe('sessions OpenCode has', () => {
@@ -1685,5 +1861,89 @@ describe('a dropped event stream', () => {
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(thread.asked.map((request) => request.toolCallId)).toEqual(['per_1'])
     expect(thread.lines).toEqual(['tool in_progress other shell: echo hi'])
+  })
+
+  it('resync 结合 /inbox 收敛 session.turn 悬挂但 session.running 为 false 的主会话 (#4378)', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+
+    // 收到 session.inbox.enqueued 后已开启 own turn（此时 session.running 仍为 false），随即 SSE 断流。
+    setup.server.push({
+      type: 'session.inbox.enqueued',
+      data: {
+        inboxID: 'msg_in_hang',
+        sessionID: id,
+        item: { type: 'synthetic', payload: { metadata: { source: 'subagent' } } },
+      },
+    })
+    expect(
+      thread.effects.flatMap((effect) => (effect.kind === 'agentTurn' ? [effect.phase] : [])),
+    ).toEqual(['started'])
+
+    // 断流期间服务端已完成总结并返回空闲（active 与 inbox 均空）。
+    setup.server.on('GET', /\/message\?/, () => ({
+      data: [
+        { type: 'idle', id: 'msg_i_hang', outcome: 'succeeded' },
+        {
+          type: 'assistant',
+          id: 'msg_a_hang',
+          model: MODEL,
+          content: [{ type: 'text', text: 'Recovered final summary.' }],
+          finish: 'stop',
+          time: { created: Date.now() + 100, completed: Date.now() + 200 },
+        },
+      ],
+      cursor: {},
+    }))
+    setup.server.drop()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+
+    expect(thread.lines).toEqual(['agent Recovered final summary.'])
+    expect(
+      thread.effects.flatMap((effect) => (effect.kind === 'agentTurn' ? [effect.phase] : [])),
+    ).toEqual(['started', 'ended'])
+  })
+
+  it('resync 在 /inbox 仍有待处理消息时保留悬挂 turn 并可为断流期间入队的回流补开 own turn (#4378)', async () => {
+    // 场景 A：session.turn 挂起且 session.running 为 false，重连时 /inbox 仍非空，不得提前结束 turn。
+    const setupA = await connect()
+    const sessionA = await session(setupA)
+    setupA.server.on('GET', /\/inbox$/, () => ({
+      data: [{ id: 'msg_pending', type: 'synthetic' }],
+    }))
+    setupA.server.push({
+      type: 'session.inbox.enqueued',
+      data: { inboxID: 'msg_pending', sessionID: sessionA.id, item: { type: 'synthetic' } },
+    })
+    setupA.server.drop()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(
+      sessionA.thread.effects.flatMap((effect) =>
+        effect.kind === 'agentTurn' ? [effect.phase] : [],
+      ),
+    ).toEqual(['started'])
+    setupA.server.push(
+      { type: 'session.execution.started', data: { sessionID: sessionA.id } },
+      { type: 'session.execution.succeeded', data: { sessionID: sessionA.id } },
+    )
+    expect(
+      sessionA.thread.effects.flatMap((effect) =>
+        effect.kind === 'agentTurn' ? [effect.phase] : [],
+      ),
+    ).toEqual(['started', 'ended'])
+
+    // 场景 B：断流前空闲无 turn，断流期间子代理回流刚刚进入 /inbox（尚未进入 active），重连后自动补开 own turn。
+    const setupB = await connect()
+    const sessionB = await session(setupB)
+    setupB.server.on('GET', /\/inbox$/, () => ({
+      data: [{ id: 'msg_sub_late', type: 'synthetic' }],
+    }))
+    setupB.server.drop()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(
+      sessionB.thread.effects.flatMap((effect) =>
+        effect.kind === 'agentTurn' ? [effect.phase] : [],
+      ),
+    ).toEqual(['started'])
   })
 })

@@ -926,19 +926,25 @@ function sameSignIn(before: AgentAccount | null, after: AgentAccount): boolean {
   )
 }
 
+interface OpenCodeProviderSnapshot {
+  id: string
+  accounts: readonly AgentProvider['accounts'][number][]
+}
+
 interface AccountSnapshot {
   signIn: AgentStatus['signIn']
   kind: AgentAccount['kind'] | null
   email: string | null
   label: string | null
   signInMethod: string | null
-  providersKey: string | null
+  /** OpenCode 已连接服务商的结构化身份快照；本进程尚未完成首次读取或非 OpenCode 时为 null。 */
+  openCodeProviders: readonly OpenCodeProviderSnapshot[] | null
+  isOpenCode: boolean
 }
 
 /**
- * Whether two OpenCode provider account lists represent the same credentials. When
- * `listCredentials` fails transiently, `active` is omitted on the fresh list, so missing `active`
- * flags on either side must not be treated as an account switch.
+ * 判断两个 OpenCode 服务商账号列表是否代表同一组凭证。
+ * `/api/credential` 瞬时失败或服务端跳过凭证表查询时会省略 `active`，缺失的 `active` 不视为账号切换。
  */
 function sameOpenCodeAccounts(
   before: readonly AgentProvider['accounts'][number][],
@@ -947,32 +953,38 @@ function sameOpenCodeAccounts(
   if (before.length !== after.length) return false
   return before.every((prev, index) => {
     const next = after[index]!
-    if (
-      prev.id !== next.id ||
-      prev.label !== next.label ||
-      prev.method !== next.method ||
-      prev.needsAuth !== next.needsAuth
-    ) {
+    if (prev.id !== next.id || prev.method !== next.method || prev.needsAuth !== next.needsAuth) {
       return false
     }
+    // 环境变量凭证没有唯一 id，此时 label 即环境变量名；持久化凭证以 id 为准，允许显示名微调。
+    if (prev.id === null && prev.label !== next.label) return false
     return prev.active === undefined || next.active === undefined || prev.active === next.active
   })
 }
 
-function providersIdentity(slot: Slot): string | null {
+/**
+ * 提取 OpenCode 已连接服务商的规范化快照：忽略未连接项及其外部列表顺序波动，按 id 稳定排序。
+ */
+function openCodeProviderSnapshot(slot: Slot): readonly OpenCodeProviderSnapshot[] | null {
   if (slot.def.id !== 'opencode' || slot.providersReadAt === 0) return null
-  return JSON.stringify(
-    slot.providers.map((provider) => ({
+  return slot.providers
+    .map((provider) => ({
       id: provider.id,
-      accounts: provider.accounts.map((account) => ({
-        id: account.id,
-        label: account.label,
-        method: account.method,
-        needsAuth: account.needsAuth,
-        active: account.active ?? false,
-      })),
-    })),
-  )
+      accounts: provider.accounts.filter((account) => !account.needsAuth),
+    }))
+    .filter((provider) => provider.accounts.length > 0)
+    .sort((a, b) => a.id.localeCompare(b.id))
+}
+
+function sameOpenCodeProviders(
+  before: readonly OpenCodeProviderSnapshot[],
+  after: readonly OpenCodeProviderSnapshot[],
+): boolean {
+  if (before.length !== after.length) return false
+  return before.every((prev, index) => {
+    const next = after[index]!
+    return prev.id === next.id && sameOpenCodeAccounts(prev.accounts, next.accounts)
+  })
 }
 
 function accountSnapshot(slot: Slot): AccountSnapshot {
@@ -982,7 +994,8 @@ function accountSnapshot(slot: Slot): AccountSnapshot {
     email: slot.account?.email ?? null,
     label: slot.account?.label ?? null,
     signInMethod: slot.signInMethod,
-    providersKey: providersIdentity(slot),
+    openCodeProviders: openCodeProviderSnapshot(slot),
+    isOpenCode: slot.def.id === 'opencode',
   }
 }
 
@@ -1007,12 +1020,12 @@ function accountIdentityChanged(before: AccountSnapshot, after: AccountSnapshot)
   ) {
     return true
   }
-  if (
-    before.providersKey !== null &&
-    after.providersKey !== null &&
-    before.providersKey !== after.providersKey
-  ) {
-    return true
+  // OpenCode 统一按已连接服务商的结构化凭证快照判别账号切换，避免首次建基线或外部列表波动落入 external.label 误判。
+  if (before.isOpenCode || after.isOpenCode) {
+    if (before.openCodeProviders === null || after.openCodeProviders === null) {
+      return false
+    }
+    return !sameOpenCodeProviders(before.openCodeProviders, after.openCodeProviders)
   }
   const beforeKind = before.kind === 'none' ? null : before.kind
   const afterKind = after.kind === 'none' ? null : after.kind
@@ -8452,14 +8465,19 @@ export class AgentManager {
         const sameAccounts = previous
           ? sameOpenCodeAccounts(previous.accounts, provider.accounts)
           : false
+        // 当新快照未查凭证表而省略 `active` 时，只要凭证列表一致就延续上次已知的 `active`，避免在 true/undefined 间反复抖动。
+        const accounts =
+          sameAccounts && previous
+            ? provider.accounts.map((account, index) =>
+                account.active === undefined && previous.accounts[index]?.active !== undefined
+                  ? { ...account, active: previous.accounts[index]!.active }
+                  : account,
+              )
+            : provider.accounts
         if (provider.usage?.state === 'error' && previous?.usage && sameAccounts) {
           return {
             ...provider,
-            accounts: provider.accounts.map((account, index) =>
-              account.active === undefined && previous.accounts[index]?.active !== undefined
-                ? { ...account, active: previous.accounts[index]!.active }
-                : account,
-            ),
+            accounts,
             usage: {
               ...provider.usage,
               limits: previous.usage.limits,
@@ -8468,7 +8486,7 @@ export class AgentManager {
             },
           }
         }
-        return provider
+        return accounts === provider.accounts ? provider : { ...provider, accounts }
       })
       slot.providers = providers.map((provider) => ({
         ...provider,
@@ -8490,7 +8508,9 @@ export class AgentManager {
           slot.limits.set(window, { ...limit, window, label: `${provider.name} · ${limit.label}` })
         }
       }
-      const connected = providers.filter((provider) => provider.accounts.some((a) => !a.needsAuth))
+      const connected = providers
+        .filter((provider) => provider.accounts.some((a) => !a.needsAuth))
+        .sort((a, b) => a.id.localeCompare(b.id))
       slot.account =
         connected.length > 0
           ? { kind: 'external', label: connected.map((p) => p.name).join(', '), email: null }
@@ -9491,6 +9511,7 @@ export class AgentManager {
   /** The account and limits belong to the old credentials; idle sessions and process go with them. */
   private async credentialsChanged(slot: Slot): Promise<void> {
     slot.account = null
+    slot.providersReadAt = 0
     slot.limits.clear()
     slot.limitsReadAt = 0
     this.resetLimitsBackoff(slot)
