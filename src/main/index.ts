@@ -1617,6 +1617,11 @@ async function start(): Promise<void> {
       settings,
       themes,
       sshVault,
+      agentHost: {
+        readSnapshot: () => agentHost.readConfigSyncSnapshot(),
+        applyChanges: (request) => agentHost.applyConfigSyncChanges(request),
+      },
+      log: configSyncLog,
     }),
     listOnlinePeers: (): ConfigSyncOnlinePeer[] =>
       (remoteHost.hosts ?? [])

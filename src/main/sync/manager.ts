@@ -2,6 +2,7 @@
 // 细粒度合并与本地备份、可执行资产确认门禁、可插拔存储后端以及在线主机热推通知。
 
 import { join } from 'node:path'
+import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_DOMAINS,
   CONFIG_SYNC_SCHEMA_VERSION,
@@ -67,6 +68,12 @@ export interface SyncApplyBatch {
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
 
+/** 快照回滚上下文：显式限定参与回滚的同步域与可选扩展开关，防止误触未启用域。 */
+export interface SyncRestoreContext {
+  domains?: readonly ConfigSyncDomain[]
+  optionalDomains?: Partial<SyncOptionalDomains>
+}
+
 /**
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
@@ -76,7 +83,7 @@ export interface LocalSyncAdapter {
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<void>
   /** 回滚时将快照中的完整导出状态写回本机。 */
-  restoreBackupState(snapshotState: ExportedSyncItems): Promise<void>
+  restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
 }
 
 interface SyncedSettingsGroupPayload {
@@ -169,6 +176,42 @@ function itemKey(domain: ConfigSyncDomain, itemId: string): string {
   return `${domain}\0${itemId}`
 }
 
+/** 解析 `optional` 域条目对应的 4 个可选扩展开关之一；无法识别时返回 null。 */
+function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptionalDomains | null {
+  if (value && typeof value === 'object' && 'kind' in value) {
+    const kind = (value as { kind?: unknown }).kind
+    if (kind === 'bot_persona') return 'botPersonas'
+    if (kind === 'routine') return 'routines'
+    if (kind === 'ssh_bookmark') return 'sshBookmarks'
+    if (kind === 'model_provider') return 'modelProviders'
+  }
+  if (itemId.startsWith('bot-persona:')) return 'botPersonas'
+  if (itemId.startsWith('routine:')) return 'routines'
+  if (itemId.startsWith('ssh-bookmark:')) return 'sshBookmarks'
+  if (itemId.startsWith('model-provider:')) return 'modelProviders'
+  return null
+}
+
+/** 判断某集合条目所属托管子域当前是否不可用（如 agent-host 暂未就绪或单模块读盘失败）。 */
+function isScopeUnavailable(
+  domain: Exclude<ConfigSyncDomain, 'settings'>,
+  itemId: string,
+  unavailableScopes: ReadonlySet<SyncUnavailableScope>,
+): boolean {
+  if (unavailableScopes.size === 0) return false
+  if (domain === 'plugins') return unavailableScopes.has('plugins')
+  if (domain === 'skills' && itemId.startsWith('custom:')) {
+    return unavailableScopes.has('skills.custom')
+  }
+  if (domain === 'optional') {
+    const optKey = optionalDomainKeyOf(itemId)
+    if (optKey === 'botPersonas') return unavailableScopes.has('optional.botPersonas')
+    if (optKey === 'routines') return unavailableScopes.has('optional.routines')
+    if (optKey === 'modelProviders') return unavailableScopes.has('optional.modelProviders')
+  }
+  return false
+}
+
 /** 按功能顶级前缀把 settings 字段分组，减少跨功能区并发修改碰撞。 */
 function settingsGroupOf(fieldKey: string): string {
   const dot = fieldKey.indexOf('.')
@@ -204,6 +247,8 @@ export class ConfigSyncManager {
   private readonly providerOptions: SyncProviderOptions
   private state: PersistedSyncState = emptyPersistedState()
   private loaded = false
+  /** 当用户新开启了此前关闭的同步域或可选扩展开关时，需重置游标以拉回历史远端条目。 */
+  private pendingCursorReset = false
   private runState: SyncStateKind = 'idle'
   private lastError: string | null = null
   private keyInitialized = false
@@ -243,6 +288,10 @@ export class ConfigSyncManager {
           ...parsed,
         }
       }
+    }
+    if (this.pendingCursorReset) {
+      this.state.cursor = 0
+      this.pendingCursorReset = false
     }
     if (!this.keyInitialized) {
       this.runState = 'locked'
@@ -335,15 +384,49 @@ export class ConfigSyncManager {
     return this.sync()
   }
 
+  /** 判断指定同步域及可选子域条目当前是否处于开启状态。 */
+  private isItemEnabled(domain: ConfigSyncDomain, itemId: string, value?: unknown): boolean {
+    if (!this.enabledDomains.has(domain)) return false
+    if (domain === 'optional') {
+      const optKey = optionalDomainKeyOf(itemId, value)
+      if (optKey !== null && !this.optionalDomains[optKey]) return false
+    }
+    return true
+  }
+
   /** 热更新当前启用的同步域与可选扩展域配置（立即作用于后续同步轮次）。 */
   updateDomainConfig(
     enabledDomains: readonly ConfigSyncDomain[],
     optionalDomains: SyncOptionalDomains,
   ): void {
+    let newlyEnabled = false
+    for (const domain of enabledDomains) {
+      if (!this.enabledDomains.has(domain)) {
+        newlyEnabled = true
+        break
+      }
+    }
+    if (!newlyEnabled) {
+      for (const key of ['botPersonas', 'routines', 'sshBookmarks', 'modelProviders'] as const) {
+        if (optionalDomains[key] && !this.optionalDomains[key]) {
+          newlyEnabled = true
+          break
+        }
+      }
+    }
+
     this.enabledDomains.clear()
     for (const domain of enabledDomains) this.enabledDomains.add(domain)
     Object.assign(this.optionalDomains, optionalDomains)
     this.providerOptions.optionalDomains = { ...this.optionalDomains }
+
+    if (newlyEnabled) {
+      this.state.cursor = 0
+      this.pendingCursorReset = true
+      if (this.loaded) {
+        void this.saveState().catch(() => {})
+      }
+    }
   }
 
   /** 统计本地已追踪的非删除同步对象总数与涉及的活跃同步域数。 */
@@ -359,7 +442,11 @@ export class ConfigSyncManager {
       }
     }
     for (const entry of Object.values(this.state.items)) {
-      if (!entry.record.deleted && !entry.gated) {
+      if (
+        !entry.record.deleted &&
+        !entry.gated &&
+        this.isItemEnabled(entry.record.domain, entry.record.itemId, entry.record.value)
+      ) {
         objectCount += 1
         domains.add(entry.record.domain)
       }
@@ -402,26 +489,16 @@ export class ConfigSyncManager {
     if (approved.length === 0) return []
 
     const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
+    const stagedList: StagedExecutableEntry[] = []
     for (const item of approved) {
       const staged = this.state.stagedExecutables[item.id]
       if (!staged) continue
+      stagedList.push(staged)
       batch.upserts.push({
         domain: staged.domain,
         itemId: staged.itemId,
         value: structuredClone(staged.value),
       })
-      const key = itemKey(staged.domain, staged.itemId)
-      const prev = this.state.items[key]
-      this.state.items[key] = {
-        etag: prev?.etag ?? null,
-        revision: prev?.revision ?? 0,
-        gated: false,
-        record: {
-          ...structuredClone(staged.record),
-          baseChecksum: staged.record.checksum,
-        },
-      }
-      delete this.state.stagedExecutables[item.id]
     }
 
     if (batch.upserts.length > 0) {
@@ -430,11 +507,27 @@ export class ConfigSyncManager {
       await this.backupStore.createBackup({
         reason: 'pre-approval-apply',
         domains: [...new Set(batch.upserts.map((u) => u.domain))],
+        optionalDomains: { ...this.optionalDomains },
         itemCount: batch.upserts.length,
         state: snapshotBefore,
         now: this.now(),
       })
       await this.options.adapter.applyRemoteChanges(batch)
+
+      for (const staged of stagedList) {
+        const key = itemKey(staged.domain, staged.itemId)
+        const prev = this.state.items[key]
+        this.state.items[key] = {
+          etag: prev?.etag ?? null,
+          revision: prev?.revision ?? 0,
+          gated: false,
+          record: {
+            ...structuredClone(staged.record),
+            baseChecksum: staged.record.checksum,
+          },
+        }
+        delete this.state.stagedExecutables[staged.approvalId]
+      }
       await this.saveState()
     }
 
@@ -536,8 +629,11 @@ export class ConfigSyncManager {
   /** 一键回滚到指定的本地快照状态。 */
   async rollback(snapshotId: string): Promise<SyncBackupSnapshot> {
     await this.ensureLoaded()
-    return this.backupStore.rollback(snapshotId, async (snapshotState) => {
-      await this.options.adapter.restoreBackupState(snapshotState)
+    return this.backupStore.rollback(snapshotId, async (snapshotState, snapshot) => {
+      await this.options.adapter.restoreBackupState(snapshotState, {
+        domains: snapshot.domains,
+        optionalDomains: snapshot.optionalDomains ?? { ...this.optionalDomains },
+      })
     })
   }
 
@@ -586,6 +682,10 @@ export class ConfigSyncManager {
   /** 执行一轮完整双向同步：状态检查 -> 拉取解密合并 -> 门禁与备份落盘 -> 乐观锁推送与在线热推。 */
   async sync(options: SyncRunOptions = {}): Promise<SyncRunResult> {
     await this.ensureLoaded()
+    if (this.pendingCursorReset) {
+      this.state.cursor = 0
+      this.pendingCursorReset = false
+    }
     const keyEntry = await this.options.keyStore.loadKey(this.options.accountId)
     if (!keyEntry) {
       this.keyInitialized = false
@@ -657,6 +757,7 @@ export class ConfigSyncManager {
       //    而首次接入新设备（lastSyncAt === null）需先拉取云端基线，避免出厂默认值反向覆盖云端配置。
       const rawLocal = await this.options.adapter.readLocalInput()
       const exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
+      const unavailableScopes = new Set<SyncUnavailableScope>(exportedLocal.unavailableScopes ?? [])
       const now = this.now()
       const isBootstrapSync = this.state.lastSyncAt === null && this.state.cursor === 0
       const dirtyGroups = isBootstrapSync
@@ -703,9 +804,10 @@ export class ConfigSyncManager {
       const applyBatch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
       const newConflicts: SyncConflictCopy[] = []
       let pulledCount = 0
+      let skippedUnavailableRemote = false
 
       for (const meta of listRes.items) {
-        if (!this.enabledDomains.has(meta.domain)) continue
+        if (!this.isItemEnabled(meta.domain, meta.itemId)) continue
 
         if (meta.domain === 'settings') {
           if (meta.deleted) continue
@@ -744,6 +846,11 @@ export class ConfigSyncManager {
             dirtyGroups.delete(meta.itemId)
           }
           pulledCount += 1
+          continue
+        }
+
+        if (isScopeUnavailable(meta.domain, meta.itemId, unavailableScopes)) {
+          skippedUnavailableRemote = true
           continue
         }
 
@@ -798,6 +905,7 @@ export class ConfigSyncManager {
           decrypted.deviceId,
         )
         if (sanitizedRemoteValue === null) continue
+        if (!this.isItemEnabled(meta.domain, meta.itemId, sanitizedRemoteValue)) continue
 
         const remoteRecord = createActiveRecord({
           domain: meta.domain,
@@ -896,7 +1004,10 @@ export class ConfigSyncManager {
         pulledCount += 1
       }
 
-      this.state.cursor = Math.max(this.state.cursor, listRes.nextCursor)
+      // 仅当本轮未因 agent-host 子域暂不可用跳过远端变更时才推进游标，确保就绪后可补拉。
+      if (!skippedUnavailableRemote) {
+        this.state.cursor = Math.max(this.state.cursor, listRes.nextCursor)
+      }
 
       // 4. 若有远端变更需应用到本机：先留本地增量备份快照再落盘
       let backupCreated: SyncBackupSnapshot | null = null
@@ -914,6 +1025,7 @@ export class ConfigSyncManager {
         backupCreated = await this.backupStore.createBackup({
           reason: 'pre-sync-apply',
           domains: affectedDomains,
+          optionalDomains: { ...this.optionalDomains },
           itemCount: changeCount,
           state: exportedLocal,
           now,
@@ -991,7 +1103,12 @@ export class ConfigSyncManager {
         const entry = this.state.items[key]
         if (!entry) continue
         const domain = entry.record.domain
-        if (domain === 'settings' || !this.enabledDomains.has(domain)) continue
+        if (
+          domain === 'settings' ||
+          !this.isItemEnabled(domain, entry.record.itemId, entry.record.value)
+        ) {
+          continue
+        }
 
         if (entry.record.deleted) {
           const delRes = await this.options.backend.delete({
@@ -1189,6 +1306,7 @@ export class ConfigSyncManager {
 
   private reconcileLocalCollections(exported: ExportedSyncItems, now: number): Set<string> {
     const dirtyKeys = new Set<string>()
+    const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
     const collectionDomains: Array<Exclude<ConfigSyncDomain, 'settings'>> = [
       'themes',
       'skills',
@@ -1205,6 +1323,8 @@ export class ConfigSyncManager {
       const seenItemIds = new Set<string>()
 
       for (const [itemId, value] of Object.entries(currentMap)) {
+        if (!this.isItemEnabled(domain, itemId, value)) continue
+        if (isScopeUnavailable(domain, itemId, unavailableScopes)) continue
         seenItemIds.add(itemId)
         const key = itemKey(domain, itemId)
         const existing = this.state.items[key]
@@ -1247,9 +1367,12 @@ export class ConfigSyncManager {
       }
 
       // 检测此前同步过、如今在本地已被删除的条目 -> 写入 90 天 TTL 墓碑并待推送删除
+      // 若子域开关已关闭或对应 agent-host 子域暂不可用，严禁误判为本机删除而反向删除云端数据。
       for (const [key, entry] of Object.entries(this.state.items)) {
         if (entry.record.domain !== domain) continue
         if (seenItemIds.has(entry.record.itemId)) continue
+        if (!this.isItemEnabled(domain, entry.record.itemId, entry.record.value)) continue
+        if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
         if (entry.gated || this.state.stagedExecutables[`${domain}:${entry.record.itemId}`]) {
           continue
         }

@@ -47,6 +47,11 @@ import type {
   SshManageResult,
 } from './remote/hosts'
 import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
+import type {
+  HostSyncApplyRequest,
+  HostSyncApplyResult,
+  HostSyncSnapshot,
+} from './config-sync-bridge'
 import type { ActiveUserForwardTunnel } from './remote/user-forwards'
 import type { InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
@@ -315,6 +320,10 @@ export type MainToHost =
       width?: number
       height?: number
     }
+  // 主进程请求读取 agent-host 托管的 5 个配置同步域真实快照，由 host:sync-snapshot 应答。
+  | { type: 'host:sync-snapshot-request'; requestId: number }
+  // 主进程下发 5 个配置同步域的远端增量落盘与内存态刷新请求，由 host:sync-apply 应答。
+  | { type: 'host:sync-apply-request'; requestId: number; request: HostSyncApplyRequest }
   | { type: 'host:shutdown' }
 
 /**
@@ -674,6 +683,20 @@ export type HostToMain =
       target:
         | { kind: 'html'; html: string; width: number; height: number }
         | { kind: 'artifact'; artifactId: string; version: number; frame: string }
+    }
+  // agent-host 回传 5 个配置同步域的真实状态快照给主进程。
+  | {
+      type: 'host:sync-snapshot'
+      requestId: number
+      snapshot: HostSyncSnapshot | null
+      error?: string
+    }
+  // agent-host 回传 5 个配置同步域的应用结果与非致命告警给主进程。
+  | {
+      type: 'host:sync-apply'
+      requestId: number
+      result: HostSyncApplyResult | null
+      error?: string
     }
   | { type: 'host:stopped' }
 

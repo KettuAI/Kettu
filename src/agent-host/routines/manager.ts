@@ -4,10 +4,18 @@ import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
+import { isAgentId } from '@shared/agents'
 import type { BotSessionRef } from '@shared/bots'
+import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import { markdownFirstLine } from '@shared/markdown-line'
+import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import { nextRuns } from '@shared/schedule'
 import {
+  isKeptRunSessions,
+  isPermissionScope,
+  isSchedule,
+  isTimeLimit,
+  ROUTINE_ID,
   RUN_OUTPUT_BYTES,
   RUNS_PAGE,
   ROUTINE_NAME_CHARS,
@@ -264,6 +272,166 @@ export class RoutinesManager {
     const routines = [...this.routines.values()].sort((a, b) => a.createdAt - b.createdAt)
     const views = await Promise.all(routines.map((routine) => this.viewOf(routine)))
     return { routines: views, problem: this.problem }
+  }
+
+  /** 导出当前全部定时任务的原始副本，供配置 E2EE 云同步按白名单脱敏。 */
+  async listRawForSync(): Promise<Routine[]> {
+    if (!this.loaded) await this.load()
+    return [...this.routines.values()]
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((routine) => structuredClone(routine))
+  }
+
+  /**
+   * 应用来自云同步的定时任务模板：
+   * - 新建时强制置 `enabled: false`（暂停态），绝不在新机自动激活重复触发；
+   * - 已存在同 ID 时仅更新模板字段，完整保留本机当前 `enabled` 状态，绝不擅自把暂停项改为开启；
+   * - 若 `projectName` 可匹配本机同名已打开项目则自动关联，否则留空待用户本机绑定。
+   */
+  async syncUpsertTemplate(
+    item: HostSyncRoutineItem,
+    options?: { resolveProjectByName?: (name: string) => string | null },
+  ): Promise<{ status: 'created' | 'updated' | 'skipped'; warning?: string }> {
+    if (!this.loaded) await this.load()
+    if (
+      typeof item.id !== 'string' ||
+      !ROUTINE_ID.test(item.id) ||
+      !isAgentId(item.agentId) ||
+      typeof item.prompt !== 'string' ||
+      !item.trigger ||
+      item.trigger.kind !== 'schedule' ||
+      !isSchedule(item.trigger.schedule) ||
+      !isPermissionScope(item.scope) ||
+      !isTimeLimit(item.timeLimitMinutes) ||
+      !isKeptRunSessions(item.keptRunSessions)
+    ) {
+      return {
+        status: 'skipped',
+        warning: `Skipped invalid synced routine template: ${String(item?.id)}`,
+      }
+    }
+
+    const cleanOptions = Array.isArray(item.options)
+      ? item.options
+          .filter(
+            (opt): opt is { id: string; value: string | boolean } =>
+              typeof opt === 'object' &&
+              opt !== null &&
+              typeof opt.id === 'string' &&
+              (typeof opt.value === 'string' || typeof opt.value === 'boolean'),
+          )
+          .map((opt) => ({ id: opt.id, value: opt.value }))
+      : []
+
+    let matchedProjectPath: string | null = null
+    if (typeof item.projectName === 'string' && item.projectName.trim().length > 0) {
+      const candidate = options?.resolveProjectByName?.(item.projectName.trim()) ?? null
+      if (candidate) {
+        matchedProjectPath = await this.deps.resolveProject(candidate).catch(() => null)
+      }
+    }
+
+    const now = this.now()
+    const existing = this.routines.get(item.id)
+    if (existing) {
+      const triggerChanged = JSON.stringify(existing.trigger) !== JSON.stringify(item.trigger)
+      const next: Routine = {
+        ...existing,
+        name: routineName(item.name ?? '', item.prompt),
+        prompt: item.prompt,
+        agentId: item.agentId,
+        // 本机已绑定项目时保持原路径，仅在未绑定且找到同名项目时自动补全
+        projectPath: existing.projectPath ?? matchedProjectPath,
+        options: cleanOptions,
+        trigger: structuredClone(item.trigger),
+        scope: structuredClone(item.scope),
+        timeLimitMinutes: item.timeLimitMinutes,
+        keptRunSessions: item.keptRunSessions,
+        // 安全红线：绝不擅自把本机原本暂停的定时任务改为开启
+        enabled: existing.enabled,
+        checkedThrough: triggerChanged ? now : existing.checkedThrough,
+        updatedAt: now,
+      }
+      if (item.permissionMode !== undefined) {
+        if (item.permissionMode === null || !isWorkflowPermissionMode(item.permissionMode)) {
+          delete next.permissionMode
+        } else {
+          next.permissionMode = item.permissionMode
+        }
+      }
+      if (item.allowSubsessions !== undefined) {
+        if (item.allowSubsessions === true) next.allowSubsessions = true
+        else delete next.allowSubsessions
+      }
+      this.routines.set(item.id, next)
+      this.save()
+      if (next.keptRunSessions < existing.keptRunSessions && this.deps.threads) {
+        await this.trim(next)
+      }
+      const view = await this.viewOf(next)
+      this.lastViews.set(item.id, JSON.stringify(view))
+      this.deps.events.changed(view)
+      this.scheduler.refresh()
+      return { status: 'updated' }
+    }
+
+    const created: Routine = {
+      id: item.id,
+      name: routineName(item.name ?? '', item.prompt),
+      prompt: item.prompt,
+      agentId: item.agentId,
+      projectPath: matchedProjectPath,
+      options: cleanOptions,
+      trigger: structuredClone(item.trigger),
+      scope: structuredClone(item.scope),
+      ...(item.permissionMode && isWorkflowPermissionMode(item.permissionMode)
+        ? { permissionMode: item.permissionMode }
+        : {}),
+      ...(item.allowSubsessions === true ? { allowSubsessions: true } : {}),
+      timeLimitMinutes: item.timeLimitMinutes,
+      keptRunSessions: item.keptRunSessions,
+      // 安全红线：跨机新建定时任务强制置为暂停态（enabled: false）
+      enabled: false,
+      createdAt: now,
+      updatedAt: now,
+      checkedThrough: now,
+    }
+    this.routines.set(created.id, created)
+    this.save()
+    const view = await this.viewOf(created)
+    this.lastViews.set(created.id, JSON.stringify(view))
+    this.deps.events.changed(view)
+    this.scheduler.refresh()
+    return { status: 'created' }
+  }
+
+  /** 安全移除远端同步删除的定时任务并刷新调度器（兼容无 threadDb 的隔离测试环境）。 */
+  async syncDeleteTemplate(routineId: string): Promise<boolean> {
+    if (!this.loaded) await this.load()
+    if (!this.routines.has(routineId)) return false
+    if (this.deps.threads) {
+      await this.delete(routineId)
+      return true
+    }
+    for (const [runId, live] of [...this.runs]) {
+      if (live.run.routineId !== routineId) continue
+      if (live.timer) clearTimeout(live.timer)
+      this.runs.delete(runId)
+    }
+    this.queued.splice(
+      0,
+      this.queued.length,
+      ...this.queued.filter((runId) => this.runs.has(runId)),
+    )
+    this.routines.delete(routineId)
+    this.lastViews.delete(routineId)
+    this.lastSkips.delete(routineId)
+    this.save()
+    this.setWorking()
+    this.deps.events.removed(routineId)
+    this.scheduler.refresh()
+    this.startNext()
+    return true
   }
 
   async create(draft: RoutineDraft): Promise<RoutineView> {
