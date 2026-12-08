@@ -68,10 +68,10 @@ export interface SyncApplyBatch {
 }
 
 /**
- * 本地工作区数据读写适配器：将主进程/host 的配置存储与 K4 同步引擎解耦。
+ * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
-  /** 读取当前本机待导出的数据源（由 K4 provider 负责白名单提取与脱敏）。 */
+  /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<void>

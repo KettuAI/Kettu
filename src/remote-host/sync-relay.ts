@@ -1,7 +1,7 @@
 // 在线配置同步热推中继与 Noise 通道同步主密钥交接（core:sync）：
-// - `DataLaneSyncPeerNotifier` 实现 K4 的 `SyncPeerNotifier` 接口（并附 `notifyPeers` 别名），
+// - `DataLaneSyncPeerNotifier` 实现 `SyncPeerNotifier` 接口（并附 `notifyPeers` 别名），
 //   通过已认证的独立数据面 `core:sync` 将轻量变更通知热推给在线配对主机并唤醒本地订阅者；
-// - `SyncRelayService` 同时承载 `core:sync` 下的加密主密钥交接（复用 K4 `encodeKeyHandoff` / `decodeKeyHandoff`），
+// - `SyncRelayService` 同时承载 `core:sync` 下的加密主密钥交接（复用 `encodeKeyHandoff` / `decodeKeyHandoff`），
 //   发送主密钥前强制要求源主机主人通过显式确认钩子放行（未配置、拒绝或超时均 fail-closed）。
 
 import {
@@ -353,7 +353,7 @@ async function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number, fallba
 }
 
 /**
- * 基于独立数据面 `core:sync` 的在线配对主机热推通知器，实现 K4 `SyncPeerNotifier` 契约。
+ * 基于独立数据面 `core:sync` 的在线配对主机热推通知器，实现 `SyncPeerNotifier` 契约。
  */
 export class DataLaneSyncPeerNotifier implements SyncPeerNotifier {
   private readonly listeners = new Set<(notification: SyncPeerChangeNotification) => void>()
@@ -395,7 +395,7 @@ export class DataLaneSyncPeerNotifier implements SyncPeerNotifier {
     return this.notify(notification)
   }
 
-  /** 注册入站在线变更通知监听器（供 K4 `ConfigSyncManager` 订阅）。 */
+  /** 注册入站在线变更通知监听器（供 `ConfigSyncManager` 订阅）。 */
   subscribe(listener: (notification: SyncPeerChangeNotification) => void): () => void {
     this.listeners.add(listener)
     return () => {
@@ -451,7 +451,7 @@ export class DataLaneSyncPeerNotifier implements SyncPeerNotifier {
  * 配置同步数据面中继服务（挂载于 `DataLaneRouter` 的 `core:sync`）：
  * 1. 提供 `peerNotifier`（`DataLaneSyncPeerNotifier`）实现在线主机间秒级同步热推；
  * 2. 提供经 Noise 加密通道的同步主密钥交接（`requestKeyHandoff` / `sendKeyHandoff`），
- *    严格复用 K4 `encodeKeyHandoff` / `decodeKeyHandoff` 并强制源主机主人显式确认。
+ *    严格复用 `encodeKeyHandoff` / `decodeKeyHandoff` 并强制源主机主人显式确认。
  */
 export class SyncRelayService {
   readonly peerNotifier: DataLaneSyncPeerNotifier
@@ -491,7 +491,7 @@ export class SyncRelayService {
 
   /**
    * 目标新设备经已认证的 Noise Data Lane 向源主机请求同步主密钥交接信封：
-   * 源主机必须在主人显式确认后才使用 K4 `encodeKeyHandoff` 打包返回；本端再以 K4 `decodeKeyHandoff`
+   * 源主机必须在主人显式确认后才使用 `encodeKeyHandoff` 打包返回；本端再以 `decodeKeyHandoff`
    * 严格校验账号、目标设备、过期时间、防重放 nonce 与密钥指纹。
    */
   async requestKeyHandoff(
@@ -789,7 +789,7 @@ export class SyncRelayService {
    * 源主机统一密钥交接鉴权流程：
    * 1. 校验账号隔离；
    * 2. 强制要求 `confirmKeyHandoff` 主人显式确认通过（缺省、拒绝、超时或抛错一律拒绝）；
-   * 3. 确认通过后才读取同步主密钥并使用 K4 `encodeKeyHandoff` 打包限时防重放信封。
+   * 3. 确认通过后才读取同步主密钥并使用 `encodeKeyHandoff` 打包限时防重放信封。
    */
   private async authorizeAndEncodeHandoff(params: {
     accountId: string

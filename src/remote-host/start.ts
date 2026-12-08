@@ -94,6 +94,11 @@ import {
 } from './notifications'
 import { webPushStoreKey } from './web-push'
 import { PairingCodes } from './pairing'
+import {
+  attachPluginStreamBus,
+  type PluginPermissionChecker,
+  type PluginStreamBus,
+} from './plugin-stream-bus'
 import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-net'
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
@@ -119,6 +124,12 @@ const RELAY_INFO_TIMEOUT_MS = 15_000
 const RELAY_HOSTS_TIMEOUT_MS = 8_000
 /** How long a move waits for the devices on the old relay to have what was sent them. */
 const RELAY_MOVE_FLUSH_MS = 2_000
+
+/** 默认 fail-closed 插件权限检查器：在宿主注入真实插件权限提供方前一律拒绝。 */
+const DENY_ALL_PLUGIN_PERMISSIONS: PluginPermissionChecker = {
+  isEnabled: () => false,
+  hasPermission: () => false,
+}
 
 async function fetchRelayInfo(url: string, pin?: string): Promise<unknown> {
   const response = await relayRequest(url, {
@@ -169,6 +180,8 @@ export interface RemoteHostDeps {
   getSyncMasterKey?(accountId: string): Promise<Uint8Array | null>
   /** 可选回调：目标主机收到并验签通过 Push 模式同步主密钥信封时触发。 */
   onSyncKeyHandoffReceived?: SyncRelayServiceOptions['onKeyHandoffReceived']
+  /** 可选钩子：校验插件启停状态与权限；缺省时采用 fail-closed 策略拒绝全部插件权限。 */
+  pluginPermissions?: PluginPermissionChecker
 }
 
 export interface StartedRemoteHost {
@@ -187,6 +200,8 @@ export interface StartedRemoteHost {
   readonly inbox: HostInboxService
   /** 在线配置同步热推与 Noise 通道密钥交接服务（core:sync）。 */
   readonly syncRelay: SyncRelayService
+  /** 主机与客户端统一的插件流总线（Tier 2 消息通道与 Tier 3 原生二进制套接字桥接）。 */
+  readonly pluginStreamBus: PluginStreamBus
   /** 作为客户端按需向目标已配对主机打开独立数据面逻辑流。 */
   openDataStream(
     hostId: string,
@@ -382,10 +397,16 @@ export function startRemoteHost(
     log,
   })
 
-  // 将三大核心数据面服务挂载至持久化 DataLaneRouter，跨 serve 重启保持有效
+  // 将核心数据面服务与插件流总线挂载至持久化 DataLaneRouter，跨 serve 重启保持有效
   userForwards.register(dataLaneRouter)
   inbox.register(dataLaneRouter)
   syncRelay.register(dataLaneRouter)
+  const pluginStreamBus = attachPluginStreamBus(dataLaneRouter, {
+    openDataStream,
+    permissions: deps.pluginPermissions ?? DENY_ALL_PLUGIN_PERMISSIONS,
+    listPairedHosts: () => client?.list() ?? [],
+    log,
+  })
 
   /** 向父进程请求为未登录 daemon 代签发独立凭证，超时后按失败返回。 */
   function delegateDaemon(
@@ -1649,15 +1670,18 @@ export function startRemoteHost(
       case 'remote-host:shutdown': {
         const reason = message.reason === 'remote_off' ? 'remote_off' : 'stopping'
         if (!running) {
-          send({ type: 'remote-host:stopped' })
-          process.exit(0)
+          void pluginStreamBus.dispose().finally(() => {
+            send({ type: 'remote-host:stopped' })
+            process.exit(0)
+          })
+          break
         }
         withRunning(async () => {
           userForwards.closeAll()
           const kept = regions?.stop()
           const stopped = serving.then((current) => stopServing(current, reason))
           serving = stopped
-          await Promise.all([stopped, client?.stop(), kept])
+          await Promise.all([stopped, client?.stop(), kept, pluginStreamBus.dispose()])
           windowEvents.closeAll()
           send({ type: 'remote-host:stopped' })
           // Lets remote-host:stopped leave before the process ends.
@@ -1682,6 +1706,7 @@ export function startRemoteHost(
     userForwards,
     inbox,
     syncRelay,
+    pluginStreamBus,
     openDataStream,
   }
 }

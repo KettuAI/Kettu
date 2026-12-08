@@ -1,6 +1,6 @@
 // 在线配置同步热推中继与 Noise 通道同步主密钥交接（core:sync）测试：
 // 覆盖真实 Data Lane 上的 SyncPeerNotifier 广播与订阅、跨账号隔离、
-// 以及复用 K4 encodeKeyHandoff / decodeKeyHandoff 且强制主人确认的双向主密钥交接。
+// 以及复用 encodeKeyHandoff / decodeKeyHandoff 且强制主人确认的双向主密钥交接。
 
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -257,7 +257,7 @@ describe('在线配置同步对端热推中继 (core:sync notify)', () => {
 })
 
 describe('Noise 通道同步主密钥交接 (core:sync key-handoff)', () => {
-  it('Pull 模式：源主机主人确认后下发 K4 加密交接信封；拒绝或未配置钩子时绝不读取或泄露主密钥', async () => {
+  it('Pull 模式：源主机主人确认后下发加密交接信封；拒绝或未配置钩子时绝不读取或泄露主密钥', async () => {
     const masterKey = generateMasterKey()
     let confirmDecision = false
     let getMasterKeyCalls = 0
@@ -298,7 +298,7 @@ describe('Noise 通道同步主密钥交接 (core:sync key-handoff)', () => {
     expect(confirmRequests).toHaveLength(1)
     expect(getMasterKeyCalls).toBe(0)
 
-    // 3) 源主机主人显式批准：经 Noise Data Lane 传输并由 K4 decodeKeyHandoff 完整验签
+    // 3) 源主机主人显式批准：经 Noise Data Lane 传输并由 decodeKeyHandoff 完整验签
     confirmDecision = true
     const handoff = await env.clientRelay.requestKeyHandoff(env.knownHost.id, {
       accountId: 'acct_sync_1',

@@ -64,8 +64,8 @@ export interface PluginPermissionChecker {
   hasPermission(pluginId: string, permission: string): boolean
 }
 
-/** `listPairedHosts` 的宽松输入结构：兼容 `HostStatus` 与测试数据，输出时会严格白名单投影。 */
-export interface PairedHostInput {
+/** `listPairedHosts` 的最小输入结构：直接兼容 `HostStatus` 与原始主机记录，输出时会严格白名单投影。 */
+export interface PairedHostRecord {
   id: string
   name: string
   displayName?: string
@@ -73,6 +73,10 @@ export interface PairedHostInput {
   online?: boolean
   removed?: boolean
   connection?: { state: string }
+}
+
+/** `listPairedHosts` 的宽松输入结构：兼容携带额外敏感字段的原始对象与测试数据。 */
+export interface PairedHostInput extends PairedHostRecord {
   [extra: string]: unknown
 }
 
@@ -130,7 +134,7 @@ export interface PluginStreamBusDeps {
   /** 插件启停状态与权限校验器。 */
   permissions: PluginPermissionChecker
   /** 可选已配对主机数据源，供 `listPairedHosts` 在校验 `remote.hosts` 后输出脱敏摘要。 */
-  listPairedHosts?: () => readonly PairedHostInput[]
+  listPairedHosts?: () => readonly PairedHostRecord[]
   /** Tier 3 本地 Unix Socket 存放目录（POSIX 路径过长时自动回退系统临时目录）。 */
   socketDir?: string
   platform?: NodeJS.Platform
