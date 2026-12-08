@@ -11,7 +11,11 @@ class FakePty implements PtyProcess {
   process = 'zsh'
   readonly ptsName = '/dev/ttys042'
   readonly written: string[] = []
+  pauseCalls = 0
+  resumeCalls = 0
+  killCalls = 0
   private data: ((data: string) => void) | null = null
+  private exit: ((event: { exitCode: number; signal?: number }) => void) | null = null
   constructor(pid = 4242) {
     this.pid = pid
   }
@@ -19,7 +23,8 @@ class FakePty implements PtyProcess {
     this.data = listener
     return { dispose: () => undefined }
   }
-  onExit() {
+  onExit(listener: (event: { exitCode: number; signal?: number }) => void) {
+    this.exit = listener
     return { dispose: () => undefined }
   }
   write(data: string): void {
@@ -28,10 +33,19 @@ class FakePty implements PtyProcess {
   emit(data: string): void {
     this.data?.(data)
   }
+  emitExit(exitCode = 0, signal?: number): void {
+    this.exit?.({ exitCode, ...(signal !== undefined ? { signal } : {}) })
+  }
   resize(): void {}
-  kill(): void {}
-  pause(): void {}
-  resume(): void {}
+  kill(): void {
+    this.killCalls += 1
+  }
+  pause(): void {
+    this.pauseCalls += 1
+  }
+  resume(): void {
+    this.resumeCalls += 1
+  }
 }
 
 function host(
@@ -1037,5 +1051,377 @@ describe('Windows auth terminal completion tracking and custom proxy passthrough
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('agent terminal reuse, caps, idle control release, shell caching and detach', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  function limitedHost(
+    options: {
+      platform?: 'darwin' | 'win32'
+      maxSessionAgentTerminals?: number
+      maxTotalAgentTerminals?: number
+      windowsProcesses?: () => Promise<readonly WindowsProcess[] | null>
+      findOnPath?: (program: string) => Promise<string | null>
+    } = {},
+  ) {
+    const platform = options.platform ?? 'darwin'
+    const ptys: FakePty[] = []
+    const infos: TerminalInfo[] = []
+    const removed: string[] = []
+    const dataEvents: { id: string; data: string; ports: string[] }[] = []
+    const projectPath = platform === 'win32' ? 'C:\\work\\app' : '/work/app'
+    const projects = new ProjectRegistry(platform, async (p) => p)
+    projects.set([projectPath])
+    let nextPid = 8000
+    const findOnPath = vi.fn(
+      options.findOnPath ??
+        (async (program: string) =>
+          platform === 'win32' && program === 'pwsh.exe'
+            ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+            : null),
+    )
+    const manager = new TerminalManager({
+      platform,
+      appVersion: '0.1.58',
+      env: platform === 'win32' ? { SystemRoot: 'C:\\Windows' } : { SHELL: '/bin/zsh' },
+      projects,
+      findOnPath,
+      loadPty: async () => () => {
+        const pty = new FakePty(nextPid++)
+        pty.process = platform === 'win32' ? 'pwsh.exe' : 'zsh'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: (id, data, ports) => dataEvents.push({ id, data, ports: [...ports] }),
+        replay: () => undefined,
+        info: (info) => infos.push(info),
+        removed: (id) => removed.push(id),
+      },
+      windowsProcesses: options.windowsProcesses,
+      maxSessionAgentTerminals: options.maxSessionAgentTerminals,
+      maxTotalAgentTerminals: options.maxTotalAgentTerminals,
+    })
+    return { manager, ptys, infos, removed, dataEvents, projectPath, findOnPath }
+  }
+
+  /** 模拟前台命令执行完毕并回到 shell 提示符（触发 busy: true -> false）。 */
+  async function finishCommand(pty: FakePty, program = 'node'): Promise<void> {
+    pty.process = program
+    pty.emit('running...\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+  }
+
+  it('releases agent control once a command completes or its shell exits, and auto-reuses matching idle agent terminals', async () => {
+    const { manager, ptys, projectPath } = limitedHost()
+    const first = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm build',
+    })
+    const firstId = terminalOf(first)
+    await promptShown(ptys[0]!)
+    await finishCommand(ptys[0]!)
+
+    // 命令结束后自动释放橙色接管态，避免整排空闲标签页继续显示运行动效。
+    expect((await manager.list()).find((t) => t.id === firstId)?.control).toEqual({ kind: 'idle' })
+    manager.input(firstId, 'x')
+    expect(ptys[0]!.written.at(-1)).toBe('x')
+
+    // 未传 terminalId 且无名称冲突时，自动复用同目录空闲 Agent 终端而非新建 Shell。
+    const second = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm test',
+    })
+    expect(second).toMatchObject({
+      result: { kind: 'terminal', reused: true, terminal: { id: firstId, title: 'pnpm test' } },
+    })
+    expect(ptys).toHaveLength(1)
+    expect(ptys[0]!.written.at(-1)).toBe('pnpm test\r')
+    expect((await manager.list()).find((t) => t.id === firstId)?.control).toEqual({
+      kind: 'agent',
+      acting: false,
+    })
+
+    // Shell 退出时立即释放控制态。
+    ptys[0]!.emitExit(0)
+    expect((await manager.list()).find((t) => t.id === firstId)?.control).toEqual({ kind: 'idle' })
+  })
+
+  it('supports explicit terminalId reuse and rejects reusing a busy terminal', async () => {
+    const { manager, ptys, projectPath } = limitedHost()
+    const id = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'pnpm dev',
+        name: 'Dev',
+      }),
+    )
+    await promptShown(ptys[0]!)
+    ptys[0]!.process = 'node'
+    ptys[0]!.emit('listening\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+
+    // 前台仍在运行时拒绝复用，避免向活跃服务误敲新命令。
+    const busyAnswer = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm test',
+      terminalId: id,
+    })
+    expect(busyAnswer).toMatchObject({ error: { code: 'failed' } })
+    expect(ptys[0]!.written).toEqual(['pnpm dev\r'])
+
+    // 命令结束后允许显式复用并更新标题与 Agent 名称。
+    ptys[0]!.process = 'zsh'
+    ptys[0]!.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+
+    const reused = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm test',
+      name: 'Tests',
+      terminalId: id,
+    })
+    expect(reused).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id, name: 'Tests', title: 'pnpm test' },
+      },
+    })
+    expect(ptys).toHaveLength(1)
+    expect(ptys[0]!.written).toEqual(['pnpm dev\r', 'pnpm test\r'])
+  })
+
+  it('evicts the oldest idle agent terminal when hitting the per-session cap, refuses when all are busy, and never evicts user terminals', async () => {
+    const { manager, ptys, removed, projectPath } = limitedHost({ maxSessionAgentTerminals: 2 })
+    // 用户自行打开的终端不计入 Agent 限额，也绝不会被回收。
+    const userTab = await manager.create('window', {
+      projectPath,
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+
+    const t1 = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'cmd-1',
+        name: 'Step 1',
+      }),
+    )
+    await promptShown(ptys[1]!)
+    await finishCommand(ptys[1]!)
+
+    const t2 = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'cmd-2',
+        name: 'Step 2',
+      }),
+    )
+    await promptShown(ptys[2]!)
+    ptys[2]!.process = 'node'
+    ptys[2]!.emit('serving\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+
+    // 达到单会话上限 2：不同名称需要新开终端，自动 LRU 回收已完成空闲的 t1，保留活跃的 t2 和用户终端。
+    const t3 = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'cmd-3',
+        name: 'Step 3',
+      }),
+    )
+    expect(removed).toEqual([t1])
+    expect((await manager.list()).map((t) => t.id)).toEqual([userTab.id, t2, t3])
+
+    // 此时 t2 在运行、t3 刚启动未就绪，均为活跃态 -> 再开第 3 个 Agent 终端应拒绝。
+    await promptShown(ptys[3]!)
+    ptys[3]!.process = 'node'
+    ptys[3]!.emit('building\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+
+    const rejected = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'cmd-4',
+      name: 'Step 4',
+    })
+    expect(rejected).toMatchObject({ error: { code: 'failed' } })
+    expect((await manager.list()).map((t) => t.id)).toEqual([userTab.id, t2, t3])
+  })
+
+  it('enforces the global agent cap by evicting idle terminals from other sessions first, and serializes concurrent calls', async () => {
+    const { manager, ptys, removed, projectPath } = limitedHost({
+      maxSessionAgentTerminals: 2,
+      maxTotalAgentTerminals: 2,
+    })
+
+    const s1Idle = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'codex',
+        folder: projectPath,
+        command: 'echo 1',
+        name: 'S1',
+      }),
+    )
+    await promptShown(ptys[0]!)
+    await finishCommand(ptys[0]!)
+
+    // 并发在 s2 发出 3 个新建调用：串行化保证全局最多保留 2 个（回收 s1Idle 后 s2 开出 2 个，第 3 个被拒）。
+    const concurrent = await Promise.all([
+      manager.agentCall({
+        kind: 'run',
+        sessionId: 's2',
+        agentId: 'codex',
+        folder: projectPath,
+        command: 'run-a',
+        name: 'A',
+      }),
+      manager.agentCall({
+        kind: 'run',
+        sessionId: 's2',
+        agentId: 'codex',
+        folder: projectPath,
+        command: 'run-b',
+        name: 'B',
+      }),
+      manager.agentCall({
+        kind: 'run',
+        sessionId: 's2',
+        agentId: 'codex',
+        folder: projectPath,
+        command: 'run-c',
+        name: 'C',
+      }),
+    ])
+    expect(removed).toEqual([s1Idle])
+    expect(concurrent.filter((a) => 'result' in a)).toHaveLength(2)
+    expect(concurrent.filter((a) => 'error' in a)).toHaveLength(1)
+    expect(await manager.list()).toHaveLength(2)
+  })
+
+  it('caches resolved Windows shell lookup until setShellPath changes and uses process snapshots for idle detection', async () => {
+    const runningPids = new Set<number>()
+    const snapshot = vi.fn(async (): Promise<readonly WindowsProcess[] | null> => {
+      const list: WindowsProcess[] = []
+      for (const pty of ptys) {
+        list.push({ pid: pty.pid, parentPid: 500, name: 'pwsh.exe' })
+        if (runningPids.has(pty.pid)) {
+          list.push({ pid: pty.pid + 10000, parentPid: pty.pid, name: 'node.exe' })
+        }
+      }
+      return list
+    })
+    const { manager, ptys, removed, projectPath, findOnPath } = limitedHost({
+      platform: 'win32',
+      maxSessionAgentTerminals: 2,
+      windowsProcesses: snapshot,
+    })
+
+    const t1 = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'npm run dev',
+        name: 'Dev',
+      }),
+    )
+    await promptShown(ptys[0]!)
+    runningPids.add(ptys[0]!.pid)
+
+    const t2 = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'npm test',
+        name: 'Test',
+      }),
+    )
+    await promptShown(ptys[1]!)
+    // 等待超过 IDLE_AFTER_MS，此时 t1 有 node.exe 子进程在跑、t2 无子进程已空闲。
+    await vi.advanceTimersByTimeAsync(2000)
+
+    // 多次创建终端只应探测一次 pwsh.exe 路径。
+    expect(findOnPath).toHaveBeenCalledTimes(1)
+
+    // 开第 3 个终端时：识别出 t2 空闲并回收 t2，绝不误杀运行中的 t1。
+    const t3 = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'npm run lint',
+        name: 'Lint',
+      }),
+    )
+    expect(removed).toEqual([t2])
+    expect((await manager.list()).map((t) => t.id)).toEqual([t1, t3])
+    expect(findOnPath).toHaveBeenCalledTimes(1)
+
+    // 修改 shellPath 后缓存失效并重新解析。
+    manager.setShellPath('C:\\Windows\\System32\\cmd.exe')
+    const custom = await manager.create('window', { projectPath, cols: 80, rows: 24 })
+    expect(custom.shell).toBe('cmd')
+    manager.setShellPath(null)
+    await manager.create('window', { projectPath, cols: 80, rows: 24 })
+    expect(findOnPath).toHaveBeenCalledTimes(2)
+  })
+
+  it('detaches a single terminal from a port and resumes flow-paused PTYs', async () => {
+    const { manager, ptys, dataEvents, projectPath } = limitedHost()
+    const created = await manager.create('win:1', { projectPath, cols: 80, rows: 24 })
+    // 推送超过高水位（100,000 字符）触发流控暂停。
+    ptys[0]!.emit('a'.repeat(110_000))
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.pauseCalls).toBe(1)
+
+    dataEvents.length = 0
+    manager.detachTerminal('win:1', created.id)
+    expect(ptys[0]!.resumeCalls).toBe(1)
+
+    // 退订后该窗口不再收到后续数据事件。
+    ptys[0]!.emit('after-detach')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(dataEvents).toEqual([])
   })
 })

@@ -85,11 +85,11 @@ let pinned: string[] = []
 // Until the layout reports its sessions, every replica counts as shown.
 let layoutKnown = false
 /**
- * Batches of a replica no pane shows apply on a timer rather than an animation frame: a frame
- * requested for them would restyle and repaint the window up to 120 times a second while nothing
- * on screen changes. The host sends at this rate, so tool and step times are seen as precisely.
+ * 未在任何分屏展示的后台会话补丁走低频定时器合批提交，而非每 16ms 刷新全局 Store，
+ * 避免后台多个 Agent 同时输出时以 60Hz 触发全量 Zustand selector 重算与主线程抖动。
+ * 状态跃迁、权限请求或用户切回该会话时会立刻转入帧通道冲刷，保证交互零延迟。
  */
-const BACKGROUND_FLUSH_MS = 16
+export const BACKGROUND_FLUSH_MS = 300
 let backgroundTimer: ReturnType<typeof setTimeout> | null = null
 const pending = new Map<string, PatchBatch[]>() // batches that arrived before their snapshot
 const pendingOverflow = new Set<string>()
@@ -242,7 +242,15 @@ function preservesSignature(state: ThreadState, patches: readonly Patch[]): bool
   return true
 }
 
+function clearBackgroundTimer(): void {
+  if (backgroundTimer !== null) {
+    clearTimeout(backgroundTimer)
+    backgroundTimer = null
+  }
+}
+
 function flush(): void {
+  clearBackgroundTimer()
   if (queue.length === 0 && resync.size === 0) return
   const batches = queue
   queue = []
@@ -366,14 +374,47 @@ function mayHaveMutatedMedia(
   return false
 }
 
-function scheduleFlushFor(sessionId: string): void {
-  // A hidden window keeps the frame path: it runs no frames, so the batches wait until it shows.
+/** 判断后台批次是否包含需要立即感知的状态跃迁或待用户交互请求。 */
+function isUrgentBackgroundPatch(patch: Patch): boolean {
+  if (patch.op === 'session.update') {
+    return patch.changes.status !== undefined
+  }
+  if (patch.op === 'entry.add') {
+    const { entry } = patch
+    if ('permission' in entry && entry.permission !== null) return true
+    if ('decision' in entry && entry.decision === null) return true
+    if ('outcome' in entry && entry.outcome === null) return true
+    if ((entry.kind === 'decision' || entry.kind === 'genui') && entry.status === 'waiting') {
+      return true
+    }
+    return false
+  }
+  if (patch.op === 'entry.update') {
+    const { changes } = patch
+    return (
+      'permission' in changes ||
+      'permissionResult' in changes ||
+      'decision' in changes ||
+      'outcome' in changes
+    )
+  }
+  return false
+}
+
+function isUrgentBackgroundBatch(batch: PatchBatch): boolean {
+  return batch.patches.some(isUrgentBackgroundPatch)
+}
+
+function scheduleFlushFor(sessionId: string, urgent = false): void {
+  // 隐藏窗口保持帧通道（浏览器暂停 rAF），待窗口恢复可见时由 visibility 监听统一冲刷。
   if (
     !layoutKnown ||
     pinned.includes(sessionId) ||
+    urgent ||
     isPageHidden() ||
     typeof requestAnimationFrame !== 'function'
   ) {
+    clearBackgroundTimer()
     scheduleFrameFlush()
     return
   }
@@ -410,7 +451,7 @@ function markFresh(batch: PatchBatch, echoes: ReadonlySet<UserEntry>): void {
  */
 export function receiveBatch(batch: PatchBatch): void {
   const { sessionId } = batch
-  scheduleFlushFor(sessionId)
+  scheduleFlushFor(sessionId, isUrgentBackgroundBatch(batch))
   // The snapshot read at the next frame holds what this batch changes.
   if (resync.has(sessionId)) return
   const last = queuedLast.get(sessionId)
@@ -533,8 +574,19 @@ export function keepWatched(sessionIds: readonly string[]): void {
   layoutKnown = true
   const next = [...sessionIds]
   if (next.length === pinned.length && next.every((id, i) => id === pinned[i])) return
+  const prevPinned = new Set(pinned)
   pinned = next
-  for (const sessionId of next) if (!watched.includes(sessionId)) void focusSession(sessionId)
+  let hasQueuedShown = false
+  for (const sessionId of next) {
+    if (!prevPinned.has(sessionId) && (queuedLast.has(sessionId) || resync.has(sessionId))) {
+      hasQueuedShown = true
+    }
+    if (!watched.includes(sessionId)) void focusSession(sessionId)
+  }
+  if (hasQueuedShown) {
+    clearBackgroundTimer()
+    scheduleFrameFlush()
+  }
   dropUnwatched()
 }
 
@@ -667,6 +719,10 @@ export function focusSession(sessionId: string): Promise<void> {
 
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (replica?.status === 'ready') {
+    if (queuedLast.has(sessionId) || resync.has(sessionId)) {
+      clearBackgroundTimer()
+      scheduleFrameFlush()
+    }
     void host('sessions.watch', { sessionId }).catch(() => {})
     return Promise.resolve()
   }

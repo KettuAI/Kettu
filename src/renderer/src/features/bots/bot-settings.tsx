@@ -12,19 +12,14 @@ import {
 import {
   Add01Icon,
   ArrowLeft01Icon,
-  ArrowRight01Icon,
-  ArrowUpRight01Icon,
   BubbleChatIcon,
   Cancel01Icon,
   Clock01Icon,
   Edit02Icon,
   FolderOpenIcon,
-  Idea01Icon,
   LaptopIcon,
-  Search01Icon,
   Shield01Icon,
   SquareLock01Icon,
-  UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ExtraProps } from 'streamdown'
@@ -40,11 +35,9 @@ import {
   type BotGrant,
   type BotHandoffView,
   type BotHostTarget,
-  type BotMemoryProposal,
   type BotNotify,
   type BotView,
 } from '@shared/bots'
-import type { MemoryEntry, MemoryScope } from '@shared/memory'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import {
@@ -64,27 +57,21 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
-import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
-import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
-import { openBotMemoryDoc } from '@renderer/stores/bot-panel'
+import { openBotColumn } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useMemoryChanges } from '@renderer/stores/memory'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
-  botPanel,
   closeBotManage,
   normalizeBotManagePage,
   openBotManage,
   openMarketplace,
   openNewSession,
   openRoutine,
-  openSettings,
-  openSingleTab,
   type BotManagePage,
   type BotManageTab,
 } from '@renderer/stores/view'
@@ -115,7 +102,6 @@ import {
 import './bot-pages.css'
 
 const PAGES: BotManageTab[] = ['brain', 'access', 'triggers', 'system']
-const NO_PROPOSALS: BotMemoryProposal[] = []
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -127,19 +113,10 @@ function isEditable(target: EventTarget | null): boolean {
  * Bot 四栏配置中心：顶部可就地编辑身份并快捷暂停/恢复，下方按「角色与大脑 / 授权与边界 /
  * 入口与触发 / 运行与系统」组织全部配置，所改即保存。
  */
-export default function BotSettings({
-  botId,
-  page,
-  panel,
-}: {
-  botId: string
-  page: BotManagePage
-  panel?: string
-}) {
+export default function BotSettings({ botId, page }: { botId: string; page: BotManagePage }) {
   const { t } = useTranslation('bots')
   const bot = useBotsStore((s) => s.byId[botId])
   const home = useBotsStore((s) => s.homes[botId] ?? null)
-  const proposals = useBotsStore((s) => s.memoryProposals[botId] ?? NO_PROPOSALS)
   const homeName = useHomeName(botId)
   const targets = useBotTargets(home)
   const entryCount = useEntryCount(bot)
@@ -167,7 +144,6 @@ export default function BotSettings({
       </div>
     )
   }
-  const resolvedPanel = panel ?? bot.mainSessionId ?? botPanel(bot.id)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const counts: Partial<Record<BotManageTab, number>> = {
     access: grants.length,
@@ -192,19 +168,14 @@ export default function BotSettings({
                 {PAGES.map((id) => (
                   <TabsTrigger key={id} value={id}>
                     {t(`manage.pages.${id}`)}
-                    {id === 'brain' && proposals.length > 0 && (
-                      <span aria-hidden className="kbs-tabs__dot" />
-                    )}
                     {(counts[id] ?? 0) > 0 && <span className="kbs-tabs__count">{counts[id]}</span>}
                   </TabsTrigger>
                 ))}
               </TabsList>
             </div>
             <TabsContent value={activeTab} key={activeTab}>
-              {activeTab === 'brain' && <BrainPage bot={bot} home={home} proposals={proposals} />}
-              {activeTab === 'access' && (
-                <AccessPage bot={bot} home={home} targets={targets} panel={resolvedPanel} />
-              )}
+              {activeTab === 'brain' && <BrainPage bot={bot} home={home} />}
+              {activeTab === 'access' && <AccessPage bot={bot} home={home} targets={targets} />}
               {activeTab === 'triggers' && <TriggersPage bot={bot} homeName={homeName} />}
               {activeTab === 'system' && <SystemPage bot={bot} home={home} homeName={homeName} />}
             </TabsContent>
@@ -485,27 +456,11 @@ const ROLE_COMPONENTS = {
   ),
 }
 
-/**
- * 角色与大脑页：
- * 1. 前置默认对话引擎（Agent 与模型，彻底移除残留 chatLevel）；
- * 2. ROLE.md 职责卡片（保留交付规则自动识别与就地编辑）；
- * 3. Bot 记忆中心（待审外部提案就地审批 + 记忆列表直达 720px 文档化编辑器）。
- */
-function BrainPage({
-  bot,
-  home,
-  proposals,
-}: {
-  bot: BotView
-  home: string | null
-  proposals: BotMemoryProposal[]
-}) {
+/** Role and Brain settings tab: default chat engine and ROLE.md document. */
+function BrainPage({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
-  const answer = useBotsStore((s) => s.answerMemoryProposal)
-  const memoryChanges = useMemoryChanges(home)
 
-  // ROLE.md 编辑态
   const currentRole = bot.roleMarkdown ?? ''
   const [editing, setEditing] = useState(false)
   const [role, setRole] = useState(currentRole)
@@ -519,66 +474,10 @@ function BrainPage({
     t('manage.roleLines', { count: lines }),
   ].join(' · ')
 
-  // Bot 记忆列表
-  const scope = useMemo<MemoryScope>(() => ({ layer: 'bot', botId: bot.id }), [bot.id])
-  const [entries, setEntries] = useState<MemoryEntry[] | null>(null)
-  const [memQuery, setMemQuery] = useState('')
-  const [busyProposal, setBusyProposal] = useState<string | null>(null)
-
-  useEffect(() => {
-    let stale = false
-    host('memory.list', { scope })
-      .then((list) => {
-        if (!stale) setEntries(list)
-      })
-      .catch(() => {
-        if (!stale) setEntries([])
-      })
-    return () => {
-      stale = true
-    }
-  }, [scope, home, memoryChanges])
-
-  const sortedEntries = useMemo(
-    () => [...(entries ?? [])].sort((a, b) => b.updatedAt - a.updatedAt),
-    [entries],
-  )
-  const visibleEntries = useMemo(() => {
-    const q = memQuery.trim().toLowerCase()
-    if (!q) return sortedEntries
-    return sortedEntries.filter((entry) =>
-      [entry.title, entry.description, entry.body].some((text) => text.toLowerCase().includes(q)),
-    )
-  }, [sortedEntries, memQuery])
-
-  const reloadMemory = async () => {
-    const list = await host('memory.list', { scope }).catch(() => entries ?? [])
-    setEntries(list)
-    await useBotsStore
-      .getState()
-      .load(home)
-      .catch(() => {})
-  }
-
-  const decideProposal = async (proposal: BotMemoryProposal, decision: 'remember' | 'skip') => {
-    setBusyProposal(proposal.entryId)
-    try {
-      await answer(bot.id, proposal, decision)
-      if (decision === 'remember') await reloadMemory()
-    } catch (error) {
-      toast(memoryErrorText(error), undefined, { tone: 'warning' })
-    } finally {
-      setBusyProposal(null)
-    }
-  }
-
-  const memCount = entries?.length ?? bot.memoryCount
-
   return (
     <>
       <Lede>{t('manage.brainSub', { name: bot.name })}</Lede>
       <div className="k-groups">
-        {/* 1. 默认对话引擎（无残留 chatLevel） */}
         <Section label={t('manage.brainEngine')} foot={t('manage.brainModeFoot')}>
           <PlainRow name={t('manage.agentAndModel')} line={t('manage.chatAgentHint')}>
             <AgentModelPicker
@@ -593,7 +492,6 @@ function BrainPage({
           </PlainRow>
         </Section>
 
-        {/* 2. ROLE.md 职责 */}
         <section aria-label="ROLE.md" className="k-group">
           <GroupLabel
             group={{
@@ -649,190 +547,21 @@ function BrainPage({
           )}
           <GroupNote>{t('manage.roleFoot')}</GroupNote>
         </section>
-
-        {/* 3. Bot 记忆中心（点击直接进入 720px 文档编辑器） */}
-        <section aria-label={t('manage.brainMemory')} className="k-group">
-          <GroupLabel
-            group={{
-              id: 'bot-memory',
-              label: t('manage.brainMemory'),
-              description: t('memory.countShared', { count: memCount }),
-              actions: (
-                <SetButton
-                  icon={<Icon icon={Add01Icon} size={14} />}
-                  onClick={() =>
-                    openBotMemoryDoc({ botId: bot.id, mode: 'create', from: 'settings' })
-                  }
-                >
-                  {t('memory.addOne')}
-                </SetButton>
-              ),
-            }}
-          />
-
-          {proposals.length > 0 && (
-            <RowGroup>
-              {proposals.map((proposal) => (
-                <div key={`${proposal.sessionId}:${proposal.entryId}`} className="k-row kbs-mprop">
-                  <div className="kbs-mprop__body">
-                    <div className="kbs-mprop__title">
-                      <span aria-hidden className="kbm-sec__dot" />
-                      <span>{proposal.title}</span>
-                    </div>
-                    {proposal.description && (
-                      <div className="kbs-mprop__desc">{proposal.description}</div>
-                    )}
-                    <div className="kbs-mprop__hint">{t('memory.proposalNote')}</div>
-                  </div>
-                  <div className="kbs-mprop__acts">
-                    <SetButton
-                      variant="primary"
-                      disabled={busyProposal === proposal.entryId}
-                      onClick={() => void decideProposal(proposal, 'remember')}
-                    >
-                      {t('memory.remember')}
-                    </SetButton>
-                    <SetButton
-                      variant="ghost"
-                      disabled={busyProposal === proposal.entryId}
-                      onClick={() => void decideProposal(proposal, 'skip')}
-                    >
-                      {t('memory.skip')}
-                    </SetButton>
-                  </div>
-                </div>
-              ))}
-            </RowGroup>
-          )}
-
-          <RowGroup>
-            {sortedEntries.length >= 4 && (
-              <div className="k-row kbs-msearch-row">
-                <label className="kbp-search kbs-msearch">
-                  <Icon icon={Search01Icon} size={13} />
-                  <input
-                    type="search"
-                    value={memQuery}
-                    onChange={(event) => setMemQuery(event.target.value)}
-                    placeholder={t('memory.searchPlaceholder', { name: bot.name })}
-                  />
-                  {memQuery && (
-                    <button
-                      type="button"
-                      className="kbm-search__clear"
-                      aria-label={t('memory.clearSearch')}
-                      onClick={() => setMemQuery('')}
-                    >
-                      <Icon icon={Cancel01Icon} size={12} />
-                    </button>
-                  )}
-                </label>
-              </div>
-            )}
-
-            {entries !== null && sortedEntries.length === 0 ? (
-              <div className="k-row">
-                <EmptyRow
-                  title={t('memory.emptyTitle')}
-                  hint={t('memory.empty')}
-                  action={
-                    <SetButton
-                      variant="primary"
-                      icon={<Icon icon={Add01Icon} size={14} />}
-                      onClick={() =>
-                        openBotMemoryDoc({ botId: bot.id, mode: 'create', from: 'settings' })
-                      }
-                    >
-                      {t('memory.addFirst')}
-                    </SetButton>
-                  }
-                />
-              </div>
-            ) : visibleEntries.length === 0 && memQuery.trim() ? (
-              <div className="k-row">
-                <EmptyRow
-                  title={t('memory.noMatchQuery', { query: memQuery.trim() })}
-                  action={
-                    <SetButton variant="ghost" onClick={() => setMemQuery('')}>
-                      {t('memory.clearSearch')}
-                    </SetButton>
-                  }
-                />
-              </div>
-            ) : (
-              visibleEntries.map((entry) => {
-                const byUser = entry.source.agentId === null && entry.source.sessionId === null
-                const writer =
-                  entry.source.agentId !== null
-                    ? agentName(entry.source.agentId, home)
-                    : t('memory.byYou')
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    className="k-row kbs-mrow"
-                    onClick={() =>
-                      openBotMemoryDoc({
-                        botId: bot.id,
-                        mode: 'edit',
-                        entryId: entry.id,
-                        from: 'settings',
-                      })
-                    }
-                  >
-                    <span className="kbs-mrow__ico" aria-hidden>
-                      <Icon icon={Idea01Icon} size={15} />
-                    </span>
-                    <div className="kbs-mrow__main">
-                      <div className="kbs-mrow__title">{entry.title}</div>
-                      {entry.description && (
-                        <div className="kbs-mrow__desc">{entry.description}</div>
-                      )}
-                      <div className="kbs-mrow__meta">
-                        <Icon icon={byUser ? UserIcon : BubbleChatIcon} size={12} />
-                        <span>{writer}</span>
-                        <span aria-hidden>·</span>
-                        <span>{mediumAgo(entry.updatedAt)}</span>
-                      </div>
-                    </div>
-                    <span className="kbs-mrow__chev" aria-hidden>
-                      <Icon icon={ArrowRight01Icon} size={14} />
-                    </span>
-                  </button>
-                )
-              })
-            )}
-          </RowGroup>
-
-          <div className="kbs-mem-foot">
-            <span className="ui-sg-hint">{t('manage.brainMemoryLayers')}</span>
-            <button
-              type="button"
-              className="kbs-mem-foot__link"
-              onClick={() => openSettings('memory')}
-            >
-              <span>{t('memory.manageAll')}</span>
-              <Icon icon={ArrowUpRight01Icon} size={12} />
-            </button>
-          </div>
-        </section>
       </div>
     </>
   )
 }
 
-// ---------- 2. 授权与边界 (Access) ----------
+// ---------- 2. Access ----------
 
 function AccessPage({
   bot,
   home,
   targets,
-  panel,
 }: {
   bot: BotView
   home: string | null
   targets: BotHostTarget[]
-  panel: string
 }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
@@ -934,8 +663,7 @@ function AccessPage({
             <div className="kbs-space-acts">
               <SetButton
                 onClick={() => {
-                  closeBotManage()
-                  openSingleTab(panel, 'botWorkspace')
+                  openBotColumn(bot.id, 'space')
                 }}
               >
                 {t('manage.openSpaceInSide')}

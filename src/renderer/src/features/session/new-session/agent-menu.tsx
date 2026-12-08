@@ -233,7 +233,15 @@ export function AgentMenu({
         return {
           ...opt,
           ...(activeVal && extraIds.includes(activeVal) ? { value: activeVal } : {}),
-          choices: [...existing, ...extraIds.map((id) => ({ value: id, name: `Custom / ${id}` }))],
+          choices: [
+            ...existing,
+            ...extraIds.map((id) => ({
+              value: id,
+              name: `Custom/${id}`,
+              group: 'Custom',
+              modelId: id,
+            })),
+          ],
         }
       })
       map.set(status.id, enriched)

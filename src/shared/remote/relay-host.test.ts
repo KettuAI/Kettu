@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from './fake-relay'
-import { importRelayKey, newRelaySeed, relayHostId } from './relay'
+import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from './relay'
 import { parseRelayStatuses, RelayHost } from './relay-host'
 
 const MAIN = 'https://relay.test'
@@ -231,5 +231,77 @@ describe('RelayHost auth refusal and resume recovery', () => {
     relays.relay(MAIN).pongs = false
     await host.measure()
     expect(host.status[0]?.connection.state).toBe('retrying')
+  })
+
+  it('re-probes GET /v1 hosts capability and publishes profile after an own relay upgrades and reconnects', async () => {
+    const relays = new FakeRelays()
+    const ownRelay = relays.relay(MAIN)
+    const accessKey = 'own-relay-secret-key'
+    // Start as an older own relay that does not advertise the hosts discovery feature yet.
+    ownRelay.useAccessKey(accessKey, false)
+    const key = await importRelayKey(await newRelaySeed())
+    const id = await relayHostId(key.publicKey)
+    const profile = { key: encodeRelayBytes(key.publicKey), name: 'Mac Studio', platform: 'darwin' }
+    let infoCalls = 0
+
+    const host = new RelayHost({
+      main: MAIN,
+      own: { id: 'own', url: MAIN },
+      id,
+      key,
+      openSocket: relays.openSocket,
+      fetchInfo: async (url) => {
+        infoCalls++
+        return relays.fetchInfo(url)
+      },
+      accepted: () => {},
+      profile: () => profile,
+      changed: () => {},
+      log,
+      timings: { retryMs: 10, maxRetryMs: 20, pingMs: 60_000, pongMs: 30 },
+    })
+    cleanups.push(() => host.stop())
+
+    host.start()
+    host.setToken(accessKey)
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    await expect.poll(() => infoCalls).toBe(1)
+    expect(ownRelay.hosts.get(id)?.profile).toBeNull()
+
+    // 1. Relay upgrades with hosts discovery enabled and drops the socket (socket.close path).
+    ownRelay.useAccessKey(accessKey, true)
+    ownRelay.drop(id)
+    await expect.poll(() => ownRelay.hosts.get(id)?.profile).toEqual(profile)
+    expect(infoCalls).toBe(2)
+
+    // 2. Relay temporarily disables hosts on restart, then re-enables before ping timeout (dropped() path).
+    ownRelay.useAccessKey(accessKey, false)
+    ownRelay.drop(id)
+    await expect.poll(() => infoCalls).toBe(3)
+    expect(ownRelay.hosts.get(id)?.profile).toBeNull()
+
+    ownRelay.useAccessKey(accessKey, true)
+    ownRelay.pongs = false
+    ownRelay.mode = 'down'
+    host.resume()
+    await expect.poll(() => host.status[0]?.connection.state).toBe('retrying')
+    ownRelay.mode = 'up'
+    ownRelay.pongs = true
+    host.resume()
+    await expect.poll(() => ownRelay.hosts.get(id)?.profile).toEqual(profile)
+    expect(infoCalls).toBe(4)
+
+    // 3. Token cleared and restored (end() / pause() path) also clears cached listsHosts.
+    ownRelay.useAccessKey(accessKey, false)
+    host.setToken(null)
+    host.setToken(accessKey)
+    await expect.poll(() => infoCalls).toBe(5)
+    expect(ownRelay.hosts.get(id)?.profile).toBeNull()
+
+    ownRelay.useAccessKey(accessKey, true)
+    host.setToken(null)
+    host.setToken(accessKey)
+    await expect.poll(() => ownRelay.hosts.get(id)?.profile).toEqual(profile)
+    expect(infoCalls).toBe(6)
   })
 })

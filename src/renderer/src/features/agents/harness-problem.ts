@@ -39,6 +39,8 @@ function olderReason(status: AgentStatus): HarnessReason {
 
 /** Why the harness cannot run, or null when it can. */
 export function harnessReason(status: AgentStatus): HarnessReason | null {
+  // 已卸载的 Harness 对用户统一表现为未安装，不单独暴露“已移除”中间状态。
+  if (status.uninstalled) return { kind: 'not-installed' }
   switch (status.state) {
     case 'not-installed':
     case 'node-missing':

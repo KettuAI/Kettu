@@ -3,6 +3,7 @@
 
 import type { AgentOptions } from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
+import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
 import {
   canRunWorkflowSteps,
   LEGACY_OFFICIAL,
@@ -68,12 +69,79 @@ export function listingOrigin(
   return entry.origin?.kind === 'community' ? entry.origin : null
 }
 
-export function workflowName(entry: WireWorkflowEntry, locale: string): string {
+export function workflowName(
+  entry: Pick<WireWorkflowEntry, 'workflow' | 'name'>,
+  locale: string,
+): string {
   return entry.workflow ? workflowText(entry.workflow, locale).name : entry.name
 }
 
-export function workflowDescription(entry: WireWorkflowEntry, locale: string): string | null {
+export function workflowDescription(
+  entry: Pick<WireWorkflowEntry, 'workflow'>,
+  locale: string,
+): string | null {
   return entry.workflow ? workflowText(entry.workflow, locale).description.trim() || null : null
+}
+
+/** 在工作流的 locales 映射中按精确 locale -> 语言前缀顺序查找匹配的语言键。 */
+function matchWorkflowLocaleKey(
+  workflow: Pick<Workflow, 'locales'>,
+  locale: string,
+): string | null {
+  const normalized = locale.trim().replace(/_/g, '-')
+  const short = normalized.split('-')[0] ?? normalized
+  const candidates = short && short !== normalized ? [normalized, short] : [normalized]
+  for (const key of candidates) {
+    if (!key) continue
+    if (Object.hasOwn(workflow.locales, key)) return key
+    const lower = key.toLowerCase()
+    for (const candidate of Object.keys(workflow.locales)) {
+      if (candidate.toLowerCase() === lower) return candidate
+    }
+  }
+  return null
+}
+
+/**
+ * 社区工作流条目的展示名称：已加载 workflow.yaml 且含目标语言翻译时优先复用 workflowName，
+ * 否则按 communityName 解析 listing.locales，最后回退 workflowName 保证安装前后一致。
+ */
+export function communityWorkflowName(
+  listing: Pick<CommunityItem, 'name' | 'locales'>,
+  workflow: Workflow | null | undefined,
+  locale: string,
+): string {
+  if (workflow) {
+    const matched = matchWorkflowLocaleKey(workflow, locale)
+    if (matched && workflow.locales[matched]?.name?.trim()) {
+      return workflowName({ workflow, name: listing.name }, matched)
+    }
+    const localized = communityName(listing, locale)
+    if (localized !== listing.name) return localized
+    return workflowName({ workflow, name: listing.name }, locale)
+  }
+  return communityName(listing, locale)
+}
+
+/**
+ * 社区工作流条目的展示简介：已加载 workflow.yaml 且含目标语言翻译时优先复用 workflowDescription，
+ * 否则按 communityDescription 解析 listing.locales，最后回退 workflowDescription。
+ */
+export function communityWorkflowDescription(
+  listing: Pick<CommunityItem, 'description' | 'locales'>,
+  workflow: Workflow | null | undefined,
+  locale: string,
+): string | null {
+  if (workflow) {
+    const matched = matchWorkflowLocaleKey(workflow, locale)
+    if (matched && workflow.locales[matched]?.description?.trim()) {
+      return workflowDescription({ workflow }, matched)
+    }
+    const localized = communityDescription(listing, locale)
+    if (localized && localized !== (listing.description.trim() || null)) return localized
+    return workflowDescription({ workflow }, locale) ?? localized
+  }
+  return communityDescription(listing, locale)
 }
 
 /**

@@ -25,6 +25,7 @@
     "search": "Search shortcuts",
     "noMatch": "No shortcut matches.",
     "newSession": "New session",
+    "newSessionNoProject": "New session without project",
     "searchSessions": "Search",
     "openProject": "Open project",
     "settings": "Settings",
@@ -72,6 +73,23 @@
     "forwardTo": "Forward to <title/>",
     "pinWindow": "Pin window on top",
     "unpinWindow": "Unpin window"
+  },
+  "toolbar": {
+    "more": "More",
+    "customize": "Customize toolbar…",
+    "moveLeft": "Move to left",
+    "moveRight": "Move to right",
+    "hide": "Hide",
+    "items": {
+      "pin": "Always on top",
+      "search": "Search",
+      "activity": "Activity",
+      "new-session": "New session",
+      "overview": "Overview",
+      "all-history": "History",
+      "terminal": "Terminal",
+      "settings": "Settings"
+    }
   },
   "history": {
     "title": "History",
@@ -140,9 +158,6 @@
       "artifact": "Artifact",
       "plugins": "Plugins",
       "artifacts": "Artifacts",
-      "botTasks": "Tasks",
-      "botMemory": "Memory",
-      "botWorkspace": "Workspace",
       "open": "Opened",
       "live": "In use",
       "off": {

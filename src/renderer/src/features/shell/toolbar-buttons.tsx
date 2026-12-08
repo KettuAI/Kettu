@@ -1,0 +1,449 @@
+import { useState, type ReactElement, type ReactNode } from 'react'
+import {
+  Activity01Icon,
+  ArrowLeftRightIcon,
+  MoreHorizontalIcon,
+  PinIcon,
+  Search01Icon,
+  Settings02Icon,
+  ViewOffSlashIcon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { ToolbarItem, ToolbarSide } from '@shared/settings'
+import { ALWAYS_ON_TOP_SHORTCUT, toggleAlwaysOnTop } from '@renderer/app/always-on-top'
+import { Icon } from '@renderer/components/affect/app-shell'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@renderer/components/ui/context-menu'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { MenuGlyph } from '@renderer/features/shell/glyph'
+import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
+import {
+  activityButtonTone,
+  activitySummaryText,
+  searchButtonLabel,
+} from '@renderer/features/sidebar/activity-sessions'
+import { useActivityCounts } from '@renderer/features/sidebar/use-activity-sessions'
+import { formatShortcut, isMac } from '@renderer/lib/platform'
+import { cn } from '@renderer/lib/utils'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { showSearch, toggleSidebarActivity, useViewStore } from '@renderer/stores/view'
+import {
+  activityDotToneClass,
+  customizeToolbar,
+  hideToolbarItem,
+  moveToolbarItem,
+  runToolbarItem,
+  TOOLBAR_ITEM_ICON,
+  toolbarItemShortcut,
+  useFocusedTerminalPanel,
+} from './toolbar-model'
+
+/**
+ * Wraps a toolbar button with its right-click menu and hover tooltip. Movable items offer Move to
+ * left/right, Hide, and Customize toolbar...; the sidebar toggle offers Customize toolbar... alone.
+ */
+export function ToolbarButtonShell({
+  item,
+  side,
+  tooltip,
+  tooltipClassName,
+  tooltipDisabled,
+  button,
+  children,
+}: {
+  item?: ToolbarItem
+  side?: ToolbarSide
+  tooltip: ReactNode
+  tooltipClassName?: string
+  tooltipDisabled?: boolean
+  button: ReactElement
+  children: ReactNode
+}) {
+  const { t } = useTranslation('shell')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [tipOpen, setTipOpen] = useState(false)
+  const itemName = item ? t(`toolbar.items.${item}`) : null
+
+  return (
+    <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <Tooltip disabled={tooltipDisabled} open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
+        <TooltipTrigger render={<ContextMenuTrigger render={button} />}>{children}</TooltipTrigger>
+        <TooltipContent side="bottom" className={cn('px-2.25 py-1.5', tooltipClassName)}>
+          {tooltip}
+        </TooltipContent>
+      </Tooltip>
+      <ContextMenuContent
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        alignOffset={0}
+        className="min-w-48"
+      >
+        {item && side ? (
+          <>
+            <ContextMenuGroup>
+              <ContextMenuLabel>{itemName}</ContextMenuLabel>
+              <ContextMenuItem
+                onClick={() => moveToolbarItem(item, side === 'left' ? 'right' : 'left')}
+              >
+                <MenuGlyph icon={ArrowLeftRightIcon} />
+                {t(side === 'left' ? 'toolbar.moveRight' : 'toolbar.moveLeft')}
+              </ContextMenuItem>
+              <ContextMenuItem onClick={() => hideToolbarItem(item)}>
+                <MenuGlyph icon={ViewOffSlashIcon} />
+                {t('toolbar.hide')}
+              </ContextMenuItem>
+            </ContextMenuGroup>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => customizeToolbar(item)}>
+              <MenuGlyph icon={Settings02Icon} />
+              {t('toolbar.customize')}
+            </ContextMenuItem>
+          </>
+        ) : (
+          <ContextMenuItem onClick={() => customizeToolbar('toggle')}>
+            <MenuGlyph icon={Settings02Icon} />
+            {t('toolbar.customize')}
+          </ContextMenuItem>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
+/** One customizable button in either the left corner group or the right sidebar head group. */
+export function ToolbarItemButton({ item, side }: { item: ToolbarItem; side: ToolbarSide }) {
+  if (item === 'pin') return <PinToolbarButton side={side} />
+  if (item === 'search') return <SearchToolbarButton side={side} />
+  if (item === 'activity') return <ActivityToolbarButton side={side} />
+  if (item === 'terminal') return <TerminalToolbarButton side={side} />
+  return <ActionToolbarButton item={item} side={side} />
+}
+
+function PinToolbarButton({ side }: { side: ToolbarSide }) {
+  const { t } = useTranslation('shell')
+  const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
+  const label = pinned ? t('topBar.unpinWindow') : t('topBar.pinWindow')
+  return (
+    <ToolbarButtonShell
+      item="pin"
+      side={side}
+      tooltip={
+        <span>
+          {label} <span className="opacity-60">{formatShortcut(ALWAYS_ON_TOP_SHORTCUT)}</span>
+        </span>
+      }
+      button={
+        <button
+          type="button"
+          data-toolbar-item="pin"
+          data-toolbar-side={side}
+          data-pin-window=""
+          aria-label={label}
+          aria-pressed={pinned}
+          aria-keyshortcuts={isMac ? 'Meta+Shift+P' : 'Control+Shift+P'}
+          onClick={toggleAlwaysOnTop}
+          className={TITLE_BUTTON}
+        />
+      }
+    >
+      <Icon icon={PinIcon} size={16} />
+    </ToolbarButtonShell>
+  )
+}
+
+function SearchToolbarButton({ side }: { side: ToolbarSide }) {
+  const { t } = useTranslation('sidebar')
+  const searchOpen = useViewStore((s) => s.searchOpen)
+  const shortcut = formatShortcut('Mod+K')
+  const name = t('nav.search')
+  const ariaLabel = searchButtonLabel(name, shortcut)
+  return (
+    <ToolbarButtonShell
+      item="search"
+      side={side}
+      tooltip={
+        <span>
+          {name} <span className="opacity-60">{shortcut}</span>
+        </span>
+      }
+      button={
+        <button
+          type="button"
+          data-toolbar-item="search"
+          data-toolbar-side={side}
+          data-sidebar-search=""
+          aria-label={ariaLabel}
+          aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}
+          aria-haspopup="dialog"
+          aria-expanded={searchOpen}
+          onClick={() => showSearch(true)}
+          className={TITLE_BUTTON}
+        />
+      }
+    >
+      <Icon icon={Search01Icon} size={16} />
+    </ToolbarButtonShell>
+  )
+}
+
+function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
+  const { t } = useTranslation('sidebar')
+  const activityOpen = useViewStore((s) => s.sidebarView === 'activity')
+  const counts = useActivityCounts()
+  const name = t('nav.activity')
+  const summary = activitySummaryText(t, counts)
+  const tone = activityButtonTone(counts)
+  const description = activityOpen
+    ? summary
+      ? `${summary}${t('activity.separator')}${t('nav.activityBack')}`
+      : t('nav.activityBack')
+    : (summary ?? undefined)
+
+  return (
+    <ToolbarButtonShell
+      item="activity"
+      side={side}
+      tooltipClassName={cn((summary || activityOpen) && 'flex-col items-start gap-0.5')}
+      tooltip={
+        <>
+          <span>{name}</span>
+          {summary && <span className="opacity-60">{summary}</span>}
+          {activityOpen && <span className="opacity-60">{t('nav.activityBack')}</span>}
+        </>
+      }
+      button={
+        <button
+          type="button"
+          data-toolbar-item="activity"
+          data-toolbar-side={side}
+          data-sidebar-activity=""
+          data-active={activityOpen ? '' : undefined}
+          data-activity-unread={counts.completed > 0 ? '' : undefined}
+          aria-label={name}
+          aria-pressed={activityOpen}
+          aria-description={description}
+          onClick={toggleSidebarActivity}
+          className={TITLE_BUTTON}
+        />
+      }
+    >
+      <Icon icon={Activity01Icon} size={16} />
+      {tone && (
+        <span
+          aria-hidden
+          data-activity-dot={tone}
+          className={cn(
+            'pointer-events-none absolute top-1.25 right-1.25 size-1.5 rounded-full shadow-[0_0_0_1.5px_var(--bg-sidebar)]',
+            activityDotToneClass(tone),
+          )}
+        />
+      )}
+    </ToolbarButtonShell>
+  )
+}
+
+function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
+  const { t } = useTranslation('shell')
+  const panel = useFocusedTerminalPanel()
+  const name = t('toolbar.items.terminal')
+  const shortcut = formatShortcut('Ctrl+`')
+  return (
+    <ToolbarButtonShell
+      item="terminal"
+      side={side}
+      tooltip={
+        <span>
+          {name} <span className="opacity-60">{shortcut}</span>
+        </span>
+      }
+      button={
+        <button
+          type="button"
+          data-toolbar-item="terminal"
+          data-toolbar-side={side}
+          aria-label={name}
+          aria-keyshortcuts="Control+`"
+          disabled={!panel}
+          onClick={() => runToolbarItem('terminal')}
+          className={TITLE_BUTTON}
+        />
+      }
+    >
+      <Icon icon={TOOLBAR_ITEM_ICON.terminal} size={16} />
+    </ToolbarButtonShell>
+  )
+}
+
+function ActionToolbarButton({
+  item,
+  side,
+}: {
+  item: Exclude<ToolbarItem, 'pin' | 'search' | 'activity' | 'terminal'>
+  side: ToolbarSide
+}) {
+  const { t } = useTranslation('shell')
+  const name = t(`toolbar.items.${item}`)
+  const shortcutToken = toolbarItemShortcut(item)
+  const shortcut = shortcutToken ? formatShortcut(shortcutToken) : null
+  return (
+    <ToolbarButtonShell
+      item={item}
+      side={side}
+      tooltip={
+        shortcut ? (
+          <span>
+            {name} <span className="opacity-60">{shortcut}</span>
+          </span>
+        ) : (
+          <span>{name}</span>
+        )
+      }
+      button={
+        <button
+          type="button"
+          data-toolbar-item={item}
+          data-toolbar-side={side}
+          aria-label={name}
+          onClick={() => runToolbarItem(item)}
+          className={TITLE_BUTTON}
+        />
+      }
+    >
+      <Icon icon={TOOLBAR_ITEM_ICON[item]} size={16} />
+    </ToolbarButtonShell>
+  )
+}
+
+/**
+ * Overflow menu button rendered at the start of the right toolbar group whenever one or more
+ * optional buttons do not fit on one row. Carries Activity's status dot while Activity is folded.
+ */
+export function ToolbarMoreButton({ folded }: { folded: readonly ToolbarItem[] }) {
+  const { t } = useTranslation('shell')
+  const { t: ts } = useTranslation('sidebar')
+  const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
+  const counts = useActivityCounts()
+  const terminalPanel = useFocusedTerminalPanel()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [tipOpen, setTipOpen] = useState(false)
+
+  if (folded.length === 0) return null
+
+  const activityFolded = folded.includes('activity')
+  const activityTone = activityFolded ? activityButtonTone(counts) : null
+  const activitySummary = activityFolded ? activitySummaryText(ts, counts) : null
+  const label = t('toolbar.more')
+
+  return (
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <Tooltip open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  data-toolbar-more=""
+                  aria-label={label}
+                  className={TITLE_BUTTON}
+                />
+              }
+            />
+          }
+        >
+          <Icon icon={MoreHorizontalIcon} size={16} />
+          {activityTone && (
+            <span
+              aria-hidden
+              data-activity-dot={activityTone}
+              className={cn(
+                'pointer-events-none absolute top-1.25 right-1.25 size-1.5 rounded-full shadow-[0_0_0_1.5px_var(--bg-sidebar)]',
+                activityDotToneClass(activityTone),
+              )}
+            />
+          )}
+        </TooltipTrigger>
+        <TooltipContent side="bottom" className="px-2.25 py-1.5">
+          {label}
+        </TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="start" sideOffset={4} className="min-w-52">
+        {folded.map((item) => {
+          const shortcutToken = toolbarItemShortcut(item)
+          const shortcut = shortcutToken ? formatShortcut(shortcutToken) : null
+          if (item === 'pin') {
+            if (pinned) {
+              return (
+                <DropdownMenuCheckboxItem key={item} checked onCheckedChange={toggleAlwaysOnTop}>
+                  <MenuGlyph icon={PinIcon} />
+                  <span>{t('topBar.unpinWindow')}</span>
+                  {shortcut && <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut>}
+                </DropdownMenuCheckboxItem>
+              )
+            }
+            return (
+              <DropdownMenuItem key={item} onClick={toggleAlwaysOnTop}>
+                <MenuGlyph icon={PinIcon} />
+                <span>{t('toolbar.items.pin')}</span>
+                {shortcut && <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut>}
+              </DropdownMenuItem>
+            )
+          }
+          if (item === 'activity') {
+            return (
+              <DropdownMenuItem key={item} onClick={toggleSidebarActivity}>
+                <MenuGlyph icon={Activity01Icon} />
+                <span>{t('toolbar.items.activity')}</span>
+                {activityTone && activitySummary && (
+                  <span className="ml-auto inline-flex max-w-36 items-center gap-1.5 pl-4 text-small text-tertiary">
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        activityDotToneClass(activityTone),
+                      )}
+                    />
+                    <span className="truncate">{activitySummary}</span>
+                  </span>
+                )}
+              </DropdownMenuItem>
+            )
+          }
+          return (
+            <DropdownMenuItem
+              key={item}
+              disabled={item === 'terminal' && !terminalPanel}
+              onClick={() => runToolbarItem(item)}
+            >
+              <MenuGlyph icon={TOOLBAR_ITEM_ICON[item]} />
+              <span>{t(`toolbar.items.${item}`)}</span>
+              {shortcut && <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut>}
+            </DropdownMenuItem>
+          )
+        })}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => customizeToolbar()}>
+          <MenuGlyph icon={Settings02Icon} />
+          {t('toolbar.customize')}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

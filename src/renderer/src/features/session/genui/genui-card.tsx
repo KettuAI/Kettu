@@ -21,7 +21,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
-import { openArtifactTab } from '@renderer/stores/view'
+import { hasSessionSidePanel, openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from '../entries/helpers'
 import { GenUiHtmlFrame } from './genui-html-frame'
@@ -73,10 +73,14 @@ export const GenUiEntry = memo(function GenUiEntry({
       onDismiss: () => host('genui.dismiss', { sessionId, entryId }),
       onPromote: async () => {
         const result = await host('genui.promote', { sessionId, entryId })
-        openArtifactTab(sessionId, result.artifactId)
+        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
+        else openArtifact(result.artifactId)
         return result
       },
-      onOpenArtifact: (artifactId) => openArtifactTab(sessionId, artifactId),
+      onOpenArtifact: (artifactId) => {
+        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, artifactId)
+        else openArtifact(artifactId)
+      },
     }),
     [sessionId, entryId],
   )

@@ -1112,6 +1112,7 @@
     "picker": {
       "search": "搜索智能体",
       "noMatch": "没有匹配的智能体",
+      "notSignedIn": "未登录",
       "signedOut": "已退出 · 登录后使用",
       "noProvider": "未配置模型厂商 · 配置后使用",
       "failed": "启动失败",
@@ -1150,8 +1151,7 @@
         "left": "{{window}} 剩 {{percent}}%",
         "compactUsed": "已用 {{percent}}%",
         "compactLeft": "剩 {{percent}}%",
-        "compactUsedUp": "已用完",
-        "limitWindow": "{{window}}限额"
+        "compactUsedUp": "已用完"
       },
       "rowState": "{{name}}，{{state}}",
       "manage": "管理智能体…"

@@ -2,8 +2,9 @@
 // it reads from Markdown and writes back. The editor adds its views on top; tests and the
 // round trip use these alone, which need no page.
 
-import { Node, type AnyExtension, type JSONContent } from '@tiptap/core'
+import { Mark, Node, type AnyExtension, type JSONContent } from '@tiptap/core'
 import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model'
+import { NodeSelection, Plugin } from '@tiptap/pm/state'
 import { Image } from '@tiptap/extension-image'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
@@ -241,35 +242,60 @@ export const FootnoteDefinition = Node.create({
 export const RawBlock = Node.create<{
   /** Draws a block whose Markdown the editor reads but cannot write back, such as a mixed list. */
   draw: ((source: string, kind: string) => HTMLElement | null) | null
+  /** 是否允许作为整块原子节点被选中；只读预览应关闭，避免单击触发整块 NodeSelection。 */
+  selectable: boolean
 }>({
   name: 'rawBlock',
   group: 'block',
   atom: true,
-  selectable: true,
+  selectable() {
+    return this.options.selectable
+  },
   draggable: false,
 
   addOptions() {
-    return { draw: null }
+    return { draw: null, selectable: true }
   },
 
   addNodeView() {
     const draw = this.options.draw
     if (!draw) return null
-    return ({ node }) => {
+    return ({ node, editor }) => {
       const drawn = draw(String(node.attrs.source), String(node.attrs.kind))
+      // 只读态放行浏览器原生鼠标与文本划选事件，避免 ProseMirror 单击捕获为整块选区。
+      const stopEvent = () => !editor.isEditable
       if (!drawn) {
         const dom = document.createElement('div')
         dom.dataset.raw = String(node.attrs.kind)
         const pre = document.createElement('pre')
         pre.textContent = String(node.attrs.source)
         dom.append(pre)
-        return { dom }
+        return { dom, stopEvent }
       }
       drawn.dataset.raw = String(node.attrs.kind)
       drawn.dataset.drawn = ''
       drawn.contentEditable = 'false'
-      return { dom: drawn, ignoreMutation: () => true }
+      return { dom: drawn, ignoreMutation: () => true, stopEvent }
     }
+  },
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        filterTransaction: (tr) => {
+          // 只读态禁止派发指向 rawBlock 的整块 NodeSelection，保留内部局部文本拖选能力。
+          if (
+            !this.editor.isEditable &&
+            tr.selectionSet &&
+            tr.selection instanceof NodeSelection &&
+            tr.selection.node.type.name === this.name
+          ) {
+            return false
+          }
+          return true
+        },
+      }),
+    ]
   },
 
   addAttributes() {
@@ -314,11 +340,25 @@ const InlineMaths = InlineMath.extend({
   },
 })
 
+// 放宽行内代码 mark 互斥规则（仅排斥自身）并降低优先级使其始终作为最内层 mark，
+// 兼容 GFM 加粗/斜体/删除线/链接与行内代码共存且确保 Markdown 往返序列化层级正确。
+const DocumentStarterKit = StarterKit.extend({
+  addExtensions() {
+    return (this.parent?.() ?? []).map((extension) =>
+      extension.type === 'mark' && extension.name === 'code'
+        ? (extension as Mark).extend({ excludes: 'code', priority: 50 })
+        : extension,
+    )
+  },
+})
+
 /** What the editor adds to how nodes draw and answer clicks; the Markdown never sees it. */
 export interface DocumentViews {
   heads?: CalloutOptions['heads']
   /** Draws a block kept as written; null draws its Markdown as text. */
   drawRaw?: (source: string, kind: string) => HTMLElement | null
+  /** 是否允许 rawBlock 在节点层面触发 NodeSelection（默认 true，纯只读预览可设为 false）。 */
+  rawSelectable?: boolean
   /** A formula clicked, to change its LaTeX. */
   onMaths?: (node: PMNode, pos: number) => void
 }
@@ -328,9 +368,10 @@ export function documentExtensions({
   heads = {},
   onMaths,
   drawRaw,
+  rawSelectable = true,
 }: DocumentViews = {}): AnyExtension[] {
   return [
-    StarterKit.configure({
+    DocumentStarterKit.configure({
       // Markdown has no underline.
       underline: false,
       // A link opens in the whole frame, where Kettu catches it and offers the browser.
@@ -351,6 +392,6 @@ export function documentExtensions({
     Callout.configure({ heads }),
     FootnoteReference,
     FootnoteDefinition,
-    RawBlock.configure({ draw: drawRaw ?? null }),
+    RawBlock.configure({ draw: drawRaw ?? null, selectable: rawSelectable }),
   ]
 }

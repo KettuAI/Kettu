@@ -4,6 +4,7 @@ import { botChats, botRequestChatSession, type BotView } from '@shared/bots'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useNow } from '@renderer/lib/use-now'
+import { botTaskLists } from './bot-tasks'
 import { GrantAskRow, PausedCallRow, WorkflowRow } from './bot-task-rows'
 import { useChannelWaits } from './channel-view'
 import { handoffTaskRows } from './bot-handoff-tasks'
@@ -110,4 +111,31 @@ export function useBotTaskExtras(bot: BotView): BotTaskExtra[] {
       ),
     })),
   ]
+}
+
+export interface BotColumnCounts {
+  waitingTasks: number
+  waitingMemory: number
+  totalWaiting: number
+  working: number
+}
+
+/** Shared waiting/working counts for the Bot's column header, switcher, and collapsed top bar. */
+export function useBotColumnCounts(bot: BotView): BotColumnCounts {
+  const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const proposals = useBotsStore((s) => s.memoryProposals[bot.id]?.length ?? 0)
+  const extras = useBotTaskExtras(bot)
+  const now = useNow()
+  return useMemo(() => {
+    const lists = botTaskLists(requests, now)
+    const waitingTasks = lists.you.length + extras.filter((row) => row.group === 'you').length
+    const runningExtras = extras.filter((row) => row.group === 'running').length
+    const working = lists.running.length + runningExtras
+    return {
+      waitingTasks,
+      waitingMemory: proposals,
+      totalWaiting: waitingTasks + proposals,
+      working,
+    }
+  }, [extras, now, proposals, requests])
 }

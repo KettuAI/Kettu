@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AiChat02Icon, ArrowLeft02Icon, StopIcon } from '@hugeicons/core-free-icons'
+import { ArrowLeft02Icon, StopIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -16,6 +16,7 @@ import { openSession } from '@renderer/stores/view'
 import { TrayStyles } from './composer/affect-styles'
 import { shownChoice } from './composer/model-list'
 import { ContextButton } from './composer/usage'
+import { SUBAGENT_ICON } from './subagent/icon'
 import { useSessionView } from './use-thread'
 import { AgentWorktreeLine } from './worktree/worktree-tag'
 
@@ -68,7 +69,7 @@ export function SubagentBar({
     <div className="flex flex-col">
       <div className="ks-bar">
         <HugeiconsIcon
-          icon={AiChat02Icon}
+          icon={SUBAGENT_ICON}
           strokeWidth={1.9}
           aria-hidden
           className="ks-bar__icon size-4 shrink-0"

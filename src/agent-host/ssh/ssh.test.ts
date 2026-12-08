@@ -51,6 +51,24 @@ function generateRsaPem(): { privateKey: string; publicKeySsh: Buffer } {
   return { privateKey, publicKeySsh: parsed.getPublicSSH() }
 }
 
+/**
+ * 生成可被 ssh2 正常解析的 Ed25519 测试密钥。
+ * 规避 ssh2@1.17.0 `lib/keygen.js` 编码公钥时剥离全部前导 0x00 的上游缺陷：
+ * 当随机 32 字节公钥首字节恰好为 0x00（约 1/256 概率）时会截成 31 字节并触发 Malformed OpenSSH private key。
+ */
+function generateEd25519Key(): { pair: { private: string; public: string }; key: ParsedKey } {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const pair = sshUtils.generateKeyPairSync('ed25519')
+    const parsed = sshUtils.parseKey(pair.private)
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return { pair, key: parsed }
+    lastError = parsed
+  }
+  throw new Error(
+    `Key parse failed after retries: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+  )
+}
+
 async function startMockSshd(options: {
   hostKeyPem: string
   allowedUser: string
@@ -258,16 +276,9 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
   it('authenticates via OpenSSH agent, pins public keys against MaxAuthTries, distinguishes errors, and serializes agent probes', async () => {
     const decoyKeys: ParsedKey[] = []
     for (let i = 0; i < 7; i++) {
-      const pair = sshUtils.generateKeyPairSync('ed25519')
-      const parsed = sshUtils.parseKey(pair.private)
-      if (parsed instanceof Error || Array.isArray(parsed)) throw new Error('Key parse failed')
-      decoyKeys.push(parsed)
+      decoyKeys.push(generateEd25519Key().key)
     }
-    const targetPair = sshUtils.generateKeyPairSync('ed25519')
-    const targetKey = sshUtils.parseKey(targetPair.private)
-    if (targetKey instanceof Error || Array.isArray(targetKey)) {
-      throw new Error('Target key parse failed')
-    }
+    const { pair: targetPair, key: targetKey } = generateEd25519Key()
     const targetFingerprint = formatHostKeyFingerprint(targetKey.getPublicSSH())
 
     const dir = await mkdtemp(join(tmpdir(), 'kettu-agent-'))

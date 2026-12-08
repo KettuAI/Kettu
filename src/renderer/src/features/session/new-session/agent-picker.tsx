@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { Search01Icon, Tick02Icon, UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -29,6 +29,7 @@ import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { errorMessage } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
+import { planTier } from '@renderer/lib/plan-tier'
 import { useNow } from '@renderer/lib/use-now'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { cn } from '@renderer/lib/utils'
@@ -46,7 +47,7 @@ import { openAgentSettings } from '@renderer/stores/view'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { agentNeed, canStart, menuAgents } from './start-options'
-import { agentPickerRowModel, agentTag, type AgentTag } from './agent-tag'
+import { agentPickerRow, agentTag, type AgentTag } from './agent-tag'
 import type { LineTone } from './picker'
 import { refreshOnMenu } from './prepared'
 import { suggestedAgent, useRoleChoice } from './role-choice'
@@ -58,77 +59,18 @@ const LINE_TONE: Record<LineTone, string> = {
   danger: 'text-danger',
 }
 
-/** 第一行右侧展示的状态或紧凑低限额核心百分比，悬停时通过应用内 Tooltip 显示完整说明。 */
-function RowPrimaryTag({ tag, text }: { tag: AgentTag; text: string }) {
-  const isCompact = tag.compact !== null
+/** Status or compact limit tag at the end of an agent row; full sentence on hover. */
+function RowTag({ tag }: { tag: AgentTag }) {
+  const text = tag.compact ?? tag.text
   const label = (
     <span
       className={cn(
-        'text-small whitespace-nowrap',
-        isCompact
-          ? 'shrink-0 font-medium tabular-nums'
-          : 'max-w-[45%] shrink-0 truncate font-normal',
+        'shrink-0 pl-1.5 text-small whitespace-nowrap tabular-nums',
+        tag.compact !== null ? 'font-medium' : 'font-normal',
         LINE_TONE[tag.tone],
       )}
     >
       {text}
-    </span>
-  )
-  if (!tag.title) return label
-  return (
-    <Tooltip>
-      <TooltipTrigger render={label} />
-      <TooltipContent side="top">{tag.title}</TooltipContent>
-    </Tooltip>
-  )
-}
-
-/** 第二行账号徽章：移除无条件原生 title，仅在文本真实被截断时弹出应用内轻量 Tooltip。 */
-function AccountBadge({ label, hasDetail }: { label: string; hasDetail: boolean }) {
-  const ref = useRef<HTMLSpanElement>(null)
-  const [open, setOpen] = useState(false)
-  return (
-    <Tooltip
-      open={open}
-      onOpenChange={(next) => {
-        const el = ref.current
-        // 留 1px 容差，避免亚像素渲染下未截断文本误弹出浮层。
-        setOpen(next && !!el && el.scrollWidth > el.clientWidth + 1)
-      }}
-    >
-      <TooltipTrigger
-        render={
-          <span
-            ref={ref}
-            className={cn(
-              'truncate rounded-md border border-subtle bg-subtle px-1.5 py-px text-caption font-normal text-tertiary',
-              hasDetail ? 'max-w-[45%] shrink-0' : 'max-w-full',
-            )}
-          />
-        }
-      >
-        {label}
-      </TooltipTrigger>
-      <TooltipContent side="top">
-        <span>{label}</span>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-/** 第二行完整限额窗口与模型池明细：窄宽度下优先收缩模型池名称，悬停显示完整详情 Tooltip。 */
-function RowLimitDetail({ tag }: { tag: AgentTag }) {
-  if (!tag.detail) return null
-  const { detailScope } = tag
-  const label = detailScope ? (
-    <span className="inline-flex max-w-full min-w-0 items-baseline text-small font-normal whitespace-nowrap text-tertiary">
-      <span className="shrink-0 whitespace-pre">{detailScope.before}</span>
-      <span className="min-w-0 truncate">{detailScope.name}</span>
-      <span className="shrink-0 whitespace-pre">{detailScope.after}</span>
-    </span>
-  ) : (
-    <span className="max-w-full min-w-0 truncate text-small font-normal whitespace-nowrap text-tertiary">
-      {tag.detail}
     </span>
   )
   if (!tag.title) return label
@@ -180,16 +122,20 @@ function RoleRow({
     <ComboboxItem
       value={value}
       title={agent && !found ? t('newSession.role.agentMissing', { agent }) : undefined}
-      className="group/agent h-10 gap-2.5 rounded-xl py-1 pr-2 pl-2 [&>span.absolute]:hidden"
+      className="group/agent h-11 items-center gap-2 rounded-xl py-0 pr-2 pl-2 [&>span.absolute]:hidden"
     >
-      <Glyph icon={UserStar01Icon} size={16} className="shrink-0 text-secondary" />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-menu text-primary">{role.title}</span>
-        <span className="truncate text-small text-tertiary">
+      <span className="flex size-4.5 shrink-0 items-center justify-center">
+        <Glyph icon={UserStar01Icon} size={16} className="size-4 text-secondary" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+        <span className="truncate text-menu leading-[18px]">{role.title}</span>
+        <span className="truncate text-small leading-4 font-normal text-tertiary">
           {suggests.length > 0 ? suggests.join(' · ') : t('newSession.role.anyAgent')}
         </span>
       </span>
-      <span className="max-w-1/3 shrink-0 truncate pl-2 text-small text-tertiary">{source}</span>
+      <span className="max-w-1/3 shrink-0 truncate pl-1.5 text-small font-normal text-tertiary">
+        {source}
+      </span>
       {chosen && <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-primary" />}
     </ComboboxItem>
   )
@@ -197,8 +143,8 @@ function RoleRow({
 
 /**
  * New session's agent: a chip naming the chosen agent, and a menu of the agents it can start,
- * each a row with its mark and name and, only when something stops it, a short tag, under one
- * search. Choosing one keeps the model the agent starts with; the model has a menu of its own.
+ * each a row with its mark, name, plan tier and account, and at most one short state tag, under
+ * one search. Choosing one keeps the model the agent starts with; the model has a menu of its own.
  */
 export function AgentPicker({
   agentId,
@@ -224,17 +170,15 @@ export function AgentPicker({
       return menuAgents(usableAgents(order, byId), true)
     }),
   )
+  const chosenStatus = useAgentsStore((s) =>
+    agentId ? agentsOn(s, hostId).byId[agentId] : undefined,
+  )
+  const chosenTier = chosenStatus ? planTier(chosenStatus.account) : null
   // This computer's agents are read after launch: until then the list is loading, not empty.
   const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
   const ids = useMemo(() => statuses.map((s) => s.id), [statuses])
   const startModels = useStartModels(hostId, ids)
   const byId = useMemo(() => new Map(statuses.map((s) => [s.id, s])), [statuses])
-  // 统计同一 Harness 下的账号数量，多账号同名时展示账号副标（如 Personal / Company）以消除重名歧义。
-  const harnessCounts = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const s of statuses) counts.set(s.harnessId, (counts.get(s.harnessId) ?? 0) + 1)
-    return counts
-  }, [statuses])
   const { contains } = useComboboxFilter()
   const [open, setOpen] = useState(false)
   const roles = useKettuRoles(hostId)
@@ -280,9 +224,23 @@ export function AgentPicker({
       limits: newestLimits(readings, status),
       model: startModels.get(id),
     })
-    const row = agentPickerRowModel(status, harnessCounts.get(status.harnessId) ?? 0, tag)
+    const row = agentPickerRow(status)
+    const accountText = row.account ?? (row.signedOut ? t('newSession.picker.notSignedIn') : null)
+    const hasLineTwo = row.tier !== null || accountText !== null
     const selected = id === agentId
-    const ariaName = row.accountLabel ? `${status.name} · ${row.accountLabel}` : status.name
+    const ariaName = [status.name, row.tier, accountText].filter(Boolean).join(' · ')
+    const lineTwo = hasLineTwo ? (
+      <span className="flex max-w-full min-w-0 items-baseline self-start text-small leading-4 font-normal text-tertiary">
+        {row.tier && <span className="shrink-0 font-medium text-secondary">{row.tier}</span>}
+        {row.tier && accountText && (
+          <span aria-hidden className="shrink-0 px-1">
+            ·
+          </span>
+        )}
+        {accountText && <span className="min-w-0 truncate">{accountText}</span>}
+      </span>
+    ) : null
+
     return (
       <ComboboxItem
         key={id}
@@ -295,33 +253,26 @@ export function AgentPicker({
               })
             : undefined
         }
-        className={cn(
-          'group/agent gap-2.5 rounded-xl pr-2 pl-2 [&>span.absolute]:hidden',
-          row.multiline ? 'min-h-12 items-start py-1.5' : 'h-8 items-center py-1',
-        )}
+        className="group/agent h-11 items-center gap-2 rounded-xl py-0 pr-2 pl-2 [&>span.absolute]:hidden"
       >
-        <AgentMark agent={id} size={16} className={cn('shrink-0', row.multiline && 'mt-px')} />
-        {row.multiline ? (
-          <span className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-menu text-primary">{status.name}</span>
-              {tag && row.primaryTagText && <RowPrimaryTag tag={tag} text={row.primaryTagText} />}
-              {selected && <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-primary" />}
-            </span>
-            <span className="flex min-w-0 items-center gap-1.5 font-normal">
-              {row.accountLabel && (
-                <AccountBadge label={row.accountLabel} hasDetail={row.detailText !== null} />
-              )}
-              {tag && row.detailText && <RowLimitDetail tag={tag} />}
-            </span>
-          </span>
-        ) : (
-          <>
-            <span className="min-w-0 flex-1 truncate text-menu text-primary">{status.name}</span>
-            {tag && row.primaryTagText && <RowPrimaryTag tag={tag} text={row.primaryTagText} />}
-            {selected && <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-primary" />}
-          </>
-        )}
+        {/* Override ComboboxItem's default 15 px icon size so the 18 px mark aligns with Manage agents. */}
+        <span className="flex size-4.5 shrink-0 items-center justify-center [&_svg]:size-4.5!">
+          <AgentMark agent={id} size={18} />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+          <span className="truncate text-menu leading-[18px]">{status.name}</span>
+          {lineTwo &&
+            (row.tooltip ? (
+              <Tooltip>
+                <TooltipTrigger render={lineTwo} />
+                <TooltipContent side="top">{row.tooltip}</TooltipContent>
+              </Tooltip>
+            ) : (
+              lineTwo
+            ))}
+        </span>
+        {tag && <RowTag tag={tag} />}
+        {selected && <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-primary" />}
       </ComboboxItem>
     )
   }
@@ -392,11 +343,21 @@ export function AgentPicker({
               <span className="kettu-tray-link__text" title={chosenRole.title}>
                 {chosenRole.title}
               </span>
-              <span className="text-tertiary">·</span>
+              <span aria-hidden className="shrink-0 text-tertiary">
+                ·
+              </span>
               <AgentMark agent={agentId} size={13} className="shrink-0" />
               <span className="kettu-tray-link__text" title={agentName(agentId, hostId)}>
                 {modelName(startModels.get(agentId)) ?? agentName(agentId, hostId)}
               </span>
+              {chosenTier && (
+                <>
+                  <span aria-hidden className="shrink-0 text-tertiary">
+                    ·
+                  </span>
+                  <span className="shrink-0 whitespace-nowrap text-tertiary">{chosenTier}</span>
+                </>
+              )}
             </>
           ) : agentId ? (
             <>
@@ -404,6 +365,14 @@ export function AgentPicker({
               <span className="kettu-tray-link__text" title={agentName(agentId, hostId)}>
                 {agentName(agentId, hostId)}
               </span>
+              {chosenTier && (
+                <>
+                  <span aria-hidden className="shrink-0 text-tertiary">
+                    ·
+                  </span>
+                  <span className="shrink-0 whitespace-nowrap text-tertiary">{chosenTier}</span>
+                </>
+              )}
             </>
           ) : (
             <span className="kettu-tray-link__text">{t('newSession.chooseAgentShort')}</span>
@@ -428,7 +397,7 @@ export function AgentPicker({
           {!agentsRead ? (
             <div className="flex flex-col gap-1 px-1.5 pt-0.5 pb-1.5" aria-hidden>
               {[0, 1].map((i) => (
-                <Skeleton key={i} className="h-8 w-full rounded-xl" />
+                <Skeleton key={i} className="h-11 w-full rounded-xl" />
               ))}
             </div>
           ) : statuses.length === 0 ? (
@@ -485,7 +454,7 @@ export function AgentPicker({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-8.5 w-full justify-start gap-2.5 rounded-xl px-2 text-control font-normal text-secondary [&>svg]:size-4"
+                  className="h-8.5 w-full justify-start gap-2.5 rounded-xl px-2 text-control font-normal text-secondary [&>svg]:size-4!"
                   onClick={() => {
                     setOpen(false)
                     openAgentSettings(null)

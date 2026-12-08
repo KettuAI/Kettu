@@ -16,6 +16,7 @@ import {
   rankRegions,
   regionKeys,
   regionOrigin,
+  selectBulkRegions,
   serializeRelayPreference,
   verifyRegionList,
   type ListedRegion,
@@ -782,5 +783,233 @@ describe('DeviceRegions relay preference', () => {
       name: 'Guangzhou Telecom',
       names: { en: 'Guangzhou Telecom', 'zh-CN': '广州电信' },
     })
+  })
+})
+
+describe('bulk-tagged relay region parsing and selection', () => {
+  const region = (id: string, extra: Partial<ListedRegion> = {}): ListedRegion => ({
+    id,
+    name: id,
+    country: null,
+    url: `https://${id}.relay.kettu.sh`,
+    pin: null,
+    state: 'active',
+    ...extra,
+  })
+
+  it('parses optional bulk flag while keeping false/absent omitted and rejecting non-boolean', () => {
+    const parsed = parseRegionPayload(
+      {
+        v: 1,
+        serial: 10,
+        issuedAt: 1000,
+        place: { country: 'US', asn: null },
+        regions: [
+          {
+            id: 'bulk-1',
+            name: 'Bulk 1',
+            url: 'https://bulk-1.relay.kettu.sh',
+            state: 'active',
+            bulk: true,
+          },
+          {
+            id: 'std-1',
+            name: 'Std 1',
+            url: 'https://std-1.relay.kettu.sh',
+            state: 'active',
+            bulk: false,
+          },
+          { id: 'std-2', name: 'Std 2', url: 'https://std-2.relay.kettu.sh', state: 'active' },
+          {
+            id: 'bad-1',
+            name: 'Bad 1',
+            url: 'https://bad-1.relay.kettu.sh',
+            state: 'active',
+            bulk: 'yes',
+          },
+          {
+            id: 'bad-2',
+            name: 'Bad 2',
+            url: 'https://bad-2.relay.kettu.sh',
+            state: 'active',
+            bulk: 1,
+          },
+        ],
+        stun: [],
+      },
+      MAIN,
+    )
+    expect(parsed?.regions).toEqual([
+      {
+        id: 'bulk-1',
+        name: 'Bulk 1',
+        country: null,
+        url: 'https://bulk-1.relay.kettu.sh',
+        pin: null,
+        state: 'active',
+        bulk: true,
+      },
+      {
+        id: 'std-1',
+        name: 'Std 1',
+        country: null,
+        url: 'https://std-1.relay.kettu.sh',
+        pin: null,
+        state: 'active',
+      },
+      {
+        id: 'std-2',
+        name: 'Std 2',
+        country: null,
+        url: 'https://std-2.relay.kettu.sh',
+        pin: null,
+        state: 'active',
+      },
+    ])
+    expect('bulk' in parsed!.regions[1]!).toBe(false)
+    expect('bulk' in parsed!.regions[2]!).toBe(false)
+  })
+
+  it('prioritizes active bulk regions by preference and RTT, and signals fallback when none exist', () => {
+    const pin = v.list.regions[1]!.pin!
+    const regions: ListedRegion[] = [
+      region('fast-std'),
+      region('probe-bulk', { state: 'probe', bulk: true }),
+      region('bulk-slow', { bulk: true }),
+      region('bulk-fast', { bulk: true }),
+      region('bulk-pinned', { url: 'https://203.0.113.9:7443', pin, bulk: true }),
+    ]
+    const rtts = new Map<string, number>([
+      ['fast-std', 5],
+      ['bulk-slow', 80],
+      ['bulk-fast', 25],
+      ['bulk-pinned', 10],
+    ])
+
+    const selected = selectBulkRegions(regions, null, {
+      rtt: (r) => rtts.get(r.id) ?? null,
+    })
+    expect(selected.fallbackRateLimited).toBe(false)
+    expect(selected.regions.map((r) => r.id)).toEqual(['bulk-pinned', 'bulk-fast', 'bulk-slow'])
+
+    const unpinned = selectBulkRegions(regions, ['bulk-slow'], {
+      rtt: (r) => rtts.get(r.id) ?? null,
+      pinned: false,
+    })
+    expect(unpinned.fallbackRateLimited).toBe(false)
+    expect(unpinned.regions.map((r) => r.id)).toEqual(['bulk-slow', 'bulk-fast'])
+
+    // 当全部 bulk 节点都排空时，回落至健康常规 active 节点并标记限速。
+    const allBulkDraining = selectBulkRegions(regions, null, {
+      rtt: (r) => rtts.get(r.id) ?? null,
+      draining: new Set([
+        'https://bulk-slow.relay.kettu.sh',
+        'https://bulk-fast.relay.kettu.sh',
+        'https://203.0.113.9:7443',
+      ]),
+    })
+    expect(allBulkDraining.fallbackRateLimited).toBe(true)
+    expect(allBulkDraining.regions[0]!.id).toBe('fast-std')
+
+    // 当列表内没有 bulk 节点时，回落至常规 active 节点并标记限速。
+    const regularOnly = selectBulkRegions([region('a'), region('b')], null, {
+      rtt: (r) => (r.id === 'b' ? 15 : 40),
+    })
+    expect(regularOnly.fallbackRateLimited).toBe(true)
+    expect(regularOnly.regions.map((r) => r.id)).toEqual(['b', 'a'])
+  })
+
+  it('supports preferBulk option on rankRegions without changing default ranking', () => {
+    const legs = [
+      { id: 'std', url: 'https://std.relay.kettu.sh', hostRtt: 10 },
+      { id: 'bulk-b', url: 'https://bulk-b.relay.kettu.sh', hostRtt: 50, bulk: true },
+      { id: 'bulk-a', url: 'https://bulk-a.relay.kettu.sh', hostRtt: 20, bulk: true },
+    ]
+    const defaultOrder = rankRegions(legs, () => 10)
+    expect(defaultOrder.map((r) => r.id)).toEqual(['std', 'bulk-a', 'bulk-b'])
+    expect(defaultOrder[1]!.bulk).toBe(true)
+
+    const bulkOrder = rankRegions(legs, () => 10, { preferBulk: true })
+    expect(bulkOrder.map((r) => r.id)).toEqual(['bulk-a', 'bulk-b', 'std'])
+  })
+
+  it('ranks data lane regions in DeviceRegions with drain failover and fallback signal', async () => {
+    const t1Key = createPrivateKey({
+      key: Buffer.concat([
+        Buffer.from('302e020100300506032b657004220420', 'hex'),
+        Buffer.from(v.key.seed, 'base64url'),
+      ]),
+      format: 'der',
+      type: 'pkcs8',
+    })
+    const makeSigned = (serial: number, regions: unknown[]) => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          serial,
+          issuedAt: 1763300000000,
+          place: { country: 'US', asn: 13335 },
+          regions,
+          stun: [],
+        }),
+      ).toString('base64url')
+      const signature = sign(null, Buffer.from(`${v.context}${payload}`), t1Key).toString(
+        'base64url',
+      )
+      return { key: 't1', payload, signature }
+    }
+
+    const signed = makeSigned(60, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: 'https://hk-1.relay.kettu.sh', state: 'active' },
+      {
+        id: 'sg-bulk',
+        name: 'Singapore Bulk',
+        url: 'https://sg-bulk.relay.kettu.sh',
+        state: 'active',
+        bulk: true,
+      },
+    ])
+    let now = 1000
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      saved: { signed, etag: null, serial: 60 },
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+      now: () => now,
+    })
+    await source.load()
+    const times = new RegionTimes({
+      ping: async () => {},
+      changed: () => {},
+      now: () => now,
+    })
+    const devices = new DeviceRegions({ source, times, pinned: true, now: () => now })
+
+    await devices.received('host-bulk', {
+      type: 'relay.regions',
+      list: signed,
+      regions: [
+        { id: 'hk-1', rtt: 10 },
+        { id: 'sg-bulk', rtt: 40 },
+      ],
+    })
+    const first = devices.rankedForData('host-bulk')
+    expect(first?.fallbackRateLimited).toBe(false)
+    expect(first?.regions.map((r) => r.id)).toEqual(['sg-bulk'])
+
+    // 标记唯一的 bulk 节点排空后，自动回落至常规节点并标记限速。
+    devices.drain('https://sg-bulk.relay.kettu.sh')
+    const afterDrain = devices.rankedForData('host-bulk')
+    expect(afterDrain?.fallbackRateLimited).toBe(true)
+    expect(afterDrain?.regions[0]!.id).toBe('hk-1')
+
+    // 排空窗口过期后自动恢复优先使用 bulk 节点。
+    now += 3 * 60_000
+    const recovered = devices.rankedForData('host-bulk')
+    expect(recovered?.fallbackRateLimited).toBe(false)
+    expect(recovered?.regions.map((r) => r.id)).toEqual(['sg-bulk'])
   })
 })

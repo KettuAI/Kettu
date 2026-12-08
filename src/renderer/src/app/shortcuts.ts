@@ -25,18 +25,16 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { focusedPane, paneOrder } from '@renderer/features/split/layout'
-import { newSession, openProjectDialog } from './actions'
+import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
 import { back, forward, historyKey, toggleHistory } from './history'
 import { usedPane } from './used-pane'
 
-const client = window.kettu.client
-
 /**
- * Whether the page handles Mod+O, Mod+N, Mod+, and Mod+B, and the whole history's key: the desktop
- * app's menu has them on macOS, and a browser has no such menu.
+ * Whether the page handles Mod+O, Mod+N, Mod+Shift+N, Mod+, and Mod+B, and the whole history's
+ * key: the desktop app's menu has them on macOS, and a browser has no such menu.
  */
 export function pageHandlesMenuKeys(platform: string, client: 'desktop' | 'web'): boolean {
   return client === 'web' || platform !== 'darwin'
@@ -57,17 +55,25 @@ export function isAlwaysOnTopKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'sh
   return event.shiftKey && (event.code === 'KeyP' || event.key.toLowerCase() === 'p')
 }
 
+/** Whether a key event is the new-session-without-project shortcut (Mod already checked, no Alt). */
+export function isNewSessionNoProjectKey(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey'>,
+): boolean {
+  return event.shiftKey && (event.code === 'KeyN' || event.key.toLowerCase() === 'n')
+}
+
 /**
- * App-wide shortcuts. On macOS, Cmd+O, Cmd+N, Cmd+, Cmd+B and Cmd+Y are menu accelerators that
- * arrive as app commands, and the zoom keys are menu items, so they are not handled here; a
- * browser has no menu, so the web client handles the first five and leaves zoom to the browser.
- * Cmd+[ and Cmd+] are menu items too, but the page takes them first, and the menu gets them only
- * when the page leaves them, as under a dialog or menu. While a terminal has focus on Windows
- * and Linux, only the terminal and zoom shortcuts reach the app, since Ctrl+B, Ctrl+H, Ctrl+L and
- * Ctrl+N mean something to the shell.
+ * App-wide shortcuts. On macOS, Cmd+O, Cmd+N, Cmd+Shift+N, Cmd+, Cmd+B and Cmd+Y are menu
+ * accelerators that arrive as app commands, and the zoom keys are menu items, so they are not
+ * handled here; a browser has no menu, so the web client handles the menu shortcuts and leaves zoom
+ * to the browser. Cmd+[ and Cmd+] are menu items too, but the page takes them first, and the menu
+ * gets them only when the page leaves them, as under a dialog or menu. While a terminal has focus
+ * on Windows and Linux, only the terminal, zoom and Shift-qualified app shortcuts reach the app,
+ * since Ctrl+B, Ctrl+H, Ctrl+L and Ctrl+N mean something to the shell.
  */
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
+    const client = window.kettu.client
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
       if (event.isComposing) {
@@ -96,7 +102,9 @@ export function useKeyboardShortcuts(): void {
               view.projectPath,
               useProjectsStore.getState().projects,
             ))
-          : null
+          : view.main.kind === 'bot'
+            ? shownPanel(view)
+            : null
         if (!panel || view.settings.open) return
         if (event.shiftKey) emitAppEvent({ kind: 'new-terminal', panel })
         else toggleTerminal(panel)
@@ -131,6 +139,13 @@ export function useKeyboardShortcuts(): void {
           return
         }
         return run(event, toggleAlwaysOnTop)
+      }
+      if (pageHandlesMenuKeys(platform, client) && isNewSessionNoProjectKey(event)) {
+        if (event.repeat) {
+          event.preventDefault()
+          return
+        }
+        return run(event, newSessionNoProject)
       }
       if (inTerminal && !isMac) {
         const lower = event.key.toLowerCase()

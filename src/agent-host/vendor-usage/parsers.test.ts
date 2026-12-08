@@ -22,7 +22,9 @@ import {
   grokSignInProvider,
   parseGrokAuthInfo,
   parseGrokBilling,
+  parseGrokCliIdentity,
   parseGrokCliUsage,
+  parseGrokIdentityText,
   parseGrokResetDate,
   parseGrokUsageJson,
   parseGrokUsageText,
@@ -603,6 +605,36 @@ describe('grok', () => {
         ),
       ).toEqual({ kind: 'unavailable' })
     })
+
+    it('parses email and subscription tier from `grok whoami` and `grok about` (#4561)', () => {
+      expect(
+        parseGrokIdentityText(['Email: ethan@example.com', 'Subscription Tier: Pro'].join('\n')),
+      ).toEqual({ email: 'ethan@example.com', tier: 'Pro' })
+
+      expect(
+        parseGrokIdentityText(
+          [
+            'Grok CLI 2.0.13 (public 1.0.104) [unified]',
+            'Account             ethan@example.com',
+            'Subscription Tier   Pro',
+          ].join('\n'),
+        ),
+      ).toEqual({ email: 'ethan@example.com', tier: 'Pro' })
+
+      expect(parseGrokIdentityText('Signed in as ethan@example.com (Pro)\n')).toEqual({
+        email: 'ethan@example.com',
+        tier: 'Pro',
+      })
+
+      expect(
+        parseGrokIdentityText(JSON.stringify({ email: 'ethan@example.com', plan: 'SuperGrok' })),
+      ).toEqual({ email: 'ethan@example.com', tier: 'SuperGrok' })
+
+      expect(parseGrokIdentityText('Not signed in\n')).toBeNull()
+      expect(
+        parseGrokCliIdentity({ code: 1, stdout: 'Email: ethan@example.com', stderr: 'error' }),
+      ).toBeNull()
+    })
   })
 })
 
@@ -698,7 +730,7 @@ describe('kilo', () => {
 
 describe('mistral-vibe', () => {
   describe('Mistral account reply', () => {
-    it('maps the recorded monthly budget', () => {
+    it('maps the recorded snake_case monthly budget', () => {
       const result = parseMistralAccount(
         {
           account: {
@@ -709,7 +741,63 @@ describe('mistral-vibe', () => {
         10,
       )
       expect(result?.tier).toBe('Pro')
-      expect(result?.limits[0].usedPercent).toBe(23)
+      expect(result?.limits[0]).toMatchObject({
+        window: 'monthly',
+        label: 'Monthly',
+        usedPercent: 23,
+        resetsAt: Date.parse('2026-12-01T00:00:00Z'),
+        observedAt: 10,
+      })
+    })
+
+    it('maps 3.2.x camelCase payload and prefers plan.title over plan.name (#4542)', () => {
+      const result = parseMistralAccount(
+        {
+          status: 'ready',
+          plan: { kind: 'chat', name: 'INDIVIDUAL', title: 'Pro' },
+          planOffer: null,
+          rateLimitAction: null,
+          apiKey: { preview: '****K6VB', scope: 'vibe', accessScope: 'personal_and_shared' },
+          budget: {
+            usagePercentage: 1.65,
+            resetAt: '2027-01-01T00:00:00Z',
+            paygEnabled: false,
+          },
+        },
+        20,
+      )
+      expect(result).toEqual({
+        tier: 'Pro',
+        limits: [
+          {
+            window: 'monthly',
+            label: 'Monthly',
+            usedPercent: 1.65,
+            resetsAt: Date.parse('2027-01-01T00:00:00Z'),
+            state: 'ok',
+            observedAt: 20,
+          },
+        ],
+        balances: [],
+      })
+    })
+
+    it('handles zero usagePercentage, blank plan.title fallback, and invalid payloads', () => {
+      const zero = parseMistralAccount(
+        {
+          plan: { kind: 'chat', name: 'Team', title: '  ' },
+          budget: { usagePercentage: 0, resetAt: 'not-a-date' },
+        },
+        30,
+      )
+      expect(zero?.tier).toBe('Team')
+      expect(zero?.limits[0]).toMatchObject({
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+      })
+      expect(parseMistralAccount({ status: 'ready', budget: {} }, 30)).toBeNull()
+      expect(parseMistralAccount(null, 30)).toBeNull()
     })
   })
 })

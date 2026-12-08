@@ -127,10 +127,12 @@ export function TerminalBottomDock({
   panel,
   projectPath,
   containerRef,
+  allowMoveToSide = true,
 }: {
   panel: string
   projectPath: string
   containerRef: RefObject<HTMLDivElement | null>
+  allowMoveToSide?: boolean
 }) {
   const { t } = useTranslation('terminal')
   const preferredHeight = useBottomTerminalHeight((s) => s.height)
@@ -222,7 +224,12 @@ export function TerminalBottomDock({
         style={{ height }}
       >
         <LinkSessionContext value={panelSession(panel)}>
-          <TerminalBottomHeader panel={panel} projectPath={projectPath} dockRef={dockRef} />
+          <TerminalBottomHeader
+            panel={panel}
+            projectPath={projectPath}
+            dockRef={dockRef}
+            allowMoveToSide={allowMoveToSide}
+          />
           <TerminalPanel projectPath={projectPath} panel={panel} />
         </LinkSessionContext>
       </div>
@@ -294,10 +301,12 @@ function TerminalBottomHeader({
   panel,
   projectPath,
   dockRef,
+  allowMoveToSide,
 }: {
   panel: string
   projectPath: string
   dockRef: RefObject<HTMLDivElement | null>
+  allowMoveToSide: boolean
 }) {
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
   const sessionId = panelSession(panel)
@@ -426,6 +435,7 @@ function TerminalBottomHeader({
                 index={index}
                 split={split}
                 readOnly={readOnly}
+                allowMoveToSide={allowMoveToSide}
                 onSelect={() => showTerminal(panel, item.id)}
                 onClose={() => requestClose(item)}
                 onCloseOthers={
@@ -481,13 +491,15 @@ function TerminalBottomHeader({
             <PaneIcon icon={Layout2ColumnIcon} size={15} />
           </PanelButton>
         )}
-        <PanelButton
-          label={t('terminal:panel.moveToSide')}
-          size="icon-xs"
-          onClick={() => moveTerminalPlacement('side', panel)}
-        >
-          <PaneIcon icon={LayoutRightIcon} size={15} />
-        </PanelButton>
+        {allowMoveToSide && (
+          <PanelButton
+            label={t('terminal:panel.moveToSide')}
+            size="icon-xs"
+            onClick={() => moveTerminalPlacement('side', panel)}
+          >
+            <PaneIcon icon={LayoutRightIcon} size={15} />
+          </PanelButton>
+        )}
         <PanelButton
           label={t('terminal:panel.hide')}
           shortcut={formatShortcut('Ctrl+`')}
@@ -518,6 +530,7 @@ function BottomTerminalTab({
   index,
   split,
   readOnly,
+  allowMoveToSide,
   onSelect,
   onClose,
   onCloseOthers,
@@ -530,6 +543,7 @@ function BottomTerminalTab({
   index: number
   split: boolean
   readOnly: boolean
+  allowMoveToSide: boolean
   onSelect: () => void
   onClose: () => void
   onCloseOthers: (() => void) | null
@@ -669,10 +683,12 @@ function BottomTerminalTab({
             </ContextMenuItem>
           </>
         )}
-        <ContextMenuItem onClick={() => moveTerminalPlacement('side', panel)}>
-          <PaneIcon icon={LayoutRightIcon} size={16} />
-          {t('terminal:panel.moveToSide')}
-        </ContextMenuItem>
+        {allowMoveToSide && (
+          <ContextMenuItem onClick={() => moveTerminalPlacement('side', panel)}>
+            <PaneIcon icon={LayoutRightIcon} size={16} />
+            {t('terminal:panel.moveToSide')}
+          </ContextMenuItem>
+        )}
         {!readOnly && (
           <>
             <ContextMenuItem

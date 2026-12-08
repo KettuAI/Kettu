@@ -138,7 +138,10 @@ function isUploadedAvatar(url: URL, base: string): boolean {
 export class Avatars {
   private readonly pictures = new Map<string, string>()
   private readonly misses = new Map<string, number>()
-  private readonly loads = new Map<string, Promise<string | null>>()
+  private readonly loads = new Map<
+    string,
+    { promise: Promise<string | null>; abort: AbortController }
+  >()
 
   constructor(
     private readonly fetch: AvatarFetch,
@@ -162,12 +165,31 @@ export class Avatars {
       if (this.now() - missedAt < MISS_TTL_MS) return Promise.resolve(null)
       this.misses.delete(url)
     }
-    let load = this.loads.get(url)
-    if (!load) {
-      load = this.read(url).finally(() => this.loads.delete(url))
-      this.loads.set(url, load)
+    const existing = this.loads.get(url)
+    if (existing) return existing.promise
+    const abort = new AbortController()
+    const entry: { promise: Promise<string | null>; abort: AbortController } = {
+      promise: Promise.resolve(null),
+      abort,
     }
-    return load
+    entry.promise = this.read(url, abort.signal).finally(() => {
+      if (this.loads.get(url) === entry) this.loads.delete(url)
+    })
+    this.loads.set(url, entry)
+    return entry.promise
+  }
+
+  /**
+   * 清理 404 miss 缓存并中止正在进行的旧拉取请求（例如代理设置变更后调用），
+   * 确保新请求立即通过更新后的代理发起，而不复用旧代理上挂起超时的请求。
+   */
+  resetRetryState(): void {
+    this.misses.clear()
+    const pending = [...this.loads.values()]
+    this.loads.clear()
+    for (const entry of pending) {
+      entry.abort.abort()
+    }
   }
 
   private rememberMiss(url: string): void {
@@ -200,13 +222,16 @@ export class Avatars {
     return this.fetch(nextUrl, { redirect: 'error', signal })
   }
 
-  private async read(url: string): Promise<string | null> {
+  private async read(url: string, resetSignal: AbortSignal): Promise<string | null> {
     try {
-      const response = await this.fetchResponse(url, AbortSignal.timeout(TIMEOUT_MS))
+      const response = await this.fetchResponse(
+        url,
+        AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), resetSignal]),
+      )
       if (!response) return null
       if (response.status === 404) {
         void response.body?.cancel()
-        this.rememberMiss(url)
+        if (!resetSignal.aborted) this.rememberMiss(url)
         return null
       }
       const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
@@ -230,7 +255,9 @@ export class Avatars {
       }
       return picture
     } catch (error) {
-      log.warn(`Could not read ${url}: ${describeError(error)}`)
+      if (!resetSignal.aborted) {
+        log.warn(`Could not read ${url}: ${describeError(error)}`)
+      }
       return null
     }
   }

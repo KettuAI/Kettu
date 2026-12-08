@@ -301,55 +301,30 @@
   align-items: center;
   justify-content: flex-end;
 }
-/* macOS 侧边栏略窄时仅收紧右侧操作钮，不改动左上角 .ui-as-corner，避免收起/悬停浮出/展开时边距跳动。 */
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side[data-side-fit='tight']
-  .kettu-side-head-actions {
-  gap: 0;
-  margin-right: -2px;
-}
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side[data-side-fit='tight']
-  .kettu-side-head-actions
-  .ui-as-icon-btn {
-  width: 24px;
-}
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side[data-side-fit='tight']
-  .kettu-side-head-actions
-  [data-activity-dot] {
-  right: 3px;
-}
-/* 极窄侧栏、Debug 额外图标或极低缩放导致单行物理超限时，将右侧操作钮下移至顶栏下方独立一行，保持左上角全部按钮纹丝不动且不隐藏前进钮。 */
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side[data-side-fit='overflow']
-  > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-  height: 72px;
-  padding-top: 44px;
-}
-:root[data-client='desktop'][data-platform='darwin']
-  .kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side[data-side-fit='overflow']:has(
-    > .ui-as-side__head[data-chrome='mac'][data-has-actions]
-  )
-  > .ui-as-side__nav {
-  margin-top: 6px;
-}
 .kettu-side-head-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   -webkit-app-region: no-drag;
 }
-.kettu-side-head-actions .ui-as-icon-btn[aria-pressed='true'] {
+.kettu-side-head-actions .ui-as-icon-btn {
+  flex: none;
+}
+.kettu-side-head-actions .ui-as-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.kettu-side-head-actions .ui-as-icon-btn[data-popup-open] {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.ui-as-corner__tools, .kettu-side-head-actions)
+  .ui-as-icon-btn:not([data-pin-window])[aria-pressed='true'] {
   background: var(--select);
   color: var(--ink);
 }
-.kettu-side-head-actions .ui-as-icon-btn[aria-pressed='true']:hover {
+:is(.ui-as-corner__tools, .kettu-side-head-actions)
+  .ui-as-icon-btn:not([data-pin-window])[aria-pressed='true']:hover {
   background: var(--select);
   color: var(--ink);
 }
@@ -535,6 +510,9 @@
 .kettu-frame .ui-as-corner__tools {
   gap: 0;
 }
+.ui-as-corner__tools > .ui-as-icon-btn {
+  flex: none;
+}
 .ui-as-corner__tools > [data-sidebar-toggle] {
   margin-right: 2px;
 }
@@ -545,13 +523,18 @@
   width: 24px;
   margin-left: 2px;
 }
-/* 窗口置顶激活态采用主题强调色与轻底色，方便用户切往其他应用时余光识别。 */
-:is(.ui-as-corner__tools, .kettu-band-actions) > [data-pin-window][aria-pressed='true'] {
+.ui-as-corner__tools > [data-toolbar-item]:not([data-pin-window]) {
+  margin-left: 2px;
+}
+/* Active Always on top uses the theme's accent tint so it stays visible while working in other apps. */
+:is(.ui-as-corner__tools, .kettu-side-head-actions, .kettu-band-actions)
+  > [data-pin-window][aria-pressed='true'] {
   background: var(--control-on-tint);
   box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--control-on) 30%, transparent);
   color: var(--control-on);
 }
-:is(.ui-as-corner__tools, .kettu-band-actions) > [data-pin-window][aria-pressed='true']:hover {
+:is(.ui-as-corner__tools, .kettu-side-head-actions, .kettu-band-actions)
+  > [data-pin-window][aria-pressed='true']:hover {
   background: color-mix(in srgb, var(--control-on) 12%, transparent);
   color: var(--control-on);
 }
@@ -776,6 +759,20 @@
 }
 .ui-as-chat-row:has(> .kettu-activity-row__link) > .ui-as-chat-row__tools {
   top: 4px;
+}
+/* 活动视图次要副标题带迷你 Bot 头像或渠道标志时保持同行垂直居中对齐 */
+.kettu-activity-row__context--rich {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.kettu-activity-row__context-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transform: translateY(-0.5px);
 }
 .kettu-activity-head {
   display: flex;
@@ -5859,6 +5856,118 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-sort-restore {
   justify-content: flex-start;
   min-height: 48px;
+}
+
+/* Settings > Appearance > Toolbar: live preview, Left/Right zone dividers, fixed rows. */
+:is(.kettu-settings, .kettu-sd) .k-tb-preview-row {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 14px;
+  min-height: 0;
+  padding-block: 12px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview-note {
+  font-size: 12px;
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: 50px;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  box-shadow: 0 0 0 0.5px var(--line-strong);
+  pointer-events: none;
+  user-select: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__side {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 8px 0 10px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__corner {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--corner-gap);
+  padding-left: 20px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview--band .k-tb-preview__corner {
+  gap: 0;
+  padding-left: var(--frame-gap);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview--web .k-tb-preview__corner {
+  gap: 0;
+  padding-left: calc(20px + var(--corner-gap));
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__lights {
+  width: var(--traffic-lights);
+  height: 12px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__corner > .ui-as-corner__tools {
+  gap: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 28px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__main {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 6px 6px 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__sheet {
+  height: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-app);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-zone {
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 0;
+  padding-block: 12px 4px;
+  padding-left: 8px;
+  font-size: 12px;
+  line-height: 16px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-zone b {
+  font-weight: 600;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-zone span {
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-always {
+  font-size: 12px;
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-pair {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 16px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-pair > svg {
+  flex: none;
+  width: 11px;
+  height: 16px;
+  margin: 0 -1.5px;
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-row.k-tb-zone-row + .k-sort-row > .k-row {
+  box-shadow: none;
 }
 
 /* A page's title, then its groups: a head, a card of rows, a note under it */

@@ -1,38 +1,50 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MemoryEntry } from '@shared/memory'
+import { refreshBotMemory, useBotMemoryStore } from '@renderer/features/bots/bot-memory-store'
 import {
   activeBotPanel,
+  botPanelWidth,
+  botPanelWidthBounds,
   closeBotMemoryDoc,
+  DEFAULT_BOT_PANEL_WIDTH,
+  MAX_BOT_PANEL_WIDTH,
+  MIN_BOT_PANEL_WIDTH,
+  openBotColumn,
   openBotMemoryDoc,
   openBotTask,
+  resetBotPanelWidth,
+  setBotPanelOpen,
+  setBotPanelOverlay,
+  setBotPanelView,
+  setBotPanelWidth,
   useBotPanelStore,
 } from './bot-panel'
 import { useBotsStore } from './bots'
 import {
-  BOT_SINGLE_TABS,
   botPanel,
   closeBotManage,
-  isBotSingleTab,
+  hasSessionSidePanel,
   normalizeBotManagePage,
+  openBot,
   openBotManage,
-  seedBotSidePanel,
-  toggleBotSideTab,
-  toggleSidePane,
+  toggleTerminal,
   useViewStore,
 } from './view'
 
-describe('Bot v3 view & panel store invariants', () => {
+describe('Bot column & view store invariants', () => {
   beforeEach(() => {
-    // Node 单测环境无 localStorage，静默 storage.ts 写入失败的预期警告日志。
+    // Node test environment has no localStorage; silence expected storage write warnings.
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     useViewStore.setState({
+      main: { kind: 'launch' },
       botManage: null,
       botPagePanel: null,
       sidePane: {},
       sideLast: {},
       sideTabs: {},
       sideOrder: {},
-      seededBotPanels: {},
-      seededBots: {},
+      terminalPlacement: 'side',
+      bottomTerminalOpen: {},
       floatingBoardOpen: {},
     })
     useBotsStore.setState({
@@ -40,17 +52,23 @@ describe('Bot v3 view & panel store invariants', () => {
       chatShown: {},
     })
     useBotPanelStore.setState({
+      closed: {},
+      view: {},
+      widths: {},
+      width: DEFAULT_BOT_PANEL_WIDTH,
+      overlay: null,
       focus: null,
       record: null,
       memoryDoc: null,
     })
+    useBotMemoryStore.setState({ entries: {} })
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('将旧 5 栏配置页 key 规范化映射到新 4 栏配置中心', () => {
+  it('normalizes legacy 5-tab settings keys onto the 4-tab settings center', () => {
     expect(normalizeBotManagePage('role')).toBe('brain')
     expect(normalizeBotManagePage('resources')).toBe('access')
     expect(normalizeBotManagePage('collab')).toBe('triggers')
@@ -68,98 +86,160 @@ describe('Bot v3 view & panel store invariants', () => {
     expect(useViewStore.getState().botManage).toBeNull()
   })
 
-  it('seedBotSidePanel 预置任务/记忆/工作区三标签且空闲时保持收起，并支持首话迁移', () => {
-    const draft = botPanel('bot-1')
-    seedBotSidePanel('bot-1', draft)
+  it('remembers open state, active section, and clamped width independently per Bot', () => {
+    expect(botPanelWidth(useBotPanelStore.getState(), 'bot-1')).toBe(DEFAULT_BOT_PANEL_WIDTH)
+    expect(useBotPanelStore.getState().closed['bot-1']).toBeUndefined()
 
-    const s1 = useViewStore.getState()
-    expect(s1.sideTabs[draft]).toEqual([...BOT_SINGLE_TABS])
-    expect(s1.sidePane[draft]).toBeUndefined()
-    expect(isBotSingleTab('botTasks')).toBe(true)
-    expect(isBotSingleTab('botMemory')).toBe(true)
-    expect(isBotSingleTab('botWorkspace')).toBe(true)
-    expect(isBotSingleTab('files')).toBe(false)
+    setBotPanelOpen('bot-1', false)
+    setBotPanelView('bot-1', 'memory')
+    setBotPanelWidth('bot-1', 480)
 
-    // 展开记忆标签后迁移到真实主对话 sessionId，已展开态应无缝保留。
-    toggleBotSideTab(draft, 'botMemory')
-    expect(useViewStore.getState().sidePane[draft]).toBe('botMemory')
+    setBotPanelView('bot-2', 'space')
+    setBotPanelWidth('bot-2', 200)
 
-    seedBotSidePanel('bot-1', 'sess-main-1')
-    const s2 = useViewStore.getState()
-    expect(s2.sidePane['sess-main-1']).toBe('botMemory')
-    expect(s2.sideTabs['sess-main-1']).toEqual([...BOT_SINGLE_TABS])
+    const s1 = useBotPanelStore.getState()
+    expect(s1.closed['bot-1']).toBe(true)
+    expect(s1.closed['bot-2']).toBeUndefined()
+    expect(s1.view['bot-1']).toBe('memory')
+    expect(s1.view['bot-2']).toBe('space')
+    expect(botPanelWidth(s1, 'bot-1')).toBe(480)
+    expect(botPanelWidth(s1, 'bot-2')).toBe(MIN_BOT_PANEL_WIDTH)
+
+    setBotPanelWidth('bot-2', 999)
+    expect(botPanelWidth(useBotPanelStore.getState(), 'bot-2')).toBe(MAX_BOT_PANEL_WIDTH)
+
+    resetBotPanelWidth('bot-1')
+    expect(botPanelWidth(useBotPanelStore.getState(), 'bot-1')).toBe(DEFAULT_BOT_PANEL_WIDTH)
+    expect(botPanelWidth(useBotPanelStore.getState(), 'bot-2')).toBe(MAX_BOT_PANEL_WIDTH)
+
+    // Bounds reserve at least 560 px for chat while clamping the column to 320-560 px.
+    expect(botPanelWidthBounds(1200)).toEqual({ min: 320, max: 560 })
+    expect(botPanelWidthBounds(1000)).toEqual({ min: 320, max: 440 })
   })
 
-  it('toggleBotSideTab 再次点击当前标签收起侧栏，点击另一标签原地切换', () => {
-    const panel = 'sess-bot-2'
-    seedBotSidePanel('bot-2', panel)
+  it('openBotColumn opens docked or floating column, switches section, and dismisses overlays', () => {
+    setBotPanelOpen('bot-2', false)
+    openBotManage('bot-2', 'access')
 
-    toggleBotSideTab(panel, 'botTasks')
-    expect(useViewStore.getState().sidePane[panel]).toBe('botTasks')
+    openBotColumn('bot-2', 'space')
 
-    toggleBotSideTab(panel, 'botWorkspace')
-    expect(useViewStore.getState().sidePane[panel]).toBe('botWorkspace')
+    const s = useBotPanelStore.getState()
+    expect(useViewStore.getState().botManage).toBeNull()
+    expect(s.closed['bot-2']).toBeUndefined()
+    expect(s.overlay).toBe('bot-2')
+    expect(s.view['bot-2']).toBe('space')
 
-    toggleBotSideTab(panel, 'botWorkspace')
-    expect(useViewStore.getState().sidePane[panel]).toBeUndefined()
+    setBotPanelOverlay('bot-2', false)
+    expect(useBotPanelStore.getState().overlay).toBeNull()
   })
 
-  it('宽屏文档记忆编辑器与任务聚焦能正确联动并收起互斥子页', () => {
-    openBotMemoryDoc({ botId: 'bot-3', mode: 'edit', entryId: 'mem-1', from: 'settings' })
+  it('openBotTask opens the Bot column on Tasks and dismisses competing views without SidePanelArea', () => {
+    openBotMemoryDoc({ botId: 'bot-3', mode: 'edit', entryId: 'mem-1', from: 'chat' })
     expect(useBotPanelStore.getState().memoryDoc).toEqual({
       botId: 'bot-3',
       mode: 'edit',
       entryId: 'mem-1',
-      from: 'settings',
+      from: 'chat',
     })
 
-    // 从对话卡片拉起某任务时，自动关闭配置中心与记忆编辑器，并在原生侧栏切换到 botTasks。
+    setBotPanelOpen('bot-3', false)
+    setBotPanelView('bot-3', 'space')
     openBotManage('bot-3', 'brain')
     openBotTask('bot-3', 'request', 'req-42')
+
+    const s = useBotPanelStore.getState()
     expect(useViewStore.getState().botManage).toBeNull()
-    expect(useBotPanelStore.getState().memoryDoc).toBeNull()
-    expect(useBotPanelStore.getState().focus).toEqual({
+    expect(s.memoryDoc).toBeNull()
+    expect(s.closed['bot-3']).toBeUndefined()
+    expect(s.overlay).toBe('bot-3')
+    expect(s.view['bot-3']).toBe('tasks')
+    expect(s.focus).toEqual({
       botId: 'bot-3',
       kind: 'request',
       id: 'req-42',
     })
-    expect(useViewStore.getState().sidePane[botPanel('bot-3')]).toBe('botTasks')
+    expect(useViewStore.getState().sidePane[botPanel('bot-3')]).toBeUndefined()
 
     closeBotMemoryDoc()
     expect(useBotPanelStore.getState().memoryDoc).toBeNull()
   })
 
-  it('非主话题下侧栏 panel 跟随当前话题 sessionId，使「每次请求」与任务卡片跳转准确生效（#4245）', () => {
+  it('resolves activeBotPanel to the shown topic and docks Bot terminals at the bottom', () => {
     useBotsStore.setState({
       byId: {
         'bot-4': {
           id: 'bot-4',
           mainSessionId: 'sess-main-4',
           chats: [
-            { id: 'main', sessionId: 'sess-main-4', title: '主对话', archived: false },
-            { id: 'topic-2', sessionId: 'sess-topic-4', title: '新话题', archived: false },
+            { id: 'main', sessionId: 'sess-main-4', title: 'Main chat', archived: false },
+            { id: 'topic-2', sessionId: 'sess-topic-4', title: 'Topic', archived: false },
           ],
         } as never,
       },
       chatShown: { 'bot-4': 'topic-2' },
     })
 
-    // 未设置 botPagePanel 时也应根据当前展示话题解析到非主话题 sessionId。
     expect(activeBotPanel('bot-4')).toBe('sess-topic-4')
 
-    // 模拟 BotWorkbench 在非主话题下绑定 panel 并初始化 Bot 原生侧栏标签。
     const panel = activeBotPanel('bot-4')
+    openBot('bot-4')
     useViewStore.setState({ botPagePanel: { botId: 'bot-4', panel } })
-    seedBotSidePanel('bot-4', panel)
 
-    // 在非主话题中点击上下文弹窗「每次请求 >」调用 toggleSidePane(chatSessionId, 'requests', true)。
-    toggleSidePane('sess-topic-4', 'requests', true)
-    expect(useViewStore.getState().sidePane['sess-topic-4']).toBe('requests')
-    expect(useViewStore.getState().sidePane['sess-main-4']).toBeUndefined()
+    expect(hasSessionSidePanel(panel)).toBe(false)
 
-    // 在非主话题中从卡片打开任务详情时，应同步切换到当前非主话题侧栏的 botTasks，而非主话题。
+    // Even when global terminalPlacement is 'side', Bot pages dock terminals at the bottom.
+    toggleTerminal(panel, true)
+    expect(useViewStore.getState().bottomTerminalOpen[panel]).toBe(true)
+    expect(useViewStore.getState().sidePane[panel]).toBeUndefined()
+
+    toggleTerminal(panel, false)
+    expect(useViewStore.getState().bottomTerminalOpen[panel]).toBeUndefined()
+
     openBotTask('bot-4', 'request', 'req-99')
-    expect(useViewStore.getState().sidePane['sess-topic-4']).toBe('botTasks')
-    expect(useViewStore.getState().sidePane['sess-main-4']).toBeUndefined()
+    expect(useBotPanelStore.getState().focus).toEqual({
+      botId: 'bot-4',
+      kind: 'request',
+      id: 'req-99',
+    })
+    expect(useViewStore.getState().sidePane[panel]).toBeUndefined()
+  })
+
+  it('caches Bot memory entries per Bot and deduplicates concurrent refreshes', async () => {
+    let resolveFirst!: (entries: MemoryEntry[]) => void
+    const firstBatch = new Promise<MemoryEntry[]>((resolve) => {
+      resolveFirst = resolve
+    })
+    const fetcher = vi.fn().mockReturnValueOnce(firstBatch)
+
+    const p1 = refreshBotMemory('bot-mem', fetcher)
+    const p2 = refreshBotMemory('bot-mem', fetcher)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher).toHaveBeenCalledWith({ layer: 'bot', botId: 'bot-mem' })
+
+    const entry: MemoryEntry = {
+      id: 'rule-1',
+      title: 'Keep dev green',
+      description: 'Wait for CI before merging to dev.',
+      body: 'Always watch checks first.',
+      createdAt: 100,
+      updatedAt: 200,
+      source: { agentId: null, sessionId: null },
+    }
+    resolveFirst([entry])
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1).toEqual([entry])
+    expect(r2).toEqual([entry])
+    expect(useBotMemoryStore.getState().entries['bot-mem']).toEqual([entry])
+
+    // 失败请求结束后应释放去重槽位，不覆盖已有缓存，并允许后续重试刷新。
+    const failing = vi.fn().mockRejectedValueOnce(new Error('network blip'))
+    await expect(refreshBotMemory('bot-mem', failing)).rejects.toThrow('network blip')
+    expect(useBotMemoryStore.getState().entries['bot-mem']).toEqual([entry])
+
+    const updated: MemoryEntry = { ...entry, updatedAt: 300 }
+    const retry = vi.fn().mockResolvedValueOnce([updated])
+    await refreshBotMemory('bot-mem', retry)
+    expect(retry).toHaveBeenCalledTimes(1)
+    expect(useBotMemoryStore.getState().entries['bot-mem']).toEqual([updated])
   })
 })

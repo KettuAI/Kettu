@@ -9,6 +9,7 @@ export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
 
 export type ShortcutAction =
   | 'newSession'
+  | 'newSessionNoProject'
   | 'searchSessions'
   | 'openProject'
   | 'settings'
@@ -56,6 +57,7 @@ export function shortcutList(
 ): Shortcut[] {
   return [
     { group: 'general', action: 'newSession', keys: 'Mod+N' },
+    { group: 'general', action: 'newSessionNoProject', keys: 'Mod+Shift+N' },
     { group: 'general', action: 'searchSessions', keys: 'Mod+K' },
     { group: 'general', action: 'openProject', keys: 'Mod+O' },
     { group: 'general', action: 'settings', keys: 'Mod+,' },

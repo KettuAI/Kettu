@@ -10,8 +10,10 @@ import type { DaemonDelegationMode } from '@shared/account-api'
 import type { BrowserForward } from '@shared/browser'
 import type { DelegateDaemonAnswer } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
+import { PortRequestError } from '@shared/port-rpc'
 import { Acknowledger } from '@shared/remote/acks'
 import type { ChannelMessage } from '@shared/remote/channel'
+import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
 import { addressKey } from '@shared/remote/address'
 import { deviceId, normalizeDeviceName, isDeviceModel } from '@shared/remote/device'
 import { startDeviceChannel, type DeviceChannel } from '@shared/remote/device-channel'
@@ -126,10 +128,17 @@ import {
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
 import { BYTES_FEATURE } from '@shared/remote/streams'
+import type { MuxStream } from '@shared/remote/stream-mux'
 import type { LogFn } from '../agent-host/storage'
 import { compareVersions } from '../agent-host/versions'
 import { updaterUserAgent } from '../main/update-sources'
 import { ClientForwards } from './client-forwards'
+import {
+  ClientDataLanePool,
+  type ClientDataLane,
+  type DialedDataLane,
+  type OpenDataStreamOptions,
+} from './data-lane'
 import {
   dial,
   pathKey,
@@ -184,6 +193,9 @@ const MAX_REGION_CANDIDATES = 2
 /** The most fastest active official regions included in a pairing dial race. */
 const PAIRING_FAST_REGIONS = 3
 
+/** 数据面拨号时直连地址相对中继的优先窗口（毫秒）：局域网直连直接胜出且不占用中继槽位。 */
+const DATA_LANE_DIRECT_HEAD_START_MS = 250
+
 /** How long after a standby ended another is joined. */
 const REJOIN_MS = 10_000
 
@@ -231,6 +243,10 @@ export interface ClientRegions {
   hostRegions(hostId: string, value: unknown): Promise<void>
   /** The host's regions in the order to try them; null where those of `GET /v1` are used. */
   ranked(hostId: string): RankedRegion[] | null
+  /** 数据面专用官方中继排序：优先非排空 `bulk` 节点，无健康 `bulk` 时回落常规节点并标记限速。 */
+  rankedForData?(hostId: string): { regions: RankedRegion[]; fallbackRateLimited: boolean } | null
+  /** 判断指定官方中继 origin 是否带有 `bulk: true` 大流量标记。 */
+  regionBulk?(url: string): boolean
   /**
    * Active official regions from the verified signed list, sorted by measured device RTT
    * (including bare-IP pinned nodes with verified pins). Empty when no relay token is held.
@@ -380,6 +396,12 @@ export interface HostClientOptions {
   compareAfterMs?: number
   /** Local ports owned by Kettu itself that browser forwards must never bind directly. */
   isForwardPortReserved?(port: number): boolean
+  /** 客户端数据面零活跃流时的空闲回收超时（毫秒），默认 60 秒。 */
+  dataLaneIdleMs?: number
+  /** 数据面回落至非 `bulk` 官方中继时的保守发送速率上限（字节/秒）。 */
+  dataLaneFallbackRateBytesPerSec?: number
+  /** 数据面拨号时直连相对中继的优先等待窗口（毫秒），默认 250 ms。 */
+  dataLaneDirectHeadStartMs?: number
 }
 
 type SessionEnd = { welcomed: boolean; reason: ClosingReason | null }
@@ -2890,6 +2912,8 @@ export class HostClient {
   readonly installScript: (version: string, signal: AbortSignal) => Promise<string>
   readonly retryDelay: (failures: number) => number
   private readonly links = new Map<string, HostLink>()
+  /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
+  private readonly dataLanes: ClientDataLanePool
   private readonly pairings = new Map<number, Pairing | SshAdding | DiscoveryPairing>()
   /** The hosts an action of their page runs on, which stopping the client aborts. */
   private readonly managing = new Map<string, AbortController>()
@@ -2934,6 +2958,14 @@ export class HostClient {
     if (options.relayPreference !== undefined) {
       options.relay?.regions?.setPreference?.(this.relayPreference)
     }
+    this.dataLanes = new ClientDataLanePool({
+      dial: (hostId, signal) => this.dialDataLane(hostId, signal),
+      log: options.log,
+      idleMs: options.dataLaneIdleMs,
+      keepalive: options.keepalive,
+      fallbackRateBytesPerSec: options.dataLaneFallbackRateBytesPerSec,
+      now: options.now,
+    })
   }
 
   /** Current client-side relay preference. */
@@ -3599,6 +3631,10 @@ export class HostClient {
   /** This computer signed in to another account, or out: each host is kept or folded for it. */
   accountChanged(): void {
     if (this.stopped) return
+    const currentAccount = this.account()
+    for (const host of this.options.hosts.list()) {
+      if (foldedHost(host, currentAccount)) this.dataLanes.closeHost(host.id)
+    }
     for (const link of this.links.values()) link.accountChanged()
   }
 
@@ -4159,8 +4195,39 @@ export class HostClient {
     return true
   }
 
+  /**
+   * 按需在目标主机上打开一条独立数据面（Data Lane）逻辑流：
+   * - 首次调用时惰性建立独立 `role: 'data'` Noise_IK 连接，不与控制面共用连接；
+   * - 选路严格优先 SSH / 直连地址，其次官方 `bulk` 中继节点，无 `bulk` 时回落常规中继并启用温和限速；
+   * - 响应中继 `drain` 为新流自动切换健康节点，零活跃流 60 秒后自动断开释放槽位。
+   */
+  openDataStream(
+    hostId: string,
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options?: OpenDataStreamOptions,
+  ): Promise<MuxStream> {
+    return this.dataLanes.openDataStream(hostId, target, meta, options)
+  }
+
+  /** 返回指定主机当前活跃的客户端数据面连接（未建立或已排空时返回 null）。 */
+  dataLane(hostId: string): ClientDataLane | null {
+    return this.dataLanes.getActiveLane(hostId)
+  }
+
+  /** 返回当前存活的客户端数据面连接总数（可按主机 ID 过滤）。 */
+  dataLaneCount(hostId?: string): number {
+    return this.dataLanes.laneCount(hostId)
+  }
+
+  /** 主动关闭指定主机的所有客户端数据面连接。 */
+  closeDataLane(hostId: string): void {
+    this.dataLanes.closeHost(hostId)
+  }
+
   /** Forgets a host here: its connection ends, and the host is told nothing. */
   async remove(id: string): Promise<boolean> {
+    this.dataLanes.closeHost(id)
     this.links.get(id)?.close()
     this.links.delete(id)
     this.healedRelays.delete(id)
@@ -4171,6 +4238,12 @@ export class HostClient {
 
   /** The relay's token is gone: no host stays reached through the relay. */
   leaveRelay(): void {
+    for (const host of this.options.hosts.list()) {
+      const lane = this.dataLanes.getActiveLane(host.id)
+      if (lane && 'relay' in lane.via && !lane.via.own) {
+        this.dataLanes.closeHost(host.id)
+      }
+    }
     for (const link of this.links.values()) link.leaveRelay()
   }
 
@@ -4192,11 +4265,251 @@ export class HostClient {
     this.stopped = true
     if (this.networkTimer) clearInterval(this.networkTimer)
     this.networkTimer = null
+    this.dataLanes.closeAll()
     for (const pairing of [...this.pairings.values()]) pairing.close()
     for (const aborting of this.managing.values()) aborting.abort()
     for (const link of this.links.values()) link.close()
     this.links.clear()
     await this.options.hosts.flush()
+  }
+
+  /**
+   * 为数据面构造中继拨号路由：
+   * - 官方中继优先尝试健康 `bulk` 节点，其后放常规官方节点作为兜底；
+   * - 自建中继严格携带 `token: null`，并遵循单机 `relayRoute` 与全局偏好。
+   */
+  private dataRelayRoute(
+    relay: HostRelay | undefined,
+    hostId: string,
+    drained: RegionDrained,
+  ): RelayRoute | RelayProblem | null {
+    const client = this.options.relay
+    if (!relay || !client) return null
+    const own = this.ownRelayFor(relay, hostId, client.main)
+    const token = client.token()
+    const hasOfficial = relay.urls.some((url) => trustedRelay(url, client.main))
+    const officialEndpoints: { endpoint: RelayEndpoint; rtt: number | null; bulk: boolean }[] = []
+
+    if (token && hasOfficial) {
+      const seen = new Set<string>()
+      const addOfficial = (region: {
+        url: string
+        pin?: string
+        rtt?: number | null
+        bulk?: boolean
+      }): void => {
+        if (seen.has(region.url)) return
+        seen.add(region.url)
+        officialEndpoints.push({
+          endpoint: region.pin
+            ? { url: region.url, pin: region.pin, token }
+            : { url: region.url, token },
+          rtt: region.rtt ?? null,
+          bulk: region.bulk === true || client.regions?.regionBulk?.(region.url) === true,
+        })
+      }
+
+      // 1) 首选主机已登录区域中的数据面排序结果（非排空 bulk 节点排最前）。
+      const forData = client.regions?.rankedForData?.(hostId)
+      if (forData) {
+        for (const region of forData.regions) addOfficial(region)
+      }
+      // 2) 补充常规已排好序的主机区域（既作为 bulk 全不可达时的兜底，也兼容未实现 rankedForData 的调用方）。
+      const ranked = this.relayRegions(hostId) ?? []
+      const rankedBulk = ranked.filter((region) => region.bulk === true)
+      const rankedRegular = ranked.filter((region) => region.bulk !== true)
+      for (const region of rankedBulk) addOfficial(region)
+      for (const region of rankedRegular) addOfficial(region)
+
+      // 3) 补充允许访问的官方域名与主中继作为最终兜底。
+      const named = [...new Set([...relay.urls, client.main])].filter((url) =>
+        trustedRelay(url, client.main),
+      )
+      const allowed = client.regions ? client.regions.allowed(named) : named
+      for (const url of allowed) {
+        addOfficial({ url })
+      }
+    }
+
+    const ownEndpoint: RelayEndpoint | null = own
+      ? { url: own.url, ...(own.pin ? { pin: own.pin } : {}), token: null }
+      : null
+    if (!ownEndpoint && officialEndpoints.length === 0) {
+      return !token && hasOfficial ? 'signed_out' : null
+    }
+
+    const hostRoute = this.hostRelayRoutePreference(hostId)
+    const pref = this.relayPreference
+    const bulkOfficial = officialEndpoints.filter((entry) => entry.bulk).map((e) => e.endpoint)
+    const regularOfficial = officialEndpoints.filter((entry) => !entry.bulk).map((e) => e.endpoint)
+    const officialList = [...bulkOfficial, ...regularOfficial]
+
+    let endpoints: RelayEndpoint[]
+    if (hostRoute === 'own' && ownEndpoint) {
+      endpoints = [ownEndpoint, ...officialList]
+    } else if (hostRoute === 'official') {
+      endpoints = ownEndpoint ? [...officialList, ownEndpoint] : officialList
+    } else if (pref.kind === 'own' && ownEndpoint && ownEndpoint.url === pref.origin) {
+      endpoints = [ownEndpoint, ...officialList]
+    } else if (ownEndpoint && bulkOfficial.length === 0) {
+      // 无官方 bulk 节点时优先使用自建中继，避免小配额官方节点限速。
+      endpoints = [ownEndpoint, ...regularOfficial]
+    } else if (ownEndpoint) {
+      endpoints = [...bulkOfficial, ownEndpoint, ...regularOfficial]
+    } else {
+      endpoints = officialList
+    }
+
+    return this.relayVia(relay.id, token, endpoints, drained)
+  }
+
+  /** 判断官方中继 origin 是否属于 `bulk: true` 大流量节点。 */
+  private isBulkOfficialRelay(url: string, hostId: string): boolean {
+    const regions = this.options.relay?.regions
+    if (!regions) return false
+    if (regions.regionBulk?.(url)) return true
+    if (regions.rankedForData?.(hostId)?.regions.some((r) => r.url === url && r.bulk === true)) {
+      return true
+    }
+    if (regions.ranked(hostId)?.some((r) => r.url === url && r.bulk === true)) return true
+    if (regions.activeRegions?.().some((r) => r.url === url && r.bulk === true)) return true
+    return false
+  }
+
+  /**
+   * 为指定主机拨号建立一条独立的 `role: 'data'` Noise_IK 连接并完成 welcome 验证。
+   * 选路优先级：SSH > 直连地址（优先窗口） > 官方 `bulk` 中继 / 自建中继 > 常规官方中继（触发温和限速）。
+   */
+  private async dialDataLane(hostId: string, signal: AbortSignal): Promise<DialedDataLane> {
+    if (this.stopped) {
+      throw new PortRequestError({ code: 'unavailable', message: 'Host client is stopped' })
+    }
+    const host = this.options.hosts.get(hostId)
+    if (!host || host.removed) {
+      throw new PortRequestError({ code: 'not_found', message: `Host ${hostId} is not known` })
+    }
+    if (foldedHost(host, this.account())) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: `Host ${hostId} belongs to another account`,
+      })
+    }
+    const hostKey = publicKeyBytes(host.publicKey)
+    if (!hostKey) {
+      throw new PortRequestError({ code: 'invalid_params', message: 'Invalid host public key' })
+    }
+
+    let alreadyDrained = false
+    const drainListeners = new Set<() => void>()
+    const onRelayDrained: RegionDrained = () => {
+      // 不立即强拆已有长流：仅标记该数据面进入排空态，后续新流立刻走健康节点。
+      alreadyDrained = true
+      for (const listener of [...drainListeners]) listener()
+    }
+
+    const hello: Hello = { ...this.hello(), role: 'data' }
+    const route = host.ssh ?? null
+    const forward = route ? new SshForward(this.ssh, route) : null
+    const rawRelay = route ? null : this.dataRelayRoute(host.relay, hostId, onRelayDrained)
+    const addresses = route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses
+
+    let connectFn: Connect = forward?.connect ?? this.connect
+    let relayFn: RelayRoute | null = typeof rawRelay === 'function' ? rawRelay : null
+
+    // 当同时存在直连地址与中继时，给直连一段优先窗口：局域网直连直接胜出且不触碰中继；
+    // 若全部直连迅速失败则 0ms 立即启动中继，若直连无响应则在优先窗口后并发竞速。
+    if (!route && addresses.length > 0 && relayFn) {
+      const headStartMs = this.options.dataLaneDirectHeadStartMs ?? DATA_LANE_DIRECT_HEAD_START_MS
+      let pendingDirect = addresses.length
+      let resolveAllDirectFailed!: () => void
+      const allDirectFailed = new Promise<void>((resolve) => {
+        resolveAllDirectFailed = resolve
+      })
+      const baseConnect = connectFn
+      connectFn = async (address, connectSignal) => {
+        try {
+          return await baseConnect(address, connectSignal)
+        } catch (error) {
+          pendingDirect--
+          if (pendingDirect <= 0) resolveAllDirectFailed()
+          throw error
+        }
+      }
+      const baseRelay = relayFn
+      relayFn = async (relaySignal) => {
+        if (headStartMs > 0) {
+          await waitHeadStart(headStartMs, allDirectFailed, relaySignal)
+        }
+        return baseRelay(relaySignal)
+      }
+    }
+
+    const result = await dial({
+      addresses,
+      connect: connectFn,
+      relay: relayFn,
+      start: (transport) =>
+        startDeviceChannel({ transport, hostKey, key: this.options.key, hello: null }),
+      hello,
+      timeoutMs: route ? this.sshTimeoutMs : this.timeoutMs,
+      signal,
+    })
+
+    if (result.kind === 'aborted') {
+      const error = new Error('Data lane dial aborted')
+      error.name = 'AbortError'
+      throw error
+    }
+    if (result.kind === 'dropped') {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: `Host ${hostId} refused the data lane handshake`,
+      })
+    }
+    if (result.kind !== 'open') {
+      const problem = result.relay ?? (typeof rawRelay === 'string' ? rawRelay : undefined)
+      throw new PortRequestError({
+        code: problem === 'wrong_account' ? 'forbidden' : 'host_offline',
+        message: problem
+          ? `Could not open data lane to host ${hostId}: ${problem}`
+          : `Host ${hostId} is unreachable for data lane`,
+      })
+    }
+
+    let welcome: Welcome
+    try {
+      welcome = await waitDataLaneWelcome(result.channel, WELCOME_TIMEOUT_MS, signal)
+    } catch (error) {
+      result.channel.close()
+      throw error
+    }
+
+    if (!welcome.features.includes(DATA_LANE_FEATURE)) {
+      result.channel.close()
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: `Host ${hostId} does not support data lanes`,
+      })
+    }
+
+    const rateLimited =
+      'relay' in result.via &&
+      !result.via.own &&
+      !this.isBulkOfficialRelay(result.via.relay, hostId)
+
+    return {
+      channel: result.channel,
+      via: result.via,
+      welcome,
+      rateLimited,
+      alreadyDrained,
+      onDrained: (listener) => {
+        drainListeners.add(listener)
+        return () => {
+          drainListeners.delete(listener)
+        }
+      },
+    }
   }
 
   /** A pairing's welcomed session becomes its host's connection. */
@@ -4257,4 +4570,131 @@ function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
   if (accountId !== null && !isAccountId(accountId)) return null
   if (clientId !== null && !isClientId(clientId)) return null
   return { status, accountId, clientId }
+}
+
+/** 等待直连优先窗口：直连全部失败或窗口超时后立即放行中继拨号；取消信号中止时立即拒绝。 */
+function waitHeadStart(
+  ms: number,
+  allDirectFailed: Promise<void>,
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      const error = new Error('Dialing is over')
+      error.name = 'AbortError'
+      return reject(error)
+    }
+    let done = false
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const finish = (): void => {
+      if (done) return
+      done = true
+      cleanup()
+      resolve()
+    }
+    const onAbort = (): void => {
+      if (done) return
+      done = true
+      cleanup()
+      const error = new Error('Dialing is over')
+      error.name = 'AbortError'
+      reject(error)
+    }
+    const timer = setTimeout(finish, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+    void allDirectFailed.then(finish)
+  })
+}
+
+/** 等待主机响应数据面 `hello` 的 `welcome` 帧；若收到 `closing`、超时或断连则以规范错误拒绝。 */
+function waitDataLaneWelcome(
+  channel: DeviceChannel,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<Welcome> {
+  return new Promise<Welcome>((resolve, reject) => {
+    if (signal.aborted) {
+      const error = new Error('Data lane dial aborted')
+      error.name = 'AbortError'
+      return reject(error)
+    }
+    let settled = false
+    let closingReason: ClosingReason | null = null
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const succeed = (welcome: Welcome): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(welcome)
+    }
+    const fail = (error: Error): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const onAbort = (): void => {
+      const error = new Error('Data lane dial aborted')
+      error.name = 'AbortError'
+      fail(error)
+    }
+    const timer = setTimeout(() => {
+      fail(
+        new PortRequestError({
+          code: 'timeout',
+          message: 'Timed out waiting for data lane welcome',
+        }),
+      )
+    }, timeoutMs)
+
+    signal.addEventListener('abort', onAbort, { once: true })
+    channel.onMessage((value) => {
+      if (settled) return
+      const closing = parseClosing(value)
+      if (closing) {
+        closingReason = closing.reason
+        fail(
+          new PortRequestError({
+            code:
+              closing.reason === 'removed' || closing.reason === 'other_account'
+                ? 'forbidden'
+                : 'unavailable',
+            message: `Host closed data lane: ${closing.reason}`,
+          }),
+        )
+        return
+      }
+      const welcome = parseWelcome(value)
+      if (!welcome) {
+        fail(
+          new PortRequestError({
+            code: 'unavailable',
+            message: 'Host answered data lane hello with an invalid welcome',
+          }),
+        )
+        return
+      }
+      succeed(welcome)
+    })
+    void channel.closed.then(() => {
+      if (settled) return
+      fail(
+        new PortRequestError({
+          code:
+            closingReason === 'removed' || closingReason === 'other_account'
+              ? 'forbidden'
+              : 'host_offline',
+          message: closingReason
+            ? `Host closed data lane: ${closingReason}`
+            : 'Data lane closed before welcome',
+        }),
+      )
+    })
+  })
 }

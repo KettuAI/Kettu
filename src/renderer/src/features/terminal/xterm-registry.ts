@@ -16,14 +16,16 @@ import { attachShellIntegration, type ShellIntegration } from './shell-integrati
 import { createTerminalKeyController } from './terminal-keys'
 import { MODERN_UNICODE_PROVIDER, MODERN_UNICODE_VERSION } from './unicode-provider'
 
-// One xterm.js instance per terminal for the terminal's whole life. A tab that is hidden, or a
-// project that is not shown, keeps its instance; only its element leaves the page, so switching
-// back costs no replay and the scrollback stays intact. A small LRU pool retains recently used
-// WebGL contexts across tab and panel switches to avoid shader recompilation and flash on return.
+// 终端实例注册表：保留当前可见终端及最近使用的一小批隐藏 xterm.js 实例，避免频繁切标签页时重复重放；
+// 超出离屏 LRU 上限的非 stale 实例会主动 detach 宿主数据流并释放内存，再次切回时通过宿主 replay 恢复。
 
 /** Maximum live WebGL2 contexts retained in the pool (well below Chromium's ~16 context limit). */
 const MAX_WEBGL_CONTEXTS = 4
 const webglPool: Instance[] = []
+
+/** 允许同时驻留内存的隐藏（离屏）xterm.js 实例上限，超出时按 LRU 释放并取消宿主数据订阅。 */
+export const MAX_HIDDEN_INSTANCES = 6
+const hiddenPool: string[] = []
 
 type Modules = {
   Terminal: typeof import('@xterm/xterm').Terminal
@@ -64,6 +66,8 @@ export interface Instance {
   webgl: { addon: { dispose(): void }; canvas: HTMLCanvasElement | null } | null
   /** OSC 133 command prompt tracker, when attached. */
   shellIntegration?: ShellIntegration
+  /** 防止异步创建与销毁竞态下重复调用 dispose。 */
+  disposed?: boolean
 }
 
 const instances = new Map<string, Promise<Instance>>()
@@ -201,12 +205,15 @@ export function openTerminalLink(
 export function getInstance(id: string): Promise<Instance> {
   const existing = instances.get(id)
   if (existing) return existing
-  const created = create(id)
+  const token = { current: null as Promise<Instance> | null }
+  const created = create(id, token)
+  token.current = created
   instances.set(id, created)
   return created
 }
 
-async function create(id: string): Promise<Instance> {
+async function create(id: string, token: { current: Promise<Instance> | null }): Promise<Instance> {
+  const isCurrent = () => token.current !== null && instances.get(id) === token.current
   const m = await loadModules()
   watchOnce()
   const term = new m.Terminal({
@@ -324,6 +331,11 @@ async function create(id: string): Promise<Instance> {
     })
     if (!instance.visible) markActivity(id)
   }
+  if (!isCurrent()) {
+    disposeInstance(instance)
+    return instance
+  }
+
   setSink(
     id,
     (data) => {
@@ -336,16 +348,31 @@ async function create(id: string): Promise<Instance> {
       term.write(replay)
     },
   )
+  let attached = false
   try {
     const { replay } = await terminals('terminals.attach', { id })
-    if (replay) term.write(replay)
+    attached = true
+    if (replay && isCurrent()) term.write(replay)
   } catch {
     // A terminal the host no longer knows: the tab shows it as stopped.
+  }
+  if (!isCurrent()) {
+    // 创建期间已被销毁或替换：避免残留在 ready 中，若无新实例接管则退订宿主数据流。
+    if (attached && !instances.has(id)) notifyTerminal('terminals.detach', { id })
+    disposeInstance(instance)
+    return instance
   }
   replayed = true
   for (const data of early.splice(0)) write(data)
 
   ready.set(id, instance)
+  // 注册在调用方 .then(mount) 之后：若视图在创建期间已切走从未 mount，则纳入离屏 LRU 池管理。
+  void token.current?.then(() => {
+    if (!instance.visible && ready.get(id) === instance) {
+      touchHiddenPool(id)
+      evictHiddenIfFull()
+    }
+  })
   return instance
 }
 
@@ -391,6 +418,7 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
   container.appendChild(instance.element)
   if (!instance.term.element) instance.term.open(instance.element)
   instance.visible = true
+  removeFromHiddenPool(instance.id)
   clearActivity(instance.id)
   if (webgl) {
     if (instance.webgl) touchWebglPool(instance)
@@ -419,6 +447,40 @@ export function unmount(instance: Instance, container?: HTMLElement | null): voi
   instance.visible = false
   instance.container = null
   instance.element.remove()
+  if (ready.get(instance.id) === instance) {
+    touchHiddenPool(instance.id)
+    evictHiddenIfFull()
+  }
+}
+
+function touchHiddenPool(id: string): void {
+  removeFromHiddenPool(id)
+  hiddenPool.push(id)
+}
+
+function removeFromHiddenPool(id: string): void {
+  const idx = hiddenPool.indexOf(id)
+  if (idx !== -1) hiddenPool.splice(idx, 1)
+}
+
+/** 离屏实例数超过上限时按 LRU 释放最久未查看的非 stale 终端，并通知宿主停止推送输出流。 */
+function evictHiddenIfFull(): void {
+  let index = 0
+  while (hiddenPool.length > MAX_HIDDEN_INSTANCES && index < hiddenPool.length) {
+    const candidateId = hiddenPool[index]!
+    const instance = ready.get(candidateId)
+    if (!instance || instance.visible) {
+      hiddenPool.splice(index, 1)
+      continue
+    }
+    // stale 终端在宿主侧已无 replay，保留其离屏实例以免用户丢失历史屏幕输出。
+    if (useTerminalsStore.getState().byId[candidateId]?.stale) {
+      index += 1
+      continue
+    }
+    hiddenPool.splice(index, 1)
+    dispose(candidateId, true)
+  }
 }
 
 function touchWebglPool(instance: Instance): void {
@@ -511,17 +573,28 @@ export function fitNow(instance: Instance): boolean {
   return true
 }
 
-function dispose(id: string): void {
+function disposeInstance(instance: Instance): void {
+  if (instance.disposed) return
+  instance.disposed = true
+  instance.shellIntegration?.dispose()
+  releaseWebgl(instance)
+  instance.element.remove()
+  instance.term.dispose()
+}
+
+function dispose(id: string, detachHost = false): void {
+  removeFromHiddenPool(id)
   const pending = instances.get(id)
+  const existing = ready.get(id)
   instances.delete(id)
   ready.delete(id)
   setSink(id, null)
-  void pending?.then((instance) => {
-    instance.shellIntegration?.dispose()
-    releaseWebgl(instance)
-    instance.element.remove()
-    instance.term.dispose()
-  })
+  if (detachHost) notifyTerminal('terminals.detach', { id })
+  if (existing) {
+    disposeInstance(existing)
+    return
+  }
+  void pending?.then(disposeInstance)
 }
 
 export async function copySelection(instance: Instance): Promise<void> {

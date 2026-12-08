@@ -106,6 +106,7 @@ import {
   WithCode,
 } from './agent-parts'
 import { AgentProviders, ModelProviders, ProviderBalances } from './agent-providers'
+import { AgentModelProvidersSection } from './agent-model-providers'
 import {
   currentLimits,
   FOLLOW_AGENT,
@@ -386,7 +387,7 @@ function AddAgentDialog({
   const [picked, setPicked] = useState<string | null>(null)
   const [login, setLogin] = useState<Login>('terminal')
   const [site, setSite] = useState<CodebuddySite>('international')
-  const [key, setKey] = useState({ baseUrl: '', key: '', model: '' })
+  const [key, setKey] = useState<KeyValue>({ key: '' })
   const [agyConfigMode, setAgyConfigMode] = useState<AgyConfigMode>('isolated')
   const [agySource, setAgySource] = useState<AgyInitialSource>('oauth')
   const [folderProbe, setFolderProbe] = useState<AgyFolderProbe | null>(null)
@@ -413,7 +414,6 @@ function AddAgentDialog({
     isAddedAgy && selectedFolder === 'existing' && picked !== null && folderProbe?.usable === true
   const trimmed = useDefault ? (chosen?.harnessName ?? '') : name.trim()
   const tooLong = [...trimmed].length > AGENT_NAME_CHARS
-  const providers = chosen?.apiKey?.providers ?? false
   // An added agent of such a harness has no other sign-in, and picks the site its key is from.
   const keyOnly = !useDefault && !!chosen && KEY_ONLY_ADDED_HARNESSES.includes(chosen.harnessId)
   // A harness Kettu hands no key to, such as Google Antigravity, signs in on the agent's page.
@@ -484,7 +484,7 @@ function AddAgentDialog({
     setPicked(null)
     setLogin('terminal')
     setSite('international')
-    setKey({ baseUrl: '', key: '', model: '' })
+    setKey({ key: '' })
     setAgyConfigMode('isolated')
     setAgySource('oauth')
     setFolderProbe(null)
@@ -575,8 +575,6 @@ function AddAgentDialog({
         await request('agents.setApiKey', {
           agentId: id,
           key: key.key.trim(),
-          ...(providers && key.baseUrl.trim() ? { baseUrl: key.baseUrl.trim() } : {}),
-          ...(providers && key.model.trim() ? { model: key.model.trim() } : {}),
         })
       }
       if (isAddedAgy && !existingHasUsableToken) {
@@ -1161,15 +1159,13 @@ function AddAgentDialog({
                     checked={loginMode === 'api-key'}
                     title={t('agents.add.loginKey')}
                     description={t(
-                      providers
-                        ? 'agents.add.loginKeyHint'
-                        : chosen?.harnessId === 'deepseek'
-                          ? 'agents.add.loginKeyHintDeepSeek'
-                          : chosen?.harnessId === 'codebuddy'
-                            ? 'agents.add.loginKeyHintCodebuddy'
-                            : chosen?.harnessId === 'glm'
-                              ? 'agents.add.loginKeyHintGlm'
-                              : 'agents.add.loginKeyHintOpenAi',
+                      chosen?.harnessId === 'deepseek'
+                        ? 'agents.add.loginKeyHintDeepSeek'
+                        : chosen?.harnessId === 'codebuddy'
+                          ? 'agents.add.loginKeyHintCodebuddy'
+                          : chosen?.harnessId === 'glm'
+                            ? 'agents.add.loginKeyHintGlm'
+                            : 'agents.add.loginKeyHintOpenAi',
                     )}
                     extra={
                       loginMode === 'api-key' &&
@@ -1214,12 +1210,10 @@ function AddAgentDialog({
 }
 
 interface KeyValue {
-  baseUrl: string
   key: string
-  model: string
 }
 
-/** The provider's address, the key and the model; Codex takes only an OpenAI key. */
+/** 仅支持厂商自有 API 密钥直接登录的智能体输入框。 */
 function ApiKeyFields({
   status,
   value,
@@ -1230,7 +1224,6 @@ function ApiKeyFields({
   onChange: (value: KeyValue) => void
 }) {
   const { t } = useTranslation('settings')
-  const providers = status.apiKey?.providers ?? false
   return (
     <div className="kettu-sd__stack">
       <input
@@ -1242,41 +1235,15 @@ function ApiKeyFields({
         aria-label={t('agents.key.key')}
         placeholder={t('agents.key.key')}
         className={DIALOG_MONO_FIELD}
-        onChange={(event) => onChange({ ...value, key: event.target.value })}
+        onChange={(event) => onChange({ key: event.target.value })}
       />
-      {providers && (
-        <>
-          <input
-            id="agent-base-url"
-            value={value.baseUrl}
-            autoComplete="off"
-            spellCheck={false}
-            aria-label={t('agents.key.baseUrl')}
-            placeholder={t('agents.key.baseUrlOptional')}
-            className={DIALOG_MONO_FIELD}
-            onChange={(event) => onChange({ ...value, baseUrl: event.target.value })}
-          />
-          <input
-            id="agent-model"
-            value={value.model}
-            autoComplete="off"
-            spellCheck={false}
-            aria-label={t('agents.key.model')}
-            placeholder={t('agents.key.modelOptional')}
-            className={DIALOG_MONO_FIELD}
-            onChange={(event) => onChange({ ...value, model: event.target.value })}
-          />
-        </>
-      )}
       <p className="kettu-sd__hint">
         {t(
-          providers
-            ? 'agents.key.noteClaude'
-            : status.harnessId === 'codebuddy'
-              ? 'agents.key.noteCodebuddy'
-              : status.harnessId === 'glm'
-                ? 'agents.key.noteGlm'
-                : 'agents.key.noteCodex',
+          status.harnessId === 'codebuddy'
+            ? 'agents.key.noteCodebuddy'
+            : status.harnessId === 'glm'
+              ? 'agents.key.noteGlm'
+              : 'agents.key.noteDeepSeek',
           { command: status.cli?.command ?? '' },
         )}
       </p>
@@ -1748,6 +1715,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           />
         )}
 
+        <AgentModelProvidersSection status={status} />
+
         {/* Spending is a usage statistic, shown on the Usage page; what is billed by use, as an
             API key, a gateway, a provider or a DeepSeek account, has no plan limits to show here. */}
         {status.disabled ||
@@ -1939,13 +1908,12 @@ function ApiKeyDialog({
 }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
-  const [value, setValue] = useState<KeyValue>({ baseUrl: '', key: '', model: '' })
+  const [value, setValue] = useState<KeyValue>({ key: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const providers = status.apiKey?.providers ?? false
   const close = (): void => {
     onOpenChange(false)
-    setValue({ baseUrl: '', key: '', model: '' })
+    setValue({ key: '' })
     setError(null)
     setBusy(false)
   }
@@ -1958,8 +1926,6 @@ function ApiKeyDialog({
       await request('agents.setApiKey', {
         agentId: status.id,
         key: value.key.trim(),
-        ...(providers && value.baseUrl.trim() ? { baseUrl: value.baseUrl.trim() } : {}),
-        ...(providers && value.model.trim() ? { model: value.model.trim() } : {}),
       })
       clearFirstRead(hostId, status.id)
       void readFirstOptions(hostId, status.id, true)

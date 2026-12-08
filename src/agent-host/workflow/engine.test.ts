@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { Platform } from '@shared/platform'
 import {
   DEFAULT_WORKING_STEPS,
   MAX_TASK_STEPS,
@@ -10,6 +12,8 @@ import {
   type TaskView,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
+import { createExec } from '../git/exec'
+import { createWorktreeGit } from '../worktrees/git'
 import {
   ReportAbortError,
   TaskEngine,
@@ -18,7 +22,7 @@ import {
   type TaskSessions,
   type TaskStepStart,
 } from './engine'
-import type { MergeResult, TaskGit } from './git'
+import { createTaskGit, type MergeResult, type TaskGit } from './git'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { RoleHint, WorkflowAgent } from './picks'
@@ -215,11 +219,13 @@ async function settle(): Promise<void> {
 
 async function harness(
   options: {
+    projectPath?: string
     workflows?: Record<string, string>
     agents?: WorkflowAgent[]
     stored?: TaskRecord[]
     titleTask?: TaskEngineDeps['titleTask']
     createWorktree?: NonNullable<TaskEngineDeps['worktrees']>['create']
+    git?: Partial<TaskGit>
     merge?: (branch: string) => MergeResult | Promise<MergeResult>
     /** 覆盖文档只读校验逻辑，便于模拟慢文档查询。 */
     writtenDocument?: TaskEngineDeps['documents']['written']
@@ -315,6 +321,7 @@ async function harness(
       return (await options.merge?.(branch)) ?? { merged: true, conflicts: [], error: null }
     },
     contains: async () => false,
+    ...options.git,
   }
   const deps: TaskEngineDeps = {
     store: {
@@ -437,7 +444,7 @@ async function harness(
   ) => {
     const view = await engine.start(
       {
-        projectPath: '/repo',
+        projectPath: options.projectPath ?? '/repo',
         workflowId: workflowIds[workflow] ?? workflow,
         text: 'Add an export button',
         pace: 'balanced',
@@ -4087,6 +4094,541 @@ steps:
     await h.engine.report(newFrontSid, { outcome: 'Done', note: 'front done', artifactId: null })
     await h.settle()
     expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')?.state).toBe('working')
+    h.engine.close()
+  })
+
+  it('#4546：多仓库任务容器并行步骤逐仓校验 HEAD、以共享分支名与仓库列表派生分支并逐仓合流', async () => {
+    const repoA = '/proj/repo-a'
+    const repoB = '/proj/repo-b'
+    const containerOf = (branch: string) => `/wt/${branch.replaceAll('/', '-')}`
+    const multiRecord = (branch: string, base: string, withCwd = true) => {
+      const container = containerOf(branch)
+      return {
+        path: container,
+        ...(withCwd ? { cwd: `${container}/repo-a` } : {}),
+        branch,
+        base,
+        baseOid: 'aaa111',
+        repositories: [
+          { repo: repoA, path: `${container}/repo-a`, base, baseOid: 'aaa111' },
+          { repo: repoB, path: `${container}/repo-b`, base, baseOid: 'bbb222' },
+        ],
+      }
+    }
+
+    const createCalls: { base: string; branch?: string; repositories?: string[]; text: string }[] =
+      []
+    const headCalls: string[] = []
+    const mergeCalls: { cwd: string; branch: string }[] = []
+    const containsCalls: { cwd: string; branch: string }[] = []
+
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      createWorktree: async (_projectPath, req) => {
+        createCalls.push({ ...req })
+        const branch = req.branch ?? 'kettu/multi-research'
+        return multiRecord(branch, req.base, createCalls.length === 1)
+      },
+      git: {
+        // 模拟真实多仓库容器：外层容器目录本身并非 Git 仓库（head 返回 null），仅各子仓库有各自 HEAD。
+        head: async (cwd) => {
+          headCalls.push(cwd)
+          if (cwd.endsWith('/repo-a')) return 'aaa111'
+          if (cwd.endsWith('/repo-b')) return 'bbb222'
+          return null
+        },
+        contains: async (cwd, branch) => {
+          containsCalls.push({ cwd, branch })
+          return false
+        },
+        merge: async (cwd, branch) => {
+          mergeCalls.push({ cwd, branch })
+          if (!cwd.endsWith('/repo-a') && !cwd.endsWith('/repo-b')) {
+            return { merged: false, conflicts: [], error: 'not a git repository' }
+          }
+          return { merged: true, conflicts: [], error: null }
+        },
+      },
+    })
+
+    const task = await h.start('parallel', { model: 'opus' })
+    const splitSid = h.sessionOf(task.id, 'split')
+    const mainContainer = containerOf('kettu/multi-research')
+
+    // 分叉前若任一子仓库存在未提交改动，report_step 应能按子仓路径前缀拦截。
+    h.uncommitted.set(`${mainContainer}/repo-b`, ['src/draft.ts'])
+    const blocked = await h.engine.report(splitSid, {
+      outcome: 'Done',
+      note: 'split ready',
+      artifactId: null,
+    })
+    expect(blocked.accepted).toBe(false)
+    expect(blocked.checks.find((c) => c.check === 'committed')).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining('repo-b/src/draft.ts'),
+    })
+
+    // 提交改动后顺利分叉，两个并行分支均应启动成功且不报 noCommit。
+    h.uncommitted.delete(`${mainContainer}/repo-b`)
+    const splitReport = await h.engine.report(splitSid, {
+      outcome: 'Done',
+      note: 'split done',
+      artifactId: null,
+    })
+    expect(splitReport.accepted).toBe(true)
+    await h.settle()
+
+    const afterSplit = h.engine.get(task.id)
+    expect(afterSplit.rounds.find((r) => r.stepId === 'front')?.state).toBe('working')
+    expect(afterSplit.rounds.find((r) => r.stepId === 'back')?.state).toBe('working')
+    // 确认从未把外层容器目录传给 git.head()。
+    expect(headCalls.includes(mainContainer)).toBe(false)
+    // 并行分支创建必须以父 lane 共享分支名作为 base，并透传 repositories 源仓库列表。
+    expect(createCalls.slice(1)).toEqual([
+      expect.objectContaining({
+        base: 'kettu/multi-research',
+        branch: 'kettu/multi-research-front',
+        repositories: [repoA, repoB],
+      }),
+      expect.objectContaining({
+        base: 'kettu/multi-research',
+        branch: 'kettu/multi-research-back',
+        repositories: [repoA, repoB],
+      }),
+    ])
+
+    // 两个并行分支完成后在 join 汇聚，验证逐子仓库合流进主任务容器的 repo-a 和 repo-b。
+    await h.engine.report(h.sessionOf(task.id, 'front'), {
+      outcome: 'Done',
+      note: 'front done',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'back'), {
+      outcome: 'Done',
+      note: 'back done',
+      artifactId: null,
+    })
+    await h.settle()
+
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')?.state).toBe('working')
+    expect(mergeCalls).toEqual([
+      { cwd: `${mainContainer}/repo-a`, branch: 'kettu/multi-research-front' },
+      { cwd: `${mainContainer}/repo-b`, branch: 'kettu/multi-research-front' },
+      { cwd: `${mainContainer}/repo-a`, branch: 'kettu/multi-research-back' },
+      { cwd: `${mainContainer}/repo-b`, branch: 'kettu/multi-research-back' },
+    ])
+    expect(containsCalls.every((call) => call.cwd !== mainContainer)).toBe(true)
+    h.engine.close()
+  })
+
+  it('#4546：多仓库合流首仓冲突时不丢弃剩余子仓合并，冲突解决提交后继续合流并放行上报', async () => {
+    const repoA = '/proj/repo-a'
+    const repoB = '/proj/repo-b'
+    const containerOf = (branch: string) => `/wt/${branch.replaceAll('/', '-')}`
+    const multiRecord = (branch: string, base: string) => {
+      const container = containerOf(branch)
+      return {
+        path: container,
+        branch,
+        base,
+        baseOid: 'aaa111',
+        repositories: [
+          { repo: repoA, path: `${container}/repo-a`, base, baseOid: 'aaa111' },
+          { repo: repoB, path: `${container}/repo-b`, base, baseOid: 'bbb222' },
+        ],
+      }
+    }
+
+    const mergedPairs = new Set<string>()
+    let repoAConflicting = true
+    const mergeCalls: { cwd: string; branch: string }[] = []
+
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      createWorktree: async (_projectPath, req) =>
+        multiRecord(req.branch ?? 'kettu/multi-conflict', req.base),
+      git: {
+        head: async (cwd) => (cwd.endsWith('/repo-a') || cwd.endsWith('/repo-b') ? 'abc123' : null),
+        contains: async (cwd, branch) => mergedPairs.has(`${cwd}::${branch}`),
+        merging: async (cwd) => repoAConflicting && cwd.endsWith('/repo-a'),
+        conflicts: async (cwd) =>
+          repoAConflicting && cwd.endsWith('/repo-a') ? ['shared.ts'] : [],
+        merge: async (cwd, branch) => {
+          mergeCalls.push({ cwd, branch })
+          if (repoAConflicting && cwd.endsWith('/repo-a') && branch.endsWith('-front')) {
+            return { merged: false, conflicts: ['shared.ts'], error: null }
+          }
+          mergedPairs.add(`${cwd}::${branch}`)
+          return { merged: true, conflicts: [], error: null }
+        },
+      },
+    })
+
+    const task = await h.start('parallel', { model: 'opus' })
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await h.settle()
+    await h.engine.report(h.sessionOf(task.id, 'front'), {
+      outcome: 'Done',
+      note: 'front',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'back'), {
+      outcome: 'Done',
+      note: 'back',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const joinSid = h.sessionOf(task.id, 'join')
+    const mainContainer = containerOf('kettu/multi-conflict')
+
+    // 冲突尚未解决前，join 上报应被子仓 merging/conflicts 检测拦截并标明 repo-a/shared.ts。
+    const whileConflicting = await h.engine.report(joinSid, {
+      outcome: 'Pass',
+      note: null,
+      artifactId: null,
+    })
+    expect(whileConflicting.accepted).toBe(false)
+    expect(whileConflicting.checks.find((c) => c.check === 'merged')).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining('repo-a/shared.ts'),
+    })
+
+    // 解决并提交 repo-a 冲突（repo-a 现已包含 front 分支），再次 report_step 时应自动继续合流 repo-b 与 back 分支并放行。
+    repoAConflicting = false
+    mergedPairs.add(`${mainContainer}/repo-a::kettu/multi-conflict-front`)
+    const afterResolved = await h.engine.report(joinSid, {
+      outcome: 'Pass',
+      note: null,
+      artifactId: null,
+    })
+    expect(afterResolved.accepted).toBe(true)
+    expect(mergeCalls).toEqual([
+      { cwd: `${mainContainer}/repo-a`, branch: 'kettu/multi-conflict-front' },
+      { cwd: `${mainContainer}/repo-b`, branch: 'kettu/multi-conflict-front' },
+      { cwd: `${mainContainer}/repo-a`, branch: 'kettu/multi-conflict-back' },
+      { cwd: `${mainContainer}/repo-b`, branch: 'kettu/multi-conflict-back' },
+    ])
+    expect(h.engine.get(task.id).status).toBe('done')
+    h.engine.close()
+  })
+
+  it('#4546：多仓库中存在真实 unborn 子仓时仍准确报 noCommit，且旧 start_failed 任务重试后正常续跑', async () => {
+    const repoA = '/proj/repo-a'
+    const repoB = '/proj/repo-b'
+    const containerOf = (branch: string) => `/wt/${branch.replaceAll('/', '-')}`
+    const multiRecord = (branch: string, base: string) => {
+      const container = containerOf(branch)
+      return {
+        path: container,
+        cwd: `${container}/repo-a`,
+        branch,
+        base,
+        baseOid: 'aaa111',
+        repositories: [
+          { repo: repoA, path: `${container}/repo-a`, base, baseOid: 'aaa111' },
+          { repo: repoB, path: `${container}/repo-b`, base, baseOid: 'bbb222' },
+        ],
+      }
+    }
+
+    let repoBHasCommit = false
+    const createCalls: { base: string; branch?: string; repositories?: string[] }[] = []
+
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      createWorktree: async (_projectPath, req) => {
+        createCalls.push({
+          base: req.base,
+          branch: req.branch,
+          ...(req.repositories ? { repositories: req.repositories } : {}),
+        })
+        return multiRecord(req.branch ?? 'kettu/unborn-check', req.base)
+      },
+      git: {
+        head: async (cwd) => {
+          if (cwd.endsWith('/repo-a')) return 'aaa111'
+          if (cwd.endsWith('/repo-b')) return repoBHasCommit ? 'bbb222' : null
+          return null
+        },
+      },
+    })
+
+    const task = await h.start('parallel', { model: 'opus' })
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split done',
+      artifactId: null,
+    })
+    await h.settle()
+
+    // repo-b 为真实 unborn 仓库：两个并行步骤均进入 start_failed，不创建并行 worktree。
+    const stuckTask = h.engine.get(task.id)
+    expect(stuckTask.rounds.find((r) => r.stepId === 'front')).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'start_failed' },
+    })
+    expect(stuckTask.rounds.find((r) => r.stepId === 'back')).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'start_failed' },
+    })
+    expect(createCalls).toHaveLength(1)
+
+    // 模拟已落盘的 start_failed 状态在 repo-b 具备提交后重试：保留已完成 split，成功启动两个并行分支。
+    repoBHasCommit = true
+    await h.engine.retry(task.id, 'front', null)
+    await h.engine.retry(task.id, 'back', null)
+    await h.settle()
+
+    const retried = h.engine.get(task.id)
+    expect(retried.rounds.filter((r) => r.stepId === 'split')).toHaveLength(1)
+    expect(retried.rounds.findLast((r) => r.stepId === 'front')?.state).toBe('working')
+    expect(retried.rounds.findLast((r) => r.stepId === 'back')?.state).toBe('working')
+    expect(createCalls.slice(1)).toEqual([
+      {
+        base: 'kettu/unborn-check',
+        branch: 'kettu/unborn-check-front',
+        repositories: [repoA, repoB],
+      },
+      {
+        base: 'kettu/unborn-check',
+        branch: 'kettu/unborn-check-back',
+        repositories: [repoA, repoB],
+      },
+    ])
+    h.engine.close()
+  })
+
+  it('#4546：多仓库并行分支直接 end: done 时逐仓合入主任务容器并支持冲突重试续合', async () => {
+    const repoA = '/proj/repo-a'
+    const repoB = '/proj/repo-b'
+    const containerOf = (branch: string) => `/wt/${branch.replaceAll('/', '-')}`
+    const multiRecord = (branch: string, base: string) => {
+      const container = containerOf(branch)
+      return {
+        path: container,
+        branch,
+        base,
+        baseOid: 'aaa111',
+        repositories: [
+          { repo: repoA, path: `${container}/repo-a`, base, baseOid: 'aaa111' },
+          { repo: repoB, path: `${container}/repo-b`, base, baseOid: 'bbb222' },
+        ],
+      }
+    }
+
+    const mergedPairs = new Set<string>()
+    let conflictOnA = true
+    const mergeCalls: { cwd: string; branch: string }[] = []
+
+    const h = await harness({
+      workflows: { wide: WIDE },
+      useRealDefault: true,
+      createWorktree: async (_projectPath, req) =>
+        multiRecord(req.branch ?? 'kettu/wide-multi', req.base),
+      git: {
+        head: async (cwd) => (cwd.endsWith('/repo-a') || cwd.endsWith('/repo-b') ? 'abc123' : null),
+        contains: async (cwd, branch) => mergedPairs.has(`${cwd}::${branch}`),
+        merge: async (cwd, branch) => {
+          mergeCalls.push({ cwd, branch })
+          if (conflictOnA && cwd.endsWith('/repo-a')) {
+            return { merged: false, conflicts: ['index.ts'], error: null }
+          }
+          mergedPairs.add(`${cwd}::${branch}`)
+          return { merged: true, conflicts: [], error: null }
+        },
+      },
+    })
+
+    const task = await h.start('wide', { model: 'opus' })
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const mainContainer = containerOf('kettu/wide-multi')
+    const reportEnd = await h.engine.report(h.sessionOf(task.id, 'a'), {
+      outcome: 'Done',
+      note: 'a done',
+      artifactId: null,
+    })
+    expect(reportEnd.accepted).toBe(true)
+    expect(h.engine.get(task.id).status).toBe('running')
+    expect(h.engine.get(task.id).needs).toContainEqual({
+      kind: 'end_merge',
+      stepId: 'a',
+      conflicts: ['repo-a/index.ts'],
+      error: null,
+    })
+
+    // 解决 repo-a 冲突并提交后点 Retry，跳过已合入的 repo-a 并继续合并 repo-b 直至任务完成。
+    conflictOnA = false
+    mergedPairs.add(`${mainContainer}/repo-a::kettu/wide-multi-a`)
+    await h.engine.retry(task.id, 'a', null)
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(mergeCalls).toEqual([
+      { cwd: `${mainContainer}/repo-a`, branch: 'kettu/wide-multi-a' },
+      { cwd: `${mainContainer}/repo-b`, branch: 'kettu/wide-multi-a' },
+    ])
+    h.engine.close()
+  })
+
+  it('#4546：真实双独立 Git 仓库多仓库容器端到端分叉、各自新提交与汇聚合并', async () => {
+    const fixture = mkdtempSync(path.join(os.tmpdir(), 'kettu-multi-wf-git-'))
+    dirs.push(fixture)
+    const emptyConfig = path.join(fixture, 'empty.gitconfig')
+    writeFileSync(emptyConfig, '')
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Fixture',
+      GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+      GIT_COMMITTER_NAME: 'Fixture',
+      GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: emptyConfig,
+    }
+    const runGit = (cwd: string, ...args: string[]): string =>
+      execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim()
+    const commitFile = (cwd: string, file: string, content: string, message: string): void => {
+      writeFileSync(path.join(cwd, file), content)
+      runGit(cwd, 'add', file)
+      runGit(cwd, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message)
+    }
+
+    // 构建两个历史完全独立的真实 Git 仓库，并把项目根设为 repo-a、额外仓库含 repo-b。
+    const repoA = path.join(fixture, 'repo-a')
+    const repoB = path.join(fixture, 'repo-b')
+    mkdirSync(repoA)
+    mkdirSync(repoB)
+    runGit(repoA, 'init', '-q', '-b', 'main')
+    commitFile(repoA, 'a.txt', 'init-a\n', 'init repo-a')
+    runGit(repoB, 'init', '-q', '-b', 'main')
+    commitFile(repoB, 'b.txt', 'init-b\n', 'init repo-b')
+
+    const exec = createExec(() => gitEnv).exec
+    const realTaskGit = createTaskGit(exec)
+    const realWorktrees = createWorktreeGit({
+      exec,
+      platform: process.platform as Platform,
+      homeDir: path.join(fixture, 'home'),
+      random: () => 'fedcba9876',
+    })
+    const wtRoot = path.join(fixture, 'worktrees')
+
+    const h = await harness({
+      projectPath: repoA,
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      git: realTaskGit,
+      createWorktree: async (projectPath, req) =>
+        realWorktrees.create({
+          projectPath,
+          projectRoot: repoA,
+          projectRepositories: [repoA, repoB],
+          ...(req.repositories ? { repositories: req.repositories } : {}),
+          root: wtRoot,
+          base: req.base,
+          ...(req.branch ? { branch: req.branch } : {}),
+          template: 'kettu/{slug}',
+          text: req.text,
+        }),
+    })
+
+    const task = await h.start('parallel', { model: 'opus' })
+    const waitForState = async (stepId: string, expected: string): Promise<void> => {
+      const deadline = Date.now() + 8_000
+      while (Date.now() < deadline) {
+        const round = h.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)
+        if (round?.state === expected) return
+        if (round?.state === 'stuck') {
+          throw new Error(
+            `step ${stepId} stuck: ${round.stuck?.reason} (${round.stuck?.detail ?? ''})`,
+          )
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error(
+        `timed out waiting for ${stepId} -> ${expected}; rounds=${JSON.stringify(h.engine.get(task.id).rounds)}`,
+      )
+    }
+
+    await waitForState('split', 'working')
+    const splitStep = h.created.find((item) => item.task.stepId === 'split')!
+    const mainWt = splitStep.worktree!
+    expect(mainWt.repositories).toHaveLength(2)
+    expect(mainWt.cwd).not.toBe(mainWt.path)
+    // 外层容器本身确非 Git 仓库（直接 rev-parse HEAD 返回 null）。
+    expect(await realTaskGit.head(mainWt.path)).toBeNull()
+
+    const mainRepoA = mainWt.repositories![0]!.path
+    const mainRepoB = mainWt.repositories![1]!.path
+    // 父分支在两个子仓库各自新增一次提交，确保并行分支均从父分支最新提交起步而非回退到旧默认分支。
+    commitFile(mainRepoA, 'parent-a.txt', 'from-split-a\n', 'split commit in repo-a')
+    commitFile(mainRepoB, 'parent-b.txt', 'from-split-b\n', 'split commit in repo-b')
+
+    const splitRes = await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split finished',
+      artifactId: null,
+    })
+    expect(splitRes.accepted).toBe(true)
+    await waitForState('front', 'working')
+    await waitForState('back', 'working')
+
+    const frontWt = h.created.find((item) => item.task.stepId === 'front')!.worktree!
+    const backWt = h.created.find((item) => item.task.stepId === 'back')!.worktree!
+    expect(frontWt.repositories).toHaveLength(2)
+    expect(backWt.repositories).toHaveLength(2)
+    // 两个并行分支都继承了父分支在两个子仓库的新提交。
+    expect(readFileSync(path.join(frontWt.repositories![0]!.path, 'parent-a.txt'), 'utf8')).toBe(
+      'from-split-a\n',
+    )
+    expect(readFileSync(path.join(frontWt.repositories![1]!.path, 'parent-b.txt'), 'utf8')).toBe(
+      'from-split-b\n',
+    )
+    expect(readFileSync(path.join(backWt.repositories![0]!.path, 'parent-a.txt'), 'utf8')).toBe(
+      'from-split-a\n',
+    )
+    expect(readFileSync(path.join(backWt.repositories![1]!.path, 'parent-b.txt'), 'utf8')).toBe(
+      'from-split-b\n',
+    )
+
+    // front 在 repo-a 提交、back 在 repo-b 提交，然后汇聚进 join。
+    commitFile(frontWt.repositories![0]!.path, 'front-a.txt', 'front-work\n', 'front commit')
+    commitFile(backWt.repositories![1]!.path, 'back-b.txt', 'back-work\n', 'back commit')
+
+    await h.engine.report(h.sessionOf(task.id, 'front'), {
+      outcome: 'Done',
+      note: 'front done',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'back'), {
+      outcome: 'Done',
+      note: 'back done',
+      artifactId: null,
+    })
+    await waitForState('join', 'working')
+
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')?.state).toBe('working')
+    expect(readFileSync(path.join(mainRepoA, 'front-a.txt'), 'utf8')).toBe('front-work\n')
+    expect(readFileSync(path.join(mainRepoB, 'back-b.txt'), 'utf8')).toBe('back-work\n')
+
+    const joinRes = await h.engine.report(h.sessionOf(task.id, 'join'), {
+      outcome: 'Pass',
+      note: null,
+      artifactId: null,
+    })
+    expect(joinRes.accepted).toBe(true)
+    expect(h.engine.get(task.id).status).toBe('done')
     h.engine.close()
   })
 })

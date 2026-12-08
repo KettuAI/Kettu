@@ -28,6 +28,19 @@ function fakeCipher(): IdentityCipher {
   }
 }
 
+/**
+ * 生成公钥/私钥均完整的 Ed25519 测试密钥对，规避 ssh2@1.17.0 `lib/keygen.js`
+ * 在公钥首字节为 0x00 时（约 1/256 概率）误裁为 31 字节导致公私钥均畸形的上游缺陷。
+ */
+function generateEd25519Pair(): { private: string; public: string } {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const pair = sshUtils.generateKeyPairSync('ed25519')
+    const parsed = sshUtils.parseKey(pair.private)
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return pair
+  }
+  throw new Error('Failed to generate a valid OpenSSH ed25519 test key pair')
+}
+
 describe('SshVault, SshSecretsStore and SshAuditLog', () => {
   let dir = ''
 
@@ -141,7 +154,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(isSshAgentSocketPath('/tmp/agent.sock', 'win32')).toBe(false)
 
     // 支持 OpenSSH 公钥与 SHA256 指纹，并拒绝误贴私钥 PEM。
-    const pair = sshUtils.generateKeyPairSync('ed25519')
+    const pair = generateEd25519Pair()
     const parsedFromPub = parseSshPublicKeyFilter(pair.public)
     expect(parsedFromPub.algorithm).toBe('ssh-ed25519')
     expect(parsedFromPub.fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]{43}$/)
@@ -189,7 +202,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     ).rejects.toThrow(/SSH agent socket path/i)
     expect(secrets.has(id)).toBe(true)
 
-    const pair = sshUtils.generateKeyPairSync('ed25519')
+    const pair = generateEd25519Pair()
     await expect(
       vault.upsertCredential({
         id,

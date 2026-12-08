@@ -56,6 +56,7 @@ import {
   PERMISSION_GATE_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
   PERMISSION_TITLE,
+  PROVIDERS_VARIABLE,
   piAutoAllowTools,
   piExtension,
   piServers,
@@ -1072,6 +1073,9 @@ export class PiConnection implements AgentConnection {
       extra[NAVIGATE_VARIABLE] = '1'
       const servers = piServers(session.options.mcpServers ?? [])
       if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+      if (session.options.providerLaunch?.piProvider) {
+        extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
+      }
     } else {
       session.permissionNonce = null
       if (this.extension && session.options.hidden !== 'side') {
@@ -1080,6 +1084,9 @@ export class PiConnection implements AgentConnection {
         extra[NAVIGATE_VARIABLE] = '1'
         const servers = piServers(session.options.mcpServers ?? [])
         if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+        if (session.options.providerLaunch?.piProvider) {
+          extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
+        }
       }
     }
     for (const root of session.options.skillRoots ?? []) args.push('--skill', root)
@@ -1163,6 +1170,25 @@ export class PiConnection implements AgentConnection {
       this.hooks.modelProviders?.(modelProviders(session.models))
     }
     this.took(session, state)
+    const piProvider = session.options.providerLaunch?.piProvider
+    const wantedModel = piProvider?.models[0]
+    if (piProvider && wantedModel) {
+      const target = session.models.find(
+        (m) => m.provider === piProvider.providerKey && m.id === wantedModel.id,
+      )
+      if (target) {
+        await proc.rpc
+          .request(
+            { type: 'set_model', provider: target.provider, modelId: target.id },
+            START_TIMEOUT_MS,
+          )
+          .then(() => {
+            session.model = target
+            session.mapper.setContextWindow(target.contextWindow)
+          })
+          .catch(() => {})
+      }
+    }
   }
 
   /** Takes the id and file pi named the session, which a fork changes. */

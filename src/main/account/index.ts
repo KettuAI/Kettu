@@ -52,6 +52,8 @@ import {
 
 /** How long the browser has to come back before the loopback port closes. */
 export const SIGN_IN_TIMEOUT_MS = 10 * 60_000
+/** 账号头像拉取失败后的默认重试冷却时间（毫秒），避免窗口频繁聚焦反复发起请求。 */
+export const AVATAR_RETRY_COOLDOWN_MS = 30_000
 
 export interface AccountOptions {
   file: string
@@ -136,6 +138,12 @@ export class Account {
     failure: null,
   }
   private avatar: { url: string; picture: string | null } | null = null
+  /** 当前正在拉取的账号头像元数据，用于并发去重与过期回调丢弃。 */
+  private avatarLoading: { url: string; generation: number; attempt: number } | null = null
+  /** 上次头像拉取失败的 URL 与时间戳，用于控制自动重试冷却。 */
+  private avatarFailed: { url: string; at: number } | null = null
+  /** 每次头像拉取递增的序号，避免旧请求晚到覆盖新请求状态。 */
+  private avatarAttempt = 0
   /** From the last read of the account; not written down, since it changes on the service. */
   private limits: { plan: AccountPlan | null; usage: AccountUsage | null; points: number | null } =
     { plan: null, usage: null, points: null }
@@ -539,10 +547,21 @@ export class Account {
     this.generation++
     this.stored = stored
     this.access = null
+    if (!stored || this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
+    this.avatarLoading = null
+    this.avatarFailed = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     this.emit()
     if (stored && this.options.deviceName) void this.syncClientName()
+  }
+
+  /**
+   * 立即重试拉取当前已登录账号的头像（如代理设置变更后调用）。
+   * 若头像已加载成功则直接跳过；若上次失败或旧请求仍在挂起，则绕过冷却重新拉取。
+   */
+  retryAvatar(): void {
+    this.loadAvatar(true)
   }
 
   stop(): void {
@@ -642,6 +661,8 @@ export class Account {
     this.stored = stored
     this.limits = { plan: me.plan, usage: me.usage, points: me.points }
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+    this.avatarLoading = null
+    this.avatarFailed = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
   }
@@ -849,6 +870,8 @@ export class Account {
     this.stored = null
     this.access = null
     this.avatar = null
+    this.avatarLoading = null
+    this.avatarFailed = null
     this.limits = { plan: null, usage: null, points: null }
     this.signedOut = { reason, failure: null }
     this.emit()
@@ -1020,20 +1043,59 @@ export class Account {
     return this.status()
   }
 
-  private loadAvatar(): void {
-    if (!this.options.cloud()) return
+  private loadAvatar(force = false): void {
+    if (this.stopped || !this.options.cloud()) return
     const url = this.stored?.profile.avatarUrl ?? null
     if (!url) {
       this.avatar = null
+      this.avatarLoading = null
+      this.avatarFailed = null
       return
     }
-    if (this.avatar?.url === url) return
-    this.avatar = { url, picture: null }
-    void this.options.avatar(url).then((picture) => {
-      if (this.avatar?.url !== url || !picture) return
-      this.avatar = { url, picture }
-      this.emit()
-    })
+    // 同一 URL 已成功拿到图片时无需重复拉取。
+    if (this.avatar?.url === url && this.avatar.picture !== null) return
+    if (!force) {
+      // 同一登录代际下该 URL 正在拉取中，避免并发重复发请求。
+      if (this.avatarLoading?.url === url && this.avatarLoading.generation === this.generation) {
+        return
+      }
+      // 刚失败过的同一 URL 在冷却期内不重复拉取，防止窗口频繁 focus 反复触发。
+      if (
+        this.avatarFailed?.url === url &&
+        this.now() - this.avatarFailed.at < AVATAR_RETRY_COOLDOWN_MS
+      ) {
+        return
+      }
+    }
+    if (this.avatar?.url !== url) {
+      this.avatar = { url, picture: null }
+    }
+    this.avatarFailed = null
+    const generation = this.generation
+    const attempt = ++this.avatarAttempt
+    this.avatarLoading = { url, generation, attempt }
+    const finish = (picture: string | null): void => {
+      if (this.avatarLoading?.attempt === attempt) {
+        this.avatarLoading = null
+      }
+      if (
+        this.stopped ||
+        generation !== this.generation ||
+        this.stored?.profile.avatarUrl !== url ||
+        attempt !== this.avatarAttempt
+      ) {
+        return
+      }
+      if (picture) {
+        this.avatar = { url, picture }
+        this.avatarFailed = null
+        this.emit()
+      } else {
+        this.avatar = { url, picture: null }
+        this.avatarFailed = { url, at: this.now() }
+      }
+    }
+    void this.options.avatar(url).then(finish, () => finish(null))
   }
 
   private emit(): void {

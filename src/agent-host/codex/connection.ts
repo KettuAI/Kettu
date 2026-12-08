@@ -104,7 +104,11 @@ import {
 } from './config'
 import { estimateMcpServers, estimateSkills } from './context'
 import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
-import { configWarningDedupeKey, parseConfigWarningNotification } from './config-warning'
+import {
+  configWarningDedupeKey,
+  isOmittedServiceTierWarningMessage,
+  parseConfigWarningNotification,
+} from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
 import { childThreads, childTurnEffect, ThreadMapper } from './mapper'
 import {
@@ -1097,7 +1101,10 @@ export class CodexConnection implements AgentConnection {
       this.trustRoots(cwd, options),
       this.configuredMcpServers(cwd, options),
     ])
-    return sessionConfig(cwd, options, folders, configured)
+    const base = sessionConfig(cwd, options, folders, configured)
+    const providerConfig = options.providerLaunch?.codexThreadConfig?.config
+    if (!providerConfig) return base
+    return { ...base, ...(providerConfig as Record<string, JsonValue>) }
   }
 
   private async record(
@@ -1155,7 +1162,8 @@ export class CodexConnection implements AgentConnection {
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
-    await this.requireSignIn()
+    const codexProvider = options.providerLaunch?.codexThreadConfig
+    if (!codexProvider) await this.requireSignIn()
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
     if (options.hidden === 'options') await this.readModels()
     const mode = modeOf(DEFAULT_MODE)!
@@ -1167,6 +1175,13 @@ export class CodexConnection implements AgentConnection {
       approvalsReviewer: mode.approvalsReviewer,
       sandbox: sandboxMode(mode.sandbox),
       config: await this.buildSessionConfig(cwd, options),
+      ...(codexProvider
+        ? {
+            modelProvider: codexProvider.modelProvider,
+            model: codexProvider.model,
+            serviceTier: STANDARD_SERVICE_TIER,
+          }
+        : {}),
       ...developerInstructions(options),
       ephemeral: hidden,
       experimentalRawEvents: false,
@@ -1193,7 +1208,8 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions,
   ): Promise<ThreadRecord> {
-    await this.requireSignIn()
+    const codexProvider = options.providerLaunch?.codexThreadConfig
+    if (!codexProvider) await this.requireSignIn()
     const seen = this.threads.get(threadId)
     const known = seen?.known ? seen.settings : undefined
     const mode = known ? modeOf(known.mode) : null
@@ -1209,6 +1225,13 @@ export class CodexConnection implements AgentConnection {
           }
         : {}),
       config: await this.buildSessionConfig(cwd, options),
+      ...(codexProvider
+        ? {
+            modelProvider: codexProvider.modelProvider,
+            model: codexProvider.model,
+            serviceTier: STANDARD_SERVICE_TIER,
+          }
+        : {}),
       ...developerInstructions(options),
       excludeTurns: true,
     })
@@ -1896,14 +1919,18 @@ export class CodexConnection implements AgentConnection {
     }
     if (!QUIET.has(method)) {
       if (method === 'warning' && typeof p.message === 'string') {
-        const matched = this.recentConfigWarnings.get(p.message.trim())
-        if (matched) {
-          this.deliver(threadId, {
-            method: 'configWarning',
-            params: { ...matched, summary: p.message },
-          })
+        if (isOmittedServiceTierWarningMessage(p.message)) {
+          this.hooks.log('info', `Codex: ${p.message.trim()}`)
         } else {
-          this.deliver(threadId, { method, params })
+          const matched = this.recentConfigWarnings.get(p.message.trim())
+          if (matched) {
+            this.deliver(threadId, {
+              method: 'configWarning',
+              params: { ...matched, summary: p.message },
+            })
+          } else {
+            this.deliver(threadId, { method, params })
+          }
         }
       } else {
         this.deliver(threadId, { method, params })

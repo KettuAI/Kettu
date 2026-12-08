@@ -215,4 +215,32 @@ describe('forwardedKey', () => {
     // macOS 上 Shift+Cmd+P 由系统菜单直接处理，无需通过 app:shortcut 转发。
     expect(forwardedKey(keyInput({ meta: true, shift: true }), 'darwin')).toBeNull()
   })
+
+  it('forwards Ctrl+Shift+N on Windows/Linux and leaves Cmd+Shift+N to the macOS menu', () => {
+    const winKey = keyInput({ key: 'N', code: 'KeyN', control: true, shift: true })
+    expect(forwardedKey(winKey, 'win32')).toMatchObject({
+      key: 'N',
+      code: 'KeyN',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    expect(forwardedKey(winKey, 'linux')).toMatchObject({
+      key: 'N',
+      code: 'KeyN',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    // Plain Ctrl+N still forwards for New session on Windows/Linux.
+    expect(
+      forwardedKey(keyInput({ key: 'n', code: 'KeyN', control: true, shift: false }), 'win32'),
+    ).toMatchObject({
+      key: 'n',
+      ctrlKey: true,
+      shiftKey: false,
+    })
+    // On macOS, Cmd+Shift+N is handled by the native File menu accelerator.
+    expect(
+      forwardedKey(keyInput({ key: 'N', code: 'KeyN', meta: true, shift: true }), 'darwin'),
+    ).toBeNull()
+  })
 })

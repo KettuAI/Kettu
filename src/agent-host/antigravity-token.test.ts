@@ -10,7 +10,9 @@ import {
   antigravityTokenFile,
   decodeAgyStoredToken,
   importAgyTokenText,
+  isAgyExplicitAuthRejection,
   isAgyTokenRefreshFailure,
+  isAgyTransientNetworkError,
   parseAgyLogIdentity,
   probeAntigravityFolder,
   probeSystemKeychainAgyAccount,
@@ -204,7 +206,29 @@ describe('antigravity import, probe, log parsing and local sign-out', () => {
     expect(
       isAgyTokenRefreshFailure('Error: oauth2: "invalid_grant" Token has been expired or revoked'),
     ).toBe(true)
-    expect(isAgyTokenRefreshFailure('network timeout')).toBe(false)
+    expect(isAgyTokenRefreshFailure('oauth2: cannot fetch token: 401 Unauthorized')).toBe(true)
+    expect(isAgyExplicitAuthRejection('HTTP 403 Forbidden')).toBe(true)
+
+    // 瞬态网络故障（超时、TLS/socket 重置、EOF、DNS、代理瞬断与 5xx）绝不能被归为凭据失效。
+    const transientSamples = [
+      'network timeout',
+      'Post "https://oauth2.googleapis.com/token": net/http: TLS handshake timeout',
+      'oauth2: cannot fetch token: 503 Service Unavailable',
+      'oauth2: cannot fetch token: Post "https://oauth2.googleapis.com/token": EOF',
+      'oauth2: failed to refresh token: read tcp 10.0.0.1:1234->142.250.0.1:443: connection reset by peer',
+      'token refresh failed due to network error: dial tcp: lookup oauth2.googleapis.com: no such host',
+      'keyringAuth: timed out after 10s, skipping keyring auth',
+      'proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused',
+      'getaddrinfo ENOTFOUND oauth2.googleapis.com',
+      'read error: ECONNRESET',
+    ]
+    for (const sample of transientSamples) {
+      expect(isAgyTokenRefreshFailure(sample), sample).toBe(false)
+      expect(isAgyExplicitAuthRejection(sample), sample).toBe(false)
+    }
+    for (const sample of transientSamples.slice(1)) {
+      expect(isAgyTransientNetworkError(sample), sample).toBe(true)
+    }
   })
 
   it('snapshots a read-only system keyring entry into an isolated folder', async () => {

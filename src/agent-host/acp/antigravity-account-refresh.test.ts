@@ -1179,4 +1179,194 @@ describe('Google Antigravity account cache refresh (#3493)', () => {
     expect(setup.runProgram.mock.calls[0]?.[0].args).toEqual(['usage', '--json'])
     expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(30)
   })
+
+  it('后台刷新额度遇网络超时/EOF/503/socket reset 或裸登录提示时保持 signed-in 且不清空账号，仅记录 limitsError 并支持恢复；真实 invalid_grant 则正确翻 required (#4555)', async () => {
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'steady@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.8,
+      },
+      withWorkAgent: true,
+      workInitial: {
+        email: 'work@example.com',
+        label: 'Google AI Pro',
+        usageRemaining: 0.7,
+      },
+      cliVersion: '1.5.25',
+      timings: { limitsMs: 0 },
+    })
+    await writeLogEntry(setup.root, 'cli-20261208_090000.log', 'steady@example.com', {
+      glogTime: '1208 09:00:00.000000',
+      storage: 'keyring',
+    })
+    await writeStoredToken(setup.workFolder, 'work@example.com')
+
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Google AI Ultra',
+            email: 'steady@example.com',
+            tier: '20x',
+          },
+          limits: [
+            {
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini Models',
+              usedPercent: 20,
+              resetsAt: Date.parse('2099-01-01T05:00:00Z'),
+              state: 'ok',
+              observedAt: Date.now() - 60_000,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+        'antigravity~work': {
+          account: {
+            kind: 'account',
+            label: 'Google AI Pro',
+            email: 'work@example.com',
+          },
+          limits: [
+            {
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini Models',
+              usedPercent: 30,
+              resetsAt: Date.parse('2099-01-01T05:00:00Z'),
+              state: 'ok',
+              observedAt: Date.now() - 60_000,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await setup.agents.detectAll()
+    // 首次成功读取后两账号均进入明确的 signed-in 状态。
+    await setup.agents.refreshLimits('antigravity')
+    await setup.agents.refreshLimits('antigravity~work')
+    expect(setup.agents.status('antigravity').signIn).toBe('signed-in')
+    expect(setup.agents.status('antigravity~work').signIn).toBe('signed-in')
+
+    const transientCases: Array<{
+      name: string
+      run: (opts: ProgramOptions) => ProgramRun
+    }> = [
+      {
+        name: 'timeout',
+        run: () => ({
+          code: null,
+          signal: 'SIGTERM',
+          stdout: '',
+          output: new TextRing(16 * 1024),
+          timedOut: true,
+          aborted: false,
+        }),
+      },
+      {
+        name: 'EOF',
+        run: () => {
+          const output = new TextRing(16 * 1024)
+          const msg =
+            'Error: oauth2: cannot fetch token: Post "https://oauth2.googleapis.com/token": unexpected EOF\n'
+          output.push(msg)
+          return { code: 1, signal: null, stdout: '', output, timedOut: false, aborted: false }
+        },
+      },
+      {
+        name: '503',
+        run: () => {
+          const output = new TextRing(16 * 1024)
+          const msg = 'Error: oauth2: cannot fetch token: 503 Service Unavailable\n'
+          output.push(msg)
+          return { code: 1, signal: null, stdout: '', output, timedOut: false, aborted: false }
+        },
+      },
+      {
+        name: 'socket reset',
+        run: () => {
+          const output = new TextRing(16 * 1024)
+          const msg = 'Error: read tcp 10.0.0.1:443: connection reset by peer (ECONNRESET)\n'
+          output.push(msg)
+          return { code: 1, signal: null, stdout: '', output, timedOut: false, aborted: false }
+        },
+      },
+      {
+        name: 'bare sign-in prompt during background poll',
+        run: (opts) => {
+          const msg =
+            'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n'
+          opts.onOutput?.(msg)
+          const output = new TextRing(16 * 1024)
+          output.push(msg)
+          return { code: 1, signal: null, stdout: '', output, timedOut: false, aborted: true }
+        },
+      },
+    ]
+
+    // 1. 瞬态网络故障及后台裸登录提示：默认账号与独立账号均必须保持 signed-in、不清空账号、仅写 limitsError。
+    for (const tc of transientCases) {
+      setup.runProgram.mockImplementationOnce(async (opts) => tc.run(opts))
+      await expect(setup.agents.refreshLimits('antigravity')).rejects.toThrow()
+      const defaultStatus = setup.agents.status('antigravity')
+      expect(defaultStatus.signIn, tc.name).toBe('signed-in')
+      expect(defaultStatus.account, tc.name).toEqual({
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'steady@example.com',
+        tier: '20x',
+      })
+      expect(defaultStatus.limits, tc.name).toHaveLength(1)
+      expect(defaultStatus.limitsError, tc.name).toBeTruthy()
+
+      // 网络恢复后强制或下次重试可立即自愈并清空 limitsError（无需重新登录）。
+      setup.runProgram.mockImplementationOnce(async () => finishedProgram(makeUsageReply(0.6)))
+      await setup.agents.refreshLimits('antigravity', { force: true, probePlan: false })
+      expect(setup.agents.status('antigravity').signIn, `${tc.name} recovery`).toBe('signed-in')
+      expect(setup.agents.status('antigravity').limitsError, `${tc.name} recovery`).toBeUndefined()
+      expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(40)
+    }
+
+    // 2. 独立文件 Token 账号在本地 Token 仍有效时遇到裸登录提示：同样保留 signed-in 与账号信息。
+    setup.runProgram.mockImplementationOnce(async (opts) => {
+      const msg = 'Error: Please sign in to view account usage.\n'
+      opts.onOutput?.(msg)
+      const output = new TextRing(16 * 1024)
+      output.push(msg)
+      return { code: 1, signal: null, stdout: '', output, timedOut: false, aborted: true }
+    })
+    await expect(setup.agents.refreshLimits('antigravity~work')).rejects.toThrow()
+    expect(setup.agents.status('antigravity~work').signIn).toBe('signed-in')
+    expect(setup.agents.status('antigravity~work').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'work@example.com',
+    })
+    expect(setup.agents.status('antigravity~work').limitsError).toBeTruthy()
+
+    // 3. 明确 OAuth invalid_grant：必须准确将 signIn 翻转为 required。
+    setup.runProgram.mockImplementationOnce(async () => {
+      const output = new TextRing(16 * 1024)
+      output.push('Error: oauth2: "invalid_grant" Token has been expired or revoked\n')
+      return { code: 1, signal: null, stdout: '', output, timedOut: false, aborted: false }
+    })
+    await expect(setup.agents.refreshLimits('antigravity')).rejects.toMatchObject({
+      code: 'auth_required',
+    })
+    expect(setup.agents.status('antigravity').signIn).toBe('required')
+
+    setup.runProgram.mockImplementationOnce(async () => {
+      const output = new TextRing(16 * 1024)
+      output.push('Error: oauth2: "invalid_grant" Token has been expired or revoked\n')
+      return { code: 1, signal: null, stdout: '', output, timedOut: false, aborted: false }
+    })
+    await expect(
+      setup.agents.refreshLimits('antigravity~work', { force: true, probePlan: false }),
+    ).rejects.toMatchObject({ code: 'auth_required' })
+    expect(setup.agents.status('antigravity~work').signIn).toBe('required')
+  })
 })

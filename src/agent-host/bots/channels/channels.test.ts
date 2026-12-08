@@ -73,6 +73,9 @@ describe('Plugin-driven BotChannelManager', () => {
   let deliveredEvents: { pluginId: string; trigger: string; event: string; payload: unknown }[] = []
   let inboundMessages: ChannelInboundMessage[] = []
   let broadcasts: BotChannelView[][] = []
+  let onAuthorizedImpl: (
+    msg: ChannelInboundMessage,
+  ) => Promise<{ accepted: boolean; reply?: string; reason?: string }>
   let manager: BotChannelManager
 
   beforeEach(async () => {
@@ -111,6 +114,10 @@ describe('Plugin-driven BotChannelManager', () => {
     deliveredEvents = []
     inboundMessages = []
     broadcasts = []
+    onAuthorizedImpl = async (msg) => {
+      inboundMessages.push(msg)
+      return { accepted: true, reply: 'Queued' }
+    }
 
     const transport: BotChannelPluginTransport = {
       installedChannels: () => installed,
@@ -127,10 +134,7 @@ describe('Plugin-driven BotChannelManager', () => {
       botById: (id) => bots.find((b) => b.id === id),
       plugins: transport,
       credentials: { loaded: () => true, get: () => null, set: async () => {} },
-      onAuthorizedMessage: async (msg) => {
-        inboundMessages.push(msg)
-        return { accepted: true, reply: 'Queued' }
-      },
+      onAuthorizedMessage: (msg) => onAuthorizedImpl(msg),
       onStatusCommand: (botId) => `status:${botId}`,
       onStopCommand: async (botId) => `stopped:${botId}`,
       onChannelsChanged: (list) => broadcasts.push(list),
@@ -332,6 +336,68 @@ describe('Plugin-driven BotChannelManager', () => {
       ['p111111111111', PLUGIN_BOT_CHANNEL_EVENTS.stop],
       ['p111111111111', PLUGIN_BOT_CHANNEL_EVENTS.start],
     ])
+  })
+
+  it('defers 24h dedup on shared-app routing failure and blocks concurrent in-flight duplicates', async () => {
+    const ghKey = botChannelKey('p222222222222', 'github')
+    await manager.configureChannel(ghKey, { enabled: true })
+
+    let releaseFirst!: (res: { accepted: boolean; reason?: string }) => void
+    let calls = 0
+    onAuthorizedImpl = async (msg) => {
+      calls++
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          releaseFirst = resolve
+        })
+      }
+      inboundMessages.push(msg)
+      return { accepted: true, reply: 'Queued' }
+    }
+
+    const payload = {
+      channel: 'github',
+      dedupId: 'gh-del-retry',
+      chatId: 'KettuAI/Kettu',
+      threadId: '101',
+      deliveryId: 'gh-del-retry',
+      senderId: 'gh-1',
+      senderLabel: 'octocat',
+      isDirect: false,
+      scope: 'KettuAI/Kettu',
+      text: 'Investigate flaky CI',
+    }
+
+    const p1 = manager.handlePluginInbound('p222222222222', payload)
+    // 异步路由期间的并发重推被进程内 in-flight 集合拦截。
+    expect(await manager.handlePluginInbound('p222222222222', payload)).toEqual({
+      accepted: false,
+      action: 'deduped',
+      reason: 'Duplicate delivery',
+    })
+
+    // 首次路由失败后不写入 24h 去重，重试可以成功受理。
+    releaseFirst({ accepted: false, reason: 'host temporarily unreachable' })
+    expect(await p1).toEqual({
+      accepted: false,
+      action: 'routed',
+      botId: 'bot-dev',
+      reason: 'host temporarily unreachable',
+    })
+
+    expect(await manager.handlePluginInbound('p222222222222', payload)).toEqual({
+      accepted: true,
+      action: 'routed',
+      botId: 'bot-dev',
+    })
+    expect(inboundMessages).toHaveLength(1)
+
+    // 成功后再次重推命中持久 24h 去重。
+    expect(await manager.handlePluginInbound('p222222222222', payload)).toEqual({
+      accepted: false,
+      action: 'deduped',
+      reason: 'Duplicate delivery',
+    })
   })
 })
 

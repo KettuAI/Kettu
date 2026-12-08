@@ -1,0 +1,983 @@
+// Host-local model provider library: persistence (without secrets), signed preset manifest
+// refresh, balance lookup, `/v1/models` sync, and loopback local gateway handling.
+
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
+import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import {
+  PROVIDER_ID_RE,
+  PROVIDER_MAX_COUNT,
+  isLocalEndpoints,
+  isProviderAuthKind,
+  maskKeyLast4,
+  type ModelPrice,
+  type ModelProvider,
+  type ProviderAuthKind,
+  type ProviderBalance,
+  type ProviderBalanceSpec,
+  type ProviderBudget,
+  type ProviderCreateInput,
+  type ProviderEndpoints,
+  type ProviderKind,
+  type ProviderModel,
+  type ProviderPreset,
+  type ProviderPresetManifest,
+  type ProviderPresetsState,
+  type ProviderStatus,
+  type ProviderSyncApplyInput,
+  type ProviderSyncModelsResult,
+  type ProviderTestInput,
+  type ProviderTestResult,
+  type ProviderUpdatePatch,
+} from '@shared/providers'
+import { HostError } from '../errors'
+import type { Fetch } from '../proxy-fetch'
+import { readProviderBalance } from './balance'
+import type { ProviderLibraryService } from './index'
+import {
+  PROVIDERS_MANIFEST_KEYS,
+  PROVIDERS_MANIFEST_URL,
+  fetchProviderManifest,
+  loadBundledProviderManifest,
+  mergePresetIntoProvider,
+  parseProviderManifest,
+  presetModelsToProviderModels,
+  verifyProviderManifest,
+  type SignedProviderManifest,
+} from './manifest'
+import { testProviderConnection } from './probe'
+
+const STORE_VERSION = 1
+const MANIFEST_REFRESH_TIMEOUT_MS = 15_000
+/** 敏感请求头名识别正则（与主进程 provider.ts 保持一致，避免同步覆盖本机敏感头或写入远端凭据）。 */
+const SENSITIVE_HEADER_NAME_RE =
+  /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
+/** 疑似密钥/令牌值特征（与主进程 provider.ts 保持一致）。 */
+const SECRET_HEADER_VALUE_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /^Bearer\s+\S{8,}/i,
+  /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
+  /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
+  /^gh[pousr]_[A-Za-z0-9]{20,}/,
+  /^github_pat_[A-Za-z0-9_]{20,}/,
+  /^xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /^AIza[0-9A-Za-z_-]{20,}/,
+  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+]
+
+function isSensitiveHeader(name: string, value: string): boolean {
+  if (SENSITIVE_HEADER_NAME_RE.test(name.trim())) return true
+  const trimmed = value.trim()
+  return trimmed.length > 0 && SECRET_HEADER_VALUE_PATTERNS.some((re) => re.test(trimmed))
+}
+
+function sanitizeSyncEndpointUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    parsed.username = ''
+    parsed.password = ''
+    return parsed.toString()
+  } catch {
+    return rawUrl.trim()
+  }
+}
+
+/** Persisted provider record; never contains API keys. */
+interface StoredProvider {
+  id: string
+  name: string
+  icon: string
+  kind: ProviderKind
+  presetId: string | null
+  followPresetUpdates: boolean
+  endpoints: ProviderEndpoints
+  authKind: ProviderAuthKind
+  headers: Record<string, string>
+  currency: string | null
+  balanceSpec: ProviderBalanceSpec | null
+  balance: ProviderBalance | null
+  budget: ProviderBudget | null
+  status: ProviderStatus
+  models: ProviderModel[]
+  createdAt: number
+  updatedAt: number
+}
+
+interface StoredProvidersFile {
+  version: typeof STORE_VERSION
+  providers: StoredProvider[]
+}
+
+interface StoredManifestCache {
+  version: 1
+  readAt: number
+  payload: string
+  signature: string
+}
+
+export interface ProviderLibraryDeps {
+  userDataPath: string
+  saveSecretKey(providerId: string, apiKey: string | null): Promise<void>
+  fetch?: Fetch
+  userAgent?: string
+  manifestUrl?: string
+  manifestKeys?: readonly string[]
+  bundledManifest?: ProviderPresetManifest
+  now?: () => number
+  log?: (level: 'info' | 'warn' | 'error', message: string) => void
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+async function writeAtomicJson(file: string, data: unknown, mode = 0o600): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+  await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { mode })
+  await rename(temp, file)
+}
+
+function slugifyProviderId(raw: string): string {
+  const base = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 48)
+  return base && PROVIDER_ID_RE.test(base) ? base : 'provider'
+}
+
+function defaultStatus(): ProviderStatus {
+  return { state: 'unknown', checkedAt: null, latencyMs: null, error: null }
+}
+
+function cloneProvider(provider: StoredProvider): StoredProvider {
+  return structuredClone(provider)
+}
+
+export class ProviderLibrary implements ProviderLibraryService {
+  private readonly providersFile: string
+  private readonly manifestCacheFile: string
+  private readonly bundledManifest: ProviderPresetManifest
+  private readonly manifestKeys: readonly string[]
+  private readonly manifestUrl: string
+  private readonly fetchFn: Fetch
+  private readonly now: () => number
+  private readonly log: (level: 'info' | 'warn' | 'error', message: string) => void
+
+  private cachedManifest: ProviderPresetManifest | null = null
+  private readonly entries = new Map<string, StoredProvider>()
+  private readonly secretKeys = new Map<string, string>()
+  private keysPlainText = false
+  private readonly listeners = new Set<() => void>()
+  private writeQueue: Promise<void> = Promise.resolve()
+
+  constructor(private readonly deps: ProviderLibraryDeps) {
+    this.providersFile = path.join(deps.userDataPath, 'state', 'providers.json')
+    this.manifestCacheFile = path.join(deps.userDataPath, 'state', 'providers-manifest.json')
+    this.bundledManifest = deps.bundledManifest ?? loadBundledProviderManifest()
+    this.manifestKeys = deps.manifestKeys ?? PROVIDERS_MANIFEST_KEYS
+    this.manifestUrl = deps.manifestUrl ?? PROVIDERS_MANIFEST_URL
+    this.fetchFn = deps.fetch ?? fetch
+    this.now = deps.now ?? (() => Date.now())
+    this.log = deps.log ?? (() => {})
+  }
+
+  async load(): Promise<void> {
+    await Promise.all([this.loadManifestCache(), this.loadProvidersFile()])
+  }
+
+  private async loadManifestCache(): Promise<void> {
+    try {
+      const raw = await readFile(this.manifestCacheFile, 'utf8')
+      const parsed = JSON.parse(raw) as unknown
+      if (
+        !isRecord(parsed) ||
+        typeof parsed.payload !== 'string' ||
+        typeof parsed.signature !== 'string'
+      ) {
+        return
+      }
+      const verified = verifyProviderManifest(
+        { payload: parsed.payload, signature: parsed.signature },
+        this.bundledManifest.sequence,
+        this.manifestKeys,
+      )
+      if (!verified.ok) {
+        this.log('warn', `Ignored cached provider manifest: ${verified.reason}`)
+        return
+      }
+      this.cachedManifest = verified.manifest
+    } catch {
+      // Missing or unreadable cache falls back cleanly to bundled presets.
+    }
+  }
+
+  private async loadProvidersFile(): Promise<void> {
+    try {
+      const raw = await readFile(this.providersFile, 'utf8')
+      const parsed = JSON.parse(raw) as unknown
+      if (
+        !isRecord(parsed) ||
+        parsed.version !== STORE_VERSION ||
+        !Array.isArray(parsed.providers)
+      ) {
+        return
+      }
+      this.entries.clear()
+      for (const item of parsed.providers) {
+        const sanitized = this.sanitizeStored(item)
+        if (sanitized && !this.entries.has(sanitized.id)) {
+          this.entries.set(sanitized.id, sanitized)
+        }
+      }
+    } catch {
+      // First start without providers.json starts empty.
+    }
+  }
+
+  private sanitizeStored(raw: unknown): StoredProvider | null {
+    if (!isRecord(raw)) return null
+    if (typeof raw.id !== 'string' || !PROVIDER_ID_RE.test(raw.id)) return null
+    if (typeof raw.name !== 'string' || raw.name.trim().length === 0) return null
+    if (!isRecord(raw.endpoints)) return null
+    const endpoints: ProviderEndpoints = {}
+    for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+      if (typeof raw.endpoints[protocol] === 'string' && raw.endpoints[protocol].trim()) {
+        endpoints[protocol] = raw.endpoints[protocol].trim()
+      }
+    }
+    const local = isLocalEndpoints(endpoints)
+    const kind: ProviderKind =
+      raw.kind === 'preset' ||
+      raw.kind === 'custom' ||
+      raw.kind === 'local' ||
+      raw.kind === 'plugin'
+        ? raw.kind
+        : local
+          ? 'local'
+          : 'custom'
+    const authKind: ProviderAuthKind =
+      raw.authKind === 'bearer' || raw.authKind === 'x-api-key' || raw.authKind === 'none'
+        ? raw.authKind
+        : local
+          ? 'none'
+          : 'bearer'
+    const headers: Record<string, string> = {}
+    if (isRecord(raw.headers)) {
+      for (const [k, v] of Object.entries(raw.headers)) {
+        if (typeof v === 'string') headers[k] = v
+      }
+    }
+    const status: ProviderStatus = isRecord(raw.status)
+      ? {
+          state:
+            raw.status.state === 'connected' ||
+            raw.status.state === 'unreachable' ||
+            raw.status.state === 'auth_error' ||
+            raw.status.state === 'error'
+              ? raw.status.state
+              : 'unknown',
+          checkedAt: typeof raw.status.checkedAt === 'number' ? raw.status.checkedAt : null,
+          latencyMs: typeof raw.status.latencyMs === 'number' ? raw.status.latencyMs : null,
+          error: typeof raw.status.error === 'string' ? raw.status.error : null,
+        }
+      : defaultStatus()
+
+    return {
+      id: raw.id,
+      name: raw.name.trim(),
+      icon: typeof raw.icon === 'string' && PROVIDER_ID_RE.test(raw.icon) ? raw.icon : 'custom',
+      kind,
+      presetId:
+        typeof raw.presetId === 'string' && PROVIDER_ID_RE.test(raw.presetId) ? raw.presetId : null,
+      followPresetUpdates: raw.followPresetUpdates === true,
+      endpoints,
+      authKind,
+      headers,
+      currency: typeof raw.currency === 'string' ? raw.currency : null,
+      balanceSpec:
+        !local && isRecord(raw.balanceSpec) && typeof raw.balanceSpec.reader === 'string'
+          ? {
+              reader: raw.balanceSpec.reader,
+              ...(typeof raw.balanceSpec.url === 'string' ? { url: raw.balanceSpec.url } : {}),
+            }
+          : null,
+      balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
+      budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
+      status,
+      models: Array.isArray(raw.models) ? (raw.models as ProviderModel[]) : [],
+      createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : this.now(),
+      updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : this.now(),
+    }
+  }
+
+  /** Replaces in-memory provider API keys pushed from main/daemon encrypted store. */
+  setSecretKeys(keys: Readonly<Record<string, string>>, plainText = false): void {
+    const nextPlainText = Boolean(plainText)
+    let changed =
+      nextPlainText !== this.keysPlainText || this.secretKeys.size !== Object.keys(keys).length
+    if (!changed) {
+      for (const [id, secret] of Object.entries(keys)) {
+        if (this.secretKeys.get(id) !== secret) {
+          changed = true
+          break
+        }
+      }
+    }
+    for (const old of this.secretKeys.values()) removeLogSecret(old)
+    this.secretKeys.clear()
+    for (const [id, secret] of Object.entries(keys)) {
+      if (PROVIDER_ID_RE.test(id) && typeof secret === 'string' && secret.length > 0) {
+        this.secretKeys.set(id, secret)
+        addLogSecret(secret)
+      }
+    }
+    this.keysPlainText = nextPlainText
+    if (changed) this.notify()
+  }
+
+  private activeManifest(): { manifest: ProviderPresetManifest; source: 'bundled' | 'cached' } {
+    if (this.cachedManifest && this.cachedManifest.sequence >= this.bundledManifest.sequence) {
+      return { manifest: this.cachedManifest, source: 'cached' }
+    }
+    return { manifest: this.bundledManifest, source: 'bundled' }
+  }
+
+  private findPreset(presetId: string): ProviderPreset | null {
+    return this.activeManifest().manifest.presets.find((preset) => preset.id === presetId) ?? null
+  }
+
+  private toPublicView(stored: StoredProvider): ModelProvider {
+    const isLocal = isLocalEndpoints(stored.endpoints)
+    const secret = this.secretKeys.get(stored.id) ?? null
+    return {
+      id: stored.id,
+      name: stored.name,
+      icon: stored.icon,
+      kind: isLocal && stored.kind !== 'plugin' ? 'local' : stored.kind,
+      presetId: stored.presetId,
+      followPresetUpdates: stored.followPresetUpdates,
+      isLocal,
+      endpoints: { ...stored.endpoints },
+      authKind: stored.authKind,
+      headers: { ...stored.headers },
+      key: {
+        set: secret !== null,
+        last4: maskKeyLast4(secret),
+        ...(secret !== null && this.keysPlainText ? { plainText: true } : {}),
+      },
+      currency: stored.currency,
+      balanceSpec: isLocal ? null : stored.balanceSpec ? { ...stored.balanceSpec } : null,
+      balance: isLocal ? null : stored.balance ? structuredClone(stored.balance) : null,
+      budget: stored.budget ? { ...stored.budget } : null,
+      status: { ...stored.status },
+      models: structuredClone(stored.models),
+      createdAt: stored.createdAt,
+      updatedAt: stored.updatedAt,
+    }
+  }
+
+  list(): ModelProvider[] {
+    return [...this.entries.values()].map((entry) => this.toPublicView(entry))
+  }
+
+  get(providerId: string): ModelProvider | null {
+    const entry = this.entries.get(providerId)
+    return entry ? this.toPublicView(entry) : null
+  }
+
+  getSecretKey(providerId: string): string | null {
+    return this.secretKeys.get(providerId) ?? null
+  }
+
+  getModelPrice(providerId: string, modelId: string): ModelPrice | null {
+    const entry = this.entries.get(providerId)
+    if (!entry) return null
+    const model = entry.models.find((m) => m.id === modelId)
+    return model?.price ? { ...model.price } : null
+  }
+
+  async presets(options?: { refresh?: boolean }): Promise<ProviderPresetsState> {
+    if (options?.refresh) {
+      await this.refreshManifest()
+    }
+    const { manifest, source } = this.activeManifest()
+    return {
+      sequence: manifest.sequence,
+      updatedAt: manifest.updatedAt,
+      pricesAsOf: manifest.pricesAsOf,
+      source,
+      presets: structuredClone(manifest.presets),
+    }
+  }
+
+  async refreshManifest(): Promise<boolean> {
+    try {
+      const body = await fetchProviderManifest({
+        timeoutMs: MANIFEST_REFRESH_TIMEOUT_MS,
+        url: this.manifestUrl,
+        userAgent: this.deps.userAgent,
+        fetch: this.fetchFn,
+      })
+      const currentSequence = this.activeManifest().manifest.sequence
+      const verified = parseProviderManifest(body, currentSequence, this.manifestKeys)
+      if (!verified.ok) {
+        this.log('warn', `Rejected fetched provider manifest: ${verified.reason}`)
+        return false
+      }
+      await this.saveManifestCache(verified.signed)
+      this.cachedManifest = verified.manifest
+      await this.applyPresetUpdates(verified.manifest)
+      return true
+    } catch (error) {
+      this.log('warn', `Could not refresh provider manifest: ${(error as Error).message}`)
+      return false
+    }
+  }
+
+  private async saveManifestCache(signed: SignedProviderManifest): Promise<void> {
+    const cache: StoredManifestCache = {
+      version: 1,
+      readAt: this.now(),
+      payload: signed.payload,
+      signature: signed.signature,
+    }
+    await writeAtomicJson(this.manifestCacheFile, cache)
+  }
+
+  private async applyPresetUpdates(manifest: ProviderPresetManifest): Promise<void> {
+    const byId = new Map(manifest.presets.map((preset) => [preset.id, preset]))
+    let anyChanged = false
+    for (const [id, stored] of this.entries) {
+      if (!stored.followPresetUpdates || !stored.presetId) continue
+      const preset = byId.get(stored.presetId)
+      if (!preset) continue
+      const view = this.toPublicView(stored)
+      const merged = mergePresetIntoProvider(view, preset)
+      if (!merged.changed) continue
+      this.entries.set(id, {
+        ...stored,
+        endpoints: merged.endpoints,
+        models: merged.models,
+        updatedAt: this.now(),
+      })
+      anyChanged = true
+    }
+    if (anyChanged) {
+      await this.persist()
+      this.notify()
+    }
+  }
+
+  private allocateId(preferred?: string, presetId?: string | null, name?: string): string {
+    if (preferred) {
+      if (this.entries.has(preferred)) {
+        throw new HostError('invalid_params', `Provider "${preferred}" already exists.`)
+      }
+      return preferred
+    }
+    const base = slugifyProviderId(presetId || name || 'provider')
+    if (!this.entries.has(base)) return base
+    for (let i = 2; i <= PROVIDER_MAX_COUNT + 2; i++) {
+      const candidate = `${base}-${i}`
+      if (!this.entries.has(candidate)) return candidate
+    }
+    throw new HostError('invalid_params', 'Could not allocate a unique provider id.')
+  }
+
+  async create(input: ProviderCreateInput): Promise<ModelProvider> {
+    if (this.entries.size >= PROVIDER_MAX_COUNT) {
+      throw new HostError(
+        'invalid_params',
+        `At most ${PROVIDER_MAX_COUNT} providers are supported.`,
+      )
+    }
+    const preset = input.presetId ? this.findPreset(input.presetId) : null
+    const id = this.allocateId(input.id, preset?.id ?? input.presetId, input.name)
+    const isLocal = isLocalEndpoints(input.endpoints)
+    const now = this.now()
+    const apiKey = input.apiKey?.trim() || null
+
+    if (apiKey) {
+      addLogSecret(apiKey)
+      await this.deps.saveSecretKey(id, apiKey)
+      this.secretKeys.set(id, apiKey)
+    }
+
+    const models: ProviderModel[] = input.models
+      ? structuredClone([...input.models])
+      : preset
+        ? presetModelsToProviderModels(preset.models)
+        : []
+
+    const stored: StoredProvider = {
+      id,
+      name: input.name,
+      icon: input.icon ?? preset?.icon ?? (isLocal ? 'local' : 'custom'),
+      kind: isLocal ? 'local' : preset ? 'preset' : 'custom',
+      presetId: preset ? preset.id : (input.presetId ?? null),
+      followPresetUpdates: input.followPresetUpdates ?? Boolean(preset),
+      endpoints: { ...input.endpoints },
+      // 本机反代（如 Magpie / CLIProxy / OneAPI）可能要求 Bearer / x-api-key 鉴权，
+      // 仅当未提供密钥且未显式指定 authKind 时才默认 none，避免强清本地反代令牌。
+      authKind: input.authKind ?? preset?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer'),
+      headers: { ...(preset?.headers ?? {}), ...(input.headers ?? {}) },
+      currency: input.currency !== undefined ? input.currency : (preset?.currency ?? null),
+      balanceSpec: isLocal
+        ? null
+        : input.balanceSpec !== undefined
+          ? input.balanceSpec
+          : (preset?.balance ?? null),
+      balance: null,
+      budget: input.budget ?? null,
+      status: defaultStatus(),
+      models,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    try {
+      this.entries.set(id, stored)
+      await this.persist()
+    } catch (error) {
+      this.entries.delete(id)
+      if (apiKey) {
+        this.secretKeys.delete(id)
+        await this.deps.saveSecretKey(id, null).catch(() => {})
+      }
+      throw error
+    }
+
+    this.notify()
+    return this.toPublicView(stored)
+  }
+
+  async update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider> {
+    const current = this.entries.get(providerId)
+    if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+
+    const nextEndpoints = patch.endpoints ? { ...patch.endpoints } : current.endpoints
+    const isLocal = isLocalEndpoints(nextEndpoints)
+    const updated: StoredProvider = {
+      ...cloneProvider(current),
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+      ...(patch.followPresetUpdates !== undefined
+        ? { followPresetUpdates: patch.followPresetUpdates }
+        : {}),
+      endpoints: nextEndpoints,
+      ...(patch.authKind !== undefined ? { authKind: patch.authKind } : {}),
+      ...(patch.headers !== undefined ? { headers: { ...patch.headers } } : {}),
+      ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
+      ...(patch.budget !== undefined ? { budget: patch.budget ? { ...patch.budget } : null } : {}),
+      ...(patch.models !== undefined ? { models: structuredClone([...patch.models]) } : {}),
+      kind:
+        isLocal && current.kind !== 'plugin'
+          ? 'local'
+          : current.kind === 'local' && !isLocal
+            ? 'custom'
+            : current.kind,
+      balanceSpec: isLocal ? null : current.balanceSpec,
+      balance: isLocal ? null : current.balance,
+      updatedAt: this.now(),
+    }
+
+    this.entries.set(providerId, updated)
+    await this.persist()
+    this.notify()
+    return this.toPublicView(updated)
+  }
+
+  async setKey(providerId: string, apiKey: string): Promise<ModelProvider> {
+    const current = this.entries.get(providerId)
+    if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+
+    const trimmed = apiKey.trim()
+    addLogSecret(trimmed)
+    await this.deps.saveSecretKey(providerId, trimmed)
+    const prev = this.secretKeys.get(providerId)
+    if (prev && prev !== trimmed) removeLogSecret(prev)
+    this.secretKeys.set(providerId, trimmed)
+    // 原先无密钥的本机反代后续补填密钥时，若仍为 none 则自动切到 bearer 使其生效。
+    if (current.authKind === 'none') {
+      current.authKind = 'bearer'
+    }
+
+    current.updatedAt = this.now()
+    await this.persist()
+    this.notify()
+    return this.toPublicView(current)
+  }
+
+  async clearKey(providerId: string): Promise<ModelProvider> {
+    const current = this.entries.get(providerId)
+    if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+
+    const prev = this.secretKeys.get(providerId)
+    this.secretKeys.delete(providerId)
+    if (prev) removeLogSecret(prev)
+    await this.deps.saveSecretKey(providerId, null)
+
+    current.balance = null
+    current.updatedAt = this.now()
+    await this.persist()
+    this.notify()
+    return this.toPublicView(current)
+  }
+
+  async remove(providerId: string): Promise<void> {
+    const existed = this.entries.delete(providerId)
+    const prevSecret = this.secretKeys.get(providerId)
+    this.secretKeys.delete(providerId)
+    if (prevSecret) removeLogSecret(prevSecret)
+    // Always clear any stored secret even if metadata was already missing.
+    await this.deps.saveSecretKey(providerId, null)
+    if (!existed) return
+    await this.persist()
+    this.notify()
+  }
+
+  /**
+   * 应用来自云同步的脱敏模型服务商结构（无 API Key）：
+   * - 若本机已存在同 ID 服务商：仅更新脱敏结构，完整保留本机已有 API Key 与本机敏感 Header，绝不清空或覆盖；
+   * - 若本机不存在：写入脱敏后的服务商结构（无 API Key，自动呈现待补凭据状态）。
+   */
+  async syncUpsertStructure(
+    item: HostSyncModelProviderItem,
+  ): Promise<{ status: 'created' | 'updated' | 'skipped'; warning?: string }> {
+    if (
+      typeof item.id !== 'string' ||
+      !PROVIDER_ID_RE.test(item.id) ||
+      typeof item.name !== 'string' ||
+      item.name.trim().length === 0
+    ) {
+      return {
+        status: 'skipped',
+        warning: `Skipped invalid synced model provider: ${String(item?.id)}`,
+      }
+    }
+
+    const endpoints: ProviderEndpoints = {}
+    for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+      const raw = item.endpoints?.[protocol]
+      if (typeof raw === 'string' && raw.trim().length > 0) {
+        endpoints[protocol] = sanitizeSyncEndpointUrl(raw)
+      }
+    }
+    if (Object.keys(endpoints).length === 0) {
+      return {
+        status: 'skipped',
+        warning: `Skipped synced model provider "${item.id}" without valid endpoints`,
+      }
+    }
+
+    const remoteSafeHeaders: Record<string, string> = {}
+    for (const [k, v] of Object.entries(item.headers ?? {})) {
+      if (typeof v !== 'string' || isSensitiveHeader(k, v)) continue
+      remoteSafeHeaders[k] = v
+    }
+
+    const isLocal = isLocalEndpoints(endpoints)
+    const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
+      ? item.authKind
+      : isLocal
+        ? 'none'
+        : 'bearer'
+    const presetId =
+      typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId) ? item.presetId : null
+    const icon =
+      typeof item.icon === 'string' && PROVIDER_ID_RE.test(item.icon) ? item.icon : 'custom'
+    const models: ProviderModel[] = Array.isArray(item.models)
+      ? item.models
+          .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
+          .map((m) => ({
+            id: m.id,
+            ...(m.name !== undefined ? { name: m.name } : {}),
+            contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : null,
+            ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
+            ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
+            ...(m.reasoningLevels !== undefined ? { reasoningLevels: [...m.reasoningLevels] } : {}),
+            ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
+            price: m.price ? structuredClone(m.price) : null,
+            enabled: Boolean(m.enabled),
+            ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
+            source:
+              m.source === 'preset' || m.source === 'synced' || m.source === 'custom'
+                ? m.source
+                : 'custom',
+          }))
+      : []
+
+    const now = this.now()
+    const current = this.entries.get(item.id)
+    if (current) {
+      // 安全红线：合并请求头时完整保留本机已存在的敏感 Header，绝不触碰本机 API Key
+      const mergedHeaders: Record<string, string> = { ...remoteSafeHeaders }
+      for (const [k, v] of Object.entries(current.headers)) {
+        if (isSensitiveHeader(k, v)) {
+          mergedHeaders[k] = v
+        }
+      }
+      const nextKind: ProviderKind =
+        isLocal && item.providerKind !== 'plugin'
+          ? 'local'
+          : item.providerKind === 'preset' ||
+              item.providerKind === 'custom' ||
+              item.providerKind === 'local' ||
+              item.providerKind === 'plugin'
+            ? item.providerKind
+            : current.kind
+
+      const updated: StoredProvider = {
+        ...cloneProvider(current),
+        name: item.name.trim(),
+        icon,
+        kind: nextKind,
+        presetId,
+        followPresetUpdates: Boolean(item.followPresetUpdates),
+        endpoints,
+        authKind,
+        headers: mergedHeaders,
+        currency: typeof item.currency === 'string' ? item.currency : null,
+        budget: item.budget ? { ...item.budget } : null,
+        models,
+        balanceSpec: isLocal ? null : current.balanceSpec,
+        balance: isLocal ? null : current.balance,
+        updatedAt: now,
+      }
+      this.entries.set(item.id, updated)
+      await this.persist()
+      this.notify()
+      return { status: 'updated' }
+    }
+
+    if (this.entries.size >= PROVIDER_MAX_COUNT) {
+      return {
+        status: 'skipped',
+        warning: `Skipped synced model provider "${item.id}": provider limit reached`,
+      }
+    }
+
+    const preset = presetId ? this.findPreset(presetId) : null
+    const kind: ProviderKind =
+      isLocal && item.providerKind !== 'plugin'
+        ? 'local'
+        : item.providerKind === 'preset' ||
+            item.providerKind === 'custom' ||
+            item.providerKind === 'local' ||
+            item.providerKind === 'plugin'
+          ? item.providerKind
+          : preset
+            ? 'preset'
+            : 'custom'
+
+    const created: StoredProvider = {
+      id: item.id,
+      name: item.name.trim(),
+      icon,
+      kind,
+      presetId,
+      followPresetUpdates: Boolean(item.followPresetUpdates),
+      endpoints,
+      authKind,
+      headers: remoteSafeHeaders,
+      currency: typeof item.currency === 'string' ? item.currency : (preset?.currency ?? null),
+      balanceSpec: isLocal ? null : (preset?.balance ?? null),
+      balance: null,
+      budget: item.budget ? { ...item.budget } : null,
+      status: defaultStatus(),
+      models,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.entries.set(item.id, created)
+    await this.persist()
+    this.notify()
+    return { status: 'created' }
+  }
+
+  /** 移除远端同步删除的模型服务商结构，并按安全规范清理对应孤儿密钥与广播刷新。 */
+  async syncRemoveStructure(providerId: string): Promise<boolean> {
+    if (!this.entries.has(providerId)) return false
+    await this.remove(providerId)
+    return true
+  }
+
+  async test(input: ProviderTestInput): Promise<ProviderTestResult> {
+    const existing = input.providerId ? this.entries.get(input.providerId) : undefined
+    if (input.providerId && !existing) {
+      throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
+    }
+    const endpoints = input.endpoints ?? existing?.endpoints ?? {}
+    const apiKey =
+      input.apiKey !== undefined
+        ? input.apiKey
+        : input.providerId
+          ? (this.secretKeys.get(input.providerId) ?? null)
+          : null
+    const authKind =
+      input.authKind ??
+      existing?.authKind ??
+      (isLocalEndpoints(endpoints) && !apiKey ? 'none' : 'bearer')
+    const headers = input.headers ?? existing?.headers ?? {}
+
+    if (apiKey) addLogSecret(apiKey)
+    const result = await testProviderConnection({
+      endpoints,
+      authKind,
+      headers,
+      apiKey,
+      modelId: input.modelId,
+      probeMode: input.probeMode,
+      fetch: this.fetchFn,
+    })
+
+    if (existing) {
+      const checkedAt = this.now()
+      const state: ProviderStatus['state'] =
+        result.outcome === 'ok' || result.outcome === 'no_models_endpoint'
+          ? 'connected'
+          : result.outcome === 'auth_error'
+            ? 'auth_error'
+            : result.outcome === 'unreachable'
+              ? 'unreachable'
+              : 'error'
+      existing.status = {
+        state,
+        checkedAt,
+        latencyMs: result.latencyMs,
+        error: state === 'connected' ? null : result.message,
+      }
+      await this.persist()
+      this.notify()
+    }
+    return result
+  }
+
+  async refreshBalance(providerId: string): Promise<ProviderBalance | null> {
+    const current = this.entries.get(providerId)
+    if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+    const view = this.toPublicView(current)
+    if (view.isLocal || !view.balanceSpec) return null
+
+    const apiKey = this.secretKeys.get(providerId) ?? null
+    const balance = await readProviderBalance(view, apiKey, this.fetchFn, this.now())
+    current.balance = balance
+    await this.persist()
+    this.notify()
+    return balance
+  }
+
+  async syncModels(providerId: string): Promise<ProviderSyncModelsResult> {
+    const current = this.entries.get(providerId)
+    if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+    const apiKey = this.secretKeys.get(providerId) ?? null
+    const probe = await testProviderConnection({
+      endpoints: current.endpoints,
+      authKind: current.authKind,
+      headers: current.headers,
+      apiKey,
+      probeMode: 'models',
+      fetch: this.fetchFn,
+    })
+
+    if (probe.outcome !== 'ok') {
+      throw new HostError(
+        'unavailable',
+        probe.message ?? 'Could not fetch /v1/models from provider.',
+      )
+    }
+
+    const upstreamIds = new Set(probe.models.map((model) => model.id))
+    const currentIds = new Set(current.models.map((model) => model.id))
+
+    const added = probe.models.filter((model) => !currentIds.has(model.id))
+    const missing: string[] = []
+    const unchanged: string[] = []
+    for (const model of current.models) {
+      if (upstreamIds.has(model.id)) {
+        unchanged.push(model.id)
+      } else {
+        missing.push(model.id)
+      }
+    }
+
+    // Flag missing models in state so UI reflects them immediately even before removal.
+    let flaggedChanged = false
+    for (const model of current.models) {
+      const isMissing = !upstreamIds.has(model.id)
+      if (Boolean(model.missingUpstream) !== isMissing) {
+        model.missingUpstream = isMissing || undefined
+        flaggedChanged = true
+      }
+    }
+    current.status = {
+      state: 'connected',
+      checkedAt: this.now(),
+      latencyMs: probe.latencyMs,
+      error: null,
+    }
+    if (flaggedChanged) {
+      current.updatedAt = this.now()
+    }
+    await this.persist()
+    this.notify()
+
+    return {
+      providerId,
+      upstreamCount: probe.models.length,
+      added,
+      missing,
+      unchanged,
+    }
+  }
+
+  async applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider> {
+    const current = this.entries.get(input.providerId)
+    if (!current) throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
+
+    const removeSet = new Set(input.remove ?? [])
+    const nextModels = current.models.filter((model) => !removeSet.has(model.id))
+    const existingIds = new Set(nextModels.map((model) => model.id))
+
+    for (const model of input.add ?? []) {
+      if (!existingIds.has(model.id)) {
+        nextModels.push(structuredClone(model))
+        existingIds.add(model.id)
+      }
+    }
+
+    current.models = nextModels
+    current.updatedAt = this.now()
+    await this.persist()
+    this.notify()
+    return this.toPublicView(current)
+  }
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) listener()
+  }
+
+  private async persist(): Promise<void> {
+    const snapshot: StoredProvidersFile = {
+      version: STORE_VERSION,
+      providers: [...this.entries.values()].map(cloneProvider),
+    }
+    const next = this.writeQueue.then(() => writeAtomicJson(this.providersFile, snapshot))
+    this.writeQueue = next.catch(() => {})
+    await next
+  }
+
+  async flush(): Promise<void> {
+    await this.writeQueue
+  }
+}

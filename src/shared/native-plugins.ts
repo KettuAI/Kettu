@@ -40,6 +40,23 @@ export interface NativePluginDownloadUrls {
   direct?: string
 }
 
+/** 初始 stdio 握手消息类型：受管 Tier 3 原生子进程启动后由宿主下发的首条帧。 */
+export const NATIVE_PLUGIN_HANDSHAKE_TYPE = 'kettu.handshake' as const
+
+/** 受管 Tier 3 原生子进程启动时通过 stdio 收到的初始握手帧（绝不经由环境变量或命令行参数下发）。 */
+export interface NativePluginHandshakeFrame {
+  type: typeof NATIVE_PLUGIN_HANDSHAKE_TYPE
+  protocolVersion: number
+  pluginId: NativePluginId
+  /** 仅当原生插件声明流总线能力或 `remote.stream` 权限时下发本地套接字路径与一次性 32 字节令牌。 */
+  streamBus?: {
+    socketPath: string
+    /** 32 字节一次性会话令牌的 64 位小写十六进制编码。 */
+    tokenHex: string
+    protocolVersion: number
+  }
+}
+
 /** 签名发版清单中的单个 Tier 3 原生插件条目。 */
 export interface NativePluginManifestEntry {
   id: NativePluginId
@@ -53,6 +70,12 @@ export interface NativePluginManifestEntry {
   runtimeTier: 3
   /** 插件分类，例如 `desktop`、`hardware`、`automation`、`voice`。 */
   category: string
+  /** 是否支持在无头守护进程运行（缺省或 false 仅限桌面 GUI，true 可在桌面端与守护进程运行）。 */
+  headless?: boolean
+  /** 是否声明使用本地二进制数据面流总线套接字。 */
+  streamBus?: boolean
+  /** 插件声明的权限列表（例如 `remote.stream`、`remote.hosts`）。 */
+  permissions?: string[]
   /** 允许安装与显示的操作系统列表；非列表平台自动过滤。 */
   platforms: NativePluginPlatform[]
   /** 可选 CPU 架构限制；省略表示全架构通用（如 macOS Universal 二进制）。 */
@@ -216,12 +239,28 @@ export function isSafeNativeBinaryName(name: unknown): name is string {
   )
 }
 
-/** 判断单个原生插件条目是否兼容给定的系统平台与 CPU 架构。 */
+/** 判断原生插件条目是否显式支持无头守护进程运行（缺省为 false，仅限桌面端）。 */
+export function isNativePluginHeadless(
+  entry: Pick<NativePluginManifestEntry, 'headless'>,
+): boolean {
+  return entry.headless === true
+}
+
+/** 判断原生插件条目是否声明了流总线能力（显式 `streamBus: true` 或声明 `remote.stream` 权限）。 */
+export function nativePluginUsesStreamBus(
+  entry: Pick<NativePluginManifestEntry, 'streamBus' | 'permissions'>,
+): boolean {
+  return entry.streamBus === true || Boolean(entry.permissions?.includes('remote.stream'))
+}
+
+/** 判断单个原生插件条目是否兼容给定的系统平台、CPU 架构与运行模式（是否仅限无头）。 */
 export function isNativePluginCompatible(
-  entry: Pick<NativePluginManifestEntry, 'platforms' | 'arches'>,
+  entry: Pick<NativePluginManifestEntry, 'platforms' | 'arches' | 'headless'>,
   platform: Platform | string,
   arch?: string,
+  options?: { headlessOnly?: boolean },
 ): boolean {
+  if (options?.headlessOnly && !isNativePluginHeadless(entry)) return false
   if (!entry.platforms.includes(platform as NativePluginPlatform)) return false
   if (entry.arches && entry.arches.length > 0 && arch) {
     return entry.arches.includes(arch as NativePluginArch)

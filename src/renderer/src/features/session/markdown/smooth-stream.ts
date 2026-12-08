@@ -1,5 +1,69 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+
+/** 同时活跃流式输出数达到该阈值时自动关闭逐词渐显 span 包装，避免多分屏并发叠加主线程开销。 */
+export const MULTI_STREAM_DEGRADE_THRESHOLD = 2
+
+const activeStreamTokens = new Set<symbol>()
+const concurrentStreamListeners = new Set<() => void>()
+
+function isConcurrentStreaming(): boolean {
+  return activeStreamTokens.size >= MULTI_STREAM_DEGRADE_THRESHOLD
+}
+
+function subscribeConcurrentStreaming(listener: () => void): () => void {
+  concurrentStreamListeners.add(listener)
+  return () => {
+    concurrentStreamListeners.delete(listener)
+  }
+}
+
+function notifyConcurrentStreaming(): void {
+  for (const listener of concurrentStreamListeners) listener()
+}
+
+/** 注册一个正在流式输出的实例，返回是否触发了多流式并发降级阈值。 */
+export function registerActiveStream(token: symbol): boolean {
+  const before = isConcurrentStreaming()
+  activeStreamTokens.add(token)
+  const after = isConcurrentStreaming()
+  if (before !== after) notifyConcurrentStreaming()
+  return after
+}
+
+/** 注销流式输出实例，在并发数回落到阈值以下时恢复单流式渐显动画。 */
+export function unregisterActiveStream(token: symbol): boolean {
+  const before = isConcurrentStreaming()
+  activeStreamTokens.delete(token)
+  const after = isConcurrentStreaming()
+  if (before !== after) notifyConcurrentStreaming()
+  return after
+}
+
+/**
+ * 追踪当前并发活跃的流式 Markdown 实例数：
+ * - 单流式时布尔值恒为 false，零额外重渲染；
+ * - 达到 2 个及以上分屏同时输出时返回 true，通知上层自动关闭逐词 span 淡入动画。
+ */
+export function useConcurrentStreaming(active: boolean): boolean {
+  const tokenRef = useRef<symbol | null>(null)
+  useEffect(() => {
+    if (!active) return
+    const token = (tokenRef.current ??= Symbol('stream'))
+    registerActiveStream(token)
+    return () => {
+      unregisterActiveStream(token)
+    }
+  }, [active])
+  return useSyncExternalStore(subscribeConcurrentStreaming, isConcurrentStreaming, () => false)
+}
+
+/** 仅用于单测清理模块级活跃流式集合。 */
+export function _resetConcurrentStreamsForTests(): void {
+  const before = isConcurrentStreaming()
+  activeStreamTokens.clear()
+  if (before) notifyConcurrentStreaming()
+}
 
 export type StreamPace = 'normal' | 'fast'
 

@@ -400,6 +400,18 @@
         "name": "接入 Kettu Cloud Connector",
         "description": "使用当前 Kettu 账号连接官方云中继（connectors.kettu.sh），接收并回复外部 Webhook 提及。"
       },
+      "remoteHosts": {
+        "name": "查看已配对主机",
+        "description": "读取已配对主机的摘要信息（ID、名称、平台和在线状态），不包含网络地址、密钥或账号令牌。"
+      },
+      "remoteStream": {
+        "name": "向已配对主机建立加密数据流",
+        "description": "通过独立数据面与已配对主机建立按插件命名空间隔离的加密字节流。"
+      },
+      "remoteForward": {
+        "name": "请求回环端口转发",
+        "description": "向已显式允许的已配对主机请求受控的本机回环端口转发。"
+      },
       "network": {
         "name": "网络",
         "description": "通过 https 连接 {{domain}}。"

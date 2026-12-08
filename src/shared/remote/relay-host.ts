@@ -319,6 +319,7 @@ class Control {
     this.stopPings()
     const socket = this.socket
     this.socket = null
+    this.listsHosts = null
     this.sentProfile = null
     this.sentToken = null
     this.ready = false
@@ -385,6 +386,7 @@ class Control {
       if (this.socket !== socket) return
       const refusedToken = this.sentToken ?? this.host.token
       this.socket = null
+      this.listsHosts = null
       this.sentProfile = null
       this.sentToken = null
       this.clearTimer()
@@ -430,6 +432,8 @@ class Control {
       try {
         const url = `${this.region.url}${relayInfoPath()}`
         const info = parseRelayInfo(await this.options.fetchInfo(url, this.region.pin))
+        // Ignore a probe that resolved after the socket changed or closed.
+        if (this.socket !== socket) return
         // Read again on the next change when the relay could not say.
         if (info) this.listsHosts = info.features.includes(HOSTS_FEATURE)
       } catch {
@@ -551,6 +555,7 @@ class Control {
     if (this.socket !== socket) return
     const wasReady = this.ready
     this.socket = null
+    this.listsHosts = null
     this.sentProfile = null
     this.sentToken = null
     this.ready = false

@@ -5,7 +5,11 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ProgramOptions, ProgramRun } from './adapter-install'
 import { spawnArguments } from './agent-process'
 import { antigravityTokenFile, antigravityUsageProbeHome } from './antigravity-token'
-import { readAntigravityUsage, type AntigravityUsageDeps } from './antigravity-usage'
+import {
+  antigravityAuthFailureKind,
+  readAntigravityUsage,
+  type AntigravityUsageDeps,
+} from './antigravity-usage'
 import { AgentRequestError } from './connection'
 import { needsShell } from './find-command'
 import { TextRing } from './ring'
@@ -468,6 +472,121 @@ describe('reading Google Antigravity plan limits with agy usage', () => {
       await expect(stat(probeToken)).rejects.toThrow()
     } finally {
       await rm(ownHome, { recursive: true, force: true })
+    }
+  })
+
+  it('精确区分真实凭据失效（confirmed）与瞬态网络/上游 5xx 故障及 cli 日志超时抖动 (#4555)', async () => {
+    // 1. 明确 OAuth invalid_grant 与 401/403 拒绝均标记为 confirmed auth_required。
+    await expect(
+      readAntigravityUsage(
+        deps(async () =>
+          finished(
+            '',
+            { code: 1 },
+            'Error: oauth2: "invalid_grant" Token has been expired or revoked\n',
+          ),
+        ),
+        NOW,
+      ),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AgentRequestError &&
+        error.kind === 'auth_required' &&
+        antigravityAuthFailureKind(error) === 'confirmed',
+    )
+
+    await expect(
+      readAntigravityUsage(
+        deps(async () => finished('', { code: 1 }, 'Error: HTTP 401 Unauthorized\n')),
+        NOW,
+      ),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AgentRequestError &&
+        error.kind === 'auth_required' &&
+        antigravityAuthFailureKind(error) === 'confirmed',
+    )
+
+    // 2. 瞬态网络故障（TLS 超时、EOF、503、socket reset、DNS、代理瞬断）绝不抛出 auth_required，
+    //    即使 agy 跳过认证后同时输出了登录提示。
+    const transientOutputs = [
+      'W1208 09:57:39.431 keyring.go:111] keyringAuth: timed out after 10s, skipping keyring auth\nError: Please sign in to view account usage.\n',
+      'Error: oauth2: cannot fetch token: 503 Service Unavailable\n',
+      'Error: oauth2: cannot fetch token: Post "https://oauth2.googleapis.com/token": unexpected EOF\n',
+      'Error: read tcp 10.0.0.1:443: connection reset by peer (ECONNRESET)\n',
+      'Error: proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused\n',
+      'Error: getaddrinfo ENOTFOUND oauth2.googleapis.com\n',
+    ]
+    for (const stderr of transientOutputs) {
+      await expect(
+        readAntigravityUsage(
+          deps(async (options) => {
+            options.onOutput?.(stderr)
+            return finished('', { code: 1 }, stderr)
+          }),
+          NOW,
+        ),
+      ).rejects.toSatisfy(
+        (error: unknown) => error instanceof Error && !(error instanceof AgentRequestError),
+      )
+    }
+
+    // 3. 还原真实日志现场：agy 标准输出仅打印裸登录提示，但同刻 cli-*.log 写入了 TLS handshake timeout / skipping keyring auth。
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-net-log-'))
+    try {
+      const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+      await mkdir(logDir, { recursive: true })
+      await expect(
+        readAntigravityUsage(
+          deps(
+            async (options) => {
+              await writeFile(
+                path.join(logDir, 'cli-20261208_095729.log'),
+                [
+                  'I1208 09:57:29.431001 31 keyring.go:64] keyringAuth: loaded token, expired=false',
+                  'W1208 09:57:39.431424 1 keyring.go:111] keyringAuth: timed out after 10s, skipping keyring auth',
+                  'W1208 09:57:39.432425 31 browser.go:256] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": net/http: TLS handshake timeout',
+                ].join('\n'),
+                'utf8',
+              )
+              const prompt =
+                'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n'
+              options.onOutput?.(prompt)
+              return finished('', { code: 1 }, prompt)
+            },
+            { env: { HOME: home }, platform: 'darwin' },
+          ),
+          NOW,
+        ),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof Error &&
+          !(error instanceof AgentRequestError) &&
+          /TLS handshake timeout|timed out/i.test(error.message),
+      )
+
+      // 4. 若无任何网络错误证据、仅输出裸登录提示，则归为 prompt 级 auth_required，由上层按上下文防锁死处理。
+      await rm(logDir, { recursive: true, force: true })
+      await expect(
+        readAntigravityUsage(
+          deps(
+            async (options) => {
+              const prompt = 'Error: Please sign in to view account usage.\n'
+              options.onOutput?.(prompt)
+              return finished('', { code: 1 }, prompt)
+            },
+            { env: { HOME: home }, platform: 'darwin' },
+          ),
+          NOW,
+        ),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof AgentRequestError &&
+          error.kind === 'auth_required' &&
+          antigravityAuthFailureKind(error) === 'prompt',
+      )
+    } finally {
+      await rm(home, { recursive: true, force: true })
     }
   })
 })

@@ -37,6 +37,28 @@ export const DESKTOP_WINDOW_CONFIG: ThreadWindowConfig = {
   idleEvictMs: 350,
 }
 
+/** 桌面 2~3 分屏时的紧凑虚拟化档位：单屏体验不变，多屏同时存在时提前回收屏幕外离屏项。 */
+export const DESKTOP_SPLIT_WINDOW_CONFIG: ThreadWindowConfig = {
+  windowThreshold: 64,
+  overscanItems: 24,
+  expandBufferItems: 14,
+  hardCapMounted: 110,
+  pinTail: 10,
+  hysteresis: 6,
+  idleEvictMs: 320,
+}
+
+/** 桌面 4 分屏及以上（如四/六/九宫格）的紧凑虚拟化档位，避免多屏长会话叠加挂载上千条消息。 */
+export const DESKTOP_GRID_WINDOW_CONFIG: ThreadWindowConfig = {
+  windowThreshold: 44,
+  overscanItems: 16,
+  expandBufferItems: 10,
+  hardCapMounted: 76,
+  pinTail: 8,
+  hysteresis: 4,
+  idleEvictMs: 280,
+}
+
 export const WEB_WINDOW_CONFIG: ThreadWindowConfig = {
   windowThreshold: 64,
   overscanItems: 28,
@@ -45,6 +67,14 @@ export const WEB_WINDOW_CONFIG: ThreadWindowConfig = {
   pinTail: 10,
   hysteresis: 4,
   idleEvictMs: 300,
+}
+
+/** 按运行端与当前分屏数选择虚拟化窗口配置；桌面单屏保持原始宽松阈值。 */
+export function windowConfigForPanes(paneCount: number, web: boolean): ThreadWindowConfig {
+  if (web) return WEB_WINDOW_CONFIG
+  if (paneCount >= 4) return DESKTOP_GRID_WINDOW_CONFIG
+  if (paneCount >= 2) return DESKTOP_SPLIT_WINDOW_CONFIG
+  return DESKTOP_WINDOW_CONFIG
 }
 
 export interface IndexRange {

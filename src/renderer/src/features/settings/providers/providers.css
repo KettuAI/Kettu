@@ -1,0 +1,166 @@
+/* 设置 › 模型服务商页面专属样式。
+   严格使用 .kmp-* 独立前缀，严禁使用 .kp-* 避免与 affect.css (.kp-empty 等) 碰撞。 */
+
+.k-row-title .ui-ss-badge {
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+
+/* 空状态：简洁引导文案与快速添加服务商卡片网格。 */
+.kmp-empty {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 18px 16px 16px;
+}
+
+.kmp-empty .ui-ss-empty {
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  width: auto;
+  text-align: left;
+  text-wrap: wrap;
+}
+
+.kmp-quick {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .kmp-quick {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kmp-quick__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--shell-card);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--shell-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kmp-quick__item:hover {
+  background: var(--bg-hover);
+}
+
+.kmp-quick__item--more {
+  color: var(--shell-muted);
+}
+
+/* 弹窗内的选择列表与间距。 */
+.kmp-list {
+  margin-top: 10px;
+  max-height: 420px;
+}
+
+.kmp-list .kettu-sd__row {
+  min-height: 48px;
+  padding: 6px 0;
+}
+
+.kmp-list .kettu-sd__label,
+.kmp-picks + .kettu-sd__label {
+  margin-top: 4px;
+}
+
+.kmp-gap {
+  margin-top: 14px;
+}
+
+.kmp-picks {
+  margin-top: 6px;
+}
+
+.kmp-pick {
+  cursor: pointer;
+  min-height: 52px;
+}
+
+.kmp-pick > [data-slot='checkbox'] {
+  align-self: flex-start;
+  margin-top: 3px;
+}
+
+.kmp-pick .ui-sg-label small {
+  white-space: normal;
+}
+
+.kmp-pick[data-off] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 自定义服务商多协议地址与自定义请求头行。 */
+.kmp-protos {
+  display: grid;
+  gap: 6px;
+}
+
+.kmp-proto {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr) 24px;
+  gap: 6px;
+  align-items: center;
+}
+
+.kmp-proto .ui-as-anchor,
+.kmp-proto .k-select {
+  width: 100%;
+}
+
+.kmp-headers {
+  display: grid;
+  gap: 6px;
+}
+
+.kmp-header-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr) 24px;
+  gap: 6px;
+  align-items: center;
+}
+
+.kmp-key-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kmp-key-input-wrap > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.kmp-select-context {
+  min-width: 112px;
+}
+
+/* 货币前缀金额输入（如预算）。 */
+.kmp-money {
+  display: inline-flex;
+  align-items: center;
+}
+
+.kmp-money .kettu-sd__input,
+.kmp-money .ui-sg-input {
+  width: 96px;
+  text-align: right;
+}
+
+.kmp-money + .k-muted {
+  margin-left: 8px;
+}

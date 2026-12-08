@@ -8,6 +8,7 @@
     "git": "Git",
     "notifications": "Notifications",
     "account": "Account",
+    "sync": "Cloud sync",
     "advanced": "Advanced",
     "about": "About",
     "archived": "Archived",
@@ -17,6 +18,7 @@
     "marketplace": "Marketplace",
     "browser": "Browser",
     "harnesses": "Harnesses",
+    "providers": "Model providers",
     "memory": "Memory",
     "hosts": "Hosts",
     "devices": "Mobile devices",
@@ -453,12 +455,41 @@
       "move": "Move {{name}}",
       "restore": "Restore default"
     },
+    "toolbar": {
+      "description": "The row of buttons beside the traffic lights. Drag to reorder or move between sides, and toggle which ones show; when the sidebar is too narrow, buttons fold into More.",
+      "descriptionBand": "The row of buttons in the title bar. Drag to reorder or move between sides, and toggle which ones show; when the sidebar is too narrow, buttons fold into More.",
+      "previewNote": "Previewed at the current sidebar width",
+      "left": "Left",
+      "leftNote": "Beside the traffic lights; stays shown when the sidebar is collapsed",
+      "leftNoteBand": "At the left edge; stays shown when the sidebar is collapsed",
+      "right": "Right",
+      "rightNote": "At the sidebar’s right edge; hides with the sidebar",
+      "alwaysShown": "Always shown",
+      "alwaysShownDescription": "Always shown in the toolbar.",
+      "rowDescription": "Shown in the title bar toolbar. Drag in Settings to reorder or move between sides.",
+      "keywords": "toolbar title bar buttons icons customize order left right show hide more",
+      "move": "Move {{name}}",
+      "restore": "Restore default",
+      "items": {
+        "toggle": "Sidebar",
+        "history": "Back and Forward",
+        "pin": "Always on top",
+        "search": "Search",
+        "activity": "Activity",
+        "new-session": "New session",
+        "overview": "Overview",
+        "all-history": "History",
+        "terminal": "Terminal",
+        "settings": "Settings"
+      }
+    },
     "groups": {
       "theme": "Theme",
       "appIcon": "App icon",
       "scale": "Zoom and text",
       "conversation": "Conversation",
       "window": "Window",
+      "toolbar": "Toolbar",
       "sidebar": "Sidebar",
       "motion": "Motion",
       "fonts": "Fonts",
@@ -925,6 +956,59 @@
       "on": "On",
       "off": "Off"
     },
+    "tunnels": {
+      "group": "Port tunnels",
+      "description": "Only 127.0.0.1 and ::1 loopback ports are reachable—no LAN pivoting. Up to 64 concurrent tunnels per device, reclaimed after 10 minutes idle.",
+      "keywords": "port tunnel forward loopback localhost 127.0.0.1 data lane",
+      "stateOn": "Enabled",
+      "stateOff": "Off",
+      "toggle": {
+        "name": "Allow paired devices to open port tunnels",
+        "description": "Off by default. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
+        "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+      },
+      "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
+      "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
+      "readOnlyBanner": "Port tunnel switches and file inbox paths are host security boundaries and can only be changed on that computer or via its local CLI.",
+      "active": {
+        "name": "Active tunnels",
+        "empty": "No active port tunnels",
+        "deviceSummary": "{{device}} · {{via}} ·",
+        "viaDirect": "Direct",
+        "viaRelay": "Via relay",
+        "disconnectAll": "Disconnect all"
+      },
+      "discovery": {
+        "name": "Read-only listening port discovery",
+        "description": "Allows authorized plugins to list loopback ports and short process names listening on this computer without exposing command arguments or environment variables.",
+        "autoEnabled": "Enabled with tunnels"
+      }
+    },
+    "inbox": {
+      "group": "File inbox",
+      "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
+      "keywords": "file inbox drop transfer folder disk space receive",
+      "dir": {
+        "name": "Receive folder",
+        "freeSpace": "{{size}} free",
+        "change": "Change…",
+        "openInManager": "Open in {{manager}}"
+      },
+      "confirm": {
+        "name": "Ask before receiving files",
+        "description": "Show the file name, size and sending device before writing incoming files to disk."
+      },
+      "minFree": {
+        "name": "Minimum free disk space guard",
+        "description": "Block incoming transfers automatically if available space drops below this threshold."
+      },
+      "recent": {
+        "name": "Recently received",
+        "fromDevice": "From {{device}}",
+        "verified": "SHA-256 verified",
+        "openDir": "Open folder"
+      }
+    },
     "readOnly": {
       "note": "Computer use settings and permissions can only be changed on {{host}}.",
       "noteGeneric": "Computer use settings and permissions can only be changed on that computer."
@@ -1007,8 +1091,8 @@
     "proxy": {
       "name": "Proxy",
       "description": "For agents, npx and updates.",
-      "keywords": "http https network browser built-in browser",
-      "useEnvironment": "Use the environment",
+      "keywords": "http https network browser built-in browser system environment",
+      "useEnvironment": "Environment & system",
       "custom": "Custom",
       "url": "URL",
       "noProxyFor": "No proxy for",
@@ -1017,7 +1101,7 @@
         "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
-      "environmentNote": "The environment’s proxy stays in use until a URL is in."
+      "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in."
     },
     "report": {
       "name": "Report a problem",
@@ -1559,6 +1643,7 @@
       "noteClaude": "Claude Code keeps the key in the settings.json of this agent’s folder; Kettu keeps no copy and never reads it back. {{command}} in a terminal with this folder uses it too.",
       "noteCodex": "Codex keeps the key through its own codex login; Kettu keeps no copy. For another provider, set it up in this folder’s config.toml.",
       "noteCodebuddy": "Codebuddy Code keeps the key in the settings.json of this agent’s folder; Kettu keeps no copy and never reads it back. Create the key on the site this agent uses: codebuddy.ai/profile/keys for International, copilot.tencent.com/profile for China.",
+      "noteDeepSeek": "DeepSeek Harness keeps the key in its own configuration folder; Kettu keeps no copy and never reads it back.",
       "noteGlm": "GLM Agent keeps the key in credentials.json in its configuration folder; Kettu keeps no copy and never reads it back. Create a Coding Plan API key at z.ai/manage-apikey/apikey-list. Z_AI_API_KEY in your environment overrides it.",
       "baseUrlOptional": "Base URL (optional)",
       "modelOptional": "Model (optional)",
@@ -1782,7 +1867,52 @@
       "models_one": "{{count}} model",
       "models_other": "{{count}} models",
       "unread": "Shows once {{name}} has started.",
-      "hint": "{{name}} signs in to each provider itself: Add provider opens {{name}} in a terminal, where /login signs in to a subscription or an API key is set. Kettu never sees the credentials."
+      "hint": "{{name}} signs in to each provider itself: Add provider opens {{name}} in a terminal, where /login signs in to a subscription or an API key is set. Kettu never sees the credentials.",
+      "title": "Model providers",
+      "pickButton": "Choose providers",
+      "emptyTitle": "No model providers selected",
+      "emptyHintPick": "Choose from your added model providers to use them in sessions with this agent.",
+      "emptyHintLibrary": "Add a model provider right here, or manage your library in Settings › Model providers.",
+      "addNewProvider": "Add new provider",
+      "manageLibrary": "Manage all providers",
+      "fastTag": "fast {{model}}",
+      "terminalDirectShort": "in terminal config",
+      "notRunning": "Not running",
+      "configure": "Configure",
+      "defaultLabel": "New session default",
+      "defaultHint": "Provider and model preselected when starting a new session with this agent.",
+      "officialDefault": "Official login",
+      "officialWithPlan": "Official · {{plan}}",
+      "discoveredTitle": "Found in config files",
+      "discoveredDetailPrefix": "Found",
+      "discoveredDetailPointsTo": "pointing to",
+      "importButton": "Import",
+      "pickTitle": "Choose providers for {{name}}",
+      "pickDescription": "Pick from providers already added to Kettu, then choose each provider’s main and fast models for this agent.",
+      "libraryEmpty": "No model providers have been added yet. Click below to add one now.",
+      "localTag": "Local proxy",
+      "modelCount_one": "{{count}} model",
+      "modelCount_other": "{{count}} models",
+      "incompatNoEndpoint": "{{name}} uses {{needs}}, and this provider has no endpoint configured yet.",
+      "incompatProtocol": "{{name}} uses {{needs}}; this provider only has {{has}}.",
+      "mainModel": "Main model",
+      "fastModel": "Fast model",
+      "subagentModel": "Sub-agent model",
+      "contextWindow": "Context window",
+      "followMain": "Follow main model",
+      "contextAuto": "Model default",
+      "save": "Save",
+      "bindingDescription": "Sessions inside Kettu connect directly over {{protocol}} using this provider’s endpoint and key.",
+      "bindingDescriptionGeneric": "Configure models, context window and terminal config for this provider.",
+      "terminalTitle": "Also write to terminal config",
+      "terminalDescBefore": "Update",
+      "terminalDescAfter": "so running this agent directly in your terminal uses this provider too. Kettu saves an encrypted backup before each change.",
+      "terminalDirectHint": "Writes the provider’s endpoint and credentials directly into the config file so it keeps working even when Kettu is closed. Kettu saves an encrypted backup before writing and restores it when turned off.",
+      "disconnect": "Disconnect from {{name}}",
+      "factProtocol": "Protocol",
+      "importLocalNoKey": "Local proxy (no key needed)",
+      "importMatchedTitle": "Matches “{{name}}” already in Kettu",
+      "importMatchedHint": "Importing binds directly to this provider without creating a duplicate."
     },
     "capabilities": {
       "title": "Integration capabilities",
@@ -1951,6 +2081,7 @@
     "notifications": "How Kettu reaches you when an agent needs you or finishes.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
     "account": "Your Kettu account, for Kettu’s cloud services.",
+    "sync": "Keep your workspace consistent across computers and reinstalls with end-to-end encryption; keys stay on your own devices.",
     "agents": "An agent runs on a harness with one account and configuration. Kettu adds one for each harness it finds on first start and for each one you install in Kettu; add any other you want to use.",
     "agents_web": "An agent on {{host}} runs there on a harness with one account and configuration. Kettu adds one there for each harness it finds when {{host}} first starts and for each one you install on it; add any other you want to use.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
@@ -1966,6 +2097,8 @@
     "browser": "Built-in browser, desktop browser extension, sign-ins, and site access.",
     "browserWeb": "Links in agents’ replies open in a new tab.",
     "harnesses": "The programs agents run on: Claude Code, Codex and the rest. Kettu uses what is already on your computer, and installs a copy only when there is none.",
+    "providers": "Connect third-party APIs or local proxies (such as Magpie, CLIProxy, or Ollama). Define them once for every agent on this computer; API keys stay encrypted in this computer’s keychain.",
+    "providers_web": "Connect third-party APIs or local proxies on {{host}}. Define them once for every agent there; API keys stay encrypted on {{host}}.",
     "memory": "What agents learn about you and about each project, kept on this computer and handed to every agent.",
     "memory_web": "What agents learn about you and about each project, kept on {{host}} and handed to every agent there.",
     "hosts": "Other computers running Kettu that this one connects to. Their sessions show up in your sidebar.",
@@ -2661,6 +2794,59 @@
       "on": "On",
       "off": "Off"
     },
+    "tunnels": {
+      "group": "Port tunnels",
+      "description": "Only 127.0.0.1 and ::1 loopback ports are reachable—no LAN pivoting. Up to 64 concurrent tunnels per device, reclaimed after 10 minutes idle.",
+      "keywords": "port tunnel forward loopback localhost 127.0.0.1 data lane",
+      "stateOn": "Enabled",
+      "stateOff": "Off",
+      "toggle": {
+        "name": "Allow paired devices to open port tunnels",
+        "description": "Off by default. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
+        "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+      },
+      "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
+      "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
+      "readOnlyBanner": "Port tunnel switches and file inbox paths are host security boundaries and can only be changed on that computer or via its local CLI.",
+      "active": {
+        "name": "Active tunnels",
+        "empty": "No active port tunnels",
+        "deviceSummary": "{{device}} · {{via}} ·",
+        "viaDirect": "Direct",
+        "viaRelay": "Via relay",
+        "disconnectAll": "Disconnect all"
+      },
+      "discovery": {
+        "name": "Read-only listening port discovery",
+        "description": "Allows authorized plugins to list loopback ports and short process names listening on this computer without exposing command arguments or environment variables.",
+        "autoEnabled": "Enabled with tunnels"
+      }
+    },
+    "inbox": {
+      "group": "File inbox",
+      "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
+      "keywords": "file inbox drop transfer folder disk space receive",
+      "dir": {
+        "name": "Receive folder",
+        "freeSpace": "{{size}} free",
+        "change": "Change…",
+        "openInManager": "Open in {{manager}}"
+      },
+      "confirm": {
+        "name": "Ask before receiving files",
+        "description": "Show the file name, size and sending device before writing incoming files to disk."
+      },
+      "minFree": {
+        "name": "Minimum free disk space guard",
+        "description": "Block incoming transfers automatically if available space drops below this threshold."
+      },
+      "recent": {
+        "name": "Recently received",
+        "fromDevice": "From {{device}}",
+        "verified": "SHA-256 verified",
+        "openDir": "Open folder"
+      }
+    },
     "readOnly": {
       "note": "Remote access settings, device pairing, and device management can only be changed on {{host}}.",
       "noteGeneric": "Remote access settings, device pairing, and device management can only be changed on that computer.",
@@ -3302,7 +3488,6 @@
       "pillBroken": "Does not work",
       "pillUnsupported": "Unsupported"
     },
-    "removedLine": "Removed from Kettu",
     "movedAccounts": {
       "title": "Who {{name}} is for",
       "refused": "{{agent}} can't use this account",
@@ -3314,8 +3499,7 @@
       "button": "Uninstall…",
       "title": "Uninstall {{name}}?",
       "body": "Kettu deletes its installed package for {{name}} and removes the agents you added here. Any turn still running stops; their sessions stay and can still be read. Your own program, its sign-in and configuration folders are not touched.",
-      "program": "Also uninstall the program with this command",
-      "installAgain": "Install it again to use it; its configuration and sessions were kept."
+      "program": "Also uninstall the program with this command"
     }
   },
   "memory": {
@@ -3727,6 +3911,495 @@
       "removed_other": "Removed {{count}} servers.",
       "leaseRevoked": "SSH lease revoked and connections closed.",
       "allLeasesRevoked": "All SSH leases revoked and connections closed."
+    }
+  },
+  "providers": {
+    "keywords": "model provider api key proxy custom endpoint deepseek kimi openrouter anthropic openai local magpie cliproxy ollama",
+    "protocols": {
+      "anthropic": "Anthropic",
+      "anthropicFull": "Anthropic endpoint",
+      "chat": "OpenAI Chat",
+      "chatFull": "OpenAI Chat endpoint",
+      "responses": "OpenAI Responses",
+      "responsesFull": "OpenAI Responses endpoint"
+    },
+    "badges": {
+      "localProxy": "Local proxy",
+      "recommended": "Recommended",
+      "added": "Added",
+      "remove": "Remove"
+    },
+    "list": {
+      "group": "On this computer",
+      "group_web": "On {{host}}",
+      "addProvider": "Add provider",
+      "empty": "No model providers yet. Agents currently use their own sign-ins.",
+      "quickCustom": "Custom",
+      "customTag": "Custom",
+      "modelCount_one": "{{count}} model",
+      "modelCount_other": "{{count}} models",
+      "usedBy": "Used by {{agents}}",
+      "notConnected": "Not assigned to an agent",
+      "localStopped": "Not running",
+      "noBalance": "—"
+    },
+    "empty": {
+      "title": "No model providers yet",
+      "description": "Agents currently use their own sign-ins. Pick a preset below, or add a custom API or local proxy (such as Magpie, CLIProxy, or Ollama).",
+      "more": "Custom or local proxy"
+    },
+    "discovered": {
+      "group": "Found in config files",
+      "description": "Providers written into agent config files by you or another tool. Kettu leaves those files untouched; once imported, Kettu manages them alongside your other providers in the model menu.",
+      "keywords": "import config settings.json config.toml env model_providers",
+      "fieldInFile": "{{field}} in {{path}}",
+      "recognized": "Recognized as {{preset}}",
+      "localRecognized": "Local proxy",
+      "import": "Import",
+      "dialog": {
+        "title": "Import provider",
+        "descriptionRecognized": "Found in {{agent}}’s {{path}} and recognized as {{preset}}.",
+        "descriptionGeneric": "Found in {{agent}}’s {{path}}.",
+        "address": "Address",
+        "key": "Key",
+        "keyFound": "Found · ends in {{last4}} ({{env}})",
+        "keyFoundNoEnv": "Found · ends in {{last4}}",
+        "keyFoundShort": "Found",
+        "keyMissing": "Not found in file",
+        "model": "Model",
+        "modelWithField": "{{model}} ({{field}})",
+        "nameLabel": "Name",
+        "readOnlyNote": "Kettu leaves these files untouched; once imported, Kettu manages them alongside your other providers in the model menu.",
+        "confirm": "Import"
+      }
+    },
+    "detail": {
+      "back": "Model providers",
+      "sourcePreset": "Preset",
+      "sourceCustom": "Custom",
+      "sourceLocal": "Local proxy",
+      "testConnection": "Test connection",
+      "testing": "Testing…",
+      "stateConnected": "Connected · tested {{ago}} · {{ms}} ms",
+      "stateConnectedNoTime": "Connected · {{ms}} ms",
+      "stateConnectedSimple": "Connected",
+      "stateLocalRunning": "Running",
+      "stateLocalDown": "Not running · start the local proxy and test again",
+      "stateError": "Connection failed · {{error}}",
+      "stateUntested": "Not tested yet",
+      "connection": {
+        "group": "Connection",
+        "apiKey": "API key",
+        "apiKeyDesc": "Encrypted in this computer’s keychain and injected directly when a session uses this provider.",
+        "apiKeyDescLocal": "Optional for local proxies. Fill it in if your local proxy (such as Magpie or CLIProxy) requires a token.",
+        "keySet": "Set · ends in {{last4}}",
+        "keyUnset": "Not set",
+        "keyNotNeeded": "Not required",
+        "replaceKey": "Replace",
+        "setKey": "Set key",
+        "editEndpoints": "Edit",
+        "noResponsesForCodex": "{{name}} does not expose this endpoint, so Codex cannot connect.",
+        "notConfigured": "—",
+        "followPreset": "Follow preset updates",
+        "followPresetDesc": "Endpoints, recommended models and pricing update with Kettu’s preset list; your edits are preserved."
+      },
+      "balance": {
+        "group": "Balance",
+        "refresh": "Refresh balance",
+        "readAt": "Read {{ago}}",
+        "justNow": "Read just now",
+        "notRead": "Not read yet",
+        "recharge": "Recharge balance",
+        "bonus": "Bonus balance",
+        "total": "Available balance"
+      },
+      "models": {
+        "group": "Models",
+        "description": "Only enabled models appear in the model menu.",
+        "sync": "Sync models",
+        "add": "Add model",
+        "empty": "No models yet. Sync from /v1/models or add one manually.",
+        "contextKnown": "Context {{size}}",
+        "contextUnknown": "Context length unknown",
+        "pricing": "{{input}} in, {{output}} out per 1M tokens",
+        "noPricing": "no pricing",
+        "sourcePreset": "Preset",
+        "sourceSynced": "Synced",
+        "sourceCustom": "Custom",
+        "reasoning": "Reasoning",
+        "fillContext": "Set context"
+      },
+      "usedBy": {
+        "group": "Used in",
+        "description": "Choose which agents use this provider on each agent’s page; click a row to open it.",
+        "empty": "No agents use this provider yet.",
+        "allEnabledModels": "All enabled models available"
+      },
+      "remove": {
+        "group": "Remove",
+        "label": "Remove this provider",
+        "description": "Agents connected to it stop using it immediately; conversations and usage history stay.",
+        "button": "Remove",
+        "confirmTitle": "Remove “{{name}}”?",
+        "confirmAction": "Remove"
+      }
+    },
+    "sync": {
+      "title": "Sync model list",
+      "description": "Read {{count}} models from {{name}}’s model list endpoint. Checked items will be applied.",
+      "noChanges": "Your model list already matches {{name}}’s {{count}} models.",
+      "addedGroup": "{{count}} added",
+      "addedHint": "The endpoint only returned the model ID; fill context length and pricing later. Added disabled first.",
+      "removedGroup": "{{count}} no longer listed",
+      "removedHintGeneric": "No active sessions use this model.",
+      "unchanged": "{{count}} unchanged: {{models}}.",
+      "noCost": "Does not incur API cost",
+      "apply": "Apply"
+    },
+    "add": {
+      "stepOf": "Step {{step}} of {{total}}",
+      "pickTitle": "Add provider",
+      "pickDesc": "Pick a preset with endpoints and recommended models ready, or choose Custom to enter your own.",
+      "searchPlaceholder": "Search providers",
+      "noMatch": "No matching presets. Choose Custom below.",
+      "choose": "Choose",
+      "categoryOfficial": "Official vendor APIs",
+      "categoryCodingPlan": "Coding plans",
+      "categoryAggregator": "Aggregators",
+      "categoryOther": "Other",
+      "canCheckBalance": "Balance supported",
+      "billedByPlan": "Included in plan",
+      "customTitle": "Custom",
+      "customDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company relay: one URL per protocol",
+      "presetTitle": "Add {{name}}",
+      "presetDesc": "API keys stay encrypted in this computer’s keychain and are passed directly to compatible agents when selected.",
+      "apiKeyLabel": "API key",
+      "apiKeyPlaceholder": "Paste API key",
+      "apiKeyHint": "Create one on {{host}}.",
+      "balanceFactLabel": "Balance",
+      "balanceFactSupported": "Supported — shown on the provider page and model menu",
+      "balanceFactUnsupported": "Not reported by this provider",
+      "customStepTitle": "Add custom provider",
+      "customStepDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company relay. Enter one URL per protocol so compatible agents can connect.",
+      "nameLabel": "Name",
+      "namePlaceholder": "Magpie / Company proxy",
+      "endpointsLabel": "Endpoints",
+      "protocolLabel": "Protocol",
+      "endpointPlaceholder": "https://api.example.com/v1",
+      "removeEndpoint": "Remove",
+      "addEndpoint": "Add another endpoint",
+      "endpointsHint": "Stop at the version segment such as /v1; Kettu appends the protocol path.",
+      "endpointsLocalHint": "Loopback addresses such as 127.0.0.1 and localhost are treated as local proxies: API key is optional (fill it in if your proxy checks tokens), balance is skipped, and Kettu tells you when it is not running.",
+      "localKeyPlaceholder": "Optional (enter token if your local proxy requires one)",
+      "authModeLabel": "Authentication",
+      "authBearer": "Authorization: Bearer",
+      "authXApiKey": "x-api-key",
+      "authNone": "None (no auth)",
+      "extraHeadersLabel": "Extra headers",
+      "addHeader": "Add header",
+      "headerNamePlaceholder": "Header name",
+      "headerValuePlaceholder": "Value",
+      "testButton": "Test connection",
+      "retestButton": "Test again",
+      "sendProbeButton": "Send test request",
+      "testOkTitle": "Connected",
+      "testOkLocalTitle": "Connected · Local proxy",
+      "testOkDesc": "Read {{count}} models; the key works. Uses the models list endpoint at no cost.",
+      "testOkLocalDesc": "Read {{count}} models from /v1/models, {{known}} with context length; fill the remaining {{missing}} on the next step.",
+      "testOkLocalAllKnownDesc": "Read {{count}} models from /v1/models with context lengths included.",
+      "testNoModelsTitle": "Endpoint reachable, but no models list endpoint",
+      "testNoModelsDesc": "Cannot verify the key from /v1/models. Send a 1-token test request for a tiny cost.",
+      "testProbeOkTitle": "Test request succeeded",
+      "testProbeOkDesc": "The endpoint accepted the key and replied.",
+      "testErrorTitle": "Could not connect",
+      "modelsTitle": "Select models",
+      "modelsDesc": "Read {{count}} models from {{name}}. Checked models appear in the model menu; you can change this anytime.",
+      "modelsCustomDesc": "Add the models you want in the model menu; you can change this anytime on the provider page.",
+      "modelsSearchPlaceholder": "Search or type a model ID",
+      "addTypedModel": "Add “{{id}}”",
+      "contextUnknownWarning": "Context length unknown — pick one before using; Claude Code assumes 1M otherwise, skewing auto-compaction.",
+      "pickContext": "Context",
+      "nextStepHint": "After adding, enable {{name}} on an agent’s page: Settings › Agents › an agent › Model providers.",
+      "back": "Back",
+      "next": "Next",
+      "finish": "Done"
+    },
+    "dialogs": {
+      "updateKeyTitle": "API key for {{name}}",
+      "updateKeyDesc": "Stored encrypted on this computer. Leaving it empty does not change the saved key unless you choose Clear.",
+      "clearKey": "Clear key",
+      "save": "Save",
+      "editEndpointsTitle": "Edit connection for {{name}}",
+      "editEndpointsDesc": "Update per-protocol base URLs, authentication and extra request headers.",
+      "modelMetaAddTitle": "Add model",
+      "modelMetaEditTitle": "Edit {{id}}",
+      "modelMetaDesc": "Set context length and optional pricing per million tokens for usage estimates.",
+      "modelIdLabel": "Model ID",
+      "modelIdPlaceholder": "deepseek-chat",
+      "contextLengthLabel": "Context length",
+      "contextCustomPlaceholder": "e.g. 128000",
+      "reasoningLabel": "Reasoning model",
+      "inputPriceLabel": "Input price / 1M tokens",
+      "outputPriceLabel": "Output price / 1M tokens",
+      "pricePlaceholder": "Optional",
+      "currencyLabel": "Currency"
+    },
+    "presetNames": {
+      "zhipu": "Zhipu GLM",
+      "bailian": "Alibaba Bailian",
+      "ark": "Volcengine Ark",
+      "kimi": "Kimi Coding",
+      "zhipu-coding": "Zhipu GLM Coding Plan",
+      "siliconflow": "SiliconFlow"
+    },
+    "toast": {
+      "providerAdded": "Provider added.",
+      "providerRemoved": "Provider removed.",
+      "modelsSynced": "Model list updated."
+    }
+  },
+  "sync": {
+    "keywords": "cloud sync e2ee encryption recovery key master gate approval conflict snapshot rollback settings themes skills mcp workflows commands roles plugins bot routines ssh providers vault",
+    "badges": {
+      "pro": "Pro"
+    },
+    "age": {
+      "justNow": "just now",
+      "minutesAgo": "{{count}} min ago",
+      "hoursAgo": "{{count}} hr ago",
+      "daysAgo": "{{count}} d ago",
+      "today": "Today",
+      "yesterday": "Yesterday"
+    },
+    "status": {
+      "group": "Cloud sync status",
+      "masterName": "End-to-end encrypted cloud sync",
+      "syncNow": "Sync now",
+      "syncing": "Syncing encrypted workspace…",
+      "neverSynced": "Not synced yet",
+      "syncedWithRelay": "Synced · {{age}} · Live push over relay · Official cloud for offline",
+      "syncedCloudOnly": "Synced · {{age}} · Synced via encrypted cloud vault",
+      "error": "Sync failed: {{message}}",
+      "quotaName": "Encrypted vault storage",
+      "quotaCatalogDesc": "Encrypted object count and zero-knowledge vault quota usage.",
+      "quotaDesc": "{{objects}} encrypted objects ({{domains}} domains) · Zero-knowledge server, AES-256-GCM ciphertext only"
+    },
+    "pending": {
+      "group": "Waiting for local approval",
+      "description": "To prevent external commands or code from running silently on a new computer, executable configs synced from other devices stay inactive until you approve them here.",
+      "gateCatalogName": "Executable configs awaiting local approval",
+      "gateTitle": "{{count}} executable config(s) awaiting approval",
+      "badgeTodo": "Pending",
+      "partMcp": "{{count}} local MCP command(s)",
+      "partPlugin": "{{count}} native plugin(s)",
+      "partWorkflow": "{{count}} new/updated workflow(s)",
+      "fromSource": "From {{source}}",
+      "reviewGate": "Review & approve",
+      "conflictCatalogName": "Concurrent text conflicts",
+      "conflictTitle": "{{count}} concurrent text conflict(s)",
+      "badgeDualCopy": "Both copies kept",
+      "conflictSummary": "{{title}} was edited both here and on “{{remote}}”",
+      "compareConflicts": "Compare",
+      "handoffTitle": "Key transfer request from another device",
+      "handoffSummary": "From {{device}} · Security code {{code}}",
+      "verifyHandoff": "Verify code"
+    },
+    "core": {
+      "group": "Synced domains",
+      "description": "Only portable settings and assets sync. API keys, sign-ins, OAuth tokens, conversation transcripts and memories never leave this computer.",
+      "settings": {
+        "name": "Interface & interaction preferences",
+        "description": "Language, color mode, fonts, conversation width, sidebar and tray widgets, notifications and sending preferences (excludes window bounds and local paths)."
+      },
+      "themes": {
+        "name": "Themes",
+        "description": "Installed catalog themes and custom theme JSON (validated automatically after sync)."
+      },
+      "skills": {
+        "name": "Skills",
+        "description": "Marketplace skill list and versions, built-in skill switches, and custom plain-text skill folders."
+      },
+      "mcp": {
+        "name": "MCP server definitions",
+        "description": "Names, URLs, arguments and tool filters; secrets and OAuth tokens are excluded and marked pending on new computers."
+      },
+      "workflows": {
+        "name": "Workflows",
+        "description": "Custom workflow definitions and default step policies; new or changed workflows require local approval before running."
+      },
+      "commandsRoles": {
+        "name": "Slash commands & agent roles",
+        "description": "Custom slash-command and role Markdown files; concurrent edits keep both copies."
+      },
+      "plugins": {
+        "name": "Installed plugin manifest",
+        "description": "Marketplace and GitHub plugin list plus non-secret settings; excludes local dev plugins and plugin secrets."
+      }
+    },
+    "optional": {
+      "group": "Optional extensions",
+      "description": "These items include cross-device safety guards or start off by default; enable as needed.",
+      "botPersonas": {
+        "name": "Bot persona templates",
+        "description": "Syncs names, handles, persona prompts and reply modes; never syncs channel tokens or host ownership."
+      },
+      "routines": {
+        "name": "Routine schedule templates",
+        "description": "Arrive paused on other computers so the same scheduled routine never fires twice."
+      },
+      "sshBookmarks": {
+        "name": "SSH server bookmark metadata",
+        "description": "Syncs aliases, addresses and ports only; private keys never sync and each computer uses its own ssh-agent."
+      },
+      "modelProviders": {
+        "name": "Keyless model provider definitions",
+        "description": "Off by default. Syncs endpoints, custom model lists and pricing only; never syncs API keys."
+      }
+    },
+    "crypto": {
+      "group": "End-to-end encryption & recovery",
+      "description": "A dedicated 256-bit sync master key is stored in your OS keychain and derives per-domain keys via HKDF. Kettu servers cannot decrypt or recover it.",
+      "keyName": "Sync master key",
+      "fingerprintPrefix": "Fingerprint",
+      "fingerprintLabel": "Fingerprint {{fingerprint}}",
+      "lastVerified": "Last verified {{age}}",
+      "viewRecovery": "View recovery code",
+      "transferToNew": "Transfer to new device",
+      "snapshotsName": "Pre-sync local snapshots",
+      "snapshotsCatalogDesc": "Automatic local rollback backups saved before applying remote changes.",
+      "snapshotsDesc": "Keeps the latest {{max}} automatic local backups before applying remote changes so you can roll back anytime.",
+      "manageSnapshots": "Snapshots & rollback"
+    },
+    "backend": {
+      "group": "Storage backend & live relay push",
+      "description": "Uses Kettu’s official zero-knowledge encrypted vault by default, or install a community storage backend plugin from Marketplace.",
+      "storageName": "Offline encrypted vault backend",
+      "storageDesc": "Official zero-knowledge R2 storage counts toward your 20 GB account quota.",
+      "officialOption": "Kettu Cloud (Official)",
+      "relayPushName": "Live relay push between online devices",
+      "relayPushDesc": "Paired online computers on the same account push encrypted change notifications over the relay within seconds."
+    },
+    "danger": {
+      "group": "Danger zone",
+      "resetName": "Reset cloud vault",
+      "resetDesc": "Erase all encrypted data in the cloud vault and rotate the vault generation. Use only if all synced devices and your recovery code are lost; local settings remain untouched.",
+      "resetButton": "Reset vault",
+      "confirmTitle": "Reset the cloud vault?",
+      "confirmDescription": "This permanently erases all encrypted config data stored in the cloud vault and invalidates previous recovery codes. Your local files and settings will not be deleted.",
+      "confirmAction": "Reset cloud vault"
+    },
+    "onboarding": {
+      "heroGroup": "Enable cloud sync",
+      "title": "Enable end-to-end encrypted workspace sync",
+      "description": "Bring your preferences, themes, skills, sanitized MCP definitions, workflows, slash commands, agent roles and plugin manifest automatically across computers and reinstalls.",
+      "startFresh": "Start new cloud sync",
+      "handoffFromPeer": "Transfer key from online computer",
+      "restoreWithCode": "Restore with recovery code",
+      "syncedTitle": "Synced with end-to-end encryption",
+      "syncedItem1": "Appearance, fonts, sidebar and tray widget layout",
+      "syncedItem2": "Themes, skills, slash commands and agent roles",
+      "syncedItem3": "Sanitized MCP definitions, workflows and plugin list",
+      "syncedItem4": "Optional: bot templates and routines (paused by default)",
+      "localOnlyTitle": "Always stays local, never uploaded",
+      "localOnlyItem1": "All API keys, OAuth tokens, accounts and SSH private keys",
+      "localOnlyItem2": "Local project paths, window bounds and direct ports",
+      "localOnlyItem3": "All conversation transcripts, search indexes and artifacts",
+      "localOnlyItem4": "Global and project memories (relay-only plugins)",
+      "howKeyGroup": "How new devices get your key",
+      "way1Title": "Option 1: Online paired-device transfer (Recommended)",
+      "way1Desc": "When both computers are online, request transfer over your existing Noise channel and confirm the 6-digit security code on the old computer.",
+      "way1Badge": "No typing",
+      "way2Title": "Option 2: Formatted 256-bit recovery code",
+      "way2Desc": "Generated on first setup and stored in your password manager to unlock sync when all other devices are offline or after a reinstall.",
+      "way2Badge": "Zero-knowledge backup"
+    },
+    "free": {
+      "heroGroup": "Upgrade to Pro",
+      "proTitle": "Official offline encrypted storage is part of Pro",
+      "proDesc": "Upgrade to Pro ($12/mo or $120/yr) for the official 20 GB zero-knowledge vault with offline sync and reinstall recovery. Free accounts can still use live relay sync or third-party backend plugins below.",
+      "signedOutTitle": "Sign in to Kettu Pro for official offline encrypted sync",
+      "signedOutDesc": "Sign in and upgrade to Pro for the official 20 GB zero-knowledge vault, or use live relay push and third-party storage backend plugins below.",
+      "upgradePro": "Upgrade to Pro",
+      "browsePlugins": "Browse storage backend plugins",
+      "availableGroup": "Available on Free right now",
+      "relaySyncName": "Live encrypted sync over relay while online",
+      "relaySyncDesc": "Sync config changes end-to-end over the relay whenever two paired computers are online at the same time, without storing data in official cloud storage.",
+      "pluginBackendName": "Bring-your-own storage backend plugin (Git / WebDAV / S3)",
+      "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
+      "openMarketplace": "View in Marketplace"
+    },
+    "dialogs": {
+      "cancel": "Cancel",
+      "gate": {
+        "title": "Approve executable configs from other computers",
+        "description": "These {{count}} item(s) run external commands, native binaries or automated workflows on this computer. Kettu never activates them automatically—check the ones you trust.",
+        "empty": "No executable configs are waiting for local approval.",
+        "kindMcp": "Local MCP command",
+        "kindPlugin": "Tier 3 native plugin",
+        "kindWorkflow": "New / updated workflow",
+        "source": "From {{device}}",
+        "sourceWithAge": "From {{device}} · {{age}}",
+        "permissionsLabel": "Elevated permissions:",
+        "noteMcp": "Sanitized definition only: no database passwords or secret env vars are synced. Add credentials locally before starting.",
+        "notePlugin": "Downloads and verifies signed binaries for this platform; no plugin secrets are included.",
+        "noteWorkflow": "Future edits that change this workflow’s checksum will ask for local approval again.",
+        "rejectSelected": "Reject selected",
+        "later": "Not now",
+        "approveSelected": "Approve & enable ({{count}})"
+      },
+      "key": {
+        "title": "End-to-end sync master key",
+        "description": "Everything synced to the cloud is encrypted locally first. Transfer your key to a new device over Noise or unlock it with your recovery code.",
+        "recoveryLabel": "Sync recovery code (256-bit · checksummed)",
+        "copyCode": "Copy code",
+        "copied": "Copied",
+        "loadingCode": "Reading recovery code from your OS keychain…",
+        "zeroKnowledgeWarn": "Save this in your password manager. Kettu stores ciphertext only and can never recover this code; if all synced devices and this code are lost, you must reset the cloud vault.",
+        "restoreLabel": "Enter 256-bit sync recovery code",
+        "restorePlaceholder": "e.g. KTSK-7N4P-9W2K-...",
+        "restoreSubmit": "Verify & restore sync",
+        "incomingTitle": "Key transfer request from a new device",
+        "incomingSubtitle": "{{device}} · Paired same-account device · {{via}}",
+        "waitingConfirm": "Awaiting confirmation",
+        "sasHintIncoming": "Confirm that this 6-digit security code matches the new computer:",
+        "rejectHandoff": "Decline",
+        "approveHandoff": "Codes match, approve transfer",
+        "handoffToNewTitle": "Transfer master key to a new device",
+        "handoffToNewDesc": "Start “Transfer key from online computer” on the new device and a 6-digit security code will appear here for approval.",
+        "handoffFromPeerTitle": "Request master key from an online paired computer",
+        "handoffFromPeerDesc": "Choose an online paired computer that already has sync enabled to perform a one-time transfer over Noise.",
+        "sasHintOutgoing": "Confirm that “{{device}}” shows this same 6-digit security code and approve:",
+        "handoffDone": "Master key transfer completed and saved to your OS keychain.",
+        "handoffFailed": "Key transfer did not complete. Retry or use your recovery code instead.",
+        "noOnlinePeers": "No paired computers are online right now. Bring an existing computer online or switch to entering your recovery code.",
+        "requestFromPeer": "Request transfer",
+        "waitingNewDeviceHint": "No pending key transfer requests. Keep this computer online and initiate transfer from the new device.",
+        "switchToHandoff": "Use online computer transfer",
+        "switchToRestore": "Enter recovery code instead",
+        "done": "Done"
+      },
+      "conflict": {
+        "title": "Conflicts & local rollback snapshots",
+        "description": "Concurrent edits to text items keep both copies and never overwrite silently. An automatic local snapshot is created before applying remote updates.",
+        "noConflicts": "No concurrent text conflicts need attention.",
+        "badgeCommand": "Slash command conflict",
+        "badgeWorkflow": "Workflow conflict",
+        "occurredAt": "Detected {{age}}",
+        "localVersion": "This computer ({{device}})",
+        "remoteVersion": "Remote ({{device}})",
+        "keepLocal": "Keep local",
+        "useRemote": "Use remote",
+        "keepBoth": "Keep both",
+        "snapshotsTitle": "Automatic pre-sync local snapshots (keeps latest {{max}})",
+        "noSnapshots": "No local pre-sync snapshots yet.",
+        "snapshotMeta": "Domains: {{domains}} · {{size}}",
+        "restoreSnapshot": "Restore snapshot",
+        "snapshotCount": "{{count}} / {{max}} local snapshots kept",
+        "close": "Close",
+        "confirmRestoreTitle": "Restore this local snapshot?",
+        "confirmRestoreDesc": "Your local configuration will be restored to the state before “{{reason}}”, replacing current local edits. Continue?",
+        "confirmRestoreAction": "Restore snapshot"
+      }
     }
   }
 }

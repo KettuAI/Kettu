@@ -209,7 +209,7 @@ import {
   fromAgy,
   inWholeFile,
   onAgyOwnFiles,
-  throughGateway,
+  unwrapAgyMcpTool,
   type AgyAutoAllow,
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
@@ -225,6 +225,7 @@ import {
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
+import { formatRpcErrorMessage } from './rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
 /** A message-level stream to an agent, from a process's stdio or an in-process agent. */
@@ -276,7 +277,7 @@ function routerText(error: RequestError): string {
     return t('agent.sessionFolderMissing', { folder: String(data.folder ?? '(none)') })
   }
   if (data?.reason === 'no_session_flag') return t('agent.noSessionFlag')
-  return error.message
+  return formatRpcErrorMessage(error)
 }
 
 const GLM_MISSING_KEY = /no api key found.*Z_AI_API_KEY/i
@@ -830,8 +831,8 @@ export class AcpConnection implements AgentConnection {
           hooks.log('warn', `Permission request for unknown session ${ctx.params.sessionId}`)
           return { outcome: { outcome: 'cancelled' } }
         }
-        // A call through Kettu's gateway asks and shows as the tool it runs.
-        const asked = this.agy ? throughGateway(ctx.params.toolCall) : ctx.params.toolCall
+        // 解包 agy 懒加载 MCP 包装层（call_mcp_tool）与 Kettu 网关（call_kettu_tool），还原为真实工具再做权限判定。
+        const asked = this.agy ? unwrapAgyMcpTool(ctx.params.toolCall) : ctx.params.toolCall
         const allowOnceId =
           ctx.params.options.find((option) => option.kind === 'allow_once')?.optionId ?? null
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
@@ -1461,7 +1462,7 @@ export class AcpConnection implements AgentConnection {
       if (plan !== null) return mapSessionUpdate({ sessionUpdate: 'plan', ...plan }, ctx)
     }
     const shaped = this.agy
-      ? fromAgy(throughGateway(update))
+      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope))
       : this.codebuddy
         ? fromCodebuddy(update, ctx)
         : this.naming === 'code'
@@ -1934,7 +1935,12 @@ export class AcpConnection implements AgentConnection {
         }
       }
       if (error.code === AUTH_REQUIRED) {
-        return new AgentRequestError('auth_required', error.message, error.code, error.data)
+        return new AgentRequestError(
+          'auth_required',
+          formatRpcErrorMessage(error),
+          error.code,
+          error.data,
+        )
       }
       // glm-acp-agent throws an uncoded Error when Z_AI_API_KEY and credentials.json are both absent.
       if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {

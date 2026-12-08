@@ -46,6 +46,20 @@ import type {
   SshManageAction,
   SshManageResult,
 } from './remote/hosts'
+import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
+import type {
+  HostSyncApplyRequest,
+  HostSyncApplyResult,
+  HostSyncSnapshot,
+} from './config-sync-bridge'
+import type { PluginRemoteAnswer, PluginRemoteCall } from './plugin-remote'
+import type {
+  PluginSyncBackendAnswer,
+  PluginSyncBackendCall,
+  PluginSyncBackendInfo,
+} from './plugin-sync'
+import type { ActiveUserForwardTunnel } from './remote/user-forwards'
+import type { InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
@@ -56,6 +70,7 @@ import type {
   DirectSettings,
   HostSettings,
   ProxySettings,
+  RemoteInboxSettings,
   SettingsFile,
   SettingsPatch,
   TerminalSettings,
@@ -172,6 +187,10 @@ export type MainToHost =
       botChannelSecrets?: Record<string, Record<string, string>>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
+      // 模型服务商 API Key 映射（按服务商 ID 索引），仅驻留 agent-host 内存。
+      providerKeys?: Record<string, string>
+      // 为 true 表示密钥保存在仅本人可读的明文文件中（如 daemon 模式）。
+      providerKeysPlainText?: boolean
     }
   // Host-local Managed SSH Servers metadata and secret pushes (secrets go to agent-host memory only).
   | { type: 'host:ssh-vault'; vault: SshVaultSnapshot }
@@ -265,6 +284,8 @@ export type MainToHost =
   | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
   // The answer to a host:bot-channel-secret: null once the key store holds the change, else why not.
   | { type: 'bot-channel-secret-result'; callId: number; error: string | null }
+  // 对 host:provider-key 的应答：成功落盘返回 null，否则返回错误原因。
+  | { type: 'provider-key-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -304,6 +325,22 @@ export type MainToHost =
       pngBase64: string | null
       width?: number
       height?: number
+    }
+  // 主进程请求读取 agent-host 托管的 5 个配置同步域真实快照，由 host:sync-snapshot 应答。
+  | { type: 'host:sync-snapshot-request'; requestId: number }
+  // 主进程下发 5 个配置同步域的远端增量落盘与内存态刷新请求，由 host:sync-apply 应答。
+  | { type: 'host:sync-apply-request'; requestId: number; request: HostSyncApplyRequest }
+  // 主进程调用 agent-host 执行已启用第三方同步后端插件的 `sync.*` 事件，由 host:sync-backend-result 应答。
+  | { type: 'host:sync-backend-call'; requestId: number; call: PluginSyncBackendCall }
+  // 主进程向 agent-host 返回插件远程数据原语调用结果。
+  | { type: 'plugin-remote-result'; callId: number; answer: PluginRemoteAnswer }
+  // 主进程将来自远端配对主机的同插件 Tier 2 轻量消息派发给 agent-host。
+  | {
+      type: 'host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
     }
   | { type: 'host:shutdown' }
 
@@ -633,6 +670,13 @@ export type HostToMain =
       connectionId: string
       values: Record<string, string> | null
     }
+  // 保存或清除（null）某个模型服务商的 API Key；写盘并下发 host:market-keys 后以 provider-key-result 应答。
+  | {
+      type: 'host:provider-key'
+      callId: number
+      providerId: string
+      value: string | null
+    }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }
@@ -658,6 +702,33 @@ export type HostToMain =
         | { kind: 'html'; html: string; width: number; height: number }
         | { kind: 'artifact'; artifactId: string; version: number; frame: string }
     }
+  // agent-host 回传 5 个配置同步域的真实状态快照给主进程。
+  | {
+      type: 'host:sync-snapshot'
+      requestId: number
+      snapshot: HostSyncSnapshot | null
+      error?: string
+    }
+  // agent-host 回传 5 个配置同步域的应用结果与非致命告警给主进程。
+  | {
+      type: 'host:sync-apply'
+      requestId: number
+      result: HostSyncApplyResult | null
+      error?: string
+    }
+  // agent-host 推送当前已启用插件的同步后端列表与权限快照（插件启停/增删或语言变化时触发）。
+  | {
+      type: 'host:plugin-state'
+      syncBackends: PluginSyncBackendInfo[]
+      permissions: Record<string, string[]>
+      titles?: Record<string, string>
+    }
+  // agent-host 回传第三方同步后端插件执行 `sync.*` 事件的校验结果。
+  | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
+  // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
+  | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
+  // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
+  | { type: 'host:plugin-tunnels-close'; pluginId: string }
   | { type: 'host:stopped' }
 
 export type MainToTerminalHost =
@@ -842,6 +913,12 @@ export type MainToRemoteHost =
       directWindowEvents?: boolean
       /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
       daemonInfo?: DaemonClientMeta
+      /** 是否允许已配对设备通过数据面转发本机回环端口与探测回环监听端口；缺省关闭。 */
+      allowUserForwards?: boolean
+      /** 主机内置流式文件收件箱配置；缺省使用默认值。 */
+      inbox?: RemoteInboxSettings
+      /** 禁止受控回环端口转发访问的 Kettu 内部端口列表（如内部 MCP 服务端口）。 */
+      blockedForwardPorts?: number[]
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -854,6 +931,31 @@ export type MainToRemoteHost =
   | { type: 'remote-host:device-socket'; requestId: number; socketPath: string | null }
   // The owner allowed devices the terminal or stopped allowing it.
   | { type: 'remote-host:terminal'; allowed: boolean }
+  // 主机切换受控回环端口转发开关或更新内部屏蔽端口列表。
+  | { type: 'remote-host:user-forwards'; allowed: boolean; blockedPorts?: number[] }
+  // 一键断开当前所有活跃的受控回环端口转发隧道（不改变开关状态）。
+  | { type: 'remote-host:user-forwards-drop' }
+  // 主机更新内置流式文件收件箱配置。
+  | { type: 'remote-host:inbox'; inbox: RemoteInboxSettings }
+  // 主进程向在线配对主机广播配置同步热推通知。
+  | { type: 'remote-host:sync-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 主进程请求经 Noise 数据面向在线源主机拉取同步主密钥交接信封；由 remote-host:sync-handoff-result 应答。
+  | {
+      type: 'remote-host:sync-handoff-request'
+      requestId: number
+      hostId: string
+      accountId: string
+      targetDeviceId: string
+      nonce: string
+      ttlMs?: number
+    }
+  // 主进程回答入站密钥交接确认请求（批准时附带临时主密钥 base64；拒绝时仅传 approved: false）。
+  | {
+      type: 'remote-host:sync-handoff-confirm-answer'
+      confirmId: number
+      approved: boolean
+      masterKeyBase64?: string
+    }
   | { type: 'remote-host:locale'; locale: Locale }
   // Adds a device the parent vouches for: one that set up this host over SSH, or a computer this
   // computer was just added to; every other device hears it joined.
@@ -982,6 +1084,26 @@ export type MainToRemoteHost =
   | { type: 'remote-host:host-name'; name: string }
   // Removes every device and voids the code, before main makes a new identity; answered by
   // remote-host:reset.
+  // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
+  | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
+  // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
+  | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
+  // 收到同账号其他在线配对主机推送的配置同步变更通知。
+  | { type: 'remote-host:sync-peer-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 源主机收到新设备的 Noise 密钥交接请求，等待主进程主人确认 6 位安全码。
+  | { type: 'remote-host:sync-handoff-confirm'; prompt: RemoteSyncHandoffConfirmPrompt }
+  // 对出向 `remote-host:sync-handoff-request` 的应答。
+  | { type: 'remote-host:sync-handoff-result'; requestId: number; result: RemoteSyncHandoffResult }
+  // 对 `remote-host:plugin-remote-call` 的应答。
+  | { type: 'remote-host:plugin-remote-result'; requestId: number; answer: PluginRemoteAnswer }
+  // 收到对端已配对主机发往本机同 ID 插件的 Tier 2 轻量消息。
+  | {
+      type: 'remote-host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
+    }
   | { type: 'remote-host:reset'; requestId: number }
   // The answer to remote-host:admin-call under the same id.
   | ({ type: 'remote-host:admin-result'; requestId: number } & AdminAnswer)
@@ -1013,6 +1135,21 @@ export type MainToRemoteHost =
   | { type: 'remote-host:window-pace'; windowId: number; paceMs: number }
   // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
   | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
+  // 主进程向 remote-host 同步已启用插件的权限快照与标题（用于 PluginStreamBus 鉴权与活跃隧道展示）。
+  | {
+      type: 'remote-host:plugin-permissions'
+      permissions: Record<string, string[]>
+      titles?: Record<string, string>
+    }
+  // 主进程向 remote-host 转发插件远程数据原语调用，由 remote-host:plugin-remote-result 应答。
+  | {
+      type: 'remote-host:plugin-remote-call'
+      requestId: number
+      pluginId: string
+      call: PluginRemoteCall
+    }
+  // 插件被禁用或卸载时，要求 remote-host 立即关闭该插件归属的全部端口隧道。
+  | { type: 'remote-host:plugin-tunnels-close'; pluginId: string }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1097,6 +1234,45 @@ export type DirectStatus =
   /** The port could not be opened; it is tried again only when the settings change. */
   | { state: 'failed'; port: number; reason: 'port_in_use' | 'not_permitted' | 'other' }
 
+/** 跨进程 JSON 安全的配置同步在线热推变更条目载荷。 */
+export interface RemoteSyncPeerChangeWire {
+  domain: ConfigSyncDomain
+  itemId: string
+  revision: number
+  deleted: boolean
+  etag?: string | null
+  schemaVersion?: number
+  ciphertextBase64?: string
+  updatedAt: number
+}
+
+/** 跨进程 JSON 安全的配置同步在线热推通知载荷。 */
+export interface RemoteSyncPeerNotificationWire {
+  accountId: string
+  sourceDeviceId: string
+  vaultGeneration: number
+  changes: RemoteSyncPeerChangeWire[]
+  sentAt: number
+}
+
+/** remote-host 上报给主进程的入站 Noise 密钥交接确认请求上下文。 */
+export interface RemoteSyncHandoffConfirmPrompt {
+  confirmId: number
+  accountId: string
+  targetDeviceId: string
+  requestingDeviceId: string
+  requestingDeviceName: string
+  via: 'direct' | 'relay'
+  sasCode: string
+  createdAt: number
+  expiresAt: number
+}
+
+/** remote-host 响应出向密钥交接拉取的结果。 */
+export type RemoteSyncHandoffResult =
+  | { ok: true; masterKeyBase64: string; envelope: SyncKeyHandoffEnvelope }
+  | { ok: false; code: string; message: string }
+
 export type RemoteHostToMain =
   | { type: 'remote-host:ready' }
   | { type: 'remote-host:status'; status: RemoteHostStatus }
@@ -1154,6 +1330,26 @@ export type RemoteHostToMain =
   // An official relay refused the active credential (4401); parent refreshes if still current.
   // Never logged.
   | { type: 'remote-host:relay-unauthorized'; token: string }
+  // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
+  | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
+  // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
+  | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
+  // 收到同账号其他在线配对主机推送的配置同步变更通知。
+  | { type: 'remote-host:sync-peer-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 源主机收到新设备的 Noise 密钥交接请求，等待主进程主人确认 6 位安全码。
+  | { type: 'remote-host:sync-handoff-confirm'; prompt: RemoteSyncHandoffConfirmPrompt }
+  // 对出向 `remote-host:sync-handoff-request` 的应答。
+  | { type: 'remote-host:sync-handoff-result'; requestId: number; result: RemoteSyncHandoffResult }
+  // 对 `remote-host:plugin-remote-call` 的应答。
+  | { type: 'remote-host:plugin-remote-result'; requestId: number; answer: PluginRemoteAnswer }
+  // 收到对端已配对主机发往本机同 ID 插件的 Tier 2 轻量消息。
+  | {
+      type: 'remote-host:plugin-remote-message'
+      pluginId: string
+      fromHostId: string
+      channel: string
+      payload: unknown
+    }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

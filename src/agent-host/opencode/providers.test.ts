@@ -301,4 +301,252 @@ describe('OpenCode provider refresh on Windows', () => {
     expect(switchedProvider?.usage?.limits).toEqual([])
     expect(afterSwitch.limits).toEqual([])
   })
+
+  it('外部 provider 列表顺序、未连接项、显示名与 active 缺失波动不误判为 accountChanged，真实凭证切换时才触发 (#4378)', async () => {
+    const root = await tempFolder('kettu-opencode-providers-stable-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    type Phase =
+      | 'initial-native'
+      | 'reordered-with-unconnected'
+      | 'credentials-loaded'
+      | 'native-again-omits-active'
+      | 'credential-switched'
+      | 'signed-out'
+    let phase: Phase = 'initial-native'
+    const agents = new AgentManager({
+      catalog: [OPENCODE],
+      platform: 'darwin',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'darwin',
+        nodeRuntime,
+        baseEnv: { PATH: '/usr/bin' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('launcher should not run during provider refresh')
+        },
+      },
+      settings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        state: 'available',
+        adapter: null,
+        spec: {
+          command: '/usr/local/bin/opencode',
+          args: ['acp'],
+          shell: false,
+          env: {},
+          display: { command: 'opencode', args: ['acp'], env: {} },
+        },
+        cli: { path: '/usr/local/bin/opencode', version: '2.4.5', variable: null, problem: null },
+      }),
+      probeCli: async () => ({ version: '2.4.5' }),
+      runProgram: async (options) => {
+        const [command, method, route] = options.args
+        if (command === 'api' && method === 'get' && route === '/api/integration') {
+          if (phase === 'initial-native') {
+            return runResult(
+              JSON.stringify({
+                data: [
+                  {
+                    id: 'opencode',
+                    name: 'OpenCode Console',
+                    methods: [{ type: 'oauth' }],
+                    connections: [
+                      { type: 'credential', id: 'cred_oc_1', label: 'Personal', method: 'oauth' },
+                    ],
+                  },
+                  {
+                    id: 'anthropic',
+                    name: 'Anthropic',
+                    methods: [{ type: 'key' }],
+                    connections: [],
+                  },
+                ],
+              }),
+            )
+          }
+          if (phase === 'reordered-with-unconnected') {
+            return runResult(
+              JSON.stringify({
+                data: [
+                  {
+                    id: 'github-copilot',
+                    name: 'GitHub Copilot',
+                    methods: [{ type: 'oauth' }],
+                    connections: [
+                      {
+                        type: 'credential',
+                        id: 'cred_gh',
+                        label: 'Copilot',
+                        method: 'oauth',
+                        status: { status: 'needs_auth' },
+                      },
+                    ],
+                  },
+                  {
+                    id: 'opencode',
+                    name: 'OpenCode Go',
+                    methods: [{ type: 'oauth' }],
+                    connections: [
+                      { type: 'credential', id: 'cred_oc_1', label: 'Go Account', method: 'oauth' },
+                    ],
+                  },
+                ],
+              }),
+            )
+          }
+          if (phase === 'credentials-loaded' || phase === 'native-again-omits-active') {
+            return runResult(
+              JSON.stringify({
+                data: [
+                  {
+                    id: 'opencode',
+                    name: 'OpenCode Console',
+                    methods: [{ type: 'oauth' }],
+                    connections: [
+                      { type: 'credential', id: 'cred_oc_1', label: 'Personal', method: 'oauth' },
+                    ],
+                  },
+                ],
+              }),
+            )
+          }
+          if (phase === 'credential-switched') {
+            return runResult(
+              JSON.stringify({
+                data: [
+                  {
+                    id: 'opencode',
+                    name: 'OpenCode Console',
+                    methods: [{ type: 'oauth' }],
+                    connections: [
+                      { type: 'credential', id: 'cred_oc_2', label: 'Work', method: 'oauth' },
+                    ],
+                  },
+                ],
+              }),
+            )
+          }
+          return runResult(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'opencode',
+                  name: 'OpenCode Console',
+                  methods: [{ type: 'oauth' }],
+                  connections: [
+                    {
+                      type: 'credential',
+                      id: 'cred_oc_2',
+                      label: 'Work',
+                      method: 'oauth',
+                      status: { status: 'needs_auth' },
+                    },
+                  ],
+                },
+              ],
+            }),
+          )
+        }
+        if (command === 'api' && method === 'get' && route === '/api/experimental/usage/limits') {
+          if (phase === 'credentials-loaded') {
+            return runResult('', 1, 'HTTP 404 Not Found\n')
+          }
+          return runResult(
+            JSON.stringify({
+              data: {
+                workspace: { id: 'ws_1' },
+                go: { rolling: { percent: 12, resetsAt: '2026-12-08T12:00:00Z' } },
+              },
+            }),
+          )
+        }
+        if (command === 'api' && method === 'get' && route === '/api/credential') {
+          return runResult(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'cred_oc_1',
+                  integrationID: 'opencode',
+                  active: true,
+                  value: { type: 'oauth', access: 'tok_1' },
+                },
+              ],
+            }),
+          )
+        }
+        throw new Error(`unexpected ${options.args.join(' ')}`)
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    let accountChangedCalls = 0
+    agents.hooks = {
+      ...agents.hooks,
+      accountChanged: () => {
+        accountChangedCalls++
+      },
+    }
+
+    // 模拟重启后先从磁盘恢复旧的 external label，首次 live 刷新建立基线不应触发 accountChanged。
+    agents.restore({
+      version: 1,
+      agents: {
+        opencode: {
+          account: { kind: 'external', label: 'Legacy Label, DeepSeek', email: null },
+          limits: [],
+        },
+      },
+    })
+    await agents.refreshLimits('opencode', { force: true })
+    expect(accountChangedCalls).toBe(0)
+
+    // 外部未连接/待登录 provider 增删、列表顺序与显示名微调均不触发 accountChanged。
+    phase = 'reordered-with-unconnected'
+    await agents.refreshLimits('opencode', { force: true })
+    expect(accountChangedCalls).toBe(0)
+
+    // 某次刷新加载了 `/api/credential` 补齐 `active: true`，随后一次走 native 接口省略 `active`：
+    // 不得因 `active: undefined <-> true` 抖动误报 accountChanged，且保留已知的 `active: true`。
+    phase = 'credentials-loaded'
+    await agents.refreshLimits('opencode', { force: true })
+    expect(accountChangedCalls).toBe(0)
+    expect(
+      (await agents.list()).find((item) => item.id === 'opencode')?.providers?.[0]?.accounts[0]
+        ?.active,
+    ).toBe(true)
+
+    phase = 'native-again-omits-active'
+    await agents.refreshLimits('opencode', { force: true })
+    expect(accountChangedCalls).toBe(0)
+    expect(
+      (await agents.list()).find((item) => item.id === 'opencode')?.providers?.[0]?.accounts[0]
+        ?.active,
+    ).toBe(true)
+
+    // 凭证真实切换为新 ID 时触发 accountChanged。
+    phase = 'credential-switched'
+    await agents.refreshLimits('opencode', { force: true })
+    expect(accountChangedCalls).toBe(1)
+
+    // 已连接凭证失效变为 needsAuth 时触发 accountChanged。
+    phase = 'signed-out'
+    await agents.refreshLimits('opencode', { force: true })
+    expect(accountChangedCalls).toBe(2)
+  })
 })

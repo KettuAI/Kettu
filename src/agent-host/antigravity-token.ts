@@ -186,16 +186,42 @@ export function stripAgyFileTokenEnv(env: Env, platform: Platform): Env {
   return out
 }
 
-/**
- * Pattern matching Google OAuth token-refresh rejections emitted by `agy` (for example when an
- * imported third-party `refresh_token` was issued by a different OAuth Client ID or revoked).
- */
-const AGY_TOKEN_REFRESH_FAILURE_RE =
-  /\b(?:unauthorized_client|invalid_client|deleted_client|invalid_grant)\b|oauth2:\s*(?:cannot fetch token|token expired and refresh token is not set|failed to refresh)/i
+/** 瞬态网络/传输/上游 5xx 故障特征（超时、TLS/socket 重置、EOF、DNS、代理瞬断及 agy 跳过认证告警）。 */
+const AGY_TRANSIENT_NETWORK_ERROR_RE =
+  /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ECONNABORTED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|ERR_SOCKET_CLOSED|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET)\b|\b(?:unexpected\s+eof|eof)\b|tls\s+handshake\s+timeout|i\/o\s+timeout|timed\s+out|context\s+deadline\s+exceeded|client\.timeout|request\s+timeout|gateway\s+timeout|connection\s+(?:reset|refused|closed|aborted|timed\s*out)|broken\s+pipe|socket\s+(?:hang\s+up|closed|reset)|no\s+such\s+host|temporary\s+failure\s+in\s+name\s+resolution|getaddrinfo|network\s+(?:is\s+unreachable|unreachable|error)|host\s+is\s+unreachable|no\s+route\s+to\s+host|dial\s+tcp|proxyconnect|proxy\s+(?:error|connection|timeout)|tunneling\s+socket\s+could\s+not\s+be\s+established|error\s+connecting\s+to|token\s+(?:refresh|validation)\s+failed\s+due\s+to\s+network\s+error|skipping\s+keyring\s+auth|\bHTTP(?:\/[\d.]+)?\s+5\d\d\b|\bstatus(?:\s+code)?[:=\s]+5\d\d\b|oauth2:\s*cannot\s+fetch\s+token:\s*5\d\d\b|\b50[0234]\s+(?:Internal\s+Server\s+Error|Bad\s+Gateway|Service\s+Unavailable|Gateway\s+Timeout)\b|Internal\s+Server\s+Error|Bad\s+Gateway|Service\s+Unavailable|Gateway\s+Timeout/i
 
-/** Whether a CLI or ACP error string indicates Google rejected refreshing the stored OAuth token. */
+/** 明确的 Google OAuth 凭据撤销/客户端不匹配/缺少刷新令牌错误。 */
+const AGY_EXPLICIT_OAUTH_REJECTION_RE =
+  /\b(?:unauthorized_client|invalid_client|deleted_client|invalid_grant)\b|oauth2:\s*token expired and refresh token is not set/i
+
+/** 通用 `oauth2: cannot fetch token` / `failed to refresh` 提示（需排除瞬态网络/5xx 后才算凭据失效）。 */
+const AGY_GENERIC_OAUTH_FETCH_RE = /oauth2:\s*(?:cannot fetch token|failed to refresh)/i
+
+/** 明确的 HTTP 401/403 或明确鉴权拒绝信号（需排除瞬态网络/5xx 故障）。 */
+const AGY_EXPLICIT_AUTH_HTTP_RE =
+  /\bHTTP(?:\/[\d.]+)?\s+40[13]\b|\bstatus(?:\s+code)?[:=\s]+40[13]\b|\b401\s+Unauthorized\b|\b403\s+Forbidden\b|\bUNAUTHENTICATED\b|\binvalid_token\b|token\s+has\s+been\s+expired\s+or\s+revoked/i
+
+/** 判断 Antigravity CLI/ACP 错误文本是否属于瞬态网络、TLS/socket、EOF、DNS、代理或上游 5xx 故障。 */
+export function isAgyTransientNetworkError(text: string): boolean {
+  return AGY_TRANSIENT_NETWORK_ERROR_RE.test(text)
+}
+
+/**
+ * 判断 CLI 或 ACP 错误文本是否明确表示 Google OAuth 拒绝刷新当前存储的凭据。
+ * 遇超时、EOF、5xx 或连接重置等瞬态网络故障时返回 `false`，避免把网络抖动误判为凭据失效。
+ */
 export function isAgyTokenRefreshFailure(text: string): boolean {
-  return AGY_TOKEN_REFRESH_FAILURE_RE.test(text)
+  if (AGY_EXPLICIT_OAUTH_REJECTION_RE.test(text)) return true
+  if (AGY_GENERIC_OAUTH_FETCH_RE.test(text)) {
+    return !isAgyTransientNetworkError(text)
+  }
+  return false
+}
+
+/** 判断错误文本是否属于明确确认的凭据失效或 401/403 鉴权拒绝（排除瞬态网络/5xx 故障）。 */
+export function isAgyExplicitAuthRejection(text: string): boolean {
+  if (isAgyTokenRefreshFailure(text)) return true
+  return AGY_EXPLICIT_AUTH_HTTP_RE.test(text) && !isAgyTransientNetworkError(text)
 }
 
 async function readSmallText(

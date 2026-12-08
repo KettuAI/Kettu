@@ -1,4 +1,4 @@
-import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon, CheckmarkCircle02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BotHandoffView, BotView } from '@shared/bots'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -9,10 +9,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { openBot } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
 
-/**
- * A job handed to another Bot, in the Tasks of a Bot on its chain: how long it has run, or what
- * came of it once it ended. Opens the Bot doing it.
- */
+/** A job handed to another Bot, listed in the Tasks section; opens the receiving Bot. */
 export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHandoffView }) {
   const { t } = useTranslation('bots')
   const now = useNow()
@@ -29,12 +26,36 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
   const day = new Date(now)
   day.setHours(0, 0, 0, 0)
   const endedAt = handoff.endedAt ?? handoff.createdAt
+  const timeText = endedAt >= day.getTime() ? clockTime(endedAt) : monthDay(endedAt)
   const open = () => openBot(handoff.toBotId)
+
+  const desc =
+    handoff.fromBotId === bot.id
+      ? t('collab.handedTo', { name: toName })
+      : t('collab.passedOn', {
+          from: from?.name ?? t('collab.goneBot'),
+          to: toName,
+        })
+
+  const tile = running ? (
+    <BotAvatar
+      avatar={to?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
+      name={toName}
+      botId={handoff.toBotId}
+      size={16}
+    />
+  ) : handoff.status === 'completed' ? (
+    <Glyph icon={CheckmarkCircle02Icon} size={16} />
+  ) : (
+    <Glyph icon={Cancel01Icon} size={16} />
+  )
+
   return (
     <div
       role="button"
       tabIndex={0}
-      className="kbp-row"
+      className="kbp-it"
+      data-clickable=""
       onClick={open}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
@@ -44,55 +65,30 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
         }
       }}
     >
-      <span className="kbp-row__mk">
-        <BotAvatar
-          avatar={to?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
-          name={toName}
-          botId={handoff.toBotId}
-          size={16}
-        />
+      <span
+        className="kbp-it__tile"
+        data-tone={!running && handoff.status === 'completed' ? 'done' : undefined}
+      >
+        {tile}
       </span>
-      <span className="kbp-row__main">
-        <span className="kbp-row__top">
-          <span className="kbp-row__title" title={handoff.title}>
-            {handoff.title}
-          </span>
-          <span className="kbp-row__end">
-            {running ? (
-              <>
-                <TurnDots phase="working" className="text-(--thread-fox)" />
-                <span>{took}</span>
-              </>
-            ) : (
-              <>
-                <span
-                  className="kbp-pill"
-                  data-tone={handoff.status === 'completed' ? 'ok' : 'bad'}
-                >
-                  <Glyph
-                    icon={handoff.status === 'completed' ? Tick02Icon : Cancel01Icon}
-                    size={12}
-                  />
-                  {handoff.status === 'completed' ? t('handoff.back') : t('handoff.backFailed')}
-                </span>
-                <span>{endedAt >= day.getTime() ? clockTime(endedAt) : monthDay(endedAt)}</span>
-              </>
-            )}
-          </span>
+      <span className="kbp-it__main">
+        <span className="kbp-it__t" title={handoff.title}>
+          {handoff.title}
         </span>
-        <span className="kbp-row__meta">
-          <span className="kbp-shrink">
-            {handoff.fromBotId === bot.id
-              ? t('collab.handedTo', { name: toName })
-              : t('collab.passedOn', {
-                  from: from?.name ?? t('collab.goneBot'),
-                  to: toName,
-                })}
-          </span>
-          {!running && (
+        <span className="kbp-it__d">{desc}</span>
+        <span className="kbp-it__m">
+          {running ? (
             <>
-              <span className="kbp-dotsep">·</span>
-              <span>{took}</span>
+              <TurnDots phase="working" className="text-(--thread-fox)" />
+              <span>{t('profile.workingTime', { time: took })}</span>
+            </>
+          ) : (
+            <>
+              <span>
+                {handoff.status === 'completed' ? t('handoff.back') : t('handoff.backFailed')}
+              </span>
+              <span className="kbp-sep-dot">·</span>
+              <span>{timeText}</span>
             </>
           )}
         </span>

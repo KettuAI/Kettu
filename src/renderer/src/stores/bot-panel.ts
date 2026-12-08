@@ -2,47 +2,54 @@ import { botChats } from '@shared/bots'
 import { create } from 'zustand'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from './bots'
-import { botPanel, closeBotManage, openSingleTab, useViewStore } from './view'
+import { botPanel, closeBotManage, useViewStore } from './view'
 
-// 管理 Bot 原生侧栏的任务聚焦、工作记录全量台账与 720px 宽屏文档化记忆编辑状态。
+// Per-Bot right column state (open/closed, section, width), plus transient task focus, work record,
+// and the 720px memory document editor.
 
 export type BotPanelView = 'tasks' | 'memory' | 'space'
 
-/** 宽屏文档化记忆编辑器的打开目标：新建或编辑某条 Bot 记忆，并记住返回来源。 */
+/** Target for the full-sheet memory document editor (create or edit a Bot memory). */
 export type BotMemoryDocTarget =
   | { botId: string; mode: 'create'; from: 'chat' | 'settings' }
   | { botId: string; mode: 'edit'; entryId: string; from: 'chat' | 'settings' }
 
 const VIEWS: readonly BotPanelView[] = ['tasks', 'memory', 'space']
 
-/** Default Bot panel width in px when no custom width is stored. */
-export const DEFAULT_BOT_PANEL_WIDTH = 352
+/** Default Bot column width in px when no per-Bot width is stored. */
+export const DEFAULT_BOT_PANEL_WIDTH = 400
 
-/** 视口同时容纳聊天区与右侧栏时，Bot 面板的最小宽度（px）。 */
+/** Minimum Bot column width in px. */
 export const MIN_BOT_PANEL_WIDTH = 320
 
-/** Minimum width in px reserved for the Bot chat sheet beside the panel. */
-export const MIN_BOT_CHAT_WIDTH = 360
+/** Maximum Bot column width in px. */
+export const MAX_BOT_PANEL_WIDTH = 560
 
-/** Upper sanity cap for a persisted width value in px. */
-const MAX_STORED_BOT_PANEL_WIDTH = 2400
+/** Minimum chat width in px before the Bot column switches to floating over the chat. */
+export const MIN_BOT_CHAT_WIDTH = 560
+
+/** Width threshold in px below which the column switcher shows icons and counts only. */
+export const ICONS_ONLY_BOT_PANEL_WIDTH = 360
 
 /** Single keyboard Arrow step in px; Shift moves four times as far. */
 export const BOT_PANEL_WIDTH_KEY_STEP = 32
 
 interface BotPanelState {
-  /** Bots whose panel the user closed; open is the default. */
+  /** Bots whose column the user closed on this device; open is the default. */
   closed: Record<string, true>
+  /** Active section per Bot on this device; 'tasks' is the default. */
   view: Record<string, BotPanelView>
-  /** Preferred Bot panel width in px, shared across Bots and kept on this device. */
+  /** Preferred column width in px per Bot on this device. */
+  widths: Record<string, number>
+  /** Fallback width migrated from older single-width saves. */
   width: number
-  /** The Bot whose panel lies over its chat in a narrow window, until closed; not kept. */
+  /** The Bot whose column currently floats over its chat in a narrow window; not kept. */
   overlay: string | null
-  /** A task the panel opens once it draws, a work request or a Workflow task; not kept. */
+  /** A task the column opens once it renders (work request or workflow); not kept. */
   focus: BotTaskFocus | null
   /** The Bot whose work record shows in place of its chat; not kept. */
   record: string | null
-  /** 当前在主区 720px 宽屏文档编辑器中打开的 Bot 记忆（新建或编辑）；不持久化。 */
+  /** The Bot memory currently open in the full-sheet document editor; not kept. */
   memoryDoc: BotMemoryDocTarget | null
 }
 
@@ -58,19 +65,27 @@ function sanitizeWidth(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return DEFAULT_BOT_PANEL_WIDTH
   }
-  return Math.min(MAX_STORED_BOT_PANEL_WIDTH, Math.max(MIN_BOT_PANEL_WIDTH, Math.round(value)))
+  return Math.min(MAX_BOT_PANEL_WIDTH, Math.max(MIN_BOT_PANEL_WIDTH, Math.round(value)))
 }
 
-/** Computes safe [min, max] pixel bounds for the Bot panel within `available` px. */
+/** Returns the preferred width in px for `botId`. */
+export function botPanelWidth(
+  state: Pick<BotPanelState, 'widths' | 'width'>,
+  botId: string,
+): number {
+  return state.widths[botId] ?? state.width ?? DEFAULT_BOT_PANEL_WIDTH
+}
+
+/** Computes safe [min, max] pixel bounds for the Bot column within `available` px. */
 export function botPanelWidthBounds(available: number): { min: number; max: number } {
   if (!Number.isFinite(available) || available <= 0) return { min: 0, max: 0 }
-  const floor = Math.min(MIN_BOT_PANEL_WIDTH, Math.floor(available * 0.5))
-  const max = Math.max(floor, Math.floor(available - MIN_BOT_CHAT_WIDTH))
+  const room = Math.floor(available - MIN_BOT_CHAT_WIDTH)
+  const max = Math.min(MAX_BOT_PANEL_WIDTH, Math.max(MIN_BOT_PANEL_WIDTH, room))
   const min = Math.min(MIN_BOT_PANEL_WIDTH, max)
   return { min, max }
 }
 
-/** Clamps a desired Bot panel width to safe bounds so the chat pane stays usable. */
+/** Clamps a desired Bot column width to [min, max] so the chat keeps at least 560 px. */
 export function clampBotPanelWidth(wanted: number, available: number): number {
   const { min, max } = botPanelWidthBounds(available)
   if (max <= 0) return 0
@@ -78,13 +93,13 @@ export function clampBotPanelWidth(wanted: number, available: number): number {
   return Math.round(Math.min(max, Math.max(min, target)))
 }
 
-/** Resolves a horizontal drag delta (negative moves left, widening the right-side panel). */
+/** Resolves a horizontal drag delta (negative moves left, widening the right-side column). */
 export function dragBotPanelWidth(startWidth: number, available: number, deltaX: number): number {
   return clampBotPanelWidth(startWidth - deltaX, available)
 }
 
 /**
- * Resolves a separator key press: ArrowLeft widens the right panel, ArrowRight narrows it,
+ * Resolves a separator key press: ArrowLeft widens the right column, ArrowRight narrows it,
  * Home sets the minimum width, End sets the maximum width, and other keys are ignored.
  */
 export function stepBotPanelWidth(
@@ -103,10 +118,18 @@ export function stepBotPanelWidth(
   return clampBotPanelWidth(currentWidth + delta, available)
 }
 
+interface PersistedBotPanel {
+  closed?: Record<string, true>
+  view?: Record<string, BotPanelView>
+  widths?: Record<string, number>
+  width?: number
+}
+
 function read(): BotPanelState {
-  const saved = readJson<Partial<BotPanelState> | null>(KEY, null)
+  const saved = readJson<PersistedBotPanel | null>(KEY, null)
   const closed: Record<string, true> = {}
   const view: Record<string, BotPanelView> = {}
+  const widths: Record<string, number> = {}
   let width = DEFAULT_BOT_PANEL_WIDTH
   if (saved && typeof saved === 'object') {
     for (const [botId, value] of Object.entries(saved.closed ?? {})) {
@@ -115,31 +138,41 @@ function read(): BotPanelState {
     for (const [botId, value] of Object.entries(saved.view ?? {})) {
       if (VIEWS.includes(value)) view[botId] = value
     }
-    width = sanitizeWidth(saved.width)
+    for (const [botId, value] of Object.entries(saved.widths ?? {})) {
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        widths[botId] = sanitizeWidth(value)
+      }
+    }
+    if (typeof saved.width === 'number') width = sanitizeWidth(saved.width)
   }
-  return { closed, view, width, overlay: null, focus: null, record: null, memoryDoc: null }
+  return { closed, view, widths, width, overlay: null, focus: null, record: null, memoryDoc: null }
 }
 
 export const useBotPanelStore = create<BotPanelState>(() => read())
 
 function save(): void {
-  const { closed, view, width } = useBotPanelStore.getState()
-  writeJson(KEY, width === DEFAULT_BOT_PANEL_WIDTH ? { closed, view } : { closed, view, width })
+  const { closed, view, widths, width } = useBotPanelStore.getState()
+  const payload: PersistedBotPanel = { closed, view }
+  if (Object.keys(widths).length > 0) payload.widths = widths
+  if (width !== DEFAULT_BOT_PANEL_WIDTH) payload.width = width
+  writeJson(KEY, payload)
 }
 
-/** Sets the preferred Bot panel width in px and persists it on this device. */
-export function setBotPanelWidth(width: number): void {
+/** Sets the preferred column width in px for `botId` and persists it on this device. */
+export function setBotPanelWidth(botId: string, width: number): void {
   const next = sanitizeWidth(width)
-  if (useBotPanelStore.getState().width === next) return
-  useBotPanelStore.setState({ width: next })
+  const current = botPanelWidth(useBotPanelStore.getState(), botId)
+  if (current === next && useBotPanelStore.getState().widths[botId] === next) return
+  useBotPanelStore.setState((s) => ({ widths: { ...s.widths, [botId]: next } }))
   save()
 }
 
-/** Resets the Bot panel width to its default. */
-export function resetBotPanelWidth(): void {
-  setBotPanelWidth(DEFAULT_BOT_PANEL_WIDTH)
+/** Resets `botId`'s column width back to the default (400 px). */
+export function resetBotPanelWidth(botId: string): void {
+  setBotPanelWidth(botId, DEFAULT_BOT_PANEL_WIDTH)
 }
 
+/** Opens or closes `botId`'s docked right column and persists the choice on this device. */
 export function setBotPanelOpen(botId: string, open: boolean): void {
   useBotPanelStore.setState((s) => {
     const closed = { ...s.closed }
@@ -150,19 +183,37 @@ export function setBotPanelOpen(botId: string, open: boolean): void {
   save()
 }
 
-/** Opens or closes a Bot's panel over its chat, where the window has no room beside it. */
+/** Opens or closes `botId`'s column floating over its chat in a narrow window. */
 export function setBotPanelOverlay(botId: string, open: boolean): void {
   useBotPanelStore.setState((s) =>
     open ? { overlay: botId } : s.overlay === botId ? { overlay: null } : s,
   )
 }
 
+/** Switches `botId`'s active section and persists it on this device. */
 export function setBotPanelView(botId: string, view: BotPanelView): void {
   useBotPanelStore.setState((s) => ({ view: { ...s.view, [botId]: view } }))
   save()
 }
 
-/** 解析指定 Bot 当前展示话题绑定的原生侧栏 panel key（兼容非主话题与空白首话态）。 */
+/** Opens `botId`'s column (docked or floating) and optionally selects a section. */
+export function openBotColumn(botId: string, view?: BotPanelView): void {
+  closeBotManage()
+  useBotPanelStore.setState((s) => {
+    const closed = { ...s.closed }
+    delete closed[botId]
+    return {
+      closed,
+      ...(view ? { view: { ...s.view, [botId]: view } } : {}),
+      overlay: botId,
+      record: s.record === botId ? null : s.record,
+      memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,
+    }
+  })
+  save()
+}
+
+/** Resolves the active chat panel key for `botId` (for bottom terminal dock and file ops). */
 export function activeBotPanel(botId: string): string {
   const pagePanel = useViewStore.getState().botPagePanel
   if (pagePanel?.botId === botId) return pagePanel.panel
@@ -175,9 +226,8 @@ export function activeBotPanel(botId: string): string {
   return activeChat?.sessionId ?? bot.mainSessionId ?? botPanel(botId)
 }
 
-/** 打开指定 Bot 的某个任务详情：同步在原生融合侧栏中拉起「任务」标签并关闭遮挡主区的子视图。 */
+/** Opens a task detail in `botId`'s own column and closes any full-sheet overlay. */
 export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: string): void {
-  const panel = activeBotPanel(botId)
   closeBotManage()
   useBotPanelStore.setState((s) => {
     const closed = { ...s.closed }
@@ -191,16 +241,15 @@ export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: strin
       memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,
     }
   })
-  openSingleTab(panel, 'botTasks')
   save()
 }
 
-/** The panel took the task it was asked to show. */
+/** Clears the pending task focus once the column consumes it. */
 export function takeBotTaskFocus(): void {
   useBotPanelStore.setState({ focus: null })
 }
 
-/** 在主区打开或关闭 Bot 的工作记录全量台账。 */
+/** Opens or closes the Bot's full-sheet work record. */
 export function setBotRecord(botId: string, open: boolean): void {
   useBotPanelStore.setState((s) =>
     open
@@ -211,12 +260,12 @@ export function setBotRecord(botId: string, open: boolean): void {
   )
 }
 
-/** 打开 720px 宽屏文档化记忆编辑器（新建或编辑单条 Bot 记忆）。 */
+/** Opens the 720px memory document editor for creating or editing a Bot memory. */
 export function openBotMemoryDoc(target: BotMemoryDocTarget): void {
   useBotPanelStore.setState({ memoryDoc: target })
 }
 
-/** 关闭宽屏文档化记忆编辑器，回到其打开前的页面（对话或配置中心）。 */
+/** Closes the memory document editor and returns to its previous view. */
 export function closeBotMemoryDoc(): void {
   useBotPanelStore.setState({ memoryDoc: null })
 }

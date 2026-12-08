@@ -111,29 +111,104 @@ export function withoutElectronVars(env: Env, platform: Platform): Env {
 }
 
 const PROXY_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'] as const
+const PROXY_TARGET_NAMES = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'])
+const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1', '::1'] as const
+const LOOPBACK_LOWER = new Set<string>(LOOPBACK_NO_PROXY)
 
 /**
- * A custom proxy replaces the proxy variables in both cases; on Windows, where names are
- * case-insensitive, only the upper-case forms are set so the two cannot disagree.
+ * 合并用户原有绕过列表与本机回环地址（`localhost`、`127.0.0.1`、`::1`）：
+ * - 兼容逗号、Windows 分号与换行分隔，并统一规范化为标准逗号分隔；
+ * - 保留用户原有项与 Windows `<local>` 标记，按大小写无关去重；
+ * - 保证本地 MCP、回调等回环流量在任意代理环境下始终直连。
+ */
+export function mergeLoopbackNoProxy(noProxy: string | readonly string[]): string {
+  const inputs = typeof noProxy === 'string' ? [noProxy] : noProxy
+  const entries: string[] = []
+  const seen = new Set<string>()
+  const add = (value: string): void => {
+    const trimmed = value.trim()
+    if (!trimmed) return
+    const lower = trimmed.toLowerCase()
+    if (seen.has(lower)) return
+    seen.add(lower)
+    entries.push(lower === '<local>' || LOOPBACK_LOWER.has(lower) ? lower : trimmed)
+  }
+  for (const raw of inputs) {
+    for (const item of raw.split(/[,;\r\n]+/)) add(item)
+  }
+  for (const loopback of LOOPBACK_NO_PROXY) add(loopback)
+  return entries.join(',')
+}
+
+/** 判断环境变量中是否存在任意非空代理变量（大小写不敏感）。 */
+function hasProxyEnv(env: Env): boolean {
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      PROXY_TARGET_NAMES.has(key.toUpperCase()) &&
+      typeof value === 'string' &&
+      value.trim() !== ''
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** 按稳定顺序收集环境中所有大小写变体的非空 `NO_PROXY` 值。 */
+function collectNoProxyValues(env: Env): string[] {
+  const values: string[] = []
+  const push = (value: string | undefined): void => {
+    if (typeof value === 'string' && value.trim() !== '') values.push(value)
+  }
+  push(env.NO_PROXY)
+  push(env.no_proxy)
+  for (const [key, value] of Object.entries(env)) {
+    if (key === 'NO_PROXY' || key === 'no_proxy') continue
+    if (key.toUpperCase() === 'NO_PROXY') push(value)
+  }
+  return values
+}
+
+/**
+ * 若最终环境中存在任意代理变量（大小写不敏感），强制将本机回环地址合并进 `NO_PROXY`：
+ * - Windows 下清除所有大小写变体后仅写入 `NO_PROXY`，避免大小写不敏感环境键冲突；
+ * - 非 Windows 平台同时写入 `NO_PROXY` 与 `no_proxy`，兼容不同 HTTP 客户端。
+ */
+export function ensureLoopbackNoProxy(env: Env, platform: Platform): Env {
+  if (!hasProxyEnv(env)) return env
+  const merged = mergeLoopbackNoProxy(collectNoProxyValues(env))
+  const out = { ...env }
+  deleteEnv(out, 'NO_PROXY', platform)
+  if (platform !== 'win32') deleteEnv(out, 'no_proxy', platform)
+  out.NO_PROXY = merged
+  if (platform !== 'win32') out.no_proxy = merged
+  return out
+}
+
+/**
+ * 应用 Kettu 代理设置并确保代理生效时本机回环地址始终绕过代理：
+ * - 自定义代理覆盖大小写代理变量（Windows 仅写大写键防止冲突）；
+ * - 继承环境代理时同样为任意大小写代理变量强制补全回环 `NO_PROXY`。
  */
 export function applyProxy(env: Env, proxy: ProxySettings, platform: Platform): Env {
-  if (proxy.mode !== 'custom') return env
+  if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform)
   const out = { ...env }
   for (const name of PROXY_NAMES) {
     deleteEnv(out, name, platform)
     deleteEnv(out, name.toLowerCase(), platform)
   }
-  const values: [string, string][] = [
-    ['HTTP_PROXY', proxy.url],
-    ['HTTPS_PROXY', proxy.url],
-  ]
-  if (/^socks/i.test(proxy.url)) values.push(['ALL_PROXY', proxy.url])
+  const url = proxy.url.trim()
+  const values: [string, string][] = []
+  if (url !== '') {
+    values.push(['HTTP_PROXY', url], ['HTTPS_PROXY', url])
+    if (/^socks/i.test(url)) values.push(['ALL_PROXY', url])
+  }
   if (proxy.noProxy.trim() !== '') values.push(['NO_PROXY', proxy.noProxy.trim()])
   for (const [name, value] of values) {
     out[name] = value
     if (platform !== 'win32') out[name.toLowerCase()] = value
   }
-  return out
+  return ensureLoopbackNoProxy(out, platform)
 }
 
 /** An agent's own configuration folder, which wins over the same variable from the shell. */

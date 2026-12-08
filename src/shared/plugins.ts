@@ -7,6 +7,7 @@ import type { McpSpec } from './marketplace'
 import type { PluginLinkDecl, PluginMentionDecl } from './plugin-refs'
 import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
 import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channels'
+import type { PluginSyncBackendDecl } from './plugin-sync'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
 
 export const PLUGIN_NAMESPACE = 'sh.kettu'
@@ -85,6 +86,9 @@ export const PLUGIN_PERMISSIONS = [
   'bots.bridge',
   'network.custom',
   'kettu.connector',
+  'remote.hosts',
+  'remote.stream',
+  'remote.forward',
 ] as const
 type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
 const NETWORK_PREFIX = 'network:'
@@ -148,6 +152,9 @@ const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
   'bots.bridge': 'high',
   'network.custom': 'high',
   'kettu.connector': 'high',
+  'remote.hosts': 'normal',
+  'remote.stream': 'high',
+  'remote.forward': 'high',
 }
 
 export function permissionRisk(permission: string): PermissionRisk {
@@ -168,6 +175,9 @@ const PERMISSION_TEXT = {
   'bots.bridge': 'botsBridge',
   'network.custom': 'networkCustom',
   'kettu.connector': 'kettuConnector',
+  'remote.hosts': 'remoteHosts',
+  'remote.stream': 'remoteStream',
+  'remote.forward': 'remoteForward',
 } as const satisfies Record<FixedPermission, string>
 
 type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'
@@ -456,6 +466,8 @@ export interface PluginContents {
   channels?: PluginChannelDecl[]
   /** The bidirectional Bot channels it declares; absent from a host older than them. */
   botChannels?: PluginBotChannelDecl[]
+  /** 可插拔 E2EE 云同步存储后端声明；未声明或旧版宿主中缺省/为 null。 */
+  syncBackend?: PluginSyncBackendDecl | null
   /** Portable hooks in the package, which never run in Kettu. */
   hooks: boolean
   /** What was reported and left out: unknown manifest fields, items that do not read. */

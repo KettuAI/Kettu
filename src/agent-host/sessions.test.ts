@@ -4,7 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { PlanLimit, SessionSummary } from '@shared/agent-host'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
@@ -102,6 +102,7 @@ function manager(
     worktrees?: Partial<WorktreeManager>
     timings?: Partial<SessionTimings>
     settingsTargets?: SessionManagerDeps['settingsTargets']
+    memory?: SessionManagerDeps['memory']
     botMainContext?: SessionManagerDeps['botMainContext']
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
     mcp?: SessionManagerDeps['mcp']
@@ -161,6 +162,7 @@ function manager(
     ...(extra.worktrees ? { worktrees: extra.worktrees as WorktreeManager } : {}),
     ...(extra.timings ? { timings: extra.timings } : {}),
     ...(extra.settingsTargets ? { settingsTargets: extra.settingsTargets } : {}),
+    ...(extra.memory ? { memory: extra.memory } : {}),
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
@@ -9450,6 +9452,428 @@ describe('sessions.retry error recovery and subagent guard', () => {
       },
     ])
   })
+
+  it('断网/缺模型非限额报错绝不跨模型池或全局误判为用量限额，且拒绝调度自动继续 (#4556)', async () => {
+    const repo = path.join(dir, 'repo-non-limit-error')
+    await mkdir(repo, { recursive: true })
+
+    const now = Date.now()
+    const reachedClaudePool = {
+      window: 'seven_day_claude_and_gpt_models',
+      label: 'Weekly · Claude and GPT models',
+      usedPercent: 100,
+      resetsAt: now + 4 * 24 * 3_600_000,
+      state: 'reached' as const,
+      observedAt: now,
+      models: ['Claude Opus 5.5', 'GPT-OSS 120B'],
+    }
+    const reachedGlobal = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: now + 2 * 3_600_000,
+      state: 'reached' as const,
+      observedAt: now,
+    }
+
+    let promptError =
+      'failed to construct executor: plan model not specified; you must specify a valid model'
+    let newSessionConfig: ConfigOption[] = []
+    let agentLimits: PlanLimit[] = [reachedClaudePool]
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({
+        sessionId: `acp-${Math.random().toString(36).slice(2)}`,
+        config: newSessionConfig,
+      }),
+      setConfigOption: async () => newSessionConfig,
+      prompt: async () => {
+        throw new Error(promptError)
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agentStatus = () => ({
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      state: 'ready' as const,
+      capabilities: runtime.init.capabilities,
+      account: { kind: 'account' as const, label: 'Google AI Pro', email: 'me@example.com' },
+      limits: agentLimits,
+    })
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: agentStatus,
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 场景 1：断网启动导致空模型，且其他模型池已耗尽 100%，首轮报缺模型错误，绝不误判为限额或排自动继续。
+    const emptyModelSession = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      options: { model: 'gemini-4-neon' },
+    })
+    await sessions.open(emptyModelSession.id)
+    await sessions.prompt(emptyModelSession.id, [{ type: 'text', text: 'hello' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(emptyModelSession.id).lastTurn).not.toBeNull()
+    })
+    const firstLastTurn = sessions.summary(emptyModelSession.id).lastTurn
+    expect(firstLastTurn?.reason).toBe('failed')
+    expect(firstLastTurn?.limit).toBeUndefined()
+    expect(firstLastTurn?.continuesAt).toBeUndefined()
+
+    // 场景 2：会话已有模型但遇到明确断网错误，即使全局窗口已耗尽 100%，也不归类为限额；turnLimited 同样拦截。
+    newSessionConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ]
+    agentLimits = [reachedGlobal]
+    promptError = 'Post "https://api.example.com/v1": net/http: TLS handshake timeout'
+
+    const networkFailedSession = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+    })
+    await sessions.open(networkFailedSession.id)
+    await sessions.prompt(networkFailedSession.id, [{ type: 'text', text: 'check network' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(networkFailedSession.id).lastTurn).not.toBeNull()
+    })
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.reason).toBe('failed')
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.continuesAt).toBeUndefined()
+
+    // 模拟限额通知延迟到达并试图通过 turnLimited 升级该断网失败回合：必须保持 failed 且不调度自动继续。
+    sessions.turnLimited(networkFailedSession.id, agentStatus() as never, reachedGlobal)
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.reason).toBe('failed')
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.limit).toBeUndefined()
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.continuesAt).toBeUndefined()
+  })
+
+  it('sessions.retry 遇到断网启动导致的空模型会话时，重刷启动选项并补齐模型后再重试 (#4556)', async () => {
+    const repo = path.join(dir, 'repo-retry-missing-model')
+    await mkdir(repo, { recursive: true })
+
+    const fullConfig = (model = 'gemini-3-flash', effort = 'medium'): ConfigOption[] => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: model,
+        choices: [
+          { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thought level',
+        category: 'thought_level',
+        type: 'select',
+        value: effort,
+        choices: [
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ]
+
+    let sessionSeq = 0
+    let online = false
+    const activeModelBySession = new Map<string, string>()
+    const setConfigCalls: Array<{ sessionId: string; id: string; value: string | boolean }> = []
+    const promptSessions: string[] = []
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => {
+        sessionSeq += 1
+        const sessionId = `acp-agy-${sessionSeq}`
+        if (!online) {
+          // 模拟断网启动：agent 未能拉回模型列表，config 为空。
+          return { sessionId, config: [] }
+        }
+        activeModelBySession.set(sessionId, 'gemini-3-flash')
+        return { sessionId, config: fullConfig('gemini-3-flash', 'medium') }
+      },
+      setConfigOption: async (sessionId: string, id: string, value: string | boolean) => {
+        setConfigCalls.push({ sessionId, id, value })
+        if (id === 'model' && typeof value === 'string') activeModelBySession.set(sessionId, value)
+        const currentModel = activeModelBySession.get(sessionId) ?? 'gemini-3-flash'
+        const currentEffort = id === 'thought_level' && typeof value === 'string' ? value : 'medium'
+        return fullConfig(currentModel, currentEffort)
+      },
+      prompt: async (sessionId: string) => {
+        promptSessions.push(sessionId)
+        if (!activeModelBySession.get(sessionId)) {
+          throw new Error(
+            'failed to construct executor: plan model not specified; you must specify a valid model',
+          )
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const { sessions } = manager(
+      {},
+      {
+        options: optionsStore,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      options: { model: 'gemini-4-neon', thought_level: 'high' },
+    })
+    await sessions.open(created.id)
+    expect(sessions.summary(created.id).model).toBeNull()
+
+    await sessions.prompt(created.id, [{ type: 'text', text: 'run after offline start' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
+    })
+    expect(promptSessions).toEqual(['acp-agy-1'])
+
+    // 恢复网络后点击重试：应重建干净会话、拉取最新启动选项并应用用户期望的 model/thought_level，随后重试成功。
+    online = true
+    await sessions.retry(created.id)
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+    })
+    expect(promptSessions).toEqual(['acp-agy-1', 'acp-agy-2'])
+    expect(setConfigCalls).toContainEqual({
+      sessionId: 'acp-agy-2',
+      id: 'model',
+      value: 'gemini-4-neon',
+    })
+    expect(setConfigCalls).toContainEqual({
+      sessionId: 'acp-agy-2',
+      id: 'thought_level',
+      value: 'high',
+    })
+    expect(sessions.summary(created.id).model).toBe('gemini-4-neon')
+  })
+
+  it('sessions.retry 对已有历史回复但缺失模型的会话保留上下文，通过重刷配置与 setConfigOption 补齐模型 (#4556)', async () => {
+    const repo = path.join(dir, 'repo-retry-answered-missing-model')
+    await mkdir(repo, { recursive: true })
+
+    let activeModel: string | null = null
+    const newSession = vi.fn(async () => ({ sessionId: 'unexpected-new', config: [] }))
+    const setConfigOption = vi.fn(async (_acpId: string, id: string, value: string | boolean) => {
+      if (id === 'model' && typeof value === 'string') activeModel = value
+      return [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          value: activeModel ?? 'gemini-4-neon',
+          choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+        },
+      ]
+    })
+    const promptCalls: string[] = []
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      resumeSession: async () => ({ config: [] }),
+      setConfigOption,
+      prompt: async (acpId: string) => {
+        promptCalls.push(acpId)
+        if (!activeModel) {
+          throw new Error(
+            'failed to construct executor: plan model not specified; you must specify a valid model',
+          )
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const readConfig = vi.fn(async () => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'gemini-4-neon',
+        choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ])
+
+    const storedEntries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'First turn' }] },
+      { kind: 'agent', id: 'a:2', markdown: 'Done', attachments: [], streaming: false },
+      { kind: 'turn_end', id: 'te:3', stopReason: 'end_turn', durationMs: 1_000 },
+      { kind: 'user', id: 'u:4', content: [{ type: 'text', text: 'Second turn' }] },
+      {
+        kind: 'notice',
+        id: 'n:5',
+        severity: 'error',
+        title: 'The turn failed',
+        description:
+          'failed to construct executor: plan model not specified; you must specify a valid model',
+        cause: 'turn_failed',
+      },
+    ]
+    const stored: StoredThread = {
+      head: { agentId: 'antigravity', acpSessionId: 'acp-history-1' },
+      session: EMPTY_SESSION,
+      entries: storedEntries.map((entry, pos) => ({ pos, entry })),
+      setAside: [],
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async () => ({
+        head: stored.head,
+        session: stored.session,
+        entries: storedEntries,
+        from: 0,
+        older: null,
+        plan: null,
+      }),
+      load: async () => stored,
+      write: async () => undefined,
+    }
+
+    const seed = manager({}, { threads })
+    const now = Date.now()
+    seed.file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-history-missing-model',
+          agentId: 'antigravity',
+          acpSessionId: 'acp-history-1',
+          projectPath: repo,
+          title: 'History session missing model',
+          createdAt: now,
+          updatedAt: now,
+          lastViewedAt: now,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    await seed.file.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        threads,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          readConfig,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    await sessions.retry('sess-history-missing-model')
+    await vi.waitFor(() => {
+      expect(sessions.summary('sess-history-missing-model').lastTurn?.reason).toBe('end_turn')
+    })
+    expect(newSession).not.toHaveBeenCalled()
+    expect(readConfig).toHaveBeenCalledTimes(1)
+    expect(setConfigOption).toHaveBeenCalledWith('acp-history-1', 'model', 'gemini-4-neon')
+    expect(promptCalls).toEqual(['acp-history-1'])
+    expect(sessions.summary('sess-history-missing-model').model).toBe('gemini-4-neon')
+  })
 })
 
 describe('compaction and context synchronization', () => {
@@ -16824,5 +17248,1002 @@ describe('mid-message Bot @handle mention guidance (#4433)', () => {
     expect(plainSnap.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
       [{ type: 'text', text: '请让 @auditor 审一下这段代码' }],
     ])
+  })
+})
+
+describe('worktree first prompt protection under memory limit: 0 (#4599)', () => {
+  it('内存 critical (limit: 0) 下新建 worktree 会话在 setup 期间不被 over limit 驱逐，就绪后发送首条消息并在轮次结束后正常释放', async () => {
+    const repo = path.join(dir, 'repo-wt-limit-zero-ok')
+    const wtPath = path.join(dir, 'wt-limit-zero-ok')
+    await mkdir(repo, { recursive: true })
+    await mkdir(wtPath, { recursive: true })
+
+    let onPrepareState: ((state: { state: 'setup' } | { state: 'ready' }) => void) | null = null
+    const prompts: string[] = []
+    const closedSessions: string[] = []
+    let resolveTurn: (() => void) | null = null
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async () => ({ sessionId: 'acp-wt-ok', config: [] })),
+      resumeSession: vi.fn(async () => ({ config: [] })),
+      closeSession: vi.fn(async (sid: string) => {
+        closedSessions.push(sid)
+      }),
+      prompt: vi.fn(async (_sid: string, blocks: readonly { type: string; text?: string }[]) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        await new Promise<void>((resolve) => {
+          resolveTurn = resolve
+        })
+        return { stopReason: 'end_turn' as const, tokens: null }
+      }),
+      cancel: async () => {},
+    }
+    const runtime = {
+      agentId: 'antigravity',
+      init: { capabilities: { resumeSession: true, closeSession: true }, agentInfo: null },
+      connection,
+      harnessVersion: '1.5.26',
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => runtime,
+          runtime: () => runtime,
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        worktrees: {
+          settings: () => ({ waitForSetup: true }) as never,
+          create: async () => ({
+            path: wtPath,
+            branch: 'kettu/wt-ok',
+            base: 'main',
+            baseOid: 'abc123',
+          }),
+          prepare: (_project: string, _wt: unknown, onState: (s: never) => void) => {
+            onPrepareState = onState as unknown as typeof onPrepareState
+            onState({ state: 'setup' } as never)
+            return Promise.resolve({ state: 'setup' } as never)
+          },
+          stop: () => {},
+        },
+        idleRelease: {
+          rule: () => ({ outOfView: 0, inView: 0, limit: 0, now: true }),
+          memoryState: () => 'critical',
+          guard: { holds: () => false, seen: () => false, resumed: () => false } as never,
+          setActive: () => {},
+          notify: () => {},
+        } as never,
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      worktree: { base: 'main' },
+      prompt: [{ type: 'text', text: 'First prompt waits for setup' }],
+    })
+
+    // 经历若干 microtask 与短暂等待：setup 期间会话受 holdReason 保护，绝不被 over limit 释放。
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(closedSessions).toEqual([])
+    expect(sessions.summary(created.id).status).toBe('ready')
+    expect(prompts).toEqual([])
+
+    // setup 完成后立即派发 heldFirst，运行首轮。
+    onPrepareState!({ state: 'ready' })
+    await vi.waitFor(() => expect(prompts).toEqual(['First prompt waits for setup']))
+    expect(sessions.summary(created.id).status).toBe('running')
+
+    // 首轮完成后，内存 critical (limit: 0) 正常释放空闲进程。
+    resolveTurn!()
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('closed'))
+    expect(closedSessions).toContain('acp-wt-ok')
+  })
+
+  it('内存 critical (limit: 0) 下 worktree setup 失败后清理 heldFirst 并正常回收进程', async () => {
+    const repo = path.join(dir, 'repo-wt-limit-zero-fail')
+    const wtPath = path.join(dir, 'wt-limit-zero-fail')
+    await mkdir(repo, { recursive: true })
+    await mkdir(wtPath, { recursive: true })
+
+    let onPrepareState:
+      | ((
+          state:
+            | { state: 'setup' }
+            | {
+                state: 'setup-failed'
+                failure: { stage: 'setup'; exitCode: number; message: string }
+              },
+        ) => void)
+      | null = null
+    const closedSessions: string[] = []
+    const prompts: string[] = []
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async () => ({ sessionId: 'acp-wt-fail', config: [] })),
+      resumeSession: vi.fn(async () => ({ config: [] })),
+      closeSession: vi.fn(async (sid: string) => {
+        closedSessions.push(sid)
+      }),
+      prompt: vi.fn(async (_sid: string, blocks: readonly { type: string; text?: string }[]) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        return { stopReason: 'end_turn' as const, tokens: null }
+      }),
+      cancel: async () => {},
+    }
+    const runtime = {
+      agentId: 'antigravity',
+      init: { capabilities: { resumeSession: true, closeSession: true }, agentInfo: null },
+      connection,
+      harnessVersion: '1.5.26',
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => runtime,
+          runtime: () => runtime,
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        worktrees: {
+          settings: () => ({ waitForSetup: true }) as never,
+          create: async () => ({
+            path: wtPath,
+            branch: 'kettu/wt-fail',
+            base: 'main',
+            baseOid: 'abc123',
+          }),
+          prepare: (_project: string, _wt: unknown, onState: (s: never) => void) => {
+            onPrepareState = onState as unknown as typeof onPrepareState
+            onState({ state: 'setup' } as never)
+            return Promise.resolve({ state: 'setup' } as never)
+          },
+          stop: () => {},
+        },
+        idleRelease: {
+          rule: () => ({ outOfView: 0, inView: 0, limit: 0, now: true }),
+          memoryState: () => 'critical',
+          guard: { holds: () => false, seen: () => false, resumed: () => false } as never,
+          setActive: () => {},
+          notify: () => {},
+        } as never,
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      worktree: { base: 'main' },
+      prompt: [{ type: 'text', text: 'Prompt before setup fails' }],
+    })
+
+    // setup 期间受保护。
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(closedSessions).toEqual([])
+    expect(sessions.summary(created.id).status).toBe('ready')
+
+    // setup 失败后，应清理 heldFirst 并触发 refreshRelease，在 limit: 0 下立刻释放会话。
+    onPrepareState!({
+      state: 'setup-failed',
+      failure: { stage: 'setup', exitCode: 1, message: 'pnpm install failed' },
+    })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('closed'))
+    expect(closedSessions).toContain('acp-wt-fail')
+    expect(prompts).toEqual([])
+  })
+})
+
+describe('sendFromTool and sessionInfo failure diagnostics (#4623)', () => {
+  it('工作树已删除时 sendFromTool 同步拒绝并带 worktreeGone，sessionInfo 透传具体失败原因', async () => {
+    const repo = path.join(dir, 'repo-send-wt-gone')
+    await mkdir(repo, { recursive: true })
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'gone-session',
+          agentId: 'codex',
+          acpSessionId: 'acp-gone',
+          projectPath: repo,
+          title: 'Deleted WT Work',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'bot_work',
+          description: null,
+          branch: 'kettu/gone',
+          worktree: {
+            path: path.join(dir, 'wt-gone'),
+            branch: 'kettu/gone',
+            base: 'main',
+            baseOid: 'abc',
+            removed: 'branch',
+          },
+        },
+        {
+          id: 'failed-session',
+          agentId: 'codex',
+          acpSessionId: 'acp-failed',
+          projectPath: repo,
+          title: 'Failed Work',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'bot_work',
+          description: null,
+          branch: null,
+          lastTurn: {
+            reason: 'failed',
+            endedAt: 10,
+            error: 'Upstream 502 Bad Gateway',
+          },
+        },
+      ],
+    })
+    await store.flush()
+
+    const { sessions } = manager()
+    await sessions.load()
+
+    const goneInfo = sessions.sessionInfo('gone-session')
+    expect(goneInfo?.worktreeGone).toBe(true)
+    expect(goneInfo?.error).toBeTruthy()
+    await expect(
+      sessions.sendFromTool('gone-session', 'Follow up', undefined, false),
+    ).rejects.toMatchObject({
+      code: 'restricted',
+      data: { worktreeGone: true },
+    })
+
+    const failedInfo = sessions.sessionInfo('failed-session')
+    expect(failedInfo?.error).toBe('Upstream 502 Bad Gateway')
+  })
+})
+
+describe('frozen system prompt prefix snapshot & non-claude cache TTL release (#4502)', () => {
+  it('按 acpSessionId 冻结 systemPromptAppend / memory / botContext，空闲释放重连与跨实例恢复字节级一致，compaction 与 renew 后刷新', async () => {
+    const repo = path.join(dir, 'repo-prefix-freeze')
+    await mkdir(repo, { recursive: true })
+
+    let memoryText = '<kettu-memory>entry-v1</kettu-memory>'
+    let botContextText = '<kettu-bot-context>active=0, host=online</kettu-bot-context>'
+    let nextAcp = 1
+    let failResumeUnknown = false
+    const newAttachCalls: Array<{
+      acpSessionId: string
+      memory?: { text: string }
+      botContext?: string
+      systemPromptAppend?: string
+    }> = []
+    const resumeAttachCalls: Array<{
+      acpSessionId: string
+      memory?: { text: string }
+      botContext?: string
+      systemPromptAppend?: string
+    }> = []
+    const targets = new Map<string, SessionTarget>()
+
+    let emitCompactionOnPrompt = false
+    const makeRuntime = () => {
+      const connection = {
+        isClosed: false,
+        systemPromptAppend: true,
+        ownInstructions: true,
+        closed: new Promise<void>(() => {}),
+        register: (sid: string, target: SessionTarget) => {
+          targets.set(sid, target)
+        },
+        unregister: (sid: string) => {
+          targets.delete(sid)
+        },
+        reopen: () => {},
+        newSession: vi.fn(async (_cwd: string, options: SessionOptions) => {
+          const sid = `acp-freeze-${nextAcp++}`
+          newAttachCalls.push({
+            acpSessionId: sid,
+            memory: options.memory,
+            botContext: options.botContext,
+            systemPromptAppend: options.systemPromptAppend,
+          })
+          return { sessionId: sid, config: [] }
+        }),
+        resumeSession: vi.fn(async (sid: string, _cwd: string, options: SessionOptions) => {
+          if (failResumeUnknown) {
+            throw new AgentRequestError('agent_error', 'Session not found', -32002)
+          }
+          resumeAttachCalls.push({
+            acpSessionId: sid,
+            memory: options.memory,
+            botContext: options.botContext,
+            systemPromptAppend: options.systemPromptAppend,
+          })
+          return { config: [] }
+        }),
+        closeSession: vi.fn(async () => {}),
+        prompt: vi.fn(async (sid: string) => {
+          if (emitCompactionOnPrompt) {
+            emitCompactionOnPrompt = false
+            targets.get(sid)?.apply({
+              patches: [
+                {
+                  op: 'entry.add',
+                  entry: {
+                    kind: 'compaction',
+                    id: 'cmp-1',
+                    status: 'completed',
+                    summary: 'Compacted',
+                  },
+                },
+              ],
+              effects: [],
+            })
+          }
+          return { stopReason: 'end_turn' as const, tokens: null }
+        }),
+        cancel: async () => {},
+      }
+      return {
+        agentId: 'antigravity',
+        kettu: true,
+        init: { capabilities: { resumeSession: true, closeSession: true, mcpHttp: true } },
+        connection,
+        harnessVersion: '1.5.26',
+      }
+    }
+
+    const storedThreads = new Map<
+      string,
+      {
+        head: unknown
+        session: unknown
+        entries: Map<number, unknown>
+      }
+    >()
+    const threadsMock: Partial<ThreadStore> = {
+      load: async (id: string) => {
+        const saved = storedThreads.get(id)
+        if (!saved || !saved.head) return null
+        const entries = [...saved.entries.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        return {
+          head: saved.head,
+          session: saved.session,
+          entries,
+          setAside: [],
+        } as never
+      },
+      write: async (id: string, change: unknown) => {
+        const delta = change as {
+          head?: unknown
+          session?: unknown
+          replace?: boolean
+          cut?: number
+          entries?: Array<{ pos: number; entry: unknown }>
+        }
+        let saved = storedThreads.get(id)
+        if (!saved || delta.replace) {
+          saved = { head: delta.head, session: delta.session, entries: new Map() }
+          storedThreads.set(id, saved)
+        }
+        if (delta.head !== undefined) saved.head = delta.head
+        if (delta.session !== undefined) saved.session = delta.session
+        if (delta.cut !== undefined) {
+          for (const pos of [...saved.entries.keys()]) {
+            if (pos >= delta.cut) saved.entries.delete(pos)
+          }
+        }
+        for (const item of delta.entries ?? []) {
+          saved.entries.set(item.pos, item.entry)
+        }
+      },
+      usages: async () => ({}),
+    }
+
+    const createHost = (idleLimit: number | null) => {
+      const runtime = makeRuntime()
+      return manager(
+        {
+          find: () => ({ path: repo, name: 'repo', addedAt: 1, lastOpenedAt: 1 }) as never,
+        },
+        {
+          threads: threadsMock,
+          timings: { releaseHiddenMs: 20, releaseShownMs: 20, releaseUnusedMs: 20 },
+          memory: {
+            enabled: true,
+            index: async () => memoryText,
+            save: async () => ({ id: 'm1', written: true }),
+            remove: async () => false,
+            undo: async () => false,
+          } as unknown as SessionManagerDeps['memory'],
+          botMainContext: async () => botContextText,
+          mcp: {
+            servers: () => [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:1/mcp' }],
+            library: () => [],
+            detached: () => {},
+            turnEnded: () => {},
+            guide: () => 'Static guide.',
+          } as unknown as SessionManagerDeps['mcp'],
+          agents: {
+            name: () => 'Antigravity',
+            signedIn: () => {},
+            ensureReady: async () => runtime,
+            runtime: () => runtime,
+            environmentConfig: () => null,
+            status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+          },
+          ...(idleLimit !== null
+            ? {
+                idleRelease: {
+                  rule: () => ({ outOfView: 0, inView: 0, limit: idleLimit, now: false }),
+                  memoryState: () => 'normal',
+                  guard: { holds: () => false, seen: () => false, resumed: () => false } as never,
+                  setActive: () => {},
+                  notify: () => {},
+                } as never,
+              }
+            : {}),
+        },
+      )
+    }
+
+    const { sessions } = createHost(null)
+    await sessions.load()
+
+    // 1. 首次创建 Bot 主会话：冻结 v1 的 memory、botContext 与 systemPromptAppend。
+    const { sessionId } = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-cache',
+        name: 'Ops',
+        handle: 'ops',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'antigravity',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: 3,
+          maxDaily: 20,
+          timeLimitMinutes: 30,
+          maxUnattendedRounds: 10,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: repo,
+      workspaceScoped: false,
+      title: 'Ops',
+    })
+    await sessions.prompt(sessionId, [{ type: 'text', text: 'Turn 1' }])
+    await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('closed'))
+    expect(newAttachCalls).toHaveLength(1)
+    expect(resumeAttachCalls).toHaveLength(0)
+    const initial = newAttachCalls[0]!
+    expect(initial.memory?.text).toBe(memoryText)
+    expect(initial.botContext).toBe(botContextText)
+    expect(initial.systemPromptAppend).toContain('entry-v1')
+    expect(initial.systemPromptAppend).toContain('active=0, host=online')
+
+    // 2. 动态 memory 和 botContext 均变化后重连：必须字节级完全复用首次快照，不击穿缓存。
+    memoryText = '<kettu-memory>entry-v2-changed</kettu-memory>'
+    botContextText = '<kettu-bot-context>active=3, host=offline</kettu-bot-context>'
+    await sessions.prompt(sessionId, [{ type: 'text', text: 'Turn 2 after idle release' }])
+    await vi.waitFor(() => expect(resumeAttachCalls).toHaveLength(1))
+    expect(resumeAttachCalls[0]!.systemPromptAppend).toBe(initial.systemPromptAppend)
+    expect(resumeAttachCalls[0]!.memory).toEqual(initial.memory)
+    expect(resumeAttachCalls[0]!.botContext).toBe(initial.botContext)
+    await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('closed'))
+
+    // 3. 模拟 agent-host 重启（新建 SessionManager 从持久化索引加载）：快照仍生效，重连前缀字节级不变。
+    // 同时在本轮内触发 compaction，清除冻结快照以便下一轮重连刷新。
+    await sessions.flush()
+    sessions.shutdown()
+    const { sessions: restarted } = createHost(null)
+    await restarted.load()
+    emitCompactionOnPrompt = true
+    await restarted.prompt(sessionId, [{ type: 'text', text: 'Turn 3 after restart' }])
+    await vi.waitFor(() => expect(resumeAttachCalls).toHaveLength(2))
+    await vi.waitFor(() => expect(emitCompactionOnPrompt).toBe(false))
+    expect(resumeAttachCalls[1]!.systemPromptAppend).toBe(initial.systemPromptAppend)
+    expect(resumeAttachCalls[1]!.memory).toEqual(initial.memory)
+    expect(resumeAttachCalls[1]!.botContext).toBe(initial.botContext)
+
+    // 4. 上一轮 compaction 已清除冻结快照，空闲释放后再次重连应刷新为最新 v2 前缀并重新冻结。
+    await vi.waitFor(() => expect(restarted.summary(sessionId).status).toBe('closed'))
+    await restarted.prompt(sessionId, [{ type: 'text', text: 'Turn 4 after compaction' }])
+    await vi.waitFor(() => expect(resumeAttachCalls).toHaveLength(3))
+    expect(resumeAttachCalls[2]!.memory?.text).toBe('<kettu-memory>entry-v2-changed</kettu-memory>')
+    expect(resumeAttachCalls[2]!.botContext).toBe(
+      '<kettu-bot-context>active=3, host=offline</kettu-bot-context>',
+    )
+    expect(resumeAttachCalls[2]!.systemPromptAppend).toContain('entry-v2-changed')
+    expect(resumeAttachCalls[2]!.systemPromptAppend).toContain('active=3, host=offline')
+    await vi.waitFor(() => expect(restarted.summary(sessionId).status).toBe('closed'))
+
+    // 5. resume 遇到 unknown_session 触发 renew 时，清除旧快照并以最新 v3 文本生成新 acpSessionId 快照。
+    memoryText = '<kettu-memory>entry-v3-renewed</kettu-memory>'
+    botContextText = '<kettu-bot-context>active=9, host=online</kettu-bot-context>'
+    failResumeUnknown = true
+    await restarted.prompt(sessionId, [{ type: 'text', text: 'Turn 5 triggers renew' }])
+    await vi.waitFor(() => expect(newAttachCalls).toHaveLength(2))
+    expect(newAttachCalls[1]!.memory?.text).toBe('<kettu-memory>entry-v3-renewed</kettu-memory>')
+    expect(newAttachCalls[1]!.botContext).toBe(
+      '<kettu-bot-context>active=9, host=online</kettu-bot-context>',
+    )
+    expect(newAttachCalls[1]!.systemPromptAppend).toContain('entry-v3-renewed')
+  })
+
+  it('releaseAt 对携带有效 usage.cache 的非 claude-code 会话延迟至缓存过期，同时保留内存 critical 与子代理回收兜底', async () => {
+    const repo = path.join(dir, 'repo-cache-ttl-release')
+    await mkdir(repo, { recursive: true })
+    let now = 1_000_000
+    let memState: 'normal' | 'tight' | 'critical' = 'normal'
+    const targets = new Map<string, SessionTarget>()
+
+    const makeAgent = (agentId: AgentId) => {
+      const connection = {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: (sid: string, target: SessionTarget) => {
+          targets.set(sid, target)
+        },
+        unregister: (sid: string) => {
+          targets.delete(sid)
+        },
+        reopen: () => {},
+        newSession: vi.fn(async () => ({ sessionId: `acp-${agentId}`, config: [] })),
+        resumeSession: vi.fn(async () => ({ config: [] })),
+        closeSession: vi.fn(async () => {}),
+        prompt: vi.fn(async (sid: string) => {
+          // 返回显式 15 分钟缓存 TTL 的 usage.cache。
+          targets.get(sid)?.apply({
+            patches: [
+              {
+                op: 'session.update',
+                changes: {
+                  usage: {
+                    used: 50_000,
+                    size: 200_000,
+                    cost: null,
+                    tokens: null,
+                    cache: { lastRequestAt: now, ttl: 15 * 60_000 },
+                  },
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as const, tokens: null }
+        }),
+        cancel: async () => {},
+      }
+      return {
+        agentId,
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection,
+      }
+    }
+
+    const agyRuntime = makeAgent('antigravity')
+    const codexRuntime = makeAgent('codex')
+    const { sessions } = manager(
+      {},
+      {
+        now: () => now,
+        timings: {
+          releaseHiddenMs: 60_000,
+          releaseShownMs: 30 * 60_000,
+          releaseUnusedMs: 60_000,
+          agyRecycleSubagents: 2,
+          releaseAgySubagentMs: 120_000,
+        },
+        agents: {
+          name: (id: AgentId) => id,
+          signedIn: () => {},
+          ensureReady: async (id: AgentId) => (id === 'antigravity' ? agyRuntime : codexRuntime),
+          runtime: (id: AgentId) => (id === 'antigravity' ? agyRuntime : codexRuntime),
+          status: (id: AgentId) => ({
+            capabilities: (id === 'antigravity' ? agyRuntime : codexRuntime).init.capabilities,
+          }),
+        },
+        idleRelease: {
+          rule: () =>
+            memState === 'critical'
+              ? { outOfView: 0, inView: 0, limit: 0, now: true }
+              : { outOfView: 5, inView: 30, limit: 10, now: false },
+          memoryState: () => memState,
+          guard: { holds: () => false, seen: () => false, resumed: () => false } as never,
+          setActive: () => {},
+          notify: () => {},
+        } as never,
+      },
+    )
+    await sessions.load()
+
+    const releaseAtOf = (sessionId: string) => {
+      const internal = sessions as unknown as {
+        live: Map<string, { agyCompletedSubagentIds: Set<string> }>
+        releaseAt(live: unknown, at: number): { due: number; why: string } | null
+      }
+      const live = internal.live.get(sessionId)!
+      return { live, plan: internal.releaseAt(live, now) }
+    }
+
+    // 1. Antigravity 隐藏标签页：非 critical 时将释放时间从 1 min (releaseHiddenMs) 延后至 15 min (cacheExpiresAt)。
+    const agy = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Warm cache' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(agy.id).status).toBe('ready'))
+    const agyNormal = releaseAtOf(agy.id)
+    expect(agyNormal.plan).toEqual({ due: now + 15 * 60_000, why: 'cache expired' })
+
+    // 2. Codex 等其他非 claude-code harness 同样延迟至缓存过期。
+    const codex = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Warm codex cache' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(codex.id).status).toBe('ready'))
+    expect(releaseAtOf(codex.id).plan).toEqual({ due: now + 15 * 60_000, why: 'cache expired' })
+
+    // 3. Antigravity 达到子代理回收阈值时，子代理回收兜底（2 min）优先于 15 min 缓存 TTL。
+    agyNormal.live.agyCompletedSubagentIds.add('sub-1')
+    agyNormal.live.agyCompletedSubagentIds.add('sub-2')
+    expect(releaseAtOf(agy.id).plan).toEqual({ due: now + 120_000, why: 'subagent recycle' })
+    agyNormal.live.agyCompletedSubagentIds.clear()
+
+    // 4. 内存进入 critical 高压时立即释放，保留内存高压兜底。
+    memState = 'critical'
+    expect(releaseAtOf(agy.id).plan).toEqual({ due: now, why: 'memory critical' })
+    // 非 critical 恢复后若缓存已过期，回退为常规 out of view 释放。
+    memState = 'normal'
+    now += 16 * 60_000
+    expect(releaseAtOf(agy.id).plan?.why).toBe('out of view')
+    expect(releaseAtOf(codex.id).plan?.why).toBe('out of view')
+
+    // 5. 未携带显式 TTL（ttl: null）的非 claude-code 会话不被默认 5 分钟兜底拖住空闲释放。
+    const agyLive = agyNormal.live as unknown as {
+      thread: { session: { usage: { cache?: { lastRequestAt: number; ttl: number | null } } } }
+    }
+    agyLive.thread.session.usage = {
+      ...agyLive.thread.session.usage,
+      cache: { lastRequestAt: now, ttl: null },
+    }
+    expect(releaseAtOf(agy.id).plan?.why).toBe('out of view')
+  })
+})
+
+describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', () => {
+  it('按 FIFO 回填 ACP 省略输出的工作流卡片工具结果，并确保 reportDrafted 在隐藏工具行与回放后仍保留卡片', async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'kettu-wf-backfill-'))
+    let registeredTarget: SessionTarget | null = null
+    const runtime = {
+      kettu: true,
+      init: {
+        version: '1.5.26',
+        capabilities: { mcpHttp: true, loadSession: true },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26' },
+      },
+      connection: {
+        ownInstructions: false,
+        newSession: vi.fn(async () => ({ sessionId: 'acp-agy-1', config: [] })),
+        loadSession: vi.fn(async () => {
+          // 模拟 agy session/load 回放：工作流工具条目再次省略 content/rawOutput，且不包含已隐藏的 report_problem 工具行。
+          registeredTarget?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'user',
+                  id: 'e:100',
+                  content: [{ type: 'text', text: 'Run workflow and report' }],
+                },
+              },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 't:wf-1',
+                  title: 'mcp__kettu__suggest_workflow',
+                  toolKind: 'other',
+                  status: 'completed',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 't:wf-2',
+                  title: 'mcp__kettu__suggest_workflow',
+                  toolKind: 'other',
+                  status: 'completed',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: 'e:101',
+                  markdown: 'Done.',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { config: [] }
+        }),
+        prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const })),
+        register: (_sid: string, target: SessionTarget) => {
+          registeredTarget = target
+        },
+        unregister: (_sid: string, target: SessionTarget) => {
+          if (registeredTarget === target) registeredTarget = null
+        },
+        reopen: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.5.26',
+    }
+
+    const storedById = new Map<string, StoredThread>()
+    const { sessions, agents } = manager(
+      {},
+      {
+        threads: {
+          load: async (id) => storedById.get(id) ?? null,
+          origins: async () => [],
+          page: async (id) => {
+            const stored = storedById.get(id)
+            if (!stored) return null
+            return {
+              head: stored.head,
+              session: stored.session,
+              entries: stored.entries.map((item) => item.entry),
+              from: stored.entries[0]?.pos ?? 0,
+              older: null,
+              plan: null,
+            }
+          },
+          write: async (id, change) => {
+            const prev = storedById.get(id)
+            const map = new Map<string, { pos: number; entry: ThreadEntry }>()
+            if (!change.replace && prev) {
+              for (const item of prev.entries) map.set(item.entry.id, item)
+            }
+            for (const item of change.entries) map.set(item.entry.id, item)
+            storedById.set(id, {
+              head: change.head,
+              session: change.session ??
+                prev?.session ?? {
+                  title: null,
+                  config: [],
+                  commands: [],
+                  usage: null,
+                  subagent: null,
+                  context: null,
+                  sideChat: null,
+                  speed: null,
+                  lastRequest: null,
+                },
+              entries: [...map.values()].sort((a, b) => a.pos - b.pos),
+              setAside: change.setAside ?? prev?.setAside ?? [],
+            })
+          },
+        },
+        agents: {
+          name: () => 'Google Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => runtime,
+          runtime: () => runtime,
+          status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        },
+      },
+    )
+
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: workspace,
+        prompt: [{ type: 'text', text: 'Run workflow and report' }],
+      })
+      await vi.waitFor(() => expect(registeredTarget).not.toBeNull())
+
+      // 1. 模拟两次连续的 suggest_workflow：工具行先进入 in_progress，MCP 服务端完成调用，随后 ACP 完成帧省略 content/rawOutput。
+      for (const [id, cardId] of [
+        ['t:wf-1', 'wfs-qj3hwdco2h54'],
+        ['t:wf-2', 'wfs-4klzhq2lfky7'],
+      ] as const) {
+        registeredTarget!.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id,
+                title: 'mcp__kettu__suggest_workflow',
+                toolKind: 'other',
+                status: 'in_progress',
+                content: [],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        })
+        sessions.workflowToolCalled(created.id, 'suggest_workflow', {
+          content: [
+            {
+              type: 'text',
+              text: `The user sees your suggestion in card ${cardId} and decides.`,
+            },
+          ],
+          structuredContent: {
+            suggestion: { id: cardId, workflow_id: 'demo', workflow_name: 'Demo' },
+          },
+        })
+        registeredTarget!.apply({
+          patches: [
+            {
+              op: 'entry.update',
+              id,
+              changes: { status: 'completed' },
+            },
+          ],
+          effects: [],
+        })
+      }
+
+      // 2. 模拟 report_problem：因 call_mcp_tool -> call_kettu_tool -> report_problem 已在 kettu-calls 层隐藏行，
+      //    reportDrafted 写入的 ProblemReportEntry 应锚定在已有真实条目后并立即可见。
+      expect(
+        sessions.reportDrafted(created.id, {
+          title: 'Workflow card test',
+          details: 'Details',
+          error: null,
+        }),
+      ).toBe('added')
+
+      const liveSnap = await sessions.snapshot(created.id)
+      const wf1 = liveSnap.entries.find((e) => e.id === 't:wf-1')
+      const wf2 = liveSnap.entries.find((e) => e.id === 't:wf-2')
+      const report = liveSnap.entries.find((e) => e.kind === 'problem_report')
+
+      expect(wf1).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-qj3hwdco2h54' } },
+        content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-qj3hwdco2h54') }],
+      })
+      expect(wf2).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-4klzhq2lfky7' } },
+        content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-4klzhq2lfky7') }],
+      })
+      expect(report).toMatchObject({
+        kind: 'problem_report',
+        title: 'Workflow card test',
+        outcome: null,
+        after: 't:wf-2',
+      })
+
+      // 3. 等待首轮完成后模拟 Agent 退出落盘，再重新打开并发送下一轮以触发 revive -> reconnect -> session/load 全量重放，
+      //    验证工作流卡片工具输出与 ProblemReportEntry 均完整保留且锚点有效。
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap.session.status).toBe('ready')
+      })
+      agents.hooks!.agentExited('antigravity', { code: 0, signal: null })
+      await vi.waitFor(() => {
+        const stored = storedById.get(created.id)
+        expect(stored?.entries.some((item) => item.entry.kind === 'problem_report')).toBe(true)
+        expect((sessions as unknown as { live: Map<string, unknown> }).live.has(created.id)).toBe(
+          false,
+        )
+      })
+      const storedSnap = await sessions.open(created.id)
+      expect(storedSnap.entries.find((e) => e.kind === 'problem_report')).toMatchObject({
+        kind: 'problem_report',
+        title: 'Workflow card test',
+      })
+
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Continue' }])
+      await vi.waitFor(() => expect(runtime.connection.loadSession).toHaveBeenCalledTimes(1))
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap.session.status).toBe('ready')
+      })
+      const resumedSnap = await sessions.snapshot(created.id)
+      expect(resumedSnap.entries.find((e) => e.id === 't:wf-1')).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-qj3hwdco2h54' } },
+      })
+      expect(resumedSnap.entries.find((e) => e.kind === 'problem_report')).toMatchObject({
+        kind: 'problem_report',
+        title: 'Workflow card test',
+        outcome: null,
+        after: 't:wf-2',
+      })
+
+      // 4. 再验证完整的 thread.reset 全量重放路径（prepareReplay -> loadSession -> finishReplay）：
+      //    即使重放再次省略 wf-1/wf-2 的输出且不含隐藏的 report_problem 行，卡片与报告仍精准保留。
+      const liveForReplay = (
+        sessions as unknown as {
+          live: Map<string, unknown>
+          reconnect(live: unknown): Promise<void>
+        }
+      ).live.get(created.id)
+      expect(liveForReplay).toBeDefined()
+      await (
+        sessions as unknown as {
+          reconnect(live: unknown): Promise<void>
+        }
+      ).reconnect(liveForReplay)
+      expect(runtime.connection.loadSession).toHaveBeenCalledTimes(2)
+      const replayedSnap = await sessions.snapshot(created.id)
+      expect(replayedSnap.entries.find((e) => e.id === 't:wf-1')).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-qj3hwdco2h54' } },
+        content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-qj3hwdco2h54') }],
+      })
+      expect(replayedSnap.entries.find((e) => e.id === 't:wf-2')).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-4klzhq2lfky7' } },
+        content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-4klzhq2lfky7') }],
+      })
+      expect(replayedSnap.entries.find((e) => e.kind === 'problem_report')).toMatchObject({
+        kind: 'problem_report',
+        title: 'Workflow card test',
+        outcome: null,
+        after: 't:wf-2',
+      })
+      const wf2Index = replayedSnap.entries.findIndex((e) => e.id === 't:wf-2')
+      const reportIndex = replayedSnap.entries.findIndex((e) => e.kind === 'problem_report')
+      expect(wf2Index).toBeGreaterThanOrEqual(0)
+      expect(reportIndex).toBe(wf2Index + 1)
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
   })
 })

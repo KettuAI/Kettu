@@ -224,6 +224,176 @@ export interface ConnectorSessionResult {
   accessToken: string | null
 }
 
+/** 经 `remote.hosts.list` 返回的已配对主机最小脱敏摘要（绝不含 IP、端口、密钥或令牌）。 */
+export interface RemoteHostSummary {
+  id: string
+  name: string
+  platform: string
+  online: boolean
+  isSelf?: boolean
+}
+
+/** 目标主机监听的脱敏回环端口条目（来自 `remote.forward.listPorts`）。 */
+export interface RemotePortSummary {
+  port: number
+  processName?: string
+  protocol?: string
+}
+
+/** 打开受控本地回环端口隧道的入参（`remote.forward.open`）。 */
+export interface RemoteForwardOpenInput {
+  hostId: string
+  remotePort: number
+  /** 可选本机监听端口；省略时由宿主自动分配空闲回环端口。 */
+  localPort?: number
+}
+
+/** 归属当前插件的活跃本地回环端口隧道信息。 */
+export interface RemoteForwardTunnel {
+  id: string
+  hostId: string
+  localHost: '127.0.0.1'
+  localPort: number
+  remotePort: number
+  createdAt: number
+}
+
+/** 本机收件箱最近接收记录摘要（已脱敏，不含本机绝对路径）。 */
+export interface RemoteInboxRecentItem {
+  transferId: string
+  fileName: string
+  sizeBytes: number
+  fromDeviceId: string
+  fromDeviceName: string
+  receivedAt: number
+  sha256Verified: boolean
+}
+
+/** 本机流式文件收件箱配置与状态摘要（`remote.inbox.status`）。 */
+export interface RemoteInboxStatus {
+  displayDir: string
+  requireConfirm: boolean
+  freeBytes: number | null
+  minFreeBytes: number
+  recent: RemoteInboxRecentItem[]
+}
+
+/** 向目标已配对主机流式发送本机文件的入参（`remote.inbox.send`）。 */
+export interface RemoteInboxSendInput {
+  hostId: string
+  filePath: string
+  fileName?: string
+}
+
+/** 流式文件发送结果（`remote.inbox.send`）。 */
+export interface RemoteInboxSendResult {
+  transferId: string
+  fileName: string
+  sizeBytes: number
+  sha256: string
+  status: 'completed' | 'rejected' | 'pending'
+}
+
+/** 向目标配对主机上的同 ID 插件投递 Tier 2 轻量消息的入参（单条 JSON ≤ 256 KiB）。 */
+export interface RemoteStreamSendInput {
+  hostId: string
+  channel: string
+  payload: unknown
+}
+
+/** 收到远端配对主机上同 ID 插件发来的 Tier 2 轻量消息事件（`remote.message`）。 */
+export interface RemoteMessageEvent {
+  fromHostId: string
+  channel: string
+  payload: unknown
+}
+
+/** 可插拔 E2EE 云同步后端状态摘要（`sync.getStatus` 返回值）。 */
+export interface SyncBackendStatus {
+  generation: number
+  nextRevision: number
+  itemCount: number
+  usedBytes: number
+  quotaBytes: number | null
+}
+
+/** 增量拉取密文对象列表请求（`sync.listItems` 入参）。 */
+export interface SyncBackendListRequest {
+  sinceRevision: number
+  limit?: number
+}
+
+/** 密文对象索引元数据条目（绝不含明文与主密钥）。 */
+export interface SyncBackendListItem {
+  domain: string
+  itemId: string
+  revision: number
+  etag: string
+  schemaVersion: number
+  sizeBytes: number
+  deleted: boolean
+  tombstoneExpiresAt: number | null
+  deviceId: string | null
+  updatedAt: number
+}
+
+/** 增量拉取密文对象列表响应（`sync.listItems` 返回值）。 */
+export interface SyncBackendListResult {
+  generation: number
+  latestRevision: number
+  hasMore: boolean
+  items: SyncBackendListItem[]
+}
+
+/** 拉取单个密文对象请求（`sync.getItem` 入参）。 */
+export interface SyncBackendGetRequest {
+  domain: string
+  itemId: string
+}
+
+/** 单个密文对象完整响应（`sync.getItem` 返回值，不存在返回 `null`）。 */
+export interface SyncBackendItem extends SyncBackendListItem {
+  /** Base64 编码的加密密文载荷（单条不超过 2 MiB）。 */
+  ciphertextBase64: string
+}
+
+/** 写入单个密文对象请求（`sync.putItem` 入参，仅含密文 Base64 与元数据）。 */
+export interface SyncBackendPutRequest {
+  domain: string
+  itemId: string
+  generation: number
+  expectedEtag: string | null
+  schemaVersion: number
+  ciphertextBase64: string
+  deviceId?: string
+}
+
+/** 写入单个密文对象结果（成功或 ETag 乐观锁冲突）。 */
+export type SyncBackendPutResult =
+  | { ok: true; revision: number; etag: string; sizeBytes: number; updatedAt: number }
+  | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
+
+/** 删除单个密文对象请求（`sync.deleteItem` 入参，写入墓碑）。 */
+export interface SyncBackendDeleteRequest {
+  domain: string
+  itemId: string
+  generation: number
+  expectedEtag: string | null
+  deviceId?: string
+}
+
+/** 删除单个密文对象结果（成功或 ETag 乐观锁冲突）。 */
+export type SyncBackendDeleteResult =
+  | { ok: true; revision: number; etag: string; tombstoneExpiresAt: number }
+  | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
+
+/** 重置远端加密库结果（`sync.resetVault` 返回值，递增代次）。 */
+export interface SyncBackendResetResult {
+  generation: number
+  nextRevision: number
+  updatedAt: number
+}
+
 /** Every call by name, with its arguments and what it resolves to. */
 export interface KettuCalls {
   /** The newest plugin API version this Kettu speaks. */
@@ -379,6 +549,46 @@ export interface KettuCalls {
   'connector.session': {
     args: []
     result: ConnectorSessionResult
+  }
+  /** 需要 `remote.hosts` 权限：返回当前账号已配对主机的最小脱敏摘要列表。 */
+  'remote.hosts.list': {
+    args: []
+    result: RemoteHostSummary[]
+  }
+  /** 需要 `remote.forward` 权限：查询目标主机允许暴露的回环监听端口列表。 */
+  'remote.forward.listPorts': {
+    args: [hostId: string]
+    result: RemotePortSummary[]
+  }
+  /** 需要 `remote.forward` 权限：打开一条受控本机回环映射至目标主机回环端口的隧道。 */
+  'remote.forward.open': {
+    args: [params: RemoteForwardOpenInput]
+    result: RemoteForwardTunnel
+  }
+  /** 需要 `remote.forward` 权限：关闭一条归属当前插件的活跃端口隧道。 */
+  'remote.forward.close': {
+    args: [tunnelId: string]
+    result: null
+  }
+  /** 需要 `remote.forward` 权限：列出归属当前插件的全部活跃端口隧道。 */
+  'remote.forward.list': {
+    args: []
+    result: RemoteForwardTunnel[]
+  }
+  /** 需要 `remote.stream` 权限：读取本机流式文件收件箱的配置与状态摘要。 */
+  'remote.inbox.status': {
+    args: []
+    result: RemoteInboxStatus
+  }
+  /** 需要 `remote.stream` 权限：经流式数据面将本机可读普通文件发往目标已配对主机收件箱。 */
+  'remote.inbox.send': {
+    args: [params: RemoteInboxSendInput]
+    result: RemoteInboxSendResult
+  }
+  /** 需要 `remote.stream` 权限：经 Tier 2 轻量消息通道向目标主机上的同 ID 插件投递 JSON 消息（≤ 256 KiB）。 */
+  'remote.stream.send': {
+    args: [params: RemoteStreamSendInput]
+    result: null
   }
 }
 
@@ -932,6 +1142,20 @@ export interface KettuEvents {
   'network.ws.message': { id: string; data: string; encoding: 'text' | 'base64' }
   'network.ws.close': { id: string; code: number; reason: string }
   'network.ws.error': { id: string; message: string }
+  /** 需要 `remote.stream` 权限：收到远端已配对主机上同 ID 插件经 Tier 2 通道发来的消息。 */
+  'remote.message': RemoteMessageEvent
+  /** 声明了 `syncBackend` 的插件事件：查询远端加密库代次、游标与配额摘要。 */
+  'sync.getStatus': Record<string, never>
+  /** 声明了 `syncBackend` 的插件事件：按游标增量拉取密文对象索引。 */
+  'sync.listItems': SyncBackendListRequest
+  /** 声明了 `syncBackend` 的插件事件：拉取单个密文对象及其 Base64 密文。 */
+  'sync.getItem': SyncBackendGetRequest
+  /** 声明了 `syncBackend` 的插件事件：带 ETag 乐观锁写入单个密文对象。 */
+  'sync.putItem': SyncBackendPutRequest
+  /** 声明了 `syncBackend` 的插件事件：带 ETag 乐观锁逻辑删除单个密文对象并写入墓碑。 */
+  'sync.deleteItem': SyncBackendDeleteRequest
+  /** 声明了 `syncBackend` 的插件事件：重置远端加密库并递增代次。 */
+  'sync.resetVault': Record<string, never>
 }
 
 export interface Attachment {
@@ -955,6 +1179,12 @@ export interface KettuHookResults {
   'mention.content': MentionContent | void
   'link.card': LinkCard | void
   'botChannel.test': BotChannelTestResult | void
+  'sync.getStatus': SyncBackendStatus
+  'sync.listItems': SyncBackendListResult
+  'sync.getItem': SyncBackendItem | null
+  'sync.putItem': SyncBackendPutResult
+  'sync.deleteItem': SyncBackendDeleteResult
+  'sync.resetVault': SyncBackendResetResult
 }
 
 /**
@@ -1001,6 +1231,9 @@ export type PluginPermission =
   | 'bots.bridge'
   | 'network.custom'
   | 'kettu.connector'
+  | 'remote.hosts'
+  | 'remote.stream'
+  | 'remote.forward'
   | `network:${string}`
 
 /** 插件在清单中声明的一条设置项。 */
@@ -1119,6 +1352,14 @@ export interface PluginManifestBotChannel {
   connection?: PluginManifestBotChannelConnection
 }
 
+/** 插件在清单 `syncBackend` 中声明的可插拔 E2EE 云同步存储后端（需同时声明 `script`）。 */
+export interface PluginManifestSyncBackend {
+  /** 短标识符，如 `'webdav'`，宿主规范化为 `plugin:<pluginId>:<id>`。 */
+  id: string
+  title: PluginLocaleTexts
+  description?: PluginLocaleTexts
+}
+
 /** `plugin.json` 中 `extensions["sh.kettu"]` 命名空间的完整扩展配置。 */
 export interface KettuPluginExtension {
   /** 扩展格式版本，目前固定为 1。 */
@@ -1155,6 +1396,8 @@ export interface KettuPluginExtension {
   channels?: PluginManifestChannel[]
   /** 双向 Bot 渠道声明（需 `bots.bridge` 权限）。 */
   botChannels?: PluginManifestBotChannel[]
+  /** 可插拔 E2EE 云同步存储后端声明（需同时提供 `script`）。 */
+  syncBackend?: PluginManifestSyncBackend
 }
 
 /** Agent Plugins 顶层 `plugin.json` 清单类型定义。 */

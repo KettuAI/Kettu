@@ -20,6 +20,13 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  normalizeLocalCustomSkillId,
+  type HostSyncAppliedCustomSkill,
+  type HostSyncCustomSkillFile,
+  type HostSyncCustomSkillInput,
+  type HostSyncCustomSkillItem,
+} from '@shared/config-sync-bridge'
+import {
   MARKET_KEPT_MS,
   SKILL_NAME,
   catalogSkillId,
@@ -100,6 +107,65 @@ const MAX_PATH = 512
 const MAX_LICENSE = 512
 const MAX_TOOLS = 64
 const MAX_TOOL = 200
+/** 自建纯文本 Skill 云同步单文件体积上限（与主进程 provider.ts 对齐：128 KB）。 */
+const SYNC_CUSTOM_SKILL_MAX_FILE_BYTES = 128 * 1024
+/** 自建纯文本 Skill 云同步单目录总体积上限（与主进程 provider.ts 对齐：512 KB）。 */
+const SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES = 512 * 1024
+/** 自建 Skill 同步拒绝的二进制文件扩展名集合。 */
+const SYNC_BINARY_EXTENSIONS = new Set([
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.bin',
+  '.wasm',
+  '.node',
+  '.zip',
+  '.tar',
+  '.gz',
+  '.tgz',
+  '.7z',
+  '.rar',
+  '.dmg',
+  '.pkg',
+  '.msi',
+  '.app',
+  '.elf',
+  '.class',
+  '.jar',
+  '.pyc',
+  '.o',
+  '.a',
+  '.lib',
+])
+
+/** 校验自建 Skill 同步文件的相对路径是否绝对安全（严禁 `..`、绝对路径、盘符、反斜杠、空字节与控制字符）。 */
+function validateSyncSkillRelativePath(rawPath: string): string | null {
+  if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > MAX_PATH) return null
+  // eslint-disable-next-line no-control-regex
+  if (rawPath.includes('\0') || rawPath.includes('\\') || /[\u0000-\u001f\u007f]/.test(rawPath)) {
+    return null
+  }
+  if (rawPath.startsWith('/') || /^[A-Za-z]:/.test(rawPath)) return null
+  const segments = rawPath.split('/')
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return null
+  return segments.join('/')
+}
+
+/** 检测相对路径扩展名或字节流是否属于二进制文件。 */
+function isSyncBinaryFile(relativePath: string, bytes: Buffer): boolean {
+  const lower = relativePath.toLowerCase()
+  const dot = lower.lastIndexOf('.')
+  if (dot >= 0 && SYNC_BINARY_EXTENSIONS.has(lower.slice(dot))) return true
+  return bytes.includes(0)
+}
+
+/** 清理用于写入 settings.marketplace.skills 的单行描述文本（无控制字符，长度 1..1024）。 */
+function cleanSyncedSkillDescription(raw: string, fallback: string): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
+  return (cleaned || fallback).slice(0, 1024)
+}
 
 /** A repository's copy as last unpacked: its skills at one commit. */
 export interface RepositoryCopy {
@@ -380,6 +446,189 @@ export class MarketSkillsService {
   /** 返回单个托管技能在磁盘上的真实目录（含 SKILL.md）。 */
   managedSkillDir(skill: Pick<MarketSkill, 'id' | 'name'>): string {
     return path.join(this.store, skillFolder(skill.id), skill.name)
+  }
+
+  /**
+   * 导出用户自建纯文本 Skill 目录（仅 `source === 'local'`，与 Marketplace 引用 `refs` 及插件技能彻底区分），
+   * 递归读取纯文本文件并跳过符号链接与二进制文件，交由主进程 provider.ts 做进一步脱敏与上限校验。
+   */
+  async exportCustomSkillsForSync(): Promise<HostSyncCustomSkillInput[]> {
+    const customSkills = this.deps.settings().filter((skill) => skill.source === 'local')
+    const out: HostSyncCustomSkillInput[] = []
+
+    for (const skill of customSkills) {
+      const dir = this.managedSkillDir(skill)
+      const rootInfo = await lstat(dir).catch(() => null)
+      if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) continue
+
+      const files: HostSyncCustomSkillFile[] = []
+      let totalBytes = 0
+      const walk = async (currentDir: string, prefix: string, depth: number): Promise<void> => {
+        if (depth > 16) return
+        const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => [])
+        for (const entry of entries) {
+          const full = path.join(currentDir, entry.name)
+          const info = await lstat(full).catch(() => null)
+          // 严禁跟随任何符号链接（包括目录与文件软链）
+          if (!info || info.isSymbolicLink()) continue
+          const relativePath = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+          if (info.isDirectory()) {
+            await walk(full, relativePath, depth + 1)
+            continue
+          }
+          if (!info.isFile()) continue
+          if (info.size > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) continue
+          const safeRel = validateSyncSkillRelativePath(relativePath)
+          if (!safeRel) continue
+          const buf = await readFile(full).catch(() => null)
+          if (!buf || isSyncBinaryFile(safeRel, buf)) continue
+          if (totalBytes + buf.byteLength > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) continue
+          totalBytes += buf.byteLength
+          files.push({
+            relativePath: safeRel,
+            content: buf.toString('utf8'),
+          })
+        }
+      }
+
+      await walk(dir, '', 0)
+      if (files.length === 0 || !files.some((file) => file.relativePath === SKILL_FILE)) continue
+      files.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+      out.push({
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        agents: skill.agents === 'all' ? 'all' : [...skill.agents],
+        on: Boolean(skill.on),
+        files,
+      })
+    }
+
+    return out
+  }
+
+  /**
+   * 原子写入来自云同步的自建纯文本 Skill 目录：
+   * 严格拦截路径穿越（`..` / 绝对路径 / 空字节）、符号链接穿越、二进制文件与体积超限。
+   */
+  async syncUpsertCustomSkill(item: HostSyncCustomSkillItem): Promise<HostSyncAppliedCustomSkill> {
+    if (!SKILL_NAME.test(item.name)) {
+      throw new HostError('invalid_params', `Invalid synced custom skill name: ${item.name}`)
+    }
+    if (!Array.isArray(item.files) || item.files.length === 0) {
+      throw new HostError('invalid_params', `Synced custom skill "${item.id}" contains no files`)
+    }
+
+    const seenPaths = new Set<string>()
+    let totalBytes = 0
+    const skillFiles: SkillFiles = []
+
+    for (const file of item.files) {
+      const safeRel = validateSyncSkillRelativePath(file.relativePath)
+      if (!safeRel) {
+        throw new HostError(
+          'invalid_params',
+          `Rejected unsafe relativePath in synced custom skill "${item.id}": ${file.relativePath}`,
+        )
+      }
+      const dedupKey = safeRel.normalize('NFC').toLowerCase()
+      if (seenPaths.has(dedupKey)) {
+        throw new HostError(
+          'invalid_params',
+          `Duplicate path in synced custom skill "${item.id}": ${safeRel}`,
+        )
+      }
+      seenPaths.add(dedupKey)
+      if (typeof file.content !== 'string' || file.content.includes('\0')) {
+        throw new HostError(
+          'invalid_params',
+          `Rejected binary or invalid content in synced custom skill "${item.id}": ${safeRel}`,
+        )
+      }
+      const buf = Buffer.from(file.content, 'utf8')
+      if (isSyncBinaryFile(safeRel, buf)) {
+        throw new HostError(
+          'invalid_params',
+          `Rejected binary file in synced custom skill "${item.id}": ${safeRel}`,
+        )
+      }
+      if (buf.byteLength > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) {
+        throw new HostError(
+          'invalid_params',
+          `File "${safeRel}" in synced custom skill "${item.id}" exceeds size limit`,
+        )
+      }
+      totalBytes += buf.byteLength
+      if (totalBytes > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) {
+        throw new HostError(
+          'invalid_params',
+          `Synced custom skill "${item.id}" exceeds total size limit`,
+        )
+      }
+      skillFiles.push({ path: safeRel, data: buf, mode: 0o644 })
+    }
+
+    if (!skillFiles.some((file) => file.path === SKILL_FILE)) {
+      throw new HostError(
+        'invalid_params',
+        `Synced custom skill "${item.id}" is missing ${SKILL_FILE}`,
+      )
+    }
+
+    const parsedInfo = skillInfo(skillText(skillFiles), item.name)
+    const localId = normalizeLocalCustomSkillId(item.id)
+    const folderName = skillFolder(localId)
+    await mkdir(this.store, { recursive: true })
+    const storeReal = await realpath(this.store)
+    const partial = path.join(storeReal, `${PARTIAL}${randomUUID()}`)
+    const skillRoot = path.resolve(partial, item.name)
+
+    try {
+      await mkdir(skillRoot, { recursive: true })
+      for (const file of skillFiles) {
+        const target = path.resolve(skillRoot, ...file.path.split('/'))
+        if (!target.startsWith(skillRoot + path.sep)) {
+          throw new HostError('invalid_params', t('marketSkills.outside', { path: file.path }))
+        }
+        await mkdir(path.dirname(target), { recursive: true })
+        const parentReal = await realpath(path.dirname(target))
+        if (parentReal !== skillRoot && !parentReal.startsWith(skillRoot + path.sep)) {
+          throw new HostError('invalid_params', t('marketSkills.outside', { path: file.path }))
+        }
+        await writeFile(target, file.data, { mode: 0o644 })
+      }
+      const finalFolder = path.join(storeReal, folderName)
+      await rm(finalFolder, { recursive: true, force: true })
+      await rename(partial, finalFolder)
+    } catch (error) {
+      await rm(partial, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+
+    this.present.add(folderName)
+    return {
+      originalId: item.id,
+      id: localId,
+      name: item.name,
+      description: cleanSyncedSkillDescription(
+        item.description || parsedInfo.description,
+        item.name,
+      ),
+      managedDir: path.join(this.store, folderName, item.name),
+      agents: item.agents === 'all' ? 'all' : [...item.agents],
+      on: Boolean(item.on),
+    }
+  }
+
+  /** 安全清理远端已删除的自建 Skill 托管目录。 */
+  async syncDeleteCustomSkill(rawId: string): Promise<boolean> {
+    const localId = normalizeLocalCustomSkillId(rawId)
+    const folderName = skillFolder(localId)
+    const targetFolder = path.join(this.store, folderName)
+    const existed = (await lstat(targetFolder).catch(() => null)) !== null
+    await rm(targetFolder, { recursive: true, force: true })
+    this.present.delete(folderName)
+    return existed
   }
 
   /** Where Kettu's own skills are kept. */

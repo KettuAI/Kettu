@@ -340,6 +340,59 @@ it('names the limit a notice ties to a failed turn, unless a turn started since'
   expect(window.summary(id)?.lastTurn?.reason).toBe('end_turn')
 }, 20_000)
 
+it('其他模型池耗尽或明确非限额失败时，sendLimitNotice 绝不误升级为限额或调度自动继续 (#4556)', async () => {
+  const { window, id } = await readySession(30)
+  const host = hosts.at(-1)!
+  const agents = host.host.agents
+  const claudePool = (state: 'ok' | 'reached') => ({
+    window: 'seven_day_claude_and_gpt_models',
+    label: 'Weekly · Claude and GPT models',
+    usedPercent: state === 'reached' ? 100 : 20,
+    resetsAt: Date.now() + 3 * 24 * 3_600_000,
+    state,
+    observedAt: Date.now(),
+    models: ['Claude Opus 5.5', 'GPT-OSS 120B'],
+  })
+  const fiveHour = (state: 'ok' | 'reached') => ({
+    window: 'five_hour',
+    label: '5-hour',
+    usedPercent: state === 'reached' ? 100 : 20,
+    resetsAt: Date.now() + 3_600_000,
+    state,
+    observedAt: Date.now(),
+  })
+
+  // 1. 失败后收到不相关模型池耗尽通知：不升级为 limit，不安排自动继续。
+  agents.setLimit('fake-agent', claudePool('ok'))
+  await window.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: '/error --silent' }],
+  })
+  await window.untilStatus(id, 'ready')
+  await window.until(() => window.summary(id)?.lastTurn?.reason === 'failed')
+
+  agents.setLimit('fake-agent', claudePool('reached'))
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  expect(window.summary(id)?.lastTurn?.reason).toBe('failed')
+  expect(window.summary(id)?.lastTurn?.limit).toBeUndefined()
+  expect(window.summary(id)?.lastTurn?.continuesAt).toBeUndefined()
+
+  // 2. 明确非限额失败（如 auth_required）后即使全局 5-hour 达到 reached，也绝不误判为限额或安排自动继续。
+  agents.setLimit('fake-agent', fiveHour('ok'))
+  await window.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: '/auth-required' }],
+  })
+  await window.untilStatus(id, 'auth_required')
+  await window.until(() => window.summary(id)?.lastTurn?.reason === 'failed')
+
+  agents.setLimit('fake-agent', fiveHour('reached'))
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  expect(window.summary(id)?.lastTurn?.reason).toBe('failed')
+  expect(window.summary(id)?.lastTurn?.limit).toBeUndefined()
+  expect(window.summary(id)?.lastTurn?.continuesAt).toBeUndefined()
+}, 20_000)
+
 const WORKFLOW = `format: 1
 name: Fix a bug
 description: Reproduce, then fix.

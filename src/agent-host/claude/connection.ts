@@ -98,6 +98,7 @@ import {
 import { findClaudeTranscript } from '../prompt-cache'
 import { readSettings } from '../settings-file'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
+import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
 import { declaredServers } from './project-mcp'
 import {
@@ -1167,6 +1168,15 @@ export class ClaudeConnection implements AgentConnection {
       process: null,
       version: undefined,
     }
+    const providerFlagEnv =
+      options.providerLaunch?.claudeFlagEnv ??
+      (options.officialProviderIsolation
+        ? buildOfficialClaudeIsolationEnv(
+            settings.values,
+            this.env,
+            process.platform as import('@shared/platform').Platform,
+          )
+        : undefined)
     const env: QueryOptions['env'] = {
       ...this.env,
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
@@ -1174,6 +1184,7 @@ export class ClaudeConnection implements AgentConnection {
       CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES: '1',
       // Kettu's memory stands in for Claude Code's own, which would load and write beside it.
       ...(options.memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
+      ...(providerFlagEnv ?? {}),
     }
     const flags: Record<string, unknown> = {}
     // Through the SDK, Claude Code runs the hooks and the helper commands of a folder's own
@@ -1195,6 +1206,19 @@ export class ClaudeConnection implements AgentConnection {
           this.env,
         )
       }
+    }
+    if (providerFlagEnv && Object.keys(providerFlagEnv).length > 0) {
+      const existingFlagEnv =
+        typeof flags.env === 'object' && flags.env !== null
+          ? (flags.env as Record<string, unknown>)
+          : {}
+      flags.env = { ...existingFlagEnv, ...providerFlagEnv }
+      const values = settings.values.env
+      const own = typeof values === 'object' && values !== null ? values : {}
+      session.compact = compactWindows(
+        { ...settings.values, env: { ...own, ...existingFlagEnv, ...providerFlagEnv } },
+        env as Env,
+      )
     }
     // A page's question, a limits read, and hidden title/translation sessions take none of the
     // user's settings except how they sign in and which models they offer: without sign-in a
@@ -1426,16 +1450,20 @@ export class ClaudeConnection implements AgentConnection {
       throw this.closedError()
     }
     for (const name of await diskSkills) session.skills.add(name)
-    // 优先使用生效配置识别第三方 API / 网关，避免 init.account 遗漏 tokenSource 或带入过期订阅字段。
-    const accountSettings = forwardedUserSettings ?? (held ? {} : settings.values)
-    this.reportAccount(init.account, accountSettings)
+    // 单会话直连第三方模型服务商时不上报账号，严防覆盖智能体全局官方订阅状态与套餐限额。
+    if (!options.providerLaunch) {
+      // 优先使用生效配置识别第三方 API / 网关，避免 init.account 遗漏 tokenSource 或带入过期订阅字段。
+      const accountSettings = forwardedUserSettings ?? (held ? {} : settings.values)
+      this.reportAccount(init.account, accountSettings)
+    }
     session.models = init.models ?? []
     const model =
-      typeof settings.values.model === 'string'
+      options.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ??
+      (typeof settings.values.model === 'string'
         ? settings.values.model
         : typeof flags.model === 'string'
           ? flags.model
-          : (this.env.ANTHROPIC_MODEL ?? null)
+          : (this.env.ANTHROPIC_MODEL ?? null))
     session.choices.model = settingsModel(session.models, model)
     if (typeof settings.values.effortLevel === 'string') {
       session.choices.effort = settings.values.effortLevel

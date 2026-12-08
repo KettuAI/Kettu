@@ -109,6 +109,17 @@ export function parseConfigWarningNotification(params: unknown): ConfigWarningNo
   }
 }
 
+// Benign runtime notice Codex emits when `config.toml` sets a `service_tier` (e.g. `fast`/`priority`)
+// that the active custom/catalog model does not advertise; Codex already omits it from requests.
+const OMITTED_SERVICE_TIER_WARNING =
+  /^Configured service tier `[^`]*` is not advertised as supported for model `[^`]+` and will be omitted from requests\.$/i
+
+/** Whether a `warning` notification is Codex's benign notice that an unsupported `service_tier` is omitted. */
+export function isOmittedServiceTierWarningMessage(message: string): boolean {
+  const trimmed = message.trim()
+  return trimmed !== '' && OMITTED_SERVICE_TIER_WARNING.test(trimmed)
+}
+
 /** Whether a `warning` notification message is clearly a Codex configuration warning. */
 export function isCodexConfigWarningMessage(message: string): boolean {
   const trimmed = message.trim()

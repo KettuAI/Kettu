@@ -7,9 +7,10 @@
 // plugin host runs a script, from what `scripts` lists.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { AgentId } from '@shared/agents'
+import { isAgentId, type AgentId } from '@shared/agents'
+import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
@@ -18,6 +19,7 @@ import {
   effectiveSetting,
   pluginItemId,
   pluginStatusText,
+  pluginText,
   pluginToolName,
   toolTrigger,
   type InstalledKettuPlugin,
@@ -29,8 +31,15 @@ import {
   type PluginSource,
   type PluginTool,
 } from '@shared/plugins'
+import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
+import {
+  pluginSyncBackendId,
+  syncBackendTrigger,
+  type PluginSyncBackendDecl,
+  type PluginSyncBackendInfo,
+} from '@shared/plugin-sync'
 import { linkTrigger, mentionTrigger, type PluginRefSource } from '@shared/plugin-refs'
-import { channelTrigger, type PluginNoticeKind } from '@shared/plugin-channels'
+import { channelTrigger, isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
   botChannelKey,
   botChannelTrigger,
@@ -85,6 +94,61 @@ const FIRST_CHECK_MS = 60_000
 export const UPDATE_CHECK_MS = 6 * 60 * 60_000
 const PARTIAL = '.partial-'
 const RM_DIR = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
+/** 触发 S6 安全门禁识别的原生二进制文件扩展名集合。 */
+const NATIVE_BINARY_EXTENSIONS = new Set([
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.bin',
+  '.wasm',
+  '.node',
+])
+
+/** 判定包内相对路径是否指向原生二进制文件。 */
+function isNativeBinaryPackagePath(relPath: string): boolean {
+  const lower = relPath.toLowerCase()
+  const dot = lower.lastIndexOf('.')
+  return dot >= 0 && NATIVE_BINARY_EXTENSIONS.has(lower.slice(dot))
+}
+
+/** 递归检测插件解包目录是否包含原生二进制文件（跳过符号链接）。 */
+async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolean> {
+  if (depth > 12) return false
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return false
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (await packageDirHasNativeBinary(full, depth + 1)) return true
+      continue
+    }
+    if (!entry.isFile()) continue
+    const info = await lstat(full).catch(() => null)
+    if (!info?.isFile()) continue
+    if (isNativeBinaryPackagePath(entry.name)) return true
+  }
+  return false
+}
+
+/** 计算与主进程 `provider.ts` 对齐的非开发插件稳定同步标识。 */
+function stablePluginSyncId(source: PluginSource): string | null {
+  if (source.kind === 'local') return null
+  if (source.kind === 'kettu') return `kettu:${source.id}`
+  try {
+    const parsed = new URL(source.url)
+    parsed.username = ''
+    parsed.password = ''
+    return `github:${parsed.toString()}`
+  } catch {
+    return `github:${source.url}`
+  }
+}
 
 /** The lists of the host's settings a plugin's skills and servers are kept in. */
 export interface PluginSettings {
@@ -389,6 +453,12 @@ export class PluginsService {
                       botChannelTrigger(channel.id),
                     )
                   : []),
+                ...(record.contents.syncBackend
+                  ? [syncBackendTrigger(record.contents.syncBackend.id)]
+                  : []),
+                ...(record.contents.permissions.includes('remote.stream')
+                  ? [PLUGIN_REMOTE_MESSAGE_EVENT]
+                  : []),
               ],
               // Track only the installed package copy so setting changes deliver
               // `settings.changed` without unloading and restarting a running script.
@@ -483,6 +553,56 @@ export class PluginsService {
           missingRequiredSettings,
         }))
       })
+  }
+
+  /** 列出所有已启用且带脚本的插件声明的 E2EE 云同步存储后端摘要（按安装顺序稳定排序）。 */
+  syncBackends(locale: string): PluginSyncBackendInfo[] {
+    return Object.values(this.data?.plugins ?? {})
+      .filter(
+        (record) =>
+          record.enabled &&
+          record.contents.script !== null &&
+          record.contents.syncBackend !== null &&
+          record.contents.syncBackend !== undefined,
+      )
+      .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
+      .map((record) => {
+        const decl = record.contents.syncBackend!
+        const name = pluginText(decl.title, record.contents.title, locale)
+        const description = decl.description ? pluginText(decl.description, '', locale).trim() : ''
+        return {
+          id: pluginSyncBackendId(record.id, decl.id),
+          pluginId: record.id,
+          backendId: decl.id,
+          name,
+          ...(description ? { description } : {}),
+        }
+      })
+  }
+
+  /** 返回指定已启用插件声明的云同步存储后端；未安装、未启用、无脚本或未声明时返回 null。 */
+  syncBackendOf(id: string): PluginSyncBackendDecl | null {
+    const record = this.data?.plugins[id]
+    if (!record?.enabled || !record.contents.script) return null
+    return record.contents.syncBackend ?? null
+  }
+
+  /**
+   * 导出所有已启用且带脚本的插件权限映射与展示标题，供主进程同步至 `remote-host`
+   * 执行 `PluginStreamBus` 鉴权与活跃隧道展示。
+   */
+  pluginPermissionSnapshot(): {
+    permissions: Record<string, string[]>
+    titles: Record<string, string>
+  } {
+    const permissions: Record<string, string[]> = {}
+    const titles: Record<string, string> = {}
+    for (const record of Object.values(this.data?.plugins ?? {})) {
+      if (!record.enabled || !record.contents.script) continue
+      permissions[record.id] = [...record.contents.permissions]
+      titles[record.id] = record.contents.title
+    }
+    return { permissions, titles }
   }
 
   /** Granted permissions of the installed version of a plugin; empty when missing or off. */
@@ -677,19 +797,22 @@ export class PluginsService {
 
   /** Removes a plugin with every item it brought and its own folder. */
   uninstall(id: string): Promise<void> {
-    return this.queued(async () => {
-      const record = await this.record(id)
-      await this.deps.editSettings({
-        skills: { remove: record.kept.skills },
-        servers: { remove: record.kept.servers },
-      })
-      await this.deps.workflows.remove(id)
-      await rm(this.folderOf(id), RM_DIR)
-      const file = await this.load()
-      delete file.plugins[id]
-      this.save()
-      this.deps.removed?.(id)
+    return this.queued(() => this.uninstallLocked(id))
+  }
+
+  /** 在串行队列锁内执行插件卸载，供 `uninstall` 与云同步删除复用，避免队列重入死锁。 */
+  private async uninstallLocked(id: string): Promise<void> {
+    const record = await this.record(id)
+    await this.deps.editSettings({
+      skills: { remove: record.kept.skills },
+      servers: { remove: record.kept.servers },
     })
+    await this.deps.workflows.remove(id)
+    await rm(this.folderOf(id), RM_DIR)
+    const file = await this.load()
+    delete file.plugins[id]
+    this.save()
+    this.deps.removed?.(id)
   }
 
   /**
@@ -699,25 +822,224 @@ export class PluginsService {
   setEnabled(id: string, enabled: boolean): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
-      if (record.enabled === enabled) return this.installed(record)
-      const settings = await this.deps.settings()
-      const own = new Set([...record.kept.skills, ...record.kept.servers])
-      const switched = <T extends { id: string; on: boolean }>(list: readonly T[]): T[] =>
-        list
-          .filter(
-            (item) => own.has(item.id) && (enabled ? record.wasOn.includes(item.id) : item.on),
-          )
-          .map((item) => ({ ...item, on: enabled }))
-      const skills = switched(settings.skills)
-      const servers = switched(settings.servers)
-      await this.deps.editSettings({ skills: { put: skills }, servers: { put: servers } })
-      record.wasOn = enabled ? [] : [...skills, ...servers].map((item) => item.id)
-      record.enabled = enabled
-      this.touch(record)
-      this.save()
-      this.deps.workflows.changed()
+      const changed = await this.setEnabledLocked(record, enabled)
+      if (changed) this.save()
       return this.installed(record)
     })
+  }
+
+  /** 在串行队列锁内切换插件启停态，返回是否发生实际变更。 */
+  private async setEnabledLocked(record: PluginRecord, enabled: boolean): Promise<boolean> {
+    if (record.enabled === enabled) return false
+    const settings = await this.deps.settings()
+    const own = new Set([...record.kept.skills, ...record.kept.servers])
+    const switched = <T extends { id: string; on: boolean }>(list: readonly T[]): T[] =>
+      list
+        .filter((item) => own.has(item.id) && (enabled ? record.wasOn.includes(item.id) : item.on))
+        .map((item) => ({ ...item, on: enabled }))
+    const skills = switched(settings.skills)
+    const servers = switched(settings.servers)
+    await this.deps.editSettings({ skills: { put: skills }, servers: { put: servers } })
+    record.wasOn = enabled ? [] : [...skills, ...servers].map((item) => item.id)
+    record.enabled = enabled
+    this.touch(record)
+    this.deps.workflows.changed()
+    return true
+  }
+
+  /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生二进制/本地命令特征标记。 */
+  async listForSync(): Promise<HostSyncInstalledPlugin[]> {
+    const file = await this.load()
+    const records = Object.values(file.plugins).sort((a, b) =>
+      a.contents.title.localeCompare(b.contents.title),
+    )
+    const out: HostSyncInstalledPlugin[] = []
+    for (const record of records) {
+      const base = this.installed(record)
+      if (record.development || record.source.kind === 'local') {
+        out.push(base)
+        continue
+      }
+      const hasStdio = record.contents.servers.some((server) => server.type === 'stdio')
+      const hasNativeBinary = hasStdio || (await packageDirHasNativeBinary(this.packageDir(record)))
+      out.push(hasNativeBinary ? { ...base, hasNativeBinary: true } : base)
+    }
+    return out
+  }
+
+  /**
+   * 应用来自云同步的便携插件条目（已通过主进程 S6 门禁校验）：
+   * - 已有非开发插件：仅合并更新非密钥设置、`toolAgents`、`channelKinds` 与启停态，严禁覆盖或清空本机密钥；
+   * - 远端新增插件：按 `source` 走既有插件下载与安全校验管线安装，并校验能力未超出已审批范围后恢复非密钥设置；
+   * - 任何单插件下载/安装失败均捕获为清晰告警，绝不阻断其余同步项。
+   */
+  syncUpsert(
+    item: HostSyncPluginItem,
+  ): Promise<{ status: 'installed' | 'updated' | 'skipped'; warning?: string }> {
+    return this.queued(async () => {
+      const source = item.source
+      if (!source || (source.kind !== 'kettu' && source.kind !== 'github')) {
+        return {
+          status: 'skipped',
+          warning: `Skipped plugin sync item with unsupported source: ${item.id}`,
+        }
+      }
+      const file = await this.load()
+      const targetId = pluginId(source, this.platform)
+      let record =
+        file.plugins[targetId] ??
+        Object.values(file.plugins).find(
+          (candidate) =>
+            !candidate.development &&
+            candidate.source.kind !== 'local' &&
+            stablePluginSyncId(candidate.source) === item.id,
+        )
+
+      if (record) {
+        if (record.development || record.source.kind === 'local') {
+          return {
+            status: 'skipped',
+            warning: `Skipped local development plugin during sync: ${record.id}`,
+          }
+        }
+        const merged = this.mergeNonSecretSettingsLocked(record, item)
+        const enabledChanged = await this.setEnabledLocked(record, Boolean(item.enabled))
+        if (merged.changed || enabledChanged) {
+          this.touch(record)
+          for (const key of merged.settingKeys) {
+            await this.deps.settingChanged?.(record.id, key)
+          }
+          this.save()
+        }
+        return { status: 'updated' }
+      }
+
+      // 远端新增插件：通过既有下载与包安全检查管线拉取并安装
+      let fetched: Fetched
+      try {
+        fetched = await this.fetch(source)
+      } catch (error) {
+        const message = `Failed to download synced plugin ${item.id}: ${logText(error)}`
+        this.deps.log('warn', message)
+        return { status: 'skipped', warning: message }
+      }
+
+      // 纵深防线：核对实际下载包的能力未超出 S6 审批清单，防范远端包能力膨胀绕过门禁
+      const actualHasScript = fetched.pkg.contents.script !== null
+      const actualHasNative =
+        fetched.pkg.contents.servers.some((server) => server.type === 'stdio') ||
+        fetched.pkg.files.some((entry) => isNativeBinaryPackagePath(entry.path))
+      const approvedPerms = new Set(item.permissions ?? [])
+      const extraPerms = fetched.pkg.contents.permissions.filter((perm) => !approvedPerms.has(perm))
+      if (
+        (actualHasScript && !item.hasScript) ||
+        (actualHasNative && !item.hasNativeBinary) ||
+        extraPerms.length > 0
+      ) {
+        const message = `Refused to install synced plugin ${item.id}: package capabilities exceed approved manifest`
+        this.deps.log('warn', message)
+        return { status: 'skipped', warning: message }
+      }
+
+      try {
+        record = await this.put(targetId, source, fetched, undefined, false)
+        if (source.kind === 'kettu' && record.revision) {
+          this.deps.count?.(source.id, record.revision, 'install')
+        }
+      } catch (error) {
+        const message = `Failed to install synced plugin ${item.id}: ${logText(error)}`
+        this.deps.log('warn', message)
+        return { status: 'skipped', warning: message }
+      }
+
+      const merged = this.mergeNonSecretSettingsLocked(record, item)
+      const enabledChanged = await this.setEnabledLocked(record, Boolean(item.enabled))
+      if (merged.changed || enabledChanged) {
+        this.touch(record)
+        for (const key of merged.settingKeys) {
+          await this.deps.settingChanged?.(record.id, key)
+        }
+        this.save()
+      }
+      return { status: 'installed' }
+    })
+  }
+
+  /**
+   * 同步卸载远端已删除的非本地开发插件；绝不误删本地开发目录插件。
+   */
+  syncRemove(stableId: string): Promise<{ removed: boolean; warning?: string }> {
+    return this.queued(async () => {
+      const file = await this.load()
+      const target = Object.values(file.plugins).find(
+        (candidate) =>
+          !candidate.development &&
+          candidate.source.kind !== 'local' &&
+          stablePluginSyncId(candidate.source) === stableId,
+      )
+      if (!target) return { removed: false }
+      try {
+        await this.uninstallLocked(target.id)
+        return { removed: true }
+      } catch (error) {
+        const message = `Failed to uninstall synced plugin ${stableId}: ${logText(error)}`
+        this.deps.log('warn', message)
+        return { removed: false, warning: message }
+      }
+    })
+  }
+
+  /**
+   * 合并便携插件中的非密钥设置、`toolAgents` 与 `channelKinds`，绝不触碰任何 `secret` 设置或密钥库。
+   */
+  private mergeNonSecretSettingsLocked(
+    record: PluginRecord,
+    item: HostSyncPluginItem,
+  ): { changed: boolean; settingKeys: string[] } {
+    const settingKeys: string[] = []
+    let metaChanged = false
+
+    for (const [key, rawValue] of Object.entries(item.values ?? {})) {
+      const setting = record.contents.settings.find((decl) => decl.key === key)
+      // 严禁写入或清空任何 secret 声明项
+      if (!setting || setting.type === 'secret') continue
+      const checked = checkSetting(setting, rawValue)
+      if ('error' in checked) continue
+      if (effectiveSetting(setting, record.values[key]) !== checked.value) {
+        record.values[key] = checked.value
+        settingKeys.push(key)
+      }
+    }
+
+    if (item.toolAgents !== undefined) {
+      const nextAgents: 'all' | AgentId[] =
+        item.toolAgents === 'all'
+          ? 'all'
+          : [...new Set(item.toolAgents.filter((id) => isAgentId(id)))]
+      if (JSON.stringify(nextAgents) !== JSON.stringify(record.toolAgents)) {
+        record.toolAgents = nextAgents
+        metaChanged = true
+      }
+    }
+
+    if (item.channelKinds !== undefined) {
+      const declaredChannels = new Set((record.contents.channels ?? []).map((ch) => ch.id))
+      const nextChannelKinds: Record<string, PluginNoticeKind[]> = {}
+      for (const [channelId, rawKinds] of Object.entries(item.channelKinds)) {
+        if (!declaredChannels.has(channelId) || !Array.isArray(rawKinds)) continue
+        const kinds = [...new Set(rawKinds.filter(isPluginNoticeKind))]
+        if (kinds.length > 0) nextChannelKinds[channelId] = kinds
+      }
+      if (JSON.stringify(nextChannelKinds) !== JSON.stringify(record.channelKinds)) {
+        record.channelKinds = nextChannelKinds
+        metaChanged = true
+      }
+    }
+
+    return {
+      changed: settingKeys.length > 0 || metaChanged,
+      settingKeys,
+    }
   }
 
   /** Copies a development plugin's folder again, as it is now, in place of the copy installed. */

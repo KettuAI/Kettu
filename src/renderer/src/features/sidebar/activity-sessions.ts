@@ -1,5 +1,13 @@
 import type { TFunction } from 'i18next'
 import { isActivelyRunning, type Project, type SessionSummary } from '@shared/agent-host'
+import {
+  botChatOfSession,
+  botChats,
+  botDefaultChat,
+  botRequestChatSession,
+  type BotRequest,
+  type BotView,
+} from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { taskRowStatus } from '@renderer/features/tasks/model'
@@ -39,9 +47,15 @@ export interface ActivitySession {
   bucket: ActivityBucket
   status: RowStatus
   hostId: string | null
-  /** Display name for the owning project (with disambiguating hint if duplicated), or null for No project. */
+  /** 所属项目展示名（重名时带目录消歧提示）；无项目或 Bot 对话（bot_main）时为 null。 */
   projectName: string | null
-  /** Most recent update timestamp across the session and its active sub-sessions. */
+  /** 归属 Bot ID（仅 bot_main / bot_work 存在）。 */
+  botId: string | null
+  /** Bot 会话角色：主对话（main）、Bot 启动的工作会话（work）或普通会话（null）。 */
+  botRole: 'main' | 'work' | null
+  /** 归属 Bot 展示名称（优先取最新 BotView 名称，回退会话快照 botName）。 */
+  botName: string | null
+  /** 会话及其活跃子会话中最近一次更新时间戳。 */
   updatedAt: number
 }
 
@@ -236,11 +250,41 @@ function isNodeShown(
   return subagents?.some((agent) => activeIds.has(agent.id)) ?? false
 }
 
+/** 解析某 Bot 页面当前正在查看的开放对话会话 ID（未选定或已归档时回退默认对话）。 */
+export function shownBotChatSessionId(
+  bot: Pick<BotView, 'id' | 'chats' | 'mainSessionId' | 'createdAt'> | undefined,
+  chatShown: Record<string, string> | undefined,
+): string | null {
+  if (!bot) return null
+  const openChats = botChats(bot).filter((chat) => !chat.archived)
+  const shownId = chatShown?.[bot.id]
+  if (shownId) {
+    const matched = openChats.find((chat) => chat.id === shownId)
+    if (matched) return matched.sessionId
+  }
+  return botDefaultChat(bot)?.sessionId ?? openChats[0]?.sessionId ?? bot.mainSessionId
+}
+
+/** Bot 活动分类时的上下文：用于区分上报审批与 Bot 自主审批并防止重复计数。 */
+export interface ClassifyActivityNodeOptions {
+  /** 已上报给用户等待审批的 bot_work 会话 ID 集合。 */
+  escalatedWorkIds?: ReadonlySet<string>
+  /** 本轮已落入「等你处理」桶的 bot_main 会话 ID 集合。 */
+  waitingBotMainIds?: ReadonlySet<string>
+  /** 本轮已有 bot_main 落入「等你处理」桶的 Bot ID 集合。 */
+  waitingBotIds?: ReadonlySet<string>
+  /** 每个上报中的 bot_work 会话 ID 对应的目标 bot_main 会话 ID。 */
+  botMainByWorkId?: ReadonlyMap<string, string>
+}
+
 function isUnreadCompletedSummary(
   summary: SessionSummary,
   subagents: readonly SessionSummary[] | undefined,
   activeIds?: ReadonlySet<string>,
 ): boolean {
+  // bot_work 不产生独立未读，完成后统一由 bot_main 汇报收口。
+  if (summary.origin === 'bot_work') return false
+  if (summary.origin === 'bot_main' && summary.empty === true) return false
   return (
     summary.archivedAt == null &&
     summary.attention === 'unread' &&
@@ -250,6 +294,7 @@ function isUnreadCompletedSummary(
 }
 
 function hasUnreadCompleted(node: SessionNode, activeIds?: ReadonlySet<string>): boolean {
+  if (node.summary.origin === 'bot_work') return false
   if (isUnreadCompletedSummary(node.summary, node.subagents, activeIds)) return true
   return node.children.some((child) =>
     isUnreadCompletedSummary(child.summary, child.subagents, activeIds),
@@ -263,26 +308,103 @@ function hasInterrupted(node: SessionNode): boolean {
   )
 }
 
+/** 计算非归档直接子会话中的总待审批请求数。 */
+function childWaitingCount(node: SessionNode): number {
+  return node.children.reduce(
+    (sum, child) => (child.summary.archivedAt == null ? sum + child.permissionCount : sum),
+    0,
+  )
+}
+
 /**
- * Classifies a top-level session tree node for the Activity view using `rowStatus(node, true)`.
- * Returns null for archived, idle read, or currently viewed completed sessions so only active,
- * interrupted-by-restart, or unread recently completed sessions appear.
+ * 将顶层会话树节点归类到活动视图优先级桶：
+ * - 普通会话与 `bot_main` 按 waiting > running > interrupted > background > completed 分类；
+ * - `bot_work` 遵循只读审批规则：已上报到 `bot_main` 且对应 `bot_main` 已在 waiting 时防重不重复列；
+ *   尚未上报、正由 Bot 自主审批的 `bot_work` 归入 running（行尾展示运行点阵）；不进入 completed 未读。
  */
 export function classifyActivityNode(
   node: SessionNode,
   activeIds?: ReadonlySet<string>,
+  options?: ClassifyActivityNodeOptions,
 ): { bucket: ActivityBucket; status: RowStatus } | null {
   if (node.summary.archivedAt != null) return null
   const status = rowStatus(node, true)
   const waitingChild = node.children.some(
     (child) => child.summary.archivedAt == null && hasWaitingSummary(child.summary),
   )
-  if (status.waiting > 0 || hasWaitingSummary(node.summary) || waitingChild) {
-    return { bucket: 'waiting', status }
-  }
   const startingChild = node.children.some(
     (child) => child.summary.archivedAt == null && child.summary.status === 'starting',
   )
+
+  if (node.summary.origin === 'bot_work') {
+    const isEscalated = options?.escalatedWorkIds?.has(node.summary.id) ?? false
+    const targetMainId = options?.botMainByWorkId?.get(node.summary.id)
+    const botId = node.summary.bot?.botId
+    const coveredByWaitingMain =
+      targetMainId != null
+        ? (options?.waitingBotMainIds?.has(targetMainId) ?? false)
+        : botId != null && (options?.waitingBotIds?.has(botId) ?? false)
+    const ownWaiting = node.own.permissionCount > 0 || hasWaitingSummary(node.summary)
+
+    // 1. 若 bot_work 下的普通子会话自身在等用户审批，直接进入 waiting。
+    if (waitingChild) {
+      return {
+        bucket: 'waiting',
+        status:
+          isEscalated && coveredByWaitingMain
+            ? { ...status, waiting: Math.max(1, childWaitingCount(node)) }
+            : status,
+      }
+    }
+
+    // 2. bot_work 已上报给用户：若对应 bot_main 已在 waiting 中，跳过自身避免同一审批重复计数；
+    // 仅当目标 bot_main 不在当前可见列表中时兜底展示在 waiting。
+    if (isEscalated) {
+      if (!coveredByWaitingMain) {
+        return {
+          bucket: 'waiting',
+          status: { ...status, waiting: Math.max(1, status.waiting) },
+        }
+      }
+      // 对应 bot_main 已在等你处理：仅保留子会话若有独立运行/中断/后台状态的情形。
+      const childRunning = node.children.some(
+        (child) =>
+          child.summary.archivedAt == null &&
+          (child.running || child.summary.status === 'starting'),
+      )
+      if (childRunning)
+        return { bucket: 'running', status: { ...status, waiting: 0, running: true } }
+      const childInterrupted = node.children.some(
+        (child) => child.summary.archivedAt == null && child.summary.interrupted != null,
+      )
+      if (childInterrupted) {
+        return { bucket: 'interrupted', status: { ...status, waiting: 0, interrupted: true } }
+      }
+      if (status.background !== null || hasRunningSubagent(node)) {
+        return { bucket: 'background', status: { ...status, waiting: 0 } }
+      }
+      return null
+    }
+
+    // 3. bot_work 尚未上报、正由 Bot 自主审阅权限时，归入 running 且行尾显示运行点阵。
+    if (status.running || status.starting || startingChild || ownWaiting) {
+      return {
+        bucket: 'running',
+        status: ownWaiting ? { ...status, waiting: 0, running: true } : status,
+      }
+    }
+    if (status.interrupted || hasInterrupted(node)) {
+      return { bucket: 'interrupted', status: { ...status, waiting: 0 } }
+    }
+    if (status.background !== null || hasRunningSubagent(node)) {
+      return { bucket: 'background', status: { ...status, waiting: 0 } }
+    }
+    return null
+  }
+
+  if (status.waiting > 0 || hasWaitingSummary(node.summary) || waitingChild) {
+    return { bucket: 'waiting', status }
+  }
   if (status.running || status.starting || startingChild) {
     return { bucket: 'running', status }
   }
@@ -298,10 +420,31 @@ export function classifyActivityNode(
   return null
 }
 
+/** 从 Bot 请求表提取上报待用户审批的 bot_work 会话集合，以及每个工作会话对应的上报目标 bot_main 会话 ID。 */
+function resolveEscalatedBotWork(
+  requestsById: Record<string, BotRequest> | undefined,
+  bots: Record<string, BotView> | undefined,
+  explicitEscalated?: ReadonlySet<string>,
+): {
+  escalatedWorkIds: ReadonlySet<string>
+  botMainByWorkId: ReadonlyMap<string, string>
+} {
+  const escalatedWorkIds = new Set<string>(explicitEscalated ?? [])
+  const botMainByWorkId = new Map<string, string>()
+  if (requestsById) {
+    for (const req of Object.values(requestsById)) {
+      if (req.status !== 'waiting_user' || req.archivedAt !== null || !req.sessionId) continue
+      escalatedWorkIds.add(req.sessionId)
+      const bot = bots?.[req.botId]
+      const targetMain = bot ? botRequestChatSession(bot, req) : null
+      if (targetMain) botMainByWorkId.set(req.sessionId, targetMain)
+    }
+  }
+  return { escalatedWorkIds, botMainByWorkId }
+}
+
 /**
- * Selects and sorts non-archived active and recently completed unread sessions across this
- * computer and connected remote hosts: waiting for approval/reply first, then running/starting,
- * then background tasks, then recently completed unread sessions, newest first within each tier.
+ * 筛选并排序本机与已连接远端主机上的非归档活跃会话（含普通项目会话、Bot 对话与 Bot 启动的工作会话）。
  */
 export function activitySessions(
   byId: Record<string, SessionSummary>,
@@ -310,10 +453,14 @@ export function activitySessions(
     hosts?: readonly (string | null)[] | null
     away?: readonly string[]
     activeIds?: ReadonlySet<string> | readonly string[]
+    bots?: Record<string, BotView>
+    requestsById?: Record<string, BotRequest>
+    escalatedWorkIds?: ReadonlySet<string>
   },
 ): ActivitySession[] {
   const hosts = options?.hosts ?? null
   const away = options?.away ?? []
+  const bots = options?.bots
   const activeIds = options?.activeIds
     ? options.activeIds instanceof Set
       ? options.activeIds
@@ -321,27 +468,85 @@ export function activitySessions(
     : undefined
   const visible = activeProjects(projects)
   const hints = projectNameHints(visible)
-  const items: ActivitySession[] = []
+  const { escalatedWorkIds, botMainByWorkId } = resolveEscalatedBotWork(
+    options?.requestsById,
+    bots,
+    options?.escalatedWorkIds,
+  )
 
+  const candidates: Array<{ node: SessionNode; hostId: string | null }> = []
   for (const node of activeActivityTree(byId)) {
     const hostId = hostOfSession(node.summary)
     if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
     if (hostId !== null && away.includes(hostId)) continue
-    if (isSessionInArchivedProject(node.summary, projects)) continue
+    // bot_main 位于 Bot 独立工作目录，不归属侧边栏项目；若对应对话记录已归档则跳过。
+    if (node.summary.origin === 'bot_main') {
+      const bot = node.summary.bot?.botId ? bots?.[node.summary.bot.botId] : undefined
+      if (bot && botChatOfSession(bot, node.summary.id)?.archived) continue
+    } else if (isSessionInArchivedProject(node.summary, projects)) {
+      continue
+    }
+    candidates.push({ node, hostId })
+  }
 
-    const classified = classifyActivityNode(node, activeIds)
-    if (!classified) continue
+  const items: ActivitySession[] = []
+  const waitingBotMainIds = new Set<string>()
+  const waitingBotIds = new Set<string>()
+  const botWorkCandidates: Array<{ node: SessionNode; hostId: string | null }> = []
 
-    items.push({
+  const buildItem = (
+    node: SessionNode,
+    hostId: string | null,
+    classified: { bucket: ActivityBucket; status: RowStatus },
+  ): ActivitySession => {
+    const summary = node.summary
+    const isBotMain = summary.origin === 'bot_main'
+    const isBotWork = summary.origin === 'bot_work'
+    const botId = isBotMain || isBotWork ? (summary.bot?.botId ?? null) : null
+    const botRole = isBotMain ? 'main' : isBotWork ? 'work' : null
+    const botName = botId
+      ? (bots?.[botId]?.name ?? summary.bot?.botName ?? null)
+      : (summary.bot?.botName ?? null)
+    return {
       kind: 'session',
-      id: node.summary.id,
+      id: summary.id,
       node,
       bucket: classified.bucket,
       status: classified.status,
       hostId,
-      projectName: resolveProjectName(node.summary, projects, hints),
+      projectName: isBotMain ? null : resolveProjectName(summary, projects, hints),
+      botId,
+      botRole,
+      botName,
       updatedAt: activeUpdatedAt(node),
+    }
+  }
+
+  // 第一阶段：先分类普通会话与 bot_main，收集已在 waiting 桶中的 Bot 主对话，确保第二阶段 bot_work 精准防重。
+  for (const entry of candidates) {
+    if (entry.node.summary.origin === 'bot_work') {
+      botWorkCandidates.push(entry)
+      continue
+    }
+    const classified = classifyActivityNode(entry.node, activeIds)
+    if (!classified) continue
+    if (entry.node.summary.origin === 'bot_main' && classified.bucket === 'waiting') {
+      waitingBotMainIds.add(entry.node.summary.id)
+      if (entry.node.summary.bot?.botId) waitingBotIds.add(entry.node.summary.bot.botId)
+    }
+    items.push(buildItem(entry.node, entry.hostId, classified))
+  }
+
+  // 第二阶段：分类由 Bot 启动的工作会话（bot_work）。
+  for (const entry of botWorkCandidates) {
+    const classified = classifyActivityNode(entry.node, activeIds, {
+      escalatedWorkIds,
+      waitingBotMainIds,
+      waitingBotIds,
+      botMainByWorkId,
     })
+    if (!classified) continue
+    items.push(buildItem(entry.node, entry.hostId, classified))
   }
 
   return items.sort(
@@ -353,7 +558,7 @@ export function activitySessions(
 }
 
 /**
- * 统一汇集普通会话与 Workflow 任务到活动视图：
+ * 统一汇集普通会话、Bot 对话、Bot 启动的工作会话与 Workflow 任务到活动视图：
  * 共享同一套主机可见性、离线过滤、项目/任务归档过滤、优先级分桶与排序规则。
  */
 export function activityItems(
@@ -366,6 +571,9 @@ export function activityItems(
     activeIds?: ReadonlySet<string> | readonly string[]
     activeTaskIds?: ReadonlySet<string> | readonly string[]
     taskHosts?: Record<string, string | null>
+    bots?: Record<string, BotView>
+    requestsById?: Record<string, BotRequest>
+    escalatedWorkIds?: ReadonlySet<string>
   },
 ): ActivityItem[] {
   const hosts = options?.hosts ?? null
@@ -413,9 +621,14 @@ export function activityItems(
   }
 
   // 双重防重：步骤会话本就因 origin='task' 被 activeActivityTree 排除，此处再按已认领集合兜底过滤，绝不重复计数。
-  const sessionItems = activitySessions(byId, projects, { hosts, away, activeIds }).filter(
-    (item) => !claimedStepSessionIds.has(item.id),
-  )
+  const sessionItems = activitySessions(byId, projects, {
+    hosts,
+    away,
+    activeIds,
+    bots: options?.bots,
+    requestsById: options?.requestsById,
+    escalatedWorkIds: options?.escalatedWorkIds,
+  }).filter((item) => !claimedStepSessionIds.has(item.id))
 
   const items: ActivityItem[] = [...sessionItems, ...taskItems]
 
@@ -487,7 +700,7 @@ export function unreadIdsForOpen(
   return []
 }
 
-/** Collects all non-archived interrupted session IDs (top-level, sub-sessions, and task step sessions) across `items`. */
+/** 收集可由用户忽略的非归档已中断会话 ID（跳过对用户只读的 bot_work 会话）。 */
 export function collectInterruptedSessionIds(
   items: readonly (Pick<ActivitySession, 'node'> | ActivityItem)[],
 ): string[] {
@@ -495,18 +708,30 @@ export function collectInterruptedSessionIds(
   for (const item of items) {
     if ('kind' in item && item.kind === 'task') {
       for (const session of item.stepSessions) {
-        if (session.archivedAt == null && session.interrupted != null) {
+        if (
+          session.archivedAt == null &&
+          session.interrupted != null &&
+          session.origin !== 'bot_work'
+        ) {
           ids.push(session.id)
         }
       }
       continue
     }
     const { node } = item
-    if (node.summary.archivedAt == null && node.summary.interrupted != null) {
+    if (
+      node.summary.archivedAt == null &&
+      node.summary.interrupted != null &&
+      node.summary.origin !== 'bot_work'
+    ) {
       ids.push(node.summary.id)
     }
     for (const child of node.children) {
-      if (child.summary.archivedAt == null && child.summary.interrupted != null) {
+      if (
+        child.summary.archivedAt == null &&
+        child.summary.interrupted != null &&
+        child.summary.origin !== 'bot_work'
+      ) {
         ids.push(child.summary.id)
       }
     }
@@ -550,21 +775,33 @@ export function activityButtonTone(counts: ActivityCounts): ActivityBucket | nul
   return null
 }
 
-/** Formats the secondary project / host context line shown under an Activity view session row. */
+/** 格式化活动视图条目的次要上下文副标题：区分普通项目会话、Bot 对话（含外部渠道）与 Bot 工作会话。 */
 export function activityContextText(
-  item: Pick<ActivitySession, 'projectName'>,
+  item: Pick<ActivitySession, 'projectName'> &
+    Partial<Pick<ActivitySession, 'botRole' | 'botName'>>,
   options: {
     noProjectLabel: string
+    botLabel?: string
+    channelLabel?: string | null
     hostName?: string | null
     showHost: boolean
     separator: string
   },
 ): string {
-  const project = item.projectName ?? options.noProjectLabel
-  if (options.showHost && options.hostName) {
-    return `${project}${options.separator}${options.hostName}`
+  const parts: string[] = []
+  if (item.botRole === 'main') {
+    if (options.channelLabel) parts.push(options.channelLabel)
+    parts.push(options.botLabel ?? 'Bot')
+  } else if (item.botRole === 'work') {
+    if (item.botName) parts.push(item.botName)
+    parts.push(item.projectName ?? options.noProjectLabel)
+  } else {
+    parts.push(item.projectName ?? options.noProjectLabel)
   }
-  return project
+  if (options.showHost && options.hostName) {
+    parts.push(options.hostName)
+  }
+  return parts.join(options.separator)
 }
 
 /** Concise localized summary of active and completed unread sessions for tooltips and a11y. */

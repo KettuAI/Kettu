@@ -514,7 +514,7 @@ describe('answers', () => {
     const s = await answering()
     const requests = sentRequests(s)
     expect(requests.map((r) => [r.key, r.kind, r.options.map((o) => o.id)])).toEqual([
-      ['s1#t1', 'permission', ['deny', 'allow']],
+      ['s1#t1', 'permission', ['p0', 'p1']],
       ['s1#t2', 'question', ['q0', 'q1']],
     ])
     expect(requests[0]).toMatchObject({ lines: ['pnpm test'], code: true, askedAt: 1000 })
@@ -522,7 +522,7 @@ describe('answers', () => {
 
   it('answers a request it sent with one of its options, as the host takes it', async () => {
     const s = await answering()
-    s.helper().say({ type: 'answer', id: 'a1', request: 's1#t1', option: 'allow' })
+    s.helper().say({ type: 'answer', id: 'a1', request: 's1#t1', option: 'p1' })
     await vi.advanceTimersByTimeAsync(0)
     expect(s.request).toHaveBeenCalledWith('permissions.respond', {
       sessionId: 's1',
@@ -570,14 +570,15 @@ describe('answers', () => {
       lines: ['sleep 40 && echo done'],
       code: true,
       options: [
-        { id: 'no', label: 'Deny', style: 'deny' },
-        { id: 'once', label: 'Allow once', style: 'allow_once' },
-        { id: 'project', label: 'Always allow', style: 'allow_always' },
+        { id: 'p0', label: 'Deny', style: 'deny' },
+        { id: 'p1', label: 'Allow once', style: 'allow_once' },
+        { id: 'p2', label: 'Always allow', style: 'allow_always' },
       ],
     })
     const calls = s.request.mock.calls.length
     s.helper().say({ type: 'answer', id: 'a1', request: 's1#t3', option: 'session' })
     s.helper().say({ type: 'answer', id: 'a2', request: 's1#t3', option: 'never' })
+    s.helper().say({ type: 'answer', id: 'a3', request: 's1#t3', option: 'p3' })
     await vi.advanceTimersByTimeAsync(0)
     expect(s.request.mock.calls).toHaveLength(calls)
     expect(
@@ -585,15 +586,98 @@ describe('answers', () => {
         .helper()
         .of('answered')
         .map((m) => m.result),
-    ).toEqual(['failed', 'failed'])
+    ).toEqual(['failed', 'failed', 'failed'])
+  })
+
+  it('maps oversized allow_always option ids via short keys and answers oversized or #-containing toolCallIds', async () => {
+    const longAlwaysId = `allow_always:shell:${'git-status-and-diff-rule-'.repeat(10)}`
+    const longToolId = `call_${'x'.repeat(200)}`
+    const hashToolId = 'cursor#tool#call#42'
+    expect(longAlwaysId.length).toBeGreaterThan(128)
+    expect(longToolId.length).toBeGreaterThan(128)
+
+    const longTool: ThreadEntry = {
+      ...TOOL,
+      id: longToolId,
+      permission: {
+        requestId: 'r-long',
+        options: [
+          { id: 'reject_once', name: 'Deny', kind: 'reject_once' },
+          { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { id: longAlwaysId, name: 'Always allow this command', kind: 'allow_always' },
+        ],
+      },
+    }
+    const hashTool: ThreadEntry = {
+      ...TOOL,
+      id: hashToolId,
+      permission: {
+        requestId: 'r-hash',
+        options: [
+          { id: 'reject_once', name: 'Deny', kind: 'reject_once' },
+          { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { id: longAlwaysId, name: 'Always allow', kind: 'allow_always' },
+        ],
+      },
+    }
+
+    const s = setup([{ ...waiting, permissionCount: 2 }], { s1: [longTool, hashTool] })
+    await started(s)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    const requests = sentRequests(s)
+    expect(requests.map((r) => [r.key, r.options.map((o) => o.id)])).toEqual([
+      [`s1#${longToolId}`, ['p0', 'p1', 'p2']],
+      [`s1#${hashToolId}`, ['p0', 'p1', 'p2']],
+    ])
+
+    // Clicking "Always allow" sends the short key p2 and resolves to the exact original longAlwaysId.
+    s.helper().say({ type: 'answer', id: 'a-long', request: `s1#${longToolId}`, option: 'p2' })
+    s.helper().say({ type: 'answer', id: 'a-hash', request: `s1#${hashToolId}`, option: 'p2' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.request).toHaveBeenCalledWith('permissions.respond', {
+      sessionId: 's1',
+      requestId: 'r-long',
+      optionId: longAlwaysId,
+    })
+    expect(s.request).toHaveBeenCalledWith('permissions.respond', {
+      sessionId: 's1',
+      requestId: 'r-hash',
+      optionId: longAlwaysId,
+    })
+    expect(s.helper().of('answered')).toEqual([
+      { type: 'answered', id: 'a-long', result: 'answered' },
+      { type: 'answered', id: 'a-hash', result: 'answered' },
+    ])
+  })
+
+  it('logs a clear warning and replies failed to release helper pending lock when an answer line fails protocol validation', async () => {
+    const warnings: string[] = []
+    const s = setup([waiting], { s1: [TOOL] }, [], {
+      log: { info: () => {}, warn: (msg) => warnings.push(msg), error: () => {} },
+    })
+    await started(s)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+
+    s.helper().say({
+      type: 'answer',
+      id: 'a-bad',
+      request: 'r'.repeat(3000),
+      option: 'p0',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(s.helper().of('answered')).toEqual([
+      { type: 'answered', id: 'a-bad', result: 'failed', message: expect.any(String) },
+    ])
+    expect(warnings.some((w) => w.includes('answer.request'))).toBe(true)
   })
 
   it('refuses a request or option it never sent without calling the host', async () => {
     const s = await answering()
     const calls = s.request.mock.calls.length
-    s.helper().say({ type: 'answer', id: 'a1', request: 's1#nope', option: 'allow' })
+    s.helper().say({ type: 'answer', id: 'a1', request: 's1#nope', option: 'p1' })
     s.helper().say({ type: 'answer', id: 'a2', request: 's1#t1', option: 'allow_always' })
-    s.helper().say({ type: 'answer', id: 'a3', request: 's9#t1', option: 'allow' })
+    s.helper().say({ type: 'answer', id: 'a3', request: 's9#t1', option: 'p1' })
     s.helper().say({ type: 'answer', id: 'a4', request: 's1#t2', option: 'q7' })
     await vi.advanceTimersByTimeAsync(0)
     expect(s.request.mock.calls).toHaveLength(calls)
@@ -615,7 +699,7 @@ describe('answers', () => {
     s.request.mockImplementationOnce(async () => {
       throw { code: 'not_found', message: 'Answered', data: { reason: ALREADY_ANSWERED } }
     })
-    s.helper().say({ type: 'answer', id: 'a1', request: 's1#t1', option: 'deny' })
+    s.helper().say({ type: 'answer', id: 'a1', request: 's1#t1', option: 'p0' })
     await vi.advanceTimersByTimeAsync(0)
     expect(s.helper().of('answered')).toEqual([{ type: 'answered', id: 'a1', result: 'elsewhere' }])
   })
@@ -627,7 +711,7 @@ describe('answers', () => {
       summary: { ...waiting, status: 'running', attention: 'none', permissionCount: 0 },
     })
     const calls = s.request.mock.calls.length
-    s.helper().say({ type: 'answer', id: 'a1', request: 's1#t1', option: 'allow' })
+    s.helper().say({ type: 'answer', id: 'a1', request: 's1#t1', option: 'p1' })
     await vi.advanceTimersByTimeAsync(0)
     expect(s.request.mock.calls).toHaveLength(calls)
     expect(s.helper().of('answered')).toEqual([{ type: 'answered', id: 'a1', result: 'elsewhere' }])
@@ -691,14 +775,14 @@ describe('answers', () => {
 
     const requests = sentRequests(s)
     expect(requests.map((r) => [r.key, r.kind, r.options.map((o) => o.id)])).toEqual([
-      ['m1#bw1', 'permission', ['deny', 'allow']],
+      ['m1#bw1', 'permission', ['p0', 'p1']],
     ])
     expect(requests[0]).toMatchObject({
       lines: ['apps/android/LynkTheme.kt'],
       code: false,
     })
 
-    s.helper().say({ type: 'answer', id: 'a1', request: 'm1#bw1', option: 'allow' })
+    s.helper().say({ type: 'answer', id: 'a1', request: 'm1#bw1', option: 'p1' })
     await vi.advanceTimersByTimeAsync(0)
     expect(s.request).toHaveBeenCalledWith('permissions.respond', {
       sessionId: 'm1',
@@ -990,7 +1074,7 @@ describe('other hosts', () => {
 
   it('answers a host’s request on that host, with the island’s methods alone', async () => {
     const s = await withStudio()
-    s.helper().say({ type: 'answer', id: 'a1', request: `${studio}/r1#t1`, option: 'allow' })
+    s.helper().say({ type: 'answer', id: 'a1', request: `${studio}/r1#t1`, option: 'p1' })
     await vi.advanceTimersByTimeAsync(0)
     expect(s.remoteCalls).toContainEqual([
       studio,

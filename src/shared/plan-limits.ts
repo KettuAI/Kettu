@@ -135,20 +135,33 @@ export function modelOptionForValue(
 }
 
 /**
- * The windows that hold back the model `model` has chosen. A per-model window, such as
- * `seven_day_fable` or a Codex pool, counts only on a model that names it, so a used-up Fable week
- * does not stop Opus; a window naming none of the menu's models or families counts for all of them,
- * and so does every window when the model is not known. Model-pool windows (such as Antigravity's
- * Gemini Models vs Claude and GPT models) match by explicit model list, scope branch, or model
- * family, and never fall back across disjoint model families.
+ * 当前模型命中哪些套餐限额窗口：
+ * - 特定模型或模型池窗口（例如 Claude 的 `seven_day_fable`、Codex 专属池、Antigravity 的
+ *   Gemini / Claude & GPT 分池）仅在当前模型匹配时生效，绝不跨不相交模型家族兜底；
+ * - 无模型作用域的全局窗口（例如 `five_hour`、`seven_day`、`seven_day_oauth_apps`）对所有模型生效；
+ * - 当会话当前模型为空（`null`/`undefined`/空串）时，仅保留全局窗口，绝不跨模型池模糊匹配到其他已耗尽的模型池限额。
  */
 export function limitsForModel(
   limits: readonly PlanLimit[],
   model: ConfigOption | undefined,
 ): PlanLimit[] {
   const rawValue = typeof model?.value === 'string' ? model.value.trim() : ''
-  if (!rawValue) return [...limits]
   const choices = model?.choices ?? []
+  const known = words(rawValue, ...choices.flatMap((c) => [c.value, c.name, c.modelId]))
+  if (!rawValue) {
+    return limits.filter((limit) => {
+      const listed = (limit.models ?? []).map((name) => name.trim()).filter(Boolean)
+      if (listed.length > 0) return false
+      const scope = windowParts(limit).scope
+      if (scope === null) return true
+      const branches = scopeBranches(scope)
+      const families = modelFamilies(words(scope))
+      const scopeKnown =
+        branches.length > 0 && branches.some((branch) => branch.every((word) => known.has(word)))
+      const isModelPoolScope = /\bmodels?$/i.test(scope.trim())
+      return !(families.size > 0 || scopeKnown || isModelPoolScope)
+    })
+  }
   const baseValue = stripEffortValue(rawValue).toLowerCase()
   const current =
     choices.find((c) => c.value === rawValue) ??
@@ -156,7 +169,6 @@ export function limitsForModel(
     choices.find(
       (c) => c.value.toLowerCase() === baseValue || c.modelId?.toLowerCase() === baseValue,
     )
-  const known = words(rawValue, ...choices.flatMap((c) => [c.value, c.name, c.modelId]))
   const ownIdentity = current
     ? words(rawValue, current.value, current.name, current.modelId)
     : words(rawValue)
@@ -176,8 +188,10 @@ export function limitsForModel(
     const poolFamilies = familyPoolFamilies(branches)
     const scopeKnown =
       branches.length > 0 && branches.some((branch) => branch.every((word) => known.has(word)))
+    const isModelPoolScope = scope !== null && /\bmodels?$/i.test(scope.trim())
     const isGrouped = listed.length > 0
-    const isScoped = isGrouped || (scope !== null && (families.size > 0 || scopeKnown))
+    const isScoped =
+      isGrouped || (scope !== null && (families.size > 0 || scopeKnown || isModelPoolScope))
     const exactModel = isGrouped && listed.some((name) => matchesModelName(own, name))
     const exactScope = branches.length > 0 && matchesScopeBranches(own, branches)
     const familyPool = hasFamilyOverlap(ownFamilies, poolFamilies)
@@ -185,6 +199,8 @@ export function limitsForModel(
     const disjointFamily = ownFamilies.size > 0 && families.size > 0 && !sameFamily
     return {
       limit,
+      families,
+      isModelPoolScope,
       isGrouped,
       isScoped,
       exactModel,
@@ -211,11 +227,32 @@ export function limitsForModel(
         if (hasExactGroupedScope) return entry.exactScope
         if (hasFamilyGrouped) return entry.familyPool || entry.sameFamily
         if (entry.disjointFamily) return false
+        // 模型池已明确归属特定家族或带模型池作用域时，绝不向无关/未识别家族模型兜底匹配。
+        if (entry.families.size > 0 || entry.isModelPoolScope) return false
         return ownFamilies.size === 0
       }
       return entry.exactScope || entry.familyPool
     })
     .map((entry) => entry.limit)
+}
+
+/** 明确的断网/网络/传输/代理/DNS/超时/EOF 类非限额报错特征。 */
+const NON_LIMIT_NETWORK_ERROR_RE =
+  /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ECONNABORTED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|ERR_SOCKET_CLOSED|ERR_SSL|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET)\b|\b(?:unexpected\s+eof|eof)\b|network\s+(?:error|is\s+unreachable|unreachable|changed|offline|timeout)|host\s+is\s+unreachable|no\s+route\s+to\s+host|no\s+such\s+host|temporary\s+failure\s+in\s+name\s+resolution|getaddrinfo|dns\s+(?:lookup|resolution|error|fail)|dial\s+tcp|connection\s+(?:reset|refused|closed|aborted|timed\s*out|dropped|lost|failed|terminated)|socket\s+(?:hang\s+up|closed|reset|timeout)|broken\s+pipe|fetch\s+failed|error\s+connecting\s+to|timed\s+out|i\/o\s+timeout|tls\s+handshake\s+timeout|context\s+deadline\s+exceeded|client\.timeout|request\s+timeout|gateway\s+timeout|proxyconnect|proxy\s+(?:error|connection|timeout)|tunneling\s+socket\s+could\s+not\s+be\s+established|unable\s+to\s+verify\s+the\s+first\s+certificate|self[- ]signed\s+certificate|certificate\s+has\s+expired|internet\s+connection|网络连接|网络异常|网络错误|网络不可达|连接超时|请求超时|连接中断|连接已断开|连接被拒绝|无法连接|代理连接|没有在\s*\d+\s*秒内给出回复/i
+
+/** 明确的模型/执行器参数缺失、鉴权或上下文超限等非限额报错特征。 */
+const NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE =
+  /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|failed\s+to\s+construct\s+executor|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|invalid\s+model|unknown\s+model|authentication\s+required|\b(?:invalid_grant|unauthorized_client|invalid_client|deleted_client)\b|(?:please\s+)?sign\s+in\s+(?:again|first|with\s+your\s+account|to\s+(?:continue|use|view))|not\s+authenticated|not\s+logged\s+in|context_length_exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|已登出|需要重新登录/i
+
+/**
+ * 判断回合失败报错是否属于明确的断网/网络传输、模型参数缺失、鉴权或上下文溢出等非限额故障。
+ * 命中后绝不应将该次失败归类为用量限额耗尽（`reason: 'limit'`），也不应调度限额后自动继续。
+ */
+export function isNonLimitTurnError(message: string | null | undefined): boolean {
+  if (typeof message !== 'string') return false
+  const text = message.trim()
+  if (!text) return false
+  return NON_LIMIT_NETWORK_ERROR_RE.test(text) || NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text)
 }
 
 /** What the interface names a plan window by: its length or another kind. */

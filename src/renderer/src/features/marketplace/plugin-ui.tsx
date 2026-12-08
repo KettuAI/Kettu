@@ -16,7 +16,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { PLUGIN_FORMAT, pluginState } from '@shared/plugins'
 import type { InstalledKettuPlugin, PluginContents } from '@shared/plugins'
-import type { CommunityItem } from '@shared/market-community'
+import { communityName, type CommunityItem } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -609,22 +609,23 @@ export function PluginRowAction({
   item,
   onOpen,
 }: {
-  item: Pick<CommunityItem, 'id' | 'name' | 'handle' | 'official'>
+  item: Pick<CommunityItem, 'id' | 'name' | 'handle' | 'official' | 'locales'>
   onOpen: () => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
+  const name = communityName(item, i18n.language)
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
   const source = { kind: 'kettu', id: item.id } as const
   const reading = useSourceReading(source)
-  if (plugin) return <InstalledCheck name={item.name} onOpen={onOpen} />
+  if (plugin) return <InstalledCheck name={name} onOpen={onOpen} />
   return (
     <>
       <Button
         size="md"
         variant="secondary"
         loading={reading}
-        aria-label={t('row.action', { action: t('row.install'), name: item.name })}
+        aria-label={t('row.action', { action: t('row.install'), name })}
         onClick={() =>
           void install.start(source, { meta: { publisher: item.handle, official: item.official } })
         }

@@ -46,7 +46,7 @@ export function WorksWithValue({ label }: { label?: string }) {
     <>
       <span className="mx-who" aria-hidden="true">
         {agents.slice(0, 4).map((agent) => (
-          <span key={agent.id}>
+          <span key={agent.id} className="mx-who__mark">
             <AgentMark agent={agent.id} size={14} dot={null} />
           </span>
         ))}

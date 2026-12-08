@@ -270,7 +270,7 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
           newSession: async () => ({ sessionId: 's-limits', config: [] }),
           closeSession: async () => {},
           request: async <T>(method: string): Promise<T> => {
-            if (method === 'account/read') {
+            if (method === '_account/read') {
               return {
                 account: {
                   plan: { name: 'Le Chat Pro' },
@@ -617,7 +617,7 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
           newSession: async () => ({ sessionId: 's-vibe', config: [] }),
           closeSession: async () => {},
           request: async <T>(method: string): Promise<T> => {
-            if (method === 'account/read' && authenticated) {
+            if (method === '_account/read' && authenticated) {
               return {
                 account: {
                   plan: { name: 'Pro' },

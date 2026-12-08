@@ -380,6 +380,7 @@ describe("Grok's plan limits", () => {
       {
         init: CURSOR_GROK_INIT,
         runProgram: async ({ args }) => {
+          if (args[0] !== 'usage') return programRun(1, '', 'unavailable')
           // 模拟 `--json` 不受支持时再回退到纯文本 `grok usage`。
           if (args.includes('--json')) {
             return programRun(2, '', "error: unexpected argument '--json'")
@@ -391,7 +392,7 @@ describe("Grok's plan limits", () => {
 
     await agents.refreshAccount('grok', { force: true })
 
-    expect(cliCalls).toEqual([['usage', '--json'], ['usage']])
+    expect(cliCalls.filter((call) => call[0] === 'usage')).toEqual([['usage', '--json'], ['usage']])
     const grok = (await agents.list()).find((status) => status.id === 'grok')
     expect(grok?.signIn).toBe('signed-in')
     expect(grok?.account).toEqual({ kind: 'account', label: 'Cursor Pro', email: null })
@@ -412,21 +413,23 @@ describe("Grok's plan limits", () => {
       },
       {
         init: CURSOR_GROK_INIT,
-        runProgram: async () =>
-          programRun(
+        runProgram: async ({ args }) => {
+          if (args[0] !== 'usage') return programRun(1, '', 'unavailable')
+          return programRun(
             0,
             JSON.stringify({
               plan: 'Pro',
               monthlyLimit: { usedPercent: 22, nextReset: '2026-12-29T23:39:00Z' },
             }),
             '',
-          ),
+          )
+        },
       },
     )
 
     await agents.refreshAccount('grok', { force: true })
 
-    expect(cliCalls).toEqual([['usage', '--json']])
+    expect(cliCalls.filter((call) => call[0] === 'usage')).toEqual([['usage', '--json']])
     const grok = (await agents.list()).find((status) => status.id === 'grok')
     expect(grok?.signIn).toBe('signed-in')
     expect(grok?.account).toEqual({ kind: 'account', label: 'Cursor Pro', email: null })
@@ -464,7 +467,7 @@ describe("Grok's plan limits", () => {
     await expect(agents.refreshAccount('grok', { force: true })).resolves.toBeUndefined()
 
     // shell route 明确提示不支持时不再无谓执行第二遍。
-    expect(cliCalls).toEqual([['usage', '--json']])
+    expect(cliCalls.filter((call) => call[0] === 'usage')).toEqual([['usage', '--json']])
     const grok = (await agents.list()).find((status) => status.id === 'grok')
     expect(grok?.signIn).toBe('signed-in')
     expect(grok?.account).toEqual({ kind: 'account', label: 'Cursor', email: null })
@@ -522,5 +525,105 @@ describe("Grok's plan limits", () => {
     const grok = (await agents.list()).find((status) => status.id === 'grok')
     expect(grok?.signIn).toBe('required')
     expect(grok?.account).toBeNull()
+  })
+
+  it('fills missing email and tier from `grok whoami` under Sign in with Cursor and caches it (#4561)', async () => {
+    const { agents, cliCalls } = await manager(
+      '1.0.104',
+      (method) => {
+        if (method === '_x.ai/auth/info') return CURSOR_CACHED_AUTH_INFO
+        if (method === '_x.ai/billing') throw billingMethodNotFound()
+        throw new Error(`unexpected ${method}`)
+      },
+      {
+        init: CURSOR_GROK_INIT,
+        runProgram: async ({ args }) => {
+          if (args[0] === 'whoami') {
+            return programRun(0, 'Email: ethan@example.com\nSubscription Tier: Pro\n', '')
+          }
+          if (args[0] === 'usage') {
+            return programRun(
+              0,
+              JSON.stringify({
+                status: 'ok',
+                plan: 'Pro',
+                period: 'monthly',
+                usedPercent: 2.76,
+                resetsAt: '2026-12-30T04:39:12Z',
+              }),
+              '',
+            )
+          }
+          return programRun(1, '', '')
+        },
+      },
+    )
+
+    await agents.refreshAccount('grok', { force: true })
+
+    // `whoami` 已同时提供邮箱与套餐等级时不再重复调用 `about`，且同一刷新链路内命中缓存只执行一次。
+    expect(cliCalls.filter((call) => call[0] === 'whoami')).toHaveLength(1)
+    expect(cliCalls.filter((call) => call[0] === 'about')).toHaveLength(0)
+
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('signed-in')
+    expect(grok?.account).toEqual({
+      kind: 'account',
+      label: 'Pro',
+      email: 'ethan@example.com',
+    })
+    expect(grok?.limits).toEqual([
+      expect.objectContaining({
+        window: 'monthly',
+        usedPercent: 2.76,
+        resetsAt: Date.parse('2026-12-30T04:39:12Z'),
+      }),
+    ])
+  })
+
+  it('falls back to `grok about` when `grok whoami` fails or lacks email (#4561)', async () => {
+    const { agents, cliCalls } = await manager(
+      '1.0.104',
+      (method) => {
+        if (method === '_x.ai/auth/info') return CURSOR_CACHED_AUTH_INFO
+        if (method === '_x.ai/billing') throw billingMethodNotFound()
+        throw new Error(`unexpected ${method}`)
+      },
+      {
+        init: CURSOR_GROK_INIT,
+        runProgram: async ({ args }) => {
+          if (args[0] === 'whoami') {
+            return programRun(1, '', 'unknown command whoami')
+          }
+          if (args[0] === 'about') {
+            return programRun(
+              0,
+              [
+                'Grok CLI 2.0.13 (public 1.0.104)',
+                'Email: fallback@example.com',
+                'Subscription Tier: Pro',
+              ].join('\n'),
+              '',
+            )
+          }
+          if (args[0] === 'usage') {
+            return programRun(0, 'Usage limits are managed by your team.\n', '')
+          }
+          return programRun(1, '', '')
+        },
+      },
+    )
+
+    await agents.refreshAccount('grok', { force: true })
+
+    expect(cliCalls.filter((call) => call[0] === 'whoami')).toHaveLength(1)
+    expect(cliCalls.filter((call) => call[0] === 'about')).toHaveLength(1)
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('signed-in')
+    expect(grok?.account).toEqual({
+      kind: 'account',
+      label: 'Pro',
+      email: 'fallback@example.com',
+    })
   })
 })

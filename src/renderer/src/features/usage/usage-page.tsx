@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from 'react'
 import {
@@ -43,6 +44,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { chosenHost } from '@renderer/features/account/model'
 import { Notice } from '@renderer/features/routines/kit'
 import { useCornered } from '@renderer/features/shell/corner'
+import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -353,8 +355,17 @@ function Head({
 }) {
   const { t } = useTranslation('usage')
   const cornered = useCornered()
+  const cornerControlsWidth = useToolbarStore((s) => s.cornerControlsWidth)
   return (
-    <header className="k-u__head" data-cornered={cornered || undefined}>
+    <header
+      className="k-u__head"
+      data-cornered={cornered || undefined}
+      style={
+        cornered && cornerControlsWidth != null
+          ? ({ '--corner-controls': `${cornerControlsWidth}px` } as CSSProperties)
+          : undefined
+      }
+    >
       <div className="k-u__bar app-region-drag">
         <span className="k-u__lead">
           {cornered && <CornerControlsSpace />}
