@@ -43,7 +43,6 @@ export function PlanLimitCard({
   dragging: boolean
   onOpen: () => void
 }) {
-  const hostName = useHostName()
   const { ref, isDragging } = useSortable({
     id: card.key,
     index,
@@ -51,10 +50,6 @@ export function PlanLimitCard({
     transition: prefersReducedMotion() ? null : undefined,
   })
   const [detailsOpen, setDetailsOpen] = useState(false)
-  // With every host shown, which of them the account is on.
-  const hosts = useWindowHost().kind === 'all' ? card.hostIds.map(hostName).join(' · ') : null
-  const plan = card.account?.label ? joinPlanTier(card.account.label, card.account.tier) : null
-  const hasFooter = card.balances.length > 0 || Boolean(card.resets)
   return (
     <HoverCard open={detailsOpen && !dragging} onOpenChange={setDetailsOpen}>
       <HoverCardTrigger
@@ -79,30 +74,46 @@ export function PlanLimitCard({
         <CardFace card={card} />
       </HoverCardTrigger>
       <HoverCardContent side="right" align="start" sideOffset={6} className="w-77 p-3">
-        <div className="mb-2.5 flex flex-col gap-0.5">
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <AgentTile agent={card.agentId} hostId={card.hostId} size={18} />
-              <span className="min-w-0 truncate text-small font-semibold text-primary">
-                {card.agentName}
-              </span>
-            </span>
-            {plan ? (
-              <span className="kettu-ctx__tier">{plan}</span>
-            ) : (
-              hosts && (
-                <span className="min-w-0 shrink truncate text-hint text-tertiary">{hosts}</span>
-              )
-            )}
-          </div>
-          {plan && hosts && (
-            <span className="min-w-0 truncate text-hint text-tertiary">{hosts}</span>
-          )}
-        </div>
-        <PlanPart limits={card.limits} account={card.account} showHeader={false} />
-        {hasFooter && <HoverFooter balances={card.balances} resets={card.resets} />}
+        <PlanLimitCardDetails card={card} />
       </HoverCardContent>
     </HoverCard>
+  )
+}
+
+/**
+ * 侧边栏单账号套餐限额悬浮详情内容：展示账号头、套餐档位/主机、水波纹分组限额及底部余额与重置次数。
+ * 供 `PlanLimitCard`（弹窗内卡片悬浮）与 `PlanRing`（底栏用量环悬浮）共同复用。
+ */
+export function PlanLimitCardDetails({ card }: { card: PlanCard }) {
+  const hostName = useHostName()
+  // 全部主机视图下展示该账号所在的主机列表
+  const hosts = useWindowHost().kind === 'all' ? card.hostIds.map(hostName).join(' · ') : null
+  const plan = card.account?.label ? joinPlanTier(card.account.label, card.account.tier) : null
+  const hasLimits = card.limits.length > 0
+  const hasFooter = card.balances.length > 0 || Boolean(card.resets)
+  return (
+    <>
+      <div className={cn('flex flex-col gap-0.5', hasLimits && 'mb-2.5')}>
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <AgentTile agent={card.agentId} hostId={card.hostId} size={18} />
+            <span className="min-w-0 truncate text-small font-semibold text-primary">
+              {card.agentName}
+            </span>
+          </span>
+          {plan ? (
+            <span className="kettu-ctx__tier">{plan}</span>
+          ) : (
+            hosts && (
+              <span className="min-w-0 shrink truncate text-hint text-tertiary">{hosts}</span>
+            )
+          )}
+        </div>
+        {plan && hosts && <span className="min-w-0 truncate text-hint text-tertiary">{hosts}</span>}
+      </div>
+      {hasLimits && <PlanPart limits={card.limits} account={card.account} showHeader={false} />}
+      {hasFooter && <HoverFooter balances={card.balances} resets={card.resets} />}
+    </>
   )
 }
 
