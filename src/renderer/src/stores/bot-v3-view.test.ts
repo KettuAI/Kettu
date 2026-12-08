@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MemoryEntry } from '@shared/memory'
+import { refreshBotMemory, useBotMemoryStore } from '@renderer/features/bots/bot-memory-store'
 import {
   activeBotPanel,
   botPanelWidth,
@@ -59,6 +61,7 @@ describe('Bot column & view store invariants', () => {
       record: null,
       memoryDoc: null,
     })
+    useBotMemoryStore.setState({ entries: {} })
   })
 
   afterEach(() => {
@@ -199,5 +202,44 @@ describe('Bot column & view store invariants', () => {
       id: 'req-99',
     })
     expect(useViewStore.getState().sidePane[panel]).toBeUndefined()
+  })
+
+  it('caches Bot memory entries per Bot and deduplicates concurrent refreshes', async () => {
+    let resolveFirst!: (entries: MemoryEntry[]) => void
+    const firstBatch = new Promise<MemoryEntry[]>((resolve) => {
+      resolveFirst = resolve
+    })
+    const fetcher = vi.fn().mockReturnValueOnce(firstBatch)
+
+    const p1 = refreshBotMemory('bot-mem', fetcher)
+    const p2 = refreshBotMemory('bot-mem', fetcher)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher).toHaveBeenCalledWith({ layer: 'bot', botId: 'bot-mem' })
+
+    const entry: MemoryEntry = {
+      id: 'rule-1',
+      title: 'Keep dev green',
+      description: 'Wait for CI before merging to dev.',
+      body: 'Always watch checks first.',
+      createdAt: 100,
+      updatedAt: 200,
+      source: { agentId: null, sessionId: null },
+    }
+    resolveFirst([entry])
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1).toEqual([entry])
+    expect(r2).toEqual([entry])
+    expect(useBotMemoryStore.getState().entries['bot-mem']).toEqual([entry])
+
+    // 失败请求结束后应释放去重槽位，不覆盖已有缓存，并允许后续重试刷新。
+    const failing = vi.fn().mockRejectedValueOnce(new Error('network blip'))
+    await expect(refreshBotMemory('bot-mem', failing)).rejects.toThrow('network blip')
+    expect(useBotMemoryStore.getState().entries['bot-mem']).toEqual([entry])
+
+    const updated: MemoryEntry = { ...entry, updatedAt: 300 }
+    const retry = vi.fn().mockResolvedValueOnce([updated])
+    await refreshBotMemory('bot-mem', retry)
+    expect(retry).toHaveBeenCalledTimes(1)
+    expect(useBotMemoryStore.getState().entries['bot-mem']).toEqual([updated])
   })
 })

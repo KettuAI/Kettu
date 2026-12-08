@@ -97,6 +97,7 @@ import {
   BotSpacePreview,
   BotSpaceSection,
 } from './bot-panel-views'
+import { refreshBotMemory } from './bot-memory-store'
 import { refreshSpace } from './bot-space-store'
 import { useBotTaskExtras, type BotTaskExtra } from './bot-task-extras'
 import {
@@ -204,7 +205,10 @@ export function BotProfileColumn({
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
 
   useEffect(() => {
+    // 预热 Memory 提案、记忆列表与工作区文件缓存，确保 Tab 首次及反复切换零闪烁。
     void loadProposals(bot.id).catch(() => {})
+    void refreshBotMemory(bot.id).catch(() => {})
+    void refreshSpace(bot.id).catch(() => {})
   }, [bot.id, loadProposals])
 
   useEffect(() => {
