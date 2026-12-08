@@ -5,7 +5,7 @@ export type HeaderTier = 'wide' | 'mid' | 'narrow' | 'xs'
 
 /** Stable slot identifiers for the optional context chips in `SessionHeader`. */
 export type HeaderChipId =
-  'family' | 'branch' | 'workspace' | 'worktree' | 'pr' | 'plan' | 'viewers'
+  'swarm' | 'family' | 'branch' | 'workspace' | 'worktree' | 'pr' | 'plan' | 'viewers'
 
 /** Layout metadata for a single active context chip in the session top bar. */
 export interface HeaderChipDescriptor {
@@ -40,11 +40,13 @@ export interface SessionHeaderLayout {
 export const HEADER_CHIP_PRIORITY = {
   familyAlert: 10,
   workspaceWarn: 15,
+  swarmActive: 18,
   familyActive: 20,
   planActive: 25,
   workspace: 30,
   worktree: 30,
   pr: 35,
+  swarmQuiet: 36,
   planEnded: 38,
   familyQuiet: 40,
   branch: 45,

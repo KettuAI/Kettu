@@ -208,6 +208,7 @@ export type SidePane =
   | 'plugin'
   | 'board'
   | 'sideChat'
+  | 'swarm'
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
@@ -282,6 +283,7 @@ const SINGLE_TABS: readonly SidePane[] = [
   'gitGraph',
   'board',
   'sideChat',
+  'swarm',
   'requests',
   'artifacts',
   'computer',
@@ -2786,6 +2788,11 @@ export function toggleBoard(
 /** Selects a session's side chat tab, or closes the panel when it shows the side chat. */
 export function toggleSideChat(sessionId: string, open?: boolean): void {
   toggleSidePane(sessionId, 'sideChat', open)
+}
+
+/** 切换或打开当前会话的右侧 Swarm 协作面板标签。 */
+export function toggleSwarmPane(panel: string, open?: boolean): void {
+  toggleSidePane(panel, 'swarm', open)
 }
 
 /** Shows the pane in the side panel in view, when the pane in focus works in `projectPath`. */

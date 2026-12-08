@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   startTransition,
   useCallback,
@@ -26,9 +27,12 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
 import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
+import { findSwarmReceiptAnchor } from '@renderer/features/swarm/swarm-model'
+import { SwarmReceiptCard } from '@renderer/features/swarm/swarm-receipt-card'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
@@ -1158,6 +1162,16 @@ export const Thread = memo(function Thread({
 
   // Read, not watched: an estimate matters only until its item first lays out.
   const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
+  const swarmSnapshot = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.swarm ?? null)
+  const isSubagent = useSessionsStore((s) => s.byId[sessionId]?.origin === 'subagent')
+  const showSwarmReceipt = !isSubagent && swarmSnapshot !== null
+  const swarmReceiptItemIndex = useMemo(() => {
+    if (!showSwarmReceipt || !byId) return -1
+    const anchorEntryId = findSwarmReceiptAnchor(order, byId)
+    if (!anchorEntryId) return -1
+    return findItemForEntry(items, anchorEntryId)
+  }, [showSwarmReceipt, byId, order, items])
+  const swarmReceiptInline = showSwarmReceipt && swarmReceiptItemIndex >= shownFrom
   const renderedCount = items.length - shownFrom
   const canVirtualize = windowState !== null && renderedCount > windowConfig.windowThreshold
   const tailCutoff = items.length - windowConfig.pinTail
@@ -1213,22 +1227,33 @@ export const Thread = memo(function Thread({
                   index === items.length - 1 || (statusLast && index === items.length - 2)
                 const isLatestRun = statusLast && index === items.length - 2
                 return (
-                  <ThreadItem
-                    key={item.key}
-                    item={item}
-                    sessionId={sessionId}
-                    projectPath={projectPath}
-                    agentName={agentName}
-                    spacingClass={spacingClass}
-                    replyKey={replies[index] ?? null}
-                    estimate={estimate}
-                    gapPlaceholder={gapPlaceholder}
-                    virtualizedHeight={virtualizedHeight}
-                    isTail={isTail}
-                    isLatestRun={isLatestRun}
-                  />
+                  <Fragment key={item.key}>
+                    <ThreadItem
+                      item={item}
+                      sessionId={sessionId}
+                      projectPath={projectPath}
+                      agentName={agentName}
+                      spacingClass={spacingClass}
+                      replyKey={replies[index] ?? null}
+                      estimate={estimate}
+                      gapPlaceholder={gapPlaceholder}
+                      virtualizedHeight={virtualizedHeight}
+                      isTail={isTail}
+                      isLatestRun={isLatestRun}
+                    />
+                    {swarmReceiptInline && index === swarmReceiptItemIndex && swarmSnapshot && (
+                      <div className="pt-3.5">
+                        <SwarmReceiptCard sessionId={sessionId} snapshot={swarmSnapshot} />
+                      </div>
+                    )}
+                  </Fragment>
                 )
               })}
+              {showSwarmReceipt && !swarmReceiptInline && swarmSnapshot && (
+                <div className="pt-3.5">
+                  <SwarmReceiptCard sessionId={sessionId} snapshot={swarmSnapshot} />
+                </div>
+              )}
               <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}

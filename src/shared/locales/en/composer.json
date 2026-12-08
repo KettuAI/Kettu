@@ -366,6 +366,12 @@
   },
   "slash": {
     "heading": "Commands",
+    "multiAgentGroup": "Multi-agent collaboration",
+    "swarmPreviewBadge": "Preview · High multi-agent usage",
+    "swarmBoardDesc": "Open this session’s Swarm panel on the right",
+    "swarmBoardBadge": "Local · {{shortcut}}",
+    "swarmBoardOpened": "Opened Swarm panel",
+    "swarmBoardEmpty": "No Swarm is active in this session yet",
     "loading": "Listing commands…",
     "chooseProject": "Choose a project to list its commands",
     "yours": "Yours",

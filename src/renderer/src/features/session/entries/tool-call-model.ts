@@ -27,6 +27,8 @@ import {
   type ToolKind,
 } from '@shared/thread'
 import type { ToolCallLabels, ToolCallStatus } from '@renderer/components/affect/tool-call-card'
+import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
+import { isSwarmToolEntry } from '@renderer/features/swarm/swarm-model'
 import { toolMedia } from '../media/named'
 import { toolTime } from '../tool-times'
 import { toolLabel } from './helpers'
@@ -73,7 +75,7 @@ export function stepFacts(sessionId: string, entry: ThreadEntry): StepFacts | nu
     const status = toolCallStatus(entry.status)
     const time = toolTime(sessionId, entry.id)
     return {
-      glyph: KIND_GLYPH[entry.toolKind],
+      glyph: isSwarmToolEntry(entry) ? SWARM_ICON : KIND_GLYPH[entry.toolKind],
       status,
       startedAt: time.startedAt,
       duration: time.durationMs,

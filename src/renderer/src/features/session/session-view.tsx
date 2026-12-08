@@ -65,8 +65,11 @@ import {
   addSideTab,
   setPanelBoardNarrow,
   shownPanel,
+  toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
+import { markSwarmAutoRevealed, useSwarmUiStore } from '@renderer/features/swarm/swarm-store'
+import { SwarmWorkerBar } from '@renderer/features/swarm/swarm-worker-bar'
 import { DropOverlay } from './attachments/drop-overlay'
 import { useFileDrop } from './attachments/use-file-drop'
 import { Composer } from './composer/composer'
@@ -222,6 +225,20 @@ function SessionBody({
   }
   const isSubagent = summary.origin === 'subagent'
   const isBotWork = isBotWorkSession(summary)
+  const swarmMember = session?.subagent?.swarmMember ?? null
+  const hasOwnSwarm = !isSubagent && Boolean(session?.swarm || summary.swarm)
+  const phone = usePhoneWindow()
+  // 主会话首次激活 Swarm 时自动将 Swarm 标签加入侧栏；若用户未手动关闭且侧栏空闲则顺畅展开。
+  useEffect(() => {
+    if (!hasOwnSwarm) return
+    const ui = useSwarmUiStore.getState()
+    if (ui.autoRevealed[sessionId] || ui.dismissedAutoOpen[sessionId]) return
+    markSwarmAutoRevealed(sessionId)
+    addSideTab(sessionId, 'swarm')
+    if (!phone && !useViewStore.getState().sidePane[sessionId]) {
+      toggleSidePane(sessionId, 'swarm', true)
+    }
+  }, [hasOwnSwarm, sessionId, phone])
   const interrupted = summary.interrupted ?? null
   const retry = () => {
     setActionError(null)
@@ -410,7 +427,6 @@ function SessionBody({
   }
 
   const stageRef = useRef<HTMLDivElement>(null)
-  const phone = usePhoneWindow()
   // 子智能体没有独立看板；Bot 主对话禁用悬浮看板，偶发看板内容改为停靠到右侧边面板标签。
   const boardHost = summary.origin !== 'subagent' && summary.origin !== 'bot_main'
 
@@ -813,7 +829,17 @@ function SessionBody({
                     ) : lockedBar ? (
                       lockedBar
                     ) : summary.origin === 'subagent' ? (
-                      <SubagentBar summary={summary} session={session} />
+                      swarmMember ? (
+                        <SwarmWorkerBar
+                          summary={summary}
+                          session={session}
+                          swarmMember={swarmMember}
+                          archived={archived}
+                          away={Boolean(away)}
+                        />
+                      ) : (
+                        <SubagentBar summary={summary} session={session} />
+                      )
                     ) : isBotWork ? (
                       <BotWorkBar summary={summary} />
                     ) : sessionIsArchived ? (

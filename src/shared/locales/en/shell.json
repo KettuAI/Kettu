@@ -1,5 +1,6 @@
 {
   "headerTools": {
+    "swarm": "Swarm",
     "board": "Board",
     "files": "Files",
     "closePane": "Close pane",
@@ -46,6 +47,7 @@
     "cancelTurn": "Stop",
     "findInSession": "Find in the session",
     "jumpToMessage": "Jump to message",
+    "toggleSwarm": "Toggle Swarm panel",
     "send": "Send",
     "sendNow": "Send now while running",
     "queue": "Queue while running",
@@ -152,6 +154,7 @@
       "git": "Git",
       "gitGraph": "Branch graph",
       "board": "Board",
+      "swarm": "Swarm",
       "sideChat": "Side chat",
       "requests": "Requests",
       "computer": "Computer",
@@ -177,6 +180,7 @@
     "stopSharing": "Stop {{agent}} using it",
     "shared": "{{agent}} may use it",
     "news": "New activity",
+    "swarmLive": "{{count}} active",
     "closeOthers": "Close others",
     "closeRight": "Close to the right"
   },

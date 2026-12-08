@@ -28,6 +28,8 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
+import '@renderer/features/swarm/swarm.css'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
@@ -285,7 +287,8 @@ export const SessionRow = memo(function SessionRow({
       node.subagents.length > 0 &&
       (s.showFinishedSubagents || node.subagents.some(subagentRunning)),
   )
-  const hasBadges = hasWorktreeBadge || hasPrBadge || hasSubagentBadge
+  const swarmBadge = !away ? (summary.swarm ?? null) : null
+  const hasBadges = hasWorktreeBadge || hasPrBadge || hasSubagentBadge || Boolean(swarmBadge)
   const activeBadgeBits =
     (hasWorktreeBadge ? BADGE_WORKTREE : 0) |
     (hasPrBadge ? BADGE_PR : 0) |
@@ -417,6 +420,25 @@ export const SessionRow = memo(function SessionRow({
         )
       )}
       {gone && <span className="sr-only">{gone}</span>}
+      {swarmBadge && (
+        <span
+          className="ksw-sidebar-badge"
+          data-active={swarmBadge.activeCount > 0 ? 'true' : undefined}
+          title={t('row.swarmTooltip', {
+            title: swarmBadge.title || t('row.swarmUntitled'),
+            active: swarmBadge.activeCount,
+            total: swarmBadge.totalCount,
+            posts: swarmBadge.postCount,
+          })}
+        >
+          <Glyph icon={SWARM_ICON} size={11} className="shrink-0" />
+          <span className="tabular-nums">
+            {swarmBadge.activeCount > 0
+              ? t('row.swarmActive', { count: swarmBadge.activeCount })
+              : t('row.swarmLabel')}
+          </span>
+        </span>
+      )}
       {hasSubagentBadge && (
         <SubagentBadge
           parent={summary}

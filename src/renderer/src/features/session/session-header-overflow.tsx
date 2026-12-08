@@ -18,6 +18,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { prStateText } from '@renderer/features/git/pr-text'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { BranchNavigatorPopoverContent } from './branch-navigator'
@@ -38,6 +39,13 @@ import { WORKTREE_ICON } from './worktree/worktree-icon'
 
 type OverflowSubView = 'family' | 'branch' | 'workspace' | 'plan'
 
+export interface HeaderOverflowSwarmState {
+  title: string
+  activeCount: number
+  totalCount: number
+  onOpen: () => void
+}
+
 export interface SessionHeaderOverflowProps {
   hiddenIds: readonly HeaderChipId[]
   summary: SessionSummary
@@ -48,6 +56,7 @@ export interface SessionHeaderOverflowProps {
   pr: PullRequest | null
   planState: SessionPlanState | null
   viewersState: SessionViewersState | null
+  swarmState?: HeaderOverflowSwarmState | null
 }
 
 /**
@@ -64,6 +73,7 @@ export function SessionHeaderOverflow({
   pr,
   planState,
   viewersState,
+  swarmState,
 }: SessionHeaderOverflowProps) {
   const { t } = useTranslation('session')
   const { t: tg } = useTranslation('git')
@@ -180,6 +190,40 @@ export function SessionHeaderOverflow({
             </div>
             <div className="ks-overflow-list__rows">
               {hiddenIds.map((id) => {
+                if (id === 'swarm' && swarmState) {
+                  const sub =
+                    swarmState.activeCount > 0
+                      ? t('swarm.dock.active', {
+                          active: swarmState.activeCount,
+                          total: swarmState.totalCount,
+                        })
+                      : t('swarm.dock.idle', { total: swarmState.totalCount })
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className="ks-overflow-row"
+                      data-testid="header-overflow-swarm"
+                      onClick={() => {
+                        closeAll()
+                        swarmState.onOpen()
+                      }}
+                    >
+                      <span className="ks-overflow-row__icon">
+                        <Glyph icon={SWARM_ICON} size={14} />
+                      </span>
+                      <span className="ks-overflow-row__main">
+                        <span className="ks-overflow-row__label">{swarmState.title}</span>
+                        <span className="ks-overflow-row__sub">{sub}</span>
+                      </span>
+                      <span className="ks-overflow-row__end tabular">
+                        <span>{swarmState.totalCount}</span>
+                        <Icon icon={ArrowRight01Icon} size={12} />
+                      </span>
+                    </button>
+                  )
+                }
+
                 if (id === 'workspace' && workspaceModel) {
                   const sub = t('workspace.chip', {
                     name: workspaceModel.cwdName,
