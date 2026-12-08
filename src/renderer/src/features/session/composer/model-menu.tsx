@@ -546,10 +546,10 @@ export function ModelMenu({
           },
         ]
       : []),
-    ...(providerCapable
+    ...(useGroupedMenu
       ? [
           {
-            id: 'choose-model-providers',
+            id: 'manage-model-providers',
             label: t('providers.menuAction'),
             icon: <Glyph icon={ServerStack01Icon} />,
             onSelect: () => {
