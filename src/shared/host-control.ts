@@ -56,6 +56,7 @@ import type {
   DirectSettings,
   HostSettings,
   ProxySettings,
+  RemoteInboxSettings,
   SettingsFile,
   SettingsPatch,
   TerminalSettings,
@@ -855,6 +856,12 @@ export type MainToRemoteHost =
       directWindowEvents?: boolean
       /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
       daemonInfo?: DaemonClientMeta
+      /** 是否允许已配对设备通过数据面转发本机回环端口与探测回环监听端口；缺省关闭。 */
+      allowUserForwards?: boolean
+      /** 主机内置流式文件收件箱配置；缺省使用默认值。 */
+      inbox?: RemoteInboxSettings
+      /** 禁止受控回环端口转发访问的 Kettu 内部端口列表（如内部 MCP 服务端口）。 */
+      blockedForwardPorts?: number[]
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -867,6 +874,10 @@ export type MainToRemoteHost =
   | { type: 'remote-host:device-socket'; requestId: number; socketPath: string | null }
   // The owner allowed devices the terminal or stopped allowing it.
   | { type: 'remote-host:terminal'; allowed: boolean }
+  // 主机切换受控回环端口转发开关或更新内部屏蔽端口列表。
+  | { type: 'remote-host:user-forwards'; allowed: boolean; blockedPorts?: number[] }
+  // 主机更新内置流式文件收件箱配置。
+  | { type: 'remote-host:inbox'; inbox: RemoteInboxSettings }
   | { type: 'remote-host:locale'; locale: Locale }
   // Adds a device the parent vouches for: one that set up this host over SSH, or a computer this
   // computer was just added to; every other device hears it joined.

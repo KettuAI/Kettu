@@ -35,6 +35,8 @@ import {
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
   EFFORT_CONTROLS,
+  INBOX_MIN_FREE_BYTES_MAX,
+  INBOX_MIN_FREE_BYTES_MIN,
   AGENT_COLORS,
   isAgentColor,
   nextAgentColor,
@@ -43,6 +45,7 @@ import {
   isLinkSite,
   isSessionTitleConstraints,
   isSidebarPage,
+  isValidInboxMinFreeBytes,
   readSidebarOrder,
   readSidebarPages,
   LIGHT_MODEL_CHARS,
@@ -408,6 +411,26 @@ function isWorktreeRoot(value: unknown, path: string): string | null {
       ? null
       : `"${path}" must be an absolute path`)
   )
+}
+
+/** Null（使用默认 `~/Downloads/Kettu Drop`），或不含控制字符与 `..` 路径遍历段的绝对路径。 */
+function isInboxDir(value: unknown, path: string): string | null {
+  if (value === null) return null
+  const storedProblem = checkStoredPath(value, path)
+  if (storedProblem) return storedProblem
+  const text = value as string
+  if (hasControl(text)) return `"${path}" must not contain control characters`
+  if (!isAbsolutePath(text, process.platform)) return `"${path}" must be an absolute path`
+  if (text.split(/[\\/]/).includes('..')) {
+    return `"${path}" must not contain ".." path traversal segments`
+  }
+  return null
+}
+
+function isInboxMinFreeBytes(value: unknown, path: string): string | null {
+  return isValidInboxMinFreeBytes(value)
+    ? null
+    : `"${path}" must be an integer between ${INBOX_MIN_FREE_BYTES_MIN} and ${INBOX_MIN_FREE_BYTES_MAX}`
 }
 
 function isAutoFixMaxFailures(value: unknown, path: string): string | null {
@@ -1556,10 +1579,28 @@ function checkRemote(value: unknown, problems: string[]): void {
       key === 'terminal' ||
       key === 'autoUpdateSshDaemons' ||
       key === 'ownRelayEnabled' ||
-      key === 'discoverable'
+      key === 'discoverable' ||
+      key === 'allowUserForwards'
     ) {
       const problem = (key === 'name' ? isHostName : isBoolean)(fieldValue, `remote.${key}`)
       if (problem) problems.push(problem)
+    } else if (key === 'inbox') {
+      if (!isRecord(fieldValue)) {
+        problems.push('"remote.inbox" must be an object')
+        continue
+      }
+      for (const [inboxKey, inboxValue] of Object.entries(fieldValue)) {
+        const path = `remote.inbox.${inboxKey}`
+        const problem =
+          inboxKey === 'dir'
+            ? isInboxDir(inboxValue, path)
+            : inboxKey === 'requireConfirm'
+              ? isBoolean(inboxValue, path)
+              : inboxKey === 'minFreeBytes'
+                ? isInboxMinFreeBytes(inboxValue, path)
+                : `Unknown setting "${path}"`
+        if (problem) problems.push(problem)
+      }
     } else if (key === 'direct') {
       if (!isRecord(fieldValue)) {
         problems.push('"remote.direct" must be an object')
@@ -1918,6 +1959,8 @@ export function mergeSettings(
       ownRelayEnabled,
       discoverable,
       preventSleep,
+      allowUserForwards,
+      inbox,
     } = patch.remote
     if (enabled !== undefined) next.remote.enabled = enabled
     if (name !== undefined) next.remote.name = name
@@ -1952,6 +1995,14 @@ export function mergeSettings(
     }
     if (discoverable !== undefined) next.remote.discoverable = discoverable
     if (preventSleep !== undefined) next.remote.preventSleep = preventSleep
+    if (allowUserForwards !== undefined) next.remote.allowUserForwards = allowUserForwards
+    if (inbox !== undefined) {
+      if (inbox.dir !== undefined) next.remote.inbox.dir = inbox.dir
+      if (inbox.requireConfirm !== undefined) {
+        next.remote.inbox.requireConfirm = inbox.requireConfirm
+      }
+      if (inbox.minFreeBytes !== undefined) next.remote.inbox.minFreeBytes = inbox.minFreeBytes
+    }
     if (direct?.enabled !== undefined) next.remote.direct.enabled = direct.enabled
     if (direct?.web !== undefined) next.remote.direct.web = direct.web
     if (direct?.port !== undefined) next.remote.direct.port = direct.port
@@ -2163,6 +2214,15 @@ export function withMovedAgent(
 export function withShellPath(current: SettingsFile, shellPath: string): SettingsFile {
   const next = structuredClone(current)
   next.terminal.shellPath = shellPath
+  return next
+}
+
+/** 设置或清除主机流式文件收件箱自定义目录（null 表示回退默认 `~/Downloads/Kettu Drop`）。 */
+export function withInboxDir(current: SettingsFile, dir: string | null): SettingsFile {
+  const problem = isInboxDir(dir, 'remote.inbox.dir')
+  if (problem) throw new SettingsError(problem)
+  const next = structuredClone(current)
+  next.remote.inbox.dir = dir
   return next
 }
 
@@ -2455,6 +2515,28 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
     oneOf(...REMOTE_PREVENT_SLEEP_MODES),
     () => (remote.preventSleep = raw.preventSleep as RemotePreventSleep),
   )
+  read(
+    raw.allowUserForwards,
+    'remote.allowUserForwards',
+    isBoolean,
+    () => (remote.allowUserForwards = raw.allowUserForwards as boolean),
+  )
+  if (raw.inbox !== undefined) {
+    if (!isRecord(raw.inbox)) {
+      problems.push('"remote.inbox" must be an object')
+    } else {
+      const inbox = raw.inbox
+      read(inbox.dir, 'remote.inbox.dir', isInboxDir, () => {
+        remote.inbox.dir = inbox.dir as string | null
+      })
+      read(inbox.requireConfirm, 'remote.inbox.requireConfirm', isBoolean, () => {
+        remote.inbox.requireConfirm = inbox.requireConfirm as boolean
+      })
+      read(inbox.minFreeBytes, 'remote.inbox.minFreeBytes', isInboxMinFreeBytes, () => {
+        remote.inbox.minFreeBytes = inbox.minFreeBytes as number
+      })
+    }
+  }
   const direct = raw.direct
   if (direct === undefined) return remote
   if (!isRecord(direct)) {

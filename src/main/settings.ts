@@ -23,6 +23,7 @@ import {
   withoutAgent,
   withRenamedAgent,
   withAllowedComputerApp,
+  withInboxDir,
   withShellPath,
   withOwnRelay,
 } from './settings-schema'
@@ -282,6 +283,10 @@ export class SettingsStore {
 
   setShellPath(shellPath: string): SettingsFile {
     return this.replace(withShellPath(this.current, shellPath))
+  }
+
+  setInboxDir(dir: string | null): SettingsFile {
+    return this.replace(withInboxDir(this.current, dir))
   }
 
   /** A session's card allowed an app always. */

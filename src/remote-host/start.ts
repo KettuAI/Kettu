@@ -26,7 +26,8 @@ import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
-import { DEVICE_ID, type PortDevice } from '@shared/remote/device'
+import { DEVICE_ID, type PairedDevice, type PortDevice } from '@shared/remote/device'
+import type { InboxOffer } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
@@ -67,7 +68,13 @@ import {
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
-import type { DirectSettings } from '@shared/settings'
+import {
+  DEFAULT_REMOTE_INBOX_SETTINGS,
+  isValidInboxMinFreeBytes,
+  type DirectSettings,
+  type RemoteInboxSettings,
+} from '@shared/settings'
+import { isValidForwardPort } from '@shared/remote/user-forwards'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
@@ -76,6 +83,7 @@ import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
 import { HostStore, uniqueAddresses } from './hosts'
+import { HostInboxService } from './inbox'
 import { LoopbackListener } from './loopback'
 import { installNodeRemoteRuntime } from './node-channel'
 import {
@@ -90,7 +98,13 @@ import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-ne
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
 import { RemoteServer } from './server'
+import {
+  SyncRelayService,
+  type SyncKeyHandoffConfirmRequest,
+  type SyncRelayServiceOptions,
+} from './sync-relay'
 import { clearUploads } from './uploads'
+import { UserForwardsService } from './user-forwards'
 
 /** How long an owner's call may wait for the parent, which may reach the network for it. */
 const ADMIN_TIMEOUT_MS = 60_000
@@ -141,6 +155,20 @@ export interface RemoteHostDeps {
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to main for a host's device session; only the desktop app has one. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
+  /** 可选覆盖：是否允许已配对设备使用受控回环端口转发与端口发现（默认关闭）。 */
+  allowUserForwards?(): boolean
+  /** 可选回调：判断本机回环端口是否属于 Kettu 内部屏蔽端口（如内部 MCP 服务端口）。 */
+  isBlockedForwardPort?(port: number): boolean
+  /** 可选覆盖：实时返回主机流式文件收件箱配置。 */
+  inboxConfig?(): RemoteInboxSettings
+  /** 可选钩子：当收件箱开启 `requireConfirm` 时请求本机主人显式确认。 */
+  confirmInboxOffer?(offer: InboxOffer, device: PairedDevice): Promise<boolean>
+  /** 可选钩子：在经 Noise 数据面交接同步主密钥前请求源主机主人显式确认。 */
+  confirmSyncKeyHandoff?(request: SyncKeyHandoffConfirmRequest): Promise<boolean>
+  /** 可选钩子：读取当前账号已初始化的同步主密钥（仅在主人显式确认后调用）。 */
+  getSyncMasterKey?(accountId: string): Promise<Uint8Array | null>
+  /** 可选回调：目标主机收到并验签通过 Push 模式同步主密钥信封时触发。 */
+  onSyncKeyHandoffReceived?: SyncRelayServiceOptions['onKeyHandoffReceived']
 }
 
 export interface StartedRemoteHost {
@@ -153,6 +181,12 @@ export interface StartedRemoteHost {
   connectWindow(windowId: number, port: PortChannel<FromHosts>): void
   /** 主机侧持久化数据面流路由器（跨 `serve` 重启保留已注册的核心服务与插件处理器）。 */
   readonly dataLaneRouter: DataLaneRouter
+  /** 主机侧受控回环端口转发与只读端口发现服务（core:forward / core:ports）。 */
+  readonly userForwards: UserForwardsService
+  /** 主机内置流式文件收件箱服务（core:inbox）。 */
+  readonly inbox: HostInboxService
+  /** 在线配置同步热推与 Noise 通道密钥交接服务（core:sync）。 */
+  readonly syncRelay: SyncRelayService
   /** 作为客户端按需向目标已配对主机打开独立数据面逻辑流。 */
   openDataStream(
     hostId: string,
@@ -210,6 +244,10 @@ export function startRemoteHost(
   let systemName = ''
   // 已配对设备默认允许使用终端，握手时始终向客户端同步该状态
   let terminal = true
+  // 受控回环端口转发默认关闭，仅由主机设置显式开启；屏蔽端口默认拦截内部直连/SSH 监听与注入的 MCP 端口。
+  let allowUserForwards = false
+  let inboxConfig: RemoteInboxSettings = { ...DEFAULT_REMOTE_INBOX_SETTINGS }
+  const blockedForwardPorts = new Set<number>()
   // The relay: its main origin, Use the Kettu relay, and the account's access token now, which
   // the push gateway takes; with the relay token the relays get in its place once they take them.
   let relayUrl: string | null = null
@@ -274,6 +312,80 @@ export function startRemoteHost(
   let nextAdminCall = 1
   const delegateCalls = new Map<number, (answer: DelegateDaemonAnswer) => void>()
   let nextDelegateCall = 1
+
+  const openDataStream = async (
+    hostId: string,
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options?: OpenDataStreamOptions,
+  ): Promise<MuxStream> => {
+    if (running) await running
+    if (!client) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: 'Host client is not enabled for outbound data streams',
+      })
+    }
+    return client.openDataStream(hostId, target, meta, options)
+  }
+
+  const normalizeInboxConfig = (raw: unknown): RemoteInboxSettings => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return { ...DEFAULT_REMOTE_INBOX_SETTINGS }
+    }
+    const candidate = raw as Record<string, unknown>
+    return {
+      dir:
+        typeof candidate.dir === 'string' &&
+        candidate.dir.length > 0 &&
+        !candidate.dir.includes('\0')
+          ? candidate.dir
+          : null,
+      requireConfirm: candidate.requireConfirm === true,
+      minFreeBytes: isValidInboxMinFreeBytes(candidate.minFreeBytes)
+        ? candidate.minFreeBytes
+        : DEFAULT_REMOTE_INBOX_SETTINGS.minFreeBytes,
+    }
+  }
+
+  const isBlockedForwardPort = (port: number): boolean => {
+    const directStatus = live?.direct.status
+    if (directStatus?.state === 'listening' && directStatus.port === port) return true
+    if (live?.loopback?.port === port) return true
+    if (blockedForwardPorts.has(port)) return true
+    return deps.isBlockedForwardPort?.(port) === true
+  }
+
+  const userForwards = new UserForwardsService({
+    allowUserForwards: () => deps.allowUserForwards?.() ?? allowUserForwards,
+    isBlockedPort: isBlockedForwardPort,
+    log,
+  })
+  const inbox = new HostInboxService({
+    getConfig: () => deps.inboxConfig?.() ?? inboxConfig,
+    ...(deps.confirmInboxOffer ? { requestConfirmation: deps.confirmInboxOffer } : {}),
+    log,
+  })
+  const syncRelay = new SyncRelayService({
+    openDataStream,
+    listPeerHostIds: () =>
+      (client?.list() ?? [])
+        .filter((host) => host.connection.state === 'online')
+        .map((host) => host.id),
+    getAccountId: () => account,
+    getLocalDeviceId: () => live?.relayId ?? (hostName || systemName || null),
+    ...(deps.getSyncMasterKey ? { getMasterKey: deps.getSyncMasterKey } : {}),
+    ...(deps.confirmSyncKeyHandoff ? { confirmKeyHandoff: deps.confirmSyncKeyHandoff } : {}),
+    ...(deps.onSyncKeyHandoffReceived
+      ? { onKeyHandoffReceived: deps.onSyncKeyHandoffReceived }
+      : {}),
+    log,
+  })
+
+  // 将三大核心数据面服务挂载至持久化 DataLaneRouter，跨 serve 重启保持有效
+  userForwards.register(dataLaneRouter)
+  inbox.register(dataLaneRouter)
+  syncRelay.register(dataLaneRouter)
 
   /** 向父进程请求为未登录 daemon 代签发独立凭证，超时后按失败返回。 */
   function delegateDaemon(
@@ -723,6 +835,7 @@ export function startRemoteHost(
   ): Promise<null> {
     if (!current) return null
     if (live === current) live = null
+    userForwards.dropActive('Remote access stopped')
     current.notifications?.stop()
     current.discovery.setEnabled(false)
     current.relay.stop()
@@ -832,6 +945,16 @@ export function startRemoteHost(
         ? message.systemName
         : os.hostname()
     terminal = message.terminal !== false
+    allowUserForwards = message.allowUserForwards === true
+    if (message.inbox !== undefined) {
+      inboxConfig = normalizeInboxConfig(message.inbox)
+    }
+    if (Array.isArray(message.blockedForwardPorts)) {
+      blockedForwardPorts.clear()
+      for (const port of message.blockedForwardPorts) {
+        if (isValidForwardPort(port)) blockedForwardPorts.add(port)
+      }
+    }
     if (typeof message.push === 'string') pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}
     liveActivity = parseHostActivity(message.liveActivity)
@@ -1026,6 +1149,7 @@ export function startRemoteHost(
       }
       case 'remote-host:remove-device':
         if (typeof message.id === 'string') {
+          userForwards.closeDevice(message.id)
           withServing(({ server }) => server.removeDevice(message.id))
         }
         break
@@ -1173,6 +1297,22 @@ export function startRemoteHost(
         const allowed = message.allowed === true
         terminal = allowed
         withServing(({ server: s }) => s.setTerminal(allowed))
+        break
+      }
+      case 'remote-host:user-forwards': {
+        const allowed = message.allowed === true
+        allowUserForwards = allowed
+        if (Array.isArray(message.blockedPorts)) {
+          blockedForwardPorts.clear()
+          for (const port of message.blockedPorts) {
+            if (isValidForwardPort(port)) blockedForwardPorts.add(port)
+          }
+        }
+        if (!allowed) userForwards.dropActive()
+        break
+      }
+      case 'remote-host:inbox': {
+        inboxConfig = normalizeInboxConfig(message.inbox)
         break
       }
       case 'remote-host:resume':
@@ -1513,6 +1653,7 @@ export function startRemoteHost(
           process.exit(0)
         }
         withRunning(async () => {
+          userForwards.closeAll()
           const kept = regions?.stop()
           const stopped = serving.then((current) => stopServing(current, reason))
           serving = stopped
@@ -1538,16 +1679,10 @@ export function startRemoteHost(
       windowEvents.connectWindow(windowId, port)
     },
     dataLaneRouter,
-    openDataStream: async (hostId, target, meta, options) => {
-      if (running) await running
-      if (!client) {
-        throw new PortRequestError({
-          code: 'unavailable',
-          message: 'Host client is not enabled for outbound data streams',
-        })
-      }
-      return client.openDataStream(hostId, target, meta, options)
-    },
+    userForwards,
+    inbox,
+    syncRelay,
+    openDataStream,
   }
 }
 
