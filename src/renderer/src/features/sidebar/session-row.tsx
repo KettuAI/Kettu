@@ -319,9 +319,9 @@ export const SessionRow = memo(function SessionRow({
     return false
   }
 
-  // 活动视图顶层行无项目文件夹缩进（paddingLeft 仅 6px），左伸的折角箭头会被侧栏滚动盒裁切，
-  // 因此在活动视图中将子会话折叠入口改为标题右侧的轻折叠标（N ⌄ / N ›），保持左侧图标槽垂直对齐。
-  const inlineChildToggle = Boolean(context) && hasChildren
+  // 无项目文件夹缩进的顶层行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
+  // 因此将子会话折叠入口改为标题右侧的轻折叠标（N ⌄ / N ›），保持左侧图标槽垂直对齐且不溢出左边界。
+  const inlineChildToggle = !indent && !branch && hasChildren
   const caret = hasChildren && !inlineChildToggle && (
     <span
       role="button"
@@ -610,7 +610,7 @@ export const SessionRow = memo(function SessionRow({
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
         data-has-tools={!rename.renaming ? '' : undefined}
-        data-has-badges={hasBadges ? '' : undefined}
+        data-has-badges={hasBadges || inlineChildToggle ? '' : undefined}
         data-badge-open={badgeOpen ? '' : undefined}
       >
         {branch && <TreeLine last={branch === 'last'} left={base + 7} />}

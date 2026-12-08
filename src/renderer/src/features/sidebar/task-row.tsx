@@ -197,6 +197,7 @@ export const TaskRow = memo(function TaskRow({
   const activeBadgeOpen = hasBadges && badgeOpen
   const hasEndContent = Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
   const folded = hasSteps && !expanded
+  const stepCount = steps.length + (originId !== undefined ? 1 : 0)
   const progress =
     folded && task.status === 'running' && task.at !== null
       ? { at: task.at, total: task.steps.length }
@@ -204,7 +205,10 @@ export const TaskRow = memo(function TaskRow({
   const tabStop = tabStopId === task.id
   const pinned = !!task.pinnedAt
 
-  const caret = hasSteps && (
+  // 无项目文件夹缩进的顶层任务行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
+  // 与 SessionRow 保持一致，改为标题右侧的轻折叠标。
+  const inlineStepsToggle = !indent && hasSteps
+  const caret = hasSteps && !inlineStepsToggle && (
     <span
       role="button"
       tabIndex={-1}
@@ -241,13 +245,35 @@ export const TaskRow = memo(function TaskRow({
           onPopupOpenChange={setBadgeOpen}
         />
       )}
-      {progress && (
+      {inlineStepsToggle ? (
         <span
-          aria-label={t('row.stepOf', progress)}
-          className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+          role="button"
+          tabIndex={-1}
+          aria-label={
+            progress
+              ? `${t('row.stepOf', progress)}, ${expanded ? t('row.collapse') : t('row.expand')}`
+              : expanded
+                ? t('row.collapse')
+                : t('row.expand')
+          }
+          onClick={(event) => {
+            event.stopPropagation()
+            setExpanded(!expanded)
+          }}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums hover:bg-(--hover) hover:text-(--ink)"
         >
-          {t('progress', progress)}
+          <span>{progress ? t('progress', progress) : stepCount}</span>
+          <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
         </span>
+      ) : (
+        progress && (
+          <span
+            aria-label={t('row.stepOf', progress)}
+            className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+          >
+            {t('progress', progress)}
+          </span>
+        )
       )}
       <RowEnd empty={!hasEndContent}>
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
@@ -353,7 +379,7 @@ export const TaskRow = memo(function TaskRow({
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
         data-has-tools={!rename.renaming ? '' : undefined}
-        data-has-badges={hasBadges ? '' : undefined}
+        data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}
       >
         {rename.renaming ? (
