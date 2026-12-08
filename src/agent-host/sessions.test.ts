@@ -4,7 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { PlanLimit, SessionSummary } from '@shared/agent-host'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
@@ -9451,6 +9451,428 @@ describe('sessions.retry error recovery and subagent guard', () => {
         text: 'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.',
       },
     ])
+  })
+
+  it('断网/缺模型非限额报错绝不跨模型池或全局误判为用量限额，且拒绝调度自动继续 (#4556)', async () => {
+    const repo = path.join(dir, 'repo-non-limit-error')
+    await mkdir(repo, { recursive: true })
+
+    const now = Date.now()
+    const reachedClaudePool = {
+      window: 'seven_day_claude_and_gpt_models',
+      label: 'Weekly · Claude and GPT models',
+      usedPercent: 100,
+      resetsAt: now + 4 * 24 * 3_600_000,
+      state: 'reached' as const,
+      observedAt: now,
+      models: ['Claude Opus 5.5', 'GPT-OSS 120B'],
+    }
+    const reachedGlobal = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: now + 2 * 3_600_000,
+      state: 'reached' as const,
+      observedAt: now,
+    }
+
+    let promptError =
+      'failed to construct executor: plan model not specified; you must specify a valid model'
+    let newSessionConfig: ConfigOption[] = []
+    let agentLimits: PlanLimit[] = [reachedClaudePool]
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({
+        sessionId: `acp-${Math.random().toString(36).slice(2)}`,
+        config: newSessionConfig,
+      }),
+      setConfigOption: async () => newSessionConfig,
+      prompt: async () => {
+        throw new Error(promptError)
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agentStatus = () => ({
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      state: 'ready' as const,
+      capabilities: runtime.init.capabilities,
+      account: { kind: 'account' as const, label: 'Google AI Pro', email: 'me@example.com' },
+      limits: agentLimits,
+    })
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: agentStatus,
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 场景 1：断网启动导致空模型，且其他模型池已耗尽 100%，首轮报缺模型错误，绝不误判为限额或排自动继续。
+    const emptyModelSession = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      options: { model: 'gemini-4-neon' },
+    })
+    await sessions.open(emptyModelSession.id)
+    await sessions.prompt(emptyModelSession.id, [{ type: 'text', text: 'hello' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(emptyModelSession.id).lastTurn).not.toBeNull()
+    })
+    const firstLastTurn = sessions.summary(emptyModelSession.id).lastTurn
+    expect(firstLastTurn?.reason).toBe('failed')
+    expect(firstLastTurn?.limit).toBeUndefined()
+    expect(firstLastTurn?.continuesAt).toBeUndefined()
+
+    // 场景 2：会话已有模型但遇到明确断网错误，即使全局窗口已耗尽 100%，也不归类为限额；turnLimited 同样拦截。
+    newSessionConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ]
+    agentLimits = [reachedGlobal]
+    promptError = 'Post "https://api.example.com/v1": net/http: TLS handshake timeout'
+
+    const networkFailedSession = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+    })
+    await sessions.open(networkFailedSession.id)
+    await sessions.prompt(networkFailedSession.id, [{ type: 'text', text: 'check network' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(networkFailedSession.id).lastTurn).not.toBeNull()
+    })
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.reason).toBe('failed')
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.continuesAt).toBeUndefined()
+
+    // 模拟限额通知延迟到达并试图通过 turnLimited 升级该断网失败回合：必须保持 failed 且不调度自动继续。
+    sessions.turnLimited(networkFailedSession.id, agentStatus() as never, reachedGlobal)
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.reason).toBe('failed')
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.limit).toBeUndefined()
+    expect(sessions.summary(networkFailedSession.id).lastTurn?.continuesAt).toBeUndefined()
+  })
+
+  it('sessions.retry 遇到断网启动导致的空模型会话时，重刷启动选项并补齐模型后再重试 (#4556)', async () => {
+    const repo = path.join(dir, 'repo-retry-missing-model')
+    await mkdir(repo, { recursive: true })
+
+    const fullConfig = (model = 'gemini-3-flash', effort = 'medium'): ConfigOption[] => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: model,
+        choices: [
+          { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thought level',
+        category: 'thought_level',
+        type: 'select',
+        value: effort,
+        choices: [
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ]
+
+    let sessionSeq = 0
+    let online = false
+    const activeModelBySession = new Map<string, string>()
+    const setConfigCalls: Array<{ sessionId: string; id: string; value: string | boolean }> = []
+    const promptSessions: string[] = []
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => {
+        sessionSeq += 1
+        const sessionId = `acp-agy-${sessionSeq}`
+        if (!online) {
+          // 模拟断网启动：agent 未能拉回模型列表，config 为空。
+          return { sessionId, config: [] }
+        }
+        activeModelBySession.set(sessionId, 'gemini-3-flash')
+        return { sessionId, config: fullConfig('gemini-3-flash', 'medium') }
+      },
+      setConfigOption: async (sessionId: string, id: string, value: string | boolean) => {
+        setConfigCalls.push({ sessionId, id, value })
+        if (id === 'model' && typeof value === 'string') activeModelBySession.set(sessionId, value)
+        const currentModel = activeModelBySession.get(sessionId) ?? 'gemini-3-flash'
+        const currentEffort = id === 'thought_level' && typeof value === 'string' ? value : 'medium'
+        return fullConfig(currentModel, currentEffort)
+      },
+      prompt: async (sessionId: string) => {
+        promptSessions.push(sessionId)
+        if (!activeModelBySession.get(sessionId)) {
+          throw new Error(
+            'failed to construct executor: plan model not specified; you must specify a valid model',
+          )
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const { sessions } = manager(
+      {},
+      {
+        options: optionsStore,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      options: { model: 'gemini-4-neon', thought_level: 'high' },
+    })
+    await sessions.open(created.id)
+    expect(sessions.summary(created.id).model).toBeNull()
+
+    await sessions.prompt(created.id, [{ type: 'text', text: 'run after offline start' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
+    })
+    expect(promptSessions).toEqual(['acp-agy-1'])
+
+    // 恢复网络后点击重试：应重建干净会话、拉取最新启动选项并应用用户期望的 model/thought_level，随后重试成功。
+    online = true
+    await sessions.retry(created.id)
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+    })
+    expect(promptSessions).toEqual(['acp-agy-1', 'acp-agy-2'])
+    expect(setConfigCalls).toContainEqual({
+      sessionId: 'acp-agy-2',
+      id: 'model',
+      value: 'gemini-4-neon',
+    })
+    expect(setConfigCalls).toContainEqual({
+      sessionId: 'acp-agy-2',
+      id: 'thought_level',
+      value: 'high',
+    })
+    expect(sessions.summary(created.id).model).toBe('gemini-4-neon')
+  })
+
+  it('sessions.retry 对已有历史回复但缺失模型的会话保留上下文，通过重刷配置与 setConfigOption 补齐模型 (#4556)', async () => {
+    const repo = path.join(dir, 'repo-retry-answered-missing-model')
+    await mkdir(repo, { recursive: true })
+
+    let activeModel: string | null = null
+    const newSession = vi.fn(async () => ({ sessionId: 'unexpected-new', config: [] }))
+    const setConfigOption = vi.fn(async (_acpId: string, id: string, value: string | boolean) => {
+      if (id === 'model' && typeof value === 'string') activeModel = value
+      return [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          value: activeModel ?? 'gemini-4-neon',
+          choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+        },
+      ]
+    })
+    const promptCalls: string[] = []
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      resumeSession: async () => ({ config: [] }),
+      setConfigOption,
+      prompt: async (acpId: string) => {
+        promptCalls.push(acpId)
+        if (!activeModel) {
+          throw new Error(
+            'failed to construct executor: plan model not specified; you must specify a valid model',
+          )
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const readConfig = vi.fn(async () => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'gemini-4-neon',
+        choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ])
+
+    const storedEntries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'First turn' }] },
+      { kind: 'agent', id: 'a:2', markdown: 'Done', attachments: [], streaming: false },
+      { kind: 'turn_end', id: 'te:3', stopReason: 'end_turn', durationMs: 1_000 },
+      { kind: 'user', id: 'u:4', content: [{ type: 'text', text: 'Second turn' }] },
+      {
+        kind: 'notice',
+        id: 'n:5',
+        severity: 'error',
+        title: 'The turn failed',
+        description:
+          'failed to construct executor: plan model not specified; you must specify a valid model',
+        cause: 'turn_failed',
+      },
+    ]
+    const stored: StoredThread = {
+      head: { agentId: 'antigravity', acpSessionId: 'acp-history-1' },
+      session: EMPTY_SESSION,
+      entries: storedEntries.map((entry, pos) => ({ pos, entry })),
+      setAside: [],
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async () => ({
+        head: stored.head,
+        session: stored.session,
+        entries: storedEntries,
+        from: 0,
+        older: null,
+        plan: null,
+      }),
+      load: async () => stored,
+      write: async () => undefined,
+    }
+
+    const seed = manager({}, { threads })
+    const now = Date.now()
+    seed.file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-history-missing-model',
+          agentId: 'antigravity',
+          acpSessionId: 'acp-history-1',
+          projectPath: repo,
+          title: 'History session missing model',
+          createdAt: now,
+          updatedAt: now,
+          lastViewedAt: now,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    await seed.file.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        threads,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          readConfig,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    await sessions.retry('sess-history-missing-model')
+    await vi.waitFor(() => {
+      expect(sessions.summary('sess-history-missing-model').lastTurn?.reason).toBe('end_turn')
+    })
+    expect(newSession).not.toHaveBeenCalled()
+    expect(readConfig).toHaveBeenCalledTimes(1)
+    expect(setConfigOption).toHaveBeenCalledWith('acp-history-1', 'model', 'gemini-4-neon')
+    expect(promptCalls).toEqual(['acp-history-1'])
+    expect(sessions.summary('sess-history-missing-model').model).toBe('gemini-4-neon')
   })
 })
 

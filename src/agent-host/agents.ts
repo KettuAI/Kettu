@@ -77,7 +77,7 @@ import {
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
-import { readAntigravityUsage } from './antigravity-usage'
+import { antigravityAuthFailureKind, readAntigravityUsage } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
 import {
@@ -86,6 +86,7 @@ import {
   antigravityTokenFile,
   antigravityUsageProbeHome,
   importAgyTokenText,
+  isAgyTransientNetworkError,
   probeAntigravityFolder,
   probeSystemKeychainAgyAccount,
   readAgyLogIdentity,
@@ -6018,7 +6019,7 @@ export class AgentManager {
         now,
       )
     } catch (error) {
-      throw this.limitsError(slot, error)
+      throw await this.antigravityLimitsError(slot, error, { force, ownHome })
     }
     // `agy -p "/usage"` authenticates with the active keyring/file token and writes the observed
     // email into a fresh CLI log; sync identity before merging limits so an external account switch
@@ -6065,12 +6066,74 @@ export class AgentManager {
         await this.syncAntigravityIdentity(slot)
       }
     } catch (error) {
+      if (
+        error instanceof AgentRequestError &&
+        error.kind === 'auth_required' &&
+        isAgyTransientNetworkError(error.message)
+      ) {
+        throw new HostError('agent_error', error.message)
+      }
       throw this.limitsError(slot, error)
     }
     if (slot.signIn === 'required') {
       throw new HostError('auth_required', t('agent.antigravitySignedOut', { agent: slot.name }))
     }
     return slot.signInMethod
+  }
+
+  /**
+   * 分类处理 Antigravity 限额读取失败：
+   * - 明确凭据失效（`invalid_grant`/`unauthorized_client`/401/403/缺本地 Token 文件）才翻转 `signIn = 'required'`；
+   * - 瞬态网络故障或后台轮询遇到无明确 OAuth 拒绝的裸登录提示时，保留既有登录态与账号信息，仅记录 `limitsError` 并退避重试。
+   */
+  private async antigravityLimitsError(
+    slot: Slot,
+    error: unknown,
+    options: { force: boolean; ownHome: string | null },
+  ): Promise<HostError> {
+    if (!(error instanceof AgentRequestError) || error.kind !== 'auth_required') {
+      return agentError(error)
+    }
+    const kind = antigravityAuthFailureKind(error)
+    if (kind === 'confirmed') {
+      this.authRequired(slot.id)
+      return agentError(error)
+    }
+    if (kind === 'prompt') {
+      if (options.ownHome) {
+        const summary = await readAgyTokenSummary(
+          antigravityTokenFile(options.ownHome, this.deps.platform),
+        )
+        if (!summary.usable) {
+          slot.agyTokenPresent = false
+          this.authRequired(slot.id)
+          return agentError(error)
+        }
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: agy usage printed a sign-in prompt while local token is still usable; keeping signed-in state for retry`,
+        )
+        return new HostError('agent_error', error.message)
+      }
+      const hadSignedIn =
+        slot.signIn === 'signed-in' ||
+        slot.account?.kind === 'account' ||
+        antigravityLimitsRead(slot.signInMethod) === 'read'
+      if (!options.force && hadSignedIn) {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: background agy usage printed a sign-in prompt without explicit credential rejection; keeping signed-in state for retry`,
+        )
+        return new HostError('agent_error', error.message)
+      }
+      this.authRequired(slot.id)
+      return agentError(error)
+    }
+    if (isAgyTransientNetworkError(error.message)) {
+      return new HostError('agent_error', error.message)
+    }
+    this.authRequired(slot.id)
+    return agentError(error)
   }
 
   private antigravityHome(slot: Slot): { ownHome: string | null; home: string } {
@@ -6266,7 +6329,9 @@ export class AgentManager {
       return true
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.authRequired(slot.id)
+        if (!isAgyTransientNetworkError(error.message)) {
+          this.authRequired(slot.id)
+        }
         return false
       }
       // A failed best-effort plan probe must not leave the agent wedged in `failed` when cached

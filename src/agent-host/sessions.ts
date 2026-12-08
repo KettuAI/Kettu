@@ -89,7 +89,12 @@ import {
   usedAtEnd,
 } from '@shared/rewind'
 import { firstLine, OUTLINE_TEXT, outlineText } from '@shared/outline'
-import { limitLevel, limitsForModel, modelOptionForValue } from '@shared/plan-limits'
+import {
+  isNonLimitTurnError,
+  limitLevel,
+  limitsForModel,
+  modelOptionForValue,
+} from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { longEnough, queryWords } from '@shared/search-fold'
 import { mentionedSkills } from '@shared/slash'
@@ -16281,6 +16286,8 @@ export class SessionManager {
     const status = live.thread.session.status
     const failed = canSend(status) ? retryableTurn(live.thread) : null
     if (failed) {
+      await this.recoverMissingStartOptionsForRetry(live)
+      if (live.closing || this.live.get(sessionId) !== live || live.opening) return
       live.used = true
       if (failedAfterTurnEnd(live.thread, failed)) {
         // The opening user prompt already settled before a background wakeup failed; resume in
@@ -16306,6 +16313,8 @@ export class SessionManager {
       return
     }
     if (canSend(status) && trailingRetryableNotice(live.thread)) {
+      await this.recoverMissingStartOptionsForRetry(live)
+      if (live.closing || this.live.get(sessionId) !== live || live.opening) return
       live.used = true
       this.startTurn(
         live,
@@ -16332,6 +16341,8 @@ export class SessionManager {
         return
       case 'prompt':
         // The turn attaches the session again if it has to.
+        await this.recoverMissingStartOptionsForRetry(live)
+        if (live.closing || this.live.get(sessionId) !== live || live.opening) return
         this.update(live, { status: 'ready', error: null })
         this.startTurn(
           live,
@@ -16355,6 +16366,210 @@ export class SessionManager {
         } else {
           await this.runOpening(live)
         }
+    }
+  }
+
+  /** 判断会话当前是否已持有有效的非空模型配置。 */
+  private hasConfiguredModel(live: Live): boolean {
+    const configModel = live.thread.session.config.find((option) => option.category === 'model')
+    if (typeof configModel?.value === 'string' && configModel.value.trim() !== '') return true
+    return typeof live.record.model === 'string' && live.record.model.trim() !== ''
+  }
+
+  /** 判断会话是否从未收到过任何智能体回复内容（首轮即失败，可安全重建底层空会话）。 */
+  private hasNeverAnswered(live: Live): boolean {
+    const answered = (entry: ThreadEntry | undefined): boolean =>
+      entry !== undefined &&
+      (entry.kind === 'agent' ||
+        entry.kind === 'thought' ||
+        entry.kind === 'tool' ||
+        (entry.kind === 'turn_end' && entry.stopReason !== 'cancelled'))
+    // 已被分页截断的旧条目属于历史对话，不算作从未回复。
+    return (
+      this.leftOut(live) === 0 &&
+      !live.thread.order.some((id) => answered(live.thread.byId[id])) &&
+      !(live.setAside ?? []).some(({ entry }) => answered(entry))
+    )
+  }
+
+  /** 检查会话最近一次失败报错或末尾失败提示是否属于缺少有效模型/执行器配置。 */
+  private hasMissingModelFailure(live: Live): boolean {
+    const missingModelRe =
+      /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|failed\s+to\s+construct\s+executor/i
+    if (
+      typeof live.record.lastTurn?.error === 'string' &&
+      missingModelRe.test(live.record.lastTurn.error)
+    ) {
+      return true
+    }
+    for (let i = live.thread.order.length - 1; i >= 0; i--) {
+      const entry = live.thread.byId[live.thread.order[i]!]
+      if (!entry) continue
+      if (entry.kind === 'notice' && entry.severity === 'error') {
+        const text = `${entry.title}\n${entry.description ?? ''}`
+        return missingModelRe.test(text)
+      }
+      if (entry.kind === 'user' || entry.kind === 'turn_end') break
+    }
+    return false
+  }
+
+  /**
+   * 重试失败回合前，若会话因先前断网启动而缺失模型/启动选项，先重刷启动选项并补齐模型配置：
+   * - 首轮尚未收到任何答复且底层支持 `newSession` 时，原子重建干净会话以拿到恢复网络后的完整选项列表，并重新应用期望启动选项；
+   * - 已有历史答复或无法重建会话时，通过 `readConfig`/`readOptions` 重刷选项列表后向当前会话下发模型配置。
+   */
+  private async recoverMissingStartOptionsForRetry(live: Live): Promise<void> {
+    if (live.record.provider || this.hasConfiguredModel(live)) return
+    const { agentId } = live.record
+    const remembered = this.deps.options?.rememberedOf(agentId) ?? {}
+    const cachedConfig = this.deps.options?.get(agentId)?.config ?? []
+    const hasModelSignal =
+      Object.keys(live.startValues).length > 0 ||
+      (live.record.config !== undefined && Object.keys(live.record.config).length > 0) ||
+      Object.keys(remembered).length > 0 ||
+      cachedConfig.some((option) => option.category === 'model') ||
+      this.hasMissingModelFailure(live)
+    if (!hasModelSignal) return
+
+    const gone = (): boolean => live.closing || this.live.get(live.id) !== live
+    const targetValues: Record<string, string | boolean> = {
+      ...remembered,
+      ...live.record.config,
+      ...live.startValues,
+    }
+    const cwd = await this.cwdOf(live).catch(() => live.record.projectPath)
+
+    // 首轮尚未产出任何答复的残缺会话可直接重建底层 session，确保拿到恢复网络后的最新模型列表。
+    if (this.hasNeverAnswered(live)) {
+      const runtime = await this.deps.agents.ensureReady(agentId).catch(() => null)
+      if (gone()) return
+      if (
+        runtime &&
+        !runtime.connection.isClosed &&
+        typeof runtime.connection.newSession === 'function'
+      ) {
+        try {
+          let attach = await this.attachOptions(live.id, live.record, runtime, {
+            freshPrefix: true,
+          })
+          const savedMode = this.savedModeOf(live, live.thread.session.config)
+          if (
+            this.startsInFullAccess(live, targetValues) ||
+            (typeof savedMode === 'string' && isFullAccessMode(savedMode))
+          ) {
+            attach = { ...attach, fullAccess: true }
+          }
+          const setup = await runtime.connection.newSession(cwd, attach)
+          if (gone()) {
+            await this.removeUnlisted(live.id, runtime, setup.sessionId)
+            return
+          }
+          const setupHasModel = setup.config.some(
+            (option) =>
+              option.category === 'model' &&
+              ((typeof option.value === 'string' && option.value.trim() !== '') ||
+                (option.choices?.length ?? 0) > 0),
+          )
+          if (!setupHasModel && setup.config.length === 0) {
+            await this.removeUnlisted(live.id, runtime, setup.sessionId)
+            return
+          }
+          const oldAcpSessionId = live.record.acpSessionId
+          const oldConnection = live.connection
+          if (oldAcpSessionId && oldConnection) {
+            oldConnection.unregister(oldAcpSessionId, live.target)
+          }
+          live.record.acpSessionId = setup.sessionId
+          this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
+          this.stampConfig(live.record)
+          this.attach(live, runtime.connection)
+          this.attachedOn(live, setup.harnessVersion, false)
+          live.sessionDirty = true
+          this.deps.options?.started(
+            agentId,
+            setup.config,
+            pathKey(live.record.projectPath, this.deps.platform),
+          )
+          if (setup.config.length > 0) {
+            void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+          }
+          this.update(live, {
+            acpSessionId: setup.sessionId,
+            config: setup.config,
+            error: null,
+          })
+          this.save(live)
+          if (oldAcpSessionId && oldAcpSessionId !== setup.sessionId) {
+            await this.removeUnlisted(live.id, runtime, oldAcpSessionId)
+          }
+          if (gone() || runtime.connection.isClosed) return
+          if (Object.keys(targetValues).length > 0) {
+            await this.applyStartOptions(live, runtime.connection, targetValues, {
+              restore: false,
+              remember: false,
+              stop: () => gone() || runtime.connection.isClosed,
+            })
+          }
+          if (!gone()) this.persist(live)
+          return
+        } catch (error) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Session ${live.id} (${agentId}): could not rebuild missing start options on retry: ${agentError(error).message}`,
+          )
+        }
+      }
+    }
+
+    if (gone()) return
+    // 已有历史对话或不支持重建会话时，重刷选项列表并向当前会话补发模型配置。
+    let freshConfig: ConfigOption[] | null = null
+    if (typeof this.deps.agents.readConfig === 'function') {
+      freshConfig = await this.deps.agents.readConfig(agentId, cwd).catch(() => null)
+    }
+    if (
+      (!freshConfig || freshConfig.length === 0) &&
+      typeof this.deps.agents.readOptions === 'function'
+    ) {
+      await this.deps.agents.readOptions(agentId, cwd).catch(() => {})
+      freshConfig = this.deps.options?.get(agentId)?.config ?? null
+    }
+    if (!freshConfig || freshConfig.length === 0) {
+      freshConfig = cachedConfig.length > 0 ? cachedConfig : null
+    }
+    if (gone() || !freshConfig || freshConfig.length === 0) return
+
+    const validCurrent = live.thread.session.config.filter(
+      (option) =>
+        option.category !== 'model' ||
+        (typeof option.value === 'string' && option.value.trim() !== ''),
+    )
+    const mergedConfig = mergePreservedConfig(freshConfig, validCurrent)
+    const freshModel = mergedConfig.find((option) => option.category === 'model')
+    if (!freshModel) return
+
+    const valuesToApply: Record<string, string | boolean> = { ...targetValues }
+    const hasWantedModel = Object.keys(valuesToApply).some(
+      (id) => id === freshModel.id || id === 'model',
+    )
+    if (!hasWantedModel && typeof freshModel.value === 'string' && freshModel.value.trim() !== '') {
+      valuesToApply[freshModel.id] = freshModel.value
+    }
+    const connection = live.connection ?? (await this.connect(live).catch(() => null))
+    if (gone() || !connection || connection.isClosed) return
+    if (typeof connection.setConfigOption !== 'function') return
+
+    const applied = await this.applyStartOptions(live, connection, valuesToApply, {
+      restore: true,
+      remember: false,
+      from: mergedConfig,
+      stop: () => gone() || connection.isClosed,
+      resend: new Set([freshModel.id]),
+    })
+    if (!gone()) {
+      this.update(live, { config: applied })
+      this.persist(live)
     }
   }
 
@@ -17546,18 +17761,7 @@ export class SessionManager {
    */
   private neverAnswered(live: Live, error: unknown): boolean {
     if (!(error instanceof AgentRequestError) || !unknownSession(error)) return false
-    const answered = (entry: ThreadEntry | undefined): boolean =>
-      entry !== undefined &&
-      (entry.kind === 'agent' ||
-        entry.kind === 'thought' ||
-        entry.kind === 'tool' ||
-        (entry.kind === 'turn_end' && entry.stopReason !== 'cancelled'))
-    // What a window left in the store is the agent's own: it answered.
-    return (
-      this.leftOut(live) === 0 &&
-      !live.thread.order.some((id) => answered(live.thread.byId[id])) &&
-      !(live.setAside ?? []).some(({ entry }) => answered(entry))
-    )
+    return this.hasNeverAnswered(live)
   }
 
   /**
@@ -21742,18 +21946,42 @@ export class SessionManager {
     return id
   }
 
+  /** 取会话当前有效的模型配置选项；若配置中的模型值为空串，则回退到持久化记录的 model。 */
+  private modelOptionOf(
+    config: readonly ConfigOption[],
+    fallbackModel: string | null | undefined,
+  ): ConfigOption | undefined {
+    const configModel = config.find((option) => option.category === 'model')
+    if (typeof configModel?.value === 'string' && configModel.value.trim() !== '') {
+      return configModel
+    }
+    return modelOptionForValue(configModel, fallbackModel ?? null)
+  }
+
   /**
    * The ending of a turn that failed: `limit` when a used-up window of the agent's holds back the
    * session's model, as a plan refusing the request leaves it.
    */
-  private failedTurn(live: Live, message: string, now: number): LastTurn {
+  private failedTurn(
+    live: Live,
+    message: string,
+    now: number,
+    options: { allowLimit?: boolean } = {},
+  ): LastTurn {
     const error = firstLine(message)
     const exitCode = extractExitCode(message)
+    // 明确的断网/网络传输、模型参数缺失、鉴权或上下文超限等非限额报错绝不归类为限额耗尽。
+    if (options.allowLimit === false || isNonLimitTurnError(message)) {
+      return {
+        reason: 'failed',
+        endedAt: now,
+        error,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      }
+    }
     const { agentId } = live.record
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
-    const model =
-      live.thread.session.config.find((option) => option.category === 'model') ??
-      modelOptionForValue(undefined, live.record.model ?? null)
+    const model = this.modelOptionOf(live.thread.session.config, live.record.model)
     const limit = reachedLimit(status, model, now)
     if (!limit || !status) {
       return {
@@ -21779,7 +22007,15 @@ export class SessionManager {
   turnLimited(sessionId: string, status: AgentStatus, limit: PlanLimit): void {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record || record.lastTurn?.reason !== 'failed' || live?.turn) return
+    if (
+      !record ||
+      live?.thread.session.status === 'auth_required' ||
+      record.lastTurn?.reason !== 'failed' ||
+      isNonLimitTurnError(record.lastTurn.error) ||
+      live?.turn
+    ) {
+      return
+    }
     record.lastTurn = { ...record.lastTurn, reason: 'limit', limit: lastTurnLimit(status, limit) }
     this.planContinue(record)
     if (live) this.persist(live)
@@ -21842,9 +22078,7 @@ export class SessionManager {
     await this.deps.agents.refreshLimits(agentId).catch(() => {})
     if (!this.deps.agents.has(agentId)) return
     const page = await this.readPage(record, (store) => store.page(sessionId, null, null, 'refs'))
-    const model =
-      page?.session.config.find((option) => option.category === 'model') ??
-      modelOptionForValue(undefined, record.model ?? null)
+    const model = this.modelOptionOf(page?.session.config ?? [], record.model)
     const held = reachedLimit(this.deps.agents.status(agentId), model, this.now())
     if (held) {
       if (held.resetsAt !== null && held.resetsAt > this.now()) {
@@ -22711,7 +22945,13 @@ export class SessionManager {
         ? `${cutNotice.title}: ${cutNotice.description}`
         : cutNotice.title
       : mapped.message
-    live.record.lastTurn = this.failedTurn(live, failureText, now)
+    const allowLimit =
+      !authRequired &&
+      !contextOverflow &&
+      !(error instanceof BotReportStallError) &&
+      !isNonLimitTurnError(failureText) &&
+      !(rawError !== undefined && isNonLimitTurnError(rawError))
+    live.record.lastTurn = this.failedTurn(live, failureText, now, { allowLimit })
     this.planContinue(live.record)
     const existingNoticeId =
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
@@ -22890,7 +23130,12 @@ export class SessionManager {
       entryId: turn.entryId,
       ...(turn.interSession ? { interSession: true } : {}),
     })
-    live.record.lastTurn = this.failedTurn(live, failure.message, this.now())
+    const rawConnectError = error instanceof Error ? error.message : undefined
+    const allowLimit =
+      failure.code !== 'auth_required' &&
+      !isNonLimitTurnError(failure.message) &&
+      !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
+    live.record.lastTurn = this.failedTurn(live, failure.message, this.now(), { allowLimit })
     this.planContinue(live.record)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
@@ -23838,9 +24083,7 @@ export class SessionManager {
     const { agentId } = live.record
     if (!this.deps.agents.has(agentId)) return false
     const now = this.now()
-    const model =
-      live.thread.session.config.find((option) => option.category === 'model') ??
-      modelOptionForValue(undefined, live.record.model ?? null)
+    const model = this.modelOptionOf(live.thread.session.config, live.record.model)
     return limitsForModel(this.deps.agents.status(agentId).limits, model).some(
       (limit) =>
         !limit.extraUsage &&

@@ -4,18 +4,20 @@
 // print mode opens a browser to sign in while `agy usage --json` prints a sign-in error, so any
 // auth prompt aborts the process immediately and surfaces `auth_required`.
 
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import {
   antigravityTokenFile,
   antigravityUsageProbeHome,
+  isAgyExplicitAuthRejection,
   isAgyTokenRefreshFailure,
+  isAgyTransientNetworkError,
   writeAgyTokenFile,
 } from './antigravity-token'
 import { AgentRequestError } from './connection'
-import { findCommand, isExecutableFile, type Env } from './find-command'
+import { findCommand, getEnv, isExecutableFile, type Env } from './find-command'
 import { t } from './i18n'
 import { AGY_CLI } from './installed-cli'
 import { withHome } from './shell-env'
@@ -110,6 +112,21 @@ function shouldPreferUsageSubcommand(version?: string | null): boolean {
   return true
 }
 
+/** `auth_required` 错误携带的 Antigravity 凭据判定分级：`confirmed` 为确凿凭据失效，`prompt` 仅为登录提示。 */
+export type AntigravityAuthFailureKind = 'confirmed' | 'prompt'
+
+const MAX_CLI_LOG_TAIL_BYTES = 16 * 1024
+const CLI_LOG_LOOKBACK_MS = 2_000
+
+/** 从 `AgentRequestError` 读取 Antigravity 凭据失效确认分级，供上层区分真实登出与可疑瞬态提示。 */
+export function antigravityAuthFailureKind(error: unknown): AntigravityAuthFailureKind | null {
+  if (!(error instanceof AgentRequestError) || error.kind !== 'auth_required') return null
+  const data = error.data
+  if (!data || typeof data !== 'object') return null
+  const kind = (data as { antigravityAuth?: unknown }).antigravityAuth
+  return kind === 'confirmed' || kind === 'prompt' ? kind : null
+}
+
 function cliErrorLine(output: string): string | null {
   for (const raw of output.split(/\r?\n/)) {
     const match = /^error:\s*(.+)$/i.exec(raw.trim())
@@ -120,12 +137,74 @@ function cliErrorLine(output: string): string | null {
 
 function refreshFailureDetail(output: string): string {
   const cliError = cliErrorLine(output)
-  if (cliError) return cliError.slice(0, 180)
+  if (cliError && isAgyTokenRefreshFailure(cliError)) return cliError.slice(0, 180)
   for (const raw of output.split(/\r?\n/)) {
     const trimmed = raw.trim()
     if (trimmed && isAgyTokenRefreshFailure(trimmed)) return trimmed.slice(0, 180)
   }
-  return 'invalid_grant'
+  return cliError ? cliError.slice(0, 180) : 'invalid_grant'
+}
+
+function transientErrorDetail(output: string): string {
+  for (const raw of output.split(/\r?\n/)) {
+    const trimmed = raw.trim()
+    if (trimmed && isAgyTransientNetworkError(trimmed)) return trimmed.slice(0, 180)
+  }
+  const cliError = cliErrorLine(output)
+  return cliError ? cliError.slice(0, 180) : 'network error'
+}
+
+async function readTailText(file: string, size: number): Promise<string> {
+  if (size <= MAX_CLI_LOG_TAIL_BYTES) return readFile(file, 'utf8')
+  const handle = await open(file, 'r')
+  try {
+    const buffer = Buffer.allocUnsafe(MAX_CLI_LOG_TAIL_BYTES)
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      MAX_CLI_LOG_TAIL_BYTES,
+      Math.max(0, size - MAX_CLI_LOG_TAIL_BYTES),
+    )
+    return buffer.subarray(0, bytesRead).toString('utf8')
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+/**
+ * `agy usage --json` 遇 OAuth 刷新超时/网络抖动时会将 `keyringAuth: timed out`、`TLS handshake timeout`
+ * 等详情写入本次 `cli-*.log` 并在标准输出仅打印登录提示；这里只读检查本次调用刚生成的最新日志，
+ * 若确认为瞬态网络错误且不含明确凭据失效，则提取瞬态错误摘要，避免误判为已登出。
+ */
+async function recentAgyCliLogTransientError(
+  home: string | null,
+  platform: Platform,
+  sinceMs: number,
+): Promise<string | null> {
+  if (!home) return null
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const logDir = p.join(home, '.gemini', 'antigravity-cli', 'log')
+  let entries: string[]
+  try {
+    entries = await readdir(logDir)
+  } catch {
+    return null
+  }
+  const candidates = entries
+    .filter((name) => name.startsWith('cli-') && name.endsWith('.log'))
+    .sort((a, b) => b.localeCompare(a))
+    .slice(0, 3)
+  for (const name of candidates) {
+    const file = p.join(logDir, name)
+    const info = await stat(file).catch(() => null)
+    if (!info || !info.isFile() || info.size <= 0) continue
+    if (info.mtimeMs < sinceMs - CLI_LOG_LOOKBACK_MS) continue
+    const text = await readTailText(file, info.size).catch(() => null)
+    if (!text) continue
+    if (isAgyExplicitAuthRejection(text)) return null
+    if (isAgyTransientNetworkError(text)) return transientErrorDetail(text)
+  }
+  return null
 }
 
 type UsageAttempt = { ok: true; payload: unknown } | { ok: false; fallback: true }
@@ -137,6 +216,7 @@ async function runUsageInvocation(
   invocationArgs: readonly string[],
   allowSubcommandFallback: boolean,
 ): Promise<UsageAttempt> {
+  const startedAt = Date.now()
   const abort = new AbortController()
   let signIn = false
   const run = await (deps.run ?? runProgram)({
@@ -161,12 +241,42 @@ async function runUsageInvocation(
         agent: deps.name,
         detail: refreshFailureDetail(outputText),
       }),
+      null,
+      { antigravityAuth: 'confirmed' },
     )
   }
-  if (signIn || SIGN_IN_PROMPT.test(outputText)) {
+  if (isAgyExplicitAuthRejection(outputText)) {
     throw new AgentRequestError(
       'auth_required',
       t('agent.antigravitySignedOut', { agent: deps.name }),
+      null,
+      { antigravityAuth: 'confirmed' },
+    )
+  }
+  if (isAgyTransientNetworkError(outputText)) {
+    throw new Error(
+      t('agent.antigravityLimitsFailed', {
+        agent: deps.name,
+        error: transientErrorDetail(outputText),
+      }),
+    )
+  }
+  if (signIn || SIGN_IN_PROMPT.test(outputText)) {
+    const effectiveHome =
+      getEnv(env, deps.platform === 'win32' ? 'USERPROFILE' : 'HOME', deps.platform) ?? null
+    const logTransient = await recentAgyCliLogTransientError(
+      effectiveHome,
+      deps.platform,
+      startedAt,
+    )
+    if (logTransient !== null) {
+      throw new Error(t('agent.antigravityLimitsFailed', { agent: deps.name, error: logTransient }))
+    }
+    throw new AgentRequestError(
+      'auth_required',
+      t('agent.antigravitySignedOut', { agent: deps.name }),
+      null,
+      { antigravityAuth: 'prompt' },
     )
   }
   if (run.timedOut) {
@@ -208,10 +318,22 @@ async function withIsolatedProbeHome<T>(
   let originalToken: string
   try {
     originalToken = await readFile(sourceTokenPath, 'utf8')
-  } catch {
-    throw new AgentRequestError(
-      'auth_required',
-      t('agent.antigravitySignedOut', { agent: deps.name }),
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new AgentRequestError(
+        'auth_required',
+        t('agent.antigravitySignedOut', { agent: deps.name }),
+        null,
+        { antigravityAuth: 'confirmed' },
+      )
+    }
+    throw new Error(
+      t('agent.antigravityLimitsFailed', {
+        agent: deps.name,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+      { cause: error },
     )
   }
 
@@ -287,6 +409,16 @@ export async function readAntigravityUsage(
           agent: deps.name,
           detail: failed.slice(0, 180),
         }),
+        null,
+        { antigravityAuth: 'confirmed' },
+      )
+    }
+    if (isAgyExplicitAuthRejection(failed)) {
+      throw new AgentRequestError(
+        'auth_required',
+        t('agent.antigravitySignedOut', { agent: deps.name }),
+        null,
+        { antigravityAuth: 'confirmed' },
       )
     }
     throw new Error(t('agent.antigravityLimitsFailed', { agent: deps.name, error: failed }))
