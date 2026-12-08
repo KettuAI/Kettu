@@ -191,7 +191,9 @@ jobs:
           cache: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '' || 'pnpm' }}
       - run: pnpm install --frozen-lockfile
       - name: Run test shard ${{ matrix.shard }}/4
-        run: pnpm exec vitest run --shard=${{ matrix.shard }}/4
+        run: >-
+          pnpm exec vitest run --shard=${{ matrix.shard }}/4
+          ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '--maxWorkers=4' || '' }}
 
   # The name is the check the ruleset on main requires. A skipped job still reports a check, which
   # counts as passing, so a draft's skipped run must not be named CI, or a pull request marked ready
