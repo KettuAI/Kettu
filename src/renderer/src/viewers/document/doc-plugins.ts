@@ -15,8 +15,10 @@ import {
   type NodeView,
   type ViewMutationRecord,
 } from '@tiptap/pm/view'
+import { drawTex, renderTex } from '@renderer/features/session/markdown/tex'
 import { wordDiff } from './word-diff'
 import { plainLines } from './agent-cursor'
+import { isMathCodeLanguage } from './schema'
 
 /** What the window marks, by the index of the document's top-level nodes. */
 export interface Marks {
@@ -447,10 +449,23 @@ export function codeHighlight(highlight: Highlight): Extension {
 export type DrawDiagram = (code: string, into: HTMLElement) => void
 
 const pictureKey = new PluginKey<DecorationSet>('kdPictures')
+const mathCodeRenderable = new WeakMap<PMNode, boolean>()
+
+/** 缓存判断 `math`/`latex`/`tex` 围栏代码块能否通过 KaTeX 成功渲染，失败时保留原代码块源码。 */
+function canRenderMathCode(node: PMNode): boolean {
+  let ok = mathCodeRenderable.get(node)
+  if (ok === undefined) {
+    const code = node.textContent.trim()
+    ok = code.length > 0 && renderTex(code, true).ok
+    mathCodeRenderable.set(node, ok)
+  }
+  return ok
+}
 
 /**
- * Diagrams drawn under their Mermaid source, which shows only while the caret is in it, and the
- * words under a picture from its title.
+ * Diagrams drawn under their Mermaid source, KaTeX math blocks drawn under `math`/`latex`/`tex`
+ * fences (which show their source only while the caret is in them or when KaTeX cannot render),
+ * and the words under a picture from its title.
  */
 export function pictures(draw: DrawDiagram, theme: () => string): Extension {
   const decorate = (state: EditorState, editable: boolean): DecorationSet => {
@@ -458,23 +473,47 @@ export function pictures(draw: DrawDiagram, theme: () => string): Extension {
     const { from, to } = state.selection
     state.doc.descendants((node, pos) => {
       if (node.type.name === 'codeBlock') {
-        if (node.attrs.language !== 'mermaid') return false
+        const language = String(node.attrs.language ?? '')
         const code = node.textContent
         const end = pos + node.nodeSize
         const inside = editable && from >= pos && to <= end
-        if (!inside) out.push(Decoration.node(pos, end, { 'data-source-hidden': '' }))
-        out.push(
-          Decoration.widget(
-            end,
-            () => {
-              const box = el('div', 'kd-diagram')
-              box.dataset.pos = String(pos)
-              draw(code, box)
-              return box
-            },
-            { side: -1, key: `diagram-${theme()}-${code}`, ignoreSelection: true },
-          ),
-        )
+        if (language === 'mermaid') {
+          if (!inside) out.push(Decoration.node(pos, end, { 'data-source-hidden': '' }))
+          out.push(
+            Decoration.widget(
+              end,
+              () => {
+                const box = el('div', 'kd-diagram')
+                box.dataset.pos = String(pos)
+                draw(code, box)
+                return box
+              },
+              { side: -1, key: `diagram-${theme()}-${code}`, ignoreSelection: true },
+            ),
+          )
+          return false
+        }
+        if (isMathCodeLanguage(language) && canRenderMathCode(node)) {
+          const trimmed = code.trim()
+          if (!inside) out.push(Decoration.node(pos, end, { 'data-source-hidden': '' }))
+          out.push(
+            Decoration.widget(
+              end,
+              () => {
+                const box = el('div', 'tiptap-mathematics-render kd-math-block')
+                box.dataset.type = 'block-math'
+                box.dataset.pos = String(pos)
+                const inner = document.createElement('div')
+                inner.className = 'block-math-inner'
+                drawTex(trimmed, true, inner)
+                box.append(inner)
+                return box
+              },
+              { side: -1, key: `math-code-${trimmed}`, ignoreSelection: true },
+            ),
+          )
+          return false
+        }
         return false
       }
       if (node.type.name === 'image') {

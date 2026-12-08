@@ -7,8 +7,8 @@
 import { getSchema, type JSONContent } from '@tiptap/core'
 import { MarkdownManager } from '@tiptap/markdown'
 import type { Node as PMNode, Schema } from '@tiptap/pm/model'
-import { markdownBlocks } from '@shared/artifact-document'
-import { documentExtensions } from './schema'
+import { markdownBlocks, type MarkdownBlock } from '@shared/artifact-document'
+import { documentExtensions, matchBlockMath } from './schema'
 
 /** Blocks Markdown has no node for, kept as written. */
 const RAW_KINDS = new Set(['HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock'])
@@ -118,6 +118,82 @@ function softBreaks(node: JSONContent, code = false): JSONContent {
   }
   if (!node.content) return node
   return { ...node, content: node.content.map((child) => softBreaks(child, inCode)) }
+}
+
+/** 更新一段行文本对行内反引号跨行状态的影响（`openFenceLen === 0` 表示不在反引号代码片段内）。 */
+function advanceInlineBackticks(line: string, openFenceLen: number): number {
+  let state = openFenceLen
+  for (let i = 0; i < line.length;) {
+    if (line[i] !== '`') {
+      i++
+      continue
+    }
+    let run = 1
+    while (i + run < line.length && line[i + run] === '`') run++
+    if (state === 0) state = run
+    else if (state === run) state = 0
+    i += run
+  }
+  return state
+}
+
+/**
+ * 将 `@lezer/markdown`（仅 GFM）合并进同一 `Paragraph` 块内、紧邻正文（无空行）的
+ * 独立块级公式（`$$...$$` / `\[...\]`）按原文精确字节偏移拆分为独立 `MathBlock`，
+ * 确保紧邻正文的块级公式既可走 `BlockMaths` 渲染，又能在未修改时保持字节级无损写回。
+ */
+export function documentBlocks(text: string): MarkdownBlock[] {
+  const rawBlocks = markdownBlocks(text)
+  const out: MarkdownBlock[] = []
+  for (const block of rawBlocks) {
+    if (block.kind !== 'Paragraph') {
+      out.push(block)
+      continue
+    }
+    const slice = text.slice(block.from, block.to)
+    if (!slice.includes('$$') && !slice.includes('\\[')) {
+      out.push(block)
+      continue
+    }
+    let pos = 0
+    let paraStart = -1
+    let paraEnd = -1
+    let backticks = 0
+    let split = false
+    const parts: MarkdownBlock[] = []
+    const flushPara = () => {
+      if (paraStart >= 0 && paraEnd > paraStart) {
+        parts.push({ from: block.from + paraStart, to: block.from + paraEnd, kind: 'Paragraph' })
+      }
+      paraStart = -1
+      paraEnd = -1
+    }
+    while (pos < slice.length) {
+      const nl = slice.indexOf('\n', pos)
+      const lineEnd = nl < 0 ? slice.length : nl > pos && slice[nl - 1] === '\r' ? nl - 1 : nl
+      const next = nl < 0 ? slice.length : nl + 1
+      const matched = backticks === 0 ? matchBlockMath(slice.slice(pos)) : null
+      if (matched) {
+        flushPara()
+        let mathEnd = pos + matched.raw.length
+        while (mathEnd > pos && (slice[mathEnd - 1] === '\n' || slice[mathEnd - 1] === '\r')) {
+          mathEnd--
+        }
+        parts.push({ from: block.from + pos, to: block.from + mathEnd, kind: 'MathBlock' })
+        split = true
+        pos += matched.raw.length
+        continue
+      }
+      if (paraStart < 0) paraStart = pos
+      paraEnd = lineEnd
+      backticks = advanceInlineBackticks(slice.slice(pos, lineEnd), backticks)
+      pos = next
+    }
+    flushPara()
+    if (split && parts.length > 0) out.push(...parts)
+    else out.push(block)
+  }
+  return out
 }
 
 /** The link definitions a block needs to read its reference links, which are blocks of their own. */
@@ -273,7 +349,7 @@ export class DocumentCodec {
     strict: boolean,
     keepRaw?: (source: string, kind: string) => boolean,
   ): Read {
-    const blocks = markdownBlocks(text)
+    const blocks = documentBlocks(text)
     const definitions = definitionsOf(text)
     const content: JSONContent[] = []
     const sources: string[] = []
@@ -479,5 +555,5 @@ export function mergeBlocks(
 
 /** A document's blocks, each as written, for a merge. */
 export function blocksOf(text: string): string[] {
-  return markdownBlocks(text).map((block) => text.slice(block.from, block.to))
+  return documentBlocks(text).map((block) => text.slice(block.from, block.to))
 }

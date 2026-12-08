@@ -21,7 +21,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { markdownBlocks } from '@shared/artifact-document'
 import { blockTag, blockWords, plainWords } from '@shared/artifact-document-anchors'
 import { documentSections } from '@shared/artifact-changes'
 import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
@@ -60,8 +59,15 @@ import {
   type Highlight,
   type Marks,
 } from './doc-plugins'
-import { blocksOf, DocumentCodec, mergeBlocks, type Base, type Written } from './markdown-doc'
-import { CALLOUT_KINDS, documentExtensions, type CalloutKind } from './schema'
+import {
+  blocksOf,
+  documentBlocks,
+  DocumentCodec,
+  mergeBlocks,
+  type Base,
+  type Written,
+} from './markdown-doc'
+import { CALLOUT_KINDS, documentExtensions, hydrateRawMath, type CalloutKind } from './schema'
 import { slashMenu, slashOpen, type BlockCommand } from './slash'
 import { SlashMenu } from './slash-menu'
 import { TableBar } from './table-bar'
@@ -398,6 +404,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
             const doc = schema.nodeFromJSON({ type: 'doc', content: codec.nodesOf(source) })
             const dom = document.createElement('div')
             dom.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
+            hydrateRawMath(dom)
             return dom
           } catch {
             return null
@@ -662,7 +669,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   // The text and where each node starts in it, for the window's marks and places.
   const now = useSyncExternalStore(subscribeShown, () => shown)
   const sections = useMemo(() => (now ? documentSections(now.text) : []), [now])
-  const blocks = useMemo(() => (now ? markdownBlocks(now.text) : []), [now])
+  const blocks = useMemo(() => (now ? documentBlocks(now.text) : []), [now])
 
   useEffect(() => {
     if (!thumbSection || !loaded || !editor || !now) return
