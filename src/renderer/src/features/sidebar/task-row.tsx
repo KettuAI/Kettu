@@ -74,7 +74,7 @@ import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
 import { SessionCard } from './session-card'
 import { SessionRow } from './session-row'
-import { useSessionCache } from './session-cache'
+import { cacheGone, useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
 import { runSessionMenuAccelerator } from './session-menu-model'
@@ -537,8 +537,11 @@ function OriginRowItem({
     (s) => !s.settings.open && s.main.kind === 'session' && s.main.sessionId === summary.id,
   )
   const variants = useMemo(() => rowVariants(summary.id), [summary.id])
+  const cache = useSessionCache(summary)
+  const gone = useGoneLabel(cache)
+  const expiring = cache?.state === 'ending' ? cache.cache : null
   const status = rowStatus(node, true)
-  const hasEndContent = !away && hasSessionIndicator(status, null)
+  const hasEndContent = !away && hasSessionIndicator(status, expiring)
   const open = () => openSession(summary.id, summary.projectPath)
 
   return (
@@ -552,6 +555,7 @@ function OriginRowItem({
       <NestedSessionRow
         summary={summary}
         sessionId={summary.id}
+        cache={cache}
         status={status}
         label={sessionTitle(summary)}
         subagents={away ? undefined : node.subagents}
@@ -580,12 +584,18 @@ function OriginRowItem({
             style={{ paddingLeft: base + NESTED_STEP }}
           >
             <RowBody>
-              <span className="ui-as-chat-row__logo relative text-(--faint)">
+              <span
+                className={cn(
+                  'ui-as-chat-row__logo relative text-(--faint) transition-[filter,opacity] duration-(--duration-base)',
+                  cacheGone(cache) && 'opacity-40 grayscale',
+                )}
+              >
                 <Glyph icon={BubbleChatIcon} size={14} />
               </span>
               <span className="ui-as-side__text text-(--muted)">{t('row.startedHere')}</span>
+              {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>
-                {!away && <SessionIndicator status={status} expiring={null} />}
+                {!away && <SessionIndicator status={status} expiring={expiring} />}
               </RowEnd>
             </RowBody>
           </button>
@@ -669,9 +679,12 @@ function StepRowItem({
       s.main.sessionId === sessionId,
   )
   const variants = useMemo(() => rowVariants(row.id), [row.id])
+  const cache = useSessionCache(summary)
+  const gone = useGoneLabel(cache)
+  const expiring = cache?.state === 'ending' ? cache.cache : null
   const status = stepRowStatus(step, summary, latestRound(view, step.id))
   const name = stepTitle(view?.workflow, step.id, step.name)
-  const hasEndContent = Boolean(step.hostName) || (!away && hasSessionIndicator(status, null))
+  const hasEndContent = Boolean(step.hostName) || (!away && hasSessionIndicator(status, expiring))
   const open = () =>
     summary
       ? openSession(summary.id, summary.projectPath)
@@ -690,6 +703,7 @@ function StepRowItem({
       <NestedSessionRow
         summary={summary}
         sessionId={sessionId}
+        cache={cache}
         status={status}
         label={name}
         onOpen={open}
@@ -705,6 +719,7 @@ function StepRowItem({
             tabIndex={tabStopId === row.id ? 0 : -1}
             aria-current={current ? 'page' : undefined}
             aria-label={t('row.step', { step: name, task: task.title })}
+            aria-description={gone ?? undefined}
             onClick={() => {
               onBeforeClick()
               open()
@@ -724,7 +739,15 @@ function StepRowItem({
                   // 优先读取实时会话的 agentId，确保步骤切换 Agent 接手后侧栏图标即时同步。
                   const agentId = summary?.agentId ?? step.agentId
                   return agentId ? (
-                    <AgentMark agent={agentId} size={14} hostId={hostId} />
+                    <AgentMark
+                      agent={agentId}
+                      size={14}
+                      hostId={hostId}
+                      className={cn(
+                        'transition-[filter,opacity] duration-(--duration-base)',
+                        cacheGone(cache) && 'opacity-40 grayscale',
+                      )}
+                    />
                   ) : (
                     <Glyph icon={UserIcon} size={14} />
                   )
@@ -733,13 +756,14 @@ function StepRowItem({
               <span className="ui-as-side__text" dir="auto">
                 {name}
               </span>
+              {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>
                 {step.hostName && (
                   <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
                     {step.hostName}
                   </span>
                 )}
-                {!away && <SessionIndicator status={status} expiring={null} />}
+                {!away && <SessionIndicator status={status} expiring={expiring} />}
               </RowEnd>
             </RowBody>
           </button>
@@ -757,6 +781,7 @@ function StepRowItem({
 function NestedSessionRow({
   summary,
   sessionId,
+  cache,
   status,
   label,
   subagents,
@@ -768,6 +793,7 @@ function NestedSessionRow({
 }: {
   summary: SessionSummary | undefined
   sessionId: string | null
+  cache: SessionCache
   status: RowStatus
   label: string
   subagents?: readonly SessionSummary[]
@@ -857,6 +883,7 @@ function NestedSessionRow({
           {summary ? (
             <StepHover
               summary={summary}
+              cache={cache}
               status={status}
               open={cardOpen}
               onOpenChange={setCardOpen}
@@ -940,18 +967,19 @@ function RemoteStepMenuItems({ sessionId, onOpen }: { sessionId: string; onOpen:
 /** A step's row with its session's hover card, as a session row has. */
 function StepHover({
   summary,
+  cache,
   status,
   open,
   onOpenChange,
   trigger,
 }: {
   summary: SessionSummary
+  cache: SessionCache
   status: RowStatus
   open: boolean
   onOpenChange: (next: boolean) => void
   trigger: ReactElement
 }) {
-  const cache = useSessionCache(summary)
   const [mounted, setMounted] = useState(false)
   if (open && !mounted) setMounted(true)
   const outputsPrefetch = useHoverOutputsPrefetch(summary)
