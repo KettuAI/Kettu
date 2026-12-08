@@ -1097,10 +1097,7 @@ export class CodexConnection implements AgentConnection {
       this.trustRoots(cwd, options),
       this.configuredMcpServers(cwd, options),
     ])
-    const base = sessionConfig(cwd, options, folders, configured)
-    const providerConfig = options.providerLaunch?.codexThreadConfig?.config
-    if (!providerConfig) return base
-    return { ...base, ...(providerConfig as Record<string, JsonValue>) }
+    return sessionConfig(cwd, options, folders, configured)
   }
 
   private async record(
@@ -1158,8 +1155,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
-    const codexProvider = options.providerLaunch?.codexThreadConfig
-    if (!codexProvider) await this.requireSignIn()
+    await this.requireSignIn()
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
     if (options.hidden === 'options') await this.readModels()
     const mode = modeOf(DEFAULT_MODE)!
@@ -1171,9 +1167,6 @@ export class CodexConnection implements AgentConnection {
       approvalsReviewer: mode.approvalsReviewer,
       sandbox: sandboxMode(mode.sandbox),
       config: await this.buildSessionConfig(cwd, options),
-      ...(codexProvider
-        ? { modelProvider: codexProvider.modelProvider, model: codexProvider.model }
-        : {}),
       ...developerInstructions(options),
       ephemeral: hidden,
       experimentalRawEvents: false,
@@ -1200,8 +1193,7 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions,
   ): Promise<ThreadRecord> {
-    const codexProvider = options.providerLaunch?.codexThreadConfig
-    if (!codexProvider) await this.requireSignIn()
+    await this.requireSignIn()
     const seen = this.threads.get(threadId)
     const known = seen?.known ? seen.settings : undefined
     const mode = known ? modeOf(known.mode) : null
@@ -1217,9 +1209,6 @@ export class CodexConnection implements AgentConnection {
           }
         : {}),
       config: await this.buildSessionConfig(cwd, options),
-      ...(codexProvider
-        ? { modelProvider: codexProvider.modelProvider, model: codexProvider.model }
-        : {}),
       ...developerInstructions(options),
       excludeTurns: true,
     })

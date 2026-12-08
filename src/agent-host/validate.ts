@@ -238,27 +238,6 @@ import { MAX_WORKTREE_COPY_PATHS, MAX_WORKTREE_REPOSITORIES } from './storage'
 import { checkIncludeEntry } from './worktrees/copy'
 import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
-import {
-  validateApiKeyValue,
-  validateGatewayKeyCreate,
-  validateGatewayKeyId,
-  validateGatewayKeyUpdate,
-  validateProviderCreate,
-  validateProviderId,
-  validateProviderSyncApply,
-  validateProviderTest,
-  validateProviderUpdate,
-} from './providers/validate'
-import {
-  validateAgentProviderAgentParam,
-  validateAgentProviderDisconnect,
-  validateAgentProviderImport,
-  validateAgentProviderSetDefault,
-  validateAgentProvidersSetSelected,
-  validateAgentProviderUpdateBinding,
-  validateOptionalSessionProvider,
-  validateProvidersDiscover,
-} from './providers/agent-validate'
 
 const ID_CHARS = 256
 const ACP_ID_CHARS = 1_024
@@ -3337,7 +3316,6 @@ export function createValidators(platform: Platform): Validators {
       const title = optionalString(o, 'title', 160)
       const language = optionalLanguageTag(o)
       const options = o.options === undefined ? undefined : configValues(o.options)
-      const provider = validateOptionalSessionProvider(o.provider)
       let scope: import('@shared/routines').PermissionScope | undefined
       if (o.scope !== undefined) {
         if (!isPermissionScope(o.scope)) throw invalidParams('scope is invalid')
@@ -3399,7 +3377,6 @@ export function createValidators(platform: Platform): Validators {
         projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
         ...(parentId !== undefined ? { parentId } : {}),
         ...(options !== undefined ? { options } : {}),
-        ...(provider !== undefined ? { provider } : {}),
         ...(o.prompt !== undefined ? { prompt: promptContent(o.prompt) } : {}),
         ...(preparedId !== undefined ? { preparedId } : {}),
         ...(role !== undefined ? { role } : {}),
@@ -3419,7 +3396,6 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const parentId = optionalString(o, 'parentId', ID_CHARS)
       const options = o.options === undefined ? undefined : configValues(o.options)
-      const provider = validateOptionalSessionProvider(o.provider)
       if (o.replace !== undefined && typeof o.replace !== 'boolean') {
         throw invalidParams('replace must be a boolean')
       }
@@ -3428,7 +3404,6 @@ export function createValidators(platform: Platform): Validators {
         projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
         ...(parentId !== undefined ? { parentId } : {}),
         ...(options !== undefined ? { options } : {}),
-        ...(provider !== undefined ? { provider } : {}),
         ...(o.replace === true ? { replace: true } : {}),
       }
     },
@@ -3728,14 +3703,12 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('summarize must be a boolean')
       }
       const options = o.options === undefined ? undefined : configValues(o.options)
-      const provider = validateOptionalSessionProvider(o.provider)
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
         agentId: agentId(o),
         content: promptContent(o.content),
         ...(options !== undefined ? { options } : {}),
-        ...(provider !== undefined ? { provider } : {}),
         ...(o.summarize === true ? { summarize: true } : {}),
         ...(language !== undefined ? { language } : {}),
       }
@@ -5010,7 +4983,6 @@ export function createValidators(platform: Platform): Validators {
       }
       const model = optionalUsageFilterValue(o, 'model', 512)
       const project = optionalUsageFilterValue(o, 'project', PATH_CHARS)
-      const provider = optionalUsageFilterValue(o, 'provider', ID_CHARS)
       return {
         dayStarts: dayStarts(o),
         ...range(o),
@@ -5018,79 +4990,6 @@ export function createValidators(platform: Platform): Validators {
         ...(o.clock === undefined ? {} : { clock: clock(o.clock) }),
         ...(model === undefined ? {} : { model }),
         ...(project === undefined ? {} : { project }),
-        ...(provider === undefined ? {} : { provider }),
-      }
-    },
-    'usage.providersOverview': (params) => {
-      const o = fields(params)
-      const monthFrom = time(o, 'monthFrom')
-      const monthTo = time(o, 'monthTo')
-      if (monthTo < monthFrom) throw invalidParams('monthTo must not be before monthFrom')
-      const todayFrom = time(o, 'todayFrom')
-      const todayTo = time(o, 'todayTo')
-      if (todayTo < todayFrom) throw invalidParams('todayTo must not be before todayFrom')
-      return { monthFrom, monthTo, todayFrom, todayTo }
-    },
-    'usage.gatewaySummary': (params) => {
-      const o = fields(params)
-      const bounds = range(o)
-      const provider = optionalUsageFilterValue(o, 'provider', ID_CHARS)
-      const sourceKey = optionalUsageFilterValue(o, 'sourceKey', ID_CHARS)
-      const compareFrom = o.compareFrom === undefined ? undefined : time(o, 'compareFrom')
-      const compareTo = o.compareTo === undefined ? undefined : time(o, 'compareTo')
-      if ((compareFrom === undefined) !== (compareTo === undefined)) {
-        throw invalidParams('compareFrom and compareTo must both be provided')
-      }
-      if (compareFrom !== undefined && compareTo !== undefined && compareTo < compareFrom) {
-        throw invalidParams('compareTo must not be before compareFrom')
-      }
-      let miniBarStarts: number[] | undefined
-      if (o.miniBarStarts !== undefined) {
-        miniBarStarts = dayStarts({ dayStarts: o.miniBarStarts })
-      }
-      return {
-        dayStarts: dayStarts(o),
-        ...bounds,
-        ...(compareFrom !== undefined && compareTo !== undefined ? { compareFrom, compareTo } : {}),
-        ...(miniBarStarts !== undefined ? { miniBarStarts } : {}),
-        ...(provider !== undefined ? { provider } : {}),
-        ...(sourceKey !== undefined ? { sourceKey } : {}),
-      }
-    },
-    'usage.gatewayRequests': (params) => {
-      const o = fields(params)
-      const bounds = range(o)
-      const provider = optionalUsageFilterValue(o, 'provider', ID_CHARS)
-      const sourceKey = optionalUsageFilterValue(o, 'sourceKey', ID_CHARS)
-      let errorsOnly: boolean | undefined
-      if (o.errorsOnly !== undefined) {
-        if (typeof o.errorsOnly !== 'boolean') {
-          throw invalidParams('errorsOnly must be a boolean')
-        }
-        errorsOnly = o.errorsOnly
-      }
-      let limit: number | undefined
-      if (o.limit !== undefined) {
-        if (
-          typeof o.limit !== 'number' ||
-          !Number.isInteger(o.limit) ||
-          o.limit < 1 ||
-          o.limit > 200
-        ) {
-          throw invalidParams('limit must be an integer between 1 and 200')
-        }
-        limit = o.limit
-      }
-      const beforeStart = o.beforeStart === undefined ? undefined : time(o, 'beforeStart')
-      const beforeId = optionalUsageFilterValue(o, 'beforeId', ID_CHARS)
-      return {
-        ...bounds,
-        ...(provider !== undefined ? { provider } : {}),
-        ...(sourceKey !== undefined ? { sourceKey } : {}),
-        ...(errorsOnly !== undefined ? { errorsOnly } : {}),
-        ...(limit !== undefined ? { limit } : {}),
-        ...(beforeStart !== undefined ? { beforeStart } : {}),
-        ...(beforeId !== undefined ? { beforeId } : {}),
       }
     },
     'usage.total': (params) => range(fields(params)),
@@ -5894,65 +5793,6 @@ export function createValidators(platform: Platform): Validators {
     'computer.declineSetup': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
-    },
-    'providers.list': none,
-    'providers.get': (params) => ({ providerId: validateProviderId(fields(params).providerId) }),
-    'providers.presets': (params) => {
-      if (params === undefined || params === null) return undefined
-      const o = fields(params)
-      const refresh = optionalFlag(o, 'refresh')
-      return refresh === undefined ? {} : { refresh }
-    },
-    'providers.create': validateProviderCreate,
-    'providers.update': validateProviderUpdate,
-    'providers.setKey': (params) => {
-      const o = fields(params)
-      return {
-        providerId: validateProviderId(o.providerId),
-        apiKey: validateApiKeyValue(o.apiKey),
-      }
-    },
-    'providers.clearKey': (params) => ({
-      providerId: validateProviderId(fields(params).providerId),
-    }),
-    'providers.remove': (params) => ({
-      providerId: validateProviderId(fields(params).providerId),
-    }),
-    'providers.test': validateProviderTest,
-    'providers.refreshBalance': (params) => ({
-      providerId: validateProviderId(fields(params).providerId),
-    }),
-    'providers.syncModels': (params) => ({
-      providerId: validateProviderId(fields(params).providerId),
-    }),
-    'providers.applyModelSync': validateProviderSyncApply,
-    'providers.discover': validateProvidersDiscover,
-    'providers.import': validateAgentProviderImport,
-    'gateway.status': none,
-    'gateway.retry': none,
-    'gateway.activeRequests': none,
-    'gateway.listKeys': none,
-    'gateway.createKey': validateGatewayKeyCreate,
-    'gateway.updateKey': validateGatewayKeyUpdate,
-    'gateway.revokeKey': (params) => ({ keyId: validateGatewayKeyId(fields(params).keyId) }),
-    'agentProviders.listAll': none,
-    'agentProviders.get': validateAgentProviderAgentParam,
-    'agentProviders.setSelected': validateAgentProvidersSetSelected,
-    'agentProviders.updateBinding': validateAgentProviderUpdateBinding,
-    'agentProviders.disconnect': validateAgentProviderDisconnect,
-    'agentProviders.setDefault': validateAgentProviderSetDefault,
-    'agentProviders.discover': validateAgentProviderAgentParam,
-    'agentProviders.import': validateAgentProviderImport,
-    'sessions.setProvider': (params) => {
-      const o = fields(params)
-      const provider = validateOptionalSessionProvider(o.provider)
-      if (provider === undefined) throw invalidParams('provider must be an object or null')
-      const sameProtocol = optionalFlag(o, 'sameProtocol')
-      return {
-        sessionId: sessionId(o),
-        provider,
-        ...(sameProtocol !== undefined ? { sameProtocol } : {}),
-      }
     },
   }
 }

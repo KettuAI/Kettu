@@ -1,10 +1,6 @@
 // Live sessions: the authoritative thread state, prompts, permissions, cancellation, the
 // session lifecycle, sub-sessions, and the session index.
 
-import {
-  decodeProviderModelChoice,
-  type SessionProviderSwitchResult,
-} from '@shared/agent-providers'
 import type { DeviceAccessAnswer, DeviceAccessDecision } from '@shared/device-agent'
 import type {
   GenUiAnswer,
@@ -296,7 +292,6 @@ import {
   type ProjectMcpDecision,
   type ProjectMcpEntry,
   type QueuedPrompt,
-  type SessionProviderView,
   type SideChatEntry,
   type SideChatRoute,
   type SideChatSaw,
@@ -307,8 +302,6 @@ import {
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
-import { type ActiveSessionProviderLease, type AgentProviderManager } from './providers/manager'
-import { GatewayUnavailableError } from './providers/port'
 import {
   attachSessionToPlanItems,
   latestPlanInThread,
@@ -1022,8 +1015,6 @@ export interface SessionManagerDeps {
   diagnostics: Diagnostics
   git(): GitServiceApi | null
   events: SessionEvents
-  /** Per-agent model provider bindings and session gateway token leases. */
-  agentProviders?: AgentProviderManager
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */
   options?: AgentOptionsStore
   /** Where each turn's usage is recorded; without it nothing is. */
@@ -1243,7 +1234,6 @@ interface PrepareParams {
   agentId: AgentId
   projectPath: string | null
   parentId?: string
-  provider?: SessionProviderView | null
 }
 
 /** A session opened for a window's New session, outside the index until its first message. */
@@ -2308,8 +2298,6 @@ export class SessionManager {
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
-  /** Active per-process gateway session token leases, keyed by session id. */
-  private readonly providerLeases = new Map<string, ActiveSessionProviderLease>()
   /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
   private readonly childrenByParent = new Map<string, Set<string>>()
   /** 按 startedBy 维护的增量反向索引，服务于 cascadeDescendants() 与 startedBy() 查询。 */
@@ -2957,7 +2945,6 @@ export class SessionManager {
         : {}),
       cache: record.cache ?? null,
       model: record.model ?? null,
-      provider: record.provider ? { ...record.provider } : null,
       pinnedAt: record.pinnedAt ?? null,
       archivedAt: record.archivedAt ?? null,
       acpSessionId: record.acpSessionId || null,
@@ -10633,7 +10620,6 @@ export class SessionManager {
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
       title: sanitizedTitle(record.title),
-      provider: record.provider ? { ...record.provider } : null,
       config: [],
       commands: [],
       usage: null,
@@ -10915,37 +10901,6 @@ export class SessionManager {
           botContext,
         )
       : null
-    let providerLaunch: SessionOptions['providerLaunch']
-    let officialProviderIsolation: boolean | undefined
-    if (record.provider && this.deps.agentProviders) {
-      this.releaseProviderLease(sessionId)
-      try {
-        const lease = await this.deps.agentProviders.prepareSessionLaunch({
-          agentId: record.agentId,
-          providerId: record.provider.providerId,
-          model: record.provider.model,
-          sessionId,
-          projectPath: workDir(record),
-        })
-        this.providerLeases.set(sessionId, lease)
-        record.provider = {
-          providerId: lease.providerId,
-          model: lease.model,
-          protocol: lease.protocol,
-        }
-        providerLaunch = lease.launch
-      } catch (error) {
-        if (error instanceof GatewayUnavailableError) {
-          throw new HostError('unavailable', `GATEWAY_UNAVAILABLE:${error.message}`)
-        }
-        throw error
-      }
-    } else {
-      this.releaseProviderLease(sessionId)
-      if (!record.provider && harnessOf(record.agentId) === 'claude-code') {
-        officialProviderIsolation = true
-      }
-    }
     return {
       mcpServers: [
         ...own,
@@ -10970,8 +10925,6 @@ export class SessionManager {
         ? { titled: true }
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
-      ...(providerLaunch ? { providerLaunch } : {}),
-      ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
       ...(record.origin === 'routine' ||
       record.origin === 'task' ||
       record.origin === 'bot_work' ||
@@ -10979,48 +10932,6 @@ export class SessionManager {
         ? { enforcePermissions: true }
         : {}),
     }
-  }
-
-  private releaseProviderLease(sessionId: string): void {
-    const lease = this.providerLeases.get(sessionId)
-    if (!lease) return
-    this.providerLeases.delete(sessionId)
-    void lease.release()
-  }
-
-  private resolveInitialProvider(
-    agentId: AgentId,
-    explicit: SessionProviderView | null | undefined,
-    options?: Record<string, string | boolean>,
-  ): { provider: SessionProviderView | null; options: Record<string, string | boolean> } {
-    const cleanOptions: Record<string, string | boolean> = options ? { ...options } : {}
-    let decodedFromOption: SessionProviderView | null = null
-    if (typeof cleanOptions.model === 'string') {
-      const decoded = decodeProviderModelChoice(cleanOptions.model)
-      if (decoded) {
-        decodedFromOption = { providerId: decoded.providerId, model: decoded.modelId }
-        cleanOptions.model = decoded.modelId
-      }
-    }
-    if (explicit !== undefined) {
-      return { provider: explicit ? { ...explicit } : null, options: cleanOptions }
-    }
-    if (decodedFromOption) {
-      return { provider: decodedFromOption, options: cleanOptions }
-    }
-    const cfg = this.deps.agentProviders?.getConfig(agentId)
-    const def = cfg?.defaultSelection
-    if (def?.kind === 'provider') {
-      const binding = cfg?.bindings.find((b) => b.providerId === def.providerId)
-      const model = def.model?.trim() || binding?.mainModel || ''
-      if (model) {
-        return {
-          provider: { providerId: def.providerId, model },
-          options: cleanOptions,
-        }
-      }
-    }
-    return { provider: null, options: cleanOptions }
   }
 
   /**
@@ -12662,8 +12573,6 @@ export class SessionManager {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
-      /** Explicit third-party model provider, or null to force official login. */
-      provider?: SessionProviderView | null
       prompt?: UserContent[]
       preparedId?: string
       /** The session whose agent started it through the session tools. */
@@ -12825,11 +12734,6 @@ export class SessionManager {
         ? (this.recordOf(params.parentId).folders ??
           (await this.sessionFoldersOf(projectPath, projectOwner)))
         : await this.sessionFoldersOf(projectPath, projectOwner)
-    const resolvedProvider = this.resolveInitialProvider(
-      params.agentId,
-      params.provider,
-      params.options,
-    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -12851,14 +12755,13 @@ export class SessionManager {
       ...(params.bot && params.botContext ? { botContext: params.botContext } : {}),
       description: null,
       branch: worktree?.branch ?? null,
-      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
     }
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
-    const options = resolvedProvider.options
+    const options = params.options ?? {}
     await agents.syncExternalConfig?.(params.agentId, projectPath)
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
@@ -13458,11 +13361,6 @@ export class SessionManager {
         ? (this.recordOf(params.parentId).folders ??
           (await this.sessionFoldersOf(projectPath, projectOwner)))
         : await this.sessionFoldersOf(projectPath, projectOwner)
-    const resolvedProvider = this.resolveInitialProvider(
-      params.agentId,
-      params.provider,
-      params.options,
-    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -13479,9 +13377,8 @@ export class SessionManager {
       origin: 'user',
       description: null,
       branch: null,
-      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
     }
-    const options = resolvedProvider.options
+    const options = params.options ?? {}
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     const prepared: Prepared = {
@@ -13491,7 +13388,6 @@ export class SessionManager {
         agentId: params.agentId,
         projectPath: params.projectPath,
         ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
-        ...(params.provider !== undefined ? { provider: params.provider } : {}),
       },
       openedAt: now,
       notices: [],
@@ -13750,8 +13646,6 @@ export class SessionManager {
       agentId: AgentId
       projectPath: string | null
       parentId?: string
-      provider?: SessionProviderView | null
-      options?: Record<string, string | boolean>
       preparedId?: string
       worktree?: { base: string; branch?: string; repositories?: string[] }
       existingWorktree?: WorktreeRecord
@@ -13763,16 +13657,7 @@ export class SessionManager {
     portId?: string,
   ): { preparedId: string; explicit: boolean } | null {
     if (params.worktree !== undefined || params.existingWorktree !== undefined) return null
-    const resolvedProvider = this.resolveInitialProvider(
-      params.agentId,
-      params.provider,
-      params.options,
-    ).provider
     if (params.preparedId !== undefined) {
-      const held = this.live.get(params.preparedId)
-      const heldPid = held?.record.provider?.providerId ?? null
-      const wantedPid = resolvedProvider?.providerId ?? null
-      if (held && heldPid !== wantedPid) return null
       return { preparedId: params.preparedId, explicit: true }
     }
     if (
@@ -13790,7 +13675,6 @@ export class SessionManager {
       agentId: params.agentId,
       projectPath: params.projectPath,
       ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
-      provider: resolvedProvider,
     })
     const candidate = slot.next ?? (slot.stale ? null : slot.current)
     if (!candidate?.prepared || candidate.prepared.adopting || candidate.prepared.key !== key) {
@@ -17693,75 +17577,6 @@ export class SessionManager {
   }
 
   /**
-   * Switches a session's active model provider (or back to official login) in place or for the
-   * next turn (same-protocol switch). Incompatible cross-protocol/boundary switches go through
-   * `switchAgent` with `provider` so history is handed over cleanly.
-   */
-  async setProvider(
-    sessionId: string,
-    provider: SessionProviderView | null,
-    sameProtocol = false,
-  ): Promise<SessionProviderSwitchResult> {
-    const live = await this.revive(sessionId)
-    const { status } = live.thread.session
-    if (!canSend(status) || live.turn) throw busyError(status)
-    const prev = live.record.provider ?? null
-    const prevPid = prev?.providerId ?? null
-    const nextPid = provider?.providerId ?? null
-    const hasTurns = live.thread.order.some((id) => live.thread.byId[id]?.kind === 'user')
-
-    if (provider) {
-      live.record.provider = { ...provider }
-      live.record.model = provider.model
-    } else {
-      delete live.record.provider
-    }
-    if (prevPid !== nextPid) {
-      delete live.record.cache
-      live.lastCacheSample = null
-    }
-    this.update(live, {
-      provider: live.record.provider ? { ...live.record.provider } : null,
-      ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
-    })
-    this.save(live)
-    this.touch(live.id)
-
-    if (prevPid === nextPid) {
-      if (provider && live.connection) {
-        const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
-        if (modelOpt && modelOpt.value !== provider.model) {
-          await this.setConfigOptionInternal(sessionId, modelOpt.id, provider.model, {
-            remember: false,
-          }).catch(() => {})
-        }
-      }
-      return {
-        applied: 'in-place',
-        provider: live.record.provider ? { ...live.record.provider } : null,
-      }
-    }
-
-    if (!hasTurns || sameProtocol) {
-      // Detach the running agent process and revoke its session token while keeping `acpSessionId`,
-      // so the next turn attaches cleanly with the new gateway URL / session token.
-      await this.letGo(live)
-      if (live.thread.session.status !== 'closed') {
-        this.update(live, { status: 'closed' })
-      }
-      return {
-        applied: hasTurns ? 'next-turn' : 'in-place',
-        provider: live.record.provider ? { ...live.record.provider } : null,
-      }
-    }
-
-    return {
-      applied: 'next-turn',
-      provider: live.record.provider ? { ...live.record.provider } : null,
-    }
-  }
-
-  /**
    * Hands the session to another agent between turns and sends `content` as its first turn: the
    * current agent lets its own session go, and the new one starts a session of its own, or resumes
    * the one it had, given the conversation it has not seen.
@@ -17772,7 +17587,6 @@ export class SessionManager {
       agentId: AgentId
       content: UserContent[]
       options?: Record<string, string | boolean>
-      provider?: SessionProviderView | null
       summarize?: boolean
       language?: string
     },
@@ -17793,24 +17607,14 @@ export class SessionManager {
     const { status } = live.thread.session
     if (!canSend(status) || live.turn || this.blockingWaitingCount(live) > 0)
       throw busyError(status)
-    const providerChanged =
-      params.provider !== undefined &&
-      ((live.record.provider?.providerId ?? null) !== (params.provider?.providerId ?? null) ||
-        (live.record.provider?.model ?? null) !== (params.provider?.model ?? null))
     // The agent it had keeps its session cut where the edit went back to, should it come back.
-    if ((live.record.agentId !== agentId || providerChanged) && live.record.rewound) {
+    if (live.record.agentId !== agentId && live.record.rewound) {
       await this.applyRewind(live).catch((error: unknown) => {
         throw agentError(error)
       })
     }
-    if (live.record.agentId !== agentId || live.record.carry || providerChanged) {
-      await this.handOver(
-        live,
-        agentId,
-        params.options ?? {},
-        params.summarize === true,
-        params.provider,
-      )
+    if (live.record.agentId !== agentId || live.record.carry) {
+      await this.handOver(live, agentId, params.options ?? {}, params.summarize === true)
       this.applyBotChatLevelToTakeover(live)
     }
     this.sendPrompt(
@@ -17835,12 +17639,10 @@ export class SessionManager {
     agentId: AgentId,
     values: Record<string, string | boolean>,
     summarize: boolean,
-    provider?: SessionProviderView | null,
   ): Promise<void> {
     const { record } = live
     await this.ensureWhole(live)
     const from = record.agentId
-    const isProviderHandoff = provider !== undefined
     await this.closeAll(this.descendants(live.id, 'subagent'), true)
     await this.letGo(live)
     delete record.carried
@@ -17864,11 +17666,8 @@ export class SessionManager {
         endedAt: entryId,
       })
     }
-    // Incompatible provider switches always start a fresh native session so provider-specific
-    // thinking signatures or wire protocols never collide on resume.
-    const back = isProviderHandoff
-      ? undefined
-      : earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
+    // Its own session again, when it had the session before; it saw every turn up to then.
+    const back = earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
     let fromTurn = 1
     if (back) {
       fromTurn = turnsBefore(live.thread, back.endedAt) + 1
@@ -17880,14 +17679,6 @@ export class SessionManager {
       delete record.configDir
     }
     record.agentId = agentId
-    if (provider !== undefined) {
-      if (provider === null) delete record.provider
-      else record.provider = { ...provider }
-    } else if (from !== agentId) {
-      const def = this.resolveInitialProvider(agentId, undefined, values).provider
-      if (def) record.provider = def
-      else delete record.provider
-    }
     delete record.suggestRoute
     if (earlier.length > 0) record.earlier = earlier
     record.carry = {
@@ -17931,7 +17722,6 @@ export class SessionManager {
     this.update(live, {
       agentId,
       acpSessionId: record.acpSessionId,
-      provider: record.provider ? { ...record.provider } : null,
       config: chosenConfig(cached, values),
       commands: [],
       // The totals stay the session's; the context is the new agent's, unknown until it reports.
@@ -17969,7 +17759,6 @@ export class SessionManager {
   private async letGo(live: Live): Promise<void> {
     const { connection } = live
     const { agentId, acpSessionId } = live.record
-    this.releaseProviderLease(live.id)
     if (live.contextTimer) clearTimeout(live.contextTimer)
     live.contextTimer = null
     this.contextRuns.delete(live.id)
@@ -29897,9 +29686,6 @@ export class SessionManager {
     this.syncRunningSnapshot({ gracefulShutdown: true })
     this.stopRunningHeartbeat()
     this.stopped = true
-    for (const sessionId of [...this.providerLeases.keys()]) {
-      this.releaseProviderLease(sessionId)
-    }
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
       this.reconcileBotTargetAccess(live, { force: 'ended', notify: false, persistNow: false })
@@ -30396,14 +30182,9 @@ function turnCacheSample(
   return null
 }
 
-/** Which prepared session a request asks for: the agent, the folder, the parent, and provider. */
+/** Which prepared session a request asks for: the agent, the folder and the parent. */
 function preparedKey(params: PrepareParams): string {
-  return JSON.stringify([
-    params.agentId,
-    params.projectPath,
-    params.parentId ?? null,
-    params.provider?.providerId ?? null,
-  ])
+  return JSON.stringify([params.agentId, params.projectPath, params.parentId ?? null])
 }
 
 /** What a user reads for a value: its name in the session's list, else in the cached one. */

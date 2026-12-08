@@ -98,7 +98,6 @@ import {
 import { findClaudeTranscript } from '../prompt-cache'
 import { readSettings } from '../settings-file'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
-import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
 import { declaredServers } from './project-mcp'
 import {
@@ -1168,15 +1167,6 @@ export class ClaudeConnection implements AgentConnection {
       process: null,
       version: undefined,
     }
-    const providerFlagEnv =
-      options.providerLaunch?.claudeFlagEnv ??
-      (options.officialProviderIsolation
-        ? buildOfficialClaudeIsolationEnv(
-            settings.values,
-            this.env,
-            process.platform as import('@shared/platform').Platform,
-          )
-        : undefined)
     const env: QueryOptions['env'] = {
       ...this.env,
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
@@ -1184,7 +1174,6 @@ export class ClaudeConnection implements AgentConnection {
       CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES: '1',
       // Kettu's memory stands in for Claude Code's own, which would load and write beside it.
       ...(options.memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
-      ...(providerFlagEnv ?? {}),
     }
     const flags: Record<string, unknown> = {}
     // Through the SDK, Claude Code runs the hooks and the helper commands of a folder's own
@@ -1206,19 +1195,6 @@ export class ClaudeConnection implements AgentConnection {
           this.env,
         )
       }
-    }
-    if (providerFlagEnv && Object.keys(providerFlagEnv).length > 0) {
-      const existingFlagEnv =
-        typeof flags.env === 'object' && flags.env !== null
-          ? (flags.env as Record<string, unknown>)
-          : {}
-      flags.env = { ...existingFlagEnv, ...providerFlagEnv }
-      const values = settings.values.env
-      const own = typeof values === 'object' && values !== null ? values : {}
-      session.compact = compactWindows(
-        { ...settings.values, env: { ...own, ...existingFlagEnv, ...providerFlagEnv } },
-        env as Env,
-      )
     }
     // A page's question, a limits read, and hidden title/translation sessions take none of the
     // user's settings except how they sign in and which models they offer: without sign-in a

@@ -92,9 +92,6 @@ import type {
   SshServerUpsertInput,
   SshVaultSnapshot,
 } from './ssh-vault'
-import type { AgentProvidersApi } from './agent-providers'
-import type { GatewayApi } from './gateway'
-import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
@@ -1596,9 +1593,6 @@ export interface KettuApi {
     fromClipboard(files: File[]): Promise<GrantedAttachment[]> | null
   }
   agents: AgentsApi
-  providers: ProvidersApi
-  gateway: GatewayApi
-  agentProviders: AgentProvidersApi
   terminals: TerminalsApi
   /** The mobile devices of this computer, through the device host. */
   devices: DevicesApi & {

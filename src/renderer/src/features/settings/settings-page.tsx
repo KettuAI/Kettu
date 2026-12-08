@@ -79,7 +79,6 @@ import {
 import { useAdvancedSection } from './advanced-section'
 import { useComputerUseSection } from './computer-section'
 import { useMemorySection } from './memory-section'
-import { useProvidersSection } from './providers/providers-section'
 import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 
 const FLASH_MS = 1200
@@ -176,7 +175,6 @@ function SettingsLayout({
     [
       useAgentsSection(),
       useHarnessesSection(),
-      useProvidersSection(),
       useMemorySection(),
       useUsageSection(),
       useGitSection(),
