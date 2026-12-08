@@ -298,3 +298,18 @@ describe('a port that takes only some events', () => {
     expect(panel.answer(1)).toMatchObject({ type: 'response' })
   })
 })
+
+describe('market.openConnect on paired devices', () => {
+  it('允许已配对设备调用 market.openConnect 而不被 forbiddenToDevices 拒绝', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    const loginId = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    port.request(1, 'market.openConnect', { loginId })
+    await settle()
+    expect(calls).toEqual([{ method: 'market.openConnect', params: { loginId } }])
+    release()
+    await settle()
+    expect(port.answer(1)).toMatchObject({ type: 'response', id: 1 })
+  })
+})

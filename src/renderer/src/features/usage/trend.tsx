@@ -1,7 +1,6 @@
 import { useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { sortAgentIds, type AgentId } from '@shared/thread'
-import type { UsageAgentId } from '@shared/usage'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { useClock } from '@renderer/lib/use-now'
 import { tokens, usd } from '@renderer/lib/format'
@@ -87,8 +86,8 @@ export function TrendCard({
   today: number
   /** The locale's first day of the week, whose days the axis names. */
   firstDay: number
-  legend?: { drawn: string; hidden: readonly UsageAgentId[] }
-  onLegendChange?: (next: { drawn: string; hidden: readonly UsageAgentId[] }) => void
+  legend?: { drawn: string; hidden: readonly AgentId[] }
+  onLegendChange?: (next: { drawn: string; hidden: readonly AgentId[] }) => void
   className?: string
 }) {
   const { t } = useTranslation('usage')
@@ -98,18 +97,17 @@ export function TrendCard({
   const format = kind === 'cost' ? usd : (value: number) => tokens(value, tokenUnit)
   const labels = usePeriodText(unit, bars, zoned)
   const [plot, size] = useSize<HTMLDivElement>()
-  const series = useMemo(() => {
-    const keys = [...new Set(bars.flatMap((bar) => Object.keys(bar.byAgent)))] as UsageAgentId[]
-    const agents = sortAgentIds(new Set(keys.filter((id): id is AgentId => id !== '')))
-    const ordered: UsageAgentId[] = keys.includes('') ? [...agents, ''] : agents
-    return seriesOf(bars, ordered)
-  }, [bars])
+  const series = useMemo(
+    () =>
+      seriesOf(
+        bars,
+        sortAgentIds(new Set(bars.flatMap((bar) => Object.keys(bar.byAgent))) as Set<AgentId>),
+      ),
+    [bars],
+  )
   // What the legend hides, until the agents drawn change.
   const drawn = series.join(' ')
-  const [innerLegend, setInnerLegend] = useState<{
-    drawn: string
-    hidden: readonly UsageAgentId[]
-  }>({
+  const [innerLegend, setInnerLegend] = useState<{ drawn: string; hidden: readonly AgentId[] }>({
     drawn,
     hidden: [],
   })
@@ -125,9 +123,9 @@ export function TrendCard({
   const later = (bar: TrendBar) => begun !== null && bar.from >= begun
   const past = bars.filter((bar) => !later(bar))
   const totals = useMemo(() => {
-    const sums: Partial<Record<UsageAgentId, number>> = {}
+    const sums: Partial<Record<AgentId, number>> = {}
     for (const bar of bars) {
-      for (const [id, value] of Object.entries(bar.byAgent) as [UsageAgentId, number][]) {
+      for (const [id, value] of Object.entries(bar.byAgent) as [AgentId, number][]) {
         sums[id] = (sums[id] ?? 0) + value
       }
     }

@@ -69,7 +69,6 @@ import { isUpdateResumeSession, type UpdateResumeSession } from '@shared/update-
 import agentHostPath from '../agent-host/index?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
 import clineHostPath from '../agent-host/cline/cline-host?modulePath'
-import { gatewayHelperFile } from '@shared/gateway'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import sessionRouterPath from '../agent-host/session-router/router?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
@@ -119,6 +118,26 @@ async function revealLocalPath(target: unknown, isDirectory: unknown): Promise<b
   }
 }
 
+/** 在系统默认浏览器中安全打开受信任的 http/https 链接；协议非法或失败时返回 false。 */
+async function openExternalHttpUrl(
+  target: unknown,
+  openBrowser: (url: string) => Promise<void> = (url) => shell.openExternal(url),
+): Promise<boolean> {
+  if (typeof target !== 'string' || target.length === 0 || target.length > 16_384) {
+    return false
+  }
+  const parsed = URL.parse(target)
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+    return false
+  }
+  try {
+    await openBrowser(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface AgentHostDeps {
   settings(): HostSettings
   /** The only events a page's port takes, as the menu bar panel's; undefined for every event. */
@@ -147,6 +166,8 @@ export interface AgentHostDeps {
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
   /** Resolves the OS system proxy PAC string for an http(s) URL via Electron's proxy stack. */
   resolveSystemProxy?: (url: string) => Promise<string | null>
+  /** 在宿主机系统默认浏览器中打开经 http/https 校验的 OAuth 登录页（默认 `shell.openExternal`）。 */
+  openBrowser?: (url: string) => Promise<void>
   /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
   renderDecisionPreview?: (
     target:
@@ -163,8 +184,6 @@ export interface AgentHostDeps {
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   botChannelSecret?: (connectionId: unknown, values: unknown) => Promise<string | null>
-  /** Keeps a model provider's API key in the key store, or clears it; null once stored. */
-  providerKey?: (providerId: unknown, value: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
@@ -493,9 +512,6 @@ export class AgentHost {
         mcpBridgePath: app.isPackaged
           ? join(process.resourcesPath, 'helpers', mcpBridgeFile(process.platform))
           : join(app.getAppPath(), 'out', 'helpers', mcpBridgeFile(process.platform)),
-        gatewayPath: app.isPackaged
-          ? join(process.resourcesPath, 'helpers', gatewayHelperFile(process.platform))
-          : join(app.getAppPath(), 'out', 'helpers', gatewayHelperFile(process.platform)),
         settings: deps.settings(),
         computer: computerHostOptions(),
         userAgent: updaterUserAgent(app.getVersion(), process.platform, process.arch),
@@ -1088,6 +1104,14 @@ export class AgentHost {
         )
         break
       }
+      case 'host:open-browser': {
+        const { callId, url } = message
+        if (!Number.isSafeInteger(callId)) break
+        void openExternalHttpUrl(url, this.deps.openBrowser).then((ok) =>
+          this.host.post({ type: 'open-browser-result', callId, ok }),
+        )
+        break
+      }
       case 'host:decision-render': {
         const { callId, target } = message
         if (!Number.isSafeInteger(callId)) break
@@ -1165,17 +1189,6 @@ export class AgentHost {
             ? run(message.connectionId, message.values)
             : Promise.resolve('This build keeps no credentials for Bot channels.')
         ).then((error) => this.host.post({ type: 'bot-channel-secret-result', callId, error }))
-        break
-      }
-      case 'host:provider-key': {
-        const { callId } = message
-        if (!Number.isSafeInteger(callId)) break
-        const run = this.deps.providerKey
-        void (
-          run
-            ? run(message.providerId, message.value)
-            : Promise.resolve('This build keeps no API keys for model providers.')
-        ).then((error) => this.host.post({ type: 'provider-key-result', callId, error }))
         break
       }
       case 'host:settings-call': {
