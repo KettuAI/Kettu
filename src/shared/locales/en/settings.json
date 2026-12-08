@@ -1803,6 +1803,7 @@
         "session": "Follow starting session",
         "sessionHint": "Use the starting session’s agent, model (including custom models) and effort",
         "pinned": "A specific model",
+        "customGroup": "Custom",
         "customModelPlaceholder": "Enter custom model ID (e.g. relay/gpt-5.4)…",
         "effortPlaceholder": "Effort (optional, e.g. high)",
         "applyCustom": "Use custom",
