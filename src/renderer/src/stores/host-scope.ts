@@ -59,6 +59,7 @@ import { useRemoteStore, type RemoteStore } from './remote'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshLeases, receiveSshVault } from './ssh-vault'
+import { receiveProvidersChanged } from './providers'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -357,6 +358,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
       break
     case 'ssh.leases':
       receiveSshLeases(hostId, event.leases)
+      break
+    case 'providers.changed':
+      receiveProvidersChanged(hostId)
       break
   }
 }

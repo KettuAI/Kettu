@@ -2543,6 +2543,11 @@ export function openHarnessSettings(harness: HarnessId | null): void {
   openSettingsItem('harnesses', harness)
 }
 
+/** 打开 设置 › 模型服务商 列表页或指定服务商详情页。 */
+export function openProviderSettings(providerId: string | null): void {
+  openSettingsItem('providers', providerId)
+}
+
 /** What Esc does in Settings: from an item's page to its list, else out of Settings. */
 export function settingsBack(): void {
   const { settings } = useViewStore.getState()

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AgentId, UserContent } from '@shared/thread'
+import type { AgentId, SessionProviderView, UserContent } from '@shared/thread'
 import type { OptionValues } from '@renderer/stores/agent-options'
 import { findPane, type Layout } from '@renderer/features/split/layout'
 
@@ -26,6 +26,8 @@ export interface PendingSession {
   prompt: UserContent[] | null
   /** 新建会话页选中的配置项，会话创建完成后应用。 */
   options: OptionValues | null
+  /** 新建会话页选中的模型服务商；为 null 表示显式选择官方账号，省略表示沿用默认。 */
+  provider?: SessionProviderView | null
   /** 新建会话页选中的角色引用。 */
   role?: string
   /** 发起创建时捕获的草稿元信息，供重试或失败回填草稿使用。 */

@@ -5,7 +5,12 @@ import {
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
-import { stripLegacyBotContext, type AgentId, type UserContent } from '@shared/thread'
+import {
+  stripLegacyBotContext,
+  type AgentId,
+  type SessionProviderView,
+  type UserContent,
+} from '@shared/thread'
 import {
   clearDraft,
   draftedSessions,
@@ -289,6 +294,7 @@ export async function createSession(
   role: string | null = null,
   targetHostId: string | null = null,
   submittedDraft: SubmittedNewSessionDraft | null = null,
+  provider?: SessionProviderView | null,
 ): Promise<void> {
   const hostId =
     projectPath !== null ? hostOfPath(projectPath) : parentId ? sessionHost(parentId) : targetHostId
@@ -310,6 +316,7 @@ export async function createSession(
     parentId,
     prompt,
     options,
+    ...(provider !== undefined ? { provider } : {}),
     ...(role ? { role } : {}),
     ...(submittedDraft ? { submittedDraft } : {}),
     startedAt,
@@ -319,9 +326,10 @@ export async function createSession(
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
   const picksSnapshot = submittedPicks ? { ...submittedPicks } : null
   const submittedSlug = worktree ? useWorktreeChoice.getState().slug : null
-  // 若本次请求可能接管当前预热会话，提前释放前端句柄以便立即再开新会话时重新预热。
-  if (!worktree && !role) {
-    claimPreparedForCreate(hostId, agentId, preparedId)
+  // 若本次显式指定了服务商或切回官方，跳过默认预热句柄，由后端按实际参数新建。
+  const effectivePreparedId = provider !== undefined ? null : preparedId
+  if (!worktree && !role && effectivePreparedId) {
+    claimPreparedForCreate(hostId, agentId, effectivePreparedId)
   }
   useViewStore.setState((s) => ({
     projectPath: projectPath ?? s.projectPath,
@@ -362,8 +370,9 @@ export async function createSession(
       projectPath,
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
+      ...(provider !== undefined ? { provider } : {}),
       ...(prompt !== null ? { prompt, ...(language ? { language } : {}) } : {}),
-      ...(preparedId ? { preparedId } : {}),
+      ...(effectivePreparedId ? { preparedId: effectivePreparedId } : {}),
       ...(worktree ? { worktree } : {}),
       ...(role ? { role } : {}),
     }
@@ -371,7 +380,7 @@ export async function createSession(
       ? hostAt(hostId, 'sessions.create', createParams)
       : host('sessions.create', createParams))
     // 仅清理仍属于本次启动请求的预热会话与临时草稿选项，避免误伤并发新建会话的配置。
-    sessionStarted(hostId, agentId, summary.id, preparedId)
+    sessionStarted(hostId, agentId, summary.id, effectivePreparedId)
     if (role && useRoleChoice.getState().ref === role) roleStarted()
     if (worktree && submittedSlug !== null && useWorktreeChoice.getState().slug === submittedSlug) {
       writeSlug(null)
@@ -575,6 +584,7 @@ export function startNewSession(
   hostId: string | null = null,
   paneId?: string | null,
   submittedDraft: SubmittedNewSessionDraft | null = null,
+  provider?: SessionProviderView | null,
 ): Promise<void> {
   const { main, layout } = useViewStore.getState()
   const targetPane = paneId ? findPane(layout, paneId) : undefined
@@ -598,6 +608,7 @@ export function startNewSession(
         role,
         null,
         submittedDraft,
+        provider,
       )
     : createSession(
         agentId,
@@ -611,6 +622,7 @@ export function startNewSession(
         role,
         hostId,
         submittedDraft,
+        provider,
       )
 }
 
@@ -667,6 +679,7 @@ export function retryPendingSession(id?: string): void {
       pending.role ?? null,
       pending.hostId ?? null,
       pending.submittedDraft ?? null,
+      pending.provider,
     )
   }
 }

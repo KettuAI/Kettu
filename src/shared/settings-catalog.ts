@@ -47,6 +47,7 @@ export const SETTINGS_SECTIONS = [
   'appearance',
   'agents',
   'harnesses',
+  'providers',
   'memory',
   'terminal',
   'ssh-servers',
@@ -1896,6 +1897,28 @@ const ENTRIES = {
     kind: 'action',
     item: 'harness',
     on: isHarness,
+  },
+
+  // ---- Model providers
+  'providers.list': {
+    section: 'providers',
+    row: 'providers-list',
+    group: 'providers.list.group',
+    name: 'sections.providers',
+    description: 'pages.providers',
+    keywords: 'providers.keywords',
+    part: 'host',
+    kind: 'list',
+  },
+  'providers.discovered': {
+    section: 'providers',
+    row: 'providers-discovered',
+    group: 'providers.discovered.group',
+    name: 'providers.discovered.group',
+    description: 'providers.discovered.description',
+    keywords: 'providers.discovered.keywords',
+    part: 'host',
+    kind: 'list',
   },
 
   // ---- Memory
