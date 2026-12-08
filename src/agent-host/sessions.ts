@@ -22,6 +22,7 @@ import type {
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
 import { createHash, randomUUID } from 'node:crypto'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -308,6 +309,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import type { AgentProviderManager } from './providers/manager'
+import { WORKFLOW_CARD_TOOLS, workflowToolOfTitle, type WorkflowCardTool } from '@shared/mcp-call'
 import {
   attachSessionToPlanItems,
   latestPlanInThread,
@@ -347,6 +349,7 @@ import {
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { parseContextReport } from './acp/claude-reports'
+import { workflowToolStructured } from './workflow/tools'
 import {
   isValueOf,
   resolveStartOption,
@@ -1446,6 +1449,17 @@ interface Live {
   blobs: Map<string, StoredBlob>
   /** The entries the host keeps while a replay rebuilds the thread, which the agent does not send. */
   keeper: ReplayKeeper | null
+  /** 宿主 MCP 刚执行完的工作流卡片工具结果队列，供 ACP 省略输出时按序补齐卡片元数据。 */
+  pendingWorkflowResults: {
+    tool: WorkflowCardTool
+    text: string
+    structured?: Record<string, unknown>
+  }[]
+  /** 重放前已缓存的工作流卡片工具输出，避免 `session/load` 重放省略输出导致卡片元数据丢失。 */
+  replayWorkflowResults: Map<
+    string,
+    { content: ToolEntry['content']; structured?: Record<string, unknown> }
+  > | null
   /** Linked plan step session ids snapshotted before a replay reset so step-to-child links survive replay. */
   replayPlanItems: PlanItem[] | null
   checkpointTimer: ReturnType<typeof setTimeout> | null
@@ -3847,7 +3861,14 @@ export class SessionManager {
       if (patch.op === 'thread.reset') {
         const keeper = new ReplayKeeper(live.thread)
         live.keeper = keeper.empty ? null : keeper
+        live.pendingWorkflowResults = []
+        live.replayWorkflowResults = this.snapshotWorkflowToolResults(live.thread)
         live.replayPlanItems = latestPlanWithLinks(live.thread)
+      }
+      if (!live.replaying && live.pendingWorkflowResults.length > 0) {
+        patch = this.enrichWorkflowToolPatch(live, patch)
+      } else if (live.replaying && live.replayWorkflowResults !== null) {
+        patch = this.restoreReplayedWorkflowToolPatch(live, patch)
       }
       const { keeper } = live
       if (keeper && patch.op === 'entry.add') {
@@ -4039,6 +4060,166 @@ export class SessionManager {
       }
     }
     return allowed
+  }
+
+  /**
+   * 记录 Kettu 内置 MCP 服务端刚完成的工作流卡片工具结果：
+   * 当部分 ACP 客户端（如 agy）在 MCP 工具完成帧中省略 `content` / `rawOutput` 时，
+   * 可在对应 `ToolEntry` 进入终态时兜底回填 `structured` 与文本输出，确保交互卡片正常渲染。
+   */
+  workflowToolCalled(sessionId: string, toolName: string, result: CallToolResult): void {
+    const entry = Object.entries(WORKFLOW_CARD_TOOLS).find(([, name]) => name === toolName)
+    if (!entry) return
+    const live = this.live.get(sessionId)
+    if (!live) return
+    const text = (result.content ?? [])
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join('\n')
+      .trim()
+    const structured = workflowToolStructured(toolName, result.structuredContent)
+    if (text === '' && structured === undefined) return
+    live.pendingWorkflowResults.push({
+      tool: entry[0] as WorkflowCardTool,
+      text,
+      ...(structured ? { structured } : {}),
+    })
+    if (live.pendingWorkflowResults.length > 16) live.pendingWorkflowResults.shift()
+  }
+
+  /** 收集重放前线程内已具备输出或结构化数据的工作流卡片工具条目，供重放时按 ID 兜底恢复。 */
+  private snapshotWorkflowToolResults(
+    thread: ThreadState,
+  ): Map<string, { content: ToolEntry['content']; structured?: Record<string, unknown> }> | null {
+    const kept = new Map<
+      string,
+      { content: ToolEntry['content']; structured?: Record<string, unknown> }
+    >()
+    for (const id of thread.order) {
+      const entry = thread.byId[id]
+      if (entry?.kind !== 'tool') continue
+      if (!workflowToolOfTitle(entry.title)) continue
+      if (entry.structured === undefined && entry.content.length === 0) continue
+      kept.set(entry.id, {
+        content: entry.content,
+        ...(entry.structured !== undefined ? { structured: entry.structured } : {}),
+      })
+    }
+    return kept.size > 0 ? kept : null
+  }
+
+  /** 在 `session/load` 重放期间，为省略输出的工作流卡片工具条目按 ID 恢复之前保留的 `structured` 与 `content`。 */
+  private restoreReplayedWorkflowToolPatch(live: Live, patch: Patch): Patch {
+    const saved = live.replayWorkflowResults
+    if (!saved) return patch
+    if (patch.op === 'entry.add') {
+      const entry = patch.entry
+      if (entry.kind !== 'tool' || (entry.status !== 'completed' && entry.status !== 'failed')) {
+        return patch
+      }
+      if (!workflowToolOfTitle(entry.title)) return patch
+      const prior = saved.get(entry.id)
+      if (!prior) return patch
+      const needStructured = entry.structured === undefined && prior.structured !== undefined
+      const needContent = entry.content.length === 0 && prior.content.length > 0
+      if (!needStructured && !needContent) return patch
+      return {
+        op: 'entry.add',
+        entry: {
+          ...entry,
+          ...(needStructured ? { structured: prior.structured } : {}),
+          ...(needContent ? { content: prior.content } : {}),
+        },
+      }
+    }
+    if (patch.op === 'entry.update') {
+      const existing = live.thread.byId[patch.id]
+      if (existing?.kind !== 'tool') return patch
+      const changes = patch.changes as Partial<Omit<ToolEntry, 'id' | 'kind'>>
+      const nextStatus = changes.status ?? existing.status
+      if (nextStatus !== 'completed' && nextStatus !== 'failed') return patch
+      const title = typeof changes.title === 'string' ? changes.title : existing.title
+      if (!workflowToolOfTitle(title)) return patch
+      const prior = saved.get(patch.id)
+      if (!prior) return patch
+      const effectiveStructured = changes.structured ?? existing.structured
+      const effectiveContent = changes.content ?? existing.content
+      const needStructured = effectiveStructured === undefined && prior.structured !== undefined
+      const needContent = effectiveContent.length === 0 && prior.content.length > 0
+      if (!needStructured && !needContent) return patch
+      return {
+        op: 'entry.update',
+        id: patch.id,
+        changes: {
+          ...changes,
+          ...(needStructured ? { structured: prior.structured } : {}),
+          ...(needContent ? { content: prior.content } : {}),
+        },
+      }
+    }
+    return patch
+  }
+
+  /** 为终态工作流工具条目按 FIFO 补齐缺失的 `structured` 与 `content`，不覆盖已有输出。 */
+  private enrichWorkflowToolPatch(live: Live, patch: Patch): Patch {
+    const take = (tool: WorkflowCardTool) => {
+      const index = live.pendingWorkflowResults.findIndex((item) => item.tool === tool)
+      if (index < 0) return null
+      return live.pendingWorkflowResults.splice(index, 1)[0]!
+    }
+    if (patch.op === 'entry.add') {
+      const entry = patch.entry
+      if (entry.kind !== 'tool' || (entry.status !== 'completed' && entry.status !== 'failed')) {
+        return patch
+      }
+      const cardTool = workflowToolOfTitle(entry.title)
+      if (!cardTool) return patch
+      const pending = take(cardTool)
+      if (!pending) return patch
+      const needStructured = entry.structured === undefined && pending.structured !== undefined
+      const needContent = entry.content.length === 0 && pending.text !== ''
+      if (!needStructured && !needContent) return patch
+      return {
+        op: 'entry.add',
+        entry: {
+          ...entry,
+          ...(needStructured ? { structured: pending.structured } : {}),
+          ...(needContent ? { content: [{ type: 'markdown', markdown: pending.text }] } : {}),
+        },
+      }
+    }
+    if (patch.op === 'entry.update') {
+      const existing = live.thread.byId[patch.id]
+      if (existing?.kind !== 'tool') return patch
+      const nextStatus = (patch.changes as Partial<ToolEntry>).status
+      if (
+        (nextStatus !== 'completed' && nextStatus !== 'failed') ||
+        existing.status === 'completed' ||
+        existing.status === 'failed'
+      ) {
+        return patch
+      }
+      const changes = patch.changes as Partial<Omit<ToolEntry, 'id' | 'kind'>>
+      const title = typeof changes.title === 'string' ? changes.title : existing.title
+      const cardTool = workflowToolOfTitle(title)
+      if (!cardTool) return patch
+      const pending = take(cardTool)
+      if (!pending) return patch
+      const effectiveStructured = changes.structured ?? existing.structured
+      const effectiveContent = changes.content ?? existing.content
+      const needStructured = effectiveStructured === undefined && pending.structured !== undefined
+      const needContent = effectiveContent.length === 0 && pending.text !== ''
+      if (!needStructured && !needContent) return patch
+      return {
+        op: 'entry.update',
+        id: patch.id,
+        changes: {
+          ...changes,
+          ...(needStructured ? { structured: pending.structured } : {}),
+          ...(needContent ? { content: [{ type: 'markdown', markdown: pending.text }] } : {}),
+        },
+      }
+    }
+    return patch
   }
 
   /**
@@ -9203,6 +9384,7 @@ export class SessionManager {
   /** A replay ended: the kept entries it never came back to go at its end. */
   private restoreKept(live: Live): void {
     const { keeper } = live
+    live.replayWorkflowResults = null
     live.replayPlanItems = null
     if (!keeper) return
     live.keeper = null
@@ -10864,6 +11046,8 @@ export class SessionManager {
       emptyReplay: false,
       blobs: new Map(),
       keeper: null,
+      pendingWorkflowResults: [],
+      replayWorkflowResults: null,
       replayPlanItems: null,
       checkpointTimer: null,
       used: false,
@@ -23271,6 +23455,7 @@ export class SessionManager {
           // Drop prior replay keeper so Kettu-only entries from the previous branch are not grafted
           // onto the newly active branch.
           live.keeper = null
+          live.replayWorkflowResults = null
           live.replayPlanItems = null
           this.update(live, { lastRequest: null })
           this.prepareReplay(live, connection)

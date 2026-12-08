@@ -22,11 +22,25 @@ const OWN_FOLDER = /(?:^|\/)\.gemini\/antigravity(?:-cli)?\/brain\//
 const OWN_PREFIX = `mcp_${SERVICE_NAME}_`
 const GATEWAY_NAME = `${OWN_PREFIX}${GATEWAY_TOOL}`
 const TERMINAL_RUN_NAME = `${OWN_PREFIX}terminal_run`
+const LAZY_MCP_TOOL = 'call_mcp_tool'
+const AGY_MCP_ORIGIN = Symbol('agyMcpOrigin')
+
+/** 经 agy `call_mcp_tool` 或 Kettu 网关解包后的精确 MCP 来源（按 server 严格隔离）。 */
+export interface AgyMcpOrigin {
+  readonly server: string
+  readonly tool: string
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null
+}
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed !== '' ? trimmed : null
 }
 
 /** The name agy gives the tool beside the call, which ACP has no field for. */
@@ -35,65 +49,292 @@ function toolName(update: acp.ToolCallUpdate): string | null {
   return typeof name === 'string' ? name : null
 }
 
+/** 读取工具调用携带的参数对象（优先 `rawInput`，缺失时回退 agy 附加的 `args`）。 */
+function toolInput(update: acp.ToolCallUpdate): Record<string, unknown> | null {
+  return record(update.rawInput) ?? record((update as { args?: unknown }).args)
+}
+
+/** 读取经解包后的精确 MCP 来源；未经过解包（如旧版直调 `mcp_*`）时返回 null。 */
+export function agyMcpOrigin(update: acp.ToolCallUpdate): AgyMcpOrigin | null {
+  const origin = (update as { [AGY_MCP_ORIGIN]?: unknown })[AGY_MCP_ORIGIN]
+  if (!origin || typeof origin !== 'object') return null
+  const { server, tool } = origin as { server?: unknown; tool?: unknown }
+  return typeof server === 'string' && typeof tool === 'string' ? { server, tool } : null
+}
+
+/** 为工具调用更新附着精确 MCP 来源（使用 Symbol 键，不参与 JSON 序列化且随浅拷贝传播）。 */
+export function withAgyMcpOrigin<T extends acp.ToolCallUpdate>(
+  update: T,
+  origin: AgyMcpOrigin | null,
+): T {
+  if (!origin) return update
+  return { ...update, [AGY_MCP_ORIGIN]: origin }
+}
+
+/** 单个 MCP 服务器在 agy 会话下的自动放行名单。 */
+export interface AgyServerAutoAllow {
+  readonly always: ReadonlySet<string>
+  readonly onAuto: ReadonlySet<string>
+}
+
 /** agy 会话按权限模式分层的 MCP 自动放行名单。 */
 export interface AgyAutoAllow {
-  /** 所有权限模式下均可直接放行的 MCP 工具名（如只读查询与 Kettu 内部管理类工具）。 */
+  /** 所有权限模式下均可直接放行的扁平工具名（兼容旧版直调 `mcp_<server>_<tool>`）。 */
   readonly always: ReadonlySet<string>
-  /** 仅在 Auto 权限模式下自动放行的可回滚 MCP 工具名。 */
+  /** 仅在 Auto 权限模式下自动放行的扁平工具名（兼容旧版直调）。 */
   readonly onAuto: ReadonlySet<string>
+  /** 按 MCP 服务器名严格隔离的自动放行名单，杜绝第三方下划线服务器名伪造 Kettu 工具。 */
+  readonly byServer: ReadonlyMap<string, AgyServerAutoAllow>
   /** 当前会话是否挂载了 Kettu 内置 MCP 服务（用于限定安全命令动态判定范围）。 */
   readonly hasKettu: boolean
 }
 
 /**
- * 收集 agy 会话挂载的 MCP 服务器的自动放行名单（分为全模式放行与仅 Auto 模式放行）。
+ * 收集 agy 会话挂载的 MCP 服务器的自动放行名单（分为全模式放行与仅 Auto 模式放行，并按 server 严格隔离）。
  */
 export function agyAutoAllowed(servers: readonly McpServer[] | undefined): AgyAutoAllow {
   const always = new Set<string>()
   const onAuto = new Set<string>()
+  const byServer = new Map<string, { always: Set<string>; onAuto: Set<string> }>()
   let hasKettu = false
   for (const server of servers ?? []) {
     if (server.type === 'stdio') continue
     if (server.name === SERVICE_NAME) hasKettu = true
-    for (const tool of server.autoAllow ?? []) always.add(`mcp_${server.name}_${tool}`)
-    for (const tool of server.autoModeAllow ?? []) onAuto.add(`mcp_${server.name}_${tool}`)
+    let bucket = byServer.get(server.name)
+    if (!bucket) {
+      bucket = { always: new Set<string>(), onAuto: new Set<string>() }
+      byServer.set(server.name, bucket)
+    }
+    for (const tool of server.autoAllow ?? []) {
+      always.add(`mcp_${server.name}_${tool}`)
+      bucket.always.add(tool)
+    }
+    for (const tool of server.autoModeAllow ?? []) {
+      onAuto.add(`mcp_${server.name}_${tool}`)
+      bucket.onAuto.add(tool)
+    }
   }
-  return { always, onAuto, hasKettu }
+  return { always, onAuto, byServer, hasKettu }
+}
+
+/** 判断工具调用是否属于 Kettu 内置 MCP 服务（已解包时严格核验 server === 'kettu'）。 */
+export function isAgyOwnKettuTool(update: acp.ToolCallUpdate): boolean {
+  const origin = agyMcpOrigin(update)
+  if (origin) return origin.server === SERVICE_NAME
+  const name = toolName(update)
+  return name !== null && name.startsWith(OWN_PREFIX)
+}
+
+/** 返回 Kettu 内置 MCP 工具名；第三方服务器或伪造名一律返回 null。 */
+export function agyOwnKettuToolName(update: acp.ToolCallUpdate): string | null {
+  const origin = agyMcpOrigin(update)
+  if (origin) return origin.server === SERVICE_NAME ? origin.tool : null
+  const name = toolName(update)
+  return name !== null && name.startsWith(OWN_PREFIX) ? name.slice(OWN_PREFIX.length) : null
+}
+
+/** 判断工具调用是否命中全模式白名单（已解包时严格按 server 隔离匹配）。 */
+export function isAgyMcpAlwaysAllowed(
+  toolCall: acp.ToolCallUpdate,
+  allowed: AgyAutoAllow | undefined,
+): boolean {
+  if (!allowed) return false
+  const origin = agyMcpOrigin(toolCall)
+  if (origin) {
+    return allowed.byServer.get(origin.server)?.always.has(origin.tool) === true
+  }
+  const name = toolName(toolCall)
+  return name !== null && allowed.always.has(name)
+}
+
+/** 判断工具调用是否命中 Auto 模式白名单（已解包时严格按 server 隔离匹配）。 */
+export function isAgyMcpAutoAllowed(
+  toolCall: acp.ToolCallUpdate,
+  allowed: AgyAutoAllow | undefined,
+): boolean {
+  if (!allowed) return false
+  const origin = agyMcpOrigin(toolCall)
+  if (origin) {
+    return allowed.byServer.get(origin.server)?.onAuto.has(origin.tool) === true
+  }
+  const name = toolName(toolCall)
+  return name !== null && allowed.onAuto.has(name)
+}
+
+/** 判断当前会话白名单是否允许 Kettu 网关免确认查询工具说明。 */
+export function allowsKettuGatewayLookup(allowed: AgyAutoAllow | undefined): boolean {
+  if (!allowed) return false
+  return (
+    allowed.byServer.get(SERVICE_NAME)?.always.has(GUIDE_TOOL) === true ||
+    allowed.always.has(`${OWN_PREFIX}${GUIDE_TOOL}`)
+  )
+}
+
+/** 判断调用是否仅为 Kettu 网关的工具说明查询（不含 `arguments`，不执行任何实际操作）。 */
+export function isAgyGatewayDescribeOnly(toolCall: acp.ToolCallUpdate): boolean {
+  if (agyOwnKettuToolName(toolCall) !== GATEWAY_TOOL) return false
+  const input = toolInput(toolCall)
+  return nonEmptyString(input?.tool) !== null && input?.arguments == null
+}
+
+/** 解析 `call_mcp_tool` 内层参数对象；省略或 null 视为 `{}`，兼容 JSON 对象字符串。 */
+function parseLazyArguments(value: unknown): Record<string, unknown> | null {
+  if (value === undefined || value === null) return {}
+  const obj = record(value)
+  if (obj) return obj
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return {}
+    try {
+      return record(JSON.parse(trimmed))
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/** 同回合内已解包的 MCP 工具调用元数据，防止后续省略 `rawInput` 的更新帧丢失真实工具名。 */
+interface RememberedMcpCall {
+  readonly name: string
+  readonly title: string
+  readonly origin: AgyMcpOrigin
+}
+
+const unwrappedCalls = new WeakMap<TurnScope, Map<string, RememberedMcpCall>>()
+
+function rememberUnwrapped(scope: TurnScope, toolCallId: string, info: RememberedMcpCall): void {
+  let calls = unwrappedCalls.get(scope)
+  if (!calls) {
+    calls = new Map()
+    unwrappedCalls.set(scope, calls)
+  }
+  calls.set(toolCallId, info)
 }
 
 /**
- * A call of Kettu's gateway as the call of the tool it runs, so it asks, shows and is held as a
- * direct call of that tool is. agy 1.5.14 repeats the name and input on every update of a call. A
- * call without `arguments`, which only describes a tool, stays the gateway's.
+ * 将 Kettu 网关调用（`mcp_kettu_call_kettu_tool`）解包为实际执行的目标工具：
+ * - 严格要求来源是真正的 Kettu 网关，绝不允许第三方服务器伪造进入；
+ * - 若网关参数指定了第三方 `server`（非 `kettu`），按第三方 server 精确标记来源并隔离权限；
+ * - 省略 `arguments` 时视为仅查询工具说明，保持网关调用原样。
  */
 export function throughGateway<T extends acp.ToolCallUpdate>(update: T): T {
-  if (toolName(update) !== GATEWAY_NAME) return update
-  const input = record(update.rawInput)
-  const tool = input?.tool
+  if (agyOwnKettuToolName(update) !== GATEWAY_TOOL) return update
+  const input = toolInput(update)
+  const tool = nonEmptyString(input?.tool)
   const args = record(input?.arguments)
-  if (typeof tool !== 'string' || !args) return update
-  const name = `${OWN_PREFIX}${tool}`
-  const summary = input!.toolSummary
-  const rawInput = typeof summary === 'string' ? { ...args, toolSummary: summary } : args
-  return {
-    ...update,
-    name,
-    title: `Run ${name}`,
-    rawInput,
-    ...('args' in update ? { args: rawInput } : {}),
-  }
+  if (!tool || !args) return update
+  const explicitServer = nonEmptyString(input?.server)
+  const server = explicitServer ?? SERVICE_NAME
+  const name = `mcp_${server}_${tool}`
+  const summary = input?.toolSummary
+  const rawInput =
+    typeof summary === 'string' && !('toolSummary' in args)
+      ? { ...args, toolSummary: summary }
+      : args
+  return withAgyMcpOrigin(
+    {
+      ...update,
+      name,
+      title: `Run ${name}`,
+      rawInput,
+      ...('args' in update ? { args: rawInput } : {}),
+    },
+    { server, tool },
+  )
 }
 
-/** Whether a call of the gateway only describes a tool, which runs nothing. */
-function describesOnly(toolCall: acp.ToolCallUpdate): boolean {
-  if (toolName(toolCall) !== GATEWAY_NAME) return false
-  const input = record(toolCall.rawInput)
-  return typeof input?.tool === 'string' && input.arguments === undefined
+/**
+ * 解包 agy 1.5.26+ 的懒加载 MCP 包装层 `call_mcp_tool`（兼容 `ServerName`/`serverName`、
+ * `ToolName`/`toolName`、`Arguments`/`arguments`），映射为 `mcp_<server>_<tool>` 并附着精确
+ * server 来源后再级联执行 `throughGateway()`，从而完整支持单层与双层（`call_mcp_tool` ->
+ * `call_kettu_tool`）调用；同时在提供 `scope` 时记忆已解包调用，防止后续省略 `rawInput` 的更新回退。
+ */
+export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?: TurnScope): T {
+  const currentName = toolName(update)
+  if (currentName === LAZY_MCP_TOOL) {
+    const input = toolInput(update)
+    const server = nonEmptyString(input?.ServerName) ?? nonEmptyString(input?.serverName)
+    const tool = nonEmptyString(input?.ToolName) ?? nonEmptyString(input?.toolName)
+    if (input && server && tool) {
+      const rawArgs = 'Arguments' in input ? input.Arguments : input.arguments
+      const args = parseLazyArguments(rawArgs)
+      if (args) {
+        const name = `mcp_${server}_${tool}`
+        const summary = input.toolSummary
+        const rawInput =
+          typeof summary === 'string' && !('toolSummary' in args)
+            ? { ...args, toolSummary: summary }
+            : args
+        const unwrapped = withAgyMcpOrigin(
+          {
+            ...update,
+            name,
+            title: `Run ${name}`,
+            rawInput,
+            ...('args' in update ? { args: rawInput } : {}),
+          },
+          { server, tool },
+        )
+        const resolved = throughGateway(unwrapped)
+        const resolvedName = toolName(resolved)
+        const resolvedOrigin = agyMcpOrigin(resolved)
+        if (scope && resolvedName && resolvedOrigin) {
+          rememberUnwrapped(scope, update.toolCallId, {
+            name: resolvedName,
+            title: resolved.title ?? `Run ${resolvedName}`,
+            origin: resolvedOrigin,
+          })
+        }
+        return resolved
+      }
+    }
+    const remembered = scope ? unwrappedCalls.get(scope)?.get(update.toolCallId) : undefined
+    if (remembered) {
+      return withAgyMcpOrigin(
+        {
+          ...update,
+          name: remembered.name,
+          title: remembered.title,
+        },
+        remembered.origin,
+      )
+    }
+    return update
+  }
+
+  const resolved = throughGateway(update)
+  const resolvedOrigin = agyMcpOrigin(resolved)
+  if (resolved !== update && scope && resolvedOrigin) {
+    const resolvedName = toolName(resolved)
+    if (resolvedName) {
+      rememberUnwrapped(scope, update.toolCallId, {
+        name: resolvedName,
+        title: resolved.title ?? `Run ${resolvedName}`,
+        origin: resolvedOrigin,
+      })
+    }
+    return resolved
+  }
+  if (currentName === GATEWAY_NAME && scope) {
+    const remembered = unwrappedCalls.get(scope)?.get(update.toolCallId)
+    if (remembered && !toolInput(update)) {
+      return withAgyMcpOrigin(
+        {
+          ...update,
+          name: remembered.name,
+          title: remembered.title,
+        },
+        remembered.origin,
+      )
+    }
+  }
+  return resolved
 }
 
 /** 判断 terminal_run 在 Auto 模式下运行的命令是否属于可回滚的安全命令。 */
 function isSafeTerminalRun(toolCall: acp.ToolCallUpdate, shell: Shell): boolean {
-  const command = record(toolCall.rawInput)?.command
+  const command = toolInput(toolCall)?.command
   return typeof command === 'string' && command.trim() !== '' && !unsafeCommand(command, shell)
 }
 
@@ -112,13 +353,17 @@ export function agyAllowOnce(
 ): string | null {
   const name = toolName(toolCall)
   if (name === null || !allowed) return null
-  const lookup = describesOnly(toolCall) && allowed.always.has(`${OWN_PREFIX}${GUIDE_TOOL}`)
+  const lookup = isAgyGatewayDescribeOnly(toolCall) && allowsKettuGatewayLookup(allowed)
+  const ownTool = agyOwnKettuToolName(toolCall)
   const allow =
     lookup ||
-    allowed.always.has(name) ||
+    isAgyMcpAlwaysAllowed(toolCall, allowed) ||
     (autoMode &&
-      (allowed.onAuto.has(name) ||
-        (name === TERMINAL_RUN_NAME && allowed.hasKettu && isSafeTerminalRun(toolCall, shell))))
+      (isAgyMcpAutoAllowed(toolCall, allowed) ||
+        (ownTool === 'terminal_run' &&
+          name === TERMINAL_RUN_NAME &&
+          allowed.hasKettu &&
+          isSafeTerminalRun(toolCall, shell))))
   if (!allow) return null
   return options.find((option) => option.kind === 'allow_once')?.optionId ?? null
 }
@@ -176,16 +421,67 @@ function command(update: acp.ToolCallUpdate, line: string, summary: unknown): ac
   return shaped
 }
 
+/** 从 MCP 工具完成帧的 `rawOutput` 提取纯文本，兜底 `content` 被省略的场景。 */
+function mcpRawOutputText(raw: unknown): string | null {
+  if (typeof raw === 'string') return raw.trim() !== '' ? raw : null
+  const obj = record(raw)
+  if (!obj) return null
+  if (Array.isArray(obj.content)) {
+    const parts: string[] = []
+    for (const item of obj.content) {
+      const entry = record(item)
+      if (!entry) continue
+      if (entry.type === 'text' && typeof entry.text === 'string') {
+        parts.push(entry.text)
+      } else if (entry.type === 'content') {
+        const inner = record(entry.content)
+        if (inner?.type === 'text' && typeof inner.text === 'string') parts.push(inner.text)
+      }
+    }
+    const joined = parts.join('\n').trim()
+    if (joined !== '') return joined
+  }
+  for (const key of ['output', 'result', 'text', 'message'] as const) {
+    const value = obj[key]
+    if (typeof value === 'string' && value.trim() !== '') return value
+  }
+  const structured = record(obj.structuredContent)
+  if (structured) {
+    try {
+      const serialized = JSON.stringify(structured)
+      if (serialized && serialized !== '{}') return serialized
+    } catch {
+      // 忽略无法序列化的结构化负载。
+    }
+  }
+  return null
+}
+
 /** An agy tool call in the shape the mapper reads every agent's. */
 export function fromAgy<T extends acp.ToolCallUpdate>(update: T): T {
+  const origin = agyMcpOrigin(update)
   const input = record(update.rawInput)
-  if (typeof input?.CommandLine === 'string') {
+  if (origin === null && typeof input?.CommandLine === 'string') {
     return command(update, input.CommandLine, input.toolSummary) as T
   }
   // An ask is titled by its first question, as Claude Code's is, not "Run ask_question".
   if (toolName(update) === 'ask_question' && Array.isArray(input?.questions)) {
     const first = record(input.questions[0])?.question
     if (typeof first === 'string' && first !== '') return { ...update, title: first }
+  }
+  if (
+    (origin !== null || toolName(update)?.startsWith('mcp_') === true) &&
+    (update.status === 'completed' || update.status === 'failed') &&
+    (!update.content || update.content.length === 0) &&
+    update.rawOutput != null
+  ) {
+    const text = mcpRawOutputText(update.rawOutput)
+    if (text !== null) {
+      return {
+        ...update,
+        content: [{ type: 'content', content: { type: 'text', text } }],
+      }
+    }
   }
   return update
 }

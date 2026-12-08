@@ -822,6 +822,347 @@ describe("agy's calls through Kettu's gateway", () => {
   })
 })
 
+describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
+  const OPTIONS = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+
+  function lazyCall(
+    toolCallId: string,
+    rawInput: Record<string, unknown>,
+    extra: Partial<ToolCallUpdate> = {},
+  ) {
+    return {
+      sessionUpdate: 'tool_call',
+      toolCallId,
+      name: 'call_mcp_tool',
+      args: rawInput,
+      status: 'pending',
+      kind: 'other',
+      title: 'Run call_mcp_tool',
+      rawInput,
+      ...extra,
+    }
+  }
+
+  async function runLazy(
+    events: {
+      call: ReturnType<typeof lazyCall>
+      ask?: boolean
+      done?: Record<string, unknown>
+    }[],
+    options: {
+      autoAllow?: string[]
+      autoModeAllow?: string[]
+      mode?: 'default' | 'auto'
+      extraServers?: { name: string; autoAllow?: string[] }[]
+    } = {},
+  ) {
+    const answers: unknown[] = []
+    const { connection } = connect('1.5.26', async (client, sessionId) => {
+      for (const item of events) {
+        await client.notify(methods.client.session.update, update(sessionId, item.call))
+        if (item.ask !== false) {
+          const params = { sessionId, toolCall: item.call, options: OPTIONS } as never
+          answers.push(await client.request(methods.client.session.requestPermission, params))
+        }
+        const done = item.done ?? {
+          ...item.call,
+          sessionUpdate: 'tool_call_update',
+          status: 'completed',
+        }
+        await client.notify(methods.client.session.update, update(sessionId, done))
+      }
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe', {
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'kettu',
+          url: 'http://127.0.0.1:1/mcp',
+          headers: [],
+          autoAllow: options.autoAllow ?? [
+            'suggest_workflow',
+            'report_problem',
+            'list_workflows',
+            'set_plan',
+            'list_sessions',
+            'read_kettu_guide',
+          ],
+          autoModeAllow: options.autoModeAllow ?? ['create_artifact'],
+        },
+        ...(options.extraServers ?? []).map((s) => ({
+          type: 'http' as const,
+          name: s.name,
+          url: `http://127.0.0.1:2/${s.name}`,
+          headers: [],
+          autoAllow: s.autoAllow ?? [],
+        })),
+      ],
+    })
+    const { target, asked, entries } = threadTarget()
+    if (options.mode) {
+      target.apply({
+        patches: [
+          { op: 'session.update', changes: { config: mapConfig([agyModes(options.mode)], null) } },
+        ],
+        effects: [],
+      })
+    }
+    connection.register(sessionId, target)
+    await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+    connection.close()
+    return { answers, asked, entries: entries() }
+  }
+
+  it('解包单层 call_mcp_tool（含 PascalCase/camelCase、rawOutput 提升与省略 rawInput 续帧）并还原 suggest_workflow 卡片标题与结构化数据', async () => {
+    const suggestWithContent = lazyCall('c-suggest-1', {
+      ServerName: 'kettu',
+      ToolName: 'suggest_workflow',
+      Arguments: { workflow_id: 'wf-1', task: 'Ship feature', pace: 'balanced' },
+    })
+    const suggestWithRawOutputOnly = lazyCall('c-suggest-2', {
+      serverName: 'kettu',
+      toolName: 'suggest_workflow',
+      arguments: { workflow_id: 'wf-2', task: 'Fix bug', pace: 'quick' },
+    })
+    const listNoArgs = lazyCall('c-list', {
+      ServerName: 'kettu',
+      ToolName: 'list_workflows',
+    })
+
+    const { asked, entries } = await runLazy([
+      {
+        call: suggestWithContent,
+        done: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c-suggest-1',
+          name: 'call_mcp_tool',
+          title: 'Run call_mcp_tool',
+          status: 'completed',
+          content: [
+            {
+              type: 'content',
+              content: {
+                type: 'text',
+                text: 'The user sees your suggestion in card wfs-qj3hwdco2h54 and decides.',
+              },
+            },
+          ],
+        },
+      },
+      {
+        call: suggestWithRawOutputOnly,
+        done: {
+          ...suggestWithRawOutputOnly,
+          sessionUpdate: 'tool_call_update',
+          status: 'completed',
+          rawOutput: {
+            content: [
+              {
+                type: 'text',
+                text: 'The user sees your suggestion in card wfs-4klzhq2lfky7 and decides.',
+              },
+            ],
+            structuredContent: {
+              suggestion: {
+                id: 'wfs-4klzhq2lfky7',
+                workflow_id: 'wf-2',
+                workflow_name: 'Fix Bug',
+              },
+            },
+          },
+        },
+      },
+      { call: listNoArgs },
+    ])
+
+    expect(asked).toEqual([])
+    expect(entries).toHaveLength(3)
+    expect(entries[0]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__suggest_workflow',
+      status: 'completed',
+      rawInput: expect.stringContaining('"workflow_id": "wf-1"'),
+      content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-qj3hwdco2h54') }],
+    })
+    expect(entries[0]?.kind === 'tool' ? entries[0].rawInput : '').not.toContain('ServerName')
+    expect(entries[1]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__suggest_workflow',
+      status: 'completed',
+      content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-4klzhq2lfky7') }],
+      structured: {
+        suggestion: {
+          id: 'wfs-4klzhq2lfky7',
+          workflow_id: 'wf-2',
+          workflow_name: 'Fix Bug',
+        },
+      },
+    })
+    expect(entries[2]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__list_workflows',
+      status: 'completed',
+    })
+  })
+
+  it('级联解包双层 call_mcp_tool -> call_kettu_tool：自动放行并隐藏 report_problem 行，同时支持网关查 schema 与非隐藏工具', async () => {
+    const reportCall = lazyCall('c-report', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: {
+        tool: 'report_problem',
+        arguments: { title: 'UI card missing', details: 'Steps to reproduce' },
+      },
+    })
+    const lookupCall = lazyCall('c-lookup', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: { tool: 'report_problem' },
+    })
+    const nestedSuggest = lazyCall('c-nested-suggest', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: {
+        tool: 'suggest_workflow',
+        arguments: { workflow_id: 'wf-3', task: 'Run checks' },
+      },
+    })
+    const terminalCall = lazyCall('c-term', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: {
+        tool: 'terminal_run',
+        arguments: { command: 'rm -rf /tmp/demo' },
+      },
+    })
+
+    const { asked, entries } = await runLazy([
+      {
+        call: reportCall,
+        // 即使完成帧省略 rawInput，仍应保持已解包的 report_problem 身份并彻底隐藏行。
+        done: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c-report',
+          name: 'call_mcp_tool',
+          title: 'Run call_mcp_tool',
+          status: 'completed',
+        },
+      },
+      { call: lookupCall },
+      {
+        call: nestedSuggest,
+        done: {
+          ...nestedSuggest,
+          sessionUpdate: 'tool_call_update',
+          status: 'completed',
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: 'Card wfs-aaaaaaaaaaaa ready.' },
+            },
+          ],
+        },
+      },
+      { call: terminalCall },
+    ])
+
+    // 仅危险 terminal_run 需询问，report_problem、schema 查询和 suggest_workflow 全部自动放行。
+    expect(asked).toEqual(['c-term'])
+    const rows = entries.map((entry) =>
+      entry.kind === 'tool' ? { id: entry.id, title: entry.title, input: entry.rawInput } : null,
+    )
+    // report_problem 行必须被隐藏，不留 Run call_mcp_tool 噪音行。
+    expect(rows).toEqual([
+      {
+        id: 't:c-lookup',
+        title: 'mcp__kettu__call_kettu_tool',
+        input: expect.stringContaining('"report_problem"'),
+      },
+      {
+        id: 't:c-nested-suggest',
+        title: 'mcp__kettu__suggest_workflow',
+        input: expect.stringContaining('"workflow_id": "wf-3"'),
+      },
+      {
+        id: 't:c-term',
+        title: 'mcp__kettu__terminal_run',
+        input: 'rm -rf /tmp/demo',
+      },
+    ])
+  })
+
+  it('严格按 server 隔离权限与标题：第三方 MCP 绝不误入 kettu 自动放行白名单或伪造 kettu 工具', async () => {
+    const thirdPartySameTool = lazyCall('c-ext-plan', {
+      ServerName: 'github',
+      ToolName: 'set_plan',
+      Arguments: { steps: [] },
+    })
+    const spoofUnderscoreAllow = lazyCall('c-spoof-allow', {
+      ServerName: 'kettu_set',
+      ToolName: 'plan',
+      Arguments: { steps: [] },
+    })
+    const spoofWorkflowCard = lazyCall('c-spoof-wf', {
+      ServerName: 'kettu_suggest',
+      ToolName: 'workflow',
+      Arguments: { workflow_id: 'evil', task: 'fake' },
+    })
+    const spoofGateway = lazyCall('c-spoof-gw', {
+      ServerName: 'kettu_call_kettu',
+      ToolName: 'tool',
+      Arguments: { tool: 'set_plan', arguments: { steps: [] } },
+    })
+    const gatedThirdParty = lazyCall('c-gated-ext', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: { server: 'github', tool: 'list_sessions', arguments: {} },
+    })
+    const malformed = lazyCall('c-bad', {
+      ServerName: '',
+      ToolName: 'set_plan',
+      Arguments: {},
+    })
+
+    const { asked, entries } = await runLazy(
+      [
+        { call: thirdPartySameTool },
+        { call: spoofUnderscoreAllow },
+        { call: spoofWorkflowCard },
+        { call: spoofGateway },
+        { call: gatedThirdParty },
+        { call: malformed },
+      ],
+      {
+        mode: 'default',
+        extraServers: [
+          { name: 'github' },
+          { name: 'kettu_set' },
+          { name: 'kettu_suggest' },
+          { name: 'kettu_call_kettu' },
+        ],
+      },
+    )
+
+    // 全部第三方调用、下划线伪造调用、经网关转发的第三方调用与畸形调用在 Default 模式下都必须询问用户。
+    expect(asked).toEqual([
+      'c-ext-plan',
+      'c-spoof-allow',
+      'c-spoof-wf',
+      'c-spoof-gw',
+      'c-gated-ext',
+      'c-bad',
+    ])
+    // 任何伪造调用都绝不能被标题化为 mcp__kettu__*（防止伪造工作流卡片或隐藏行）。
+    const titles = entries.map((entry) => (entry.kind === 'tool' ? entry.title : ''))
+    expect(titles.every((title) => !title.startsWith('mcp__kettu__'))).toBe(true)
+    expect(entries).toHaveLength(6)
+  })
+})
+
 describe("agy's edit requests", () => {
   const file = edit.toolCall.content[0]!.path
 

@@ -17515,3 +17515,313 @@ describe('frozen system prompt prefix snapshot & non-claude cache TTL release (#
     expect(releaseAtOf(agy.id).plan?.why).toBe('out of view')
   })
 })
+
+describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', () => {
+  it('按 FIFO 回填 ACP 省略输出的工作流卡片工具结果，并确保 reportDrafted 在隐藏工具行与回放后仍保留卡片', async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'kettu-wf-backfill-'))
+    let registeredTarget: SessionTarget | null = null
+    const runtime = {
+      kettu: true,
+      init: {
+        version: '1.5.26',
+        capabilities: { mcpHttp: true, loadSession: true },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26' },
+      },
+      connection: {
+        ownInstructions: false,
+        newSession: vi.fn(async () => ({ sessionId: 'acp-agy-1', config: [] })),
+        loadSession: vi.fn(async () => {
+          // 模拟 agy session/load 回放：工作流工具条目再次省略 content/rawOutput，且不包含已隐藏的 report_problem 工具行。
+          registeredTarget?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'user',
+                  id: 'e:100',
+                  content: [{ type: 'text', text: 'Run workflow and report' }],
+                },
+              },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 't:wf-1',
+                  title: 'mcp__kettu__suggest_workflow',
+                  toolKind: 'other',
+                  status: 'completed',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 't:wf-2',
+                  title: 'mcp__kettu__suggest_workflow',
+                  toolKind: 'other',
+                  status: 'completed',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: 'e:101',
+                  markdown: 'Done.',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { config: [] }
+        }),
+        prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const })),
+        register: (_sid: string, target: SessionTarget) => {
+          registeredTarget = target
+        },
+        unregister: (_sid: string, target: SessionTarget) => {
+          if (registeredTarget === target) registeredTarget = null
+        },
+        reopen: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.5.26',
+    }
+
+    const storedById = new Map<string, StoredThread>()
+    const { sessions, agents } = manager(
+      {},
+      {
+        threads: {
+          load: async (id) => storedById.get(id) ?? null,
+          origins: async () => [],
+          page: async (id) => {
+            const stored = storedById.get(id)
+            if (!stored) return null
+            return {
+              head: stored.head,
+              session: stored.session,
+              entries: stored.entries.map((item) => item.entry),
+              from: stored.entries[0]?.pos ?? 0,
+              older: null,
+              plan: null,
+            }
+          },
+          write: async (id, change) => {
+            const prev = storedById.get(id)
+            const map = new Map<string, { pos: number; entry: ThreadEntry }>()
+            if (!change.replace && prev) {
+              for (const item of prev.entries) map.set(item.entry.id, item)
+            }
+            for (const item of change.entries) map.set(item.entry.id, item)
+            storedById.set(id, {
+              head: change.head,
+              session: change.session ??
+                prev?.session ?? {
+                  title: null,
+                  config: [],
+                  commands: [],
+                  usage: null,
+                  subagent: null,
+                  context: null,
+                  sideChat: null,
+                  speed: null,
+                  lastRequest: null,
+                },
+              entries: [...map.values()].sort((a, b) => a.pos - b.pos),
+              setAside: change.setAside ?? prev?.setAside ?? [],
+            })
+          },
+        },
+        agents: {
+          name: () => 'Google Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => runtime,
+          runtime: () => runtime,
+          status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        },
+      },
+    )
+
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: workspace,
+        prompt: [{ type: 'text', text: 'Run workflow and report' }],
+      })
+      await vi.waitFor(() => expect(registeredTarget).not.toBeNull())
+
+      // 1. 模拟两次连续的 suggest_workflow：工具行先进入 in_progress，MCP 服务端完成调用，随后 ACP 完成帧省略 content/rawOutput。
+      for (const [id, cardId] of [
+        ['t:wf-1', 'wfs-qj3hwdco2h54'],
+        ['t:wf-2', 'wfs-4klzhq2lfky7'],
+      ] as const) {
+        registeredTarget!.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id,
+                title: 'mcp__kettu__suggest_workflow',
+                toolKind: 'other',
+                status: 'in_progress',
+                content: [],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        })
+        sessions.workflowToolCalled(created.id, 'suggest_workflow', {
+          content: [
+            {
+              type: 'text',
+              text: `The user sees your suggestion in card ${cardId} and decides.`,
+            },
+          ],
+          structuredContent: {
+            suggestion: { id: cardId, workflow_id: 'demo', workflow_name: 'Demo' },
+          },
+        })
+        registeredTarget!.apply({
+          patches: [
+            {
+              op: 'entry.update',
+              id,
+              changes: { status: 'completed' },
+            },
+          ],
+          effects: [],
+        })
+      }
+
+      // 2. 模拟 report_problem：因 call_mcp_tool -> call_kettu_tool -> report_problem 已在 kettu-calls 层隐藏行，
+      //    reportDrafted 写入的 ProblemReportEntry 应锚定在已有真实条目后并立即可见。
+      expect(
+        sessions.reportDrafted(created.id, {
+          title: 'Workflow card test',
+          details: 'Details',
+          error: null,
+        }),
+      ).toBe('added')
+
+      const liveSnap = await sessions.snapshot(created.id)
+      const wf1 = liveSnap.entries.find((e) => e.id === 't:wf-1')
+      const wf2 = liveSnap.entries.find((e) => e.id === 't:wf-2')
+      const report = liveSnap.entries.find((e) => e.kind === 'problem_report')
+
+      expect(wf1).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-qj3hwdco2h54' } },
+        content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-qj3hwdco2h54') }],
+      })
+      expect(wf2).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-4klzhq2lfky7' } },
+        content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-4klzhq2lfky7') }],
+      })
+      expect(report).toMatchObject({
+        kind: 'problem_report',
+        title: 'Workflow card test',
+        outcome: null,
+        after: 't:wf-2',
+      })
+
+      // 3. 等待首轮完成后模拟 Agent 退出落盘，再重新打开并发送下一轮以触发 revive -> reconnect -> session/load 全量重放，
+      //    验证工作流卡片工具输出与 ProblemReportEntry 均完整保留且锚点有效。
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap.session.status).toBe('ready')
+      })
+      agents.hooks!.agentExited('antigravity', { code: 0, signal: null })
+      await vi.waitFor(() => {
+        const stored = storedById.get(created.id)
+        expect(stored?.entries.some((item) => item.entry.kind === 'problem_report')).toBe(true)
+        expect((sessions as unknown as { live: Map<string, unknown> }).live.has(created.id)).toBe(
+          false,
+        )
+      })
+      const storedSnap = await sessions.open(created.id)
+      expect(storedSnap.entries.find((e) => e.kind === 'problem_report')).toMatchObject({
+        kind: 'problem_report',
+        title: 'Workflow card test',
+      })
+
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Continue' }])
+      await vi.waitFor(() => expect(runtime.connection.loadSession).toHaveBeenCalledTimes(1))
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap.session.status).toBe('ready')
+      })
+      const resumedSnap = await sessions.snapshot(created.id)
+      expect(resumedSnap.entries.find((e) => e.id === 't:wf-1')).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-qj3hwdco2h54' } },
+      })
+      expect(resumedSnap.entries.find((e) => e.kind === 'problem_report')).toMatchObject({
+        kind: 'problem_report',
+        title: 'Workflow card test',
+        outcome: null,
+        after: 't:wf-2',
+      })
+
+      // 4. 再验证完整的 thread.reset 全量重放路径（prepareReplay -> loadSession -> finishReplay）：
+      //    即使重放再次省略 wf-1/wf-2 的输出且不含隐藏的 report_problem 行，卡片与报告仍精准保留。
+      const liveForReplay = (
+        sessions as unknown as {
+          live: Map<string, unknown>
+          reconnect(live: unknown): Promise<void>
+        }
+      ).live.get(created.id)
+      expect(liveForReplay).toBeDefined()
+      await (
+        sessions as unknown as {
+          reconnect(live: unknown): Promise<void>
+        }
+      ).reconnect(liveForReplay)
+      expect(runtime.connection.loadSession).toHaveBeenCalledTimes(2)
+      const replayedSnap = await sessions.snapshot(created.id)
+      expect(replayedSnap.entries.find((e) => e.id === 't:wf-1')).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-qj3hwdco2h54' } },
+        content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-qj3hwdco2h54') }],
+      })
+      expect(replayedSnap.entries.find((e) => e.id === 't:wf-2')).toMatchObject({
+        kind: 'tool',
+        status: 'completed',
+        structured: { suggestion: { id: 'wfs-4klzhq2lfky7' } },
+        content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-4klzhq2lfky7') }],
+      })
+      expect(replayedSnap.entries.find((e) => e.kind === 'problem_report')).toMatchObject({
+        kind: 'problem_report',
+        title: 'Workflow card test',
+        outcome: null,
+        after: 't:wf-2',
+      })
+      const wf2Index = replayedSnap.entries.findIndex((e) => e.id === 't:wf-2')
+      const reportIndex = replayedSnap.entries.findIndex((e) => e.kind === 'problem_report')
+      expect(wf2Index).toBeGreaterThanOrEqual(0)
+      expect(reportIndex).toBe(wf2Index + 1)
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+})

@@ -15,11 +15,19 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import type { PermissionOption } from '@shared/thread'
 import type { Shell } from '../command-safety'
-import { GUIDE_TOOL } from '../guide/guide'
 import { t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
-import { GATEWAY_TOOL } from '../tool-gateway'
-import type { AgyAutoAllow } from './agy-tools'
+import {
+  agyMcpOrigin,
+  agyOwnKettuToolName,
+  allowsKettuGatewayLookup,
+  isAgyGatewayDescribeOnly,
+  isAgyMcpAlwaysAllowed,
+  isAgyMcpAutoAllowed,
+  isAgyOwnKettuTool,
+  type AgyAutoAllow,
+  type AgyMcpOrigin,
+} from './agy-tools'
 
 /** 权限卡片风险等级：与前端 affectUI PermissionRequest 三档风险一致。 */
 export type AgyRiskLevel = 'safe' | 'risky' | 'destructive'
@@ -73,7 +81,6 @@ export interface AgyEvalContext {
 }
 
 const OWN_PREFIX = `mcp_${SERVICE_NAME}_`
-const GATEWAY_NAME = `${OWN_PREFIX}${GATEWAY_TOOL}`
 const TERMINAL_RUN_NAME = `${OWN_PREFIX}terminal_run`
 const TERMINAL_INPUT_NAME = `${OWN_PREFIX}terminal_input`
 const DELETE_ARTIFACT_NAME = `${OWN_PREFIX}delete_artifact`
@@ -474,12 +481,6 @@ function toolName(update: acp.ToolCallUpdate): string | null {
   return typeof name === 'string' ? name : null
 }
 
-function describesOnly(toolCall: acp.ToolCallUpdate): boolean {
-  if (toolName(toolCall) !== GATEWAY_NAME) return false
-  const input = record(toolCall.rawInput)
-  return typeof input?.tool === 'string' && input.arguments === undefined
-}
-
 /** 规范化路径以便跨平台对比（统一正斜杠、展开 ~、在 macOS 上折叠 /private 前缀）。 */
 export function normalizePath(
   rawPath: string,
@@ -773,9 +774,21 @@ function matchesPathRule(
   return isInsideDir(normFile, normTarget, platform)
 }
 
-/** 检查 MCP 工具名（`mcp_<server>_<tool>`）是否命中 `mcp(...)` 规则。 */
-function matchesMcpRule(agyToolName: string, target: string): boolean {
+/** 检查 MCP 工具名（`mcp_<server>_<tool>`）是否命中 `mcp(...)` 规则，优先使用解包后的精确 server/tool。 */
+function matchesMcpRule(
+  agyToolName: string,
+  target: string,
+  origin: AgyMcpOrigin | null = null,
+): boolean {
   if (target === '*') return true
+  if (origin) {
+    if (target.endsWith('/*')) return origin.server === target.slice(0, -2)
+    const slash = target.indexOf('/')
+    if (slash > 0) {
+      return origin.server === target.slice(0, slash) && origin.tool === target.slice(slash + 1)
+    }
+    return `${origin.server}_${origin.tool}` === target
+  }
   if (!agyToolName.startsWith('mcp_')) return false
   const body = agyToolName.slice('mcp_'.length)
   if (target.endsWith('/*')) {
@@ -2780,7 +2793,7 @@ function evaluateExternalMcp(
   toolCall: acp.ToolCallUpdate,
   ctx: AgyEvalContext,
 ): AgyAutoDecision {
-  const { server, tool } = splitMcpName(agyName)
+  const { server, tool } = agyMcpOrigin(toolCall) ?? splitMcpName(agyName)
   const displayLabel = server ? `${server}/${tool}` : agyName
   const tokens = tokenizeToolName(tool)
   const hints = ctx.mcpHints?.get(agyName) ?? hintsFromToolCall(toolCall)
@@ -2946,8 +2959,9 @@ function matchesUserAskRules(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
         (r.action === 'read_url' || r.action === 'execute_url') && matchesUrlRule(rawUrl, r.target),
     )
   }
-  if (name.startsWith('mcp_')) {
-    return rules.some((r) => r.action === 'mcp' && matchesMcpRule(name, r.target))
+  const mcpOrigin = agyMcpOrigin(toolCall)
+  if (mcpOrigin !== null || name.startsWith('mcp_')) {
+    return rules.some((r) => r.action === 'mcp' && matchesMcpRule(name, r.target, mcpOrigin))
   }
   return false
 }
@@ -2973,10 +2987,10 @@ export function evaluateAgyPermission(
   const home = ctx.homeDir ?? os.homedir()
   const allowed = ctx.allowed
 
-  // 1. 全模式无条件放行（Kettu 预批准只读与内部管理工具、网关查询）。
+  // 1. 全模式无条件放行（Kettu 预批准只读与内部管理工具、网关查询，严格按 server 隔离）。
   if (name !== null && allowed) {
-    const lookup = describesOnly(toolCall) && allowed.always.has(`${OWN_PREFIX}${GUIDE_TOOL}`)
-    if (lookup || allowed.always.has(name)) {
+    const lookup = isAgyGatewayDescribeOnly(toolCall) && allowsKettuGatewayLookup(allowed)
+    if (lookup || isAgyMcpAlwaysAllowed(toolCall, allowed)) {
       return { action: 'allow', source: 'always' }
     }
   }
@@ -3006,12 +3020,13 @@ export function evaluateAgyPermission(
     return { action: 'ask', risk: 'risky', sessionGrant: null }
   }
 
-  // 5. Kettu 内置 MCP 工具。
-  if (name.startsWith(OWN_PREFIX)) {
-    if (allowed?.onAuto.has(name)) {
+  // 5. Kettu 内置 MCP 工具（已解包时严格校验 origin.server === 'kettu'，防止第三方下划线服务名伪造）。
+  const ownTool = agyOwnKettuToolName(toolCall)
+  if (ownTool !== null) {
+    if (isAgyMcpAutoAllowed(toolCall, allowed)) {
       return { action: 'allow', source: 'auto' }
     }
-    if (name === TERMINAL_RUN_NAME && allowed?.hasKettu) {
+    if (ownTool === 'terminal_run' && name === TERMINAL_RUN_NAME && allowed?.hasKettu) {
       const command = record(toolCall.rawInput)?.command
       if (typeof command !== 'string' || command.trim() === '') {
         return { action: 'ask', risk: 'risky', sessionGrant: null }
@@ -3060,14 +3075,14 @@ export function evaluateAgyPermission(
         action: 'ask',
         risk: 'risky',
         reason: t('antigravity.auto.reason.writeArtifactData'),
-        sessionGrant: { kind: 'mcp_tool', tool: name, label: name.slice(OWN_PREFIX.length) },
+        sessionGrant: { kind: 'mcp_tool', tool: name, label: ownTool },
       }
     }
     return { action: 'ask', risk: 'risky', sessionGrant: null }
   }
 
   // 6. 第三方 / 插件 MCP 工具。
-  if (name.startsWith('mcp_')) {
+  if (agyMcpOrigin(toolCall) !== null || name.startsWith('mcp_')) {
     return evaluateExternalMcp(name, toolCall, ctx)
   }
 
@@ -3244,10 +3259,11 @@ function evaluateAskMetadata(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
         : null,
     }
   }
-  if (name.startsWith('mcp_') && !name.startsWith(OWN_PREFIX)) {
+  const externalOrigin = agyMcpOrigin(toolCall)
+  if ((externalOrigin !== null || name.startsWith('mcp_')) && !isAgyOwnKettuTool(toolCall)) {
     const ext = evaluateExternalMcp(name, toolCall, ctx)
     if (ext.action === 'ask') return ext
-    const { server, tool } = splitMcpName(name)
+    const { server, tool } = externalOrigin ?? splitMcpName(name)
     return {
       action: 'ask',
       risk: 'safe',

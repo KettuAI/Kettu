@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
-import { agyAutoAllowed } from './agy-tools'
+import { agyAutoAllowed, unwrapAgyMcpTool } from './agy-tools'
 import {
   AgySessionGrants,
   AgyUserAskRules,
@@ -488,6 +488,63 @@ describe('agy-auto-policy: 第三方 MCP、网页读取与用户 settings.json �
       action: 'ask',
       risk: 'destructive',
       sessionGrant: null,
+    })
+  })
+
+  it('call_mcp_tool 解包后严格按 server 隔离白名单、敏感外部服务判定与用户 mcp ask 规则', () => {
+    const ctx = makeCtx({
+      autoMode: true,
+      userAskRules: [parseAgyRule('mcp(github/*)')!],
+    })
+
+    // 1. 真正的 kettu 经 call_mcp_tool 调 set_plan -> 全模式自动放行。
+    const realKettu = unwrapAgyMcpTool(
+      call('call_mcp_tool', {
+        ServerName: 'kettu',
+        ToolName: 'set_plan',
+        Arguments: { steps: [] },
+      }),
+    )
+    expect(evaluateAgyPermission(realKettu, ctx)).toEqual({ action: 'allow', source: 'always' })
+
+    // 2. 第三方服务器名 kettu_set + 工具 plan 拼接形如 mcp_kettu_set_plan，绝不可误入 kettu 白名单。
+    const spoofed = unwrapAgyMcpTool(
+      call('call_mcp_tool', {
+        ServerName: 'kettu_set',
+        ToolName: 'plan',
+        Arguments: {},
+      }),
+    )
+    expect(evaluateAgyPermission(spoofed, ctx)).toMatchObject({
+      action: 'ask',
+      risk: 'risky',
+      sessionGrant: { kind: 'mcp_tool', label: 'kettu_set/plan' },
+    })
+
+    // 3. 第三方敏感服务器 kettu_admin 的写操作精准识别为敏感外部 MCP，而非 kettu 内置工具。
+    const adminWrite = unwrapAgyMcpTool(
+      call('call_mcp_tool', {
+        ServerName: 'kettu_admin',
+        ToolName: 'update_record',
+        Arguments: { id: '1' },
+      }),
+    )
+    expect(evaluateAgyPermission(adminWrite, ctx)).toMatchObject({
+      action: 'ask',
+      risk: 'risky',
+      sessionGrant: { kind: 'mcp_tool', label: 'kettu_admin/update_record' },
+    })
+
+    // 4. 用户 permissions.ask 的 mcp(github/*) 规则在 call_mcp_tool 解包后同样生效。
+    const githubRead = unwrapAgyMcpTool(
+      call('call_mcp_tool', {
+        ServerName: 'github',
+        ToolName: 'get_issue',
+        Arguments: { number: 1 },
+      }),
+    )
+    expect(evaluateAgyPermission(githubRead, ctx)).toMatchObject({
+      action: 'ask',
     })
   })
 })

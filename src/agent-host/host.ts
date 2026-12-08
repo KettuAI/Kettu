@@ -2045,6 +2045,8 @@ export class AgentHost {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         enabled: () => this.settings.workflow.enabled !== false,
       },
+      workflowCalled: (sessionId, name, result) =>
+        this.sessions.workflowToolCalled(sessionId, name, result),
       data: this.artifactData,
       store: this.artifacts,
       writers: this.artifactWriters,

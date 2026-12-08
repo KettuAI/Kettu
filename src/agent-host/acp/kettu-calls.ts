@@ -8,6 +8,7 @@ import { isRowlessCall, isRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import type { MapperContext, MapperEffect, TurnScope } from '../session-updates'
 import { compareVersions } from '../versions'
+import { agyMcpOrigin, agyOwnKettuToolName, withAgyMcpOrigin } from './agy-tools'
 
 /**
  * How an agent names the MCP tool a call runs: in the call's title as Claude Code does,
@@ -43,7 +44,6 @@ export function mcpNaming(
 }
 
 const CLAUDE_PREFIX = `mcp__${SERVICE_NAME}__`
-const AGY_PREFIX = `mcp_${SERVICE_NAME}_`
 // Code Mode's tool, a name OpenCode reserves for it.
 const EXECUTE = 'execute'
 const TOOLS_WORD = /\btools\b/g
@@ -62,9 +62,11 @@ const ended = (status: acp.ToolCallUpdate['status']): boolean =>
 
 /** Kettu's tool a call runs, in a naming of one tool per call; null for any other call. */
 function ownTool(call: acp.ToolCallUpdate, naming: 'claude' | 'agy'): string | null {
-  const name = naming === 'claude' ? call.title : (call as { name?: unknown }).name
-  const prefix = naming === 'claude' ? CLAUDE_PREFIX : AGY_PREFIX
-  return typeof name === 'string' && name.startsWith(prefix) ? name.slice(prefix.length) : null
+  if (naming === 'agy') return agyOwnKettuToolName(call)
+  const name = call.title
+  return typeof name === 'string' && name.startsWith(CLAUDE_PREFIX)
+    ? name.slice(CLAUDE_PREFIX.length)
+    : null
 }
 
 function directVerdict(call: acp.ToolCallUpdate, naming: 'claude' | 'agy'): Verdict {
@@ -128,7 +130,8 @@ function release<T extends acp.ToolCallUpdate>(ctx: MapperContext, update: T): T
   if (!held) return update
   calls!.delete(update.toolCallId)
   const given = Object.entries(update).filter(([, value]) => value != null)
-  return { ...held, ...Object.fromEntries(given) } as T
+  const origin = agyMcpOrigin(update) ?? agyMcpOrigin(held)
+  return withAgyMcpOrigin({ ...held, ...Object.fromEntries(given) } as T, origin)
 }
 
 /**
