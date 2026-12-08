@@ -116,7 +116,6 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
   const toggleUnfolded = useOverviewUiStore((s) => s.toggleInboxUnfolded)
 
   const liveWaiting = useInboxRequests(rows, i18n.language)
-  const replicas = useThreadsStore((s) => s.replicas)
   const [batchKeys, setBatchKeys] = useState<string[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
@@ -228,27 +227,38 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
     return visibleKeys[0] ?? null
   }, [answeredHold, picked, visibleKeys])
 
-  const enlargedDecision = useMemo(() => {
+  const enlargedMatch = useMemo(() => {
     if (!enlargedKey) return null
-    const match = liveWaiting.find(
-      (item): item is InboxEntryItem =>
-        item.source === 'entry' && item.key === enlargedKey && item.entry.kind === 'decision',
+    return (
+      liveWaiting.find(
+        (item): item is InboxEntryItem =>
+          item.source === 'entry' && item.key === enlargedKey && item.entry.kind === 'decision',
+      ) ?? null
     )
-    if (!match) return null
-    const liveEntry = replicas[match.sessionId]?.state?.byId[match.entryId]
+  }, [enlargedKey, liveWaiting])
+
+  // 仅在放大查看具体决策卡片时按目标 sessionId/entryId 细粒度订阅，避免订阅整张 replicas。
+  const enlargedLiveEntry = useThreadsStore((s) =>
+    enlargedMatch
+      ? s.replicas[enlargedMatch.sessionId]?.state?.byId[enlargedMatch.entryId]
+      : undefined,
+  )
+
+  const enlargedDecision = useMemo(() => {
+    if (!enlargedMatch) return null
     const entry =
-      liveEntry?.kind === 'decision'
-        ? liveEntry
-        : match.entry.kind === 'decision'
-          ? match.entry
+      enlargedLiveEntry?.kind === 'decision'
+        ? enlargedLiveEntry
+        : enlargedMatch.entry.kind === 'decision'
+          ? enlargedMatch.entry
           : null
     if (!entry || entry.status !== 'waiting') return null
     return {
-      item: match,
+      item: enlargedMatch,
       entry,
-      agentDisplay: agentName(match.agentId, match.agentHostId),
+      agentDisplay: agentName(enlargedMatch.agentId, enlargedMatch.agentHostId),
     }
-  }, [enlargedKey, liveWaiting, replicas])
+  }, [enlargedMatch, enlargedLiveEntry])
 
   const selectedRequest = useMemo(
     () => filteredWaiting.find((item) => item.key === activeKey) ?? null,

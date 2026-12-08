@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import type { ThreadEntry } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
@@ -137,7 +138,6 @@ export function useInboxRequests(
   const byId = useSessionsStore((s) => s.byId)
   const hostsStatus = useHostsStore((s) => s.status)
   const buckets = useInboxRequestsStore((s) => s.bySession)
-  const replicas = useThreadsStore((s) => s.replicas)
   const suggestionsById = useSuggestionsStore((s) => s.byId)
 
   const waitingSessions = useMemo(
@@ -149,6 +149,11 @@ export function useInboxRequests(
           summary.permissionCount > 0,
       ),
     [byId],
+  )
+
+  // 仅订阅存在待处理请求的会话 replica，避免无关后台会话流式输出触发 Inbox 重渲染。
+  const waitingReplicaStates = useThreadsStore(
+    useShallow((s) => waitingSessions.map((summary) => s.replicas[summary.id]?.state)),
   )
 
   // Key every waiting session by its permission count and host reachability so streaming text
@@ -179,9 +184,10 @@ export function useInboxRequests(
     const items: InboxRequestItem[] = []
     const seenKeys = new Set<string>()
 
-    for (const summary of waitingSessions) {
+    for (let i = 0; i < waitingSessions.length; i++) {
+      const summary = waitingSessions[i]!
       const bucket = buckets[summary.id]
-      const replicaState = replicas[summary.id]?.state
+      const replicaState = waitingReplicaStates[i]
       let addedForSession = 0
 
       if (bucket) {
@@ -281,5 +287,5 @@ export function useInboxRequests(
     }
 
     return sortInboxItems(items)
-  }, [waitingSessions, buckets, replicas, suggestionsById, byId, rows, language])
+  }, [waitingSessions, buckets, waitingReplicaStates, suggestionsById, byId, rows, language])
 }
