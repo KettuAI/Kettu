@@ -11,11 +11,13 @@ import {
 import {
   appliesCustomProxyToBrowser,
   APP_ICONS,
+  checkCustomProxyUrl,
   CODE_SIZES,
   CONVERSATION_WIDTHS,
   DEFAULT_INBOX_MIN_FREE_BYTES,
   DEFAULT_REMOTE_INBOX_SETTINGS,
   DEFAULT_SETTINGS,
+  hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
   TOKEN_UNITS,
 } from '@shared/settings'
@@ -2909,6 +2911,58 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
         }),
       ).toThrow()
     }
+  })
+
+  it('拦截新保存的带用户名密码 SOCKS 代理并兼容读取历史磁盘配置 (#4587)', async () => {
+    for (const badSocks of [
+      'socks5://user:pass@127.0.0.1:1080',
+      'socks://user:pass@proxy.example.com:1080',
+      'socks5://user@127.0.0.1:1080',
+      'socks5://:pass@127.0.0.1:1080',
+      'socks5h://user:pass@127.0.0.1:1080',
+      'socks4://user@127.0.0.1:1080',
+    ]) {
+      expect(checkCustomProxyUrl(badSocks)).toBe('socks-credentials')
+      expect(
+        hasUnsupportedSocksProxyCredentials({ mode: 'custom', url: badSocks, noProxy: '' }),
+      ).toBe(true)
+      expect(() =>
+        validateSettingsPatch({
+          proxy: { mode: 'custom', url: badSocks, noProxy: '' },
+        }),
+      ).toThrow(/SOCKS credentials/i)
+    }
+
+    // 无账密 SOCKS 与带账密 HTTP/HTTPS 代理仍允许保存
+    for (const okUrl of [
+      'socks5://127.0.0.1:1080',
+      'socks://127.0.0.1:1080',
+      'http://user:pass@127.0.0.1:7890',
+      'https://user:pass@proxy.example.com:8443',
+    ]) {
+      expect(checkCustomProxyUrl(okUrl)).toBeNull()
+      expect(
+        validateSettingsPatch({ proxy: { mode: 'custom', url: okUrl, noProxy: '' } }).proxy,
+      ).toEqual({ mode: 'custom', url: okUrl, noProxy: '' })
+    }
+    expect(checkCustomProxyUrl('not-a-url')).toBe('invalid')
+
+    // 历史已写入磁盘的带账密 SOCKS5 代理可安全读入供界面醒目告警，且支持切回 environment 恢复
+    await save({
+      version: 1,
+      proxy: { mode: 'custom', url: 'socks5://user:pass@127.0.0.1:1080', noProxy: '' },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'socks5://user:pass@127.0.0.1:1080',
+      noProxy: '',
+    })
+    expect(hasUnsupportedSocksProxyCredentials(loaded.get().proxy)).toBe(true)
+
+    loaded.update(validateSettingsPatch({ proxy: { mode: 'environment' } }))
+    await loaded.flush()
+    expect((await SettingsStore.load(dir)).get().proxy).toEqual({ mode: 'environment' })
   })
 })
 

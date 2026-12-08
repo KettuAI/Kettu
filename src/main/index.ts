@@ -1182,6 +1182,8 @@ async function start(): Promise<void> {
       })
     },
     deviceName: hostName,
+    proxyWarning: () =>
+      detectUnsupportedSocksProxyAuth(settings.get().proxy) ? 'socks-proxy-auth' : null,
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
     bringToFront: () => {
@@ -1254,6 +1256,7 @@ async function start(): Promise<void> {
   }
   const remoteStatus = (): RemoteStatus => {
     const status = remoteHost.status
+    const accountStatus = account.status()
     return {
       state: remoteHost.state,
       hostName: hostName(),
@@ -1269,6 +1272,8 @@ async function start(): Promise<void> {
         signedIn: signedIn(),
         relays: status?.relays ?? [],
         ...(status?.availableRelays ? { available: status.availableRelays } : {}),
+        authProblem:
+          accountStatus.state === 'signed-in' ? (accountStatus.refreshProblem ?? null) : null,
         own: settings.get().remote.ownRelay,
         ownStatus: status?.ownRelay ?? null,
         keyEnd: accessKeyEnd(ownRelayKey),
@@ -2193,10 +2198,14 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
-      // 代理切换后清空旧 miss 缓存并中止挂起请求，立即重试此前失败的账号头像。
+      // 代理切换后清空旧 miss 缓存并中止挂起请求，立即重试此前失败的账号头像、登录态刷新与中继凭证。
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
       account.retryAvatar()
+      void accountProxy.then(() => {
+        account.onProxyChanged()
+        relayToken.resume()
+      })
       void browserProxy.sync(next.proxy)
       if (appliesCustomProxyToBrowser(next.proxy)) {
         void browserSession.clearAuthCache().catch(() => {})
@@ -2247,6 +2256,10 @@ async function start(): Promise<void> {
     reports,
     island,
     nativePlugins,
+    onRetryRelay: () => {
+      account.onProxyChanged()
+      relayToken.resume()
+    },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)
       syncAllWindowPaces()

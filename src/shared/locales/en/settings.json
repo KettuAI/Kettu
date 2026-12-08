@@ -746,6 +746,11 @@
     "waitingHint": "Finish signing in on the page that opened in your browser.",
     "signedOut": "Signed out",
     "notSignedIn": "Not signed in",
+    "refreshFailed": "Refresh failed",
+    "refreshProblems": {
+      "socks-proxy-auth": "Account refresh failed: Electron does not support SOCKS proxies with a username or password. Update Settings › Advanced › Proxy to use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
+      "proxy": "Account refresh failed through the current proxy. Check Settings › Advanced › Proxy or switch to Environment & system."
+    },
     "reasons": {
       "account-page": "This computer was signed out from your account page.",
       "admin": "Kettu’s support team ended this computer’s sign-in.",
@@ -1101,6 +1106,7 @@
         "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
+      "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron and break account refresh and remote relay connections. Use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge instead.",
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in."
     },
     "report": {
@@ -3175,6 +3181,14 @@
       },
       "connecting": "Connecting to the Kettu relay…",
       "failed": "Cannot reach the Kettu relay",
+      "authFailed": {
+        "socks-proxy-auth": "Cannot reach the Kettu relay (unsupported proxy)",
+        "proxy": "Cannot reach the Kettu relay (proxy error)"
+      },
+      "authFailedHint": {
+        "socks-proxy-auth": "SOCKS proxies with a username or password are not supported by Electron, so account tokens cannot refresh and the official relay cannot connect. Switch Settings › Advanced › Proxy to Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
+        "proxy": "Account tokens could not be refreshed through the current proxy, so the official relay cannot connect. Check Settings › Advanced › Proxy; devices on your own network can still connect directly."
+      },
       "conflict": "Another copy of Kettu uses this identity",
       "conflictHint": "Another copy of Kettu signs in to the relay as this computer, as one started from a copied data folder. Quit it, then retry.",
       "conflictHint_web": "Another copy of Kettu signs in to the relay as {{host}}, as one started from a copied data folder. Quit it, then retry.",

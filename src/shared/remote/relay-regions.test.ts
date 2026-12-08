@@ -26,7 +26,7 @@ import { decodeRelayBytes } from './relay'
 import { DeviceRegions, RegionSource, RegionTimes } from './region-source'
 import { parseRelayRegionStatuses, parseRelayStatuses } from './relay-host'
 import { RelayStats, localDay, reportBody } from './relay-report'
-import { relayReport } from './status'
+import { relayReport, relaySummary } from './status'
 
 const { regions: v } = vectors
 const KEYS = { ...REGION_KEYS, [v.key.id]: v.key.publicKey }
@@ -499,6 +499,43 @@ describe('parseRelayStatuses', () => {
       relays: [{ id: 'main', url: MAIN, connection: { state: 'connected' }, rtt: 180 }],
       available,
     })
+
+    // 官方中继未连接且存在账号/代理刷新阻断时透传 authProblem，并使摘要呈 failed 而非静默装绿 (#4587)
+    const blocked = relayReport({
+      official: true,
+      ownEnabled: false,
+      cloud: true,
+      signedIn: true,
+      relays: [],
+      authProblem: 'socks-proxy-auth',
+      own: null,
+      ownStatus: null,
+      keyEnd: null,
+    })
+    expect(blocked).toEqual({
+      state: 'on',
+      relays: [],
+      authProblem: 'socks-proxy-auth',
+    })
+    expect(relaySummary(blocked)).toBe('failed')
+
+    // 一旦已有官方中继成功连接，authProblem 不再遮盖在线态
+    const connected = relayReport({
+      official: true,
+      ownEnabled: false,
+      cloud: true,
+      signedIn: true,
+      relays: [{ id: 'main', url: MAIN, connection: { state: 'connected' }, rtt: 40 }],
+      authProblem: 'socks-proxy-auth',
+      own: null,
+      ownStatus: null,
+      keyEnd: null,
+    })
+    expect(connected).toEqual({
+      state: 'on',
+      relays: [{ id: 'main', url: MAIN, connection: { state: 'connected' }, rtt: 40 }],
+    })
+    expect(relaySummary(connected)).toBe('connected')
   })
 })
 

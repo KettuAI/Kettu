@@ -745,6 +745,11 @@
     "waitingHint": "请在浏览器打开的页面中完成登录。",
     "signedOut": "已退出登录",
     "notSignedIn": "未能登录",
+    "refreshFailed": "凭证刷新失败",
+    "refreshProblems": {
+      "socks-proxy-auth": "账号登录态刷新失败：Electron 不支持带用户名密码的 SOCKS 代理。请前往 设置 › 高级 › 代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
+      "proxy": "通过当前代理刷新账号登录态失败，请检查 设置 › 高级 › 代理 或切回「跟随环境与系统」。"
+    },
     "reasons": {
       "account-page": "这台电脑已在账号页面上被退出登录。",
       "admin": "Kettu 支持团队结束了这台电脑上的登录。",
@@ -1099,6 +1104,7 @@
         "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。"
       },
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
+      "socksCredentials": "Electron 不支持带用户名密码的 SOCKS 代理，会导致账号登录态刷新失败与手机远程中继断连。请改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
       "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。"
     },
     "report": {
@@ -3144,6 +3150,14 @@
       },
       "connecting": "正在连接 Kettu 中继…",
       "failed": "连不上 Kettu 中继",
+      "authFailed": {
+        "socks-proxy-auth": "连不上 Kettu 中继（代理配置不受支持）",
+        "proxy": "连不上 Kettu 中继（代理连接失败）"
+      },
+      "authFailedHint": {
+        "socks-proxy-auth": "Electron 不支持带用户名密码的 SOCKS 代理，导致账号凭证无法刷新、官方中继断连。请前往 设置 › 高级 › 代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
+        "proxy": "无法通过当前代理刷新账号凭证，官方中继已断连。请检查 设置 › 高级 › 代理；同一网络里的设备仍可直连。"
+      },
       "conflict": "另一份 Kettu 在用这个身份",
       "conflictHint": "另一份 Kettu 正以这台电脑的身份登录中继，比如用复制来的数据文件夹启动的那份。退出它之后再重试。",
       "conflictHint_web": "另一份 Kettu 正以 {{host}} 的身份登录中继，比如用复制来的数据文件夹启动的那份。退出它之后再重试。",

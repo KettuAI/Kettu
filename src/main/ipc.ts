@@ -199,6 +199,8 @@ export interface IpcDeps {
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
   onPageVisibility?: (windowId: number, hidden: boolean) => void
+  /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
+  onRetryRelay?: () => void
 }
 
 interface Caller {
@@ -686,6 +688,7 @@ export function registerIpcHandlers({
   island,
   nativePlugins,
   onPageVisibility,
+  onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:default-browser', 0, () => defaultBrowser(app))
@@ -1199,7 +1202,10 @@ export function registerIpcHandlers({
   handle('remote:activity', 1, (_, id) => remoteHost.activity(deviceIdArg(id)))
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
-  handle('remote:retry-relay', 0, () => remoteHost.retryRelay())
+  handle('remote:retry-relay', 0, () => {
+    onRetryRelay?.()
+    remoteHost.retryRelay()
+  })
   handle('remote:measure-relays', 0, () => remoteHost.measureRelays())
   handle('remote:use-own-relay', 1, (_, input) => {
     const parsed = parseOwnRelayInput(input)

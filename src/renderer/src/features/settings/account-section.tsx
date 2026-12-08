@@ -165,12 +165,17 @@ function SignedInRow({ status, onSignOut }: { status: SignedIn; onSignOut: () =>
       {account.avatar && !hidden && <img src={account.avatar} alt="" />}
     </span>
   )
+  const refreshProblem = status.refreshProblem ?? null
+  const line = refreshProblem ? (
+    t(`account.refreshProblems.${refreshProblem}`)
+  ) : account.name ? (
+    <Masked>{account.email}</Masked>
+  ) : (
+    t('account.name')
+  )
   return (
-    <RowFrame
-      tile={tile}
-      name={<Masked>{account.name ?? account.email}</Masked>}
-      line={account.name ? <Masked>{account.email}</Masked> : t('account.name')}
-    >
+    <RowFrame tile={tile} name={<Masked>{account.name ?? account.email}</Masked>} line={line}>
+      {refreshProblem && <Pill tone="warning">{t('account.refreshFailed')}</Pill>}
       <LinkButton href={status.manageUrl} icon={<Icon icon={ArrowUpRight01Icon} size={14} />}>
         {t('account.manage')}
       </LinkButton>
