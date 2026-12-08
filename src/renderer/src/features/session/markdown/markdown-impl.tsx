@@ -52,7 +52,7 @@ import {
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
 import { Blockquote } from './alert'
-import { splitIntoChunks } from './chunks'
+import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
 import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from './local-images'
 import { ArtifactLink } from './artifact-link'
@@ -465,6 +465,7 @@ const Chunk = memo(function Chunk({
           className="markdown-chunk"
           mode="streaming"
           parseIncompleteMarkdown={live}
+          parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
           isAnimating={live}
           animated={reveal ? REVEAL : false}
           BlockComponent={RevealBlock}
