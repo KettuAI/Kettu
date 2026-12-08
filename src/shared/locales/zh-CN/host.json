@@ -532,6 +532,7 @@
       "desktopApp": "{{file}} 是桌面应用，不是命令行程序。"
     },
     "unknownUsageReply": "厂商返回了无法识别的用量回复",
+    "limitsMethodUnsupported": "当前版本的 {{agent}} 未提供套餐限额接口，暂时无法读取限额",
     "grokUsageUnavailable": "当前版本的 Grok 未提供套餐用量接口，暂时无法读取用量",
     "grokTeamManagedUsage": "当前账号的用量限额由团队统一管理",
     "unknownAccountReply": "{{agent}} 返回了无法识别的账号回复",

@@ -333,7 +333,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   cursor: acpProfile(SUPPORTED),
   devin: acpProfile(SUPPORTED),
   droid: acpProfile(SUPPORTED),
-  grok: acpProfile(SUPPORTED),
+  grok: acpProfile(SUPPORTED, { usageHistory: SUPPORTED }),
   junie: acpProfile(SUPPORTED, {
     sideChat: {
       status: 'partial',
