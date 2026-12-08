@@ -4,7 +4,11 @@ import { nearStartAction } from '../features/session/reading-position'
 import {
   advanceGapForViewport,
   computeInitialShownFrom,
+  DESKTOP_GRID_WINDOW_CONFIG,
+  DESKTOP_SPLIT_WINDOW_CONFIG,
   DESKTOP_WINDOW_CONFIG,
+  WEB_WINDOW_CONFIG,
+  windowConfigForPanes,
 } from '../features/session/thread-window'
 
 describe('长会话切换渐进加载与虚拟化策略', () => {
@@ -16,6 +20,22 @@ describe('长会话切换渐进加载与虚拟化策略', () => {
     const tallItems = Array.from({ length: 100 }, () => ({ h: 300 }))
     // 每项 300px 时只需 minItems=12 即可远超 1.4 屏
     expect(computeInitialShownFrom(tallItems, (x) => x.h, 900, 12, 32)).toBe(88)
+  })
+
+  it('windowConfigForPanes 桌面单屏保持宽松阈值，多分屏逐档收紧，Web 端保持 Web 档位', () => {
+    expect(windowConfigForPanes(1, false)).toBe(DESKTOP_WINDOW_CONFIG)
+    expect(windowConfigForPanes(2, false)).toBe(DESKTOP_SPLIT_WINDOW_CONFIG)
+    expect(windowConfigForPanes(3, false)).toBe(DESKTOP_SPLIT_WINDOW_CONFIG)
+    expect(windowConfigForPanes(4, false)).toBe(DESKTOP_GRID_WINDOW_CONFIG)
+    expect(windowConfigForPanes(9, false)).toBe(DESKTOP_GRID_WINDOW_CONFIG)
+    expect(windowConfigForPanes(1, true)).toBe(WEB_WINDOW_CONFIG)
+    expect(windowConfigForPanes(9, true)).toBe(WEB_WINDOW_CONFIG)
+    expect(DESKTOP_GRID_WINDOW_CONFIG.windowThreshold).toBeLessThan(
+      DESKTOP_SPLIT_WINDOW_CONFIG.windowThreshold,
+    )
+    expect(DESKTOP_SPLIT_WINDOW_CONFIG.windowThreshold).toBeLessThan(
+      DESKTOP_WINDOW_CONFIG.windowThreshold,
+    )
   })
 
   it('advanceGapForViewport 在视口远离 gap 时保持不动，避免后台无休止挂载离屏项', () => {

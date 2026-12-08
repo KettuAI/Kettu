@@ -31,6 +31,8 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
+import { useViewStore } from '@renderer/stores/view'
+import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
@@ -74,10 +76,9 @@ import {
   advanceGapForViewport,
   computeIdleWindow,
   computeInitialShownFrom,
-  DESKTOP_WINDOW_CONFIG,
   expandWindowForScroll,
   findVisibleIndexRange,
-  WEB_WINDOW_CONFIG,
+  windowConfigForPanes,
 } from './thread-window'
 
 // 长会话仅按视口附近按需渲染，并在滚动停止后将远离视口的项回收为精确高度占位符。
@@ -790,7 +791,9 @@ export const Thread = memo(function Thread({
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
-  const windowConfig = isWebClient() ? WEB_WINDOW_CONFIG : DESKTOP_WINDOW_CONFIG
+  // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
+  const paneCount = useViewStore((s) => allPanes(s.layout).length)
+  const windowConfig = windowConfigForPanes(paneCount, isWebClient())
   const keyToIndex = useMemo(() => {
     const map = new Map<string, number>()
     for (let i = shownFrom; i < items.length; i++) map.set(items[i]!.key, i)
