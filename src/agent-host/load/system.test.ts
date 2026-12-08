@@ -707,6 +707,7 @@ describe('SystemReader power integration', () => {
       folders: () => [],
       onBattery: () => null,
       readMemory: async () => ({ state: 'plenty', available: 60 }),
+      readContainerLimits: async () => null,
       readRapl: async () => raplSamples[raplIdx++] ?? null,
       readSupplies: async () => [
         { type: 'Mains\n', online: '0\n' },
