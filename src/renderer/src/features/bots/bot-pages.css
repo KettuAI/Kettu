@@ -5175,8 +5175,14 @@
 .kbp-ask__acts {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   margin-top: 8px;
+}
+.kbp-ask__acts .kbp-btn {
+  padding: 0 7px;
+}
+.kbp-ask__acts .kbp-btn[data-variant='ghost'] {
+  padding: 0 6px;
 }
 
 /* Search bar inside Memory and Files sections (12px outer margin, 32px height, 9px radius). */

@@ -245,7 +245,7 @@ export function GrantAskRow({
         </span>
         <span className="kbp-it__d">{desc}</span>
         {minutesLeft > 0 && (
-          <span className="kbp-it__m">{t('tasks.expiresIn', { count: minutesLeft })}</span>
+          <span className="kbp-it__m">{t('profile.expiresIn', { count: minutesLeft })}</span>
         )}
         <div className="kbp-ask__acts">
           {canAnswerSsh ? (
@@ -257,7 +257,7 @@ export function GrantAskRow({
                 disabled={busy}
                 onClick={() => void answerSsh('allow_once')}
               >
-                {t('targetAccess.allowOnce')}
+                {t('profile.allowOnce')}
               </button>
               <button
                 type="button"
@@ -286,7 +286,7 @@ export function GrantAskRow({
                 disabled={busy}
                 onClick={() => void answerTarget('allow_once')}
               >
-                {t('targetAccess.allowOnce')}
+                {t('profile.allowOnce')}
               </button>
               <button
                 type="button"
