@@ -320,8 +320,9 @@ async function start(): Promise<void> {
   const warnIfUnsupportedSocksProxy = (proxy: SettingsFile['proxy']): void => {
     const socksAuth = detectUnsupportedSocksProxyAuth(proxy)
     if (!socksAuth) return
+    const source = proxy.mode === 'custom' ? 'Custom proxy' : 'Environment proxy'
     log.warn(
-      `Custom proxy ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
+      `${source} ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
     )
   }
   warnIfUnsupportedSocksProxy(settings.get().proxy)
@@ -1922,6 +1923,10 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
+      // 代理切换后清空旧 miss 缓存并中止挂起请求，立即重试此前失败的账号头像。
+      avatars.resetRetryState()
+      accountAvatars.resetRetryState()
+      account.retryAvatar()
       void browserProxy.sync(next.proxy)
       if (appliesCustomProxyToBrowser(next.proxy)) {
         void browserSession.clearAuthCache().catch(() => {})

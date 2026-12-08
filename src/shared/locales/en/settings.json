@@ -1008,8 +1008,8 @@
     "proxy": {
       "name": "Proxy",
       "description": "For agents, npx and updates.",
-      "keywords": "http https network browser built-in browser",
-      "useEnvironment": "Use the environment",
+      "keywords": "http https network browser built-in browser system environment",
+      "useEnvironment": "Environment & system",
       "custom": "Custom",
       "url": "URL",
       "noProxyFor": "No proxy for",
@@ -1018,7 +1018,7 @@
         "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
-      "environmentNote": "The environment’s proxy stays in use until a URL is in."
+      "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in."
     },
     "report": {
       "name": "Report a problem",
