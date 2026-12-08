@@ -556,8 +556,6 @@ export interface AgentManagerDeps extends DriverOverrides {
   /** The environment the agent's own process starts with, from the one it would have. */
   launchEnv?(agentId: AgentId, env: Env): Env
   envKeyIsSet?(agentId: AgentId, variable: string): boolean
-  /** 查询智能体在 Kettu 中是否将新建会话默认路由指向第三方静态模型服务商。 */
-  usesCustomProvider?(agentId: AgentId): boolean
 }
 
 /** An install that was stopped on purpose, which leaves the agent as it was rather than failed. */
@@ -4972,20 +4970,10 @@ export class AgentManager {
         : { ...enriched, label: before.label }
     const same =
       before?.kind === named.kind && before.label === named.label && before.email === named.email
-    let nextAccount: AgentAccount =
+    slot.account =
       !agyPlanChanged && same && before.tier && !named.tier
         ? { ...named, tier: before.tier }
         : named
-    // 同一订阅账号在后续仅上报基础信息时，保留已从本地配置解析出的 accountId 与 orgId。
-    if (!agyPlanChanged && same && nextAccount.kind === 'account') {
-      if (!nextAccount.accountId && before.accountId) {
-        nextAccount = { ...nextAccount, accountId: before.accountId }
-      }
-      if (!nextAccount.orgId && before.orgId) {
-        nextAccount = { ...nextAccount, orgId: before.orgId }
-      }
-    }
-    slot.account = nextAccount
     if (slot.def.id === 'antigravity' && slot.account.kind === 'account' && slot.account.label) {
       slot.agyPlanNeedsRefresh = false
     }
@@ -5042,20 +5030,10 @@ export class AgentManager {
     const label =
       account.label === OAUTH_ACCOUNT_LABEL && profile.plan ? profile.plan : account.label
     const tier = profile.tier
-    const accountId = account.accountId ?? profile.accountId ?? undefined
-    const orgId = account.orgId ?? profile.orgId ?? undefined
-    if (
-      account.label === label &&
-      account.email === email &&
-      (account.tier ?? null) === tier &&
-      account.accountId === accountId &&
-      account.orgId === orgId
-    )
+    if (account.label === label && account.email === email && (account.tier ?? null) === tier)
       return
     slot.account = { kind: account.kind, label, email }
     if (tier) slot.account.tier = tier
-    if (accountId) slot.account.accountId = accountId
-    if (orgId) slot.account.orgId = orgId
     if (account.signInEnds !== undefined) slot.account.signInEnds = account.signInEnds
     this.emit(slot)
   }
@@ -5334,15 +5312,6 @@ export class AgentManager {
       await this.syncClaudeConfiguredAccount(slot)
     }
     if (!force && slot.signIn === 'required') {
-      slot.limitsDeferred = false
-      return
-    }
-    // 默认路由指向第三方静态服务商且未登录官方订阅时，跳过后台官方限额探测。
-    if (
-      !force &&
-      this.deps.usesCustomProvider?.(agentId) === true &&
-      (slot.account === null || slot.account.kind === 'none')
-    ) {
       slot.limitsDeferred = false
       return
     }
@@ -9224,13 +9193,6 @@ export class AgentManager {
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot)
   }
 
-  /** 当静态模型服务商绑定或默认路由变更时，重新广播智能体状态以更新前端套餐过滤结果。 */
-  notifyProviderConfigChanged(agentId: AgentId): void {
-    const slot = this.slots.get(agentId)
-    if (!slot) return
-    this.emit(slot)
-  }
-
   async agentEnvChanged(agentId: AgentId): Promise<void> {
     const slot = this.registeredSlot(agentId)
     const wasRequired = slot.signIn === 'required'
@@ -9951,7 +9913,6 @@ export class AgentManager {
           slot.signIn === 'signed-in' &&
           h.detection?.state === 'available'),
       account: slot.account,
-      ...(this.deps.usesCustomProvider?.(slot.id) ? { usesCustomProvider: true } : {}),
       ...(slot.def.id === 'opencode'
         ? {
             providers: slot.providers,

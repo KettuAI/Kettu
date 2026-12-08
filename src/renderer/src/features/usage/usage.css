@@ -494,26 +494,26 @@
   color: var(--faint);
 }
 
-/* 套餐限额区块：精简头部、双栏宽卡 + 单卡自适应网格，对齐移动端 PlanCardView 与 C v3 规范 */
+/* Plan limits: a title line with its keys at the end, then the cards and the resets ahead */
 .k-u-sec__head {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 24px;
+  height: 24px;
   min-width: 0;
   margin: 2px 0 8px;
 }
 .k-u-sec__keys {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   min-width: 0;
   margin-left: auto;
 }
 .k-u-key {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
   font-size: 12px;
   white-space: nowrap;
@@ -523,48 +523,17 @@
   flex: none;
   color: var(--faint);
 }
+.k-u-key__ring {
+  flex: none;
+}
 .k-u-key__text {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.k-u-plans__sort {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  background: var(--card);
-  box-shadow: var(--card-shadow);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--text);
-  transition:
-    background-color var(--duration-fast),
-    box-shadow var(--duration-fast);
-}
-.k-u-plans__sort:hover {
-  box-shadow: var(--card-shadow-hover);
-  color: var(--strong);
-}
-.k-u-plans__sort:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
-.k-u-plans__sort > svg {
-  flex: none;
-  color: var(--muted);
-}
 .k-u-plans {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr));
-  grid-auto-flow: row dense;
-  gap: 10px;
-}
-.k-u-plans[data-cols='1'] {
-  --cols: 1;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  gap: 12px;
 }
 .k-u-plans[data-cols='2'] {
   --cols: 2;
@@ -577,22 +546,12 @@
 }
 .k-u-plan {
   position: relative;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  min-width: 0;
-  padding: 11px 12px 12px;
+  gap: 12px;
+  padding: 12px 14px 10px;
   outline: none;
-  transition: box-shadow var(--duration-fast);
-}
-.k-u-plan[data-double] {
-  grid-column: span 2;
-}
-.k-u-plan[data-strip] {
-  padding-bottom: 0;
-}
-.k-u-plan:hover {
-  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .k-u-plan:focus-visible {
   box-shadow: 0 0 0 2px var(--accent-soft);
@@ -606,15 +565,12 @@
 .k-u-plan header {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 20px;
+  gap: 8px;
+  height: 22px;
   min-width: 0;
 }
-.k-u-plan header > svg {
-  flex: none;
-}
 .k-u-plan header b {
-  flex: 0 1 auto;
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   font-size: 13px;
@@ -651,71 +607,34 @@
 }
 .k-u-tier {
   flex: none;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: 6px;
   background: var(--chip);
-  font-size: 11px;
-  line-height: 18px;
+  font-size: 11.5px;
+  line-height: 20px;
   color: var(--text);
 }
 .k-u-tier--bad {
   background: var(--plan-bad-chip);
   color: var(--plan-bad-chip-text);
 }
-.k-u-plan__age {
-  flex: none;
-  margin-left: auto;
-  font-size: 11.5px;
-  white-space: nowrap;
-  color: var(--faint);
-}
+/* Grows into a taller row's room, so its rings stay centered and the end line sits at the foot */
 .k-u-plan__body {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   min-width: 0;
-}
-.k-u-plan__row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-width: 0;
-}
-.k-u-plan__halves {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  min-width: 0;
-}
-.k-u-plan__half {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  padding-right: 12px;
-}
-.k-u-plan__half + .k-u-plan__half {
-  padding: 0 0 0 12px;
-  box-shadow: inset 1px 0 0 var(--line);
-}
-.k-u-plan__half-name {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 12.5px;
-  line-height: 16px;
-  font-weight: 500;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text);
 }
 .k-u-plan[data-failed] .k-u-rings,
-.k-u-plan[data-failed] .k-u-plan__grid {
+.k-u-plan[data-failed] .k-u-plan__line {
   opacity: 0.5;
 }
 .k-u-rings--empty {
   flex: none;
-  width: 44px;
-  height: 44px;
+  width: 70px;
+  height: 70px;
+  margin: 5px;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1.5px var(--line-strong);
 }
@@ -732,75 +651,94 @@
   color: var(--plan-bad-chip-text);
 }
 .k-u-plan__last {
-  font-size: 11.5px;
-  line-height: 16px;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.k-u-plan__last:first-child {
+  margin-top: 0;
 }
 .k-u-plan__reading {
   display: flex;
   flex: 1;
   flex-direction: column;
+  gap: 9px;
+}
+.k-u-plan__lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.k-u-plan__lines[data-two] {
   gap: 8px;
 }
-/* 全局对齐的三列窗口表格：窗口名 / 百分比 / 唯一重置或恢复时间 */
-.k-u-plan__grid {
-  display: grid;
-  flex: 1;
-  grid-template-columns: auto auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 3px 6px;
+.k-u-plan__window {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  padding-top: 1px;
-  font-size: 12.5px;
-  line-height: 17px;
 }
 .k-u-plan__line {
-  display: contents;
-}
-.k-u-plan__col-name,
-.k-u-plan__col-pct {
-  display: grid;
-  white-space: nowrap;
-}
-.k-u-plan__col-name > *,
-.k-u-plan__col-pct > * {
-  grid-area: 1 / 1;
-}
-.k-u-plan__col-name > i,
-.k-u-plan__col-pct > i {
-  visibility: hidden;
-  font-style: normal;
-  pointer-events: none;
-}
-.k-u-plan__col-name {
-  color: var(--text);
-}
-.k-u-plan__col-pct {
-  justify-items: end;
-}
-.k-u-plan__col-pct b {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   font-size: 12.5px;
-  font-weight: 600;
-  color: var(--strong);
+  line-height: 19px;
 }
-.k-u-plan__col-pct b[data-level='warn'] {
-  color: var(--plan-warn-text);
-}
-.k-u-plan__col-pct b[data-level='bad'] {
-  color: var(--plan-bad-text);
-}
-.k-u-plan__when {
+.k-u-plan__win {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.k-u-plan__line b {
+  flex: none;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--strong);
+}
+.k-u-plan__line b[data-level='warn'] {
+  color: var(--plan-warn-text);
+}
+.k-u-plan__line b[data-level='bad'] {
+  color: var(--plan-bad-text);
+}
+/* The reset shows on the line once the card is wide enough, else on hover */
+.k-u-plan__line small {
+  display: none;
+  flex: none;
+  width: 140px;
   font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--faint);
+}
+@container (min-width: 400px) {
+  .k-u-plan__line small {
+    display: block;
+  }
+}
+/* Under a window: when it resets, or when it runs out at its pace before then */
+.k-u-plan__below {
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 15px;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--muted);
 }
-.k-u-plan__when[data-tone='warn'] {
-  color: var(--plan-warn-text);
-}
-.k-u-plan__when[data-tone='bad'] {
+.k-u-plan__below[data-out] {
   color: var(--plan-bad-text);
+}
+.k-u-plan__amount {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
 }
 .k-u-plan__balance {
   display: flex;
@@ -822,76 +760,78 @@
   white-space: nowrap;
   color: var(--strong);
 }
-/* 卡片底部扩展条：仅在拥有额度金额、余额或可手动重置次数时出现，不重复展示窗口重置时间 */
-.k-u-plan__strip {
+/* Every card ends here: the next reset, then what the account holds beyond its windows */
+.k-u-plan__end {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
-  min-height: 32px;
-  margin: auto -12px 0;
-  padding: 4px 8px 4px 12px;
-  border-radius: 0 0 12px 12px;
-  box-shadow: inset 0 1px 0 var(--line);
-  background: var(--hover);
-  font-size: 12px;
+  margin-top: auto;
+  height: 30px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
   white-space: nowrap;
   color: var(--muted);
 }
-.k-u-plan__strip:not(:last-child) {
-  border-radius: 0;
-}
-.k-u-plan__strip-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.k-u-plan__strip-item > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.k-u-plan__strip-item > svg,
-.k-u-plan__strip-credits > svg {
+.k-u-plan__end svg {
   flex: none;
   color: var(--faint);
 }
-.k-u-plan__strip b {
+.k-u-plan__end b {
   font-weight: 600;
   color: var(--strong);
 }
-.k-u-plan__strip-credits {
+.k-u-plan__next,
+.k-u-plan__extra {
   display: inline-flex;
-  flex: none;
   align-items: center;
   gap: 5px;
-  margin-left: auto;
+  min-width: 0;
+}
+.k-u-plan__next {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+.k-u-plan__next > span:not(.sr-only),
+.k-u-plan__extra > span:not(.sr-only) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-u-plan__extras {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.k-u-plan__extra > b {
+  flex: none;
 }
 .k-u-plan__use {
   flex: none;
   height: 22px;
-  margin-left: 3px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--accent);
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--chip);
+  font-size: 12px;
+  color: var(--text);
   transition: background-color var(--duration-fast);
 }
 .k-u-plan__use:hover {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--line-strong);
+  color: var(--strong);
 }
 .k-u-plan__use:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
-/* 多电脑联合视角下的来源电脑行 */
-.k-u-plan__strip + .k-u-plan__foot {
-  margin-top: 0;
-  padding: 6px 12px 9px;
-  margin-inline: -12px;
+/* The computers a card is on, at its foot whatever the row's height; under the end line, one with it */
+.k-u-plan__end + .k-u-plan__foot {
+  margin-top: -4px;
+  padding-top: 0;
+  border-top: 0;
 }
 .k-u-plan__foot {
   display: flex;
@@ -899,9 +839,9 @@
   gap: 8px;
   min-width: 0;
   margin-top: auto;
-  padding-top: 7px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 16px;
   color: var(--faint);
 }
@@ -911,6 +851,145 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.k-u-plan__age {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--faint);
+}
+.k-u-plans__more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin: 8px auto 0;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.k-u-plans__more:hover {
+  background: var(--chip);
+  color: var(--ink);
+}
+.k-u-plans__more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.k-u-plans__near {
+  color: var(--plan-warn-text);
+}
+/* The resets ahead: a pin per window on one line, the soonest on top */
+.k-u-resets {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 6px;
+}
+.k-u-resets__list {
+  position: relative;
+  margin: 0;
+  padding: 0 14px;
+  list-style: none;
+}
+.k-u-resets__list::before {
+  content: '';
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: 18px;
+  width: 1px;
+  background: var(--line-strong);
+}
+.k-u-resets__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 9px 82px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  height: 27px;
+  font-size: 12.5px;
+  color: var(--text);
+  outline: none;
+}
+.k-u-resets__row[data-host] {
+  height: auto;
+  min-height: 36px;
+  align-items: start;
+  padding: 3px 0;
+}
+.k-u-resets__row[data-host] .k-u-resets__pin {
+  margin-top: 5px;
+}
+.k-u-resets__row[data-host] > b,
+.k-u-resets__row[data-host] .k-u-resets__pct {
+  line-height: 18px;
+}
+.k-u-resets__row > b {
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.k-u-resets__pin {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--usage-well);
+  box-shadow: inset 0 0 0 2px var(--faint);
+}
+.k-u-resets__row[data-level='bad'] .k-u-resets__pin {
+  box-shadow: inset 0 0 0 2px var(--plan-bad-text);
+}
+.k-u-resets__who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.k-u-resets__who--stacked {
+  align-items: flex-start;
+}
+.k-u-resets__who--stacked > :first-child {
+  margin-top: 2px;
+}
+.k-u-resets__who > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-u-resets__stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.k-u-resets__stack > span {
+  overflow: hidden;
+  line-height: 18px;
+  text-overflow: ellipsis;
+}
+.k-u-resets__sub {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
+}
+.k-u-resets__pct {
+  font-weight: 500;
+  color: var(--muted);
+}
+.k-u-resets__pct[data-level='warn'] {
+  color: var(--plan-warn-text);
+}
+.k-u-resets__pct[data-level='bad'] {
+  color: var(--plan-bad-text);
+}
+.k-u-resets__none {
+  margin: 0;
+  padding: 0 14px 8px;
+  font-size: 12.5px;
+  color: var(--muted);
 }
 
 /* Figures: the name and the bars' period, the value beside its bars, two lines under */
@@ -1726,24 +1805,11 @@ button.k-u-legend__item:hover {
 
 @container k-usage (max-width: 1080px) {
   .k-u-plans[data-cols='4'] {
-    --cols: 3;
+    --cols: 2;
   }
-}
-@container k-usage (max-width: 980px) {
-  .k-u-sec__keys .k-u-key__text {
-    display: none;
-  }
-  .k-u-plan {
-    padding: 11px 11px 12px;
-  }
-  .k-u-plan[data-strip] {
-    padding-bottom: 0;
-  }
-  .k-u-plan__row {
-    gap: 9px;
-  }
-  .k-u-plan__when {
-    font-size: 11.5px;
+  /* Two to a row: the resets ahead take a row of their own rather than leave half of one blank */
+  .k-u-plans[data-cols='4'] > .k-u-resets:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 }
 /* Narrow panes: stack scope filters under the title from the left without leading rules */
@@ -1767,14 +1833,16 @@ button.k-u-legend__item:hover {
     padding-left: max(0px, calc(var(--corner-inset) - var(--k-u-side)));
   }
 }
-/* Narrow: two figures and two plan columns to a row, the charts one above another */
+/* Narrow: two figures and two plan cards to a row, the charts one above another */
 @container k-usage (max-width: 940px) {
   .k-u-figs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .k-u-plans[data-cols='4'],
   .k-u-plans[data-cols='3'] {
     --cols: 2;
+  }
+  .k-u-plans[data-cols='3'] > .k-u-resets:nth-child(odd) {
+    grid-column: 1 / -1;
   }
   .k-u__body > :is(.k-u-span-3, .k-u-span-4, .k-u-span-8) {
     grid-column: span 12;
@@ -1789,20 +1857,6 @@ button.k-u-legend__item:hover {
 @container k-usage (max-width: 600px) {
   .k-u-plans[data-cols] {
     --cols: 1;
-  }
-  .k-u-plan[data-double] {
-    grid-column: span 1;
-  }
-  .k-u-plan__halves {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-  .k-u-plan__half {
-    padding-right: 0;
-  }
-  .k-u-plan__half + .k-u-plan__half {
-    padding: 10px 0 0;
-    box-shadow: inset 0 1px 0 var(--line);
   }
   .k-u-act__stats {
     flex-wrap: wrap;

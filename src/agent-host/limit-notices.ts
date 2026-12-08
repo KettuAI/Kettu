@@ -3,7 +3,7 @@
 // account say it once, and every host words the key alike, so main can drop another host's copy.
 
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
-import { limitLevel, planAccountKey, type PlanLimitNoticeLevel } from '@shared/plan-limits'
+import { limitLevel, type PlanLimitNoticeLevel } from '@shared/plan-limits'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { t } from './i18n'
 import { resetTime, windowName } from './routines/manager'
@@ -34,9 +34,10 @@ function levelOf(limit: PlanLimit): Level {
   return limitLevel(limit) === 'bad' ? 'near' : 'ok'
 }
 
-/** 账号维度去重键：与前端共用稳定的 planAccountKey，无稳定身份时退回智能体自身 ID（不按套餐名误合并）。 */
+/** The account the agent is signed in to, the same text on every host. */
 function accountKey(status: AgentStatus): string {
-  return planAccountKey(status) ?? `${harnessOf(status.id)}:${status.id}`
+  const account = status.account
+  return `${harnessOf(status.id)}:${account?.email ?? account?.label ?? status.id}`
 }
 
 export class LimitNotices {

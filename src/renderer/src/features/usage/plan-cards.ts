@@ -1,13 +1,12 @@
 import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { isNonSubscriptionAccount, windowParts } from '@shared/plan-limits'
+import { windowParts } from '@shared/plan-limits'
 import { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
 import { planName } from '@shared/session-groups'
 import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
 import {
   accountCardKey,
   accountKey,
-  mergeSubscriptionAccount,
   newerResets,
   newestLimits,
   ownKey,
@@ -175,63 +174,13 @@ function sameListedAgent(a: AgentStatus, b: AgentStatus): boolean {
   return !distinctAccount && a.id === b.id
 }
 
-/** 按模型组拆分后的卡片分区，与移动端 PlanCardView / C v3 保持一致。 */
-export interface CardSection {
-  /** 双栏宽卡中的模型组名称（如 Gemini / Claude and GPT）；单卡为 null。 */
-  heading: string | null
-  rings: CardRing[]
-}
-
 /**
- * 将卡片内的窗口按模型组拆分为单卡或双栏宽卡：
- * 当某模型组拥有多个周期窗口（如 Antigravity 的 7 天 + 5 小时）时拆为多个分区独立绘环，
- * 避免 4 层同心圆混叠与模型名截断；否则保持单区列表。
- */
-export function cardSections(rings: readonly CardRing[]): {
-  double: boolean
-  sections: CardSection[]
-} {
-  const groups: { key: string; scope: string | null; rings: CardRing[] }[] = []
-  for (const ring of rings) {
-    const scope = windowParts(ring.limit).scope
-    const key = scope?.trim().toLowerCase() ?? ''
-    let group = groups.find((item) => item.key === key)
-    if (!group) {
-      group = { key, scope, rings: [] }
-      groups.push(group)
-    }
-    group.rings.push(ring)
-  }
-  const double = groups.some((group) => group.scope !== null && group.rings.length > 1)
-  if (!double) {
-    return {
-      double: false,
-      sections: [{ heading: null, rings: [...rings] }],
-    }
-  }
-  return {
-    double: true,
-    sections: groups.map((group) => ({
-      heading: group.scope,
-      rings: group.rings,
-    })),
-  }
-}
-
-/** 计算合并后两份卡片状态的更健康/优先状态：已有有效读数恒为 ready，不被休眠或失败副配置拉垮。 */
-function mergeCardState(current: CardState, candidate: CardState, hasData: boolean): CardState {
-  if (hasData) return 'ready'
-  if (current === 'ready' || candidate === 'ready') return 'ready'
-  if (current === 'reading' || candidate === 'reading') return 'reading'
-  if (current === 'failed' || candidate === 'failed') return 'failed'
-  return 'notYet'
-}
-
-/**
- * 套餐限额页卡片构建（白名单零空卡 + 同账号稳定合并 + 同名邮箱消歧）：
- * - 只有确实拥有官方额度/余额，或已明确登录官方订阅且处于首轮读取/报错的账号才生成卡片；
- * - 走第三方模型、静态服务商、API Key、网关、外部云商或未登录的配置绝不画空卡，直接静默略过；
- * - 仅架构原生不支持套餐限额且有用量记录的智能体（如 Pi）进入 `unreported` 轻提示。
+ * A card per account that reports plan limits, in the computers' order and their agents': an
+ * account is one card however many computers and agents it is signed in on, with its newest
+ * reading in `readings`; what cannot be told to be one account stays each computer's own, and
+ * OpenCode's go by provider, named without the "OpenCode" its mark shows. Agents with usage that
+ * report none are split into genuinely unsupported (`unreported`) and manually turned off in
+ * Settings (`limitsOff`), omitting any agent already represented in `cards`.
  */
 export function usageCards(
   hosts: readonly HostAgentList[],
@@ -242,16 +191,16 @@ export function usageCards(
   now: number,
 ): { cards: UsageCard[]; unreported: AgentStatus[]; limitsOff: AgentStatus[] } {
   const cards: UsageCard[] = []
-  const cardAccounts = new Map<string, AgentStatus['account']>()
   const unreportedCandidates: AgentStatus[] = []
   const limitsOffCandidates: AgentStatus[] = []
-  // 未能识别稳定身份的卡片按组记录，用于在多主机同时出现时补充电脑名标签。
+  // Unidentified cards keyed by their disambiguation group (harness, or opencode provider) so we
+  // can mark cards that appear on more than one shown host with an explicit host label.
   const unidentifiedGroups: { card: UsageCard; group: string }[] = []
   for (const { hostId, agents } of hosts) {
     const usedHere = used[hostId ?? ''] ?? []
     for (const agent of agents) {
       const place = { hostId, agentId: agent.id, agentName: agent.name }
-      // OpenCode 仅对已产出限额或明确报错的 provider 生成卡片，纯余额型 provider 留在设置页。
+      // A provider with only a balance, such as DeepSeek's, shows it in Settings, not as a card.
       const providers = (agent.providers ?? []).filter(
         (provider) => (provider.usage?.limits.length ?? 0) > 0 || provider.usage?.state === 'error',
       )
@@ -285,73 +234,31 @@ export function usageCards(
       const account = accountKey(agent)
       const limits = newestLimits(readings, agent)
       const balances = agent.balances ?? []
-      const hasData = limits.length > 0 || balances.length > 0
-      const nonSubscription = isNonSubscriptionAccount(agent.account)
-      const customProviderOnly =
-        agent.usesCustomProvider === true && agent.account?.kind !== 'account'
-
-      // 1. 第三方模型、静态服务商、API Key、网关、外部云商或未登录：无数据时静默跳过，不画空卡也不刷顶部噪音。
-      if (!hasData && (nonSubscription || customProviderOnly)) {
-        continue
-      }
-
-      // 2. 架构本身不支持上报套餐限额（如 Pi）或旧主机关闭限额读取：仅在有用量时收入轻提示。
-      if (!hasData && !agent.capabilities.reports) {
-        if (usedHere.includes(agent.id)) {
-          if (isLimitsOff(agent)) {
-            limitsOffCandidates.push(agent)
-          } else {
-            unreportedCandidates.push(agent)
-          }
+      const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
+      if (!shown) continue
+      // An API key or a gateway pays per request: with nothing read, it has no plan to wait for.
+      const perRequest = agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway'
+      if (
+        limits.length === 0 &&
+        balances.length === 0 &&
+        (perRequest || !agent.capabilities.reports)
+      ) {
+        if (!perRequest && isLimitsOff(agent)) {
+          limitsOffCandidates.push(agent)
+        } else {
+          unreportedCandidates.push(agent)
         }
         continue
       }
-
       const key = account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
-      const read = reads[key]
-      const rings = cardRings(limits, now)
-      const hasActiveReadOrError =
-        read === 'reading' || read === 'failed' || Boolean(agent.limitsError)
-      const isSignedInOfficial = agent.account?.kind === 'account'
-
-      // 3. 白名单零空卡准入：历史 used 不再把无数据、非读取中/非报错的账号硬拉成大空卡；
-      //    若默认路由指向静态第三方服务商（双栖配置）且没有读出官方额度，也不展示占位空卡。
-      const eligible =
-        hasData || (isSignedInOfficial && !agent.usesCustomProvider && hasActiveReadOrError)
-      if (!eligible) continue
-
-      const candidateState: CardState =
-        rings.length > 0 || balances.length > 0
-          ? read === 'failed'
-            ? 'failed'
-            : 'ready'
-          : read === 'failed' || Boolean(agent.limitsError)
-            ? 'failed'
-            : read === 'reading'
-              ? 'reading'
-              : 'notYet'
-
       const same = cards.find((card) => card.key === key)
       if (same) {
         same.places.push(place)
         same.resets = newerResets(same.resets, resetsOf(agent, hostId))
-        if ((same.balances?.length ?? 0) === 0 && balances.length > 0) {
-          same.balances = balances
-        }
-        const mergedAccount = mergeSubscriptionAccount(cardAccounts.get(key) ?? null, agent.account)
-        cardAccounts.set(key, mergedAccount)
-        const signedIn = mergedAccount?.kind === 'account' ? mergedAccount : null
-        same.email = account === null ? null : (signedIn?.email ?? same.email)
-        same.plan = signedIn ? joinPlanTier(signedIn.label, signedIn.tier) : same.plan
-        same.tier = planTier(mergedAccount) ?? same.tier
-        same.state = mergeCardState(
-          same.state,
-          candidateState,
-          same.rings.length > 0 || (same.balances?.length ?? 0) > 0,
-        )
         continue
       }
-
+      const rings = cardRings(limits, now)
+      const read = reads[key]
       const signedIn = agent.account?.kind === 'account' ? agent.account : null
       const card: UsageCard = {
         key,
@@ -359,19 +266,25 @@ export function usageCards(
         harnessId: agent.harnessId,
         hostId,
         name: agent.name,
-        email: account === null ? null : (signedIn?.email ?? null),
+        email: account === null ? null : (agent.account?.email ?? null),
         plan: signedIn ? joinPlanTier(signedIn.label, signedIn.tier) : null,
         tier: planTier(agent.account),
         rings,
         balances,
-        state: candidateState,
+        state:
+          read === 'failed'
+            ? 'failed'
+            : rings.length > 0
+              ? 'ready'
+              : read === 'reading'
+                ? 'reading'
+                : 'notYet',
         readAt: readAtOf(limits),
         places: [place],
         resets: resetsOf(agent, hostId),
         showHostLabel: false,
       }
       cards.push(card)
-      cardAccounts.set(key, agent.account)
       if (account === null) unidentifiedGroups.push({ card, group: agent.harnessId })
     }
   }
@@ -387,22 +300,9 @@ export function usageCards(
   for (const { card, group } of unidentifiedGroups) {
     if (hostsByGroup.get(group)!.size > 1) card.showHostLabel = true
   }
-  // 同一张卡跨多个不同名 Profile 合并时，切为多处共识的邮箱展示。
   for (const card of cards) {
     const email = card.email?.trim()
     if (email && new Set(card.places.map((place) => place.agentName)).size > 1) card.name = email
-  }
-  // 多个独立账号若存在重名（如两张都叫 Claude Code），同名卡片有邮箱的一律改显邮箱消歧。
-  const nameCounts = new Map<string, number>()
-  for (const card of cards) {
-    const normalized = normalizeName(card.name)
-    nameCounts.set(normalized, (nameCounts.get(normalized) ?? 0) + 1)
-  }
-  for (const card of cards) {
-    const email = card.email?.trim()
-    if (email && (nameCounts.get(normalizeName(card.name)) ?? 0) > 1) {
-      card.name = email
-    }
   }
   const limitsOff: AgentStatus[] = []
   for (const agent of limitsOffCandidates) {
@@ -445,10 +345,8 @@ export function ringStroke(count: number, size: number): { stroke: number; gap: 
   return { stroke: 2, gap: 1 }
 }
 
-/** 窗口已过比例门槛（至少经过 15% 周期才做线性外推，降低初期突发用量的误报率）。 */
-const PACE_FROM = 0.15
-/** 预计提前用完预警的最低已用比例（至少消耗 40% 才预警，避免低占用时制造恐慌）。 */
-const PACE_MIN_USED = 40
+/** Before this share of a window has passed, its rate says too little to project. */
+const PACE_FROM = 0.05
 
 /** How a window's use stands against its time. */
 export interface WindowPace {
@@ -461,8 +359,8 @@ export interface WindowPace {
 }
 
 /**
- * 计算窗口消耗速率与预计耗尽时刻；仅在周期已过至少 15% 且已用至少 40% 时给出 `outAt` 预警，
- * 避免周期刚起步时因为少量突发请求误报“即将用完”。
+ * A window's pace, for one of known length and reset time that counts a share of the plan; null
+ * for one counted in credits or requests, one of unknown length, and one whose reset has passed.
  */
 export function windowPace(limit: PlanLimit, now: number): WindowPace | null {
   if (limit.amount || limit.usedPercent === null || limit.resetsAt === null) return null
@@ -475,62 +373,11 @@ export function windowPace(limit: PlanLimit, now: number): WindowPace | null {
   const used = Math.min(100, limit.usedPercent)
   const projected = used / passed
   const outAt =
-    used >= PACE_MIN_USED && used < 100 && projected > 100
-      ? now + ((100 - used) / used) * elapsed
-      : null
+    used > 0 && used < 100 && projected > 100 ? now + ((100 - used) / used) * elapsed : null
   return { passed, projected, outAt: outAt !== null && outAt < limit.resetsAt ? outAt : null }
 }
 
-/** 套餐限额卡片的排序方式：默认按主机/智能体顺序，或按风险从高到低排序。 */
-export type PlanCardSort = 'default' | 'risk'
-
-/** 计算单张卡片的风险评分元组：已用尽优先 > 最快用完 > 最高占比。 */
-function cardRiskScore(card: UsageCard, now: number): [number, number, number] {
-  const reached = card.rings.some((ring) => ring.reached) ? 1 : 0
-  let soonestOut = Infinity
-  let maxPercent = 0
-  for (const ring of card.rings) {
-    if (ring.percent > maxPercent) maxPercent = ring.percent
-    if (!ring.reached) {
-      const outAt = windowPace(ring.limit, now)?.outAt
-      if (outAt != null && outAt < soonestOut) soonestOut = outAt
-    }
-  }
-  return [reached, soonestOut, maxPercent]
-}
-
-/**
- * 按 C v3 布局顺序排列卡片：双栏宽卡在前、单卡在后；
- * 当启用风险排序时，在双卡组和单卡组内部分别按风险从高到低排序。
- */
-export function orderCardsForGrid(
-  cards: readonly UsageCard[],
-  sort: PlanCardSort,
-  now: number,
-): { card: UsageCard; sections: CardSection[]; double: boolean }[] {
-  const annotated = cards.map((card, index) => {
-    const { double, sections } = cardSections(card.rings)
-    return { card, sections, double, index }
-  })
-  const compare = (a: (typeof annotated)[number], b: (typeof annotated)[number]): number => {
-    if (sort !== 'risk') return a.index - b.index
-    const [aReached, aOut, aPct] = cardRiskScore(a.card, now)
-    const [bReached, bOut, bPct] = cardRiskScore(b.card, now)
-    if (aReached !== bReached) return bReached - aReached
-    if (aOut !== bOut) return aOut - bOut
-    if (aPct !== bPct) return bPct - aPct
-    return a.index - b.index
-  }
-  const doubles = annotated.filter((item) => item.double).sort(compare)
-  const singles = annotated.filter((item) => !item.double).sort(compare)
-  return [...doubles, ...singles].map(({ card, sections, double }) => ({
-    card,
-    sections,
-    double,
-  }))
-}
-
-/** A window of a card that resets soon, for the header summary or legacy callers. */
+/** A window of a card that resets soon, for the list after the cards. */
 export interface ResetAhead {
   key: string
   card: UsageCard
@@ -555,23 +402,4 @@ export function resetsAhead(cards: readonly UsageCard[], now: number): ResetAhea
     )
     .sort((a, b) => a.at - b.at)
     .slice(0, RESETS_SHOWN)
-}
-
-/**
- * 为区块标题栏挑出唯一一条“最近重置”摘要：
- * 优先选择已产生消耗（percent > 0 或 reached）且最早重置的窗口，避免拿 0% 未使用窗口抢头条；
- * 若全部窗口均为 0%，则兜底取全局最近重置的一条。
- */
-export function nearestReset(cards: readonly UsageCard[], now: number): ResetAhead | null {
-  const candidates: ResetAhead[] = []
-  for (const card of cards) {
-    for (const ring of card.rings) {
-      const at = ring.limit.resetsAt
-      if (at === null || at <= now) continue
-      candidates.push({ key: `${card.key}\n${ring.limit.window}`, card, ring, at })
-    }
-  }
-  if (candidates.length === 0) return null
-  candidates.sort((a, b) => a.at - b.at)
-  return candidates.find((item) => item.ring.reached || item.ring.percent > 0) ?? candidates[0]!
 }
