@@ -431,6 +431,8 @@ export interface BotSessionBridge {
     mode?: string | null
     options?: Record<string, string | boolean>
     worktree: boolean
+    /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
+    repositories?: string[]
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
@@ -712,6 +714,8 @@ export interface DispatchParams {
   /** Level the user allowed for this one target from a "Just this once" card. */
   once?: BotGrantLevel
   worktree?: boolean
+  /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
+  repositories?: string[]
   dedupKey?: string | null
   source?: BotRequestSource
   /** Runs in the Bot's own folder on its home computer instead of a granted target. */
@@ -7253,6 +7257,9 @@ export class BotManager {
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
       worktree: botWorktreeForLevel(level, { extraFolder: isExtraFolder }),
+      ...(params.repositories && params.repositories.length > 0
+        ? { repositories: [...params.repositories] }
+        : {}),
       ...(writesInPlace ? { inPlace: true as const } : {}),
       branch: null,
       sessionId: null,
@@ -8058,6 +8065,9 @@ export class BotManager {
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
           worktree: useWorktree,
+          ...(request.repositories && request.repositories.length > 0
+            ? { repositories: request.repositories }
+            : {}),
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
           bot: botRef,
         })
@@ -8083,6 +8093,9 @@ export class BotManager {
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
           worktree: useWorktree,
+          ...(request.repositories && request.repositories.length > 0
+            ? { repositories: request.repositories }
+            : {}),
           ...(request.extraFolder ? { extraFolder: true } : {}),
           bot: botRef,
           ...(useWorktree

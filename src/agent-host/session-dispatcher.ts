@@ -436,6 +436,7 @@ export class SessionDispatcher {
     options?: Record<string, string | boolean>
     role?: string
     worktree?: boolean
+    repositories?: string[]
     report: boolean
   }): Promise<{ summary: SessionSummary; delegationId: string }> {
     await this.load()
@@ -455,6 +456,17 @@ export class SessionDispatcher {
       hostName: localHostName,
       ...(params.report ? {} : { report: false }),
     }
+    const resolvedRepositories =
+      params.repositories && params.repositories.length > 0 && params.targetProjectPath !== null
+        ? (() => {
+            const targetPath = params.targetHost.platform === 'win32' ? path.win32 : path.posix
+            return params.repositories.map((repo) =>
+              targetPath.isAbsolute(repo)
+                ? repo
+                : targetPath.resolve(params.targetProjectPath!, repo),
+            )
+          })()
+        : undefined
     const createParams: HostBridgeCreateSessionParams = {
       agentId: params.agentId,
       projectPath: params.targetProjectPath,
@@ -465,7 +477,12 @@ export class SessionDispatcher {
       ...(params.role ? { role: params.role } : {}),
       ...(params.title ? { title: params.title } : {}),
       ...(params.worktree && params.targetProjectPath !== null
-        ? { worktree: { base: 'HEAD' } }
+        ? {
+            worktree: {
+              base: 'HEAD',
+              ...(resolvedRepositories ? { repositories: resolvedRepositories } : {}),
+            },
+          }
         : {}),
       from,
       remoteStartedBy: {

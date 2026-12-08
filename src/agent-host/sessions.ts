@@ -7626,6 +7626,8 @@ export class SessionManager {
     options?: Record<string, string | boolean>
     /** Legacy hint; worktree allocation is decided from `level` and target folder. */
     worktree?: boolean
+    /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
+    repositories?: string[]
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
@@ -7644,7 +7646,7 @@ export class SessionManager {
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (botWorktreeForLevel(level, { extraFolder: params.registerProject === false })) {
-      worktree = await this.createBotWorktree(projectPath, params.title)
+      worktree = await this.createBotWorktree(projectPath, params.title, params.repositories)
       newWorktree = worktree !== undefined
     }
     const now = this.now()
@@ -13170,7 +13172,7 @@ export class SessionManager {
             : 'read'
       if (botWorktreeForLevel(botLevel, { extraFolder: params.registerProject === false })) {
         const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
-        worktree = await this.createBotWorktree(projectPath, text)
+        worktree = await this.createBotWorktree(projectPath, text, params.worktree?.repositories)
         newWorktree = worktree !== undefined
       }
     } else if (params.worktree !== undefined) {
@@ -27177,6 +27179,8 @@ export class SessionManager {
       targetHostId?: string
       /** Optional: start the new session in an isolated git worktree (when not sharing parent worktree). */
       worktree?: boolean
+      /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
+      repositories?: string[]
       /** 外部 MCP 发起时的来源展示名（写入会话 `from.title`）。 */
       externalTitle?: string
     },
@@ -27220,7 +27224,12 @@ export class SessionManager {
         targetHostId,
         from,
         ...(params.worktree && !existingWorktree && resolvedTarget !== null
-          ? { worktree: { base: 'HEAD' } }
+          ? {
+              worktree: {
+                base: 'HEAD',
+                ...(params.repositories ? { repositories: params.repositories } : {}),
+              },
+            }
           : {}),
         ...(params.role === undefined ? {} : { role: params.role }),
         ...(params.title === undefined ? {} : { title: params.title }),
@@ -27276,7 +27285,12 @@ export class SessionManager {
       !existingWorktree &&
       !(sameProject && sameHost) &&
       resolvedTarget !== null
-        ? { worktree: { base: 'HEAD' } }
+        ? {
+            worktree: {
+              base: 'HEAD',
+              ...(params.repositories ? { repositories: params.repositories } : {}),
+            },
+          }
         : {}),
       ...(params.role === undefined ? {} : { role: params.role }),
       ...(params.title === undefined ? {} : { title: params.title }),
@@ -29090,13 +29104,18 @@ export class SessionManager {
   private async createBotWorktree(
     projectPath: string,
     text: string,
+    repositories?: string[],
   ): Promise<WorktreeRecord | undefined> {
     const manager = this.deps.worktrees
     if (!manager || this.deps.scratch.contains(projectPath)) return undefined
+    const request = {
+      text,
+      ...(repositories && repositories.length > 0 ? { repositories } : {}),
+    }
     const worktree =
       typeof manager.createDefault === 'function'
-        ? await manager.createDefault(projectPath, { text })
-        : await manager.create(projectPath, { text })
+        ? await manager.createDefault(projectPath, request)
+        : await manager.create(projectPath, request)
     return worktree ?? undefined
   }
 

@@ -22,9 +22,11 @@ import { createWorktreeGit } from './git'
 import { WorktreeManager } from './manager'
 import {
   computeTaskFolderLayout,
+  formatTooManyReposMessage,
   lowestCommonAncestor,
   removeContainerSafely,
   resolveAddedRepositoryPath,
+  resolveRequestedRepositories,
   selectWorktreeRepositories,
 } from './task-folder'
 
@@ -706,5 +708,140 @@ describe('multi-repository task-folder worktrees', () => {
     ).rejects.toMatchObject({ code: 'EBUSY' })
     expect(exhausted).toBe(3)
     await rm(root, { recursive: true, force: true })
+  })
+
+  it('resolveRequestedRepositories 支持绝对路径、相对路径与唯一目录名，并拦截重名歧义 (#4476)', () => {
+    const projectRoot = '/work/Projects'
+    const available = [
+      '/work/Projects/kettu',
+      '/work/Projects/services/api',
+      '/work/Projects/packages/web',
+      '/work/Projects/legacy/web',
+    ]
+
+    expect(
+      resolveRequestedRepositories({
+        available,
+        requested: ['kettu', 'api', '/work/Projects/packages/web'],
+        projectRoot,
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      ok: true,
+      resolved: [
+        '/work/Projects/kettu',
+        '/work/Projects/services/api',
+        '/work/Projects/packages/web',
+      ],
+    })
+
+    expect(
+      resolveRequestedRepositories({
+        available,
+        requested: ['web'],
+        projectRoot,
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'ambiguous',
+      input: 'web',
+      candidates: ['legacy/web', 'packages/web'],
+    })
+
+    expect(
+      resolveRequestedRepositories({
+        available,
+        requested: ['missing'],
+        projectRoot,
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'invalid',
+      input: 'missing',
+    })
+  })
+
+  it('WorktreeManager.createDefault 在 >8 个子仓库时前置短路并给出可选列表与指引，传 repositories 时直达目标子仓库 (#4476)', async () => {
+    const projectRoot = '/work/Projects'
+    const repos = Array.from(
+      { length: 12 },
+      (_, i) => `${projectRoot}/repo-${String(i + 1).padStart(2, '0')}`,
+    )
+    const probed: string[] = []
+    let createCalls = 0
+    const createdRecords: string[][] = []
+
+    const fakeGit = {
+      defaultBase: async (repoPath: string) => {
+        probed.push(repoPath)
+        return { base: 'main', baseOid: '1'.repeat(40) }
+      },
+      create: async (request: { repositories?: string[] }) => {
+        createCalls += 1
+        createdRecords.push(request.repositories ?? [])
+        return {
+          path: '/tmp/wt/Projects-fix',
+          branch: 'kettu/fix',
+          base: 'main',
+          baseOid: '1'.repeat(40),
+        } as WorktreeRecord
+      },
+    } as unknown as WorktreeGit
+
+    const manager = new WorktreeManager({
+      git: fakeGit,
+      platform: 'darwin',
+      root: () => null,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: false,
+      }),
+      env: async () => ({}),
+      projectRepositories: async () => ({ projectRoot, repositories: repos }),
+      log: () => {},
+    })
+
+    // 1. 未指定 repositories 且无项目默认列表：前置短路报错，不进入 create()，并列出可选子仓库与传参指引。
+    let errMsg = ''
+    try {
+      await manager.createDefault(projectRoot, { text: 'Fix repo-01' })
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error)
+    }
+    expect(errMsg).toContain('repositories')
+    expect(errMsg).toContain('start_session')
+    expect(errMsg).toContain('repo-01')
+    expect(errMsg).toContain('repo-12')
+    expect(createCalls).toBe(0)
+    // 12 个仓库中只需分批探测确认 > 8 即可短路（4 * 3 = 12，不重复进 create）。
+    expect(probed.length).toBeLessThanOrEqual(12)
+
+    // 2. 显式传入 repositories 时跳过全量 defaultBase 探测，直接交由 create() 处理。
+    probed.length = 0
+    const record = await manager.createDefault(projectRoot, {
+      text: 'Fix repo-01',
+      repositories: ['repo-01', 'repo-02'],
+    })
+    expect(record?.branch).toBe('kettu/fix')
+    expect(probed).toEqual([])
+    expect(createCalls).toBe(1)
+    expect(createdRecords).toEqual([['repo-01', 'repo-02']])
+
+    // 3. 格式化截断验证（超过 25 个时显示 +N more）。
+    const msg = formatTooManyReposMessage({
+      baseMessage: 'Select which repositories to include in this worktree',
+      available: Array.from(
+        { length: 30 },
+        (_, i) => `${projectRoot}/r-${String(i + 1).padStart(2, '0')}`,
+      ),
+      projectRoot,
+      platform: 'darwin',
+    })
+    expect(msg).toContain('30 Git repositories found')
+    expect(msg).toContain('+5 more')
   })
 })

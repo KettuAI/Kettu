@@ -1496,6 +1496,8 @@ export interface BotRequest {
   /** Optional speed tier forwarded from `start_session(service_tier: ...)`. */
   serviceTier?: string | null
   worktree: boolean
+  /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
+  repositories?: string[]
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
@@ -1843,6 +1845,8 @@ export type BotRemoteCall =
       /** Optional speed tier requested by `start_session`. */
       serviceTier?: string | null
       worktree?: boolean
+      /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
+      repositories?: string[]
       /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
       extraFolder?: boolean
       bot: BotSessionRef

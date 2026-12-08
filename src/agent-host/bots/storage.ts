@@ -1078,6 +1078,11 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { serviceTier: o.serviceTier }
       : {}),
     worktree: o.worktree === true,
+    ...(Array.isArray(o.repositories) &&
+    o.repositories.length > 0 &&
+    o.repositories.every((item) => typeof item === 'string' && item.trim() !== '')
+      ? { repositories: o.repositories.map((item) => item.trim()) }
+      : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
     status: o.status as BotRequest['status'],
