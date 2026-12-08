@@ -197,6 +197,8 @@ import {
   resolveAgyAppDataDir,
   SESSION_ARGS_META,
 } from './agy-store'
+import { AgySwarm, stripAgySwarmDeadHint } from './agy-swarm'
+import { inferSwarmWorkerRole } from '@shared/swarm'
 import {
   AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT,
   AgyNotFoundRetryState,
@@ -377,6 +379,10 @@ export interface AcpOptions {
   agyAppDataDir?: (sessionId: string) => Promise<string | null>
   /** 可注入的 agy 隐藏会话清理器，便于单元测试验证清理流程。 */
   agyCleaner?: AgySessionCleaner | null
+  /** 可选的 agy Swarm 磁盘监听防抖毫秒数，便于单元测试注入。 */
+  agySwarmDebounceMs?: number
+  /** 可选的 agy Swarm 磁盘轮询兜底毫秒数，便于单元测试注入。 */
+  agySwarmPollMs?: number
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
   protocol?: 'auto' | 1 | 2
 }
@@ -746,6 +752,10 @@ export class AcpConnection implements AgentConnection {
   private readonly agyBoundProbed = new Map<string, Set<string>>()
   /** agy's sub-agents, once `initialize` named a version they were measured on. */
   private subagents: AgySubagents | null = null
+  /** Antigravity Swarm 只读监听与无盘降级引擎。 */
+  private agySwarm: AgySwarm | null = null
+  /** 已通过 `loadSubagent` 挂入父 agy 进程的子代理会话 ID 集合。 */
+  private readonly loadedSubagents = new Set<string>()
   /** Where each agy session was opened and with which servers, which its sub-agents load with. */
   private readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
   /** Skill names discovered on disk for each agy working directory, to tag skills as stackable. */
@@ -1493,6 +1503,78 @@ export class AcpConnection implements AgentConnection {
     return state
   }
 
+  /** 在写入线程前原地剥离单条 `entry.add` 中的 agy Swarm CLI 死文案与 `sidecar://` 链接。 */
+  private stripSwarmDeadHintInOutput(out: MapperOutput): MapperOutput {
+    if (!this.agy || out.patches.length === 0) return out
+    let changed = false
+    const patches = out.patches.map((patch) => {
+      if (patch.op !== 'entry.add' || patch.entry.kind !== 'agent') return patch
+      const cleaned = stripAgySwarmDeadHint(patch.entry.markdown)
+      if (!cleaned.stripped) return patch
+      changed = true
+      return {
+        ...patch,
+        entry: { ...patch.entry, markdown: cleaned.text },
+      }
+    })
+    return changed ? { ...out, patches } : out
+  }
+
+  /** 对流式分片拼接后的当前 `agent` 条目补做一次死文案与 `sidecar://` 链接清洗，避免跨 chunk 漏网或入库。 */
+  private reconcileAgySwarmDeadHint(target: SessionTarget, messageId?: string | null): void {
+    if (!this.agy) return
+    const thread = target.context().thread
+    let entryId: string | null = null
+    if (messageId) {
+      const candidate = `m:${messageId}`
+      if (thread.byId[candidate]?.kind === 'agent') entryId = candidate
+      else if (thread.byId[`${candidate}#agent`]?.kind === 'agent') entryId = `${candidate}#agent`
+    }
+    if (entryId === null) {
+      for (let i = thread.order.length - 1; i >= 0; i--) {
+        const id = thread.order[i]!
+        if (thread.byId[id]?.kind === 'agent') {
+          entryId = id
+          break
+        }
+      }
+    }
+    if (entryId === null) return
+    const entry = thread.byId[entryId]
+    if (!entry || entry.kind !== 'agent') return
+    const cleaned = stripAgySwarmDeadHint(entry.markdown)
+    if (!cleaned.stripped || cleaned.text === entry.markdown) return
+    target.apply({
+      patches: [{ op: 'entry.update', id: entry.id, changes: { markdown: cleaned.text } }],
+      effects: [],
+    })
+  }
+
+  /** 将底层 agy `conversation_id` 映射到 Kettu 内部会话 ID（若已登记）。 */
+  private resolveKettuSessionId(conversationId: string, coordinatorId?: string): string | null {
+    const direct = this.targets.get(conversationId)?.context().thread.session.id
+    if (direct) return direct
+    if (coordinatorId) {
+      const viaCoord = this.targets.get(coordinatorId)?.context().sessionIdFor(conversationId)
+      if (viaCoord) return viaCoord
+    }
+    for (const target of this.targets.values()) {
+      const found = target.context().sessionIdFor(conversationId)
+      if (found) return found
+    }
+    return null
+  }
+
+  /** 清理属于指定父会话的已加载子代理标记（父进程重启、关闭或忘记会话时调用）。 */
+  private clearLoadedSubagentsOf(parentId: string): void {
+    this.loadedSubagents.delete(parentId)
+    for (const childId of [...this.loadedSubagents]) {
+      if (this.agyRootOf(childId) === parentId || this.subagentParents.get(childId) === parentId) {
+        this.loadedSubagents.delete(childId)
+      }
+    }
+  }
+
   private emitStrippedAgentText(
     sessionId: string,
     target: SessionTarget,
@@ -1505,7 +1587,11 @@ export class AcpConnection implements AgentConnection {
       content: { type: 'text', text },
       ...(messageId !== null ? { messageId } : {}),
     }
-    target.apply(this.withAccess(sessionId, this.map(sessionId, chunk, target.context())))
+    const mapped = this.stripSwarmDeadHintInOutput(
+      this.withAccess(sessionId, this.map(sessionId, chunk, target.context())),
+    )
+    target.apply(mapped)
+    this.reconcileAgySwarmDeadHint(target, messageId)
   }
 
   /** Flushes held text before a non-text update or turn boundary without leaking markers. */
@@ -1521,6 +1607,7 @@ export class AcpConnection implements AgentConnection {
     const { text, marker } = state.stripper.flushBoundary()
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgentText(sessionId, target, text, messageId)
+    else if (target) this.reconcileAgySwarmDeadHint(target, messageId)
     if (!keepPending) {
       state.pendingMarker = null
     } else if (marker !== null && !target?.context().replaying) {
@@ -1542,6 +1629,8 @@ export class AcpConnection implements AgentConnection {
     state.messageId = null
     if (result.text !== '' && target) {
       this.emitStrippedAgentText(sessionId, target, result.text, messageId)
+    } else if (target) {
+      this.reconcileAgySwarmDeadHint(target, messageId)
     }
     const pending = state.pendingMarker
     const hadReplyText = state.hadReplyText
@@ -1664,7 +1753,11 @@ export class AcpConnection implements AgentConnection {
         ...update,
         content: { ...update.content, text: clean },
       }
-      target.apply(this.withAccess(sessionId, this.map(sessionId, filtered, target.context())))
+      const mapped = this.stripSwarmDeadHintInOutput(
+        this.withAccess(sessionId, this.map(sessionId, filtered, target.context())),
+      )
+      target.apply(mapped)
+      this.reconcileAgySwarmDeadHint(target, nextMessageId)
       return
     }
     if (!target.context().replaying && AGY_PROGRESS_UPDATES.has(update.sessionUpdate)) {
@@ -1717,6 +1810,7 @@ export class AcpConnection implements AgentConnection {
       this.applyUpdate(sessionId, update, target)
       this.noteCommand(sessionId, update, target)
       this.subagents?.noted(sessionId, update, replaying)
+      this.agySwarm?.noted(sessionId, update, replaying)
       this.agyMetrics?.onUpdate(sessionId, update, replaying)
       if (!replaying && this.acpMetrics) {
         if (
@@ -1841,6 +1935,8 @@ export class AcpConnection implements AgentConnection {
     this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
     this.ompWait?.forget(sessionId)
+    this.agySwarm?.forget(sessionId)
+    this.clearLoadedSubagentsOf(sessionId)
     this.agyWindows.delete(sessionId)
     this.codebuddyContext.delete(sessionId)
     this.agySuggestions.delete(sessionId)
@@ -1884,6 +1980,8 @@ export class AcpConnection implements AgentConnection {
     this.acpMetrics?.stop()
     this.agyWait?.stop()
     this.ompWait?.stop()
+    this.agySwarm?.stop()
+    this.loadedSubagents.clear()
     this.agyWindows.clear()
     this.agySuggestions.clear()
     this.agyPendingCompact.clear()
@@ -2058,6 +2156,28 @@ export class AcpConnection implements AgentConnection {
                   }
                 }
               },
+              childStateChanged: (parentId) => {
+                void this.agySwarm?.refresh(this.agyRootOf(parentId))
+              },
+              swarmMemberFor: (childId, parentId, agentName) => {
+                const snap = this.agySwarm?.snapshotOf(this.agyRootOf(parentId))
+                if (!snap) return null
+                const matched =
+                  snap.members.find(
+                    (m) => m.role !== 'coordinator' && m.conversationId === childId,
+                  ) ??
+                  (agentName
+                    ? snap.members.find((m) => m.role !== 'coordinator' && m.name === agentName)
+                    : undefined)
+                if (!matched) return null
+                return {
+                  name: matched.name,
+                  role: inferSwarmWorkerRole(matched.name, matched.role),
+                  model: matched.model,
+                  workspaceMode: matched.workspaceMode,
+                  killed: matched.state === 'killed',
+                }
+              },
               log: (level, message) => this.hooks.log(level, message),
             },
           )
@@ -2065,6 +2185,34 @@ export class AcpConnection implements AgentConnection {
     if (this.subagents) {
       const subagents = this.subagents
       void this.connection.closed.then(() => subagents.stop())
+    }
+    this.agySwarm?.stop()
+    this.agySwarm = this.agy
+      ? new AgySwarm({
+          home: this.hooks.home,
+          appDataDirOf: (id) => this.agyAppDataDirOf(id),
+          rootOf: (id) => this.agyRootOf(id),
+          sessionIdFor: (convId) => this.resolveKettuSessionId(convId),
+          memberRuntimeState: (convId, coordinatorId) => {
+            if (this.prompting.has(convId)) return { running: true }
+            if (convId === coordinatorId) return { running: false }
+            return this.subagents?.memberState(convId) ?? null
+          },
+          onSnapshot: (coordinatorId, snapshot) => {
+            this.targets.get(coordinatorId)?.apply({
+              patches: [{ op: 'session.update', changes: { swarm: snapshot } }],
+              effects: [],
+            })
+            this.subagents?.syncSwarmSnapshot(coordinatorId, snapshot)
+          },
+          log: (level, message) => this.hooks.log(level, message),
+          debounceMs: this.hooks.agySwarmDebounceMs,
+          pollMs: this.hooks.agySwarmPollMs,
+        })
+      : null
+    if (this.agySwarm) {
+      const swarm = this.agySwarm
+      void this.connection.closed.then(() => swarm.stop())
     }
     this.agyWait?.stop()
     this.agyWait =
@@ -2177,10 +2325,24 @@ export class AcpConnection implements AgentConnection {
           _meta: { [PARENT_SESSION_META]: parentId },
         }),
       )
+      this.loadedSubagents.add(childId)
     } finally {
       this.finishAgySuggestion(childId, this.targets.get(childId), 'replay')
       this.muted.delete(childId)
     }
+  }
+
+  /**
+   * 按需在父会话的同一底层 agy 进程内加载子代理（供未移除的 Swarm Worker 直连私信复用父进程）。
+   * 若已在当前父进程加载过则直接幂等返回。
+   */
+  async ensureSubagentLoaded(childId: string, parentId: string, quiet = true): Promise<void> {
+    if (!this.agy) return
+    if (this.loadedSubagents.has(childId) && this.subagentParents.get(childId) === parentId) {
+      return
+    }
+    await this.loadSubagent(childId, parentId, quiet)
+    this.subagents?.markLoaded(childId, parentId)
   }
 
   private meta(options: SessionOptions): Record<string, unknown> | undefined {
@@ -2321,6 +2483,8 @@ export class AcpConnection implements AgentConnection {
     )
     // The replay shows its sub-agents again, below.
     this.subagents?.forget(sessionId)
+    this.agySwarm?.forget(sessionId)
+    this.clearLoadedSubagentsOf(sessionId)
     if (this.agy && options.afterCleanIdleRelease === true) {
       this.agyCleanResumes.add(sessionId)
       this.agySuppressedMessages.delete(sessionId)
@@ -2347,7 +2511,11 @@ export class AcpConnection implements AgentConnection {
     this.allowWithoutAsking(sessionId, options)
     this.openedAgy(sessionId, cwd, options)
     this.agyMetrics?.onExistingSession(sessionId)
+    await this.agySwarm?.refresh(sessionId)
     await this.subagents?.replay(sessionId)
+    if (this.agySwarm?.snapshotOf(sessionId)) {
+      await this.agySwarm.refresh(sessionId)
+    }
     const openedConfig = this.opened(
       sessionId,
       cwd,
@@ -2443,7 +2611,9 @@ export class AcpConnection implements AgentConnection {
     this.openedAgy(sessionId, cwd, options)
     this.agyMetrics?.onExistingSession(sessionId)
     // Its process started again, without the sub-agents it ran.
+    this.clearLoadedSubagentsOf(sessionId)
     this.subagents?.restarted(sessionId)
+    void this.agySwarm?.refresh(sessionId)
     const previousAccess = this.agy ? this.agyAccess.get(sessionId) : undefined
     const resumedConfig = this.config(response.configOptions, response.modes)
     const preserved = previousAccess
@@ -2627,8 +2797,10 @@ export class AcpConnection implements AgentConnection {
     this.agyOpened.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
     this.agySuppressedMessages.delete(sessionId)
+    this.clearLoadedSubagentsOf(sessionId)
     this.subagentParents.delete(sessionId)
     this.subagents?.forget(sessionId)
+    this.agySwarm?.forget(sessionId)
     this.agyMetrics?.forget(sessionId)
     this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
@@ -2694,6 +2866,7 @@ export class AcpConnection implements AgentConnection {
     }
     const promptToken = Symbol('prompt')
     this.prompting.set(sessionId, promptToken)
+    this.agySwarm?.onPromptStart(sessionId)
     const agyRetry = this.agy
       ? new AgyNotFoundRetryState(
           this.hooks.agyNotFoundRetryDelaysMs,
@@ -2882,6 +3055,7 @@ export class AcpConnection implements AgentConnection {
         const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.carryCommands(sessionId, aborted)
         this.subagents?.turnEnded(sessionId)
+        this.agySwarm?.onPromptEnd(sessionId)
         await this.switchPending(sessionId, { aborted })
       }
     }
@@ -3890,6 +4064,7 @@ export class AcpConnection implements AgentConnection {
     const managedAuto = !full && mode === AUTO_MODE
     access.full = full
     access.managedAuto = managedAuto
+    this.clearLoadedSubagentsOf(sessionId)
     this.subagents?.restarted(sessionId)
     this.readPlan(response._meta)
     this.recordSessionProcess(sessionId, response._meta)

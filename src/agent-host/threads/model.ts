@@ -3,6 +3,7 @@
 
 import type { SessionOutputs } from '@shared/agent-host'
 import { collectDecisionBlobHashes } from '@shared/decision'
+import { isSwarmMemberInfo, isSwarmSnapshot, type SwarmSnapshot } from '@shared/swarm'
 import { parseSideChat, type StoredSideChat } from './side-chat'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
@@ -49,6 +50,8 @@ export type StoredSession = Pick<
   lastRequest: LastRequest | null
   /** Cumulative prompt cache totals for the latest turn, preserved across restarts. */
   turnCache?: TurnCacheTotals | null
+  /** 会话最新观测到的 Swarm 协同快照（仅存在时写入，保持历史旧会话完全兼容）。 */
+  swarm?: SwarmSnapshot | null
 }
 
 export const EMPTY_SESSION: StoredSession = {
@@ -98,6 +101,7 @@ export function storedSession(
     speed: view.speed ?? null,
     lastRequest,
     turnCache: view.turnCache ?? null,
+    ...(view.swarm ? { swarm: view.swarm } : {}),
   }
 }
 
@@ -109,6 +113,7 @@ export function changesStored(changes: Partial<SessionView>): boolean {
     'commands' in changes ||
     'usage' in changes ||
     'subagent' in changes ||
+    'swarm' in changes ||
     'sideChat' in changes ||
     'speed' in changes ||
     'turnCache' in changes ||
@@ -238,12 +243,22 @@ export function parseStoredSession(value: unknown): StoredSession | null {
   ) {
     return null
   }
+  let subagent = value.subagent as SubagentInfo | null
+  if (subagent && 'swarmMember' in subagent) {
+    const rawMember = (subagent as { swarmMember?: unknown }).swarmMember
+    if (rawMember !== undefined && rawMember !== null && !isSwarmMemberInfo(rawMember)) {
+      const cleaned = { ...subagent }
+      delete cleaned.swarmMember
+      subagent = cleaned
+    }
+  }
+  const swarm = isSwarmSnapshot(value.swarm) ? value.swarm : undefined
   return {
     title: value.title,
     config: value.config,
     commands: value.commands,
     usage: value.usage as SessionUsage | null,
-    subagent: value.subagent as SubagentInfo | null,
+    subagent,
     // Absent from sessions stored before it was kept; only a cache, so a damaged one is dropped.
     context: isBreakdown(value.context) ? value.context : null,
     // Absent from sessions stored before side questions; damaged entries are dropped one by one.
@@ -252,6 +267,7 @@ export function parseStoredSession(value: unknown): StoredSession | null {
     speed: isOutputSpeed(value.speed) ? value.speed : null,
     lastRequest: isCompletedLastRequest(value.lastRequest) ? value.lastRequest : null,
     turnCache: isTurnCacheTotals(value.turnCache) ? value.turnCache : null,
+    ...(swarm ? { swarm } : {}),
   }
 }
 

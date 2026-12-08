@@ -1,7 +1,7 @@
 // agy 1.5.9's ACP mode as Kettu reads it: what it takes without declaring, its plan, its titles,
 // its tool calls and its hidden sessions, which may be opened and closed but never prompted.
 
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -15,6 +15,7 @@ import {
 } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, vi } from 'vitest'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
+import { agySwarmDir } from './agy-swarm'
 import {
   applyPatches,
   threadEntries,
@@ -5681,6 +5682,141 @@ describe("agy's steered /compact and error notices", () => {
       connection.close()
     } finally {
       await fs.rm(fakeHome, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker 按需加载）', () => {
+  it('同步磁盘 Swarm 快照到根会话 SessionView.swarm，并在流式与收尾阶段剥离 CLI 死文案', async () => {
+    const fakeHome = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-swarm-conn-'))
+    try {
+      const { connection, opened } = connect(
+        '1.5.26',
+        async (client, sessionId) => {
+          const dir = agySwarmDir(sessionId, fakeHome, DEFAULT_AGY_APP_DATA_DIR)!
+          await mkdir(dir, { recursive: true })
+          await writeFile(
+            path.join(dir, 'swarm.json'),
+            JSON.stringify({
+              version: 1,
+              backend: 'local',
+              swarm_id: sessionId,
+              created_at: '2026-12-08T20:00:00Z',
+            }),
+          )
+          await writeFile(
+            path.join(dir, 'members.json'),
+            JSON.stringify({
+              title: 'Live Sync Test',
+              members: {
+                coordinator: {
+                  conversation_id: sessionId,
+                  role: 'coordinator',
+                  phase: 'RUNNING',
+                  model: 'gemini-4-neon',
+                  workspace_mode: 'inherit',
+                  killed: false,
+                },
+                echo: {
+                  conversation_id: 'worker-conv-1',
+                  role: 'worker',
+                  phase: 'RUNNING',
+                  model: 'gemini-4-neon',
+                  workspace_mode: 'share',
+                  killed: false,
+                },
+              },
+            }),
+          )
+          await writeFile(
+            path.join(dir, 'board.jsonl'),
+            JSON.stringify({
+              seq: 1,
+              agent: 'coordinator',
+              text: '@echo hello',
+              time: '2026-12-08 12:00:00',
+              kind: 'brief',
+            }),
+          )
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-swarm-add',
+              name: 'swarm',
+              title: 'Run swarm',
+              kind: 'other',
+              rawInput: { action: 'add', name: 'echo', brief: 'Say hello' },
+              status: 'completed',
+            }),
+          )
+          // 刻意将 CLI 死文案拆成多个流式 chunk，验证流式清洗不会漏网或入库。
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'agent_message_chunk',
+              messageId: 'msg-swarm-1',
+              content: { type: 'text', text: 'Swarm 已启动。\n\nRun /swarm ' },
+            }),
+          )
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'agent_message_chunk',
+              messageId: 'msg-swarm-1',
+              content: {
+                type: 'text',
+                text: 'board (default shortcut alt+s) to open the live board.\n[Open Board](sidecar://swarm/s-1)',
+              },
+            }),
+          )
+        },
+        [],
+        true,
+        'end_turn',
+        {
+          home: fakeHome,
+          agySwarmDebounceMs: 20,
+          agySwarmPollMs: 60,
+        },
+      )
+
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/tmp/agy-probe')
+      const thread = threadTarget()
+      connection.register(sessionId, thread.target)
+
+      await connection.prompt(sessionId, [{ type: 'text', text: '/swarm echo hello' }])
+
+      // 验证流式拆分的 CLI 死文案与 sidecar:// 链接已彻底剥离。
+      const agentEntries = thread
+        .entries()
+        .filter((e): e is Extract<ThreadEntry, { kind: 'agent' }> => e.kind === 'agent')
+      expect(agentEntries).toHaveLength(1)
+      expect(agentEntries[0]!.markdown).toBe('Swarm 已启动。')
+
+      // 验证磁盘快照已通过 session.update patch 推送到 SessionView.swarm。
+      await vi.waitFor(
+        () => expect(thread.target.context().thread.session.swarm?.title).toBe('Live Sync Test'),
+        { timeout: 2_000 },
+      )
+      expect(thread.target.context().thread.session.swarm?.source).toBe('disk')
+      expect(thread.target.context().thread.session.swarm?.members.map((m) => m.name)).toEqual([
+        'coordinator',
+        'echo',
+      ])
+
+      // 验证 ensureSubagentLoaded 按需以 parent-session 路由挂入父进程且二次调用幂等。
+      await connection.ensureSubagentLoaded('worker-conv-1', sessionId, true)
+      await connection.ensureSubagentLoaded('worker-conv-1', sessionId, true)
+      const loadCalls = opened.filter((o) => o.method === 'load')
+      expect(loadCalls).toEqual([
+        { method: 'load', meta: { 'sh.kettu/parent-session': sessionId } },
+      ])
+
+      connection.close()
+    } finally {
+      await rm(fakeHome, { recursive: true, force: true })
     }
   })
 })

@@ -18604,3 +18604,322 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
     }
   })
 })
+
+describe('Swarm 摘要聚合与 Worker 直连私信安全放行', () => {
+  it('基于 thread.session.swarm 填充 SessionSummary.swarm 并聚合子会话待审批数，仅放行未移除 Swarm Worker 私信', async () => {
+    const repo = path.join(dir, 'swarm-repo')
+    await mkdir(repo, { recursive: true })
+    const targets = new Map<string, SessionTarget>()
+    const ensureLoadedCalls: Array<{ childId: string; parentId: string; quiet?: boolean }> = []
+    const promptedCalls: Array<{ sessionId: string; text: string }> = []
+
+    const connection: Partial<AgentConnection> = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: (id, target) => targets.set(id, target),
+      unregister: (id) => targets.delete(id),
+      reopen: () => {},
+      rootOf: (id) => id,
+      newSession: async () => ({ sessionId: 'agy-coord-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      ensureSubagentLoaded: async (childId, parentId, quiet) => {
+        ensureLoadedCalls.push({ childId, parentId, quiet })
+      },
+      prompt: async (sessionId, blocks) => {
+        const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('')
+        promptedCalls.push({ sessionId, text })
+        targets.get(sessionId)?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: `reply-${promptedCalls.length}`,
+                markdown: `ack:${sessionId}`,
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+      cancel: async () => {},
+    }
+
+    const { sessions } = manager(
+      {
+        list: () => [
+          { path: repo, name: 'swarm-repo', addedAt: 1, missing: false, lastOpenedAt: 1 },
+        ],
+      },
+      {
+        agents: {
+          name: () => 'Google Antigravity',
+          signedIn: () => {},
+          status: () => ({
+            state: 'ready',
+            capabilities: { loadSession: true, resumeSession: true, closeSession: true },
+          }),
+          runtime: () => ({
+            init: {
+              capabilities: { loadSession: true, resumeSession: true, closeSession: true },
+            },
+            connection,
+          }),
+          ensureReady: async () => ({
+            init: {
+              capabilities: { loadSession: true, resumeSession: true, closeSession: true },
+            },
+            connection,
+          }),
+        },
+        threads: {
+          write: async () => undefined,
+          putOrigin: async () => undefined,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. 创建 Coordinator 会话，并挂入 3 类子代理：活跃 Swarm Worker、已移除 Swarm Worker、普通子代理。
+    const coord = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+    })
+    const coordTarget = targets.get('agy-coord-1')!
+    expect(coordTarget).toBeDefined()
+
+    coordTarget.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            swarm: {
+              swarmId: 'agy-coord-1',
+              title: 'Auth Overhaul',
+              status: 'active',
+              createdAt: '2026-12-08T20:00:00Z',
+              source: 'disk',
+              members: [
+                {
+                  name: 'coordinator',
+                  conversationId: 'agy-coord-1',
+                  sessionId: coord.id,
+                  role: 'coordinator',
+                  state: 'waiting',
+                  model: 'gemini-4-neon',
+                  workspaceMode: 'inherit',
+                  channels: ['general'],
+                  lastReadSeq: 1,
+                  lastPostSeq: 1,
+                },
+                {
+                  name: 'worker-a',
+                  conversationId: 'agy-worker-a',
+                  role: 'worker',
+                  state: 'working',
+                  model: 'gemini-4-neon',
+                  workspaceMode: 'share',
+                  channels: ['general'],
+                  lastReadSeq: 1,
+                  lastPostSeq: 0,
+                },
+                {
+                  name: 'worker-killed',
+                  conversationId: 'agy-worker-killed',
+                  role: 'worker',
+                  state: 'killed',
+                  model: 'gemini-4-neon',
+                  workspaceMode: 'inherit',
+                  channels: ['general'],
+                  lastReadSeq: 1,
+                  lastPostSeq: 0,
+                },
+              ],
+              posts: [
+                {
+                  seq: 1,
+                  agent: 'coordinator',
+                  text: '@worker-a 请检查登录逻辑',
+                  time: '2026-12-08 12:00:00',
+                  kind: 'brief',
+                  channel: 'general',
+                  mentions: ['worker-a'],
+                  refs: [],
+                },
+              ],
+              channels: ['general'],
+              overview: {
+                doneCount: 0,
+                totalCount: 1,
+                streams: [
+                  {
+                    id: 'worker-a',
+                    title: 'worker-a',
+                    members: ['worker-a'],
+                    doneCount: 0,
+                    totalCount: 1,
+                    status: 'active',
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'agy-worker-a',
+          title: '@worker-a',
+          description: '活跃 Worker',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+          swarmMember: {
+            coordinatorSessionId: coord.id,
+            name: 'worker-a',
+            role: 'worker',
+            model: 'gemini-4-neon',
+            workspaceMode: 'share',
+            killed: false,
+            directPromptable: true,
+          },
+        },
+        {
+          kind: 'subagent',
+          sessionId: 'agy-worker-killed',
+          title: '@worker-killed',
+          description: '已移除 Worker',
+          state: { kind: 'idle', stopReason: 'cancelled', error: null, tokens: null },
+          swarmMember: {
+            coordinatorSessionId: coord.id,
+            name: 'worker-killed',
+            role: 'worker',
+            model: 'gemini-4-neon',
+            workspaceMode: 'inherit',
+            killed: true,
+            directPromptable: false,
+          },
+        },
+        {
+          kind: 'subagent',
+          sessionId: 'agy-plain-sub',
+          title: 'Plain Subagent',
+          description: '普通只读子代理',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+
+    const children = sessions
+      .list()
+      .filter((s) => s.origin === 'subagent' && s.parentId === coord.id)
+    const activeWorker = children.find((s) => s.acpSessionId === 'agy-worker-a')!
+    const killedWorker = children.find((s) => s.acpSessionId === 'agy-worker-killed')!
+    const plainSub = children.find((s) => s.acpSessionId === 'agy-plain-sub')!
+    expect(activeWorker).toBeDefined()
+    expect(killedWorker).toBeDefined()
+    expect(plainSub).toBeDefined()
+
+    // 2. 验证 SessionSummary.swarm 基础字段与聚合子会话待审批数量。
+    const summaryBefore = sessions.summary(coord.id)
+    expect(summaryBefore.swarm).toEqual({
+      title: 'Auth Overhaul',
+      activeCount: 1,
+      totalCount: 2,
+      postCount: 1,
+      waitingApprovalCount: 0,
+      latestPost: {
+        seq: 1,
+        agent: 'coordinator',
+        preview: '@worker-a 请检查登录逻辑',
+      },
+    })
+
+    const workerTarget = targets.get('agy-worker-a')!
+    const permAc = new AbortController()
+    const permPromise = workerTarget.requestPermission(
+      {
+        toolCallId: 'perm-worker-1',
+        toolEntryId: 't:perm-worker-1',
+        output: {
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: 't:perm-worker-1',
+                title: 'Run tests',
+                toolKind: 'execute',
+                status: 'pending',
+                content: [],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        },
+        options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+      },
+      permAc.signal,
+    )
+    expect(sessions.summary(coord.id).swarm?.waitingApprovalCount).toBe(1)
+    permAc.abort()
+    await permPromise.catch(() => {})
+    expect(sessions.summary(coord.id).swarm?.waitingApprovalCount).toBe(0)
+
+    // 3. 普通子代理与已 killed 的 Worker 必须严格拒绝 prompt() 与 queue()。
+    await expect(
+      sessions.prompt(plainSub.id, [{ type: 'text', text: 'hello plain' }]),
+    ).rejects.toThrow(HostError)
+    await expect(
+      sessions.queue(plainSub.id, [{ type: 'text', text: 'hello plain' }]),
+    ).rejects.toThrow(HostError)
+    await expect(
+      sessions.prompt(killedWorker.id, [{ type: 'text', text: 'hello killed' }]),
+    ).rejects.toThrow(HostError)
+    await expect(
+      sessions.queue(killedWorker.id, [{ type: 'text', text: 'hello killed' }]),
+    ).rejects.toThrow(HostError)
+
+    // 4. 未移除的 Swarm Worker 放行直连私信：在父进程上按需 ensureSubagentLoaded 并直接执行 prompt。
+    await sessions.queue(activeWorker.id, [{ type: 'text', text: '优先排查 token 刷新' }])
+    await vi.waitFor(() => expect(promptedCalls).toHaveLength(1))
+    expect(ensureLoadedCalls).toEqual([
+      { childId: 'agy-worker-a', parentId: 'agy-coord-1', quiet: true },
+    ])
+    expect(promptedCalls[0]).toEqual({
+      sessionId: 'agy-worker-a',
+      text: '优先排查 token 刷新',
+    })
+
+    // 5. Worker 被标记 killed 后，再次私信必须立即拒绝。
+    coordTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'agy-worker-a',
+          swarmMember: {
+            coordinatorSessionId: coord.id,
+            name: 'worker-a',
+            role: 'worker',
+            model: 'gemini-4-neon',
+            workspaceMode: 'share',
+            killed: true,
+            directPromptable: false,
+          },
+        },
+      ],
+    })
+    await expect(
+      sessions.prompt(activeWorker.id, [{ type: 'text', text: 'killed 后再发' }]),
+    ).rejects.toThrow(HostError)
+  })
+})

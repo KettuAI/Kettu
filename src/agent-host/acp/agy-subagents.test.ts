@@ -837,4 +837,183 @@ describe("agy's sub-agents", () => {
       vi.useRealTimers()
     }
   })
+
+  it('解析 swarm(action="add" / "model" / "kill") 并填充 @<name> 标题、简报描述与 swarmMember 元数据', async () => {
+    const rows: AgyChild[] = [
+      child('w-1', PARENT, RUNNING, 'auditor-1'),
+      child('w-2', PARENT, RUNNING, 'ui-verifier'),
+    ]
+    const effects: Extract<MapperEffect, { kind: 'subagent' }>[] = []
+    const makeTarget = (acpId: string): SessionTarget => ({
+      context: () => ({
+        thread: threadFromSnapshot({
+          session: {
+            id: `k-${acpId}`,
+            agentId: 'antigravity',
+            projectPath: CWD,
+            acpSessionId: acpId,
+            status: 'running',
+            title: null,
+            config: [],
+            commands: [],
+            usage: null,
+            error: null,
+            turnStartedAt: null,
+            turnStartUsed: null,
+            createdAt: 0,
+            updatedAt: 0,
+            parentId: null,
+            origin: 'user',
+            subagent: null,
+            routine: null,
+            queue: [],
+            queuePaused: false,
+          },
+          entries: [],
+          seq: 0,
+        }),
+        replaying: false,
+        cancelling: false,
+        scope: newTurnScope(),
+        now: 1,
+        nextId: () => 'e:1',
+        sessionIdFor: (id) => `k-${id}`,
+      }),
+      apply: (output) => {
+        for (const effect of output.effects) {
+          if (effect.kind === 'subagent') effects.push(effect)
+        }
+      },
+      requestPermission: async () => 'cancelled',
+      send: () => {},
+      startMode: () => null,
+    })
+
+    const parentTarget = makeTarget(PARENT)
+    const tracker = new AgySubagents(
+      async (parents) =>
+        rows.filter((row) => parents.includes(row.parentId)).map((row) => ({ ...row })),
+      {
+        target: (id) => (id === PARENT ? parentTarget : undefined),
+        prompting: () => true,
+        load: async () => {},
+        settled: () => {},
+        log: () => {},
+      },
+    )
+
+    try {
+      tracker.noted(
+        PARENT,
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-add-sharded',
+          name: 'swarm',
+          rawInput: {
+            action: 'add',
+            name: 'auditor',
+            brief: '审计状态机边界条件',
+            model: 'gemini-4-neon',
+            workspace: 'share',
+            tasks: ['检查主线程'],
+          },
+          status: 'in_progress',
+        } as unknown as SessionUpdate,
+        false,
+      )
+      tracker.noted(
+        PARENT,
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-add-verifier',
+          name: 'swarm',
+          rawInput: {
+            action: 'add',
+            name: 'ui-verifier',
+            brief: '验证浅暗双主题',
+            model: 'gemini-4-hydrogen-low',
+            workspace: 'branch',
+          },
+          status: 'in_progress',
+        } as unknown as SessionUpdate,
+        false,
+      )
+
+      await vi.waitFor(() => expect(effects.length).toBeGreaterThanOrEqual(2), { timeout: 2_000 })
+
+      const first = effects.find((e) => e.sessionId === 'w-1')
+      const second = effects.find((e) => e.sessionId === 'w-2')
+      expect(first).toMatchObject({
+        kind: 'subagent',
+        sessionId: 'w-1',
+        title: '@auditor-1',
+        description: '检查主线程 — 审计状态机边界条件',
+        swarmMember: {
+          coordinatorSessionId: `k-${PARENT}`,
+          name: 'auditor-1',
+          role: 'worker',
+          model: 'gemini-4-neon',
+          workspaceMode: 'share',
+          killed: false,
+          directPromptable: true,
+        },
+      })
+      expect(second).toMatchObject({
+        kind: 'subagent',
+        sessionId: 'w-2',
+        title: '@ui-verifier',
+        description: '验证浅暗双主题',
+        swarmMember: {
+          coordinatorSessionId: `k-${PARENT}`,
+          name: 'ui-verifier',
+          role: 'verifier',
+          model: 'gemini-4-hydrogen-low',
+          workspaceMode: 'branch',
+          killed: false,
+          directPromptable: true,
+        },
+      })
+
+      // 切换模型时同步更新已绑定子代理的 swarmMember.model
+      tracker.noted(
+        PARENT,
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-model',
+          name: 'swarm',
+          rawInput: { action: 'model', name: 'auditor-1', model: 'gemini-4-pro' },
+          status: 'completed',
+        } as unknown as SessionUpdate,
+        false,
+      )
+      expect(effects.at(-1)).toMatchObject({
+        kind: 'subagent',
+        sessionId: 'w-1',
+        swarmMember: { name: 'auditor-1', model: 'gemini-4-pro', directPromptable: true },
+      })
+
+      // 先变为 idle，再在 SQLite 中变为 killed=true：必须仍能触发 killed=true / directPromptable=false 更新。
+      rows[0]!.status = IDLE
+      await vi.waitFor(
+        () =>
+          expect(effects.some((e) => e.sessionId === 'w-1' && e.state?.kind === 'idle')).toBe(true),
+        { timeout: 2_000 },
+      )
+      rows[0]!.killed = true
+      await vi.waitFor(
+        () =>
+          expect(
+            effects.some(
+              (e) =>
+                e.sessionId === 'w-1' &&
+                e.swarmMember?.killed === true &&
+                e.swarmMember?.directPromptable === false,
+            ),
+          ).toBe(true),
+        { timeout: 2_500 },
+      )
+    } finally {
+      tracker.stop()
+    }
+  })
 })

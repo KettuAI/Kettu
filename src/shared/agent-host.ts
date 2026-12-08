@@ -252,6 +252,8 @@ import type {
 } from './routines'
 import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
+import type { SwarmBadgeSummary } from './swarm'
+export type { SwarmBadgeSummary } from './swarm'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -1301,6 +1303,8 @@ export interface SessionSummary {
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
+  /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
+  swarm?: SwarmBadgeSummary | null
 }
 
 /**
