@@ -15,8 +15,114 @@ import {
 } from './proxy'
 
 describe('sessionProxy', () => {
-  it('returns system mode when proxy mode is environment', () => {
-    expect(sessionProxy({ mode: 'environment' })).toEqual({ mode: 'system' })
+  it('falls back to system mode when proxy mode is environment and no proxy env vars are set', () => {
+    expect(sessionProxy({ mode: 'environment' }, {})).toEqual({ mode: 'system' })
+    expect(sessionProxy({ mode: 'environment' }, { NO_PROXY: 'localhost,.internal' })).toEqual({
+      mode: 'system',
+    })
+    expect(sessionProxy({ mode: 'environment' }, { HTTPS_PROXY: 'not a proxy url' })).toEqual({
+      mode: 'system',
+    })
+  })
+
+  it('uses HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY in environment mode with credentials stripped', () => {
+    expect(
+      sessionProxy(
+        { mode: 'environment' },
+        {
+          HTTP_PROXY: 'http://alice:secret@127.0.0.1:7890/ignored',
+          HTTPS_PROXY: 'http://alice:secret@127.0.0.1:7890',
+          NO_PROXY: 'localhost; .internal, ::1, LOCALHOST',
+        },
+        'darwin',
+      ),
+    ).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'http://127.0.0.1:7890',
+      proxyBypassRules: 'localhost,.internal,[::1]',
+    })
+
+    // 仅设置 HTTPS_PROXY 时只为 https 流量配置代理，并支持裸 host:port。
+    expect(
+      sessionProxy({ mode: 'environment' }, { https_proxy: '127.0.0.1:7890' }, 'linux'),
+    ).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'https=http://127.0.0.1:7890',
+      proxyBypassRules: '',
+    })
+
+    // HTTP_PROXY 与 HTTPS_PROXY 不同时生成分协议规则。
+    expect(
+      sessionProxy(
+        { mode: 'environment' },
+        {
+          HTTP_PROXY: 'http://proxy-a.corp:8080',
+          HTTPS_PROXY: 'https://proxy-b.corp:8443',
+        },
+        'linux',
+      ),
+    ).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'http=http://proxy-a.corp:8080;https=https://proxy-b.corp:8443',
+      proxyBypassRules: '',
+    })
+
+    // ALL_PROXY 充当缺失协议的回退，并将 socks5h/socks 规范为 socks5。
+    expect(
+      sessionProxy(
+        { mode: 'environment' },
+        {
+          HTTPS_PROXY: 'http://127.0.0.1:7890',
+          ALL_PROXY: 'socks5h://127.0.0.1:10808',
+        },
+        'linux',
+      ),
+    ).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'http=socks5://127.0.0.1:10808;https=http://127.0.0.1:7890',
+      proxyBypassRules: '',
+    })
+
+    expect(
+      sessionProxy({ mode: 'environment' }, { all_proxy: 'socks://127.0.0.1:10808' }, 'darwin'),
+    ).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'socks5://127.0.0.1:10808',
+      proxyBypassRules: '',
+    })
+  })
+
+  it('respects POSIX uppercase precedence and Windows case-insensitive env matching', () => {
+    expect(
+      sessionProxy(
+        { mode: 'environment' },
+        {
+          HTTPS_PROXY: 'http://upper.corp:8080',
+          https_proxy: 'http://lower.corp:8080',
+        },
+        'darwin',
+      ),
+    ).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'https=http://upper.corp:8080',
+      proxyBypassRules: '',
+    })
+
+    expect(
+      sessionProxy(
+        { mode: 'environment' },
+        {
+          Https_Proxy: 'http://127.0.0.1:7890',
+          Http_Proxy: 'http://127.0.0.1:7890',
+          No_Proxy: 'localhost',
+        },
+        'win32',
+      ),
+    ).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'http://127.0.0.1:7890',
+      proxyBypassRules: 'localhost',
+    })
   })
 
   it('strips credentials and path from custom proxy URLs', () => {
@@ -405,11 +511,14 @@ describe('custom proxy auth parsing and matching (#3622)', () => {
   })
 
   it('detects unsupported SOCKS credentials with a redacted endpoint', () => {
-    const detected = detectUnsupportedSocksProxyAuth({
-      mode: 'custom',
-      url: 'socks5://alice:super-secret-pw@127.0.0.1:1080',
-      noProxy: '',
-    })
+    const detected = detectUnsupportedSocksProxyAuth(
+      {
+        mode: 'custom',
+        url: 'socks5://alice:super-secret-pw@127.0.0.1:1080',
+        noProxy: '',
+      },
+      {},
+    )
     expect(detected).toEqual({
       protocol: 'socks5:',
       endpoint: 'socks5://127.0.0.1:1080',
@@ -417,19 +526,40 @@ describe('custom proxy auth parsing and matching (#3622)', () => {
     expect(JSON.stringify(detected)).not.toContain('alice')
     expect(JSON.stringify(detected)).not.toContain('super-secret-pw')
 
+    // 环境变量模式同样检测带内联凭据的 SOCKS 代理并脱敏。
+    const envDetected = detectUnsupportedSocksProxyAuth(
+      { mode: 'environment' },
+      { ALL_PROXY: 'socks5h://bob:env-secret@127.0.0.1:10808' },
+      'linux',
+    )
+    expect(envDetected).toEqual({
+      protocol: 'socks5:',
+      endpoint: 'socks5://127.0.0.1:10808',
+    })
+    expect(JSON.stringify(envDetected)).not.toContain('bob')
+    expect(JSON.stringify(envDetected)).not.toContain('env-secret')
+
+    expect(detectUnsupportedSocksProxyAuth({ mode: 'environment' }, {})).toBeNull()
+
     expect(
-      detectUnsupportedSocksProxyAuth({
-        mode: 'custom',
-        url: 'socks5://127.0.0.1:1080',
-        noProxy: '',
-      }),
+      detectUnsupportedSocksProxyAuth(
+        {
+          mode: 'custom',
+          url: 'socks5://127.0.0.1:1080',
+          noProxy: '',
+        },
+        {},
+      ),
     ).toBeNull()
     expect(
-      detectUnsupportedSocksProxyAuth({
-        mode: 'custom',
-        url: 'http://alice:secret@127.0.0.1:8080',
-        noProxy: '',
-      }),
+      detectUnsupportedSocksProxyAuth(
+        {
+          mode: 'custom',
+          url: 'http://alice:secret@127.0.0.1:8080',
+          noProxy: '',
+        },
+        {},
+      ),
     ).toBeNull()
   })
 })
@@ -702,6 +832,101 @@ describe('CustomProxyAuthHandler (#3622)', () => {
       )
       expect(handled).toBe(true)
       expect(cb).toHaveBeenCalledWith('alice', 'valid')
+    }
+  })
+
+  it('authenticates main-process environment proxy requests by scheme and never exposes env credentials to webContents', () => {
+    const warnings: string[] = []
+    const env: NodeJS.ProcessEnv = {
+      HTTP_PROXY: 'http://http-user:http-pass@proxy.corp:8080',
+      HTTPS_PROXY: 'http://https-user:https-pass@proxy.corp:8080',
+    }
+    const handler = new CustomProxyAuthHandler({
+      getProxy: () => ({ mode: 'environment' }),
+      getEnv: () => env,
+      platform: 'linux',
+      allowWebContents: () => true,
+      onWarn: (msg) => warnings.push(msg),
+    })
+
+    // HTTPS 请求使用 HTTPS_PROXY 凭据。
+    const httpsCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        null,
+        { url: 'https://lh3.googleusercontent.com/avatar', firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.corp', port: 8080 },
+        httpsCb,
+      ),
+    ).toBe(true)
+    expect(httpsCb).toHaveBeenCalledWith('https-user', 'https-pass')
+
+    // HTTP 请求使用 HTTP_PROXY 凭据。
+    const httpCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        null,
+        { url: 'http://example.com/resource', firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.corp', port: 8080 },
+        httpCb,
+      ),
+    ).toBe(true)
+    expect(httpCb).toHaveBeenCalledWith('http-user', 'http-pass')
+
+    // 即使 allowWebContents 返回 true，环境变量凭据也绝不提供给 WebContents。
+    const wcCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        makeWebContents({ id: 'browser' }),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.corp', port: 8080 },
+        wcCb,
+      ),
+    ).toBe(false)
+    expect(wcCb).not.toHaveBeenCalled()
+
+    // 若仅 HTTP_PROXY 含凭据而 HTTPS_PROXY 无凭据，HTTPS 请求绝不串用 HTTP_PROXY 凭据。
+    const isolatedHandler = new CustomProxyAuthHandler({
+      getProxy: () => ({ mode: 'environment' }),
+      getEnv: () => ({
+        HTTP_PROXY: 'http://http-only:secret@proxy.corp:8080',
+        HTTPS_PROXY: 'http://proxy.corp:8080',
+      }),
+      platform: 'linux',
+    })
+    const crossCb = vi.fn()
+    expect(
+      isolatedHandler.handleLogin(
+        makeEvent(),
+        null,
+        { url: 'https://www.kettu.sh/api/v1/me', firstAuthAttempt: true },
+        { isProxy: true, host: 'proxy.corp', port: 8080 },
+        crossCb,
+      ),
+    ).toBe(false)
+    expect(crossCb).not.toHaveBeenCalled()
+
+    // 环境变量代理被 407 拒绝时取消并输出脱敏告警。
+    const rejectCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        null,
+        { url: 'https://lh3.googleusercontent.com/avatar', firstAuthAttempt: false },
+        { isProxy: true, host: 'proxy.corp', port: 8080 },
+        rejectCb,
+      ),
+    ).toBe(true)
+    expect(rejectCb).toHaveBeenCalledWith()
+    expect(
+      warnings.some((w) => w.includes('Environment proxy') && w.includes('proxy.corp:8080')),
+    ).toBe(true)
+    for (const msg of warnings) {
+      expect(msg).not.toContain('https-user')
+      expect(msg).not.toContain('https-pass')
     }
   })
 })
