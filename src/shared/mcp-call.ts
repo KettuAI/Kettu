@@ -53,10 +53,71 @@ const WORKFLOW_CARD_BY_NAME = new Map<string, WorkflowCardTool>(
   Object.entries(WORKFLOW_CARD_TOOLS).map(([tool, name]) => [name, tool as WorkflowCardTool]),
 )
 
+const GATEWAY_TOOL_NAME = 'call_kettu_tool'
 const AGY_KETTU_PREFIX = `mcp_${KETTU_SERVER}_`
 // 匹配 OMP 等通过 shell 包装调用的 Kettu 工具名（如 mcp__kettu_suggest_workflow、mcp__kettu__suggest_workflow、mcp_kettu_suggest_workflow）。
 const SHELL_KETTU_TOOL = new RegExp(`^mcp__?${KETTU_SERVER}__?([a-z0-9_]+)$`)
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+export interface KettuGatewayCall {
+  tool: string
+  arguments: Record<string, unknown>
+}
+
+function asObjectRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed.startsWith('{')) return null
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/** 判断标题是否表示通过 Kettu 内置网关 `call_kettu_tool` 发起的调用。 */
+function isKettuGatewayTitle(title: string): boolean {
+  const trimmed = title.trim()
+  const single = mcpCallOf(trimmed)
+  if (single) return single.server === KETTU_SERVER && single.tool === GATEWAY_TOOL_NAME
+  if (trimmed === `${AGY_KETTU_PREFIX}${GATEWAY_TOOL_NAME}` || trimmed === GATEWAY_TOOL_NAME) {
+    return true
+  }
+  return false
+}
+
+/**
+ * 若工具调用是经 Kettu 内置网关 `call_kettu_tool` 执行 Kettu 自有工具（而非仅查询工具说明或调用第三方 MCP），
+ * 解包返回目标工具名与内层参数对象；否则返回 null。
+ */
+export function kettuGatewayCallOf(title: string, rawInput?: unknown): KettuGatewayCall | null {
+  if (!isKettuGatewayTitle(title)) return null
+  const input = asObjectRecord(rawInput)
+  if (!input) return null
+  const rawServer = input.server
+  if (rawServer !== undefined && rawServer !== null) {
+    if (typeof rawServer !== 'string') return null
+    const server = rawServer.trim()
+    if (server !== '' && server !== KETTU_SERVER) return null
+  }
+  const rawTool = input.tool
+  if (typeof rawTool !== 'string') return null
+  const tool = rawTool.trim()
+  if (tool === '') return null
+  // 省略或 null 的 arguments 属于仅查询工具说明，不是实际执行调用。
+  if (input.arguments === undefined || input.arguments === null) return null
+  const args = asObjectRecord(input.arguments)
+  if (!args) return null
+  return { tool, arguments: args }
+}
 
 /**
  * 将 shell 命令行按引号感知的方式切分为多条子命令（按非引号内的 `;`、`&&`、`||` 或换行分隔），
@@ -186,4 +247,15 @@ export function workflowToolOfTitle(title: string): WorkflowCardTool | null {
   if (shellTool) return shellTool
   // A bare tool name, as some agents title a call, is Kettu's: no other tool has these names.
   return WORKFLOW_CARD_BY_NAME.get(trimmed) ?? null
+}
+
+/**
+ * 识别直接调用或经 `call_kettu_tool` 网关间接调用的 Kettu 工作流卡片工具；
+ * 仅查询工具说明或调用第三方 MCP 服务器时返回 null。
+ */
+export function workflowToolOfCall(title: string, rawInput?: unknown): WorkflowCardTool | null {
+  const direct = workflowToolOfTitle(title)
+  if (direct) return direct
+  const gateway = kettuGatewayCallOf(title, rawInput)
+  return gateway ? (WORKFLOW_CARD_BY_NAME.get(gateway.tool) ?? null) : null
 }

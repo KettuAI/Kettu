@@ -1009,6 +1009,104 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     })
   })
 
+  it('续帧省略 name 字段时仍恢复已解包与直调 MCP 身份并从 rawOutput 提取工作流卡片载荷', async () => {
+    const wrappedCall = lazyCall('c-omit-name-1', {
+      ServerName: 'kettu',
+      ToolName: 'call_kettu_tool',
+      Arguments: {
+        tool: 'suggest_workflow',
+        arguments: JSON.stringify({ workflow_id: 'wf-omit', task: 'Review PR', pace: 'balanced' }),
+      },
+    })
+    const directCall = lazyCall(
+      'c-omit-name-2',
+      { workflow_id: 'wf-direct', task: 'Ship release', pace: 'quick' },
+      {
+        name: 'mcp_kettu_suggest_workflow',
+        title: 'Run mcp_kettu_suggest_workflow',
+        status: 'in_progress',
+      },
+    )
+
+    const { asked, entries } = await runLazy([
+      {
+        call: wrappedCall,
+        done: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c-omit-name-1',
+          status: 'completed',
+          rawOutput: {
+            content: [
+              {
+                type: 'text',
+                text: 'The user sees your suggestion in card wfs-222222222222 and decides.',
+              },
+            ],
+            structuredContent: {
+              suggestion: {
+                id: 'wfs-222222222222',
+                workflow_id: 'wf-omit',
+                workflow_name: 'Review PR',
+              },
+            },
+          },
+        },
+      },
+      {
+        call: directCall,
+        done: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c-omit-name-2',
+          status: 'completed',
+          rawOutput: {
+            content: [
+              {
+                type: 'text',
+                text: 'The user sees your suggestion in card wfs-333333333333 and decides.',
+              },
+            ],
+            structuredContent: {
+              suggestion: {
+                id: 'wfs-333333333333',
+                workflow_id: 'wf-direct',
+                workflow_name: 'Ship Release',
+              },
+            },
+          },
+        },
+      },
+    ])
+
+    expect(asked).toEqual([])
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__suggest_workflow',
+      status: 'completed',
+      content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-222222222222') }],
+      structured: {
+        suggestion: {
+          id: 'wfs-222222222222',
+          workflow_id: 'wf-omit',
+          workflow_name: 'Review PR',
+        },
+      },
+    })
+    expect(entries[1]).toMatchObject({
+      kind: 'tool',
+      title: 'mcp__kettu__suggest_workflow',
+      status: 'completed',
+      content: [{ type: 'markdown', markdown: expect.stringContaining('wfs-333333333333') }],
+      structured: {
+        suggestion: {
+          id: 'wfs-333333333333',
+          workflow_id: 'wf-direct',
+          workflow_name: 'Ship Release',
+        },
+      },
+    })
+  })
+
   it('级联解包双层 call_mcp_tool -> call_kettu_tool：自动放行并隐藏 report_problem 行，同时支持网关查 schema 与非隐藏工具', async () => {
     const reportCall = lazyCall('c-report', {
       ServerName: 'kettu',

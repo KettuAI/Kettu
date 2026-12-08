@@ -832,7 +832,9 @@ export class AcpConnection implements AgentConnection {
           return { outcome: { outcome: 'cancelled' } }
         }
         // 解包 agy 懒加载 MCP 包装层（call_mcp_tool）与 Kettu 网关（call_kettu_tool），还原为真实工具再做权限判定。
-        const asked = this.agy ? unwrapAgyMcpTool(ctx.params.toolCall) : ctx.params.toolCall
+        const asked = this.agy
+          ? unwrapAgyMcpTool(ctx.params.toolCall, target.context().scope)
+          : ctx.params.toolCall
         const allowOnceId =
           ctx.params.options.find((option) => option.kind === 'allow_once')?.optionId ?? null
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
