@@ -8,6 +8,7 @@
     "git": "Git",
     "notifications": "通知",
     "account": "账号",
+    "sync": "云同步",
     "advanced": "高级",
     "about": "关于",
     "archived": "已归档",
@@ -923,6 +924,59 @@
     "state": {
       "on": "已开启",
       "off": "已关闭"
+    },
+    "tunnels": {
+      "group": "端口隧道",
+      "description": "仅放行本机 127.0.0.1 与 ::1，不开放局域网跳板探测；单设备最多 64 条并发隧道，双方向空闲 10 分钟自动回收。",
+      "keywords": "端口 隧道 转发 回环 localhost 127.0.0.1 data lane port forward tunnel",
+      "stateOn": "已开启",
+      "stateOff": "已关闭",
+      "toggle": {
+        "name": "允许已配对设备建立端口隧道",
+        "description": "默认关闭。开启后流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。",
+        "activeDescription": "流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。"
+      },
+      "readOnlyHostLine": "由主机 {{host}} 本机控制，当前状态：{{state}}",
+      "readOnlyGenericLine": "由对应主机本机控制，当前状态：{{state}}",
+      "readOnlyBanner": "端口隧道开关与文件收件箱目录属于主机安全边界，只能在对应电脑本机或通过本机 CLI 修改。",
+      "active": {
+        "name": "当前活跃隧道",
+        "empty": "当前无活跃端口隧道",
+        "deviceSummary": "{{device}} · {{via}} ·",
+        "viaDirect": "经直连",
+        "viaRelay": "经中继",
+        "disconnectAll": "断开全部"
+      },
+      "discovery": {
+        "name": "只读监听端口发现",
+        "description": "允许已授权插件列出这台电脑正在监听的回环端口号与进程短名，绝不暴露命令行参数与环境变量。",
+        "autoEnabled": "随隧道开启自动启用"
+      }
+    },
+    "inbox": {
+      "group": "文件收件箱",
+      "description": "支持多 GB 文件流式写入 .part 临时文件，全量 SHA-256 校验通过后原子落盘。",
+      "keywords": "文件 收件箱 传输 快传 落盘 磁盘 目录 inbox drop file transfer",
+      "dir": {
+        "name": "接收目录",
+        "freeSpace": "剩余可用 {{size}}",
+        "change": "更改…",
+        "openInManager": "在{{manager}}中打开"
+      },
+      "confirm": {
+        "name": "接收前弹窗确认",
+        "description": "每次有设备发来文件前弹窗显示文件名、大小与来源设备，确认后才落盘。"
+      },
+      "minFree": {
+        "name": "最低剩余磁盘空间保护",
+        "description": "可用空间低于阈值时自动拦截写入。"
+      },
+      "recent": {
+        "name": "最近接收",
+        "fromDevice": "来自 {{device}}",
+        "verified": "SHA-256 已校验",
+        "openDir": "打开目录"
+      }
     },
     "readOnly": {
       "note": "Computer use 的设置和权限只能在 {{host}} 上更改。",
@@ -1985,6 +2039,7 @@
     "notifications": "智能体需要你或完成时，Kettu 如何通知你。",
     "notifications_web": "{{host}} 上的智能体需要你或完成时，这个页面如何通知你。",
     "account": "你的 Kettu 账号，用于 Kettu 的云服务。",
+    "sync": "在多台电脑与重装后以端到端加密方式保持你的工作环境一致；密钥仅保存在你自己的设备上。",
     "agents": "智能体用一个 Harness 和一份账号配置运行。首次启动时找到的 Harness，以及你在 Kettu 里安装的 Harness，Kettu 会各添加一个智能体；其他的，你需要哪个就添加哪个。",
     "agents_web": "{{host}} 上的智能体用那里的一个 Harness 和一份账号配置运行。{{host}} 首次启动时找到的 Harness，以及你在它上面安装的 Harness，Kettu 会各添加一个智能体；其他的，你需要哪个就添加哪个。",
     "terminal": "侧边面板的终端运行哪个 shell，以及它的外观。",
@@ -2685,6 +2740,59 @@
     "state": {
       "on": "已开启",
       "off": "已关闭"
+    },
+    "tunnels": {
+      "group": "端口隧道",
+      "description": "仅放行本机 127.0.0.1 与 ::1，不开放局域网跳板探测；单设备最多 64 条并发隧道，双方向空闲 10 分钟自动回收。",
+      "keywords": "端口 隧道 转发 回环 localhost 127.0.0.1 data lane port forward tunnel",
+      "stateOn": "已开启",
+      "stateOff": "已关闭",
+      "toggle": {
+        "name": "允许已配对设备建立端口隧道",
+        "description": "默认关闭。开启后流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。",
+        "activeDescription": "流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。"
+      },
+      "readOnlyHostLine": "由主机 {{host}} 本机控制，当前状态：{{state}}",
+      "readOnlyGenericLine": "由对应主机本机控制，当前状态：{{state}}",
+      "readOnlyBanner": "端口隧道开关与文件收件箱目录属于主机安全边界，只能在对应电脑本机或通过本机 CLI 修改。",
+      "active": {
+        "name": "当前活跃隧道",
+        "empty": "当前无活跃端口隧道",
+        "deviceSummary": "{{device}} · {{via}} ·",
+        "viaDirect": "经直连",
+        "viaRelay": "经中继",
+        "disconnectAll": "断开全部"
+      },
+      "discovery": {
+        "name": "只读监听端口发现",
+        "description": "允许已授权插件列出这台电脑正在监听的回环端口号与进程短名，绝不暴露命令行参数与环境变量。",
+        "autoEnabled": "随隧道开启自动启用"
+      }
+    },
+    "inbox": {
+      "group": "文件收件箱",
+      "description": "支持多 GB 文件流式写入 .part 临时文件，全量 SHA-256 校验通过后原子落盘。",
+      "keywords": "文件 收件箱 传输 快传 落盘 磁盘 目录 inbox drop file transfer",
+      "dir": {
+        "name": "接收目录",
+        "freeSpace": "剩余可用 {{size}}",
+        "change": "更改…",
+        "openInManager": "在{{manager}}中打开"
+      },
+      "confirm": {
+        "name": "接收前弹窗确认",
+        "description": "每次有设备发来文件前弹窗显示文件名、大小与来源设备，确认后才落盘。"
+      },
+      "minFree": {
+        "name": "最低剩余磁盘空间保护",
+        "description": "可用空间低于阈值时自动拦截写入。"
+      },
+      "recent": {
+        "name": "最近接收",
+        "fromDevice": "来自 {{device}}",
+        "verified": "SHA-256 已校验",
+        "openDir": "打开目录"
+      }
     },
     "readOnly": {
       "note": "远程访问设置、设备配对和设备管理只能在 {{host}} 上更改。",
@@ -3958,6 +4066,250 @@
       "providerAdded": "已添加服务商。",
       "providerRemoved": "已移除服务商。",
       "modelsSynced": "模型清单已更新。"
+    }
+  },
+  "sync": {
+    "keywords": "云同步 端到端 加密 e2ee 恢复码 主密钥 门禁 冲突 快照 回滚 配置 主题 skills mcp workflows 命令 角色 插件 bot routines ssh 服务商 sync recovery vault",
+    "badges": {
+      "pro": "Pro"
+    },
+    "age": {
+      "justNow": "刚刚",
+      "minutesAgo": "{{count}} 分钟前",
+      "hoursAgo": "{{count}} 小时前",
+      "daysAgo": "{{count}} 天前",
+      "today": "今天",
+      "yesterday": "昨天"
+    },
+    "status": {
+      "group": "云同步状态",
+      "masterName": "端到端加密云同步",
+      "syncNow": "立即同步",
+      "syncing": "正在端到端加密同步…",
+      "neverSynced": "尚未同步",
+      "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
+      "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
+      "error": "同步遇到错误：{{message}}",
+      "quotaName": "云端密文库用量",
+      "quotaCatalogDesc": "查看已同步加密对象数与零知识密文库配额用量。",
+      "quotaDesc": "共 {{objects}} 条加密对象（{{domains}} 个同步域）· 服务端零知识，仅保存 AES-256-GCM 密文"
+    },
+    "pending": {
+      "group": "待本机确认",
+      "description": "为防止外部命令或代码在换机后静默运行，来自其他电脑的可执行配置需经你确认后才会在这台电脑激活。",
+      "gateCatalogName": "待本机确认的可执行配置",
+      "gateTitle": "收到 {{count}} 项待确认的可执行配置",
+      "badgeTodo": "待处理",
+      "partMcp": "{{count}} 个本地 MCP 命令",
+      "partPlugin": "{{count}} 个原生插件",
+      "partWorkflow": "{{count}} 个新/变更 Workflow",
+      "fromSource": "来自 {{source}}",
+      "reviewGate": "查看并确认",
+      "conflictCatalogName": "文本并发冲突",
+      "conflictTitle": "{{count}} 处文本并发冲突",
+      "badgeDualCopy": "已保留双副本",
+      "conflictSummary": "{{title}} 在本机与“{{remote}}”同时被修改",
+      "compareConflicts": "对比处理",
+      "handoffTitle": "收到新设备的同步主密钥转交请求",
+      "handoffSummary": "来自 {{device}} · 安全核对码 {{code}}",
+      "verifyHandoff": "核对安全码"
+    },
+    "core": {
+      "group": "同步内容",
+      "description": "仅同步可跨机迁移的配置与资产；所有 API Key、登录态、OAuth 令牌、对话副本与记忆绝不离开本机。",
+      "settings": {
+        "name": "界面与交互偏好",
+        "description": "语言、外观模式、字体字号、对话宽度、侧边栏与菜单栏小组件布局、通知与发送偏好（不含窗口坐标与本机路径）。"
+      },
+      "themes": {
+        "name": "主题",
+        "description": "主题库已装主题与自定义主题 JSON（同步后自动执行色值安全校验）。"
+      },
+      "skills": {
+        "name": "Skills",
+        "description": "市场 Skill 清单与版本、内置 Skill 开关、自建纯文本 Skill 目录。"
+      },
+      "mcp": {
+        "name": "MCP 服务器结构",
+        "description": "名称、URL、命令参数与工具过滤；不含密钥与 OAuth 令牌，新机拉回后标为待补凭据。"
+      },
+      "workflows": {
+        "name": "Workflows",
+        "description": "自建 Workflow 定义与默认步骤策略；新/变更项在新机运行前需本机批准。"
+      },
+      "commandsRoles": {
+        "name": "斜杠命令与智能体角色",
+        "description": "自建斜杠命令 Markdown 与角色 Markdown，并发修改保留双副本。"
+      },
+      "plugins": {
+        "name": "已安装插件清单",
+        "description": "Marketplace / GitHub 插件清单与非密钥设置；不含本地开发目录插件与插件密钥。"
+      }
+    },
+    "optional": {
+      "group": "可选扩展项",
+      "description": "以下项目带跨机降级保护或默认关闭，按需单独开启。",
+      "botPersonas": {
+        "name": "Bot 人设模板",
+        "description": "同步名称、Handle、人设提示词与回复模式；绝不同步渠道 Token 与常驻主机归属。"
+      },
+      "routines": {
+        "name": "Routines 定时任务模板",
+        "description": "同步到其他电脑时默认置为「暂停」，防止同一条定时任务在多台电脑重复触发。"
+      },
+      "sshBookmarks": {
+        "name": "SSH 主机书签元数据",
+        "description": "仅同步别名、地址与端口元数据，绝不同步私钥文件，目标机使用本机 ssh-agent。"
+      },
+      "modelProviders": {
+        "name": "模型服务商无 Key 结构",
+        "description": "默认关闭。仅同步服务商地址、自定义模型清单与价格，绝不同步 API Key。"
+      }
+    },
+    "crypto": {
+      "group": "端到端加密与恢复",
+      "description": "256-bit 独立同步主密钥保存在本机系统钥匙串，按同步域经 HKDF 派生子密钥，服务端无法解密或找回。",
+      "keyName": "同步主密钥",
+      "fingerprintPrefix": "指纹",
+      "fingerprintLabel": "指纹 {{fingerprint}}",
+      "lastVerified": "上次验证于 {{age}}",
+      "viewRecovery": "查看恢复码",
+      "transferToNew": "转交给新设备",
+      "snapshotsName": "同步前本地快照",
+      "snapshotsCatalogDesc": "每次应用远端变更前自动保留本地回滚备份。",
+      "snapshotsDesc": "每次应用远端变更前自动保留最近 {{max}} 份本地备份，误改可一键回滚。",
+      "manageSnapshots": "管理快照与回滚"
+    },
+    "backend": {
+      "group": "存储后端与在线热推",
+      "description": "主体内置官方云端密文库，也可在 Marketplace 安装社区同步后端插件改存到你自己的存储。",
+      "storageName": "离线密文存储后端",
+      "storageDesc": "官方默认使用零知识加密 R2 存储，计入账号 20 GB 配额。",
+      "officialOption": "Kettu Cloud（官方）",
+      "relayPushName": "在线设备中继热推",
+      "relayPushDesc": "同账号已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"
+    },
+    "danger": {
+      "group": "危险操作",
+      "resetName": "重置云端加密库",
+      "resetDesc": "清空云端全部加密数据并刷新加密代次；仅在丢失所有旧设备与恢复码时使用，不影响本机现有配置。",
+      "resetButton": "重置加密库",
+      "confirmTitle": "重置云端加密库？",
+      "confirmDescription": "这将清空云端密文库中的所有加密配置并使旧恢复码失效，同时不会删除你本机现有的配置与文件。确定继续吗？",
+      "confirmAction": "确认重置加密库"
+    },
+    "onboarding": {
+      "heroGroup": "开启云同步",
+      "title": "开启端到端加密工作环境同步",
+      "description": "登录新电脑或重装后，偏好设置、主题、Skills、脱敏 MCP 结构、Workflows、斜杠命令、智能体角色与插件清单自动回来；一台电脑改了，其他电脑跟着变。",
+      "startFresh": "开启全新云同步",
+      "handoffFromPeer": "从在线电脑转交密钥",
+      "restoreWithCode": "输入恢复码恢复",
+      "syncedTitle": "会端到端加密同步",
+      "syncedItem1": "外观偏好、字体、侧边栏与小组件布局",
+      "syncedItem2": "主题、Skills、斜杠命令、智能体角色",
+      "syncedItem3": "MCP 脱敏结构、Workflows 与插件清单",
+      "syncedItem4": "可选：Bot 模板、Routine 模板（默认暂停）",
+      "localOnlyTitle": "永远留在本机，绝不上云",
+      "localOnlyItem1": "所有 API Key、OAuth 令牌、账号与 SSH 私钥",
+      "localOnlyItem2": "本地项目路径、窗口坐标与本机直连端口",
+      "localOnlyItem3": "全部对话副本、搜索索引与 Artifacts 本体",
+      "localOnlyItem4": "全局与项目记忆（多机同步走纯中继插件）",
+      "howKeyGroup": "新设备如何拿密钥",
+      "way1Title": "方式一：在线已配对设备免抄写转交（推荐）",
+      "way1Desc": "两台电脑在线时，经既有 Noise 加密通道发起请求，在旧电脑核对 6 位安全码后点确认即可完成转交。",
+      "way1Badge": "免输入",
+      "way2Title": "方式二：256-bit 格式化恢复码",
+      "way2Desc": "首次开启时生成并建议存入密码管理器；所有旧电脑离线或重装时输入恢复码即可解密恢复。",
+      "way2Badge": "零知识兜底"
+    },
+    "free": {
+      "heroGroup": "升级到 Pro",
+      "proTitle": "官方云端离线加密存储属于 Pro",
+      "proDesc": "升级 Pro（$12/月 或 $120/年）即可使用官方 20 GB 零知识加密密文库，支持换机重装与离线异步同步；Free 账号仍可免费使用下方的在线中继同步或第三方存储后端插件。",
+      "signedOutTitle": "登录 Kettu Pro 使用官方离线加密云同步",
+      "signedOutDesc": "登录后升级 Pro 即可启用官方 20 GB 零知识加密密文库；未登录或本地模式下仍可通过下方在线中继热推或安装第三方存储后端插件完成同步。",
+      "upgradePro": "升级到 Pro",
+      "browsePlugins": "浏览第三方同步后端插件",
+      "availableGroup": "Free 账号现在就能用",
+      "relaySyncName": "在线电脑间经中继实时同步",
+      "relaySyncDesc": "当你的两台已配对电脑同时在线时，经官方中继端到端加密同步配置变更，不落官方云端存储。",
+      "pluginBackendName": "自选存储后端插件（Git / WebDAV / S3）",
+      "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
+      "openMarketplace": "去 Marketplace 查看"
+    },
+    "dialogs": {
+      "cancel": "取消",
+      "gate": {
+        "title": "确认来自其他电脑的可执行配置",
+        "description": "这 {{count}} 项涉及在本机运行外部命令、原生程序或自动化流程，Kettu 不会自动激活它们。勾选信任的条目后才会在这台电脑启用。",
+        "empty": "当前没有待本机确认的可执行配置。",
+        "kindMcp": "本地 MCP 命令",
+        "kindPlugin": "Tier 3 原生插件",
+        "kindWorkflow": "新 / 变更 Workflow",
+        "source": "来自 {{device}}",
+        "sourceWithAge": "来自 {{device}} · {{age}}",
+        "permissionsLabel": "所需高危权限：",
+        "noteMcp": "脱敏结构同步：不含数据库密码或环境变量密钥，确认后需在本机补充凭据才会启动。",
+        "notePlugin": "将按本机平台下载并校验签名二进制，不含任何插件密钥。",
+        "noteWorkflow": "若后续 Workflow 定义内容校验和发生变化，将再次请求你的本机确认。",
+        "rejectSelected": "拒绝所选",
+        "later": "暂不处理",
+        "approveSelected": "确认并启用（{{count}} 项）"
+      },
+      "key": {
+        "title": "端到端加密同步主密钥",
+        "description": "你的云同步内容全部在本机加密后上传。新设备可通过在线已配对设备一键安全转交，或手动输入恢复码解锁。",
+        "recoveryLabel": "同步恢复码（256-bit · 带校验位）",
+        "copyCode": "复制恢复码",
+        "copied": "已复制",
+        "loadingCode": "正在从本机系统钥匙串读取恢复码…",
+        "zeroKnowledgeWarn": "请保存到你的密码管理器。Kettu 服务端只保存密文，绝无法为你找回此恢复码；若所有已开启同步的设备丢失且忘记恢复码，只能重置云端加密库。",
+        "restoreLabel": "输入 256-bit 同步恢复码",
+        "restorePlaceholder": "例如：KTSK-7N4P-9W2K-...",
+        "restoreSubmit": "验证并恢复同步",
+        "incomingTitle": "收到新设备的密钥转交请求",
+        "incomingSubtitle": "{{device}} · 已配对同账号设备 · {{via}}",
+        "waitingConfirm": "等待确认",
+        "sasHintIncoming": "请核对新电脑屏幕上显示的 6 位安全码一致：",
+        "rejectHandoff": "拒绝",
+        "approveHandoff": "一致，批准转交主密钥",
+        "handoffToNewTitle": "向新设备安全转交主密钥",
+        "handoffToNewDesc": "在新设备上点击「从在线电脑转交密钥」后，此处将弹出 6 位安全核对码供你当面核验批准。",
+        "handoffFromPeerTitle": "从在线已配对电脑请求主密钥",
+        "handoffFromPeerDesc": "选择一台当前在线且已开启云同步的旧电脑，发起经 Noise 加密通道的一次性密钥转交。",
+        "sasHintOutgoing": "请确认“{{device}}”屏幕上显示的 6 位安全码一致并点击批准：",
+        "handoffDone": "主密钥转交已完成，本机已安全写入系统钥匙串。",
+        "handoffFailed": "密钥转交未完成，请重试或改用恢复码恢复。",
+        "noOnlinePeers": "当前没有在线的已配对电脑。请确认旧电脑处于在线状态，或切换为手动输入恢复码。",
+        "requestFromPeer": "发起转交请求",
+        "waitingNewDeviceHint": "当前未收到新的转交请求。保持本机在线，在新电脑发起转交后即可在此核对 6 位安全码批准。",
+        "switchToHandoff": "改用在线电脑转交",
+        "switchToRestore": "改用恢复码恢复",
+        "done": "完成"
+      },
+      "conflict": {
+        "title": "冲突处理与本地快照回滚",
+        "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；每次同步落盘前自动创建本地回滚快照。",
+        "noConflicts": "当前没有未处理的文本并发冲突。",
+        "badgeCommand": "斜杠命令并发修改",
+        "badgeWorkflow": "Workflow 并发修改",
+        "occurredAt": "冲突发生于 {{age}}",
+        "localVersion": "本机版本（{{device}}）",
+        "remoteVersion": "远端版本（{{device}}）",
+        "keepLocal": "保留本机",
+        "useRemote": "采用远端",
+        "keepBoth": "两份都保留",
+        "snapshotsTitle": "同步前本地自动快照（保留最近 {{max}} 份）",
+        "noSnapshots": "尚未生成本地同步前快照。",
+        "snapshotMeta": "涉及：{{domains}} · {{size}}",
+        "restoreSnapshot": "还原到此快照",
+        "snapshotCount": "已保留 {{count}} / {{max}} 份本地快照",
+        "close": "关闭",
+        "confirmRestoreTitle": "还原到此本地快照？",
+        "confirmRestoreDesc": "即将把本机配置恢复到“{{reason}}”前的状态，当前本地改动会被覆盖。确定继续吗？",
+        "confirmRestoreAction": "确认还原"
+      }
     }
   }
 }

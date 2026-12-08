@@ -30,6 +30,24 @@ export interface DiscoveredLoopbackPort {
   process?: string
 }
 
+/** 当前处于活跃状态的受控回环端口转发隧道快照（供设置页实时展示与一键断开）。 */
+export interface ActiveUserForwardTunnel {
+  id: string
+  deviceId: string
+  deviceName: string
+  host: UserForwardLoopbackHost
+  port: number
+  via: 'direct' | 'relay'
+  relayLabel?: string | null
+  openedAt: number
+}
+
+/** 主机侧受控回环端口转发的实时状态快照。 */
+export interface UserForwardsStatus {
+  enabled: boolean
+  activeTunnels: ActiveUserForwardTunnel[]
+}
+
 /** `core:forward` `meta` 解析结果，明确区分安全越界（forbidden）与参数畸形（invalid_params）。 */
 export type ParsedUserForwardMeta =
   | { ok: true; target: UserForwardTarget }

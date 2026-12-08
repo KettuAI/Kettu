@@ -46,6 +46,9 @@ import type {
   SshManageAction,
   SshManageResult,
 } from './remote/hosts'
+import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
+import type { ActiveUserForwardTunnel } from './remote/user-forwards'
+import type { InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
@@ -876,8 +879,29 @@ export type MainToRemoteHost =
   | { type: 'remote-host:terminal'; allowed: boolean }
   // 主机切换受控回环端口转发开关或更新内部屏蔽端口列表。
   | { type: 'remote-host:user-forwards'; allowed: boolean; blockedPorts?: number[] }
+  // 一键断开当前所有活跃的受控回环端口转发隧道（不改变开关状态）。
+  | { type: 'remote-host:user-forwards-drop' }
   // 主机更新内置流式文件收件箱配置。
   | { type: 'remote-host:inbox'; inbox: RemoteInboxSettings }
+  // 主进程向在线配对主机广播配置同步热推通知。
+  | { type: 'remote-host:sync-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 主进程请求经 Noise 数据面向在线源主机拉取同步主密钥交接信封；由 remote-host:sync-handoff-result 应答。
+  | {
+      type: 'remote-host:sync-handoff-request'
+      requestId: number
+      hostId: string
+      accountId: string
+      targetDeviceId: string
+      nonce: string
+      ttlMs?: number
+    }
+  // 主进程回答入站密钥交接确认请求（批准时附带临时主密钥 base64；拒绝时仅传 approved: false）。
+  | {
+      type: 'remote-host:sync-handoff-confirm-answer'
+      confirmId: number
+      approved: boolean
+      masterKeyBase64?: string
+    }
   | { type: 'remote-host:locale'; locale: Locale }
   // Adds a device the parent vouches for: one that set up this host over SSH, or a computer this
   // computer was just added to; every other device hears it joined.
@@ -1006,6 +1030,16 @@ export type MainToRemoteHost =
   | { type: 'remote-host:host-name'; name: string }
   // Removes every device and voids the code, before main makes a new identity; answered by
   // remote-host:reset.
+  // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
+  | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
+  // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
+  | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
+  // 收到同账号其他在线配对主机推送的配置同步变更通知。
+  | { type: 'remote-host:sync-peer-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 源主机收到新设备的 Noise 密钥交接请求，等待主进程主人确认 6 位安全码。
+  | { type: 'remote-host:sync-handoff-confirm'; prompt: RemoteSyncHandoffConfirmPrompt }
+  // 对出向 `remote-host:sync-handoff-request` 的应答。
+  | { type: 'remote-host:sync-handoff-result'; requestId: number; result: RemoteSyncHandoffResult }
   | { type: 'remote-host:reset'; requestId: number }
   // The answer to remote-host:admin-call under the same id.
   | ({ type: 'remote-host:admin-result'; requestId: number } & AdminAnswer)
@@ -1121,6 +1155,45 @@ export type DirectStatus =
   /** The port could not be opened; it is tried again only when the settings change. */
   | { state: 'failed'; port: number; reason: 'port_in_use' | 'not_permitted' | 'other' }
 
+/** 跨进程 JSON 安全的配置同步在线热推变更条目载荷。 */
+export interface RemoteSyncPeerChangeWire {
+  domain: ConfigSyncDomain
+  itemId: string
+  revision: number
+  deleted: boolean
+  etag?: string | null
+  schemaVersion?: number
+  ciphertextBase64?: string
+  updatedAt: number
+}
+
+/** 跨进程 JSON 安全的配置同步在线热推通知载荷。 */
+export interface RemoteSyncPeerNotificationWire {
+  accountId: string
+  sourceDeviceId: string
+  vaultGeneration: number
+  changes: RemoteSyncPeerChangeWire[]
+  sentAt: number
+}
+
+/** remote-host 上报给主进程的入站 Noise 密钥交接确认请求上下文。 */
+export interface RemoteSyncHandoffConfirmPrompt {
+  confirmId: number
+  accountId: string
+  targetDeviceId: string
+  requestingDeviceId: string
+  requestingDeviceName: string
+  via: 'direct' | 'relay'
+  sasCode: string
+  createdAt: number
+  expiresAt: number
+}
+
+/** remote-host 响应出向密钥交接拉取的结果。 */
+export type RemoteSyncHandoffResult =
+  | { ok: true; masterKeyBase64: string; envelope: SyncKeyHandoffEnvelope }
+  | { ok: false; code: string; message: string }
+
 export type RemoteHostToMain =
   | { type: 'remote-host:ready' }
   | { type: 'remote-host:status'; status: RemoteHostStatus }
@@ -1178,6 +1251,16 @@ export type RemoteHostToMain =
   // An official relay refused the active credential (4401); parent refreshes if still current.
   // Never logged.
   | { type: 'remote-host:relay-unauthorized'; token: string }
+  // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
+  | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
+  // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
+  | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
+  // 收到同账号其他在线配对主机推送的配置同步变更通知。
+  | { type: 'remote-host:sync-peer-notify'; notification: RemoteSyncPeerNotificationWire }
+  // 源主机收到新设备的 Noise 密钥交接请求，等待主进程主人确认 6 位安全码。
+  | { type: 'remote-host:sync-handoff-confirm'; prompt: RemoteSyncHandoffConfirmPrompt }
+  // 对出向 `remote-host:sync-handoff-request` 的应答。
+  | { type: 'remote-host:sync-handoff-result'; requestId: number; result: RemoteSyncHandoffResult }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

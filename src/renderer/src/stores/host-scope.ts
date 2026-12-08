@@ -609,7 +609,35 @@ function createScope(hostId: string): OtherScope {
     retryRelay: () => done(admin('remote.retryRelay')),
     measureRelays: () => done(admin('remote.measureRelays')),
     useOwnRelay: (input) => admin('remote.useOwnRelay', input),
+    // 端口隧道与文件收件箱属远程主机只读安全边界，远端仅提供降级只读快照，严禁跨主机改写。
+    userForwardsStatus: () =>
+      Promise.resolve({
+        enabled: settings.getState().settings.remote.allowUserForwards,
+        activeTunnels: [],
+      }),
+    disconnectAllUserForwards: () =>
+      Promise.reject(new Error('Only the host itself can manage port forwarding tunnels')),
+    inboxStatus: () => {
+      const inbox = settings.getState().settings.remote.inbox
+      const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
+      return Promise.resolve({
+        resolvedDir,
+        defaultDir: '~/Downloads/Kettu Drop',
+        isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
+        freeBytes: null,
+        requireConfirm: inbox.requireConfirm,
+        minFreeBytes: inbox.minFreeBytes,
+        activeTransfers: 0,
+        recent: [],
+      })
+    },
+    chooseInboxDir: () =>
+      Promise.reject(new Error('Only the host itself can change the file inbox directory')),
+    openInboxDir: () =>
+      Promise.reject(new Error('Only the host itself can open the file inbox directory')),
     onChanged: (listener) => listen('remote.changed', (event) => listener(event.status)),
+    onUserForwardsChanged: () => () => {},
+    onInboxChanged: () => () => {},
     onPairing: (listener) => listen('remote.pairing', (event) => listener(event.event)),
   }
   const sharingApi: KettuApi['sharing'] = {

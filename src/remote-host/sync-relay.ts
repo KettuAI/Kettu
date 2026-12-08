@@ -4,6 +4,7 @@
 // - `SyncRelayService` 同时承载 `core:sync` 下的加密主密钥交接（复用 `encodeKeyHandoff` / `decodeKeyHandoff`），
 //   发送主密钥前强制要求源主机主人通过显式确认钩子放行（未配置、拒绝或超时均 fail-closed）。
 
+import { createHash, randomBytes } from 'node:crypto'
 import {
   isConfigSyncDomain,
   type SyncKeyHandoffEnvelope,
@@ -80,6 +81,25 @@ interface WireSyncReply {
   fingerprint?: string
 }
 
+/** 计算 Noise 密钥转交双方一致显示的 6 位安全核对码（格式化为 `XXX XXX`）。 */
+export function computeHandoffSasCode(params: {
+  accountId: string
+  targetDeviceId: string
+  nonce: string
+}): string {
+  const digest = createHash('sha256')
+    .update('kettu-sync/handoff-sas/1\n')
+    .update(params.accountId)
+    .update('\n')
+    .update(params.targetDeviceId)
+    .update('\n')
+    .update(params.nonce)
+    .digest()
+  const num = digest.readUInt32BE(0) % 1_000_000
+  const digits = String(num).padStart(6, '0')
+  return `${digits.slice(0, 3)} ${digits.slice(3)}`
+}
+
 /** 源主机发出同步主密钥前提交给主人确认钩子的上下文信息。 */
 export interface SyncKeyHandoffConfirmRequest {
   accountId: string
@@ -88,6 +108,12 @@ export interface SyncKeyHandoffConfirmRequest {
   requestingDevice?: PairedDevice
   /** 主动推送时的目标远端主机 ID（Push 模式下提供）。 */
   targetHostId?: string
+  /** 入站数据面连接路径（直连或中继）。 */
+  via?: 'direct' | 'relay'
+  /** 请求随机 nonce（双方用于确定性派生一致的 6 位 SAS 安全码）。 */
+  requestNonce?: string
+  /** 供源设备与新设备屏幕人工核对的 6 位安全码（如 `482 917`）。 */
+  sasCode?: string
 }
 
 export interface DataLaneSyncPeerNotifierOptions {
@@ -499,6 +525,7 @@ export class SyncRelayService {
     params: {
       accountId: string
       targetDeviceId: string
+      nonce?: string
       ttlMs?: number
       signal?: AbortSignal
     },
@@ -509,6 +536,7 @@ export class SyncRelayService {
         message: 'Outbound data stream is not configured for key handoff',
       })
     }
+    const requestNonce = params.nonce ?? randomBytes(16).toString('base64url')
     const stream = await this.options.openDataStream(
       hostId,
       { kind: 'core', service: 'sync' },
@@ -519,6 +547,7 @@ export class SyncRelayService {
       await writeStreamJsonAndEnd(stream, {
         accountId: params.accountId,
         targetDeviceId: params.targetDeviceId,
+        nonce: requestNonce,
         ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
       })
       const reply = (await readStreamJson(
@@ -678,12 +707,20 @@ export class SyncRelayService {
         } satisfies WireSyncReply)
         return
       }
-      const { accountId, targetDeviceId, ttlMs } = raw
+      const { accountId, targetDeviceId, ttlMs, nonce } = raw
       if (!isNonEmptyToken(accountId) || !isNonEmptyToken(targetDeviceId)) {
         await writeStreamJsonAndEnd(stream, {
           ok: false,
           code: 'invalid_params',
           message: 'Key handoff request requires valid accountId and targetDeviceId',
+        } satisfies WireSyncReply)
+        return
+      }
+      if (nonce !== undefined && !isNonEmptyToken(nonce, 128)) {
+        await writeStreamJsonAndEnd(stream, {
+          ok: false,
+          code: 'invalid_params',
+          message: 'Key handoff request nonce is invalid',
         } satisfies WireSyncReply)
         return
       }
@@ -702,11 +739,14 @@ export class SyncRelayService {
         return
       }
 
+      const requestNonce = nonce ?? randomBytes(16).toString('base64url')
       const envelope = await this.authorizeAndEncodeHandoff({
         accountId,
         targetDeviceId,
         ttlMs,
         requestingDevice: request.device,
+        via: request.via,
+        requestNonce,
       })
       await writeStreamJsonAndEnd(stream, { ok: true, envelope } satisfies WireSyncReply)
     } catch (error) {
@@ -797,6 +837,8 @@ export class SyncRelayService {
     ttlMs?: number
     requestingDevice?: PairedDevice
     targetHostId?: string
+    via?: 'direct' | 'relay'
+    requestNonce?: string
   }): Promise<string> {
     const localAccount = this.options.getAccountId?.() ?? null
     if (localAccount === null || localAccount !== params.accountId) {
@@ -818,6 +860,13 @@ export class SyncRelayService {
       })
     }
 
+    const requestNonce = params.requestNonce ?? randomBytes(16).toString('base64url')
+    const sasCode = computeHandoffSasCode({
+      accountId: params.accountId,
+      targetDeviceId: params.targetDeviceId,
+      nonce: requestNonce,
+    })
+
     let approved: boolean
     try {
       approved = await waitWithTimeout(
@@ -826,6 +875,9 @@ export class SyncRelayService {
           targetDeviceId: params.targetDeviceId,
           ...(params.requestingDevice ? { requestingDevice: params.requestingDevice } : {}),
           ...(params.targetHostId ? { targetHostId: params.targetHostId } : {}),
+          ...(params.via ? { via: params.via } : {}),
+          requestNonce,
+          sasCode,
         }),
         this.confirmTimeoutMs,
         false,

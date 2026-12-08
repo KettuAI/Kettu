@@ -3,10 +3,21 @@ import { useTranslation } from 'react-i18next'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useRemoteDataServicesStore } from '@renderer/stores/remote-data-services'
 import { openSettingsItem } from '@renderer/stores/view'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { DevicePage } from './remote-device'
 import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
+import {
+  ActiveUserForwardsRow,
+  InboxConfirmRow,
+  InboxDirRow,
+  InboxMinFreeRow,
+  InboxRecentRow,
+  PortDiscoveryRow,
+  RemoteDataReadOnlyNote,
+  UserForwardsToggleRow,
+} from './remote-data-section'
 import { DirectSwitch, DirectWebSwitch, DiscoverableSwitch } from './remote-relay'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
@@ -38,8 +49,10 @@ export function useRemoteSection(): SectionDef {
   const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
   const readOnly = isWeb || hostId !== null
   const enabled = useSettingsStore((s) => s.settings.remote.enabled)
+  const allowUserForwards = useSettingsStore((s) => s.settings.remote.allowUserForwards)
   const officialRelay = useSettingsStore((s) => s.settings.remote.relay)
   const ownRelayEnabled = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
+  const hasRecentInbox = useRemoteDataServicesStore((s) => (s.inbox?.recent.length ?? 0) > 0)
   const status = useRemoteStore((s) => s.status)
   const isDaemon = useHostHas('remoteSwitch') === false
   const remotePair = useHostHas('remotePair') === true
@@ -121,6 +134,13 @@ export function useRemoteSection(): SectionDef {
   const relayGroup = group('relay', t('remote.relay.group'), {
     note: <RelayNote />,
     card: () => <RelayCard />,
+  })
+  const tunnelsGroup = group('tunnels', t('remote.tunnels.group'), {
+    description: t('remote.tunnels.description'),
+  })
+  const inboxGroup = group('inbox', t('remote.inbox.group'), {
+    description: t('remote.inbox.description'),
+    note: readOnly ? <RemoteDataReadOnlyNote /> : undefined,
   })
   const permissions = group('permissions', t('remote.groups.permissions'))
   const rows: RowDef[] = [
@@ -209,6 +229,67 @@ export function useRemoteSection(): SectionDef {
       layout: 'block',
       render: (text) => <OwnAddresses text={text} />,
     },
+    {
+      id: 'user-forwards',
+      setting: 'remote.user-forwards',
+      group: tunnelsGroup,
+      layout: 'custom',
+      render: () => <UserForwardsToggleRow />,
+    },
+    ...(!readOnly && allowUserForwards
+      ? [
+          {
+            id: 'user-forwards-active',
+            setting: 'remote.user-forwards-active',
+            group: tunnelsGroup,
+            layout: 'custom' as const,
+            render: () => <ActiveUserForwardsRow />,
+          } satisfies RowDef,
+        ]
+      : []),
+    ...(allowUserForwards
+      ? [
+          {
+            id: 'user-forwards-discovery',
+            setting: 'remote.user-forwards-discovery',
+            group: tunnelsGroup,
+            layout: 'custom' as const,
+            render: () => <PortDiscoveryRow />,
+          } satisfies RowDef,
+        ]
+      : []),
+    {
+      id: 'inbox-dir',
+      setting: 'remote.inbox-dir',
+      group: inboxGroup,
+      layout: 'custom',
+      render: () => <InboxDirRow />,
+    },
+    {
+      id: 'inbox-confirm',
+      setting: 'remote.inbox-confirm',
+      group: inboxGroup,
+      layout: 'custom',
+      render: () => <InboxConfirmRow />,
+    },
+    {
+      id: 'inbox-min-free',
+      setting: 'remote.inbox-min-free',
+      group: inboxGroup,
+      layout: 'custom',
+      render: () => <InboxMinFreeRow />,
+    },
+    ...(!readOnly && hasRecentInbox
+      ? [
+          {
+            id: 'inbox-recent',
+            setting: 'remote.inbox-recent',
+            group: inboxGroup,
+            layout: 'custom' as const,
+            render: () => <InboxRecentRow />,
+          } satisfies RowDef,
+        ]
+      : []),
     {
       id: 'discoverable',
       setting: 'remote.discoverable',

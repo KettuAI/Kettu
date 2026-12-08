@@ -8,6 +8,7 @@
     "git": "Git",
     "notifications": "Notifications",
     "account": "Account",
+    "sync": "Cloud sync",
     "advanced": "Advanced",
     "about": "About",
     "archived": "Archived",
@@ -925,6 +926,59 @@
     "state": {
       "on": "On",
       "off": "Off"
+    },
+    "tunnels": {
+      "group": "Port tunnels",
+      "description": "Only 127.0.0.1 and ::1 loopback ports are reachable—no LAN pivoting. Up to 64 concurrent tunnels per device, reclaimed after 10 minutes idle.",
+      "keywords": "port tunnel forward loopback localhost 127.0.0.1 data lane",
+      "stateOn": "Enabled",
+      "stateOff": "Off",
+      "toggle": {
+        "name": "Allow paired devices to open port tunnels",
+        "description": "Off by default. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
+        "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+      },
+      "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
+      "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
+      "readOnlyBanner": "Port tunnel switches and file inbox paths are host security boundaries and can only be changed on that computer or via its local CLI.",
+      "active": {
+        "name": "Active tunnels",
+        "empty": "No active port tunnels",
+        "deviceSummary": "{{device}} · {{via}} ·",
+        "viaDirect": "Direct",
+        "viaRelay": "Via relay",
+        "disconnectAll": "Disconnect all"
+      },
+      "discovery": {
+        "name": "Read-only listening port discovery",
+        "description": "Allows authorized plugins to list loopback ports and short process names listening on this computer without exposing command arguments or environment variables.",
+        "autoEnabled": "Enabled with tunnels"
+      }
+    },
+    "inbox": {
+      "group": "File inbox",
+      "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
+      "keywords": "file inbox drop transfer folder disk space receive",
+      "dir": {
+        "name": "Receive folder",
+        "freeSpace": "{{size}} free",
+        "change": "Change…",
+        "openInManager": "Open in {{manager}}"
+      },
+      "confirm": {
+        "name": "Ask before receiving files",
+        "description": "Show the file name, size and sending device before writing incoming files to disk."
+      },
+      "minFree": {
+        "name": "Minimum free disk space guard",
+        "description": "Block incoming transfers automatically if available space drops below this threshold."
+      },
+      "recent": {
+        "name": "Recently received",
+        "fromDevice": "From {{device}}",
+        "verified": "SHA-256 verified",
+        "openDir": "Open folder"
+      }
     },
     "readOnly": {
       "note": "Computer use settings and permissions can only be changed on {{host}}.",
@@ -1998,6 +2052,7 @@
     "notifications": "How Kettu reaches you when an agent needs you or finishes.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
     "account": "Your Kettu account, for Kettu’s cloud services.",
+    "sync": "Keep your workspace consistent across computers and reinstalls with end-to-end encryption; keys stay on your own devices.",
     "agents": "An agent runs on a harness with one account and configuration. Kettu adds one for each harness it finds on first start and for each one you install in Kettu; add any other you want to use.",
     "agents_web": "An agent on {{host}} runs there on a harness with one account and configuration. Kettu adds one there for each harness it finds when {{host}} first starts and for each one you install on it; add any other you want to use.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
@@ -2709,6 +2764,59 @@
     "state": {
       "on": "On",
       "off": "Off"
+    },
+    "tunnels": {
+      "group": "Port tunnels",
+      "description": "Only 127.0.0.1 and ::1 loopback ports are reachable—no LAN pivoting. Up to 64 concurrent tunnels per device, reclaimed after 10 minutes idle.",
+      "keywords": "port tunnel forward loopback localhost 127.0.0.1 data lane",
+      "stateOn": "Enabled",
+      "stateOff": "Off",
+      "toggle": {
+        "name": "Allow paired devices to open port tunnels",
+        "description": "Off by default. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
+        "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+      },
+      "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
+      "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
+      "readOnlyBanner": "Port tunnel switches and file inbox paths are host security boundaries and can only be changed on that computer or via its local CLI.",
+      "active": {
+        "name": "Active tunnels",
+        "empty": "No active port tunnels",
+        "deviceSummary": "{{device}} · {{via}} ·",
+        "viaDirect": "Direct",
+        "viaRelay": "Via relay",
+        "disconnectAll": "Disconnect all"
+      },
+      "discovery": {
+        "name": "Read-only listening port discovery",
+        "description": "Allows authorized plugins to list loopback ports and short process names listening on this computer without exposing command arguments or environment variables.",
+        "autoEnabled": "Enabled with tunnels"
+      }
+    },
+    "inbox": {
+      "group": "File inbox",
+      "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
+      "keywords": "file inbox drop transfer folder disk space receive",
+      "dir": {
+        "name": "Receive folder",
+        "freeSpace": "{{size}} free",
+        "change": "Change…",
+        "openInManager": "Open in {{manager}}"
+      },
+      "confirm": {
+        "name": "Ask before receiving files",
+        "description": "Show the file name, size and sending device before writing incoming files to disk."
+      },
+      "minFree": {
+        "name": "Minimum free disk space guard",
+        "description": "Block incoming transfers automatically if available space drops below this threshold."
+      },
+      "recent": {
+        "name": "Recently received",
+        "fromDevice": "From {{device}}",
+        "verified": "SHA-256 verified",
+        "openDir": "Open folder"
+      }
     },
     "readOnly": {
       "note": "Remote access settings, device pairing, and device management can only be changed on {{host}}.",
@@ -4021,6 +4129,250 @@
       "providerAdded": "Provider added.",
       "providerRemoved": "Provider removed.",
       "modelsSynced": "Model list updated."
+    }
+  },
+  "sync": {
+    "keywords": "cloud sync e2ee encryption recovery key master gate approval conflict snapshot rollback settings themes skills mcp workflows commands roles plugins bot routines ssh providers vault",
+    "badges": {
+      "pro": "Pro"
+    },
+    "age": {
+      "justNow": "just now",
+      "minutesAgo": "{{count}} min ago",
+      "hoursAgo": "{{count}} hr ago",
+      "daysAgo": "{{count}} d ago",
+      "today": "Today",
+      "yesterday": "Yesterday"
+    },
+    "status": {
+      "group": "Cloud sync status",
+      "masterName": "End-to-end encrypted cloud sync",
+      "syncNow": "Sync now",
+      "syncing": "Syncing encrypted workspace…",
+      "neverSynced": "Not synced yet",
+      "syncedWithRelay": "Synced · {{age}} · Live push over relay · Official cloud for offline",
+      "syncedCloudOnly": "Synced · {{age}} · Synced via encrypted cloud vault",
+      "error": "Sync failed: {{message}}",
+      "quotaName": "Encrypted vault storage",
+      "quotaCatalogDesc": "Encrypted object count and zero-knowledge vault quota usage.",
+      "quotaDesc": "{{objects}} encrypted objects ({{domains}} domains) · Zero-knowledge server, AES-256-GCM ciphertext only"
+    },
+    "pending": {
+      "group": "Waiting for local approval",
+      "description": "To prevent external commands or code from running silently on a new computer, executable configs synced from other devices stay inactive until you approve them here.",
+      "gateCatalogName": "Executable configs awaiting local approval",
+      "gateTitle": "{{count}} executable config(s) awaiting approval",
+      "badgeTodo": "Pending",
+      "partMcp": "{{count}} local MCP command(s)",
+      "partPlugin": "{{count}} native plugin(s)",
+      "partWorkflow": "{{count}} new/updated workflow(s)",
+      "fromSource": "From {{source}}",
+      "reviewGate": "Review & approve",
+      "conflictCatalogName": "Concurrent text conflicts",
+      "conflictTitle": "{{count}} concurrent text conflict(s)",
+      "badgeDualCopy": "Both copies kept",
+      "conflictSummary": "{{title}} was edited both here and on “{{remote}}”",
+      "compareConflicts": "Compare",
+      "handoffTitle": "Key transfer request from another device",
+      "handoffSummary": "From {{device}} · Security code {{code}}",
+      "verifyHandoff": "Verify code"
+    },
+    "core": {
+      "group": "Synced domains",
+      "description": "Only portable settings and assets sync. API keys, sign-ins, OAuth tokens, conversation transcripts and memories never leave this computer.",
+      "settings": {
+        "name": "Interface & interaction preferences",
+        "description": "Language, color mode, fonts, conversation width, sidebar and tray widgets, notifications and sending preferences (excludes window bounds and local paths)."
+      },
+      "themes": {
+        "name": "Themes",
+        "description": "Installed catalog themes and custom theme JSON (validated automatically after sync)."
+      },
+      "skills": {
+        "name": "Skills",
+        "description": "Marketplace skill list and versions, built-in skill switches, and custom plain-text skill folders."
+      },
+      "mcp": {
+        "name": "MCP server definitions",
+        "description": "Names, URLs, arguments and tool filters; secrets and OAuth tokens are excluded and marked pending on new computers."
+      },
+      "workflows": {
+        "name": "Workflows",
+        "description": "Custom workflow definitions and default step policies; new or changed workflows require local approval before running."
+      },
+      "commandsRoles": {
+        "name": "Slash commands & agent roles",
+        "description": "Custom slash-command and role Markdown files; concurrent edits keep both copies."
+      },
+      "plugins": {
+        "name": "Installed plugin manifest",
+        "description": "Marketplace and GitHub plugin list plus non-secret settings; excludes local dev plugins and plugin secrets."
+      }
+    },
+    "optional": {
+      "group": "Optional extensions",
+      "description": "These items include cross-device safety guards or start off by default; enable as needed.",
+      "botPersonas": {
+        "name": "Bot persona templates",
+        "description": "Syncs names, handles, persona prompts and reply modes; never syncs channel tokens or host ownership."
+      },
+      "routines": {
+        "name": "Routine schedule templates",
+        "description": "Arrive paused on other computers so the same scheduled routine never fires twice."
+      },
+      "sshBookmarks": {
+        "name": "SSH server bookmark metadata",
+        "description": "Syncs aliases, addresses and ports only; private keys never sync and each computer uses its own ssh-agent."
+      },
+      "modelProviders": {
+        "name": "Keyless model provider definitions",
+        "description": "Off by default. Syncs endpoints, custom model lists and pricing only; never syncs API keys."
+      }
+    },
+    "crypto": {
+      "group": "End-to-end encryption & recovery",
+      "description": "A dedicated 256-bit sync master key is stored in your OS keychain and derives per-domain keys via HKDF. Kettu servers cannot decrypt or recover it.",
+      "keyName": "Sync master key",
+      "fingerprintPrefix": "Fingerprint",
+      "fingerprintLabel": "Fingerprint {{fingerprint}}",
+      "lastVerified": "Last verified {{age}}",
+      "viewRecovery": "View recovery code",
+      "transferToNew": "Transfer to new device",
+      "snapshotsName": "Pre-sync local snapshots",
+      "snapshotsCatalogDesc": "Automatic local rollback backups saved before applying remote changes.",
+      "snapshotsDesc": "Keeps the latest {{max}} automatic local backups before applying remote changes so you can roll back anytime.",
+      "manageSnapshots": "Snapshots & rollback"
+    },
+    "backend": {
+      "group": "Storage backend & live relay push",
+      "description": "Uses Kettu’s official zero-knowledge encrypted vault by default, or install a community storage backend plugin from Marketplace.",
+      "storageName": "Offline encrypted vault backend",
+      "storageDesc": "Official zero-knowledge R2 storage counts toward your 20 GB account quota.",
+      "officialOption": "Kettu Cloud (Official)",
+      "relayPushName": "Live relay push between online devices",
+      "relayPushDesc": "Paired online computers on the same account push encrypted change notifications over the relay within seconds."
+    },
+    "danger": {
+      "group": "Danger zone",
+      "resetName": "Reset cloud vault",
+      "resetDesc": "Erase all encrypted data in the cloud vault and rotate the vault generation. Use only if all synced devices and your recovery code are lost; local settings remain untouched.",
+      "resetButton": "Reset vault",
+      "confirmTitle": "Reset the cloud vault?",
+      "confirmDescription": "This permanently erases all encrypted config data stored in the cloud vault and invalidates previous recovery codes. Your local files and settings will not be deleted.",
+      "confirmAction": "Reset cloud vault"
+    },
+    "onboarding": {
+      "heroGroup": "Enable cloud sync",
+      "title": "Enable end-to-end encrypted workspace sync",
+      "description": "Bring your preferences, themes, skills, sanitized MCP definitions, workflows, slash commands, agent roles and plugin manifest automatically across computers and reinstalls.",
+      "startFresh": "Start new cloud sync",
+      "handoffFromPeer": "Transfer key from online computer",
+      "restoreWithCode": "Restore with recovery code",
+      "syncedTitle": "Synced with end-to-end encryption",
+      "syncedItem1": "Appearance, fonts, sidebar and tray widget layout",
+      "syncedItem2": "Themes, skills, slash commands and agent roles",
+      "syncedItem3": "Sanitized MCP definitions, workflows and plugin list",
+      "syncedItem4": "Optional: bot templates and routines (paused by default)",
+      "localOnlyTitle": "Always stays local, never uploaded",
+      "localOnlyItem1": "All API keys, OAuth tokens, accounts and SSH private keys",
+      "localOnlyItem2": "Local project paths, window bounds and direct ports",
+      "localOnlyItem3": "All conversation transcripts, search indexes and artifacts",
+      "localOnlyItem4": "Global and project memories (relay-only plugins)",
+      "howKeyGroup": "How new devices get your key",
+      "way1Title": "Option 1: Online paired-device transfer (Recommended)",
+      "way1Desc": "When both computers are online, request transfer over your existing Noise channel and confirm the 6-digit security code on the old computer.",
+      "way1Badge": "No typing",
+      "way2Title": "Option 2: Formatted 256-bit recovery code",
+      "way2Desc": "Generated on first setup and stored in your password manager to unlock sync when all other devices are offline or after a reinstall.",
+      "way2Badge": "Zero-knowledge backup"
+    },
+    "free": {
+      "heroGroup": "Upgrade to Pro",
+      "proTitle": "Official offline encrypted storage is part of Pro",
+      "proDesc": "Upgrade to Pro ($12/mo or $120/yr) for the official 20 GB zero-knowledge vault with offline sync and reinstall recovery. Free accounts can still use live relay sync or third-party backend plugins below.",
+      "signedOutTitle": "Sign in to Kettu Pro for official offline encrypted sync",
+      "signedOutDesc": "Sign in and upgrade to Pro for the official 20 GB zero-knowledge vault, or use live relay push and third-party storage backend plugins below.",
+      "upgradePro": "Upgrade to Pro",
+      "browsePlugins": "Browse storage backend plugins",
+      "availableGroup": "Available on Free right now",
+      "relaySyncName": "Live encrypted sync over relay while online",
+      "relaySyncDesc": "Sync config changes end-to-end over the relay whenever two paired computers are online at the same time, without storing data in official cloud storage.",
+      "pluginBackendName": "Bring-your-own storage backend plugin (Git / WebDAV / S3)",
+      "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
+      "openMarketplace": "View in Marketplace"
+    },
+    "dialogs": {
+      "cancel": "Cancel",
+      "gate": {
+        "title": "Approve executable configs from other computers",
+        "description": "These {{count}} item(s) run external commands, native binaries or automated workflows on this computer. Kettu never activates them automatically—check the ones you trust.",
+        "empty": "No executable configs are waiting for local approval.",
+        "kindMcp": "Local MCP command",
+        "kindPlugin": "Tier 3 native plugin",
+        "kindWorkflow": "New / updated workflow",
+        "source": "From {{device}}",
+        "sourceWithAge": "From {{device}} · {{age}}",
+        "permissionsLabel": "Elevated permissions:",
+        "noteMcp": "Sanitized definition only: no database passwords or secret env vars are synced. Add credentials locally before starting.",
+        "notePlugin": "Downloads and verifies signed binaries for this platform; no plugin secrets are included.",
+        "noteWorkflow": "Future edits that change this workflow’s checksum will ask for local approval again.",
+        "rejectSelected": "Reject selected",
+        "later": "Not now",
+        "approveSelected": "Approve & enable ({{count}})"
+      },
+      "key": {
+        "title": "End-to-end sync master key",
+        "description": "Everything synced to the cloud is encrypted locally first. Transfer your key to a new device over Noise or unlock it with your recovery code.",
+        "recoveryLabel": "Sync recovery code (256-bit · checksummed)",
+        "copyCode": "Copy code",
+        "copied": "Copied",
+        "loadingCode": "Reading recovery code from your OS keychain…",
+        "zeroKnowledgeWarn": "Save this in your password manager. Kettu stores ciphertext only and can never recover this code; if all synced devices and this code are lost, you must reset the cloud vault.",
+        "restoreLabel": "Enter 256-bit sync recovery code",
+        "restorePlaceholder": "e.g. KTSK-7N4P-9W2K-...",
+        "restoreSubmit": "Verify & restore sync",
+        "incomingTitle": "Key transfer request from a new device",
+        "incomingSubtitle": "{{device}} · Paired same-account device · {{via}}",
+        "waitingConfirm": "Awaiting confirmation",
+        "sasHintIncoming": "Confirm that this 6-digit security code matches the new computer:",
+        "rejectHandoff": "Decline",
+        "approveHandoff": "Codes match, approve transfer",
+        "handoffToNewTitle": "Transfer master key to a new device",
+        "handoffToNewDesc": "Start “Transfer key from online computer” on the new device and a 6-digit security code will appear here for approval.",
+        "handoffFromPeerTitle": "Request master key from an online paired computer",
+        "handoffFromPeerDesc": "Choose an online paired computer that already has sync enabled to perform a one-time transfer over Noise.",
+        "sasHintOutgoing": "Confirm that “{{device}}” shows this same 6-digit security code and approve:",
+        "handoffDone": "Master key transfer completed and saved to your OS keychain.",
+        "handoffFailed": "Key transfer did not complete. Retry or use your recovery code instead.",
+        "noOnlinePeers": "No paired computers are online right now. Bring an existing computer online or switch to entering your recovery code.",
+        "requestFromPeer": "Request transfer",
+        "waitingNewDeviceHint": "No pending key transfer requests. Keep this computer online and initiate transfer from the new device.",
+        "switchToHandoff": "Use online computer transfer",
+        "switchToRestore": "Enter recovery code instead",
+        "done": "Done"
+      },
+      "conflict": {
+        "title": "Conflicts & local rollback snapshots",
+        "description": "Concurrent edits to text items keep both copies and never overwrite silently. An automatic local snapshot is created before applying remote updates.",
+        "noConflicts": "No concurrent text conflicts need attention.",
+        "badgeCommand": "Slash command conflict",
+        "badgeWorkflow": "Workflow conflict",
+        "occurredAt": "Detected {{age}}",
+        "localVersion": "This computer ({{device}})",
+        "remoteVersion": "Remote ({{device}})",
+        "keepLocal": "Keep local",
+        "useRemote": "Use remote",
+        "keepBoth": "Keep both",
+        "snapshotsTitle": "Automatic pre-sync local snapshots (keeps latest {{max}})",
+        "noSnapshots": "No local pre-sync snapshots yet.",
+        "snapshotMeta": "Domains: {{domains}} · {{size}}",
+        "restoreSnapshot": "Restore snapshot",
+        "snapshotCount": "{{count}} / {{max}} local snapshots kept",
+        "close": "Close",
+        "confirmRestoreTitle": "Restore this local snapshot?",
+        "confirmRestoreDesc": "Your local configuration will be restored to the state before “{{reason}}”, replacing current local edits. Continue?",
+        "confirmRestoreAction": "Restore snapshot"
+      }
     }
   }
 }

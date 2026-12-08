@@ -291,3 +291,160 @@ export interface SyncKeyHandoffEnvelope {
   masterKeyBase64: string
   keyFingerprint: string
 }
+
+/** 7 个默认核心配置同步域枚举。 */
+export const CONFIG_SYNC_CORE_DOMAINS = [
+  'settings',
+  'themes',
+  'skills',
+  'mcp',
+  'workflows',
+  'commands-roles',
+  'plugins',
+] as const
+
+export type ConfigSyncCoreDomain = (typeof CONFIG_SYNC_CORE_DOMAINS)[number]
+
+/** 4 个可选扩展同步域键名。 */
+export const CONFIG_SYNC_OPTIONAL_KEYS = [
+  'botPersonas',
+  'routines',
+  'sshBookmarks',
+  'modelProviders',
+] as const
+
+export type ConfigSyncOptionalDomainKey = (typeof CONFIG_SYNC_OPTIONAL_KEYS)[number]
+
+/** 设置页可切换的 11 个同步域键名（7 核心域 + 4 可选扩展域）。 */
+export type ConfigSyncDomainKey = ConfigSyncCoreDomain | ConfigSyncOptionalDomainKey
+
+/** 校验是否为合法的 11 个可切换配置同步域键名。 */
+export function isConfigSyncDomainKey(value: unknown): value is ConfigSyncDomainKey {
+  return (
+    (CONFIG_SYNC_CORE_DOMAINS as readonly unknown[]).includes(value) ||
+    (CONFIG_SYNC_OPTIONAL_KEYS as readonly unknown[]).includes(value)
+  )
+}
+
+/** 账号订阅在云同步页中的档位分类。 */
+export type ConfigSyncPlanKind = 'pro' | 'free' | 'signedOut'
+
+/** 可插拔同步密文存储后端选项摘要。 */
+export interface ConfigSyncBackendOption {
+  id: string
+  name: string
+  kind: 'official' | 'plugin'
+  description?: string
+  requiresPro?: boolean
+}
+
+/** 在线已配对设备间经 Noise 通道进行同步主密钥转交的当前会话状态。 */
+export interface ConfigSyncKeyHandoffRequest {
+  requestId: string
+  direction: 'incoming' | 'outgoing'
+  peerDeviceId: string
+  peerDeviceName: string
+  viaLabel: string
+  /** 6 位分组安全核对码（如 `482 917`），源设备与新设备计算结果一致。 */
+  sasCode: string
+  createdAt: number
+  expiresAt: number
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'completed' | 'failed'
+  error?: string
+}
+
+/** 可用于发起在线密钥转交的已配对在线主机摘要。 */
+export interface ConfigSyncOnlinePeer {
+  hostId: string
+  name: string
+  platform: string
+}
+
+/** 面向设置弹窗展示的文本并发冲突条目。 */
+export interface ConfigSyncConflictItem {
+  id: string
+  domain: ConfigSyncDomain
+  itemId: string
+  title: string
+  detectedAt: number
+  localUpdatedAt: number
+  remoteUpdatedAt: number
+  localDeviceName: string
+  remoteDeviceName: string
+  localPreview: string
+  remotePreview: string
+}
+
+/** 导出给用户备份的同步恢复码结果。 */
+export interface ConfigSyncRecoveryCodeResult {
+  recoveryCode: string
+  /** 按 4 字符切分的格式化分段数组（便于等宽网格展示）。 */
+  segments: string[]
+  fingerprint: string
+  verifiedAt: number
+}
+
+/** S6 可执行资产门禁批量确认请求。 */
+export interface ConfigSyncResolveGateInput {
+  approveIds: string[]
+  rejectIds: string[]
+}
+
+/** 文本并发冲突解决请求。 */
+export type ConfigSyncConflictStrategy = 'local' | 'remote' | 'both'
+
+export interface ConfigSyncResolveConflictInput {
+  id: string
+  strategy: ConfigSyncConflictStrategy
+}
+
+/** 面向渲染层的配置 E2EE 云同步完整状态快照。 */
+export interface ConfigSyncState {
+  enabled: boolean
+  status: SyncStateKind
+  plan: ConfigSyncPlanKind
+  cloudOff: boolean
+  keyInitialized: boolean
+  keyFingerprint: string | null
+  lastKeyVerifiedAt: number | null
+  lastSyncAt: number | null
+  vaultGeneration: number
+  objectCount: number
+  syncedDomainCount: number
+  usedBytes: number
+  quotaBytes: number | null
+  coreDomains: Record<ConfigSyncCoreDomain, boolean>
+  optionalDomains: SyncOptionalDomains
+  backendId: string
+  availableBackends: ConfigSyncBackendOption[]
+  relayPushEnabled: boolean
+  pendingApprovals: PendingExecutableApproval[]
+  conflicts: ConfigSyncConflictItem[]
+  snapshots: SyncBackupSnapshot[]
+  maxSnapshots: number
+  handoff: ConfigSyncKeyHandoffRequest | null
+  onlinePeers: ConfigSyncOnlinePeer[]
+  managePlanUrl: string
+  error: string | null
+}
+
+/** 渲染层 `window.kettu.configSync` 统一接口契约。 */
+export interface ConfigSyncApi {
+  getState(): Promise<ConfigSyncState>
+  enableFresh(): Promise<{ state: ConfigSyncState; recovery: ConfigSyncRecoveryCodeResult }>
+  restoreWithRecoveryCode(code: string): Promise<ConfigSyncState>
+  requestKeyHandoff(targetHostId?: string): Promise<ConfigSyncState>
+  approveKeyHandoff(requestId: string): Promise<ConfigSyncState>
+  rejectKeyHandoff(requestId: string): Promise<ConfigSyncState>
+  getRecoveryCode(): Promise<ConfigSyncRecoveryCodeResult>
+  setEnabled(enabled: boolean): Promise<ConfigSyncState>
+  setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState>
+  setRelayPushEnabled(enabled: boolean): Promise<ConfigSyncState>
+  setBackend(backendId: string): Promise<ConfigSyncState>
+  syncNow(): Promise<ConfigSyncState>
+  resolveGateItems(input: ConfigSyncResolveGateInput): Promise<ConfigSyncState>
+  resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState>
+  restoreSnapshot(snapshotId: string): Promise<ConfigSyncState>
+  resetCloudVault(): Promise<ConfigSyncState>
+  onChange(listener: (state: ConfigSyncState) => void): () => void
+}

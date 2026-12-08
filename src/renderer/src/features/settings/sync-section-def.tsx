@@ -1,0 +1,331 @@
+// 设置 › 云同步 分区定义 Hook（与 sync-section.tsx 组件文件拆分以符合 React Fast Refresh 规范）。
+
+import { useEffect } from 'react'
+import { CloudUploadIcon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { resolveSyncPageMode, useConfigSyncStore } from '@renderer/stores/config-sync'
+import { Pill, SettingSwitch } from './controls'
+import type { GroupDef, RowDef, SectionDef } from './model'
+import { SyncDialogsHost } from './sync-dialogs'
+import {
+  SyncBackendRow,
+  SyncFreeHeroCard,
+  SyncFreePluginBackendRow,
+  SyncFreeRelayRow,
+  SyncIncomingHandoffRow,
+  SyncMasterKeyRow,
+  SyncMasterStatusRow,
+  SyncOnboardingHeroCard,
+  SyncPendingConflictsRow,
+  SyncPendingGateRow,
+  SyncQuotaRow,
+  SyncRelayPushRow,
+  SyncResetVaultRow,
+  SyncSnapshotsRow,
+} from './sync-section'
+
+function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>): GroupDef {
+  return { id, label, ...extra }
+}
+
+const CORE_DOMAIN_LIST = [
+  {
+    key: 'settings',
+    rowId: 'domain-settings',
+    setting: 'sync.domain-settings',
+    i18nKey: 'settings',
+  },
+  { key: 'themes', rowId: 'domain-themes', setting: 'sync.domain-themes', i18nKey: 'themes' },
+  { key: 'skills', rowId: 'domain-skills', setting: 'sync.domain-skills', i18nKey: 'skills' },
+  { key: 'mcp', rowId: 'domain-mcp', setting: 'sync.domain-mcp', i18nKey: 'mcp' },
+  {
+    key: 'workflows',
+    rowId: 'domain-workflows',
+    setting: 'sync.domain-workflows',
+    i18nKey: 'workflows',
+  },
+  {
+    key: 'commands-roles',
+    rowId: 'domain-commands-roles',
+    setting: 'sync.domain-commands-roles',
+    i18nKey: 'commandsRoles',
+  },
+  { key: 'plugins', rowId: 'domain-plugins', setting: 'sync.domain-plugins', i18nKey: 'plugins' },
+] as const
+
+const OPTIONAL_DOMAIN_LIST = [
+  {
+    key: 'botPersonas',
+    rowId: 'opt-bot-personas',
+    setting: 'sync.opt-bot-personas',
+    i18nKey: 'botPersonas',
+  },
+  { key: 'routines', rowId: 'opt-routines', setting: 'sync.opt-routines', i18nKey: 'routines' },
+  {
+    key: 'sshBookmarks',
+    rowId: 'opt-ssh-bookmarks',
+    setting: 'sync.opt-ssh-bookmarks',
+    i18nKey: 'sshBookmarks',
+  },
+  {
+    key: 'modelProviders',
+    rowId: 'opt-model-providers',
+    setting: 'sync.opt-model-providers',
+    i18nKey: 'modelProviders',
+  },
+] as const
+
+/** 设置 › 云同步 分区定义 Hook。 */
+export function useSyncSection(): SectionDef {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const refresh = useConfigSyncStore((s) => s.refresh)
+  const setDomainEnabled = useConfigSyncStore((s) => s.setDomainEnabled)
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const mode = resolveSyncPageMode(state)
+  const base = {
+    id: 'sync' as const,
+    title: t('sections.sync'),
+    description: t('pages.sync'),
+    icon: CloudUploadIcon,
+  }
+
+  // ---- 形态一：Free 或未登录态
+  if (mode === 'free') {
+    const heroGroup = group('free-hero', t('sync.free.heroGroup'), {
+      unlabeled: true,
+      card: () => (
+        <>
+          <SyncFreeHeroCard />
+          <SyncDialogsHost />
+        </>
+      ),
+    })
+    const freeOptionsGroup = group('free-options', t('sync.free.availableGroup'))
+    const rows: RowDef[] = [
+      {
+        id: 'sync-master',
+        setting: 'sync.master',
+        group: heroGroup,
+        render: () => null,
+      },
+      {
+        id: 'relay-push',
+        setting: 'sync.relay-push',
+        group: freeOptionsGroup,
+        layout: 'custom',
+        render: () => <SyncFreeRelayRow />,
+      },
+      {
+        id: 'backend',
+        setting: 'sync.backend',
+        group: freeOptionsGroup,
+        layout: 'custom',
+        render: () => <SyncFreePluginBackendRow />,
+      },
+    ]
+    return { ...base, rows }
+  }
+
+  // ---- 形态二：Pro 首次开启引导态
+  if (mode === 'onboarding') {
+    const heroGroup = group('onboarding-hero', t('sync.onboarding.heroGroup'), {
+      unlabeled: true,
+      card: () => (
+        <>
+          <SyncOnboardingHeroCard />
+          <SyncDialogsHost />
+        </>
+      ),
+    })
+    const howKeyWorksGroup = group('how-key-works', t('sync.onboarding.howKeyGroup'))
+    const rows: RowDef[] = [
+      {
+        id: 'sync-master',
+        setting: 'sync.master',
+        group: heroGroup,
+        render: () => null,
+      },
+      {
+        id: 'master-key',
+        setting: 'sync.master-key',
+        group: howKeyWorksGroup,
+        layout: 'custom',
+        render: () => (
+          <div className="ui-sg-row">
+            <span className="ui-sg-label">
+              <b>{t('sync.onboarding.way1Title')}</b>
+              <small>{t('sync.onboarding.way1Desc')}</small>
+            </span>
+            <span className="ui-sg-control">
+              <Pill>{t('sync.onboarding.way1Badge')}</Pill>
+            </span>
+          </div>
+        ),
+      },
+      {
+        id: 'recovery-key',
+        setting: 'sync.recovery-key',
+        group: howKeyWorksGroup,
+        layout: 'custom',
+        render: () => (
+          <div className="ui-sg-row">
+            <span className="ui-sg-label">
+              <b>{t('sync.onboarding.way2Title')}</b>
+              <small>{t('sync.onboarding.way2Desc')}</small>
+            </span>
+            <span className="ui-sg-control">
+              <Pill>{t('sync.onboarding.way2Badge')}</Pill>
+            </span>
+          </div>
+        ),
+      },
+    ]
+    return { ...base, rows }
+  }
+
+  // ---- 形态三：Pro（或已配置第三方后端）正常开启态
+  const statusGroup = group('status', t('sync.status.group'), {
+    unlabeled: true,
+    note: <SyncDialogsHost />,
+  })
+  const hasPendingGate = (state?.pendingApprovals.length ?? 0) > 0
+  const hasConflicts = (state?.conflicts.length ?? 0) > 0
+  const hasIncomingHandoff =
+    state?.handoff?.direction === 'incoming' && state.handoff.status === 'pending'
+  const pendingGroup = group('pending', t('sync.pending.group'), {
+    description: t('sync.pending.description'),
+  })
+  const coreGroup = group('core-domains', t('sync.core.group'), {
+    count: CORE_DOMAIN_LIST.length,
+    description: t('sync.core.description'),
+  })
+  const optionalGroup = group('optional-domains', t('sync.optional.group'), {
+    description: t('sync.optional.description'),
+  })
+  const cryptoGroup = group('crypto', t('sync.crypto.group'), {
+    description: t('sync.crypto.description'),
+  })
+  const backendGroup = group('backend', t('sync.backend.group'), {
+    description: t('sync.backend.description'),
+  })
+  const dangerGroup = group('danger', t('sync.danger.group'))
+
+  const rows: RowDef[] = [
+    {
+      id: 'sync-master',
+      setting: 'sync.master',
+      group: statusGroup,
+      layout: 'custom',
+      render: () => <SyncMasterStatusRow />,
+    },
+    {
+      id: 'sync-quota',
+      setting: 'sync.quota',
+      group: statusGroup,
+      layout: 'custom',
+      render: () => <SyncQuotaRow />,
+    },
+    ...(hasPendingGate
+      ? [
+          {
+            id: 'pending-gate',
+            setting: 'sync.pending-gate',
+            group: pendingGroup,
+            layout: 'custom' as const,
+            render: () => <SyncPendingGateRow />,
+          } satisfies RowDef,
+        ]
+      : []),
+    ...(hasConflicts
+      ? [
+          {
+            id: 'pending-conflicts',
+            setting: 'sync.pending-conflicts',
+            group: pendingGroup,
+            layout: 'custom' as const,
+            render: () => <SyncPendingConflictsRow />,
+          } satisfies RowDef,
+        ]
+      : []),
+    ...(hasIncomingHandoff
+      ? [
+          {
+            id: 'incoming-handoff',
+            setting: 'sync.master-key',
+            group: pendingGroup,
+            layout: 'custom' as const,
+            render: () => <SyncIncomingHandoffRow />,
+          } satisfies RowDef,
+        ]
+      : []),
+    ...CORE_DOMAIN_LIST.map((item): RowDef => ({
+      id: item.rowId,
+      setting: item.setting,
+      group: coreGroup,
+      render: () => (
+        <SettingSwitch
+          label={t(`sync.core.${item.i18nKey}.name`)}
+          checked={state?.coreDomains[item.key] ?? true}
+          disabled={busy === `domain:${item.key}`}
+          onChange={(next) => void setDomainEnabled(item.key, next)}
+        />
+      ),
+    })),
+    ...OPTIONAL_DOMAIN_LIST.map((item): RowDef => ({
+      id: item.rowId,
+      setting: item.setting,
+      group: optionalGroup,
+      render: () => (
+        <SettingSwitch
+          label={t(`sync.optional.${item.i18nKey}.name`)}
+          checked={state?.optionalDomains[item.key] ?? false}
+          disabled={busy === `domain:${item.key}`}
+          onChange={(next) => void setDomainEnabled(item.key, next)}
+        />
+      ),
+    })),
+    {
+      id: 'master-key',
+      setting: 'sync.master-key',
+      group: cryptoGroup,
+      layout: 'custom',
+      render: () => <SyncMasterKeyRow />,
+    },
+    {
+      id: 'snapshots',
+      setting: 'sync.snapshots',
+      group: cryptoGroup,
+      layout: 'custom',
+      render: () => <SyncSnapshotsRow />,
+    },
+    {
+      id: 'backend',
+      setting: 'sync.backend',
+      group: backendGroup,
+      layout: 'custom',
+      render: () => <SyncBackendRow />,
+    },
+    {
+      id: 'relay-push',
+      setting: 'sync.relay-push',
+      group: backendGroup,
+      layout: 'custom',
+      render: () => <SyncRelayPushRow />,
+    },
+    {
+      id: 'reset-vault',
+      setting: 'sync.reset-vault',
+      group: dangerGroup,
+      layout: 'custom',
+      render: () => <SyncResetVaultRow />,
+    },
+  ]
+
+  return { ...base, rows }
+}

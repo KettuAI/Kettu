@@ -16,7 +16,10 @@ import type {
   OwnRelayStatus,
   RemoteHostStatus,
   RemoteHostToMain,
+  RemoteSyncHandoffResult,
+  RemoteSyncPeerNotificationWire,
 } from '@shared/host-control'
+import type { SyncPeerChangeNotification } from '@shared/config-sync'
 import { isBrowserForward, isBrowserForwardPort } from '@shared/browser'
 import { setLocale, t } from '@shared/hosts-text'
 import { isLocale } from '@shared/locale'
@@ -327,6 +330,95 @@ export function startRemoteHost(
   let nextAdminCall = 1
   const delegateCalls = new Map<number, (answer: DelegateDaemonAnswer) => void>()
   let nextDelegateCall = 1
+  // 入站同步主密钥交接确认挂起表与一次性临时主密钥槽（用完即删，避免常驻子进程内存）
+  const handoffConfirms = new Map<
+    number,
+    (answer: { approved: boolean; masterKeyBase64?: string }) => void
+  >()
+  let nextHandoffConfirmId = 1
+  const pendingHandoffKeys = new Map<string, Uint8Array>()
+
+  const toWireNotification = (
+    notification: SyncPeerChangeNotification,
+  ): RemoteSyncPeerNotificationWire => ({
+    accountId: notification.accountId,
+    sourceDeviceId: notification.sourceDeviceId,
+    vaultGeneration: notification.vaultGeneration,
+    sentAt: notification.sentAt,
+    changes: notification.changes.map((entry) => ({
+      domain: entry.domain,
+      itemId: entry.itemId,
+      revision: entry.revision,
+      deleted: entry.deleted,
+      ...(entry.etag !== undefined ? { etag: entry.etag } : {}),
+      ...(entry.schemaVersion !== undefined ? { schemaVersion: entry.schemaVersion } : {}),
+      ...(entry.ciphertext !== undefined
+        ? { ciphertextBase64: Buffer.from(entry.ciphertext).toString('base64') }
+        : {}),
+      updatedAt: entry.updatedAt,
+    })),
+  })
+
+  const fromWireNotification = (
+    wire: RemoteSyncPeerNotificationWire,
+  ): SyncPeerChangeNotification => ({
+    accountId: wire.accountId,
+    sourceDeviceId: wire.sourceDeviceId,
+    vaultGeneration: wire.vaultGeneration,
+    sentAt: wire.sentAt,
+    changes: wire.changes.map((entry) => ({
+      domain: entry.domain,
+      itemId: entry.itemId,
+      revision: entry.revision,
+      deleted: entry.deleted,
+      ...(entry.etag !== undefined ? { etag: entry.etag } : {}),
+      ...(entry.schemaVersion !== undefined ? { schemaVersion: entry.schemaVersion } : {}),
+      ...(entry.ciphertextBase64 !== undefined
+        ? { ciphertext: new Uint8Array(Buffer.from(entry.ciphertextBase64, 'base64')) }
+        : {}),
+      updatedAt: entry.updatedAt,
+    })),
+  })
+
+  const confirmSyncHandoffViaMain = (request: SyncKeyHandoffConfirmRequest): Promise<boolean> => {
+    const confirmId = nextHandoffConfirmId++
+    const createdAt = Date.now()
+    const expiresAt = createdAt + 60_000
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        handoffConfirms.delete(confirmId)
+        resolve(false)
+      }, 60_000)
+      timer.unref?.()
+      handoffConfirms.set(confirmId, (answer) => {
+        clearTimeout(timer)
+        handoffConfirms.delete(confirmId)
+        if (answer.approved && typeof answer.masterKeyBase64 === 'string') {
+          const decoded = Buffer.from(answer.masterKeyBase64, 'base64')
+          if (decoded.length === 32) {
+            pendingHandoffKeys.set(request.accountId, new Uint8Array(decoded))
+            resolve(true)
+            return
+          }
+        }
+        resolve(false)
+      })
+      send({
+        type: 'remote-host:sync-handoff-confirm',
+        prompt: {
+          confirmId,
+          accountId: request.accountId,
+          targetDeviceId: request.targetDeviceId,
+          requestingDeviceId: request.requestingDevice?.id ?? request.targetDeviceId,
+          requestingDeviceName: request.requestingDevice?.name ?? request.targetDeviceId,
+          via: request.via ?? 'relay',
+          sasCode: request.sasCode ?? '000 000',
+          createdAt,
+          expiresAt,
+        },
+      })
+    })
+  }
 
   const openDataStream = async (
     hostId: string,
@@ -374,11 +466,29 @@ export function startRemoteHost(
   const userForwards = new UserForwardsService({
     allowUserForwards: () => deps.allowUserForwards?.() ?? allowUserForwards,
     isBlockedPort: isBlockedForwardPort,
+    onChanged: (tunnels) => {
+      send({ type: 'remote-host:user-forwards-changed', tunnels })
+    },
     log,
   })
   const inbox = new HostInboxService({
     getConfig: () => deps.inboxConfig?.() ?? inboxConfig,
     ...(deps.confirmInboxOffer ? { requestConfirmation: deps.confirmInboxOffer } : {}),
+    onReceived: (event) => {
+      send({
+        type: 'remote-host:inbox-received',
+        item: {
+          transferId: event.offer.transferId,
+          filename: event.savedName,
+          savedPath: event.savedPath,
+          sizeBytes: event.bytesWritten,
+          deviceId: event.device.id,
+          deviceName: event.device.name || event.device.id,
+          receivedAt: Date.now(),
+          sha256Verified: true,
+        },
+      })
+    },
     log,
   })
   const syncRelay = new SyncRelayService({
@@ -389,12 +499,23 @@ export function startRemoteHost(
         .map((host) => host.id),
     getAccountId: () => account,
     getLocalDeviceId: () => live?.relayId ?? (hostName || systemName || null),
-    ...(deps.getSyncMasterKey ? { getMasterKey: deps.getSyncMasterKey } : {}),
-    ...(deps.confirmSyncKeyHandoff ? { confirmKeyHandoff: deps.confirmSyncKeyHandoff } : {}),
+    getMasterKey: async (accountId) => {
+      if (deps.getSyncMasterKey) return deps.getSyncMasterKey(accountId)
+      const oneTime = pendingHandoffKeys.get(accountId) ?? null
+      pendingHandoffKeys.delete(accountId)
+      return oneTime
+    },
+    confirmKeyHandoff: deps.confirmSyncKeyHandoff ?? confirmSyncHandoffViaMain,
     ...(deps.onSyncKeyHandoffReceived
       ? { onKeyHandoffReceived: deps.onSyncKeyHandoffReceived }
       : {}),
     log,
+  })
+  syncRelay.peerNotifier.subscribe((notification) => {
+    send({
+      type: 'remote-host:sync-peer-notify',
+      notification: toWireNotification(notification),
+    })
   })
 
   // 将核心数据面服务与插件流总线挂载至持久化 DataLaneRouter，跨 serve 重启保持有效
@@ -1332,8 +1453,61 @@ export function startRemoteHost(
         if (!allowed) userForwards.dropActive()
         break
       }
+      case 'remote-host:user-forwards-drop': {
+        userForwards.dropActive('Closed by host owner')
+        break
+      }
       case 'remote-host:inbox': {
         inboxConfig = normalizeInboxConfig(message.inbox)
+        break
+      }
+      case 'remote-host:sync-notify': {
+        const notification = fromWireNotification(message.notification)
+        withRunning(() =>
+          syncRelay.peerNotifier.notify(notification).catch((error: unknown) => {
+            log('warn', `Failed to broadcast sync notification: ${(error as Error).message}`)
+          }),
+        )
+        break
+      }
+      case 'remote-host:sync-handoff-request': {
+        const { requestId, hostId, accountId, targetDeviceId, nonce, ttlMs } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const reply = (result: RemoteSyncHandoffResult): void =>
+          send({ type: 'remote-host:sync-handoff-result', requestId, result })
+        const started = withRunning(async () => {
+          try {
+            const received = await syncRelay.requestKeyHandoff(hostId, {
+              accountId,
+              targetDeviceId,
+              nonce,
+              ...(ttlMs !== undefined ? { ttlMs } : {}),
+            })
+            reply({
+              ok: true,
+              masterKeyBase64: Buffer.from(received.masterKey).toString('base64'),
+              envelope: received.envelope,
+            })
+          } catch (error) {
+            const code = isPortError(error) ? error.code : 'unavailable'
+            const msg = error instanceof Error ? error.message : String(error)
+            reply({ ok: false, code, message: msg })
+          }
+        })
+        if (!started) {
+          reply({ ok: false, code: 'unavailable', message: 'Remote host is not running' })
+        }
+        break
+      }
+      case 'remote-host:sync-handoff-confirm-answer': {
+        const resolver = handoffConfirms.get(message.confirmId)
+        if (!resolver) break
+        resolver({
+          approved: message.approved === true,
+          ...(typeof message.masterKeyBase64 === 'string'
+            ? { masterKeyBase64: message.masterKeyBase64 }
+            : {}),
+        })
         break
       }
       case 'remote-host:resume':

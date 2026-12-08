@@ -15,8 +15,13 @@ import type {
   RemoteHostStatus,
   RemoteHostStopReason,
   RemoteHostToMain,
+  RemoteSyncHandoffConfirmPrompt,
+  RemoteSyncHandoffResult,
+  RemoteSyncPeerNotificationWire,
   OwnRelayInit,
 } from '@shared/host-control'
+import type { InboxRecentItem } from '@shared/remote/inbox'
+import type { ActiveUserForwardTunnel } from '@shared/remote/user-forwards'
 import { pushedAttention } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
 import type { DeviceActivity } from '@shared/remote/activity'
@@ -60,7 +65,7 @@ import {
 import type { DirectAddress, WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
-import type { DirectSettings } from '@shared/settings'
+import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
 import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
@@ -139,6 +144,20 @@ export interface RemoteHostDeps {
   direct(): DirectSettings
   /** Whether devices may use the terminal now. */
   terminal(): boolean
+  /** 当前是否允许已配对设备建立受控回环端口隧道（默认关闭）。 */
+  allowUserForwards?(): boolean
+  /** 当前主机流式文件收件箱设置。 */
+  inbox?(): RemoteInboxSettings
+  /** 需要屏蔽的 Kettu 内部回环端口列表。 */
+  blockedForwardPorts?(): number[]
+  /** 受控回环端口转发活跃隧道列表变更通知。 */
+  userForwardsChanged?(): void
+  /** 主机收件箱成功接收并校验通过一个文件时的通知。 */
+  inboxReceived?(item: InboxRecentItem): void
+  /** 收到同账号在线主机热推的配置同步通知。 */
+  syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
+  /** 收到新设备发起的 Noise 密钥交接确认请求。 */
+  syncHandoffConfirm?(prompt: RemoteSyncHandoffConfirmPrompt): void
   /** A port to the agent host for a device's session, or null while it is not running. */
   openPort(device: PortDevice): MessagePortMain | null
   /**
@@ -217,6 +236,12 @@ export class RemoteHost {
   private direct: string | null = null
   /** Whether devices may use the terminal, as the running process was last told. */
   private terminal: boolean | null = null
+  /** 受控回环端口转发开关上次同步给子进程的值。 */
+  private allowUserForwardsOn: boolean | null = null
+  /** 文件收件箱配置上次同步给子进程的序列化快照。 */
+  private inboxOn: string | null = null
+  /** 当前活跃的受控回环端口转发隧道快照列表。 */
+  private activeTunnels: ActiveUserForwardTunnel[] = []
   /** The relay, as the running process was last told, in JSON. */
   private relayOn: string | null = null
   /** The client relay preference, as the running process was last told. */
@@ -280,6 +305,11 @@ export class RemoteHost {
   /** The paired devices, whether or not remote access is on. */
   get devices(): PairedDevice[] {
     return this.serving && this.latest ? this.latest.devices : this.paired
+  }
+
+  /** 当前所有活跃的受控回环端口转发隧道列表。 */
+  get activeUserForwards(): ActiveUserForwardTunnel[] {
+    return this.serving ? this.activeTunnels.map((item) => ({ ...item })) : []
   }
 
   get state(): RemoteHostState {
@@ -384,6 +414,96 @@ export class RemoteHost {
     const allowed = this.deps.terminal()
     if (allowed === this.terminal) return
     if (this.host?.post({ type: 'remote-host:terminal', allowed })) this.terminal = allowed
+  }
+
+  /** 将最新的端口隧道开关与内部屏蔽端口列表热同步至 remote-host 子进程。 */
+  userForwardsChanged(): void {
+    const allowed = this.deps.allowUserForwards?.() === true
+    const blockedPorts = this.deps.blockedForwardPorts?.()
+    if (allowed === this.allowUserForwardsOn && !blockedPorts) return
+    if (
+      this.host?.post({
+        type: 'remote-host:user-forwards',
+        allowed,
+        ...(blockedPorts ? { blockedPorts } : {}),
+      })
+    ) {
+      this.allowUserForwardsOn = allowed
+    }
+    if (!allowed && this.activeTunnels.length > 0) {
+      this.activeTunnels = []
+      this.deps.userForwardsChanged?.()
+    }
+  }
+
+  /** 一键断开当前全部活跃的受控回环端口转发隧道（不关闭主开关）。 */
+  dropUserForwards(): void {
+    this.host?.post({ type: 'remote-host:user-forwards-drop' })
+    if (this.activeTunnels.length > 0) {
+      this.activeTunnels = []
+      this.deps.userForwardsChanged?.()
+    }
+  }
+
+  /** 将最新的文件收件箱配置热同步至 remote-host 子进程。 */
+  inboxChanged(): void {
+    const inbox = this.deps.inbox?.()
+    if (!inbox) return
+    const serialized = JSON.stringify(inbox)
+    if (serialized === this.inboxOn) return
+    if (this.host?.post({ type: 'remote-host:inbox', inbox })) {
+      this.inboxOn = serialized
+    }
+  }
+
+  /** 经 remote-host 向在线配对主机热推配置同步变更通知。 */
+  sendSyncPeerNotification(notification: RemoteSyncPeerNotificationWire): boolean {
+    return this.host?.post({ type: 'remote-host:sync-notify', notification }) ?? false
+  }
+
+  /** 经 Noise 独立数据面向指定在线源主机请求转交同步主密钥。 */
+  async requestSyncKeyHandoff(params: {
+    hostId: string
+    accountId: string
+    targetDeviceId: string
+    nonce: string
+    ttlMs?: number
+  }): Promise<RemoteSyncHandoffResult> {
+    if (!this.host) {
+      return { ok: false, code: 'unavailable', message: 'Remote host is not running' }
+    }
+    const answer = await this.request(
+      (requestId) => ({
+        type: 'remote-host:sync-handoff-request',
+        requestId,
+        hostId: params.hostId,
+        accountId: params.accountId,
+        targetDeviceId: params.targetDeviceId,
+        nonce: params.nonce,
+        ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
+      }),
+      75_000,
+    )
+    if (answer?.type !== 'remote-host:sync-handoff-result') {
+      return { ok: false, code: 'timeout', message: 'Key handoff request timed out' }
+    }
+    return answer.result
+  }
+
+  /** 将源主机主人的 6 位安全码审批结论回传给 remote-host。 */
+  answerSyncKeyHandoffConfirm(
+    confirmId: number,
+    approved: boolean,
+    masterKeyBase64?: string,
+  ): boolean {
+    return (
+      this.host?.post({
+        type: 'remote-host:sync-handoff-confirm-answer',
+        confirmId,
+        approved,
+        ...(approved && masterKeyBase64 ? { masterKeyBase64 } : {}),
+      }) ?? false
+    )
   }
 
   /** Tells the process when the relay to use changed; each start reads it. */
@@ -1094,6 +1214,11 @@ export class RemoteHost {
       direct: this.initDirect(),
       webRoot: WEB_ROOT,
       terminal: this.initTerminal(),
+      allowUserForwards: this.initAllowUserForwards(),
+      ...(this.initInbox() ? { inbox: this.initInbox()! } : {}),
+      ...(this.deps.blockedForwardPorts
+        ? { blockedForwardPorts: this.deps.blockedForwardPorts() }
+        : {}),
       relay: this.initRelay(identity !== null),
       push: this.deps.pushUrl,
       waiting: this.waiting,
@@ -1119,6 +1244,18 @@ export class RemoteHost {
   private initTerminal(): boolean {
     this.terminal = this.deps.terminal()
     return this.terminal
+  }
+
+  private initAllowUserForwards(): boolean {
+    this.allowUserForwardsOn = this.deps.allowUserForwards?.() === true
+    return this.allowUserForwardsOn
+  }
+
+  private initInbox(): RemoteInboxSettings | undefined {
+    const inbox = this.deps.inbox?.()
+    if (!inbox) return undefined
+    this.inboxOn = JSON.stringify(inbox)
+    return inbox
   }
 
   private initAccount(): string | null {
@@ -1176,6 +1313,10 @@ export class RemoteHost {
     const stopped = this.request((requestId) => ({ type: 'remote-host:stop-serving', requestId }))
     this.serving = false
     this.latest = null
+    if (this.activeTunnels.length > 0) {
+      this.activeTunnels = []
+      this.deps.userForwardsChanged?.()
+    }
     this.voidCodes()
     this.deps.changed?.()
     await stopped
@@ -1229,6 +1370,10 @@ export class RemoteHost {
         official: this.relayNodesState.official.map((node) => ({ ...node, inUse: false })),
         own: this.relayNodesState.own.map((node) => ({ ...node, inUse: false })),
       }
+    }
+    if (this.activeTunnels.length > 0) {
+      this.activeTunnels = []
+      this.deps.userForwardsChanged?.()
     }
     for (const answer of [...this.requests.values()]) answer(null)
     this.deps.changed?.()
@@ -1429,6 +1574,27 @@ export class RemoteHost {
         if (joined) this.deps.deviceJoined?.(joined.device, joined.via)
         break
       }
+      case 'remote-host:user-forwards-changed':
+        if (this.host === host && Array.isArray(message.tunnels)) {
+          this.activeTunnels = message.tunnels
+          this.deps.userForwardsChanged?.()
+        }
+        break
+      case 'remote-host:inbox-received':
+        if (this.host === host && message.item) {
+          this.deps.inboxReceived?.(message.item)
+        }
+        break
+      case 'remote-host:sync-peer-notify':
+        if (this.host === host && message.notification) {
+          this.deps.syncPeerNotified?.(message.notification)
+        }
+        break
+      case 'remote-host:sync-handoff-confirm':
+        if (this.host === host && message.prompt) {
+          this.deps.syncHandoffConfirm?.(message.prompt)
+        }
+        break
       case 'remote-host:activity':
       case 'remote-host:discovery-answer':
       case 'remote-host:reverse-host':
@@ -1439,6 +1605,7 @@ export class RemoteHost {
       case 'remote-host:forwarding':
       case 'remote-host:ssh-managed':
       case 'remote-host:discovered':
+      case 'remote-host:sync-handoff-result':
         if (this.host === host) this.requests.get(message.requestId)?.(message)
         break
       case 'remote-host:admin-call':

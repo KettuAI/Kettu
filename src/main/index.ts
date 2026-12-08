@@ -1,8 +1,10 @@
+import { mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   app,
   BrowserWindow,
+  dialog,
   nativeTheme,
   powerMonitor,
   protocol,
@@ -31,10 +33,14 @@ import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/ho
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
+import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
+import type { UserForwardsStatus } from '@shared/remote/user-forwards'
+import type { ConfigSyncOnlinePeer } from '@shared/config-sync'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
   appliesCustomProxyToBrowser,
+  DEFAULT_INBOX_DIR_NAME,
   stepZoom,
   type SettingsFile,
   type ZoomStep,
@@ -156,6 +162,7 @@ import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+import { ConfigSyncService, DesktopLocalSyncAdapter } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
@@ -1040,6 +1047,25 @@ async function start(): Promise<void> {
   // Set once the sharing and artifacts services exist, which follow the signed-in account.
   let sharingKettuChanged: (() => void) | null = null
   let artifactsAccountChanged: (() => void) | null = null
+  let configSyncRef: ConfigSyncService | null = null
+  let recentInboxItems: InboxRecentItem[] = []
+  const defaultInboxDir = join(homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
+  /** 读取目标目录所在卷的可用字节数；目录尚未创建时向上逐级回溯已存在的父目录。 */
+  const readDirFreeBytes = async (targetDir: string): Promise<number | null> => {
+    let probe = targetDir
+    for (let depth = 0; depth < 8; depth += 1) {
+      try {
+        const stats = await statfs(probe)
+        const avail = Number(stats.bavail) * Number(stats.bsize)
+        return Number.isFinite(avail) && avail >= 0 ? Math.floor(avail) : null
+      } catch {
+        const parent = dirname(probe)
+        if (parent === probe) break
+        probe = parent
+      }
+    }
+    return null
+  }
   let relayUrl = RELAY_URL
   try {
     relayUrl = relayUrlFrom(process.env[RELAY_URL_ENV])
@@ -1144,6 +1170,7 @@ async function start(): Promise<void> {
     remoteHost.directChanged()
     remoteChanged()
     void remoteOffers.check()
+    void configSyncRef?.onAccountChanged()
   }
   const remoteStatus = (): RemoteStatus => {
     const status = remoteHost.status
@@ -1385,6 +1412,7 @@ async function start(): Promise<void> {
     }
     broadcast('hosts:changed', hostsStatus())
     relayToken.update()
+    configSyncRef?.onOnlinePeersChanged()
   }
   const readComputerModel = async (): Promise<string> => {
     const model = await computerModelForRun()
@@ -1456,6 +1484,24 @@ async function start(): Promise<void> {
     direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKey !== null),
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
+    allowUserForwards: () => settings.get().remote.allowUserForwards,
+    inbox: () => settings.get().remote.inbox,
+    blockedForwardPorts: () =>
+      [localServicePort, externalServicePort].filter((port): port is number => port !== null),
+    userForwardsChanged: () => broadcastUserForwardsChanged(),
+    inboxReceived: (item) => {
+      recentInboxItems = [
+        item,
+        ...recentInboxItems.filter((existing) => existing.transferId !== item.transferId),
+      ].slice(0, 10)
+      void broadcastInboxChanged()
+    },
+    syncPeerNotified: (notification) => {
+      configSyncRef?.handleIncomingPeerNotification(notification)
+    },
+    syncHandoffConfirm: (prompt) => {
+      configSyncRef?.handleIncomingKeyHandoffConfirm(prompt)
+    },
     openPort: (device) => agentHost.connectDevice(device),
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
@@ -1496,6 +1542,105 @@ async function start(): Promise<void> {
     hostsChanged,
     hostOpened: (hostId, port) => hostSessions.opened(hostId, port),
     hostClosed: (hostId, port) => hostSessions.closed(hostId, port),
+  })
+  const userForwardsStatus = (): UserForwardsStatus => ({
+    enabled: settings.get().remote.allowUserForwards,
+    activeTunnels: remoteHost.activeUserForwards,
+  })
+  const broadcastUserForwardsChanged = (): void => {
+    broadcast('remote:user-forwards-changed', userForwardsStatus())
+  }
+  const disconnectAllUserForwards = (): UserForwardsStatus => {
+    remoteHost.dropUserForwards()
+    const status = userForwardsStatus()
+    broadcast('remote:user-forwards-changed', status)
+    return status
+  }
+  const inboxStatus = async (): Promise<HostInboxStatus> => {
+    const inbox = settings.get().remote.inbox
+    const customDir = inbox.dir?.trim() || null
+    const resolvedDir = customDir ?? defaultInboxDir
+    const freeBytes = await readDirFreeBytes(resolvedDir)
+    return {
+      resolvedDir,
+      defaultDir: defaultInboxDir,
+      isCustomDir: customDir !== null,
+      freeBytes,
+      requireConfirm: inbox.requireConfirm,
+      minFreeBytes: inbox.minFreeBytes,
+      activeTransfers: 0,
+      recent: [...recentInboxItems],
+    }
+  }
+  const broadcastInboxChanged = async (): Promise<void> => {
+    const status = await inboxStatus()
+    broadcast('remote:inbox-changed', status)
+  }
+  const chooseInboxDir = async (window: BrowserWindow | null): Promise<HostInboxStatus | null> => {
+    const current = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseInboxDir'),
+      defaultPath: current,
+      properties: ['openDirectory', 'createDirectory'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return null
+    settings.setInboxDir(result.filePaths[0])
+    const nextStatus = await inboxStatus()
+    broadcast('remote:inbox-changed', nextStatus)
+    return nextStatus
+  }
+  const openInboxDir = async (): Promise<void> => {
+    const targetDir = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
+    await mkdir(targetDir, { recursive: true })
+    const failed = await shell.openPath(targetDir)
+    if (failed) log.warn(`无法打开文件收件箱目录 ${targetDir}: ${failed}`)
+  }
+  const resolvedAccountDeviceId = (await accountDeviceId()) ?? hostname()
+  const configSyncLog = createLogger('config-sync')
+  const configSync = new ConfigSyncService({
+    userDataPath,
+    getDeviceId: () => resolvedAccountDeviceId,
+    getDeviceName: hostName,
+    getAccountStatus: () => account.status(),
+    isCloudEnabled: cloudOn,
+    getAccessToken: async () => {
+      if (!accountInUse()) return null
+      return (await account.currentToken().catch(() => null))?.token ?? null
+    },
+    accountBaseUrl: accountBase,
+    identityCipher,
+    adapter: new DesktopLocalSyncAdapter({
+      userDataPath,
+      settings,
+      themes,
+      sshVault,
+    }),
+    listOnlinePeers: (): ConfigSyncOnlinePeer[] =>
+      (remoteHost.hosts ?? [])
+        .filter((host) => !host.removed && host.connection.state === 'online')
+        .map((host) => ({
+          hostId: host.id,
+          name: hostDisplayName(host),
+          platform: host.platform,
+        })),
+    sendPeerNotification: (notification) => remoteHost.sendSyncPeerNotification(notification),
+    requestRemoteKeyHandoff: (params) => remoteHost.requestSyncKeyHandoff(params),
+    answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
+      remoteHost.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
+    fetch: ((input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      return accountFetch(url, init ?? {})
+    }) as typeof fetch,
+    log: configSyncLog,
+  })
+  configSyncRef = configSync
+  configSync.onChange((state) => broadcast('config-sync:changed', state))
+  void configSync.start().catch((error: unknown) => {
+    configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
   })
   const artifacts = new Artifacts({
     content: (ref, version) => {
@@ -1639,6 +1784,7 @@ async function start(): Promise<void> {
       notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
       clockJump?.stop()
+      configSync.stop()
       account.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
@@ -1872,12 +2018,16 @@ async function start(): Promise<void> {
       remoteHost.relayChanged()
       remoteHost.relayPreferenceChanged()
       remoteHost.discoverableChanged()
+      remoteHost.userForwardsChanged()
+      remoteHost.inboxChanged()
       relayToken.update()
       void remoteHost.setEnabled(next.remote.enabled)
       idleSleepBlocker.setRemote(next.remote.enabled, next.remote.preventSleep)
       remoteHost.setHostName(hostName())
       void account.syncClientName()
       remoteChanged()
+      broadcastUserForwardsChanged()
+      void broadcastInboxChanged()
       hostsChanged()
     }
     if (changed.has('cloud')) {
@@ -1894,6 +2044,7 @@ async function start(): Promise<void> {
       remoteChanged()
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
+      void configSync.onAccountChanged()
     }
     if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
@@ -1961,6 +2112,12 @@ async function start(): Promise<void> {
     hostSessions,
     hostMedia,
     remoteStatus,
+    userForwardsStatus,
+    disconnectAllUserForwards,
+    inboxStatus,
+    chooseInboxDir,
+    openInboxDir,
+    configSync,
     hostsStatus: () => {
       void readComputerModel()
       return hostsStatus()
