@@ -2404,8 +2404,6 @@ export class AgentHost {
       },
       envKeyIsSet: (agentId, variable) =>
         typeof this.agentEnvKeys[agentId]?.[variable] === 'string',
-      usesCustomProvider: (agentId) =>
-        this.agentProvidersData.agents[agentId]?.defaultSelection?.kind === 'provider',
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -2505,7 +2503,6 @@ export class AgentHost {
       log: (level, message) => this.diagnostics.log(level, message),
       onChange: (agentId) => {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
-        this.agents.notifyProviderConfigChanged(agentId)
       },
       onOpenCodeEnvChanged: (agentId) => {
         void this.agents.agentEnvChanged(agentId).catch(() => {})
@@ -3781,14 +3778,6 @@ export class AgentHost {
       host.agentProvidersStore.load(),
     ])
     host.agentProvidersData = loadedAgentProviders
-    for (const [agentId, config] of Object.entries(loadedAgentProviders.agents) as [
-      AgentId,
-      AgentProvidersConfig | undefined,
-    ][]) {
-      if (config?.defaultSelection?.kind === 'provider') {
-        host.agents.notifyProviderConfigChanged(agentId)
-      }
-    }
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
     // so every client sees them immediately without auto-rerunning any turn.
     const interruptedIds = await host.sessions

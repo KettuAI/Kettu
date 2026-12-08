@@ -1,6 +1,6 @@
 // Which of an agent's plan-limit windows hold back one of its models, and how full one is.
 
-import type { AgentAccount, AgentStatus, PlanLimit } from './agent-host'
+import type { PlanLimit } from './agent-host'
 import type { ConfigOption } from './thread'
 
 type ModelFamily = 'gemini' | 'claude' | 'gpt'
@@ -443,32 +443,4 @@ export function limitLevel(limit: Pick<PlanLimit, 'usedPercent' | 'state'>): Lim
   if (used >= 90) return 'bad'
   if (used >= 70) return 'warn'
   return 'ok'
-}
-
-/** 判定账号是否属于按量计费、第三方网关、外部云厂商或未登录态（本身无官方套餐限额）。 */
-export function isNonSubscriptionAccount(account: AgentAccount | null | undefined): boolean {
-  if (!account) return false
-  return (
-    account.kind === 'api_key' ||
-    account.kind === 'gateway' ||
-    account.kind === 'external' ||
-    account.kind === 'none'
-  )
-}
-
-/**
- * 订阅账号跨 Profile / 跨主机合并的稳定身份键：
- * 仅使用 harnessId + 规范化邮箱（或 accountId）+ 可选组织 orgId，
- * 刻意不包含会随读取阶段波动的 label 与 tier，避免同一账号被拆成多张卡片；
- * 非订阅账号或无稳定身份时返回 null，绝不按套餐展示名猜测合并。
- */
-export function planAccountKey(agent: Pick<AgentStatus, 'harnessId' | 'account'>): string | null {
-  const account = agent.account
-  if (account?.kind !== 'account') return null
-  const email = account.email?.trim().toLowerCase()
-  const accountId = account.accountId?.trim().toLowerCase()
-  const identity = email || accountId
-  if (!identity) return null
-  const orgId = account.orgId?.trim().toLowerCase()
-  return orgId ? `${agent.harnessId}\n${identity}\n${orgId}` : `${agent.harnessId}\n${identity}`
 }

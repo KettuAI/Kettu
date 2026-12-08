@@ -320,10 +320,6 @@ export interface AgentAccount {
   email: string | null
   /** The subscription's multiple of the base plan, such as "5x" of Claude Max; absent when unknown. */
   tier?: string
-  /** 上游账号稳定唯一标识（如 Claude 的 accountUuid），用于在邮箱缺失或变更时识别同账号。 */
-  accountId?: string
-  /** 上游组织或工作空间标识（如 Claude 的 organizationUuid），用于区分同邮箱下的独立计费额度池。 */
-  orgId?: string
   /**
    * The latest a stored subscription sign-in is expected to end, in ms; it can end up to 3 days
    * sooner, and only signing in again moves it. Absent when unknown, for other kinds of sign-in
@@ -741,8 +737,6 @@ export interface AgentStatus {
   authMethods: AgentAuthMethod[]
   canLogout: boolean
   account: AgentAccount | null // what the agent reports through `_auth/status_update`
-  /** 智能体当前是否将新建会话默认路由指向第三方静态模型服务商（非官方订阅通道）。 */
-  usesCustomProvider?: boolean
   providers?: AgentProvider[]
   providersError?: string | null
   /**
