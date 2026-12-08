@@ -677,8 +677,10 @@ const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
 const STEP_SCOPE: PermissionScope = { level: 'commands', web: false }
 
 export interface SessionTimings {
-  /** Patches of a session are flushed at most this often. */
+  /** 结构、状态、权限等常规补丁的最大推送间隔（毫秒）。 */
   flushMs: number
+  /** 纯流式文本/输出增量补丁（`entry.appendText` / `entry.appendOutput`）的合批间隔（毫秒），与前端 32ms 步进对齐。 */
+  streamFlushMs: number
   /** How long the host waits for an agent to confirm `session/cancel` before ending the turn. */
   cancelFallbackMs: number
   /** A changed thread is stored at most this long after its change; a turn's end stores it at once. */
@@ -736,10 +738,30 @@ const isTakeoverCarry = (carry: PendingCarry | undefined): carry is PendingCarry
   carry !== undefined && carry.entryId !== RECOVERED_CARRY_ID
 
 /** 会话列表增量同步保留的最大删除墓碑数；客户端落后超出该窗口时自动回退全量同步。 */
+/** 判断补丁是否属于可按低频合批的纯流式文本/输出增量。 */
+export function isStreamOnlyPatch(patch: Patch): boolean {
+  return patch.op === 'entry.appendText' || patch.op === 'entry.appendOutput'
+}
+
+/** 计算待发队列的推送节流模式与间隔：纯流式增量对齐前端 32ms 步进，其余变更维持 `flushMs` 即时响应。 */
+export function patchFlushPolicy(
+  patches: readonly Patch[],
+  timings: Pick<SessionTimings, 'flushMs' | 'streamFlushMs'>,
+): { mode: 'normal' | 'stream'; intervalMs: number } {
+  const streamOnly =
+    timings.streamFlushMs > timings.flushMs &&
+    patches.length > 0 &&
+    patches.every(isStreamOnlyPatch)
+  return streamOnly
+    ? { mode: 'stream', intervalMs: timings.streamFlushMs }
+    : { mode: 'normal', intervalMs: timings.flushMs }
+}
+
 export const SESSION_LIST_TOMBSTONE_LIMIT = 500
 
 export const SESSION_TIMINGS: SessionTimings = {
   flushMs: 16,
+  streamFlushMs: 32,
   cancelFallbackMs: 10_000,
   checkpointMs: 5_000,
   releaseHiddenMs: 60_000,
@@ -1317,6 +1339,7 @@ interface Live {
   seq: number
   queue: Patch[]
   timer: ReturnType<typeof setTimeout> | null
+  timerMode: 'normal' | 'stream' | null
   lastFlushAt: number
   counter: number
   scope: TurnScope
@@ -2532,7 +2555,12 @@ export class SessionManager {
 
   constructor(private readonly deps: SessionManagerDeps) {
     this.hostId = deps.hostId ?? 'local'
-    this.timings = { ...SESSION_TIMINGS, ...deps.timings }
+    const baseTimings = { ...SESSION_TIMINGS, ...deps.timings }
+    // 兼容仅覆盖 `flushMs` 的测试/配置（如 `{ flushMs: 0 }`），未显式指定 `streamFlushMs` 时跟随 `flushMs`。
+    if (deps.timings?.flushMs !== undefined && deps.timings.streamFlushMs === undefined) {
+      baseTimings.streamFlushMs = deps.timings.flushMs
+    }
+    this.timings = baseTimings
     this.now = deps.now ?? Date.now
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
@@ -9202,10 +9230,20 @@ export class SessionManager {
   }
 
   private scheduleFlush(live: Live): void {
-    if (live.timer || live.queue.length === 0) return
-    const wait = Math.max(0, live.lastFlushAt + this.timings.flushMs - this.now())
+    if (live.queue.length === 0) return
+    const { mode, intervalMs } = patchFlushPolicy(live.queue, this.timings)
+    if (live.timer) {
+      // 若当前挂起的是 32ms 流式定时器，而队列新混入了结构/状态/权限补丁，则立刻升档按 flushMs 重排。
+      if (live.timerMode === 'normal' || live.timerMode === mode) return
+      clearTimeout(live.timer)
+      live.timer = null
+      live.timerMode = null
+    }
+    const wait = Math.max(0, live.lastFlushAt + intervalMs - this.now())
+    live.timerMode = mode
     live.timer = setTimeout(() => {
       live.timer = null
+      live.timerMode = null
       this.flushPatches(live)
     }, wait)
   }
@@ -9215,6 +9253,7 @@ export class SessionManager {
     if (live.timer) {
       clearTimeout(live.timer)
       live.timer = null
+      live.timerMode = null
     }
     if (live.queue.length === 0) return
     const patches = coalescePatches(live.queue)
@@ -10703,6 +10742,7 @@ export class SessionManager {
       seq,
       queue: [],
       timer: null,
+      timerMode: null,
       lastFlushAt: 0,
       counter: 0,
       scope: newTurnScope(),
