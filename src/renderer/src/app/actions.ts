@@ -182,6 +182,36 @@ export function newSession(
 }
 
 /**
+ * Resolves the target host when opening a No project new session from a global shortcut or menu
+ * command, keeping remote-host workflows on their current host.
+ */
+function currentNewSessionHost(): string | null {
+  const { projectPath: selected, newSessionDraft, main } = useViewStore.getState()
+  if (main.kind === 'new') {
+    if (main.noProject) return main.hostId ?? null
+    return selected !== null ? hostOfPath(selected) : (main.hostId ?? null)
+  }
+  if (selected !== null) return hostOfPath(selected)
+  if (newSessionDraft) {
+    return newSessionDraft.noProject
+      ? (newSessionDraft.hostId ?? null)
+      : newSessionDraft.projectPath !== null
+        ? hostOfPath(newSessionDraft.projectPath)
+        : (newSessionDraft.hostId ?? null)
+  }
+  return null
+}
+
+/**
+ * Opens the New session screen directly in No project mode on `hostId` (or the current host when
+ * omitted), without changing the regular `newSession()` behavior that remembers the last project.
+ */
+export function newSessionNoProject(hostId?: string | null): void {
+  const targetHost = hostId !== undefined ? hostId : currentNewSessionHost()
+  newSession(null, true, targetHost)
+}
+
+/**
  * New session as `newSession` opens it, in place of what the main area showed, such as a session
  * that went; Settings stays as it is.
  */

@@ -11,6 +11,7 @@
     "file": "File",
     "openProject": "Open Project…",
     "newSession": "New Session",
+    "newSessionNoProject": "New Session Without Project",
     "close": "Close",
     "edit": "Edit",
     "undo": "Undo",

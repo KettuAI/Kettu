@@ -217,6 +217,7 @@ export interface AllowedSites {
 export type AppCommand =
   | { kind: 'open-project' }
   | { kind: 'new-session' }
+  | { kind: 'new-session-no-project' }
   /** Settings, at a section and one of its rows when they are named. */
   | { kind: 'open-settings'; section?: string; row?: string }
   /** A device that joined this computer: its page in Settings, asking to remove it. */

@@ -1,6 +1,7 @@
 {
   "name": "kettu",
   "productName": "Kettu",
+  "desktopName": "kettu.desktop",
   "version": "0.0.0",
   "private": true,
   "description": "A beautifully crafted desktop workbench for terminal coding agents.",

@@ -165,8 +165,8 @@ export function App() {
         <ReportDialog />
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
         {!isWeb && <SignInsDialog />}
-        {/* Devices of the account ask every window of the hosts it uses, a browser's too. */}
-        {(isWeb || cloud) && <DiscoveryRequestDialog />}
+        {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
+        <DiscoveryRequestDialog />
         {pathPicker && (
           <Suspense fallback={null}>
             <HostPathDialog />
