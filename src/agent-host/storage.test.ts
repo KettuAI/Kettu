@@ -783,6 +783,48 @@ describe('the host files', () => {
     }
   })
 
+  it('保留有效的静态提示词前缀快照并丢弃损坏数据 (#4502)', () => {
+    const fullSnapshot = {
+      acpSessionId: 'acp-1',
+      memory: { text: '<kettu-memory>v1</kettu-memory>' },
+      botContext: '<kettu-bot-context>v1</kettu-bot-context>',
+      systemPromptAppend: '<kettu-guide>v1</kettu-guide>',
+    }
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, promptPrefixSnapshot: fullSnapshot }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, promptPrefixSnapshot: fullSnapshot }],
+    })
+
+    const nullFieldsSnapshot = {
+      acpSessionId: 'acp-2',
+      memory: null,
+      botContext: null,
+    }
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, promptPrefixSnapshot: nullFieldsSnapshot }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, promptPrefixSnapshot: nullFieldsSnapshot }],
+    })
+
+    for (const bad of [
+      null,
+      'invalid',
+      { acpSessionId: '', memory: null, botContext: null },
+      { acpSessionId: 'acp-1', memory: 'not-object', botContext: null },
+      { acpSessionId: 'acp-1', memory: { text: 123 }, botContext: null },
+      { acpSessionId: 'acp-1', memory: null, botContext: 42 },
+      { acpSessionId: 'acp-1', memory: null, botContext: null, systemPromptAppend: 123 },
+    ]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, promptPrefixSnapshot: bad }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
   it('keeps valid persisted Antigravity suggestion routes and drops invalid values', () => {
     for (const suggestRoute of ['marker', 'tool', 'off'] as const) {
       const saved = { ...session, suggestRoute }

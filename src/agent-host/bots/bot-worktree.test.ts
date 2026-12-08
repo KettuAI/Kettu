@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotSessionRef } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, StopReason } from '@shared/thread'
@@ -96,6 +96,8 @@ describe('Bot worktree allocation with SessionManager and real Git repos (#3902)
 
   function createHarness() {
     const newSessionCwds: string[] = []
+    const targets = new Map<string, { apply(output: unknown): void }>()
+    const logs: string[] = []
     let nextAcp = 1
 
     const modeConfig = (): ConfigOption[] => [
@@ -117,8 +119,12 @@ describe('Bot worktree allocation with SessionManager and real Git repos (#3902)
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
-      register: () => {},
-      unregister: () => {},
+      register: (acpId: string, target: { apply(output: unknown): void }) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
       newSession: async (cwd: string) => {
         newSessionCwds.push(cwd)
         return { sessionId: `acp-${nextAcp++}`, config: modeConfig(), commands: [] }
@@ -194,13 +200,17 @@ describe('Bot worktree allocation with SessionManager and real Git repos (#3902)
       portOpen: () => false,
       threads: null,
       reportsDir: path.join(dir, 'reports'),
-      diagnostics: new Diagnostics(),
+      diagnostics: Object.assign(new Diagnostics(), {
+        log: (_level: string, message: string) => {
+          logs.push(message)
+        },
+      }),
       git: () => null,
       events: new Proxy({} as SessionEvents, { get: () => () => {} }),
       settings: () => ({ startModes: {} }) as never,
     })
     managers.push(sessions)
-    return { sessions, newSessionCwds }
+    return { sessions, newSessionCwds, targets, logs }
   }
 
   it('allocates a worktree cut from default branch for write-capable createBotWorkSession, skips for read-only, extra folders, and plain dirs', async () => {
@@ -444,5 +454,72 @@ describe('Bot worktree allocation with SessionManager and real Git repos (#3902)
     expect(git(repoDir, 'branch', '--list', dropped.worktree.branch).trim()).toBe('')
     // The user's own checkout is never touched.
     expect(git(repoDir, 'branch', '--show-current').trim()).toBe('feat/user-wip')
+  })
+
+  it('会话仍被后台任务或定时唤醒持有时禁止提前删除未交付工作树，并在释放后删除且记录审计日志 (#4623)', async () => {
+    const { sessions, targets, logs } = createHarness()
+    await sessions.load()
+
+    const work = await sessions.createBotWorkSession({
+      projectPath: repoDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Run long background verification',
+      title: 'Background check',
+      level: 'commands',
+      bot: makeBotRef({ requestId: 'req-bg-hold' }),
+    })
+    const summary = sessions.summary(work.sessionId)
+    const wt = summary.worktree!
+    const acpId = summary.acpSessionId!
+    const target = targets.get(acpId)!
+    // 等待首轮结束进入 ready 状态，再模拟后台长命令持仓。
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+
+    // 模拟会话未改动仓内代码但启动了后台长命令（session held: background）。
+    target.apply({ patches: [], effects: [{ kind: 'background', running: true }] })
+    expect(sessions.sessionHoldReason(work.sessionId)).toBe('background')
+
+    // 工作树内无改动，但在后台任务持有期间必须拒绝自动清理，保留工作树和分支。
+    expect(await sessions.removeBotWorktree(work.sessionId, 'merged')).toBe('kept')
+    await expect(stat(wt.path)).resolves.toBeDefined()
+    expect(git(repoDir, 'branch', '--list', wt.branch).trim()).toContain(wt.branch)
+    expect(
+      logs.some(
+        (line) =>
+          line.includes('Skipped worktree cleanup') &&
+          line.includes(work.sessionId) &&
+          line.includes(wt.branch) &&
+          line.includes('background'),
+      ),
+    ).toBe(true)
+
+    // 切换为定时唤醒持仓同样必须保护工作树不被提前删除。
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'backgroundRunning', running: false, listed: true },
+        { kind: 'scheduled', jobs: 1 },
+      ],
+    })
+    expect(sessions.sessionHoldReason(work.sessionId)).toBe('scheduled')
+    expect(await sessions.removeBotWorktree(work.sessionId, 'merged')).toBe('kept')
+    await expect(stat(wt.path)).resolves.toBeDefined()
+
+    // 后台与定时任务全部结束后，允许清理工作树与分支，并输出含 sessionId、branch、reason 的审计日志。
+    target.apply({ patches: [], effects: [{ kind: 'scheduled', jobs: 0 }] })
+    expect(sessions.sessionHoldReason(work.sessionId)).toBeNull()
+    expect(await sessions.removeBotWorktree(work.sessionId, 'merged')).toBe('removed')
+    await expect(stat(wt.path)).rejects.toBeDefined()
+    expect(git(repoDir, 'branch', '--list', wt.branch).trim()).toBe('')
+    expect(
+      logs.some(
+        (line) =>
+          line.includes('Removed worktree') &&
+          line.includes(work.sessionId) &&
+          line.includes(wt.branch) &&
+          line.includes('reason=bot-merged'),
+      ),
+    ).toBe(true)
   })
 })

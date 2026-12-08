@@ -552,6 +552,11 @@ export interface SessionRecord {
    */
   systemPromptSentTo?: string
   /**
+   * 按底层 acpSessionId 冻结的静态系统提示词前缀快照，防止空闲释放重连或宿主重启后
+   * 因动态 memory / botContext 变动改写 system prompt 前缀而击穿提示词缓存。
+   */
+  promptPrefixSnapshot?: PromptPrefixSnapshot
+  /**
    * The next-message suggestion route pinned when this Antigravity session received its prompt
    * instructions, so resumed sessions stay aligned with what the agent was told at start.
    */
@@ -618,6 +623,14 @@ export interface RewoundRecord {
   carry?: PendingCarry
   /** How the last turn set aside ended, which Put back restores. */
   lastTurn?: LastTurn
+}
+
+/** 按底层 acpSessionId 冻结的静态提示词前缀快照（仅新建、renew 或 compaction 后刷新）。 */
+export interface PromptPrefixSnapshot {
+  acpSessionId: string
+  memory: { text: string } | null
+  botContext: string | null
+  systemPromptAppend?: string | null
 }
 
 /** The values of the last request a session made outside Kettu, as its agent recorded them. */
@@ -1338,6 +1351,38 @@ function configValuesOf(value: unknown): { config?: Record<string, string | bool
   return Object.keys(config).length > 0 ? { config } : {}
 }
 
+function promptPrefixSnapshotOf(value: unknown): {
+  promptPrefixSnapshot?: PromptPrefixSnapshot
+} {
+  if (!isRecord(value) || !isString(value.acpSessionId) || value.acpSessionId === '') return {}
+  let memory: { text: string } | null
+  if (value.memory === null) {
+    memory = null
+  } else if (isRecord(value.memory) && isString(value.memory.text)) {
+    memory = { text: value.memory.text }
+  } else {
+    return {}
+  }
+  let botContext: string | null
+  if (value.botContext === null || isString(value.botContext)) {
+    botContext = value.botContext
+  } else {
+    return {}
+  }
+  const hasAppend = 'systemPromptAppend' in value && value.systemPromptAppend !== undefined
+  if (hasAppend && value.systemPromptAppend !== null && !isString(value.systemPromptAppend)) {
+    return {}
+  }
+  return {
+    promptPrefixSnapshot: {
+      acpSessionId: value.acpSessionId,
+      memory,
+      botContext,
+      ...(hasAppend ? { systemPromptAppend: value.systemPromptAppend as string | null } : {}),
+    },
+  }
+}
+
 function outsideOf(value: unknown): { outside?: OutsideValues } {
   if (!isRecord(value)) return {}
   const text = (field: unknown): field is string => isString(field) && field !== ''
@@ -1656,6 +1701,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.systemPromptSentTo) && item.systemPromptSentTo !== ''
         ? { systemPromptSentTo: item.systemPromptSentTo }
         : {}),
+      ...promptPrefixSnapshotOf(item.promptPrefixSnapshot),
       ...(item.suggestRoute === 'marker' ||
       item.suggestRoute === 'tool' ||
       item.suggestRoute === 'off'

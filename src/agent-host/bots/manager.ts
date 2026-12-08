@@ -563,6 +563,8 @@ export interface BotSessionBridge {
   hasActiveMainSession?(sessionId: string, botId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
+  /** 返回本地会话当前阻止释放或工作树自动清理的持有原因（如 background/scheduled）；无持有时返回 null。 */
+  sessionHoldReason?(sessionId: string): string | null
   /** A local work session's state as the Bot sees it; null when it is gone. */
   workState?(sessionId: string): BotWorkSessionState | null
   /** Returns whether a local session is currently awaiting user approval on a card. */
@@ -8204,7 +8206,9 @@ export class BotManager {
       }
     }
     await this.persistRequests()
-    if (request.worktree && !request.delivery) void this.cleanUpUndelivered(request)
+    if (request.worktree && !request.delivery) {
+      void this.cleanUpUndelivered(request, 'request-cancelled')
+    }
     if (bot) {
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
@@ -12093,7 +12097,9 @@ export class BotManager {
     if (request.status === 'cancelled' && prevStatus !== 'cancelled') {
       this.releaseStartupAutoResumeSlot(request.id)
       await this.persistRequests()
-      if (request.worktree && !request.delivery) void this.cleanUpUndelivered(request)
+      if (request.worktree && !request.delivery) {
+        void this.cleanUpUndelivered(request, 'session-cancelled')
+      }
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
@@ -12131,7 +12137,12 @@ export class BotManager {
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
     if (request.delivery) void this.cleanUpDelivery(request)
-    else if (request.worktree) void this.cleanUpUndelivered(request)
+    else if (request.worktree) {
+      void this.cleanUpUndelivered(
+        request,
+        request.status === 'failed' ? 'request-failed' : 'undelivered',
+      )
+    }
     const latestBot = this.bots.get(request.botId)
     if (
       latestBot &&
@@ -12441,6 +12452,19 @@ export class BotManager {
     return request
   }
 
+  /** 检查本地工作会话是否仍被后台任务、定时唤醒或活跃运行持有，持有期间禁止自动清理工作树。 */
+  private workSessionCleanupHold(request: BotRequest): string | null {
+    if (!request.sessionId || request.targetHostId !== null) return null
+    const held = this.deps.sessions.sessionHoldReason?.(request.sessionId) ?? null
+    if (held !== null) return held
+    if (this.deps.sessions.isSessionRunning(request.sessionId)) return 'running'
+    if (this.deps.sessions.isSessionWaiting?.(request.sessionId)) return 'waiting'
+    if (this.deps.sessions.workState?.(request.sessionId)?.workPending === true) {
+      return 'workPending'
+    }
+    return null
+  }
+
   /**
    * Removes the worktree of ended work whose change is merged, here or on the computer it ran on,
    * and marks its delivery cleaned up. Work still running or discarded is left alone.
@@ -12450,10 +12474,24 @@ export class BotManager {
     if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return
     if (!request.sessionId || !request.worktree) return
     if (!BOT_TERMINAL_STATUSES.has(request.status)) return
+    const held = this.workSessionCleanupHold(request)
+    if (held !== null) {
+      this.deps.log(
+        'info',
+        `Skipped delivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged): held (${held})`,
+      )
+      return
+    }
     if (this.deliveryCleaning.has(request.id)) return
     this.deliveryCleaning.add(request.id)
     try {
       const result = await this.removeWorkWorktree(request, 'merged')
+      if (result === 'removed') {
+        this.deps.log(
+          'info',
+          `Cleaned up delivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged)`,
+        )
+      }
       if (result !== 'removed' && result !== 'gone') return
       const latest = this.requests.get(request.id)
       if (!latest?.delivery || latest.delivery.cleanedAt !== undefined) return
@@ -12479,11 +12517,25 @@ export class BotManager {
    * Removes the worktree of ended work that reported no delivery once nothing in it is left to
    * keep: no commit outside its base and no uncommitted file. One holding a change stays.
    */
-  private async cleanUpUndelivered(request: BotRequest): Promise<void> {
+  private async cleanUpUndelivered(request: BotRequest, reason = 'undelivered'): Promise<void> {
     if (!request.sessionId || this.deliveryCleaning.has(request.id)) return
+    const held = this.workSessionCleanupHold(request)
+    if (held !== null) {
+      this.deps.log(
+        'info',
+        `Skipped undelivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason}): held (${held})`,
+      )
+      return
+    }
     this.deliveryCleaning.add(request.id)
     try {
-      await this.removeWorkWorktree(request, 'merged')
+      const result = await this.removeWorkWorktree(request, 'merged')
+      if (result === 'removed') {
+        this.deps.log(
+          'info',
+          `Cleaned up undelivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason})`,
+        )
+      }
     } catch (error) {
       this.deps.log(
         'warn',
