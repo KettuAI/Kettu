@@ -560,7 +560,7 @@
     "routerModelCaption": "{{name}} · {{model}} · picks the model each turn",
     "handoffInlineNote": "Hands off like switching agents: keeps conversation, rebuilds prompt cache",
     "handoffCaption": "Hands off like switching agents",
-    "menuAction": "Choose model providers",
+    "menuAction": "Manage model providers…",
     "switchNotice": {
       "title": "Next turn switches to {{target}}",
       "sameProtocol": "Same-protocol switch takes effect on the next turn; prompt cache rebuilds from scratch.",

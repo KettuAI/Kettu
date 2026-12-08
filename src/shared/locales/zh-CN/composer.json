@@ -542,7 +542,7 @@
     "routerModelCaption": "{{name}} · {{model}} · 每一轮由 {{name}} 挑模型",
     "handoffInlineNote": "换过去按换智能体接续：对话留着，prompt cache 从头建",
     "handoffCaption": "换过去按换智能体接续",
-    "menuAction": "选模型服务商",
+    "menuAction": "管理模型服务商…",
     "switchNotice": {
       "title": "下一轮起改用 {{target}}",
       "sameProtocol": "同协议切换，下一轮起生效，prompt cache 从头建。",
