@@ -699,6 +699,22 @@
       "background": "The computer was cut off while background work ran; Kettu asked this work to check it and continue",
       "released": "Started again; Kettu asked this work to continue from where it stopped"
     },
+    "resumeDivider": {
+      "label": "{{prefix}} · {{suffix}}",
+      "prefix": {
+        "update": "Kettu updated to {{version}}",
+        "updateBare": "Kettu restarted for an update",
+        "restart": "Kettu restarted",
+        "crash": "Kettu quit unexpectedly",
+        "retry": "Retrying"
+      },
+      "suffix": {
+        "default": "Continuing where it stopped",
+        "background": "Checking background work, then continuing",
+        "user": "Checking what still needs you, then continuing"
+      },
+      "sentToAgent": "Sent to the agent"
+    },
     "decisionAnswer": {
       "pick": "You picked {{label}}",
       "pickWithNote": "You picked {{label}} — {{note}}",

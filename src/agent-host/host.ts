@@ -2510,6 +2510,7 @@ export class AgentHost {
     })
     this.sessions = new SessionManager({
       platform,
+      appVersion: options.appVersion,
       agents: this.agents,
       agentProviders: this.agentProviders,
       projects: this.projects,

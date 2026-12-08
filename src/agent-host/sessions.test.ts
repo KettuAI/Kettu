@@ -90,6 +90,7 @@ function manager(
   projects: Partial<Projects> = {},
   extra: {
     platform?: Platform
+    appVersion?: string
     hostId?: string
     agents?: Record<string, unknown>
     outside?: OutsideReader
@@ -119,6 +120,7 @@ function manager(
   const added: string[] = []
   const deps = {
     platform: extra.platform ?? 'darwin',
+    ...(extra.appVersion !== undefined ? { appVersion: extra.appVersion } : {}),
     ...(extra.hostId ? { hostId: extra.hostId } : {}),
     agents: {
       has: () => true,
@@ -9383,6 +9385,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       ],
       setAside: [],
     }
+    const origins: unknown[] = []
     const threads: Partial<ThreadStore> = {
       page: async () => ({
         head: stored.head,
@@ -9395,6 +9398,9 @@ describe('sessions.retry error recovery and subagent guard', () => {
       }),
       load: async () => stored,
       write: async () => undefined,
+      putOrigin: async (_sessionId, origin) => {
+        origins.push(origin)
+      },
     }
 
     const seed = manager({}, { threads })
@@ -9451,6 +9457,357 @@ describe('sessions.retry error recovery and subagent guard', () => {
         text: 'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.',
       },
     ])
+    const snapshot = await sessions.open('sess-wakeup-retry')
+    const retryEntry = snapshot.entries.find(
+      (entry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
+        entry.kind === 'user' && entry.id !== 'u:1',
+    )
+    expect(retryEntry).toMatchObject({
+      kind: 'user',
+      kettu: true,
+      from: {
+        sessionId: '',
+        title: '',
+        report: false,
+        event: { kind: 'retried' },
+      },
+      content: [
+        {
+          type: 'text',
+          text: 'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.',
+        },
+      ],
+    })
+    expect(origins).toEqual([
+      {
+        text: 'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.',
+        origin: {
+          kettu: true,
+          from: { sessionId: '', title: '', report: false, event: { kind: 'retried' } },
+        },
+      },
+    ])
+  })
+
+  it('records a Kettu retried divider on trailingRetryableNotice and reuses it without interSession on a second retry', async () => {
+    const repo = path.join(dir, 'repo-trailing-retry')
+    await mkdir(repo, { recursive: true })
+
+    const promptCalls: Array<{ prompt: unknown; options?: unknown }> = []
+    let failNext = true
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (_acpId: string, prompt: unknown, _onSent?: unknown, options?: unknown) => {
+        promptCalls.push({ prompt, options })
+        if (failNext) {
+          failNext = false
+          throw new Error('temporary network drop')
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const failedNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'n:1',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'stream ended',
+      cause: 'turn_failed',
+    }
+    const stored: StoredThread = {
+      head: { agentId: 'antigravity', acpSessionId: 'acp-trailing-1' },
+      session: EMPTY_SESSION,
+      entries: [{ pos: 0, entry: failedNotice }],
+      setAside: [],
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async () => ({
+        head: stored.head,
+        session: stored.session,
+        entries: [failedNotice],
+        from: 50,
+        older: 50,
+        plan: null,
+      }),
+      load: async () => stored,
+      write: async () => undefined,
+      putOrigin: async () => undefined,
+    }
+
+    const seed = manager({}, { threads })
+    const now = Date.now()
+    seed.file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-trailing-retry',
+          agentId: 'antigravity',
+          acpSessionId: 'acp-trailing-1',
+          projectPath: repo,
+          title: 'Trailing failed notice',
+          createdAt: now,
+          updatedAt: now,
+          lastViewedAt: now,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    await seed.file.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        threads,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    await sessions.retry('sess-trailing-retry')
+    await vi.waitFor(() => {
+      expect(promptCalls).toHaveLength(1)
+    })
+    await vi.waitFor(async () => {
+      const snap = await sessions.open('sess-trailing-retry')
+      expect(snap.session.status).toBe('ready')
+    })
+
+    const afterFirst = await sessions.open('sess-trailing-retry')
+    const firstRetryEntries = afterFirst.entries.filter(
+      (entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user',
+    )
+    expect(firstRetryEntries).toHaveLength(1)
+    expect(firstRetryEntries[0]).toMatchObject({
+      kettu: true,
+      from: { sessionId: '', title: '', report: false, event: { kind: 'retried' } },
+    })
+
+    // A second retry reuses the recorded divider entry and does not treat it as inter-session.
+    await sessions.retry('sess-trailing-retry')
+    await vi.waitFor(() => {
+      expect(promptCalls).toHaveLength(2)
+    })
+    expect(promptCalls[1]?.options).toBeUndefined()
+    const afterSecond = await sessions.open('sess-trailing-retry')
+    const secondRetryEntries = afterSecond.entries.filter(
+      (entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user',
+    )
+    expect(secondRetryEntries).toHaveLength(1)
+  })
+
+  it('records Kettu resumed divider metadata and version on resumeInterrupted while keeping the prompt unchanged', async () => {
+    const repo = path.join(dir, 'repo-interrupted-divider')
+    await mkdir(repo, { recursive: true })
+
+    const cases = [
+      {
+        id: 'sess-update-ver',
+        appVersion: '0.1.58',
+        interrupted: { at: Date.now() - 1000, reason: 'update' as const, fromVersion: '0.1.57' },
+        expectedEvent: { kind: 'resumed' as const, reason: 'update' as const, version: '0.1.58' },
+        expectedText:
+          'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.',
+      },
+      {
+        id: 'sess-update-no-ver',
+        appVersion: undefined,
+        interrupted: { at: Date.now() - 1000, reason: 'update' as const },
+        expectedEvent: { kind: 'resumed' as const, reason: 'update' as const },
+        expectedText:
+          'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.',
+      },
+      {
+        id: 'sess-restart-bg',
+        appVersion: '0.1.58',
+        interrupted: {
+          at: Date.now() - 1000,
+          reason: 'restart' as const,
+          waitingBackground: true,
+        },
+        expectedEvent: {
+          kind: 'resumed' as const,
+          reason: 'restart' as const,
+          waiting: 'background' as const,
+          version: '0.1.58',
+        },
+        expectedText:
+          'Kettu restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.',
+      },
+      {
+        id: 'sess-crash-user',
+        appVersion: '0.1.58',
+        interrupted: {
+          at: Date.now() - 1000,
+          reason: 'crash' as const,
+          waitingForUser: true,
+        },
+        expectedEvent: {
+          kind: 'resumed' as const,
+          reason: 'crash' as const,
+          waiting: 'user' as const,
+          version: '0.1.58',
+        },
+        expectedText:
+          'Kettu restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.',
+      },
+    ]
+
+    for (const item of cases) {
+      const promptCalls: unknown[] = []
+      const connection = {
+        isClosed: false,
+        register: () => {},
+        unregister: () => {},
+        reopen: () => {},
+        resumeSession: async () => ({ config: [] }),
+        prompt: async (_acpId: string, prompt: unknown) => {
+          promptCalls.push(prompt)
+          return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+        },
+        cancel: async () => {},
+        close: () => {},
+      }
+      const runtime = {
+        init: {
+          capabilities: {
+            resumeSession: true,
+            loadSession: false,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection,
+      }
+
+      const initialUser: ThreadEntry = {
+        kind: 'user',
+        id: 'u:1',
+        content: [{ type: 'text', text: 'Original task' }],
+      }
+      const stored: StoredThread = {
+        head: { agentId: 'antigravity', acpSessionId: `acp-${item.id}` },
+        session: EMPTY_SESSION,
+        entries: [{ pos: 0, entry: initialUser }],
+        setAside: [],
+      }
+      const threads: Partial<ThreadStore> = {
+        page: async () => ({
+          head: stored.head,
+          session: stored.session,
+          entries: [initialUser],
+          from: 0,
+          older: null,
+          plan: null,
+        }),
+        load: async () => stored,
+        write: async () => undefined,
+        putOrigin: async () => undefined,
+      }
+
+      const seed = manager({}, { threads })
+      const now = Date.now()
+      seed.file.save({
+        version: 1,
+        sessions: [
+          {
+            id: item.id,
+            agentId: 'antigravity',
+            acpSessionId: `acp-${item.id}`,
+            projectPath: repo,
+            title: item.id,
+            createdAt: now,
+            updatedAt: now,
+            lastViewedAt: now,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+            interrupted: item.interrupted,
+          } satisfies SessionRecord,
+        ],
+      })
+      await seed.file.flush()
+
+      const { sessions } = manager(
+        {},
+        {
+          ...(item.appVersion !== undefined ? { appVersion: item.appVersion } : {}),
+          threads,
+          agents: {
+            name: () => 'Google Antigravity',
+            has: () => true,
+            isDisabled: () => false,
+            status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+            runningConfig: () => ({ folder: null, chosen: null }),
+            environmentConfig: () => null,
+            signedIn: () => {},
+            sessionsChanged: () => {},
+            restoreConfig: (_agentId: string, config: unknown) => config,
+          },
+        },
+      )
+      await sessions.load()
+
+      const res = await sessions.resumeInterrupted(item.id)
+      expect(res).toEqual({ resumed: true })
+      await vi.waitFor(() => {
+        expect(promptCalls).toHaveLength(1)
+      })
+      expect(promptCalls[0]).toEqual([{ type: 'text', text: item.expectedText }])
+
+      const snap = await sessions.open(item.id)
+      const resumedEntry = snap.entries.find(
+        (entry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
+          entry.kind === 'user' && entry.id !== 'u:1',
+      )
+      expect(resumedEntry).toMatchObject({
+        kind: 'user',
+        kettu: true,
+        from: {
+          sessionId: '',
+          title: '',
+          report: false,
+          event: item.expectedEvent,
+        },
+        content: [{ type: 'text', text: item.expectedText }],
+      })
+      if (item.appVersion === undefined) {
+        expect(resumedEntry?.from?.event).not.toHaveProperty('version')
+      }
+    }
   })
 
   it('断网/缺模型非限额报错绝不跨模型池或全局误判为用量限额，且拒绝调度自动继续 (#4556)', async () => {

@@ -17,7 +17,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
-import { parseAgyInlineWarning, sessionReportFrom } from '@shared/thread'
+import { isKettuDividerEvent, parseAgyInlineWarning, sessionReportFrom } from '@shared/thread'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import {
   Collapsible,
@@ -62,6 +62,7 @@ import {
   FromSessionCard,
   KettuCard,
   KettuEventLine,
+  KettuResumeDivider,
   ReportLine,
 } from './session-origin'
 import { turnEndTagText } from './turn-end'
@@ -112,11 +113,15 @@ export const UserEntry = memo(function UserEntry({
   if (report) {
     return <ReportLine from={report} ended={report.ended} end={end} className={animation} />
   }
-  // Kettu's own nudge to the agent, such as a work session's request or a resume, is an event.
+  // Kettu's own nudge to the agent, such as a work session's request, resume, or retry, is an event.
   if (entry.from?.event) {
     return (
       <div className={cn('flex flex-col', animation)}>
-        <KettuEventLine from={entry.from} event={entry.from.event} />
+        {isKettuDividerEvent(entry.from.event) ? (
+          <KettuResumeDivider event={entry.from.event} content={entry.content} />
+        ) : (
+          <KettuEventLine from={entry.from} event={entry.from.event} />
+        )}
         {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
       </div>
     )
