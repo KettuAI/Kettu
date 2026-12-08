@@ -5,9 +5,8 @@ export const CURSOR: AgentDefinition = {
   name: 'Cursor',
   reportsAccount: true,
   registryId: 'cursor',
-  // It reads a folder's own MCP servers and hooks only from its process's folder, the home folder,
-  // and the flag keeps them off even so (read in 2026.11.13's bundle; global options go first).
-  launch: { kind: 'binary', command: 'cursor-agent', args: ['--disable-project-configs', 'acp'] },
+  // 新版 cursor-agent 已不再支持 `--disable-project-configs`，启动 ACP 与执行 login/about 子命令统一省略该参数。
+  launch: { kind: 'binary', command: 'cursor-agent', args: ['acp'] },
   install: {
     hint: 'detect.hint.cursor',
     url: 'https://cursor.com/docs/cli/acp',

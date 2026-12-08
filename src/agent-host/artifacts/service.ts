@@ -431,6 +431,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   computer?: ComputerCalls
   /** The workflow tools; without them the service lists none. */
   workflow?: WorkflowToolsDeps
+  /** 工作流卡片工具在服务端完成执行后的通知，供宿主在 ACP 省略输出时补齐卡片元数据。 */
+  workflowCalled?(sessionId: string, name: string, result: CallToolResult): void
   /** 可选覆盖 `report_step` 的服务端执行期限（毫秒），默认 `DEFAULT_REPORT_TIMEOUT_MS`。 */
   reportStepTimeoutMs?: number
   /**
@@ -2600,6 +2602,7 @@ export class ArtifactService {
             `workflow.report_step mcp_responded session=${caller.sessionId} isError=${Boolean(res.isError)} accepted=${accepted} code=${code} totalMs=${Date.now() - startedAt}`,
           )
         }
+        this.deps.workflowCalled?.(caller.sessionId, name, res)
         return res
       } catch (error) {
         if (isReport) {
