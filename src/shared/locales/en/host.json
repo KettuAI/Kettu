@@ -539,6 +539,7 @@
       "desktopApp": "{{file}} is a desktop app, not a command-line program."
     },
     "unknownUsageReply": "The vendor returned an unknown usage reply",
+    "limitsMethodUnsupported": "This version of {{agent}} does not report plan limits",
     "grokUsageUnavailable": "This version of Grok does not report plan usage",
     "grokTeamManagedUsage": "Usage limits are managed by your team",
     "unknownAccountReply": "{{agent}} returned an unknown account reply",

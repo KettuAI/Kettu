@@ -74,6 +74,7 @@ describe('harness capability matrix vs agent-host registries', () => {
     expect(ANTIGRAVITY.limitsReason).toBeUndefined()
     expect(HARNESS_CAPABILITIES.antigravity.planLimits).toEqual({ status: 'supported' })
     expect(HARNESS_CAPABILITIES.antigravity.usageHistory).toEqual({ status: 'supported' })
+    expect(HARNESS_CAPABILITIES.grok.usageHistory).toEqual({ status: 'supported' })
   })
 
   it('matches workflowsAndRoutines against STEP_HARNESSES and ROUTINE_HARNESSES', () => {

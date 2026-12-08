@@ -1,8 +1,28 @@
+import { chmod, writeFile } from 'node:fs/promises'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { parseQoderUsage, readQoderUsage } from './qoder'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { ProgramOptions, ProgramRun } from '../adapter-install'
+import { AgentManager } from '../agents'
+import { QODER_CN } from '../agents/qoder-cn'
+import type { AgentConnection, AgentInit } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import type { ProcessDriver } from '../driver'
+import { TextRing } from '../ring'
+import { EnvironmentService } from '../shell-env'
+import { tempFolder } from '../testing/temp'
+import {
+  formatQoderPlan,
+  parseQoderStatusJson,
+  parseQoderStatusOutput,
+  parseQoderStatusText,
+  parseQoderUsage,
+  readQoderCliStatus,
+  readQoderStatus,
+  readQoderUsage,
+} from './qoder'
 
 const tempDirs: string[] = []
 
@@ -633,5 +653,407 @@ describe('readQoderUsage', () => {
     await expect(
       readQoderUsage('/nonexistent-qoder-binary-kettu-test', ['--sdk'], process.env, 10, 500),
     ).rejects.toThrow()
+  })
+})
+
+const QODER_CN_STATUS_JSON = {
+  logged_in: true,
+  version: '1.1.107',
+  allow_byok: 0,
+  auth_source: 'local',
+  account_type: 'user',
+  login_method: 'browser',
+  username: 'nick0673793711',
+  avatar_url: 'https://qoder.com.cn/users/redacted/default/avatars',
+  user_type: 'personal_standard',
+}
+
+const QODER_CN_STATUS_TEXT = [
+  'Version: 1.1.107',
+  'Username: nick0673793711',
+  'Avatar: https://qoder.com.cn/users/redacted/default/avatars',
+  'User Type: personal_standard',
+  'Login Method: browser',
+  'Auth Source: local',
+].join('\n')
+
+describe('Qoder CN 1.1.107 status & quota decoupling (#4598)', () => {
+  it('parses `qoderclicn status -o json` with personal_standard and username', () => {
+    expect(formatQoderPlan('personal_standard')).toBe('Personal Standard')
+    expect(formatQoderPlan('Pro — Plus')).toBe('Pro — Plus')
+    expect(parseQoderStatusJson(QODER_CN_STATUS_JSON)).toEqual({
+      loggedIn: true,
+      account: {
+        kind: 'account',
+        label: 'Personal Standard · nick0673793711',
+        email: null,
+      },
+      tier: 'Personal Standard',
+      username: 'nick0673793711',
+    })
+    expect(parseQoderStatusJson({ logged_in: false })).toEqual({
+      loggedIn: false,
+      account: null,
+    })
+    expect(parseQoderStatusJson({ version: '1.1.107' })).toBeNull()
+  })
+
+  it('falls back to plain `status` text when `-o json` is unsupported', async () => {
+    expect(parseQoderStatusText(QODER_CN_STATUS_TEXT)).toEqual({
+      loggedIn: true,
+      account: {
+        kind: 'account',
+        label: 'Personal Standard · nick0673793711',
+        email: null,
+      },
+      tier: 'Personal Standard',
+      username: 'nick0673793711',
+    })
+    expect(parseQoderStatusText('Status: Not logged in\n')).toEqual({
+      loggedIn: false,
+      account: null,
+    })
+    expect(
+      parseQoderStatusOutput({
+        code: 1,
+        stdout: '',
+        stderr: 'Error: unknown flag -o',
+      }),
+    ).toBeNull()
+
+    const calls: string[][] = []
+    const status = await readQoderCliStatus(
+      'qoderclicn',
+      [],
+      process.env,
+      5000,
+      async (_cmd, args) => {
+        calls.push(args)
+        if (args.includes('-o')) {
+          return { code: 2, stdout: '', stderr: 'unknown flag: -o' }
+        }
+        return { code: 0, stdout: QODER_CN_STATUS_TEXT, stderr: '' }
+      },
+    )
+    expect(calls).toEqual([['status', '-o', 'json'], ['status']])
+    expect(status?.account).toEqual({
+      kind: 'account',
+      label: 'Personal Standard · nick0673793711',
+      email: null,
+    })
+  })
+
+  it('parses personal_standard and snake_case daemon.get_usage_info payloads', () => {
+    expect(
+      parseQoderUsage(
+        {
+          usage: {
+            user_type: 'personal_standard',
+            user_quota: { used: 0, total: 0, unit: 'credits' },
+          },
+        },
+        100,
+      ),
+    ).toEqual({
+      tier: 'Personal Standard',
+      limits: [],
+      balances: [],
+    })
+
+    const snakeQuota = parseQoderUsage(
+      {
+        account_usage: {
+          user_type: 'personal_pro',
+          user_quota: {
+            credits_used: 120,
+            credits_total: 1000,
+            reset_at: '2026-12-31T00:00:00Z',
+          },
+          add_on_quota: { credits_remaining: 25 },
+        },
+      },
+      200,
+    )
+    expect(snakeQuota?.tier).toBe('Personal Pro')
+    expect(snakeQuota?.limits[0]).toMatchObject({
+      window: 'monthly',
+      usedPercent: 12,
+      resetsAt: Date.parse('2026-12-31T00:00:00Z'),
+      amount: { used: 120, total: 1000, unit: 'credits' },
+    })
+    expect(snakeQuota?.balances).toEqual([
+      { label: 'Add-on credits', amount: 25, currency: 'credits' },
+    ])
+  })
+
+  it('keeps signed-in account when daemon.get_usage_info returns empty quota or errors', async () => {
+    const emptyUsageScript = `
+      let buf = '';
+      process.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        for (let nl = buf.indexOf('\\n'); nl >= 0; nl = buf.indexOf('\\n')) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const frame = JSON.parse(line);
+          if (frame.request.type === 'daemon.initialize') {
+            process.stdout.write(JSON.stringify({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: frame.request_id, response: { daemon_protocol_version: 2 } },
+            }) + '\\n');
+          } else if (frame.request.type === 'daemon.get_usage_info') {
+            process.stdout.write(JSON.stringify({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: frame.request_id, response: { usage: null, session: { total_credits: 0 } } },
+            }) + '\\n');
+          }
+        }
+      });
+    `
+
+    const emptyRead = await readQoderStatus(
+      process.execPath,
+      [...nodeArgs(emptyUsageScript), '--'],
+      process.env,
+      1000,
+      {
+        runStatus: async () => ({
+          code: 0,
+          stdout: JSON.stringify(QODER_CN_STATUS_JSON),
+          stderr: '',
+        }),
+      },
+    )
+    expect(emptyRead).toEqual({
+      account: {
+        kind: 'account',
+        label: 'Personal Standard · nick0673793711',
+        email: null,
+      },
+      usage: {
+        account: {
+          kind: 'account',
+          label: 'Personal Standard · nick0673793711',
+          email: null,
+        },
+        tier: 'Personal Standard',
+        limits: [],
+        balances: [],
+      },
+      signedOut: false,
+      quotaError: null,
+    })
+
+    const errorUsageScript = `
+      let buf = '';
+      process.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        for (let nl = buf.indexOf('\\n'); nl >= 0; nl = buf.indexOf('\\n')) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const frame = JSON.parse(line);
+          if (frame.request.type === 'daemon.initialize') {
+            process.stdout.write(JSON.stringify({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: frame.request_id, response: { daemon_protocol_version: 2 } },
+            }) + '\\n');
+          } else if (frame.request.type === 'daemon.get_usage_info') {
+            process.stdout.write(JSON.stringify({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: frame.request_id,
+                response: { usage: null, usage_error: 'quota service temporarily unavailable' },
+              },
+            }) + '\\n');
+          }
+        }
+      });
+    `
+
+    const errorRead = await readQoderStatus(
+      process.execPath,
+      [...nodeArgs(errorUsageScript), '--'],
+      process.env,
+      1000,
+      {
+        runStatus: async () => ({
+          code: 0,
+          stdout: JSON.stringify(QODER_CN_STATUS_JSON),
+          stderr: '',
+        }),
+      },
+    )
+    expect(errorRead).toEqual({
+      account: {
+        kind: 'account',
+        label: 'Personal Standard · nick0673793711',
+        email: null,
+      },
+      usage: null,
+      signedOut: false,
+      quotaError: 'quota service temporarily unavailable',
+    })
+  })
+
+  it('decouples Qoder CN account state from quota failures in AgentManager', async () => {
+    const root = await tempFolder('kettu-qoder-cn-agent-')
+    const program = path.join(root, process.platform === 'win32' ? 'qoderclicn.cmd' : 'qoderclicn')
+    const sdkStub = path.join(root, 'qoderclicn-sdk.cjs')
+    await writeFile(
+      sdkStub,
+      `
+      let buf = '';
+      process.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        for (let nl = buf.indexOf('\\n'); nl >= 0; nl = buf.indexOf('\\n')) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const frame = JSON.parse(line);
+          if (frame.request.type === 'daemon.initialize') {
+            process.stdout.write(JSON.stringify({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: frame.request_id, response: { daemon_protocol_version: 2 } },
+            }) + '\\n');
+          } else if (frame.request.type === 'daemon.get_usage_info') {
+            process.stdout.write(JSON.stringify({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: frame.request_id,
+                response: { usage: null, usage_error: 'quota endpoint returned 503' },
+              },
+            }) + '\\n');
+          }
+        }
+      });
+      `,
+      'utf8',
+    )
+    if (process.platform === 'win32') {
+      await writeFile(program, `@echo off\r\n"${process.execPath}" "${sdkStub}" %*\r\n`, 'utf8')
+    } else {
+      await writeFile(program, `#!/bin/sh\nexec "${process.execPath}" "${sdkStub}" "$@"\n`, 'utf8')
+      await chmod(program, 0o755)
+    }
+
+    const init: AgentInit = {
+      protocolVersion: 1,
+      name: 'Qoder CN',
+      version: '1.1.107',
+      capabilities: {
+        loadSession: true,
+        listSessions: true,
+        resumeSession: false,
+        closeSession: false,
+        deleteSession: false,
+        forkSession: false,
+        forkAtMessage: false,
+        ownTitles: null,
+        logout: false,
+        steering: false,
+        mcpHttp: false,
+        mcpSse: false,
+        mcpStdio: true,
+        prompt: { image: false, audio: false, embeddedContext: true },
+      },
+      authMethods: [],
+      raw: {},
+    }
+    const connection = {
+      closed: new Promise<void>(() => {}),
+      initialize: async () => init,
+      authenticate: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+    const driver: ProcessDriver = { kind: 'process', connect: () => connection }
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const settled = new Promise<never>(() => {})
+    const hostSettings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { 'qoder-cn': { enabled: true, binaryPath: program } },
+      addedAgents: [],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const agents = new AgentManager({
+      catalog: [QODER_CN],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => ({
+          pid: null,
+          startedAt: 0,
+          exited: settled,
+          hasExited: false,
+          stop: async () => ({ code: 0, signal: null }),
+          kill: async () => {},
+          transport: {} as never,
+          child: {} as never,
+        }),
+      },
+      settings: () => hostSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      drivers: { acp: driver },
+      probeCli: async () => ({ version: '1.1.107' }),
+      runProgram: async (options: ProgramOptions): Promise<ProgramRun> => {
+        const stdout = options.args.includes('status') ? JSON.stringify(QODER_CN_STATUS_JSON) : ''
+        const output = new TextRing(4096)
+        if (stdout) output.push(stdout)
+        return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    // 额度读取报错时不得覆盖已确认的登录账号状态，也不得报 unknownAccountReply。
+    await expect(agents.refreshAccount('qoder-cn', { force: true })).rejects.toThrow(
+      'quota endpoint returned 503',
+    )
+    const status = (await agents.list()).find((item) => item.id === 'qoder-cn')
+    expect(status?.signIn).toBe('signed-in')
+    expect(status?.account).toEqual({
+      kind: 'account',
+      label: 'Personal Standard · nick0673793711',
+      email: null,
+    })
+    expect(status?.limitsError).toBe('quota endpoint returned 503')
   })
 })

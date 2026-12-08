@@ -20,6 +20,12 @@ export type GrokCliUsageResult =
   | { kind: 'unauthenticated' }
   | { kind: 'unavailable' }
 
+/** 通过 `grok whoami` / `grok about` 解析到的账号身份信息。 */
+export interface GrokCliIdentity {
+  email: string | null
+  tier: string | null
+}
+
 /** 用于识别订阅登录提供方的精简认证方法形状。 */
 export interface GrokAuthMethodLike {
   id: string
@@ -698,4 +704,141 @@ export function parseGrokCliUsage(
     if (textParsed) return textParsed
   }
   return { kind: 'unavailable' }
+}
+
+const GROK_EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/
+const GROK_EMPTY_TIER_VALUES = new Set([
+  'none',
+  'null',
+  'unknown',
+  'n/a',
+  '-',
+  '—',
+  'not signed in',
+  'not logged in',
+  'unauthenticated',
+])
+
+function cleanIdentityTier(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const trimmed = raw
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .trim()
+  if (!trimmed || GROK_EMPTY_TIER_VALUES.has(trimmed.toLowerCase())) return null
+  return trimmed
+}
+
+function extractEmail(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const match = GROK_EMAIL_PATTERN.exec(raw)
+  return match ? match[0] : null
+}
+
+/**
+ * 解析 `grok whoami` / `grok about` 输出中的真实邮箱与套餐等级（同时兼容纯文本键值、
+ * `Signed in as <email>` 与 JSON 结构）。
+ */
+export function parseGrokIdentityText(raw: string): GrokCliIdentity | null {
+  const clean = raw.replace(ANSI_PATTERN, '').replace(/\r\n?/g, '\n').trim()
+  if (!clean) return null
+
+  if (clean.startsWith('{')) {
+    try {
+      const root = object(JSON.parse(clean))
+      if (root) {
+        const user = object(root.user) ?? object(root.account) ?? object(root.data) ?? root
+        const email =
+          extractEmail(pickString(root, ['email', 'userEmail', 'user_email'])) ??
+          extractEmail(pickString(user, ['email', 'userEmail', 'user_email']))
+        const tier = cleanIdentityTier(
+          pickString(root, [
+            'subscriptionTier',
+            'subscription_tier',
+            'plan',
+            'planName',
+            'plan_name',
+            'tier',
+          ]) ??
+            pickString(user, [
+              'subscriptionTier',
+              'subscription_tier',
+              'plan',
+              'planName',
+              'plan_name',
+              'tier',
+            ]),
+        )
+        if (email || tier) return { email, tier }
+      }
+    } catch {
+      // 非完整 JSON 时回退到纯文本解析。
+    }
+  }
+
+  let email: string | null = null
+  let tier: string | null = null
+
+  for (const rawLine of clean.split('\n')) {
+    const line = rawLine
+      .trim()
+      .replace(/^[│|*•-]\s+/, '')
+      .trim()
+    if (!line) continue
+
+    const labeledEmail =
+      /^(?:email|e-mail|account|user|signed\s+in\s+as|logged\s+in\s+as|authenticated\s+as)\b\s*(?:[:=]|\s{2,}|\s+)\s*(.+)$/i.exec(
+        line,
+      )
+    if (labeledEmail) {
+      const value = labeledEmail[1]!.trim()
+      const found = extractEmail(value)
+      if (found && !email) {
+        email = found
+        // 兼容 `Signed in as alice@example.com (Pro)` 这类末尾括注套餐的格式。
+        if (!tier) {
+          const paren = /\(([^()@/:]+)\)\s*$/.exec(value)
+          const maybeTier = cleanIdentityTier(paren?.[1])
+          if (maybeTier) tier = maybeTier
+        }
+      }
+      continue
+    }
+
+    const tierMatch =
+      /^(?:subscription\s+tier|subscription|plan(?:\s+tier|\s+name)?|tier)\s*(?:[:=]|\s{2,})\s*(.+)$/i.exec(
+        line,
+      )
+    if (tierMatch) {
+      const parsedTier = cleanIdentityTier(tierMatch[1])
+      if (parsedTier && !tier) tier = parsedTier
+      continue
+    }
+
+    // 兼容 `grok whoami` 仅打印单行邮箱（或 `<email> (<Tier>)`）。
+    if (!email) {
+      const bareEmail =
+        /^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})(?:\s+\(([^()@/:]+)\))?$/.exec(line)
+      if (bareEmail) {
+        email = bareEmail[1]!
+        if (!tier) {
+          const maybeTier = cleanIdentityTier(bareEmail[2])
+          if (maybeTier) tier = maybeTier
+        }
+      }
+    }
+  }
+
+  if (!email && !tier) return null
+  return { email, tier }
+}
+
+/** 解析 `grok whoami` 或 `grok about` 子进程结果；非零退出码视为不可用并返回 `null`。 */
+export function parseGrokCliIdentity(run: {
+  code: number | null
+  stdout: string
+  stderr: string
+}): GrokCliIdentity | null {
+  if (run.code !== 0) return null
+  return parseGrokIdentityText(run.stdout)
 }
