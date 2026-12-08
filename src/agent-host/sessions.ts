@@ -293,6 +293,7 @@ import {
   type BotWorkRequestEntry,
   type DecisionEntry,
   type FromKettuEvent,
+  type InterruptedResumeWaiting,
   type GenUiEntry,
   type ComputerAppEntry,
   type ComputerSetupEntry,
@@ -1000,6 +1001,8 @@ export interface BotWorkPermissionSnapshot {
 
 export interface SessionManagerDeps {
   platform: Platform
+  /** Running Kettu version, recorded on resume events so the thread shows what resumed it. */
+  appVersion?: string
   /** Server-authoritative identity of this host, used for sub-session permission scope checks. */
   hostId?: string
   agents: AgentManager
@@ -1733,6 +1736,28 @@ const RETRY_CONTINUE_PROMPT =
 /** Origins eligible for host-restart interrupted-session capture, reconciliation, and explicit resume. */
 function isRecoverableInterruptedOrigin(origin: SessionRecord['origin']): boolean {
   return origin === 'user' || origin === 'bot_main' || origin === 'bot_work'
+}
+
+/** Marks Kettu's interrupted-resume prompt so the thread renders it as a Kettu divider. */
+function interruptedResumeFrom(interrupted: SessionInterrupted, appVersion?: string): FromSession {
+  const waiting: InterruptedResumeWaiting | undefined = interrupted.waitingForUser
+    ? 'user'
+    : interrupted.waitingBackground
+      ? 'background'
+      : undefined
+  const version = appVersion?.trim() || undefined
+  const event: FromKettuEvent = {
+    kind: 'resumed',
+    reason: interrupted.reason,
+    ...(waiting !== undefined ? { waiting } : {}),
+    ...(version !== undefined ? { version } : {}),
+  }
+  return { sessionId: '', title: '', report: false, event }
+}
+
+/** Marks Kettu's retry-continue prompt so the thread renders it as a Kettu divider. */
+function retryContinueFrom(): FromSession {
+  return { sessionId: '', title: '', report: false, event: { kind: 'retried' } }
 }
 
 /** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
@@ -16292,12 +16317,14 @@ export class SessionManager {
       if (failedAfterTurnEnd(live.thread, failed)) {
         // The opening user prompt already settled before a background wakeup failed; resume in
         // place instead of resending a stale prompt from an earlier turn segment.
-        this.startTurn(
+        this.sendPrompt(
           live,
           [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-          this.now(),
-          null,
+          retryContinueFrom(),
           portId,
+          undefined,
+          undefined,
+          true,
         )
         return
       }
@@ -16316,12 +16343,14 @@ export class SessionManager {
       await this.recoverMissingStartOptionsForRetry(live)
       if (live.closing || this.live.get(sessionId) !== live || live.opening) return
       live.used = true
-      this.startTurn(
+      this.sendPrompt(
         live,
         [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-        this.now(),
-        null,
+        retryContinueFrom(),
         portId,
+        undefined,
+        undefined,
+        true,
       )
       return
     }
@@ -27551,6 +27580,8 @@ export class SessionManager {
   private isInterSessionEntry(thread: ThreadState, entry: ThreadEntry): boolean {
     if (entry.kind !== 'user' || !entry.from) return false
     if (entry.from.ended !== undefined) return true
+    // Kettu-authored event markers (resumes, retries, decisions) carry no sender session.
+    if (entry.from.sessionId === '' && entry.from.event !== undefined) return false
     const firstUserId = thread.order.find((id) => thread.byId[id]?.kind === 'user')
     return entry.id !== firstUserId
   }
@@ -30721,7 +30752,15 @@ export class SessionManager {
         throw busyError(live.thread.session.status)
       }
       const promptText = interruptedResumePrompt(interrupted)
-      this.sendPrompt(live, [{ type: 'text', text: promptText }], undefined, portId, device)
+      this.sendPrompt(
+        live,
+        [{ type: 'text', text: promptText }],
+        interruptedResumeFrom(interrupted, this.deps.appVersion),
+        portId,
+        device,
+        undefined,
+        true,
+      )
       return { resumed: true }
     } finally {
       this.resumingInterrupted.delete(sessionId)

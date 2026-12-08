@@ -482,10 +482,24 @@ export interface FromSession {
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
 export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
 
+/** What an interrupted session was waiting on before a host restart, update, or crash. */
+export type InterruptedResumeWaiting = 'background' | 'user'
+
+/** Event carried by a Kettu divider entry: resuming an interrupted session or retrying a failed turn. */
+export type KettuDividerEvent =
+  | {
+      kind: 'resumed'
+      reason: SessionInterruptedReason
+      waiting?: InterruptedResumeWaiting
+      version?: string
+    }
+  | { kind: 'retried' }
+
 /** What a message Kettu sent to a session on its own was for. */
 export type FromKettuEvent =
   | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
   | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
+  | KettuDividerEvent
   | {
       kind: 'decision_answer'
       decisionId: string
@@ -500,10 +514,25 @@ export type FromKettuEvent =
       title?: string
     }
 
+/** Whether a Kettu event renders as a full-width divider rather than an inline event line. */
+export function isKettuDividerEvent(event: FromKettuEvent): event is KettuDividerEvent {
+  return (
+    event.kind === 'retried' ||
+    (event.kind === 'resumed' &&
+      (event.reason === 'update' || event.reason === 'restart' || event.reason === 'crash'))
+  )
+}
+
 /** The most characters of a work request's label an event line carries. */
 export const FROM_EVENT_LABEL_CHARS = 200
 
-function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
+/** The most characters of a recorded app version on a resume event. */
+export const FROM_EVENT_VERSION_CHARS = 64
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
+
+export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   if (raw.kind === 'work_asks') {
@@ -519,10 +548,33 @@ function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
     return { kind: 'work_asks', ask: raw.ask, label }
   }
   if (raw.kind === 'resumed') {
-    if (raw.reason !== 'cut' && raw.reason !== 'background' && raw.reason !== 'released') {
-      return undefined
+    if (raw.reason === 'cut' || raw.reason === 'background' || raw.reason === 'released') {
+      return { kind: 'resumed', reason: raw.reason }
     }
-    return { kind: 'resumed', reason: raw.reason }
+    if (raw.reason === 'update' || raw.reason === 'restart' || raw.reason === 'crash') {
+      let waiting: InterruptedResumeWaiting | undefined
+      if (raw.waiting !== undefined) {
+        if (raw.waiting !== 'background' && raw.waiting !== 'user') return undefined
+        waiting = raw.waiting
+      }
+      let version: string | undefined
+      if (raw.version !== undefined) {
+        if (typeof raw.version !== 'string') return undefined
+        const trimmed = raw.version.trim()
+        if (trimmed === '' || CONTROL_CHAR_RE.test(trimmed)) return undefined
+        version = trimmed.slice(0, FROM_EVENT_VERSION_CHARS)
+      }
+      return {
+        kind: 'resumed',
+        reason: raw.reason,
+        ...(waiting !== undefined ? { waiting } : {}),
+        ...(version !== undefined ? { version } : {}),
+      }
+    }
+    return undefined
+  }
+  if (raw.kind === 'retried') {
+    return { kind: 'retried' }
   }
   if (raw.kind === 'decision_answer') {
     if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined

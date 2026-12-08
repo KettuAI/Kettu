@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   AlertCircleIcon,
+  ArrowRight01Icon,
   ArrowTurnBackwardIcon,
   ArrowUpRight01Icon,
   CancelCircleIcon,
@@ -20,8 +21,16 @@ import type {
   FromKettuEvent,
   FromSession,
   FromSessionEnded,
+  KettuDividerEvent,
   StopReason,
+  UserContent,
 } from '@shared/thread'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@renderer/components/ui/collapsible'
+import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
 import { useClock } from '@renderer/lib/use-now'
@@ -30,6 +39,7 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotsStore } from '@renderer/stores/bots'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { openBot, openSession } from '@renderer/stores/view'
+import { PANEL } from './helpers'
 import { openSessionReport, sessionReportDisplay, useSender } from './session-report'
 import { TurnEndTag } from './turn-end-tag'
 import './bot-cards.css'
@@ -127,6 +137,84 @@ export function KettuCard({ children }: { children: ReactNode }) {
 }
 
 /**
+ * Full-width divider for Kettu's resume and retry prompts: shares the compaction divider's fading
+ * rules, pill trigger, and expandable card holding the exact prompt text sent to the agent.
+ */
+export function KettuResumeDivider({
+  event,
+  content,
+  className,
+}: {
+  event: KettuDividerEvent
+  content: readonly UserContent[]
+  className?: string
+}) {
+  const { t } = useTranslation('session')
+  const [open, setOpen] = useState(false)
+  const promptText = content
+    .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+    .join('\n\n')
+    .trim()
+  const expandable = promptText.length > 0
+  const prefix =
+    event.kind === 'retried'
+      ? t('kettuEvent.resumeDivider.prefix.retry')
+      : event.reason === 'update'
+        ? event.version
+          ? t('kettuEvent.resumeDivider.prefix.update', { version: event.version })
+          : t('kettuEvent.resumeDivider.prefix.updateBare')
+        : event.reason === 'crash'
+          ? t('kettuEvent.resumeDivider.prefix.crash')
+          : t('kettuEvent.resumeDivider.prefix.restart')
+  const suffix =
+    event.kind === 'retried' || event.waiting === undefined
+      ? t('kettuEvent.resumeDivider.suffix.default')
+      : event.waiting === 'background'
+        ? t('kettuEvent.resumeDivider.suffix.background')
+        : t('kettuEvent.resumeDivider.suffix.user')
+  const label = t('kettuEvent.resumeDivider.label', { prefix, suffix })
+
+  return (
+    <Collapsible open={expandable && open} onOpenChange={setOpen} className={className}>
+      <Marker variant="separator" className="text-xs">
+        <CollapsibleTrigger
+          disabled={!expandable}
+          className="group/compaction inline-flex h-7 max-w-full flex-none items-center gap-1.5 rounded-full px-2.5 outline-none transition-colors duration-(--duration-fast) disabled:cursor-default enabled:pr-2 enabled:hover:bg-hover enabled:hover:text-foreground enabled:focus-visible:bg-hover enabled:focus-visible:text-foreground"
+        >
+          <MarkerIcon className="grid size-3.5 place-items-center">
+            <BrandIcon size={14} />
+          </MarkerIcon>
+          <MarkerContent className="truncate group-data-[variant=separator]/marker:flex-initial">
+            {label}
+          </MarkerContent>
+          {expandable && (
+            <HugeiconsIcon
+              icon={ArrowRight01Icon}
+              strokeWidth={1.9}
+              aria-hidden
+              className="size-3 shrink-0 transition-transform duration-(--duration-fast) group-data-panel-open/compaction:rotate-90"
+            />
+          )}
+        </CollapsibleTrigger>
+      </Marker>
+      {expandable && (
+        <CollapsibleContent className={PANEL}>
+          <div
+            className="ks-compaction-summary mx-px mt-1.5 mb-px rounded-xl bg-card px-3.5 py-2.5 text-muted-foreground shadow-card"
+            data-selectable=""
+          >
+            <div className="mb-1 text-[10px] leading-4 font-medium tracking-[0.5px] uppercase">
+              {t('kettuEvent.resumeDivider.sentToAgent')}
+            </div>
+            <div className="markdown-muted whitespace-pre-wrap">{promptText}</div>
+          </div>
+        </CollapsibleContent>
+      )}
+    </Collapsible>
+  )
+}
+
+/**
  * Something Kettu told the agent that nobody said, such as a work session's request waking the chat
  * that handed the work out, or the prompt that resumes cut-off work: a muted event line drawn from
  * the event's fields, while the agent still gets the full text.
@@ -137,7 +225,7 @@ export function KettuEventLine({
   className,
 }: {
   from: FromSession
-  event: FromKettuEvent
+  event: Exclude<FromKettuEvent, KettuDividerEvent>
   className?: string
 }) {
   const { t } = useTranslation('session')

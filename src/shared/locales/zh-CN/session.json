@@ -673,6 +673,22 @@
       "background": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做",
       "released": "重新发起，Kettu 让它从停下的地方接着做"
     },
+    "resumeDivider": {
+      "label": "{{prefix}} · {{suffix}}",
+      "prefix": {
+        "update": "Kettu 已更新到 {{version}}",
+        "updateBare": "Kettu 更新重启过",
+        "restart": "Kettu 重启过",
+        "crash": "Kettu 异常退出过",
+        "retry": "重试上一轮"
+      },
+      "suffix": {
+        "default": "从中断处继续",
+        "background": "检查后台任务后继续",
+        "user": "重新确认后继续"
+      },
+      "sentToAgent": "Kettu 发给它的内容"
+    },
     "decisionAnswer": {
       "pick": "你选了 {{label}}",
       "pickWithNote": "你选了 {{label}} — {{note}}",

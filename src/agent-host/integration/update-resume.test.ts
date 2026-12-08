@@ -266,6 +266,15 @@ describe('AgentHost interrupted session detection and explicit recovery (#3452)'
 
     const promptsA = userEntriesOf(win2.entries(runningA))
     expect(promptsA).toHaveLength(2)
+    expect(promptsA[1]).toMatchObject({
+      kettu: true,
+      from: {
+        sessionId: '',
+        title: '',
+        report: false,
+        event: { kind: 'resumed', reason: 'update', version: '0.0.0-test' },
+      },
+    })
     const resumeContent = promptsA[1]!.content[0]
     expect(resumeContent?.type).toBe('text')
     if (resumeContent?.type === 'text') {
