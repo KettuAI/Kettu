@@ -402,11 +402,12 @@ const { sendEvent } = await import('../events')
 const { ACTION_CALL_TIMEOUT_MS, NAVIGATION_CALL_TIMEOUT_MS, SCREENSHOT_CALL_TIMEOUT_MS } =
   await import('./cdp')
 const { BrowserTools } = await import('./tools')
+const { IDLE_TAB_RELEASE_MS, idleTabsToRelease, MAX_LIVE_TABS } = await import('./tabs')
 
 const TALL_PANE: BrowserBounds = { x: 400, y: 64, width: 780, height: 920, radius: 10 }
 const WIDE_PANE: BrowserBounds = { x: 200, y: 64, width: 1440, height: 900, radius: 10 }
 
-function makeHarness() {
+function makeHarness(options?: { idleReleaseMs?: number }) {
   const states: BrowserState[] = []
   let currentControl: SurfaceControl = IDLE_CONTROL
   const fakeWindow = {
@@ -424,6 +425,7 @@ function makeHarness() {
       read: () => ({}),
       write: async () => {},
     } as never,
+    ...(options?.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}),
   })
   const setControl = (next: SurfaceControl) => {
     currentControl = next
@@ -3446,6 +3448,79 @@ describe('BrowserViews steady/uncover 零重复 Readback 生命周期', () => {
       expect(delayedSettled).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
       expect(await delayedAsk).toMatchObject({ error: { code: 'user_has_control' } })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('内置浏览器遵循 MAX_LIVE_TABS = 4 上限并按隐藏空闲超时自动释放页面，切回时自动重载', async () => {
+    expect(MAX_LIVE_TABS).toBe(4)
+    expect(
+      idleTabsToRelease(
+        [
+          { id: 't1', live: true, lastShown: 0, keep: false },
+          { id: 't2', live: true, lastShown: 500, keep: false },
+          { id: 't3', live: true, lastShown: 0, keep: true },
+        ],
+        1_000,
+        1_000,
+      ),
+    ).toEqual({ release: ['t1'], nextCheckIn: 500 })
+
+    vi.useFakeTimers()
+    try {
+      const idleMs = 60_000
+      const { views, latestState, setControl } = makeHarness({ idleReleaseMs: idleMs })
+      views.show('s1')
+      views.setBounds('s1', WIDE_PANE)
+
+      // 连续打开 5 个页面，超出 MAX_LIVE_TABS(4) 后最早打开的第 1 页被立即 LRU 释放
+      for (let i = 1; i <= 5; i++) {
+        views.openLink('s1', `https://example.com/p-${i}`)
+        vi.advanceTimersByTime(100)
+      }
+      const tabsAfterFive = latestState()!.tabs
+      expect(tabsAfterFive).toHaveLength(5)
+      expect(tabsAfterFive[0]!.released).toBe(true)
+      expect(tabsAfterFive.filter((tab) => !tab.released)).toHaveLength(MAX_LIVE_TABS)
+
+      // 当前正在展示的第 5 页停留超过空闲阈值后再切走，刚切走时不应立刻被释放
+      vi.advanceTimersByTime(idleMs + 5_000)
+      const fifthId = tabsAfterFive[4]!.id
+      expect(latestState()!.tabs.find((tab) => tab.id === fifthId)?.released).toBe(false)
+      // 其余隐藏的 2/3/4 页因超时应已被自动释放
+      expect(latestState()!.tabs[1]!.released).toBe(true)
+      expect(latestState()!.tabs[2]!.released).toBe(true)
+      expect(latestState()!.tabs[3]!.released).toBe(true)
+
+      // 切到第 2 页：第 2 页自动重载恢复存活，而刚隐藏的第 5 页需从切走时刻重新计时
+      const secondId = tabsAfterFive[1]!.id
+      views.selectTab('s1', secondId)
+      expect(latestState()!.tabs.find((tab) => tab.id === secondId)?.released).toBe(false)
+      expect(latestState()!.tabs.find((tab) => tab.id === fifthId)?.released).toBe(false)
+
+      vi.advanceTimersByTime(idleMs - 1_000)
+      expect(latestState()!.tabs.find((tab) => tab.id === fifthId)?.released).toBe(false)
+
+      vi.advanceTimersByTime(1_000)
+      expect(latestState()!.tabs.find((tab) => tab.id === fifthId)?.released).toBe(true)
+
+      // 隐藏面板时若 Agent 正在驱动页面，不得在控制期间误释放；控制结束后从结束时刻起算超时
+      const agentId = views.agentNewTab('s1')!
+      views.selectTab('s1', agentId)
+      views.navigate('s1', 'https://example.com/agent-live')
+      setControl({ kind: 'agent', acting: true })
+      views.hide('s1')
+      vi.advanceTimersByTime(IDLE_TAB_RELEASE_MS)
+      expect(latestState()!.tabs.find((tab) => tab.id === agentId)?.released).toBe(false)
+
+      setControl(IDLE_CONTROL)
+      vi.advanceTimersByTime(idleMs - 1_000)
+      expect(latestState()!.tabs.find((tab) => tab.id === agentId)?.released).toBe(false)
+      vi.advanceTimersByTime(1_000)
+      expect(latestState()!.tabs.find((tab) => tab.id === agentId)?.released).toBe(true)
+
+      views.closeAll()
     } finally {
       vi.useRealTimers()
     }

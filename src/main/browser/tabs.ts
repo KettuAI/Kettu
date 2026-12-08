@@ -2,8 +2,11 @@
 // pane shows, the tab the agent works in, which page opened which, and which pages are released
 // to stay within the live limit.
 
-/** Live pages across every session at once; the least recently shown idle one is released. */
-export const MAX_LIVE_TABS = 8
+/** 跨所有会话同时常驻的内置浏览器页面上限；超出时优先释放最久未展示的空闲页面。 */
+export const MAX_LIVE_TABS = 4
+
+/** 后台隐藏页面空闲超过该时长（毫秒）后自动释放 WebContents 以回收内存；切回时自动重载。 */
+export const IDLE_TAB_RELEASE_MS = 10 * 60_000
 
 export interface StripTab {
   id: string
@@ -167,6 +170,35 @@ export function tabsToRelease(tabs: Iterable<LiveTab>, max = MAX_LIVE_TABS): str
     .sort((a, b) => a.lastShown - b.lastShown)
     .slice(0, over)
     .map((tab) => tab.id)
+}
+
+/**
+ * 计算当前已超时应释放的后台隐藏页面，以及下一个空闲页面到期前的等待时间（毫秒）。
+ * 若不存在可释放的后台存活页面，或 `idleMs <= 0`，则 `nextCheckIn` 为 `null`（无需挂定时器）。
+ */
+export function idleTabsToRelease(
+  tabs: Iterable<LiveTab>,
+  now: number,
+  idleMs = IDLE_TAB_RELEASE_MS,
+): { release: string[]; nextCheckIn: number | null } {
+  if (!Number.isFinite(idleMs) || idleMs <= 0) {
+    return { release: [], nextCheckIn: null }
+  }
+  const release: string[] = []
+  let nextCheckIn: number | null = null
+  for (const tab of tabs) {
+    if (!tab.live || tab.keep) continue
+    const elapsed = Math.max(0, now - tab.lastShown)
+    if (elapsed >= idleMs) {
+      release.push(tab.id)
+    } else {
+      const remaining = idleMs - elapsed
+      if (nextCheckIn === null || remaining < nextCheckIn) {
+        nextCheckIn = remaining
+      }
+    }
+  }
+  return { release, nextCheckIn }
 }
 
 /** A tab as `browser_tabs` answers it. */
