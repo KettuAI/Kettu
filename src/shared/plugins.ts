@@ -85,6 +85,9 @@ export const PLUGIN_PERMISSIONS = [
   'bots.bridge',
   'network.custom',
   'kettu.connector',
+  'remote.hosts',
+  'remote.stream',
+  'remote.forward',
 ] as const
 type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
 const NETWORK_PREFIX = 'network:'
@@ -148,6 +151,9 @@ const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
   'bots.bridge': 'high',
   'network.custom': 'high',
   'kettu.connector': 'high',
+  'remote.hosts': 'normal',
+  'remote.stream': 'high',
+  'remote.forward': 'high',
 }
 
 export function permissionRisk(permission: string): PermissionRisk {
@@ -168,6 +174,9 @@ const PERMISSION_TEXT = {
   'bots.bridge': 'botsBridge',
   'network.custom': 'networkCustom',
   'kettu.connector': 'kettuConnector',
+  'remote.hosts': 'remoteHosts',
+  'remote.stream': 'remoteStream',
+  'remote.forward': 'remoteForward',
 } as const satisfies Record<FixedPermission, string>
 
 type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'

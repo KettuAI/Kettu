@@ -313,6 +313,10 @@ export interface SettingsFile {
     discoverable: boolean
     // Whether this desktop computer blocks idle system sleep while remote access is on.
     preventSleep: RemotePreventSleep
+    // 默认关闭：开启后允许已配对设备经独立数据面转发本机回环端口与探测回环监听端口。
+    allowUserForwards: boolean
+    // 主机内置流式文件收件箱设置（独立于聊天附件上传大小限制）。
+    inbox: RemoteInboxSettings
   }
   // 本机桌面应用控制设置；本机窗口与已配对主人设备均可读写（系统级权限授权仍在本机完成）
   computerUse: ComputerUseSettings
@@ -333,6 +337,42 @@ export type RemotePreventSleep = (typeof REMOTE_PREVENT_SLEEP_MODES)[number]
 
 export function isRemotePreventSleep(value: unknown): value is RemotePreventSleep {
   return (REMOTE_PREVENT_SLEEP_MODES as readonly unknown[]).includes(value)
+}
+
+/** 主机收件箱默认子目录名（位于用户 Downloads 目录下）。 */
+export const DEFAULT_INBOX_DIR_NAME = 'Kettu Drop'
+
+/** 主机收件箱默认磁盘最小可用空间预留（512 MiB）。 */
+export const DEFAULT_INBOX_MIN_FREE_BYTES = 512 * 1024 * 1024
+
+/** 收件箱磁盘最小预留空间的合法区间（0 字节至 1 TiB）。 */
+export const INBOX_MIN_FREE_BYTES_MIN = 0
+export const INBOX_MIN_FREE_BYTES_MAX = 1024 * 1024 * 1024 * 1024
+
+/** 主机内置流式文件收件箱配置。 */
+export interface RemoteInboxSettings {
+  /** 自定义收件箱绝对路径；null 表示默认 `~/Downloads/Kettu Drop`。 */
+  dir: string | null
+  /** 接收远端投递前是否需要本机显式确认；默认关闭。 */
+  requireConfirm: boolean
+  /** 写入前要求目标磁盘至少保留的可用空间（字节）；默认 512 MiB。 */
+  minFreeBytes: number
+}
+
+export const DEFAULT_REMOTE_INBOX_SETTINGS: RemoteInboxSettings = {
+  dir: null,
+  requireConfirm: false,
+  minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+}
+
+/** 校验收件箱磁盘最小预留空间字节数是否在合法整数范围内。 */
+export function isValidInboxMinFreeBytes(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= INBOX_MIN_FREE_BYTES_MIN &&
+    value <= INBOX_MIN_FREE_BYTES_MAX
+  )
 }
 
 /** A relay the owner runs: its origin, and the pin of its certificate when it is at an address. */
@@ -635,6 +675,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     ownRelay: null,
     discoverable: true,
     preventSleep: 'off',
+    allowUserForwards: false,
+    inbox: { ...DEFAULT_REMOTE_INBOX_SETTINGS },
   },
   computerUse: { enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: '' },
   cloud: { enabled: true },
@@ -754,6 +796,8 @@ export interface SettingsPatch {
     ownRelayEnabled?: boolean
     discoverable?: boolean
     preventSleep?: RemotePreventSleep
+    allowUserForwards?: boolean
+    inbox?: Partial<RemoteInboxSettings>
   }
 }
 

@@ -425,6 +425,45 @@ export class DeviceRegions {
     return [...active, ...draining]
   }
 
+  /**
+   * 数据面（Data Lane）专用中继区域排序：优先选择未排空的 `bulk: true` 节点；
+   * 若主机当前无健康 `bulk` 节点，则回落至常规活跃节点并标记 `fallbackRateLimited: true`。
+   */
+  rankedForData(host: string): { regions: RankedRegion[]; fallbackRateLimited: boolean } | null {
+    const regions = this.hosts.get(host)
+    if (!regions) return null
+    const now = this.now()
+    const ranked = rankRegions(regions, (region) => this.options.times.rtt(region), {
+      preferBulk: true,
+    })
+    const drained = (region: RelayRegion): boolean => (this.drained.get(region.url) ?? 0) > now
+    const activeBulk = ranked.filter((region) => region.bulk === true && !drained(region))
+    const drainingBulk = ranked.filter((region) => region.bulk === true && drained(region))
+    if (activeBulk.length > 0) {
+      if (this.preference.kind === 'official') {
+        const targetId = this.preference.id
+        const index = activeBulk.findIndex(
+          (region) =>
+            region.id === targetId ||
+            (targetId === 'main' && region.url === this.options.source.main),
+        )
+        if (index > 0) {
+          const chosen = activeBulk[index]!
+          activeBulk.splice(index, 1)
+          activeBulk.unshift(chosen)
+        }
+      }
+      return {
+        regions: [...activeBulk, ...drainingBulk],
+        fallbackRateLimited: false,
+      }
+    }
+    return {
+      regions: this.ranked(host) ?? [],
+      fallbackRateLimited: true,
+    }
+  }
+
   /** A region said it drains: tried last for a while. */
   drain(url: string): void {
     this.drained.set(url, this.now() + (this.options.drainedMs ?? DRAINED_MS))

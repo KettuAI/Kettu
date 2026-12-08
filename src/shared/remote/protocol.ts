@@ -131,6 +131,9 @@ export interface ResponseStream {
 /** The most features a hello names that the host reads. */
 const MAX_FEATURES = 16
 
+/** 连接角色：默认 `'control'` 为会话控制面连接，`'data'` 为独立大流量数据面（Data Lane）连接。 */
+export type HelloRole = 'control' | 'data'
+
 /**
  * The device's first message once the handshake is done, and its only one until the host answers.
  * Unknown fields are ignored.
@@ -148,6 +151,8 @@ export interface Hello {
      */
     platform: string
   }
+  /** 连接角色，缺省等同 `'control'`；设为 `'data'` 时主机将其路由到独立 Data Lane，不创建会话。 */
+  role?: HelloRole
   /** While pairing: the name the device suggests for itself and its model, as "iPhone 17 Pro". */
   device?: { name: string; model: string }
   /** What the device serves the host beyond the base protocol, as `browser`. */
@@ -402,18 +407,22 @@ export function isClientId(value: unknown): value is string {
 /** A hello as the host reads it, or null when it is not one, as with an account that is none. */
 export function parseHello(value: unknown): Hello | null {
   if (typeof value !== 'object' || value === null) return null
-  const { type, protocol, client, device, resume, features, standby, account } = value as Record<
-    string,
-    unknown
-  >
+  const { type, protocol, client, role, device, resume, features, standby, account } =
+    value as Record<string, unknown>
   if (account !== undefined && !isAccountId(account)) return null
+  if (role !== undefined && role !== 'control' && role !== 'data') return null
   if (type !== 'hello' || typeof protocol !== 'object' || protocol === null) return null
   const { min, max } = protocol as Record<string, unknown>
   if (!isVersion(min) || !isVersion(max) || min > max) return null
   if (typeof client !== 'object' || client === null) return null
   const { kind, version, platform } = client as Record<string, unknown>
   if (!isClientField(kind) || !isClientField(version) || !isClientField(platform)) return null
-  const hello: Hello = { type, protocol: { min, max }, client: { kind, version, platform } }
+  const hello: Hello = {
+    type,
+    protocol: { min, max },
+    client: { kind, version, platform },
+    ...(role !== undefined ? { role } : {}),
+  }
   const pairing = parsePairingDevice(device)
   if (pairing) hello.device = pairing
   const resuming = parseResume(resume)
