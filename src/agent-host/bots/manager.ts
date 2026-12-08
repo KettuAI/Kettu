@@ -2567,20 +2567,30 @@ export class BotManager {
   }
 
   /** Keeps a file the user handed the Bot in its inbox. */
-  async addToSpace(botId: string, name: string, bytes: Uint8Array): Promise<BotWorkspaceEntry> {
+  async addToSpace(
+    botId: string,
+    name: string,
+    bytes: Uint8Array,
+    mimeType?: string | null,
+  ): Promise<BotWorkspaceEntry> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.storage.addToSpace(bot.id, name, bytes, this.deps.platform)
+    return this.storage.addToSpace(bot.id, name, bytes, this.deps.platform, mimeType)
   }
 
   /** Keeps a file the user sent in one of a Bot's chats; a failure only goes to the log. */
-  async keepSentFile(sessionId: string, name: string, bytes: Uint8Array): Promise<void> {
+  async keepSentFile(
+    sessionId: string,
+    name: string,
+    bytes: Uint8Array,
+    mimeType?: string | null,
+  ): Promise<void> {
     if (!this.loaded || this.disposed) return
     const botId = this.botIdOfChat(sessionId)
     if (!botId || !this.bots.has(botId)) return
     try {
-      await this.storage.addToSpace(botId, name, bytes, this.deps.platform)
+      await this.storage.addToSpace(botId, name, bytes, this.deps.platform, mimeType)
     } catch (error) {
       this.deps.log('warn', `Could not keep a sent file in Bot ${botId}'s space: ${String(error)}`)
     }
@@ -9864,6 +9874,7 @@ export class BotManager {
           file.name,
           file.bytes,
           this.deps.platform,
+          file.mimeType,
         )
         kept.push(path.join(this.storage.workspaceDir(bot.id), entry.path))
       } catch (error) {
@@ -10213,6 +10224,12 @@ export class BotManager {
       await this.persistRequests()
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
+    } else if (!sent) {
+      const detail = this.channels.lastReplyError(src.channelKey, bot.id)
+      this.deps.log(
+        'warn',
+        `Failed to deliver auto-reply for request ${request.id} (bot=${bot.id} channel=${src.channelKey} chat=${src.chatId} replyMode=${send})${detail ? `: ${detail}` : ''}`,
+      )
     }
   }
 
@@ -10505,10 +10522,18 @@ export class BotManager {
       const turn = this.deps.sessions.chatTurn?.(sessionId) ?? null
       if (!turn || turn.origin.kind === 'kettu') return
       this.chatWaitNoticed.add(sessionId)
-      await this.channels.sendReply(this.channelTarget(bot, chat, turn.origin), {
+      const waitTarget = this.channelTarget(bot, chat, turn.origin)
+      const waitSent = await this.channels.sendReply(waitTarget, {
         body: t('bot.channel.reply.waitingOwner'),
         status: 'waiting_user',
       })
+      if (!waitSent) {
+        const detail = this.channels.lastReplyError(waitTarget.channelKey, bot.id)
+        this.deps.log(
+          'warn',
+          `Failed to deliver waiting-owner notice (bot=${bot.id} chat=${chat.id} session=${sessionId} channel=${waitTarget.channelKey})${detail ? `: ${detail}` : ''}`,
+        )
+      }
       return
     }
     if (!this.chatTurnArmed.has(sessionId)) return
@@ -10572,10 +10597,17 @@ export class BotManager {
     if (result.failed || !result.text) {
       // Nothing to look over first: a group that waits for the owner hears nothing.
       if (send !== 'auto') return
-      await this.channels.sendReply(target, {
+      const noticeSent = await this.channels.sendReply(target, {
         body: t(result.failed ? 'bot.channel.reply.failed' : 'bot.channel.reply.done'),
         status: result.failed ? 'failed' : 'done',
       })
+      if (!noticeSent) {
+        const detail = this.channels.lastReplyError(channel.channelKey, bot.id)
+        this.deps.log(
+          'warn',
+          `Failed to deliver turn status notice (bot=${bot.id} chat=${chat.id} session=${sessionId} channel=${channel.channelKey} replyMode=auto)${detail ? `: ${detail}` : ''}`,
+        )
+      }
       return
     }
     const body = channelReplyText(result.text, length, t('bot.channel.reply.more'))
@@ -10597,12 +10629,22 @@ export class BotManager {
     }
     if (send === 'auto') {
       const sent = await this.channels.sendReply(target, { body, status: 'done' })
+      const detail = sent ? null : this.channels.lastReplyError(channel.channelKey, bot.id)
+      if (!sent) {
+        this.deps.log(
+          'warn',
+          `Failed to deliver channel auto-reply (bot=${bot.id} chat=${chat.id} session=${sessionId} channel=${channel.channelKey} replyMode=auto)${detail ? `: ${detail}` : ''}`,
+        )
+      }
+      const errorText = detail
+        ? `${t('bot.channel.reply.notSent')}: ${detail}`
+        : t('bot.channel.reply.notSent')
       await this.deps.sessions.addChannelReplyEntry?.(sessionId, {
         ...draft,
         state: sent ? 'sent' : 'failed',
         by: 'auto',
         at: this.now(),
-        ...(sent ? {} : { error: t('bot.channel.reply.notSent') }),
+        ...(sent ? {} : { error: errorText }),
       })
       return
     }
@@ -10684,10 +10726,18 @@ export class BotManager {
       { body, status: 'done' },
     )
     if (!sent) {
+      const detail = this.channels.lastReplyError(stored.channelKey, botId)
+      this.deps.log(
+        'warn',
+        `Failed to deliver owner-approved reply ${replyId} (bot=${botId} channel=${stored.channelKey} chat=${stored.platformChatId})${detail ? `: ${detail}` : ''}`,
+      )
+      const errorText = detail
+        ? `${t('bot.channel.reply.notSent')}: ${detail}`
+        : t('bot.channel.reply.notSent')
       await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
-        error: t('bot.channel.reply.notSent'),
+        error: errorText,
       })
-      throw new HostError('agent_unavailable', t('bot.channel.reply.notSent'))
+      throw new HostError('agent_unavailable', errorText)
     }
     this.removeChannelReply(botId, replyId)
     await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {

@@ -80,6 +80,7 @@ import {
   mapTokenTotals,
 } from '../mapper'
 import { ownTitles } from '../own-titles'
+import { formatRpcErrorMessage } from '../rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from '../sign-in'
 import type { AcpHooks, AcpTransport } from '../connection'
 import {
@@ -249,7 +250,7 @@ function routerText(error: RequestError): string {
     return t('agent.sessionFolderMissing', { folder: String(data.folder ?? '(none)') })
   }
   if (data?.reason === 'no_session_flag') return t('agent.noSessionFlag')
-  return error.message
+  return formatRpcErrorMessage(error)
 }
 
 const GLM_MISSING_KEY = /no api key found.*Z_AI_API_KEY/i
@@ -839,7 +840,12 @@ export class AcpV2Connection implements AgentConnection {
         }
       }
       if (error.code === AUTH_REQUIRED) {
-        return new AgentRequestError('auth_required', error.message, error.code, error.data)
+        return new AgentRequestError(
+          'auth_required',
+          formatRpcErrorMessage(error),
+          error.code,
+          error.data,
+        )
       }
       if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {
         const missingKey = glmMissingKeyText(error)
