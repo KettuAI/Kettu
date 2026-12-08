@@ -583,6 +583,48 @@ export type ProxySettings =
       applyToBrowser?: boolean
     }
 
+/** 支持的自定义代理 URL 协议列表（Electron/Chromium 会话可解析的协议）。 */
+export const CUSTOM_PROXY_PROTOCOLS = ['http:', 'https:', 'socks:', 'socks4:', 'socks5:'] as const
+
+/** 包含 SOCKS 语义的代理协议（均不支持在 Chromium/Electron 中使用内联账密认证）。 */
+export const SOCKS_PROXY_PROTOCOLS = [
+  'socks:',
+  'socks4:',
+  'socks4a:',
+  'socks5:',
+  'socks5h:',
+] as const
+
+/** 自定义代理地址校验失败原因：`invalid` 表示 URL 格式无效，`socks-credentials` 表示 SOCKS 地址携带了不受支持的用户名或密码。 */
+export type CustomProxyUrlIssue = 'invalid' | 'socks-credentials'
+
+/**
+ * 校验自定义代理 URL：
+ * - 拦截带用户名或密码的 `socks://` / `socks4://` / `socks4a://` / `socks5://` / `socks5h://` 地址（Electron/Chromium 不支持 SOCKS 账密认证）；
+ * - 其余地址须满足合法的 HTTP/HTTPS/SOCKS URL 格式。
+ */
+export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) return 'invalid'
+  const parsed = URL.parse(trimmed)
+  if (!parsed || !parsed.hostname) return 'invalid'
+  if (
+    (SOCKS_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol) &&
+    (parsed.username !== '' || parsed.password !== '')
+  ) {
+    return 'socks-credentials'
+  }
+  if (!(CUSTOM_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol)) {
+    return 'invalid'
+  }
+  return null
+}
+
+/** 判断代理配置是否为带用户名或密码的自定义 SOCKS 代理。 */
+export function hasUnsupportedSocksProxyCredentials(proxy: ProxySettings): boolean {
+  return proxy.mode === 'custom' && checkCustomProxyUrl(proxy.url) === 'socks-credentials'
+}
+
 /** Whether a proxy setting routes Kettu's built-in browser through the custom proxy. */
 export function appliesCustomProxyToBrowser(
   proxy: ProxySettings,

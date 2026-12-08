@@ -30,6 +30,7 @@ import {
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   applyListEdit,
+  checkCustomProxyUrl,
   CODE_SIZES,
   CONFIG_VARIABLES,
   CONVERSATION_WIDTHS,
@@ -599,7 +600,6 @@ type FieldSection = keyof typeof SECTION_FIELDS
 
 const FIELD_SECTIONS = Object.keys(SECTION_FIELDS) as FieldSection[]
 const FONT_SIZES = [12, 13, 14] as const
-const PROXY_PROTOCOLS = ['http:', 'https:', 'socks:', 'socks4:', 'socks5:']
 const MAX_PATH_LENGTH = 4096
 const MAX_URL_LENGTH = 2048
 const MAX_NO_PROXY_LENGTH = 4096
@@ -608,7 +608,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function checkProxy(value: unknown, path: string): string | null {
+function checkProxy(
+  value: unknown,
+  path: string,
+  options: { rejectSocksCredentials?: boolean } = {},
+): string | null {
+  const { rejectSocksCredentials = true } = options
   if (!isRecord(value)) return `"${path}" must be an object`
   if (value.mode === 'environment') {
     const extra = Object.keys(value).find((key) => key !== 'mode')
@@ -622,8 +627,12 @@ function checkProxy(value: unknown, path: string): string | null {
   if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
     return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
   }
-  const url = URL.parse(value.url.trim())
-  if (!url || !PROXY_PROTOCOLS.includes(url.protocol) || !url.hostname || /\s/.test(value.url)) {
+  const urlIssue = checkCustomProxyUrl(value.url)
+  if (urlIssue === 'socks-credentials') {
+    if (rejectSocksCredentials) {
+      return `"${path}.url" cannot include SOCKS credentials; Chromium/Electron does not support authenticated SOCKS proxies. Use an HTTP/HTTPS proxy, environment/system proxy, or a local unauthenticated SOCKS bridge.`
+    }
+  } else if (urlIssue === 'invalid') {
     return `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
   }
   if (typeof value.noProxy !== 'string' || value.noProxy.length > MAX_NO_PROXY_LENGTH) {
@@ -2403,7 +2412,8 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     else settings.addedAgents = readAddedAgents(raw.addedAgents, problems)
   }
   if (raw.proxy !== undefined) {
-    const problem = checkProxy(raw.proxy, 'proxy')
+    // 兼容历史已写入磁盘的带账密 SOCKS 代理，避免静默清空掩盖问题，由界面与主进程清晰提示引导修复。
+    const problem = checkProxy(raw.proxy, 'proxy', { rejectSocksCredentials: false })
     if (problem) problems.push(problem)
     else settings.proxy = normalizeProxy(raw.proxy as ProxySettings)
   }

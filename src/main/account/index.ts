@@ -4,6 +4,7 @@
 
 import type {
   AccountPlan,
+  AccountRefreshProblem,
   AccountStatus,
   AccountUsage,
   SignedOutReason,
@@ -83,6 +84,35 @@ export interface AccountOptions {
   refreshRetryWindowMs?: number
   /** Escalating cooldowns (ms) after an exhausted transient refresh round. */
   refreshCooldownMs?: readonly number[]
+  /** 返回当前已知的代理配置阻断原因（例如 Electron 不支持的带账密 SOCKS 代理），用于精确归因刷新失败。 */
+  proxyWarning?: () => 'socks-proxy-auth' | null
+}
+
+const PROXY_ERROR_PATTERN =
+  /ERR_SOCKS_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_NO_SUPPORTED_PROXIES|ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_AUTH_UNSUPPORTED|ERR_MANDATORY_PROXY_CONFIGURATION_FAILED/i
+
+/**
+ * 结合当前已知代理告警与底层错误信息，识别账号刷新是否被失效代理阻断；
+ * 普通瞬态网络波动或上游 5xx 返回 null，避免短暂抖动误报代理故障。
+ */
+function classifyRefreshProblem(
+  error: unknown,
+  proxyWarning: 'socks-proxy-auth' | null,
+): AccountRefreshProblem | null {
+  if (proxyWarning === 'socks-proxy-auth') return 'socks-proxy-auth'
+  const parts: string[] = []
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current; depth++) {
+    if (current instanceof Error) {
+      if (current.message) parts.push(current.message)
+      current = current.cause
+    } else {
+      parts.push(String(current))
+      break
+    }
+  }
+  if (PROXY_ERROR_PATTERN.test(parts.join(' '))) return 'proxy'
+  return null
 }
 
 /** The stored sign-in went while a request was out, as by Sign out. */
@@ -124,6 +154,8 @@ export class Account {
   private refreshFailures = 0
   private refreshCooldownUntil = 0
   private lastTransientError: Error | null = null
+  /** 最近一次刷新账号凭证或拉取账号信息失败的原因，用于界面透出并避免静默失联。 */
+  private refreshProblem: AccountRefreshProblem | null = null
   /** Serializes writes and removals of `account.json` so profile updates never clobber a rotation. */
   private persisting: Promise<void> = Promise.resolve()
   private signingIn: {
@@ -207,6 +239,7 @@ export class Account {
       manageUrl: this.page('/account/'),
       pointsUrl: this.page('/account/points/'),
       plainText: stored.plainText,
+      ...(this.refreshProblem ? { refreshProblem: this.refreshProblem } : {}),
     }
   }
 
@@ -251,6 +284,14 @@ export class Account {
       await this.failed(error)
       throw this.stored ? error : new NotSignedIn()
     }
+  }
+
+  /** 代理配置更新后清除刷新失败退避并立即重新校验账号状态，避免恢复代理后继续停留在冷却或报错态。 */
+  onProxyChanged(): void {
+    this.refreshBackoffAbort?.abort()
+    this.resetRefreshCooldown()
+    if (this.stopped || !this.stored || this.signingIn || !this.options.cloud()) return
+    void this.check()
   }
 
   /**
@@ -550,6 +591,7 @@ export class Account {
     if (!stored || this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
     this.avatarLoading = null
     this.avatarFailed = null
+    this.refreshProblem = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     this.emit()
@@ -663,6 +705,7 @@ export class Account {
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
     this.avatarLoading = null
     this.avatarFailed = null
+    this.refreshProblem = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
   }
@@ -675,7 +718,9 @@ export class Account {
     const { profile, subscription } = stored
     const limits = { plan: me.plan, usage: me.usage, points: me.points }
     const limitsChanged = JSON.stringify(limits) !== JSON.stringify(this.limits)
+    const problemCleared = this.refreshProblem !== null
     this.limits = limits
+    this.refreshProblem = null
     if (
       profile.id === me.account.id &&
       profile.email === me.account.email &&
@@ -683,7 +728,7 @@ export class Account {
       profile.avatarUrl === me.account.avatarUrl &&
       subscription === me.subscription
     ) {
-      if (limitsChanged) this.emit()
+      if (limitsChanged || problemCleared) this.emit()
       return
     }
     this.stored = { ...stored, profile: me.account, subscription: me.subscription }
@@ -830,6 +875,7 @@ export class Account {
     }
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
     this.resetRefreshCooldown()
+    this.setRefreshProblem(null)
     return tokens.accessToken
   }
 
@@ -858,11 +904,21 @@ export class Account {
       await this.forget('invalid')
       return
     }
+    if (isTransientRefreshError(error) && this.stored) {
+      this.setRefreshProblem(classifyRefreshProblem(error, this.options.proxyWarning?.() ?? null))
+    }
     this.options.log.warn(`Could not read the account: ${(error as Error).message}`)
+  }
+
+  private setRefreshProblem(next: AccountRefreshProblem | null): void {
+    if (this.refreshProblem === next) return
+    this.refreshProblem = next
+    if (this.stored && !this.signingIn) this.emit()
   }
 
   private async forget(reason: SignedOutReason | null): Promise<void> {
     this.refreshBackoffAbort?.abort()
+    this.refreshProblem = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
@@ -883,6 +939,7 @@ export class Account {
   }
 
   private recordTransientRefreshFailure(error: unknown): void {
+    this.setRefreshProblem(classifyRefreshProblem(error, this.options.proxyWarning?.() ?? null))
     const cooldowns = this.options.refreshCooldownMs ?? REFRESH_FAILURE_COOLDOWN_MS
     if (cooldowns.length === 0) return
     const cooldown = cooldowns[Math.min(this.refreshFailures, cooldowns.length - 1)]!
