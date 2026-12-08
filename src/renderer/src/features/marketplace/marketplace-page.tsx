@@ -19,6 +19,7 @@ import {
 import { useHostAway, useMarketplaceScope } from '@renderer/stores/window-host'
 import { Directory } from './directory'
 import { QuickAgentsHost } from './install-dialogs'
+import type { MarketSpace } from './market-shell'
 import './marketplace.css'
 import './plugins.css'
 import './redesign.css'
@@ -46,6 +47,11 @@ function rememberScroll(key: string, top: number): void {
   if (pageScroll.size > REMEMBERED) pageScroll.delete(pageScroll.keys().next().value!)
 }
 
+/** 将市场页签归类到顶层三大空间，用于判断跨空间切换。 */
+function spaceOfTab(tab: MarketplaceTab): MarketSpace {
+  return tab === 'installed' ? 'installed' : tab === 'published' ? 'you' : 'discover'
+}
+
 export default function MarketplacePage({
   item,
   tab,
@@ -61,7 +67,9 @@ export default function MarketplacePage({
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const pendingRestore = useRef<{ key: string; top: number } | null>(null)
+  const space = spaceOfTab(tab)
   const scope = useMarketplaceScope(hostId)
+  const prevSpace = useRef<{ scope: typeof scope; space: MarketSpace }>({ scope, space })
   const away = useHostAway(scope.hostId) !== null
   const { useMarketplaceStore } = scope
 
@@ -156,9 +164,20 @@ export default function MarketplacePage({
     view.addEventListener('keydown', stop)
     const timer = window.setTimeout(stop, 1500)
     return stop
-    // 仅在切换详情项或主机作用域（以及重新挂载）时执行恢复；目录内切换页签或筛选不主动跳滚动条。
+    // 仅在切换详情项或主机作用域（以及重新挂载）时执行恢复；目录内切换分类筛选不主动跳滚动条。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item, scope])
+
+  // 在目录页内跨空间（发现 / 已安装 / 个人页）切换时回到顶部，避免短页强制截断 scrollTop 导致吸顶栏砸落。
+  useLayoutEffect(() => {
+    const prev = prevSpace.current
+    prevSpace.current = { scope, space }
+    if (item !== null || prev.scope !== scope || prev.space === space) return
+    const view = scroller.current
+    if (!view || view.scrollTop <= 0) return
+    pendingRestore.current = null
+    view.scrollTo({ top: 0 })
+  }, [item, scope, space])
 
   return (
     <HostScopeContext.Provider value={scope}>
