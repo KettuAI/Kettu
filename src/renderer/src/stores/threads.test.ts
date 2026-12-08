@@ -185,13 +185,8 @@ describe('threads store performance and digests', () => {
         if (method === 'sessions.open') return Promise.resolve(snapshot(params.sessionId, [], 1))
         return Promise.resolve()
       })
-      const {
-        BACKGROUND_FLUSH_MS,
-        focusSession,
-        keepWatched,
-        receiveBatch,
-        useThreadsStore,
-      } = await import('./threads')
+      const { BACKGROUND_FLUSH_MS, focusSession, keepWatched, receiveBatch, useThreadsStore } =
+        await import('./threads')
       await focusSession('s1')
       await focusSession('s2')
       keepWatched(['s2'])
@@ -238,13 +233,8 @@ describe('threads store performance and digests', () => {
         }
         return Promise.resolve()
       })
-      const {
-        BACKGROUND_FLUSH_MS,
-        focusSession,
-        keepWatched,
-        receiveBatch,
-        useThreadsStore,
-      } = await import('./threads')
+      const { BACKGROUND_FLUSH_MS, focusSession, keepWatched, receiveBatch, useThreadsStore } =
+        await import('./threads')
       await focusSession('s1')
       await focusSession('s2')
       keepWatched(['s2'])

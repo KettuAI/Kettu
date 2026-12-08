@@ -115,10 +115,6 @@ export function prefersReducedMotion(): boolean {
 /** 响应式订阅减少动态效果状态（合并应用内设置与系统 `prefers-reduced-motion`）。 */
 export function usePrefersReducedMotion(): boolean {
   const always = useSettingsStore((s) => s.settings.appearance.reduceMotion === 'always')
-  const osReduced = useSyncExternalStore(
-    subscribeOsReducedMotion,
-    getOsReducedMotion,
-    () => false,
-  )
+  const osReduced = useSyncExternalStore(subscribeOsReducedMotion, getOsReducedMotion, () => false)
   return always || osReduced
 }

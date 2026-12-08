@@ -55,11 +55,7 @@ export function useConcurrentStreaming(active: boolean): boolean {
       unregisterActiveStream(token)
     }
   }, [active])
-  return useSyncExternalStore(
-    subscribeConcurrentStreaming,
-    isConcurrentStreaming,
-    () => false,
-  )
+  return useSyncExternalStore(subscribeConcurrentStreaming, isConcurrentStreaming, () => false)
 }
 
 /** 仅用于单测清理模块级活跃流式集合。 */

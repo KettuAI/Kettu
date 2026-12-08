@@ -7,7 +7,10 @@ import {
   type CodeHighlightJob,
   type CodeHighlightJobResult,
 } from '../features/session/markdown/code-highlight-shared'
-import { _codePluginCacheForTests, createCodePlugin } from '../features/session/markdown/code-plugin'
+import {
+  _codePluginCacheForTests,
+  createCodePlugin,
+} from '../features/session/markdown/code-plugin'
 
 class FakeWorker {
   onmessage: ((event: MessageEvent<CodeHighlightJobResult>) => void) | null = null

@@ -2416,10 +2416,13 @@ export class BrowserViews {
   }
 
   private armIdleReleaseTimer(delayMs: number): void {
-    this.idleReleaseTimer = setTimeout(() => {
-      this.idleReleaseTimer = null
-      this.scheduleIdleRelease()
-    }, Math.max(1, delayMs))
+    this.idleReleaseTimer = setTimeout(
+      () => {
+        this.idleReleaseTimer = null
+        this.scheduleIdleRelease()
+      },
+      Math.max(1, delayMs),
+    )
     this.idleReleaseTimer.unref?.()
   }
 

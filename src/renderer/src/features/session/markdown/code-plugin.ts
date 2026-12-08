@@ -255,8 +255,7 @@ function highlightWith(
   isIncomplete: boolean,
 ): HighlightResult {
   const lang = (loadedLangs.has(language) || language === 'ansi' ? language : 'text') as
-    | BundledLanguage
-    | SpecialLanguage
+    BundledLanguage | SpecialLanguage
   // ANSI 依赖跨行转义状态且无 grammarState，跳过流式前缀复用，走整段分词。
   if (lang === 'ansi') {
     return tokenizer.tokenize(highlighter, code, lang, light, dark)

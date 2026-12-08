@@ -30,7 +30,8 @@ function hasOutsideFenceLine(text: string, quickPattern: RegExp, linePattern: Re
   while (pos <= len) {
     let end = text.indexOf('\n', pos)
     if (end === -1) end = len
-    const rawLine = end > pos && text.charCodeAt(end - 1) === 13 ? text.slice(pos, end - 1) : text.slice(pos, end)
+    const rawLine =
+      end > pos && text.charCodeAt(end - 1) === 13 ? text.slice(pos, end - 1) : text.slice(pos, end)
     if (fenceChar === null) {
       const open = FENCE_OPEN.exec(rawLine)
       if (open) {
