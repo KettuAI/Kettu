@@ -1,0 +1,776 @@
+// 主机侧与客户端侧独立数据面（Data Lane）路由器与连接生命周期管理：
+// - DataLaneRouter：提供 core 服务与 plugin 命名空间（含插件级/全局通配）注册接口，供上层模块解耦挂载；
+// - HostDataLane：承载主机侧已认证配对设备的 `role: 'data'` 连接，零会话开销、60 秒空闲自动断开；
+// - ClientDataLane / ClientDataLanePool：客户端按需惰性建连、复用、响应中继 drain 切路、非 bulk 回落限速与 60 秒空闲回收。
+
+import { PortRequestError, type PortError } from '@shared/port-rpc'
+import type { Channel, ChannelMessage } from '@shared/remote/channel'
+import type { DeviceChannel } from '@shared/remote/device-channel'
+import type { PairedDevice } from '@shared/remote/device'
+import {
+  DATA_LANE_IDLE_MS,
+  FALLBACK_RATE_LIMIT_BYTES_PER_SEC,
+  type CoreLaneService,
+  type DataLaneControlMessage,
+  type LaneTarget,
+} from '@shared/remote/data-lane'
+import {
+  DEVICE_KEEPALIVE,
+  HOST_KEEPALIVE,
+  KEEPALIVE_VERSION,
+  Keepalive,
+  keepaliveMessage,
+  type KeepaliveTimings,
+  type Ping,
+  type Pong,
+} from '@shared/remote/keepalive'
+import {
+  parseClosing,
+  type Closing,
+  type ClosingReason,
+  type Welcome,
+} from '@shared/remote/protocol'
+import {
+  StreamMux,
+  TokenBucketRateLimiter,
+  type MuxIncomingRequest,
+  type MuxStream,
+  type OpenStreamOptions,
+  type StreamRateLimiter,
+} from '@shared/remote/stream-mux'
+import type { Transport } from '@shared/remote/transport'
+import type { LogFn } from '../agent-host/storage'
+import type { Via } from './dial'
+
+/** 主机侧收到一条已认证配对设备发起的入站数据面逻辑流请求。 */
+export interface IncomingLaneRequest {
+  readonly streamId: number
+  /** 已通过 Noise_IK 认证且处于有效配对状态的对端设备信息。 */
+  readonly device: PairedDevice
+  /** 该数据面连接的接入路径：直连或中继。 */
+  readonly via: 'direct' | 'relay'
+  readonly target: LaneTarget
+  readonly initWindow: number
+  readonly meta?: Record<string, unknown>
+  /** 接受该逻辑流并同步返回激活的 `MuxStream`，同时自动回复 `lane.ack { ok: true }`。 */
+  accept(options?: { initWindow?: number }): MuxStream
+  /** 拒绝该逻辑流并向对端回复 `lane.ack { ok: false, error }`。 */
+  reject(error?: PortError): void
+}
+
+/** 主机侧数据面流处理器签名。 */
+export type DataLaneHandler = (request: IncomingLaneRequest) => void | Promise<void>
+
+/**
+ * 数据面流路由器：按 `core` 服务名或 `plugin` 命名空间分派入站逻辑流，
+ * 供上层插件总线、受控端口转发与文件收件箱模块独立注册，无需改动 `server.ts` 内部实现。
+ */
+export class DataLaneRouter {
+  private readonly coreHandlers = new Map<CoreLaneService, DataLaneHandler>()
+  private readonly pluginHandlers = new Map<string, DataLaneHandler>()
+  private readonly pluginWildcardByPlugin = new Map<string, DataLaneHandler>()
+  private globalPluginWildcard: DataLaneHandler | null = null
+
+  /** 注册核心内置服务处理器（如 `'forward'`、`'inbox'`、`'ports'`、`'sync'`）；返回注销函数。 */
+  registerCore(service: CoreLaneService, handler: DataLaneHandler): () => void {
+    this.coreHandlers.set(service, handler)
+    return () => {
+      if (this.coreHandlers.get(service) === handler) {
+        this.coreHandlers.delete(service)
+      }
+    }
+  }
+
+  /** 注册指定插件与通道的精确处理器；返回注销函数。 */
+  registerPlugin(pluginId: string, channel: string, handler: DataLaneHandler): () => void {
+    const key = pluginRouteKey(pluginId, channel)
+    this.pluginHandlers.set(key, handler)
+    return () => {
+      if (this.pluginHandlers.get(key) === handler) {
+        this.pluginHandlers.delete(key)
+      }
+    }
+  }
+
+  /**
+   * 注册插件通配处理器：
+   * - 传入 `pluginId` 时匹配该插件下任意未被精确注册的通道；
+   * - 省略 `pluginId` 时作为全局插件总线通配处理器，兜底接管所有插件流请求。
+   */
+  registerPluginWildcard(handler: DataLaneHandler, pluginId?: string): () => void {
+    if (pluginId !== undefined) {
+      this.pluginWildcardByPlugin.set(pluginId, handler)
+      return () => {
+        if (this.pluginWildcardByPlugin.get(pluginId) === handler) {
+          this.pluginWildcardByPlugin.delete(pluginId)
+        }
+      }
+    }
+    this.globalPluginWildcard = handler
+    return () => {
+      if (this.globalPluginWildcard === handler) {
+        this.globalPluginWildcard = null
+      }
+    }
+  }
+
+  /** 查询某核心服务是否已有注册处理器。 */
+  hasCore(service: CoreLaneService): boolean {
+    return this.coreHandlers.has(service)
+  }
+
+  /** 查询某插件与通道是否有匹配处理器（含插件级或全局通配）。 */
+  hasPlugin(pluginId: string, channel: string): boolean {
+    return (
+      this.pluginHandlers.has(pluginRouteKey(pluginId, channel)) ||
+      this.pluginWildcardByPlugin.has(pluginId) ||
+      this.globalPluginWildcard !== null
+    )
+  }
+
+  /** 按优先级解析目标对应的处理器：精确匹配优先于插件级通配，最后回落到全局插件通配。 */
+  resolve(target: LaneTarget): DataLaneHandler | null {
+    if (target.kind === 'core') {
+      return this.coreHandlers.get(target.service) ?? null
+    }
+    return (
+      this.pluginHandlers.get(pluginRouteKey(target.pluginId, target.channel)) ??
+      this.pluginWildcardByPlugin.get(target.pluginId) ??
+      this.globalPluginWildcard
+    )
+  }
+
+  /** 将入站流请求派发给匹配的处理器；未注册或处理器抛错时以规范 `PortError` 拒绝。 */
+  async dispatch(request: IncomingLaneRequest): Promise<void> {
+    const handler = this.resolve(request.target)
+    if (!handler) {
+      const label =
+        request.target.kind === 'core'
+          ? `core:${request.target.service}`
+          : `plugin:${request.target.pluginId}:${request.target.channel}`
+      request.reject({
+        code: 'unavailable',
+        message: `No data lane handler registered for ${label}`,
+      })
+      return
+    }
+    try {
+      await handler(request)
+    } catch (error) {
+      if (error instanceof PortRequestError) {
+        request.reject({
+          code: error.code,
+          message: error.message,
+          ...(error.data !== undefined ? { data: error.data } : {}),
+        })
+      } else {
+        request.reject({
+          code: 'internal',
+          message:
+            error instanceof Error && error.message ? error.message : 'Data lane handler failed',
+        })
+      }
+    }
+  }
+}
+
+function pluginRouteKey(pluginId: string, channel: string): string {
+  return `${pluginId}\0${channel}`
+}
+
+export interface HostDataLaneOptions {
+  device: PairedDevice
+  via: 'direct' | 'relay'
+  version: number
+  channel: Channel
+  transport: Transport
+  router: DataLaneRouter
+  log: LogFn
+  idleMs?: number
+  keepalive?: KeepaliveTimings
+  onEnded: () => void
+}
+
+/**
+ * 主机侧单条独立数据面连接：不创建 `DeviceSession`、不推送会话补丁、不保留离线队列，
+ * 专职在独立 Noise 加密通道上运行 `StreamMux` 并将入站流派发至 `DataLaneRouter`。
+ */
+export class HostDataLane {
+  readonly device: PairedDevice
+  readonly via: 'direct' | 'relay'
+  readonly mux: StreamMux
+
+  private readonly channel: Channel
+  private readonly transport: Transport
+  private readonly router: DataLaneRouter
+  private readonly log: LogFn
+  private readonly idleMs: number
+  private readonly onEnded: () => void
+  private keepalive: Keepalive | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private closing: Promise<void> | null = null
+  private closed = false
+
+  constructor(options: HostDataLaneOptions) {
+    this.device = options.device
+    this.via = options.via
+    this.channel = options.channel
+    this.transport = options.transport
+    this.router = options.router
+    this.log = options.log
+    this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
+    this.onEnded = options.onEnded
+
+    this.mux = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: (message: DataLaneControlMessage) =>
+          this.channel.send({ kind: 'json', value: message }),
+        sendBytes: (stream: number, data: Uint8Array) =>
+          this.channel.send({ kind: 'bytes', stream, data }),
+        buffered: () => this.transport.buffered(),
+        drained: () => this.transport.drained(),
+      },
+      onIncoming: (request: MuxIncomingRequest) => this.handleIncoming(request),
+      onActiveCountChange: (count) => this.handleActiveCount(count),
+      onInvalidMessage: () => {
+        this.log('warn', `Ignored malformed data lane message from device ${this.device.id}`)
+      },
+    })
+
+    if (options.version >= KEEPALIVE_VERSION) {
+      this.keepalive = new Keepalive({
+        ...(options.keepalive ?? HOST_KEEPALIVE),
+        ping: () => this.sendKeepalive({ type: 'ping' } satisfies Ping),
+        silent: () => {
+          this.log('info', `Data lane for device ${this.device.id} stopped answering`)
+          this.end()
+        },
+      })
+    }
+
+    // 初始零活跃流时立即开始空闲计时，避免客户端建连后闲置占用中继槽位。
+    this.armIdleTimer()
+  }
+
+  get activeStreams(): number {
+    return this.mux.activeCount
+  }
+
+  get isClosed(): boolean {
+    return this.closed
+  }
+
+  /** 接收一条来自已认证设备的加密通道消息。 */
+  receive(message: ChannelMessage): void {
+    if (this.closed) return
+    this.keepalive?.heard()
+    if (message.kind === 'json') {
+      const pingPong = keepaliveMessage(message.value)
+      if (pingPong === 'ping') this.sendKeepalive({ type: 'pong' } satisfies Pong)
+      if (pingPong) return
+    }
+    this.mux.handleMessage(message)
+  }
+
+  /** 发送可选的 `closing` 原因帧后关闭该数据面连接。 */
+  close(reason?: ClosingReason): Promise<void> {
+    if (this.closed) return this.closing ?? Promise.resolve()
+    if (this.closing) return this.closing
+    this.closing = (async () => {
+      if (reason) {
+        const closing: Closing = { type: 'closing', reason }
+        await this.channel
+          .send({ kind: 'json', value: closing }, { priority: 'high' })
+          .catch(() => {})
+      }
+      this.end()
+    })()
+    return this.closing
+  }
+
+  /** 立即终止连接并释放多路复用器、空闲计时器与保活状态（幂等）。 */
+  end(): void {
+    if (this.closed) return
+    this.closed = true
+    this.clearIdleTimer()
+    this.keepalive?.stop()
+    this.keepalive = null
+    this.mux.close({ code: 'unavailable', message: 'Host data lane closed' })
+    this.transport.close()
+    this.onEnded()
+  }
+
+  private handleIncoming(request: MuxIncomingRequest): Promise<void> {
+    return this.router.dispatch({
+      streamId: request.streamId,
+      device: this.device,
+      via: this.via,
+      target: request.target,
+      initWindow: request.initWindow,
+      ...(request.meta !== undefined ? { meta: request.meta } : {}),
+      accept: (opts) => request.accept(opts),
+      reject: (error) => request.reject(error),
+    })
+  }
+
+  private handleActiveCount(count: number): void {
+    if (this.closed) return
+    if (count > 0) this.clearIdleTimer()
+    else this.armIdleTimer()
+  }
+
+  private armIdleTimer(): void {
+    if (this.closed || this.idleTimer || this.mux.activeCount > 0) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (!this.closed && this.mux.activeCount === 0) {
+        this.log('info', `Closing idle data lane for device ${this.device.id}`)
+        this.end()
+      }
+    }, this.idleMs)
+    this.idleTimer.unref?.()
+  }
+
+  private clearIdleTimer(): void {
+    if (!this.idleTimer) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private sendKeepalive(value: Ping | Pong): void {
+    this.channel.send({ kind: 'json', value }, { priority: 'high' }).catch(() => {})
+  }
+}
+
+export interface ClientDataLaneOptions {
+  hostId: string
+  channel: DeviceChannel
+  via: Via
+  welcome: Welcome
+  rateLimited: boolean
+  rateLimiter: StreamRateLimiter | null
+  log: LogFn
+  idleMs?: number
+  keepalive?: KeepaliveTimings
+  onEnded: () => void
+}
+
+/**
+ * 客户端侧单条独立数据面连接：复用 Noise 通道运行 `StreamMux`，支持 60 秒空闲回收、
+ * 响应中继 `drain` 排空并在回落非 `bulk` 中继时自动挂接温和发送限速器。
+ */
+export class ClientDataLane {
+  readonly hostId: string
+  readonly via: Via
+  readonly welcome: Welcome
+  readonly rateLimited: boolean
+  readonly mux: StreamMux
+
+  private readonly channel: DeviceChannel
+  private readonly log: LogFn
+  private readonly idleMs: number
+  private readonly onEnded: () => void
+  private keepalive: Keepalive | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private _draining = false
+  private _closed = false
+  private _closingReason: ClosingReason | null = null
+
+  constructor(options: ClientDataLaneOptions) {
+    this.hostId = options.hostId
+    this.via = options.via
+    this.welcome = options.welcome
+    this.rateLimited = options.rateLimited
+    this.channel = options.channel
+    this.log = options.log
+    this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
+    this.onEnded = options.onEnded
+
+    this.mux = new StreamMux({
+      role: 'initiator',
+      transport: {
+        sendJson: (message: DataLaneControlMessage) => this.channel.send(message),
+        sendBytes: (stream: number, data: Uint8Array) => this.channel.sendBytes(stream, data),
+        buffered: () => this.channel.buffered(),
+        drained: () => this.channel.drained(),
+      },
+      rateLimiter: options.rateLimiter,
+      onActiveCountChange: (count) => this.handleActiveCount(count),
+      onInvalidMessage: () => {
+        this.log('warn', `Ignored malformed data lane message from host ${this.hostId}`)
+      },
+    })
+
+    if (options.welcome.protocol >= KEEPALIVE_VERSION) {
+      this.keepalive = new Keepalive({
+        ...(options.keepalive ?? DEVICE_KEEPALIVE),
+        ping: () => {
+          this.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
+        },
+        silent: () => {
+          this.log('warn', `Data lane to host ${this.hostId} stopped answering`)
+          this.close()
+        },
+      })
+    }
+
+    this.channel.onMessage((value) => this.receiveJson(value))
+    this.channel.onBytes((stream, data) => {
+      if (this._closed) return
+      this.keepalive?.heard()
+      this.mux.handleBytes(stream, data)
+    })
+    void this.channel.closed.then(() => this.end())
+
+    this.armIdleTimer()
+  }
+
+  get draining(): boolean {
+    return this._draining
+  }
+
+  get closed(): boolean {
+    return this._closed
+  }
+
+  get activeStreams(): number {
+    return this.mux.activeCount
+  }
+
+  get closingReason(): ClosingReason | null {
+    return this._closingReason
+  }
+
+  /** 在当前数据面连接上打开一条新逻辑流。 */
+  openStream(
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options: OpenDataStreamOptions = {},
+  ): Promise<MuxStream> {
+    const openOptions: OpenStreamOptions = {
+      ...(meta !== undefined ? { meta } : {}),
+      ...(options.initWindow !== undefined ? { initWindow: options.initWindow } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    }
+    return this.mux.openStream(target, openOptions)
+  }
+
+  /** 标记所在中继节点正在排空：不再接纳新流；当 `closeIfIdle` 为 true 且无活跃流时立刻关闭。 */
+  markDraining(closeIfIdle = true): void {
+    if (this._closed || this._draining) return
+    this._draining = true
+    if (closeIfIdle && this.mux.activeCount === 0) {
+      this.close()
+    }
+  }
+
+  /** 主动关闭该客户端数据面连接。 */
+  close(): void {
+    if (this._closed) return
+    this.end()
+  }
+
+  private receiveJson(value: unknown): void {
+    if (this._closed) return
+    this.keepalive?.heard()
+    const pingPong = keepaliveMessage(value)
+    if (pingPong === 'ping') {
+      this.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
+      return
+    }
+    if (pingPong) return
+    const closing = parseClosing(value)
+    if (closing) {
+      this._closingReason = closing.reason
+      return
+    }
+    this.mux.handleJson(value)
+  }
+
+  private handleActiveCount(count: number): void {
+    if (this._closed) return
+    if (count > 0) {
+      this.clearIdleTimer()
+      return
+    }
+    if (this._draining) {
+      this.close()
+      return
+    }
+    this.armIdleTimer()
+  }
+
+  private armIdleTimer(): void {
+    if (this._closed || this.idleTimer || this.mux.activeCount > 0) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (!this._closed && this.mux.activeCount === 0) {
+        this.close()
+      }
+    }, this.idleMs)
+    this.idleTimer.unref?.()
+  }
+
+  private clearIdleTimer(): void {
+    if (!this.idleTimer) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private end(): void {
+    if (this._closed) return
+    this._closed = true
+    this.clearIdleTimer()
+    this.keepalive?.stop()
+    this.keepalive = null
+    this.mux.close({
+      code:
+        this._closingReason === 'removed' || this._closingReason === 'other_account'
+          ? 'forbidden'
+          : 'unavailable',
+      message: this._closingReason
+        ? `Data lane closed by host (${this._closingReason})`
+        : 'Data lane closed',
+    })
+    this.channel.close()
+    this.onEnded()
+  }
+}
+
+export interface OpenDataStreamOptions {
+  /** 本端期望的初始接收窗口（字节），缺省为 `DEFAULT_STREAM_WINDOW_BYTES`。 */
+  initWindow?: number
+  /** 等待 `lane.ack` 的超时时间（毫秒）。 */
+  timeoutMs?: number
+  /** 可选取消信号，作用于按需建连与开流握手阶段。 */
+  signal?: AbortSignal
+}
+
+/** 底层数据面拨号结果，由 `HostClient` 完成直连/SSH/`bulk` 中继选路及握手后交付给连接池。 */
+export interface DialedDataLane {
+  channel: DeviceChannel
+  via: Via
+  welcome: Welcome
+  /** 是否经由非 `bulk` 官方中继节点回落连接；为 true 时自动启用保守发送限速。 */
+  rateLimited: boolean
+  /** 若连接建立前即已收到排空通知则为 true。 */
+  alreadyDrained: boolean
+  /** 注册该中继连接的排空监听，收到 `drain` 时回调。 */
+  onDrained(listener: () => void): () => void
+}
+
+export interface ClientDataLanePoolOptions {
+  /** 按主机 ID 拨号建立 `role: 'data'` 连接并完成 welcome 验证。 */
+  dial(hostId: string, signal: AbortSignal): Promise<DialedDataLane>
+  log: LogFn
+  idleMs?: number
+  keepalive?: KeepaliveTimings
+  /** 非 `bulk` 中继回落路径上的保守发送速率上限（字节/秒）。 */
+  fallbackRateBytesPerSec?: number
+  now?: () => number
+}
+
+interface PendingDial {
+  controller: AbortController
+  promise: Promise<ClientDataLane>
+}
+
+/**
+ * 客户端多主机 Data Lane 按需连接池：
+ * - 首次为某主机调用 `openDataStream` 时惰性建立独立 `role: 'data'` 连接，并发调用合并复用同一建连；
+ * - 收到中继 `drain` 时将旧连接移出活跃槽位继续服务存量流，新流自动拨号切换至健康节点；
+ * - 零活跃流超过 `idleMs`（默认 60 秒）后自动断开释放中继槽位。
+ */
+export class ClientDataLanePool {
+  private readonly activeLanes = new Map<string, ClientDataLane>()
+  private readonly drainingLanes = new Map<string, Set<ClientDataLane>>()
+  private readonly pendingDials = new Map<string, PendingDial>()
+  private closed = false
+
+  constructor(private readonly options: ClientDataLanePoolOptions) {}
+
+  /** 获取某主机当前活跃的客户端数据面连接（若尚未按需建立或已排空则返回 null）。 */
+  getActiveLane(hostId: string): ClientDataLane | null {
+    const lane = this.activeLanes.get(hostId) ?? null
+    return lane && !lane.closed && !lane.draining ? lane : null
+  }
+
+  /** 返回某主机（或所有主机）当前仍存活的数据面连接总数（含排空收尾中的连接）。 */
+  laneCount(hostId?: string): number {
+    if (hostId !== undefined) {
+      const active = this.activeLanes.has(hostId) ? 1 : 0
+      const draining = this.drainingLanes.get(hostId)?.size ?? 0
+      return active + draining
+    }
+    let total = this.activeLanes.size
+    for (const set of this.drainingLanes.values()) total += set.size
+    return total
+  }
+
+  /**
+   * 按需在目标主机的数据面上打开一条逻辑流。
+   * 若复用的既有连接在开流瞬间恰好因空闲超时断开，自动透明重建一次后重试。
+   */
+  async openDataStream(
+    hostId: string,
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options: OpenDataStreamOptions = {},
+  ): Promise<MuxStream> {
+    if (this.closed) {
+      throw new PortRequestError({ code: 'unavailable', message: 'Data lane pool is closed' })
+    }
+    if (options.signal?.aborted) {
+      throw options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted')
+    }
+
+    const reused = this.getActiveLane(hostId)
+    if (reused) {
+      try {
+        return await reused.openStream(target, meta, options)
+      } catch (error) {
+        // 仅当复用的旧通道在开流瞬间断开且调用方未主动取消时，透明重建一次新通道重试。
+        if (!reused.closed || options.signal?.aborted || this.closed) throw error
+      }
+    }
+
+    const lane = await this.acquireLane(hostId, options.signal)
+    return lane.openStream(target, meta, options)
+  }
+
+  /** 关闭指定主机的所有数据面连接及进行中的拨号。 */
+  closeHost(hostId: string): void {
+    const pending = this.pendingDials.get(hostId)
+    if (pending) {
+      this.pendingDials.delete(hostId)
+      pending.controller.abort(new Error('Host data lane closed'))
+    }
+    const active = this.activeLanes.get(hostId)
+    if (active) {
+      this.activeLanes.delete(hostId)
+      active.close()
+    }
+    const draining = this.drainingLanes.get(hostId)
+    if (draining) {
+      this.drainingLanes.delete(hostId)
+      for (const lane of [...draining]) lane.close()
+    }
+  }
+
+  /** 关闭所有主机的全部数据面连接并拒绝后续建连。 */
+  closeAll(): void {
+    if (this.closed) return
+    this.closed = true
+    for (const hostId of [...this.pendingDials.keys()]) this.closeHost(hostId)
+    for (const hostId of [...this.activeLanes.keys()]) this.closeHost(hostId)
+    for (const hostId of [...this.drainingLanes.keys()]) this.closeHost(hostId)
+  }
+
+  private async acquireLane(hostId: string, signal?: AbortSignal): Promise<ClientDataLane> {
+    const existing = this.getActiveLane(hostId)
+    if (existing) return existing
+
+    let pending = this.pendingDials.get(hostId)
+    if (!pending) {
+      const controller = new AbortController()
+      const promise = this.dialAndWrap(hostId, controller.signal).finally(() => {
+        if (this.pendingDials.get(hostId)?.controller === controller) {
+          this.pendingDials.delete(hostId)
+        }
+      })
+      // 避免单次调用取消后孤立建连失败触发未捕获 Rejection
+      promise.catch(() => {})
+      pending = { controller, promise }
+      this.pendingDials.set(hostId, pending)
+    }
+
+    if (!signal) return pending.promise
+    return new Promise<ClientDataLane>((resolve, reject) => {
+      if (signal.aborted) {
+        return reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'))
+      }
+      const onAbort = (): void => {
+        reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      pending.promise.then(
+        (lane) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(lane)
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(error)
+        },
+      )
+    })
+  }
+
+  private async dialAndWrap(hostId: string, signal: AbortSignal): Promise<ClientDataLane> {
+    const dialed = await this.options.dial(hostId, signal)
+    if (this.closed || signal.aborted) {
+      dialed.channel.close()
+      throw new PortRequestError({ code: 'unavailable', message: 'Data lane dial aborted' })
+    }
+
+    const rateLimiter = dialed.rateLimited
+      ? new TokenBucketRateLimiter({
+          bytesPerSecond: this.options.fallbackRateBytesPerSec ?? FALLBACK_RATE_LIMIT_BYTES_PER_SEC,
+          now: this.options.now,
+        })
+      : null
+
+    let unsubscribeDrain: (() => void) | null = null
+    const lane = new ClientDataLane({
+      hostId,
+      channel: dialed.channel,
+      via: dialed.via,
+      welcome: dialed.welcome,
+      rateLimited: dialed.rateLimited,
+      rateLimiter,
+      log: this.options.log,
+      idleMs: this.options.idleMs,
+      keepalive: this.options.keepalive,
+      onEnded: () => {
+        unsubscribeDrain?.()
+        unsubscribeDrain = null
+        if (this.activeLanes.get(hostId) === lane) {
+          this.activeLanes.delete(hostId)
+        }
+        const set = this.drainingLanes.get(hostId)
+        if (set) {
+          set.delete(lane)
+          if (set.size === 0) this.drainingLanes.delete(hostId)
+        }
+      },
+    })
+
+    if (dialed.alreadyDrained) {
+      // 握手刚完成中继就已发出 drain：放进排空集合允许首条流正常收尾，同时不再接纳后续新流。
+      this.moveToDraining(hostId, lane, false)
+    } else {
+      this.activeLanes.set(hostId, lane)
+      unsubscribeDrain = dialed.onDrained(() => {
+        this.moveToDraining(hostId, lane, true)
+      })
+    }
+
+    return lane
+  }
+
+  private moveToDraining(hostId: string, lane: ClientDataLane, closeIfIdle: boolean): void {
+    if (lane.closed) return
+    if (this.activeLanes.get(hostId) === lane) {
+      this.activeLanes.delete(hostId)
+    }
+    let set = this.drainingLanes.get(hostId)
+    if (!set) {
+      set = new Set()
+      this.drainingLanes.set(hostId, set)
+    }
+    set.add(lane)
+    lane.markDraining(closeIfIdle)
+  }
+}

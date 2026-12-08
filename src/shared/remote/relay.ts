@@ -210,6 +210,8 @@ export interface RelayRegion {
    * vouches for a region at an IP address; only a verified signed list gives one.
    */
   pin?: string
+  /** 是否支持大流量数据面（Data Lane）转发；仅当签名区域清单显式标记为 true 时携带。 */
+  bulk?: boolean
 }
 
 /** What `GET /v1` answers. */

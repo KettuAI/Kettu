@@ -779,6 +779,17 @@ export class RemoteRegions {
     return this.devices.ranked(hostId)
   }
 
+  /** 为数据面返回优先选择 `bulk` 节点的区域列表；无健康 `bulk` 节点时回落常规节点并标记限速。 */
+  rankedForData(hostId: string): { regions: RankedRegion[]; fallbackRateLimited: boolean } | null {
+    if (this.options.relayToken() === null) return null
+    return this.devices.rankedForData(hostId)
+  }
+
+  /** 判断指定官方中继 origin 在已验签区域清单中是否具备 `bulk: true` 大流量能力标记。 */
+  regionBulk(url: string): boolean {
+    return this.source.regionByUrl(url)?.bulk === true
+  }
+
   /**
    * Active official regions from the verified signed list (including bare-IP pinned nodes with
    * their verified pins), sorted non-drained first, then measured device RTT ascending, then list
@@ -797,6 +808,7 @@ export class RemoteRegions {
           ...(region.name !== undefined ? { name: region.name } : {}),
           ...(region.names ? { names: region.names } : {}),
           ...(region.pin ? { pin: region.pin } : {}),
+          ...(region.bulk ? { bulk: true } : {}),
           rtt: this.times.rtt(region),
         } satisfies RankedRegion,
         drained: this.devices.isDrained(region.url),
