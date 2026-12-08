@@ -1,0 +1,562 @@
+// 设置 › 云同步 的行组件集合（仅导出 React 组件，分区定义位于 sync-section-def.tsx）。
+// 严格遵循高保真稿布局与视觉红线：打开开关为 Kettu 蓝，绝不使用任何彩色左边框或左竖条。
+
+import {
+  ArrowUpRight01Icon,
+  CloudUploadIcon,
+  ComputerPhoneSyncIcon,
+  Key01Icon,
+  RefreshIcon,
+  Shield01Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { useNow } from '@renderer/lib/use-now'
+import {
+  computeQuotaPercent,
+  describeAgeBucket,
+  formatKeyFingerprint,
+  formatQuotaSummary,
+  summarizePendingApprovals,
+  useConfigSyncStore,
+  useSyncDialogStore,
+} from '@renderer/stores/config-sync'
+import { closeSettings, openMarketplace } from '@renderer/stores/view'
+import {
+  ControlError,
+  DangerButton,
+  LinkButton,
+  Pill,
+  SetButton,
+  SettingSelect,
+  SettingSwitch,
+} from './controls'
+
+function openSyncPluginsInMarketplace(): void {
+  closeSettings()
+  openMarketplace({ tab: 'plugins' })
+}
+
+/** 状态页头部主开关与同步状态行。 */
+export function SyncMasterStatusRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useConfigSyncStore((s) => s.actionError)
+  const syncNow = useConfigSyncStore((s) => s.syncNow)
+  const setEnabled = useConfigSyncStore((s) => s.setEnabled)
+  const now = useNow()
+
+  if (!state) return null
+
+  const bucket = describeAgeBucket(state.lastSyncAt, now)
+  const ageText =
+    bucket.kind === 'justNow'
+      ? t('sync.age.justNow')
+      : bucket.kind === 'minutes'
+        ? t('sync.age.minutesAgo', { count: bucket.count })
+        : bucket.kind === 'hours'
+          ? t('sync.age.hoursAgo', { count: bucket.count })
+          : bucket.kind === 'days'
+            ? t('sync.age.daysAgo', { count: bucket.count })
+            : t('sync.status.neverSynced')
+
+  const isSyncing = state.status === 'syncing' || busy === 'sync-now'
+  const isError = state.status === 'error'
+  const dotTone = isError ? 'danger' : isSyncing ? 'info' : state.enabled ? 'ok' : undefined
+  const statusHeadline = isError
+    ? t('sync.status.error', { message: state.error ?? '' })
+    : isSyncing
+      ? t('sync.status.syncing')
+      : state.relayPushEnabled
+        ? t('sync.status.syncedWithRelay', { age: ageText })
+        : t('sync.status.syncedCloudOnly', { age: ageText })
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>
+          {t('sync.status.masterName')}{' '}
+          {state.plan === 'pro' && <Pill className="ks-badge-pro">{t('sync.badges.pro')}</Pill>}
+        </b>
+        <small>
+          <span className="ks-meta-line">
+            <span className="ks-dot" data-tone={dotTone} aria-hidden />
+            <span>{statusHeadline}</span>
+          </span>
+        </small>
+      </span>
+      <span className="ui-sg-control">
+        <ControlError error={actionError} />
+        <span className="ks-inline-actions">
+          <SetButton
+            variant="secondary"
+            size="sm"
+            loading={isSyncing}
+            icon={<Icon icon={RefreshIcon} size={14} />}
+            onClick={() => void syncNow()}
+          >
+            {t('sync.status.syncNow')}
+          </SetButton>
+          <SettingSwitch
+            label={t('sync.status.masterName')}
+            checked={state.enabled}
+            disabled={busy === 'set-enabled'}
+            onChange={(next) => void setEnabled(next)}
+          />
+        </span>
+      </span>
+    </div>
+  )
+}
+
+/** 云端密文库容量条行。 */
+export function SyncQuotaRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  if (!state) return null
+  const percent = computeQuotaPercent(state.usedBytes, state.quotaBytes)
+  const summary = formatQuotaSummary(state.usedBytes, state.quotaBytes)
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.status.quotaName')}</b>
+        <small>
+          {t('sync.status.quotaDesc', {
+            objects: state.objectCount,
+            domains: state.syncedDomainCount,
+          })}
+        </small>
+      </span>
+      <span className="ui-sg-control">
+        <div className="ks-storage-bar">
+          <div
+            className="ks-storage-track"
+            role="progressbar"
+            aria-label={t('sync.status.quotaName')}
+            aria-valuenow={percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div className="ks-storage-fill" style={{ width: `${percent}%` }} />
+          </div>
+          <span className="k-fact">{summary}</span>
+        </div>
+      </span>
+    </div>
+  )
+}
+
+/** 待本机确认分组中的 S6 可执行配置门禁汇总行。 */
+export function SyncPendingGateRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const openGate = useSyncDialogStore((s) => s.openGate)
+  const items = state?.pendingApprovals ?? []
+  if (items.length === 0) return null
+
+  const summary = summarizePendingApprovals(items)
+  const parts: string[] = []
+  if (summary.mcp > 0) parts.push(t('sync.pending.partMcp', { count: summary.mcp }))
+  if (summary.plugin > 0) parts.push(t('sync.pending.partPlugin', { count: summary.plugin }))
+  if (summary.workflow > 0) parts.push(t('sync.pending.partWorkflow', { count: summary.workflow }))
+  if (summary.sources.length > 0) {
+    parts.push(t('sync.pending.fromSource', { source: summary.sources[0] }))
+  }
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>
+          {t('sync.pending.gateTitle', { count: summary.total })}{' '}
+          <Pill className="ks-badge-warn">{t('sync.pending.badgeTodo')}</Pill>
+        </b>
+        <small>{parts.join(' · ')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SetButton variant="primary" size="sm" onClick={openGate}>
+          {t('sync.pending.reviewGate')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}
+
+/** 待本机确认分组中的并发冲突汇总行。 */
+export function SyncPendingConflictsRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const openConflict = useSyncDialogStore((s) => s.openConflict)
+  const conflicts = state?.conflicts ?? []
+  if (conflicts.length === 0) return null
+  const first = conflicts[0]!
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>
+          {t('sync.pending.conflictTitle', { count: conflicts.length })}{' '}
+          <Pill>{t('sync.pending.badgeDualCopy')}</Pill>
+        </b>
+        <small>
+          {t('sync.pending.conflictSummary', {
+            title: first.title,
+            remote: first.remoteDeviceName,
+          })}
+        </small>
+      </span>
+      <span className="ui-sg-control">
+        <SetButton variant="secondary" size="sm" onClick={openConflict}>
+          {t('sync.pending.compareConflicts')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}
+
+/** 待本机确认分组中的入站 Noise 密钥转交请求提示行。 */
+export function SyncIncomingHandoffRow() {
+  const { t } = useTranslation('settings')
+  const handoff = useConfigSyncStore((s) => s.state?.handoff ?? null)
+  const openKey = useSyncDialogStore((s) => s.openKey)
+  if (!handoff || handoff.direction !== 'incoming' || handoff.status !== 'pending') return null
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>
+          {t('sync.pending.handoffTitle')}{' '}
+          <Pill className="ks-badge-warn">{t('sync.dialogs.key.waitingConfirm')}</Pill>
+        </b>
+        <small>
+          {t('sync.pending.handoffSummary', {
+            device: handoff.peerDeviceName,
+            code: handoff.sasCode,
+          })}
+        </small>
+      </span>
+      <span className="ui-sg-control">
+        <SetButton variant="primary" size="sm" onClick={() => openKey('recovery')}>
+          {t('sync.pending.verifyHandoff')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}
+
+/** 端到端加密与恢复 —— 主密钥指纹、查看恢复码与转交给新设备。 */
+export function SyncMasterKeyRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const openKey = useSyncDialogStore((s) => s.openKey)
+  const loadRecoveryCode = useConfigSyncStore((s) => s.loadRecoveryCode)
+  const now = useNow()
+
+  const fingerprint = formatKeyFingerprint(state?.keyFingerprint)
+  const bucket = describeAgeBucket(state?.lastKeyVerifiedAt ?? null, now)
+  const verifiedText =
+    bucket.kind === 'justNow'
+      ? t('sync.age.justNow')
+      : bucket.kind === 'minutes'
+        ? t('sync.age.minutesAgo', { count: bucket.count })
+        : bucket.kind === 'hours'
+          ? t('sync.age.hoursAgo', { count: bucket.count })
+          : bucket.kind === 'days'
+            ? t('sync.age.daysAgo', { count: bucket.count })
+            : null
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.crypto.keyName')}</b>
+        <small>
+          {t('sync.crypto.fingerprintPrefix')} <span className="ks-mono-chip">{fingerprint}</span>
+          {verifiedText && (
+            <>
+              {' · '}
+              {t('sync.crypto.lastVerified', { age: verifiedText })}
+            </>
+          )}
+        </small>
+      </span>
+      <span className="ui-sg-control">
+        <span className="ks-inline-actions">
+          <SetButton
+            variant="secondary"
+            size="sm"
+            icon={<Icon icon={Key01Icon} size={14} />}
+            onClick={() => {
+              void loadRecoveryCode().catch(() => {})
+              openKey('recovery')
+            }}
+          >
+            {t('sync.crypto.viewRecovery')}
+          </SetButton>
+          <SetButton variant="ghost" size="sm" onClick={() => openKey('handoff')}>
+            {t('sync.crypto.transferToNew')}
+          </SetButton>
+        </span>
+      </span>
+    </div>
+  )
+}
+
+/** 端到端加密与恢复 —— 本地回滚快照管理入口。 */
+export function SyncSnapshotsRow() {
+  const { t } = useTranslation('settings')
+  const maxSnapshots = useConfigSyncStore((s) => s.state?.maxSnapshots ?? 10)
+  const openConflict = useSyncDialogStore((s) => s.openConflict)
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.crypto.snapshotsName')}</b>
+        <small>{t('sync.crypto.snapshotsDesc', { max: maxSnapshots })}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SetButton variant="secondary" size="sm" onClick={openConflict}>
+          {t('sync.crypto.manageSnapshots')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}
+
+/** 存储后端下拉选择行。 */
+export function SyncBackendRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const setBackend = useConfigSyncStore((s) => s.setBackend)
+  if (!state) return null
+
+  const options = state.availableBackends.map((backend) => ({
+    value: backend.id,
+    label: backend.id === 'kettu-cloud' ? t('sync.backend.officialOption') : backend.name,
+  }))
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.backend.storageName')}</b>
+        <small>{t('sync.backend.storageDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SettingSelect
+          label={t('sync.backend.storageName')}
+          value={state.backendId}
+          disabled={busy === 'set-backend'}
+          options={options}
+          onChange={(next) => void setBackend(next)}
+        />
+      </span>
+    </div>
+  )
+}
+
+/** 在线设备中继热推开关行。 */
+export function SyncRelayPushRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
+  if (!state) return null
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.backend.relayPushName')}</b>
+        <small>{t('sync.backend.relayPushDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SettingSwitch
+          label={t('sync.backend.relayPushName')}
+          checked={state.relayPushEnabled}
+          disabled={busy === 'relay-push'}
+          onChange={(next) => void setRelayPushEnabled(next)}
+        />
+      </span>
+    </div>
+  )
+}
+
+/** 危险操作 —— 重置云端加密库行。 */
+export function SyncResetVaultRow() {
+  const { t } = useTranslation('settings')
+  const openReset = useSyncDialogStore((s) => s.openReset)
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.danger.resetName')}</b>
+        <small>{t('sync.danger.resetDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <DangerButton onClick={openReset}>{t('sync.danger.resetButton')}</DangerButton>
+      </span>
+    </div>
+  )
+}
+
+/** Pro 首次引导主卡片（三动作按钮 + 双栏同步边界清单）。 */
+export function SyncOnboardingHeroCard() {
+  const { t } = useTranslation('settings')
+  const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useConfigSyncStore((s) => s.actionError)
+  const enableFresh = useConfigSyncStore((s) => s.enableFresh)
+  const openKey = useSyncDialogStore((s) => s.openKey)
+
+  const handleEnableFresh = async () => {
+    try {
+      await enableFresh()
+      openKey('recovery')
+    } catch {
+      // 错误信息已写入 actionError
+    }
+  }
+
+  return (
+    <div className="ui-sg-card">
+      <div className="ks-onboard">
+        <div className="ks-onboard__head">
+          <span className="ks-onboard__icon" aria-hidden>
+            <Icon icon={Shield01Icon} size={18} />
+          </span>
+          <div>
+            <h3 className="ks-onboard__title">{t('sync.onboarding.title')}</h3>
+            <p className="ks-onboard__desc">{t('sync.onboarding.description')}</p>
+          </div>
+        </div>
+        <div className="ks-onboard__actions">
+          <SetButton
+            variant="primary"
+            size="md"
+            loading={busy === 'enable-fresh'}
+            icon={<Icon icon={Key01Icon} size={14} />}
+            onClick={() => void handleEnableFresh()}
+          >
+            {t('sync.onboarding.startFresh')}
+          </SetButton>
+          <SetButton
+            variant="secondary"
+            size="md"
+            icon={<Icon icon={ComputerPhoneSyncIcon} size={14} />}
+            onClick={() => openKey('handoff')}
+          >
+            {t('sync.onboarding.handoffFromPeer')}
+          </SetButton>
+          <SetButton variant="ghost" size="md" onClick={() => openKey('restore')}>
+            {t('sync.onboarding.restoreWithCode')}
+          </SetButton>
+        </div>
+        <ControlError error={actionError} wrap />
+        <div className="ks-boundary-grid">
+          <div className="ks-boundary-box">
+            <b>{t('sync.onboarding.syncedTitle')}</b>
+            <ul>
+              <li>{t('sync.onboarding.syncedItem1')}</li>
+              <li>{t('sync.onboarding.syncedItem2')}</li>
+              <li>{t('sync.onboarding.syncedItem3')}</li>
+              <li>{t('sync.onboarding.syncedItem4')}</li>
+            </ul>
+          </div>
+          <div className="ks-boundary-box">
+            <b>{t('sync.onboarding.localOnlyTitle')}</b>
+            <ul>
+              <li>{t('sync.onboarding.localOnlyItem1')}</li>
+              <li>{t('sync.onboarding.localOnlyItem2')}</li>
+              <li>{t('sync.onboarding.localOnlyItem3')}</li>
+              <li>{t('sync.onboarding.localOnlyItem4')}</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Free / 未登录态引导升级 Pro 卡片。 */
+export function SyncFreeHeroCard() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const managePlanUrl = state?.managePlanUrl ?? 'https://www.kettu.sh/pricing'
+
+  return (
+    <div className="ui-sg-card">
+      <div className="ks-onboard">
+        <div className="ks-onboard__head">
+          <span className="ks-onboard__icon" aria-hidden>
+            <Icon icon={CloudUploadIcon} size={18} />
+          </span>
+          <div>
+            <h3 className="ks-onboard__title">
+              {state?.plan === 'signedOut'
+                ? t('sync.free.signedOutTitle')
+                : t('sync.free.proTitle')}
+            </h3>
+            <p className="ks-onboard__desc">
+              {state?.plan === 'signedOut' ? t('sync.free.signedOutDesc') : t('sync.free.proDesc')}
+            </p>
+          </div>
+        </div>
+        <div className="ks-onboard__actions">
+          <LinkButton
+            href={managePlanUrl}
+            variant="primary"
+            size="md"
+            icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+          >
+            {t('sync.free.upgradePro')}
+          </LinkButton>
+          <SetButton variant="secondary" size="md" onClick={openSyncPluginsInMarketplace}>
+            {t('sync.free.browsePlugins')}
+          </SetButton>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Free / 未登录态下立即可用的免费在线中继同步行。 */
+export function SyncFreeRelayRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.free.relaySyncName')}</b>
+        <small>{t('sync.free.relaySyncDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SettingSwitch
+          label={t('sync.free.relaySyncName')}
+          checked={state?.relayPushEnabled ?? true}
+          disabled={busy === 'relay-push'}
+          onChange={(next) => void setRelayPushEnabled(next)}
+        />
+      </span>
+    </div>
+  )
+}
+
+/** Free / 未登录态下的第三方存储后端插件引导行。 */
+export function SyncFreePluginBackendRow() {
+  const { t } = useTranslation('settings')
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.free.pluginBackendName')}</b>
+        <small>{t('sync.free.pluginBackendDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SetButton variant="ghost" size="sm" onClick={openSyncPluginsInMarketplace}>
+          {t('sync.free.openMarketplace')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}

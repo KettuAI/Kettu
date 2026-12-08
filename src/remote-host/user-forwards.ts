@@ -20,6 +20,7 @@ import {
   parseDiscoveredLoopbackPorts,
   parseUserForwardMeta,
   sanitizeProcessName,
+  type ActiveUserForwardTunnel,
   type DiscoveredLoopbackPort,
   type UserForwardLoopbackHost,
 } from '@shared/remote/user-forwards'
@@ -65,13 +66,19 @@ export interface UserForwardsServiceOptions {
   connect?: LoopbackConnectFn
   /** 可注入的只读回环监听端口探测器（便于跨平台确定性单测）。 */
   probeListeningPorts?: ProbeListeningPortsFn
+  /** 活跃转发隧道集合发生变化时的回调（用于向设置页推送实时活跃列表）。 */
+  onChanged?: (tunnels: ActiveUserForwardTunnel[]) => void
   log?: LogFn
 }
 
 interface ActiveTunnel {
+  readonly id: string
   readonly deviceId: string
+  readonly deviceName: string
   readonly host: UserForwardLoopbackHost
   readonly port: number
+  readonly via: 'direct' | 'relay'
+  readonly openedAt: number
   close(reason?: string): void
 }
 
@@ -401,6 +408,7 @@ export class UserForwardsService {
   private readonly connectTimeoutMs: number
   private readonly connect: LoopbackConnectFn
   private readonly probeListeningPorts: ProbeListeningPortsFn
+  private nextTunnelId = 1
   private closed = false
 
   constructor(private readonly options: UserForwardsServiceOptions) {
@@ -431,6 +439,30 @@ export class UserForwardsService {
     return total
   }
 
+  /** 返回当前所有活跃受控回环转发隧道的只读快照列表（按建立时间升序）。 */
+  listActive(): ActiveUserForwardTunnel[] {
+    const out: ActiveUserForwardTunnel[] = []
+    for (const set of this.tunnelsByDevice.values()) {
+      for (const tunnel of set) {
+        out.push({
+          id: tunnel.id,
+          deviceId: tunnel.deviceId,
+          deviceName: tunnel.deviceName,
+          host: tunnel.host,
+          port: tunnel.port,
+          via: tunnel.via,
+          openedAt: tunnel.openedAt,
+        })
+      }
+    }
+    out.sort((a, b) => a.openedAt - b.openedAt || a.port - b.port)
+    return out
+  }
+
+  private notifyChanged(): void {
+    this.options.onChanged?.(this.listActive())
+  }
+
   /** 主动关闭指定设备的全部活跃转发隧道（例如设备被移除时调用）。 */
   closeDevice(deviceId: string, reason = 'Device removed'): void {
     const set = this.tunnelsByDevice.get(deviceId)
@@ -438,27 +470,32 @@ export class UserForwardsService {
     for (const tunnel of [...set]) {
       tunnel.close(reason)
     }
+    this.notifyChanged()
   }
 
   /** 关闭全部活跃转发隧道并阻止新隧道接入。 */
   closeAll(reason = 'User forwards service stopped'): void {
     this.closed = true
+    const hadAny = this.tunnelsByDevice.size > 0
     for (const set of [...this.tunnelsByDevice.values()]) {
       for (const tunnel of [...set]) {
         tunnel.close(reason)
       }
     }
     this.tunnelsByDevice.clear()
+    if (hadAny) this.notifyChanged()
   }
 
   /** 关闭当前所有活跃隧道但保持服务可继续接收新请求（例如主人切换关闭开关时）。 */
   dropActive(reason = 'Loopback port forwarding disabled'): void {
+    const hadAny = this.tunnelsByDevice.size > 0
     for (const set of [...this.tunnelsByDevice.values()]) {
       for (const tunnel of [...set]) {
         tunnel.close(reason)
       }
     }
     this.tunnelsByDevice.clear()
+    if (hadAny) this.notifyChanged()
   }
 
   private async handleForward(request: IncomingLaneRequest): Promise<void> {
@@ -499,9 +536,13 @@ export class UserForwardsService {
     let socket: net.Socket | null = null
     let closeImpl: ((reason?: string) => void) | null = null
     const tunnel: ActiveTunnel = {
+      id: `fwd-${this.nextTunnelId++}`,
       deviceId,
+      deviceName: request.device.name || deviceId,
       host,
       port,
+      via: request.via,
+      openedAt: Date.now(),
       close: (reason) => {
         if (closeImpl) closeImpl(reason)
         else socket?.destroy()
@@ -512,12 +553,14 @@ export class UserForwardsService {
       this.tunnelsByDevice.set(deviceId, deviceSet)
     }
     deviceSet.add(tunnel)
+    this.notifyChanged()
 
     const releaseSlot = (): void => {
       const set = this.tunnelsByDevice.get(deviceId)
       if (!set) return
-      set.delete(tunnel)
+      const removed = set.delete(tunnel)
       if (set.size === 0) this.tunnelsByDevice.delete(deviceId)
+      if (removed) this.notifyChanged()
     }
 
     try {

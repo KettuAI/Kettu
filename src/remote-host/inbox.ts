@@ -40,6 +40,7 @@ import {
   type InboxErrorCode,
   type InboxOffer,
   type InboxOfferReply,
+  type InboxRecentItem,
 } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
@@ -58,6 +59,7 @@ const MAX_COLLISION_ATTEMPTS = 10_000
 const DEFAULT_CONFIRM_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_CONCURRENT_PER_DEVICE = 8
 const MAX_SIDECAR_BYTES = 16 * 1024
+const MAX_RECENT_INBOX_ITEMS = 10
 
 const textDecoder = new TextDecoder()
 
@@ -309,6 +311,7 @@ async function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number, fallba
 export class HostInboxService {
   private readonly activeTransfers = new Set<string>()
   private readonly concurrentByDevice = new Map<string, number>()
+  private readonly recentItems: InboxRecentItem[] = []
   private readonly defaultInboxDir: () => string
   private readonly checkDiskFreeBytes: (dirPath: string) => Promise<number>
   private readonly confirmTimeoutMs: number
@@ -330,6 +333,17 @@ export class HostInboxService {
   /** 查询当前进行中的收件箱流式传输数量。 */
   get activeCount(): number {
     return this.activeTransfers.size
+  }
+
+  /** 返回当前已解析的收件箱落盘目录路径。 */
+  getResolvedDir(): string {
+    const config = this.options.getConfig() ?? DEFAULT_REMOTE_INBOX_SETTINGS
+    return config.dir ?? this.defaultInboxDir()
+  }
+
+  /** 返回最近成功校验落盘的文件记录（最新在前）。 */
+  listRecent(): InboxRecentItem[] {
+    return this.recentItems.map((item) => ({ ...item }))
   }
 
   private async replyAndEnd(
@@ -756,6 +770,20 @@ export class HostInboxService {
         bytesWritten,
         sha256: actualSha256,
       })
+      const receivedItem: InboxRecentItem = {
+        transferId: offer.transferId,
+        filename: savedName,
+        savedPath,
+        sizeBytes: bytesWritten,
+        deviceId: device.id,
+        deviceName: device.name || device.id,
+        receivedAt: Date.now(),
+        sha256Verified: true,
+      }
+      this.recentItems.unshift(receivedItem)
+      if (this.recentItems.length > MAX_RECENT_INBOX_ITEMS) {
+        this.recentItems.length = MAX_RECENT_INBOX_ITEMS
+      }
       this.options.onReceived?.({
         device,
         offer,

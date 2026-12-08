@@ -65,7 +65,8 @@
     "chooseMcpbFile": "选择本地 MCP 包（.mcpb）",
     "chooseTokenFile": "选择 Antigravity 令牌文件",
     "chooseEditor": "选择编辑器",
-    "chooseSshKey": "选择 SSH 密钥文件"
+    "chooseSshKey": "选择 SSH 密钥文件",
+    "chooseInboxDir": "选择文件收件箱接收目录"
   },
   "quit": {
     "titleQuit": "退出 {{name}}？",

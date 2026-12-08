@@ -517,8 +517,53 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryRelay: () => done(admin('remote.retryRelay')),
       measureRelays: () => done(admin('remote.measureRelays')),
       useOwnRelay: (input) => admin('remote.useOwnRelay', input),
+      // Web 客户端连接远端主机时，端口隧道与文件收件箱受只读安全边界保护，仅可读设置快照。
+      userForwardsStatus: () =>
+        Promise.resolve({
+          enabled: settings.current().remote.allowUserForwards,
+          activeTunnels: [],
+        }),
+      disconnectAllUserForwards: () => unsupported('manage port forwarding tunnels on the host'),
+      inboxStatus: () => {
+        const inbox = settings.current().remote.inbox
+        const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
+        return Promise.resolve({
+          resolvedDir,
+          defaultDir: '~/Downloads/Kettu Drop',
+          isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
+          freeBytes: null,
+          requireConfirm: inbox.requireConfirm,
+          minFreeBytes: inbox.minFreeBytes,
+          activeTransfers: 0,
+          recent: [],
+        })
+      },
+      chooseInboxDir: () => unsupported('change the file inbox directory on the host'),
+      openInboxDir: () => unsupported('open the file inbox directory on the host'),
       onChanged: (listener) => adminEvent('remote.changed', (event) => listener(event.status)),
+      onUserForwardsChanged: never,
+      onInboxChanged: never,
       onPairing: (listener) => adminEvent('remote.pairing', (event) => listener(event.event)),
+    },
+    // 配置 E2EE 云同步仅在桌面客户端本机管理，Web 客户端屏蔽全部变更调用。
+    configSync: {
+      getState: () => unsupported('manage E2EE config sync'),
+      enableFresh: () => unsupported('enable E2EE config sync'),
+      restoreWithRecoveryCode: () => unsupported('restore E2EE config sync recovery code'),
+      requestKeyHandoff: () => unsupported('request E2EE config sync key handoff'),
+      approveKeyHandoff: () => unsupported('approve E2EE config sync key handoff'),
+      rejectKeyHandoff: () => unsupported('reject E2EE config sync key handoff'),
+      getRecoveryCode: () => unsupported('view E2EE config sync recovery code'),
+      setEnabled: () => unsupported('toggle E2EE config sync'),
+      setDomainEnabled: () => unsupported('change E2EE config sync domains'),
+      setRelayPushEnabled: () => unsupported('toggle E2EE config sync relay push'),
+      setBackend: () => unsupported('change E2EE config sync backend'),
+      syncNow: () => unsupported('trigger E2EE config sync'),
+      resolveGateItems: () => unsupported('approve E2EE config sync gate items'),
+      resolveConflict: () => unsupported('resolve E2EE config sync conflicts'),
+      restoreSnapshot: () => unsupported('restore E2EE config sync snapshots'),
+      resetCloudVault: () => unsupported('reset E2EE config sync vault'),
+      onChange: never,
     },
     // This page reaches only the host that served it, which Settings > Hosts shows from the
     // connection itself.

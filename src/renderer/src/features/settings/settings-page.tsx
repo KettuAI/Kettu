@@ -81,6 +81,7 @@ import { useComputerUseSection } from './computer-section'
 import { useMemorySection } from './memory-section'
 import { useProvidersSection } from './providers/providers-section'
 import { useSshServersSection } from './ssh-servers/ssh-servers-section'
+import { useSyncSection } from './sync-section-def'
 
 const FLASH_MS = 1200
 
@@ -121,12 +122,14 @@ function SettingsStyles() {
 export function SettingsContent({ titleId }: { titleId?: string }) {
   const cloudOff = useCloudOff()
   const account = useAccountSection()
+  const sync = useSyncSection()
   const client = [
     useGeneralSection(),
     useConversationSection(),
     useAppearanceSection(),
     useNotificationsSection(),
     ...(cloudOff ? [] : [account]),
+    sync,
     useHostsSection(),
     useBrowserSection(),
     useDevicesSection(),

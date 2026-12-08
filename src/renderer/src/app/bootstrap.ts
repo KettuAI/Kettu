@@ -30,6 +30,7 @@ import { isHosted, isWeb, platform } from '@renderer/lib/platform'
 import { followPageVisibility, setWindowBlurred } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
 import { initBrowser } from '@renderer/stores/browser'
@@ -130,6 +131,7 @@ import {
 import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
+import { initRemoteDataServices } from '@renderer/stores/remote-data-services'
 import { initSharing } from '@renderer/stores/sharing'
 import { initTerminals } from '@renderer/stores/terminals'
 import {
@@ -800,6 +802,8 @@ export function bootstrap(): Promise<unknown> {
     initBrowser()
     initDevices()
     void initAccount()
+    void initRemoteDataServices()
+    void initConfigSync()
     followWindowTitle()
   }
   if (isHosted) void initAccount()

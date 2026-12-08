@@ -61,6 +61,30 @@ export type InboxCompleteReply =
   | { done: true; savedName: string; bytesWritten: number; sha256: string }
   | { done: false; error: InboxCompleteErrorCode; message?: string }
 
+/** 主机收件箱最近完成落盘并校验通过的文件摘要。 */
+export interface InboxRecentItem {
+  transferId: string
+  filename: string
+  savedPath: string
+  sizeBytes: number
+  deviceId: string
+  deviceName: string
+  receivedAt: number
+  sha256Verified: boolean
+}
+
+/** 主机侧流式文件收件箱实时状态快照（供设置页展示目录、余量与最近接收记录）。 */
+export interface HostInboxStatus {
+  resolvedDir: string
+  defaultDir: string
+  isCustomDir: boolean
+  freeBytes: number | null
+  requireConfirm: boolean
+  minFreeBytes: number
+  activeTransfers: number
+  recent: InboxRecentItem[]
+}
+
 export type ParsedInboxOffer =
   | { ok: true; offer: InboxOffer }
   | { ok: false; error: 'invalid_offer' | 'invalid_filename'; message: string }

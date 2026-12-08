@@ -335,6 +335,38 @@ export class ConfigSyncManager {
     return this.sync()
   }
 
+  /** 热更新当前启用的同步域与可选扩展域配置（立即作用于后续同步轮次）。 */
+  updateDomainConfig(
+    enabledDomains: readonly ConfigSyncDomain[],
+    optionalDomains: SyncOptionalDomains,
+  ): void {
+    this.enabledDomains.clear()
+    for (const domain of enabledDomains) this.enabledDomains.add(domain)
+    Object.assign(this.optionalDomains, optionalDomains)
+    this.providerOptions.optionalDomains = { ...this.optionalDomains }
+  }
+
+  /** 统计本地已追踪的非删除同步对象总数与涉及的活跃同步域数。 */
+  async getObjectStats(): Promise<{ objectCount: number; syncedDomainCount: number }> {
+    await this.ensureLoaded()
+    let objectCount = 0
+    const domains = new Set<ConfigSyncDomain>()
+    for (const group of Object.values(this.state.settingsGroups)) {
+      const activeFields = Object.values(group.fields).filter((f) => !f.deleted)
+      if (activeFields.length > 0) {
+        objectCount += 1
+        domains.add('settings')
+      }
+    }
+    for (const entry of Object.values(this.state.items)) {
+      if (!entry.record.deleted && !entry.gated) {
+        objectCount += 1
+        domains.add(entry.record.domain)
+      }
+    }
+    return { objectCount, syncedDomainCount: domains.size }
+  }
+
   /** 查询同步引擎当前状态摘要。 */
   async getStatus(): Promise<SyncStatusSummary> {
     await this.ensureLoaded()
