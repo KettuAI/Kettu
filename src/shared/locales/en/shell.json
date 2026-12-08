@@ -25,6 +25,7 @@
     "search": "Search shortcuts",
     "noMatch": "No shortcut matches.",
     "newSession": "New session",
+    "newSessionNoProject": "New session without project",
     "searchSessions": "Search",
     "openProject": "Open project",
     "settings": "Settings",

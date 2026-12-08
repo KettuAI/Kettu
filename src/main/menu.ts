@@ -132,6 +132,11 @@ export function installMenu(deps: MenuDeps): void {
           accelerator: 'Cmd+N',
           click: () => sendCommand({ kind: 'new-session' }),
         },
+        {
+          label: t('menu.newSessionNoProject'),
+          accelerator: 'CmdOrCtrl+Shift+N',
+          click: () => sendCommand({ kind: 'new-session-no-project' }),
+        },
         { type: 'separator' },
         {
           label: t('menu.close'),

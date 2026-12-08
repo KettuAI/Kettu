@@ -20,7 +20,7 @@ import {
   toggleSidebar,
   type SettingsSection,
 } from '@renderer/stores/view'
-import { newSession, openProjectDialog } from './actions'
+import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { setWindowHidden } from './bootstrap'
 import { closeCurrent } from './close'
 import { back, forward, toggleHistory } from './history'
@@ -43,6 +43,9 @@ export function useAppCommands(): void {
             break
           case 'new-session':
             newSession()
+            break
+          case 'new-session-no-project':
+            newSessionNoProject()
             break
           case 'open-settings':
             if (command.section && command.row) {
