@@ -401,6 +401,18 @@
         "name": "Use Kettu Cloud Connector",
         "description": "Connect to Kettu Cloud Connectors (connectors.kettu.sh) using your signed-in Kettu account to receive and reply to webhook mentions."
       },
+      "remoteHosts": {
+        "name": "See paired hosts",
+        "description": "Read paired host summaries (id, name, platform and online status), never their addresses, keys or account tokens."
+      },
+      "remoteStream": {
+        "name": "Open encrypted streams to paired hosts",
+        "description": "Open namespace-isolated encrypted byte streams to paired hosts over the Data Lane."
+      },
+      "remoteForward": {
+        "name": "Request loopback port forwards",
+        "description": "Request controlled loopback port forwards to paired hosts that explicitly opted in."
+      },
       "network": {
         "name": "Network",
         "description": "Connect to {{domain}} over https."
