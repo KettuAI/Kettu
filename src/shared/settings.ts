@@ -17,6 +17,13 @@ import type { DirectAddress } from './remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID } from './themes'
 import type { AgentId, HarnessId } from './thread'
+import {
+  DEFAULT_TOOLBAR_HIDDEN,
+  DEFAULT_TOOLBAR_LEFT,
+  DEFAULT_TOOLBAR_RIGHT,
+  type ToolbarHideableItem,
+  type ToolbarItem,
+} from './toolbar'
 import { cloneTrayWidgets, DEFAULT_TRAY_WIDGETS, type TrayWidgetItem } from './tray-widgets'
 import type { UserFonts } from './user-fonts'
 import {
@@ -27,6 +34,24 @@ import {
   type WorkflowDefaultStepAgent,
 } from './workflow'
 
+export {
+  DEFAULT_TOOLBAR_HIDDEN,
+  DEFAULT_TOOLBAR_LEFT,
+  DEFAULT_TOOLBAR_RIGHT,
+  isDefaultToolbar,
+  isToolbarHideableItem,
+  isToolbarHiddenList,
+  isToolbarItem,
+  isToolbarItemList,
+  isToolbarPartition,
+  normalizeToolbarSettings,
+  TOOLBAR_HIDEABLE_ITEMS,
+  TOOLBAR_ITEMS,
+  type ToolbarHideableItem,
+  type ToolbarItem,
+  type ToolbarLayout,
+  type ToolbarSide,
+} from './toolbar'
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
 export {
   cjkFontKey,
@@ -196,6 +221,9 @@ export interface SettingsFile {
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
+    toolbarLeft: ToolbarItem[] // optional title bar buttons in the left group, in order; replaced whole
+    toolbarRight: ToolbarItem[] // optional title bar buttons in the right group, in order; replaced whole
+    toolbarHidden: ToolbarHideableItem[] // toolbar entries the user turned off (history allowed); replaced whole
     trayWidgets: TrayWidgetItem[] // menu bar panel widgets in order with sizes; replaced whole
     fonts: UserFonts // replaced whole; a role left out keeps the theme's face
     effortControl: EffortControl // how the model and agent menus show the effort levels
@@ -622,6 +650,9 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     closeSidePanelWithLastTab: false,
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
+    toolbarLeft: [...DEFAULT_TOOLBAR_LEFT],
+    toolbarRight: [...DEFAULT_TOOLBAR_RIGHT],
+    toolbarHidden: [...DEFAULT_TOOLBAR_HIDDEN],
     trayWidgets: cloneTrayWidgets(DEFAULT_TRAY_WIDGETS),
     fonts: {},
     effortControl: 'segments',
