@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
+  _resetConcurrentStreamsForTests,
   alignStreamCut,
   computeSmoothStep,
   nextStreamPace,
+  registerActiveStream,
   STREAM_STEP_MS,
+  unregisterActiveStream,
 } from '../features/session/markdown/smooth-stream'
 
 describe('自适应 TPS 流式输出平滑器', () => {
@@ -69,5 +72,23 @@ describe('自适应 TPS 流式输出平滑器', () => {
       state = nextStreamPace(state.pace, state.emaCps, 3, 50)
     }
     expect(state.pace).toBe('fast')
+  })
+
+  afterEach(() => {
+    _resetConcurrentStreamsForTests()
+  })
+
+  it('并发流式实例达到 2 个及以上时自动降级关闭逐词渐显，回落到 1 个时恢复', () => {
+    const first = Symbol('pane-1')
+    const second = Symbol('pane-2')
+    const third = Symbol('pane-3')
+
+    expect(registerActiveStream(first)).toBe(false)
+    expect(registerActiveStream(second)).toBe(true)
+    expect(registerActiveStream(third)).toBe(true)
+
+    expect(unregisterActiveStream(third)).toBe(true)
+    expect(unregisterActiveStream(second)).toBe(false)
+    expect(unregisterActiveStream(first)).toBe(false)
   })
 })
