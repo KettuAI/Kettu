@@ -4,15 +4,20 @@
 // 以及 Dynamic Island 首个试点插件的目录注册与老用户平滑迁移。
 
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { constants as fsConstants, existsSync } from 'node:fs'
 import { access, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
   isNativePluginCompatible,
   isNativePluginId,
+  NATIVE_PLUGIN_HANDSHAKE_TYPE,
   nativePluginPlatformLabel,
+  nativePluginUsesStreamBus,
   type NativePluginFailureReason,
+  type NativePluginHandshakeFrame,
   type NativePluginId,
   type NativePluginInstallProgress,
   type NativePluginInstallState,
@@ -25,6 +30,10 @@ import {
   type NativePluginWhereDescriptor,
   type SignedReleaseManifest,
 } from '@shared/native-plugins'
+import {
+  PLUGIN_STREAM_BUS_PROTOCOL_VERSION,
+  PLUGIN_STREAM_TOKEN_BYTES,
+} from '@shared/plugin-stream-bus'
 import { ISLAND_PROTOCOL, MAX_LINE_BYTES } from '../island/protocol'
 import { readJsonFile, quarantineFile, writeFileAtomic } from '../json-file'
 import type { Logger } from '../log'
@@ -235,12 +244,69 @@ class NativeLineBuffer {
   }
 }
 
+/** POSIX Unix Domain Socket 的安全路径字节上限（macOS sun_path 104 字节，含结尾 NUL）。 */
+const MAX_UNIX_SOCKET_PATH_BYTES = 100
+
+/** 单次受管原生插件进程启动时分配的本地数据面套接字租约。 */
+export interface NativePluginDataSocketLease {
+  /** POSIX 为 0600 权限 Unix Domain Socket 路径，Windows 为命名管道 `\\.\pipe\kettu-np-<random>`。 */
+  socketPath: string
+  /** 32 字节一次性会话认证令牌（仅通过初始 stdio 握手帧下发，绝不经由环境变量或命令行参数传递）。 */
+  token: Uint8Array
+  /** 进程退出、崩溃、重启或停止时调用，关闭监听并清理本地 socket 文件。 */
+  dispose(): Promise<void> | void
+}
+
+/** 受管原生插件声明流总线能力时，为每次进程启动准备本地数据套接字的钩子。 */
+export type NativePluginDataSocketProvisioner = (context: {
+  pluginId: NativePluginId
+  entry: NativePluginManifestEntry
+  socketPath: string
+  token: Uint8Array
+}) => Promise<NativePluginDataSocketLease | null> | NativePluginDataSocketLease | null
+
+/** 单次子进程启动前的准备结果：包含初始 stdio 握手帧与进程退出时的资源回收回调。 */
+export interface NativePluginLaunchPrep {
+  handshake?: NativePluginHandshakeFrame | Record<string, unknown>
+  cleanup?: () => Promise<void> | void
+}
+
+/** 为受管原生插件分配每次启动独立的本地数据套接字路径（POSIX Unix Socket / Windows Named Pipe）。 */
+export function allocateNativePluginDataSocketPath(
+  options: { platform?: NodeJS.Platform; socketDir?: string } = {},
+): string {
+  const platform = options.platform ?? process.platform
+  const suffix = randomBytes(12).toString('hex')
+  if (platform === 'win32') {
+    return `\\\\.\\pipe\\kettu-np-${suffix}`
+  }
+  const fileName = `knp-${suffix.slice(0, 16)}.sock`
+  if (options.socketDir) {
+    const candidate = join(options.socketDir, fileName)
+    if (Buffer.byteLength(candidate, 'utf8') <= MAX_UNIX_SOCKET_PATH_BYTES) {
+      return candidate
+    }
+  }
+  const fallback = join(tmpdir(), fileName)
+  if (Buffer.byteLength(fallback, 'utf8') <= MAX_UNIX_SOCKET_PATH_BYTES) {
+    return fallback
+  }
+  return join('/tmp', fileName)
+}
+
+/** 生成 32 字节高熵一次性会话认证令牌。 */
+export function generateNativePluginSessionToken(): Buffer {
+  return randomBytes(PLUGIN_STREAM_TOKEN_BYTES)
+}
+
 export interface NativeProcessGuardOptions {
   id: NativePluginId
   platform?: NodeJS.Platform
   spawnProcess?: NativeProcessSpawner
   /** 允许原生子进程发送的 JSON 消息 type 白名单；省略则校验非空字符串 type。 */
   allowedMessageTypes?: ReadonlySet<string>
+  /** 每次启动子进程前准备本地数据套接字与初始 stdio 握手帧（退出/重启自动回收）。 */
+  prepareLaunch?: () => Promise<NativePluginLaunchPrep | null> | NativePluginLaunchPrep | null
   onMessage?: (message: { type: string; [key: string]: unknown }) => void
   onStateChange?: (state: NativePluginRunState) => void
   /** 1 分钟内连续崩溃 3 次触发自动停用时的回调。 */
@@ -261,7 +327,9 @@ export interface NativeProcessGuardOptions {
 export class NativeProcessGuard {
   private state: NativePluginRunState = { state: 'off' }
   private proc: ManagedNativeProcess | null = null
+  private procCleanup: (() => Promise<void> | void) | null = null
   private stoppingProc: ManagedNativeProcess | null = null
+  private stoppingCleanup: (() => Promise<void> | void) | null = null
   private stoppingResolve: (() => void) | null = null
   private binaryPath: string | null = null
   private wanted = false
@@ -322,13 +390,19 @@ export class NativeProcessGuard {
     this.wanted = false
     this.clearRestartTimer()
     const proc = this.proc
+    const cleanup = this.procCleanup
     this.proc = null
+    this.procCleanup = null
     if (this.state.state !== 'failed') {
       this.setState({ state: 'off' })
     }
-    if (!proc) return
+    if (!proc) {
+      await this.runCleanup(cleanup)
+      return
+    }
 
     this.stoppingProc = proc
+    this.stoppingCleanup = cleanup
     await new Promise<void>((resolve) => {
       this.stoppingResolve = resolve
       try {
@@ -348,11 +422,20 @@ export class NativeProcessGuard {
 
   private async launch(binaryPath: string): Promise<void> {
     this.setState({ state: 'starting' })
+    let prep: NativePluginLaunchPrep | null = null
     let proc: ManagedNativeProcess
     try {
+      if (this.options.prepareLaunch) {
+        prep = await this.options.prepareLaunch()
+      }
+      if (!this.wanted) {
+        await this.runCleanup(prep?.cleanup ?? null)
+        return
+      }
       const env = sanitizedNativeEnv({ platform: this.options.platform })
       proc = await this.spawnProcess(binaryPath, env)
     } catch (error) {
+      await this.runCleanup(prep?.cleanup ?? null)
       const detail = error instanceof Error ? error.message : String(error)
       this.log.error(`原生插件 ${this.options.id} 启动失败: ${detail}`)
       this.recordCrash(detail)
@@ -360,9 +443,11 @@ export class NativeProcessGuard {
     }
     if (!this.wanted) {
       proc.kill('SIGKILL')
+      await this.runCleanup(prep?.cleanup ?? null)
       return
     }
     this.proc = proc
+    this.procCleanup = prep?.cleanup ?? null
     this.badLines = 0
     const reader = new NativeLineBuffer(
       (line) => this.handleLine(proc, line),
@@ -376,6 +461,13 @@ export class NativeProcessGuard {
     })
     proc.onExit((code, signal) => this.handleExit(proc, code, signal))
     this.setState({ state: 'running' })
+    if (prep?.handshake) {
+      // 仅通过初始 stdio JSON 握手帧下发协议与本地套接字会话令牌，严禁暴露给 env/argv。
+      const sent = this.send(prep.handshake as Record<string, unknown>)
+      if (!sent) {
+        this.log.warn(`原生插件 ${this.options.id} 初始握手帧写入失败`)
+      }
+    }
   }
 
   private handleLine(proc: ManagedNativeProcess, line: string): void {
@@ -404,6 +496,9 @@ export class NativeProcessGuard {
     }
     if (this.proc !== proc) return
     this.proc = null
+    const cleanup = this.procCleanup
+    this.procCleanup = null
+    void this.runCleanup(cleanup)
     const detail = signal ? `收到信号 ${signal}` : `退出码 ${code ?? 'unknown'}`
     this.log.warn(`原生插件 ${this.options.id} 异常退出 (${detail})`)
     this.recordCrash(detail)
@@ -433,13 +528,28 @@ export class NativeProcessGuard {
   private finishStopping(proc: ManagedNativeProcess): void {
     if (this.stoppingProc !== proc) return
     this.stoppingProc = null
+    const cleanup = this.stoppingCleanup
+    this.stoppingCleanup = null
     if (this.quitTimer) {
       clearTimeout(this.quitTimer)
       this.quitTimer = null
     }
     const resolve = this.stoppingResolve
     this.stoppingResolve = null
-    resolve?.()
+    void this.runCleanup(cleanup).finally(() => {
+      resolve?.()
+    })
+  }
+
+  private async runCleanup(cleanup: (() => Promise<void> | void) | null): Promise<void> {
+    if (!cleanup) return
+    try {
+      await cleanup()
+    } catch (error) {
+      this.log.warn(
+        `回收原生插件 ${this.options.id} 启动资源失败: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
   }
 
   private clearRestartTimer(): void {
@@ -540,6 +650,7 @@ export function createDynamicIslandManifestEntry(appVersion: string): NativePlug
     official: true,
     runtimeTier: 3,
     category: 'desktop',
+    headless: false,
     platforms: ['darwin'],
     binaryName: 'kettu-island',
     sizeBytes: DEFAULT_ISLAND_SIZE_BYTES,
@@ -647,6 +758,12 @@ export interface ClientNativePluginHostDeps {
   appVersion: string
   platform?: NodeJS.Platform
   arch?: string
+  /** 为 true 时进入无头守护进程模式：仅允许 `headless: true` 的原生插件，自动屏蔽桌面专属插件。 */
+  headlessOnly?: boolean
+  /** Tier 3 本地流总线 Unix Domain Socket 存放目录（默认 `<baseDir>/.sockets`）。 */
+  socketDir?: string
+  /** 当受管原生插件声明流总线能力或 `remote.stream` 权限时分配并绑定本地数据套接字。 */
+  provisionDataSocket?: NativePluginDataSocketProvisioner
   route: () => DownloadRouteOptions
   /** 用于校验签名清单与条目的 Ed25519 公钥列表；默认使用 Kettu 发布公钥。 */
   keys?: readonly string[]
@@ -674,6 +791,7 @@ const PLACEHOLDER_SHA256 = '0'.repeat(64)
 export class ClientNativePluginHost {
   private readonly platform: NodeJS.Platform
   private readonly arch: string
+  private readonly headlessOnly: boolean
   private readonly log: NativePluginLogger
   private readonly now: () => number
   private readonly registryPath: string
@@ -696,11 +814,14 @@ export class ClientNativePluginHost {
   constructor(private readonly deps: ClientNativePluginHostDeps) {
     this.platform = deps.platform ?? process.platform
     this.arch = deps.arch ?? process.arch
+    this.headlessOnly = deps.headlessOnly === true
     this.log = deps.log ?? SILENT_LOGGER
     this.now = deps.now ?? (() => Date.now())
     this.registryPath = join(deps.baseDir, REGISTRY_FILE)
 
-    const defaults = deps.initialCatalog ?? [createDynamicIslandManifestEntry(deps.appVersion)]
+    const defaults =
+      deps.initialCatalog ??
+      (this.headlessOnly ? [] : [createDynamicIslandManifestEntry(deps.appVersion)])
     for (const entry of defaults) {
       this.catalog.set(entry.id, entry)
     }
@@ -767,13 +888,15 @@ export class ClientNativePluginHost {
     this.emitChanged()
   }
 
-  /** 初始化：加载持久化注册表、探测受管磁盘二进制，并执行老用户灵动岛平滑迁移。 */
+  /** 初始化：加载持久化注册表、探测受管磁盘二进制，并在桌面模式下执行老用户灵动岛平滑迁移。 */
   async init(): Promise<void> {
     await this.loadRegistry()
-    await this.migrateLegacyDynamicIsland()
+    if (!this.headlessOnly) {
+      await this.migrateLegacyDynamicIsland()
+    }
     // 初始化时按已安装且启用的状态同步驱动或通用进程守护。
     for (const entry of this.catalog.values()) {
-      if (!isNativePluginCompatible(entry, this.platform, this.arch)) continue
+      if (!this.isEntryCompatible(entry)) continue
       const state = this.stored.get(entry.id)
       if (!state) continue
       const binaryPath = this.getInstalledBinaryPath(entry.id)
@@ -791,32 +914,43 @@ export class ClientNativePluginHost {
     this.emitChanged()
   }
 
-  /** 返回当前操作系统和 CPU 架构兼容的所有 Tier 3 原生插件聚合记录。 */
+  /** 返回当前操作系统、CPU 架构与运行模式兼容的所有 Tier 3 原生插件聚合记录。 */
   list(): NativePluginRecord[] {
     const out: NativePluginRecord[] = []
     for (const entry of this.catalog.values()) {
-      if (!isNativePluginCompatible(entry, this.platform, this.arch)) continue
+      if (!this.isEntryCompatible(entry)) continue
       out.push(this.buildRecord(entry))
     }
     return out
   }
 
-  /** 按 ID 查询单个原生插件记录（不兼容当前平台或不存在时返回 null）。 */
+  /** 按 ID 查询单个原生插件记录（不兼容当前平台/无头模式或不存在时返回 null）。 */
   get(id: NativePluginId): NativePluginRecord | null {
     const entry = this.catalog.get(id)
-    if (!entry || !isNativePluginCompatible(entry, this.platform, this.arch)) return null
+    if (!entry || !this.isEntryCompatible(entry)) return null
     return this.buildRecord(entry)
   }
 
-  /** 判断指定原生插件是否已在受管目录内完成安装。 */
+  /** 判断指定原生插件是否已在受管目录内完成安装且符合当前运行模式约束。 */
   isInstalled(id: NativePluginId): boolean {
+    const entry = this.catalog.get(id)
+    if (!entry || !this.isEntryCompatible(entry)) return false
     return this.getInstalledBinaryPath(id) !== null
   }
 
-  /** 判断指定原生插件是否已安装且处于启用状态。 */
+  /** 判断指定原生插件是否已安装、已启用且符合当前运行模式约束。 */
   isEnabled(id: NativePluginId): boolean {
+    const entry = this.catalog.get(id)
+    if (!entry || !this.isEntryCompatible(entry)) return false
     const state = this.stored.get(id)
     return Boolean(state?.installed && state.enabled && this.getInstalledBinaryPath(id) !== null)
+  }
+
+  /** 判断指定已启用原生插件是否在已验签/注册条目中声明了目标权限。 */
+  hasPermission(id: NativePluginId, permission: string): boolean {
+    if (!this.isEnabled(id)) return false
+    const entry = this.catalog.get(id)
+    return Boolean(entry?.permissions?.includes(permission))
   }
 
   /**
@@ -1189,6 +1323,7 @@ export class ClientNativePluginHost {
         id,
         platform: this.platform,
         spawnProcess: this.deps.spawnProcess,
+        prepareLaunch: () => this.prepareGuardLaunch(id),
         log: this.log,
         now: this.now,
         restartDelayMs: this.deps.guardRestartDelayMs,
@@ -1212,6 +1347,64 @@ export class ClientNativePluginHost {
     return guard
   }
 
+  /**
+   * 为声明流总线能力或 `remote.stream` 权限的受管原生插件准备单次启动租约：
+   * 分配独立 0600 Unix Socket / Windows Named Pipe 路径与随机 32 字节一次性令牌，
+   * 并仅通过初始 stdio JSON 握手帧下发，绝不写入子进程环境变量或命令行参数。
+   */
+  private async prepareGuardLaunch(id: NativePluginId): Promise<NativePluginLaunchPrep | null> {
+    const entry = this.catalog.get(id)
+    if (!entry || !nativePluginUsesStreamBus(entry)) return null
+
+    const socketPath = allocateNativePluginDataSocketPath({
+      platform: this.platform,
+      socketDir: this.deps.socketDir ?? join(this.deps.baseDir, '.sockets'),
+    })
+    const token = generateNativePluginSessionToken()
+
+    let lease: NativePluginDataSocketLease | null
+    if (this.deps.provisionDataSocket) {
+      lease = await this.deps.provisionDataSocket({
+        pluginId: entry.id,
+        entry,
+        socketPath,
+        token,
+      })
+    } else {
+      lease = {
+        socketPath,
+        token,
+        dispose: () => {},
+      }
+    }
+
+    const handshake: NativePluginHandshakeFrame = {
+      type: NATIVE_PLUGIN_HANDSHAKE_TYPE,
+      protocolVersion: entry.maxProtocolVersion,
+      pluginId: entry.id,
+      ...(lease
+        ? {
+            streamBus: {
+              socketPath: lease.socketPath,
+              tokenHex: Buffer.from(lease.token).toString('hex'),
+              protocolVersion: PLUGIN_STREAM_BUS_PROTOCOL_VERSION,
+            },
+          }
+        : {}),
+    }
+
+    return {
+      handshake,
+      cleanup: lease ? () => lease.dispose() : undefined,
+    }
+  }
+
+  private isEntryCompatible(entry: NativePluginManifestEntry): boolean {
+    return isNativePluginCompatible(entry, this.platform, this.arch, {
+      headlessOnly: this.headlessOnly,
+    })
+  }
+
   private markInstallError(id: NativePluginId, message: string): void {
     this.installStates.set(id, 'error')
     this.installProgress.delete(id)
@@ -1224,7 +1417,13 @@ export class ClientNativePluginHost {
     if (!entry) {
       throw new NativePluginError('not_found', `未找到客户端原生插件: ${id}`)
     }
-    if (!isNativePluginCompatible(entry, this.platform, this.arch)) {
+    if (this.headlessOnly && entry.headless !== true) {
+      throw new NativePluginError(
+        'invalid',
+        `原生插件 ${id} 仅支持桌面界面，无法在无头守护进程模式下运行`,
+      )
+    }
+    if (!this.isEntryCompatible(entry)) {
       throw new NativePluginError('invalid', `原生插件 ${id} 不支持当前系统平台 ${this.platform}`)
     }
     return entry
@@ -1283,7 +1482,7 @@ export class ClientNativePluginHost {
     return {
       id: entry.id,
       manifest: entry,
-      compatible: isNativePluginCompatible(entry, this.platform, this.arch),
+      compatible: this.isEntryCompatible(entry),
       platformLabel: nativePluginPlatformLabel(entry.platforms),
       installState,
       installProgress: this.installProgress.get(entry.id) ?? null,
@@ -1373,3 +1572,8 @@ export class ClientNativePluginHost {
     }
   }
 }
+
+/** 桌面端与无头守护进程共享的无 GUI Tier 3 原生插件运行时核心（别名导出）。 */
+export const NativePluginRuntime = ClientNativePluginHost
+export type NativePluginRuntime = ClientNativePluginHost
+export type NativePluginRuntimeDeps = ClientNativePluginHostDeps

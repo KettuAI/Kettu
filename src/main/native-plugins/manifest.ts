@@ -24,6 +24,7 @@ import {
   type NativePluginPlatform,
   type SignedReleaseManifest,
 } from '@shared/native-plugins'
+import { isPluginPermission } from '@shared/plugins'
 import {
   DOWNLOADS_URL,
   GITHUB_SOURCE,
@@ -313,6 +314,19 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
   if (raw.signingIdentity !== undefined && typeof raw.signingIdentity !== 'string') return null
   if (raw.license !== undefined && typeof raw.license !== 'string') return null
   if (raw.notarized !== undefined && typeof raw.notarized !== 'boolean') return null
+  if (raw.headless !== undefined && typeof raw.headless !== 'boolean') return null
+  if (raw.streamBus !== undefined && typeof raw.streamBus !== 'boolean') return null
+  let permissions: string[] | undefined
+  if (raw.permissions !== undefined) {
+    if (
+      !Array.isArray(raw.permissions) ||
+      raw.permissions.length > 32 ||
+      !raw.permissions.every((p) => typeof p === 'string' && isPluginPermission(p))
+    ) {
+      return null
+    }
+    permissions = [...new Set(raw.permissions as string[])]
+  }
   const locales = parseLocales(raw.locales)
   if (locales === null) return null
 
@@ -324,6 +338,9 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
     official: raw.official,
     runtimeTier: 3,
     category: raw.category,
+    ...(raw.headless !== undefined ? { headless: raw.headless } : {}),
+    ...(raw.streamBus !== undefined ? { streamBus: raw.streamBus } : {}),
+    ...(permissions !== undefined ? { permissions } : {}),
     platforms: [...new Set(raw.platforms as NativePluginPlatform[])],
     ...(arches ? { arches } : {}),
     binaryName: raw.binaryName,
