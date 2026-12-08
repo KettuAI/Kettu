@@ -30,6 +30,7 @@ import { isHosted, isWeb, platform } from '@renderer/lib/platform'
 import { followPageVisibility, setWindowBlurred } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
 import { initBrowser } from '@renderer/stores/browser'
@@ -116,6 +117,10 @@ import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/store
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
+import {
+  loadHostModelProviders,
+  receiveAgentProviderHostEvent,
+} from '@renderer/stores/agent-providers'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
 import {
   fleetHostClosed,
@@ -124,7 +129,9 @@ import {
   initFleetUpdates,
 } from '@renderer/stores/fleet-updates'
 import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
+import { initRemoteDataServices } from '@renderer/stores/remote-data-services'
 import { initSharing } from '@renderer/stores/sharing'
 import { initTerminals } from '@renderer/stores/terminals'
 import {
@@ -339,6 +346,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
   }
   receiveArtifactEvent(event, hostId)
+  receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
@@ -402,6 +410,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'ssh.leases':
       receiveSshLeases(null, event.leases)
       break
+    case 'providers.changed':
+      receiveProvidersChanged(null)
+      break
   }
 }
 
@@ -441,6 +452,7 @@ export async function loadHostState(): Promise<void> {
     loadGitHubStar(),
     loadUsageStatus(),
     loadToday(),
+    loadHostModelProviders(null),
   ])
 }
 
@@ -790,6 +802,8 @@ export function bootstrap(): Promise<unknown> {
     initBrowser()
     initDevices()
     void initAccount()
+    void initRemoteDataServices()
+    void initConfigSync()
     followWindowTitle()
   }
   if (isHosted) void initAccount()

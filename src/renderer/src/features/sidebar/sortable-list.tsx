@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { DragDropProvider, type DragEndEvent } from '@dnd-kit/react'
+import { DragDropProvider, type DragEndEvent, type DragOverEvent } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import { tabSensors } from '@renderer/components/tab-sensors'
 import { cn } from '@renderer/lib/utils'
@@ -16,10 +16,18 @@ import { cn } from '@renderer/lib/utils'
 // How far a pointer may travel during a held press that still counts as a click on the heading.
 const PRESS_TRAVEL = 10
 
+export type SortableDisabled = boolean | { draggable?: boolean; droppable?: boolean }
+
+function sameDisabled(a: SortableDisabled, b: SortableDisabled): boolean {
+  if (a === b) return true
+  if (typeof a === 'boolean' || typeof b === 'boolean') return false
+  return a.draggable === b.draggable && a.droppable === b.droppable
+}
+
 interface SortableEntryProps {
   id: string
   index: number
-  disabled: boolean
+  disabled: SortableDisabled
 }
 
 let nextEntryToken = 0
@@ -53,8 +61,12 @@ class SortableEntry {
 
   getProps = (): SortableEntryProps => this.props
 
-  updateProps(id: string, index: number, disabled: boolean): void {
-    if (this.props.id === id && this.props.index === index && this.props.disabled === disabled) {
+  updateProps(id: string, index: number, disabled: SortableDisabled): void {
+    if (
+      this.props.id === id &&
+      this.props.index === index &&
+      sameDisabled(this.props.disabled, disabled)
+    ) {
       return
     }
     this.props = { id, index, disabled }
@@ -133,6 +145,7 @@ const SortableListContext = createContext<SortableRegistry | null>(null)
 export function SortableList({
   onMove,
   onPress,
+  onPreview,
   className,
   children,
 }: {
@@ -140,12 +153,21 @@ export function SortableList({
   onMove: (from: number, to: number) => void
   /** A press held long enough to pick a group up and let go where it began, as a click. */
   onPress?: (id: string) => void
+  /** Live drag position while dragging over the list; cleared on drag end. */
+  onPreview?: (preview: { from: number; to: number } | null) => void
   children: ReactNode
 }) {
   const list = useRef<HTMLDivElement>(null)
   const [drawn, setDrawn] = useState(0)
   const [registry] = useState(() => new SortableRegistry())
+  const dragOver = (event: DragOverEvent) => {
+    if (!onPreview) return
+    const source = event.operation.source ?? null
+    if (!isSortable(source)) return
+    onPreview({ from: source.initialIndex, to: source.index })
+  }
   const dragEnded = (event: DragEndEvent) => {
+    onPreview?.(null)
     const source = event.operation.source ?? null
     if (event.canceled || !isSortable(source)) return
     const { initial, current } = event.operation.position
@@ -179,7 +201,7 @@ export function SortableList({
           {children}
         </div>
       </SortableListContext>
-      <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
+      <DragDropProvider sensors={tabSensors} onDragOver={dragOver} onDragEnd={dragEnded}>
         <SortableBridges registry={registry} />
       </DragDropProvider>
     </>
@@ -226,7 +248,7 @@ export function SortableGroup({
 }: {
   id: string
   index: number
-  disabled: boolean
+  disabled: SortableDisabled
   as?: 'div' | 'section'
   label?: string
   className?: string

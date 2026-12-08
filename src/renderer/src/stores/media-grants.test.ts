@@ -1,21 +1,41 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { MediaGrant, MediaOpenResult } from '@shared/media'
 
 const hostMock = vi.fn()
 
 vi.mock('@renderer/lib/host', () => ({
   host: (...args: unknown[]) => hostMock(...args),
+  errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
 import {
   clearMediaGrantCache,
+  invalidateMediaForProject,
   invalidateMediaForSession,
   openMedia,
+  subscribeMedia,
 } from '@renderer/features/session/media/grants'
+import {
+  createMediaFileState,
+  reduceMediaFileState,
+} from '@renderer/features/session/media/use-media-file'
+
+function makeAudioGrant(token: string, version = '3000:1:1:bad'): MediaGrant {
+  return {
+    url: `kettu-media://${token}/t.wav?v=1`,
+    kind: 'audio',
+    mimeType: 'audio/wav',
+    size: 3000,
+    mtimeMs: 1,
+    version,
+  }
+}
 
 describe('media grants cache', () => {
   afterEach(() => {
     clearMediaGrantCache()
     hostMock.mockReset()
+    vi.useRealTimers()
   })
 
   it('同失效版本内复用 not_found/forbidden 否定结果，失效后重新向后端核验', async () => {
@@ -52,5 +72,182 @@ describe('media grants cache', () => {
     const after = await openMedia('/p', '/tmp/missing.png', 's-neg')
     expect(after.kind).toBe('granted')
     expect(calls).toBe(2)
+  })
+
+  it('解码持续失败时经 fresh 重申广播不清空 renewed，最多重申 1 次即进入 unsupported 终态', async () => {
+    let openCalls = 0
+    hostMock.mockImplementation(async (method: string): Promise<MediaOpenResult | undefined> => {
+      if (method !== 'media.open') return undefined
+      openCalls++
+      return { kind: 'granted', grant: makeAudioGrant(`tok${openCalls}`) }
+    })
+
+    const initial = await openMedia('/p', 't.wav', 's-wav')
+    expect(initial.kind).toBe('granted')
+    if (initial.kind !== 'granted') return
+
+    let state = createMediaFileState({ kind: 'granted', grant: initial.grant })
+    const unsubscribe = subscribeMedia('/p', 't.wav', 's-wav', (result, { forced }) => {
+      state = reduceMediaFileState(state, {
+        type: 'subscribed',
+        result,
+        forced,
+        path: 't.wav',
+        origin: 'text',
+      })
+    })
+
+    try {
+      // 首次解码失败：置 renewed=true 并触发 1 次 fresh 重申
+      state = reduceMediaFileState(state, { type: 'failed', grant: initial.grant, message: null })
+      expect(state.shown).toEqual({ kind: 'asking' })
+      expect(state.asked).toBe(1)
+      expect(state.renewed).toBe(true)
+
+      // 同一旧 URL 重复触发错误回调时保持等待重申，不提前落终态
+      const dup = reduceMediaFileState(state, {
+        type: 'failed',
+        grant: initial.grant,
+        message: null,
+      })
+      expect(dup).toBe(state)
+
+      // 发起 fresh=true 重申；grants.ts 会同步推送 forced: true 给订阅者
+      const renewedResult = await openMedia('/p', 't.wav', 's-wav', true)
+      expect(renewedResult.kind).toBe('granted')
+      if (renewedResult.kind !== 'granted') return
+      state = reduceMediaFileState(state, {
+        type: 'ask_resolved',
+        next: { kind: 'granted', grant: renewedResult.grant },
+        fresh: true,
+        asked: state.asked,
+      })
+
+      // 关键断言：收到自身重申导致的 forced 回调后，renewed 仍保持 true
+      expect(state.shown).toEqual({ kind: 'granted', grant: renewedResult.grant })
+      expect(state.renewed).toBe(true)
+
+      // 重申后的新 token 再次解码失败：直接进入 unsupported 终态，不再递增 asked
+      state = reduceMediaFileState(state, {
+        type: 'failed',
+        grant: renewedResult.grant,
+        message: null,
+      })
+      expect(state.shown).toEqual({ kind: 'unsupported', grant: renewedResult.grant })
+      expect(state.asked).toBe(1)
+      expect(openCalls).toBe(2)
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('带错误信息的加载失败重申 1 次后稳定进入 failed 终态，且手动 retry 可重新发起申请', async () => {
+    let openCalls = 0
+    hostMock.mockImplementation(async (method: string): Promise<MediaOpenResult | undefined> => {
+      if (method !== 'media.open') return undefined
+      openCalls++
+      return { kind: 'granted', grant: makeAudioGrant(`err${openCalls}`) }
+    })
+
+    const first = await openMedia('/p', 't.wav', 's-502')
+    if (first.kind !== 'granted') throw new Error('expected granted')
+
+    let state = createMediaFileState({ kind: 'granted', grant: first.grant })
+    const unsubscribe = subscribeMedia('/p', 't.wav', 's-502', (result, { forced }) => {
+      state = reduceMediaFileState(state, {
+        type: 'subscribed',
+        result,
+        forced,
+        path: 't.wav',
+        origin: 'text',
+      })
+    })
+
+    try {
+      state = reduceMediaFileState(state, {
+        type: 'failed',
+        grant: first.grant,
+        message: 'HTTP 502',
+      })
+      expect(state.asked).toBe(1)
+      const second = await openMedia('/p', 't.wav', 's-502', true)
+      if (second.kind !== 'granted') throw new Error('expected granted')
+      state = reduceMediaFileState(state, {
+        type: 'ask_resolved',
+        next: { kind: 'granted', grant: second.grant },
+        fresh: true,
+        asked: state.asked,
+      })
+
+      state = reduceMediaFileState(state, {
+        type: 'failed',
+        grant: second.grant,
+        message: 'HTTP 502',
+      })
+      expect(state.shown).toEqual({ kind: 'failed', message: 'HTTP 502' })
+      expect(openCalls).toBe(2)
+
+      // 用户手动点重试：重置 renewed 与终态并重新请求
+      state = reduceMediaFileState(state, { type: 'retry' })
+      expect(state.shown).toEqual({ kind: 'asking' })
+      expect(state.renewed).toBe(false)
+      expect(state.asked).toBe(2)
+      const third = await openMedia('/p', 't.wav', 's-502', true)
+      if (third.kind !== 'granted') throw new Error('expected granted')
+      expect(state.shown).toEqual({ kind: 'granted', grant: third.grant })
+      expect(openCalls).toBe(3)
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('同路径多实例中已落终态的实例不受同版本 forced 广播回拉，文件磁盘版本变更后自动恢复', async () => {
+    vi.useFakeTimers()
+    let openCalls = 0
+    let currentVersion = '3000:1:1:v1'
+    hostMock.mockImplementation(async (method: string): Promise<MediaOpenResult | undefined> => {
+      if (method !== 'media.open') return undefined
+      openCalls++
+      return { kind: 'granted', grant: makeAudioGrant(`multi${openCalls}`, currentVersion) }
+    })
+
+    const initial = await openMedia('/p', 't.wav', 's-multi')
+    if (initial.kind !== 'granted') throw new Error('expected granted')
+
+    let instA = createMediaFileState({ kind: 'granted', grant: initial.grant })
+    const unsubA = subscribeMedia('/p', 't.wav', 's-multi', (result, { forced }) => {
+      instA = reduceMediaFileState(instA, {
+        type: 'subscribed',
+        result,
+        forced,
+        path: 't.wav',
+        origin: 'text',
+      })
+    })
+
+    try {
+      // 实例 A 经一次重申后进入 unsupported 终态
+      instA = reduceMediaFileState(instA, { type: 'failed', grant: initial.grant, message: null })
+      const g2 = await openMedia('/p', 't.wav', 's-multi', true)
+      if (g2.kind !== 'granted') throw new Error('expected granted')
+      instA = reduceMediaFileState(instA, { type: 'failed', grant: g2.grant, message: null })
+      expect(instA.shown).toEqual({ kind: 'unsupported', grant: g2.grant })
+
+      // 同一路径其他实例发起 fresh=true（仍为旧磁盘版本 v1）：实例 A 保持终态不被拉回
+      await openMedia('/p', 't.wav', 's-multi', true)
+      expect(instA.shown).toEqual({ kind: 'unsupported', grant: g2.grant })
+
+      // 磁盘文件被覆盖为新版本 v2，外部项目失效触发后台重校验：实例 A 恢复为 granted 且重置 renewed
+      currentVersion = '4096:2:2:v2'
+      invalidateMediaForProject('/p')
+      await vi.advanceTimersByTimeAsync(150)
+      expect(instA.shown.kind).toBe('granted')
+      if (instA.shown.kind === 'granted') {
+        expect(instA.shown.grant.version).toBe('4096:2:2:v2')
+      }
+      expect(instA.renewed).toBe(false)
+    } finally {
+      unsubA()
+    }
   })
 })

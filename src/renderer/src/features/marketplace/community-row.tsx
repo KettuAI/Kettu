@@ -2,7 +2,12 @@
 
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { kettuId, type CommunityItem } from '@shared/market-community'
+import {
+  communityDescription,
+  communityName,
+  kettuId,
+  type CommunityItem,
+} from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { Button } from '@renderer/components/affect/button'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -42,12 +47,15 @@ export function CommunityRow({
   tab: MarketplaceTab
   fresh?: boolean
 }) {
+  const { i18n } = useTranslation('marketplace')
+  const locale = i18n.language
+  const name = communityName(item, locale)
   const installs = useInstallsLabel()(item.installs)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const steps = item.kind === 'workflow' ? (item.steps ?? []) : []
   return (
     <ItemRow
-      title={item.name}
+      title={name}
       subject={communitySubject(item)}
       meta={
         <>
@@ -57,38 +65,49 @@ export function CommunityRow({
           {installs && <span>{installs}</span>}
         </>
       }
-      line={item.description || null}
+      line={communityDescription(item, locale)}
       extra={steps.length > 0 ? <StepsLine names={steps} waits={item.waits ?? []} /> : undefined}
       fresh={fresh}
       onOpen={open}
-      end={<CommunityAction item={item} tab={tab} onOpen={open} />}
+      end={<CommunityAction item={item} name={name} tab={tab} onOpen={open} />}
     />
   )
 }
 
 function CommunityAction({
   item,
+  name,
   tab,
   onOpen,
 }: {
   item: CommunityItem
+  name: string
   tab: MarketplaceTab
   onOpen: () => void
 }) {
-  if (item.kind === 'skill') return <SkillAction item={item} onOpen={onOpen} />
-  if (item.kind === 'workflow') return <WorkflowAction item={item} tab={tab} onOpen={onOpen} />
+  if (item.kind === 'skill') return <SkillAction item={item} name={name} onOpen={onOpen} />
+  if (item.kind === 'workflow')
+    return <WorkflowAction item={item} name={name} tab={tab} onOpen={onOpen} />
   if (item.kind === 'agent-plugin') return <PluginRowAction item={item} onOpen={onOpen} />
-  return <ServerAction item={item} onOpen={onOpen} />
+  return <ServerAction item={item} name={name} onOpen={onOpen} />
 }
 
-function SkillAction({ item, onOpen }: { item: CommunityItem; onOpen: () => void }) {
+function SkillAction({
+  item,
+  name,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  onOpen: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const id = kettuId(item.id)
   const kept = useKeptSkill(id)
   const busy = useBusy(busyKey('skill', id))
   return (
     <AddControl
-      name={item.name}
+      name={name}
       label={t('row.add')}
       state={busy ? 'busy' : kept ? 'on' : 'off'}
       onOpen={onOpen}
@@ -102,10 +121,10 @@ export function CommunitySkillForm({
   item,
   onDone,
 }: {
-  item: Pick<CommunityItem, 'id' | 'name'>
+  item: Pick<CommunityItem, 'id' | 'name' | 'locales'>
   onDone: () => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
   const [agents, setAgents] = useState<AgentChoice>('all')
   const submit = (event: FormEvent) => {
@@ -115,7 +134,7 @@ export function CommunitySkillForm({
   }
   return (
     <form className="k-mkt-install" onSubmit={submit}>
-      <b>{t('install.title', { name: item.name })}</b>
+      <b>{t('install.title', { name: communityName(item, i18n.language) })}</b>
       <span>{t('community.skillNote')}</span>
       <div className="k-mkt-install__field">
         <small>{t('install.useIn')}</small>
@@ -132,10 +151,12 @@ const SkillForm = CommunitySkillForm
 
 function WorkflowAction({
   item,
+  name,
   tab,
   onOpen,
 }: {
   item: CommunityItem
+  name: string
   tab: MarketplaceTab
   onOpen: () => void
 }) {
@@ -145,7 +166,7 @@ function WorkflowAction({
   const busy = useBusy(busyKey('community', item.id))
   return (
     <AddControl
-      name={item.name}
+      name={name}
       label={t('row.add')}
       state={busy ? 'busy' : added ? 'on' : 'off'}
       onOpen={onOpen}
@@ -154,14 +175,22 @@ function WorkflowAction({
   )
 }
 
-function ServerAction({ item, onOpen }: { item: CommunityItem; onOpen: () => void }) {
+function ServerAction({
+  item,
+  name,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  onOpen: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const id = kettuId(item.id)
   const kept = useKept(id)
   const busy = useBusy(busyKey('mcp', id))
   return (
     <AddControl
-      name={item.name}
+      name={name}
       label={t('row.install')}
       state={busy ? 'busy' : kept ? 'on' : 'off'}
       onOpen={onOpen}

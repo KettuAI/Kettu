@@ -28,6 +28,14 @@ import type {
   PanePageSizeMode,
   SessionBrowserEngine,
 } from './browser'
+import type {
+  ConfigSyncApi,
+  ConfigSyncDomainKey,
+  ConfigSyncRecoveryCodeResult,
+  ConfigSyncResolveConflictInput,
+  ConfigSyncResolveGateInput,
+  ConfigSyncState,
+} from './config-sync'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
 import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
@@ -61,6 +69,8 @@ import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
+import type { UserForwardsStatus } from './remote/user-forwards'
+import type { HostInboxStatus } from './remote/inbox'
 import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
 import type { AgentColor, SettingsFile, SettingsPatch } from './settings'
 import type {
@@ -92,6 +102,8 @@ import type {
   SshServerUpsertInput,
   SshVaultSnapshot,
 } from './ssh-vault'
+import type { AgentProvidersApi } from './agent-providers'
+import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
@@ -215,6 +227,7 @@ export interface AllowedSites {
 export type AppCommand =
   | { kind: 'open-project' }
   | { kind: 'new-session' }
+  | { kind: 'new-session-no-project' }
   /** Settings, at a section and one of its rows when they are named. */
   | { kind: 'open-settings'; section?: string; row?: string }
   /** A device that joined this computer: its page in Settings, asking to remove it. */
@@ -611,6 +624,48 @@ export interface IpcInvokeContract {
   // Measures latency to every official relay region and refreshes host region status.
   'remote:measure-relays': { args: []; result: void }
   'remote:use-own-relay': { args: [input: OwnRelayInput]; result: OwnRelayCheck }
+  /** 查询本机受控回环端口转发实时状态与活跃隧道列表。 */
+  'remote:user-forwards-status': { args: []; result: UserForwardsStatus }
+  /** 一键断开本机当前所有活跃的受控回环端口转发隧道。 */
+  'remote:user-forwards-disconnect-all': { args: []; result: UserForwardsStatus }
+  /** 查询本机流式文件收件箱解析目录、磁盘可用余量与最近接收摘要。 */
+  'remote:inbox-status': { args: []; result: HostInboxStatus }
+  /** 打开系统目录选择弹窗修改本机文件收件箱路径；取消返回 null。 */
+  'remote:inbox-choose-dir': { args: []; result: HostInboxStatus | null }
+  /** 在系统访达/文件管理器中打开当前本机文件收件箱目录。 */
+  'remote:inbox-open-dir': { args: []; result: void }
+  /** 工作环境配置 E2EE 云同步全量状态与交互通道。 */
+  'config-sync:get-state': { args: []; result: ConfigSyncState }
+  'config-sync:enable-fresh': {
+    args: []
+    result: { state: ConfigSyncState; recovery: ConfigSyncRecoveryCodeResult }
+  }
+  'config-sync:restore-recovery-code': { args: [code: string]; result: ConfigSyncState }
+  'config-sync:request-key-handoff': {
+    args: [targetHostId: string | null]
+    result: ConfigSyncState
+  }
+  'config-sync:approve-key-handoff': { args: [requestId: string]; result: ConfigSyncState }
+  'config-sync:reject-key-handoff': { args: [requestId: string]; result: ConfigSyncState }
+  'config-sync:get-recovery-code': { args: []; result: ConfigSyncRecoveryCodeResult }
+  'config-sync:set-enabled': { args: [enabled: boolean]; result: ConfigSyncState }
+  'config-sync:set-domain-enabled': {
+    args: [domain: ConfigSyncDomainKey, enabled: boolean]
+    result: ConfigSyncState
+  }
+  'config-sync:set-relay-push-enabled': { args: [enabled: boolean]; result: ConfigSyncState }
+  'config-sync:set-backend': { args: [backendId: string]; result: ConfigSyncState }
+  'config-sync:sync-now': { args: []; result: ConfigSyncState }
+  'config-sync:resolve-gate-items': {
+    args: [input: ConfigSyncResolveGateInput]
+    result: ConfigSyncState
+  }
+  'config-sync:resolve-conflict': {
+    args: [input: ConfigSyncResolveConflictInput]
+    result: ConfigSyncState
+  }
+  'config-sync:restore-snapshot': { args: [snapshotId: string]; result: ConfigSyncState }
+  'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
   // Pairs with the host of a pasted link, its progress as `hosts:pairing` under the id.
   // When `hostId` is given, only a link for that host is accepted, updating its relay and addresses.
@@ -854,6 +909,12 @@ export interface IpcEventContract {
   'sharing:changed': SharingStatus
   'ssh-vault:changed': SshVaultSnapshot
   'remote:changed': RemoteStatus
+  /** 本机活跃回环端口隧道列表或开关状态实时更新。 */
+  'remote:user-forwards-changed': UserForwardsStatus
+  /** 本机流式文件收件箱状态或新文件接收摘要实时更新。 */
+  'remote:inbox-changed': HostInboxStatus
+  /** 配置 E2EE 云同步状态、待确认门禁、冲突或密钥转交请求实时推送。 */
+  'config-sync:changed': ConfigSyncState
   'island:changed': IslandState
   /** 客户端原生插件（Tier 3）列表、下载进度或运行状态变更推送。 */
   'native-plugins:changed': NativePluginsSnapshot
@@ -1205,9 +1266,23 @@ export interface KettuApi {
      * key is written to the host alone and never read back.
      */
     useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
+    /** 读取本机端口隧道开关与当前活跃隧道列表。 */
+    userForwardsStatus(): Promise<UserForwardsStatus>
+    /** 一键断开本机全部活跃端口隧道。 */
+    disconnectAllUserForwards(): Promise<UserForwardsStatus>
+    /** 读取本机文件收件箱目录、磁盘余量与最近接收记录。 */
+    inboxStatus(): Promise<HostInboxStatus>
+    /** 弹出系统目录选择器修改本机文件收件箱目录；取消返回 null。 */
+    chooseInboxDir(): Promise<HostInboxStatus | null>
+    /** 在系统访达/文件管理器中打开本机文件收件箱目录。 */
+    openInboxDir(): Promise<void>
     onChanged(listener: (status: RemoteStatus) => void): () => void
+    onUserForwardsChanged(listener: (status: UserForwardsStatus) => void): () => void
+    onInboxChanged(listener: (status: HostInboxStatus) => void): () => void
     onPairing(listener: (event: RemotePairingEvent) => void): () => void
   }
+  /** 工作环境配置 E2EE 云同步。 */
+  configSync: ConfigSyncApi
   /** Other hosts this computer connects to as a device. */
   hosts: {
     status(): Promise<HostsStatus>
@@ -1593,6 +1668,8 @@ export interface KettuApi {
     fromClipboard(files: File[]): Promise<GrantedAttachment[]> | null
   }
   agents: AgentsApi
+  providers: ProvidersApi
+  agentProviders: AgentProvidersApi
   terminals: TerminalsApi
   /** The mobile devices of this computer, through the device host. */
   devices: DevicesApi & {

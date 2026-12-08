@@ -97,6 +97,8 @@ const MODEL_SETTLE_RETRIES = 10
 const CLOCK_SLACK_MS = 2_000
 /** How long a folder's changes settle before its sessions get their options again. */
 const REFRESH_MS = 300
+/** 子代理结束到父会话收到 `<subagent>` 入队之间的兜底保活窗口，防止挂起的 0ms 空闲释放提前拆连。 */
+const SUBAGENT_HANDOFF_MS = 2_000
 /**
  * A folder the server is still opening answers 503 once its plugins took over 5 s to load, as on
  * a busy computer: how often such a request is sent again, and how long apart.
@@ -164,6 +166,18 @@ interface Session {
   ahead: string | null
   /** The assistant messages whose tokens are counted. */
   counted: Set<string>
+  /** SSE 生命周期事件代际，用于防止 resync 异步返回时用旧快照覆盖已到达的实时事件。 */
+  eventEpoch: number
+  /** 运行中收到的尚未收到 `session.inbox.delivered` 的入队项 ID。 */
+  midTurnInbox: Set<string>
+  /** 已结束但尚未在父会话观测到对应 `<subagent>` 入队的子代理 ID。 */
+  awaitingSubagents: Set<string>
+  /** 先于子代理结束事件到达父会话的 `<subagent>` 入队子代理 ID（容忍乱序）。 */
+  reportedSubagents: Set<string>
+  /** 是否正通过 `backgroundRunning` 保护子代理回流交接窗口，避免 0ms 空闲释放竞态。 */
+  handoff: boolean
+  /** 交接窗口兜底超时定时器，超时后查询 `/inbox` 与 `/active` 决定补唤醒或释放。 */
+  handoffTimer: ReturnType<typeof setTimeout> | null
 }
 
 type Deferred = (ctx: MapperContext) => MapperOutput | null
@@ -472,6 +486,24 @@ function stopReason(outcome: 'succeeded' | 'interrupted', finish: string | null)
   return 'end_turn'
 }
 
+/** 取消息列表末尾对应的当前轮次 `idle` 标记，不跨越更新的 user/assistant/synthetic 消息以免误读旧轮结果。 */
+function latestIdle(
+  messages: readonly MessageInfo[],
+): Extract<MessageInfo, { type: 'idle' }> | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.type === 'idle') return message
+    if (message.type === 'user' || message.type === 'assistant' || message.type === 'synthetic') {
+      return null
+    }
+  }
+  return null
+}
+
+function backgroundRunning(running: boolean): MapperOutput {
+  return { patches: [], effects: [{ kind: 'backgroundRunning', running, listed: false }] }
+}
+
 function agentTurn(
   phase: 'started' | 'joined' | 'ended' | 'failed',
   result?: PromptResult,
@@ -502,6 +534,7 @@ export class OpenCodeConnection implements AgentConnection {
   private readonly offerGenerations = new Map<string, number>()
   private globalOfferGeneration = 0
   private readonly offerRetryMs: number
+  private readonly handoffMs: number
   /** The MCP servers each folder has on this server, by name, as the configuration last put. */
   private readonly mounted = new Map<string, Map<string, string>>()
   private readonly stream = new AbortController()
@@ -518,9 +551,10 @@ export class OpenCodeConnection implements AgentConnection {
   constructor(
     private readonly context: HostedContext,
     private readonly start: StartServer = startServer,
-    options: { offerRetryMs?: number } = {},
+    options: { offerRetryMs?: number; handoffMs?: number } = {},
   ) {
     this.offerRetryMs = options.offerRetryMs ?? OFFER_RETRY_MS
+    this.handoffMs = options.handoffMs ?? SUBAGENT_HANDOFF_MS
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
     this.up = new Promise((resolve) => (this.streamIsUp = resolve))
   }
@@ -587,6 +621,7 @@ export class OpenCodeConnection implements AgentConnection {
     for (const timer of this.refreshing.values()) clearTimeout(timer)
     this.refreshing.clear()
     for (const session of this.sessions.values()) {
+      this.clearHandoff(session, false)
       this.withdraw(session, 'OpenCode stopped')
       session.turn?.reject(new AgentRequestError('closed', 'OpenCode stopped'))
       session.turn = null
@@ -959,6 +994,12 @@ export class OpenCodeConnection implements AgentConnection {
       spent: null,
       ahead: null,
       counted: new Set(),
+      eventEpoch: 0,
+      midTurnInbox: new Set(),
+      awaitingSubagents: new Set(),
+      reportedSubagents: new Set(),
+      handoff: false,
+      handoffTimer: null,
     }
     this.sessions.set(id, session)
     return session
@@ -1076,6 +1117,13 @@ export class OpenCodeConnection implements AgentConnection {
     })
     const session = this.open(made.data.id, cwd, options, null)
     this.choose(session, made.data)
+    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
+    if (providerModel) {
+      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
+        () => {},
+      )
+      session.chosen = { ...session.chosen, model: providerModel }
+    }
     return { sessionId: session.id, config: await this.attach(session, options, true) }
   }
 
@@ -1098,6 +1146,13 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
+    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
+    if (providerModel) {
+      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
+        () => {},
+      )
+      session.chosen = { ...session.chosen, model: providerModel }
+    }
     const config = await this.attach(session, options, false)
     void this.waiting(session)
     return { config }
@@ -1109,6 +1164,13 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
+    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
+    if (providerModel) {
+      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
+        () => {},
+      )
+      session.chosen = { ...session.chosen, model: providerModel }
+    }
     for (const message of await this.messages(sessionId)) {
       this.deliver(sessionId, (ctx) => session.mapper.message(message, ctx))
     }
@@ -1260,7 +1322,13 @@ export class OpenCodeConnection implements AgentConnection {
   private forget(sessionId: string): void {
     const session = this.sessions.get(sessionId)
     if (!session) return
+    this.clearHandoff(session, false)
     this.withdraw(session, 'The session closed')
+    if (session.parentId) {
+      const root = this.sessions.get(this.rootOf(session.id))
+      root?.awaitingSubagents.delete(session.id)
+      root?.reportedSubagents.delete(session.id)
+    }
     this.sessions.delete(sessionId)
     this.dropPending(sessionId)
     for (const child of [...this.sessions.values()]) {
@@ -1387,6 +1455,7 @@ export class OpenCodeConnection implements AgentConnection {
       }
     })
     const turn = session.turn!
+    if (session.handoff) this.clearHandoff(session)
     session.stopping = false
     let sent: Sent
     session.sending = true
@@ -1784,10 +1853,25 @@ export class OpenCodeConnection implements AgentConnection {
    * loop still runs, and the requests that wait for the user.
    */
   private async resync(session: Session, since: number): Promise<void> {
+    const epochBefore = session.eventEpoch
+    const turnBefore = session.turn
     try {
-      const [messages, active] = await Promise.all([
+      const readInbox = async (): Promise<unknown[]> => {
+        try {
+          const answer = await this.api.request<{ data?: unknown[] }>(
+            'GET',
+            `/api/session/${session.id}/inbox`,
+          )
+          return Array.isArray(answer?.data) ? answer.data : []
+        } catch (error) {
+          if (error instanceof ServerError && error.status === 404) return []
+          throw error
+        }
+      }
+      const [messages, active, inbox] = await Promise.all([
         this.messages(session.id, true),
         this.api.request<{ data?: Record<string, unknown> }>('GET', '/api/session/active'),
+        readInbox(),
       ])
       if (!this.sessions.has(session.id)) return
       const turn = session.turn
@@ -1806,20 +1890,42 @@ export class OpenCodeConnection implements AgentConnection {
       }
       for (const message of messages) {
         if (message.type !== 'assistant' || session.counted.has(message.id)) continue
-        if (!turn || (message.time?.created ?? 0) < turn.since) continue
+        if (!turn || (message.time?.created ?? 0) < turn.since - CLOCK_SLACK_MS) continue
         if (message.time?.completed === undefined) continue
         this.count(session, message.id, message.model ?? null, message.tokens)
         if (message.finish) turn.finish = message.finish
       }
+      // 请求在途期间若已有实时 SSE 生命周期事件推进状态，保留消息补放但不再用旧快照覆写 turn 生命周期。
+      if (session.eventEpoch !== epochBefore || session.turn !== turnBefore) return
       const runs = active?.data !== undefined && session.id in active.data
-      if (session.running && !runs) {
-        const last = [...messages].reverse().find((message) => message.type === 'idle')
-        const idle = last?.type === 'idle' ? last : null
-        this.ended(session, idle?.outcome ?? 'succeeded', idle?.error)
-      } else if (!session.running && runs) {
-        this.started(session)
+      const queued = inbox.length > 0
+      if (runs) {
+        if (!session.running) this.started(session)
+        await this.waiting(session)
+        return
       }
-      if (runs) await this.waiting(session)
+      if (queued) {
+        if (session.running) {
+          const idle = latestIdle(messages)
+          session.midTurnInbox.clear()
+          session.awaitingSubagents.clear()
+          this.ended(session, idle?.outcome ?? 'succeeded', idle?.error)
+        }
+        if (!session.parentId && !session.hidden) this.beginOwnTurn(session)
+        this.clearHandoff(session)
+        return
+      }
+      if (session.running || (session.turn !== null && !session.sending)) {
+        const idle = latestIdle(messages)
+        // 服务端已确认既无活跃循环也无待处理 inbox，清空残留的跟踪集合后彻底收敛悬挂 turn。
+        session.midTurnInbox.clear()
+        session.awaitingSubagents.clear()
+        this.ended(session, idle?.outcome ?? 'succeeded', idle?.error)
+      }
+      if (session.handoff && !session.sending) {
+        session.awaitingSubagents.clear()
+        this.clearHandoff(session)
+      }
     } catch (error) {
       if (!this.done) {
         this.hooks.log(
@@ -1874,16 +1980,30 @@ export class OpenCodeConnection implements AgentConnection {
     if (!session) return
     this.hooks.traffic('in', event)
     switch (event.type as EventType) {
+      case 'session.inbox.enqueued':
+        session.eventEpoch++
+        this.enqueued(session, data<'session.inbox.enqueued'>())
+        return
+      case 'session.inbox.delivered': {
+        session.eventEpoch++
+        const { inboxID } = data<'session.inbox.delivered'>()
+        if (typeof inboxID === 'string') session.midTurnInbox.delete(inboxID)
+        return
+      }
       case 'session.execution.started':
+        session.eventEpoch++
         this.started(session)
         break
       case 'session.execution.succeeded':
+        session.eventEpoch++
         this.ended(session, 'succeeded', undefined)
         break
       case 'session.execution.interrupted':
+        session.eventEpoch++
         this.ended(session, 'interrupted', undefined)
         break
       case 'session.execution.failed':
+        session.eventEpoch++
         this.ended(session, 'failed', data<'session.execution.failed'>().error)
         break
       case 'session.step.started': {
@@ -2003,20 +2123,8 @@ export class OpenCodeConnection implements AgentConnection {
     })
   }
 
-  private started(session: Session): void {
-    session.running = true
-    session.spent = null
-    if (session.stopping) {
-      session.stopping = false
-      void this.api.request('POST', `/api/session/${session.id}/interrupt`).catch(() => {})
-    }
-    if (session.parentId) {
-      this.deliver(this.rootOf(session.id), {
-        patches: [],
-        effects: [{ kind: 'subagent', sessionId: session.id, state: { kind: 'running' } }],
-      })
-      return
-    }
+  /** 开启一轮由 OpenCode 自身触发的 turn（如子代理回流），提前通知宿主保活并推进主窗口状态。 */
+  private beginOwnTurn(session: Session): void {
     if (session.turn || session.hidden) return
     session.turn = this.turn(
       () => {},
@@ -2025,6 +2133,130 @@ export class OpenCodeConnection implements AgentConnection {
     )
     this.ownTurn(session, session.turn)
     this.deliver(session.id, agentTurn('started'))
+  }
+
+  /**
+   * OpenCode 往会话 inbox 入队待处理项（例如最后一个子代理完成后的 `<subagent>` synthetic 回流）：
+   * 在 `session.execution.started` 到达前即开启 own turn，消除入队到启动之间的释放空窗。
+   */
+  private enqueued(session: Session, data: EventData['session.inbox.enqueued']): void {
+    if (session.parentId || session.hidden) return
+    const childId = data.item?.payload?.metadata?.childID
+    if (typeof childId === 'string' && childId !== '') {
+      if (session.awaitingSubagents.has(childId)) {
+        session.awaitingSubagents.delete(childId)
+      } else {
+        session.reportedSubagents.add(childId)
+      }
+    }
+    if (session.running) {
+      if (typeof data.inboxID === 'string' && data.inboxID !== '') {
+        session.midTurnInbox.add(data.inboxID)
+      }
+      return
+    }
+    this.beginOwnTurn(session)
+    if (session.handoff) this.clearHandoff(session)
+  }
+
+  /**
+   * 为子代理回流交接窗口挂载兜底定时器，返回是否首次进入交接态（需要向宿主发送 `backgroundRunning: true`）。
+   */
+  private armHandoff(session: Session): boolean {
+    const entering = !session.handoff
+    session.handoff = true
+    if (session.handoffTimer) clearTimeout(session.handoffTimer)
+    session.handoffTimer = setTimeout(() => {
+      session.handoffTimer = null
+      this.detached(this.settleHandoff(session))
+    }, this.handoffMs)
+    session.handoffTimer.unref?.()
+    return entering
+  }
+
+  private holdHandoff(session: Session): void {
+    if (this.armHandoff(session)) {
+      this.deliver(session.id, backgroundRunning(true))
+    }
+  }
+
+  private clearHandoff(session: Session, notify = true): void {
+    if (session.handoffTimer) {
+      clearTimeout(session.handoffTimer)
+      session.handoffTimer = null
+    }
+    if (!session.handoff) return
+    session.handoff = false
+    if (notify && !this.done) {
+      this.deliver(session.id, backgroundRunning(false))
+    }
+  }
+
+  /** 交接窗口超时后向服务端核验 `/inbox` 与 `/active`，有待处理项则补唤醒，确无后续则安全释放保活。 */
+  private async settleHandoff(session: Session): Promise<void> {
+    if (this.done || !this.sessions.has(session.id) || !session.handoff) return
+    if (session.running || session.turn) {
+      this.clearHandoff(session)
+      return
+    }
+    const epochBefore = session.eventEpoch
+    try {
+      const [inbox, active] = await Promise.all([
+        this.api
+          .request<{ data?: unknown[] }>('GET', `/api/session/${session.id}/inbox`)
+          .catch(() => null),
+        this.api
+          .request<{ data?: Record<string, unknown> }>('GET', '/api/session/active')
+          .catch(() => null),
+      ])
+      if (
+        this.done ||
+        !this.sessions.has(session.id) ||
+        session.eventEpoch !== epochBefore ||
+        !session.handoff
+      ) {
+        return
+      }
+      const runs = active?.data !== undefined && session.id in active.data
+      const queued = (inbox?.data ?? []).length > 0
+      if (runs) {
+        this.started(session)
+        await this.waiting(session)
+        return
+      }
+      if (queued) {
+        this.beginOwnTurn(session)
+        this.clearHandoff(session)
+        return
+      }
+    } catch {
+      // 核验失败时释放交接保活，避免永久阻塞会话释放。
+    }
+    session.awaitingSubagents.clear()
+    this.clearHandoff(session)
+  }
+
+  private started(session: Session): void {
+    session.running = true
+    session.spent = null
+    session.midTurnInbox.clear()
+    if (session.stopping) {
+      session.stopping = false
+      void this.api.request('POST', `/api/session/${session.id}/interrupt`).catch(() => {})
+    }
+    if (session.parentId) {
+      const rootId = this.rootOf(session.id)
+      const root = this.sessions.get(rootId)
+      root?.awaitingSubagents.delete(session.id)
+      root?.reportedSubagents.delete(session.id)
+      this.deliver(rootId, {
+        patches: [],
+        effects: [{ kind: 'subagent', sessionId: session.id, state: { kind: 'running' } }],
+      })
+      return
+    }
+    this.beginOwnTurn(session)
+    this.clearHandoff(session)
   }
 
   private ended(
@@ -2036,31 +2268,47 @@ export class OpenCodeConnection implements AgentConnection {
     session.stopping = false
     this.withdraw(session, 'The turn ended')
     if (session.parentId) {
-      this.deliver(this.rootOf(session.id), {
-        patches: [],
-        effects: [
-          {
-            kind: 'subagent',
-            sessionId: session.id,
-            state: {
-              kind: 'idle',
-              stopReason:
-                outcome === 'interrupted'
-                  ? 'cancelled'
-                  : outcome === 'failed'
-                    ? 'error'
-                    : 'end_turn',
-              error:
-                outcome === 'failed'
-                  ? { message: error?.message || t('session.subagent.failed') }
-                  : null,
-              tokens: session.spent,
-            },
-          },
-        ],
+      const rootId = this.rootOf(session.id)
+      const root = this.sessions.get(rootId)
+      const effects: MapperOutput['effects'] = []
+      if (root && !root.hidden) {
+        const alreadyReported = root.reportedSubagents.delete(session.id)
+        if (!alreadyReported) {
+          root.awaitingSubagents.add(session.id)
+          // 在向宿主报告最后一个子代理变为空闲前先打开交接保活，消除子代理结束到 `<subagent>` 入队之间的 0ms 释放竞态。
+          if (!root.running && !root.turn && this.armHandoff(root)) {
+            effects.push({ kind: 'backgroundRunning', running: true, listed: false })
+          }
+        }
+      }
+      effects.push({
+        kind: 'subagent',
+        sessionId: session.id,
+        state: {
+          kind: 'idle',
+          stopReason:
+            outcome === 'interrupted' ? 'cancelled' : outcome === 'failed' ? 'error' : 'end_turn',
+          error:
+            outcome === 'failed'
+              ? { message: error?.message || t('session.subagent.failed') }
+              : null,
+          tokens: session.spent,
+        },
       })
+      this.deliver(rootId, { patches: [], effects })
       session.spent = null
       return
+    }
+    const expectFollowUp =
+      outcome === 'succeeded' &&
+      !session.hidden &&
+      (session.midTurnInbox.size > 0 || session.awaitingSubagents.size > 0)
+    session.midTurnInbox.clear()
+    if (expectFollowUp) {
+      this.holdHandoff(session)
+    } else {
+      session.awaitingSubagents.clear()
+      this.clearHandoff(session)
     }
     const turn = session.turn
     session.turn = null

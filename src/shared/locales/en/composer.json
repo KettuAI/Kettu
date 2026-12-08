@@ -549,5 +549,29 @@
     "cancel": "Cancel",
     "confirm": "Confirm and delegate",
     "confirmOnHost": "Delegate to {{host}}"
+  },
+  "providers": {
+    "officialGroup": "Official login",
+    "officialGroupWithPlan": "Official · {{plan}}",
+    "localGroupName": "{{name}} · Local proxy",
+    "notRunning": "Not running",
+    "reasoningTag": "Reasoning",
+    "routerModelDesc": "Router group · picked by {{name}}",
+    "routerModelCaption": "{{name}} · {{model}} · picks the model each turn",
+    "handoffInlineNote": "Hands off like switching agents: keeps conversation, rebuilds prompt cache",
+    "handoffCaption": "Hands off like switching agents",
+    "menuAction": "Manage model providers…",
+    "switchNotice": {
+      "title": "Next turn switches to {{target}}",
+      "sameProtocol": "Same-protocol switch takes effect on the next turn; prompt cache rebuilds from scratch.",
+      "thinkingFormat": "{{target}} cannot read reasoning blocks left by {{current}}. The next turn hands off like switching agents: the conversation stays, and prompt cache rebuilds from scratch.",
+      "protocol": "Different wire protocol. The next turn hands off like switching agents: the conversation stays, and prompt cache rebuilds from scratch.",
+      "officialBoundary": "Crossing between official login and a model provider hands off like switching agents: the conversation stays, and prompt cache rebuilds from scratch."
+    },
+    "downNotice": {
+      "localTitle": "{{provider}} isn’t running",
+      "localBody": "This session uses {{target}}, so messages can’t be sent right now. Start {{provider}} and try again, or switch to another model.",
+      "switchModel": "Switch model"
+    }
   }
 }

@@ -25,7 +25,9 @@ jobs:
   # also classify changed files here once so docs-only or style-only PRs skip unneeded jobs.
   prepare:
     name: Prepare
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    # Trusted repository branches (push to dev or non-fork PRs) may use CI_LINUX_RUNNER (or
+    # LINUX_RUNNER). Fork pull requests always run on GitHub-hosted ubuntu-24.04.
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNNER || vars.LINUX_RUNNER) || 'ubuntu-24.04' }}
     permissions:
       contents: read
       pull-requests: read
@@ -73,15 +75,16 @@ jobs:
     name: Typecheck
     needs: prepare
     if: ${{ !cancelled() && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
-    # The LINUX_RUNNER repository variable, when set, replaces GitHub's runner.
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    # Trusted repository branches may use CI_LINUX_RUNNER (kept separate from release workflows'
+    # LINUX_RUNNER). Fork pull requests always stay on GitHub-hosted ubuntu-24.04.
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNNER || vars.LINUX_RUNNER) || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
+          cache: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '' || 'pnpm' }}
       # Type checking only reads declarations and needs neither Electron nor native rebuilds.
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/cache@v6
@@ -112,9 +115,9 @@ jobs:
           }
 
           pids=()
-          # The renderer type check needs ~4.4 GB, over Node's default 4 GB V8 heap.
+          # The renderer type check needs ~4.4 GB and node exceeds 2 GB in constrained containers.
           run_check web env NODE_OPTIONS=--max-old-space-size=8192 pnpm exec tsc --noEmit -p tsconfig.web.json --composite false --incremental --tsBuildInfoFile .tsbuildinfo/web.tsbuildinfo
-          run_check node pnpm exec tsc --noEmit -p tsconfig.node.json --composite false --incremental --tsBuildInfoFile .tsbuildinfo/node.tsbuildinfo
+          run_check node env NODE_OPTIONS=--max-old-space-size=4096 pnpm exec tsc --noEmit -p tsconfig.node.json --composite false --incremental --tsBuildInfoFile .tsbuildinfo/node.tsbuildinfo
           run_check other bash -c 'pnpm typecheck:tools && pnpm typecheck:shared && pnpm typecheck:plugin-api'
 
           failed=0
@@ -132,14 +135,14 @@ jobs:
     name: Lint
     needs: prepare
     if: ${{ !cancelled() && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.lint == 'true' }}
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNNER || vars.LINUX_RUNNER) || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
+          cache: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '' || 'pnpm' }}
       # Linting runs purely in Node.js and needs neither Electron nor native rebuilds.
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/cache@v6
@@ -174,7 +177,7 @@ jobs:
     needs: prepare
     # Tests save no cache, so a push to dev skips them.
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.code == 'true' }}
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNNER || vars.LINUX_RUNNER) || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -185,10 +188,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
+          cache: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '' || 'pnpm' }}
       - run: pnpm install --frozen-lockfile
       - name: Run test shard ${{ matrix.shard }}/4
-        run: pnpm exec vitest run --shard=${{ matrix.shard }}/4
+        run: >-
+          pnpm exec vitest run --shard=${{ matrix.shard }}/4
+          ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '--maxWorkers=4' || '' }}
 
   # The name is the check the ruleset on main requires. A skipped job still reports a check, which
   # counts as passing, so a draft's skipped run must not be named CI, or a pull request marked ready
@@ -198,7 +203,7 @@ jobs:
     needs: [prepare, typecheck, lint, test]
     name: ${{ github.event.pull_request.draft && needs.prepare.outputs.draft != 'false' && 'CI (draft)' || 'CI' }}
     if: ${{ always() && !cancelled() && (!github.event.pull_request.draft || needs.prepare.outputs.draft == 'false') }}
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNNER || vars.LINUX_RUNNER) || 'ubuntu-24.04' }}
     steps:
       - name: Verify checks
         env:

@@ -531,5 +531,29 @@
     "cancel": "取消",
     "confirm": "确认并派发",
     "confirmOnHost": "派发到 {{host}}"
+  },
+  "providers": {
+    "officialGroup": "官方登录",
+    "officialGroupWithPlan": "官方 · {{plan}}",
+    "localGroupName": "{{name}} · 本机反代",
+    "notRunning": "未在运行",
+    "reasoningTag": "推理",
+    "routerModelDesc": "路由组 · 按 {{name}} 的规则挑",
+    "routerModelCaption": "{{name}} · {{model}} · 每一轮由 {{name}} 挑模型",
+    "handoffInlineNote": "换过去按换智能体接续：对话留着，prompt cache 从头建",
+    "handoffCaption": "换过去按换智能体接续",
+    "menuAction": "管理模型服务商…",
+    "switchNotice": {
+      "title": "下一轮起改用 {{target}}",
+      "sameProtocol": "同协议切换，下一轮起生效，prompt cache 从头建。",
+      "thinkingFormat": "{{target}} 读不了 {{current}} 留下的思考内容，这一轮会像换智能体一样接着做：对话都在，prompt cache 从头建。",
+      "protocol": "协议不同，这一轮会像换智能体一样接着做：对话都在，prompt cache 从头建。",
+      "officialBoundary": "跨官方与模型服务商切换，这一轮会像换智能体一样接着做：对话都在，prompt cache 从头建。"
+    },
+    "downNotice": {
+      "localTitle": "{{provider}} 没在运行",
+      "localBody": "这个会话用的是 {{target}}，消息发不出去。启动 {{provider}} 后再发，也可以先换个模型。",
+      "switchModel": "换模型"
+    }
   }
 }

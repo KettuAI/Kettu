@@ -409,10 +409,10 @@ The terminal tools run commands in a terminal tab of this session, which the use
 
 ## Steps
 
-1. \`terminal_run\` opens a terminal tab in this session's folder and runs a one-line command in the user's shell. Give it a short \`name\` that says what it is for, such as "Dev server"; without one the tab shows the command. It returns the terminal's id.
+1. \`terminal_run\` runs a one-line command in the user's shell beside the conversation. Give it a short \`name\` that says what it is for, such as "Dev server"; without one the tab shows the command. Pass \`terminalId\` to reuse an existing idle terminal instead of opening a new tab; otherwise Kettu reuses a matching idle agent terminal or opens one (capped per session). It returns the terminal's id.
 2. \`terminal_wait\` waits until the command ends, waits for a password, or has been quiet for ${TERMINAL_QUIET_MS / 1000} s, such as a server that is up, at most ${TERMINAL_WAIT_MS / 1000} s, and says why it returned; call it again to keep waiting. \`terminal_read\` gives the latest output at once.
 3. \`terminal_input\` types an answer to a prompt, and presses Enter unless \`enter\` is false.
-4. \`terminal_stop\` sends Ctrl+C; with \`close\` it also ends the shell and closes the tab.
+4. \`terminal_stop\` sends Ctrl+C; with \`close: true\` it also ends the shell and closes the tab. Always close temporary terminals once their command finishes so tabs and shell processes do not pile up.
 
 ## Passwords
 

@@ -109,6 +109,10 @@ export interface ToolSession {
   title: string | null
   agentId: AgentId
   status: SessionStatus
+  /** 会话失败或工作树被删除时的具体错误原因。 */
+  error?: string | null
+  /** 会话关联的工作树及分支已被删除，无法继续在原工作树执行。 */
+  worktreeGone?: boolean
   updatedAt: number
   createdAt: number
   parentId: string | null
@@ -705,10 +709,15 @@ function object(properties: Record<string, Schema>, required: string[] = []): Ob
 const ERROR_CODES: SessionToolErrorCode[] = ['not_found', 'not_allowed', 'busy', 'limit', 'invalid']
 
 // The message too, since the agents give the model the structured value rather than the text.
-const ERROR = object({ code: { type: 'string', enum: ERROR_CODES }, message: { type: 'string' } }, [
-  'code',
-  'message',
-])
+const ERROR = object(
+  {
+    code: { type: 'string', enum: ERROR_CODES },
+    message: { type: 'string' },
+    reason: { type: 'string' },
+    worktree_gone: { type: 'boolean' },
+  },
+  ['code', 'message'],
+)
 
 const CONTEXT_USAGE: Schema = {
   type: ['object', 'null'],
@@ -756,6 +765,8 @@ const INFO: Record<string, Schema> = {
   title: { type: 'string' },
   agent: { type: 'string' },
   status: { type: 'string', enum: [...TOOL_STATUSES] },
+  error: { type: 'string' },
+  worktree_gone: { type: 'boolean' },
   updated_at: TIME,
   parent_id: { type: ['string', 'null'] },
   started_by_you: { type: 'boolean' },
@@ -1507,13 +1518,39 @@ function basenameOf(filePath: string): string {
   return sep >= 0 ? trimmed.slice(sep + 1) : trimmed
 }
 
-function mapHostError(error: unknown): never {
+function mapHostError(
+  error: unknown,
+  context?: { worktreeGone?: boolean; sessionError?: string | null },
+): never {
   if (error instanceof SessionToolError) throw error
   if (error instanceof HostError) {
-    if (error.code === 'not_found') throw new SessionToolError('not_found', error.message)
-    if (error.code === 'invalid_params') throw new SessionToolError('invalid', error.message)
-    if (error.code === 'conflict') throw new SessionToolError('busy', error.message)
-    throw new SessionToolError('not_allowed', error.message)
+    const data =
+      error.data !== null && typeof error.data === 'object'
+        ? (error.data as Record<string, unknown>)
+        : null
+    const worktreeGone = data?.worktreeGone === true || context?.worktreeGone === true
+    const dataError =
+      typeof data?.error === 'string' && data.error.trim() !== '' ? data.error : null
+    const fallbackError =
+      context?.sessionError && context.sessionError.trim() !== ''
+        ? context.sessionError.trim()
+        : null
+    const extraError = dataError ?? fallbackError
+    const message =
+      extraError && !error.message.includes(extraError)
+        ? `${error.message}: ${extraError}`
+        : error.message
+    const details: Record<string, unknown> = {
+      ...(extraError ? { reason: extraError } : {}),
+      ...(worktreeGone ? { worktree_gone: true } : {}),
+    }
+    const extra = Object.keys(details).length > 0 ? details : undefined
+    if (error.code === 'not_found') throw new SessionToolError('not_found', message, extra)
+    if (error.code === 'invalid_params') throw new SessionToolError('invalid', message, extra)
+    if (error.code === 'conflict' || error.code === 'busy') {
+      throw new SessionToolError('busy', message, extra)
+    }
+    throw new SessionToolError('not_allowed', message, extra)
   }
   throw error
 }
@@ -1586,6 +1623,8 @@ function infoOf(
     title: titleOf(session),
     agent: session.agentId,
     status: toolStatus(session.status),
+    ...(session.error ? { error: session.error } : {}),
+    ...(session.worktreeGone ? { worktree_gone: true } : {}),
     updated_at: iso(session.updatedAt),
     parent_id: session.parentId,
     started_by_you: session.startedBy === callerId,
@@ -1605,11 +1644,24 @@ function summaryToToolSession(
   startedByCaller: boolean,
   callerId: string,
 ): ToolSession {
+  const worktreeGone = summary.worktree?.state === 'gone'
+  const turnError =
+    summary.lastTurn?.reason === 'failed' || summary.lastTurn?.reason === 'limit'
+      ? (summary.lastTurn.error ?? null)
+      : null
+  const error =
+    summary.error ??
+    turnError ??
+    (worktreeGone
+      ? "This session's worktree and its branch were removed, so it can't continue."
+      : null)
   return {
     id: summary.id,
     title: summary.title,
     agentId: summary.agentId,
     status: summary.status,
+    ...(error ? { error } : {}),
+    ...(worktreeGone ? { worktreeGone: true } : {}),
     updatedAt: summary.updatedAt,
     createdAt: summary.createdAt,
     parentId: summary.parentId,
@@ -2525,10 +2577,16 @@ export class SessionTools {
     const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
     const cut = slice !== null && slice.nextOffset !== null
     const hostSuffix = remoteMeta ? `, host: ${remoteMeta.hostName}` : ''
+    const errorSuffix = session.error ? ` Failure reason: ${session.error}` : ''
+    const worktreeSuffix =
+      session.worktreeGone && !session.error?.toLowerCase().includes('worktree')
+        ? ' Worktree and branch were removed.'
+        : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
       `${toolStatus(session.status)}${session.archived ? ', archived' : ''}` +
-      `${modeText(current)}${choicesText(choices)}, updated ${iso(session.updatedAt)}.`
+      `${modeText(current)}${choicesText(choices)}, updated ${iso(session.updatedAt)}.` +
+      `${errorSuffix}${worktreeSuffix}`
     let text = header
     if (slice !== null) {
       if (slice.text === '') {
@@ -3573,9 +3631,13 @@ export class SessionTools {
       this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'send messages to')
       let bot: FromBot | undefined
       let remoteOrigin: ToolSessionOrigin | undefined
+      let remoteSessionError: string | null = null
+      let remoteWorktreeGone = false
       if (botId) {
         const { session, mode } = await this.inspectForBot(remoteHost, targetId, caller)
         remoteOrigin = session.origin
+        remoteSessionError = session.error ?? null
+        remoteWorktreeGone = session.worktreeGone === true
         const harness = harnessOf(session.agentId)
         const rank = mode && isRanked(harness) ? modeRank(harness, mode.id) : null
         const level = await this.guardBot(
@@ -3607,7 +3669,10 @@ export class SessionTools {
         })
       } catch (error) {
         await rearmed?.rollback().catch(() => {})
-        mapHostError(error)
+        mapHostError(error, {
+          worktreeGone: remoteWorktreeGone,
+          sessionError: remoteSessionError,
+        })
       }
       const label = `session ${targetId} on "${remoteHost.name}"`
       if (bot) return this.botSent(label, targetId, bot, delivery, urgent)
@@ -3675,7 +3740,10 @@ export class SessionTools {
         try {
           delivery = await this.deps.sendFromBot(session.id, value, from)
         } catch (error) {
-          mapHostError(error)
+          mapHostError(error, {
+            worktreeGone: session.worktreeGone === true,
+            sessionError: session.error ?? null,
+          })
         }
         return this.botSent(
           `"${titleOf(session)}" (id: ${session.id})`,
@@ -3703,7 +3771,10 @@ export class SessionTools {
       )
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
-      throw error
+      mapHostError(error, {
+        worktreeGone: session.worktreeGone === true,
+        sessionError: session.error ?? null,
+      })
     }
     const { delivered, reason } = delivery
     const title = titleOf(session)

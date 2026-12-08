@@ -598,8 +598,9 @@
     "completedCount_one": "{{count}} recently completed",
     "completedCount_other": "{{count}} recently completed",
     "separator": " · ",
+    "botLabel": "Bot",
     "emptyTitle": "No active sessions",
-    "emptyBody": "Sessions that are running, interrupted, waiting for you, or recently completed appear here.",
+    "emptyBody": "Active, interrupted, waiting, or recently completed unread sessions across projects and Bots appear here.",
     "backToProjects": "Back to projects"
   },
   "hosts": {

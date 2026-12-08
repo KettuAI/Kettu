@@ -23,6 +23,29 @@ import type {
 import type { DeviceAccessDecision } from './device-agent'
 import type { ExternalMcpStatus } from './external-mcp'
 import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
+import type {
+  AgentDefaultProviderChoice,
+  AgentProviderBindingUpdateInput,
+  AgentProviderImportResult,
+  AgentProviderSelectionInput,
+  AgentProvidersConfig,
+  DiscoveredConfigProvider,
+  SessionProviderSwitchResult,
+} from './agent-providers'
+import type {
+  ModelProvider as ProviderEntry,
+  ProviderBalance as ProviderBalanceReading,
+  ProviderCreateInput,
+  ProviderDiscoverInput,
+  ProviderImportInput,
+  ProviderImportResult,
+  ProviderPresetsState,
+  ProviderSyncApplyInput,
+  ProviderSyncModelsResult,
+  ProviderTestInput,
+  ProviderTestResult,
+  ProviderUpdatePatch,
+} from './providers'
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
 import type { ArtifactChanges } from './artifact-changes'
@@ -270,6 +293,7 @@ import type {
   FromSession,
   MarketPublishAsk,
   SessionInterrupted,
+  SessionProviderView,
   SessionSnapshot,
   SessionStatus,
   SessionUsage,
@@ -1223,6 +1247,8 @@ export interface SessionSummary {
   scratch: boolean // started with No project: projectPath is its own scratch folder
   title: string | null
   status: SessionStatus
+  /** 会话当前或最近一次失败的具体错误信息（仅存在错误时提供，旧版本宿主可能省略）。 */
+  error?: string | null
   attention: SessionAttention
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
@@ -1242,6 +1268,8 @@ export interface SessionSummary {
   dismissedReferences?: string[] // GitHub PR/issue/stack URLs manually detached from this session
   cache: PromptCache | null // the main thread's prompt cache as its last turn or request left it
   model: string | null // the model option then, for an estimate of the cache's lifetime
+  /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
+  provider?: SessionProviderView | null
   pinnedAt: number | null // when the user pinned it; a top-level session only
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
@@ -2011,6 +2039,8 @@ export interface HostContract {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** 显式指定本次会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置且不强制隔离。 */
+      provider?: SessionProviderView | null
       prompt?: UserContent[]
       preparedId?: string
       // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch,
@@ -2534,6 +2564,8 @@ export interface HostContract {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** 显式指定预建会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置。 */
+      provider?: SessionProviderView | null
       replace?: boolean
     }
     result: SessionSummary
@@ -2749,6 +2781,8 @@ export interface HostContract {
       agentId: AgentId
       content: UserContent[]
       options?: Record<string, string | boolean>
+      /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+      provider?: SessionProviderView | null
       summarize?: boolean
       language?: string
     }
@@ -3591,6 +3625,72 @@ export interface HostContract {
     params: { serverIds: string[] }
     result: SshTestResult[]
   }
+  // 本机静态模型服务商库（不含自建运行时网关）。
+  'providers.list': { params: void; result: ProviderEntry[] }
+  'providers.get': { params: { providerId: string }; result: ProviderEntry | null }
+  'providers.presets': { params: { refresh?: boolean } | void; result: ProviderPresetsState }
+  'providers.create': { params: ProviderCreateInput; result: ProviderEntry }
+  'providers.update': {
+    params: { providerId: string; patch: ProviderUpdatePatch }
+    result: ProviderEntry
+  }
+  'providers.setKey': {
+    params: { providerId: string; apiKey: string }
+    result: ProviderEntry
+  }
+  'providers.clearKey': { params: { providerId: string }; result: ProviderEntry }
+  'providers.remove': { params: { providerId: string }; result: void }
+  'providers.test': { params: ProviderTestInput; result: ProviderTestResult }
+  'providers.refreshBalance': {
+    params: { providerId: string }
+    result: ProviderBalanceReading | null
+  }
+  'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
+  'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
+  'providers.discover': {
+    params: ProviderDiscoverInput | undefined
+    result: DiscoveredConfigProvider[]
+  }
+  'providers.import': { params: ProviderImportInput; result: ProviderImportResult }
+  'agentProviders.listAll': { params: void; result: Partial<Record<AgentId, AgentProvidersConfig>> }
+  'agentProviders.get': { params: { agentId: AgentId }; result: AgentProvidersConfig }
+  'agentProviders.setSelected': {
+    params: { agentId: AgentId; selections: AgentProviderSelectionInput[] }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.updateBinding': {
+    params: { agentId: AgentId; binding: AgentProviderBindingUpdateInput }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.disconnect': {
+    params: { agentId: AgentId; providerId: string }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.setDefault': {
+    params: { agentId: AgentId; choice: AgentDefaultProviderChoice | null }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.discover': {
+    params: { agentId: AgentId }
+    result: DiscoveredConfigProvider[]
+  }
+  'agentProviders.import': {
+    params: {
+      agentId: AgentId
+      discoveredId: string
+      name: string
+      bindAgent?: boolean
+    }
+    result: AgentProviderImportResult
+  }
+  'sessions.setProvider': {
+    params: {
+      sessionId: string
+      provider: SessionProviderView | null
+      sameProtocol?: boolean
+    }
+    result: SessionProviderSwitchResult
+  }
 }
 
 export type HostMethod = keyof HostContract
@@ -4143,6 +4243,29 @@ export const HOST_METHODS = [
   'ssh.listLeases',
   'ssh.revokeLease',
   'ssh.probeServers',
+  'providers.list',
+  'providers.get',
+  'providers.presets',
+  'providers.create',
+  'providers.update',
+  'providers.setKey',
+  'providers.clearKey',
+  'providers.remove',
+  'providers.test',
+  'providers.refreshBalance',
+  'providers.syncModels',
+  'providers.applyModelSync',
+  'providers.discover',
+  'providers.import',
+  'agentProviders.listAll',
+  'agentProviders.get',
+  'agentProviders.setSelected',
+  'agentProviders.updateBinding',
+  'agentProviders.disconnect',
+  'agentProviders.setDefault',
+  'agentProviders.discover',
+  'agentProviders.import',
+  'sessions.setProvider',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -4269,6 +4392,8 @@ export type HostEvent =
   | { type: 'browser.askAnswered'; sessionId: string; outcome: ControlOutcome }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+  | { type: 'providers.changed' }
+  | { type: 'agentProviders.changed'; agentId: AgentId }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

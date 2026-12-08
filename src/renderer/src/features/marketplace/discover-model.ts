@@ -3,7 +3,8 @@
 // fabricating entries or counts.
 
 import type { CatalogServer, CatalogSkill, MarketCatalog, MarketSkills } from '@shared/marketplace'
-import type { CommunityItem } from '@shared/market-community'
+import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
+import type { MarketLocaleText } from '@shared/market-publish'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -102,24 +103,33 @@ export const skillEntry = (skill: CatalogSkill): DiscoverEntry => ({
   skill,
 })
 
-export const workflowEntry = (workflow: WireWorkflowEntry): DiscoverEntry => ({
+export const workflowEntry = (
+  workflow: WireWorkflowEntry,
+  locale: string = currentLocale(),
+): DiscoverEntry => ({
   kind: 'workflow',
   key: itemKey({ kind: 'workflow', id: workflow.id }),
-  title: workflowName(workflow, currentLocale()),
+  title: workflowName(workflow, locale),
   subject: workflowSubject(workflow),
   workflow,
 })
 
-export const communityEntry = (item: CommunityItem): DiscoverEntry => ({
+export const communityEntry = (
+  item: CommunityItem,
+  locale: string = currentLocale(),
+): DiscoverEntry => ({
   kind: 'community',
   key: itemKey({ kind: 'community', id: item.id }),
-  title: item.name,
+  title: communityName(item, locale),
   subject: communitySubject(item),
   item,
 })
 
-export const nativePluginEntry = (plugin: NativePluginRecord): DiscoverEntry => {
-  const text = nativePluginLocaleText(plugin.manifest, currentLocale())
+export const nativePluginEntry = (
+  plugin: NativePluginRecord,
+  locale: string = currentLocale(),
+): DiscoverEntry => {
+  const text = nativePluginLocaleText(plugin.manifest, locale)
   return {
     kind: 'native',
     key: nativePluginItemKey(plugin.id),
@@ -127,6 +137,69 @@ export const nativePluginEntry = (plugin: NativePluginRecord): DiscoverEntry => 
     subject: kettuPluginSubject({ name: plugin.manifest.name }),
     plugin,
   }
+}
+
+/** 建立已安装社区工作流的 listingId -> entry 索引，用于为目录条目补齐工作流自带多语言字段。 */
+function installedWorkflowByListing(
+  workflows: readonly WireWorkflowEntry[],
+): Map<string, WireWorkflowEntry> {
+  const map = new Map<string, WireWorkflowEntry>()
+  for (const entry of workflows) {
+    if (entry.origin?.kind === 'community') {
+      map.set(entry.origin.listingId, entry)
+    }
+  }
+  return map
+}
+
+/** 若该社区工作流已在本地安装且自带 workflow.yaml 多语言字段，合并补充到 item.locales 缺失项。 */
+function withInstalledWorkflowLocales(
+  item: CommunityItem,
+  installed: WireWorkflowEntry | undefined,
+): CommunityItem {
+  const wf = item.kind === 'workflow' ? installed?.workflow : null
+  if (!wf) return item
+  const merged: Record<string, MarketLocaleText> = { ...(item.locales ?? {}) }
+  let changed = false
+  for (const [lang, text] of Object.entries(wf.locales)) {
+    const existing = merged[lang]
+    const title = existing?.title ?? text.name
+    const description = existing?.description ?? text.description
+    if (title !== existing?.title || description !== existing?.description) {
+      merged[lang] = {
+        ...(title !== undefined ? { title } : {}),
+        ...(description !== undefined ? { description } : {}),
+      }
+      changed = true
+    }
+  }
+  return changed ? { ...item, locales: merged } : item
+}
+
+/** 社区条目搜索匹配：同时索引英文原名/原简介、当前语言本地化文本与全部 locales 字段。 */
+export function communityMatches(
+  item: CommunityItem,
+  query: string,
+  locale: string = currentLocale(),
+): boolean {
+  const localizedName = communityName(item, locale)
+  const localizedDescription = communityDescription(item, locale)
+  const localeTexts = item.locales
+    ? Object.values(item.locales).flatMap((entry) => [entry.title, entry.description])
+    : []
+  return matchesText(
+    [
+      localizedName,
+      item.name,
+      item.handle,
+      item.slug,
+      localizedDescription,
+      item.description,
+      ...localeTexts,
+      ...(item.tags ?? []),
+    ],
+    query,
+  )
 }
 
 /** Whether a publisher is officially verified (D2: verified badge vs community install count). */
@@ -239,7 +312,11 @@ function communityUseGroup(item: CommunityItem): DiscoverUseGroup | null {
 }
 
 /** Builds a balanced Featured set of up to 6 real entries across MCP, plugins, skills and workflows. */
-function buildFeatured(src: DiscoverSources): DiscoverEntry[] {
+function buildFeatured(
+  src: DiscoverSources,
+  locale: string,
+  installedWorkflows: ReadonlyMap<string, WireWorkflowEntry>,
+): DiscoverEntry[] {
   const picks: DiscoverEntry[] = []
   const seen = new Set<string>()
   const push = (entry: DiscoverEntry | undefined) => {
@@ -253,14 +330,20 @@ function buildFeatured(src: DiscoverSources): DiscoverEntry[] {
     catalogServers(src.catalog).filter((s) => s.official)
   ).map(mcpEntry)
 
-  const allCommunity = src.communityPages[communityScopeKey({})]?.items ?? []
+  const allCommunity = (src.communityPages[communityScopeKey({})]?.items ?? []).map((item) =>
+    withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)),
+  )
   const officialPlugins = [
-    ...allCommunity.filter((i) => i.kind === 'agent-plugin' && i.official).map(communityEntry),
-    ...src.nativePlugins.filter((p) => p.manifest.official).map(nativePluginEntry),
+    ...allCommunity
+      .filter((i) => i.kind === 'agent-plugin' && i.official)
+      .map((item) => communityEntry(item, locale)),
+    ...src.nativePlugins
+      .filter((p) => p.manifest.official)
+      .map((plugin) => nativePluginEntry(plugin, locale)),
   ]
   const officialWorkflows = allCommunity
     .filter((i) => i.kind === 'workflow' && i.official)
-    .map(communityEntry)
+    .map((item) => communityEntry(item, locale))
   const officialSkills = (src.skills?.catalog ?? [])
     .filter((s) => s.official || s.trust === 'official')
     .map(skillEntry)
@@ -288,13 +371,19 @@ function buildFeatured(src: DiscoverSources): DiscoverEntry[] {
 }
 
 /** Discover > All sections organized by purpose, built purely from real catalog data. */
-export function buildDiscoverAllSections(src: DiscoverSources): DiscoverSectionModel[] {
+export function buildDiscoverAllSections(
+  src: DiscoverSources,
+  locale: string = currentLocale(),
+): DiscoverSectionModel[] {
+  const installedWorkflows = installedWorkflowByListing(src.workflows)
   const allCommunityPage = src.communityPages[communityScopeKey({})]
-  const allCommunityItems = allCommunityPage?.items ?? []
+  const allCommunityItems = (allCommunityPage?.items ?? []).map((item) =>
+    withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)),
+  )
   const communityPending =
     !allCommunityPage || (allCommunityPage.at === 0 && allCommunityPage.loading)
 
-  const featured = buildFeatured(src)
+  const featured = buildFeatured(src, locale, installedWorkflows)
   const featuredKeys = new Set(featured.map((entry) => entry.key))
 
   const groups: Record<DiscoverUseGroup, DiscoverEntry[]> = {
@@ -333,14 +422,14 @@ export function buildDiscoverAllSections(src: DiscoverSources): DiscoverSectionM
 
   // Native plugins on this computer
   for (const plugin of src.nativePlugins) {
-    const entry = nativePluginEntry(plugin)
+    const entry = nativePluginEntry(plugin, locale)
     if (featuredKeys.has(entry.key)) continue
     addToGroup('bots', entry)
   }
 
   // Community items (plugins, workflows, skills, MCP servers)
   for (const item of allCommunityItems) {
-    const entry = communityEntry(item)
+    const entry = communityEntry(item, locale)
     if (featuredKeys.has(entry.key)) continue
     const group = communityUseGroup(item)
     if (group) addToGroup(group, entry)
@@ -418,7 +507,9 @@ export function buildDiscoverAllSections(src: DiscoverSources): DiscoverSectionM
       titleKey: 'sections.yours',
       showCount: true,
       previewLimit: 6,
-      entries: allCommunityPage.yours.map(communityEntry),
+      entries: allCommunityPage.yours.map((item) =>
+        communityEntry(withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)), locale),
+      ),
       pending: 0,
     })
   }
@@ -427,18 +518,16 @@ export function buildDiscoverAllSections(src: DiscoverSources): DiscoverSectionM
 }
 
 /** Discover > Workflows sections: From Kettu, From the community, plus private Yours if any. */
-export function buildWorkflowDiscoverSections(src: DiscoverSources): DiscoverSectionModel[] {
+export function buildWorkflowDiscoverSections(
+  src: DiscoverSources,
+  locale: string = currentLocale(),
+): DiscoverSectionModel[] {
   const scope = { kind: 'workflow' as const }
   const pages = src.communityPages[communityScopeKey(scope)]
   const loading = !pages || (pages.at === 0 && pages.loading)
 
   const addedCommunity = src.workflows.filter((entry) => workflowGroup(entry) === 'community')
-  const installedByListing = new Map<string, WireWorkflowEntry>()
-  for (const entry of addedCommunity) {
-    if (entry.origin?.kind === 'community') {
-      installedByListing.set(entry.origin.listingId, entry)
-    }
-  }
+  const installedByListing = installedWorkflowByListing(addedCommunity)
 
   if (loading && addedCommunity.length === 0) {
     return [
@@ -455,10 +544,11 @@ export function buildWorkflowDiscoverSections(src: DiscoverSources): DiscoverSec
   const fromCommunity: DiscoverEntry[] = []
   const seenListingIds = new Set<string>()
 
-  for (const item of pages?.items ?? []) {
-    if (seenListingIds.has(item.id)) continue
-    seenListingIds.add(item.id)
-    const entry = communityEntry(item)
+  for (const rawItem of pages?.items ?? []) {
+    if (seenListingIds.has(rawItem.id)) continue
+    seenListingIds.add(rawItem.id)
+    const item = withInstalledWorkflowLocales(rawItem, installedByListing.get(rawItem.id))
+    const entry = communityEntry(item, locale)
     if (item.official) fromKettu.push(entry)
     else fromCommunity.push(entry)
   }
@@ -467,7 +557,7 @@ export function buildWorkflowDiscoverSections(src: DiscoverSources): DiscoverSec
   for (const wf of addedCommunity) {
     const lid = wf.origin?.kind === 'community' ? wf.origin.listingId : null
     if (lid && seenListingIds.has(lid)) continue
-    const entry = workflowEntry(wf)
+    const entry = workflowEntry(wf, locale)
     if (kettuPublisher(wf)) fromKettu.push(entry)
     else fromCommunity.push(entry)
   }
@@ -501,7 +591,9 @@ export function buildWorkflowDiscoverSections(src: DiscoverSources): DiscoverSec
       titleKey: 'sections.yours',
       showCount: true,
       previewLimit: 6,
-      entries: pages.yours.map(communityEntry),
+      entries: pages.yours.map((item) =>
+        communityEntry(withInstalledWorkflowLocales(item, installedByListing.get(item.id)), locale),
+      ),
       pending: 0,
     })
   }
@@ -512,11 +604,12 @@ export function buildWorkflowDiscoverSections(src: DiscoverSources): DiscoverSec
 export function buildKindDiscoverSections(
   src: DiscoverSources,
   kind: Exclude<DiscoverKind, 'all' | 'workflow'>,
+  locale: string = currentLocale(),
 ): DiscoverSectionModel[] {
   if (kind === 'plugins') {
     const scope = { kind: 'agent-plugin' as const }
     const pages = src.communityPages[communityScopeKey(scope)]
-    const nativeEntries = src.nativePlugins.map(nativePluginEntry)
+    const nativeEntries = src.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale))
     const loading = !pages || (pages.at === 0 && pages.loading)
     if (loading && nativeEntries.length === 0) {
       return [
@@ -531,8 +624,8 @@ export function buildKindDiscoverSections(
     const official: DiscoverEntry[] = [...nativeEntries]
     const community: DiscoverEntry[] = []
     for (const item of pages?.items ?? []) {
-      if (item.official) official.push(communityEntry(item))
-      else community.push(communityEntry(item))
+      if (item.official) official.push(communityEntry(item, locale))
+      else community.push(communityEntry(item, locale))
     }
     const sections: DiscoverSectionModel[] = []
     if (official.length > 0) {
@@ -560,7 +653,7 @@ export function buildKindDiscoverSections(
         id: 'plugins-yours',
         titleKey: 'sections.yours',
         showCount: true,
-        entries: pages.yours.map(communityEntry),
+        entries: pages.yours.map((item) => communityEntry(item, locale)),
         pending: 0,
       })
     }
@@ -591,7 +684,7 @@ export function buildKindDiscoverSections(
         id: 'skills-community',
         titleKey: 'redesign.sections.community',
         showCount: true,
-        entries: pages.items.map(communityEntry),
+        entries: pages.items.map((item) => communityEntry(item, locale)),
         pending: 0,
         hasMorePages: pages.next !== null,
         communityScope: scope,
@@ -602,7 +695,7 @@ export function buildKindDiscoverSections(
         id: 'skills-yours',
         titleKey: 'sections.yours',
         showCount: true,
-        entries: pages.yours.map(communityEntry),
+        entries: pages.yours.map((item) => communityEntry(item, locale)),
         pending: 0,
       })
     }
@@ -631,7 +724,7 @@ export function buildKindDiscoverSections(
       id: 'mcp-community',
       titleKey: 'redesign.sections.community',
       showCount: true,
-      entries: pages.items.map(communityEntry),
+      entries: pages.items.map((item) => communityEntry(item, locale)),
       pending: 0,
       hasMorePages: pages.next !== null,
       communityScope: scope,
@@ -642,7 +735,7 @@ export function buildKindDiscoverSections(
       id: 'mcp-yours',
       titleKey: 'sections.yours',
       showCount: true,
-      entries: pages.yours.map(communityEntry),
+      entries: pages.yours.map((item) => communityEntry(item, locale)),
       pending: 0,
     })
   }
@@ -661,17 +754,17 @@ export function buildSearchBuckets(
   src: DiscoverSources,
   query: string,
   registry: string | null,
+  locale: string = currentLocale(),
 ): SearchBuckets {
-  const locale = currentLocale()
+  const installedWorkflows = installedWorkflowByListing(src.workflows)
+  const enrich = (item: CommunityItem) =>
+    withInstalledWorkflowLocales(item, installedWorkflows.get(item.id))
   const allCommunitySearch = src.communityPages[communityScopeKey({ q: query.slice(0, 100) })]
   const allCommunityItems = allCommunitySearch
-    ? [...allCommunitySearch.yours, ...allCommunitySearch.items]
-    : (src.communityPages[communityScopeKey({})]?.items ?? []).filter((item) =>
-        matchesText(
-          [item.name, item.handle, item.slug, item.description, ...(item.tags ?? [])],
-          query,
-        ),
-      )
+    ? [...allCommunitySearch.yours, ...allCommunitySearch.items].map(enrich)
+    : (src.communityPages[communityScopeKey({})]?.items ?? [])
+        .map(enrich)
+        .filter((item) => communityMatches(item, query, locale))
 
   const seenPlugin = new Set<string>()
   const plugins: DiscoverEntry[] = []
@@ -683,14 +776,14 @@ export function buildSearchBuckets(
         query,
       )
     ) {
-      const entry = nativePluginEntry(plugin)
+      const entry = nativePluginEntry(plugin, locale)
       seenPlugin.add(entry.key)
       plugins.push(entry)
     }
   }
   for (const item of allCommunityItems) {
     if (item.kind !== 'agent-plugin') continue
-    const entry = communityEntry(item)
+    const entry = communityEntry(item, locale)
     if (!seenPlugin.has(entry.key)) {
       seenPlugin.add(entry.key)
       plugins.push(entry)
@@ -708,7 +801,7 @@ export function buildSearchBuckets(
   }
   for (const item of allCommunityItems) {
     if (item.kind !== 'skill') continue
-    const entry = communityEntry(item)
+    const entry = communityEntry(item, locale)
     if (!seenSkill.has(entry.key)) {
       seenSkill.add(entry.key)
       skills.push(entry)
@@ -735,7 +828,7 @@ export function buildSearchBuckets(
   }
   for (const item of allCommunityItems) {
     if (item.kind !== 'mcp-server') continue
-    const entry = communityEntry(item)
+    const entry = communityEntry(item, locale)
     if (!seenMcp.has(entry.key)) {
       seenMcp.add(entry.key)
       mcp.push(entry)
@@ -747,13 +840,13 @@ export function buildSearchBuckets(
   for (const item of allCommunityItems) {
     if (item.kind !== 'workflow') continue
     seenWorkflow.add(item.id)
-    workflow.push(communityEntry(item))
+    workflow.push(communityEntry(item, locale))
   }
   for (const wf of src.workflows) {
     if (!workflowMatches(wf, query, locale)) continue
     const lid = wf.origin?.kind === 'community' ? wf.origin.listingId : null
     if (lid && seenWorkflow.has(lid)) continue
-    workflow.push(workflowEntry(wf))
+    workflow.push(workflowEntry(wf, locale))
   }
 
   // Order all matches: verified/official first within each kind, interleaved cleanly
@@ -780,8 +873,10 @@ export function buildSearchBuckets(
 }
 
 /** Description text of any DiscoverEntry, localized when applicable. */
-export function entryDescription(entry: DiscoverEntry): string | null {
-  const locale = currentLocale()
+export function entryDescription(
+  entry: DiscoverEntry,
+  locale: string = currentLocale(),
+): string | null {
   switch (entry.kind) {
     case 'mcp':
       return entry.server.description || null
@@ -792,7 +887,7 @@ export function entryDescription(entry: DiscoverEntry): string | null {
         ? workflowDescription(entry.workflow, locale)
         : (entry.workflow.problems[0]?.message ?? null)
     case 'community':
-      return entry.item.description || null
+      return communityDescription(entry.item, locale)
     case 'native': {
       const text = nativePluginLocaleText(entry.plugin.manifest, locale)
       return text.summary ?? text.description ?? null

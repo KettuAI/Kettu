@@ -1,0 +1,358 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { ModelProvider } from '@shared/providers'
+import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import {
+  buildOfficialClaudeIsolationEnv,
+  buildSessionProviderLaunch,
+  clearTerminalProviderConfig,
+  mergeOpenCodeConfigContent,
+  scanDiscoveredProvidersWithSecrets,
+  writeTerminalProviderConfig,
+} from './adapters'
+
+const tempDirs: string[] = []
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-adapters-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
+  return {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    icon: 'deepseek',
+    kind: 'preset',
+    presetId: 'deepseek',
+    followPresetUpdates: true,
+    endpoints: {
+      anthropic: 'https://api.deepseek.com/anthropic',
+      chat: 'https://api.deepseek.com/v1',
+      responses: 'https://api.deepseek.com/v1',
+    },
+    authKind: 'bearer',
+    headers: {},
+    isLocal: false,
+    key: { set: true, last4: '1234' },
+    currency: null,
+    balanceSpec: null,
+    balance: null,
+    budget: null,
+    models: [
+      {
+        id: 'deepseek-chat',
+        name: 'DeepSeek Chat',
+        contextWindow: 128_000,
+        price: null,
+        enabled: true,
+        source: 'preset',
+      },
+    ],
+    status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+function makeBackups(root: string): SealedConfigBackups {
+  const key = randomBytes(32)
+  return new SealedConfigBackups({
+    folder: path.join(root, 'sealed-backups'),
+    ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+    log: () => {},
+    key: () => key,
+  })
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+describe('静态模型服务商 adapters（直连、本机反代、终端直写与只读发现）', () => {
+  it('Claude Code 严格按 bearer / x-api-key / none 与 headers 直连上游', () => {
+    const bearerSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider({
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat', fastModel: 'deepseek-chat' },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-bearer-secret',
+    })
+    expect(bearerSpec.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_AUTH_TOKEN: 'sk-ds-bearer-secret',
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme',
+      ANTHROPIC_MODEL: 'deepseek-chat',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+    })
+
+    const xApiKeySpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider({
+        id: 'anthropic',
+        name: 'Anthropic',
+        authKind: 'x-api-key',
+      }),
+      binding: { providerId: 'anthropic', mainModel: 'claude-sonnet-4-5' },
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-ant-real-key',
+    })
+    expect(xApiKeySpec.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_API_KEY: 'sk-ant-real-key',
+      ANTHROPIC_AUTH_TOKEN: '',
+    })
+
+    // 本机反代（如 Magpie）携带短令牌时必须完整保留，绝不清空。
+    const magpieSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider({
+        id: 'magpie',
+        name: 'Magpie',
+        kind: 'local',
+        isLocal: true,
+        authKind: 'bearer',
+        endpoints: { anthropic: 'http://127.0.0.1:3425' },
+      }),
+      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5' },
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: 'local-claude-code',
+    })
+    expect(magpieSpec.claudeFlagEnv?.ANTHROPIC_AUTH_TOKEN).toBe('local-claude-code')
+    expect(magpieSpec.claudeFlagEnv?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3425')
+  })
+
+  it('Codex 正确生成 bearer / x-api-key 与 http_headers 线程配置', () => {
+    const bearerSpec = buildSessionProviderLaunch({
+      harnessId: 'codex',
+      provider: makeProvider({
+        id: 'cliproxy',
+        name: 'CLIProxy',
+        isLocal: true,
+        authKind: 'bearer',
+        headers: { 'X-Proxy': 'local' },
+        endpoints: { responses: 'http://127.0.0.1:8317/v1' },
+      }),
+      binding: { providerId: 'cliproxy', mainModel: 'group/pro' },
+      protocol: 'responses',
+      model: 'group/pro',
+      baseUrl: 'http://127.0.0.1:8317/v1',
+      apiKey: 'cliproxy-short-token',
+    })
+    expect(bearerSpec.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_cliproxy',
+      model: 'group/pro',
+      config: {
+        model_provider: 'kettu_cliproxy',
+        model: 'group/pro',
+        service_tier: 'default',
+        model_providers: {
+          kettu_cliproxy: {
+            base_url: 'http://127.0.0.1:8317/v1',
+            wire_api: 'responses',
+            requires_openai_auth: false,
+            experimental_bearer_token: 'cliproxy-short-token',
+            http_headers: { 'X-Proxy': 'local' },
+          },
+        },
+      },
+    })
+
+    const xKeySpec = buildSessionProviderLaunch({
+      harnessId: 'codex',
+      provider: makeProvider({
+        id: 'custom-xkey',
+        name: 'Custom XKey',
+        authKind: 'x-api-key',
+      }),
+      binding: { providerId: 'custom-xkey', mainModel: 'gpt-5' },
+      protocol: 'responses',
+      model: 'gpt-5',
+      baseUrl: 'https://proxy.example.com/v1',
+      apiKey: 'secret-x-key',
+    })
+    const entry = (
+      xKeySpec.codexThreadConfig?.config.model_providers as Record<string, Record<string, unknown>>
+    )['kettu_custom-xkey']
+    expect(entry.experimental_bearer_token).toBeUndefined()
+    expect(entry.http_headers).toEqual({ 'x-api-key': 'secret-x-key' })
+  })
+
+  it('OpenCode 对 Anthropic+Bearer 补充 Authorization 头并与 OPENCODE_CONFIG_CONTENT 无损合并', () => {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider: makeProvider({
+        id: 'deepseek',
+        authKind: 'bearer',
+        headers: { 'X-Custom': '1' },
+      }),
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-123456',
+    })
+    expect(spec.opencodeProviderEntry?.config).toMatchObject({
+      npm: '@ai-sdk/anthropic',
+      options: {
+        baseURL: 'https://api.deepseek.com/anthropic',
+        apiKey: 'sk-ds-123456',
+        headers: {
+          'X-Custom': '1',
+          Authorization: 'Bearer sk-ds-123456',
+        },
+      },
+    })
+
+    const merged = JSON.parse(
+      mergeOpenCodeConfigContent(JSON.stringify({ skills: { paths: ['/kettu/skills'] } }), [
+        {
+          providerKey: spec.opencodeProviderEntry!.providerKey,
+          config: spec.opencodeProviderEntry!.config,
+        },
+      ]),
+    )
+    expect(merged.skills).toEqual({ paths: ['/kettu/skills'] })
+    expect(merged.provider.kettu_deepseek.options.baseURL).toBe(
+      'https://api.deepseek.com/anthropic',
+    )
+  })
+
+  it('只读发现完整保留本机 Magpie 短令牌与 authKind，绝不清空或修改原文件', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const settingsPath = path.join(claudeDir, 'settings.json')
+    const original = JSON.stringify(
+      {
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          ANTHROPIC_AUTH_TOKEN: 'local-claude-code',
+          ANTHROPIC_CUSTOM_HEADERS: 'X-Magpie-Profile: work',
+          ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+        },
+      },
+      null,
+      2,
+    )
+    await writeFile(settingsPath, original, 'utf8')
+
+    const found = await scanDiscoveredProvidersWithSecrets({
+      agentId: 'claude-code',
+      harnessId: 'claude-code',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(found).toHaveLength(1)
+    expect(found[0].key).toBe('local-claude-code')
+    expect(found[0].discovered).toMatchObject({
+      isLocal: true,
+      authKind: 'bearer',
+      keyFound: true,
+      keyLast4: 'code',
+      headers: { 'X-Magpie-Profile': 'work' },
+      model: 'claude-sonnet-4-5',
+    })
+    // 确认只读发现绝不改写原文件。
+    expect(await readFile(settingsPath, 'utf8')).toBe(original)
+  })
+
+  it('终端直写按 authKind 写入、自动加密备份并可干净清理且保留用户其它设置', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const settingsPath = path.join(claudeDir, 'settings.json')
+    await writeFile(settingsPath, JSON.stringify({ theme: 'dark', env: { FOO: 'bar' } }, null, 2))
+    const backups = makeBackups(root)
+
+    const { backupId } = await writeTerminalProviderConfig({
+      agentId: 'claude-code',
+      harnessId: 'claude-code',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider: makeProvider({
+        id: 'magpie',
+        name: 'Magpie',
+        isLocal: true,
+        authKind: 'bearer',
+        headers: { 'X-Client': 'kettu' },
+      }),
+      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5' },
+      protocol: 'anthropic',
+      baseUrl: 'http://127.0.0.1:3425',
+      token: 'magpie-secret-token',
+      backups,
+    })
+    expect(backupId).toBeTruthy()
+    const written = JSON.parse(await readFile(settingsPath, 'utf8'))
+    expect(written.theme).toBe('dark')
+    expect(written.env).toMatchObject({
+      FOO: 'bar',
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      ANTHROPIC_AUTH_TOKEN: 'magpie-secret-token',
+      ANTHROPIC_CUSTOM_HEADERS: 'X-Client: kettu',
+      ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+    })
+    expect(written.env.ANTHROPIC_API_KEY).toBeUndefined()
+
+    const cleared = await clearTerminalProviderConfig({
+      agentId: 'claude-code',
+      harnessId: 'claude-code',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      providerId: 'magpie',
+      backups,
+    })
+    expect(cleared).toBe(true)
+    const afterClear = JSON.parse(await readFile(settingsPath, 'utf8'))
+    expect(afterClear).toEqual({ theme: 'dark', env: { FOO: 'bar' } })
+  })
+
+  it('显式切官方隔离仅清理非官方 ANTHROPIC_*，不对官方 api.anthropic.com 生效', () => {
+    expect(
+      buildOfficialClaudeIsolationEnv(
+        { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ANTHROPIC_API_KEY: 'sk-ant' } },
+        {},
+        'darwin',
+      ),
+    ).toEqual({})
+
+    expect(
+      buildOfficialClaudeIsolationEnv(
+        {
+          env: {
+            ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+            ANTHROPIC_AUTH_TOKEN: 'magpie',
+            ANTHROPIC_CUSTOM_HEADERS: 'X-A: 1',
+          },
+        },
+        {},
+        'darwin',
+      ),
+    ).toEqual({
+      ANTHROPIC_BASE_URL: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_CUSTOM_HEADERS: '',
+    })
+  })
+})

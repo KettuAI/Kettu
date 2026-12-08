@@ -1,6 +1,13 @@
-import { Cancel01Icon, Database02Icon, Timer02Icon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  Cancel01Icon,
+  Database02Icon,
+  RefreshIcon,
+  Timer02Icon,
+} from '@hugeicons/core-free-icons'
 import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import type { PendingProviderSwitch, ProviderDownNoticeState } from '@shared/agent-providers'
 import { CACHE_NOTICE_MIN_TOKENS, type PromptCacheDrop } from '@shared/prompt-cache'
 import { Button } from '@renderer/components/ui/button'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -104,6 +111,126 @@ export function CacheDropNotice({
           })}
         </p>
         {details.length > 0 && <p className="mt-0.5 tabular">{details.join(' · ')}</p>}
+      </div>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label={t('common:actions.dismiss')}
+        onClick={onDismiss}
+      >
+        <Glyph icon={Cancel01Icon} />
+      </Button>
+    </motion.div>
+  )
+}
+
+/**
+ * 跨服务商切换预约在下一轮生效时显示在输入框上方：说明同协议切换还是跨协议/边界交接，
+ * 提示提示词缓存将重建，并允许在发送前随时撤销。
+ */
+export function ProviderSwitchNotice({
+  pending,
+  currentProviderName,
+  onUndo,
+  onDismiss,
+}: {
+  pending: PendingProviderSwitch
+  currentProviderName: string
+  onUndo: () => void
+  onDismiss: () => void
+}) {
+  const { t } = useTranslation(['composer', 'common'])
+  const targetLabel = pending.targetModel
+    ? `${pending.targetProviderName} · ${pending.targetModel}`
+    : pending.targetProviderName
+  let body: string
+  if (pending.mode === 'same-protocol') {
+    body = t('providers.switchNotice.sameProtocol')
+  } else if (pending.reason === 'thinking-format') {
+    body = t('providers.switchNotice.thinkingFormat', {
+      target: pending.targetProviderName,
+      current: currentProviderName,
+    })
+  } else if (pending.reason === 'protocol') {
+    body = t('providers.switchNotice.protocol')
+  } else {
+    body = t('providers.switchNotice.officialBoundary')
+  }
+  return (
+    <motion.div
+      role="status"
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={fadeExit}
+      transition={glide}
+      className="kettu-cache-notice kmp-switch"
+    >
+      <Glyph icon={RefreshIcon} className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <b>{t('providers.switchNotice.title', { target: targetLabel })}</b>
+        <p>{body}</p>
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <Button variant="ghost" size="xs" onClick={onUndo}>
+          {t('switchAgent.undo')}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={t('common:actions.dismiss')}
+          onClick={onDismiss}
+        >
+          <Glyph icon={Cancel01Icon} />
+        </Button>
+      </div>
+    </motion.div>
+  )
+}
+
+/**
+ * 本机反代不可达时显示在输入框上方的警示气泡，提供重试连接和切换模型两个操作。
+ */
+export function ProviderDownNotice({
+  down,
+  modelName,
+  retrying = false,
+  onRetry,
+  onSwitchModel,
+  onDismiss,
+}: {
+  down: ProviderDownNoticeState
+  modelName?: string | null
+  retrying?: boolean
+  onRetry: () => void
+  onSwitchModel: () => void
+  onDismiss: () => void
+}) {
+  const { t } = useTranslation(['composer', 'common'])
+  const title = t('providers.downNotice.localTitle', { provider: down.providerName })
+  const target = modelName ? `${down.providerName} · ${modelName}` : down.providerName
+  const body = t('providers.downNotice.localBody', { target, provider: down.providerName })
+  return (
+    <motion.div
+      role="alert"
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={fadeExit}
+      transition={glide}
+      className="kettu-cache-notice kmp-switch"
+      data-tone="warn"
+    >
+      <Glyph icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <b>{title}</b>
+        <p>{body}</p>
+        <div className="kmp-actions">
+          <Button variant="ghost" size="xs" disabled={retrying} onClick={onRetry}>
+            {t('common:actions.retry')}
+          </Button>
+          <Button variant="ghost" size="xs" onClick={onSwitchModel}>
+            {t('providers.downNotice.switchModel')}
+          </Button>
+        </div>
       </div>
       <Button
         variant="ghost"

@@ -1,0 +1,1369 @@
+// 白名单配置同步提供器：负责从本机状态中严格按白名单提取可移植资产、
+// 彻底剥离密钥/凭据/本机路径/记忆/会话等红线数据，并在远端条目应用到本地前执行校验与安全降级。
+
+import { basename } from 'node:path'
+import {
+  harnessOf,
+  isDefaultAgent,
+  isHarnessId,
+  type AgentId,
+  type HarnessId,
+} from '@shared/agents'
+import type { Bot, BotAvatar } from '@shared/bots'
+import type { HostSyncInstalledPlugin, SyncUnavailableScope } from '@shared/config-sync-bridge'
+import {
+  DEFAULT_SYNC_OPTIONAL_DOMAINS,
+  type ConfigSyncDomain,
+  type SyncOptionalDomains,
+} from '@shared/config-sync'
+import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
+import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
+import type { McpProjects } from '@shared/mcp-insight'
+import type { InstalledKettuPlugin, PluginSettingValue } from '@shared/plugins'
+import type {
+  ModelPrice,
+  ModelProvider,
+  ProviderAuthKind,
+  ProviderBudget,
+  ProviderEndpoints,
+  ProviderKind,
+  ProviderModel,
+  ProviderProtocol,
+} from '@shared/providers'
+import type {
+  PermissionScope,
+  Routine,
+  RoutineOption,
+  Schedule,
+  TimeLimitMinutes,
+} from '@shared/routines'
+import type { SettingsFile } from '@shared/settings'
+import type { ManagedSshServer, SshHostKey, SshServerTier } from '@shared/ssh-vault'
+import {
+  BUILTIN_THEME_ID,
+  parseThemeFile,
+  THEME_FORMAT,
+  THEME_ID,
+  type Theme,
+} from '@shared/themes'
+import type { WorkflowDefaultStepAgent } from '@shared/workflow'
+
+/** 单个自定义 Skill 文件的体积上限（128 KB）。 */
+export const MAX_SKILL_FILE_BYTES = 128 * 1024
+/** 单个自定义 Skill 目录所有文件的总体积上限（512 KB）。 */
+export const MAX_SKILL_TOTAL_BYTES = 512 * 1024
+/** 单条斜杠命令 / 角色 Markdown 体积上限（128 KB）。 */
+export const MAX_COMMAND_ROLE_BYTES = 128 * 1024
+/** 单条 Workflow 定义体积上限（256 KB）。 */
+export const MAX_WORKFLOW_SYNC_BYTES = 256 * 1024
+
+/** 允许跨机同步的 settings 白名单字段（采用点分键以便字段级 LWW 合并）。 */
+export const PORTABLE_SETTINGS_KEYS = [
+  'general.language',
+  'general.defaultAgent',
+  'general.sendKey',
+  'general.runningSend',
+  'general.restoreLastSession',
+  'general.newSessionList',
+  'general.confirmQuitWhileRunning',
+  'general.background',
+  'general.sessionTitles',
+  'general.promptSuggestions',
+  'general.continueAfterLimit',
+  'general.documentProjectFiles',
+  'general.lightModel',
+  'general.localizeUpstreamTitles',
+  'general.sessionTitleConstraints',
+  'general.thinkingTranslationModel',
+  'appearance.theme',
+  'appearance.colorTheme',
+  'appearance.appIcon',
+  'appearance.textSize',
+  'appearance.codeSize',
+  'appearance.conversationWidth',
+  'appearance.codeBlockWrap',
+  'appearance.codeBlockExpand',
+  'appearance.reduceMotion',
+  'appearance.zoom',
+  'appearance.alwaysOnTop',
+  'appearance.sidebarHover',
+  'appearance.closeSidePanelWithLastTab',
+  'appearance.sidebarOrder',
+  'appearance.sidebarHidden',
+  'appearance.trayWidgets',
+  'appearance.fonts',
+  'appearance.effortControl',
+  'thread.outlineSummaries',
+  'thread.promptCacheDropNotice',
+  'thread.guidedQuestions',
+  'thread.autoExpandTools',
+  'thread.autoExpandDepth',
+  'thread.thoughtExpand',
+  'thread.autoCollapseAfterTurn',
+  'thread.confirmLinks',
+  'thread.openLinksIn',
+  'thread.alwaysOpenIn',
+  'thread.webLinkPreviews',
+  'notifications.permission',
+  'notifications.turnEnded',
+  'notifications.error',
+  'notifications.routines',
+  'notifications.updates',
+  'notifications.planLimits',
+  'notifications.sound',
+  'notifications.soundTiming',
+  'notifications.sounds',
+  'notifications.badge',
+  'notifications.island',
+  'terminal.fontSize',
+  'terminal.fontFamily',
+  'terminal.ctrlCopyPaste',
+  'git.backgroundFetch',
+  'git.autoFixMaxFailures',
+  'browser.defaultEngine',
+  'browser.isolateTabs',
+  'browser.idleDetach',
+  'workflow.enabled',
+  'workflow.maxWorkingSteps',
+  'workflow.defaultStepAgent',
+  'workflow.customModels',
+  'workflow.customModelTiers',
+  'startModes',
+  'idleSessions',
+  'startedSessions',
+  'bots',
+  'usage.sidebar',
+  'usage.limits',
+  'usage.tokenUnit',
+  'updates.automatic',
+  'updates.source',
+] as const
+
+export type PortableSettingKey = (typeof PORTABLE_SETTINGS_KEYS)[number]
+const PORTABLE_SETTINGS_SET = new Set<string>(PORTABLE_SETTINGS_KEYS)
+
+const BINARY_EXTENSIONS = new Set([
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.bin',
+  '.wasm',
+  '.node',
+  '.zip',
+  '.tar',
+  '.gz',
+  '.tgz',
+  '.7z',
+  '.rar',
+  '.dmg',
+  '.pkg',
+  '.msi',
+  '.app',
+  '.elf',
+  '.class',
+  '.jar',
+  '.pyc',
+  '.o',
+  '.a',
+  '.lib',
+])
+
+const SENSITIVE_NAME_RE =
+  /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  'api_key',
+  'apikey',
+  'key',
+  'token',
+  'access_token',
+  'refresh_token',
+  'secret',
+  'client_secret',
+  'password',
+  'auth',
+  'authorization',
+  'bearer',
+])
+
+const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /^Bearer\s+\S{8,}/i,
+  /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
+  /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
+  /^gh[pousr]_[A-Za-z0-9]{20,}/,
+  /^github_pat_[A-Za-z0-9_]{20,}/,
+  /^xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /^AIza[0-9A-Za-z_-]{20,}/,
+  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+]
+
+const SENSITIVE_CLI_FLAG_RE =
+  /^--?(?:api[-_]?key|token|access[-_]?token|secret|password|passwd|auth[-_]?token|bearer|client[-_]?secret)(?:=(.*))?$/i
+
+const FORBIDDEN_LEAK_KEYS = new Set([
+  'apikey',
+  'api_key',
+  'gatewaykey',
+  'gateway_key',
+  'privatekey',
+  'private_key',
+  'oauthtoken',
+  'oauth_token',
+  'oauthtokens',
+  'accesstoken',
+  'access_token',
+  'refreshtoken',
+  'refresh_token',
+  'password',
+  'passphrase',
+  'sshkey',
+  'ssh_key',
+  'clientsecret',
+  'client_secret',
+  'secrets',
+  'secretvalues',
+  'memory',
+  'memories',
+  'conversations',
+  'sessions',
+  'threads',
+  'worktreeroot',
+  'shellpath',
+  'binarypath',
+  'configdir',
+  'windowbounds',
+  'keyfilepath',
+  'agentsocketpath',
+])
+
+/** 跨机归一化后的项目作用域标识（绝不含本机绝对路径）。 */
+export interface PortableProjectRef {
+  kind: 'repo' | 'name'
+  value: string
+}
+
+export interface PortableProjectScope {
+  mode: 'only' | 'except'
+  targets: PortableProjectRef[]
+}
+
+export type ProjectPathNormalizer = (absolutePath: string) => PortableProjectRef | null
+
+export interface LocalThemeInput {
+  id: string
+  catalogVersion?: string | null
+  /** 随插件附带的主题不单独同步。 */
+  pluginId?: string | null
+  /** 自定义主题的原始 JSON 文本或对象。 */
+  rawJson?: string
+  theme?: Theme
+}
+
+export type PortableThemeItem =
+  | { kind: 'catalog'; id: string; catalogVersion: string }
+  | { kind: 'custom'; id: string; theme: Theme }
+
+export interface LocalSkillFileInput {
+  relativePath: string
+  content: string
+  isSymlink?: boolean
+  isBinary?: boolean
+}
+
+export interface LocalCustomSkillInput {
+  id: string
+  name: string
+  description: string
+  agents: 'all' | AgentId[]
+  on: boolean
+  isSymlink?: boolean
+  files: LocalSkillFileInput[]
+}
+
+export type PortableSkillItem =
+  | { kind: 'builtin_disabled'; disabledBuiltinSkills: string[] }
+  | {
+      kind: 'ref'
+      id: string
+      name: string
+      description: string
+      source: 'catalog' | 'github' | 'kettu'
+      origin: string
+      version: string | null
+      agents: 'all' | HarnessId[]
+      on: boolean
+    }
+  | {
+      kind: 'custom'
+      id: string
+      name: string
+      description: string
+      agents: 'all' | HarnessId[]
+      on: boolean
+      files: Array<{ relativePath: string; content: string }>
+    }
+
+export type PortableMcpItem =
+  | {
+      kind: 'kettu_builtin'
+      off: HarnessId[]
+      disabledGroups: KettuBuiltinGroup[]
+      disabledTools: string[]
+    }
+  | {
+      kind: 'server'
+      id: string
+      name: string
+      title: string
+      source: 'registry' | 'manual' | 'kettu'
+      version: string | null
+      spec: McpSpec
+      agents: 'all' | HarnessId[]
+      on: boolean
+      run?: McpRun
+      toolsOff?: string[]
+      projects?: PortableProjectScope
+      terminal?: boolean
+      needsCredentials: boolean
+      requiresLocalApproval: boolean
+    }
+
+export interface LocalWorkflowInput {
+  id: string
+  name: string
+  description?: string
+  format?: number
+  content: string
+  source?: { kind: 'kettu' | 'github' | 'custom'; ref?: string }
+  defaultStepAgent?: WorkflowDefaultStepAgent
+}
+
+export interface PortableWorkflowItem {
+  id: string
+  name: string
+  description: string
+  format: number
+  content: string
+  source?: { kind: 'kettu' | 'github' | 'custom'; ref?: string }
+  defaultStepAgent?: WorkflowDefaultStepAgent
+}
+
+export interface LocalCommandRoleInput {
+  id: string
+  kind: 'command' | 'role'
+  name: string
+  content: string
+}
+
+export interface PortableCommandRoleItem {
+  id: string
+  kind: 'command' | 'role'
+  name: string
+  content: string
+}
+
+export interface PortablePluginItem {
+  id: string
+  source: { kind: 'kettu'; id: string } | { kind: 'github'; url: string }
+  name: string
+  title: string
+  version: string | null
+  revision: string | null
+  origin: string | null
+  enabled: boolean
+  values: Record<string, PluginSettingValue>
+  toolAgents?: 'all' | HarnessId[]
+  channelKinds?: Record<string, string[]>
+  hasScript: boolean
+  hasNativeBinary?: boolean
+  permissions: string[]
+  needsCredentials: boolean
+}
+
+export interface LocalBotPersonaInput {
+  bot: Bot
+  roleMarkdown: string
+}
+
+export interface PortableBotPersonaItem {
+  kind: 'bot_persona'
+  id: string
+  name: string
+  handle: string
+  description: string
+  avatar: Exclude<BotAvatar, { kind: 'image' }>
+  agentId: HarnessId
+  model: string | null
+  effort: string | null
+  roleMarkdown: string
+  limits: Bot['limits']
+  chatLevel?: Bot['chatLevel']
+  notify?: Bot['notify']
+  collab?: Bot['collab']
+}
+
+export interface PortableRoutineItem {
+  kind: 'routine'
+  id: string
+  name: string
+  prompt: string
+  agentId: HarnessId
+  projectName: string | null
+  options: RoutineOption[]
+  trigger: { kind: 'schedule'; schedule: Schedule }
+  scope: PermissionScope
+  permissionMode?: Routine['permissionMode']
+  allowSubsessions?: boolean
+  timeLimitMinutes: TimeLimitMinutes
+  keptRunSessions: Routine['keptRunSessions']
+  /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
+  enabled: false
+}
+
+export interface PortableSshBookmarkItem {
+  kind: 'ssh_bookmark'
+  id: string
+  alias: string
+  host: string
+  port: number
+  username: string
+  groups: string[]
+  tier: SshServerTier
+  note: string
+  jumpServerId?: string
+  hostKey?: SshHostKey
+}
+
+export interface PortableProviderModel {
+  id: string
+  name?: string
+  contextWindow: number | null
+  maxOutputTokens?: number | null
+  reasoning?: boolean
+  reasoningLevels?: readonly NonNullable<ProviderModel['reasoningLevels']>[number][]
+  protocols?: readonly ProviderProtocol[]
+  price: ModelPrice | null
+  enabled: boolean
+  recommended?: boolean
+  source: ProviderModel['source']
+}
+
+export interface PortableModelProviderItem {
+  kind: 'model_provider'
+  id: string
+  name: string
+  icon: string
+  providerKind: ProviderKind
+  presetId: string | null
+  followPresetUpdates: boolean
+  endpoints: ProviderEndpoints
+  authKind: ProviderAuthKind
+  headers: Record<string, string>
+  currency: string | null
+  budget: ProviderBudget | null
+  models: PortableProviderModel[]
+  needsCredentials: boolean
+}
+
+export type PortableOptionalItem =
+  PortableBotPersonaItem | PortableRoutineItem | PortableSshBookmarkItem | PortableModelProviderItem
+
+/** 本机待同步的原始输入集合（允许混入非白名单字段，提供器负责全部剥离）。 */
+export interface LocalSyncInput {
+  settings?: Partial<SettingsFile> | Record<string, unknown>
+  themes?: LocalThemeInput[]
+  skills?: {
+    disabledBuiltinSkills?: string[]
+    refs?: MarketSkill[]
+    custom?: LocalCustomSkillInput[]
+  }
+  mcp?: {
+    kettuBuiltin?: {
+      off?: AgentId[]
+      disabledGroups?: KettuBuiltinGroup[]
+      disabledTools?: string[]
+      external?: unknown
+    }
+    servers?: MarketServer[]
+  }
+  workflows?: LocalWorkflowInput[]
+  commandsRoles?: LocalCommandRoleInput[]
+  plugins?: ReadonlyArray<InstalledKettuPlugin | HostSyncInstalledPlugin>
+  optional?: {
+    botPersonas?: LocalBotPersonaInput[]
+    routines?: Routine[]
+    sshBookmarks?: ManagedSshServer[]
+    modelProviders?: ModelProvider[]
+  }
+  /** 当前轮次未能从 agent-host 成功读取的子域列表（用于阻止误删云端对象）。 */
+  unavailableScopes?: readonly SyncUnavailableScope[]
+  /** 以下红线数据即使意外传入也必须被彻底忽略。 */
+  memory?: unknown
+  conversations?: unknown
+  sessions?: unknown
+  threads?: unknown
+  sshSecrets?: unknown
+  credentials?: unknown
+}
+
+export interface SyncProviderOptions {
+  optionalDomains?: Partial<SyncOptionalDomains>
+  projectNormalizer?: ProjectPathNormalizer
+  maxSkillFileBytes?: number
+  maxSkillTotalBytes?: number
+  maxCommandRoleBytes?: number
+  maxWorkflowBytes?: number
+}
+
+export interface ExportedSyncItems {
+  settings: Record<string, unknown>
+  themes: Record<string, PortableThemeItem>
+  skills: Record<string, PortableSkillItem>
+  mcp: Record<string, PortableMcpItem>
+  workflows: Record<string, PortableWorkflowItem>
+  'commands-roles': Record<string, PortableCommandRoleItem>
+  plugins: Record<string, PortablePluginItem>
+  optional: Record<string, PortableOptionalItem>
+  warnings: string[]
+  /** 仅当存在未能读取的托管子域时附带，用于提醒同步管理器跳过对应子域的删除检测。 */
+  unavailableScopes?: SyncUnavailableScope[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function defaultProjectNormalizer(absolutePath: string): PortableProjectRef | null {
+  const cleaned = absolutePath.replace(/\\/g, '/').replace(/\/+$/, '')
+  const name = basename(cleaned).trim()
+  if (!name || name === '.' || name === '..' || name === '/') return null
+  return { kind: 'name', value: name }
+}
+
+function filterPortableAgents(agents: 'all' | AgentId[]): 'all' | HarnessId[] {
+  if (agents === 'all') return 'all'
+  const out: HarnessId[] = []
+  for (const id of agents) {
+    if (isDefaultAgent(id) && isHarnessId(id) && !out.includes(id)) {
+      out.push(id)
+    }
+  }
+  return out
+}
+
+function sanitizePinnedAgentObject(value: unknown): unknown {
+  if (!isRecord(value)) return undefined
+  if (value.mode === 'pinned') {
+    const agentId = value.agentId
+    if (typeof agentId !== 'string' || !isHarnessId(agentId)) return undefined
+  }
+  return cloneJson(value)
+}
+
+function getNestedValue(root: Record<string, unknown>, dottedKey: string): unknown {
+  const parts = dottedKey.split('.')
+  let current: unknown = root
+  for (const part of parts) {
+    if (!isRecord(current) || !Object.hasOwn(current, part)) return undefined
+    current = current[part]
+  }
+  return current
+}
+
+function setNestedValue(root: Record<string, unknown>, dottedKey: string, value: unknown): void {
+  const parts = dottedKey.split('.')
+  let current = root
+  for (let i = 0; i < parts.length - 1; i++) {
+    const part = parts[i]!
+    const next = current[part]
+    if (!isRecord(next)) {
+      const created: Record<string, unknown> = {}
+      current[part] = created
+      current = created
+    } else {
+      current = next
+    }
+  }
+  current[parts[parts.length - 1]!] = cloneJson(value)
+}
+
+/**
+ * 严格按白名单从 `SettingsFile` 中提取可跨机移植的偏好设置，自动剥离窗口坐标、本机路径、
+ * 代理、直连端口、本地模式开关、开机自启、诊断状态及本机添加 Agent 的随机 ID。
+ */
+export function extractPortableSettings(
+  settings: Partial<SettingsFile> | Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (!settings || !isRecord(settings)) return {}
+  const out: Record<string, unknown> = {}
+
+  for (const key of PORTABLE_SETTINGS_KEYS) {
+    const raw = getNestedValue(settings, key)
+    if (raw === undefined) continue
+
+    if (key === 'general.defaultAgent') {
+      if (raw === null) {
+        out[key] = null
+      } else if (typeof raw === 'string' && isHarnessId(raw)) {
+        out[key] = raw
+      }
+      continue
+    }
+
+    if (
+      key === 'general.lightModel' ||
+      key === 'general.thinkingTranslationModel' ||
+      key === 'workflow.defaultStepAgent'
+    ) {
+      const sanitized = sanitizePinnedAgentObject(raw)
+      if (sanitized !== undefined) out[key] = sanitized
+      continue
+    }
+
+    if (key === 'workflow.customModels' || key === 'startModes') {
+      if (!isRecord(raw)) continue
+      const filtered: Record<string, unknown> = {}
+      for (const [agentKey, val] of Object.entries(raw)) {
+        if (isHarnessId(agentKey)) filtered[agentKey] = cloneJson(val)
+      }
+      out[key] = filtered
+      continue
+    }
+
+    if (key === 'workflow.customModelTiers') {
+      if (!isRecord(raw)) continue
+      const filtered: Record<string, unknown> = {}
+      for (const [compoundKey, val] of Object.entries(raw)) {
+        const colon = compoundKey.indexOf(':')
+        const agentKey = colon >= 0 ? compoundKey.slice(0, colon) : compoundKey
+        if (isHarnessId(agentKey)) filtered[compoundKey] = cloneJson(val)
+      }
+      out[key] = filtered
+      continue
+    }
+
+    out[key] = cloneJson(raw)
+  }
+
+  return out
+}
+
+/**
+ * 将经过校验的便携设置映射合并回目标机当前 `SettingsFile`，不触碰目标机任何本机绑定字段。
+ */
+export function applyPortableSettings<T extends Record<string, unknown>>(
+  currentSettings: T,
+  portable: Record<string, unknown>,
+): T {
+  const next = cloneJson(currentSettings)
+  for (const [key, value] of Object.entries(portable)) {
+    if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
+    setNestedValue(next, key, value)
+  }
+  return next
+}
+
+/** 检测键名（环境变量名、HTTP 请求头、插件设置键）是否疑似敏感凭据。 */
+export function isSensitiveFieldName(name: string): boolean {
+  return SENSITIVE_NAME_RE.test(name.trim())
+}
+
+/** 检测字符串值是否呈现私钥、Bearer/Basic 鉴权或常见 API 密钥格式特征。 */
+export function looksLikeSecretValue(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  return SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed))
+}
+
+/** 剥离 URL 中的 userinfo 与敏感查询参数；返回脱敏后 URL 及是否发生了凭据剥离。 */
+export function sanitizeUrlSecrets(rawUrl: string): { url: string; stripped: boolean } {
+  try {
+    const parsed = new URL(rawUrl)
+    let stripped = false
+    if (parsed.username || parsed.password) {
+      parsed.username = ''
+      parsed.password = ''
+      stripped = true
+    }
+    const keysToDelete: string[] = []
+    parsed.searchParams.forEach((val, key) => {
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase()) || looksLikeSecretValue(val)) {
+        keysToDelete.push(key)
+      }
+    })
+    for (const key of keysToDelete) {
+      parsed.searchParams.delete(key)
+      stripped = true
+    }
+    return { url: parsed.toString(), stripped }
+  } catch {
+    return { url: rawUrl, stripped: false }
+  }
+}
+
+function sanitizeMcpValues(values: readonly McpValue[]): {
+  values: McpValue[]
+  needsCredentials: boolean
+} {
+  let needsCredentials = false
+  const out: McpValue[] = []
+  for (const entry of values) {
+    if ('input' in entry && entry.input) {
+      if (entry.secret) needsCredentials = true
+      out.push({
+        name: entry.name,
+        input: true,
+        secret: entry.secret,
+        required: entry.required,
+        ...(entry.description !== undefined ? { description: entry.description } : {}),
+        ...(entry.prefix !== undefined ? { prefix: entry.prefix } : {}),
+        ...(entry.title !== undefined ? { title: entry.title } : {}),
+        ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
+        ...(entry.default !== undefined && !entry.secret ? { default: entry.default } : {}),
+        ...(entry.min !== undefined ? { min: entry.min } : {}),
+        ...(entry.max !== undefined ? { max: entry.max } : {}),
+      })
+      continue
+    }
+    const fixed = entry as { name: string; value: string }
+    if (isSensitiveFieldName(fixed.name) || looksLikeSecretValue(fixed.value)) {
+      needsCredentials = true
+      out.push({
+        name: fixed.name,
+        input: true,
+        secret: true,
+        required: true,
+      })
+    } else {
+      out.push({ name: fixed.name, value: fixed.value })
+    }
+  }
+  return { values: out, needsCredentials }
+}
+
+function sanitizeStdioArgs(args: readonly string[]): { args: string[]; stripped: boolean } {
+  const out: string[] = []
+  let stripped = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    const match = SENSITIVE_CLI_FLAG_RE.exec(arg)
+    if (match) {
+      if (match[1] !== undefined) {
+        const flagName = arg.slice(0, arg.indexOf('='))
+        out.push(`${flagName}=<REDACTED>`)
+        stripped = true
+      } else {
+        out.push(arg)
+        if (i + 1 < args.length) {
+          out.push('<REDACTED>')
+          i++
+          stripped = true
+        }
+      }
+      continue
+    }
+    if (looksLikeSecretValue(arg)) {
+      out.push('<REDACTED>')
+      stripped = true
+      continue
+    }
+    out.push(arg)
+  }
+  return { args: out, stripped }
+}
+
+function normalizeProjectScope(
+  projects: McpProjects | undefined,
+  normalizer: ProjectPathNormalizer,
+): PortableProjectScope | undefined {
+  if (!projects) return undefined
+  const seen = new Set<string>()
+  const targets: PortableProjectRef[] = []
+  for (const path of projects.paths) {
+    const ref = normalizer(path)
+    if (!ref) continue
+    const key = `${ref.kind}:${ref.value}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      targets.push(ref)
+    }
+  }
+  if (targets.length === 0) return undefined
+  return { mode: projects.mode, targets }
+}
+
+/** 脱敏单个 MCP 服务器定义，剥离全部密钥、敏感头、OAuth 令牌与本机导入路径。 */
+export function sanitizeMcpServer(
+  server: MarketServer,
+  normalizer: ProjectPathNormalizer = defaultProjectNormalizer,
+): Extract<PortableMcpItem, { kind: 'server' }> | null {
+  if (server.source === 'plugin') return null
+  let needsCredentials = false
+  let sanitizedSpec: McpSpec
+
+  if (server.spec.type === 'http') {
+    const { url, stripped: urlStripped } = sanitizeUrlSecrets(server.spec.url)
+    const { values: headers, needsCredentials: headerNeedsCreds } = sanitizeMcpValues(
+      server.spec.headers,
+    )
+    if (urlStripped || headerNeedsCreds || server.spec.oauth) {
+      needsCredentials = true
+    }
+    sanitizedSpec = {
+      type: 'http',
+      transport: server.spec.transport,
+      url,
+      headers,
+      ...(server.spec.oauth ? { oauth: { flow: server.spec.oauth.flow } } : {}),
+    }
+  } else {
+    const { values: env, needsCredentials: envNeedsCreds } = sanitizeMcpValues(server.spec.env)
+    const { args, stripped: argsStripped } = sanitizeStdioArgs(server.spec.args)
+    if (envNeedsCreds || argsStripped) needsCredentials = true
+    sanitizedSpec = {
+      type: 'stdio',
+      command: server.spec.command,
+      args,
+      env,
+      ...(server.spec.runtime ? { runtime: server.spec.runtime } : {}),
+    }
+  }
+
+  const projects = normalizeProjectScope(server.projects, normalizer)
+  return {
+    kind: 'server',
+    id: server.id,
+    name: server.name,
+    title: server.title,
+    source: server.source,
+    version: server.version,
+    spec: sanitizedSpec,
+    agents: filterPortableAgents(server.agents),
+    on: Boolean(server.on),
+    ...(server.run ? { run: cloneJson(server.run) } : {}),
+    ...(server.toolsOff && server.toolsOff.length > 0 ? { toolsOff: [...server.toolsOff] } : {}),
+    ...(projects ? { projects } : {}),
+    ...(server.terminal !== undefined ? { terminal: Boolean(server.terminal) } : {}),
+    needsCredentials,
+    requiresLocalApproval: sanitizedSpec.type === 'stdio',
+  }
+}
+
+/** 校验并导出单条主题条目（自定义主题必须通过现有主题规范与色值安全过滤）。 */
+export function sanitizeThemeItem(input: LocalThemeInput): PortableThemeItem | null {
+  if (input.pluginId) return null
+  if (!THEME_ID.test(input.id) || input.id === BUILTIN_THEME_ID) return null
+  if (input.catalogVersion && !input.rawJson && !input.theme) {
+    return { kind: 'catalog', id: input.id, catalogVersion: input.catalogVersion }
+  }
+  const rawSource =
+    input.rawJson ??
+    (input.theme ? JSON.stringify({ kettuTheme: THEME_FORMAT, ...input.theme }) : null)
+  if (!rawSource) return null
+  const parsed = parseThemeFile(rawSource)
+  if (!parsed.ok) return null
+  return { kind: 'custom', id: input.id, theme: parsed.theme }
+}
+
+function normalizeSafeRelativePath(rawPath: string): string | null {
+  const normalized = rawPath.replace(/\\/g, '/').trim()
+  if (
+    !normalized ||
+    normalized.startsWith('/') ||
+    /^[A-Za-z]:/.test(normalized) ||
+    normalized.includes('\0')
+  ) {
+    return null
+  }
+  const segments = normalized.split('/')
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return null
+  return segments.join('/')
+}
+
+function isDisallowedBinaryFile(
+  relativePath: string,
+  content: string,
+  isBinary?: boolean,
+): boolean {
+  if (isBinary) return true
+  if (content.includes('\0')) return true
+  const lower = relativePath.toLowerCase()
+  const dot = lower.lastIndexOf('.')
+  if (dot >= 0 && BINARY_EXTENSIONS.has(lower.slice(dot))) return true
+  return false
+}
+
+/** 校验并导出用户自建 Skill 纯文本包，严格拦截符号链接、路径穿越、二进制文件与体积超限。 */
+export function sanitizeCustomSkill(
+  input: LocalCustomSkillInput,
+  options: { maxFileBytes?: number; maxTotalBytes?: number } = {},
+): Extract<PortableSkillItem, { kind: 'custom' }> | null {
+  if (input.isSymlink) return null
+  const maxFileBytes = options.maxFileBytes ?? MAX_SKILL_FILE_BYTES
+  const maxTotalBytes = options.maxTotalBytes ?? MAX_SKILL_TOTAL_BYTES
+  let totalBytes = 0
+  const files: Array<{ relativePath: string; content: string }> = []
+
+  for (const file of input.files) {
+    if (file.isSymlink) return null
+    const safePath = normalizeSafeRelativePath(file.relativePath)
+    if (!safePath) return null
+    if (isDisallowedBinaryFile(safePath, file.content, file.isBinary)) return null
+    const byteLen = Buffer.byteLength(file.content, 'utf8')
+    if (byteLen > maxFileBytes) return null
+    totalBytes += byteLen
+    if (totalBytes > maxTotalBytes) return null
+    files.push({ relativePath: safePath, content: file.content })
+  }
+
+  if (files.length === 0) return null
+  files.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+  return {
+    kind: 'custom',
+    id: input.id,
+    name: input.name,
+    description: input.description,
+    agents: filterPortableAgents(input.agents),
+    on: Boolean(input.on),
+    files,
+  }
+}
+
+/** 导出便携插件条目：彻底排除本机开发目录插件与所有密钥设置项。 */
+export function sanitizePluginItem(
+  plugin: InstalledKettuPlugin | HostSyncInstalledPlugin,
+): PortablePluginItem | null {
+  if (plugin.development || plugin.source.kind === 'local') return null
+
+  let source: PortablePluginItem['source']
+  if (plugin.source.kind === 'kettu') {
+    source = { kind: 'kettu', id: plugin.source.id }
+  } else {
+    const { url } = sanitizeUrlSecrets(plugin.source.url)
+    source = { kind: 'github', url }
+  }
+
+  const secretSettingKeys = new Set<string>(
+    (plugin.contents?.settings ?? [])
+      .filter((setting) => setting.type === 'secret')
+      .map((setting) => setting.key),
+  )
+
+  const cleanValues: Record<string, PluginSettingValue> = {}
+  let strippedSecretSetting = false
+  for (const [key, val] of Object.entries(plugin.values ?? {})) {
+    if (secretSettingKeys.has(key) || isSensitiveFieldName(key)) {
+      strippedSecretSetting = true
+      continue
+    }
+    if (typeof val === 'string' && looksLikeSecretValue(val)) {
+      strippedSecretSetting = true
+      continue
+    }
+    cleanValues[key] = val
+  }
+
+  const needsCredentials =
+    strippedSecretSetting || secretSettingKeys.size > 0 || (plugin.secretsSet?.length ?? 0) > 0
+
+  const hasNativeBinary =
+    ('hasNativeBinary' in plugin && plugin.hasNativeBinary === true) ||
+    (plugin.contents?.servers ?? []).some((server) => server.type === 'stdio')
+
+  const stableId = source.kind === 'kettu' ? `kettu:${source.id}` : `github:${source.url}`
+
+  return {
+    id: stableId,
+    source,
+    name: plugin.contents.name,
+    title: plugin.contents.title,
+    version: plugin.contents.version,
+    revision: plugin.revision,
+    origin: plugin.origin,
+    enabled: Boolean(plugin.enabled),
+    values: cleanValues,
+    ...(plugin.toolAgents !== undefined
+      ? { toolAgents: filterPortableAgents(plugin.toolAgents) }
+      : {}),
+    ...(plugin.channelKinds ? { channelKinds: cloneJson(plugin.channelKinds) } : {}),
+    hasScript: plugin.contents.script !== null,
+    ...(hasNativeBinary ? { hasNativeBinary: true } : {}),
+    permissions: [...(plugin.contents.permissions ?? [])],
+    needsCredentials,
+  }
+}
+
+/** 导出 Bot 人设模板（剥离所有渠道凭据、Webhook、授权主机路径与运行态会话）。 */
+export function sanitizeBotPersona(input: LocalBotPersonaInput): PortableBotPersonaItem {
+  const { bot, roleMarkdown } = input
+  const safeAvatar: Exclude<BotAvatar, { kind: 'image' }> =
+    bot.avatar.kind === 'image'
+      ? { kind: 'preset', preset: 'fox', palette: 'fox' }
+      : cloneJson(bot.avatar)
+  return {
+    kind: 'bot_persona',
+    id: bot.id,
+    name: bot.name,
+    handle: bot.handle,
+    description: bot.description,
+    avatar: safeAvatar,
+    agentId: harnessOf(bot.agentId),
+    model: bot.model,
+    effort: bot.effort,
+    roleMarkdown,
+    limits: cloneJson(bot.limits),
+    ...(bot.chatLevel !== undefined ? { chatLevel: bot.chatLevel } : {}),
+    ...(bot.notify !== undefined ? { notify: cloneJson(bot.notify) } : {}),
+    ...(bot.collab !== undefined ? { collab: cloneJson(bot.collab) } : {}),
+  }
+}
+
+/** 导出 Routine 模板：剥离本机绝对路径与执行历史，并强制置 `enabled: false` 防跨机重复触发。 */
+export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
+  const projectName = routine.projectPath
+    ? (defaultProjectNormalizer(routine.projectPath)?.value ?? null)
+    : null
+  return {
+    kind: 'routine',
+    id: routine.id,
+    name: routine.name,
+    prompt: routine.prompt,
+    agentId: harnessOf(routine.agentId),
+    projectName,
+    options: cloneJson(routine.options),
+    trigger: cloneJson(routine.trigger),
+    scope: cloneJson(routine.scope),
+    ...(routine.permissionMode !== undefined ? { permissionMode: routine.permissionMode } : {}),
+    ...(routine.allowSubsessions !== undefined
+      ? { allowSubsessions: Boolean(routine.allowSubsessions) }
+      : {}),
+    timeLimitMinutes: routine.timeLimitMinutes,
+    keptRunSessions: routine.keptRunSessions,
+    enabled: false,
+  }
+}
+
+/**
+ * 将远端 Routine 模板应用到本机前的安全兜底：只要来源设备与当前设备不同，强制暂停（`enabled: false`）。
+ */
+export function prepareRoutineForApply(
+  item: Omit<PortableRoutineItem, 'enabled'> & { enabled?: boolean },
+  context: { sourceDeviceId: string | null; currentDeviceId: string },
+): Omit<PortableRoutineItem, 'enabled'> & { enabled: boolean } {
+  const fromAnotherDevice = context.sourceDeviceId !== context.currentDeviceId
+  return {
+    ...cloneJson(item),
+    enabled: fromAnotherDevice ? false : Boolean(item.enabled),
+  }
+}
+
+/** 导出 SSH 主机书签元数据（仅主机/端口/用户/别名/公钥指纹，绝不携带私钥、口令或本机密钥路径）。 */
+export function sanitizeSshBookmark(server: ManagedSshServer): PortableSshBookmarkItem | null {
+  if (server.deletedAt) return null
+  return {
+    kind: 'ssh_bookmark',
+    id: server.id,
+    alias: server.alias,
+    host: server.host,
+    port: server.port,
+    username: server.username,
+    groups: [...server.groups],
+    tier: server.tier,
+    note: server.note,
+    ...(server.jumpServerId ? { jumpServerId: server.jumpServerId } : {}),
+    ...(server.hostKey ? { hostKey: cloneJson(server.hostKey) } : {}),
+  }
+}
+
+/** 导出模型服务商结构（仅在用户显式开启可选开关时调用；仅保留端点/模型/价格，绝不携带 API Key）。 */
+export function sanitizeModelProviderStructure(provider: ModelProvider): PortableModelProviderItem {
+  const endpoints: ProviderEndpoints = {}
+  for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+    const raw = provider.endpoints[protocol]
+    if (typeof raw === 'string' && raw.trim()) {
+      endpoints[protocol] = sanitizeUrlSecrets(raw).url
+    }
+  }
+
+  const headers: Record<string, string> = {}
+  for (const [name, value] of Object.entries(provider.headers ?? {})) {
+    if (isSensitiveFieldName(name) || looksLikeSecretValue(value)) continue
+    headers[name] = value
+  }
+
+  const models: PortableProviderModel[] = provider.models.map((model) => ({
+    id: model.id,
+    ...(model.name !== undefined ? { name: model.name } : {}),
+    contextWindow: model.contextWindow,
+    ...(model.maxOutputTokens !== undefined ? { maxOutputTokens: model.maxOutputTokens } : {}),
+    ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
+    ...(model.reasoningLevels !== undefined ? { reasoningLevels: [...model.reasoningLevels] } : {}),
+    ...(model.protocols !== undefined ? { protocols: [...model.protocols] } : {}),
+    price: model.price ? cloneJson(model.price) : null,
+    enabled: Boolean(model.enabled),
+    ...(model.recommended !== undefined ? { recommended: model.recommended } : {}),
+    source: model.source,
+  }))
+
+  return {
+    kind: 'model_provider',
+    id: provider.id,
+    name: provider.name,
+    icon: provider.icon,
+    providerKind: provider.kind,
+    presetId: provider.presetId,
+    followPresetUpdates: Boolean(provider.followPresetUpdates),
+    endpoints,
+    authKind: provider.authKind,
+    headers,
+    currency: provider.currency,
+    budget: provider.budget ? cloneJson(provider.budget) : null,
+    models,
+    needsCredentials: provider.authKind !== 'none',
+  }
+}
+
+/**
+ * 深度扫描任意待同步载荷中是否意外残留红线字段名或密钥/私钥明文，返回所有命中路径。
+ */
+export function scanForSensitiveLeaks(payload: unknown, basePath = '$'): string[] {
+  const findings: string[] = []
+  const visit = (node: unknown, path: string): void => {
+    if (typeof node === 'string') {
+      if (looksLikeSecretValue(node)) {
+        findings.push(`${path}: value matches secret pattern`)
+      }
+      return
+    }
+    if (Array.isArray(node)) {
+      node.forEach((item, index) => visit(item, `${path}[${index}]`))
+      return
+    }
+    if (!isRecord(node)) return
+    for (const [key, val] of Object.entries(node)) {
+      const childPath = `${path}.${key}`
+      const lower = key.toLowerCase()
+      if (FORBIDDEN_LEAK_KEYS.has(lower)) {
+        findings.push(`${childPath}: forbidden key`)
+        continue
+      }
+      visit(val, childPath)
+    }
+  }
+  visit(payload, basePath)
+  return findings
+}
+
+/** 断言待加密载荷零敏感泄漏；若检出红线内容立即阻断序列化。 */
+export function assertNoSensitiveLeak(payload: unknown, context = 'sync payload'): void {
+  const leaks = scanForSensitiveLeaks(payload)
+  if (leaks.length > 0) {
+    throw new Error(`Refusing to serialize ${context}: ${leaks.join('; ')}`)
+  }
+}
+
+/**
+ * 统一从本机状态导出全部白名单同步域的数据包，并在返回前执行全局安全防泄漏断言。
+ */
+export function exportPortableWorkspace(
+  input: LocalSyncInput,
+  options: SyncProviderOptions = {},
+): ExportedSyncItems {
+  const optionalFlags: SyncOptionalDomains = {
+    ...DEFAULT_SYNC_OPTIONAL_DOMAINS,
+    ...options.optionalDomains,
+  }
+  const projectNormalizer = options.projectNormalizer ?? defaultProjectNormalizer
+  const maxCommandRoleBytes = options.maxCommandRoleBytes ?? MAX_COMMAND_ROLE_BYTES
+  const maxWorkflowBytes = options.maxWorkflowBytes ?? MAX_WORKFLOW_SYNC_BYTES
+  const warnings: string[] = []
+
+  // 1. settings 域
+  const settings = extractPortableSettings(input.settings)
+
+  // 2. themes 域
+  const themes: Record<string, PortableThemeItem> = {}
+  for (const theme of input.themes ?? []) {
+    const clean = sanitizeThemeItem(theme)
+    if (!clean) {
+      warnings.push(`Skipped invalid or plugin-owned theme: ${theme.id}`)
+      continue
+    }
+    themes[clean.id] = clean
+  }
+
+  // 3. skills 域
+  const skills: Record<string, PortableSkillItem> = {}
+  if (input.skills?.disabledBuiltinSkills) {
+    const sorted = [...new Set(input.skills.disabledBuiltinSkills)].sort()
+    skills['_builtin-disabled'] = {
+      kind: 'builtin_disabled',
+      disabledBuiltinSkills: sorted,
+    }
+  }
+  for (const ref of input.skills?.refs ?? []) {
+    if (ref.source === 'plugin' || ref.source === 'local') {
+      warnings.push(`Skipped non-portable skill ref (${ref.source}): ${ref.id}`)
+      continue
+    }
+    const { url: cleanOrigin } =
+      ref.source === 'github' ? sanitizeUrlSecrets(ref.origin) : { url: ref.origin }
+    skills[`ref:${ref.id}`] = {
+      kind: 'ref',
+      id: ref.id,
+      name: ref.name,
+      description: ref.description,
+      source: ref.source,
+      origin: cleanOrigin,
+      version: ref.version,
+      agents: filterPortableAgents(ref.agents),
+      on: Boolean(ref.on),
+    }
+  }
+  for (const custom of input.skills?.custom ?? []) {
+    const clean = sanitizeCustomSkill(custom, {
+      maxFileBytes: options.maxSkillFileBytes,
+      maxTotalBytes: options.maxSkillTotalBytes,
+    })
+    if (!clean) {
+      warnings.push(`Skipped unsafe or oversized custom skill: ${custom.id}`)
+      continue
+    }
+    skills[`custom:${clean.id}`] = clean
+  }
+
+  // 4. mcp 域
+  const mcp: Record<string, PortableMcpItem> = {}
+  if (input.mcp?.kettuBuiltin) {
+    const builtin = input.mcp.kettuBuiltin
+    mcp['_kettu-builtin'] = {
+      kind: 'kettu_builtin',
+      off: (builtin.off ?? []).filter(
+        (id): id is HarnessId => isDefaultAgent(id) && isHarnessId(id),
+      ),
+      disabledGroups: [...new Set(builtin.disabledGroups ?? [])],
+      disabledTools: [...new Set(builtin.disabledTools ?? [])],
+    }
+  }
+  for (const server of input.mcp?.servers ?? []) {
+    const clean = sanitizeMcpServer(server, projectNormalizer)
+    if (!clean) continue
+    mcp[`server:${clean.id}`] = clean
+  }
+
+  // 5. workflows 域
+  const workflows: Record<string, PortableWorkflowItem> = {}
+  for (const wf of input.workflows ?? []) {
+    if (wf.content.includes('\0') || Buffer.byteLength(wf.content, 'utf8') > maxWorkflowBytes) {
+      warnings.push(`Skipped oversized or binary workflow: ${wf.id}`)
+      continue
+    }
+    const defaultStepAgent = wf.defaultStepAgent
+      ? (sanitizePinnedAgentObject(wf.defaultStepAgent) as WorkflowDefaultStepAgent | undefined)
+      : undefined
+    workflows[wf.id] = {
+      id: wf.id,
+      name: wf.name,
+      description: wf.description ?? '',
+      format: wf.format ?? 1,
+      content: wf.content,
+      ...(wf.source ? { source: cloneJson(wf.source) } : {}),
+      ...(defaultStepAgent ? { defaultStepAgent } : {}),
+    }
+  }
+
+  // 6. commands-roles 域
+  const commandsRoles: Record<string, PortableCommandRoleItem> = {}
+  for (const entry of input.commandsRoles ?? []) {
+    if (
+      entry.content.includes('\0') ||
+      Buffer.byteLength(entry.content, 'utf8') > maxCommandRoleBytes
+    ) {
+      warnings.push(`Skipped oversized or binary ${entry.kind}: ${entry.id}`)
+      continue
+    }
+    commandsRoles[`${entry.kind}:${entry.id}`] = {
+      id: entry.id,
+      kind: entry.kind,
+      name: entry.name,
+      content: entry.content,
+    }
+  }
+
+  // 7. plugins 域
+  const plugins: Record<string, PortablePluginItem> = {}
+  for (const plugin of input.plugins ?? []) {
+    const clean = sanitizePluginItem(plugin)
+    if (!clean) {
+      warnings.push(`Skipped local/dev plugin: ${plugin.id}`)
+      continue
+    }
+    plugins[clean.id] = clean
+  }
+
+  // 8. optional 域（仅当对应可选开关显式开启时导出）
+  const optional: Record<string, PortableOptionalItem> = {}
+  if (optionalFlags.botPersonas) {
+    for (const botInput of input.optional?.botPersonas ?? []) {
+      const clean = sanitizeBotPersona(botInput)
+      optional[`bot-persona:${clean.id}`] = clean
+    }
+  }
+  if (optionalFlags.routines) {
+    for (const routine of input.optional?.routines ?? []) {
+      const clean = sanitizeRoutineTemplate(routine)
+      optional[`routine:${clean.id}`] = clean
+    }
+  }
+  if (optionalFlags.sshBookmarks) {
+    for (const server of input.optional?.sshBookmarks ?? []) {
+      const clean = sanitizeSshBookmark(server)
+      if (clean) optional[`ssh-bookmark:${clean.id}`] = clean
+    }
+  }
+  if (optionalFlags.modelProviders) {
+    for (const provider of input.optional?.modelProviders ?? []) {
+      const clean = sanitizeModelProviderStructure(provider)
+      optional[`model-provider:${clean.id}`] = clean
+    }
+  }
+
+  const unavailableScopes =
+    input.unavailableScopes && input.unavailableScopes.length > 0
+      ? [...new Set(input.unavailableScopes)]
+      : undefined
+
+  const bundle: ExportedSyncItems = {
+    settings,
+    themes,
+    skills,
+    mcp,
+    workflows,
+    'commands-roles': commandsRoles,
+    plugins,
+    optional,
+    warnings,
+    ...(unavailableScopes ? { unavailableScopes } : {}),
+  }
+
+  // 第二道纵深安全防线：断言导出结果中不存在任何敏感泄漏
+  const domainPayloads: Record<ConfigSyncDomain, unknown> = {
+    settings: bundle.settings,
+    themes: bundle.themes,
+    skills: bundle.skills,
+    mcp: bundle.mcp,
+    workflows: bundle.workflows,
+    'commands-roles': bundle['commands-roles'],
+    plugins: bundle.plugins,
+    optional: bundle.optional,
+  }
+  assertNoSensitiveLeak(domainPayloads, 'exported sync bundle')
+
+  return bundle
+}

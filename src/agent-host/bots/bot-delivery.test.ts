@@ -103,6 +103,7 @@ function sessionBridge() {
   const cards: { sessionId: string; card: Card }[] = []
   const removed: { sessionId: string; why: string }[] = []
   let removeAnswer: 'removed' | 'kept' | 'gone' = 'removed'
+  let holdReason: string | null = null
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
     createWorkSession: vi.fn(async ({ level }) => ({
@@ -120,6 +121,7 @@ function sessionBridge() {
     deleteSession: vi.fn(async () => {}),
     countBotWorkSessions: () => 0,
     isSessionRunning: () => false,
+    sessionHoldReason: () => holdReason,
     upsertReceiptJob: vi.fn((sessionId, _botId, job) => {
       receipts.push({ sessionId, requestId: job.requestId, status: job.status })
     }),
@@ -143,6 +145,9 @@ function sessionBridge() {
     answerRemove: (answer: typeof removeAnswer) => {
       removeAnswer = answer
     },
+    setHoldReason: (reason: string | null) => {
+      holdReason = reason
+    },
   }
 }
 
@@ -153,6 +158,7 @@ describe('delivering a Bot’s code change', () => {
   let clock: number
   let fetched: string[]
   let notices: { title: string; body: string }[]
+  let logs: string[]
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-delivery-'))
@@ -160,6 +166,7 @@ describe('delivering a Bot’s code change', () => {
     clock = Date.now()
     fetched = []
     notices = []
+    logs = []
     manager = new BotManager({
       userDataPath: dir,
       platform: 'darwin',
@@ -169,7 +176,9 @@ describe('delivering a Bot’s code change', () => {
       agents: () => [claudeCode()],
       sessions: sessions.bridge,
       emit: () => {},
-      log: () => {},
+      log: (_level, message) => {
+        logs.push(message)
+      },
       reportDebounceMs: 10,
       fetchProject: async (projectPath) => {
         fetched.push(projectPath)
@@ -556,6 +565,44 @@ describe('delivering a Bot’s code change', () => {
       sourceLabel: 'Deploy failed',
       asked: 'Find out why the deploy failed and fix it if you can',
     })
+  })
+
+  it('工作会话仍被后台任务持有时 cleanUpUndelivered 禁止删工作树并记录跳过日志，无持有时记录清理日志 (#4623)', async () => {
+    // 1. 后台长命令持仓期间结束本轮：禁止提前调用 removeBotWorktree。
+    const heldWork = await codeWork()
+    sessions.setHoldReason('background')
+    await endTurn(heldWork.sessionId!)
+    expect(sessions.removed).toHaveLength(0)
+    expect(
+      logs.some(
+        (line) =>
+          line.includes('Skipped undelivered worktree cleanup') &&
+          line.includes(heldWork.sessionId!) &&
+          line.includes('background'),
+      ),
+    ).toBe(true)
+
+    // 2. 无后台/定时持仓且未汇报交付时，正常清理工作树并写入审计日志。
+    sessions.setHoldReason(null)
+    const freeWork = await manager.dispatch({
+      botId: heldWork.botId,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Clean follow-up work',
+      prompt: 'Clean follow-up work',
+    })
+    await endTurn(freeWork.sessionId!)
+    await vi.waitFor(() =>
+      expect(sessions.removed).toEqual([{ sessionId: freeWork.sessionId!, why: 'merged' }]),
+    )
+    expect(
+      logs.some(
+        (line) =>
+          line.includes('Cleaned up undelivered worktree') &&
+          line.includes(freeWork.sessionId!) &&
+          line.includes('reason=undelivered'),
+      ),
+    ).toBe(true)
   })
 })
 

@@ -11,6 +11,7 @@
     "file": "File",
     "openProject": "Open Project…",
     "newSession": "New Session",
+    "newSessionNoProject": "New Session Without Project",
     "close": "Close",
     "edit": "Edit",
     "undo": "Undo",
@@ -64,7 +65,8 @@
     "chooseMcpbFile": "Choose MCP Bundle (.mcpb)",
     "chooseTokenFile": "Choose Antigravity Token File",
     "chooseEditor": "Choose Editor",
-    "chooseSshKey": "Choose SSH Key File"
+    "chooseSshKey": "Choose SSH Key File",
+    "chooseInboxDir": "Choose File Inbox Folder"
   },
   "quit": {
     "titleQuit": "Quit {{name}}?",

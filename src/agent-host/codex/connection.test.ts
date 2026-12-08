@@ -3385,6 +3385,73 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     })
   })
 
+  it('suppresses omitted service_tier warning notifications from thread notices and logs them', async () => {
+    const { server, connection, logs } = await connect()
+    const opened = await connection.newSession('/project')
+    const target = threadTarget()
+    connection.register(opened.sessionId, target.target)
+
+    const omitted =
+      'Configured service tier `priority` is not advertised as supported for model `group/pro` and will be omitted from requests.'
+    server.notify('warning', { threadId: opened.sessionId, message: omitted })
+    server.notify('warning', { threadId: opened.sessionId, message: 'Keep this warning.' })
+    await until(() => target.entries().some((entry) => entry.kind === 'notice'))
+
+    expect(target.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'warning',
+        title: 'Keep this warning.',
+      }),
+    ])
+    expect(logs.some((line) => line.includes(omitted))).toBe(true)
+  })
+
+  it('resets serviceTier to default on thread/start and thread/resume when launching with a third-party provider', async () => {
+    const { server, connection } = await connect()
+    const providerLaunch = {
+      env: {},
+      codexThreadConfig: {
+        modelProvider: 'kettu_custom',
+        model: 'group/pro',
+        config: {
+          model_provider: 'kettu_custom',
+          model: 'group/pro',
+          service_tier: 'default',
+          model_providers: {
+            kettu_custom: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+    }
+
+    const nativeOpened = await connection.newSession('/project')
+    expect((server.sent('thread/start')[0] as Record<string, unknown>).serviceTier).toBeUndefined()
+
+    const opened = await connection.newSession('/project', { providerLaunch })
+    expect(server.sent('thread/start')[1]).toMatchObject({
+      modelProvider: 'kettu_custom',
+      model: 'group/pro',
+      serviceTier: 'default',
+      config: expect.objectContaining({ service_tier: 'default' }),
+    })
+
+    await connection.resumeSession(opened.sessionId, '/project', { providerLaunch })
+    expect(server.sent('thread/resume').at(-1)).toMatchObject({
+      threadId: opened.sessionId,
+      modelProvider: 'kettu_custom',
+      model: 'group/pro',
+      serviceTier: 'default',
+      config: expect.objectContaining({ service_tier: 'default' }),
+    })
+    expect(nativeOpened.sessionId).not.toBe('')
+  })
+
   it('passes additionalDirectories to writableRoots and trust while keeping read-only and full-access intact', async () => {
     const { server, connection } = await connect()
     const extra = ['/code/kettu-cloud', '/code/kettu-ios']

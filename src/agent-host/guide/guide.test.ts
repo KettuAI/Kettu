@@ -310,6 +310,13 @@ describe('what the guide says about stopping child sessions and subagents', () =
     expect(serviceInstructions(ALL)).toContain('stop_session')
   })
 
+  it('documents terminal reuse and closing temporary terminals in terminals topic and service instructions', () => {
+    const terminals = guideText('terminals', ALL)!
+    expect(terminals).toContain('`terminalId`')
+    expect(terminals).toContain('`close: true`')
+    expect(serviceInstructions(ALL)).toContain('terminal_stop')
+  })
+
   it('documents the unarchived child limit and reuse vs archive-and-start guidance in kettu-sessions', () => {
     const sessions = guideText('sessions', ALL)!
     expect(sessions).toContain('At most 8 unarchived child sessions')

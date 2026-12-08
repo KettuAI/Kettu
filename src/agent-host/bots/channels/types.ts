@@ -12,6 +12,8 @@ export interface ChannelQuotedMessage {
 export interface ChannelInboundFile {
   name: string
   bytes: Uint8Array
+  /** 可选附件 MIME 类型，用于原名无扩展名时补齐文件后缀。 */
+  mimeType?: string | null
 }
 
 /** How many files one channel message brings, and how large each may be. */

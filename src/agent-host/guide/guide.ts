@@ -412,8 +412,8 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('terminal', flags)
       ? [
-          'Terminals: terminal_run runs a dev server, a long command or one that asks for a password ' +
-            'in a terminal the user sees. Topic terminals.',
+          'Terminals: terminal_run runs servers, long or password commands visibly (not one-shot ' +
+            'shell calls; reuse or close with terminal_stop). Topic terminals.',
         ]
       : []),
     ...(computerOn

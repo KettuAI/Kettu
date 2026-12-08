@@ -185,7 +185,8 @@ describe('threads store performance and digests', () => {
         if (method === 'sessions.open') return Promise.resolve(snapshot(params.sessionId, [], 1))
         return Promise.resolve()
       })
-      const { focusSession, keepWatched, receiveBatch, useThreadsStore } = await import('./threads')
+      const { BACKGROUND_FLUSH_MS, focusSession, keepWatched, receiveBatch, useThreadsStore } =
+        await import('./threads')
       await focusSession('s1')
       await focusSession('s2')
       keepWatched(['s2'])
@@ -197,7 +198,10 @@ describe('threads store performance and digests', () => {
         patches: [{ op: 'session.update', changes: { title: 'background' } }],
       })
       expect(rafQueue).toHaveLength(0)
+      // 16ms 内不会高频提交后台补丁，必须等待后台低频合批窗口
       vi.advanceTimersByTime(16)
+      expect(useThreadsStore.getState().replicas.s1?.state?.session.title).toBe('s1')
+      vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - 16)
       expect(useThreadsStore.getState().replicas.s1?.state?.session.title).toBe('background')
 
       receiveBatch({
@@ -208,6 +212,86 @@ describe('threads store performance and digests', () => {
       expect(rafQueue).toHaveLength(1)
       for (const cb of rafQueue.splice(0)) cb(performance.now())
       expect(useThreadsStore.getState().replicas.s2?.state?.session.title).toBe('shown')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('后台流式文本低频合批，但权限/状态跃迁与切回该会话时立即转入帧通道冲刷', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      hostMock.mockImplementation((method: string, params: { sessionId: string }) => {
+        if (method === 'sessions.watch') return Promise.resolve()
+        if (method === 'sessions.open') {
+          return Promise.resolve(
+            snapshot(
+              params.sessionId,
+              [{ kind: 'agent', id: 'a1', markdown: 'start', attachments: [], streaming: true }],
+              1,
+            ),
+          )
+        }
+        return Promise.resolve()
+      })
+      const { BACKGROUND_FLUSH_MS, focusSession, keepWatched, receiveBatch, useThreadsStore } =
+        await import('./threads')
+      await focusSession('s1')
+      await focusSession('s2')
+      keepWatched(['s2'])
+      rafQueue.length = 0
+
+      let storeUpdates = 0
+      const unsub = useThreadsStore.subscribe(() => {
+        storeUpdates++
+      })
+      try {
+        // 1. 后台连续流式追加在 300ms 窗口内只触发一次 store 提交
+        receiveBatch({
+          sessionId: 's1',
+          seq: 2,
+          patches: [{ op: 'entry.appendText', id: 'a1', text: ' hello' }],
+        })
+        vi.advanceTimersByTime(50)
+        receiveBatch({
+          sessionId: 's1',
+          seq: 3,
+          patches: [{ op: 'entry.appendText', id: 'a1', text: ' world' }],
+        })
+        expect(storeUpdates).toBe(0)
+        expect(rafQueue).toHaveLength(0)
+
+        vi.advanceTimersByTime(BACKGROUND_FLUSH_MS)
+        expect(storeUpdates).toBe(1)
+        const entry = useThreadsStore.getState().replicas.s1?.state?.byId.a1
+        expect(entry?.kind === 'agent' ? entry.markdown : '').toBe('start hello world')
+
+        // 2. 后台出现状态跃迁（如 awaiting_permission）时立即走帧通道，不等 300ms
+        receiveBatch({
+          sessionId: 's1',
+          seq: 4,
+          patches: [{ op: 'session.update', changes: { status: 'awaiting_permission' } }],
+        })
+        expect(rafQueue).toHaveLength(1)
+        for (const cb of rafQueue.splice(0)) cb(performance.now())
+        expect(useThreadsStore.getState().replicas.s1?.state?.session.status).toBe(
+          'awaiting_permission',
+        )
+
+        // 3. 后台有积压流式补丁时，用户切回该会话立刻冲刷，无需等待剩余定时器
+        receiveBatch({
+          sessionId: 's1',
+          seq: 5,
+          patches: [{ op: 'entry.appendText', id: 'a1', text: '!' }],
+        })
+        expect(rafQueue).toHaveLength(0)
+        keepWatched(['s1'])
+        expect(rafQueue).toHaveLength(1)
+        for (const cb of rafQueue.splice(0)) cb(performance.now())
+        const afterFocus = useThreadsStore.getState().replicas.s1?.state?.byId.a1
+        expect(afterFocus?.kind === 'agent' ? afterFocus.markdown : '').toBe('start hello world!')
+      } finally {
+        unsub()
+      }
     } finally {
       vi.useRealTimers()
     }

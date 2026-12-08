@@ -1,0 +1,1023 @@
+// 主进程配置 E2EE 云同步编排服务：
+// 负责挂载与管理 ConfigSyncManager 生命周期、账号/Pro 档位联动、同步偏好持久化、
+// 恢复码导出与恢复、基于 Noise 数据面的 6 位安全码主密钥转交、可执行资产门禁、
+// 并发冲突处理、本地回滚快照及状态实时广播。
+
+import { createHash, randomBytes } from 'node:crypto'
+import { join } from 'node:path'
+import type { AccountStatus } from '@shared/account'
+import { ACCOUNT_URL } from '@shared/account-api'
+import {
+  CONFIG_SYNC_CORE_DOMAINS,
+  CONFIG_SYNC_OPTIONAL_KEYS,
+  SYNC_MAX_BACKUPS,
+  type ConfigSyncBackendOption,
+  type ConfigSyncConflictItem,
+  type ConfigSyncCoreDomain,
+  type ConfigSyncDomain,
+  type ConfigSyncDomainKey,
+  type ConfigSyncKeyHandoffRequest,
+  type ConfigSyncOnlinePeer,
+  type ConfigSyncPlanKind,
+  type ConfigSyncRecoveryCodeResult,
+  type ConfigSyncResolveConflictInput,
+  type ConfigSyncResolveGateInput,
+  type ConfigSyncState,
+  type SyncConflictCopy,
+  type SyncOptionalDomains,
+  type SyncPeerChangeNotification,
+  type SyncPeerNotifier,
+  type SyncStorageBackend,
+} from '@shared/config-sync'
+import type {
+  RemoteSyncHandoffConfirmPrompt,
+  RemoteSyncHandoffResult,
+  RemoteSyncPeerNotificationWire,
+} from '@shared/host-control'
+import { computeHandoffSasCode } from '../../remote-host/sync-relay'
+import { readJsonFile, writeFileAtomic } from '../json-file'
+import type { IdentityCipher } from '../remote-identity'
+import { KettuCloudSyncBackend } from './cloud-backend'
+import {
+  encodeRecoveryCode,
+  masterKeyFingerprint,
+  SafeStorageSyncKeyStore,
+  type SyncKeyStore,
+} from './crypto'
+import { ConfigSyncManager, type LocalSyncAdapter } from './manager'
+
+const CONFIG_FILE_VERSION = 1
+const CONFIG_FILE_MODE = 0o600
+const OFFICIAL_BACKEND_ID = 'kettu-cloud'
+const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
+const HANDOFF_TTL_MS = 60_000
+const LOCAL_ACCOUNT_FALLBACK = '__local__'
+
+const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
+  settings: true,
+  themes: true,
+  skills: true,
+  mcp: true,
+  workflows: true,
+  'commands-roles': true,
+  plugins: true,
+}
+
+const DEFAULT_SERVICE_OPTIONAL_DOMAINS: SyncOptionalDomains = {
+  botPersonas: true,
+  routines: true,
+  sshBookmarks: false,
+  modelProviders: false,
+}
+
+interface PersistedSyncConfig {
+  version: 1
+  enabled: boolean
+  coreDomains: Record<ConfigSyncCoreDomain, boolean>
+  optionalDomains: SyncOptionalDomains
+  relayPushEnabled: boolean
+  backendId: string
+  lastKeyVerifiedAt: number | null
+}
+
+/** `ConfigSyncService` 的可注入外部依赖（便于主进程挂载与隔离单测）。 */
+export interface ConfigSyncServiceDeps {
+  userDataPath: string
+  /** 当前设备的稳定标识（用于写入同步记录与密钥交接信封）。 */
+  getDeviceId: () => string
+  /** 当前设备的友好显示名（用于冲突双栏对比中的本机名称）。 */
+  getDeviceName: () => string
+  /** 返回当前账号登录态。 */
+  getAccountStatus: () => AccountStatus
+  /** 是否开启 Kettu 云服务（false 表示本地模式）。 */
+  isCloudEnabled: () => boolean
+  /** 获取有效 OAuth Access Token（未登录或本地模式返回 null）。 */
+  getAccessToken: () => Promise<string | null>
+  /** 账号服务基地址（默认 `https://www.kettu.sh`）。 */
+  accountBaseUrl?: string
+  /** 桌面端安全钥匙串加密器（未注入自定义 `keyStore` 时必填）。 */
+  identityCipher?: IdentityCipher
+  /** 可选自定义密钥存储（用于测试注入内存存储）。 */
+  keyStore?: SyncKeyStore
+  /** 本机工作区同步读写适配器。 */
+  adapter: LocalSyncAdapter & {
+    writeConflictBothCopy?: (params: {
+      domain: 'commands-roles' | 'workflows'
+      itemId: string
+      remoteValue: unknown
+      remoteDeviceLabel: string
+    }) => Promise<void>
+  }
+  /** 可选：自定义后端工厂（测试或第三方插件存储后端注入）。 */
+  createBackend?: (backendId: string, accountId: string) => SyncStorageBackend
+  /** 可选：列出已安装的第三方同步后端插件选项。 */
+  listPluginBackends?: () => ConfigSyncBackendOption[]
+  /** 可选：列出当前在线、可发起 Noise 密钥转交的已配对主机。 */
+  listOnlinePeers?: () => ConfigSyncOnlinePeer[]
+  /** 可选：将本机变更经 remote-host 热推给在线配对主机。 */
+  sendPeerNotification?: (notification: RemoteSyncPeerNotificationWire) => boolean
+  /** 可选：经 remote-host 向目标在线主机发起 Noise 密钥交接拉取请求。 */
+  requestRemoteKeyHandoff?: (params: {
+    hostId: string
+    accountId: string
+    targetDeviceId: string
+    nonce: string
+    ttlMs?: number
+  }) => Promise<RemoteSyncHandoffResult>
+  /** 可选：回传源主机主人的入站密钥交接审批结果。 */
+  answerRemoteKeyHandoffConfirm?: (
+    confirmId: number,
+    approved: boolean,
+    masterKeyBase64?: string,
+  ) => boolean
+  /** 可选：注入 fetch（用于官方云后端）。 */
+  fetch?: typeof fetch
+  now?: () => number
+  log?: {
+    info(message: string): void
+    warn(message: string): void
+    error(message: string, error?: unknown): void
+  }
+}
+
+interface PendingIncomingConfirm {
+  requestId: string
+  confirmId: number
+  accountId: string
+  timer: ReturnType<typeof setTimeout>
+}
+
+function defaultPersistedConfig(): PersistedSyncConfig {
+  return {
+    version: CONFIG_FILE_VERSION,
+    enabled: false,
+    coreDomains: { ...DEFAULT_CORE_DOMAINS },
+    optionalDomains: { ...DEFAULT_SERVICE_OPTIONAL_DOMAINS },
+    relayPushEnabled: true,
+    backendId: OFFICIAL_BACKEND_ID,
+    lastKeyVerifiedAt: null,
+  }
+}
+
+/** 判定账号在配置云同步中的档位（Pro / Free / SignedOut）。 */
+export function resolveConfigSyncPlan(
+  accountStatus: AccountStatus,
+  cloudEnabled: boolean,
+): ConfigSyncPlanKind {
+  if (!cloudEnabled || accountStatus.state !== 'signed-in') return 'signedOut'
+  const planId = accountStatus.plan?.id.toLowerCase() ?? ''
+  const sub = accountStatus.subscription.toLowerCase()
+  if (
+    planId.includes('pro') ||
+    planId.includes('team') ||
+    planId.includes('enterprise') ||
+    sub === 'active' ||
+    sub === 'trialing' ||
+    sub === 'pro' ||
+    (accountStatus.plan?.storageBytes ?? 0) >= 10 * 1024 * 1024 * 1024
+  ) {
+    return 'pro'
+  }
+  return 'free'
+}
+
+function enabledDomainsFromConfig(config: PersistedSyncConfig): ConfigSyncDomain[] {
+  const out: ConfigSyncDomain[] = []
+  for (const domain of CONFIG_SYNC_CORE_DOMAINS) {
+    if (config.coreDomains[domain]) out.push(domain)
+  }
+  if (
+    config.optionalDomains.botPersonas ||
+    config.optionalDomains.routines ||
+    config.optionalDomains.sshBookmarks ||
+    config.optionalDomains.modelProviders
+  ) {
+    out.push('optional')
+  }
+  return out
+}
+
+function extractConflictPreview(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>
+    if (typeof rec.content === 'string') return rec.content
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch {
+      return String(value)
+    }
+  }
+  return value === null || value === undefined ? '' : String(value)
+}
+
+function conflictTitleOf(conflict: SyncConflictCopy): string {
+  const candidate =
+    (conflict.localValue && typeof conflict.localValue === 'object'
+      ? (conflict.localValue as Record<string, unknown>).name
+      : undefined) ??
+    (conflict.remoteValue && typeof conflict.remoteValue === 'object'
+      ? (conflict.remoteValue as Record<string, unknown>).name
+      : undefined)
+  if (typeof candidate === 'string' && candidate.trim().length > 0) {
+    if (conflict.domain === 'commands-roles') {
+      return conflict.itemId.startsWith('command:') ? `/${candidate}.md` : `${candidate}.md`
+    }
+    return candidate
+  }
+  return conflict.itemId
+}
+
+/**
+ * 配置 E2EE 云同步主进程编排服务。
+ */
+export class ConfigSyncService {
+  private readonly syncDir: string
+  private readonly configPath: string
+  private readonly keyStore: SyncKeyStore
+  private readonly now: () => number
+  private readonly listeners = new Set<(state: ConfigSyncState) => void>()
+  private readonly peerListeners = new Set<(notification: SyncPeerChangeNotification) => void>()
+  private config: PersistedSyncConfig = defaultPersistedConfig()
+  private loaded = false
+  private stopped = false
+  private manager: ConfigSyncManager | null = null
+  private managerKey: string | null = null
+  private activeHandoff: ConfigSyncKeyHandoffRequest | null = null
+  private pendingIncoming: PendingIncomingConfirm | null = null
+  private lastError: string | null = null
+  private lastVaultGeneration = 0
+  private syncing = false
+
+  constructor(private readonly deps: ConfigSyncServiceDeps) {
+    this.syncDir = join(deps.userDataPath, 'sync')
+    this.configPath = join(this.syncDir, 'config.json')
+    this.now = deps.now ?? (() => Date.now())
+    if (deps.keyStore) {
+      this.keyStore = deps.keyStore
+    } else if (deps.identityCipher) {
+      this.keyStore = new SafeStorageSyncKeyStore(this.syncDir, deps.identityCipher)
+    } else {
+      throw new Error('ConfigSyncService requires either keyStore or identityCipher')
+    }
+  }
+
+  /** 启动时加载持久化配置并初始化当前账号上下文的同步管理器（未登录/Free 均安全降级）。 */
+  async start(): Promise<void> {
+    await this.ensureLoaded()
+    await this.reconcileManager()
+    await this.emitChanged()
+  }
+
+  /** 退出应用时停止监听、拒绝未决密钥转交并清理定时器。 */
+  stop(): void {
+    this.stopped = true
+    this.manager?.stopPeerListening()
+    this.manager = null
+    this.managerKey = null
+    if (this.pendingIncoming) {
+      clearTimeout(this.pendingIncoming.timer)
+      this.deps.answerRemoteKeyHandoffConfirm?.(this.pendingIncoming.confirmId, false)
+      this.pendingIncoming = null
+    }
+    this.listeners.clear()
+    this.peerListeners.clear()
+  }
+
+  /** 订阅云同步完整状态变化，返回取消订阅函数。 */
+  onChange(listener: (state: ConfigSyncState) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** 账号登录态、订阅套餐或本地模式切换时重新校准同步引擎与状态推送。 */
+  async onAccountChanged(): Promise<void> {
+    if (this.stopped) return
+    await this.ensureLoaded()
+    await this.reconcileManager()
+    await this.emitChanged()
+  }
+
+  /** 在线已配对主机列表变更时刷新 UI 中可选的密钥转交源主机列表。 */
+  onOnlinePeersChanged(): void {
+    if (this.stopped || this.listeners.size === 0) return
+    void this.emitChanged()
+  }
+
+  /** 已安装或启停的第三方同步后端插件列表发生变化时，实时刷新并推送下拉列表状态。 */
+  async onPluginBackendsChanged(): Promise<void> {
+    if (this.stopped) return
+    await this.ensureLoaded()
+    await this.emitChanged()
+  }
+
+  /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
+  handleIncomingPeerNotification(wire: RemoteSyncPeerNotificationWire): void {
+    if (this.stopped || !this.config.relayPushEnabled) return
+    const notification: SyncPeerChangeNotification = {
+      accountId: wire.accountId,
+      sourceDeviceId: wire.sourceDeviceId,
+      vaultGeneration: wire.vaultGeneration,
+      sentAt: wire.sentAt,
+      changes: wire.changes.map((entry) => ({
+        domain: entry.domain,
+        itemId: entry.itemId,
+        revision: entry.revision,
+        deleted: entry.deleted,
+        ...(entry.etag !== undefined ? { etag: entry.etag } : {}),
+        ...(entry.schemaVersion !== undefined ? { schemaVersion: entry.schemaVersion } : {}),
+        ...(entry.ciphertextBase64 !== undefined
+          ? { ciphertext: new Uint8Array(Buffer.from(entry.ciphertextBase64, 'base64')) }
+          : {}),
+        updatedAt: entry.updatedAt,
+      })),
+    }
+    for (const listener of [...this.peerListeners]) {
+      try {
+        listener(notification)
+      } catch (error) {
+        this.deps.log?.warn(`Sync peer notification listener failed: ${String(error)}`)
+      }
+    }
+  }
+
+  /** 源主机收到新设备的 Noise 密钥转交请求：挂起展示 6 位 SAS 安全码等待主人确认。 */
+  handleIncomingKeyHandoffConfirm(prompt: RemoteSyncHandoffConfirmPrompt): void {
+    if (this.stopped) {
+      this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+      return
+    }
+    const accountId = this.activeAccountId()
+    if (!accountId || accountId !== prompt.accountId) {
+      this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+      return
+    }
+    if (this.pendingIncoming) {
+      clearTimeout(this.pendingIncoming.timer)
+      this.deps.answerRemoteKeyHandoffConfirm?.(this.pendingIncoming.confirmId, false)
+    }
+
+    const requestId = `handoff-in-${prompt.confirmId}`
+    const ttl = Math.max(1_000, prompt.expiresAt - this.now())
+    const timer = setTimeout(() => {
+      if (this.pendingIncoming?.requestId !== requestId) return
+      this.pendingIncoming = null
+      if (this.activeHandoff?.requestId === requestId && this.activeHandoff.status === 'pending') {
+        this.activeHandoff = { ...this.activeHandoff, status: 'expired' }
+      }
+      this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+      void this.emitChanged()
+    }, ttl)
+    timer.unref?.()
+
+    this.pendingIncoming = {
+      requestId,
+      confirmId: prompt.confirmId,
+      accountId: prompt.accountId,
+      timer,
+    }
+    this.activeHandoff = {
+      requestId,
+      direction: 'incoming',
+      peerDeviceId: prompt.requestingDeviceId,
+      peerDeviceName: prompt.requestingDeviceName,
+      viaLabel: prompt.via === 'direct' ? 'direct' : 'noise',
+      sasCode: prompt.sasCode,
+      createdAt: prompt.createdAt,
+      expiresAt: prompt.expiresAt,
+      status: 'pending',
+    }
+    void this.emitChanged()
+  }
+
+  /** 返回完整的配置 E2EE 云同步状态快照。 */
+  async getState(): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    await this.reconcileManager()
+    return this.buildState()
+  }
+
+  /** Pro 首次开启全新同步：生成 256-bit 同步主密钥、保存钥匙串、开启同步并执行首轮推送。 */
+  async enableFresh(): Promise<{
+    state: ConfigSyncState
+    recovery: ConfigSyncRecoveryCodeResult
+  }> {
+    await this.ensureLoaded()
+    const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
+    if (this.config.backendId === OFFICIAL_BACKEND_ID && plan !== 'pro') {
+      throw new Error('Official Kettu Cloud sync requires a Pro plan')
+    }
+    const manager = await this.requireManager()
+    const { recoveryCode, fingerprint } = await manager.initializeNewKey()
+    const verifiedAt = this.now()
+    this.config.enabled = true
+    this.config.lastKeyVerifiedAt = verifiedAt
+    this.lastError = null
+    await this.saveConfig()
+
+    await this.runSyncInternal(manager)
+    const state = await this.buildState()
+    this.broadcast(state)
+    return {
+      state,
+      recovery: {
+        recoveryCode,
+        segments: recoveryCode.split('-'),
+        fingerprint,
+        verifiedAt,
+      },
+    }
+  }
+
+  /** 新设备输入格式化恢复码校验、写入安全存储、开启同步并立即拉取解密恢复。 */
+  async restoreWithRecoveryCode(code: string): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const manager = await this.requireManager()
+    await manager.importRecoveryCode(code)
+    this.config.enabled = true
+    this.config.lastKeyVerifiedAt = this.now()
+    this.lastError = null
+    await this.saveConfig()
+
+    await this.runSyncInternal(manager)
+    return this.emitChanged()
+  }
+
+  /** 导出当前账号已就绪的同步主密钥格式化恢复码与指纹供用户查看与复制。 */
+  async getRecoveryCode(): Promise<ConfigSyncRecoveryCodeResult> {
+    await this.ensureLoaded()
+    const accountId = this.storageAccountId()
+    const loaded = await this.keyStore.loadKey(accountId)
+    if (!loaded) {
+      throw new Error('Sync master key is not initialized on this computer')
+    }
+    const recoveryCode = encodeRecoveryCode(loaded.masterKey)
+    const fingerprint = masterKeyFingerprint(loaded.masterKey)
+    const verifiedAt = this.config.lastKeyVerifiedAt ?? this.now()
+    if (this.config.lastKeyVerifiedAt === null) {
+      this.config.lastKeyVerifiedAt = verifiedAt
+      await this.saveConfig()
+    }
+    return {
+      recoveryCode,
+      segments: recoveryCode.split('-'),
+      fingerprint,
+      verifiedAt,
+    }
+  }
+
+  /** 新设备向在线已配对源主机发起 Noise 密钥转交，立即生成 6 位 SAS 安全码供双方核对。 */
+  async requestKeyHandoff(targetHostId?: string): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const accountId = this.activeAccountId()
+    if (!accountId) {
+      throw new Error('Sign in to your Kettu account before requesting a key handoff')
+    }
+    const peers = this.deps.listOnlinePeers?.() ?? []
+    const chosen = targetHostId ? peers.find((p) => p.hostId === targetHostId) : peers[0]
+    if (!chosen) {
+      throw new Error('No online paired computer is available for key handoff')
+    }
+
+    const nonce = randomBytes(16).toString('base64url')
+    const targetDeviceId = this.deps.getDeviceId()
+    const sasCode = computeHandoffSasCode({ accountId, targetDeviceId, nonce })
+    const createdAt = this.now()
+    const requestId = `handoff-out-${createdAt}-${nonce.slice(0, 8)}`
+
+    this.activeHandoff = {
+      requestId,
+      direction: 'outgoing',
+      peerDeviceId: chosen.hostId,
+      peerDeviceName: chosen.name,
+      viaLabel: 'noise',
+      sasCode,
+      createdAt,
+      expiresAt: createdAt + HANDOFF_TTL_MS,
+      status: 'pending',
+    }
+    const pendingState = await this.emitChanged()
+
+    if (!this.deps.requestRemoteKeyHandoff) {
+      return pendingState
+    }
+
+    void this.deps
+      .requestRemoteKeyHandoff({
+        hostId: chosen.hostId,
+        accountId,
+        targetDeviceId,
+        nonce,
+        ttlMs: HANDOFF_TTL_MS,
+      })
+      .then(async (result) => {
+        if (this.stopped || this.activeHandoff?.requestId !== requestId) return
+        if (!result.ok) {
+          this.activeHandoff = {
+            ...this.activeHandoff,
+            status: result.code === 'forbidden' ? 'rejected' : 'failed',
+            error: result.message,
+          }
+          await this.emitChanged()
+          return
+        }
+        const manager = await this.requireManager()
+        await manager.acceptKeyHandoff(JSON.stringify(result.envelope))
+        this.config.enabled = true
+        this.config.lastKeyVerifiedAt = this.now()
+        this.lastError = null
+        await this.saveConfig()
+        this.activeHandoff = { ...this.activeHandoff, status: 'completed' }
+        await this.runSyncInternal(manager)
+        await this.emitChanged()
+      })
+      .catch(async (error: unknown) => {
+        if (this.stopped || this.activeHandoff?.requestId !== requestId) return
+        this.activeHandoff = {
+          ...this.activeHandoff,
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+        }
+        await this.emitChanged()
+      })
+
+    return pendingState
+  }
+
+  /** 源主机主人核对 6 位安全码一致后批准转交主密钥。 */
+  async approveKeyHandoff(requestId: string): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const pending = this.pendingIncoming
+    if (!pending || pending.requestId !== requestId) {
+      throw new Error('Key handoff request is no longer pending')
+    }
+    const loaded = await this.keyStore.loadKey(pending.accountId)
+    if (!loaded) {
+      throw new Error('Sync master key is not initialized on this computer')
+    }
+    clearTimeout(pending.timer)
+    this.pendingIncoming = null
+    this.deps.answerRemoteKeyHandoffConfirm?.(
+      pending.confirmId,
+      true,
+      Buffer.from(loaded.masterKey).toString('base64'),
+    )
+    if (this.activeHandoff?.requestId === requestId) {
+      this.activeHandoff = { ...this.activeHandoff, status: 'approved' }
+    }
+    this.config.lastKeyVerifiedAt = this.now()
+    await this.saveConfig()
+    return this.emitChanged()
+  }
+
+  /** 拒绝或取消当前进行中的密钥转交请求。 */
+  async rejectKeyHandoff(requestId: string): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    if (this.pendingIncoming?.requestId === requestId) {
+      clearTimeout(this.pendingIncoming.timer)
+      const confirmId = this.pendingIncoming.confirmId
+      this.pendingIncoming = null
+      this.deps.answerRemoteKeyHandoffConfirm?.(confirmId, false)
+    }
+    if (this.activeHandoff?.requestId === requestId) {
+      this.activeHandoff = { ...this.activeHandoff, status: 'rejected' }
+    }
+    return this.emitChanged()
+  }
+
+  /** 切换配置云同步总开关。 */
+  async setEnabled(enabled: boolean): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    this.config.enabled = enabled
+    if (!enabled) this.lastError = null
+    await this.saveConfig()
+    const manager = await this.reconcileManager()
+    if (enabled && manager) {
+      const hasKey = await this.keyStore.hasKey(this.storageAccountId())
+      if (hasKey) await this.runSyncInternal(manager)
+    }
+    return this.emitChanged()
+  }
+
+  /** 切换 7 核心域或 4 可选扩展域中的单项开关。 */
+  async setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    if ((CONFIG_SYNC_CORE_DOMAINS as readonly string[]).includes(domain)) {
+      this.config.coreDomains[domain as ConfigSyncCoreDomain] = enabled
+    } else if ((CONFIG_SYNC_OPTIONAL_KEYS as readonly string[]).includes(domain)) {
+      this.config.optionalDomains[domain as keyof SyncOptionalDomains] = enabled
+    } else {
+      throw new Error(`Unknown sync domain: ${String(domain)}`)
+    }
+    await this.saveConfig()
+    this.manager?.updateDomainConfig(
+      enabledDomainsFromConfig(this.config),
+      this.config.optionalDomains,
+    )
+    return this.emitChanged()
+  }
+
+  /** 切换在线设备中继热推开关（Free 与 Pro 账号均可独立开关）。 */
+  async setRelayPushEnabled(enabled: boolean): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    this.config.relayPushEnabled = enabled
+    await this.saveConfig()
+    if (enabled) {
+      this.manager?.startPeerListening((error) => {
+        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
+      })
+    } else {
+      this.manager?.stopPeerListening()
+    }
+    return this.emitChanged()
+  }
+
+  /** 切换离线密文存储后端（官方 Kettu Cloud 或已安装的社区同步后端插件）。 */
+  async setBackend(backendId: string): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const available = this.listAvailableBackends()
+    if (!available.some((b) => b.id === backendId)) {
+      throw new Error(`Unknown sync storage backend: ${backendId}`)
+    }
+    this.config.backendId = backendId
+    await this.saveConfig()
+    await this.reconcileManager(true)
+    return this.emitChanged()
+  }
+
+  /** 立即触发一轮端到端加密双向同步。 */
+  async syncNow(): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const manager = await this.requireManager()
+    await this.runSyncInternal(manager)
+    return this.emitChanged()
+  }
+
+  /** 批量批准或拒绝 S6 待确认可执行资产。 */
+  async resolveGateItems(input: ConfigSyncResolveGateInput): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const manager = await this.requireManager()
+    if (input.approveIds.length > 0) {
+      await manager.approveExecutables(input.approveIds)
+    }
+    if (input.rejectIds.length > 0) {
+      await manager.rejectExecutables(input.rejectIds)
+    }
+    return this.emitChanged()
+  }
+
+  /** 解决一条文本并发冲突（保留本机 / 采用远端 / 两份都保留）。 */
+  async resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const manager = await this.requireManager()
+    if (input.strategy === 'both') {
+      const conflicts = await manager.listConflicts()
+      const target = conflicts.find((item) => item.id === input.id)
+      if (!target) throw new Error(`Sync conflict not found: ${input.id}`)
+      if (
+        (target.domain === 'commands-roles' || target.domain === 'workflows') &&
+        this.deps.adapter.writeConflictBothCopy
+      ) {
+        await this.deps.adapter.writeConflictBothCopy({
+          domain: target.domain,
+          itemId: target.itemId,
+          remoteValue: target.remoteValue,
+          remoteDeviceLabel: target.remoteDeviceId ?? 'remote',
+        })
+      }
+      await manager.resolveConflict(input.id, 'local')
+    } else {
+      await manager.resolveConflict(input.id, input.strategy)
+    }
+    return this.emitChanged()
+  }
+
+  /** 从指定的同步前本地自动快照一键回滚。 */
+  async restoreSnapshot(snapshotId: string): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const manager = await this.requireManager()
+    await manager.rollback(snapshotId)
+    return this.emitChanged()
+  }
+
+  /** 清空云端密文库并刷新加密代次（绝不删除本机现有配置文件）。 */
+  async resetCloudVault(): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    const manager = await this.requireManager()
+    const resetResult = await manager.resetVault({ rotateKey: false })
+    this.lastVaultGeneration = resetResult.vaultGeneration
+    const accountId = this.activeAccountId() ?? LOCAL_ACCOUNT_FALLBACK
+    await this.keyStore.deleteKey(accountId)
+    this.config.enabled = false
+    this.config.lastKeyVerifiedAt = null
+    this.activeHandoff = null
+    this.lastError = null
+    await this.saveConfig()
+    this.manager?.stopPeerListening()
+    this.manager = null
+    this.managerKey = null
+    return this.emitChanged()
+  }
+
+  private async ensureLoaded(): Promise<void> {
+    if (this.loaded) return
+    this.loaded = true
+    const read = await readJsonFile(this.configPath)
+    if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
+      const parsed = read.value as Partial<PersistedSyncConfig>
+      if (parsed.version === CONFIG_FILE_VERSION) {
+        this.config = {
+          version: CONFIG_FILE_VERSION,
+          enabled: parsed.enabled === true,
+          coreDomains: {
+            ...DEFAULT_CORE_DOMAINS,
+            ...(parsed.coreDomains && typeof parsed.coreDomains === 'object'
+              ? parsed.coreDomains
+              : {}),
+          },
+          optionalDomains: {
+            ...DEFAULT_SERVICE_OPTIONAL_DOMAINS,
+            ...(parsed.optionalDomains && typeof parsed.optionalDomains === 'object'
+              ? parsed.optionalDomains
+              : {}),
+          },
+          relayPushEnabled: parsed.relayPushEnabled !== false,
+          backendId:
+            typeof parsed.backendId === 'string' && parsed.backendId.length > 0
+              ? parsed.backendId
+              : OFFICIAL_BACKEND_ID,
+          lastKeyVerifiedAt:
+            typeof parsed.lastKeyVerifiedAt === 'number' &&
+            Number.isFinite(parsed.lastKeyVerifiedAt)
+              ? parsed.lastKeyVerifiedAt
+              : null,
+        }
+      }
+    }
+  }
+
+  private async saveConfig(): Promise<void> {
+    await writeFileAtomic(
+      this.configPath,
+      `${JSON.stringify(this.config, null, 2)}\n`,
+      CONFIG_FILE_MODE,
+    )
+  }
+
+  private activeAccountId(): string | null {
+    if (!this.deps.isCloudEnabled()) return null
+    const status = this.deps.getAccountStatus()
+    return status.state === 'signed-in' ? status.account.id : null
+  }
+
+  private storageAccountId(): string {
+    return this.activeAccountId() ?? LOCAL_ACCOUNT_FALLBACK
+  }
+
+  private listAvailableBackends(): ConfigSyncBackendOption[] {
+    const official: ConfigSyncBackendOption = {
+      id: OFFICIAL_BACKEND_ID,
+      name: 'Kettu Cloud',
+      kind: 'official',
+      requiresPro: true,
+    }
+    const plugins = this.deps.listPluginBackends?.() ?? []
+    const seen = new Set<string>([official.id])
+    const out: ConfigSyncBackendOption[] = [official]
+    for (const item of plugins) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        out.push(item)
+      }
+    }
+    return out
+  }
+
+  private createPeerNotifier(): SyncPeerNotifier {
+    return {
+      notify: async (notification) => {
+        if (!this.config.relayPushEnabled || !this.deps.sendPeerNotification) return
+        const wire: RemoteSyncPeerNotificationWire = {
+          accountId: notification.accountId,
+          sourceDeviceId: notification.sourceDeviceId,
+          vaultGeneration: notification.vaultGeneration,
+          sentAt: notification.sentAt,
+          changes: notification.changes.map((entry) => ({
+            domain: entry.domain,
+            itemId: entry.itemId,
+            revision: entry.revision,
+            deleted: entry.deleted,
+            ...(entry.etag !== undefined ? { etag: entry.etag } : {}),
+            ...(entry.schemaVersion !== undefined ? { schemaVersion: entry.schemaVersion } : {}),
+            ...(entry.ciphertext !== undefined
+              ? { ciphertextBase64: Buffer.from(entry.ciphertext).toString('base64') }
+              : {}),
+            updatedAt: entry.updatedAt,
+          })),
+        }
+        this.deps.sendPeerNotification(wire)
+      },
+      subscribe: (listener) => {
+        this.peerListeners.add(listener)
+        return () => {
+          this.peerListeners.delete(listener)
+        }
+      },
+    }
+  }
+
+  private async reconcileManager(forceRebuild = false): Promise<ConfigSyncManager | null> {
+    const accountId = this.storageAccountId()
+    const backendId = this.config.backendId
+    const key = `${accountId}\0${backendId}`
+    if (!forceRebuild && this.manager && this.managerKey === key) {
+      this.manager.updateDomainConfig(
+        enabledDomainsFromConfig(this.config),
+        this.config.optionalDomains,
+      )
+      return this.manager
+    }
+
+    this.manager?.stopPeerListening()
+    const backend: SyncStorageBackend = this.deps.createBackend
+      ? this.deps.createBackend(backendId, accountId)
+      : new KettuCloudSyncBackend({
+          accountUrl: this.deps.accountBaseUrl ?? ACCOUNT_URL,
+          getAccessToken: () => this.deps.getAccessToken(),
+          deviceId: this.deps.getDeviceId(),
+          ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
+        })
+
+    const accountDir = join(
+      this.syncDir,
+      accountId === LOCAL_ACCOUNT_FALLBACK ? 'local' : accountId,
+    )
+    // 为非官方第三方插件后端隔离游标、ETag 与快照目录，避免切换存储后端时产生游标或代次串扰。
+    const backendDir =
+      backendId === OFFICIAL_BACKEND_ID
+        ? accountDir
+        : join(
+            accountDir,
+            'backends',
+            createHash('sha256').update(backendId).digest('hex').slice(0, 16),
+          )
+    const nextManager = new ConfigSyncManager({
+      accountId,
+      deviceId: this.deps.getDeviceId(),
+      dataDir: backendDir,
+      keyStore: this.keyStore,
+      backend,
+      adapter: this.deps.adapter,
+      peerNotifier: this.createPeerNotifier(),
+      enabledDomains: enabledDomainsFromConfig(this.config),
+      optionalDomains: this.config.optionalDomains,
+      maxBackups: SYNC_MAX_BACKUPS,
+      now: this.now,
+    })
+
+    if (this.config.relayPushEnabled) {
+      nextManager.startPeerListening((error) => {
+        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
+      })
+    }
+
+    this.manager = nextManager
+    this.managerKey = key
+    return nextManager
+  }
+
+  private async requireManager(): Promise<ConfigSyncManager> {
+    const manager = await this.reconcileManager()
+    if (!manager) throw new Error('Config sync manager is unavailable')
+    return manager
+  }
+
+  private async runSyncInternal(manager: ConfigSyncManager): Promise<void> {
+    if (this.syncing) return
+    this.syncing = true
+    await this.emitChanged()
+    try {
+      const result = await manager.sync()
+      if (result.status === 'error') {
+        this.lastError = result.error ?? 'Config sync failed'
+      } else if (result.status === 'pro_required') {
+        this.lastError = 'pro_required'
+      } else {
+        this.lastError = null
+      }
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error)
+    } finally {
+      this.syncing = false
+    }
+  }
+
+  private async buildState(): Promise<ConfigSyncState> {
+    const accountStatus = this.deps.getAccountStatus()
+    const cloudEnabled = this.deps.isCloudEnabled()
+    const plan = resolveConfigSyncPlan(accountStatus, cloudEnabled)
+    const accountId = this.storageAccountId()
+    const keyEntry = await this.keyStore.loadKey(accountId).catch(() => null)
+    const keyInitialized = keyEntry !== null
+    const keyFingerprint = keyEntry ? masterKeyFingerprint(keyEntry.masterKey) : null
+    const manager = this.manager
+    const summary = manager ? await manager.getStatus() : null
+    const stats = manager
+      ? await manager.getObjectStats()
+      : { objectCount: 0, syncedDomainCount: 0 }
+    const pendingApprovals = manager ? await manager.listPendingApprovals() : []
+    const rawConflicts = manager ? await manager.listConflicts() : []
+    const snapshots = manager ? await manager.listBackups() : []
+    const localDeviceName = this.deps.getDeviceName()
+
+    const conflicts: ConfigSyncConflictItem[] = rawConflicts.map((c) => ({
+      id: c.id,
+      domain: c.domain,
+      itemId: c.itemId,
+      title: conflictTitleOf(c),
+      detectedAt: c.detectedAt,
+      localUpdatedAt: c.localUpdatedAt,
+      remoteUpdatedAt: c.remoteUpdatedAt,
+      localDeviceName: c.localDeviceId || localDeviceName,
+      remoteDeviceName: c.remoteDeviceId || 'Remote computer',
+      localPreview: extractConflictPreview(c.localValue),
+      remotePreview: extractConflictPreview(c.remoteValue),
+    }))
+
+    const quotaBytes =
+      this.config.backendId !== OFFICIAL_BACKEND_ID
+        ? (summary?.quotaBytes ?? null)
+        : (summary?.quotaBytes ??
+          (accountStatus.state === 'signed-in' && accountStatus.plan
+            ? accountStatus.plan.storageBytes
+            : plan === 'pro'
+              ? PRO_DEFAULT_QUOTA_BYTES
+              : null))
+
+    const managePlanUrl =
+      accountStatus.state === 'signed-in'
+        ? accountStatus.manageUrl
+        : `${(this.deps.accountBaseUrl ?? ACCOUNT_URL).replace(/\/+$/, '')}/account/`
+
+    const derivedStatus = this.syncing
+      ? 'syncing'
+      : plan !== 'pro' && this.config.backendId === OFFICIAL_BACKEND_ID
+        ? 'pro_required'
+        : !this.config.enabled
+          ? 'disabled'
+          : !keyInitialized
+            ? 'locked'
+            : (summary?.state ?? 'idle')
+
+    const enabledCoreCount = CONFIG_SYNC_CORE_DOMAINS.filter(
+      (d) => this.config.coreDomains[d],
+    ).length
+
+    return {
+      enabled: this.config.enabled,
+      status: derivedStatus,
+      plan,
+      cloudOff: !cloudEnabled,
+      keyInitialized,
+      keyFingerprint,
+      lastKeyVerifiedAt: this.config.lastKeyVerifiedAt,
+      lastSyncAt: summary?.lastSyncAt ?? null,
+      vaultGeneration: summary?.vaultGeneration || this.lastVaultGeneration,
+      objectCount: stats.objectCount,
+      syncedDomainCount: stats.syncedDomainCount > 0 ? stats.syncedDomainCount : enabledCoreCount,
+      usedBytes: summary?.usedBytes ?? 0,
+      quotaBytes,
+      coreDomains: { ...this.config.coreDomains },
+      optionalDomains: { ...this.config.optionalDomains },
+      backendId: this.config.backendId,
+      availableBackends: this.listAvailableBackends(),
+      relayPushEnabled: this.config.relayPushEnabled,
+      pendingApprovals,
+      conflicts,
+      snapshots,
+      maxSnapshots: SYNC_MAX_BACKUPS,
+      handoff: this.activeHandoff ? { ...this.activeHandoff } : null,
+      onlinePeers: this.deps.listOnlinePeers?.() ?? [],
+      managePlanUrl,
+      error: this.lastError ?? summary?.error ?? null,
+    }
+  }
+
+  private broadcast(state: ConfigSyncState): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(state)
+      } catch (error) {
+        this.deps.log?.warn(`Config sync listener failed: ${String(error)}`)
+      }
+    }
+  }
+
+  private async emitChanged(): Promise<ConfigSyncState> {
+    const state = await this.buildState()
+    if (!this.stopped) this.broadcast(state)
+    return state
+  }
+}

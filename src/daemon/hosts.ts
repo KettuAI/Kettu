@@ -9,6 +9,7 @@ import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { TerminalCall } from '@shared/terminal-agent'
 import path from 'node:path'
 import type {
@@ -195,6 +196,7 @@ export interface HostsOptions {
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
   botChannelSecret?(connectionId: unknown, values: unknown): Promise<string | null>
+  providerKey?(providerId: unknown, value: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
@@ -312,6 +314,9 @@ export class Hosts {
   private nextTerminalBusy = 1
   /** The agent host's log level since detailed records last changed; a restart takes it again. */
   private logLevel: { level: 'debug' | 'info'; verbose: boolean } | null = null
+  /** 最近一次从 agent-host 同步的已启用插件权限与标题，remote-host 重启后自动重放。 */
+  private pluginPermissions: Record<string, string[]> = {}
+  private pluginTitles: Record<string, string> = {}
 
   constructor(private readonly options: HostsOptions) {
     this.settings = options.settings
@@ -565,6 +570,15 @@ export class Hosts {
       shutdownMessage: { type: 'remote-host:shutdown', reason: 'stopping' },
       readyType: 'remote-host:ready',
       stoppedType: 'remote-host:stopped',
+      onReady: () => {
+        if (Object.keys(this.pluginPermissions).length > 0) {
+          this.remote.post({
+            type: 'remote-host:plugin-permissions',
+            permissions: this.pluginPermissions,
+            titles: this.pluginTitles,
+          })
+        }
+      },
       onMessage: (message) => this.receiveRemote(message),
       onExit: () => {
         this.setRemoteStatus(null)
@@ -1497,6 +1511,29 @@ export class Hosts {
     })
   }
 
+  /** 将 daemon 中插件发起的远程数据原语调用转发至 remote-host 并回传结果。 */
+  private async pluginRemoteCall(
+    callId: number,
+    pluginId: string,
+    call: PluginRemoteCall,
+  ): Promise<void> {
+    const timeoutMs = call.kind === 'inbox.send' ? 120_000 : 30_000
+    const reply = await this.request(
+      (requestId) => ({
+        type: 'remote-host:plugin-remote-call',
+        requestId,
+        pluginId,
+        call,
+      }),
+      timeoutMs,
+    )
+    const answer: PluginRemoteAnswer =
+      reply?.type === 'remote-host:plugin-remote-result'
+        ? reply.answer
+        : { ok: false, code: 'unavailable', message: 'Remote host did not answer plugin call' }
+    this.agent.post({ type: 'plugin-remote-result', callId, answer })
+  }
+
   /** Runs an agent's terminal call on the terminal host, starting it on the first one. */
   private async terminalCall(callId: number, call: TerminalCall): Promise<void> {
     try {
@@ -1668,7 +1705,29 @@ export class Hosts {
       case 'remote-host:discovery-answer':
       case 'remote-host:discovered':
       case 'remote-host:reverse-host':
+      case 'remote-host:plugin-remote-result':
         this.requests.get(message.requestId)?.(message)
+        break
+      case 'remote-host:plugin-remote-message':
+        if (
+          typeof message.pluginId === 'string' &&
+          typeof message.fromHostId === 'string' &&
+          typeof message.channel === 'string'
+        ) {
+          this.agent.post({
+            type: 'host:plugin-remote-message',
+            pluginId: message.pluginId,
+            fromHostId: message.fromHostId,
+            channel: message.channel,
+            payload: message.payload,
+          })
+        }
+        break
+      case 'remote-host:user-forwards-changed':
+      case 'remote-host:inbox-received':
+      case 'remote-host:sync-peer-notify':
+      case 'remote-host:sync-handoff-confirm':
+      case 'remote-host:sync-handoff-result':
         break
       case 'remote-host:admin-call':
         void this.answerAdmin(message)
@@ -1732,6 +1791,40 @@ export class Hosts {
         break
       case 'host:plugin-themes':
         this.options.pluginThemes?.()
+        break
+      case 'host:plugin-state':
+        this.pluginPermissions =
+          typeof message.permissions === 'object' &&
+          message.permissions !== null &&
+          !Array.isArray(message.permissions)
+            ? message.permissions
+            : {}
+        this.pluginTitles =
+          typeof message.titles === 'object' &&
+          message.titles !== null &&
+          !Array.isArray(message.titles)
+            ? message.titles
+            : {}
+        this.remote.post({
+          type: 'remote-host:plugin-permissions',
+          permissions: this.pluginPermissions,
+          titles: this.pluginTitles,
+        })
+        break
+      case 'host:plugin-tunnels-close':
+        if (typeof message.pluginId === 'string' && message.pluginId.length > 0) {
+          this.remote.post({ type: 'remote-host:plugin-tunnels-close', pluginId: message.pluginId })
+        }
+        break
+      case 'host:plugin-remote-call':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          typeof message.pluginId === 'string' &&
+          typeof message.call === 'object' &&
+          message.call !== null
+        ) {
+          void this.pluginRemoteCall(message.callId, message.pluginId, message.call)
+        }
         break
       case 'host:device-call':
         if (Number.isSafeInteger(message.callId) && typeof message.call === 'object') {
@@ -1854,6 +1947,17 @@ export class Hosts {
           ).then((error) => this.agent.post({ type: 'bot-channel-secret-result', callId, error }))
         }
         break
+      case 'host:provider-key':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId } = message
+          const run = this.options.providerKey
+          void (
+            run
+              ? run(message.providerId, message.value)
+              : Promise.resolve('The daemon keeps no API keys for model providers.')
+          ).then((error) => this.agent.post({ type: 'provider-key-result', callId, error }))
+        }
+        break
       case 'host:trash-call':
         if (Number.isSafeInteger(message.callId)) {
           // Under Node.js the host reaches no system trash, so a delete there asks to remove for good.
@@ -1970,6 +2074,9 @@ export class Hosts {
       case 'host:artifact-content':
       case 'host:artifact-list':
       case 'host:artifact-import':
+      case 'host:sync-snapshot':
+      case 'host:sync-apply':
+      case 'host:sync-backend-result':
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)

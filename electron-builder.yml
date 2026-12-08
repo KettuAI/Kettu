@@ -137,6 +137,10 @@ linux:
   # Standard Freedesktop hicolor icon sizes (16..512 px); a lone 1024 px PNG is ignored by desktop
   # loaders whose hicolor index.theme stops at 512x512.
   icon: build/icons
+  # Match Electron's lowercase app_id / WM_CLASS (from desktopName: kettu.desktop) and autostart entry.
+  desktop:
+    entry:
+      StartupWMClass: kettu
   files:
     - out/**/*
     - package.json

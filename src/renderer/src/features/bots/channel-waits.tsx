@@ -1,5 +1,4 @@
-// What a Bot's chat channels wait on the owner for, listed under Waiting for you in its tasks: group
-// replies kept to be sent first, and groups asking to let the Bot in.
+// Channel items waiting on the owner, rendered as attention cards in the Bot's Tasks section.
 
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -9,16 +8,13 @@ import {
   type BotChannelView,
   type BotView,
 } from '@shared/bots'
-import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { closeBotManage } from '@renderer/stores/view'
 import { ChannelMark } from './channel-mark'
 
-const DOT = 'size-2 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]'
-
-/** A group reply kept for the owner to send first; opens its chat. */
+/** A group reply held for the owner to confirm before sending; opens its chat. */
 export function ReplyRow({
   bot,
   reply,
@@ -30,36 +26,29 @@ export function ReplyRow({
 }) {
   const { t } = useTranslation('bots')
   const showChat = useBotsStore((s) => s.showChat)
+  const open = () => {
+    closeBotManage()
+    showChat(bot.id, reply.chatId)
+  }
   return (
-    <div className="flex items-center rounded-[9px] transition-colors hover:bg-(--bg-hover)">
-      <button
-        type="button"
-        onClick={() => {
-          closeBotManage()
-          showChat(bot.id, reply.chatId)
-        }}
-        className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 py-1.5 pl-2 text-left outline-none focus-ring"
-      >
-        <span className="grid w-4.5 shrink-0 place-items-center text-tertiary">
-          <ChannelMark channel={channel} size={15} />
-        </span>
-        <span className="grid min-w-0 flex-1 gap-px">
-          <span className="truncate text-ui text-primary">
-            {t('work.replyWaiting', { chat: reply.chatTitle })}
-          </span>
-          <span className="truncate text-caption text-tertiary">
-            {t('work.replyWaitingMeta', { chat: reply.chatTitle })}
-          </span>
-        </span>
-        <span className="grid min-w-4 shrink-0 place-items-center pr-2">
-          <span role="img" aria-label={t('requestStatus.waiting_user')} className={DOT} />
-        </span>
-      </button>
+    <div className="kbp-ask">
+      <span className="kbp-it__tile">
+        <ChannelMark channel={channel} size={15} />
+      </span>
+      <div className="kbp-it__main">
+        <span className="kbp-it__t">{t('work.replyWaiting', { chat: reply.chatTitle })}</span>
+        <span className="kbp-it__d">{t('work.replyWaitingMeta', { chat: reply.chatTitle })}</span>
+        <div className="kbp-ask__acts">
+          <button type="button" className="kbp-btn" data-variant="primary" onClick={open}>
+            {t('tasks.handleInChat')}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
 
-/** A group asking to let the Bot in, answered in place. */
+/** A group asking to let the Bot in, answered in place inside the card. */
 export function GroupRow({
   bot,
   channel,
@@ -83,26 +72,40 @@ export function GroupRow({
     }
   }
   return (
-    <div className="flex min-h-12 items-center gap-2.5 rounded-[9px] py-1.5 pr-1 pl-2 transition-colors hover:bg-(--bg-hover)">
-      <span className="grid w-4.5 shrink-0 place-items-center text-tertiary">
+    <div className="kbp-ask">
+      <span className="kbp-it__tile">
         <ChannelMark channel={channel} size={15} />
       </span>
-      <span className="grid min-w-0 flex-1 gap-px">
-        <span className="truncate text-ui text-primary">
+      <div className="kbp-it__main">
+        <span className="kbp-it__t">
           {t('channel.groupWants', { group: group.title, name: bot.name })}
         </span>
         {group.ask && (
-          <span className="truncate text-caption text-tertiary" title={group.ask.text}>
+          <span className="kbp-it__d" title={group.ask.text}>
             {group.ask.text}
           </span>
         )}
-      </span>
-      <Button variant="ghost" size="xs" disabled={busy} onClick={() => void reply(false)}>
-        {t('channel.decline')}
-      </Button>
-      <Button variant="outline" size="xs" disabled={busy} onClick={() => void reply(true)}>
-        {t('channel.join')}
-      </Button>
+        <div className="kbp-ask__acts">
+          <button
+            type="button"
+            className="kbp-btn"
+            data-variant="primary"
+            disabled={busy}
+            onClick={() => void reply(true)}
+          >
+            {t('channel.join')}
+          </button>
+          <button
+            type="button"
+            className="kbp-btn"
+            data-variant="ghost"
+            disabled={busy}
+            onClick={() => void reply(false)}
+          >
+            {t('channel.decline')}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

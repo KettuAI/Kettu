@@ -30,6 +30,61 @@ export function listingIdOf(id: string): string | null {
   return LISTING_ID.test(rest) ? rest : null
 }
 
+/** 安全读取纯对象映射中的语言条目，避免命中原型链属性并兼容大小写差异。 */
+function ownLocaleText(
+  locales: Record<string, MarketLocaleText> | undefined,
+  key: string | undefined,
+): MarketLocaleText | undefined {
+  if (!locales || !key) return undefined
+  if (Object.hasOwn(locales, key)) return locales[key]
+  const lower = key.toLowerCase()
+  for (const [candidate, value] of Object.entries(locales)) {
+    if (candidate.toLowerCase() === lower) return value
+  }
+  return undefined
+}
+
+/**
+ * 按「精确 locale -> 语言前缀 -> 默认英文（en）」顺序解析社区条目的本地化字段，
+ * 跳过空字符串或仅含空白的值。
+ */
+function pickCommunityLocaleField(
+  locales: Record<string, MarketLocaleText> | undefined,
+  locale: string,
+  field: 'title' | 'description',
+): string | null {
+  const normalized = locale.trim().replace(/_/g, '-')
+  const short = normalized.split('-')[0] ?? normalized
+  const candidates: string[] = []
+  if (normalized) candidates.push(normalized)
+  if (short && short !== normalized) candidates.push(short)
+  if (short.toLowerCase() !== 'en') candidates.push('en')
+  for (const key of candidates) {
+    const value = ownLocaleText(locales, key)?.[field]?.trim()
+    if (value) return value
+  }
+  return null
+}
+
+/** 返回社区条目在指定语言下的展示名称（精确 locale -> 语言前缀 -> 默认英文 -> 原始 name）。 */
+export function communityName(
+  item: Pick<CommunityItem, 'name' | 'locales'>,
+  locale: string,
+): string {
+  return pickCommunityLocaleField(item.locales, locale, 'title') ?? item.name
+}
+
+/** 返回社区条目在指定语言下的展示简介（精确 locale -> 语言前缀 -> 默认英文 -> 原始 description；无则返回 null）。 */
+export function communityDescription(
+  item: Pick<CommunityItem, 'description' | 'locales'>,
+  locale: string,
+): string | null {
+  return (
+    pickCommunityLocaleField(item.locales, locale, 'description') ??
+    (item.description.trim() || null)
+  )
+}
+
 /** One row of the directory's Community or Yours section. */
 export interface CommunityItem {
   id: string

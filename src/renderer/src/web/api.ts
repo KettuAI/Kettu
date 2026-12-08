@@ -517,8 +517,53 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryRelay: () => done(admin('remote.retryRelay')),
       measureRelays: () => done(admin('remote.measureRelays')),
       useOwnRelay: (input) => admin('remote.useOwnRelay', input),
+      // Web 客户端连接远端主机时，端口隧道与文件收件箱受只读安全边界保护，仅可读设置快照。
+      userForwardsStatus: () =>
+        Promise.resolve({
+          enabled: settings.current().remote.allowUserForwards,
+          activeTunnels: [],
+        }),
+      disconnectAllUserForwards: () => unsupported('manage port forwarding tunnels on the host'),
+      inboxStatus: () => {
+        const inbox = settings.current().remote.inbox
+        const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
+        return Promise.resolve({
+          resolvedDir,
+          defaultDir: '~/Downloads/Kettu Drop',
+          isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
+          freeBytes: null,
+          requireConfirm: inbox.requireConfirm,
+          minFreeBytes: inbox.minFreeBytes,
+          activeTransfers: 0,
+          recent: [],
+        })
+      },
+      chooseInboxDir: () => unsupported('change the file inbox directory on the host'),
+      openInboxDir: () => unsupported('open the file inbox directory on the host'),
       onChanged: (listener) => adminEvent('remote.changed', (event) => listener(event.status)),
+      onUserForwardsChanged: never,
+      onInboxChanged: never,
       onPairing: (listener) => adminEvent('remote.pairing', (event) => listener(event.event)),
+    },
+    // 配置 E2EE 云同步仅在桌面客户端本机管理，Web 客户端屏蔽全部变更调用。
+    configSync: {
+      getState: () => unsupported('manage E2EE config sync'),
+      enableFresh: () => unsupported('enable E2EE config sync'),
+      restoreWithRecoveryCode: () => unsupported('restore E2EE config sync recovery code'),
+      requestKeyHandoff: () => unsupported('request E2EE config sync key handoff'),
+      approveKeyHandoff: () => unsupported('approve E2EE config sync key handoff'),
+      rejectKeyHandoff: () => unsupported('reject E2EE config sync key handoff'),
+      getRecoveryCode: () => unsupported('view E2EE config sync recovery code'),
+      setEnabled: () => unsupported('toggle E2EE config sync'),
+      setDomainEnabled: () => unsupported('change E2EE config sync domains'),
+      setRelayPushEnabled: () => unsupported('toggle E2EE config sync relay push'),
+      setBackend: () => unsupported('change E2EE config sync backend'),
+      syncNow: () => unsupported('trigger E2EE config sync'),
+      resolveGateItems: () => unsupported('approve E2EE config sync gate items'),
+      resolveConflict: () => unsupported('resolve E2EE config sync conflicts'),
+      restoreSnapshot: () => unsupported('restore E2EE config sync snapshots'),
+      resetCloudVault: () => unsupported('reset E2EE config sync vault'),
+      onChange: never,
     },
     // This page reaches only the host that served it, which Settings > Hosts shows from the
     // connection itself.
@@ -871,6 +916,93 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.wake()
         await admin('host.restart', { process: 'agent' })
       },
+    },
+    providers: {
+      list: () =>
+        link.request('providers.list', undefined) as ReturnType<KettuApi['providers']['list']>,
+      get: (providerId) =>
+        link.request('providers.get', { providerId }) as ReturnType<KettuApi['providers']['get']>,
+      presets: (options) =>
+        link.request('providers.presets', options) as ReturnType<KettuApi['providers']['presets']>,
+      create: (input) =>
+        link.request('providers.create', input) as ReturnType<KettuApi['providers']['create']>,
+      update: (providerId, patch) =>
+        link.request('providers.update', { providerId, patch }) as ReturnType<
+          KettuApi['providers']['update']
+        >,
+      setKey: (providerId, apiKey) =>
+        link.request('providers.setKey', { providerId, apiKey }) as ReturnType<
+          KettuApi['providers']['setKey']
+        >,
+      clearKey: (providerId) =>
+        link.request('providers.clearKey', { providerId }) as ReturnType<
+          KettuApi['providers']['clearKey']
+        >,
+      remove: (providerId) =>
+        link.request('providers.remove', { providerId }) as ReturnType<
+          KettuApi['providers']['remove']
+        >,
+      test: (input) =>
+        link.request('providers.test', input) as ReturnType<KettuApi['providers']['test']>,
+      refreshBalance: (providerId) =>
+        link.request('providers.refreshBalance', { providerId }) as ReturnType<
+          KettuApi['providers']['refreshBalance']
+        >,
+      syncModels: (providerId) =>
+        link.request('providers.syncModels', { providerId }) as ReturnType<
+          KettuApi['providers']['syncModels']
+        >,
+      applyModelSync: (input) =>
+        link.request('providers.applyModelSync', input) as ReturnType<
+          KettuApi['providers']['applyModelSync']
+        >,
+      discover: (input) =>
+        link.request('providers.discover', input) as ReturnType<KettuApi['providers']['discover']>,
+      import: (input) =>
+        link.request('providers.import', input) as ReturnType<KettuApi['providers']['import']>,
+      onChanged: (listener) =>
+        link.onHostEvent((event) => {
+          if ((event as HostEvent).type === 'providers.changed') listener()
+        }),
+    },
+    agentProviders: {
+      listAll: () =>
+        link.request('agentProviders.listAll', undefined) as ReturnType<
+          KettuApi['agentProviders']['listAll']
+        >,
+      get: (agentId) =>
+        link.request('agentProviders.get', { agentId }) as ReturnType<
+          KettuApi['agentProviders']['get']
+        >,
+      setSelected: (agentId, selections) =>
+        link.request('agentProviders.setSelected', { agentId, selections }) as ReturnType<
+          KettuApi['agentProviders']['setSelected']
+        >,
+      updateBinding: (agentId, binding) =>
+        link.request('agentProviders.updateBinding', { agentId, binding }) as ReturnType<
+          KettuApi['agentProviders']['updateBinding']
+        >,
+      disconnect: (agentId, providerId) =>
+        link.request('agentProviders.disconnect', { agentId, providerId }) as ReturnType<
+          KettuApi['agentProviders']['disconnect']
+        >,
+      setDefault: (agentId, choice) =>
+        link.request('agentProviders.setDefault', { agentId, choice }) as ReturnType<
+          KettuApi['agentProviders']['setDefault']
+        >,
+      discover: (agentId) =>
+        link.request('agentProviders.discover', { agentId }) as ReturnType<
+          KettuApi['agentProviders']['discover']
+        >,
+      importDiscovered: (input) =>
+        link.request('agentProviders.import', input) as ReturnType<
+          KettuApi['agentProviders']['importDiscovered']
+        >,
+      onChanged: (listener) =>
+        link.onHostEvent((event) => {
+          const e = event as HostEvent
+          if (e.type === 'agentProviders.changed') listener(e.agentId)
+        }),
     },
     terminals: {
       request: ((method: string, params: unknown) =>

@@ -2280,7 +2280,9 @@ describe('a turn', () => {
     await fire('claude-fable-5-2', 'picker')
     expect(model(target.thread.session.config)).toMatchObject({
       value: 'claude-fable-5-2',
-      choices: expect.arrayContaining([{ value: 'claude-fable-5-2', name: 'claude-fable-5-2' }]),
+      choices: expect.arrayContaining([
+        { value: 'claude-fable-5-2', name: 'claude-fable-5-2', modelId: 'claude-fable-5-2' },
+      ]),
     })
     await fire(null, 'command')
     expect(model(target.thread.session.config)?.value).toBe('default')

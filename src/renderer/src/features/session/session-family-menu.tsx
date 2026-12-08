@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import {
-  AiChat02Icon,
   Alert02Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -27,6 +26,7 @@ import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
+import { SUBAGENT_ICON } from './subagent/icon'
 import { BackgroundDots, TurnDots } from './turn-dots'
 import {
   FINISHED_FILTER_THRESHOLD,
@@ -185,7 +185,7 @@ export function SessionFamilyMenu({
         className="ks-crumb ks-family-trigger h-6.5 min-w-16 shrink-1000 gap-1.5 pr-1.5 pl-1.5 font-normal"
       >
         {parent.origin === 'subagent' ? (
-          <Icon icon={AiChat02Icon} size={14} />
+          <Icon icon={SUBAGENT_ICON} size={14} />
         ) : (
           <AgentMark agent={parent.agentId} size={14} hostId={hostOfSession(parent)} />
         )}
@@ -217,7 +217,7 @@ export function SessionFamilyMenu({
           <TriggerActivityDot activity={triggerSummary.childActivity} />
         ) : (
           <span aria-hidden className="ks-chip__compact-icon">
-            <Icon icon={AiChat02Icon} size={13} />
+            <Icon icon={SUBAGENT_ICON} size={13} />
           </span>
         )}
         <span className="ks-chip__text ks-chip__full">{chipText}</span>
@@ -738,7 +738,7 @@ function FamilyMemberRow({
       >
         <span className="ks-family__icon">
           {isSubagent ? (
-            <Icon icon={AiChat02Icon} size={14} />
+            <Icon icon={SUBAGENT_ICON} size={14} />
           ) : (
             <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
           )}

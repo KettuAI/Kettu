@@ -1,27 +1,52 @@
+// 会话模型与参数选择菜单：当智能体绑定了模型服务商时按服务商分组展示模型、余额与切换提示。
+
 import { useMemo, useState } from 'react'
 import {
   ArrowDataTransferHorizontalIcon,
   FlashIcon,
+  RefreshIcon,
+  ServerStack01Icon,
   Settings02Icon,
   WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { isMultiVendorAgent } from '@shared/agents'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { harnessOf, isMultiVendorAgent } from '@shared/agents'
+import {
+  checkHarnessProviderCompatibility,
+  classifyProviderSwitch,
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  formatContextTokens,
+  formatProviderBalance,
+  isProviderUnreachable,
+  supportsModelProviders,
+  type ProviderSwitchMode,
+  type SessionProviderTarget,
+} from '@shared/agent-providers'
+import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { GradientFloor } from '@renderer/components/affect/gradient-floor'
 import {
   ModelPicker,
   type PickerAction,
+  type PickerModel,
   type PickerSelect,
   type PickerToggle,
 } from '@renderer/components/affect/model-picker'
 import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { FAVORITE_MODELS_ROW, openHostSettingsRow } from '@renderer/features/settings/host-sections'
+import {
+  FAVORITE_MODELS_ROW,
+  openHostSettingsItem,
+  openHostSettingsRow,
+} from '@renderer/features/settings/host-sections'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { formatShortcut } from '@renderer/lib/platform'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -42,10 +67,43 @@ import {
 } from './switch-options'
 import { useSelectPick, useSelectPicks, useSwitchPicks, type Select } from './use-pick'
 
-// The gradient's stops take their colors from the tokens (see .kettu-ultra-floor in affect.css).
+// 渐变色标由主题 CSS Token 控制（见 affect.css 中 .kettu-ultra-floor）。
 const ULTRA_STOPS: [string, string, string] = ['currentColor', 'currentColor', 'currentColor']
 
-/** Stands in the model menu's place while an agent's options are read for the first time. */
+const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
+
+export interface ProviderModelSelection {
+  /** 选中的第三方模型服务商，切回官方登录时为 null。 */
+  provider: ModelProvider | null
+  protocol: ProviderProtocol | null
+  modelId: string
+  modelName: string
+  mode: ProviderSwitchMode
+}
+
+function modelHasReasoning(modelId: string | null | undefined, provider?: ModelProvider): boolean {
+  if (!modelId) return false
+  const listed = provider?.models.find((m) => m.id === modelId)
+  if (listed?.reasoning !== undefined) {
+    return listed.reasoning === true
+  }
+  return REASONING_MODEL_RE.test(modelId)
+}
+
+function resolveProviderProtocol(
+  harnessId: ReturnType<typeof harnessOf>,
+  activeProvider: SessionProviderView | null,
+  activeProviderRecord: ModelProvider | undefined,
+): ProviderProtocol {
+  if (activeProvider?.protocol) return activeProvider.protocol
+  if (activeProviderRecord) {
+    const compat = checkHarnessProviderCompatibility(harnessId, activeProviderRecord.endpoints)
+    if (compat.compatible) return compat.protocol
+  }
+  return 'anthropic'
+}
+
+/** 首次读取智能体模型选项时的占位指示器。 */
 export function ModelMenuLoading() {
   const { t } = useTranslation('composer')
   return (
@@ -60,10 +118,9 @@ export function ModelMenuLoading() {
 }
 
 /**
- * The model, its effort and the agent's switches on affectUI's Model Picker as it comes: the main
- * models, the agent's favorites when it has any, with their bars, the rest in a More models card
- * beside it, the switches as its switch rows, and effort on a dial or as segments, as Appearance
- * sets.
+ * 模型、思考强度与智能体开关选择菜单：
+ * 当智能体已绑定第三方模型服务商时，按官方账号与各服务商分组展示模型、余额与切换衔接说明；
+ * 未绑定时保持原有的单一模型列表。
  */
 export function ModelMenu({
   agentId,
@@ -78,11 +135,14 @@ export function ModelMenu({
   source,
   onSwitchAgent,
   canSwitchAgent = true,
+  activeProvider = null,
+  hasTurns = false,
+  onSelectProvider,
 }: {
   agentId: AgentId
-  /** The host the agent is on, null for this computer. */
+  /** 智能体所在主机 ID，本机为 null。 */
   hostId: string | null
-  /** The harness a switch that follows the agent's setting follows, such as Claude Code. */
+  /** 跟随智能体默认设置的 harness 名称，例如 Claude Code。 */
   harness: string
   config: readonly ConfigOption[]
   running?: boolean
@@ -90,14 +150,25 @@ export function ModelMenu({
   open?: boolean
   onOpenChange?: (open: boolean) => void
   outOfCredit?: boolean
-  /** The harness and version the models come from. */
+  /** 模型来源的 harness 与版本号。 */
   source: string | null
-  /** Opens the agent menu in this one's place; without it the menu has no Switch agent. */
+  /** 切换智能体回调；缺省时不展示“切换智能体”菜单项。 */
   onSwitchAgent?: () => void
-  /** Whether the agent can be switched now, which is only between turns. */
+  /** 当前是否允许切换智能体（仅在轮次间隙允许）。 */
   canSwitchAgent?: boolean
+  /** 当前会话/草稿激活的第三方模型服务商，使用官方登录时为 null。 */
+  activeProvider?: SessionProviderView | null
+  /** 会话是否已发出过至少一轮对话，用于展示跨服务商交接提示。 */
+  hasTurns?: boolean
+  /** 分组菜单中选中某个服务商或官方模型时的回调。 */
+  onSelectProvider?: (selection: ProviderModelSelection) => void
 }) {
   const { t } = useTranslation('composer')
+  const harnessId = harnessOf(agentId)
+  const providerCapable = supportsModelProviders(harnessId)
+  const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId])
+  const { providers, config: agentProviderConfig } = useAgentProviderConfig(hostId, agentId)
+
   const model = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   const effort = config.find(
     (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
@@ -122,7 +193,7 @@ export function ModelMenu({
   const [innerOpen, setInnerOpen] = useState(false)
   const isOpen = open ?? innerOpen
   useOverlayPresence(isOpen, { dismissible: true })
-  // While the dial turns, the trigger follows the level at its mark.
+  // 旋转表盘时，触发器同步预览当前档位名称。
   const [preview, setPreview] = useState<string | null>(null)
   const changeOpen = (next: boolean) => {
     setInnerOpen(next)
@@ -130,10 +201,271 @@ export function ModelMenu({
   }
   useBackLayer(isOpen, () => changeOpen(false))
 
-  const { models, more, byValue } = pickerModels(lists, agentId, t)
+  const basePicker = useMemo(() => pickerModels(lists, agentId, t), [lists, agentId, t])
+
+  const providerById = useMemo(
+    () => new Map(providers.map((provider) => [provider.id, provider])),
+    [providers],
+  )
+
+  const boundProviders = useMemo(() => {
+    if (!providerCapable) return []
+    const items: Array<{
+      provider: ModelProvider
+      protocol: ProviderProtocol
+      mainModel: string
+    }> = []
+    for (const binding of agentProviderConfig.bindings) {
+      const provider = providerById.get(binding.providerId)
+      if (!provider) continue
+      const compat = checkHarnessProviderCompatibility(harnessId, provider.endpoints)
+      if (!compat.compatible) continue
+      items.push({ provider, protocol: compat.protocol, mainModel: binding.mainModel })
+    }
+    return items
+  }, [providerCapable, agentProviderConfig.bindings, providerById, harnessId])
+
+  const useGroupedMenu = providerCapable && (boundProviders.length > 0 || activeProvider !== null)
+
+  const activeProviderRecord = activeProvider
+    ? providerById.get(activeProvider.providerId)
+    : undefined
+
+  const currentTarget = useMemo<SessionProviderTarget>(
+    () =>
+      activeProvider
+        ? {
+            kind: 'provider',
+            providerId: activeProvider.providerId,
+            protocol: resolveProviderProtocol(harnessId, activeProvider, activeProviderRecord),
+            model: activeProvider.model,
+          }
+        : { kind: 'official' },
+    [activeProvider, activeProviderRecord, harnessId],
+  )
+
+  const currentReasoning = activeProvider
+    ? modelHasReasoning(activeProvider.model, activeProviderRecord)
+    : modelHasReasoning(lists.chosen?.choice.modelId ?? lists.chosen?.value)
+
+  const officialAccountLabel =
+    agentStatus?.account && agentStatus.account.kind !== 'none' ? agentStatus.account.label : null
+
+  const groupedModels = useMemo<PickerModel[]>(() => {
+    if (!useGroupedMenu) return basePicker.models
+    const rows: PickerModel[] = []
+    const handoffNote = (
+      <>
+        <Glyph icon={RefreshIcon} size={12} />
+        <span>{t('providers.handoffInlineNote')}</span>
+      </>
+    )
+
+    if (basePicker.models.length > 0) {
+      const officialGroup = officialAccountLabel
+        ? t('providers.officialGroupWithPlan', { plan: officialAccountLabel })
+        : t('providers.officialGroup')
+      const officialMode = classifyProviderSwitch({
+        harnessId,
+        hasTurns,
+        current: currentTarget,
+        next: { kind: 'official' },
+        currentHasReasoning: currentReasoning,
+      })
+      for (const m of basePicker.models) {
+        rows.push({
+          id: m.id,
+          name: m.name,
+          ...(m.short ? { short: m.short } : {}),
+          ...(m.description ? { description: m.description } : {}),
+          ...(m.icon ? { icon: m.icon } : {}),
+          group: officialGroup,
+          ...(officialMode.kind === 'handoff'
+            ? {
+                note: handoffNote,
+                caption: [officialGroup, t('providers.handoffCaption')].join(' · '),
+              }
+            : {}),
+        })
+      }
+    }
+
+    const seenProviderIds = new Set<string>()
+    for (const { provider, protocol, mainModel } of boundProviders) {
+      seenProviderIds.add(provider.id)
+      const groupName = provider.isLocal
+        ? t('providers.localGroupName', { name: provider.name })
+        : provider.name
+      const unreachable = isProviderUnreachable(provider)
+      const balance = unreachable
+        ? t('providers.notRunning')
+        : formatProviderBalance(provider.balance)
+      const enabled = provider.models.filter((m) => m.enabled)
+      const candidateModels = enabled.length > 0 ? [...enabled] : [...provider.models]
+      const ensureIds = [
+        mainModel,
+        activeProvider?.providerId === provider.id ? activeProvider.model : '',
+      ].filter(Boolean)
+      for (const id of ensureIds) {
+        if (!candidateModels.some((m) => m.id === id)) {
+          candidateModels.unshift({
+            id,
+            name: id,
+            contextWindow: null,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          })
+        }
+      }
+
+      for (const entry of candidateModels) {
+        const switchMode = classifyProviderSwitch({
+          harnessId,
+          hasTurns,
+          current: currentTarget,
+          next: {
+            kind: 'provider',
+            providerId: provider.id,
+            protocol,
+            model: entry.id,
+          },
+          currentHasReasoning: currentReasoning,
+        })
+        const ctx = entry.contextWindow ? formatContextTokens(entry.contextWindow) : null
+        const isRouterAuto = provider.isLocal && entry.id.toLowerCase() === 'auto'
+        const desc = isRouterAuto
+          ? t('providers.routerModelDesc', { name: provider.name })
+          : [entry.reasoning ? t('providers.reasoningTag') : null, ctx]
+              .filter(Boolean)
+              .join(' · ') || undefined
+        const caption = isRouterAuto
+          ? t('providers.routerModelCaption', { name: provider.name, model: entry.id })
+          : [
+              provider.name,
+              ctx,
+              switchMode.kind === 'handoff' ? t('providers.handoffCaption') : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+        rows.push({
+          id: encodeProviderModelChoice(provider.id, entry.id),
+          name: entry.name || entry.id,
+          description: desc,
+          icon: (
+            <ProviderMark
+              name={provider.name}
+              icon={provider.icon}
+              presetId={provider.presetId}
+              local={provider.isLocal}
+              size={18}
+            />
+          ),
+          group: groupName,
+          ...(balance ? { groupMeta: balance } : {}),
+          ...(unreachable ? { groupMetaTone: 'warn' as const } : {}),
+          ...(switchMode.kind === 'handoff' ? { note: handoffNote } : {}),
+          caption,
+        })
+      }
+    }
+
+    // 即使当前服务商事后被从智能体解绑，仍保留当前会话正在使用的条目可见。
+    if (activeProvider && !seenProviderIds.has(activeProvider.providerId)) {
+      const activeName = activeProviderRecord?.name ?? activeProvider.providerId
+      rows.push({
+        id: encodeProviderModelChoice(activeProvider.providerId, activeProvider.model),
+        name: activeProvider.model,
+        icon: (
+          <ProviderMark
+            name={activeName}
+            icon={activeProviderRecord?.icon}
+            presetId={activeProviderRecord?.presetId}
+            local={activeProviderRecord?.isLocal}
+            size={18}
+          />
+        ),
+        group: activeName,
+      })
+    }
+
+    return rows
+  }, [
+    useGroupedMenu,
+    basePicker.models,
+    officialAccountLabel,
+    harnessId,
+    hasTurns,
+    currentTarget,
+    currentReasoning,
+    boundProviders,
+    activeProvider,
+    activeProviderRecord,
+    t,
+  ])
+
+  const selectedPickerValue =
+    useGroupedMenu && activeProvider
+      ? encodeProviderModelChoice(activeProvider.providerId, activeProvider.model)
+      : lists.chosen?.value
+
+  const handleModelChange = (pickedId: string): void => {
+    const decoded = decodeProviderModelChoice(pickedId)
+    if (decoded) {
+      const bound = boundProviders.find((item) => item.provider.id === decoded.providerId)
+      const provider = bound?.provider ?? providerById.get(decoded.providerId)
+      if (!provider) return
+      const protocol =
+        bound?.protocol ??
+        (() => {
+          const compat = checkHarnessProviderCompatibility(harnessId, provider.endpoints)
+          return compat.compatible ? compat.protocol : (activeProvider?.protocol ?? 'anthropic')
+        })()
+      const mode = classifyProviderSwitch({
+        harnessId,
+        hasTurns,
+        current: currentTarget,
+        next: {
+          kind: 'provider',
+          providerId: provider.id,
+          protocol,
+          model: decoded.modelId,
+        },
+        currentHasReasoning: currentReasoning,
+      })
+      const modelEntry = provider.models.find((m) => m.id === decoded.modelId)
+      onSelectProvider?.({
+        provider,
+        protocol,
+        modelId: decoded.modelId,
+        modelName: modelEntry?.name || decoded.modelId,
+        mode,
+      })
+      return
+    }
+    if (activeProvider && onSelectProvider) {
+      const mode = classifyProviderSwitch({
+        harnessId,
+        hasTurns,
+        current: currentTarget,
+        next: { kind: 'official' },
+        currentHasReasoning: currentReasoning,
+      })
+      const read = basePicker.byValue.get(pickedId)
+      onSelectProvider({
+        provider: null,
+        protocol: null,
+        modelId: pickedId,
+        modelName: read?.name ?? pickedId,
+        mode,
+      })
+      return
+    }
+    pickModel(pickedId)
+  }
 
   const dial = effort ? dialStops(effort, effortValue) : null
-  // The trigger shows the level, and none for the agent's Default.
+  // 触发器显示非默认的思考强度档位。
   const efforts =
     dial?.stops.map((s) => ({
       id: s.value,
@@ -201,31 +533,57 @@ export function ModelMenu({
     }
   })
 
-  const actions: PickerAction[] = onSwitchAgent
-    ? [
-        {
-          id: 'switch-agent',
-          label: t('switchAgent.menu'),
-          icon: <Glyph icon={ArrowDataTransferHorizontalIcon} />,
-          disabled: !canSwitchAgent,
-          ...(canSwitchAgent ? {} : { hint: t('switchAgent.betweenTurns') }),
-          onSelect: onSwitchAgent,
-        },
-      ]
-    : []
+  const actions: PickerAction[] = [
+    ...(onSwitchAgent
+      ? [
+          {
+            id: 'switch-agent',
+            label: t('switchAgent.menu'),
+            icon: <Glyph icon={ArrowDataTransferHorizontalIcon} />,
+            disabled: !canSwitchAgent,
+            ...(canSwitchAgent ? {} : { hint: t('switchAgent.betweenTurns') }),
+            onSelect: onSwitchAgent,
+          },
+        ]
+      : []),
+    ...(useGroupedMenu
+      ? [
+          {
+            id: 'manage-model-providers',
+            label: t('providers.menuAction'),
+            icon: <Glyph icon={ServerStack01Icon} />,
+            onSelect: () => {
+              openHostSettingsItem(hostId, 'agents', agentId)
+            },
+          },
+        ]
+      : []),
+  ]
+
+  const triggerGlyph = activeProvider ? (
+    <ProviderMark
+      name={activeProviderRecord?.name ?? activeProvider.providerId}
+      icon={activeProviderRecord?.icon}
+      presetId={activeProviderRecord?.presetId}
+      local={activeProviderRecord?.isLocal}
+      size={14}
+    />
+  ) : isMultiVendorAgent(agentId) ? (
+    <AgentMark agent={agentId} size={14} hostId={hostId} />
+  ) : undefined
 
   return (
-    // The composer focuses its field on a press anywhere else in it, which would close the menu
-    // before a model row's click lands.
+    // 防止点击菜单项时输入框抢焦提前关闭浮层。
     <div data-composer-own className="contents">
       <ModelPicker
         className="kettu-model-picker"
         side="top"
         align="end"
-        models={models}
-        more={more}
+        grouped={useGroupedMenu}
+        models={groupedModels}
+        more={useGroupedMenu ? [] : basePicker.more}
         moreFilter={(m, query) => {
-          const read = byValue.get(m.id)
+          const read = basePicker.byValue.get(m.id)
           return read ? matchesModel(read, query) : m.name.toLowerCase().includes(query)
         }}
         moreNote={
@@ -245,15 +603,14 @@ export function ModelMenu({
             </button>
           </span>
         }
-        value={lists.chosen?.value}
-        onChange={pickModel}
+        value={selectedPickerValue}
+        onChange={handleModelChange}
         efforts={efforts}
         effort={preview ?? dial?.shown ?? ''}
         onEffortChange={pickEffort}
         effortLabel={effort?.name || t('controls.effort')}
         effortHint={t('controls.effortHint', { shortcut: formatShortcut('Alt+E') })}
         effortSlot={
-          // On segments, the picker draws the levels as a track of its own.
           effort && dial && effortControl === 'dial' ? (
             <EffortDial
               className="kettu-model-picker__dial"
@@ -275,13 +632,7 @@ export function ModelMenu({
         open={isOpen}
         onOpenChange={changeOpen}
         triggerLead={outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined}
-        // 多厂商 Agent（如 Pi / OpenCode）在触发器上固定显示当前 Agent 自身图标，避免选跨厂商模型时误导，
-        // 同时保持视觉完整；展开后的下拉列表仍按模型展示对应厂商图标。
-        triggerGlyph={
-          isMultiVendorAgent(agentId) ? (
-            <AgentMark agent={agentId} size={14} hostId={hostId} />
-          ) : undefined
-        }
+        triggerGlyph={triggerGlyph}
         triggerLabel={outOfCredit ? t('controls.modelOutOfCredit') : undefined}
         labels={{
           model: t('controls.model'),
@@ -294,7 +645,7 @@ export function ModelMenu({
           searchModels: t('controls.searchModels'),
           noModels: t('controls.noModels'),
           noMatch: t('controls.noModelMatch'),
-          choose: model ? t('controls.chooseModel') : t('controls.options'),
+          choose: model || useGroupedMenu ? t('controls.chooseModel') : t('controls.options'),
         }}
       />
     </div>

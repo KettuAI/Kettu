@@ -16,7 +16,10 @@ import type {
   OwnRelayStatus,
   RemoteHostStatus,
   RemoteHostToMain,
+  RemoteSyncHandoffResult,
+  RemoteSyncPeerNotificationWire,
 } from '@shared/host-control'
+import type { SyncPeerChangeNotification } from '@shared/config-sync'
 import { isBrowserForward, isBrowserForwardPort } from '@shared/browser'
 import { setLocale, t } from '@shared/hosts-text'
 import { isLocale } from '@shared/locale'
@@ -24,8 +27,11 @@ import { writeLog } from '@shared/log/process-log'
 import type { FromHosts } from '@shared/host-sessions'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
-import { isPortError } from '@shared/port-rpc'
-import { DEVICE_ID, type PortDevice } from '@shared/remote/device'
+import { isPortError, PortRequestError } from '@shared/port-rpc'
+import type { LaneTarget } from '@shared/remote/data-lane'
+import { DEVICE_ID, type PairedDevice, type PortDevice } from '@shared/remote/device'
+import type { InboxOffer } from '@shared/remote/inbox'
+import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
@@ -65,14 +71,22 @@ import {
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
-import type { DirectSettings } from '@shared/settings'
+import {
+  DEFAULT_REMOTE_INBOX_SETTINGS,
+  isValidInboxMinFreeBytes,
+  type DirectSettings,
+  type RemoteInboxSettings,
+} from '@shared/settings'
+import { isValidForwardPort } from '@shared/remote/user-forwards'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
+import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
 import { HostStore, uniqueAddresses } from './hosts'
+import { HostInboxService } from './inbox'
 import { LoopbackListener } from './loopback'
 import { installNodeRemoteRuntime } from './node-channel'
 import {
@@ -83,11 +97,23 @@ import {
 } from './notifications'
 import { webPushStoreKey } from './web-push'
 import { PairingCodes } from './pairing'
+import {
+  attachPluginStreamBus,
+  type PluginPermissionChecker,
+  type PluginStreamBus,
+} from './plugin-stream-bus'
+import { PluginRemoteBridge } from './plugin-remote'
 import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-net'
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
 import { RemoteServer } from './server'
+import {
+  SyncRelayService,
+  type SyncKeyHandoffConfirmRequest,
+  type SyncRelayServiceOptions,
+} from './sync-relay'
 import { clearUploads } from './uploads'
+import { UserForwardsService } from './user-forwards'
 
 /** How long an owner's call may wait for the parent, which may reach the network for it. */
 const ADMIN_TIMEOUT_MS = 60_000
@@ -138,6 +164,22 @@ export interface RemoteHostDeps {
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to main for a host's device session; only the desktop app has one. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
+  /** 可选覆盖：是否允许已配对设备使用受控回环端口转发与端口发现（默认关闭）。 */
+  allowUserForwards?(): boolean
+  /** 可选回调：判断本机回环端口是否属于 Kettu 内部屏蔽端口（如内部 MCP 服务端口）。 */
+  isBlockedForwardPort?(port: number): boolean
+  /** 可选覆盖：实时返回主机流式文件收件箱配置。 */
+  inboxConfig?(): RemoteInboxSettings
+  /** 可选钩子：当收件箱开启 `requireConfirm` 时请求本机主人显式确认。 */
+  confirmInboxOffer?(offer: InboxOffer, device: PairedDevice): Promise<boolean>
+  /** 可选钩子：在经 Noise 数据面交接同步主密钥前请求源主机主人显式确认。 */
+  confirmSyncKeyHandoff?(request: SyncKeyHandoffConfirmRequest): Promise<boolean>
+  /** 可选钩子：读取当前账号已初始化的同步主密钥（仅在主人显式确认后调用）。 */
+  getSyncMasterKey?(accountId: string): Promise<Uint8Array | null>
+  /** 可选回调：目标主机收到并验签通过 Push 模式同步主密钥信封时触发。 */
+  onSyncKeyHandoffReceived?: SyncRelayServiceOptions['onKeyHandoffReceived']
+  /** 可选钩子：校验插件启停状态与权限；缺省时采用 fail-closed 策略拒绝全部插件权限。 */
+  pluginPermissions?: PluginPermissionChecker
 }
 
 export interface StartedRemoteHost {
@@ -148,6 +190,25 @@ export interface StartedRemoteHost {
   accept(transport: Transport): void
   /** 注册一个桌面窗口的远端事件直连端口。 */
   connectWindow(windowId: number, port: PortChannel<FromHosts>): void
+  /** 主机侧持久化数据面流路由器（跨 `serve` 重启保留已注册的核心服务与插件处理器）。 */
+  readonly dataLaneRouter: DataLaneRouter
+  /** 主机侧受控回环端口转发与只读端口发现服务（core:forward / core:ports）。 */
+  readonly userForwards: UserForwardsService
+  /** 主机内置流式文件收件箱服务（core:inbox）。 */
+  readonly inbox: HostInboxService
+  /** 在线配置同步热推与 Noise 通道密钥交接服务（core:sync）。 */
+  readonly syncRelay: SyncRelayService
+  /** 主机与客户端统一的插件流总线（Tier 2 消息通道与 Tier 3 原生二进制套接字桥接）。 */
+  readonly pluginStreamBus: PluginStreamBus
+  /** 插件远程数据原语协调桥（权限表、插件隧道与 Tier 2 入站消息路由）。 */
+  readonly pluginRemote: PluginRemoteBridge
+  /** 作为客户端按需向目标已配对主机打开独立数据面逻辑流。 */
+  openDataStream(
+    hostId: string,
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options?: OpenDataStreamOptions,
+  ): Promise<MuxStream>
 }
 
 interface Serving {
@@ -192,11 +253,16 @@ export function startRemoteHost(
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
+  const dataLaneRouter = new DataLaneRouter()
   const windowEvents = new DirectWindowEvents()
   let hostName = ''
   let systemName = ''
   // 已配对设备默认允许使用终端，握手时始终向客户端同步该状态
   let terminal = true
+  // 受控回环端口转发默认关闭，仅由主机设置显式开启；屏蔽端口默认拦截内部直连/SSH 监听与注入的 MCP 端口。
+  let allowUserForwards = false
+  let inboxConfig: RemoteInboxSettings = { ...DEFAULT_REMOTE_INBOX_SETTINGS }
+  const blockedForwardPorts = new Set<number>()
   // The relay: its main origin, Use the Kettu relay, and the account's access token now, which
   // the push gateway takes; with the relay token the relays get in its place once they take them.
   let relayUrl: string | null = null
@@ -261,6 +327,249 @@ export function startRemoteHost(
   let nextAdminCall = 1
   const delegateCalls = new Map<number, (answer: DelegateDaemonAnswer) => void>()
   let nextDelegateCall = 1
+  // 入站同步主密钥交接确认挂起表与一次性临时主密钥槽（用完即删，避免常驻子进程内存）
+  const handoffConfirms = new Map<
+    number,
+    (answer: { approved: boolean; masterKeyBase64?: string }) => void
+  >()
+  let nextHandoffConfirmId = 1
+  const pendingHandoffKeys = new Map<string, Uint8Array>()
+
+  const toWireNotification = (
+    notification: SyncPeerChangeNotification,
+  ): RemoteSyncPeerNotificationWire => ({
+    accountId: notification.accountId,
+    sourceDeviceId: notification.sourceDeviceId,
+    vaultGeneration: notification.vaultGeneration,
+    sentAt: notification.sentAt,
+    changes: notification.changes.map((entry) => ({
+      domain: entry.domain,
+      itemId: entry.itemId,
+      revision: entry.revision,
+      deleted: entry.deleted,
+      ...(entry.etag !== undefined ? { etag: entry.etag } : {}),
+      ...(entry.schemaVersion !== undefined ? { schemaVersion: entry.schemaVersion } : {}),
+      ...(entry.ciphertext !== undefined
+        ? { ciphertextBase64: Buffer.from(entry.ciphertext).toString('base64') }
+        : {}),
+      updatedAt: entry.updatedAt,
+    })),
+  })
+
+  const fromWireNotification = (
+    wire: RemoteSyncPeerNotificationWire,
+  ): SyncPeerChangeNotification => ({
+    accountId: wire.accountId,
+    sourceDeviceId: wire.sourceDeviceId,
+    vaultGeneration: wire.vaultGeneration,
+    sentAt: wire.sentAt,
+    changes: wire.changes.map((entry) => ({
+      domain: entry.domain,
+      itemId: entry.itemId,
+      revision: entry.revision,
+      deleted: entry.deleted,
+      ...(entry.etag !== undefined ? { etag: entry.etag } : {}),
+      ...(entry.schemaVersion !== undefined ? { schemaVersion: entry.schemaVersion } : {}),
+      ...(entry.ciphertextBase64 !== undefined
+        ? { ciphertext: new Uint8Array(Buffer.from(entry.ciphertextBase64, 'base64')) }
+        : {}),
+      updatedAt: entry.updatedAt,
+    })),
+  })
+
+  const confirmSyncHandoffViaMain = (request: SyncKeyHandoffConfirmRequest): Promise<boolean> => {
+    const confirmId = nextHandoffConfirmId++
+    const createdAt = Date.now()
+    const expiresAt = createdAt + 60_000
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        handoffConfirms.delete(confirmId)
+        resolve(false)
+      }, 60_000)
+      timer.unref?.()
+      handoffConfirms.set(confirmId, (answer) => {
+        clearTimeout(timer)
+        handoffConfirms.delete(confirmId)
+        if (answer.approved && typeof answer.masterKeyBase64 === 'string') {
+          const decoded = Buffer.from(answer.masterKeyBase64, 'base64')
+          if (decoded.length === 32) {
+            pendingHandoffKeys.set(request.accountId, new Uint8Array(decoded))
+            resolve(true)
+            return
+          }
+        }
+        resolve(false)
+      })
+      send({
+        type: 'remote-host:sync-handoff-confirm',
+        prompt: {
+          confirmId,
+          accountId: request.accountId,
+          targetDeviceId: request.targetDeviceId,
+          requestingDeviceId: request.requestingDevice?.id ?? request.targetDeviceId,
+          requestingDeviceName: request.requestingDevice?.name ?? request.targetDeviceId,
+          via: request.via ?? 'relay',
+          sasCode: request.sasCode ?? '000 000',
+          createdAt,
+          expiresAt,
+        },
+      })
+    })
+  }
+
+  const openDataStream = async (
+    hostId: string,
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options?: OpenDataStreamOptions,
+  ): Promise<MuxStream> => {
+    if (running) await running
+    if (!client) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: 'Host client is not enabled for outbound data streams',
+      })
+    }
+    return client.openDataStream(hostId, target, meta, options)
+  }
+
+  const normalizeInboxConfig = (raw: unknown): RemoteInboxSettings => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return { ...DEFAULT_REMOTE_INBOX_SETTINGS }
+    }
+    const candidate = raw as Record<string, unknown>
+    return {
+      dir:
+        typeof candidate.dir === 'string' &&
+        candidate.dir.length > 0 &&
+        !candidate.dir.includes('\0')
+          ? candidate.dir
+          : null,
+      requireConfirm: candidate.requireConfirm === true,
+      minFreeBytes: isValidInboxMinFreeBytes(candidate.minFreeBytes)
+        ? candidate.minFreeBytes
+        : DEFAULT_REMOTE_INBOX_SETTINGS.minFreeBytes,
+    }
+  }
+
+  const isBlockedForwardPort = (port: number): boolean => {
+    const directStatus = live?.direct.status
+    if (directStatus?.state === 'listening' && directStatus.port === port) return true
+    if (live?.loopback?.port === port) return true
+    if (blockedForwardPorts.has(port)) return true
+    return deps.isBlockedForwardPort?.(port) === true
+  }
+
+  let pluginRemote: PluginRemoteBridge | null = null
+  const emitUserForwardsChanged = (): void => {
+    send({
+      type: 'remote-host:user-forwards-changed',
+      tunnels: [...userForwards.listActive(), ...(pluginRemote?.listActiveTunnels() ?? [])],
+    })
+  }
+
+  const userForwards = new UserForwardsService({
+    allowUserForwards: () => deps.allowUserForwards?.() ?? allowUserForwards,
+    isBlockedPort: isBlockedForwardPort,
+    onChanged: () => {
+      emitUserForwardsChanged()
+    },
+    log,
+  })
+  const inbox = new HostInboxService({
+    getConfig: () => deps.inboxConfig?.() ?? inboxConfig,
+    ...(deps.confirmInboxOffer ? { requestConfirmation: deps.confirmInboxOffer } : {}),
+    onReceived: (event) => {
+      send({
+        type: 'remote-host:inbox-received',
+        item: {
+          transferId: event.offer.transferId,
+          filename: event.savedName,
+          savedPath: event.savedPath,
+          sizeBytes: event.bytesWritten,
+          deviceId: event.device.id,
+          deviceName: event.device.name || event.device.id,
+          receivedAt: Date.now(),
+          sha256Verified: true,
+        },
+      })
+    },
+    log,
+  })
+  const syncRelay = new SyncRelayService({
+    openDataStream,
+    listPeerHostIds: () =>
+      (client?.list() ?? [])
+        .filter((host) => host.connection.state === 'online')
+        .map((host) => host.id),
+    getAccountId: () => account,
+    getLocalDeviceId: () => live?.relayId ?? (hostName || systemName || null),
+    getMasterKey: async (accountId) => {
+      if (deps.getSyncMasterKey) return deps.getSyncMasterKey(accountId)
+      const oneTime = pendingHandoffKeys.get(accountId) ?? null
+      pendingHandoffKeys.delete(accountId)
+      return oneTime
+    },
+    confirmKeyHandoff: deps.confirmSyncKeyHandoff ?? confirmSyncHandoffViaMain,
+    ...(deps.onSyncKeyHandoffReceived
+      ? { onKeyHandoffReceived: deps.onSyncKeyHandoffReceived }
+      : {}),
+    log,
+  })
+  syncRelay.peerNotifier.subscribe((notification) => {
+    send({
+      type: 'remote-host:sync-peer-notify',
+      notification: toWireNotification(notification),
+    })
+  })
+
+  // 构建插件远程数据原语协调桥，为 PluginStreamBus 提供实时权限检查并托管插件隧道与 Tier 2 入站消息
+  const remoteBridge = new PluginRemoteBridge({
+    openDataStream,
+    ...(deps.pluginPermissions ? { externalPermissions: deps.pluginPermissions } : {}),
+    getInboxSnapshot: () => ({
+      resolvedDir: inbox.getResolvedDir(),
+      config: deps.inboxConfig?.() ?? inboxConfig,
+      recent: inbox.listRecent(),
+    }),
+    isBlockedLocalPort: isBlockedForwardPort,
+    viaOfHost: (hostId) => {
+      const entry = client?.list().find((host) => host.id === hostId)
+      return entry?.connection.state === 'online' && 'address' in entry.connection
+        ? 'direct'
+        : 'relay'
+    },
+    onForwardsChanged: () => {
+      emitUserForwardsChanged()
+    },
+    onRemoteMessage: (msg) => {
+      send({
+        type: 'remote-host:plugin-remote-message',
+        pluginId: msg.pluginId,
+        fromHostId: msg.fromHostId,
+        channel: msg.channel,
+        payload: msg.payload,
+      })
+    },
+    log,
+  })
+  pluginRemote = remoteBridge
+
+  // 将核心数据面服务与插件流总线挂载至持久化 DataLaneRouter，跨 serve 重启保持有效
+  userForwards.register(dataLaneRouter)
+  inbox.register(dataLaneRouter)
+  syncRelay.register(dataLaneRouter)
+  const pluginStreamBus = attachPluginStreamBus(dataLaneRouter, {
+    openDataStream,
+    permissions: remoteBridge.permissions,
+    listPairedHosts: () =>
+      (client?.list() ?? []).filter(
+        (host) =>
+          !(host.connection.state === 'stopped' && host.connection.reason === 'other_account'),
+      ),
+    log,
+  })
+  remoteBridge.attachBus(pluginStreamBus)
 
   /** 向父进程请求为未登录 daemon 代签发独立凭证，超时后按失败返回。 */
   function delegateDaemon(
@@ -415,6 +724,7 @@ export function startRemoteHost(
       admin,
       changed,
       log,
+      dataLaneRouter,
       relay: onRelay,
       relayId: () => relayId,
       reverseHosts: () => init?.reverseHosts === true && client !== null,
@@ -709,6 +1019,7 @@ export function startRemoteHost(
   ): Promise<null> {
     if (!current) return null
     if (live === current) live = null
+    userForwards.dropActive('Remote access stopped')
     current.notifications?.stop()
     current.discovery.setEnabled(false)
     current.relay.stop()
@@ -818,6 +1129,16 @@ export function startRemoteHost(
         ? message.systemName
         : os.hostname()
     terminal = message.terminal !== false
+    allowUserForwards = message.allowUserForwards === true
+    if (message.inbox !== undefined) {
+      inboxConfig = normalizeInboxConfig(message.inbox)
+    }
+    if (Array.isArray(message.blockedForwardPorts)) {
+      blockedForwardPorts.clear()
+      for (const port of message.blockedForwardPorts) {
+        if (isValidForwardPort(port)) blockedForwardPorts.add(port)
+      }
+    }
     if (typeof message.push === 'string') pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}
     liveActivity = parseHostActivity(message.liveActivity)
@@ -1012,6 +1333,7 @@ export function startRemoteHost(
       }
       case 'remote-host:remove-device':
         if (typeof message.id === 'string') {
+          userForwards.closeDevice(message.id)
           withServing(({ server }) => server.removeDevice(message.id))
         }
         break
@@ -1159,6 +1481,123 @@ export function startRemoteHost(
         const allowed = message.allowed === true
         terminal = allowed
         withServing(({ server: s }) => s.setTerminal(allowed))
+        break
+      }
+      case 'remote-host:user-forwards': {
+        const allowed = message.allowed === true
+        allowUserForwards = allowed
+        if (Array.isArray(message.blockedPorts)) {
+          blockedForwardPorts.clear()
+          for (const port of message.blockedPorts) {
+            if (isValidForwardPort(port)) blockedForwardPorts.add(port)
+          }
+        }
+        if (!allowed) userForwards.dropActive()
+        break
+      }
+      case 'remote-host:user-forwards-drop': {
+        userForwards.dropActive('Closed by host owner')
+        remoteBridge.closeAllTunnels('Closed by host owner')
+        break
+      }
+      case 'remote-host:plugin-permissions': {
+        if (
+          typeof message.permissions === 'object' &&
+          message.permissions !== null &&
+          !Array.isArray(message.permissions)
+        ) {
+          remoteBridge.updatePermissions(
+            message.permissions,
+            typeof message.titles === 'object' &&
+              message.titles !== null &&
+              !Array.isArray(message.titles)
+              ? message.titles
+              : undefined,
+          )
+        }
+        break
+      }
+      case 'remote-host:plugin-tunnels-close': {
+        if (typeof message.pluginId === 'string' && message.pluginId.length > 0) {
+          remoteBridge.closePluginTunnels(message.pluginId, 'Plugin disabled or uninstalled')
+        }
+        break
+      }
+      case 'remote-host:plugin-remote-call': {
+        const { requestId, pluginId, call } = message
+        if (!Number.isSafeInteger(requestId)) break
+        if (typeof pluginId !== 'string' || typeof call !== 'object' || call === null) {
+          send({
+            type: 'remote-host:plugin-remote-result',
+            requestId,
+            answer: { ok: false, code: 'invalid_params', message: 'Invalid plugin remote call' },
+          })
+          break
+        }
+        const started = withRunning(async () => {
+          const answer = await remoteBridge.handleCall(pluginId, call)
+          send({ type: 'remote-host:plugin-remote-result', requestId, answer })
+        })
+        if (!started) {
+          send({
+            type: 'remote-host:plugin-remote-result',
+            requestId,
+            answer: { ok: false, code: 'unavailable', message: 'Remote host is not running' },
+          })
+        }
+        break
+      }
+      case 'remote-host:inbox': {
+        inboxConfig = normalizeInboxConfig(message.inbox)
+        break
+      }
+      case 'remote-host:sync-notify': {
+        const notification = fromWireNotification(message.notification)
+        withRunning(() =>
+          syncRelay.peerNotifier.notify(notification).catch((error: unknown) => {
+            log('warn', `Failed to broadcast sync notification: ${(error as Error).message}`)
+          }),
+        )
+        break
+      }
+      case 'remote-host:sync-handoff-request': {
+        const { requestId, hostId, accountId, targetDeviceId, nonce, ttlMs } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const reply = (result: RemoteSyncHandoffResult): void =>
+          send({ type: 'remote-host:sync-handoff-result', requestId, result })
+        const started = withRunning(async () => {
+          try {
+            const received = await syncRelay.requestKeyHandoff(hostId, {
+              accountId,
+              targetDeviceId,
+              nonce,
+              ...(ttlMs !== undefined ? { ttlMs } : {}),
+            })
+            reply({
+              ok: true,
+              masterKeyBase64: Buffer.from(received.masterKey).toString('base64'),
+              envelope: received.envelope,
+            })
+          } catch (error) {
+            const code = isPortError(error) ? error.code : 'unavailable'
+            const msg = error instanceof Error ? error.message : String(error)
+            reply({ ok: false, code, message: msg })
+          }
+        })
+        if (!started) {
+          reply({ ok: false, code: 'unavailable', message: 'Remote host is not running' })
+        }
+        break
+      }
+      case 'remote-host:sync-handoff-confirm-answer': {
+        const resolver = handoffConfirms.get(message.confirmId)
+        if (!resolver) break
+        resolver({
+          approved: message.approved === true,
+          ...(typeof message.masterKeyBase64 === 'string'
+            ? { masterKeyBase64: message.masterKeyBase64 }
+            : {}),
+        })
         break
       }
       case 'remote-host:resume':
@@ -1495,14 +1934,20 @@ export function startRemoteHost(
       case 'remote-host:shutdown': {
         const reason = message.reason === 'remote_off' ? 'remote_off' : 'stopping'
         if (!running) {
-          send({ type: 'remote-host:stopped' })
-          process.exit(0)
+          remoteBridge.dispose()
+          void pluginStreamBus.dispose().finally(() => {
+            send({ type: 'remote-host:stopped' })
+            process.exit(0)
+          })
+          break
         }
         withRunning(async () => {
+          userForwards.closeAll()
+          remoteBridge.dispose()
           const kept = regions?.stop()
           const stopped = serving.then((current) => stopServing(current, reason))
           serving = stopped
-          await Promise.all([stopped, client?.stop(), kept])
+          await Promise.all([stopped, client?.stop(), kept, pluginStreamBus.dispose()])
           windowEvents.closeAll()
           send({ type: 'remote-host:stopped' })
           // Lets remote-host:stopped leave before the process ends.
@@ -1523,6 +1968,13 @@ export function startRemoteHost(
     connectWindow: (windowId, port) => {
       windowEvents.connectWindow(windowId, port)
     },
+    dataLaneRouter,
+    userForwards,
+    inbox,
+    syncRelay,
+    pluginStreamBus,
+    pluginRemote: remoteBridge,
+    openDataStream,
   }
 }
 

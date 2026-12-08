@@ -246,4 +246,19 @@ describe('codex speed tiers config', () => {
       value: STANDARD_SERVICE_TIER,
     })
   })
+
+  it('attaches modelId to listed and unlisted custom models including slash-delimited names', () => {
+    const aliased: Model = { ...FAST_ONLY_MODEL, id: 'custom-alias', model: 'gpt-6.1-sol-slug' }
+    const config = buildConfig(baseSettings('group/pro', null), [aliased])
+    const modelOption = config.find((o) => o.id === 'model')
+    expect(modelOption?.choices).toEqual([
+      { value: 'group/pro', name: 'group/pro', modelId: 'group/pro' },
+      {
+        value: 'custom-alias',
+        name: '6.1 Sol',
+        modelId: 'gpt-6.1-sol-slug',
+        description: FAST_ONLY_MODEL.description,
+      },
+    ])
+  })
 })

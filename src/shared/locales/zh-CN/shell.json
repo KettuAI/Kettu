@@ -25,6 +25,7 @@
     "search": "搜索快捷键",
     "noMatch": "没有匹配的快捷键。",
     "newSession": "新会话",
+    "newSessionNoProject": "新建无项目会话",
     "searchSessions": "搜索",
     "openProject": "打开项目",
     "settings": "设置",
@@ -72,6 +73,23 @@
     "forwardTo": "前进到 <title/>",
     "pinWindow": "窗口置顶",
     "unpinWindow": "取消窗口置顶"
+  },
+  "toolbar": {
+    "more": "更多",
+    "customize": "自定义工具栏…",
+    "moveLeft": "移到左侧",
+    "moveRight": "移到右侧",
+    "hide": "隐藏",
+    "items": {
+      "pin": "窗口置顶",
+      "search": "搜索",
+      "activity": "活动",
+      "new-session": "新建会话",
+      "overview": "总览",
+      "all-history": "历史记录",
+      "terminal": "终端",
+      "settings": "设置"
+    }
   },
   "history": {
     "title": "历史记录",
@@ -140,9 +158,6 @@
       "artifact": "产物",
       "plugins": "插件",
       "artifacts": "产物",
-      "botTasks": "任务",
-      "botMemory": "记忆",
-      "botWorkspace": "工作区",
       "open": "已打开",
       "live": "正在用",
       "off": {

@@ -17,7 +17,7 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
-import { newSessionPanel, openSingleTab } from '@renderer/stores/view'
+import { hasSessionSidePanel, newSessionPanel, openSingleTab } from '@renderer/stores/view'
 import {
   selectDraft,
   setDraftAttachments,
@@ -599,7 +599,7 @@ export function usePromptBox({
     if (disabled) return
     onActivity?.()
     const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
-    if (!panel) {
+    if (!panel || !hasSessionSidePanel(panel)) {
       setArtifactPickerOpen(true)
       return
     }

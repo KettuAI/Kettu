@@ -4654,13 +4654,6 @@
   gap: 8px;
   margin-left: auto;
 }
-.kbs-tabs__dot {
-  width: 6px;
-  height: 6px;
-  margin-left: 5px;
-  border-radius: 999px;
-  background: var(--attention-dot);
-}
 .kbs-callout {
   display: flex;
   align-items: flex-start;
@@ -4730,124 +4723,814 @@
   align-items: center;
   gap: 6px;
 }
-.kbs-mprop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
+
+/* ---------- Bot profile column (single sheet: chat | 1px rule | Bot's own column) ---------- */
+
+/* 仅向直接子列传递合成器滑轨变量，阻断向深层消息 DOM 树的级联样式失效。 */
+@property --kbp-glide-w {
+  syntax: '*';
+  inherits: false;
 }
-.kbs-mprop__body {
+@property --kbp-glide-open-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kbp-glide-from-x {
+  syntax: '*';
+  inherits: false;
+}
+
+.kbp-one {
+  position: relative;
+  display: flex;
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: clip;
 }
-.kbs-mprop__title {
+.kbp-one > .kbp-chat,
+.kbp-one > .kbp-slot {
+  --kbp-glide-w: inherit;
+  --kbp-glide-open-x: inherit;
+  --kbp-glide-from-x: inherit;
+}
+.kbp-one[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+.kbp-one[data-resizing] :is(iframe, webview) {
+  pointer-events: none;
+}
+.kbp-chat {
   display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.kbp-chat__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Docked column slot: single-pass target layout + pure GPU compositor transform glide (no per-frame width reflow). */
+.kbp-slot {
+  position: relative;
+  flex: none;
+  width: var(--kbp-w, 400px);
+  min-width: 0;
+  min-height: 0;
+  overflow: visible;
+}
+.kbp-slot--closed {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(100%, 0, 0);
+  contain: layout style paint;
+}
+.kbp-slot--resizing {
+  transition: none;
+}
+.kbp-slot__inner {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.kbp-one[data-glide='open'] > .kbp-slot {
+  z-index: 4;
+  visibility: visible;
+  will-change: transform;
+  animation: kbp-glide-open 320ms var(--ease) both;
+}
+.kbp-one[data-glide='open'] > .kbp-slot .kbp-body {
+  will-change: opacity;
+  animation: kbp-glide-fade-in 200ms ease both;
+}
+.kbp-one[data-glide='close'] > .kbp-chat {
+  will-change: clip-path;
+  animation: kbp-glide-close-chat 320ms var(--ease) both;
+}
+.kbp-one[data-glide='close'] > .kbp-slot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  width: var(--kbp-glide-w, var(--kbp-w, 400px));
+  visibility: visible;
+  pointer-events: none;
+  will-change: transform;
+  animation: kbp-glide-close 320ms var(--ease) both;
+}
+@keyframes kbp-glide-open {
+  from {
+    transform: translate3d(var(--kbp-glide-open-x, 100%), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes kbp-glide-close {
+  from {
+    transform: translate3d(var(--kbp-glide-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+@keyframes kbp-glide-close-chat {
+  from {
+    clip-path: inset(0 calc(var(--kbp-glide-w, 0px) - var(--kbp-glide-from-x, 0px)) 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes kbp-glide-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kbp-one[data-glide] > .kbp-chat,
+  .kbp-one[data-glide] > .kbp-slot,
+  .kbp-one[data-glide] > .kbp-slot .kbp-body {
+    animation: none !important;
+    clip-path: none !important;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(
+    .kbp-one[data-glide] > .kbp-chat,
+    .kbp-one[data-glide] > .kbp-slot,
+    .kbp-one[data-glide] > .kbp-slot .kbp-body
+  ) {
+  animation: none !important;
+  clip-path: none !important;
+}
+
+/* Invisible resize handle centered on the 1px divider between chat and Bot column. */
+.kbp-divider-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  z-index: 6;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.kbp-divider-handle::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: var(--border-strong);
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease;
+}
+.kbp-divider-handle:hover::before,
+.kbp-divider-handle[data-separator='active']::before,
+.kbp-divider-handle:focus-visible::before {
+  opacity: 1;
+}
+
+/* The column itself: docked right of 1px --line-strong, or floating card in narrow windows. */
+.kbp-side {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line-strong);
+  background: var(--bg-app);
+}
+.kbp-float-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  background: transparent;
+}
+.kbp-float-wrap {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  bottom: 6px;
+  z-index: 20;
+  display: flex;
+  width: var(--kbp-w, 400px);
+  max-width: calc(100% - 12px);
+  will-change: transform, opacity;
+  animation: kbp-float-in 220ms var(--ease) both;
+}
+.kbp-float-wrap[data-closing] {
+  pointer-events: none;
+  animation: kbp-float-out 200ms ease-in both;
+}
+@keyframes kbp-float-in {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes kbp-float-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kbp-float-wrap {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] .kbp-float-wrap {
+  animation: none;
+}
+.kbp-side--float {
+  border-left: 0;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    var(--elevation-dialog);
+  overflow: hidden;
+}
+
+/* Corner controls (settings gear + pressed collapse button), matching the top bar icon spot. */
+.kbp-tools {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 4;
+  display: flex;
+  gap: 6px;
+}
+
+/* Main scroll area holding identity header, sticky switcher, and section body. */
+.kbp-scroll-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+/* Full profile identity header (64px avatar, name, status · computer, first sentence of role). */
+.kbp-id {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  padding: 26px 28px 18px;
+  text-align: center;
+}
+.kbp-id__name {
+  max-width: 100%;
+  margin-top: 10px;
+  overflow: hidden;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 650;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kbp-id__st {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-.kbs-mprop__desc {
-  margin-top: 2px;
-  font-size: 12px;
+  max-width: 100%;
+  margin-top: 3px;
+  font-size: 12.5px;
   color: var(--text-secondary);
 }
-.kbs-mprop__hint {
-  margin-top: 2px;
-  font-size: 11.5px;
+.kbp-id__st i {
+  font-style: normal;
   color: var(--text-tertiary);
 }
-.kbs-mprop__acts {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
+.kbp-id__role {
+  display: -webkit-box;
+  max-width: 300px;
+  margin-top: 8px;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-tertiary);
 }
-.kbs-msearch-row {
-  padding: 10px 14px;
-}
-.kbs-msearch {
-  width: 100%;
-}
-.kbs-mrow {
+
+/* Compact one-line identity revealed when scrolled past the full header. */
+.kbp-mini {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
+  gap: 8px;
+  height: var(--top-bar, 52px);
+  padding: 0 96px 0 20px;
+  background: var(--bg-app);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+.kbp-mini[data-shown] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.kbp-mini__name {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kbp-mini__st {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+/* SegmentedControl container (12px outer margin, sticky below the 52px compact bar). */
+.kbp-seg {
+  position: sticky;
+  top: var(--top-bar, 52px);
+  z-index: 2;
+  flex: none;
+  padding: 2px 12px 14px;
+  background: var(--bg-app);
+}
+.kbp-seg--sticky {
+  padding-top: 0;
+  padding-bottom: 12px;
+  box-shadow: 0 1px 0 var(--line);
+}
+.kbp-seg .ui-segc__count,
+.kbp-seg .ui-segc__opt[data-active] .ui-segc__count {
+  margin-left: 2px;
+  background: color-mix(in srgb, var(--thread-fox) 12%, transparent);
+  box-shadow: none;
+  color: var(--attention);
+  font-weight: 600;
+}
+
+/* Section body (12px outer margin; items and headers add 8px inner padding -> 20px alignment). */
+.kbp-body-inner {
+  flex: 1;
+  min-height: 0;
+  padding: 0 12px 12px;
+}
+.kbp-grp-v {
+  padding: 6px 0 4px;
+}
+.kbp-grp-v__h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  text-align: left;
+}
+.kbp-grp-v__h em {
+  font-style: normal;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.kbp-grp-v__h[data-tone='fox'] {
+  color: var(--attention);
+}
+.kbp-grp-v__toggle {
+  border-radius: 8px;
+  transition: background-color var(--duration-fast) ease;
+}
+.kbp-grp-v__toggle:hover {
+  background: var(--bg-subtle);
+}
+.kbp-grp-v__chev {
+  display: inline-flex;
+  margin-left: auto;
+  color: var(--text-tertiary);
+}
+.kbp-grp-v__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbp-grp-v__link:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+.kbp-grp-v__hint {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+/* Grouped list item: 32px squircle tile, 12px hover radius on --bg-subtle. */
+.kbp-it {
+  display: flex;
+  align-items: flex-start;
   gap: 12px;
   width: 100%;
-  padding: 11px 16px;
+  padding: 9px 8px;
+  border-radius: 12px;
   text-align: left;
   transition: background-color var(--duration-fast) ease;
 }
-.kbs-mrow:hover {
-  background: var(--bg-hover);
+.kbp-it[data-clickable]:hover,
+.kbp-it--btn:hover {
+  background: var(--bg-subtle);
 }
-.kbs-mrow__ico {
+.kbp-it__tile {
   display: grid;
   flex: none;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
   background: var(--bg-subtle);
-  color: var(--icon-default);
+  color: var(--text-secondary);
+  transition: background-color var(--duration-fast) ease;
 }
-.kbs-mrow__main {
+.kbp-it[data-clickable]:hover .kbp-it__tile,
+.kbp-it--btn:hover .kbp-it__tile {
+  background: var(--bg-app);
+}
+.kbp-it__tile[data-tone='done'] {
+  color: var(--success);
+}
+.kbp-it__tile[data-tone='run'] {
+  background: color-mix(in srgb, var(--thread-fox) 9%, transparent);
+  color: var(--thread-fox);
+}
+.kbp-it__main {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
-.kbs-mrow__title {
+.kbp-it__t {
   overflow: hidden;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 550;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kbp-it__d {
   font-size: 13px;
-  font-weight: 500;
   line-height: 19px;
-  color: var(--text-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kbs-mrow__desc {
-  overflow: hidden;
-  margin-top: 1px;
-  font-size: 12px;
-  line-height: 17px;
   color: var(--text-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.kbs-mrow__meta {
+.kbp-clamp-2 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.kbp-it__m {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  margin-top: 3px;
-  font-size: 11.5px;
+  font-size: 12px;
+  line-height: 17px;
   color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
-.kbs-mrow__chev {
-  flex: none;
-  color: var(--text-tertiary);
+.kbp-sep-dot {
+  color: var(--text-disabled);
 }
-.kbs-mem-foot {
+
+/* Attention card for items waiting on the user, with action buttons inside the card. */
+.kbp-ask {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 2px 0 6px;
+  padding: 12px 8px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--thread-fox) 3%, var(--bg-app));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--thread-fox) 24%, transparent);
+}
+.kbp-ask--clickable {
+  cursor: pointer;
+}
+.kbp-ask .kbp-it__tile {
+  background: color-mix(in srgb, var(--thread-fox) 10%, transparent);
+  color: var(--thread-fox);
+}
+.kbp-ask__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+.kbp-ask__acts .kbp-btn {
+  padding: 0 7px;
+}
+.kbp-ask__acts .kbp-btn[data-variant='ghost'] {
+  padding: 0 6px;
+}
+
+/* Search bar inside Memory and Files sections (12px outer margin, 32px height, 9px radius). */
+.kbp-search-box {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 8px;
-  padding: 0 2px;
+  gap: 7px;
+  height: 32px;
+  margin: 0 0 4px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  font-size: 13px;
 }
-.kbs-mem-foot .ui-sg-hint {
-  margin: 0;
+.kbp-search-box:focus-within {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
-.kbs-mem-foot__link {
+.kbp-search-box input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+}
+.kbp-search-box input::placeholder {
+  color: var(--text-tertiary);
+}
+.kbp-search-box__clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: var(--text-tertiary);
+}
+.kbp-search-box__clear:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+/* 44px contextual footer aligned at 20px horizontal inset. */
+.kbp-foot-v {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 20px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-app);
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kbp-foot-v__link {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  height: 24px;
+  margin-right: -6px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbp-foot-v__link:hover,
+.kbp-foot-v__link[data-open] {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+/* Status dots and collapsed top-bar status pill. */
+.kbp-fdot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--thread-fox);
+}
+.kbp-idle-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  opacity: 0.85;
+}
+.kbp-status-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.kbp-status-dot--muted {
+  background: var(--text-tertiary);
+}
+.kbp-bar-status {
+  width: auto !important;
+  padding: 0 9px !important;
+}
+.kbp-bar-status[data-tone='fox'] {
+  color: var(--attention);
+  font-weight: 500;
+}
+.kbp-bar-status[data-tone='fox']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--thread-fox) 9%, transparent);
+  color: var(--attention);
+}
+
+/* Idle empty card inside Tasks (and empty state card inside Memory). */
+.kbp-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 8px;
+  padding: 22px 16px;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+.kbp-empty-card > svg {
+  margin-bottom: 4px;
+  color: var(--success);
+}
+.kbp-empty-card > svg.kbp-empty-card__muted {
+  color: var(--text-tertiary);
+}
+.kbp-empty-card b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.kbp-none-v {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+}
+.kbp-new {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--shell-accent);
+  text-transform: uppercase;
+}
+
+/* 52px back header for in-column Task detail and File preview (clears top-right tools). */
+.kbp-subhead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: var(--top-bar, 52px);
+  padding: 0 96px 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-app);
+}
+.kbp-subhead__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border-radius: 8px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-secondary);
-  transition: color var(--duration-fast) ease;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
 }
-.kbs-mem-foot__link:hover {
-  color: var(--text-primary);
+.kbp-subhead__back:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+.kbp-td__inline-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+}
+.kbs-preview__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kbs-preview__acts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Drag-over drop hint shown only while dragging files into the Files section. */
+.kbp-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--bg-app) 88%, transparent);
+  pointer-events: none;
+}
+.kbp-drop-overlay__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+  border: 1.5px dashed var(--shell-accent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--shell-accent) 6%, transparent);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  text-align: center;
 }

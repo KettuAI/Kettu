@@ -1,0 +1,574 @@
+/* 端口隧道、文件收件箱与配置 E2EE 云同步设置页样式扩展。
+   严格复用 Kettu 主题颜色令牌（零颜色字面量），所有打开开关/勾选框沿用 Kettu 蓝（--switch-on），
+   卡片与提示行严禁使用任何彩色左边框或左竖条。 */
+
+/* 状态元信息行与状态圆点 */
+.ks-meta-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ks-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.ks-dot[data-tone='ok'] {
+  background: var(--usage-green);
+}
+
+.ks-dot[data-tone='warn'] {
+  background: var(--warning);
+}
+
+.ks-dot[data-tone='info'] {
+  background: var(--switch-on);
+}
+
+.ks-dot[data-tone='danger'] {
+  background: var(--danger);
+}
+
+.ks-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ks-mono-chip {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+}
+
+/* 克制的语义标签：无厚边框、无彩色左竖条 */
+.ks-badge-ok {
+  background: color-mix(in srgb, var(--usage-green) 14%, transparent);
+  color: var(--usage-green);
+}
+
+.ks-badge-warn {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
+}
+
+.ks-badge-danger {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
+.ks-badge-pro {
+  background: color-mix(in srgb, var(--switch-on) 14%, transparent);
+  color: var(--switch-on);
+}
+
+/* 远程查看其他主机时的只读边界提示条（平铺发丝线，严禁左竖条） */
+.ks-readonly-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+
+.ks-readonly-note svg {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+/* 远程主机只读行的视觉弱化 */
+.ks-disabled-row {
+  opacity: 0.58;
+}
+
+/* 云端密文库容量条 */
+.ks-storage-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 170px;
+}
+
+.ks-storage-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  overflow: hidden;
+}
+
+.ks-storage-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--switch-on);
+  transition: width 220ms ease;
+}
+
+/* 首次引导 / Free 升级卡片内部排版 */
+.ks-onboard {
+  padding: 18px 18px 16px;
+  display: grid;
+  gap: 14px;
+}
+
+.ks-onboard__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ks-onboard__icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.ks-onboard__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+
+.ks-onboard__desc {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+
+.ks-onboard__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 同步边界双栏清单 */
+.ks-boundary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .ks-boundary-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ks-boundary-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+}
+
+.ks-boundary-box b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 5px;
+}
+
+.ks-boundary-box ul {
+  margin: 0;
+  padding-left: 17px;
+  list-style: disc;
+  font-size: 12.5px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+
+/* 三大设置弹窗共用宽度与 Kettu 蓝勾选框令牌对齐 */
+.ks-dialog {
+  --control-on: var(--switch-on);
+  width: min(560px, calc(100vw - 48px));
+  max-width: 560px;
+}
+
+.ks-dialog--wide {
+  --control-on: var(--switch-on);
+  width: min(610px, calc(100vw - 48px));
+  max-width: 610px;
+}
+
+/* 弹窗内列表与 S6 可执行资产卡片 */
+.ks-dialog-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.ks-gate-card {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+}
+
+.ks-gate-card--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ks-gate-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ks-gate-card__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ks-gate-card__src {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ks-gate-card__cmd {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.ks-gate-card__perms {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ks-gate-card__note {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+
+/* S5 256-bit 恢复码四列等宽网格 */
+.ks-key-box {
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  display: grid;
+  gap: 10px;
+}
+
+.ks-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ks-key-head__label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ks-key-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ks-key-seg {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: center;
+  padding: 6px 4px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  user-select: text;
+}
+
+.ks-key-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.ks-key-warn svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+.ks-key-input {
+  width: 100%;
+  min-height: 76px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 18px;
+  resize: vertical;
+  outline: none;
+}
+
+.ks-key-input:focus {
+  box-shadow: inset 0 0 0 1.5px var(--switch-on);
+}
+
+/* Noise 6 位安全码转交卡片 */
+.ks-handoff-box {
+  margin-top: 12px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  display: grid;
+  gap: 10px;
+}
+
+.ks-handoff-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ks-handoff-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ks-handoff-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.ks-handoff-sas-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ks-handoff-sas-hint {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.ks-handoff-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ks-sas-code {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  color: var(--text-primary);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  user-select: text;
+}
+
+.ks-peer-list {
+  display: grid;
+  gap: 6px;
+}
+
+.ks-peer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+}
+
+.ks-peer-row__name {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.ks-peer-row__meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* 并发冲突左右双栏对比与快照列表 */
+.ks-diff-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+@media (max-width: 600px) {
+  .ks-diff-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ks-diff-col {
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  min-width: 0;
+}
+
+.ks-diff-col__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-bottom: 5px;
+}
+
+.ks-diff-col pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.ks-diff-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.ks-snap-list {
+  display: grid;
+  gap: 0;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.ks-snap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-top: 0.5px solid var(--border-subtle);
+  font-size: 12.5px;
+}
+
+.ks-snap-row:first-child {
+  border-top: none;
+}
+
+.ks-snap-row b {
+  display: block;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.ks-snap-row small {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.ks-section-sublabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin: 14px 0 4px;
+}
+
+.ks-empty-note {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.ks-error-text {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--danger);
+}

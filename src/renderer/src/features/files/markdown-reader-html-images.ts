@@ -346,6 +346,11 @@ export function isStandaloneHtmlImages(source: string): boolean {
   return hasImage
 }
 
+/** 判断块文本中（排除反引号代码后）是否包含 HTML `<img>` 标签，便于只读预览交由 rawBlock 渲染本地图片。 */
+export function hasHtmlImages(source: string): boolean {
+  return isStandaloneHtmlImages(source) || parseHtmlImages(maskCodeSpans(source)).length > 0
+}
+
 /**
  * Collects every image source referenced by `content`, including both standard Markdown `image`
  * nodes and local HTML `<img>` elements held in `rawBlock` nodes.

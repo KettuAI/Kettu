@@ -32,6 +32,34 @@ describe('describing a permission', () => {
     expect(describePermission('sessions.summary')!.risk).toBe('normal')
   })
 
+  it('describes remote.hosts, remote.stream and remote.forward with expected risks and keys', () => {
+    expect(isPluginPermission('remote.hosts')).toBe(true)
+    expect(isPluginPermission('remote.stream')).toBe(true)
+    expect(isPluginPermission('remote.forward')).toBe(true)
+
+    expect(describePermission('remote.hosts')).toEqual({
+      permission: 'remote.hosts',
+      risk: 'normal',
+      nameKey: 'plugin.permission.remoteHosts.name',
+      descriptionKey: 'plugin.permission.remoteHosts.description',
+      params: {},
+    })
+    expect(describePermission('remote.stream')).toEqual({
+      permission: 'remote.stream',
+      risk: 'high',
+      nameKey: 'plugin.permission.remoteStream.name',
+      descriptionKey: 'plugin.permission.remoteStream.description',
+      params: {},
+    })
+    expect(describePermission('remote.forward')).toEqual({
+      permission: 'remote.forward',
+      risk: 'high',
+      nameKey: 'plugin.permission.remoteForward.name',
+      descriptionKey: 'plugin.permission.remoteForward.description',
+      params: {},
+    })
+  })
+
   it('names the domain of a network permission as declared, a wildcard with its star', () => {
     expect(describePermission('network:api.example.com')!.params).toEqual({
       domain: 'api.example.com',

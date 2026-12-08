@@ -1,6 +1,5 @@
 import {
   FlowIcon,
-  GitBranchIcon,
   KanbanIcon,
   PencilEdit02Icon,
   PieChartIcon,
@@ -12,6 +11,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useBotsStore } from '@renderer/stores/bots'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -37,7 +37,7 @@ export function PlaceIcon({ place }: { place: HistoryPlace }) {
 
 function SessionMark({ sessionId }: { sessionId: string }) {
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  if (!summary || summary.origin === 'subagent') return <Glyph icon={GitBranchIcon} size={15} />
+  if (!summary || summary.origin === 'subagent') return <Glyph icon={SUBAGENT_ICON} size={15} />
   return <AgentMark agent={summary.agentId} size={15} hostId={hostOfSession(summary)} />
 }
 

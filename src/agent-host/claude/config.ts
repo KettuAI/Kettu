@@ -213,7 +213,8 @@ export function buildConfig(
       listed.push({
         value: choices.model,
         name: same?.displayName ?? choices.model,
-        ...(same ? { modelId: choices.model, shownAs: same.value } : {}),
+        ...(choices.model !== DEFAULT_MODEL ? { modelId: choices.model } : {}),
+        ...(same ? { shownAs: same.value } : {}),
       })
     }
     options.push({

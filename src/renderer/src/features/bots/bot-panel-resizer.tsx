@@ -1,19 +1,18 @@
 import {
-  useCallback,
   useEffect,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode,
   type RefObject,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  botPanelWidth,
   botPanelWidthBounds,
   clampBotPanelWidth,
   dragBotPanelWidth,
+  MAX_BOT_PANEL_WIDTH,
   MIN_BOT_PANEL_WIDTH,
   resetBotPanelWidth,
   setBotPanelWidth,
@@ -29,19 +28,17 @@ interface LayoutMetrics {
 
 function measureLayout(
   container: HTMLDivElement | null,
-  col: HTMLDivElement | null,
-  handle: HTMLDivElement | null,
+  col: HTMLElement | null,
   fallbackWidth: number,
 ): LayoutMetrics | null {
-  if (!container || !col || !handle) return null
+  if (!container || !col) return null
   const containerRect = container.getBoundingClientRect?.()
   const colRect = col.getBoundingClientRect?.()
   const scale =
     container.offsetWidth > 0 && containerRect && containerRect.width > 0
       ? containerRect.width / container.offsetWidth
       : 1
-  const gap = handle.offsetWidth || 0
-  const available = Math.max(0, container.clientWidth - gap)
+  const available = container.clientWidth
   if (available <= 0) return null
   const renderedWidth =
     colRect && colRect.width > 0
@@ -58,36 +55,30 @@ function syncSeparatorAria(handle: HTMLDivElement, available: number, currentWid
 }
 
 /**
- * Wraps the right-hand Bot panel with a drag/keyboard separator beside the chat sheet.
- * Dragging updates `--kbp-w` on the panel column directly so the chat thread never re-renders
- * during pointer moves, committing the new width to the store once the drag ends.
+ * Drag and keyboard resize handle overlaid on the 1px divider of the Bot column.
+ * Updates `--kbp-w` directly during pointer moves and reports the live width so the
+ * column can switch to icon-only tabs below 360 px without re-rendering the chat thread.
  */
-export function ResizableBotPanel({
+export function BotColumnResizer({
+  botId,
   containerRef,
-  panelRef,
+  slotRef,
   onResizeStart,
-  children,
+  onLiveWidth,
+  onResizeEnd,
 }: {
+  botId: string
   containerRef: RefObject<HTMLDivElement | null>
-  /** 可选同步面板列 DOM 节点，供滑移动效读取宽度与实时位移。 */
-  panelRef?: RefObject<HTMLDivElement | null>
-  /** 用户按下分隔条准备拖拽时触发，用于立即取消进行中的滑移动效。 */
+  slotRef: RefObject<HTMLDivElement | null>
   onResizeStart?: () => void
-  children: ReactNode
+  onLiveWidth?: (width: number | null) => void
+  onResizeEnd?: () => void
 }) {
   const { t } = useTranslation('bots')
-  const preferredWidth = useBotPanelStore((s) => s.width)
+  const preferredWidth = useBotPanelStore((s) => botPanelWidth(s, botId))
   const [dragging, setDragging] = useState(false)
   const handleRef = useRef<HTMLDivElement>(null)
-  const colRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
-  const setColElement = useCallback(
-    (node: HTMLDivElement | null) => {
-      colRef.current = node
-      if (panelRef) panelRef.current = node
-    },
-    [panelRef],
-  )
 
   useEffect(() => {
     return () => {
@@ -98,7 +89,7 @@ export function ResizableBotPanel({
   const onFocus = () => {
     const handle = handleRef.current
     if (!handle) return
-    const metrics = measureLayout(containerRef.current, colRef.current, handle, preferredWidth)
+    const metrics = measureLayout(containerRef.current, slotRef.current, preferredWidth)
     if (metrics) syncSeparatorAria(handle, metrics.available, metrics.currentWidth)
   }
 
@@ -107,10 +98,10 @@ export function ResizableBotPanel({
     onResizeStart?.()
     dragCleanupRef.current?.()
     const container = containerRef.current
-    const col = colRef.current
+    const slot = slotRef.current
     const handle = handleRef.current
-    const metrics = measureLayout(container, col, handle, preferredWidth)
-    if (!container || !col || !handle || !metrics) return
+    const metrics = measureLayout(container, slot, preferredWidth)
+    if (!container || !slot || !handle || !metrics) return
 
     event.preventDefault()
     if (typeof handle.setPointerCapture === 'function') {
@@ -133,8 +124,9 @@ export function ResizableBotPanel({
       if (next === latest) return
       moved = true
       latest = next
-      col.style.setProperty('--kbp-w', `${next}px`)
+      slot.style.setProperty('--kbp-w', `${next}px`)
       handle.setAttribute('aria-valuenow', String(next))
+      onLiveWidth?.(next)
     }
 
     const finish = (commit: boolean) => {
@@ -154,12 +146,14 @@ export function ResizableBotPanel({
       delete container.dataset.resizing
       setDragging(false)
       if (commit && moved) {
-        setBotPanelWidth(latest)
+        setBotPanelWidth(botId, latest)
       } else {
-        const stored = useBotPanelStore.getState().width
-        col.style.setProperty('--kbp-w', `${stored}px`)
+        const stored = botPanelWidth(useBotPanelStore.getState(), botId)
+        slot.style.setProperty('--kbp-w', `${stored}px`)
         handle.setAttribute('aria-valuenow', String(stored))
       }
+      onLiveWidth?.(null)
+      onResizeEnd?.()
     }
 
     const onUp = () => finish(true)
@@ -174,7 +168,7 @@ export function ResizableBotPanel({
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const handle = handleRef.current
-    const metrics = measureLayout(containerRef.current, colRef.current, handle, preferredWidth)
+    const metrics = measureLayout(containerRef.current, slotRef.current, preferredWidth)
     if (!handle || !metrics) return
     const next = stepBotPanelWidth(
       metrics.currentWidth,
@@ -184,46 +178,38 @@ export function ResizableBotPanel({
     )
     if (next === undefined) return
     event.preventDefault()
-    setBotPanelWidth(next)
+    setBotPanelWidth(botId, next)
     syncSeparatorAria(handle, metrics.available, next)
   }
 
   const onDoubleClick = () => {
-    resetBotPanelWidth()
+    resetBotPanelWidth(botId)
     const handle = handleRef.current
     if (!handle) return
-    const stored = useBotPanelStore.getState().width
-    const metrics = measureLayout(containerRef.current, colRef.current, handle, stored)
+    const stored = botPanelWidth(useBotPanelStore.getState(), botId)
+    const metrics = measureLayout(containerRef.current, slotRef.current, stored)
     if (metrics) {
       syncSeparatorAria(handle, metrics.available, clampBotPanelWidth(stored, metrics.available))
     }
   }
 
   return (
-    <>
-      <div
-        ref={handleRef}
-        role="separator"
-        tabIndex={0}
-        aria-orientation="vertical"
-        aria-label={t('panel.resize')}
-        aria-valuemin={MIN_BOT_PANEL_WIDTH}
-        aria-valuenow={preferredWidth}
-        title={t('panel.resizeHint')}
-        data-separator={dragging ? 'active' : undefined}
-        className="kp-resizer kbp-resizer app-region-no-drag"
-        onFocus={onFocus}
-        onPointerDown={onPointerDown}
-        onDoubleClick={onDoubleClick}
-        onKeyDown={onKeyDown}
-      />
-      <div
-        ref={setColElement}
-        className="kbp-col"
-        style={{ '--kbp-w': `${preferredWidth}px` } as CSSProperties}
-      >
-        {children}
-      </div>
-    </>
+    <div
+      ref={handleRef}
+      role="separator"
+      tabIndex={0}
+      aria-orientation="vertical"
+      aria-label={t('panel.resize')}
+      aria-valuemin={MIN_BOT_PANEL_WIDTH}
+      aria-valuemax={MAX_BOT_PANEL_WIDTH}
+      aria-valuenow={preferredWidth}
+      title={t('panel.resizeHint')}
+      data-separator={dragging ? 'active' : undefined}
+      className="kbp-divider-handle app-region-no-drag"
+      onFocus={onFocus}
+      onPointerDown={onPointerDown}
+      onDoubleClick={onDoubleClick}
+      onKeyDown={onKeyDown}
+    />
   )
 }

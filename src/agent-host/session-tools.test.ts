@@ -3682,3 +3682,173 @@ describe('mark_session_read (#4309)', () => {
     expect(markRemoteSessionRead).not.toHaveBeenCalled()
   })
 })
+
+describe('get_session and send_message failure reason surfacing (#4623)', () => {
+  it('get_session 与 send_message 对 failed 及 worktreeGone 会话清晰透传具体失败原因并通过输出校验', async () => {
+    const failedSession: ToolSession = {
+      ...session('failed-wt', 'starter'),
+      status: 'failed',
+      error: "This session's worktree and its branch were removed, so it can't continue.",
+      worktreeGone: true,
+    }
+    const genericFailed: ToolSession = {
+      ...session('failed-err', 'starter'),
+      status: 'failed',
+      error: 'Process exited with code 137 (OOM killed)',
+    }
+    const all = [session('starter', null), failedSession, genericFailed]
+    const rollback = vi.fn(async () => {})
+    const rearmBotWork = vi.fn(async () => ({ rollback }))
+    const send = vi.fn(async (targetId: string) => {
+      if (targetId === 'failed-wt') {
+        throw new HostError(
+          'restricted',
+          "This session's worktree and its branch were removed, so it can't continue.",
+          { worktreeGone: true },
+        )
+      }
+      throw new HostError('busy', 'The session is failed', {
+        status: 'failed',
+        error: 'Process exited with code 137 (OOM killed)',
+      })
+    })
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'remote-box',
+      name: 'Remote Box',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/repo', name: 'repo' }],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+    }
+    const tools = new SessionTools({
+      info: (id: string) => all.find((s) => s.id === id) ?? null,
+      list: () => all,
+      lastReply: async () => null,
+      history: async () => ({ turns: [], total: 0, before: 0, hasMore: false }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'new',
+      send,
+      stop: async () => ({
+        title: 't',
+        status: 'ready',
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      name: () => 'Starter',
+      agents: () => [],
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      starterRank: () => null,
+      rearmBotWork,
+      dispatcher: {
+        resolveHost: async () => remoteHost,
+        isRemoteStartedBy: () => true,
+        inspectRemoteSession: async () => ({
+          summary: {
+            id: 'remote-gone',
+            title: 'Remote work',
+            agentId: 'codex',
+            status: 'failed',
+            error: "This session's worktree and its branch were removed, so it can't continue.",
+            attention: 'error',
+            permissionCount: 0,
+            createdAt: 0,
+            updatedAt: 0,
+            parentId: null,
+            origin: 'bot_work',
+            routine: null,
+            description: null,
+            missing: false,
+            branch: 'kettu/gone',
+            pr: null,
+            cache: null,
+            model: null,
+            pinnedAt: null,
+            archivedAt: null,
+            acpSessionId: 'acp-r',
+            projectPath: '/srv/repo',
+            scratch: false,
+            worktree: {
+              path: '/srv/wt',
+              branch: 'kettu/gone',
+              base: 'main',
+              baseOid: 'abc',
+              state: 'gone',
+            },
+          },
+          lastReply: null,
+          mode: null,
+          choices: { model: null, effort: null },
+        }),
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const schemaValidator = new AjvJsonSchemaValidator()
+    const validate = (toolName: string, out: CallToolResult) => {
+      const schema = SESSION_TOOLS.find((t) => t.name === toolName)?.outputSchema
+      const check = schemaValidator.getValidator(schema as Record<string, unknown>)(
+        out.structuredContent,
+      )
+      expect(check.errorMessage, `${toolName}: ${check.errorMessage}`).toBeUndefined()
+      expect(check.valid).toBe(true)
+    }
+
+    // 1. 本地 get_session 透传 worktreeGone 与具体 error。
+    const gotWt = await tools.call(caller, 'get_session', { id: 'failed-wt' })
+    expect(gotWt.isError).toBeUndefined()
+    expect(text(gotWt)).toContain('failed')
+    expect(text(gotWt)).toContain('worktree and its branch were removed')
+    expect(gotWt.structuredContent).toMatchObject({
+      id: 'failed-wt',
+      status: 'failed',
+      error: "This session's worktree and its branch were removed, so it can't continue.",
+      worktree_gone: true,
+    })
+    validate('get_session', gotWt)
+
+    // 2. 远端 get_session 从 SessionSummary.error 与 worktree.state==='gone' 还原具体失败原因。
+    const gotRemote = await tools.call(caller, 'get_session', {
+      host: 'remote-box',
+      id: 'remote-gone',
+    })
+    expect(gotRemote.isError).toBeUndefined()
+    expect(text(gotRemote)).toContain('worktree and its branch were removed')
+    expect(gotRemote.structuredContent).toMatchObject({
+      id: 'remote-gone',
+      status: 'failed',
+      worktree_gone: true,
+    })
+    validate('get_session', gotRemote)
+
+    // 3. send_message 发送到 worktreeGone 会话返回结构化错误并带 worktree_gone 标记。
+    const sendWt = await tools.call(caller, 'send_message', { id: 'failed-wt', text: 'Retry' })
+    expect(sendWt.isError).toBe(true)
+    expect(text(sendWt)).toContain('worktree and its branch were removed')
+    expect(sendWt.structuredContent).toMatchObject({
+      code: 'not_allowed',
+      worktree_gone: true,
+    })
+    validate('send_message', sendWt)
+
+    // 4. send_message 发送到 failed 会话返回结构化 busy 错误并透传底层具体错误详情。
+    const sendErr = await tools.call(caller, 'send_message', { id: 'failed-err', text: 'Retry' })
+    expect(sendErr.isError).toBe(true)
+    expect(text(sendErr)).toContain('OOM killed')
+    expect(sendErr.structuredContent).toMatchObject({
+      code: 'busy',
+      reason: 'Process exited with code 137 (OOM killed)',
+    })
+    validate('send_message', sendErr)
+    expect(rollback).not.toHaveBeenCalled()
+  })
+})

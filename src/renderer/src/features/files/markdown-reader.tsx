@@ -43,6 +43,7 @@ import { spanLines, type FilePassage } from './file-quote'
 import {
   buildHtmlImageBlock,
   collectReaderImages,
+  hasHtmlImages,
   isStandaloneHtmlImages,
   replaceInlineHtmlImages,
   syncGrantedHtmlImages,
@@ -216,7 +217,7 @@ export default function MarkdownReader({
   const { t } = useTranslation(['files', 'common'])
   const box = useRef<HTMLDivElement>(null)
   const page = useRef<HTMLDivElement>(null)
-  const read = useMemo(() => codec.read(text), [text])
+  const read = useMemo(() => codec.readForView(text, hasHtmlImages), [text])
   const spans = useMemo(() => blockSpans(text), [text])
   const granted = useGrantedImages(
     useMemo(() => collectReaderImages(read.content), [read]),
@@ -227,6 +228,7 @@ export default function MarkdownReader({
   const extensions = useMemo(
     () => [
       ...documentExtensions({
+        rawSelectable: false,
         heads: Object.fromEntries(
           CALLOUT_KINDS.map((kind) => [
             kind,

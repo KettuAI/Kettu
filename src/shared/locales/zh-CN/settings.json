@@ -8,6 +8,7 @@
     "git": "Git",
     "notifications": "通知",
     "account": "账号",
+    "sync": "云同步",
     "advanced": "高级",
     "about": "关于",
     "archived": "已归档",
@@ -17,6 +18,7 @@
     "marketplace": "市场",
     "browser": "浏览器",
     "harnesses": "Harness",
+    "providers": "模型服务商",
     "memory": "记忆",
     "hosts": "电脑",
     "devices": "移动设备",
@@ -452,12 +454,41 @@
       "move": "移动{{name}}",
       "restore": "恢复默认"
     },
+    "toolbar": {
+      "description": "红绿灯右侧这一排按钮。拖动调整顺序和左右，开关决定显示哪些；侧边栏太窄放不下时，按钮收进「更多」。",
+      "descriptionBand": "窗口顶部这一排按钮。拖动调整顺序和左右，开关决定显示哪些；侧边栏太窄放不下时，按钮收进「更多」。",
+      "previewNote": "按现在的侧边栏宽度预览",
+      "left": "左侧",
+      "leftNote": "跟着红绿灯，收起侧边栏时也显示",
+      "leftNoteBand": "靠左边，收起侧边栏时也显示",
+      "right": "右侧",
+      "rightNote": "贴着侧边栏右缘，随侧边栏收起",
+      "alwaysShown": "始终显示",
+      "alwaysShownDescription": "始终显示在工具栏中。",
+      "rowDescription": "显示在工具栏中。可在设置里拖动调整顺序和左右。",
+      "keywords": "工具栏 顶栏 标题栏 按钮 图标 自定义 顺序 左右 显示 隐藏 更多 toolbar title bar",
+      "move": "移动{{name}}",
+      "restore": "恢复默认",
+      "items": {
+        "toggle": "侧边栏",
+        "history": "后退与前进",
+        "pin": "窗口置顶",
+        "search": "搜索",
+        "activity": "活动",
+        "new-session": "新建会话",
+        "overview": "总览",
+        "all-history": "历史记录",
+        "terminal": "终端",
+        "settings": "设置"
+      }
+    },
     "groups": {
       "theme": "主题",
       "appIcon": "应用图标",
       "scale": "缩放与文字",
       "conversation": "会话",
       "window": "窗口",
+      "toolbar": "工具栏",
       "sidebar": "侧边栏",
       "motion": "动态效果",
       "fonts": "字体",
@@ -923,6 +954,59 @@
       "on": "已开启",
       "off": "已关闭"
     },
+    "tunnels": {
+      "group": "端口隧道",
+      "description": "仅放行本机 127.0.0.1 与 ::1，不开放局域网跳板探测；单设备最多 64 条并发隧道，双方向空闲 10 分钟自动回收。",
+      "keywords": "端口 隧道 转发 回环 localhost 127.0.0.1 data lane port forward tunnel",
+      "stateOn": "已开启",
+      "stateOff": "已关闭",
+      "toggle": {
+        "name": "允许已配对设备建立端口隧道",
+        "description": "默认关闭。开启后流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。",
+        "activeDescription": "流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。"
+      },
+      "readOnlyHostLine": "由主机 {{host}} 本机控制，当前状态：{{state}}",
+      "readOnlyGenericLine": "由对应主机本机控制，当前状态：{{state}}",
+      "readOnlyBanner": "端口隧道开关与文件收件箱目录属于主机安全边界，只能在对应电脑本机或通过本机 CLI 修改。",
+      "active": {
+        "name": "当前活跃隧道",
+        "empty": "当前无活跃端口隧道",
+        "deviceSummary": "{{device}} · {{via}} ·",
+        "viaDirect": "经直连",
+        "viaRelay": "经中继",
+        "disconnectAll": "断开全部"
+      },
+      "discovery": {
+        "name": "只读监听端口发现",
+        "description": "允许已授权插件列出这台电脑正在监听的回环端口号与进程短名，绝不暴露命令行参数与环境变量。",
+        "autoEnabled": "随隧道开启自动启用"
+      }
+    },
+    "inbox": {
+      "group": "文件收件箱",
+      "description": "支持多 GB 文件流式写入 .part 临时文件，全量 SHA-256 校验通过后原子落盘。",
+      "keywords": "文件 收件箱 传输 快传 落盘 磁盘 目录 inbox drop file transfer",
+      "dir": {
+        "name": "接收目录",
+        "freeSpace": "剩余可用 {{size}}",
+        "change": "更改…",
+        "openInManager": "在{{manager}}中打开"
+      },
+      "confirm": {
+        "name": "接收前弹窗确认",
+        "description": "每次有设备发来文件前弹窗显示文件名、大小与来源设备，确认后才落盘。"
+      },
+      "minFree": {
+        "name": "最低剩余磁盘空间保护",
+        "description": "可用空间低于阈值时自动拦截写入。"
+      },
+      "recent": {
+        "name": "最近接收",
+        "fromDevice": "来自 {{device}}",
+        "verified": "SHA-256 已校验",
+        "openDir": "打开目录"
+      }
+    },
     "readOnly": {
       "note": "Computer use 的设置和权限只能在 {{host}} 上更改。",
       "noteGeneric": "Computer use 的设置和权限只能在那台电脑上更改。"
@@ -1005,8 +1089,8 @@
     "proxy": {
       "name": "代理",
       "description": "用于智能体、npx 和更新。",
-      "keywords": "代理 网络 浏览器 内置浏览器 proxy http https network browser",
-      "useEnvironment": "使用环境变量",
+      "keywords": "代理 网络 浏览器 内置浏览器 环境变量 系统代理 proxy http https network browser system environment",
+      "useEnvironment": "跟随环境与系统",
       "custom": "自定义",
       "url": "URL",
       "noProxyFor": "不使用代理的地址",
@@ -1015,7 +1099,7 @@
         "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。"
       },
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
-      "environmentNote": "在填入 URL 之前，仍使用环境变量中的代理。"
+      "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。"
     },
     "report": {
       "name": "报告问题",
@@ -1551,6 +1635,7 @@
       "noteClaude": "key 交给 Claude Code，存进这个智能体配置目录里的 settings.json；Kettu 不留副本，也不读回。终端里用这个目录运行 {{command}} 也能用。",
       "noteCodex": "key 经 Codex 自己的 codex login 保存；Kettu 不留副本。要接别的服务商，在这个目录的 config.toml 里自己配。",
       "noteCodebuddy": "key 交给 Codebuddy Code，存进这个智能体配置目录里的 settings.json；Kettu 不留副本，也不读回。要在这个智能体用的站点上创建 key：国际站在 codebuddy.ai/profile/keys，国内站在 copilot.tencent.com/profile。",
+      "noteDeepSeek": "key 交给 DeepSeek Harness 保存在它自己的配置目录里；Kettu 不留副本，也不读回。",
       "noteGlm": "key 交给 GLM Agent，存进它配置目录里的 credentials.json；Kettu 不留副本，也不读回。在 z.ai/manage-apikey/apikey-list 创建 Coding Plan API key；环境里的 Z_AI_API_KEY 会优先于它。",
       "baseUrlOptional": "Base URL（可选）",
       "modelOptional": "模型（可选）",
@@ -1771,7 +1856,51 @@
     "modelProviders": {
       "models_other": "{{count}} 个模型",
       "unread": "{{name}} 启动过一次后显示。",
-      "hint": "{{name}} 自己登录每个厂商：点添加厂商会在终端里打开 {{name}}，在里面用 /login 登录订阅或设好 API key。Kettu 看不到这些凭据。"
+      "hint": "{{name}} 自己登录每个厂商：点添加厂商会在终端里打开 {{name}}，在里面用 /login 登录订阅或设好 API key。Kettu 看不到这些凭据。",
+      "title": "模型服务商",
+      "pickButton": "选服务商",
+      "emptyTitle": "还没选模型服务商",
+      "emptyHintPick": "从已添加的模型服务商里勾选，就能在这个智能体的会话里选用它们的模型。",
+      "emptyHintLibrary": "可以直接在这里新建模型服务商，或前往「设置 › 模型服务商」统一管理。",
+      "addNewProvider": "新建模型服务商",
+      "manageLibrary": "前往模型服务商库",
+      "fastTag": "快 {{model}}",
+      "terminalDirectShort": "已写进终端配置",
+      "notRunning": "未在运行",
+      "configure": "设置",
+      "defaultLabel": "新会话默认",
+      "defaultHint": "新建这个智能体的会话时，默认选中的服务商和模型。",
+      "officialDefault": "官方登录",
+      "officialWithPlan": "官方 · {{plan}}",
+      "discoveredTitle": "在配置文件里发现",
+      "discoveredDetailPrefix": "发现",
+      "discoveredDetailPointsTo": "指向",
+      "importButton": "导入",
+      "pickTitle": "为 {{name}} 选服务商",
+      "pickDescription": "勾选已添加的服务商并指定主模型与快速模型，也可以直接在下方新建服务商。",
+      "libraryEmpty": "还没有添加任何模型服务商，可以直接点击下方新建。",
+      "localTag": "本机反代",
+      "modelCount_other": "{{count}} 个模型",
+      "incompatNoEndpoint": "{{name}} 需要 {{needs}} 协议，这个服务商还没填地址。",
+      "incompatProtocol": "{{name}} 只接 {{needs}}，这个服务商只有 {{has}} 地址。",
+      "mainModel": "主模型",
+      "fastModel": "快速模型",
+      "subagentModel": "子智能体模型",
+      "contextWindow": "上下文长度",
+      "followMain": "跟随主模型",
+      "contextAuto": "跟随模型默认",
+      "save": "保存",
+      "bindingDescription": "Kettu 中的会话将按 {{protocol}} 协议直连该服务商接口。",
+      "bindingDescriptionGeneric": "设置这个服务商在该智能体里的模型、上下文长度与终端配置。",
+      "terminalTitle": "也写进终端配置",
+      "terminalDescBefore": "把配置同步写进",
+      "terminalDescAfter": "，在终端里直接运行这个智能体时也生效；每次改动前都会加密备份原文件。",
+      "terminalDirectHint": "直接将服务商地址与凭据写入该配置文件，关闭 Kettu 后在终端里也能继续使用。写入前 Kettu 会自动加密备份原文件，关闭开关或断开时自动恢复。",
+      "disconnect": "从 {{name}} 断开",
+      "factProtocol": "协议",
+      "importLocalNoKey": "本机反代（免密钥）",
+      "importMatchedTitle": "已与 Kettu 里的「{{name}}」匹配",
+      "importMatchedHint": "导入后直接绑定到这个服务商，不会重复创建。"
     },
     "capabilities": {
       "title": "接入能力",
@@ -1939,6 +2068,7 @@
     "notifications": "智能体需要你或完成时，Kettu 如何通知你。",
     "notifications_web": "{{host}} 上的智能体需要你或完成时，这个页面如何通知你。",
     "account": "你的 Kettu 账号，用于 Kettu 的云服务。",
+    "sync": "在多台电脑与重装后以端到端加密方式保持你的工作环境一致；密钥仅保存在你自己的设备上。",
     "agents": "智能体用一个 Harness 和一份账号配置运行。首次启动时找到的 Harness，以及你在 Kettu 里安装的 Harness，Kettu 会各添加一个智能体；其他的，你需要哪个就添加哪个。",
     "agents_web": "{{host}} 上的智能体用那里的一个 Harness 和一份账号配置运行。{{host}} 首次启动时找到的 Harness，以及你在它上面安装的 Harness，Kettu 会各添加一个智能体；其他的，你需要哪个就添加哪个。",
     "terminal": "侧边面板的终端运行哪个 shell，以及它的外观。",
@@ -1954,6 +2084,8 @@
     "browser": "内置浏览器与桌面浏览器连接、登录状态、链接打开方式与站点权限。",
     "browserWeb": "智能体回复中的链接会在新标签页中打开。",
     "harnesses": "智能体跑在上面的程序：Claude Code、Codex 等。Kettu 先用你电脑上装好的，没有时再替你装一份。",
+    "providers": "在这里接入第三方 API 或本机反代（如 Magpie、CLIProxy、Ollama）。定义一次，这台电脑上的智能体都能用；API key 加密保存在本机钥匙串中。",
+    "providers_web": "在 {{host}} 上接入第三方 API 或本机反代。定义一次，那台电脑上的智能体都能用；API key 加密保存在 {{host}} 上。",
     "memory": "智能体记下的关于你和各个项目的事，存在这台电脑上，交给每个智能体。",
     "memory_web": "智能体记下的关于你和各个项目的事，存在 {{host}} 上，交给那里的每个智能体。",
     "hosts": "这台电脑连接的、运行 Kettu 的其他电脑。它们的会话会显示在侧边栏中。",
@@ -2638,6 +2770,59 @@
       "on": "已开启",
       "off": "已关闭"
     },
+    "tunnels": {
+      "group": "端口隧道",
+      "description": "仅放行本机 127.0.0.1 与 ::1，不开放局域网跳板探测；单设备最多 64 条并发隧道，双方向空闲 10 分钟自动回收。",
+      "keywords": "端口 隧道 转发 回环 localhost 127.0.0.1 data lane port forward tunnel",
+      "stateOn": "已开启",
+      "stateOff": "已关闭",
+      "toggle": {
+        "name": "允许已配对设备建立端口隧道",
+        "description": "默认关闭。开启后流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。",
+        "activeDescription": "流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。"
+      },
+      "readOnlyHostLine": "由主机 {{host}} 本机控制，当前状态：{{state}}",
+      "readOnlyGenericLine": "由对应主机本机控制，当前状态：{{state}}",
+      "readOnlyBanner": "端口隧道开关与文件收件箱目录属于主机安全边界，只能在对应电脑本机或通过本机 CLI 修改。",
+      "active": {
+        "name": "当前活跃隧道",
+        "empty": "当前无活跃端口隧道",
+        "deviceSummary": "{{device}} · {{via}} ·",
+        "viaDirect": "经直连",
+        "viaRelay": "经中继",
+        "disconnectAll": "断开全部"
+      },
+      "discovery": {
+        "name": "只读监听端口发现",
+        "description": "允许已授权插件列出这台电脑正在监听的回环端口号与进程短名，绝不暴露命令行参数与环境变量。",
+        "autoEnabled": "随隧道开启自动启用"
+      }
+    },
+    "inbox": {
+      "group": "文件收件箱",
+      "description": "支持多 GB 文件流式写入 .part 临时文件，全量 SHA-256 校验通过后原子落盘。",
+      "keywords": "文件 收件箱 传输 快传 落盘 磁盘 目录 inbox drop file transfer",
+      "dir": {
+        "name": "接收目录",
+        "freeSpace": "剩余可用 {{size}}",
+        "change": "更改…",
+        "openInManager": "在{{manager}}中打开"
+      },
+      "confirm": {
+        "name": "接收前弹窗确认",
+        "description": "每次有设备发来文件前弹窗显示文件名、大小与来源设备，确认后才落盘。"
+      },
+      "minFree": {
+        "name": "最低剩余磁盘空间保护",
+        "description": "可用空间低于阈值时自动拦截写入。"
+      },
+      "recent": {
+        "name": "最近接收",
+        "fromDevice": "来自 {{device}}",
+        "verified": "SHA-256 已校验",
+        "openDir": "打开目录"
+      }
+    },
     "readOnly": {
       "note": "远程访问设置、设备配对和设备管理只能在 {{host}} 上更改。",
       "noteGeneric": "远程访问设置、设备配对和设备管理只能在那台电脑上更改。",
@@ -3261,7 +3446,6 @@
       "pillBroken": "不能用",
       "pillUnsupported": "版本不支持"
     },
-    "removedLine": "已从 Kettu 卸载",
     "movedAccounts": {
       "title": "{{name}} 适合谁用",
       "refused": "{{agent}} 用不了这个账号",
@@ -3273,8 +3457,7 @@
       "button": "卸载…",
       "title": "卸载 {{name}}？",
       "body": "Kettu 会删除为 {{name}} 安装的包，并移除你在这里添加的智能体；正在运行的回合会停止。它们的会话仍保留、能查看。你自己的程序、登录和配置目录都不动。",
-      "program": "同时用这条命令卸载程序",
-      "installAgain": "重新安装后即可使用；配置和会话都保留着。"
+      "program": "同时用这条命令卸载程序"
     }
   },
   "memory": {
@@ -3666,6 +3849,494 @@
       "removed_other": "已删除 {{count}} 台服务器。",
       "leaseRevoked": "已撤销该 SSH 租约并强制断连。",
       "allLeasesRevoked": "已撤销全部 SSH 租约并强制断连。"
+    }
+  },
+  "providers": {
+    "keywords": "模型服务商 服务商 API key 反代 自定义 接口 DeepSeek Kimi OpenRouter Anthropic OpenAI 本机反代 Magpie CLIProxy Ollama",
+    "protocols": {
+      "anthropic": "Anthropic",
+      "anthropicFull": "Anthropic 接口",
+      "chat": "OpenAI Chat",
+      "chatFull": "OpenAI Chat 接口",
+      "responses": "OpenAI Responses",
+      "responsesFull": "OpenAI Responses 接口"
+    },
+    "badges": {
+      "localProxy": "本机反代",
+      "recommended": "推荐",
+      "added": "新增",
+      "remove": "移除"
+    },
+    "list": {
+      "group": "这台电脑上",
+      "group_web": "{{host}} 上",
+      "addProvider": "添加服务商",
+      "empty": "还没有服务商。智能体现在用的是它们自己的登录。",
+      "quickCustom": "自定义",
+      "customTag": "自定义",
+      "modelCount_other": "{{count}} 个模型",
+      "usedBy": "用在 {{agents}}",
+      "notConnected": "还没有智能体使用",
+      "localStopped": "未在运行",
+      "noBalance": "—"
+    },
+    "empty": {
+      "title": "还没有模型服务商",
+      "description": "智能体现在用的是它们自己的登录。可以直接选下面的常用预设，或添加自定义接口与本机反代（如 Magpie、CLIProxy、Ollama）。",
+      "more": "自定义或本机反代"
+    },
+    "discovered": {
+      "group": "在配置文件里发现",
+      "description": "你自己或别的工具写进智能体配置的服务商。Kettu 不改这些文件；导入以后由 Kettu 保管，可以在模型菜单里和别的服务商一起用。",
+      "keywords": "导入 配置文件 settings.json config.toml env model_providers",
+      "fieldInFile": "{{path}} 的 {{field}}",
+      "recognized": "认出是{{preset}}",
+      "localRecognized": "本机反代",
+      "import": "导入",
+      "dialog": {
+        "title": "导入服务商",
+        "descriptionRecognized": "在 {{agent}} 的 {{path}} 里找到这些，认出是{{preset}}的接口，会用它的预设。",
+        "descriptionGeneric": "在 {{agent}} 的 {{path}} 里找到这些配置。",
+        "address": "地址",
+        "key": "key",
+        "keyFound": "找到了 · 末四位 {{last4}}（{{env}}）",
+        "keyFoundNoEnv": "找到了 · 末四位 {{last4}}",
+        "keyFoundShort": "找到了",
+        "keyMissing": "文件里没找到",
+        "model": "模型",
+        "modelWithField": "{{model}}（{{field}}）",
+        "nameLabel": "名称",
+        "readOnlyNote": "Kettu 不改这些文件；导入以后由 Kettu 保管，可以在模型菜单里和别的服务商一起用。",
+        "confirm": "导入"
+      }
+    },
+    "detail": {
+      "back": "模型服务商",
+      "sourcePreset": "预设",
+      "sourceCustom": "自定义",
+      "sourceLocal": "本机反代",
+      "testConnection": "测试连接",
+      "testing": "正在测试…",
+      "stateConnected": "已连上 · {{ago}}测过 · {{ms}} ms",
+      "stateConnectedNoTime": "已连上 · {{ms}} ms",
+      "stateConnectedSimple": "已连上",
+      "stateLocalRunning": "在运行",
+      "stateLocalDown": "没在运行 · 启动本机反代后再测试",
+      "stateError": "连接失败 · {{error}}",
+      "stateUntested": "还没有测过",
+      "connection": {
+        "group": "连接",
+        "apiKey": "API key",
+        "apiKeyDesc": "加密保存在本机钥匙串中，仅在会话选用该服务商时按需注入。",
+        "apiKeyDescLocal": "本机反代可选；如果你的本机反代（如 Magpie、CLIProxy）校验令牌，请在此填写。",
+        "keySet": "已设置 · 末四位 {{last4}}",
+        "keyUnset": "未设置",
+        "keyNotNeeded": "不需要",
+        "replaceKey": "更换",
+        "setKey": "填写",
+        "editEndpoints": "编辑",
+        "noResponsesForCodex": "{{name}} 没有这种接口，Codex 接不了。",
+        "notConfigured": "—",
+        "followPreset": "跟随预设更新",
+        "followPresetDesc": "地址、推荐模型和价格随 Kettu 的预设清单更新；你改过的不会被盖掉。"
+      },
+      "balance": {
+        "group": "余额",
+        "refresh": "重新读取余额",
+        "readAt": "{{ago}}读取",
+        "justNow": "刚刚读取",
+        "notRead": "尚未读取",
+        "recharge": "充值余额",
+        "bonus": "赠送余额",
+        "total": "可用余额"
+      },
+      "models": {
+        "group": "模型",
+        "description": "打开的才会出现在模型菜单里。",
+        "sync": "同步模型清单",
+        "add": "添加模型",
+        "empty": "还没有模型。可以从 /v1/models 同步，也可以手动添加。",
+        "contextKnown": "上下文 {{size}}",
+        "contextUnknown": "上下文长度未知",
+        "pricing": "每百万 token 输入 {{input}}、输出 {{output}}",
+        "noPricing": "没有价格",
+        "sourcePreset": "预设",
+        "sourceSynced": "同步得到",
+        "sourceCustom": "自定义",
+        "reasoning": "推理",
+        "fillContext": "填上下文"
+      },
+      "usedBy": {
+        "group": "用在",
+        "description": "哪个智能体用它，在那个智能体的页里选；点一行过去。",
+        "empty": "还没有智能体选用这个服务商。",
+        "allEnabledModels": "打开的模型都能用"
+      },
+      "remove": {
+        "group": "移除",
+        "label": "移除这个服务商",
+        "description": "接了它的智能体马上不能再用它；对话和用量记录都留着。",
+        "button": "移除",
+        "confirmTitle": "移除“{{name}}”？",
+        "confirmAction": "移除"
+      }
+    },
+    "sync": {
+      "title": "同步模型清单",
+      "description": "从 {{name}} 的模型列表接口读到 {{count}} 个模型，和这里的清单比，有这些不同。勾上的才会改。",
+      "noChanges": "这里的清单和 {{name}} 接口里的 {{count}} 个模型已经一致。",
+      "addedGroup": "新增 {{count}} 个",
+      "addedHint": "接口只给了模型 ID，上下文长度和价格要你补；加进来先不打开。",
+      "removedGroup": "不再提供 {{count}} 个",
+      "removedHintGeneric": "当前没有会话正在使用这个模型。",
+      "unchanged": "没变的 {{count}} 个：{{models}}。",
+      "noCost": "不会产生费用",
+      "apply": "应用"
+    },
+    "add": {
+      "stepOf": "第 {{step}} 步，共 {{total}} 步",
+      "pickTitle": "添加服务商",
+      "pickDesc": "选一个预设，地址和推荐模型都填好了；预设里没有的，选“自定义”自己填。",
+      "searchPlaceholder": "搜索服务商",
+      "noMatch": "没有找到匹配的预设，可以选择下面的“自定义”。",
+      "choose": "选择",
+      "categoryOfficial": "厂商官方接口",
+      "categoryCodingPlan": "编程套餐",
+      "categoryAggregator": "聚合平台",
+      "categoryOther": "其他",
+      "canCheckBalance": "能查余额",
+      "billedByPlan": "按套餐计",
+      "customTitle": "自定义",
+      "customDesc": "本机反代（Magpie / CLIProxy / Ollama）、自建服务或中转站：每种接口填一个地址",
+      "presetTitle": "添加 {{name}}",
+      "presetDesc": "API key 加密保存在本机钥匙串中，仅在选用该服务商时直连注入对应智能体。",
+      "apiKeyLabel": "API key",
+      "apiKeyPlaceholder": "粘贴 API key",
+      "apiKeyHint": "在 {{host}} 的 API keys 页面创建。",
+      "balanceFactLabel": "余额",
+      "balanceFactSupported": "能查，显示在服务商页和模型菜单里",
+      "balanceFactUnsupported": "这个服务商不提供余额查询接口",
+      "customStepTitle": "添加自定义服务商",
+      "customStepDesc": "本机反代（Magpie / CLIProxy / Ollama）、自建服务或中转站。每种接口填一个地址，接口对得上的智能体才能接。",
+      "nameLabel": "名称",
+      "namePlaceholder": "Magpie / 公司中转",
+      "endpointsLabel": "接口",
+      "protocolLabel": "协议",
+      "endpointPlaceholder": "https://api.example.com/v1",
+      "removeEndpoint": "去掉",
+      "addEndpoint": "再加一种接口",
+      "endpointsHint": "地址写到版本号为止，比如 /v1，路径由 Kettu 按接口补。",
+      "endpointsLocalHint": "127.0.0.1、localhost 这类本机地址按本机反代处理：API key 可选（若反代校验令牌请照常填写），不查余额，服务未运行时会直接提示。",
+      "localKeyPlaceholder": "可选（若本机反代需要令牌请填写）",
+      "authModeLabel": "认证方式",
+      "authBearer": "Authorization: Bearer",
+      "authXApiKey": "x-api-key",
+      "authNone": "无（免鉴权）",
+      "extraHeadersLabel": "额外请求头",
+      "addHeader": "添加请求头",
+      "headerNamePlaceholder": "请求头名称",
+      "headerValuePlaceholder": "值",
+      "testButton": "测试连接",
+      "retestButton": "再测一次",
+      "sendProbeButton": "发测试请求",
+      "testOkTitle": "连上了",
+      "testOkLocalTitle": "连上了 · 本机反代",
+      "testOkDesc": "读到 {{count}} 个模型，key 能用。用的是模型列表接口，不产生费用。",
+      "testOkLocalDesc": "从 /v1/models 读到 {{count}} 个模型，有 {{known}} 个带上下文长度；剩下 {{missing}} 个下一步要你补。",
+      "testOkLocalAllKnownDesc": "从 /v1/models 读到 {{count}} 个模型，均已带上下文长度。",
+      "testNoModelsTitle": "地址连得上，但没有模型列表接口",
+      "testNoModelsDesc": "确认不了 key 能不能用。可以发一条 1 token 的测试请求，会产生极少的费用。",
+      "testProbeOkTitle": "测试请求已通过",
+      "testProbeOkDesc": "接口验证通过，key 可以正常使用。",
+      "testErrorTitle": "连接失败",
+      "modelsTitle": "选模型",
+      "modelsDesc": "从 {{name}} 读到 {{count}} 个模型。勾上的才进模型菜单，之后在服务商页随时能改。",
+      "modelsCustomDesc": "勾选或添加要放进模型菜单的模型，之后在服务商页随时能改。",
+      "modelsSearchPlaceholder": "搜索或输入模型 ID",
+      "addTypedModel": "添加“{{id}}”",
+      "contextUnknownWarning": "上下文长度未知，用之前要选一个；Claude Code 不知道时会按 1M 算，自动压缩就不准了",
+      "pickContext": "选上下文",
+      "nextStepHint": "加好以后，在智能体的页里选用 {{name}}：设置 › 智能体 › 某个智能体 › 模型服务商。",
+      "back": "上一步",
+      "next": "下一步",
+      "finish": "完成"
+    },
+    "dialogs": {
+      "updateKeyTitle": "{{name}} 的 API key",
+      "updateKeyDesc": "加密保存在这台电脑上。留空不改动已保存的 key；要移除请点清除。",
+      "clearKey": "清除 key",
+      "save": "保存",
+      "editEndpointsTitle": "编辑 {{name}} 的连接设置",
+      "editEndpointsDesc": "修改各协议地址、认证方式与额外请求头。",
+      "modelMetaAddTitle": "添加模型",
+      "modelMetaEditTitle": "编辑 {{id}}",
+      "modelMetaDesc": "填写上下文长度及可选的每百万 token 价格，用于自动压缩与费用估算。",
+      "modelIdLabel": "模型 ID",
+      "modelIdPlaceholder": "deepseek-chat",
+      "contextLengthLabel": "上下文长度",
+      "contextCustomPlaceholder": "例如 128000",
+      "reasoningLabel": "支持推理",
+      "inputPriceLabel": "输入价格 / 百万 token",
+      "outputPriceLabel": "输出价格 / 百万 token",
+      "pricePlaceholder": "可选",
+      "currencyLabel": "币种"
+    },
+    "presetNames": {
+      "zhipu": "智谱 GLM",
+      "bailian": "阿里云百炼",
+      "ark": "火山方舟",
+      "kimi": "Kimi Coding",
+      "zhipu-coding": "智谱 GLM Coding Plan",
+      "siliconflow": "硅基流动"
+    },
+    "toast": {
+      "providerAdded": "已添加服务商。",
+      "providerRemoved": "已移除服务商。",
+      "modelsSynced": "模型清单已更新。"
+    }
+  },
+  "sync": {
+    "keywords": "云同步 端到端 加密 e2ee 恢复码 主密钥 门禁 冲突 快照 回滚 配置 主题 skills mcp workflows 命令 角色 插件 bot routines ssh 服务商 sync recovery vault",
+    "badges": {
+      "pro": "Pro"
+    },
+    "age": {
+      "justNow": "刚刚",
+      "minutesAgo": "{{count}} 分钟前",
+      "hoursAgo": "{{count}} 小时前",
+      "daysAgo": "{{count}} 天前",
+      "today": "今天",
+      "yesterday": "昨天"
+    },
+    "status": {
+      "group": "云同步状态",
+      "masterName": "端到端加密云同步",
+      "syncNow": "立即同步",
+      "syncing": "正在端到端加密同步…",
+      "neverSynced": "尚未同步",
+      "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
+      "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
+      "error": "同步遇到错误：{{message}}",
+      "quotaName": "云端密文库用量",
+      "quotaCatalogDesc": "查看已同步加密对象数与零知识密文库配额用量。",
+      "quotaDesc": "共 {{objects}} 条加密对象（{{domains}} 个同步域）· 服务端零知识，仅保存 AES-256-GCM 密文"
+    },
+    "pending": {
+      "group": "待本机确认",
+      "description": "为防止外部命令或代码在换机后静默运行，来自其他电脑的可执行配置需经你确认后才会在这台电脑激活。",
+      "gateCatalogName": "待本机确认的可执行配置",
+      "gateTitle": "收到 {{count}} 项待确认的可执行配置",
+      "badgeTodo": "待处理",
+      "partMcp": "{{count}} 个本地 MCP 命令",
+      "partPlugin": "{{count}} 个原生插件",
+      "partWorkflow": "{{count}} 个新/变更 Workflow",
+      "fromSource": "来自 {{source}}",
+      "reviewGate": "查看并确认",
+      "conflictCatalogName": "文本并发冲突",
+      "conflictTitle": "{{count}} 处文本并发冲突",
+      "badgeDualCopy": "已保留双副本",
+      "conflictSummary": "{{title}} 在本机与“{{remote}}”同时被修改",
+      "compareConflicts": "对比处理",
+      "handoffTitle": "收到新设备的同步主密钥转交请求",
+      "handoffSummary": "来自 {{device}} · 安全核对码 {{code}}",
+      "verifyHandoff": "核对安全码"
+    },
+    "core": {
+      "group": "同步内容",
+      "description": "仅同步可跨机迁移的配置与资产；所有 API Key、登录态、OAuth 令牌、对话副本与记忆绝不离开本机。",
+      "settings": {
+        "name": "界面与交互偏好",
+        "description": "语言、外观模式、字体字号、对话宽度、侧边栏与菜单栏小组件布局、通知与发送偏好（不含窗口坐标与本机路径）。"
+      },
+      "themes": {
+        "name": "主题",
+        "description": "主题库已装主题与自定义主题 JSON（同步后自动执行色值安全校验）。"
+      },
+      "skills": {
+        "name": "Skills",
+        "description": "市场 Skill 清单与版本、内置 Skill 开关、自建纯文本 Skill 目录。"
+      },
+      "mcp": {
+        "name": "MCP 服务器结构",
+        "description": "名称、URL、命令参数与工具过滤；不含密钥与 OAuth 令牌，新机拉回后标为待补凭据。"
+      },
+      "workflows": {
+        "name": "Workflows",
+        "description": "自建 Workflow 定义与默认步骤策略；新/变更项在新机运行前需本机批准。"
+      },
+      "commandsRoles": {
+        "name": "斜杠命令与智能体角色",
+        "description": "自建斜杠命令 Markdown 与角色 Markdown，并发修改保留双副本。"
+      },
+      "plugins": {
+        "name": "已安装插件清单",
+        "description": "Marketplace / GitHub 插件清单与非密钥设置；不含本地开发目录插件与插件密钥。"
+      }
+    },
+    "optional": {
+      "group": "可选扩展项",
+      "description": "以下项目带跨机降级保护或默认关闭，按需单独开启。",
+      "botPersonas": {
+        "name": "Bot 人设模板",
+        "description": "同步名称、Handle、人设提示词与回复模式；绝不同步渠道 Token 与常驻主机归属。"
+      },
+      "routines": {
+        "name": "Routines 定时任务模板",
+        "description": "同步到其他电脑时默认置为「暂停」，防止同一条定时任务在多台电脑重复触发。"
+      },
+      "sshBookmarks": {
+        "name": "SSH 主机书签元数据",
+        "description": "仅同步别名、地址与端口元数据，绝不同步私钥文件，目标机使用本机 ssh-agent。"
+      },
+      "modelProviders": {
+        "name": "模型服务商无 Key 结构",
+        "description": "默认关闭。仅同步服务商地址、自定义模型清单与价格，绝不同步 API Key。"
+      }
+    },
+    "crypto": {
+      "group": "端到端加密与恢复",
+      "description": "256-bit 独立同步主密钥保存在本机系统钥匙串，按同步域经 HKDF 派生子密钥，服务端无法解密或找回。",
+      "keyName": "同步主密钥",
+      "fingerprintPrefix": "指纹",
+      "fingerprintLabel": "指纹 {{fingerprint}}",
+      "lastVerified": "上次验证于 {{age}}",
+      "viewRecovery": "查看恢复码",
+      "transferToNew": "转交给新设备",
+      "snapshotsName": "同步前本地快照",
+      "snapshotsCatalogDesc": "每次应用远端变更前自动保留本地回滚备份。",
+      "snapshotsDesc": "每次应用远端变更前自动保留最近 {{max}} 份本地备份，误改可一键回滚。",
+      "manageSnapshots": "管理快照与回滚"
+    },
+    "backend": {
+      "group": "存储后端与在线热推",
+      "description": "主体内置官方云端密文库，也可在 Marketplace 安装社区同步后端插件改存到你自己的存储。",
+      "storageName": "离线密文存储后端",
+      "storageDesc": "官方默认使用零知识加密 R2 存储，计入账号 20 GB 配额。",
+      "officialOption": "Kettu Cloud（官方）",
+      "relayPushName": "在线设备中继热推",
+      "relayPushDesc": "同账号已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"
+    },
+    "danger": {
+      "group": "危险操作",
+      "resetName": "重置云端加密库",
+      "resetDesc": "清空云端全部加密数据并刷新加密代次；仅在丢失所有旧设备与恢复码时使用，不影响本机现有配置。",
+      "resetButton": "重置加密库",
+      "confirmTitle": "重置云端加密库？",
+      "confirmDescription": "这将清空云端密文库中的所有加密配置并使旧恢复码失效，同时不会删除你本机现有的配置与文件。确定继续吗？",
+      "confirmAction": "确认重置加密库"
+    },
+    "onboarding": {
+      "heroGroup": "开启云同步",
+      "title": "开启端到端加密工作环境同步",
+      "description": "登录新电脑或重装后，偏好设置、主题、Skills、脱敏 MCP 结构、Workflows、斜杠命令、智能体角色与插件清单自动回来；一台电脑改了，其他电脑跟着变。",
+      "startFresh": "开启全新云同步",
+      "handoffFromPeer": "从在线电脑转交密钥",
+      "restoreWithCode": "输入恢复码恢复",
+      "syncedTitle": "会端到端加密同步",
+      "syncedItem1": "外观偏好、字体、侧边栏与小组件布局",
+      "syncedItem2": "主题、Skills、斜杠命令、智能体角色",
+      "syncedItem3": "MCP 脱敏结构、Workflows 与插件清单",
+      "syncedItem4": "可选：Bot 模板、Routine 模板（默认暂停）",
+      "localOnlyTitle": "永远留在本机，绝不上云",
+      "localOnlyItem1": "所有 API Key、OAuth 令牌、账号与 SSH 私钥",
+      "localOnlyItem2": "本地项目路径、窗口坐标与本机直连端口",
+      "localOnlyItem3": "全部对话副本、搜索索引与 Artifacts 本体",
+      "localOnlyItem4": "全局与项目记忆（多机同步走纯中继插件）",
+      "howKeyGroup": "新设备如何拿密钥",
+      "way1Title": "方式一：在线已配对设备免抄写转交（推荐）",
+      "way1Desc": "两台电脑在线时，经既有 Noise 加密通道发起请求，在旧电脑核对 6 位安全码后点确认即可完成转交。",
+      "way1Badge": "免输入",
+      "way2Title": "方式二：256-bit 格式化恢复码",
+      "way2Desc": "首次开启时生成并建议存入密码管理器；所有旧电脑离线或重装时输入恢复码即可解密恢复。",
+      "way2Badge": "零知识兜底"
+    },
+    "free": {
+      "heroGroup": "升级到 Pro",
+      "proTitle": "官方云端离线加密存储属于 Pro",
+      "proDesc": "升级 Pro（$12/月 或 $120/年）即可使用官方 20 GB 零知识加密密文库，支持换机重装与离线异步同步；Free 账号仍可免费使用下方的在线中继同步或第三方存储后端插件。",
+      "signedOutTitle": "登录 Kettu Pro 使用官方离线加密云同步",
+      "signedOutDesc": "登录后升级 Pro 即可启用官方 20 GB 零知识加密密文库；未登录或本地模式下仍可通过下方在线中继热推或安装第三方存储后端插件完成同步。",
+      "upgradePro": "升级到 Pro",
+      "browsePlugins": "浏览第三方同步后端插件",
+      "availableGroup": "Free 账号现在就能用",
+      "relaySyncName": "在线电脑间经中继实时同步",
+      "relaySyncDesc": "当你的两台已配对电脑同时在线时，经官方中继端到端加密同步配置变更，不落官方云端存储。",
+      "pluginBackendName": "自选存储后端插件（Git / WebDAV / S3）",
+      "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
+      "openMarketplace": "去 Marketplace 查看"
+    },
+    "dialogs": {
+      "cancel": "取消",
+      "gate": {
+        "title": "确认来自其他电脑的可执行配置",
+        "description": "这 {{count}} 项涉及在本机运行外部命令、原生程序或自动化流程，Kettu 不会自动激活它们。勾选信任的条目后才会在这台电脑启用。",
+        "empty": "当前没有待本机确认的可执行配置。",
+        "kindMcp": "本地 MCP 命令",
+        "kindPlugin": "Tier 3 原生插件",
+        "kindWorkflow": "新 / 变更 Workflow",
+        "source": "来自 {{device}}",
+        "sourceWithAge": "来自 {{device}} · {{age}}",
+        "permissionsLabel": "所需高危权限：",
+        "noteMcp": "脱敏结构同步：不含数据库密码或环境变量密钥，确认后需在本机补充凭据才会启动。",
+        "notePlugin": "将按本机平台下载并校验签名二进制，不含任何插件密钥。",
+        "noteWorkflow": "若后续 Workflow 定义内容校验和发生变化，将再次请求你的本机确认。",
+        "rejectSelected": "拒绝所选",
+        "later": "暂不处理",
+        "approveSelected": "确认并启用（{{count}} 项）"
+      },
+      "key": {
+        "title": "端到端加密同步主密钥",
+        "description": "你的云同步内容全部在本机加密后上传。新设备可通过在线已配对设备一键安全转交，或手动输入恢复码解锁。",
+        "recoveryLabel": "同步恢复码（256-bit · 带校验位）",
+        "copyCode": "复制恢复码",
+        "copied": "已复制",
+        "loadingCode": "正在从本机系统钥匙串读取恢复码…",
+        "zeroKnowledgeWarn": "请保存到你的密码管理器。Kettu 服务端只保存密文，绝无法为你找回此恢复码；若所有已开启同步的设备丢失且忘记恢复码，只能重置云端加密库。",
+        "restoreLabel": "输入 256-bit 同步恢复码",
+        "restorePlaceholder": "例如：KTSK-7N4P-9W2K-...",
+        "restoreSubmit": "验证并恢复同步",
+        "incomingTitle": "收到新设备的密钥转交请求",
+        "incomingSubtitle": "{{device}} · 已配对同账号设备 · {{via}}",
+        "waitingConfirm": "等待确认",
+        "sasHintIncoming": "请核对新电脑屏幕上显示的 6 位安全码一致：",
+        "rejectHandoff": "拒绝",
+        "approveHandoff": "一致，批准转交主密钥",
+        "handoffToNewTitle": "向新设备安全转交主密钥",
+        "handoffToNewDesc": "在新设备上点击「从在线电脑转交密钥」后，此处将弹出 6 位安全核对码供你当面核验批准。",
+        "handoffFromPeerTitle": "从在线已配对电脑请求主密钥",
+        "handoffFromPeerDesc": "选择一台当前在线且已开启云同步的旧电脑，发起经 Noise 加密通道的一次性密钥转交。",
+        "sasHintOutgoing": "请确认“{{device}}”屏幕上显示的 6 位安全码一致并点击批准：",
+        "handoffDone": "主密钥转交已完成，本机已安全写入系统钥匙串。",
+        "handoffFailed": "密钥转交未完成，请重试或改用恢复码恢复。",
+        "noOnlinePeers": "当前没有在线的已配对电脑。请确认旧电脑处于在线状态，或切换为手动输入恢复码。",
+        "requestFromPeer": "发起转交请求",
+        "waitingNewDeviceHint": "当前未收到新的转交请求。保持本机在线，在新电脑发起转交后即可在此核对 6 位安全码批准。",
+        "switchToHandoff": "改用在线电脑转交",
+        "switchToRestore": "改用恢复码恢复",
+        "done": "完成"
+      },
+      "conflict": {
+        "title": "冲突处理与本地快照回滚",
+        "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；每次同步落盘前自动创建本地回滚快照。",
+        "noConflicts": "当前没有未处理的文本并发冲突。",
+        "badgeCommand": "斜杠命令并发修改",
+        "badgeWorkflow": "Workflow 并发修改",
+        "occurredAt": "冲突发生于 {{age}}",
+        "localVersion": "本机版本（{{device}}）",
+        "remoteVersion": "远端版本（{{device}}）",
+        "keepLocal": "保留本机",
+        "useRemote": "采用远端",
+        "keepBoth": "两份都保留",
+        "snapshotsTitle": "同步前本地自动快照（保留最近 {{max}} 份）",
+        "noSnapshots": "尚未生成本地同步前快照。",
+        "snapshotMeta": "涉及：{{domains}} · {{size}}",
+        "restoreSnapshot": "还原到此快照",
+        "snapshotCount": "已保留 {{count}} / {{max}} 份本地快照",
+        "close": "关闭",
+        "confirmRestoreTitle": "还原到此本地快照？",
+        "confirmRestoreDesc": "即将把本机配置恢复到“{{reason}}”前的状态，当前本地改动会被覆盖。确定继续吗？",
+        "confirmRestoreAction": "确认还原"
+      }
     }
   }
 }

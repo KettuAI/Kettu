@@ -1,11 +1,13 @@
 // 验证 AgentManager 对默认智能体自定义名称的初始化、热更新广播以及移除后回退。
 
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from './agents'
 import { CLAUDE_CODE } from './agents/claude-code'
+import { CURSOR } from './agents/cursor'
 import { Diagnostics } from './diagnostics'
 import { parseRegistry } from './registry'
 import { EnvironmentService } from './shell-env'
@@ -113,6 +115,76 @@ describe('AgentManager default agent custom name', () => {
       await agents.settingsChanged(prev2, current)
       expect(agents.name('claude-code')).toBe('Claude Code')
       expect(agents.statuses().find((s) => s.id === 'claude-code')?.name).toBe('Claude Code')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('CURSOR launch and login arguments (#4622)', () => {
+  it('启动 ACP 与终端登录命令均不再传入不受支持的 --disable-project-configs', async () => {
+    expect(CURSOR.launch).toEqual({
+      kind: 'binary',
+      command: 'cursor-agent',
+      args: ['acp'],
+    })
+
+    const root = await tempFolder('kettu-cursor-args-')
+    const binDir = path.join(root, 'bin')
+    await mkdir(binDir, { recursive: true })
+    const isWin = process.platform === 'win32'
+    const exeName = isWin ? 'cursor-agent.cmd' : 'cursor-agent'
+    const exePath = path.join(binDir, exeName)
+    await writeFile(exePath, isWin ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', 'utf8')
+    if (!isWin) await chmod(exePath, 0o755)
+
+    const platform = isWin ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const agents = new AgentManager({
+      catalog: [CURSOR],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: binDir, HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.14.0',
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('unexpected launch')
+        },
+      },
+      settings: () => makeSettings({ cursor: { enabled: true } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'adapters'),
+      bundled: { registry: parseRegistry({ agents: [] })!, kettu: new Map(), manifest: null },
+      drivers: {},
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      const status = agents.status('cursor')
+      const loginMethod = status.authMethods.find((method) => method.id === 'cursor-terminal-login')
+      expect(loginMethod).toBeDefined()
+      expect(loginMethod?.command).toContain('login')
+      expect(loginMethod?.command).not.toContain('--disable-project-configs')
     } finally {
       await agents.stopAll()
     }

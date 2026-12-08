@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus, PlanLimit } from './agent-host'
-import { holdingLimit, limitsForModel, modelOptionForValue } from './plan-limits'
+import {
+  holdingLimit,
+  isNonLimitTurnError,
+  limitsForModel,
+  modelOptionForValue,
+} from './plan-limits'
 import { reachedLimit, sessionModel, tightestLimit } from './session-groups'
 import type { ConfigOption } from './thread'
 
@@ -355,5 +360,96 @@ describe('limitsForModel and holdingLimit for Antigravity model pools (#3377)', 
       'five_hour_gemini_models',
     ])
     expect(holdingLimit(ANTIGRAVITY_LIMITS, parenthesized, NOW)).toBeNull()
+  })
+
+  it('空模型时仅保留全局窗口，绝不跨模型池匹配其他已耗尽的模型池限额 (#4556)', () => {
+    const emptyModels: Array<ConfigOption | undefined> = [
+      undefined,
+      modelOption(''),
+      modelOption('   '),
+      { id: 'model', name: 'Model', category: 'model', type: 'select', value: '', choices: [] },
+    ]
+    const withoutModels = withoutModelsField(ANTIGRAVITY_LIMITS)
+    const antigravityAgent = { limits: ANTIGRAVITY_LIMITS } as AgentStatus
+    const antigravityNoModelsAgent = { limits: withoutModels } as AgentStatus
+
+    for (const emptyModel of emptyModels) {
+      expect(limitsForModel(ANTIGRAVITY_LIMITS, emptyModel)).toEqual([])
+      expect(holdingLimit(ANTIGRAVITY_LIMITS, emptyModel, NOW)).toBeNull()
+      expect(reachedLimit(antigravityAgent, emptyModel, NOW)).toBeNull()
+
+      expect(limitsForModel(withoutModels, emptyModel)).toEqual([])
+      expect(holdingLimit(withoutModels, emptyModel, NOW)).toBeNull()
+      expect(reachedLimit(antigravityNoModelsAgent, emptyModel, NOW)).toBeNull()
+    }
+
+    // 未识别家族的其他模型（例如 Fake Balanced / 第三方新模型）同样绝不误匹配专属模型池。
+    const unrelatedModel = modelOption('balanced', [
+      { value: 'balanced', name: 'Fake Balanced', description: 'The default' },
+    ])
+    expect(limitsForModel(ANTIGRAVITY_LIMITS, unrelatedModel)).toEqual([])
+    expect(holdingLimit(ANTIGRAVITY_LIMITS, unrelatedModel, NOW)).toBeNull()
+    expect(reachedLimit(antigravityAgent, unrelatedModel, NOW)).toBeNull()
+
+    // Claude Code 场景：空模型只匹配全局窗口，绝不误匹配已耗尽的 Opus/Fable 特定模型周限额。
+    const claudeLimits: PlanLimit[] = [
+      makeLimit('five_hour', '5-hour', 20),
+      makeLimit('seven_day', 'Weekly', 30),
+      makeLimit('seven_day_opus', 'Weekly · Opus', 100, { state: 'reached' }),
+      makeLimit('seven_day_fable', 'Weekly · Fable', 100, { state: 'reached' }),
+      makeLimit('seven_day_oauth_apps', 'Weekly · OAuth apps', 10),
+    ]
+    expect(limitsForModel(claudeLimits, undefined).map((l) => l.window)).toEqual([
+      'five_hour',
+      'seven_day',
+      'seven_day_oauth_apps',
+    ])
+    expect(holdingLimit(claudeLimits, undefined, NOW)).toBeNull()
+    expect(reachedLimit({ limits: claudeLimits } as AgentStatus, undefined, NOW)).toBeNull()
+
+    // Codex 场景：空模型仅匹配全局 5h/7d，不误匹配已耗尽的 Spark 模型池。
+    const codexLimits: PlanLimit[] = [
+      makeLimit('five_hour', '5-hour', 25),
+      makeLimit('seven_day', 'Weekly', 35),
+      makeLimit('gpt_5_3_codex_spark_five_hour', '5-hour · GPT-5.3-Codex-Spark', 100, {
+        state: 'reached',
+      }),
+    ]
+    expect(limitsForModel(codexLimits, undefined).map((l) => l.window)).toEqual([
+      'five_hour',
+      'seven_day',
+    ])
+    expect(holdingLimit(codexLimits, undefined, NOW)).toBeNull()
+  })
+
+  it('准确识别断网/传输/缺模型类非限额报错，且不误伤真实限额报错 (#4556)', () => {
+    const nonLimitMessages = [
+      'failed to construct executor: plan model not specified; you must specify a valid model',
+      'Post "https://oauth2.googleapis.com/token": net/http: TLS handshake timeout',
+      'read tcp 127.0.0.1:54321->1.2.3.4:443: connection reset by peer',
+      'unexpected EOF',
+      'getaddrinfo ENOTFOUND api.example.com',
+      'proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused',
+      'fetch failed: ETIMEDOUT',
+      'agy /usage 没有在 30 秒内给出回复',
+      'Authentication required',
+    ]
+    for (const message of nonLimitMessages) {
+      expect(isNonLimitTurnError(message), message).toBe(true)
+    }
+
+    const limitOrGenericMessages = [
+      "Internal error: You've hit your limit",
+      "You've reached your usage limit. Sign in to upgrade your plan.",
+      'Rate limit exceeded (HTTP 429 Too Many Requests)',
+      'Quota exceeded for current billing window',
+      'Internal error: The fake agent failed this turn on purpose',
+      '',
+      null,
+      undefined,
+    ]
+    for (const message of limitOrGenericMessages) {
+      expect(isNonLimitTurnError(message), String(message)).toBe(false)
+    }
   })
 })

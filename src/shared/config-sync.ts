@@ -1,0 +1,454 @@
+// 工作环境配置端到端加密同步的共享契约：同步域、密文元数据、冲突副本、
+// 新机可执行资产审批门禁、本地回滚快照、可插拔存储后端以及在线对端热推通知接口。
+
+/** 默认与可选配置同步域的稳定枚举顺序。 */
+export const CONFIG_SYNC_DOMAINS = [
+  'settings',
+  'themes',
+  'skills',
+  'mcp',
+  'workflows',
+  'commands-roles',
+  'plugins',
+  'optional',
+] as const
+
+export type ConfigSyncDomain = (typeof CONFIG_SYNC_DOMAINS)[number]
+
+/** 当前配置同步条目的默认协议版本。 */
+export const CONFIG_SYNC_SCHEMA_VERSION = 1
+
+/** 集合删除墓碑的保留有效期（90 天），防止长期离线设备重新上线时复活已删条目。 */
+export const SYNC_TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000
+
+/** 应用远端变更前默认保留的本地增量回滚快照上限。 */
+export const SYNC_MAX_BACKUPS = 10
+
+/** 校验给定值是否为受支持的配置同步域。 */
+export function isConfigSyncDomain(value: unknown): value is ConfigSyncDomain {
+  return (CONFIG_SYNC_DOMAINS as readonly unknown[]).includes(value)
+}
+
+/** 单条同步记录的元数据视图（不包含任何明文密钥或内容体）。 */
+export interface SyncItemMetadata {
+  domain: ConfigSyncDomain
+  itemId: string
+  schemaVersion: number
+  etag: string | null
+  revision: number
+  updatedAt: number
+  deleted: boolean
+  sizeBytes?: number
+  deviceId?: string | null
+  checksum?: string | null
+}
+
+/** 端到端加密后的同步对象载荷，用于传输与存储层交互。 */
+export interface EncryptedSyncBlob {
+  domain: ConfigSyncDomain
+  itemId: string
+  schemaVersion: number
+  vaultGeneration: number
+  ciphertext: Uint8Array
+  aad: string
+}
+
+/** 并发编辑冲突记录，完整保留本机与远端两份副本以防静默丢失。 */
+export interface SyncConflictCopy {
+  id: string
+  domain: ConfigSyncDomain
+  itemId: string
+  detectedAt: number
+  localUpdatedAt: number
+  remoteUpdatedAt: number
+  localDeviceId: string | null
+  remoteDeviceId: string | null
+  localValue: unknown
+  remoteValue: unknown
+  localChecksum: string
+  remoteChecksum: string
+  resolved: boolean
+}
+
+/** 新机需要经过本地确认门禁的可执行资产类别。 */
+export type PendingExecutableKind = 'mcp_stdio' | 'plugin_code' | 'workflow'
+
+/** 可执行资产门禁的审批状态。 */
+export type PendingExecutableStatus = 'pending' | 'approved' | 'rejected'
+
+/** 同步到新机后暂存待用户显式确认的可执行资产条目。 */
+export interface PendingExecutableApproval {
+  id: string
+  kind: PendingExecutableKind
+  domain: ConfigSyncDomain
+  itemId: string
+  sourceDevice: string | null
+  summary: string
+  command?: string
+  args?: string[]
+  permissions?: string[]
+  checksum: string
+  status: PendingExecutableStatus
+  createdAt: number
+  updatedAt: number
+  decidedAt?: number | null
+}
+
+/** 应用远端同步变更前落盘的本地增量备份快照摘要。 */
+export interface SyncBackupSnapshot {
+  id: string
+  createdAt: number
+  reason: string
+  domains: ConfigSyncDomain[]
+  /** 创建快照时启用的可选扩展域开关，回滚时用于精准限定可清理范围，避免误删未启用同步的数据。 */
+  optionalDomains?: SyncOptionalDomains
+  itemCount: number
+  sizeBytes: number
+}
+
+/** 可选同步扩展域的显式开关（模型服务商结构默认关闭）。 */
+export interface SyncOptionalDomains {
+  botPersonas: boolean
+  routines: boolean
+  sshBookmarks: boolean
+  /** 默认关闭：开启后仅同步服务商端点、模型列表与价格，绝不包含 API Key 或网关密钥。 */
+  modelProviders: boolean
+}
+
+export const DEFAULT_SYNC_OPTIONAL_DOMAINS: Readonly<SyncOptionalDomains> = {
+  botPersonas: false,
+  routines: false,
+  sshBookmarks: false,
+  modelProviders: false,
+}
+
+/** 同步引擎的整体运行态。 */
+export type SyncStateKind =
+  'disabled' | 'locked' | 'idle' | 'syncing' | 'pro_required' | 'generation_mismatch' | 'error'
+
+/** 暴露给主进程与客户端的同步状态总览。 */
+export interface SyncStatusSummary {
+  state: SyncStateKind
+  backendId: string
+  keyInitialized: boolean
+  vaultGeneration: number
+  cursor: number
+  lastSyncAt: number | null
+  usedBytes: number | null
+  quotaBytes: number | null
+  pendingApprovals: number
+  unresolvedConflicts: number
+  backupCount: number
+  enabledDomains: ConfigSyncDomain[]
+  optionalDomains: SyncOptionalDomains
+  error: string | null
+}
+
+/** 远端密文库的状态响应。 */
+export interface SyncRemoteStatus {
+  enabled: boolean
+  proRequired?: boolean
+  vaultGeneration: number
+  cursor: number
+  usedBytes: number
+  quotaBytes: number | null
+  itemCount?: number
+}
+
+/** 远端密文库列表接口返回的条目摘要。 */
+export interface SyncRemoteItemMeta {
+  domain: ConfigSyncDomain
+  itemId: string
+  schemaVersion: number
+  etag: string
+  revision: number
+  updatedAt: number
+  deleted: boolean
+  sizeBytes: number
+  deviceId?: string | null
+}
+
+/** 远端密文库返回的未删除加密对象。 */
+export interface SyncRemoteObject {
+  deleted: false
+  domain: ConfigSyncDomain
+  itemId: string
+  schemaVersion: number
+  vaultGeneration: number
+  etag: string
+  revision: number
+  updatedAt: number
+  ciphertext: Uint8Array
+  deviceId?: string | null
+}
+
+/** 远端单条对象墓碑响应（对应 HTTP 410）。 */
+export interface SyncRemoteTombstone {
+  deleted: true
+  revision: number
+  updatedAt: number
+  etag?: string | null
+}
+
+export type SyncRemoteGetResult = SyncRemoteObject | SyncRemoteTombstone | null
+
+/** 远端条件写入结果（支持乐观锁 412、代次冲突 409、订阅门禁 403 与配额超限）。 */
+export type SyncPutResult =
+  | {
+      ok: true
+      etag: string
+      revision: number
+      updatedAt: number
+      vaultGeneration: number
+      usedBytes?: number
+    }
+  | { ok: false; reason: 'etag_mismatch'; currentEtag?: string | null }
+  | { ok: false; reason: 'vault_generation_mismatch'; serverGeneration: number }
+  | { ok: false; reason: 'pro_required' }
+  | { ok: false; reason: 'quota_exceeded'; usedBytes?: number; quotaBytes?: number | null }
+
+/** 远端条件删除结果。 */
+export type SyncDeleteResult =
+  | {
+      ok: true
+      revision: number
+      updatedAt: number
+      vaultGeneration: number
+      usedBytes?: number
+    }
+  | { ok: false; reason: 'etag_mismatch'; currentEtag?: string | null }
+  | { ok: false; reason: 'vault_generation_mismatch'; serverGeneration: number }
+  | { ok: false; reason: 'pro_required' }
+  | { ok: false; reason: 'not_found' }
+
+/**
+ * 可插拔密文对象存储后端契约：官方云后端与第三方（Git / WebDAV / S3 等）插件共用同一套驱动接口。
+ */
+export interface SyncStorageBackend {
+  readonly id: string
+  status(): Promise<SyncRemoteStatus>
+  list(params?: { domain?: ConfigSyncDomain; since?: number; includeDeleted?: boolean }): Promise<{
+    vaultGeneration: number
+    nextCursor: number
+    items: SyncRemoteItemMeta[]
+  }>
+  get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult>
+  put(params: {
+    domain: ConfigSyncDomain
+    itemId: string
+    schemaVersion: number
+    vaultGeneration: number
+    ciphertext: Uint8Array
+    ifMatch?: string
+    ifNoneMatch?: '*'
+    deviceId?: string
+  }): Promise<SyncPutResult>
+  delete(params: {
+    domain: ConfigSyncDomain
+    itemId: string
+    vaultGeneration: number
+    ifMatch?: string
+  }): Promise<SyncDeleteResult>
+  reset(): Promise<{ vaultGeneration: number; usedBytes: number }>
+}
+
+/** 在线已配对设备间经加密通道广播的单条变更摘要（可选内联端到端密文）。 */
+export interface SyncPeerChangeEntry {
+  domain: ConfigSyncDomain
+  itemId: string
+  revision: number
+  deleted: boolean
+  etag?: string | null
+  schemaVersion?: number
+  ciphertext?: Uint8Array
+  updatedAt: number
+}
+
+/** 在线主机间热推的配置同步通知载荷。 */
+export interface SyncPeerChangeNotification {
+  accountId: string
+  sourceDeviceId: string
+  vaultGeneration: number
+  changes: SyncPeerChangeEntry[]
+  sentAt: number
+}
+
+/**
+ * 可选的在线主机热推通知接口：供中继流式通道在无需改动同步内核的情况下接入实时推送。
+ */
+export interface SyncPeerNotifier {
+  notify(notification: SyncPeerChangeNotification): Promise<void>
+  subscribe(listener: (notification: SyncPeerChangeNotification) => void): () => void
+}
+
+/** 已配对在线设备间通过加密通道移交同步主密钥的信封载荷。 */
+export interface SyncKeyHandoffEnvelope {
+  version: 1
+  accountId: string
+  sourceDeviceId: string
+  targetDeviceId: string
+  nonce: string
+  issuedAt: number
+  expiresAt: number
+  masterKeyBase64: string
+  keyFingerprint: string
+}
+
+/** 7 个默认核心配置同步域枚举。 */
+export const CONFIG_SYNC_CORE_DOMAINS = [
+  'settings',
+  'themes',
+  'skills',
+  'mcp',
+  'workflows',
+  'commands-roles',
+  'plugins',
+] as const
+
+export type ConfigSyncCoreDomain = (typeof CONFIG_SYNC_CORE_DOMAINS)[number]
+
+/** 4 个可选扩展同步域键名。 */
+export const CONFIG_SYNC_OPTIONAL_KEYS = [
+  'botPersonas',
+  'routines',
+  'sshBookmarks',
+  'modelProviders',
+] as const
+
+export type ConfigSyncOptionalDomainKey = (typeof CONFIG_SYNC_OPTIONAL_KEYS)[number]
+
+/** 设置页可切换的 11 个同步域键名（7 核心域 + 4 可选扩展域）。 */
+export type ConfigSyncDomainKey = ConfigSyncCoreDomain | ConfigSyncOptionalDomainKey
+
+/** 校验是否为合法的 11 个可切换配置同步域键名。 */
+export function isConfigSyncDomainKey(value: unknown): value is ConfigSyncDomainKey {
+  return (
+    (CONFIG_SYNC_CORE_DOMAINS as readonly unknown[]).includes(value) ||
+    (CONFIG_SYNC_OPTIONAL_KEYS as readonly unknown[]).includes(value)
+  )
+}
+
+/** 账号订阅在云同步页中的档位分类。 */
+export type ConfigSyncPlanKind = 'pro' | 'free' | 'signedOut'
+
+/** 可插拔同步密文存储后端选项摘要。 */
+export interface ConfigSyncBackendOption {
+  id: string
+  name: string
+  kind: 'official' | 'plugin'
+  /** 当 `kind === 'plugin'` 时指向提供该存储后端的已安装插件 ID。 */
+  pluginId?: string
+  description?: string
+  requiresPro?: boolean
+}
+
+/** 在线已配对设备间经 Noise 通道进行同步主密钥转交的当前会话状态。 */
+export interface ConfigSyncKeyHandoffRequest {
+  requestId: string
+  direction: 'incoming' | 'outgoing'
+  peerDeviceId: string
+  peerDeviceName: string
+  viaLabel: string
+  /** 6 位分组安全核对码（如 `482 917`），源设备与新设备计算结果一致。 */
+  sasCode: string
+  createdAt: number
+  expiresAt: number
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'completed' | 'failed'
+  error?: string
+}
+
+/** 可用于发起在线密钥转交的已配对在线主机摘要。 */
+export interface ConfigSyncOnlinePeer {
+  hostId: string
+  name: string
+  platform: string
+}
+
+/** 面向设置弹窗展示的文本并发冲突条目。 */
+export interface ConfigSyncConflictItem {
+  id: string
+  domain: ConfigSyncDomain
+  itemId: string
+  title: string
+  detectedAt: number
+  localUpdatedAt: number
+  remoteUpdatedAt: number
+  localDeviceName: string
+  remoteDeviceName: string
+  localPreview: string
+  remotePreview: string
+}
+
+/** 导出给用户备份的同步恢复码结果。 */
+export interface ConfigSyncRecoveryCodeResult {
+  recoveryCode: string
+  /** 按 4 字符切分的格式化分段数组（便于等宽网格展示）。 */
+  segments: string[]
+  fingerprint: string
+  verifiedAt: number
+}
+
+/** S6 可执行资产门禁批量确认请求。 */
+export interface ConfigSyncResolveGateInput {
+  approveIds: string[]
+  rejectIds: string[]
+}
+
+/** 文本并发冲突解决请求。 */
+export type ConfigSyncConflictStrategy = 'local' | 'remote' | 'both'
+
+export interface ConfigSyncResolveConflictInput {
+  id: string
+  strategy: ConfigSyncConflictStrategy
+}
+
+/** 面向渲染层的配置 E2EE 云同步完整状态快照。 */
+export interface ConfigSyncState {
+  enabled: boolean
+  status: SyncStateKind
+  plan: ConfigSyncPlanKind
+  cloudOff: boolean
+  keyInitialized: boolean
+  keyFingerprint: string | null
+  lastKeyVerifiedAt: number | null
+  lastSyncAt: number | null
+  vaultGeneration: number
+  objectCount: number
+  syncedDomainCount: number
+  usedBytes: number
+  quotaBytes: number | null
+  coreDomains: Record<ConfigSyncCoreDomain, boolean>
+  optionalDomains: SyncOptionalDomains
+  backendId: string
+  availableBackends: ConfigSyncBackendOption[]
+  relayPushEnabled: boolean
+  pendingApprovals: PendingExecutableApproval[]
+  conflicts: ConfigSyncConflictItem[]
+  snapshots: SyncBackupSnapshot[]
+  maxSnapshots: number
+  handoff: ConfigSyncKeyHandoffRequest | null
+  onlinePeers: ConfigSyncOnlinePeer[]
+  managePlanUrl: string
+  error: string | null
+}
+
+/** 渲染层 `window.kettu.configSync` 统一接口契约。 */
+export interface ConfigSyncApi {
+  getState(): Promise<ConfigSyncState>
+  enableFresh(): Promise<{ state: ConfigSyncState; recovery: ConfigSyncRecoveryCodeResult }>
+  restoreWithRecoveryCode(code: string): Promise<ConfigSyncState>
+  requestKeyHandoff(targetHostId?: string): Promise<ConfigSyncState>
+  approveKeyHandoff(requestId: string): Promise<ConfigSyncState>
+  rejectKeyHandoff(requestId: string): Promise<ConfigSyncState>
+  getRecoveryCode(): Promise<ConfigSyncRecoveryCodeResult>
+  setEnabled(enabled: boolean): Promise<ConfigSyncState>
+  setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState>
+  setRelayPushEnabled(enabled: boolean): Promise<ConfigSyncState>
+  setBackend(backendId: string): Promise<ConfigSyncState>
+  syncNow(): Promise<ConfigSyncState>
+  resolveGateItems(input: ConfigSyncResolveGateInput): Promise<ConfigSyncState>
+  resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState>
+  restoreSnapshot(snapshotId: string): Promise<ConfigSyncState>
+  resetCloudVault(): Promise<ConfigSyncState>
+  onChange(listener: (state: ConfigSyncState) => void): () => void
+}

@@ -106,6 +106,7 @@ export type HostAnswer =
 export interface SentRequest {
   hostKey: string
   sessionId: string
+  entryId: string
   answers: ReadonlyMap<string, HostAnswer>
 }
 
@@ -327,15 +328,18 @@ function buildRequest(
       const choices = permission.plan
         ? permission.options.filter((o) => !o.note)
         : permissionChoices(permission.options)
-      const options = choices.map((option) => {
-        answers.set(option.id, {
+      // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
+      // cross the helper boundary and always resolve back to the exact original optionId.
+      const options = choices.map((option, i) => {
+        const optionKey = `p${i}`
+        answers.set(optionKey, {
           method: 'permissions.respond',
           params: { sessionId, requestId, optionId: option.id },
         })
         const style: IslandOptionStyle =
           permission.plan && option.preferred ? 'recommended' : OPTION_STYLE[option.kind]
         const label = permission.plan ? null : answerLabel(style)
-        return { id: option.id, label: label ?? clip(plain(option.name)), style }
+        return { id: optionKey, label: label ?? clip(plain(option.name)), style }
       })
       if (permission.plan) {
         const lines = permission.plan.markdown
@@ -762,6 +766,7 @@ export function buildView(
       sent.set(built.request.key, {
         hostKey: state.key,
         sessionId: summary.id,
+        entryId: pending.entryId,
         answers: built.answers,
       })
       requestOwners.set(built.request.key, {

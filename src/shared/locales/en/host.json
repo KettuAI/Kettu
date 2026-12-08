@@ -539,6 +539,7 @@
       "desktopApp": "{{file}} is a desktop app, not a command-line program."
     },
     "unknownUsageReply": "The vendor returned an unknown usage reply",
+    "limitsMethodUnsupported": "This version of {{agent}} does not report plan limits",
     "grokUsageUnavailable": "This version of Grok does not report plan usage",
     "grokTeamManagedUsage": "Usage limits are managed by your team",
     "unknownAccountReply": "{{agent}} returned an unknown account reply",
@@ -617,7 +618,6 @@
     "cliUnsupported": "{{agent}} found {{path}}, which cannot be run without a shell.",
     "cliFailed": "{{agent}} could not read the version of its program: {{reason}}",
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",
-    "uninstalled": "{{agent}} was uninstalled. Install it to use it again.",
     "notInstalledByKettu": "{{agent}} is not installed by Kettu.",
     "why": {
       "chosenUnusable": "{{path}} is missing or not executable",
@@ -1703,6 +1703,7 @@
     "actionsNeedScript": "its action {{action}} has no script to run it, so the package needs one.",
     "linkHost": "its link pattern {{pattern}} is on {{host}}, which the plugin has no network permission for.",
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",
+    "syncBackendNeedsScript": "its sync backend {{id}} has no script to store encrypted items, so the package needs one.",
     "unsafePath": "it names a path outside the package, {{path}}.",
     "link": "{{path}} is a link, and a plugin may hold none.",
     "tooLarge": "it holds more than {{files}} files or {{mb}} MB.",
@@ -1747,6 +1748,7 @@
       "refField": "{{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "refIcon": "{{id}} names an icon this Kettu doesn’t have. It’s left out.",
       "channelField": "The channel {{channel}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
+      "syncBackendField": "The sync backend {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "item": "{{path}} was left out: {{reason}}",
       "server": "The MCP server {{name}} was left out: {{reason}}",
       "cwd": "The MCP server {{name}} asks to start in {{cwd}}. Agents start it in the session’s folder instead.",

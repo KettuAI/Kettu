@@ -13,8 +13,10 @@
 @import './session.css';
 @import './control.css';
 @import './composer-tray.css';
+@import './providers.css';
 @import './genui.css';
 @import './decision.css';
+@import './sync-settings.css';
 @import './theme.css';
 
 /* Streamdown and its code plugin style their elements with Tailwind classes. */

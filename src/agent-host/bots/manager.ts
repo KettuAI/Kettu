@@ -14,7 +14,8 @@ import type {
   Project,
   SessionSummary,
 } from '@shared/agent-host'
-import { harnessOf, type AgentId } from '@shared/agents'
+import { harnessOf, isAgentId, type AgentId } from '@shared/agents'
+import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
 import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
@@ -237,6 +238,7 @@ import {
 } from './delivery'
 import { botExportName, botExportZip } from './export'
 import {
+  BOT_ID_RE,
   BotStorage,
   MAX_HANDOFF_HISTORY,
   collectMoveFiles,
@@ -563,6 +565,8 @@ export interface BotSessionBridge {
   hasActiveMainSession?(sessionId: string, botId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
+  /** 返回本地会话当前阻止释放或工作树自动清理的持有原因（如 background/scheduled）；无持有时返回 null。 */
+  sessionHoldReason?(sessionId: string): string | null
   /** A local work session's state as the Bot sees it; null when it is gone. */
   workState?(sessionId: string): BotWorkSessionState | null
   /** Returns whether a local session is currently awaiting user approval on a card. */
@@ -2567,20 +2571,30 @@ export class BotManager {
   }
 
   /** Keeps a file the user handed the Bot in its inbox. */
-  async addToSpace(botId: string, name: string, bytes: Uint8Array): Promise<BotWorkspaceEntry> {
+  async addToSpace(
+    botId: string,
+    name: string,
+    bytes: Uint8Array,
+    mimeType?: string | null,
+  ): Promise<BotWorkspaceEntry> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.storage.addToSpace(bot.id, name, bytes, this.deps.platform)
+    return this.storage.addToSpace(bot.id, name, bytes, this.deps.platform, mimeType)
   }
 
   /** Keeps a file the user sent in one of a Bot's chats; a failure only goes to the log. */
-  async keepSentFile(sessionId: string, name: string, bytes: Uint8Array): Promise<void> {
+  async keepSentFile(
+    sessionId: string,
+    name: string,
+    bytes: Uint8Array,
+    mimeType?: string | null,
+  ): Promise<void> {
     if (!this.loaded || this.disposed) return
     const botId = this.botIdOfChat(sessionId)
     if (!botId || !this.bots.has(botId)) return
     try {
-      await this.storage.addToSpace(botId, name, bytes, this.deps.platform)
+      await this.storage.addToSpace(botId, name, bytes, this.deps.platform, mimeType)
     } catch (error) {
       this.deps.log('warn', `Could not keep a sent file in Bot ${botId}'s space: ${String(error)}`)
     }
@@ -3565,6 +3579,183 @@ export class BotManager {
    */
   async delete(botId: string, keepSessions = true): Promise<void> {
     await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
+  }
+
+  /** 导出当前全部 Bot 元数据与 ROLE.md 内容，供配置 E2EE 云同步按白名单脱敏。 */
+  async exportPersonasForSync(): Promise<HostSyncBotPersonaSnapshot[]> {
+    await this.load()
+    return [...this.bots.values()]
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((bot) => ({
+        bot: structuredClone(bot),
+        roleMarkdown: this.roles.get(bot.id) ?? '',
+      }))
+  }
+
+  /**
+   * 应用来自云同步的 Bot 人设模板：
+   * - 若本机已存在同 ID Bot：仅更新人设字段，完整保留本机已绑定渠道、Webhook、授权主机归属（hostId）与历史会话；
+   * - 若本机不存在：在本地新建模板 Bot（无任何渠道绑定与跨机主机归属，写入 ROLE.md）并立即广播刷新。
+   */
+  async syncUpsertPersona(
+    item: HostSyncBotPersonaItem,
+  ): Promise<{ status: 'created' | 'updated' | 'skipped'; warning?: string }> {
+    await this.load()
+    if (typeof item.id !== 'string' || !BOT_ID_RE.test(item.id)) {
+      return {
+        status: 'skipped',
+        warning: `Skipped synced Bot persona with invalid id: ${String(item?.id)}`,
+      }
+    }
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, BOT_NAME_CHARS) : ''
+    if (!name || !isAgentId(item.agentId)) {
+      return {
+        status: 'skipped',
+        warning: `Skipped synced Bot persona "${item.id}": missing name or invalid agentId`,
+      }
+    }
+
+    const description = (typeof item.description === 'string' ? item.description : '')
+      .trim()
+      .slice(0, BOT_DESCRIPTION_CHARS)
+    const rawAvatar = item.avatar as BotAvatar | undefined
+    // 严禁接受跨机传来的本地图片头像，仅接受预设或字母头像
+    const normalizedAvatar =
+      rawAvatar && rawAvatar.kind !== 'image' ? normalizeBotAvatar(rawAvatar) : null
+    const safeAvatar: Exclude<BotAvatar, { kind: 'image' }> =
+      normalizedAvatar && normalizedAvatar.kind !== 'image'
+        ? normalizedAvatar
+        : { kind: 'preset', preset: 'fox', palette: 'fox' }
+
+    const roleMarkdown = (typeof item.roleMarkdown === 'string' ? item.roleMarkdown : '').slice(
+      0,
+      BOT_ROLE_CHARS,
+    )
+    const limits = normalizeBotLimits(item.limits)
+    const resolvedHandle = this.resolveUniqueSyncHandle(item.handle, name, item.id)
+    const now = this.now()
+    const current = this.bots.get(item.id)
+
+    if (current) {
+      // 安全红线：完整保留 current.channels、current.webhooks、current.grants（hostId）、chats 与会话
+      const next: Bot = {
+        ...current,
+        name,
+        handle: resolvedHandle,
+        description,
+        // 若远端头像为合法非本地图片则更新；若本机原本是自定义本地图片头像也保护不破坏本地文件
+        avatar:
+          rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar ? safeAvatar : current.avatar,
+        agentId: item.agentId,
+        model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
+        effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
+        limits,
+        updatedAt: now,
+      }
+      if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
+        next.chatLevel = item.chatLevel
+      } else if (item.chatLevel === undefined) {
+        delete next.chatLevel
+      }
+      if (item.notify !== undefined) {
+        const notify = normalizeBotNotify(item.notify)
+        if (Object.values(notify).includes(false)) next.notify = notify
+        else delete next.notify
+      } else {
+        delete next.notify
+      }
+      if (item.collab !== undefined) {
+        const collab = normalizeBotCollab(item.collab)
+        collab.exceptions = collab.exceptions.filter((id) => id !== current.id)
+        if (isDefaultBotCollab(collab)) delete next.collab
+        else next.collab = collab
+      } else {
+        delete next.collab
+      }
+      const prevRole = this.roles.get(current.id) ?? ''
+      if (roleMarkdown !== prevRole) next.roleChangedAt = now
+
+      await this.writeBot(current.id, () => this.storage.saveBot(next, roleMarkdown))
+      this.bots.set(current.id, next)
+      this.roles.set(current.id, roleMarkdown)
+      if (next.name !== current.name || next.handle !== current.handle) {
+        this.deps.sessions.syncBotIdentity?.(current.id, {
+          botName: next.name,
+          botHandle: next.handle,
+        })
+      }
+      if (roleMarkdown !== prevRole) {
+        for (const sessionId of this.openChatSessions(next)) {
+          this.deps.sessions.markBotContextDirty?.(sessionId)
+        }
+      }
+      await this.emitBotChanged(next)
+      return { status: 'updated' }
+    }
+
+    const notify = item.notify !== undefined ? normalizeBotNotify(item.notify) : null
+    const collab = item.collab !== undefined ? normalizeBotCollab(item.collab) : null
+    if (collab) {
+      collab.exceptions = collab.exceptions.filter((id) => id !== item.id)
+    }
+
+    // 新机创建 Bot 人设模板：零渠道绑定、零 Webhook、零跨机主机授权、未激活常驻连接
+    const created: Bot = {
+      id: item.id,
+      name,
+      handle: resolvedHandle,
+      description,
+      avatar: safeAvatar,
+      agentId: item.agentId,
+      model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
+      effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
+      grants: [],
+      limits,
+      paused: false,
+      mainSessionId: null,
+      chats: [],
+      ...(item.chatLevel && isBotGrantLevel(item.chatLevel) ? { chatLevel: item.chatLevel } : {}),
+      ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
+      ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),
+      ...(roleMarkdown ? { roleChangedAt: now } : {}),
+      createdBy: { kind: 'user', at: now },
+      createdAt: now,
+      updatedAt: now,
+    }
+    await this.writeBot(created.id, () => this.storage.saveBot(created, roleMarkdown))
+    this.bots.set(created.id, created)
+    this.roles.set(created.id, roleMarkdown)
+    await this.emitBotChanged(created)
+    return { status: 'created' }
+  }
+
+  /** 安全删除远端同步移除的 Bot 人设（默认保留项目工作会话，不破坏本机已有关键资源）。 */
+  async syncDeletePersona(botId: string): Promise<boolean> {
+    await this.load()
+    if (!this.bots.has(botId)) return false
+    await this.delete(botId, true)
+    return true
+  }
+
+  /** 为同步写入的 Bot 分配唯一合法 handle，冲突时自动追加序号避免覆盖本机其他 Bot。 */
+  private resolveUniqueSyncHandle(
+    rawHandle: string | undefined,
+    name: string,
+    selfId: string,
+  ): string {
+    const baseCandidate = (rawHandle?.trim() || slugifyBotHandle(name)).toLowerCase()
+    const base = isBotHandle(baseCandidate) ? baseCandidate : slugifyBotHandle(name) || 'bot'
+    const takenByOther = (candidate: string): boolean => {
+      const existing = this.findByHandle(candidate)
+      return existing !== null && existing.id !== selfId
+    }
+    if (!takenByOther(base)) return base
+    for (let n = 2; n < 1000; n++) {
+      const suffix = `-${n}`
+      const candidate = `${base.slice(0, 32 - suffix.length).replace(/[-_]+$/, '')}${suffix}`
+      if (isBotHandle(candidate) && !takenByOther(candidate)) return candidate
+    }
+    return `${base.slice(0, 20)}-${selfId.slice(-6)}`
   }
 
   private async removeBotRecord(
@@ -8204,7 +8395,9 @@ export class BotManager {
       }
     }
     await this.persistRequests()
-    if (request.worktree && !request.delivery) void this.cleanUpUndelivered(request)
+    if (request.worktree && !request.delivery) {
+      void this.cleanUpUndelivered(request, 'request-cancelled')
+    }
     if (bot) {
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
@@ -9864,6 +10057,7 @@ export class BotManager {
           file.name,
           file.bytes,
           this.deps.platform,
+          file.mimeType,
         )
         kept.push(path.join(this.storage.workspaceDir(bot.id), entry.path))
       } catch (error) {
@@ -10213,6 +10407,12 @@ export class BotManager {
       await this.persistRequests()
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
+    } else if (!sent) {
+      const detail = this.channels.lastReplyError(src.channelKey, bot.id)
+      this.deps.log(
+        'warn',
+        `Failed to deliver auto-reply for request ${request.id} (bot=${bot.id} channel=${src.channelKey} chat=${src.chatId} replyMode=${send})${detail ? `: ${detail}` : ''}`,
+      )
     }
   }
 
@@ -10505,10 +10705,18 @@ export class BotManager {
       const turn = this.deps.sessions.chatTurn?.(sessionId) ?? null
       if (!turn || turn.origin.kind === 'kettu') return
       this.chatWaitNoticed.add(sessionId)
-      await this.channels.sendReply(this.channelTarget(bot, chat, turn.origin), {
+      const waitTarget = this.channelTarget(bot, chat, turn.origin)
+      const waitSent = await this.channels.sendReply(waitTarget, {
         body: t('bot.channel.reply.waitingOwner'),
         status: 'waiting_user',
       })
+      if (!waitSent) {
+        const detail = this.channels.lastReplyError(waitTarget.channelKey, bot.id)
+        this.deps.log(
+          'warn',
+          `Failed to deliver waiting-owner notice (bot=${bot.id} chat=${chat.id} session=${sessionId} channel=${waitTarget.channelKey})${detail ? `: ${detail}` : ''}`,
+        )
+      }
       return
     }
     if (!this.chatTurnArmed.has(sessionId)) return
@@ -10572,10 +10780,17 @@ export class BotManager {
     if (result.failed || !result.text) {
       // Nothing to look over first: a group that waits for the owner hears nothing.
       if (send !== 'auto') return
-      await this.channels.sendReply(target, {
+      const noticeSent = await this.channels.sendReply(target, {
         body: t(result.failed ? 'bot.channel.reply.failed' : 'bot.channel.reply.done'),
         status: result.failed ? 'failed' : 'done',
       })
+      if (!noticeSent) {
+        const detail = this.channels.lastReplyError(channel.channelKey, bot.id)
+        this.deps.log(
+          'warn',
+          `Failed to deliver turn status notice (bot=${bot.id} chat=${chat.id} session=${sessionId} channel=${channel.channelKey} replyMode=auto)${detail ? `: ${detail}` : ''}`,
+        )
+      }
       return
     }
     const body = channelReplyText(result.text, length, t('bot.channel.reply.more'))
@@ -10597,12 +10812,22 @@ export class BotManager {
     }
     if (send === 'auto') {
       const sent = await this.channels.sendReply(target, { body, status: 'done' })
+      const detail = sent ? null : this.channels.lastReplyError(channel.channelKey, bot.id)
+      if (!sent) {
+        this.deps.log(
+          'warn',
+          `Failed to deliver channel auto-reply (bot=${bot.id} chat=${chat.id} session=${sessionId} channel=${channel.channelKey} replyMode=auto)${detail ? `: ${detail}` : ''}`,
+        )
+      }
+      const errorText = detail
+        ? `${t('bot.channel.reply.notSent')}: ${detail}`
+        : t('bot.channel.reply.notSent')
       await this.deps.sessions.addChannelReplyEntry?.(sessionId, {
         ...draft,
         state: sent ? 'sent' : 'failed',
         by: 'auto',
         at: this.now(),
-        ...(sent ? {} : { error: t('bot.channel.reply.notSent') }),
+        ...(sent ? {} : { error: errorText }),
       })
       return
     }
@@ -10684,10 +10909,18 @@ export class BotManager {
       { body, status: 'done' },
     )
     if (!sent) {
+      const detail = this.channels.lastReplyError(stored.channelKey, botId)
+      this.deps.log(
+        'warn',
+        `Failed to deliver owner-approved reply ${replyId} (bot=${botId} channel=${stored.channelKey} chat=${stored.platformChatId})${detail ? `: ${detail}` : ''}`,
+      )
+      const errorText = detail
+        ? `${t('bot.channel.reply.notSent')}: ${detail}`
+        : t('bot.channel.reply.notSent')
       await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
-        error: t('bot.channel.reply.notSent'),
+        error: errorText,
       })
-      throw new HostError('agent_unavailable', t('bot.channel.reply.notSent'))
+      throw new HostError('agent_unavailable', errorText)
     }
     this.removeChannelReply(botId, replyId)
     await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
@@ -12093,7 +12326,9 @@ export class BotManager {
     if (request.status === 'cancelled' && prevStatus !== 'cancelled') {
       this.releaseStartupAutoResumeSlot(request.id)
       await this.persistRequests()
-      if (request.worktree && !request.delivery) void this.cleanUpUndelivered(request)
+      if (request.worktree && !request.delivery) {
+        void this.cleanUpUndelivered(request, 'session-cancelled')
+      }
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
@@ -12131,7 +12366,12 @@ export class BotManager {
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
     if (request.delivery) void this.cleanUpDelivery(request)
-    else if (request.worktree) void this.cleanUpUndelivered(request)
+    else if (request.worktree) {
+      void this.cleanUpUndelivered(
+        request,
+        request.status === 'failed' ? 'request-failed' : 'undelivered',
+      )
+    }
     const latestBot = this.bots.get(request.botId)
     if (
       latestBot &&
@@ -12441,6 +12681,19 @@ export class BotManager {
     return request
   }
 
+  /** 检查本地工作会话是否仍被后台任务、定时唤醒或活跃运行持有，持有期间禁止自动清理工作树。 */
+  private workSessionCleanupHold(request: BotRequest): string | null {
+    if (!request.sessionId || request.targetHostId !== null) return null
+    const held = this.deps.sessions.sessionHoldReason?.(request.sessionId) ?? null
+    if (held !== null) return held
+    if (this.deps.sessions.isSessionRunning(request.sessionId)) return 'running'
+    if (this.deps.sessions.isSessionWaiting?.(request.sessionId)) return 'waiting'
+    if (this.deps.sessions.workState?.(request.sessionId)?.workPending === true) {
+      return 'workPending'
+    }
+    return null
+  }
+
   /**
    * Removes the worktree of ended work whose change is merged, here or on the computer it ran on,
    * and marks its delivery cleaned up. Work still running or discarded is left alone.
@@ -12450,10 +12703,24 @@ export class BotManager {
     if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return
     if (!request.sessionId || !request.worktree) return
     if (!BOT_TERMINAL_STATUSES.has(request.status)) return
+    const held = this.workSessionCleanupHold(request)
+    if (held !== null) {
+      this.deps.log(
+        'info',
+        `Skipped delivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged): held (${held})`,
+      )
+      return
+    }
     if (this.deliveryCleaning.has(request.id)) return
     this.deliveryCleaning.add(request.id)
     try {
       const result = await this.removeWorkWorktree(request, 'merged')
+      if (result === 'removed') {
+        this.deps.log(
+          'info',
+          `Cleaned up delivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged)`,
+        )
+      }
       if (result !== 'removed' && result !== 'gone') return
       const latest = this.requests.get(request.id)
       if (!latest?.delivery || latest.delivery.cleanedAt !== undefined) return
@@ -12479,11 +12746,25 @@ export class BotManager {
    * Removes the worktree of ended work that reported no delivery once nothing in it is left to
    * keep: no commit outside its base and no uncommitted file. One holding a change stays.
    */
-  private async cleanUpUndelivered(request: BotRequest): Promise<void> {
+  private async cleanUpUndelivered(request: BotRequest, reason = 'undelivered'): Promise<void> {
     if (!request.sessionId || this.deliveryCleaning.has(request.id)) return
+    const held = this.workSessionCleanupHold(request)
+    if (held !== null) {
+      this.deps.log(
+        'info',
+        `Skipped undelivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason}): held (${held})`,
+      )
+      return
+    }
     this.deliveryCleaning.add(request.id)
     try {
-      await this.removeWorkWorktree(request, 'merged')
+      const result = await this.removeWorkWorktree(request, 'merged')
+      if (result === 'removed') {
+        this.deps.log(
+          'info',
+          `Cleaned up undelivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason})`,
+        )
+      }
     } catch (error) {
       this.deps.log(
         'warn',

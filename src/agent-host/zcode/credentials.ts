@@ -8,6 +8,7 @@ import path from 'node:path'
 import type { AgentAccount } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { deleteEnv, getEnv, type Env } from '../find-command'
+import { mergeLoopbackNoProxy } from '../shell-env'
 import { notifyStorageWrite } from '../storage'
 
 /** ZCode 用于隔离数据基目录（凭据、个人 provider 配置等）的环境变量。 */
@@ -24,8 +25,6 @@ export const ZCODE_CREDENTIAL_SECRET_FILE_VAR = 'ZCODE_CREDENTIAL_SECRET_FILE'
 export const ZCODE_HTTP_PROXY_VAR = 'ZCODE_HTTP_PROXY'
 export const ZCODE_NO_PROXY_VAR = 'ZCODE_NO_PROXY'
 export const ZCODE_AGENT_CA_CERT_VAR = 'ZCODE_AGENT_CA_CERT'
-
-const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1', '::1'] as const
 
 /** ZCode 共享凭据库中的明文键名（与 zai-org/ZCode shared-credentials.ts 对齐）。 */
 export const ZCODE_CREDENTIAL_KEYS = {
@@ -168,23 +167,6 @@ export function zcodeAccountCacheFile(
 ): string {
   const key = sha256Hex(normalizePathKey(credentialsFile, platform)).slice(0, 24)
   return path.join(kettuDir, 'accounts', `${key}.json`)
-}
-
-/** 合并用户 NO_PROXY 与本机回环地址，保证本地回调与控制面始终直连。 */
-function mergeLoopbackNoProxy(noProxy: string): string {
-  const entries: string[] = []
-  const seen = new Set<string>()
-  const add = (value: string): void => {
-    const trimmed = value.trim()
-    if (!trimmed) return
-    const key = trimmed.toLowerCase()
-    if (seen.has(key)) return
-    seen.add(key)
-    entries.push(trimmed)
-  }
-  for (const item of noProxy.split(/[,;\r\n]+/)) add(item)
-  for (const loopback of LOOPBACK_NO_PROXY) add(loopback)
-  return entries.join(',')
 }
 
 /**

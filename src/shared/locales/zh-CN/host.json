@@ -532,6 +532,7 @@
       "desktopApp": "{{file}} 是桌面应用，不是命令行程序。"
     },
     "unknownUsageReply": "厂商返回了无法识别的用量回复",
+    "limitsMethodUnsupported": "当前版本的 {{agent}} 未提供套餐限额接口，暂时无法读取限额",
     "grokUsageUnavailable": "当前版本的 Grok 未提供套餐用量接口，暂时无法读取用量",
     "grokTeamManagedUsage": "当前账号的用量限额由团队统一管理",
     "unknownAccountReply": "{{agent}} 返回了无法识别的账号回复",
@@ -610,7 +611,6 @@
     "cliUnsupported": "{{agent}} 找到的 {{path}} 不经 Shell 无法运行。",
     "cliFailed": "{{agent}} 无法读取它的程序的版本：{{reason}}",
     "cliOutdated": "{{agent}} 需要 {{command}} {{required}} 或更高版本，当前安装的是 {{installed}}。请在「设置 › Harness」中更新。",
-    "uninstalled": "{{agent}} 已卸载。要再次使用，请重新安装。",
     "notInstalledByKettu": "{{agent}} 不由 Kettu 安装。",
     "why": {
       "chosenUnusable": "{{path}} 不存在或不可执行",
@@ -1691,6 +1691,7 @@
     "actionsNeedScript": "它的操作 {{action}} 没有脚本来执行，包里需要一个脚本。",
     "linkHost": "它的链接格式 {{pattern}} 在 {{host}} 上，而插件没有这个域名的联网权限。",
     "channelsNeedScript": "它的渠道 {{channel}} 没有脚本来接收通知，包里需要一个脚本。",
+    "syncBackendNeedsScript": "它的云同步存储后端 {{id}} 没有脚本来读写加密数据，包里需要一个脚本。",
     "unsafePath": "它写了一个包外面的路径：{{path}}。",
     "link": "{{path}} 是一个链接，插件里不能有链接。",
     "tooLarge": "它超过了 {{files}} 个文件或 {{mb}} MB。",
@@ -1735,6 +1736,7 @@
       "refField": "{{id}} 有一个这个 Kettu 不认识的字段 {{field}}。已忽略。",
       "refIcon": "{{id}} 用了一个这个 Kettu 没有的图标。已略去。",
       "channelField": "渠道 {{channel}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
+      "syncBackendField": "云同步存储后端 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "item": "没有带上 {{path}}：{{reason}}",
       "server": "没有带上 MCP 服务器 {{name}}：{{reason}}",
       "cwd": "MCP 服务器 {{name}} 要在 {{cwd}} 里启动，智能体会在会话的文件夹里启动它。",

@@ -106,6 +106,8 @@ export function forwardedKey(input: Input, platform: NodeJS.Platform): Forwarded
   if (['=', '+', '-', '_', '0'].includes(input.key)) return key
   // Ctrl+Shift+P 在 Windows/Linux 下切换主窗口置顶（macOS 由原生菜单直接接管）。
   if (input.shift && lower === 'p') return key
+  // Ctrl+Shift+N opens a new session with No project on Windows/Linux (macOS menu handles Cmd+Shift+N).
+  if (input.shift && lower === 'n') return key
   // Ctrl+H opens the history dialog, which macOS's History menu opens on Cmd+Y.
   return !input.shift && ['o', 'n', 'b', ',', 'h'].includes(lower) ? key : null
 }

@@ -1,15 +1,66 @@
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
-import type { PlanLimit } from '@shared/agent-host'
+import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { t } from '../i18n'
-import { amountLimit, balance, number, object, type VendorUsage } from './common'
+import {
+  amountLimit,
+  balance,
+  number,
+  object,
+  percentLimit,
+  time,
+  type VendorUsage,
+} from './common'
 import { requestOverStdio } from './stdio-rpc'
 
 const DEFAULT_TIMEOUT_MS = 20_000
+const DEFAULT_STATUS_TIMEOUT_MS = 10_000
 const DAEMON_PROTOCOL_VERSION = 2
 const SDK_VERSION = '0.1.0'
 const INITIALIZE_CAPABILITIES = ['multi_session_v2', 'daemon_queries_v1']
 const QODERCLI_AUTH = { type: 'qodercli' } as const
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const ANSI_PATTERN = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, 'g')
+const QODER_EMPTY_PLAN_VALUES = new Set(['none', 'null', 'unknown', 'n/a', '-', '—'])
+const QODER_PLAN_ACRONYMS: Readonly<Record<string, string>> = {
+  ai: 'AI',
+  byok: 'BYOK',
+  cn: 'CN',
+  vip: 'VIP',
+}
+
+export interface QoderStatusSnapshot {
+  loggedIn: boolean
+  account: AgentAccount | null
+  tier?: string
+  username?: string | null
+}
+
+export interface QoderStatusRead {
+  account: AgentAccount | null
+  usage: VendorUsage | null
+  signedOut: boolean
+  quotaError: string | null
+}
+
+export interface QoderCommandOutput {
+  code: number | null
+  stdout: string
+  stderr: string
+}
+
+export type QoderStatusRunner = (
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+) => Promise<QoderCommandOutput>
+
+export interface ReadQoderStatusOptions {
+  timeoutMs?: number
+  statusTimeoutMs?: number
+  runStatus?: QoderStatusRunner
+}
 
 class ControlRpcError extends Error {
   readonly code?: string
@@ -262,23 +313,423 @@ async function requestQoderControlUsage(
   }
 }
 
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
+function booleanFlag(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase()
+    if (normalized === 'true' || normalized === 'yes' || normalized === '1') return true
+    if (normalized === 'false' || normalized === 'no' || normalized === '0') return false
+  }
+  return null
+}
+
+/** 将 Qoder 的 `user_type` / `plan` 标识规整为易读套餐名称（保留已是友好展示名的原样）。 */
+export function formatQoderPlan(value: unknown): string | undefined {
+  const raw = nonEmptyString(value)
+  if (!raw || QODER_EMPTY_PLAN_VALUES.has(raw.toLowerCase())) return undefined
+  if (!/[_-]/.test(raw) && /[A-Z]/.test(raw)) return raw
+  if (raw.includes(' ') && !raw.includes('_')) return raw
+  const parts = raw
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((part) => {
+      const lower = part.toLowerCase()
+      if (QODER_PLAN_ACRONYMS[lower]) return QODER_PLAN_ACRONYMS[lower]!
+      return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase()
+    })
+  return parts.length > 0 ? parts.join(' ') : raw
+}
+
+function buildQoderAccount(fields: {
+  username: string | null
+  email: string | null
+  userType: unknown
+  loginMethod: string | null
+  authSource: string | null
+}): { account: AgentAccount; tier?: string; username: string | null } {
+  const tier = formatQoderPlan(fields.userType)
+  const rawEmail = fields.email && EMAIL_PATTERN.test(fields.email) ? fields.email : null
+  const usernameAsEmail =
+    !rawEmail && fields.username && EMAIL_PATTERN.test(fields.username) ? fields.username : null
+  const email = rawEmail ?? usernameAsEmail
+  const username = usernameAsEmail ? null : fields.username
+
+  const loginKind = `${fields.loginMethod ?? ''} ${fields.authSource ?? ''}`.toLowerCase()
+  const isApiKey = /\b(api[_-]?key|apikey|byok)\b/.test(loginKind)
+  if (isApiKey) {
+    return {
+      account: {
+        kind: 'api_key',
+        label: tier ? `${tier} · API key` : 'API key',
+        email,
+      },
+      tier,
+      username,
+    }
+  }
+
+  let label: string
+  if (email) {
+    label = tier ?? username ?? 'Qoder'
+  } else if (tier && username) {
+    label = `${tier} · ${username}`
+  } else {
+    label = tier ?? username ?? 'Qoder'
+  }
+
+  return {
+    account: { kind: 'account', label, email },
+    tier,
+    username,
+  }
+}
+
+/** 解析 `qodercli / qoderclicn status -o json` 输出的账号登录状态与身份信息。 */
+export function parseQoderStatusJson(value: unknown): QoderStatusSnapshot | null {
+  const root = object(value)
+  if (!root) return null
+  const body = object(root.data) ?? object(root.status) ?? root
+
+  const loggedIn =
+    booleanFlag(body.logged_in) ??
+    booleanFlag(body.loggedIn) ??
+    booleanFlag(body.is_logged_in) ??
+    booleanFlag(body.isLoggedIn) ??
+    booleanFlag(body.authenticated)
+  if (loggedIn === false) {
+    return { loggedIn: false, account: null }
+  }
+
+  const username =
+    nonEmptyString(body.username) ??
+    nonEmptyString(body.user_name) ??
+    nonEmptyString(body.userName) ??
+    nonEmptyString(body.nickname) ??
+    nonEmptyString(body.name)
+  const email =
+    nonEmptyString(body.email) ?? nonEmptyString(body.user_email) ?? nonEmptyString(body.userEmail)
+  const userType =
+    body.user_type ??
+    body.userType ??
+    body.plan ??
+    body.plan_name ??
+    body.planName ??
+    body.subscription_tier ??
+    body.subscriptionTier ??
+    body.tier
+  const loginMethod = nonEmptyString(body.login_method) ?? nonEmptyString(body.loginMethod)
+  const authSource = nonEmptyString(body.auth_source) ?? nonEmptyString(body.authSource)
+
+  if (loggedIn !== true && !username && !email && !nonEmptyString(userType)) {
+    return null
+  }
+
+  const built = buildQoderAccount({ username, email, userType, loginMethod, authSource })
+  return {
+    loggedIn: true,
+    account: built.account,
+    tier: built.tier,
+    username: built.username,
+  }
+}
+
+/** 解析旧版或无 `-o json` 时的纯文本 `qodercli / qoderclicn status` 输出。 */
+export function parseQoderStatusText(raw: string): QoderStatusSnapshot | null {
+  const clean = raw.replace(ANSI_PATTERN, '').replace(/\r\n?/g, '\n')
+  if (!clean.trim()) return null
+  if (
+    /\b(?:not\s+logged\s+in|not\s+signed\s+in|unauthenticated|logged[\s_-]*in\s*[:=]\s*false)\b/i.test(
+      clean,
+    ) ||
+    /未登录/.test(clean)
+  ) {
+    return { loggedIn: false, account: null }
+  }
+
+  let loggedIn: boolean | null = null
+  let username: string | null = null
+  let email: string | null = null
+  let userType: string | null = null
+  let loginMethod: string | null = null
+  let authSource: string | null = null
+
+  for (const rawLine of clean.split('\n')) {
+    const line = rawLine.trim().replace(/^[-*•]\s+/, '')
+    if (!line) continue
+    const match = /^([A-Za-z][A-Za-z0-9 _-]{1,32})\s*:\s*(.+)$/.exec(line)
+    if (!match) continue
+    const key = match[1]!
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_')
+    const val = match[2]!.trim()
+    if (!val) continue
+    if (key === 'logged_in' || key === 'authenticated') {
+      loggedIn = booleanFlag(val)
+    } else if (key === 'status') {
+      if (/\b(?:logged\s+in|signed\s+in|authenticated)\b/i.test(val)) loggedIn = true
+      else if (/\b(?:not\s+logged\s+in|not\s+signed\s+in|logged\s+out)\b/i.test(val)) {
+        loggedIn = false
+      }
+    } else if (key === 'username' || key === 'user_name' || key === 'user' || key === 'account') {
+      username = val
+    } else if (key === 'email' || key === 'e_mail' || key === 'user_email') {
+      email = val
+    } else if (
+      key === 'user_type' ||
+      key === 'plan' ||
+      key === 'plan_name' ||
+      key === 'subscription_tier' ||
+      key === 'tier'
+    ) {
+      userType = val
+    } else if (key === 'login_method') {
+      loginMethod = val
+    } else if (key === 'auth_source') {
+      authSource = val
+    }
+  }
+
+  if (loggedIn === false) {
+    return { loggedIn: false, account: null }
+  }
+  if (loggedIn !== true && !username && !email && !userType) {
+    return null
+  }
+
+  const built = buildQoderAccount({ username, email, userType, loginMethod, authSource })
+  return {
+    loggedIn: true,
+    account: built.account,
+    tier: built.tier,
+    username: built.username,
+  }
+}
+
+/** 综合解析 `status` 子命令的退出码、stdout 与 stderr（优先 JSON，失败回退纯文本）。 */
+export function parseQoderStatusOutput(run: QoderCommandOutput): QoderStatusSnapshot | null {
+  const stdout = run.stdout.replace(ANSI_PATTERN, '').trim()
+  if (stdout) {
+    const start = stdout.indexOf('{')
+    const end = stdout.lastIndexOf('}')
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = parseQoderStatusJson(JSON.parse(stdout.slice(start, end + 1)))
+        if (parsed) return parsed
+      } catch {
+        // 非完整 JSON 时回退到纯文本键值解析。
+      }
+    }
+    const textParsed = parseQoderStatusText(stdout)
+    if (textParsed) return textParsed
+  }
+  if (
+    run.code !== 0 &&
+    /\b(?:not\s+logged\s+in|not\s+signed\s+in|unauthenticated)\b/i.test(run.stderr)
+  ) {
+    return { loggedIn: false, account: null }
+  }
+  return null
+}
+
+function defaultRunStatusCommand(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<QoderCommandOutput> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const timer = setTimeout(
+      () => {
+        if (settled) return
+        settled = true
+        if (child.exitCode === null && child.signalCode === null) child.kill()
+        reject(new Error(t('usageRead.rpc.timedOut')))
+      },
+      Math.max(1, timeoutMs),
+    )
+
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk
+    })
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk
+    })
+    child.once('error', (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.once('close', (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ code, stdout, stderr })
+    })
+  })
+}
+
+/**
+ * 读取 `qodercli / qoderclicn status -o json`，旧版不支持 `-o json` 时自动回退到纯文本 `status`。
+ * 任何命令执行失败均返回 `null`，确保不影响旧版 CLI 通过 `--sdk` 路径继续读取。
+ */
+export async function readQoderCliStatus(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs = DEFAULT_STATUS_TIMEOUT_MS,
+  runner: QoderStatusRunner = defaultRunStatusCommand,
+): Promise<QoderStatusSnapshot | null> {
+  const deadline = Date.now() + timeoutMs
+  const runOnce = async (extraArgs: string[]): Promise<QoderCommandOutput | null> => {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return null
+    try {
+      return await runner(command, [...args, ...extraArgs], env, remaining)
+    } catch {
+      return null
+    }
+  }
+
+  const jsonRun = await runOnce(['status', '-o', 'json'])
+  if (jsonRun) {
+    const parsed = parseQoderStatusOutput(jsonRun)
+    if (parsed) return parsed
+  }
+
+  const plainRun = await runOnce(['status'])
+  return plainRun ? parseQoderStatusOutput(plainRun) : null
+}
+
+function mergeQoderAccountAndUsage(
+  status: QoderStatusSnapshot | null,
+  usage: VendorUsage,
+): VendorUsage {
+  if (!status?.account) return usage
+  if (status.account.kind !== 'account') {
+    return { ...usage, account: status.account }
+  }
+  const tier = usage.tier ?? status.tier
+  if (!tier) return { ...usage, account: status.account }
+  const label = status.account.email
+    ? tier
+    : status.username
+      ? `${tier} · ${status.username}`
+      : tier
+  return {
+    ...usage,
+    tier,
+    account: { ...status.account, label },
+  }
+}
+
 export function parseQoderUsage(value: unknown, now: number): VendorUsage | null {
   const body = object(value)
-  const usage = object(body?.accountUsage) ?? object(body?.usage) ?? object(body?.data) ?? body
+  const usage =
+    object(body?.accountUsage) ??
+    object(body?.account_usage) ??
+    object(body?.usage) ??
+    object(body?.quotaInfo) ??
+    object(body?.quota_info) ??
+    object(body?.data) ??
+    body
   if (!usage) return null
-  const quota = object(usage?.userQuota) ?? object(usage?.quota) ?? usage
+  const quota =
+    object(usage.userQuota) ??
+    object(usage.user_quota) ??
+    object(usage.quota) ??
+    object(usage.creditsQuota) ??
+    object(usage.credits_quota) ??
+    object(usage.monthlyQuota) ??
+    object(usage.monthly_quota) ??
+    usage
   if (!quota) return null
-  const total = number(quota.total ?? quota.credits_total ?? quota.total_credits)
-  const remainingQuota = number(quota.remaining)
+
+  const total = number(
+    quota.total ??
+      quota.credits_total ??
+      quota.total_credits ??
+      quota.totalCredits ??
+      quota.creditsTotal ??
+      quota.limit,
+  )
+  const remainingQuota = number(
+    quota.remaining ?? quota.credits_remaining ?? quota.remaining_credits ?? quota.remainingCredits,
+  )
   const used =
-    number(quota.used ?? quota.credits_used ?? quota.used_credits) ??
-    (total !== null && remainingQuota !== null ? Math.max(0, total - remainingQuota) : null)
-  if (used === null || total === null || total <= 0) return null
-  const limits: PlanLimit[] = [amountLimit('monthly', 'Monthly', used, total, 'credits', now)]
+    number(
+      quota.used ?? quota.credits_used ?? quota.used_credits ?? quota.usedCredits ?? quota.consumed,
+    ) ?? (total !== null && remainingQuota !== null ? Math.max(0, total - remainingQuota) : null)
+
+  const unit = nonEmptyString(quota.unit) ?? 'credits'
+  const resetsAt = time(
+    quota.reset_at ??
+      quota.resetAt ??
+      quota.resets_at ??
+      quota.resetsAt ??
+      usage.reset_at ??
+      usage.resetAt ??
+      usage.next_reset ??
+      usage.nextReset,
+  )
+
+  const limits: PlanLimit[] = []
+  if (used !== null && total !== null && total > 0) {
+    limits.push(amountLimit('monthly', 'Monthly', used, total, unit, now, resetsAt))
+  } else if (total === null) {
+    const percent = number(
+      usage.totalUsagePercentage ??
+        usage.total_usage_percentage ??
+        quota.usagePercentage ??
+        quota.usage_percentage ??
+        quota.usedPercent ??
+        quota.used_percent,
+    )
+    if (percent !== null) {
+      limits.push(percentLimit('monthly', 'Monthly', percent, now, resetsAt))
+    }
+  }
+
   const addOn = object(usage.addOnQuota ?? usage.add_on_quota)
-  const remaining = number(addOn?.remaining)
+  const remaining = number(
+    addOn?.remaining ??
+      addOn?.credits_remaining ??
+      addOn?.remaining_credits ??
+      addOn?.remainingCredits,
+  )
   const balances = remaining === null ? [] : [balance('Add-on credits', remaining, 'credits')]
-  return { tier: typeof usage.plan === 'string' ? usage.plan : undefined, limits, balances }
+  const tier = formatQoderPlan(
+    usage.plan ??
+      usage.plan_name ??
+      usage.planName ??
+      usage.user_type ??
+      usage.userType ??
+      usage.subscription_tier ??
+      usage.subscriptionTier ??
+      body?.plan ??
+      body?.user_type ??
+      body?.userType,
+  )
+
+  if (limits.length === 0 && balances.length === 0 && !tier) return null
+  return { ...(tier ? { tier } : {}), limits, balances }
 }
 
 export async function readQoderUsage(
@@ -323,4 +774,77 @@ export async function readQoderUsage(
     throw new Error(usageError.trim())
   }
   return null
+}
+
+/**
+ * 解耦读取 Qoder / Qoder CN 的登录账号状态（`status -o json` / `status`）与套餐配额
+ * （`--sdk` `daemon.get_usage_info`）：
+ * - 先识别已登录身份；明确未登录时直接返回 `signedOut: true`；
+ * - 额度读取失败或当前套餐（如 `personal_standard`）无正数额度时，不破坏已确认的账号身份。
+ */
+export async function readQoderStatus(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  now: number,
+  options: ReadQoderStatusOptions = {},
+): Promise<QoderStatusRead> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const statusTimeoutMs =
+    options.statusTimeoutMs !== undefined
+      ? Math.min(timeoutMs, Math.max(1, options.statusTimeoutMs))
+      : Math.min(DEFAULT_STATUS_TIMEOUT_MS, Math.max(1, Math.floor(timeoutMs * 0.4)))
+  const deadline = Date.now() + timeoutMs
+  const status = await readQoderCliStatus(
+    command,
+    args,
+    env,
+    statusTimeoutMs,
+    options.runStatus ?? defaultRunStatusCommand,
+  )
+
+  if (status && !status.loggedIn) {
+    return { account: null, usage: null, signedOut: true, quotaError: null }
+  }
+
+  const remainingMs = Math.max(1, deadline - Date.now())
+  let usage: VendorUsage | null = null
+  let quotaError: string | null = null
+  try {
+    usage = await readQoderUsage(command, [...args, '--sdk'], env, now, remainingMs)
+  } catch (error) {
+    quotaError = error instanceof Error ? error.message : String(error)
+  }
+
+  if (usage) {
+    const merged = mergeQoderAccountAndUsage(status, usage)
+    return {
+      account: merged.account ?? status?.account ?? null,
+      usage: merged,
+      signedOut: false,
+      quotaError: null,
+    }
+  }
+
+  if (status?.account && !quotaError) {
+    // 账号已确认登录且 daemon 正常返回但当前套餐无正数配额（例如个人免费/标准套餐）。
+    return {
+      account: status.account,
+      usage: {
+        account: status.account,
+        ...(status.tier ? { tier: status.tier } : {}),
+        limits: [],
+        balances: [],
+      },
+      signedOut: false,
+      quotaError: null,
+    }
+  }
+
+  return {
+    account: status?.account ?? null,
+    usage: null,
+    signedOut: false,
+    quotaError,
+  }
 }

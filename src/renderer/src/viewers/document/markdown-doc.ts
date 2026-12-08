@@ -133,6 +133,57 @@ function raw(source: string, kind: string): JSONContent {
   return { type: 'rawBlock', attrs: { source, kind } }
 }
 
+/** 检查节点树文本中是否已包含指定占位字符。 */
+function containsChar(node: JSONContent, char: string): boolean {
+  if (node.type === 'text' && node.text?.includes(char)) return true
+  if (!node.content) return false
+  return node.content.some((child) => containsChar(child, char))
+}
+
+/** 选取节点树文本中不存在的 Unicode 私有区哨兵字符，用于序列化期间保护行内代码首尾空白。 */
+function pickCodeWhitespaceSentinel(node: JSONContent): string {
+  for (let code = 0xe000; code <= 0xf8ff; code++) {
+    const ch = String.fromCharCode(code)
+    if (!containsChar(node, ch)) return ch
+  }
+  return '\u{100000}'
+}
+
+/**
+ * 在序列化前为带首尾空白的行内代码（`code` mark）文本节点注入非空白哨兵，
+ * 避免 `@tiptap/markdown` 的 `expelMarkWhitespace` 把空格移出反引号外侧破坏语义；
+ * 同时遵循 CommonMark §6.1：若非全空白代码同时以空格起止，额外补足首尾各 1 个空格以抵消解析剥离。
+ */
+function protectCodeWhitespace(
+  node: JSONContent,
+  sentinel: string,
+): { node: JSONContent; protected: boolean } {
+  if (
+    node.type === 'text' &&
+    node.text &&
+    node.marks?.some((mark) => mark.type === 'code') &&
+    (/^\s/.test(node.text) || /\s$/.test(node.text))
+  ) {
+    let text = node.text
+    const leadsSpace = text.startsWith(' ')
+    const trailsSpace = text.endsWith(' ')
+    if (leadsSpace && trailsSpace && text.trim() !== '') {
+      text = ` ${text} `
+    }
+    const prefix = /^\s/.test(text) ? sentinel : ''
+    const suffix = /\s$/.test(text) ? sentinel : ''
+    return { node: { ...node, text: `${prefix}${text}${suffix}` }, protected: true }
+  }
+  if (!node.content) return { node, protected: false }
+  let changed = false
+  const content = node.content.map((child) => {
+    const next = protectCodeWhitespace(child, sentinel)
+    if (next.protected) changed = true
+    return next.node
+  })
+  return changed ? { node: { ...node, content }, protected: true } : { node, protected: false }
+}
+
 /** Reads and writes a document's Markdown with one schema; make one per page and keep it. */
 export class DocumentCodec {
   readonly schema: Schema
@@ -150,7 +201,12 @@ export class DocumentCodec {
   canonical(node: JSONContent): string {
     if (node.type === 'rawBlock') return String(node.attrs?.source ?? '')
     if (node.type === 'paragraph' && !node.content?.length) return ''
-    return this.manager.serialize({ type: 'doc', content: [node] }).replace(/^\n+|\n+$/g, '')
+    const sentinel = pickCodeWhitespaceSentinel(node)
+    const guarded = protectCodeWhitespace(node, sentinel)
+    const serialized = this.manager
+      .serialize({ type: 'doc', content: [guarded.node] })
+      .replace(/^\n+|\n+$/g, '')
+    return guarded.protected ? serialized.replaceAll(sentinel, '') : serialized
   }
 
   private canonicalOf(node: PMNode): string {
@@ -179,9 +235,16 @@ export class DocumentCodec {
   }
 
   /** One block as the node the editor shows, or a raw block when it cannot write it back. */
-  private block(source: string, kind: string, definitions: string): JSONContent {
+  private block(
+    source: string,
+    kind: string,
+    definitions: string,
+    strict = true,
+    keepRaw?: (source: string, kind: string) => boolean,
+  ): JSONContent {
     if (RAW_KINDS.has(kind)) return raw(source, kind)
     if (kind === 'LinkReference' && !/^ {0,3}\[\^/.test(source)) return raw(source, kind)
+    if (keepRaw?.(source, kind)) return raw(source, kind)
     try {
       const tail = definitions ? `\n\n${definitions}\n` : ''
       const nodes = (this.manager.parse(source + tail).content ?? []).filter(
@@ -190,6 +253,7 @@ export class DocumentCodec {
       if (nodes.length !== 1) return raw(source, kind)
       const node = softBreaks(nodes[0]!)
       this.schema.nodeFromJSON(node).check()
+      if (!strict) return node
       return this.same(source, this.canonical(node), definitions) ? node : raw(source, kind)
     } catch {
       return raw(source, kind)
@@ -204,7 +268,11 @@ export class DocumentCodec {
     )
   }
 
-  read(text: string): Read {
+  private readBlocks(
+    text: string,
+    strict: boolean,
+    keepRaw?: (source: string, kind: string) => boolean,
+  ): Read {
     const blocks = markdownBlocks(text)
     const definitions = definitionsOf(text)
     const content: JSONContent[] = []
@@ -212,7 +280,7 @@ export class DocumentCodec {
     const gaps: string[] = []
     blocks.forEach((block, i) => {
       const source = text.slice(block.from, block.to)
-      content.push(this.block(source, block.kind, definitions))
+      content.push(this.block(source, block.kind, definitions, strict, keepRaw))
       sources.push(source)
       const next = blocks[i + 1]
       if (next) gaps.push(text.slice(block.to, next.from))
@@ -220,6 +288,18 @@ export class DocumentCodec {
     const lead = blocks.length ? text.slice(0, blocks[0]!.from) : text
     const tail = blocks.length ? text.slice(blocks[blocks.length - 1]!.to) : ''
     return { content: { type: 'doc', content }, sources, gaps, lead, tail }
+  }
+
+  read(text: string): Read {
+    return this.readBlocks(text, true)
+  }
+
+  /**
+   * 面向只读预览的宽松读取路径：跳过面向无损写回的 `same()` 往返等价降级守卫，
+   * 仅保留无对应 schema 的块及 `keepRaw` 指定保留的块为 `rawBlock`。
+   */
+  readForView(text: string, keepRaw?: (source: string, kind: string) => boolean): Read {
+    return this.readBlocks(text, false, keepRaw)
   }
 
   /** What the next write keeps, once `read` became `doc` in the editor. */

@@ -2,21 +2,15 @@
 // starting a session now, or would soon.
 
 import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import { holdingLimit, windowParts } from '@shared/plan-limits'
+import { holdingLimit } from '@shared/plan-limits'
 import type { ConfigOption } from '@shared/thread'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { agentSignInEnd, signInEndSentence } from '@renderer/features/agents/sign-in-end'
-import {
-  limitPhrase,
-  limitShort,
-  limitShortScope,
-  limitWindowName,
-  resetDay,
-  resetTime,
-} from '@renderer/lib/format'
+import { limitPhrase, limitShort, limitShortScope, resetDay, resetTime } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
+import { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
 import { agentNeed } from './start-options'
 import type { LineTone } from './picker'
 
@@ -36,12 +30,8 @@ export interface AgentTag {
    * row is tight; null where the tag names none.
    */
   scope: TagScopeSplit | null
-  /** 仅套餐限额类标签提供：第一行右侧展示的紧凑核心状态（如「剩 8%」/「8% left」/「已用完」）。 */
+  /** Compact status for plan limit tags (e.g. "8% left" or "Used up"); null for non-limit tags. */
   compact: string | null
-  /** 仅套餐限额类标签提供：第二行展示的完整窗口与模型池明细（如「5 小时 · Gemini」）。 */
-  detail: string | null
-  /** 第二行明细中围绕模型池名称的分段信息，极窄宽度下优先收缩模型池名而保留周期与重置时间。 */
-  detailScope: TagScopeSplit | null
 }
 
 const tag = (text: string, tone: LineTone, title: string | null): AgentTag => ({
@@ -50,11 +40,9 @@ const tag = (text: string, tone: LineTone, title: string | null): AgentTag => ({
   title,
   scope: null,
   compact: null,
-  detail: null,
-  detailScope: null,
 })
 
-/** 在完整文案中定位模型/模型池分段，便于窄宽度下仅截断模型池名称而保留前后周期与状态。 */
+/** Split a limit tag around its model or pool name so tight rows can truncate only that part. */
 function splitScope(text: string, anchor: string, scope: string | null): TagScopeSplit | null {
   if (!scope) return null
   const start = text.indexOf(anchor)
@@ -67,16 +55,6 @@ function splitScope(text: string, anchor: string, scope: string | null): TagScop
     name: scope,
     after: text.slice(end),
   }
-}
-
-/** 构造第二行展示的套餐限额窗口与模型池明细基底文案。 */
-function limitDetailBase(limit: PlanLimit, scope: string | null): string {
-  const parts = windowParts(limit)
-  if (!parts.kind) return limit.label
-  const win = limitWindowName(limit)
-  return scope
-    ? i18n.t('common:planWindow.scoped', { window: win, scope })
-    : i18n.t('session:newSession.picker.tag.limitWindow', { window: win })
 }
 
 /** A window without its OpenCode provider, whose models are the only ones it holds back. */
@@ -234,7 +212,6 @@ export function agentTag(
   const window = limitShort(limit)
   const scope = limitShortScope(limit)
   const phrase = limitPhrase(limit)
-  const detailBase = limitDetailBase(limit, scope)
   if (held.reached && limit.extraUsage) {
     const label = t('session:newSession.picker.tag.extraUsage')
     return {
@@ -243,8 +220,6 @@ export function agentTag(
       title: t('session:newSession.picker.limitExtraUsage', { limit: phrase }),
       scope: null,
       compact: label,
-      detail: detailBase,
-      detailScope: splitScope(detailBase, detailBase, scope),
     }
   }
   if (held.reached) {
@@ -254,10 +229,6 @@ export function agentTag(
       time === null
         ? t('session:newSession.picker.tag.usedUp', { window })
         : t('session:newSession.picker.tag.resets', { window, time })
-    const detail =
-      time === null
-        ? detailBase
-        : t('session:newSession.picker.tag.resets', { window: detailBase, time })
     return {
       text,
       tone: 'danger',
@@ -270,8 +241,6 @@ export function agentTag(
             }),
       scope: splitScope(text, window, scope),
       compact: t('session:newSession.picker.tag.compactUsedUp'),
-      detail,
-      detailScope: splitScope(detail, detailBase, scope),
     }
   }
   const percent = limitPercent(limit, view)
@@ -284,41 +253,54 @@ export function agentTag(
     title: t(`session:newSession.picker.limit.${key}`, { limit: phrase, percent }),
     scope: splitScope(text, window, scope),
     compact: t(`session:newSession.picker.tag.${compactKey}`, { percent }),
-    detail: detailBase,
-    detailScope: splitScope(detailBase, detailBase, scope),
   }
 }
 
-export interface AgentPickerRowModel {
-  /** 是否启用主副双行布局（仅当存在账号徽章或限额窗口明细时启用，单账号无预警保持紧凑单行）。 */
-  multiline: boolean
-  /** 第二行展示的账号徽章文案；单账号或与智能体名称重名时为 null。 */
-  accountLabel: string | null
-  /** 第一行右侧展示的状态文案（限额类取紧凑百分比/已用完，其余取完整短标签）；无状态时为 null。 */
-  primaryTagText: string | null
-  /** 第二行展示的完整限额窗口与模型池明细；无明细时为 null。 */
-  detailText: string | null
+export interface AgentPickerRow {
+  /** Short plan tier from `planTier`, e.g. "Max", "Ultra", "AI Ultra", "Plus". */
+  tier: string | null
+  /** Account text for line two: email for subscriptions, label for API key/gateway/external. */
+  account: string | null
+  /** True when no account is set and sign-in is required. */
+  signedOut: boolean
+  /** Full account and plan name shown in line two's tooltip; null when nothing is shown. */
+  tooltip: string | null
 }
 
-/** 计算智能体选择下拉项的单/双行分层布局数据。 */
-export function agentPickerRowModel(
-  status: Pick<AgentStatus, 'name' | 'harnessId' | 'account'>,
-  harnessCount: number,
-  tag: AgentTag | null,
-): AgentPickerRowModel {
-  const multiAccount = harnessCount > 1
-  const rawAccount =
-    multiAccount && status.account?.kind !== 'none' ? status.account?.label?.trim() || null : null
-  const accountLabel =
-    rawAccount !== null && rawAccount.toLowerCase() !== status.name.trim().toLowerCase()
-      ? rawAccount
-      : null
-  const primaryTagText = tag ? (tag.compact ?? tag.text) : null
-  const detailText = tag?.detail ?? null
+/** Secondary-line data for an agent row in New session's agent menu. */
+export function agentPickerRow(
+  status: Pick<AgentStatus, 'account' | 'signIn' | 'modelProviders'>,
+): AgentPickerRow {
+  const account = status.account
+  if (!account || account.kind === 'none') {
+    return {
+      tier: null,
+      account: null,
+      signedOut: status.signIn === 'required' && !usesModelProviders(status),
+      tooltip: null,
+    }
+  }
+  const label = account.label.trim() || null
+  const email = account.email?.trim() || null
+  if (account.kind === 'account') {
+    const tier = planTier(account)
+    const fullPlan = label ? joinPlanTier(label, account.tier) : null
+    const parts = [email, fullPlan].filter((part): part is string => Boolean(part))
+    return {
+      tier,
+      account: email,
+      signedOut: false,
+      tooltip: tier !== null || email !== null ? parts.join(' · ') || null : null,
+    }
+  }
+  const parts =
+    email && label && email !== label
+      ? [email, label]
+      : [label ?? email].filter((part): part is string => Boolean(part))
   return {
-    multiline: accountLabel !== null || detailText !== null,
-    accountLabel,
-    primaryTagText,
-    detailText,
+    tier: null,
+    account: label,
+    signedOut: false,
+    tooltip: label !== null ? parts.join(' · ') || null : null,
   }
 }

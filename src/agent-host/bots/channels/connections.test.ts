@@ -113,6 +113,11 @@ describe('Per-Bot channel connections', () => {
   let legacy: Record<string, Record<string, string>>
   let cleared: string[]
   let keysLoaded: boolean
+  let logs: { level: string; message: string }[]
+  let onAuthorizedImpl: (
+    msg: ChannelInboundMessage,
+  ) => Promise<{ accepted: boolean; reply?: string; reason?: string }>
+  let onDeliverReplyImpl: ((payload: Record<string, unknown>) => Promise<void>) | null
   let manager: BotChannelManager
 
   /** The identity the fake plugin reports for a token or app id it reads through bots.credentials. */
@@ -130,7 +135,11 @@ describe('Per-Bot channel connections', () => {
       plugins: {
         installedChannels: () => installed,
         deliver: async (pluginId, _trigger, event, payload) => {
-          delivered.push({ pluginId, event, payload: payload as Record<string, unknown> })
+          const rec = payload as Record<string, unknown>
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply && onDeliverReplyImpl) {
+            await onDeliverReplyImpl(rec)
+          }
+          delivered.push({ pluginId, event, payload: rec })
         },
         hook: async (pluginId, _trigger, _event, payload) => {
           const p = payload as { channel: string; connection?: { id: string } }
@@ -163,17 +172,16 @@ describe('Per-Bot channel connections', () => {
           b.id === botId ? { ...b, channels: { ...b.channels, [key]: { enabled: true } } } : b,
         )
       },
-      onAuthorizedMessage: async (msg) => {
-        inbound.push(msg)
-        return { accepted: true }
-      },
+      onAuthorizedMessage: (msg) => onAuthorizedImpl(msg),
       onStatusCommand: (botId) => `status:${botId}`,
       onStopCommand: async (botId, where) => {
         stops.push(where)
         return `stopped:${botId}`
       },
       onChannelsChanged: () => {},
-      log: () => {},
+      log: (level, message) => {
+        logs.push({ level, message })
+      },
       now: () => now,
     })
     return m
@@ -196,6 +204,12 @@ describe('Per-Bot channel connections', () => {
     legacy = {}
     cleared = []
     keysLoaded = true
+    logs = []
+    onDeliverReplyImpl = null
+    onAuthorizedImpl = async (msg) => {
+      inbound.push(msg)
+      return { accepted: true }
+    }
     manager = makeManager()
     await manager.load()
   })
@@ -816,6 +830,229 @@ describe('Per-Bot channel connections', () => {
         { name: 'note.txt', bytes: new Uint8Array([0x68, 0x69]) },
       ])
       files.dispose()
+    })
+  })
+
+  describe('deferred 24h dedup, in-flight guard and outbound reply failure visibility', () => {
+    it('does not persist 24h dedup when routing fails or throws, allowing retries to succeed', async () => {
+      const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
+      await pairOwner('bot-dev')
+
+      // 场景 1：onAuthorizedMessage 返回未接受（如会话唤醒瞬断），不应落盘 24h 去重。
+      let attempt = 0
+      onAuthorizedImpl = async (msg) => {
+        attempt++
+        if (attempt === 1) {
+          return { accepted: false, reply: 'Temporarily unreachable', reason: 'proxy ECONNRESET' }
+        }
+        inbound.push(msg)
+        return { accepted: true, reply: 'Received' }
+      }
+
+      const first = await manager.handlePluginInbound(TG, {
+        ...message(devId, {}),
+        dedupId: 'retry-soft-1',
+        text: 'check production',
+      })
+      expect(first).toEqual({
+        accepted: false,
+        action: 'routed',
+        botId: 'bot-dev',
+        reason: 'proxy ECONNRESET',
+      })
+      expect(inbound).toHaveLength(0)
+
+      // 重推同一 dedupId 应能重新进入路由并成功受理。
+      const second = await manager.handlePluginInbound(TG, {
+        ...message(devId, {}),
+        dedupId: 'retry-soft-1',
+        text: 'check production',
+      })
+      expect(second).toEqual({ accepted: true, action: 'routed', botId: 'bot-dev' })
+      expect(inbound).toHaveLength(1)
+
+      // 成功受理后再重推，才命中 24h 持久去重。
+      const third = await manager.handlePluginInbound(TG, {
+        ...message(devId, {}),
+        dedupId: 'retry-soft-1',
+        text: 'check production',
+      })
+      expect(third).toEqual({ accepted: false, action: 'deduped', reason: 'Duplicate delivery' })
+
+      // 场景 2：onAuthorizedMessage 直接抛出异常时，同样不落盘去重且允许重试恢复。
+      let throwOnce = true
+      onAuthorizedImpl = async (msg) => {
+        if (throwOnce) {
+          throwOnce = false
+          throw new Error('session wake crashed')
+        }
+        inbound.push(msg)
+        return { accepted: true }
+      }
+
+      await expect(
+        manager.handlePluginInbound(TG, {
+          ...message(devId, {}),
+          dedupId: 'retry-throw-1',
+          text: 'run tests',
+        }),
+      ).rejects.toThrow('session wake crashed')
+
+      const recovered = await manager.handlePluginInbound(TG, {
+        ...message(devId, {}),
+        dedupId: 'retry-throw-1',
+        text: 'run tests',
+      })
+      expect(recovered).toEqual({ accepted: true, action: 'routed', botId: 'bot-dev' })
+      expect(inbound).toHaveLength(2)
+
+      // 场景 3：明确按策略忽略的消息（如 Bot 已暂停或未配对）仍应落盘去重。
+      const unpaired = await manager.handlePluginInbound(TG, {
+        ...message(devId, { senderId: 'stranger-99' }),
+        dedupId: 'policy-ignore-1',
+        text: 'hello',
+      })
+      expect(unpaired).toMatchObject({ accepted: false, action: 'ignored' })
+      const unpairedDup = await manager.handlePluginInbound(TG, {
+        ...message(devId, { senderId: 'stranger-99' }),
+        dedupId: 'policy-ignore-1',
+        text: 'hello',
+      })
+      expect(unpairedDup).toEqual({
+        accepted: false,
+        action: 'deduped',
+        reason: 'Duplicate delivery',
+      })
+    })
+
+    it('blocks concurrent duplicate deliveries via in-flight guard and releases on failure', async () => {
+      const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
+      await pairOwner('bot-dev')
+
+      let releaseFirst!: (res: { accepted: boolean; reason?: string }) => void
+      let calls = 0
+      onAuthorizedImpl = async (msg) => {
+        calls++
+        if (calls === 1) {
+          return new Promise((resolve) => {
+            releaseFirst = resolve
+          })
+        }
+        inbound.push(msg)
+        return { accepted: true }
+      }
+
+      const p1 = manager.handlePluginInbound(TG, {
+        ...message(devId, {}),
+        dedupId: 'inflight-1',
+        text: 'slow wake',
+      })
+      // 首次请求尚在异步路由中，并发重推必须被进程内 in-flight 去重拦截。
+      const concurrent = await manager.handlePluginInbound(TG, {
+        ...message(devId, {}),
+        dedupId: 'inflight-1',
+        text: 'slow wake',
+      })
+      expect(concurrent).toEqual({
+        accepted: false,
+        action: 'deduped',
+        reason: 'Duplicate delivery',
+      })
+      expect(calls).toBe(1)
+
+      // 首次请求最终路由失败并释放 in-flight 锁，后续重推可以恢复成功。
+      releaseFirst({ accepted: false, reason: 'wake timeout' })
+      expect(await p1).toEqual({
+        accepted: false,
+        action: 'routed',
+        botId: 'bot-dev',
+        reason: 'wake timeout',
+      })
+
+      const retried = await manager.handlePluginInbound(TG, {
+        ...message(devId, {}),
+        dedupId: 'inflight-1',
+        text: 'slow wake',
+      })
+      expect(retried).toEqual({ accepted: true, action: 'routed', botId: 'bot-dev' })
+      expect(calls).toBe(2)
+      expect(inbound).toHaveLength(1)
+    })
+
+    it('logs actionable warnings and surfaces errors when outbound replies or acks fail', async () => {
+      const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
+      await pairOwner('bot-dev')
+      logs = []
+
+      // 出站插件投递遇到网络/代理断开异常。
+      onDeliverReplyImpl = async () => {
+        throw new Error('proxy socket hang up')
+      }
+      onAuthorizedImpl = async (msg) => {
+        inbound.push(msg)
+        return { accepted: true, reply: 'Received' }
+      }
+
+      // 路由已成功但入站 ack 发送失败：仍应落盘去重防止重复执行，同时输出明确告警。
+      const routed = await manager.handlePluginInbound(TG, {
+        ...message(devId, {}),
+        dedupId: 'ack-fail-1',
+        text: 'deploy',
+      })
+      expect(routed).toEqual({ accepted: true, action: 'routed', botId: 'bot-dev' })
+      expect(manager.lastReplyError(TG_KEY, 'bot-dev')).toBe('proxy socket hang up')
+      expect(
+        logs.some(
+          (entry) =>
+            entry.level === 'warn' &&
+            entry.message.includes('Outbound channel reply failed') &&
+            entry.message.includes('proxy socket hang up') &&
+            entry.message.includes('chat=dm-1'),
+        ),
+      ).toBe(true)
+      expect(
+        logs.some(
+          (entry) =>
+            entry.level === 'warn' &&
+            entry.message.includes('Inbound ack reply was not delivered') &&
+            entry.message.includes('dedupId=ack-fail-1'),
+        ),
+      ).toBe(true)
+
+      // 同一 dedupId 重推仍被去重（不会因为 ack 失败导致任务被执行两遍）。
+      expect(
+        await manager.handlePluginInbound(TG, {
+          ...message(devId, {}),
+          dedupId: 'ack-fail-1',
+          text: 'deploy',
+        }),
+      ).toEqual({ accepted: false, action: 'deduped', reason: 'Duplicate delivery' })
+
+      // 未安装通道的出站回复也不应静默吞掉，必须记录可诊断告警。
+      logs = []
+      const missingSent = await manager.sendReply(
+        { botId: 'bot-dev', channelKey: 'plugin:missing:tg', chatId: 'chat-x' },
+        { body: 'hi', status: 'done' },
+      )
+      expect(missingSent).toBe(false)
+      expect(manager.lastReplyError('plugin:missing:tg', 'bot-dev')).toContain('not installed')
+      expect(
+        logs.some(
+          (entry) =>
+            entry.level === 'warn' &&
+            entry.message.includes('plugin:missing:tg') &&
+            entry.message.includes('not installed'),
+        ),
+      ).toBe(true)
+
+      // 通道恢复后再次成功投递应清除上次失败摘要。
+      onDeliverReplyImpl = null
+      const okSent = await manager.sendReply(
+        { botId: 'bot-dev', channelKey: TG_KEY, chatId: 'dm-1' },
+        { body: 'recovered', status: 'done' },
+      )
+      expect(okSent).toBe(true)
+      expect(manager.lastReplyError(TG_KEY, 'bot-dev')).toBeNull()
     })
   })
 })

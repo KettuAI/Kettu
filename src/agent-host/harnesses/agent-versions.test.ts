@@ -1728,14 +1728,17 @@ describe('uvx harnesses stay not-installed until explicitly installed', () => {
     })
     expect(agents.status('fast-agent').state).toBe('not-installed')
 
-    // Uninstalling removes uvx.json and returns the harness to not-installed.
+    // 卸载后清理 uvx.json，且即使标记了 uninstalled: true，返回给客户端的详情也统一为普通“未安装”而非“已卸载”。
     await agents.uninstall('minion')
+    settings.agents.minion = { uninstalled: true, enabled: false }
     await agents.check('minion')
     expect(await readUvxVersion(adaptersDir, 'minion')).toBeNull()
     expect(agents.status('minion')).toMatchObject({
       state: 'not-installed',
+      uninstalled: true,
       release: null,
       reason: { kind: 'not-installed' },
+      detail: `${MINION.name} is not installed.`,
     })
   })
 })

@@ -1,0 +1,1645 @@
+// 配置同步统一编排管理器：串联密钥存储、E2EE 加密内核、白名单提供器、
+// 细粒度合并与本地备份、可执行资产确认门禁、可插拔存储后端以及在线主机热推通知。
+
+import { join } from 'node:path'
+import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
+import {
+  CONFIG_SYNC_DOMAINS,
+  CONFIG_SYNC_SCHEMA_VERSION,
+  DEFAULT_SYNC_OPTIONAL_DOMAINS,
+  SYNC_MAX_BACKUPS,
+  type ConfigSyncDomain,
+  type PendingExecutableApproval,
+  type SyncBackupSnapshot,
+  type SyncConflictCopy,
+  type SyncOptionalDomains,
+  type SyncPeerChangeEntry,
+  type SyncPeerChangeNotification,
+  type SyncPeerNotifier,
+  type SyncStateKind,
+  type SyncStatusSummary,
+  type SyncStorageBackend,
+} from '@shared/config-sync'
+import { readJsonFile, writeFileAtomic } from '../json-file'
+import { SyncBackendError } from './cloud-backend'
+import {
+  decodeKeyHandoff,
+  decodeRecoveryCode,
+  decryptSyncJson,
+  encodeKeyHandoff,
+  encodeRecoveryCode,
+  encryptSyncJson,
+  generateMasterKey,
+  masterKeyFingerprint,
+  type SyncKeyStore,
+} from './crypto'
+import { ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
+import {
+  computeSyncChecksum,
+  createActiveRecord,
+  createTombstoneRecord,
+  mergeCollectionItem,
+  mergeScalarFields,
+  pruneExpiredTombstones,
+  SyncBackupStore,
+  type CollectionItemRecord,
+  type ScalarFieldMap,
+} from './merge'
+import {
+  assertNoSensitiveLeak,
+  exportPortableWorkspace,
+  prepareRoutineForApply,
+  sanitizeThemeItem,
+  type ExportedSyncItems,
+  type LocalSyncInput,
+  type PortableRoutineItem,
+  type PortableThemeItem,
+  type SyncProviderOptions,
+} from './provider'
+
+const STATE_FILE_VERSION = 1
+const STATE_FILE_MODE = 0o600
+const DEFAULT_MAX_CONFLICT_RETRIES = 3
+
+/** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
+export interface SyncApplyBatch {
+  settings: Record<string, unknown>
+  upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
+  deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
+}
+
+/** 快照回滚上下文：显式限定参与回滚的同步域与可选扩展开关，防止误触未启用域。 */
+export interface SyncRestoreContext {
+  domains?: readonly ConfigSyncDomain[]
+  optionalDomains?: Partial<SyncOptionalDomains>
+}
+
+/**
+ * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
+ */
+export interface LocalSyncAdapter {
+  /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
+  readLocalInput(): Promise<LocalSyncInput>
+  /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
+  applyRemoteChanges(batch: SyncApplyBatch): Promise<void>
+  /** 回滚时将快照中的完整导出状态写回本机。 */
+  restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
+}
+
+interface SyncedSettingsGroupPayload {
+  kind: 'settings_group'
+  groupId: string
+  fields: ScalarFieldMap
+}
+
+interface SyncedCollectionItemPayload {
+  kind: 'collection_item'
+  itemId: string
+  value: unknown
+  lamport: number
+  updatedAt: number
+  deviceId: string
+  baseChecksum: string | null
+}
+
+interface StagedExecutableEntry {
+  approvalId: string
+  domain: Exclude<ConfigSyncDomain, 'settings'>
+  itemId: string
+  value: unknown
+  record: CollectionItemRecord
+}
+
+interface PersistedSettingsGroupState {
+  etag: string | null
+  revision: number
+  fields: ScalarFieldMap
+}
+
+interface PersistedItemState {
+  etag: string | null
+  revision: number
+  /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
+  gated?: boolean
+  record: CollectionItemRecord
+}
+
+interface PersistedSyncState {
+  version: 1
+  vaultGeneration: number
+  cursor: number
+  lamport: number
+  lastSyncAt: number | null
+  usedBytes: number | null
+  quotaBytes: number | null
+  settingsGroups: Record<string, PersistedSettingsGroupState>
+  items: Record<string, PersistedItemState>
+  conflicts: SyncConflictCopy[]
+  stagedExecutables: Record<string, StagedExecutableEntry>
+}
+
+export interface ConfigSyncManagerOptions {
+  accountId: string
+  deviceId: string
+  dataDir: string
+  keyStore: SyncKeyStore
+  backend: SyncStorageBackend
+  adapter: LocalSyncAdapter
+  peerNotifier?: SyncPeerNotifier
+  enabledDomains?: readonly ConfigSyncDomain[]
+  optionalDomains?: Partial<SyncOptionalDomains>
+  providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
+  maxConflictRetries?: number
+  maxBackups?: number
+  now?: () => number
+}
+
+export interface SyncRunOptions {
+  /** 若服务端因其他设备重置库而提升了代次，传 true 接受新代次并重做全量同步。 */
+  acceptGenerationReset?: boolean
+}
+
+export interface SyncRunResult {
+  status: 'ok' | 'locked' | 'pro_required' | 'generation_mismatch' | 'error'
+  vaultGeneration: number
+  serverGeneration?: number
+  pulled: number
+  pushed: number
+  deleted: number
+  conflicts: SyncConflictCopy[]
+  pendingApprovals: PendingExecutableApproval[]
+  backupCreated: SyncBackupSnapshot | null
+  error?: string
+}
+
+function itemKey(domain: ConfigSyncDomain, itemId: string): string {
+  return `${domain}\0${itemId}`
+}
+
+/** 解析 `optional` 域条目对应的 4 个可选扩展开关之一；无法识别时返回 null。 */
+function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptionalDomains | null {
+  if (value && typeof value === 'object' && 'kind' in value) {
+    const kind = (value as { kind?: unknown }).kind
+    if (kind === 'bot_persona') return 'botPersonas'
+    if (kind === 'routine') return 'routines'
+    if (kind === 'ssh_bookmark') return 'sshBookmarks'
+    if (kind === 'model_provider') return 'modelProviders'
+  }
+  if (itemId.startsWith('bot-persona:')) return 'botPersonas'
+  if (itemId.startsWith('routine:')) return 'routines'
+  if (itemId.startsWith('ssh-bookmark:')) return 'sshBookmarks'
+  if (itemId.startsWith('model-provider:')) return 'modelProviders'
+  return null
+}
+
+/** 判断某集合条目所属托管子域当前是否不可用（如 agent-host 暂未就绪或单模块读盘失败）。 */
+function isScopeUnavailable(
+  domain: Exclude<ConfigSyncDomain, 'settings'>,
+  itemId: string,
+  unavailableScopes: ReadonlySet<SyncUnavailableScope>,
+): boolean {
+  if (unavailableScopes.size === 0) return false
+  if (domain === 'plugins') return unavailableScopes.has('plugins')
+  if (domain === 'skills' && itemId.startsWith('custom:')) {
+    return unavailableScopes.has('skills.custom')
+  }
+  if (domain === 'optional') {
+    const optKey = optionalDomainKeyOf(itemId)
+    if (optKey === 'botPersonas') return unavailableScopes.has('optional.botPersonas')
+    if (optKey === 'routines') return unavailableScopes.has('optional.routines')
+    if (optKey === 'modelProviders') return unavailableScopes.has('optional.modelProviders')
+  }
+  return false
+}
+
+/** 按功能顶级前缀把 settings 字段分组，减少跨功能区并发修改碰撞。 */
+function settingsGroupOf(fieldKey: string): string {
+  const dot = fieldKey.indexOf('.')
+  if (dot < 0) return 'agent-defaults'
+  return fieldKey.slice(0, dot)
+}
+
+function emptyPersistedState(): PersistedSyncState {
+  return {
+    version: STATE_FILE_VERSION,
+    vaultGeneration: 0,
+    cursor: 0,
+    lamport: 0,
+    lastSyncAt: null,
+    usedBytes: null,
+    quotaBytes: null,
+    settingsGroups: {},
+    items: {},
+    conflicts: [],
+    stagedExecutables: {},
+  }
+}
+
+export class ConfigSyncManager {
+  private readonly statePath: string
+  private readonly gate: ExecutableApprovalGate
+  private readonly backupStore: SyncBackupStore<ExportedSyncItems>
+  private readonly seenHandoffNonces = new Set<string>()
+  private readonly now: () => number
+  private readonly maxConflictRetries: number
+  private readonly enabledDomains: Set<ConfigSyncDomain>
+  private readonly optionalDomains: SyncOptionalDomains
+  private readonly providerOptions: SyncProviderOptions
+  private state: PersistedSyncState = emptyPersistedState()
+  private loaded = false
+  /** 当用户新开启了此前关闭的同步域或可选扩展开关时，需重置游标以拉回历史远端条目。 */
+  private pendingCursorReset = false
+  private runState: SyncStateKind = 'idle'
+  private lastError: string | null = null
+  private keyInitialized = false
+  private peerUnsubscribe: (() => void) | null = null
+
+  constructor(private readonly options: ConfigSyncManagerOptions) {
+    this.now = options.now ?? (() => Date.now())
+    this.maxConflictRetries = options.maxConflictRetries ?? DEFAULT_MAX_CONFLICT_RETRIES
+    this.statePath = join(options.dataDir, 'state.json')
+    this.gate = new ExecutableApprovalGate(join(options.dataDir, 'approvals.json'), this.now)
+    this.backupStore = new SyncBackupStore<ExportedSyncItems>(
+      join(options.dataDir, 'backups'),
+      options.maxBackups ?? SYNC_MAX_BACKUPS,
+    )
+    this.enabledDomains = new Set(options.enabledDomains ?? CONFIG_SYNC_DOMAINS)
+    this.optionalDomains = {
+      ...DEFAULT_SYNC_OPTIONAL_DOMAINS,
+      ...options.optionalDomains,
+    }
+    this.providerOptions = {
+      ...options.providerOptions,
+      optionalDomains: this.optionalDomains,
+    }
+  }
+
+  private async ensureLoaded(): Promise<void> {
+    if (this.loaded) return
+    this.loaded = true
+    await this.gate.load()
+    this.keyInitialized = await this.options.keyStore.hasKey(this.options.accountId)
+    const read = await readJsonFile(this.statePath)
+    if (read.kind === 'ok') {
+      const parsed = read.value as Partial<PersistedSyncState> | null
+      if (parsed && parsed.version === STATE_FILE_VERSION) {
+        this.state = {
+          ...emptyPersistedState(),
+          ...parsed,
+        }
+      }
+    }
+    if (this.pendingCursorReset) {
+      this.state.cursor = 0
+      this.pendingCursorReset = false
+    }
+    if (!this.keyInitialized) {
+      this.runState = 'locked'
+    }
+  }
+
+  private async saveState(): Promise<void> {
+    await writeFileAtomic(
+      this.statePath,
+      `${JSON.stringify(this.state, null, 2)}\n`,
+      STATE_FILE_MODE,
+    )
+  }
+
+  /** 为当前账号生成全新 256-bit 同步主密钥并存入安全密钥库，返回给用户保存的恢复码。 */
+  async initializeNewKey(): Promise<{ recoveryCode: string; fingerprint: string }> {
+    await this.ensureLoaded()
+    const masterKey = generateMasterKey()
+    await this.options.keyStore.saveKey(this.options.accountId, masterKey)
+    this.keyInitialized = true
+    if (this.runState === 'locked') this.runState = 'idle'
+    return {
+      recoveryCode: encodeRecoveryCode(masterKey),
+      fingerprint: masterKeyFingerprint(masterKey),
+    }
+  }
+
+  /** 通过用户输入的恢复码恢复本机同步主密钥。 */
+  async importRecoveryCode(code: string): Promise<{ fingerprint: string }> {
+    await this.ensureLoaded()
+    const masterKey = decodeRecoveryCode(code)
+    await this.options.keyStore.saveKey(this.options.accountId, masterKey)
+    this.keyInitialized = true
+    if (this.runState === 'locked') this.runState = 'idle'
+    return { fingerprint: masterKeyFingerprint(masterKey) }
+  }
+
+  /** 为另一台已配对在线设备打包限时防重放主密钥交接信封（经 Noise 加密通道发送）。 */
+  async createKeyHandoff(targetDeviceId: string, ttlMs?: number): Promise<string> {
+    await this.ensureLoaded()
+    const loaded = await this.options.keyStore.loadKey(this.options.accountId)
+    if (!loaded) {
+      throw new Error('Cannot create key handoff before sync master key is initialized')
+    }
+    return encodeKeyHandoff({
+      masterKey: loaded.masterKey,
+      accountId: this.options.accountId,
+      sourceDeviceId: this.options.deviceId,
+      targetDeviceId,
+      ttlMs,
+      now: this.now(),
+    })
+  }
+
+  /** 校验并导入来自另一台已配对设备的主密钥交接信封。 */
+  async acceptKeyHandoff(rawEnvelope: string): Promise<{ fingerprint: string }> {
+    await this.ensureLoaded()
+    const { masterKey, envelope } = decodeKeyHandoff(rawEnvelope, {
+      expectedAccountId: this.options.accountId,
+      expectedTargetDeviceId: this.options.deviceId,
+      now: this.now(),
+      seenNonces: this.seenHandoffNonces,
+    })
+    await this.options.keyStore.saveKey(this.options.accountId, masterKey)
+    this.keyInitialized = true
+    if (this.runState === 'locked') this.runState = 'idle'
+    return { fingerprint: envelope.keyFingerprint }
+  }
+
+  /** 开启对在线对端热推通知的订阅（由外部中继流式通道驱动）。 */
+  startPeerListening(onSyncError?: (error: unknown) => void): void {
+    if (!this.options.peerNotifier || this.peerUnsubscribe) return
+    this.peerUnsubscribe = this.options.peerNotifier.subscribe((notification) => {
+      void this.handlePeerNotification(notification).catch((err) => onSyncError?.(err))
+    })
+  }
+
+  /** 停止对在线对端热推通知的订阅。 */
+  stopPeerListening(): void {
+    this.peerUnsubscribe?.()
+    this.peerUnsubscribe = null
+  }
+
+  /** 处理来自同账号其他在线设备的即时推送通知（过滤自身回声与无关账号）。 */
+  async handlePeerNotification(
+    notification: SyncPeerChangeNotification,
+  ): Promise<SyncRunResult | null> {
+    if (notification.accountId !== this.options.accountId) return null
+    if (notification.sourceDeviceId === this.options.deviceId) return null
+    return this.sync()
+  }
+
+  /** 判断指定同步域及可选子域条目当前是否处于开启状态。 */
+  private isItemEnabled(domain: ConfigSyncDomain, itemId: string, value?: unknown): boolean {
+    if (!this.enabledDomains.has(domain)) return false
+    if (domain === 'optional') {
+      const optKey = optionalDomainKeyOf(itemId, value)
+      if (optKey !== null && !this.optionalDomains[optKey]) return false
+    }
+    return true
+  }
+
+  /** 热更新当前启用的同步域与可选扩展域配置（立即作用于后续同步轮次）。 */
+  updateDomainConfig(
+    enabledDomains: readonly ConfigSyncDomain[],
+    optionalDomains: SyncOptionalDomains,
+  ): void {
+    let newlyEnabled = false
+    for (const domain of enabledDomains) {
+      if (!this.enabledDomains.has(domain)) {
+        newlyEnabled = true
+        break
+      }
+    }
+    if (!newlyEnabled) {
+      for (const key of ['botPersonas', 'routines', 'sshBookmarks', 'modelProviders'] as const) {
+        if (optionalDomains[key] && !this.optionalDomains[key]) {
+          newlyEnabled = true
+          break
+        }
+      }
+    }
+
+    this.enabledDomains.clear()
+    for (const domain of enabledDomains) this.enabledDomains.add(domain)
+    Object.assign(this.optionalDomains, optionalDomains)
+    this.providerOptions.optionalDomains = { ...this.optionalDomains }
+
+    if (newlyEnabled) {
+      this.state.cursor = 0
+      this.pendingCursorReset = true
+      if (this.loaded) {
+        void this.saveState().catch(() => {})
+      }
+    }
+  }
+
+  /** 统计本地已追踪的非删除同步对象总数与涉及的活跃同步域数。 */
+  async getObjectStats(): Promise<{ objectCount: number; syncedDomainCount: number }> {
+    await this.ensureLoaded()
+    let objectCount = 0
+    const domains = new Set<ConfigSyncDomain>()
+    for (const group of Object.values(this.state.settingsGroups)) {
+      const activeFields = Object.values(group.fields).filter((f) => !f.deleted)
+      if (activeFields.length > 0) {
+        objectCount += 1
+        domains.add('settings')
+      }
+    }
+    for (const entry of Object.values(this.state.items)) {
+      if (
+        !entry.record.deleted &&
+        !entry.gated &&
+        this.isItemEnabled(entry.record.domain, entry.record.itemId, entry.record.value)
+      ) {
+        objectCount += 1
+        domains.add(entry.record.domain)
+      }
+    }
+    return { objectCount, syncedDomainCount: domains.size }
+  }
+
+  /** 查询同步引擎当前状态摘要。 */
+  async getStatus(): Promise<SyncStatusSummary> {
+    await this.ensureLoaded()
+    const backups = await this.backupStore.listBackups()
+    return {
+      state: this.runState,
+      backendId: this.options.backend.id,
+      keyInitialized: this.keyInitialized,
+      vaultGeneration: this.state.vaultGeneration,
+      cursor: this.state.cursor,
+      lastSyncAt: this.state.lastSyncAt,
+      usedBytes: this.state.usedBytes,
+      quotaBytes: this.state.quotaBytes,
+      pendingApprovals: this.gate.listPending().length,
+      unresolvedConflicts: this.state.conflicts.filter((c) => !c.resolved).length,
+      backupCount: backups.length,
+      enabledDomains: [...this.enabledDomains],
+      optionalDomains: { ...this.optionalDomains },
+      error: this.lastError,
+    }
+  }
+
+  /** 列出全部待本机确认的可执行同步资产。 */
+  async listPendingApprovals(): Promise<PendingExecutableApproval[]> {
+    await this.ensureLoaded()
+    return this.gate.listPending()
+  }
+
+  /** 批准指定可执行资产并立即将暂存的远端条目应用到本机（应用前自动留本地快照）。 */
+  async approveExecutables(ids: readonly string[]): Promise<PendingExecutableApproval[]> {
+    await this.ensureLoaded()
+    const approved = await this.gate.approve(ids)
+    if (approved.length === 0) return []
+
+    const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
+    const stagedList: StagedExecutableEntry[] = []
+    for (const item of approved) {
+      const staged = this.state.stagedExecutables[item.id]
+      if (!staged) continue
+      stagedList.push(staged)
+      batch.upserts.push({
+        domain: staged.domain,
+        itemId: staged.itemId,
+        value: structuredClone(staged.value),
+      })
+    }
+
+    if (batch.upserts.length > 0) {
+      const rawBefore = await this.options.adapter.readLocalInput()
+      const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+      await this.backupStore.createBackup({
+        reason: 'pre-approval-apply',
+        domains: [...new Set(batch.upserts.map((u) => u.domain))],
+        optionalDomains: { ...this.optionalDomains },
+        itemCount: batch.upserts.length,
+        state: snapshotBefore,
+        now: this.now(),
+      })
+      await this.options.adapter.applyRemoteChanges(batch)
+
+      for (const staged of stagedList) {
+        const key = itemKey(staged.domain, staged.itemId)
+        const prev = this.state.items[key]
+        this.state.items[key] = {
+          etag: prev?.etag ?? null,
+          revision: prev?.revision ?? 0,
+          gated: false,
+          record: {
+            ...structuredClone(staged.record),
+            baseChecksum: staged.record.checksum,
+          },
+        }
+        delete this.state.stagedExecutables[staged.approvalId]
+      }
+      await this.saveState()
+    }
+
+    return approved
+  }
+
+  /** 拒绝指定可执行资产，清除其暂存待应用载荷。 */
+  async rejectExecutables(ids: readonly string[]): Promise<PendingExecutableApproval[]> {
+    await this.ensureLoaded()
+    const rejected = await this.gate.reject(ids)
+    for (const item of rejected) {
+      const staged = this.state.stagedExecutables[item.id]
+      if (staged) {
+        const key = itemKey(staged.domain, staged.itemId)
+        const existing = this.state.items[key]
+        if (existing) existing.gated = true
+      }
+      delete this.state.stagedExecutables[item.id]
+    }
+    if (rejected.length > 0) await this.saveState()
+    return rejected
+  }
+
+  /** 列出所有尚未解决的并发冲突副本。 */
+  async listConflicts(): Promise<SyncConflictCopy[]> {
+    await this.ensureLoaded()
+    return this.state.conflicts.filter((c) => !c.resolved).map((c) => structuredClone(c))
+  }
+
+  /** 解决一条并发冲突（选择保留本地、采纳远端或写入自定义合并值），并自动刷新本地状态。 */
+  async resolveConflict(
+    conflictId: string,
+    choice: 'local' | 'remote' | 'custom',
+    customValue?: unknown,
+  ): Promise<SyncConflictCopy> {
+    await this.ensureLoaded()
+    const conflict = this.state.conflicts.find((c) => c.id === conflictId)
+    if (!conflict) throw new Error(`Sync conflict not found: ${conflictId}`)
+
+    const chosenValue =
+      choice === 'local'
+        ? conflict.localValue
+        : choice === 'remote'
+          ? conflict.remoteValue
+          : customValue
+
+    const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
+    if (conflict.domain !== 'settings') {
+      const key = itemKey(conflict.domain, conflict.itemId)
+      const now = this.now()
+      this.state.lamport += 1
+      if (chosenValue === null || chosenValue === undefined) {
+        batch.deletes.push({ domain: conflict.domain, itemId: conflict.itemId })
+        this.state.items[key] = {
+          etag: this.state.items[key]?.etag ?? null,
+          revision: this.state.items[key]?.revision ?? 0,
+          record: createTombstoneRecord({
+            domain: conflict.domain,
+            itemId: conflict.itemId,
+            lamport: this.state.lamport,
+            deletedAt: now,
+            deviceId: this.options.deviceId,
+            baseChecksum: this.state.items[key]?.record.checksum ?? null,
+          }),
+        }
+      } else {
+        batch.upserts.push({
+          domain: conflict.domain,
+          itemId: conflict.itemId,
+          value: structuredClone(chosenValue),
+        })
+        this.state.items[key] = {
+          etag: this.state.items[key]?.etag ?? null,
+          revision: this.state.items[key]?.revision ?? 0,
+          record: createActiveRecord({
+            domain: conflict.domain,
+            itemId: conflict.itemId,
+            value: chosenValue,
+            lamport: this.state.lamport,
+            updatedAt: now,
+            deviceId: this.options.deviceId,
+            baseChecksum: this.state.items[key]?.record.baseChecksum ?? null,
+          }),
+        }
+      }
+      await this.options.adapter.applyRemoteChanges(batch)
+    }
+
+    conflict.resolved = true
+    await this.saveState()
+    return structuredClone(conflict)
+  }
+
+  /** 列出本地增量回滚快照列表。 */
+  async listBackups(): Promise<SyncBackupSnapshot[]> {
+    return this.backupStore.listBackups()
+  }
+
+  /** 一键回滚到指定的本地快照状态。 */
+  async rollback(snapshotId: string): Promise<SyncBackupSnapshot> {
+    await this.ensureLoaded()
+    return this.backupStore.rollback(snapshotId, async (snapshotState, snapshot) => {
+      await this.options.adapter.restoreBackupState(snapshotState, {
+        domains: snapshot.domains,
+        optionalDomains: snapshot.optionalDomains ?? { ...this.optionalDomains },
+      })
+    })
+  }
+
+  /** 清空远端密文库并重置本地同步游标与代次（常用于更换主密钥或彻底重置）。 */
+  async resetVault(options: { rotateKey?: boolean } = {}): Promise<{
+    vaultGeneration: number
+    usedBytes: number
+    recoveryCode?: string
+  }> {
+    await this.ensureLoaded()
+    const result = await this.options.backend.reset()
+    this.state = {
+      ...emptyPersistedState(),
+      vaultGeneration: result.vaultGeneration,
+      usedBytes: result.usedBytes,
+    }
+    let recoveryCode: string | undefined
+    if (options.rotateKey) {
+      const rotated = await this.initializeNewKey()
+      recoveryCode = rotated.recoveryCode
+    }
+    this.runState = this.keyInitialized ? 'idle' : 'locked'
+    this.lastError = null
+    await this.saveState()
+    return {
+      vaultGeneration: result.vaultGeneration,
+      usedBytes: result.usedBytes,
+      ...(recoveryCode ? { recoveryCode } : {}),
+    }
+  }
+
+  private resetLocalMetadataForGeneration(newGeneration: number): void {
+    this.state.vaultGeneration = newGeneration
+    this.state.cursor = 0
+    for (const group of Object.values(this.state.settingsGroups)) {
+      group.etag = null
+      group.revision = 0
+    }
+    for (const item of Object.values(this.state.items)) {
+      item.etag = null
+      item.revision = 0
+      item.record.baseChecksum = null
+    }
+  }
+
+  /** 执行一轮完整双向同步：状态检查 -> 拉取解密合并 -> 门禁与备份落盘 -> 乐观锁推送与在线热推。 */
+  async sync(options: SyncRunOptions = {}): Promise<SyncRunResult> {
+    await this.ensureLoaded()
+    if (this.pendingCursorReset) {
+      this.state.cursor = 0
+      this.pendingCursorReset = false
+    }
+    const keyEntry = await this.options.keyStore.loadKey(this.options.accountId)
+    if (!keyEntry) {
+      this.keyInitialized = false
+      this.runState = 'locked'
+      return {
+        status: 'locked',
+        vaultGeneration: this.state.vaultGeneration,
+        pulled: 0,
+        pushed: 0,
+        deleted: 0,
+        conflicts: [],
+        pendingApprovals: this.gate.listPending(),
+        backupCreated: null,
+      }
+    }
+
+    const masterKey = keyEntry.masterKey
+    this.runState = 'syncing'
+    this.lastError = null
+
+    try {
+      // 1. 检查远端库状态、Pro 门禁与 vaultGeneration 代次
+      const remoteStatus = await this.options.backend.status()
+      if (remoteStatus.proRequired) {
+        this.runState = 'pro_required'
+        this.lastError = 'pro_required'
+        return {
+          status: 'pro_required',
+          vaultGeneration: this.state.vaultGeneration,
+          pulled: 0,
+          pushed: 0,
+          deleted: 0,
+          conflicts: [],
+          pendingApprovals: this.gate.listPending(),
+          backupCreated: null,
+          error: 'pro_required',
+        }
+      }
+
+      this.state.usedBytes = remoteStatus.usedBytes
+      this.state.quotaBytes = remoteStatus.quotaBytes
+
+      if (this.state.vaultGeneration === 0) {
+        this.state.vaultGeneration = Math.max(1, remoteStatus.vaultGeneration)
+      } else if (
+        remoteStatus.vaultGeneration > 0 &&
+        remoteStatus.vaultGeneration !== this.state.vaultGeneration
+      ) {
+        if (!options.acceptGenerationReset) {
+          this.runState = 'generation_mismatch'
+          this.lastError = `Vault generation mismatch: local=${this.state.vaultGeneration}, remote=${remoteStatus.vaultGeneration}`
+          return {
+            status: 'generation_mismatch',
+            vaultGeneration: this.state.vaultGeneration,
+            serverGeneration: remoteStatus.vaultGeneration,
+            pulled: 0,
+            pushed: 0,
+            deleted: 0,
+            conflicts: [],
+            pendingApprovals: this.gate.listPending(),
+            backupCreated: null,
+            error: this.lastError,
+          }
+        }
+        this.resetLocalMetadataForGeneration(remoteStatus.vaultGeneration)
+      }
+
+      // 2. 导出本机白名单快照；对于已初始化过同步基线的设备先检测本地增量改动，
+      //    而首次接入新设备（lastSyncAt === null）需先拉取云端基线，避免出厂默认值反向覆盖云端配置。
+      const rawLocal = await this.options.adapter.readLocalInput()
+      const exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
+      const unavailableScopes = new Set<SyncUnavailableScope>(exportedLocal.unavailableScopes ?? [])
+      const now = this.now()
+      const isBootstrapSync = this.state.lastSyncAt === null && this.state.cursor === 0
+      const dirtyGroups = isBootstrapSync
+        ? new Set<string>()
+        : this.reconcileLocalSettings(exportedLocal.settings, now)
+      const dirtyItemKeys = isBootstrapSync
+        ? new Set<string>()
+        : this.reconcileLocalCollections(exportedLocal, now)
+
+      // 清理过期 90 天墓碑
+      const allRecords: Record<string, CollectionItemRecord> = {}
+      for (const [k, entry] of Object.entries(this.state.items)) {
+        allRecords[k] = entry.record
+      }
+      const { prunedIds } = pruneExpiredTombstones(allRecords, now)
+      for (const id of prunedIds) {
+        delete this.state.items[id]
+      }
+
+      // 3. 拉取远端增量变化并执行解密、合并与可执行门禁检查
+      const listRes = await this.options.backend.list({
+        since: this.state.cursor,
+        includeDeleted: true,
+      })
+
+      if (listRes.vaultGeneration > 0 && listRes.vaultGeneration !== this.state.vaultGeneration) {
+        if (!options.acceptGenerationReset) {
+          this.runState = 'generation_mismatch'
+          return {
+            status: 'generation_mismatch',
+            vaultGeneration: this.state.vaultGeneration,
+            serverGeneration: listRes.vaultGeneration,
+            pulled: 0,
+            pushed: 0,
+            deleted: 0,
+            conflicts: [],
+            pendingApprovals: this.gate.listPending(),
+            backupCreated: null,
+          }
+        }
+        this.resetLocalMetadataForGeneration(listRes.vaultGeneration)
+      }
+
+      const applyBatch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
+      const newConflicts: SyncConflictCopy[] = []
+      let pulledCount = 0
+      let skippedUnavailableRemote = false
+
+      for (const meta of listRes.items) {
+        if (!this.isItemEnabled(meta.domain, meta.itemId)) continue
+
+        if (meta.domain === 'settings') {
+          if (meta.deleted) continue
+          const fetched = await this.options.backend.get('settings', meta.itemId)
+          if (!fetched || fetched.deleted) continue
+          const payload = decryptSyncJson<SyncedSettingsGroupPayload>({
+            masterKey,
+            accountId: this.options.accountId,
+            domain: 'settings',
+            schemaVersion: fetched.schemaVersion,
+            itemId: meta.itemId,
+            ciphertext: fetched.ciphertext,
+          })
+          const localGroup = this.state.settingsGroups[meta.itemId] ?? {
+            etag: null,
+            revision: 0,
+            fields: {},
+          }
+          const mergeRes = mergeScalarFields(localGroup.fields, payload.fields, this.state.lamport)
+          this.state.lamport = Math.max(this.state.lamport, mergeRes.nextLamport)
+          this.state.settingsGroups[meta.itemId] = {
+            etag: fetched.etag,
+            revision: fetched.revision,
+            fields: mergeRes.merged,
+          }
+          for (const key of mergeRes.changedKeys) {
+            const rec = mergeRes.merged[key]
+            if (rec && !rec.deleted) {
+              applyBatch.settings[key] = structuredClone(rec.value)
+            }
+          }
+          // 若本地仍有较新字段胜过远端，保留该组为脏以便推送
+          if (computeSyncChecksum(mergeRes.merged) !== computeSyncChecksum(payload.fields)) {
+            dirtyGroups.add(meta.itemId)
+          } else {
+            dirtyGroups.delete(meta.itemId)
+          }
+          pulledCount += 1
+          continue
+        }
+
+        if (isScopeUnavailable(meta.domain, meta.itemId, unavailableScopes)) {
+          skippedUnavailableRemote = true
+          continue
+        }
+
+        const key = itemKey(meta.domain, meta.itemId)
+        const existingState = this.state.items[key]
+        const fetched = await this.options.backend.get(meta.domain, meta.itemId)
+
+        if (fetched === null) continue
+
+        if (fetched.deleted) {
+          const remoteTomb = createTombstoneRecord({
+            domain: meta.domain,
+            itemId: meta.itemId,
+            lamport: Math.max(this.state.lamport + 1, (existingState?.record.lamport ?? 0) + 1),
+            deletedAt: fetched.updatedAt || meta.updatedAt || now,
+            deviceId: meta.deviceId ?? 'remote',
+            baseChecksum: existingState?.record.baseChecksum ?? null,
+          })
+          const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteTomb, { now })
+          this.state.items[key] = {
+            etag: fetched.etag ?? meta.etag ?? null,
+            revision: fetched.revision,
+            record: mergeRes.record,
+          }
+          if (mergeRes.winner === 'remote') {
+            applyBatch.deletes.push({ domain: meta.domain, itemId: meta.itemId })
+            await this.gate.remove(meta.domain, meta.itemId)
+            delete this.state.stagedExecutables[`${meta.domain}:${meta.itemId}`]
+            dirtyItemKeys.delete(key)
+          } else if (mergeRes.conflict) {
+            this.state.conflicts.push(mergeRes.conflict)
+            newConflicts.push(mergeRes.conflict)
+            dirtyItemKeys.delete(key)
+          }
+          pulledCount += 1
+          continue
+        }
+
+        const decrypted = decryptSyncJson<SyncedCollectionItemPayload>({
+          masterKey,
+          accountId: this.options.accountId,
+          domain: meta.domain,
+          schemaVersion: fetched.schemaVersion,
+          itemId: meta.itemId,
+          ciphertext: fetched.ciphertext,
+        })
+
+        // 远端资产反序列化安全校验与跨机降级
+        const sanitizedRemoteValue = this.sanitizeIncomingItem(
+          meta.domain,
+          decrypted.value,
+          decrypted.deviceId,
+        )
+        if (sanitizedRemoteValue === null) continue
+        if (!this.isItemEnabled(meta.domain, meta.itemId, sanitizedRemoteValue)) continue
+
+        const remoteRecord = createActiveRecord({
+          domain: meta.domain,
+          itemId: meta.itemId,
+          value: sanitizedRemoteValue,
+          lamport: decrypted.lamport,
+          updatedAt: decrypted.updatedAt,
+          deviceId: decrypted.deviceId,
+          baseChecksum: decrypted.baseChecksum,
+        })
+        this.state.lamport = Math.max(this.state.lamport, remoteRecord.lamport)
+
+        const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteRecord, { now })
+        if (mergeRes.conflict) {
+          this.state.conflicts.push(mergeRes.conflict)
+          newConflicts.push(mergeRes.conflict)
+          this.state.items[key] = {
+            etag: fetched.etag,
+            revision: fetched.revision,
+            record: mergeRes.record,
+          }
+          // 冲突期间暂停推送该条目，等待用户决策避免静默覆盖
+          dirtyItemKeys.delete(key)
+          pulledCount += 1
+          continue
+        }
+
+        if (mergeRes.winner === 'remote') {
+          const contentChanged =
+            !existingState ||
+            existingState.gated === true ||
+            existingState.record.deleted ||
+            existingState.record.checksum !== mergeRes.record.checksum
+
+          const candidate =
+            decrypted.deviceId !== this.options.deviceId
+              ? inspectExecutableCandidate(
+                  meta.domain,
+                  meta.itemId,
+                  sanitizedRemoteValue,
+                  decrypted.deviceId,
+                )
+              : null
+
+          if (candidate) {
+            const evalRes = await this.gate.evaluate(candidate)
+            if (!evalRes.allowed) {
+              // 可执行资产未获本机批准：暂存不落盘、不激活，且标记 gated 避免误删云端
+              this.state.items[key] = {
+                etag: fetched.etag,
+                revision: fetched.revision,
+                gated: true,
+                record: existingState?.record ?? mergeRes.record,
+              }
+              if (evalRes.approval.status === 'pending') {
+                this.state.stagedExecutables[evalRes.approval.id] = {
+                  approvalId: evalRes.approval.id,
+                  domain: meta.domain,
+                  itemId: meta.itemId,
+                  value: structuredClone(sanitizedRemoteValue),
+                  record: mergeRes.record,
+                }
+              }
+              dirtyItemKeys.delete(key)
+              pulledCount += 1
+              continue
+            }
+          }
+
+          this.state.items[key] = {
+            etag: fetched.etag,
+            revision: fetched.revision,
+            gated: false,
+            record: mergeRes.record,
+          }
+          if (contentChanged) {
+            applyBatch.upserts.push({
+              domain: meta.domain,
+              itemId: meta.itemId,
+              value: structuredClone(sanitizedRemoteValue),
+            })
+          }
+          dirtyItemKeys.delete(key)
+        } else {
+          this.state.items[key] = {
+            etag: fetched.etag,
+            revision: fetched.revision,
+            record: mergeRes.record,
+          }
+          if (mergeRes.record.checksum !== remoteRecord.checksum) {
+            dirtyItemKeys.add(key)
+          } else {
+            dirtyItemKeys.delete(key)
+          }
+        }
+        pulledCount += 1
+      }
+
+      // 仅当本轮未因 agent-host 子域暂不可用跳过远端变更时才推进游标，确保就绪后可补拉。
+      if (!skippedUnavailableRemote) {
+        this.state.cursor = Math.max(this.state.cursor, listRes.nextCursor)
+      }
+
+      // 4. 若有远端变更需应用到本机：先留本地增量备份快照再落盘
+      let backupCreated: SyncBackupSnapshot | null = null
+      const changeCount =
+        Object.keys(applyBatch.settings).length +
+        applyBatch.upserts.length +
+        applyBatch.deletes.length
+
+      if (changeCount > 0) {
+        const affectedDomains: ConfigSyncDomain[] = []
+        if (Object.keys(applyBatch.settings).length > 0) affectedDomains.push('settings')
+        for (const u of applyBatch.upserts) affectedDomains.push(u.domain)
+        for (const d of applyBatch.deletes) affectedDomains.push(d.domain)
+
+        backupCreated = await this.backupStore.createBackup({
+          reason: 'pre-sync-apply',
+          domains: affectedDomains,
+          optionalDomains: { ...this.optionalDomains },
+          itemCount: changeCount,
+          state: exportedLocal,
+          now,
+        })
+        await this.options.adapter.applyRemoteChanges(applyBatch)
+      }
+
+      // 首次接入设备在拉取并应用云端基线后，再对本机独有（云端尚不存在）的设置与集合项建基线并待推送
+      if (isBootstrapSync) {
+        const postBootstrapRaw = await this.options.adapter.readLocalInput()
+        const postBootstrapExported = exportPortableWorkspace(
+          postBootstrapRaw,
+          this.providerOptions,
+        )
+        for (const g of this.reconcileLocalSettings(postBootstrapExported.settings, now)) {
+          dirtyGroups.add(g)
+        }
+        for (const k of this.reconcileLocalCollections(postBootstrapExported, now)) {
+          dirtyItemKeys.add(k)
+        }
+      }
+
+      // 5. 推送阶段（支持 412 乐观锁冲突自动拉取合并重试、409 代次冲突与 403 Pro 门禁）
+      let pushedCount = 0
+      let deletedCount = 0
+      const peerChanges: SyncPeerChangeEntry[] = []
+
+      for (const groupId of dirtyGroups) {
+        if (!this.enabledDomains.has('settings')) continue
+        const pushRes = await this.pushSettingsGroup(groupId, masterKey)
+        if (pushRes.status === 'pro_required') {
+          this.runState = 'pro_required'
+          await this.saveState()
+          return {
+            status: 'pro_required',
+            vaultGeneration: this.state.vaultGeneration,
+            pulled: pulledCount,
+            pushed: pushedCount,
+            deleted: deletedCount,
+            conflicts: newConflicts,
+            pendingApprovals: this.gate.listPending(),
+            backupCreated,
+            error: 'pro_required',
+          }
+        }
+        if (pushRes.status === 'generation_mismatch') {
+          this.runState = 'generation_mismatch'
+          await this.saveState()
+          return {
+            status: 'generation_mismatch',
+            vaultGeneration: this.state.vaultGeneration,
+            serverGeneration: pushRes.serverGeneration,
+            pulled: pulledCount,
+            pushed: pushedCount,
+            deleted: deletedCount,
+            conflicts: newConflicts,
+            pendingApprovals: this.gate.listPending(),
+            backupCreated,
+          }
+        }
+        if (pushRes.status === 'pushed') {
+          pushedCount += 1
+          peerChanges.push(pushRes.peerEntry)
+          if (Object.keys(pushRes.remoteWinners).length > 0) {
+            await this.options.adapter.applyRemoteChanges({
+              settings: pushRes.remoteWinners,
+              upserts: [],
+              deletes: [],
+            })
+          }
+        }
+      }
+
+      for (const key of dirtyItemKeys) {
+        const entry = this.state.items[key]
+        if (!entry) continue
+        const domain = entry.record.domain
+        if (
+          domain === 'settings' ||
+          !this.isItemEnabled(domain, entry.record.itemId, entry.record.value)
+        ) {
+          continue
+        }
+
+        if (entry.record.deleted) {
+          const delRes = await this.options.backend.delete({
+            domain,
+            itemId: entry.record.itemId,
+            vaultGeneration: this.state.vaultGeneration,
+            ...(entry.etag ? { ifMatch: entry.etag } : {}),
+          })
+          if (!delRes.ok) {
+            if (delRes.reason === 'pro_required') {
+              this.runState = 'pro_required'
+              await this.saveState()
+              return {
+                status: 'pro_required',
+                vaultGeneration: this.state.vaultGeneration,
+                pulled: pulledCount,
+                pushed: pushedCount,
+                deleted: deletedCount,
+                conflicts: newConflicts,
+                pendingApprovals: this.gate.listPending(),
+                backupCreated,
+                error: 'pro_required',
+              }
+            }
+            if (delRes.reason === 'vault_generation_mismatch') {
+              this.runState = 'generation_mismatch'
+              await this.saveState()
+              return {
+                status: 'generation_mismatch',
+                vaultGeneration: this.state.vaultGeneration,
+                serverGeneration: delRes.serverGeneration,
+                pulled: pulledCount,
+                pushed: pushedCount,
+                deleted: deletedCount,
+                conflicts: newConflicts,
+                pendingApprovals: this.gate.listPending(),
+                backupCreated,
+              }
+            }
+            if (delRes.reason === 'not_found') {
+              entry.etag = null
+              continue
+            }
+            continue
+          }
+          entry.etag = null
+          entry.revision = delRes.revision
+          if (delRes.usedBytes !== undefined) this.state.usedBytes = delRes.usedBytes
+          deletedCount += 1
+          peerChanges.push({
+            domain,
+            itemId: entry.record.itemId,
+            revision: delRes.revision,
+            deleted: true,
+            updatedAt: delRes.updatedAt,
+          })
+          continue
+        }
+
+        const pushRes = await this.pushCollectionItem(key, masterKey, now)
+        if (pushRes.status === 'pro_required') {
+          this.runState = 'pro_required'
+          await this.saveState()
+          return {
+            status: 'pro_required',
+            vaultGeneration: this.state.vaultGeneration,
+            pulled: pulledCount,
+            pushed: pushedCount,
+            deleted: deletedCount,
+            conflicts: newConflicts,
+            pendingApprovals: this.gate.listPending(),
+            backupCreated,
+            error: 'pro_required',
+          }
+        }
+        if (pushRes.status === 'generation_mismatch') {
+          this.runState = 'generation_mismatch'
+          await this.saveState()
+          return {
+            status: 'generation_mismatch',
+            vaultGeneration: this.state.vaultGeneration,
+            serverGeneration: pushRes.serverGeneration,
+            pulled: pulledCount,
+            pushed: pushedCount,
+            deleted: deletedCount,
+            conflicts: newConflicts,
+            pendingApprovals: this.gate.listPending(),
+            backupCreated,
+          }
+        }
+        if (pushRes.status === 'conflict') {
+          newConflicts.push(pushRes.conflict)
+        } else if (pushRes.status === 'pushed') {
+          pushedCount += 1
+          peerChanges.push(pushRes.peerEntry)
+        }
+      }
+
+      // 6. 同步推送成功后，通过可选的在线热推通道通知其他在线已配对主机
+      if (peerChanges.length > 0 && this.options.peerNotifier) {
+        await this.options.peerNotifier.notify({
+          accountId: this.options.accountId,
+          sourceDeviceId: this.options.deviceId,
+          vaultGeneration: this.state.vaultGeneration,
+          changes: peerChanges,
+          sentAt: this.now(),
+        })
+      }
+
+      this.state.lastSyncAt = this.now()
+      this.runState = 'idle'
+      await this.saveState()
+
+      return {
+        status: 'ok',
+        vaultGeneration: this.state.vaultGeneration,
+        pulled: pulledCount,
+        pushed: pushedCount,
+        deleted: deletedCount,
+        conflicts: newConflicts,
+        pendingApprovals: this.gate.listPending(),
+        backupCreated,
+      }
+    } catch (error) {
+      if (error instanceof SyncBackendError && error.code === 'pro_required') {
+        this.runState = 'pro_required'
+        this.lastError = error.message
+        return {
+          status: 'pro_required',
+          vaultGeneration: this.state.vaultGeneration,
+          pulled: 0,
+          pushed: 0,
+          deleted: 0,
+          conflicts: [],
+          pendingApprovals: this.gate.listPending(),
+          backupCreated: null,
+          error: error.message,
+        }
+      }
+      this.runState = 'error'
+      this.lastError = error instanceof Error ? error.message : String(error)
+      return {
+        status: 'error',
+        vaultGeneration: this.state.vaultGeneration,
+        pulled: 0,
+        pushed: 0,
+        deleted: 0,
+        conflicts: [],
+        pendingApprovals: this.gate.listPending(),
+        backupCreated: null,
+        error: this.lastError,
+      }
+    }
+  }
+
+  private reconcileLocalSettings(localSettings: Record<string, unknown>, now: number): Set<string> {
+    const dirtyGroups = new Set<string>()
+    const grouped: Record<string, Record<string, unknown>> = {}
+    for (const [key, value] of Object.entries(localSettings)) {
+      const groupId = settingsGroupOf(key)
+      grouped[groupId] ??= {}
+      grouped[groupId]![key] = value
+    }
+
+    for (const [groupId, fields] of Object.entries(grouped)) {
+      const stateGroup = this.state.settingsGroups[groupId] ?? {
+        etag: null,
+        revision: 0,
+        fields: {},
+      }
+      let changed = false
+      for (const [fieldKey, val] of Object.entries(fields)) {
+        const existing = stateGroup.fields[fieldKey]
+        const nextChecksum = computeSyncChecksum(val)
+        const prevChecksum =
+          existing && !existing.deleted ? computeSyncChecksum(existing.value) : null
+        if (nextChecksum !== prevChecksum) {
+          this.state.lamport += 1
+          stateGroup.fields[fieldKey] = {
+            value: structuredClone(val),
+            lamport: this.state.lamport,
+            updatedAt: now,
+            deviceId: this.options.deviceId,
+          }
+          changed = true
+        }
+      }
+      if (changed || (stateGroup.etag === null && Object.keys(stateGroup.fields).length > 0)) {
+        this.state.settingsGroups[groupId] = stateGroup
+        dirtyGroups.add(groupId)
+      }
+    }
+    return dirtyGroups
+  }
+
+  private reconcileLocalCollections(exported: ExportedSyncItems, now: number): Set<string> {
+    const dirtyKeys = new Set<string>()
+    const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
+    const collectionDomains: Array<Exclude<ConfigSyncDomain, 'settings'>> = [
+      'themes',
+      'skills',
+      'mcp',
+      'workflows',
+      'commands-roles',
+      'plugins',
+      'optional',
+    ]
+
+    for (const domain of collectionDomains) {
+      if (!this.enabledDomains.has(domain)) continue
+      const currentMap = exported[domain] as Record<string, unknown>
+      const seenItemIds = new Set<string>()
+
+      for (const [itemId, value] of Object.entries(currentMap)) {
+        if (!this.isItemEnabled(domain, itemId, value)) continue
+        if (isScopeUnavailable(domain, itemId, unavailableScopes)) continue
+        seenItemIds.add(itemId)
+        const key = itemKey(domain, itemId)
+        const existing = this.state.items[key]
+        const checksum = computeSyncChecksum(value)
+
+        if (!existing) {
+          this.state.lamport += 1
+          this.state.items[key] = {
+            etag: null,
+            revision: 0,
+            record: createActiveRecord({
+              domain,
+              itemId,
+              value,
+              lamport: this.state.lamport,
+              updatedAt: now,
+              deviceId: this.options.deviceId,
+              baseChecksum: null,
+            }),
+          }
+          dirtyKeys.add(key)
+          continue
+        }
+
+        if (existing.record.deleted || existing.record.checksum !== checksum) {
+          this.state.lamport += 1
+          existing.record = createActiveRecord({
+            domain,
+            itemId,
+            value,
+            lamport: this.state.lamport,
+            updatedAt: now,
+            deviceId: this.options.deviceId,
+            baseChecksum: existing.record.baseChecksum,
+          })
+          dirtyKeys.add(key)
+        } else if (existing.etag === null) {
+          dirtyKeys.add(key)
+        }
+      }
+
+      // 检测此前同步过、如今在本地已被删除的条目 -> 写入 90 天 TTL 墓碑并待推送删除
+      // 若子域开关已关闭或对应 agent-host 子域暂不可用，严禁误判为本机删除而反向删除云端数据。
+      for (const [key, entry] of Object.entries(this.state.items)) {
+        if (entry.record.domain !== domain) continue
+        if (seenItemIds.has(entry.record.itemId)) continue
+        if (!this.isItemEnabled(domain, entry.record.itemId, entry.record.value)) continue
+        if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
+        if (entry.gated || this.state.stagedExecutables[`${domain}:${entry.record.itemId}`]) {
+          continue
+        }
+        if (!entry.record.deleted) {
+          this.state.lamport += 1
+          entry.record = createTombstoneRecord({
+            domain,
+            itemId: entry.record.itemId,
+            lamport: this.state.lamport,
+            deletedAt: now,
+            deviceId: this.options.deviceId,
+            baseChecksum: entry.record.baseChecksum,
+          })
+          dirtyKeys.add(key)
+        } else if (entry.etag !== null) {
+          dirtyKeys.add(key)
+        }
+      }
+    }
+
+    return dirtyKeys
+  }
+
+  private sanitizeIncomingItem(
+    domain: Exclude<ConfigSyncDomain, 'settings'>,
+    value: unknown,
+    sourceDeviceId: string,
+  ): unknown | null {
+    if (!value || typeof value !== 'object') return null
+
+    if (domain === 'themes') {
+      const item = value as Partial<PortableThemeItem>
+      if (item.kind === 'custom' && item.id && item.theme) {
+        return sanitizeThemeItem({ id: item.id, theme: item.theme })
+      }
+      if (item.kind === 'catalog' && item.id && item.catalogVersion) {
+        return sanitizeThemeItem({ id: item.id, catalogVersion: item.catalogVersion })
+      }
+      return null
+    }
+
+    if (domain === 'optional') {
+      const opt = value as { kind?: string }
+      if (opt.kind === 'routine') {
+        return prepareRoutineForApply(
+          opt as Omit<PortableRoutineItem, 'enabled'> & { enabled?: boolean },
+          {
+            sourceDeviceId,
+            currentDeviceId: this.options.deviceId,
+          },
+        )
+      }
+    }
+
+    assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+    return value
+  }
+
+  private async pushSettingsGroup(
+    groupId: string,
+    masterKey: Uint8Array,
+  ): Promise<
+    | { status: 'pushed'; peerEntry: SyncPeerChangeEntry; remoteWinners: Record<string, unknown> }
+    | { status: 'pro_required' }
+    | { status: 'generation_mismatch'; serverGeneration: number }
+    | { status: 'skipped' }
+  > {
+    const remoteWinners: Record<string, unknown> = {}
+    for (let attempt = 0; attempt <= this.maxConflictRetries; attempt++) {
+      const group = this.state.settingsGroups[groupId]
+      if (!group) return { status: 'skipped' }
+
+      const payload: SyncedSettingsGroupPayload = {
+        kind: 'settings_group',
+        groupId,
+        fields: group.fields,
+      }
+      assertNoSensitiveLeak(payload, `settings/${groupId}`)
+      const encrypted = encryptSyncJson({
+        masterKey,
+        accountId: this.options.accountId,
+        domain: 'settings',
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        itemId: groupId,
+        vaultGeneration: this.state.vaultGeneration,
+        payload,
+      })
+
+      const putRes = await this.options.backend.put({
+        domain: 'settings',
+        itemId: groupId,
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        vaultGeneration: this.state.vaultGeneration,
+        ciphertext: encrypted.ciphertext,
+        ...(group.etag ? { ifMatch: group.etag } : { ifNoneMatch: '*' }),
+        deviceId: this.options.deviceId,
+      })
+
+      if (putRes.ok) {
+        group.etag = putRes.etag
+        group.revision = putRes.revision
+        if (putRes.usedBytes !== undefined) this.state.usedBytes = putRes.usedBytes
+        return {
+          status: 'pushed',
+          remoteWinners,
+          peerEntry: {
+            domain: 'settings',
+            itemId: groupId,
+            revision: putRes.revision,
+            deleted: false,
+            etag: putRes.etag,
+            schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+            ciphertext: encrypted.ciphertext,
+            updatedAt: putRes.updatedAt,
+          },
+        }
+      }
+
+      if (putRes.reason === 'pro_required') return { status: 'pro_required' }
+      if (putRes.reason === 'vault_generation_mismatch') {
+        return { status: 'generation_mismatch', serverGeneration: putRes.serverGeneration }
+      }
+      if (putRes.reason === 'etag_mismatch') {
+        const latest = await this.options.backend.get('settings', groupId)
+        if (!latest || latest.deleted) {
+          group.etag = null
+          continue
+        }
+        const remotePayload = decryptSyncJson<SyncedSettingsGroupPayload>({
+          masterKey,
+          accountId: this.options.accountId,
+          domain: 'settings',
+          schemaVersion: latest.schemaVersion,
+          itemId: groupId,
+          ciphertext: latest.ciphertext,
+        })
+        const merged = mergeScalarFields(group.fields, remotePayload.fields, this.state.lamport)
+        this.state.lamport = Math.max(this.state.lamport, merged.nextLamport)
+        group.fields = merged.merged
+        group.etag = latest.etag
+        group.revision = latest.revision
+        for (const key of merged.changedKeys) {
+          const rec = merged.merged[key]
+          if (rec && !rec.deleted) remoteWinners[key] = structuredClone(rec.value)
+        }
+        continue
+      }
+      return { status: 'skipped' }
+    }
+    return { status: 'skipped' }
+  }
+
+  private async pushCollectionItem(
+    key: string,
+    masterKey: Uint8Array,
+    now: number,
+  ): Promise<
+    | { status: 'pushed'; peerEntry: SyncPeerChangeEntry }
+    | { status: 'conflict'; conflict: SyncConflictCopy }
+    | { status: 'pro_required' }
+    | { status: 'generation_mismatch'; serverGeneration: number }
+    | { status: 'skipped' }
+  > {
+    for (let attempt = 0; attempt <= this.maxConflictRetries; attempt++) {
+      const entry = this.state.items[key]
+      if (!entry || entry.record.deleted || entry.record.domain === 'settings') {
+        return { status: 'skipped' }
+      }
+      const { domain, itemId } = entry.record
+      const payload: SyncedCollectionItemPayload = {
+        kind: 'collection_item',
+        itemId,
+        value: entry.record.value,
+        lamport: entry.record.lamport,
+        updatedAt: entry.record.updatedAt,
+        deviceId: this.options.deviceId,
+        baseChecksum: entry.record.baseChecksum,
+      }
+      assertNoSensitiveLeak(payload, `${domain}/${itemId}`)
+      const encrypted = encryptSyncJson({
+        masterKey,
+        accountId: this.options.accountId,
+        domain,
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        itemId,
+        vaultGeneration: this.state.vaultGeneration,
+        payload,
+      })
+
+      const putRes = await this.options.backend.put({
+        domain,
+        itemId,
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        vaultGeneration: this.state.vaultGeneration,
+        ciphertext: encrypted.ciphertext,
+        ...(entry.etag ? { ifMatch: entry.etag } : { ifNoneMatch: '*' }),
+        deviceId: this.options.deviceId,
+      })
+
+      if (putRes.ok) {
+        entry.etag = putRes.etag
+        entry.revision = putRes.revision
+        entry.record.baseChecksum = entry.record.checksum
+        if (putRes.usedBytes !== undefined) this.state.usedBytes = putRes.usedBytes
+        return {
+          status: 'pushed',
+          peerEntry: {
+            domain,
+            itemId,
+            revision: putRes.revision,
+            deleted: false,
+            etag: putRes.etag,
+            schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+            ciphertext: encrypted.ciphertext,
+            updatedAt: putRes.updatedAt,
+          },
+        }
+      }
+
+      if (putRes.reason === 'pro_required') return { status: 'pro_required' }
+      if (putRes.reason === 'vault_generation_mismatch') {
+        return { status: 'generation_mismatch', serverGeneration: putRes.serverGeneration }
+      }
+      if (putRes.reason === 'etag_mismatch') {
+        // 412 乐观锁冲突：拉取远端最新版本执行三方合并后再决定重试或保留冲突副本
+        const latest = await this.options.backend.get(domain, itemId)
+        if (!latest || latest.deleted) {
+          entry.etag = null
+          continue
+        }
+        const remotePayload = decryptSyncJson<SyncedCollectionItemPayload>({
+          masterKey,
+          accountId: this.options.accountId,
+          domain,
+          schemaVersion: latest.schemaVersion,
+          itemId,
+          ciphertext: latest.ciphertext,
+        })
+        const remoteRecord = createActiveRecord({
+          domain,
+          itemId,
+          value: remotePayload.value,
+          lamport: remotePayload.lamport,
+          updatedAt: remotePayload.updatedAt,
+          deviceId: remotePayload.deviceId,
+          baseChecksum: remotePayload.baseChecksum,
+        })
+        const merged = mergeCollectionItem(entry.record, remoteRecord, { now })
+        entry.etag = latest.etag
+        entry.revision = latest.revision
+        entry.record = merged.record
+        if (merged.conflict) {
+          this.state.conflicts.push(merged.conflict)
+          return { status: 'conflict', conflict: merged.conflict }
+        }
+        if (merged.winner === 'remote') {
+          await this.options.adapter.applyRemoteChanges({
+            settings: {},
+            upserts: [{ domain, itemId, value: structuredClone(remoteRecord.value) }],
+            deletes: [],
+          })
+          return { status: 'skipped' }
+        }
+        continue
+      }
+      return { status: 'skipped' }
+    }
+    return { status: 'skipped' }
+  }
+}
