@@ -7,8 +7,10 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
 import { toggleSideChatFocus } from '@renderer/stores/side-chat'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { resolveSwarmCoordinatorSessionId } from '@renderer/features/swarm/swarm-model'
 import {
   focusPaneAt,
   openSession,
@@ -21,6 +23,7 @@ import {
   toggleSearch,
   toggleShortcuts,
   toggleSidebar,
+  toggleSidePane,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
@@ -128,6 +131,32 @@ export function useKeyboardShortcuts(): void {
         (inBrowser || usedPane()?.kind === 'browser')
       ) {
         return run(event, () => emitAppEvent({ kind: 'toggle-browser-devtools' }))
+      }
+
+      // Alt+S：在存在 Swarm 的会话（含其 Worker 子会话）中快速开关右侧 Swarm 面板。
+      if (
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        event.code === 'KeyS' &&
+        !inTerminal &&
+        !view.settings.open &&
+        !layerOpen() &&
+        sessionsShown(view.main)
+      ) {
+        const focused = focusedPane(view.layout).view
+        const currentSessionId = focused.kind === 'session' ? focused.sessionId : null
+        if (currentSessionId) {
+          const coordinatorId = resolveSwarmCoordinatorSessionId(
+            currentSessionId,
+            useSessionsStore.getState().byId,
+            useThreadsStore.getState().replicas,
+          )
+          if (coordinatorId) {
+            return run(event, () => toggleSidePane(currentSessionId, 'swarm'))
+          }
+        }
       }
 
       if (!isMod(event) || event.altKey) return

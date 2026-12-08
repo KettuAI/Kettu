@@ -12,6 +12,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { summaryParts } from '@renderer/features/board/board-model'
 import { useBoardActivity, useBoardNews } from '@renderer/features/board/use-board-activity'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { usePane } from '@renderer/features/split/pane-context'
 import {
   DeleteSessionDialog,
@@ -19,7 +20,7 @@ import {
   SessionMenuItems,
 } from '@renderer/features/sidebar/session-menu'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
-import { isMac } from '@renderer/lib/platform'
+import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -107,7 +108,7 @@ export function HeaderTools({
 
 /** 顶栏快捷按钮定义，对应侧边面板中的常用标签。 */
 interface Tool {
-  id: 'board' | 'files'
+  id: 'swarm' | 'board' | 'files'
   /** 悬停提示文案，必要时附带运行与待处理摘要。 */
   label: string
   icon: IconSvgElement
@@ -171,6 +172,7 @@ function useBarTools({
   const floatingBoardOpen = useViewStore((s) => !isBotMain && isFloatingBoardOpen(s, panel, phone))
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
+  const swarm = useSwarmContext(sessionId)
   // 选中标签并打开面板；非焦点分屏点击时先聚焦该分屏。
   const select = (id: Tool['id']) => () => {
     if (context && !context.focused) focusPane(context.paneId)
@@ -178,9 +180,35 @@ function useBarTools({
       toggleBoard(panel)
       return
     }
+    if (id === 'swarm') {
+      toggleSidePane(panel, 'swarm')
+      return
+    }
     toggleSidePane(panel, id, true)
   }
   const tools: Tool[] = []
+  if (swarm.hasSwarm && sessionId) {
+    const activeCount = swarm.snapshot
+      ? swarm.snapshot.members.filter((member) => member.state === 'working').length
+      : (swarm.badge?.activeCount ?? 0)
+    const waitingApproval = swarm.badge?.waitingApprovalCount ?? 0
+    const swarmDot: Tool['dot'] =
+      waitingApproval > 0 ? 'needs' : activeCount > 0 && shownPane !== 'swarm' ? 'news' : undefined
+    tools.push({
+      id: 'swarm',
+      label: [
+        t('headerTools.swarm'),
+        activeCount > 0 ? t('surfaces.swarmLive', { count: activeCount }) : null,
+        formatShortcut('Alt+S'),
+      ]
+        .filter(Boolean)
+        .join(' \u00b7 '),
+      icon: SURFACE_ICON.swarm,
+      open: shownPane === 'swarm',
+      dot: swarmDot,
+      onSelect: select('swarm'),
+    })
+  }
   if (board && sessionId) {
     const parts = summaryParts(tb, activity)
     tools.push({

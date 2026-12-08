@@ -63,7 +63,9 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
-import { artifactShown, openBotManage, useViewStore } from '@renderer/stores/view'
+import { artifactShown, openBotManage, toggleSidePane, useViewStore } from '@renderer/stores/view'
+import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { askSide, openSideChat, sideQuestionOf } from '@renderer/stores/side-chat'
 import {
   commentsOf,
@@ -461,8 +463,26 @@ export function Composer({
   const steerKey = steerDefault ? primaryKey : secondaryKey
   // `/btw` is Kettu's own: what follows it is asked in the side chat, beside the turn, never queued.
   const sideOn = session.sideChat !== undefined
-  const builtin = useMemo(() => builtinCommands(sideOn, t), [sideOn, t])
+  const swarm = useSwarmContext(sessionId)
+  const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
+  const builtin = useMemo(
+    () => builtinCommands(sideOn, t, { hasSwarm: swarm.hasSwarm }),
+    [sideOn, t, swarm.hasSwarm],
+  )
   const commands = useSlashCommands(hostId, builtin, session.commands)
+  // 本地拦截精确输入的 `/swarm board`：直接打开右侧 Swarm 面板并清空输入框，绝不调用 sessions.send 发给模型。
+  const openSwarmBoardLocally = (): boolean => {
+    const raw = box.editor.current?.text() ?? box.source.text
+    if (!isSwarmBoardCommand(raw)) return false
+    if (!swarm.hasSwarm) {
+      toast(t('slash.swarmBoardEmpty'), undefined, { tone: 'info' })
+      return true
+    }
+    box.take()
+    toggleSidePane(sessionId, 'swarm', true)
+    toast(t('slash.swarmBoardOpened'), undefined, { tone: 'info' })
+    return true
+  }
   const askBeside = (): boolean => {
     if (!sideOn) return false
     const raw = box.editor.current?.text() ?? box.source.text
@@ -650,6 +670,7 @@ export function Composer({
   // with a selected delegation recipient spawns a child session directly; a message that hands the
   // session to another agent goes as that agent's first turn.
   const send = (now = { canDelegateSend, canSend, canQueue }) => {
+    if (openSwarmBoardLocally()) return
     if (activeDelegate) {
       if (now.canDelegateSend) delegateNow()
       return
@@ -1154,6 +1175,10 @@ export function Composer({
       sendKey === 'enter' ? !event.shiftKey && !isMod(event) : isMod(event) && !event.shiftKey
     const secondary =
       sendKey === 'enter' ? isMod(event) && !event.shiftKey : isMod(event) && event.shiftKey
+    if ((primary || secondary) && openSwarmBoardLocally()) {
+      event.preventDefault()
+      return
+    }
     if (activeDelegate) {
       if (!primary && !secondary) return
       event.preventDefault()
@@ -1294,8 +1319,12 @@ export function Composer({
       steerDefault={steerDefault}
       queueKey={queueKey}
       steerKey={steerKey}
-      onQueue={() => queue(false)}
-      onSteer={() => queue(true)}
+      onQueue={() => {
+        if (!openSwarmBoardLocally()) queue(false)
+      }}
+      onSteer={() => {
+        if (!openSwarmBoardLocally()) queue(true)
+      }}
     />
   ) : blocked && holdsMessage ? (
     // A disabled button takes no pointer, so the tooltip says why from around it.
@@ -1308,7 +1337,7 @@ export function Composer({
   ) : (
     <SendButton
       key="send"
-      disabled={!(canSend || (waitingBackground && canQueue))}
+      disabled={!(canSend || (waitingBackground && canQueue) || isSwarmBoardDraft)}
       label={t('prompt.send')}
       onClick={() => send()}
     />

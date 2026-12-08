@@ -14,6 +14,8 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { usePaneDragSource } from '@renderer/features/split/session-drag-model'
 import { PrBarChip } from '@renderer/features/git/pr-bar-chip'
 import { HeaderTools, SessionMoreMenu } from '@renderer/features/shell/header-tools'
+import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
 import { useStepSessionTitle } from '@renderer/features/tasks/use-task'
 import { BranchNavigator } from './branch-navigator'
@@ -184,6 +186,34 @@ export const SessionHeader = memo(function SessionHeader({
   const planEligible = Boolean(session && !archived && summary.origin !== 'subagent' && !botWork)
   const planState = useSessionPlanState(summary.id, session?.status, planEligible)
   const viewersState = useSessionViewers(summary.id, summary.projectPath)
+  const swarm = useSwarmContext(summary.id)
+  const { openSwarmPane } = swarm
+  const swarmActiveCount = swarm.snapshot
+    ? swarm.snapshot.members.filter((member) => member.state === 'working').length
+    : (swarm.badge?.activeCount ?? 0)
+  const swarmTotalCount = swarm.snapshot
+    ? swarm.snapshot.members.filter((member) => member.state !== 'killed').length
+    : (swarm.badge?.totalCount ?? 0)
+  const swarmOverflowState = useMemo(
+    () =>
+      swarm.hasSwarm
+        ? {
+            title: swarm.snapshot?.title || swarm.badge?.title || ts('swarm.untitled'),
+            activeCount: swarmActiveCount,
+            totalCount: swarmTotalCount,
+            onOpen: () => openSwarmPane('members'),
+          }
+        : null,
+    [
+      swarm.hasSwarm,
+      swarm.snapshot?.title,
+      swarm.badge?.title,
+      swarmActiveCount,
+      swarmTotalCount,
+      openSwarmPane,
+      ts,
+    ],
+  )
 
   const hasCrumb = Boolean(
     (routine && summary.routine) ||
@@ -195,6 +225,15 @@ export const SessionHeader = memo(function SessionHeader({
 
   const chipDescriptors = useMemo<HeaderChipDescriptor[]>(() => {
     const list: HeaderChipDescriptor[] = []
+    if (swarm.hasSwarm) {
+      list.push({
+        id: 'swarm',
+        priority:
+          swarmActiveCount > 0 ? HEADER_CHIP_PRIORITY.swarmActive : HEADER_CHIP_PRIORITY.swarmQuiet,
+        fullWidth: 112,
+        compactWidth: 56,
+      })
+    }
     if (family && !family.parent) {
       const trig = summarizeFamilyTrigger(family)
       const priority =
@@ -267,7 +306,18 @@ export const SessionHeader = memo(function SessionHeader({
       })
     }
     return list
-  }, [family, botWork, branchState, workspaceModel, summary.worktree, pr, planState, viewersState])
+  }, [
+    swarm.hasSwarm,
+    swarmActiveCount,
+    family,
+    botWork,
+    branchState,
+    workspaceModel,
+    summary.worktree,
+    pr,
+    planState,
+    viewersState,
+  ])
 
   const layout = useSessionHeaderLayout(groupRef, {
     hasCrumb,
@@ -358,6 +408,9 @@ export const SessionHeader = memo(function SessionHeader({
           menu={rename.menu}
         />
         <div className="ks-header-chips">
+          {swarm.hasSwarm && visibleChipSet.has('swarm') && (
+            <SwarmHeaderChip sessionId={summary.id} />
+          )}
           {family && !family.parent && visibleChipSet.has('family') && (
             <SessionFamilyMenu family={family} variant="chip" />
           )}
@@ -397,6 +450,7 @@ export const SessionHeader = memo(function SessionHeader({
               pr={pr}
               planState={planState}
               viewersState={viewersState}
+              swarmState={swarmOverflowState}
             />
           )}
         </div>

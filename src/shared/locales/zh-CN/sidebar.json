@@ -365,7 +365,11 @@
     "archivedSome": "{{total}} 个会话中已归档 {{done}} 个。{{error}}",
     "deleteCount": "删除 {{count}} 个…",
     "moreFor": "{{title}} 的更多操作",
-    "deleteKeepsAppCopy": "{{agent}} 自己保留的那份，Kettu 删不掉。"
+    "deleteKeepsAppCopy": "{{agent}} 自己保留的那份，Kettu 删不掉。",
+    "swarmLabel": "Swarm",
+    "swarmActive": "Swarm · {{count}}",
+    "swarmUntitled": "未命名 Swarm",
+    "swarmTooltip": "{{title}} · {{active}}/{{total}} 活跃 · {{posts}} 条留言"
   },
   "export": {
     "menu": "导出对话…",

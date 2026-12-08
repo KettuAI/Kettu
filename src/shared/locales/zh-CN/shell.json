@@ -1,5 +1,6 @@
 {
   "headerTools": {
+    "swarm": "Swarm 协作",
     "board": "看板",
     "files": "文件",
     "closePane": "关闭窗格",
@@ -46,6 +47,7 @@
     "cancelTurn": "停止",
     "findInSession": "在会话中查找",
     "jumpToMessage": "跳转到消息",
+    "toggleSwarm": "打开或关闭 Swarm 面板",
     "send": "发送",
     "sendNow": "运行中立即发送",
     "queue": "运行中加入队列",
@@ -152,6 +154,7 @@
       "git": "Git",
       "gitGraph": "分支图",
       "board": "看板",
+      "swarm": "Swarm",
       "sideChat": "侧聊",
       "requests": "请求",
       "computer": "电脑",
@@ -177,6 +180,7 @@
     "stopSharing": "收回 {{agent}} 的使用",
     "shared": "{{agent}} 能用",
     "news": "有新动静",
+    "swarmLive": "{{count}} 活跃中",
     "closeOthers": "关闭其他",
     "closeRight": "关闭右边的"
   },

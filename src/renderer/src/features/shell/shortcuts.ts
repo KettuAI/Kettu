@@ -30,6 +30,7 @@ export type ShortcutAction =
   | 'cancelTurn'
   | 'findInSession'
   | 'jumpToMessage'
+  | 'toggleSwarm'
   | 'send'
   | 'sendNow'
   | 'queue'
@@ -86,6 +87,7 @@ export function shortcutList(
     { group: 'sessions', action: 'cancelTurn', keys: 'Esc' },
     { group: 'sessions', action: 'findInSession', keys: 'Mod+F' },
     { group: 'sessions', action: 'jumpToMessage', keys: 'Mod+Shift+J' },
+    { group: 'sessions', action: 'toggleSwarm', keys: 'Alt+S' },
     { group: 'composer', action: 'send', keys: sendKey === 'enter' ? 'Enter' : 'Mod+Enter' },
     {
       group: 'composer',
