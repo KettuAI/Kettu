@@ -15,7 +15,7 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   sync: 'all',
   // Kettu's cloud is switched on the computer itself.
   general: ['confirm-quit', 'background', 'open-at-login', 'cloud', 'other-connections'],
-  appearance: ['app-icon', 'zoom', 'always-on-top'],
+  appearance: ['app-icon', 'zoom', 'always-on-top', 'toolbar-pin'],
   notifications: ['badge'],
 }
 

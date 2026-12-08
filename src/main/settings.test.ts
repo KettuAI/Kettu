@@ -1402,6 +1402,133 @@ describe('the pages the sidebar lists', () => {
   })
 })
 
+describe('the title bar toolbar', () => {
+  const DEFAULT_LEFT = ['pin']
+  const DEFAULT_RIGHT = [
+    'search',
+    'activity',
+    'new-session',
+    'overview',
+    'all-history',
+    'terminal',
+    'settings',
+  ]
+  const DEFAULT_HIDDEN = ['new-session', 'overview', 'all-history', 'terminal', 'settings']
+
+  it('uses the default sides and hidden items until customized', async () => {
+    const { appearance } = (await SettingsStore.load(dir)).get()
+    expect(appearance.toolbarLeft).toEqual(DEFAULT_LEFT)
+    expect(appearance.toolbarRight).toEqual(DEFAULT_RIGHT)
+    expect(appearance.toolbarHidden).toEqual(DEFAULT_HIDDEN)
+  })
+
+  it('keeps stored sides and hidden entries including history on load', async () => {
+    const left = ['pin', 'search']
+    const right = ['activity', 'new-session', 'overview', 'all-history', 'terminal', 'settings']
+    const hidden = ['history', 'overview', 'all-history', 'terminal', 'settings']
+    await save({
+      version: 1,
+      appearance: { toolbarLeft: left, toolbarRight: right, toolbarHidden: hidden },
+    })
+    const { appearance } = (await SettingsStore.load(dir)).get()
+    expect(appearance.toolbarLeft).toEqual(left)
+    expect(appearance.toolbarRight).toEqual(right)
+    expect(appearance.toolbarHidden).toEqual(hidden)
+  })
+
+  it('normalizes unknown, duplicate and missing catalog items on load', async () => {
+    await save({
+      version: 1,
+      appearance: {
+        toolbarLeft: ['pin', 'later-button', 'pin'],
+        toolbarRight: ['pin', 'search', 'activity', 7],
+        toolbarHidden: ['history', 'later-button', 'history'],
+      },
+    })
+    const { appearance } = (await SettingsStore.load(dir)).get()
+    expect(appearance.toolbarLeft).toEqual(['pin'])
+    expect(appearance.toolbarRight).toEqual([
+      'search',
+      'activity',
+      'new-session',
+      'overview',
+      'all-history',
+      'terminal',
+      'settings',
+    ])
+    expect(appearance.toolbarHidden).toEqual([
+      'history',
+      'new-session',
+      'overview',
+      'all-history',
+      'terminal',
+      'settings',
+    ])
+  })
+
+  it('falls back to defaults for non-array toolbar fields on load', async () => {
+    for (const bad of ['pin', { pin: true }, null, 3]) {
+      await save({
+        version: 1,
+        appearance: { toolbarLeft: bad, toolbarRight: bad, toolbarHidden: bad },
+      })
+      const { appearance } = (await SettingsStore.load(dir)).get()
+      expect(appearance.toolbarLeft).toEqual(DEFAULT_LEFT)
+      expect(appearance.toolbarRight).toEqual(DEFAULT_RIGHT)
+      expect(appearance.toolbarHidden).toEqual(DEFAULT_HIDDEN)
+    }
+  })
+
+  it('accepts valid toolbar patches and rejects incomplete or invalid ones', () => {
+    const left = ['pin', 'search']
+    const right = ['activity', 'new-session', 'overview', 'all-history', 'terminal', 'settings']
+    expect(
+      validateSettingsPatch({
+        appearance: { toolbarLeft: left, toolbarRight: right, toolbarHidden: ['history'] },
+      }),
+    ).toEqual({
+      appearance: { toolbarLeft: left, toolbarRight: right, toolbarHidden: ['history'] },
+    })
+    expect(validateSettingsPatch({ appearance: { toolbarHidden: [] } })).toEqual({
+      appearance: { toolbarHidden: [] },
+    })
+
+    // Updating only one side, omitting items, duplicating across sides or naming unknown ids fails.
+    expect(() => validateSettingsPatch({ appearance: { toolbarLeft: left } })).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { toolbarRight: right } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        appearance: { toolbarLeft: ['pin', 'search'], toolbarRight: ['search', 'activity'] },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        appearance: { toolbarLeft: ['pin'], toolbarRight: ['search', 'activity'] },
+      }),
+    ).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { toolbarHidden: ['toggle'] } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ appearance: { toolbarHidden: ['history', 'history'] } }),
+    ).toThrow()
+  })
+
+  it('exposes toolbar-pin only on macOS desktop in the settings catalog', () => {
+    const ctx = {
+      desktop: true,
+      cloud: true,
+      agents: [],
+      harnesses: [],
+      modes: {},
+      plugins: [],
+    }
+    const pinEntry = CATALOG['appearance.toolbar-pin']
+    expect(pinEntry.on?.({ ...ctx, platform: 'darwin' }, null)).toBe(true)
+    expect(pinEntry.on?.({ ...ctx, platform: 'win32' }, null)).toBe(false)
+    expect(pinEntry.on?.({ ...ctx, platform: 'linux' }, null)).toBe(false)
+    expect(pinEntry.on?.({ ...ctx, desktop: false, platform: 'darwin' }, null)).toBe(false)
+  })
+})
+
 describe('the relay a host uses', () => {
   const own = { url: 'https://relay.example.com', pin: null }
 

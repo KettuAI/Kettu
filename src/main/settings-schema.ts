@@ -45,6 +45,13 @@ import {
   isLinkSite,
   isSessionTitleConstraints,
   isSidebarPage,
+  isToolbarHiddenList,
+  isToolbarItemList,
+  isToolbarPartition,
+  normalizeToolbarSettings,
+  TOOLBAR_HIDEABLE_ITEMS,
+  TOOLBAR_ITEMS,
+  type ToolbarItem,
   isValidInboxMinFreeBytes,
   readSidebarOrder,
   readSidebarPages,
@@ -393,6 +400,21 @@ const isTrayWidgets: Check = (value, path) =>
     ? null
     : `"${path}" must list valid tray widgets as { kind, size }, each kind at most once`
 
+const TOOLBAR_LIST = TOOLBAR_ITEMS.map((item) => JSON.stringify(item)).join(', ')
+const TOOLBAR_HIDEABLE_LIST = TOOLBAR_HIDEABLE_ITEMS.map((item) => JSON.stringify(item)).join(', ')
+
+const isToolbarItems: Check = (value, path) =>
+  isToolbarItemList(value)
+    ? null
+    : `"${path}" must list items of ${TOOLBAR_LIST}, each at most once`
+
+const isToolbarHidden: Check = (value, path) =>
+  isToolbarHiddenList(value)
+    ? null
+    : `"${path}" must list items of ${TOOLBAR_HIDEABLE_LIST}, each at most once`
+
+const TOOLBAR_APPEARANCE_KEYS = new Set(['toolbarLeft', 'toolbarRight', 'toolbarHidden'])
+
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
@@ -498,6 +520,9 @@ const SECTION_FIELDS = {
     closeSidePanelWithLastTab: isBoolean,
     sidebarOrder: isSidebarOrder,
     sidebarHidden: isSidebarPages,
+    toolbarLeft: isToolbarItems,
+    toolbarRight: isToolbarItems,
+    toolbarHidden: isToolbarHidden,
     trayWidgets: isTrayWidgets,
     fonts: isUserFonts,
     effortControl: oneOf(...EFFORT_CONTROLS),
@@ -1657,6 +1682,24 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           : `Unknown setting "${section}.${key}"`
         if (problem) problems.push(problem)
       }
+      if (section === 'appearance' && ('toolbarLeft' in value || 'toolbarRight' in value)) {
+        if (!('toolbarLeft' in value) || !('toolbarRight' in value)) {
+          problems.push(
+            '"appearance.toolbarLeft" and "appearance.toolbarRight" must be updated together',
+          )
+        } else if (
+          isToolbarItemList(value.toolbarLeft) &&
+          isToolbarItemList(value.toolbarRight) &&
+          !isToolbarPartition(
+            value.toolbarLeft as ToolbarItem[],
+            value.toolbarRight as ToolbarItem[],
+          )
+        ) {
+          problems.push(
+            `"appearance.toolbarLeft" and "appearance.toolbarRight" must list each of ${TOOLBAR_LIST} once across both sides`,
+          )
+        }
+      }
     } else if (section === 'agents') {
       if (!isRecord(value)) {
         problems.push('"agents" must be an object')
@@ -2264,6 +2307,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     const target = settings[section] as Record<string, unknown>
     for (const [key, check] of Object.entries(fields)) {
       if (!(key in value)) continue
+      if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue
       const lenient = LENIENT_FIELDS[section]?.[key]
       if (lenient && Array.isArray(value[key])) {
         target[key] = lenient(value[key])
@@ -2272,6 +2316,25 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       const problem = check(value[key], `${section}.${key}`)
       if (problem) problems.push(problem)
       else target[key] = value[key]
+    }
+    if (section === 'appearance') {
+      const hasAnyToolbar =
+        'toolbarLeft' in value || 'toolbarRight' in value || 'toolbarHidden' in value
+      if (hasAnyToolbar) {
+        if ('toolbarLeft' in value && !Array.isArray(value.toolbarLeft)) {
+          problems.push('"appearance.toolbarLeft" must be an array')
+        }
+        if ('toolbarRight' in value && !Array.isArray(value.toolbarRight)) {
+          problems.push('"appearance.toolbarRight" must be an array')
+        }
+        if ('toolbarHidden' in value && !Array.isArray(value.toolbarHidden)) {
+          problems.push('"appearance.toolbarHidden" must be an array')
+        }
+        Object.assign(
+          settings.appearance,
+          normalizeToolbarSettings(value.toolbarLeft, value.toolbarRight, value.toolbarHidden),
+        )
+      }
     }
   }
   const normalizedAppIcon = normalizeAppIcon(settings.appearance.appIcon)

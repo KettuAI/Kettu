@@ -34,6 +34,7 @@ import {
   TOKEN_UNITS,
   ZOOM_LEVELS,
   type SidebarPage,
+  type ToolbarHideableItem,
   type SettingsFile,
   type SettingsPatch,
 } from './settings'
@@ -332,6 +333,28 @@ function sidebarPage(page: SidebarPage): CatalogEntry {
     patch: (value, file) => {
       const others = file.appearance.sidebarHidden.filter((hidden) => hidden !== page)
       return { appearance: { sidebarHidden: value === true ? others : [...others, page] } }
+    },
+  }
+}
+
+/** Whether the title bar toolbar shows a button; order and side are changed in Settings. */
+function toolbarButton(item: ToolbarHideableItem): CatalogEntry {
+  return {
+    section: 'appearance',
+    row: `toolbar-${item}`,
+    group: 'appearance.groups.toolbar',
+    name: `appearance.toolbar.items.${item}`,
+    description: 'appearance.toolbar.rowDescription',
+    keywords: 'appearance.toolbar.keywords',
+    part: 'desktop',
+    access: 'change',
+    kind: 'switch',
+    options: ON_OFF,
+    ...(item === 'pin' ? { on: (ctx) => ctx.desktop && ctx.platform === 'darwin' } : {}),
+    get: (file) => !file.appearance.toolbarHidden.includes(item),
+    patch: (value, file) => {
+      const others = file.appearance.toolbarHidden.filter((hidden) => hidden !== item)
+      return { appearance: { toolbarHidden: value === true ? others : [...others, item] } }
     },
   }
 }
@@ -917,6 +940,25 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'alwaysOnTop', (file) => file.appearance.alwaysOnTop),
   },
+  'appearance.toolbar-toggle': {
+    section: 'appearance',
+    row: 'toolbar-toggle',
+    group: 'appearance.groups.toolbar',
+    name: 'appearance.toolbar.items.toggle',
+    description: 'appearance.toolbar.alwaysShownDescription',
+    keywords: 'appearance.toolbar.keywords',
+    part: 'desktop',
+    kind: 'info',
+  },
+  'appearance.toolbar-history': toolbarButton('history'),
+  'appearance.toolbar-pin': toolbarButton('pin'),
+  'appearance.toolbar-search': toolbarButton('search'),
+  'appearance.toolbar-activity': toolbarButton('activity'),
+  'appearance.toolbar-new-session': toolbarButton('new-session'),
+  'appearance.toolbar-overview': toolbarButton('overview'),
+  'appearance.toolbar-all-history': toolbarButton('all-history'),
+  'appearance.toolbar-terminal': toolbarButton('terminal'),
+  'appearance.toolbar-settings': toolbarButton('settings'),
   'appearance.sidebar-hover': {
     section: 'appearance',
     row: 'sidebar-hover',

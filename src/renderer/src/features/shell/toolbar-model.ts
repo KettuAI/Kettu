@@ -1,0 +1,235 @@
+import { create } from 'zustand'
+import {
+  Activity01Icon,
+  Clock01Icon,
+  ComputerTerminal01Icon,
+  KanbanIcon,
+  PencilEdit02Icon,
+  PinIcon,
+  Search01Icon,
+  Settings01Icon,
+} from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
+import type {
+  SettingsFile,
+  SettingsPatch,
+  ToolbarHideableItem,
+  ToolbarItem,
+  ToolbarSide,
+} from '@shared/settings'
+import { newSession } from '@renderer/app/actions'
+import { ALWAYS_ON_TOP_SHORTCUT, toggleAlwaysOnTop } from '@renderer/app/always-on-top'
+import { HISTORY_SHORTCUTS, showHistory } from '@renderer/app/history'
+import { toast } from '@renderer/components/ui/toast'
+import { focusedPane } from '@renderer/features/split/layout'
+import type { ActivityBucket } from '@renderer/features/sidebar/activity-sessions'
+import { errorMessage } from '@renderer/lib/host'
+import { hasBand, isWeb } from '@renderer/lib/platform'
+import { readJson } from '@renderer/lib/storage'
+import { SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth } from '@renderer/lib/toolbar-fold'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useSettingsStore } from '@renderer/stores/settings'
+import {
+  openOverview,
+  openSettings,
+  openSettingsRow,
+  panelOf,
+  sessionsShown,
+  shownPanel,
+  showSearch,
+  toggleSidebarActivity,
+  toggleTerminal,
+  useViewStore,
+} from '@renderer/stores/view'
+
+/** Storage key shared with Workbench for persisting the sidebar width. */
+export const SIDEBAR_WIDTH_STORAGE_KEY = 'sidebar-width'
+
+/**
+ * Whether Always on top belongs in the customizable toolbar: macOS desktop only.
+ * Windows and Linux keep it beside the window controls in TitleBandActions; Web has none.
+ */
+export const canCustomizeToolbarPin = !isWeb && !hasBand
+
+/** Each movable toolbar item's Hugeicon glyph, matching its action elsewhere in the app. */
+export const TOOLBAR_ITEM_ICON: Record<ToolbarItem, IconSvgElement> = {
+  pin: PinIcon,
+  search: Search01Icon,
+  activity: Activity01Icon,
+  'new-session': PencilEdit02Icon,
+  overview: KanbanIcon,
+  'all-history': Clock01Icon,
+  terminal: ComputerTerminal01Icon,
+  settings: Settings01Icon,
+}
+
+/** Platform shortcut token shown in tooltips and the More menu, or null when unbound. */
+export function toolbarItemShortcut(item: ToolbarItem): string | null {
+  switch (item) {
+    case 'pin':
+      return ALWAYS_ON_TOP_SHORTCUT
+    case 'search':
+      return 'Mod+K'
+    case 'activity':
+      return null
+    case 'new-session':
+      return 'Mod+N'
+    case 'overview':
+      return null
+    case 'all-history':
+      return HISTORY_SHORTCUTS.all
+    case 'terminal':
+      return 'Ctrl+`'
+    case 'settings':
+      return 'Mod+,'
+  }
+}
+
+/** Settings row id for scrolling and flashing a toolbar entry in Settings > Appearance. */
+export function toolbarRow(item: 'toggle' | ToolbarHideableItem): string {
+  return `toolbar-${item}`
+}
+
+/** Resolves the panel key toggled by the Terminal toolbar button, matching Ctrl+`. */
+export function resolveFocusedTerminalPanel(): string | null {
+  const view = useViewStore.getState()
+  if (view.settings.open) return null
+  if (sessionsShown(view.main)) {
+    return panelOf(
+      focusedPane(view.layout).view,
+      view.projectPath,
+      useProjectsStore.getState().projects,
+    )
+  }
+  if (view.main.kind === 'bot') return shownPanel(view)
+  return null
+}
+
+/** Whether the current view has a panel whose terminal can be toggled from the toolbar. */
+export function useFocusedTerminalPanel(): string | null {
+  const main = useViewStore((s) => s.main)
+  const layout = useViewStore((s) => s.layout)
+  const projectPath = useViewStore((s) => s.projectPath)
+  const sidePane = useViewStore((s) => s.sidePane)
+  const botPagePanel = useViewStore((s) => s.botPagePanel)
+  const settingsOpen = useViewStore((s) => s.settings.open)
+  const projects = useProjectsStore((s) => s.projects)
+  if (settingsOpen) return null
+  if (sessionsShown(main)) {
+    return panelOf(focusedPane(layout).view, projectPath, projects)
+  }
+  if (main.kind === 'bot') {
+    return shownPanel({ main, layout, projectPath, sidePane, botPagePanel }, projects)
+  }
+  return null
+}
+
+/** Runs the action for a movable toolbar item. */
+export function runToolbarItem(item: ToolbarItem): void {
+  switch (item) {
+    case 'pin':
+      toggleAlwaysOnTop()
+      return
+    case 'search':
+      showSearch(true)
+      return
+    case 'activity':
+      toggleSidebarActivity()
+      return
+    case 'new-session':
+      newSession()
+      return
+    case 'overview':
+      openOverview()
+      return
+    case 'all-history':
+      showHistory(true)
+      return
+    case 'terminal': {
+      const panel = resolveFocusedTerminalPanel()
+      if (panel) toggleTerminal(panel)
+      return
+    }
+    case 'settings':
+      openSettings()
+      return
+  }
+}
+
+/** Visible optional buttons on each side after platform and hidden filtering. */
+export function visibleToolbarItems(
+  appearance: Pick<SettingsFile['appearance'], 'toolbarLeft' | 'toolbarRight' | 'toolbarHidden'>,
+): {
+  left: ToolbarItem[]
+  right: ToolbarItem[]
+  showHistory: boolean
+} {
+  const hidden = new Set<ToolbarHideableItem>(appearance.toolbarHidden)
+  const available = (item: ToolbarItem): boolean =>
+    (canCustomizeToolbarPin || item !== 'pin') && !hidden.has(item)
+  return {
+    left: appearance.toolbarLeft.filter(available),
+    right: appearance.toolbarRight.filter(available),
+    showHistory: !hidden.has('history'),
+  }
+}
+
+export interface ToolbarRuntimeState {
+  /** Optional buttons currently folded into the More button, in fold order. */
+  folded: readonly ToolbarItem[]
+  /** Measured left-group reservation (including trailing gap) for collapsed top bars, or null. */
+  cornerControlsWidth: number | null
+  /** Last measured or configured sidebar width, used for the live preview in Settings. */
+  sidebarWidth: number
+}
+
+export const useToolbarStore = create<ToolbarRuntimeState>()(() => ({
+  folded: [],
+  cornerControlsWidth: null,
+  sidebarWidth: clampSidebarWidth(readJson(SIDEBAR_WIDTH_STORAGE_KEY, 0)) ?? SIDEBAR_WIDTH_DEFAULT,
+}))
+
+function updateAppearance(patch: SettingsPatch): void {
+  useSettingsStore
+    .getState()
+    .update(patch)
+    .catch((error: unknown) => toast(errorMessage(error)))
+}
+
+/** Moves a toolbar button to the other side: end of left group or start of right group. */
+export function moveToolbarItem(item: ToolbarItem, targetSide: ToolbarSide): void {
+  const { toolbarLeft, toolbarRight } = useSettingsStore.getState().settings.appearance
+  const strippedLeft = toolbarLeft.filter((entry) => entry !== item)
+  const strippedRight = toolbarRight.filter((entry) => entry !== item)
+  const nextLeft = targetSide === 'left' ? [...strippedLeft, item] : strippedLeft
+  const nextRight = targetSide === 'right' ? [item, ...strippedRight] : strippedRight
+  updateAppearance({ appearance: { toolbarLeft: nextLeft, toolbarRight: nextRight } })
+}
+
+/** Hides a toolbar entry from the title bar; it remains toggleable in Settings. */
+export function hideToolbarItem(item: ToolbarHideableItem): void {
+  const { toolbarHidden } = useSettingsStore.getState().settings.appearance
+  if (toolbarHidden.includes(item)) return
+  updateAppearance({ appearance: { toolbarHidden: [...toolbarHidden, item] } })
+}
+
+/** Background class for the Activity status dot, shared by Activity, More and the More menu. */
+export function activityDotToneClass(tone: ActivityBucket): string {
+  switch (tone) {
+    case 'waiting':
+      return 'bg-attention-dot'
+    case 'interrupted':
+      return 'bg-warning'
+    case 'running':
+      return 'bg-(--thread-fox) motion-safe:animate-pulse'
+    case 'completed':
+      return 'bg-(--shell-accent)'
+    case 'background':
+      return 'bg-(--muted)'
+  }
+}
+
+/** Opens Settings > Appearance scrolled to the Toolbar group (or a specific row inside it). */
+export function customizeToolbar(item?: 'toggle' | ToolbarHideableItem): void {
+  openSettingsRow('appearance', null, toolbarRow(item ?? 'toggle'))
+}
