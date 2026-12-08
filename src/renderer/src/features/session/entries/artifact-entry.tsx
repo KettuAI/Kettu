@@ -31,7 +31,14 @@ import {
 import { landArtifact, useArtifactWalk, type OpenSource } from '@renderer/stores/artifact-walk'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { artifactShown, openArtifact, openArtifactTab, useViewStore } from '@renderer/stores/view'
+import {
+  artifactShown,
+  hasSessionSidePanel,
+  MAIN_ARTIFACT_PANEL,
+  openArtifact,
+  openArtifactTab,
+  useViewStore,
+} from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import {
   rememberVersionRead,
@@ -227,11 +234,16 @@ function EntryCard({
   const dark = useDark()
   if (standing === 'hidden') return null
   const source = SOURCES[entry.action]
-  // Every click lands again, on an artifact already open too.
+  // Every click lands again, on an artifact already open too; Bot chats have no side panel and open full-page.
   const open = () => {
     if (!accessible) return
-    landArtifact(sessionId, entry.artifactId, source, { range })
-    openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+    if (hasSessionSidePanel(sessionId)) {
+      landArtifact(sessionId, entry.artifactId, source, { range })
+      openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+    } else {
+      landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, { range })
+      openArtifact(entry.artifactId)
+    }
   }
   let what: string[] = []
   if (entry.action !== 'delete' && entry.version !== null) {
@@ -256,7 +268,9 @@ function EntryCard({
       className={cn('k-art-room w-full', className)}
       // A double click keeps the tab the first click opened.
       onDoubleClick={() => {
-        if (accessible) openArtifactTab(sessionId, entry.artifactId)
+        if (!accessible) return
+        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, entry.artifactId)
+        else openArtifact(entry.artifactId)
       }}
     >
       <ArtifactCard
@@ -286,12 +300,21 @@ function EntryCard({
               inView={inView}
               ringed={walkAt}
               onFrame={(frame) => {
-                landArtifact(sessionId, entry.artifactId, source, {
-                  range,
-                  place: { kind: 'frame', id: frame.id },
-                  open: true,
-                })
-                openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+                if (hasSessionSidePanel(sessionId)) {
+                  landArtifact(sessionId, entry.artifactId, source, {
+                    range,
+                    place: { kind: 'frame', id: frame.id },
+                    open: true,
+                  })
+                  openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+                } else {
+                  landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, {
+                    range,
+                    place: { kind: 'frame', id: frame.id },
+                    open: true,
+                  })
+                  openArtifact(entry.artifactId)
+                }
               }}
             />
           ) : null
@@ -301,8 +324,13 @@ function EntryCard({
         onOpen={open}
         menu={{
           onOpen: () => {
-            landArtifact(sessionId, entry.artifactId, source, { range })
-            openArtifactTab(sessionId, entry.artifactId)
+            if (hasSessionSidePanel(sessionId)) {
+              landArtifact(sessionId, entry.artifactId, source, { range })
+              openArtifactTab(sessionId, entry.artifactId)
+            } else {
+              landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, { range })
+              openArtifact(entry.artifactId)
+            }
           },
           onVersionHistory: () => openArtifact(entry.artifactId, { history: true }),
           inSession: true,

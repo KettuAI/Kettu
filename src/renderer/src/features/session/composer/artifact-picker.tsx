@@ -24,7 +24,7 @@ import { artifactListShown, artifactStanding, useArtifactsStore } from '@rendere
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { openArtifact, openArtifactTab } from '@renderer/stores/view'
+import { hasSessionSidePanel, openArtifact, openArtifactTab } from '@renderer/stores/view'
 import {
   attachArtifactToDraft,
   removeAttachedArtifact,
@@ -71,8 +71,11 @@ export function AttachedArtifactChips({
 
   const open = (artifact: AttachedArtifact) => {
     if (artifactStanding(useArtifactsStore.getState(), artifact.id) === 'hidden') return
-    if (sessionId) openArtifactTab(sessionId, artifact.id, { preview: true })
-    else openArtifact(artifact.id)
+    if (sessionId && hasSessionSidePanel(sessionId)) {
+      openArtifactTab(sessionId, artifact.id, { preview: true })
+    } else {
+      openArtifact(artifact.id)
+    }
   }
 
   return (

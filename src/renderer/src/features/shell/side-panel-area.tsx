@@ -89,7 +89,6 @@ const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
 const ArtifactsListPane = lazy(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazy(() => import('@renderer/features/plugin-views/plugin-pane'))
-const BotSidePane = lazy(() => import('@renderer/features/bots/bot-side-pane'))
 const BrowserPane = lazy(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
     default: module.BrowserPane,
@@ -606,10 +605,6 @@ export function SidePanelArea({
                           <SideChatPane key={renderPanel} sessionId={renderPanel} />
                         ) : held === 'artifacts' ? (
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : held === 'botTasks' ||
-                          held === 'botMemory' ||
-                          held === 'botWorkspace' ? (
-                          <BotSidePane kind={held} panel={renderPanel} />
                         ) : held === 'plugin' ? (
                           <PluginPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : (
