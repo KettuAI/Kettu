@@ -158,14 +158,7 @@ import {
   type ArchiveInstallOptions,
   type InstalledArchive,
 } from './archive-install'
-import {
-  checkApiKey,
-  clearClaudeKey,
-  clearCodebuddyKey,
-  writeClaudeKey,
-  writeCodebuddyKey,
-  type ApiKeyInput,
-} from './api-key'
+import { checkApiKey, clearCodebuddyKey, writeCodebuddyKey, type ApiKeyInput } from './api-key'
 import {
   clearApiKey as clearDshKey,
   readAccountToken as readDshAccountToken,
@@ -8884,23 +8877,25 @@ export class AgentManager {
 
   // API keys.
 
+  /** 旧版按智能体独立填写的 API Key 迁移至统一模型服务商库后，清除历史标记位。 */
+  clearLegacyApiKeyFlag(agentId: AgentId): void {
+    const slot = this.slots.get(agentId)
+    if (!slot || !slot.apiKey) return
+    slot.apiKey = false
+    this.remember()
+    this.emit(slot)
+  }
+
   /**
-   * Hands the harness an API key for this agent to keep: Claude Code's and Codebuddy Code's in
-   * their folder's settings.json, Codex's through `codex login --with-api-key`, DeepSeek
-   * Harness's in its `.credentials.yaml`, GLM Agent's in `credentials.json`. A process that runs
-   * keeps its credentials until it stops, so an idle one is stopped and the next start uses the
-   * key.
+   * 为厂商专属智能体（DeepSeek Harness、Codebuddy Code、GLM Agent）写入独立 API Key。
+   * Claude Code 与 Codex 统一使用模型服务商库管理。
    */
   async setApiKey(agentId: AgentId, input: ApiKeyInput): Promise<void> {
     const slot = this.registeredSlot(agentId)
     await this.detectAll()
     const wasRequired = slot.signIn === 'required'
-    const checked = checkApiKey(input, slot.def.id === 'claude-code')
-    if (slot.def.id === 'claude-code') {
-      await writeClaudeKey(this.settingsFile(slot), checked)
-    } else if (slot.def.id === 'codex') {
-      await this.runCodexLogin(slot, ['login', '--with-api-key'], checked.key)
-    } else if (slot.def.id === 'deepseek') {
+    const checked = checkApiKey(input)
+    if (slot.def.id === 'deepseek') {
       await writeDshKey(this.dshFolder(slot), checked.key)
     } else if (slot.def.id === 'codebuddy') {
       await writeCodebuddyKey(this.settingsFile(slot), checked)
@@ -8913,16 +8908,13 @@ export class AgentManager {
     slot.apiKey = true
     await this.credentialsChanged(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
-    if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
   }
 
-  /** Removes what `setApiKey` handed over: the variables it wrote, Codex's login, or GLM's key. */
+  /** 清理通过 `setApiKey` 为厂商专属智能体写入的 API Key。 */
   async clearApiKey(agentId: AgentId): Promise<void> {
     const slot = this.registeredSlot(agentId)
     await this.detectAll()
-    if (slot.def.id === 'claude-code') await clearClaudeKey(this.settingsFile(slot))
-    else if (slot.def.id === 'codex') await this.runCodexLogin(slot, ['logout'])
-    else if (slot.def.id === 'deepseek') await clearDshKey(this.dshFolder(slot))
+    if (slot.def.id === 'deepseek') await clearDshKey(this.dshFolder(slot))
     else if (slot.def.id === 'codebuddy') await clearCodebuddyKey(this.settingsFile(slot))
     else if (slot.def.id === 'glm') await clearGlmKey(this.glmCredentialsPath(slot))
     else throw invalidParams(t('agent.noApiKey', { agent: slot.def.name }))
@@ -8930,7 +8922,6 @@ export class AgentManager {
     slot.apiKey = false
     await this.credentialsChanged(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot)
-    if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
   }
 
   async agentEnvChanged(agentId: AgentId): Promise<void> {
@@ -9246,32 +9237,6 @@ export class AgentManager {
     ).find((location) => location.id === 'settings')?.candidates[0]
     if (!file) throw new Error(t('agent.noSettingsFile', { agent: slot.name }))
     return file
-  }
-
-  /** Runs the user's `codex` with the agent's folder, feeding it `input`, as its sign-in does. */
-  private async runCodexLogin(slot: Slot, args: string[], input?: string): Promise<void> {
-    const program = this.userProgram(slot.h)
-    const detection = slot.h.detection
-    if (!program) {
-      throw new HostError(
-        'agent_unavailable',
-        detection && detection.state !== 'available'
-          ? detection.detail
-          : t('agent.notAvailable', { agent: slot.name }),
-      )
-    }
-    const timeoutMs = this.timings.optionsMs
-    const result = await (this.deps.runProgram ?? runProgram)({
-      program: program.path,
-      args,
-      cwd: os.homedir(),
-      env: this.deps.env.agentEnv(slot.id),
-      platform: this.deps.platform,
-      timeoutMs,
-      ...(input !== undefined ? { input } : {}),
-    })
-    const failure = programFailure('codex', result, timeoutMs)
-    if (failure) throw new HostError('agent_error', failure)
   }
 
   /** The account and limits belong to the old credentials; idle sessions and process go with them. */
@@ -9644,12 +9609,8 @@ export class AgentManager {
       disabled: this.isDisabled(agentId),
       ...(color ? { color } : {}),
       apiKey:
-        slot.def.id === 'claude-code' ||
-        slot.def.id === 'codex' ||
-        slot.def.id === 'deepseek' ||
-        slot.def.id === 'codebuddy' ||
-        slot.def.id === 'glm'
-          ? { set: slot.apiKey, providers: slot.def.id === 'claude-code' }
+        slot.def.id === 'deepseek' || slot.def.id === 'codebuddy' || slot.def.id === 'glm'
+          ? { set: slot.apiKey, providers: false }
           : null,
       state: slot.state,
       // A running process reports the version it started on; once stopped, the binary's current

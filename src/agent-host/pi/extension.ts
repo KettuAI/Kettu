@@ -15,6 +15,8 @@ import { SERVICE_NAME } from '../service-name'
 export const EXTENSION_SINCE = '1.0.0'
 /** A session's MCP servers as JSON, in its process's environment; the extension's only. */
 export const SERVERS_VARIABLE = 'KETTU_MCP_SERVERS'
+/** 单会话静态模型服务商定义 JSON，扩展加载后立即消费并从环境变量删除。 */
+export const PROVIDERS_VARIABLE = 'KETTU_MODEL_PROVIDERS'
 /** Set for a session whose model scope the extension reports. */
 export const SCOPE_VARIABLE = 'KETTU_MODEL_SCOPE'
 /** The status the extension sets to the session's model scope, as `{"models": [...]}`. */
@@ -166,6 +168,7 @@ export default function kettu(pi) {
   const env = process.env
   const held = globalThis[HELD] ?? {
     servers: parse(env.${SERVERS_VARIABLE}),
+    providers: parse(env.${PROVIDERS_VARIABLE}),
     scope: env.${SCOPE_VARIABLE} === '1',
     scopeSent: false,
     treeNav: env.${NAVIGATE_VARIABLE} === '1',
@@ -178,11 +181,31 @@ export default function kettu(pi) {
   }
   globalThis[HELD] = held
   delete env.${SERVERS_VARIABLE}
+  delete env.${PROVIDERS_VARIABLE}
   delete env.${SCOPE_VARIABLE}
   delete env.${NAVIGATE_VARIABLE}
   delete env.${PERMISSION_GATE_VARIABLE}
   delete env.${PERMISSION_NONCE_VARIABLE}
   delete env.${PERMISSION_AUTO_ALLOW_VARIABLE}
+  if (Array.isArray(held.providers) && typeof pi.registerProvider === 'function') {
+    for (const provider of held.providers) {
+      if (!provider || typeof provider.providerKey !== 'string') continue
+      try {
+        pi.registerProvider(provider.providerKey, {
+          name: provider.name,
+          baseUrl: provider.baseUrl,
+          apiKey: provider.apiKey,
+          api: provider.api,
+          ...(provider.headers && typeof provider.headers === 'object'
+            ? { headers: provider.headers }
+            : {}),
+          models: Array.isArray(provider.models) ? provider.models : [],
+        })
+      } catch (error) {
+        console.error('Kettu could not register provider ' + provider.providerKey + ': ' + error)
+      }
+    }
+  }
   if (held.permissionGate && typeof pi.on === 'function') {
     pi.on('tool_call', async (event, ctx) => {
       const toolName = typeof event?.toolName === 'string' ? event.toolName : ''

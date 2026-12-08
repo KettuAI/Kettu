@@ -26,6 +26,7 @@ import type {
 import type { Shell } from './command-safety'
 import type { AgySuggestMode } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { MapperContext, MapperOutput } from './session-updates'
 
 export interface PermissionRequest {
@@ -525,6 +526,13 @@ export interface SessionOptions {
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
   afterCleanIdleRelease?: boolean
+  /** 单会话静态模型服务商直连启动参数（仅在会话显式选用服务商时设置）。 */
+  providerLaunch?: SessionProviderLaunchSpec
+  /**
+   * 仅当用户显式切回官方订阅且需屏蔽终端配置文件中的第三方 `ANTHROPIC_*` 覆盖时为 true；
+   * 默认透传会话严禁设置此项。
+   */
+  officialProviderIsolation?: boolean
   /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
   signal?: AbortSignal
 }

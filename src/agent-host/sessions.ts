@@ -1,6 +1,10 @@
 // Live sessions: the authoritative thread state, prompts, permissions, cancellation, the
 // session lifecycle, sub-sessions, and the session index.
 
+import {
+  decodeProviderModelChoice,
+  type SessionProviderSwitchResult,
+} from '@shared/agent-providers'
 import type { DeviceAccessAnswer, DeviceAccessDecision } from '@shared/device-agent'
 import type {
   GenUiAnswer,
@@ -292,6 +296,7 @@ import {
   type ProjectMcpDecision,
   type ProjectMcpEntry,
   type QueuedPrompt,
+  type SessionProviderView,
   type SideChatEntry,
   type SideChatRoute,
   type SideChatSaw,
@@ -302,6 +307,7 @@ import {
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
+import type { AgentProviderManager } from './providers/manager'
 import {
   attachSessionToPlanItems,
   latestPlanInThread,
@@ -1015,6 +1021,8 @@ export interface SessionManagerDeps {
   diagnostics: Diagnostics
   git(): GitServiceApi | null
   events: SessionEvents
+  /** 智能体侧纯静态模型服务商管理器（装配直连参数，无网关租约）。 */
+  agentProviders?: AgentProviderManager
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */
   options?: AgentOptionsStore
   /** Where each turn's usage is recorded; without it nothing is. */
@@ -1234,6 +1242,8 @@ interface PrepareParams {
   agentId: AgentId
   projectPath: string | null
   parentId?: string
+  provider?: SessionProviderView | null
+  explicitOfficial?: boolean
 }
 
 /** A session opened for a window's New session, outside the index until its first message. */
@@ -2945,6 +2955,7 @@ export class SessionManager {
         : {}),
       cache: record.cache ?? null,
       model: record.model ?? null,
+      provider: record.provider ? { ...record.provider } : null,
       pinnedAt: record.pinnedAt ?? null,
       archivedAt: record.archivedAt ?? null,
       acpSessionId: record.acpSessionId || null,
@@ -10620,6 +10631,7 @@ export class SessionManager {
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
       title: sanitizedTitle(record.title),
+      provider: record.provider ? { ...record.provider } : null,
       config: [],
       commands: [],
       usage: null,
@@ -10901,6 +10913,26 @@ export class SessionManager {
           botContext,
         )
       : null
+    let providerLaunch: SessionOptions['providerLaunch']
+    let officialProviderIsolation: boolean | undefined
+    if (record.provider && this.deps.agentProviders) {
+      // 纯静态直连参数装配：无动态网关租约，不干扰任何运行中的会话或后台上下文读取。
+      const prepared = await this.deps.agentProviders.prepareSessionLaunch({
+        agentId: record.agentId,
+        providerId: record.provider.providerId,
+        model: record.provider.model,
+      })
+      record.provider = {
+        providerId: prepared.providerId,
+        model: prepared.model,
+        protocol: prepared.protocol,
+      }
+      providerLaunch = prepared.launch
+    } else if (record.explicitOfficial === true && harnessOf(record.agentId) === 'claude-code') {
+      // 仅当用户显式切回官方订阅（或已开启 Kettu 终端写入且默认选官方）时才屏蔽终端第三方覆盖；
+      // 未配置服务商的普通会话默认零侵入透传用户既有环境变量与 settings.json。
+      officialProviderIsolation = true
+    }
     return {
       mcpServers: [
         ...own,
@@ -10925,6 +10957,8 @@ export class SessionManager {
         ? { titled: true }
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
+      ...(providerLaunch ? { providerLaunch } : {}),
+      ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
       ...(record.origin === 'routine' ||
       record.origin === 'task' ||
       record.origin === 'bot_work' ||
@@ -10932,6 +10966,86 @@ export class SessionManager {
         ? { enforcePermissions: true }
         : {}),
     }
+  }
+
+  /**
+   * 解析新建/预建会话的初始模型服务商目标：
+   * - `explicit === null`：用户主动显式选回官方账号，允许隔离终端第三方覆盖；
+   * - `explicit` 为对象：直接使用指定模型服务商；
+   * - `explicit === undefined`：先检查 `options.model` 是否编码了服务商选项，否则遵循智能体默认选择；
+   *   若默认选择为空（或官方但未开启 Kettu 终端直写），返回 `explicitOfficial: false`，保持默认零侵入透传。
+   */
+  private resolveInitialProvider(
+    agentId: AgentId,
+    explicit: SessionProviderView | null | undefined,
+    options?: Record<string, string | boolean>,
+  ): {
+    provider: SessionProviderView | null
+    explicitOfficial: boolean
+    options: Record<string, string | boolean>
+  } {
+    const cleanOptions: Record<string, string | boolean> = options ? { ...options } : {}
+    let decodedFromOption: SessionProviderView | null = null
+    if (typeof cleanOptions.model === 'string') {
+      const decoded = decodeProviderModelChoice(cleanOptions.model)
+      if (decoded) {
+        decodedFromOption = { providerId: decoded.providerId, model: decoded.modelId }
+        cleanOptions.model = decoded.modelId
+      }
+    }
+    if (explicit !== undefined) {
+      return {
+        provider: explicit ? { ...explicit } : null,
+        explicitOfficial: explicit === null,
+        options: cleanOptions,
+      }
+    }
+    if (decodedFromOption) {
+      return { provider: decodedFromOption, explicitOfficial: false, options: cleanOptions }
+    }
+    const cfg = this.deps.agentProviders?.getConfig(agentId)
+    const def = cfg?.defaultSelection
+    if (def?.kind === 'provider') {
+      const binding = cfg?.bindings.find((b) => b.providerId === def.providerId)
+      const model = def.model?.trim() || binding?.mainModel || ''
+      if (model) {
+        return {
+          provider: { providerId: def.providerId, model },
+          explicitOfficial: false,
+          options: cleanOptions,
+        }
+      }
+    }
+    const hasKettuTerminalWrite = cfg?.bindings.some((b) => b.terminal?.enabled) === true
+    return {
+      provider: null,
+      explicitOfficial: def?.kind === 'official' && hasKettuTerminalWrite,
+      options: cleanOptions,
+    }
+  }
+
+  /** 返回某智能体配置中 `category === 'model'` 的选项 ID 集合（含兜底 `'model'`）。 */
+  private modelOptionIdsOf(agentId: AgentId, config?: readonly ConfigOption[]): Set<string> {
+    const ids = new Set<string>(['model'])
+    const list = config ?? this.deps.options?.get(agentId)?.config ?? []
+    for (const option of list) {
+      if (option.category === 'model') ids.add(option.id)
+    }
+    return ids
+  }
+
+  /** 当会话使用模型服务商时，从历史记忆选项中剔除模型键，防止官方记忆模型覆写服务商模型。 */
+  private withoutRememberedModels(
+    agentId: AgentId,
+    remembered: Record<string, string | boolean>,
+    config?: readonly ConfigOption[],
+  ): Record<string, string | boolean> {
+    const modelIds = this.modelOptionIdsOf(agentId, config)
+    const filtered: Record<string, string | boolean> = {}
+    for (const [k, v] of Object.entries(remembered)) {
+      if (!modelIds.has(k)) filtered[k] = v
+    }
+    return filtered
   }
 
   /**
@@ -12573,6 +12687,8 @@ export class SessionManager {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** 显式指定模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置。 */
+      provider?: SessionProviderView | null
       prompt?: UserContent[]
       preparedId?: string
       /** The session whose agent started it through the session tools. */
@@ -12734,6 +12850,11 @@ export class SessionManager {
         ? (this.recordOf(params.parentId).folders ??
           (await this.sessionFoldersOf(projectPath, projectOwner)))
         : await this.sessionFoldersOf(projectPath, projectOwner)
+    const resolvedProvider = this.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -12755,13 +12876,15 @@ export class SessionManager {
       ...(params.bot && params.botContext ? { botContext: params.botContext } : {}),
       description: null,
       branch: worktree?.branch ?? null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
-    const options = params.options ?? {}
+    const options = resolvedProvider.options
     await agents.syncExternalConfig?.(params.agentId, projectPath)
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
@@ -12862,13 +12985,20 @@ export class SessionManager {
           ...options,
         }
       } else {
-        const remembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+        const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+        // 使用第三方模型服务商时跳过记忆中的官方模型，避免启动后被历史官方模型覆写。
+        const remembered = record.provider
+          ? this.withoutRememberedModels(params.agentId, rawRemembered)
+          : rawRemembered
         const startMode = this.startModeOf(params.agentId)
         const inherited =
           params.parentId !== undefined
             ? await this.inheritedParentModeOf(params.parentId, params.agentId)
             : {}
-        const preparedOptions = this.preparedOptionsOf(params, projectPath, options, portId)
+        const rawPreparedOptions = this.preparedOptionsOf(params, projectPath, options, portId)
+        const preparedOptions = record.provider
+          ? this.withoutRememberedModels(params.agentId, rawPreparedOptions)
+          : rawPreparedOptions
         live.startValues = {
           ...remembered,
           ...startMode,
@@ -12880,6 +13010,11 @@ export class SessionManager {
         const rememberedModes = new Set<string>()
         const inheritedModes = new Set<string>()
         const skipRemember = new Set<string>()
+        if (record.provider) {
+          for (const modelId of this.modelOptionIdsOf(params.agentId)) {
+            skipRemember.add(modelId)
+          }
+        }
         for (const id of Object.keys(remembered)) {
           if (
             modeIds.has(id) &&
@@ -13241,7 +13376,14 @@ export class SessionManager {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     }
     this.deps.agents.assertEnabled(params.agentId)
-    const key = preparedKey(params)
+    const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
+    const key = preparedKey({
+      agentId: params.agentId,
+      projectPath: params.projectPath,
+      ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
+      provider: resolved.provider,
+      explicitOfficial: resolved.explicitOfficial,
+    })
     const slot = this.slotOf(portId)
     slot.refused = null
     const configFolder =
@@ -13361,6 +13503,11 @@ export class SessionManager {
         ? (this.recordOf(params.parentId).folders ??
           (await this.sessionFoldersOf(projectPath, projectOwner)))
         : await this.sessionFoldersOf(projectPath, projectOwner)
+    const resolvedProvider = this.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -13377,8 +13524,10 @@ export class SessionManager {
       origin: 'user',
       description: null,
       branch: null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
-    const options = params.options ?? {}
+    const options = resolvedProvider.options
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     const prepared: Prepared = {
@@ -13388,6 +13537,8 @@ export class SessionManager {
         agentId: params.agentId,
         projectPath: params.projectPath,
         ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
+        ...(params.provider !== undefined ? { provider: params.provider } : {}),
+        explicitOfficial: resolvedProvider.explicitOfficial,
       },
       openedAt: now,
       notices: [],
@@ -13449,7 +13600,10 @@ export class SessionManager {
     } catch (error) {
       if (gone()) throw removedWhileStarting()
       const mapped = agentError(error)
-      if (mapped.code === 'auth_required') this.deps.agents.authRequired(agentId)
+      // 第三方模型服务商会话鉴权失败仅影响本会话，严禁调用 agents.authRequired 锁死全局官方登录态。
+      if (mapped.code === 'auth_required' && !live.record.provider) {
+        this.deps.agents.authRequired(agentId)
+      }
       throw mapped
     }
     this.deps.prepared?.add({
@@ -13483,7 +13637,10 @@ export class SessionManager {
       config: setup.config,
       error: null,
     })
-    const remembered = this.deps.options?.rememberedOf(agentId) ?? {}
+    const rawRemembered = this.deps.options?.rememberedOf(agentId) ?? {}
+    const remembered = live.record.provider
+      ? this.withoutRememberedModels(agentId, rawRemembered, own)
+      : rawRemembered
     const startMode = this.startModeOf(agentId)
     const inherited =
       live.record.parentId !== null
@@ -13497,6 +13654,11 @@ export class SessionManager {
     }
     const modeIds = this.modeOptionIdsOf(agentId, own)
     const skipRemember = new Set<string>()
+    if (live.record.provider) {
+      for (const modelId of this.modelOptionIdsOf(agentId, own)) {
+        skipRemember.add(modelId)
+      }
+    }
     for (const id of Object.keys(remembered)) {
       if (modeIds.has(id) && !(id in startMode) && !(id in inherited) && !(id in picks)) {
         const opt = own.find((o) => o.id === id)
@@ -13526,7 +13688,7 @@ export class SessionManager {
       this.watchPrepared(live)
     }
     this.update(live, { status: 'ready' })
-    this.deps.agents.signedIn(agentId)
+    if (!live.record.provider) this.deps.agents.signedIn(agentId)
   }
 
   /** Replaces the prepared session once the agent's settings change on disk. */
@@ -13646,6 +13808,8 @@ export class SessionManager {
       agentId: AgentId
       projectPath: string | null
       parentId?: string
+      provider?: SessionProviderView | null
+      options?: Record<string, string | boolean>
       preparedId?: string
       worktree?: { base: string; branch?: string; repositories?: string[] }
       existingWorktree?: WorktreeRecord
@@ -13657,7 +13821,13 @@ export class SessionManager {
     portId?: string,
   ): { preparedId: string; explicit: boolean } | null {
     if (params.worktree !== undefined || params.existingWorktree !== undefined) return null
+    const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
     if (params.preparedId !== undefined) {
+      const held = this.live.get(params.preparedId)
+      const heldPid = held?.record.provider?.providerId ?? null
+      const wantedPid = resolved.provider?.providerId ?? null
+      const heldExplicit = held?.record.explicitOfficial === true
+      if (held && (heldPid !== wantedPid || heldExplicit !== resolved.explicitOfficial)) return null
       return { preparedId: params.preparedId, explicit: true }
     }
     if (
@@ -13675,6 +13845,8 @@ export class SessionManager {
       agentId: params.agentId,
       projectPath: params.projectPath,
       ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
+      provider: resolved.provider,
+      explicitOfficial: resolved.explicitOfficial,
     })
     const candidate = slot.next ?? (slot.stale ? null : slot.current)
     if (!candidate?.prepared || candidate.prepared.adopting || candidate.prepared.key !== key) {
@@ -14049,7 +14221,7 @@ export class SessionManager {
     }
     this.update(live, { status: 'ready' })
     this.save(live)
-    this.deps.agents.signedIn(agentId)
+    if (!live.record.provider) this.deps.agents.signedIn(agentId)
     this.touch(live.id)
     const first = live.first
     live.first = null
@@ -14706,7 +14878,8 @@ export class SessionManager {
   private failStart(live: Live, error: unknown, failure: Failure): HostError {
     const mapped = agentError(error)
     live.failure = failure
-    if (mapped.code === 'auth_required') {
+    // 单会话使用第三方模型服务商鉴权失败时，绝不调用 agents.authRequired 锁死整个智能体。
+    if (mapped.code === 'auth_required' && !live.record.provider) {
       this.deps.agents.authRequired(live.record.agentId)
       this.update(live, { status: 'auth_required', error: null })
     } else {
@@ -15097,7 +15270,7 @@ export class SessionManager {
     }
     if (gone()) return
     live.failure = null
-    this.deps.agents.signedIn(live.record.agentId)
+    if (!live.record.provider) this.deps.agents.signedIn(live.record.agentId)
     this.update(live, { status: 'ready', error: null })
     if (!hasOutside && !takeover && wanted.length > 0) {
       const modes = wanted.filter((option) => option.category === 'mode')
@@ -16720,7 +16893,7 @@ export class SessionManager {
         this.touch(childLive.id)
       }
     }
-    this.deps.agents.signedIn(record.agentId)
+    if (!record.provider) this.deps.agents.signedIn(record.agentId)
     // The mode decides what the agent may do unasked, so the session must not run in another
     // one unseen.
     const modes = wanted.filter((option) => option.category === 'mode')
@@ -17577,6 +17750,75 @@ export class SessionManager {
   }
 
   /**
+   * 原地或预约在下一轮切换当前会话的模型服务商（或显式切回官方登录）。
+   * 跨协议或跨官方订阅边界的切换由 `switchAgent({ provider })` 交接新建原生会话。
+   */
+  async setProvider(
+    sessionId: string,
+    provider: SessionProviderView | null,
+    sameProtocol = false,
+  ): Promise<SessionProviderSwitchResult> {
+    const live = await this.revive(sessionId)
+    const { status } = live.thread.session
+    if (!canSend(status) || live.turn) throw busyError(status)
+    const prev = live.record.provider ?? null
+    const prevPid = prev?.providerId ?? null
+    const nextPid = provider?.providerId ?? null
+    const hasTurns = live.thread.order.some((id) => live.thread.byId[id]?.kind === 'user')
+
+    if (provider) {
+      live.record.provider = { ...provider }
+      delete live.record.explicitOfficial
+      live.record.model = provider.model
+    } else {
+      delete live.record.provider
+      live.record.explicitOfficial = true
+    }
+    if (prevPid !== nextPid) {
+      delete live.record.cache
+      live.lastCacheSample = null
+    }
+    this.update(live, {
+      provider: live.record.provider ? { ...live.record.provider } : null,
+      ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
+    })
+    this.save(live)
+    this.touch(live.id)
+
+    if (prevPid === nextPid) {
+      if (provider && live.connection) {
+        const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
+        if (modelOpt && modelOpt.value !== provider.model) {
+          await this.setConfigOptionInternal(sessionId, modelOpt.id, provider.model, {
+            remember: false,
+          }).catch(() => {})
+        }
+      }
+      return {
+        applied: 'in-place',
+        provider: live.record.provider ? { ...live.record.provider } : null,
+      }
+    }
+
+    if (!hasTurns || sameProtocol) {
+      // 断开当前进程但保留 acpSessionId，下一轮连接时自动注入新的静态上游配置。
+      await this.letGo(live)
+      if (live.thread.session.status !== 'closed') {
+        this.update(live, { status: 'closed' })
+      }
+      return {
+        applied: hasTurns ? 'next-turn' : 'in-place',
+        provider: live.record.provider ? { ...live.record.provider } : null,
+      }
+    }
+
+    return {
+      applied: 'next-turn',
+      provider: live.record.provider ? { ...live.record.provider } : null,
+    }
+  }
+
+  /**
    * Hands the session to another agent between turns and sends `content` as its first turn: the
    * current agent lets its own session go, and the new one starts a session of its own, or resumes
    * the one it had, given the conversation it has not seen.
@@ -17587,6 +17829,7 @@ export class SessionManager {
       agentId: AgentId
       content: UserContent[]
       options?: Record<string, string | boolean>
+      provider?: SessionProviderView | null
       summarize?: boolean
       language?: string
     },
@@ -17607,14 +17850,24 @@ export class SessionManager {
     const { status } = live.thread.session
     if (!canSend(status) || live.turn || this.blockingWaitingCount(live) > 0)
       throw busyError(status)
+    const providerChanged =
+      params.provider !== undefined &&
+      ((live.record.provider?.providerId ?? null) !== (params.provider?.providerId ?? null) ||
+        (live.record.provider?.model ?? null) !== (params.provider?.model ?? null))
     // The agent it had keeps its session cut where the edit went back to, should it come back.
-    if (live.record.agentId !== agentId && live.record.rewound) {
+    if ((live.record.agentId !== agentId || providerChanged) && live.record.rewound) {
       await this.applyRewind(live).catch((error: unknown) => {
         throw agentError(error)
       })
     }
-    if (live.record.agentId !== agentId || live.record.carry) {
-      await this.handOver(live, agentId, params.options ?? {}, params.summarize === true)
+    if (live.record.agentId !== agentId || live.record.carry || providerChanged) {
+      await this.handOver(
+        live,
+        agentId,
+        params.options ?? {},
+        params.summarize === true,
+        params.provider,
+      )
       this.applyBotChatLevelToTakeover(live)
     }
     this.sendPrompt(
@@ -17639,10 +17892,12 @@ export class SessionManager {
     agentId: AgentId,
     values: Record<string, string | boolean>,
     summarize: boolean,
+    provider?: SessionProviderView | null,
   ): Promise<void> {
     const { record } = live
     await this.ensureWhole(live)
     const from = record.agentId
+    const isProviderHandoff = provider !== undefined
     await this.closeAll(this.descendants(live.id, 'subagent'), true)
     await this.letGo(live)
     delete record.carried
@@ -17666,8 +17921,10 @@ export class SessionManager {
         endedAt: entryId,
       })
     }
-    // Its own session again, when it had the session before; it saw every turn up to then.
-    const back = earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
+    // 跨协议 / 跨服务商交接始终开启全新原生会话，防止思考签名或协议上下文碰撞。
+    const back = isProviderHandoff
+      ? undefined
+      : earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
     let fromTurn = 1
     if (back) {
       fromTurn = turnsBefore(live.thread, back.endedAt) + 1
@@ -17679,6 +17936,25 @@ export class SessionManager {
       delete record.configDir
     }
     record.agentId = agentId
+    if (provider !== undefined) {
+      if (provider === null) {
+        delete record.provider
+        record.explicitOfficial = true
+      } else {
+        record.provider = { ...provider }
+        delete record.explicitOfficial
+      }
+    } else if (from !== agentId) {
+      const def = this.resolveInitialProvider(agentId, undefined, values)
+      if (def.provider) {
+        record.provider = def.provider
+        delete record.explicitOfficial
+      } else {
+        delete record.provider
+        if (def.explicitOfficial) record.explicitOfficial = true
+        else delete record.explicitOfficial
+      }
+    }
     delete record.suggestRoute
     if (earlier.length > 0) record.earlier = earlier
     record.carry = {
@@ -17722,6 +17998,7 @@ export class SessionManager {
     this.update(live, {
       agentId,
       acpSessionId: record.acpSessionId,
+      provider: record.provider ? { ...record.provider } : null,
       config: chosenConfig(cached, values),
       commands: [],
       // The totals stay the session's; the context is the new agent's, unknown until it reports.
@@ -20277,7 +20554,7 @@ export class SessionManager {
           return
         }
         turn.markerSuggestion = result.markerSuggestion ?? null
-        this.deps.agents.signedIn(live.record.agentId)
+        if (!live.record.provider) this.deps.agents.signedIn(live.record.agentId)
         this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
         return
       } catch (error) {
@@ -21921,7 +22198,8 @@ export class SessionManager {
       this.endTurn(live, turn, 'cancelled', null)
       return
     }
-    const authRequired = mapped.code === 'auth_required'
+    // 使用第三方模型服务商的单会话鉴权失败绝不升级为智能体全局登录锁定，仅在当前会话报错可重试。
+    const authRequired = mapped.code === 'auth_required' && !live.record.provider
     const autoCompact = turn.autoCompact
     const contextOverflow =
       !authRequired &&
@@ -30182,9 +30460,15 @@ function turnCacheSample(
   return null
 }
 
-/** Which prepared session a request asks for: the agent, the folder and the parent. */
+/** 预建会话缓存键：智能体、目录、父会话以及生效的服务商与官方隔离标志。 */
 function preparedKey(params: PrepareParams): string {
-  return JSON.stringify([params.agentId, params.projectPath, params.parentId ?? null])
+  return JSON.stringify([
+    params.agentId,
+    params.projectPath,
+    params.parentId ?? null,
+    params.provider?.providerId ?? null,
+    params.explicitOfficial === true,
+  ])
 }
 
 /** What a user reads for a value: its name in the session's list, else in the cached one. */

@@ -545,9 +545,28 @@ const api: KettuApi = {
     refreshBalance: (providerId) => requestHost('providers.refreshBalance', { providerId }),
     syncModels: (providerId) => requestHost('providers.syncModels', { providerId }),
     applyModelSync: (input) => requestHost('providers.applyModelSync', input),
+    discover: (input) => requestHost('providers.discover', input),
+    import: (input) => requestHost('providers.import', input),
     onChanged: (listener) =>
       agents.onEvent((event) => {
         if (event.type === 'providers.changed') listener()
+      }),
+  },
+  agentProviders: {
+    listAll: () => requestHost('agentProviders.listAll', undefined),
+    get: (agentId) => requestHost('agentProviders.get', { agentId }),
+    setSelected: (agentId, selections) =>
+      requestHost('agentProviders.setSelected', { agentId, selections }),
+    updateBinding: (agentId, binding) =>
+      requestHost('agentProviders.updateBinding', { agentId, binding }),
+    disconnect: (agentId, providerId) =>
+      requestHost('agentProviders.disconnect', { agentId, providerId }),
+    setDefault: (agentId, choice) => requestHost('agentProviders.setDefault', { agentId, choice }),
+    discover: (agentId) => requestHost('agentProviders.discover', { agentId }),
+    importDiscovered: (input) => requestHost('agentProviders.import', input),
+    onChanged: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'agentProviders.changed') listener(event.agentId)
       }),
   },
   terminals: {

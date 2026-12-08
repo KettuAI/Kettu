@@ -1076,6 +1076,13 @@ export class OpenCodeConnection implements AgentConnection {
     })
     const session = this.open(made.data.id, cwd, options, null)
     this.choose(session, made.data)
+    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
+    if (providerModel) {
+      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
+        () => {},
+      )
+      session.chosen = { ...session.chosen, model: providerModel }
+    }
     return { sessionId: session.id, config: await this.attach(session, options, true) }
   }
 
@@ -1098,6 +1105,13 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
+    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
+    if (providerModel) {
+      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
+        () => {},
+      )
+      session.chosen = { ...session.chosen, model: providerModel }
+    }
     const config = await this.attach(session, options, false)
     void this.waiting(session)
     return { config }
@@ -1109,6 +1123,13 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
+    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
+    if (providerModel) {
+      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
+        () => {},
+      )
+      session.chosen = { ...session.chosen, model: providerModel }
+    }
     for (const message of await this.messages(sessionId)) {
       this.deliver(sessionId, (ctx) => session.mapper.message(message, ctx))
     }

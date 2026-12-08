@@ -555,6 +555,17 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'providers.refreshBalance': AGENT_MS,
   'providers.syncModels': AGENT_MS,
   'providers.applyModelSync': HOST_MS,
+  'providers.discover': HOST_MS,
+  'providers.import': HOST_MS,
+  'agentProviders.listAll': HOST_MS,
+  'agentProviders.get': HOST_MS,
+  'agentProviders.setSelected': HOST_MS,
+  'agentProviders.updateBinding': HOST_MS,
+  'agentProviders.disconnect': HOST_MS,
+  'agentProviders.setDefault': HOST_MS,
+  'agentProviders.discover': HOST_MS,
+  'agentProviders.import': AGENT_MS,
+  'sessions.setProvider': AGENT_MS,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */
