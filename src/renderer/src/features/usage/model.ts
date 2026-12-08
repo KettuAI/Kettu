@@ -3,23 +3,18 @@
 
 import type { AgentId } from '@shared/thread'
 import {
-  addCurrencyAmounts,
   partsTotal,
   type ClockZone,
-  type CurrencyAmounts,
   type HourUsage,
   type TokenParts,
-  type UsageAgentId,
   type UsageScope,
   type UsageSummary,
 } from '@shared/usage'
 
-export type UsageViewMode = 'usage' | 'gateway'
-export type ProviderFilter = string | 'all'
 export type RangeKind = '1' | '7' | '30' | '90' | '365' | 'all'
 /** A custom range holds local day starts, both ends included. */
 export type RangeChoice = { kind: RangeKind } | { kind: 'custom'; from: number; to: number }
-export type AgentFilter = UsageAgentId | 'all'
+export type AgentFilter = AgentId | 'all'
 
 /** What the figures, the trend and the breakdowns count. */
 export type Metric = 'tokens' | 'requests' | 'cost'
@@ -62,19 +57,17 @@ export const BREAKDOWN_ROWS = 5
 const HOUR_MS = 3_600_000
 const QUARTER_MS = 900_000
 
-function emptyParts(): TokenParts {
-  return {
-    input: 0,
-    output: 0,
-    reasoning: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    requests: 0,
-    turns: 0,
-    cost: null,
-    unpricedTokens: 0,
-    cacheSaved: 0,
-  }
+const ZERO: TokenParts = {
+  input: 0,
+  output: 0,
+  reasoning: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  requests: 0,
+  turns: 0,
+  cost: null,
+  unpricedTokens: 0,
+  cacheSaved: 0,
 }
 
 /** The start of the local day `at` falls in. */
@@ -236,9 +229,9 @@ export interface DayTotal {
   total: number
   parts: TokenParts
   /** Each agent's tokens. */
-  byAgent: Partial<Record<UsageAgentId, number>>
+  byAgent: Partial<Record<AgentId, number>>
   /** Each agent's own parts, for a metric other than tokens. */
-  agentParts: Partial<Record<UsageAgentId, TokenParts>>
+  agentParts: Partial<Record<AgentId, TokenParts>>
 }
 
 /** Each requested day's totals for the agents the filter keeps; days with nothing are zero. */
@@ -249,7 +242,7 @@ export function dayTotals(
 ): DayTotal[] {
   const days: DayTotal[] = starts
     .slice(0, -1)
-    .map((day) => ({ day, total: 0, parts: emptyParts(), byAgent: {}, agentParts: {} }))
+    .map((day) => ({ day, total: 0, parts: { ...ZERO }, byAgent: {}, agentParts: {} }))
   for (const row of summary.days) {
     if (agent !== 'all' && row.agentId !== agent) continue
     const day = days[row.day]
@@ -258,7 +251,7 @@ export function dayTotals(
     day.total += total
     day.byAgent[row.agentId] = (day.byAgent[row.agentId] ?? 0) + total
     let agentParts = day.agentParts[row.agentId]
-    if (!agentParts) day.agentParts[row.agentId] = agentParts = emptyParts()
+    if (!agentParts) day.agentParts[row.agentId] = agentParts = { ...ZERO }
     addInto(agentParts, row)
     addInto(day.parts, row)
   }
@@ -276,22 +269,6 @@ function addInto(sum: TokenParts, add: TokenParts): void {
   sum.unpricedTokens += add.unpricedTokens
   sum.cacheSaved += add.cacheSaved
   if (add.cost !== null) sum.cost = (sum.cost ?? 0) + add.cost
-  if (add.costs) {
-    sum.costs ??= {}
-    addCurrencyAmounts(sum.costs, add.costs)
-  }
-  if (add.gatewayCosts) {
-    sum.gatewayCosts ??= {}
-    addCurrencyAmounts(sum.gatewayCosts, add.gatewayCosts)
-  }
-  if (add.subscriptionCosts) {
-    sum.subscriptionCosts ??= {}
-    addCurrencyAmounts(sum.subscriptionCosts, add.subscriptionCosts)
-  }
-  if (add.cacheSavedByCurrency) {
-    sum.cacheSavedByCurrency ??= {}
-    addCurrencyAmounts(sum.cacheSavedByCurrency, add.cacheSavedByCurrency)
-  }
 }
 
 export interface Figures {
@@ -318,7 +295,7 @@ export function figures(
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): Figures {
-  const parts = emptyParts()
+  const parts = { ...ZERO }
   let total = 0
   let tokens = 0
   let activeDays = 0
@@ -332,9 +309,7 @@ export function figures(
     activeDays++
     tokens += day.total
     addInto(parts, day.parts)
-    if (day.parts.cost !== null || (day.parts.costs && Object.keys(day.parts.costs).length > 0)) {
-      priced = true
-    }
+    if (day.parts.cost !== null) priced = true
     const value = metricValue(day.parts, metric, scope) ?? 0
     total += value
     if (value > 0 && (!peak || value > peak.total)) peak = { day: day.day, total: value }
@@ -462,7 +437,7 @@ export interface TrendBar {
   from: number
   to: number
   total: number
-  byAgent: Partial<Record<UsageAgentId, number>>
+  byAgent: Partial<Record<AgentId, number>>
 }
 
 export type TrendUnit = 'hour' | 'day' | 'week' | 'month'
@@ -496,7 +471,7 @@ export function trend(
     }
     bar.to = addDays(day.day, 1)
     bar.total += metricValue(day.parts, metric, scope) ?? 0
-    for (const [agentId, parts] of Object.entries(day.agentParts) as [UsageAgentId, TokenParts][]) {
+    for (const [agentId, parts] of Object.entries(day.agentParts) as [AgentId, TokenParts][]) {
       bar.byAgent[agentId] = (bar.byAgent[agentId] ?? 0) + (metricValue(parts, metric, scope) ?? 0)
     }
   }
@@ -511,11 +486,8 @@ export function hourBars(
   scope: UsageScope = 'computer',
 ): TrendBar[] {
   return hours.map((hour, i) => {
-    const byAgent: Partial<Record<UsageAgentId, number>> = {}
-    for (const [agentId, parts] of Object.entries(hour.agentParts) as [
-      UsageAgentId,
-      TokenParts,
-    ][]) {
+    const byAgent: Partial<Record<AgentId, number>> = {}
+    for (const [agentId, parts] of Object.entries(hour.agentParts) as [AgentId, TokenParts][]) {
       byAgent[agentId] = metricValue(parts, metric, scope) ?? 0
     }
     return {
@@ -528,18 +500,12 @@ export function hourBars(
 }
 
 /** The agents with usage in the bars, in the given order: the trend's series, bottom first. */
-export function seriesOf<T extends UsageAgentId = UsageAgentId>(
-  bars: readonly TrendBar[],
-  order: readonly T[],
-): T[] {
+export function seriesOf(bars: readonly TrendBar[], order: readonly AgentId[]): AgentId[] {
   return order.filter((id) => bars.some((bar) => (bar.byAgent[id] ?? 0) > 0))
 }
 
 /** The series the legend leaves shown; all of them when it would leave none. */
-export function shownSeries<T extends string = UsageAgentId>(
-  series: readonly T[],
-  hidden: readonly T[],
-): T[] {
+export function shownSeries(series: readonly AgentId[], hidden: readonly AgentId[]): AgentId[] {
   const shown = series.filter((id) => !hidden.includes(id))
   return shown.length > 0 ? shown : [...series]
 }
@@ -548,11 +514,11 @@ export function shownSeries<T extends string = UsageAgentId>(
  * What the legend hides once `chosen` are the series pressed: the others, unless that is all of
  * them, since the last one shown stays.
  */
-export function legendHidden<T extends string = UsageAgentId>(
-  series: readonly T[],
-  chosen: readonly T[],
-  hidden: readonly T[],
-): readonly T[] {
+export function legendHidden(
+  series: readonly AgentId[],
+  chosen: readonly AgentId[],
+  hidden: readonly AgentId[],
+): readonly AgentId[] {
   const next = series.filter((id) => !chosen.includes(id))
   return next.length < series.length ? next : hidden
 }
@@ -605,17 +571,15 @@ export interface BreakdownRow {
   /** The folder, for a project's tooltip. */
   path: string | null
   /** The agents with usage in the row, the most tokens first. */
-  agents: UsageAgentId[]
+  agents: AgentId[]
   /** The row's tokens, which rank rows a metric cannot price. */
   total: number
   /** The row's value in the metric; null for a row no price covers. */
   value: number | null
-  /** Multi-currency costs summed without conversion, when priced. */
-  costs?: CurrencyAmounts
 }
 
 interface RowSum extends Omit<BreakdownRow, 'agents'> {
-  byAgent: Map<UsageAgentId, number>
+  byAgent: Map<AgentId, number>
 }
 
 /** The rows with usage, the most of the metric first, then the most tokens. */
@@ -634,11 +598,11 @@ function addRow(
   key: string,
   name: string | null,
   path: string | null,
-  row: TokenParts & { agentId: UsageAgentId },
+  row: TokenParts & { agentId: AgentId },
   metric: Metric,
   scope: UsageScope,
 ): void {
-  const sum: RowSum = rows.get(key) ?? {
+  const sum = rows.get(key) ?? {
     key,
     name,
     path,
@@ -649,10 +613,6 @@ function addRow(
   const tokens = partsTotal(row)
   sum.total += tokens
   if (tokens > 0) sum.byAgent.set(row.agentId, (sum.byAgent.get(row.agentId) ?? 0) + tokens)
-  if (row.costs) {
-    sum.costs ??= {}
-    addCurrencyAmounts(sum.costs, row.costs)
-  }
   if (metricKind(metric, scope) === 'cost') {
     if (row.cost !== null) sum.value = (sum.value ?? 0) + row.cost
   } else {
@@ -696,7 +656,6 @@ export interface RestRow {
   total: number
   /** Null when no price covers any of them. */
   value: number | null
-  costs?: CurrencyAmounts
 }
 
 /**
@@ -710,15 +669,12 @@ export function foldRows(
   if (rows.length <= shown + 1) return { rows: [...rows], rest: null }
   const others = rows.slice(shown)
   const priced = others.filter((row) => row.value !== null)
-  const costs: CurrencyAmounts = {}
-  for (const row of others) addCurrencyAmounts(costs, row.costs)
   return {
     rows: rows.slice(0, shown),
     rest: {
       count: others.length,
       total: others.reduce((sum, row) => sum + row.total, 0),
       value: priced.length > 0 ? priced.reduce((sum, row) => sum + row.value!, 0) : null,
-      ...(Object.keys(costs).length > 0 ? { costs } : {}),
     },
   }
 }
@@ -757,14 +713,14 @@ export interface DetailedBreakdownRow {
   /** Full folder path for projects; null otherwise. */
   path: string | null
   /** Agents with usage in the row, ordered by tokens descending. */
-  agents: UsageAgentId[]
+  agents: AgentId[]
   tokens: number
   value: number | null
   parts: TokenParts
 }
 
 interface DetailedRowSum extends Omit<DetailedBreakdownRow, 'agents'> {
-  byAgent: Map<UsageAgentId, number>
+  byAgent: Map<AgentId, number>
 }
 
 function addDetailedRow(
@@ -772,18 +728,18 @@ function addDetailedRow(
   key: string,
   name: string | null,
   path: string | null,
-  row: TokenParts & { agentId: UsageAgentId },
+  row: TokenParts & { agentId: AgentId },
   metric: Metric,
   scope: UsageScope,
 ): void {
-  const sum: DetailedRowSum = rows.get(key) ?? {
+  const sum = rows.get(key) ?? {
     key,
     name,
     path,
     byAgent: new Map(),
     tokens: 0,
     value: metricKind(metric, scope) === 'cost' ? null : 0,
-    parts: emptyParts(),
+    parts: { ...ZERO },
   }
   const tokens = partsTotal(row)
   sum.tokens += tokens
@@ -902,8 +858,7 @@ export function seriesColor(index: number): string {
  * An agent's series color, by its place in `order`, so a color follows the agent whatever a
  * filter leaves; one no longer in `order` takes the place after those that are.
  */
-export function agentColor(agentId: UsageAgentId, order: readonly AgentId[]): string {
-  if (agentId === '') return SERIES[SERIES.length - 1]!
+export function agentColor(agentId: AgentId, order: readonly AgentId[]): string {
   const index = order.indexOf(agentId)
   return seriesColor(index < 0 ? order.length : index)
 }

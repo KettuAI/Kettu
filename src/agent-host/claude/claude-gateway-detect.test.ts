@@ -349,16 +349,20 @@ describe('Claude Code custom model gateway detection (#3456)', () => {
     expect(agents.status('claude-code').signIn).toBe('required')
   })
 
-  it('rejects legacy setApiKey for claude-code now that providers manage custom endpoints', async () => {
+  it('immediately reflects custom model gateway after setApiKey with baseUrl', async () => {
     const { agents } = await setupClaudeManager()
     await agents.list()
 
-    await expect(
-      agents.setApiKey('claude-code', {
-        baseUrl: 'http://127.0.0.1:3425',
-        key: 'magpie-token',
-      }),
-    ).rejects.toThrow()
+    await agents.setApiKey('claude-code', {
+      baseUrl: 'http://127.0.0.1:3425',
+      key: 'magpie-token',
+    })
+    expect(agents.status('claude-code').account).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(agents.status('claude-code').signIn).toBe('signed-in')
   })
 
   it('detects third-party gateway configured in settings.local.json even when claude auth status says signed out', async () => {

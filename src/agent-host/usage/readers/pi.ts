@@ -186,7 +186,6 @@ function readRecord(
     const times = parsePiTimes(record.timestamp, message.timestamp, message.durationMs)
     const at = times.at ?? fallbackAt
     const entryId = nonEmpty(record.id)
-    const responseId = nonEmpty(message.responseId)
     // Keying by entry id + timestamp deduplicates entries copied into forked Pi session files.
     const key = entryId ? `pi:${entryId}:${at}` : `pi:line:${state.sessionId ?? file}:${lineEnd}`
 
@@ -194,7 +193,6 @@ function readRecord(
       key,
       source: 'log',
       agentId: AGENT_ID,
-      responseId,
       sessionId: state.sessionId,
       project: state.project,
       model: rawModel ? normalizeModel(rawModel) : '',

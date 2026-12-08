@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -985,6 +985,181 @@ describe('Antigravity 多账号用量去重与 v6 迁移 (#4228)', () => {
       expect(manager.sources('computer')['antigravity~work']).toBe('log')
     } finally {
       await manager.close()
+    }
+  })
+
+  it('upgrades a v7 (v0.1.57) gateway schema cleanly to v8 while restoring deduped log/kettu buckets', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const at = Date.UTC(2026, 11, 7, 10, 0, 0)
+    const quarter = Math.floor(at / 900_000)
+
+    const raw = new DatabaseSync(file)
+    try {
+      raw.exec(`
+        CREATE TABLE usage (
+          key             TEXT PRIMARY KEY,
+          source          TEXT NOT NULL,
+          agent_id        TEXT NOT NULL,
+          provider        TEXT NOT NULL DEFAULT '',
+          response_id     TEXT,
+          matched_gateway TEXT,
+          session_id      TEXT,
+          project         TEXT,
+          model           TEXT NOT NULL,
+          at              INTEGER NOT NULL,
+          input           INTEGER NOT NULL,
+          output          INTEGER NOT NULL,
+          reasoning       INTEGER,
+          cache_read      INTEGER NOT NULL,
+          cache_write     INTEGER NOT NULL,
+          cache_write_1h  INTEGER NOT NULL,
+          turn            INTEGER NOT NULL,
+          cost            REAL
+        ) STRICT, WITHOUT ROWID;
+        CREATE INDEX usage_by_agent ON usage (source, agent_id);
+        CREATE INDEX usage_by_response_id ON usage (response_id) WHERE response_id IS NOT NULL;
+        CREATE INDEX usage_by_dedup ON usage (source, agent_id, at) WHERE matched_gateway IS NULL;
+        CREATE TABLE buckets (
+          quarter        INTEGER NOT NULL,
+          source         TEXT NOT NULL,
+          agent_id       TEXT NOT NULL,
+          provider       TEXT NOT NULL DEFAULT '',
+          model          TEXT NOT NULL,
+          project        TEXT NOT NULL,
+          reported       INTEGER NOT NULL DEFAULT 0,
+          rows           INTEGER NOT NULL,
+          input          INTEGER NOT NULL,
+          output         INTEGER NOT NULL,
+          reasoning      INTEGER NOT NULL,
+          cache_read     INTEGER NOT NULL,
+          cache_write    INTEGER NOT NULL,
+          cache_write_1h INTEGER NOT NULL,
+          turns          INTEGER NOT NULL,
+          cost           REAL NOT NULL DEFAULT 0,
+          PRIMARY KEY (quarter, source, agent_id, provider, model, project, reported)
+        ) STRICT, WITHOUT ROWID;
+        CREATE TABLE cursors (
+          id        TEXT PRIMARY KEY,
+          agent_id  TEXT NOT NULL,
+          size      INTEGER NOT NULL,
+          mtime_ns  INTEGER NOT NULL,
+          offset    INTEGER NOT NULL,
+          tail      INTEGER,
+          state     TEXT,
+          seen_at   INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX cursors_by_agent ON cursors (agent_id);
+        CREATE TABLE gateway_requests (
+          id TEXT PRIMARY KEY,
+          start INTEGER NOT NULL
+        ) STRICT, WITHOUT ROWID;
+      `)
+      raw
+        .prepare(
+          `INSERT INTO usage (key, source, agent_id, provider, response_id, matched_gateway, session_id, project, model, at, input, output, reasoning, cache_read, cache_write, cache_write_1h, turn, cost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'claude:msg_1',
+          'log',
+          'claude-code',
+          'openrouter',
+          'msg_1',
+          'gw_1',
+          's1',
+          '/repo',
+          'claude-sonnet-4-6',
+          at,
+          1_200,
+          300,
+          null,
+          400,
+          0,
+          0,
+          1,
+          null,
+        )
+      raw
+        .prepare(
+          `INSERT INTO usage (key, source, agent_id, provider, response_id, matched_gateway, session_id, project, model, at, input, output, reasoning, cache_read, cache_write, cache_write_1h, turn, cost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'gw:gw_1',
+          'gateway',
+          'claude-code',
+          'openrouter',
+          'msg_1',
+          null,
+          's1',
+          '/repo',
+          'claude-sonnet-4-6',
+          at,
+          1_200,
+          300,
+          null,
+          400,
+          0,
+          0,
+          1,
+          null,
+        )
+      // Simulate v7 state where the gateway bucket replaced the deduped log bucket.
+      raw
+        .prepare(
+          `INSERT INTO buckets (quarter, source, agent_id, provider, model, project, reported, rows, input, output, reasoning, cache_read, cache_write, cache_write_1h, turns, cost)
+           VALUES (?, 'gateway', 'claude-code', 'openrouter', 'claude-sonnet-4-6', '/repo', 0, 1, 1200, 300, 0, 400, 0, 0, 1, 0)`,
+        )
+        .run(quarter)
+      raw.prepare('INSERT INTO gateway_requests (id, start) VALUES (?, ?)').run('gw_1', at)
+      raw
+        .prepare(
+          'INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at) VALUES (?, ?, 10, 10, 10, NULL, NULL, 10)',
+        )
+        .run('gateway:2026-12-07.jsonl', 'gateway')
+      raw.exec('PRAGMA user_version = 7')
+    } finally {
+      raw.close()
+    }
+
+    const db = UsageDb.open(file, () => {})
+    try {
+      expect(db.status).toBe('ok')
+      const totals = db.totals(0, Date.UTC(2026, 11, 8), { 'claude-code': 'log' })
+      expect(totals).toHaveLength(1)
+      expect(totals[0]).toMatchObject({
+        agentId: 'claude-code',
+        input: 1_200,
+        output: 300,
+        cacheRead: 400,
+      })
+      expect(db.cursor('gateway:2026-12-07.jsonl')).toBeNull()
+    } finally {
+      db.close()
+    }
+
+    const check = new DatabaseSync(file)
+    try {
+      expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+      expect(
+        check
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gateway_requests'")
+          .get(),
+      ).toBeUndefined()
+      const bucketCols = check
+        .prepare('PRAGMA table_info(buckets)')
+        .all()
+        .map((c) => c.name)
+      expect(bucketCols).not.toContain('provider')
+      const usageCols = check
+        .prepare('PRAGMA table_info(usage)')
+        .all()
+        .map((c) => c.name)
+      expect(usageCols).not.toContain('provider')
+      expect(usageCols).not.toContain('matched_gateway')
+    } finally {
+      check.close()
     }
   })
 })
