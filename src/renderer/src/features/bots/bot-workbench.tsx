@@ -150,7 +150,13 @@ import {
   setBotRecord,
   useBotPanelStore,
 } from '@renderer/stores/bot-panel'
-import { useBotsStore } from '@renderer/stores/bots'
+import {
+  botEmptyStartKey,
+  isDefaultBotEmptyStart,
+  resolveBotEmptyStart,
+  useBotsStore,
+  type BotEmptyComposerStart,
+} from '@renderer/stores/bots'
 import {
   isAway,
   useHostsStore,
@@ -1969,14 +1975,20 @@ export function BotEmptyComposer({
     content: UserContent[]
     startedAt: number
   } | null>(null)
-  const [start, setStart] = useState<{
-    agentId: BotView['agentId']
-    model: string | null
-    effort: string | null
-    mode: string | null
-  }>({ agentId: bot.agentId, model: bot.model, effort: bot.effort, mode: null })
+  const chatKey = botEmptyStartKey(bot.id, shownChat.id)
+  const savedStart = useBotsStore((s) => s.emptyStart[chatKey] ?? null)
+  const setEmptyStart = useBotsStore((s) => s.setEmptyStart)
+  const clearEmptyStart = useBotsStore((s) => s.clearEmptyStart)
+  const start = useMemo<BotEmptyComposerStart>(
+    () => resolveBotEmptyStart(bot, savedStart),
+    [bot, savedStart],
+  )
+  const updateStart = (updater: (current: BotEmptyComposerStart) => BotEmptyComposerStart) => {
+    const next = updater(start)
+    if (isDefaultBotEmptyStart(bot, next)) clearEmptyStart(chatKey)
+    else setEmptyStart(chatKey, next)
+  }
   const sendingRef = useRef(false)
-  const chatKey = `${bot.id}:${shownChat.id}`
   const draft = isMain ? botDraftId(bot.id) : botDraftId(chatKey)
   const activePending = (pendingPrompt?.key === chatKey ? pendingPrompt : null) ?? storePending
   const disabled = bot.paused || offline || sending || activePending !== null
@@ -2007,7 +2019,7 @@ export function BotEmptyComposer({
   const modeControl = useModeControl(
     emptyMode,
     (_optionId, next) => {
-      if (typeof next === 'string') setStart((current) => ({ ...current, mode: next }))
+      if (typeof next === 'string') updateStart((current) => ({ ...current, mode: next }))
       return Promise.resolve(true)
     },
     {
@@ -2235,7 +2247,7 @@ export function BotEmptyComposer({
             owner={bot.name}
             value={{ agentId: start.agentId, model: start.model, effort: start.effort }}
             onChange={(next) =>
-              setStart((current) => ({
+              updateStart((current) => ({
                 ...current,
                 ...next,
                 mode: next.agentId !== current.agentId ? null : current.mode,

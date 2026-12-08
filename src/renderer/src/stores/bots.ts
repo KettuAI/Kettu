@@ -160,6 +160,89 @@ export function nextBotChannelGraceExpiry(grace: BotChannelGraceMap): number | n
   return earliest
 }
 
+/** 空对话（尚未发出首条消息）的手动起始配置，与草稿同步跨卸载保留，发送或移除后清理。 */
+export interface BotEmptyComposerStart {
+  agentId: BotView['agentId']
+  model: string | null
+  effort: string | null
+  mode: string | null
+}
+
+/** 生成空对话起始配置缓存键，与 `BotEmptyComposer` 的 `chatKey` 保持一致。 */
+export function botEmptyStartKey(botId: string, chatId: string): string {
+  return `${botId}:${chatId}`
+}
+
+/** 判断起始配置是否与 Bot 当前默认配置完全一致（无任何手动覆写）。 */
+export function isDefaultBotEmptyStart(
+  bot: Pick<BotView, 'agentId' | 'model' | 'effort'>,
+  start: BotEmptyComposerStart,
+): boolean {
+  return (
+    start.agentId === bot.agentId &&
+    start.model === bot.model &&
+    start.effort === bot.effort &&
+    start.mode === null
+  )
+}
+
+/** 合并草稿态缓存与 Bot 默认配置：存在手动覆写时优先使用缓存，否则动态跟随 Bot 默认值。 */
+export function resolveBotEmptyStart(
+  bot: Pick<BotView, 'agentId' | 'model' | 'effort'>,
+  saved: BotEmptyComposerStart | null | undefined,
+): BotEmptyComposerStart {
+  return (
+    saved ?? {
+      agentId: bot.agentId,
+      model: bot.model,
+      effort: bot.effort,
+      mode: null,
+    }
+  )
+}
+
+/** 按 Bot 最新对话快照清理已发出首条消息、已归档或已删除的空对话起始配置缓存。 */
+function pruneBotEmptyStarts(
+  emptyStart: Record<string, BotEmptyComposerStart>,
+  bot: BotView,
+): { emptyStart: Record<string, BotEmptyComposerStart>; changed: boolean } {
+  const prefix = `${bot.id}:`
+  const chats = botChats(bot)
+  const keepKeys = new Set<string>()
+  for (const chat of chats) {
+    const started = chat.sessionId !== null || (chat.kind === 'main' && bot.mainSessionId !== null)
+    if (!started && !chat.archived) keepKeys.add(botEmptyStartKey(bot.id, chat.id))
+  }
+  let changed = false
+  const next: Record<string, BotEmptyComposerStart> = {}
+  for (const [key, value] of Object.entries(emptyStart)) {
+    if (key.startsWith(prefix) && !keepKeys.has(key)) {
+      changed = true
+      continue
+    }
+    next[key] = value
+  }
+  return changed ? { emptyStart: next, changed: true } : { emptyStart, changed: false }
+}
+
+/** 清理指定 Bot 下的全部空对话起始配置缓存。 */
+function dropBotEmptyStarts(
+  emptyStart: Record<string, BotEmptyComposerStart>,
+  botId: string,
+): { emptyStart: Record<string, BotEmptyComposerStart>; changed: boolean } {
+  const prefix = `${botId}:`
+  let changed = false
+  const next: Record<string, BotEmptyComposerStart> = {}
+  for (const [key, value] of Object.entries(emptyStart)) {
+    if (key.startsWith(prefix)) {
+      changed = true
+      continue
+    }
+    next[key] = value
+  }
+  return changed ? { emptyStart: next, changed: true } : { emptyStart, changed: false }
+}
+
 interface BotsStore {
   /** Every host's Bots, this computer's and those of the hosts it connects to. */
   byId: Record<string, BotView>
@@ -179,6 +262,8 @@ interface BotsStore {
   pendingMain: Record<string, { content: UserContent[]; startedAt: number }>
   /** First prompt being sent into another chat whose session has not opened yet, by chat ID. */
   pendingChat: Record<string, { content: UserContent[]; startedAt: number }>
+  /** 空对话（尚未创建 session）中用户手动切换的模型/智能体/思考强度/权限模式，按 `${botId}:${chatId}` 缓存。 */
+  emptyStart: Record<string, BotEmptyComposerStart>
   /** The chat each Bot's page shows, by Bot ID; the main chat when absent. */
   chatShown: Record<string, string>
   /** This computer's read, as the rest of the window waits for it. */
@@ -208,6 +293,10 @@ interface BotsStore {
   resetMain(botId: string): Promise<BotView>
   /** Shows one of a Bot's chats on its page. */
   showChat(botId: string, chatId: string): void
+  /** 持久化空对话的手动起始模型/权限模式覆写。 */
+  setEmptyStart(chatKey: string, start: BotEmptyComposerStart): void
+  /** 清理单个空对话的手动起始配置覆写。 */
+  clearEmptyStart(chatKey: string): void
   /** Opens a new chat (or the empty one already open) and shows it. */
   newChat(botId: string): Promise<string>
   /** Sends into a chat other than the main one; its first message can pick its agent. */
@@ -558,6 +647,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   avatars: {},
   pendingMain: {},
   pendingChat: {},
+  emptyStart: {},
   chatShown: {},
   loaded: false,
   error: null,
@@ -591,10 +681,42 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           if ((state.homes[req.botId] ?? null) !== hostId) requestsById[id] = req
         }
         for (const req of requests) requestsById[req.id] = req
+        let emptyStart = state.emptyStart
+        let emptyStartChanged = false
+        for (const id of Object.keys(state.byId)) {
+          if ((state.homes[id] ?? null) === hostId && !ids.has(id)) {
+            const dropped = dropBotEmptyStarts(emptyStart, id)
+            if (dropped.changed) {
+              emptyStart = dropped.emptyStart
+              emptyStartChanged = true
+            }
+          }
+        }
+        for (const bot of bots) {
+          const pruned = pruneBotEmptyStarts(emptyStart, bot)
+          if (pruned.changed) {
+            emptyStart = pruned.emptyStart
+            emptyStartChanged = true
+          }
+        }
         const syncedAt = { ...state.syncedAt, [hostId ?? '']: Date.now() }
         return hostId === null
-          ? { byId, homes, requestsById, syncedAt, loaded: true, error: null }
-          : { byId, homes, requestsById, syncedAt }
+          ? {
+              byId,
+              homes,
+              requestsById,
+              syncedAt,
+              ...(emptyStartChanged ? { emptyStart } : {}),
+              loaded: true,
+              error: null,
+            }
+          : {
+              byId,
+              homes,
+              requestsById,
+              syncedAt,
+              ...(emptyStartChanged ? { emptyStart } : {}),
+            }
       })
       const nextChannels = Array.isArray(list.channels) ? list.channels : []
       if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
@@ -702,6 +824,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async resetMain(botId) {
     const bot = await host('bots.resetMain', { botId })
+    const mainChat = botChats(bot)[0]
+    if (mainChat) get().clearEmptyStart(botEmptyStartKey(botId, mainChat.id))
     get().receiveBot(bot)
     return bot
   },
@@ -712,6 +836,31 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ? state
         : { chatShown: { ...state.chatShown, [botId]: chatId } },
     )
+  },
+
+  setEmptyStart(chatKey, start) {
+    set((state) => {
+      const prev = state.emptyStart[chatKey]
+      if (
+        prev &&
+        prev.agentId === start.agentId &&
+        prev.model === start.model &&
+        prev.effort === start.effort &&
+        prev.mode === start.mode
+      ) {
+        return state
+      }
+      return { emptyStart: { ...state.emptyStart, [chatKey]: start } }
+    })
+  },
+
+  clearEmptyStart(chatKey) {
+    set((state) => {
+      if (!(chatKey in state.emptyStart)) return state
+      const emptyStart = { ...state.emptyStart }
+      delete emptyStart[chatKey]
+      return { emptyStart }
+    })
   },
 
   async newChat(botId) {
@@ -1175,10 +1324,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       const clearPending = bot.mainSessionId !== null && bot.id in state.pendingMain
       const pendingMain = clearPending ? { ...state.pendingMain } : state.pendingMain
       if (clearPending) delete pendingMain[bot.id]
+      const pruned = pruneBotEmptyStarts(state.emptyStart, bot)
       return {
         byId: { ...state.byId, [bot.id]: bot },
         homes: state.homes[bot.id] === hostId ? state.homes : { ...state.homes, [bot.id]: hostId },
         ...(clearPending ? { pendingMain } : {}),
+        ...(pruned.changed ? { emptyStart: pruned.emptyStart } : {}),
       }
     })
   },
@@ -1193,10 +1344,17 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       delete homes[botId]
       const pendingMain = { ...state.pendingMain }
       delete pendingMain[botId]
+      const dropped = dropBotEmptyStarts(state.emptyStart, botId)
       const requestsById = Object.fromEntries(
         Object.entries(state.requestsById).filter(([, req]) => req.botId !== botId),
       )
-      return { byId, homes, pendingMain, requestsById }
+      return {
+        byId,
+        homes,
+        pendingMain,
+        requestsById,
+        ...(dropped.changed ? { emptyStart: dropped.emptyStart } : {}),
+      }
     })
   },
 
