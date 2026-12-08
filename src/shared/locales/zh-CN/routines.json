@@ -215,7 +215,7 @@
     "promptDescription": "定时任务每次运行时原样发送。",
     "promptPlaceholder": "每次运行时，智能体要做什么？",
     "project": "项目",
-    "projectDescription": "它的运行在此工作。",
+    "projectDescription": "选择任务运行所在的项目。",
     "noProject": "不属于项目",
     "agent": "智能体和模型",
     "agentDescription": "它的运行使用的智能体、模型和选项。",

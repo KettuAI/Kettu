@@ -700,6 +700,10 @@
   min-width: 0;
   justify-content: flex-start;
 }
+.k-frame > * > [data-icon='inline-end'] {
+  margin-left: auto;
+  flex-shrink: 0;
+}
 .k-time {
   width: 96px;
   text-align: center;
