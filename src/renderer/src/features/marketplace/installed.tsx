@@ -147,7 +147,12 @@ function RestrictedAgentsIndicator({ agents }: { agents: 'all' | AgentId[] }) {
   if (agents === 'all') return null
   if (allAgents.length > 0 && allAgents.every((a) => agents.includes(a.id))) return null
   if (agents.length === 0) {
-    return <span className="mx-who__text">{t('redesign.installed.noAgents')}</span>
+    const label = t('redesign.installed.noAgents')
+    return (
+      <span className="mx-who__text" title={label}>
+        {label}
+      </span>
+    )
   }
   const names = agents.map((id) => agentName(id))
   const shownNames =
@@ -160,7 +165,7 @@ function RestrictedAgentsIndicator({ agents }: { agents: 'all' | AgentId[] }) {
   return (
     <span className="mx-who" title={names.join(', ')}>
       {agents.slice(0, 3).map((id) => (
-        <span key={id}>
+        <span key={id} className="mx-who__mark">
           <AgentMark agent={id} size={14} hostId={hostId} dot={null} />
         </span>
       ))}
