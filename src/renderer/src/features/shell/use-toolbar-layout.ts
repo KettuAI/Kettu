@@ -13,6 +13,8 @@ import { useViewStore } from '@renderer/stores/view'
 import { useNarrowWindow } from './narrow'
 import { useToolbarStore, visibleToolbarItems } from './toolbar-model'
 
+type MeasureSource = 'layout' | 'side' | 'tools'
+
 function outerWidth(el: HTMLElement): number {
   const style = getComputedStyle(el)
   const left = parseFloat(style.marginLeft) || 0
@@ -40,7 +42,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const toolbarHidden = useSettingsStore((s) => s.settings.appearance.toolbarHidden)
-  const foldedLength = useToolbarStore((s) => s.folded.length)
+  const hasFolded = useToolbarStore((s) => s.folded.length > 0)
   const debug = useDebugStore((s) => s.status.on)
   const fullScreen = useWindowFullScreen()
 
@@ -61,6 +63,8 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const lastZoomRef = useRef(zoom)
   const lastConfigKeyRef = useRef(`${leftKey}|${rightKey}|${showHistory ? 1 : 0}`)
   const unfoldedForKeyRef = useRef<string | null>(null)
+  const measureRef = useRef<(source: MeasureSource, sideInlineSize?: number) => void>(() => {})
+  const deferredFoldFrameRef = useRef(0)
 
   useLayoutEffect(() => {
     if (lastZoomRef.current !== zoom) {
@@ -88,10 +92,24 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
 
     const leftIds = leftKey ? (leftKey.split(',') as ToolbarItem[]) : []
     const rightIds = rightKey ? (rightKey.split(',') as ToolbarItem[]) : []
-    let disposed = false
 
-    const measure = (sideInlineSize?: number): void => {
-      if (disposed) return
+    const cancelDeferredFold = (): void => {
+      if (deferredFoldFrameRef.current !== 0) {
+        cancelAnimationFrame(deferredFoldFrameRef.current)
+        deferredFoldFrameRef.current = 0
+      }
+    }
+
+    const scheduleDeferredFold = (): void => {
+      if (deferredFoldFrameRef.current !== 0) return
+      deferredFoldFrameRef.current = requestAnimationFrame(() => {
+        deferredFoldFrameRef.current = 0
+        measureRef.current('layout')
+      })
+    }
+
+    const measure = (source: MeasureSource, sideInlineSize?: number): void => {
+      if (source !== 'tools') cancelDeferredFold()
       const head = side.querySelector<HTMLElement>(':scope > .ui-as-side__head')
       const acts = head?.querySelector<HTMLElement>('.kettu-side-head-actions') ?? null
       const cache = widthCacheRef.current
@@ -129,21 +147,26 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       const store = useToolbarStore.getState()
 
       // Track the expanded/peeking sidebar width for the Settings live preview.
-      const measuredSideWidth = sideInlineSize ?? side.offsetWidth
-      if (active && measuredSideWidth >= SIDEBAR_WIDTH_MIN) {
-        const rounded = Math.round(measuredSideWidth)
-        if (store.sidebarWidth !== rounded) {
-          useToolbarStore.setState({ sidebarWidth: rounded })
+      const measuredSideWidth = sideInlineSize ?? side.getBoundingClientRect().width
+      const roundedSideWidth = Math.round(measuredSideWidth)
+      if (active && roundedSideWidth >= SIDEBAR_WIDTH_MIN) {
+        if (store.sidebarWidth !== roundedSideWidth) {
+          useToolbarStore.setState({ sidebarWidth: roundedSideWidth })
         }
       }
 
       // While collapsed, never fold and keep cornerControlsWidth synced to the real left group.
       if (!active) {
-        previousFoldedRef.current = 0
         if (store.folded.length > 0) {
+          if (source === 'tools') {
+            scheduleDeferredFold()
+            return
+          }
+          previousFoldedRef.current = 0
           useToolbarStore.setState({ folded: [] })
           return
         }
+        previousFoldedRef.current = 0
         const toolsWidth = tools.getBoundingClientRect().width
         if (toolsWidth > 0) {
           const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
@@ -162,6 +185,10 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
         leftIds.some((id) => !cache.has(`left:${id}`)) ||
         rightIds.some((id) => !cache.has(`right:${id}`))
       if (missingMeasured && store.folded.length > 0 && unfoldedForKeyRef.current !== configKey) {
+        if (source === 'tools') {
+          scheduleDeferredFold()
+          return
+        }
         unfoldedForKeyRef.current = configKey
         previousFoldedRef.current = null
         useToolbarStore.setState({ folded: [] })
@@ -198,13 +225,22 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
         active: true,
       })
 
+      const foldChanged = !sameItems(store.folded, result.folded)
+      // Changing folded buttons inside toolsObserver's own callback resizes .ui-as-corner__tools at
+      // the current broadcast depth and triggers a ResizeObserver loop error; defer only that rare
+      // path while sideObserver (shallower depth) and layout effects still fold before paint.
+      if (source === 'tools' && foldChanged) {
+        scheduleDeferredFold()
+        return
+      }
+
       previousFoldedRef.current = result.foldedCount
       const nextState: Partial<{ folded: readonly ToolbarItem[]; cornerControlsWidth: number }> = {}
-      if (!sameItems(store.folded, result.folded)) {
+      if (foldChanged) {
         nextState.folded = result.folded
       }
       // Keep cornerControlsWidth warm while unfolded so collapsing starts with zero shift.
-      if (result.foldedCount === 0) {
+      if (result.foldedCount === 0 && store.folded.length === 0) {
         const toolsWidth = tools.getBoundingClientRect().width
         if (toolsWidth > 0) {
           const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
@@ -219,25 +255,39 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       }
     }
 
-    measure()
+    measureRef.current = measure
+    measure('layout')
+  }, [frame, active, zoom, debug, fullScreen, leftKey, rightKey, showHistory, hasFolded])
+
+  // Keep observers alive across fold and config updates: re-observing .ui-as-side during its own
+  // ResizeObserver callback queues an initial notification at the same depth, tripping a loop error.
+  useLayoutEffect(() => {
+    const root = frame.current
+    if (!root) return
+    const side = root.querySelector<HTMLElement>('.ui-as-app > .ui-as-side')
+    const tools = root.querySelector<HTMLElement>('.ui-as-corner__tools')
+    if (!side || !tools) return
 
     const sideObserver = new ResizeObserver(([entry]) => {
       const size = entry?.borderBoxSize?.[0]?.inlineSize
-      measure(size)
+      measureRef.current('side', size)
     })
     const toolsObserver = new ResizeObserver(() => {
-      measure()
+      measureRef.current('tools')
     })
     sideObserver.observe(side)
     toolsObserver.observe(tools)
-    const onResize = (): void => measure()
+    const onResize = (): void => measureRef.current('layout')
     window.addEventListener('resize', onResize)
 
     return () => {
-      disposed = true
+      if (deferredFoldFrameRef.current !== 0) {
+        cancelAnimationFrame(deferredFoldFrameRef.current)
+        deferredFoldFrameRef.current = 0
+      }
       sideObserver.disconnect()
       toolsObserver.disconnect()
       window.removeEventListener('resize', onResize)
     }
-  }, [frame, active, zoom, debug, fullScreen, leftKey, rightKey, showHistory, foldedLength])
+  }, [frame])
 }
