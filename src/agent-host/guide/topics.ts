@@ -195,7 +195,7 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 
 1. \`list_targets\` shows this computer and all paired computers under your Kettu account with their online status, registered projects, and available agents.
 2. \`list_agents\` (with optional \`host\`) shows the agents a session can be started with, whether each can start now, the permission modes you may give it (including Full access and native modes of agents like OpenCode/Cline), its models, efforts, speed/service tiers, and roles. For a review, pick an agent other than yours when there is one.
-3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, and \`title\`. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass \`"auto"\` when you already have Full access, or the child may pause on approval cards while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
+3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, and \`title\`. Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass \`"auto"\` when you already have Full access, or the child may pause on approval cards while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
 4. Set \`report\` to false for work whose result you do not need.
 
 ## Reusing vs archiving and starting fresh
@@ -726,6 +726,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
       'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
       'user with a card (Deny, Just this once, Add to grants).\n' +
+      '- A Bot work session with write access automatically isolates in a git worktree (ignoring ' +
+      '`worktree: false`). In multi-repo projects with more than 8 repositories, pass `repositories` ' +
+      '(relative or full paths) to `start_session` to pick which sub-repositories to include.\n' +
       '- A Bot work session that changed code in its own worktree runs the checks ROLE.md names ' +
       "(else the project's type check, related tests and build), then calls `report_delivery`; " +
       'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +

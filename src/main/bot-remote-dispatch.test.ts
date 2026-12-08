@@ -247,6 +247,59 @@ describe('dispatchRemoteBotSession', () => {
     const normalPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
     expect(normalPayload?.registerProject).toBeUndefined()
   })
+
+  it('透传并按远端平台解析 repositories，且不把 worktree/repositories 报错误包成升级提示 (#4476)', async () => {
+    const callHost = vi.fn<
+      (
+        hostId: string,
+        method: string,
+        payload: unknown,
+      ) => Promise<{ id: string; branch: string | null }>
+    >(async () => ({ id: 'remote-multi-1', branch: 'kettu/fix' }))
+
+    const okRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        projectPath: '/srv/Projects',
+        scope: { level: 'edit', web: true },
+        worktree: true,
+        repositories: ['kettu', '/srv/Projects/relay'],
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(okRes.ok).toBe(true)
+    expect(callHost).toHaveBeenCalledWith(
+      expect.any(String),
+      'sessions.create',
+      expect.objectContaining({
+        worktree: {
+          base: 'HEAD',
+          repositories: ['/srv/Projects/kettu', '/srv/Projects/relay'],
+        },
+      }),
+    )
+
+    // 远端抛出 tooManyRepos 时，应保留原始可选仓库报错，不能被误包成 "Upgrade Kettu" 提示。
+    const tooManyMsg =
+      'Select which repositories to include in this worktree (12 Git repositories found). Pass `repositories` to `start_session`.'
+    const failHost = vi.fn(async () => {
+      throw { code: 'invalid_params', message: tooManyMsg }
+    })
+    const errRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        projectPath: '/srv/Projects',
+        scope: { level: 'edit', web: true },
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost: failHost,
+    })
+    expect(errRes.ok).toBe(false)
+    if (!errRes.ok) {
+      expect(errRes.message).toContain('repositories')
+      expect(errRes.message).not.toContain('Upgrade Kettu')
+    }
+  })
 })
 
 describe('checkRemoteBotFolder (#3472)', () => {

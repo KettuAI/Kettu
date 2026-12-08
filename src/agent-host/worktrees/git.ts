@@ -46,9 +46,11 @@ import {
 import { runSetup } from './setup'
 import {
   computeTaskFolderLayout,
+  formatTooManyReposMessage,
   groupByNestingLayers,
   removeContainerSafely,
   resolveAddedRepositoryPath,
+  resolveRequestedRepositories,
   selectWorktreeRepositories,
   sharePlainProjectEntries,
   sortDeepestFirst,
@@ -727,7 +729,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     })
     if (!selection.ok) {
       if (selection.reason === 'too_many') {
-        throw invalidParams(t('worktree.tooManyRepos'))
+        throw invalidParams(
+          formatTooManyReposMessage({
+            baseMessage: t('worktree.tooManyRepos'),
+            available: validRepos,
+            projectRoot: ownerRoot,
+            platform,
+          }),
+        )
       }
       if (selection.reason === 'invalid' && selection.invalidPath) {
         const isKnownUnborn = allProjectRepos.some((repo) =>
@@ -869,20 +878,50 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const canonicalProjectRepos: string[] = []
     const seenProject = new Set<string>()
     for (const repo of rawProjectRepos) {
-      const resolved = await canonical(repo).catch(() => repo)
+      const candidate = p.isAbsolute(repo) ? repo : p.resolve(ownerRoot, repo)
+      const resolved = await canonical(candidate).catch(() => candidate)
       const key = pathKey(resolved, platform)
       if (seenProject.has(key)) continue
       seenProject.add(key)
       canonicalProjectRepos.push(resolved)
     }
 
-    const requestedCanonical =
-      request.repositories === undefined
-        ? undefined
-        : await Promise.all(request.repositories.map((repo) => canonical(repo).catch(() => repo)))
+    let requestedCanonical: string[] | undefined
+    if (request.repositories !== undefined) {
+      const normalizedInputs = await Promise.all(
+        request.repositories.map(async (raw) => {
+          const trimmed = raw.trim()
+          if (trimmed === '') return raw
+          if (p.isAbsolute(trimmed)) return canonical(trimmed).catch(() => trimmed)
+          const joined = p.resolve(ownerRoot, trimmed)
+          const resolvedJoined = await canonical(joined).catch(() => null)
+          return resolvedJoined ?? trimmed
+        }),
+      )
+      const matched = resolveRequestedRepositories({
+        available: canonicalProjectRepos,
+        requested: normalizedInputs,
+        projectRoot: ownerRoot,
+        platform,
+      })
+      if (!matched.ok) {
+        if (matched.reason === 'ambiguous') {
+          throw invalidParams(
+            `Repository "${matched.input}" matches multiple repositories in this project: ` +
+              `${matched.candidates.join(', ')}. Specify a relative path or full path instead.`,
+          )
+        }
+        if (matched.reason === 'invalid') {
+          throw invalidParams(t('worktree.repoNotInProject', { path: matched.input }))
+        }
+        throw invalidParams(t('worktree.noValidRepos'))
+      }
+      requestedCanonical = matched.resolved
+    }
 
-    // Probe each project repository to exclude unborn (no-commit) repositories.
-    const probed = await mapLimit(canonicalProjectRepos, TASK_FOLDER_CONCURRENCY, async (repo) => {
+    // 显式指定了 repositories 时仅探测目标子仓库，避免多仓库目录下白跑几十个无关 git 进程。
+    const probeTargets = requestedCanonical ?? canonicalProjectRepos
+    const probed = await mapLimit(probeTargets, TASK_FOLDER_CONCURRENCY, async (repo) => {
       try {
         if (request.base === undefined) {
           return (await resolveDefaultBase(repo)) !== null ? repo : null
