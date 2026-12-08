@@ -1,7 +1,14 @@
 // An account's plan limits are its own, wherever it is signed in: each host reads them for its
 // agents, and every view shows the newest of those readings.
 
-import type { AgentStatus, PlanLimit, PlanResets, ResetsError } from '@shared/agent-host'
+import type {
+  AgentAccount,
+  AgentStatus,
+  PlanLimit,
+  PlanResets,
+  ResetsError,
+} from '@shared/agent-host'
+import { isNonSubscriptionAccount, planAccountKey } from '@shared/plan-limits'
 import { tightestLimit } from '@shared/session-groups'
 import type { AgentId } from '@shared/thread'
 
@@ -24,17 +31,53 @@ export interface HostPlanList {
 export const readAtOf = (limits: readonly PlanLimit[]): number | null =>
   limits.length > 0 ? Math.max(...limits.map((limit) => limit.observedAt)) : null
 
+/** 泛称套餐标签（如 `auth status` 未读取到具体档位时的占位名称），合并时应让位于更具体的套餐名。 */
+const GENERIC_PLAN_LABELS = new Set(['claude', 'chatgpt', 'google', 'codex', 'antigravity'])
+
+/** 评估套餐展示标签的完整度：具体套餐名 > 泛称 > 空字符串。 */
+export function planLabelSpecificity(label: string | null | undefined): number {
+  const trimmed = label?.trim() ?? ''
+  if (!trimmed) return 0
+  return GENERIC_PLAN_LABELS.has(trimmed.toLowerCase()) ? 1 : 2
+}
+
+/** 合并同一订阅账号来自不同 Profile/主机的账号元数据，择优保留最完整的邮箱、套餐名、倍率与身份字段。 */
+export function mergeSubscriptionAccount(
+  current: AgentAccount | null,
+  candidate: AgentAccount | null,
+): AgentAccount | null {
+  if (!current) return candidate
+  if (!candidate) return current
+  if (current.kind !== 'account' && candidate.kind === 'account') return candidate
+  if (current.kind !== 'account' || candidate.kind !== 'account') return current
+  const pickCandidateLabel =
+    planLabelSpecificity(candidate.label) > planLabelSpecificity(current.label)
+  const label = pickCandidateLabel ? candidate.label : current.label
+  const email = current.email?.trim() ? current.email : candidate.email
+  const tier = current.tier?.trim() ? current.tier : candidate.tier
+  const accountId = current.accountId?.trim() ? current.accountId : candidate.accountId
+  const orgId = current.orgId?.trim() ? current.orgId : candidate.orgId
+  const signInEnds =
+    current.signInEnds !== undefined && candidate.signInEnds !== undefined
+      ? Math.max(current.signInEnds, candidate.signInEnds)
+      : (current.signInEnds ?? candidate.signInEnds)
+  return {
+    kind: 'account',
+    label,
+    email,
+    ...(tier ? { tier } : {}),
+    ...(accountId ? { accountId } : {}),
+    ...(orgId ? { orgId } : {}),
+    ...(signInEnds !== undefined ? { signInEnds } : {}),
+  }
+}
+
 /**
- * What tells one subscription account on any computer: the harness, the email, the plan and its
- * tier. Null when the agent signs in some other way or reports no email, so its account cannot be
- * told.
+ * 订阅账号在所有主机与多 Profile 间的唯一合并键。
+ * 复用共享层的稳定键（不含易变的 label/tier），非订阅或缺少稳定身份时返回 null。
  */
 export function accountKey(agent: Pick<AgentStatus, 'harnessId' | 'account'>): string | null {
-  const account = agent.account
-  if (account?.kind !== 'account') return null
-  const email = account.email?.trim().toLowerCase()
-  if (!email) return null
-  return [agent.harnessId, email, account.label, account.tier ?? ''].join('\n')
+  return planAccountKey(agent)
 }
 
 /** An account's newest reading, kept whole. */
@@ -148,6 +191,17 @@ export function accountAgents(
       if (same) {
         if (!same.hostIds.includes(hostId)) same.hostIds.push(hostId)
         same.resets = newerResets(same.resets, resetsOf(agent, hostId))
+        // 同账号合并时择优补全账号元数据与余额，避免先扫到的不完整 Profile 覆盖掉完整档位。
+        const mergedAccount = mergeSubscriptionAccount(same.agent.account, agent.account)
+        const mergedBalances =
+          (same.agent.balances?.length ?? 0) > 0 ? same.agent.balances : agent.balances
+        if (mergedAccount !== same.agent.account || mergedBalances !== same.agent.balances) {
+          same.agent = {
+            ...same.agent,
+            account: mergedAccount,
+            ...(mergedBalances ? { balances: mergedBalances } : {}),
+          }
+        }
         continue
       }
       found.push({
@@ -164,6 +218,18 @@ export function accountAgents(
   for (const entry of found) {
     const email = entry.agent.account?.email?.trim()
     if (email && names.get(entry.key)!.size > 1) entry.name = email
+  }
+  // 多个不同账号若展示名称相同（如两张都叫 Claude Code），有邮箱的自动切为邮箱消歧。
+  const nameCounts = new Map<string, number>()
+  for (const entry of found) {
+    const normalized = entry.name.trim().toLowerCase()
+    nameCounts.set(normalized, (nameCounts.get(normalized) ?? 0) + 1)
+  }
+  for (const entry of found) {
+    const email = entry.agent.account?.email?.trim()
+    if (email && (nameCounts.get(entry.name.trim().toLowerCase()) ?? 0) > 1) {
+      entry.name = email
+    }
   }
   return found
 }
@@ -286,6 +352,14 @@ export function limitWays(
       }
       // One that is not started is read too, or its card would keep an old reading.
       if (!running && agent.state !== 'available') continue
+      // 明确走非订阅路径或默认静态第三方服务商且无已读限额时，无需发起官方套餐轮询。
+      if (
+        agent.limits.length === 0 &&
+        (isNonSubscriptionAccount(agent.account) ||
+          (agent.usesCustomProvider === true && agent.account?.kind !== 'account'))
+      ) {
+        continue
+      }
       if (agent.limits.length === 0 && !agent.capabilities.reports) continue
       if (account === null) {
         ways.set(ownKey(hostId, agent.id), [{ hostId, agentId: agent.id, running }])

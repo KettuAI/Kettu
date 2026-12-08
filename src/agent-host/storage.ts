@@ -1816,6 +1816,10 @@ function accountOf(value: unknown): AgentAccount | null {
     label: value.label,
     email: isString(value.email) ? value.email : null,
     ...(isString(value.tier) ? { tier: value.tier } : {}),
+    ...(isString(value.accountId) && value.accountId.trim()
+      ? { accountId: value.accountId.trim() }
+      : {}),
+    ...(isString(value.orgId) && value.orgId.trim() ? { orgId: value.orgId.trim() } : {}),
     ...(isTime(value.signInEnds) ? { signInEnds: value.signInEnds } : {}),
   }
 }

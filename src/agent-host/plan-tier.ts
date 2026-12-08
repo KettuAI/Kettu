@@ -24,11 +24,13 @@ export function claudeJsonPath(folder: ConfigLocation, home: string, platform: P
   return moved ? p.join(folder.candidates[0]!, '.claude.json') : p.join(home, '.claude.json')
 }
 
-/** The plan name and address in `.claude.json`, beside the rate-limit tier. */
+/** `.claude.json` 中记录的订阅套餐、邮箱、倍率档位与稳定账号/组织标识。 */
 export interface ClaudeProfile {
   tier: string | null
   plan: string | null
   email: string | null
+  accountId: string | null
+  orgId: string | null
 }
 
 /** The tier in a `.claude.json`; null when the file, the field or the pattern is not there. */
@@ -65,6 +67,8 @@ export async function readClaudeProfile(file: string, log: LogFn): Promise<Claud
       tier: tierOf(fields.organizationRateLimitTier),
       plan: value('planDisplayName'),
       email: value('emailAddress'),
+      accountId: value('accountUuid'),
+      orgId: value('organizationUuid'),
     }
   } catch (error) {
     log('warn', `Could not parse ${file}: ${(error as Error).message}`)
