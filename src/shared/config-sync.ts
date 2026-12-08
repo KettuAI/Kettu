@@ -100,6 +100,8 @@ export interface SyncBackupSnapshot {
   createdAt: number
   reason: string
   domains: ConfigSyncDomain[]
+  /** 创建快照时启用的可选扩展域开关，回滚时用于精准限定可清理范围，避免误删未启用同步的数据。 */
+  optionalDomains?: SyncOptionalDomains
   itemCount: number
   sizeBytes: number
 }

@@ -34,6 +34,11 @@ import {
 } from '@shared/artifact-types'
 import type { SheetResults } from '@shared/artifact-sheet'
 import type {
+  HostSyncApplyRequest,
+  HostSyncApplyResult,
+  HostSyncSnapshot,
+} from '@shared/config-sync-bridge'
+import type {
   ArtifactBrief,
   ArtifactContentResult,
   ArtifactExportResult,
@@ -262,6 +267,10 @@ const LIST_TIMEOUT_MS = 10_000
 const EXPORT_TIMEOUT_MS = 120_000
 // Reading two days of logs and packing them can take a while on a busy computer.
 const REPORT_TIMEOUT_MS = 120_000
+/** 云同步快照读取等待超时（毫秒）。 */
+const SYNC_SNAPSHOT_TIMEOUT_MS = 15_000
+/** 云同步应用（含远端插件下载安装）等待超时（毫秒）。 */
+const SYNC_APPLY_TIMEOUT_MS = 120_000
 const MAX_FORMAT = 1_000
 const MAX_ARTIFACTS = 1_000_000
 
@@ -465,6 +474,18 @@ export class AgentHost {
     (sessions: UpdateResumeSession[]) => void
   >()
   private nextUpdateResumeId = 1
+  /** 等待 agent-host 回复的云同步快照读取请求。 */
+  private readonly syncSnapshotRequests = new Map<
+    number,
+    (snapshot: HostSyncSnapshot | null) => void
+  >()
+  private nextSyncSnapshotId = 1
+  /** 等待 agent-host 回复的云同步落盘应用请求。 */
+  private readonly syncApplyRequests = new Map<
+    number,
+    (result: HostSyncApplyResult | null) => void
+  >()
+  private nextSyncApplyId = 1
   private readonly frameRequests = new Map<number, (frame: ComputerFrame | null) => void>()
   private nextFrameId = 1
   private readonly reportRequests = new Map<number, (result: ReportBuildResult) => void>()
@@ -731,6 +752,51 @@ export class AgentHost {
       if (!this.host.post({ type: 'host:update-resume-request', requestId })) {
         this.updateResumeRequests.get(requestId)?.([])
         this.updateResumeRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** 向 agent-host 请求读取 5 个托管同步域的当前快照；未就绪或超时返回 null（优雅降级）。 */
+  readConfigSyncSnapshot(timeoutMs = SYNC_SNAPSHOT_TIMEOUT_MS): Promise<HostSyncSnapshot | null> {
+    if (this.host.state !== 'ready') return Promise.resolve(null)
+    const requestId = this.nextSyncSnapshotId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.syncSnapshotRequests.delete(requestId)
+        log.warn(`No config sync snapshot answer within ${timeoutMs} ms`)
+        resolve(null)
+      }, timeoutMs)
+      this.syncSnapshotRequests.set(requestId, (snapshot) => {
+        clearTimeout(timer)
+        resolve(snapshot)
+      })
+      if (!this.host.post({ type: 'host:sync-snapshot-request', requestId })) {
+        this.syncSnapshotRequests.get(requestId)?.(null)
+        this.syncSnapshotRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** 将云同步变更下发给 agent-host 的 5 个真实 Store 落盘并刷新 UI；未就绪或超时返回 null。 */
+  applyConfigSyncChanges(
+    request: HostSyncApplyRequest,
+    timeoutMs = SYNC_APPLY_TIMEOUT_MS,
+  ): Promise<HostSyncApplyResult | null> {
+    if (this.host.state !== 'ready') return Promise.resolve(null)
+    const requestId = this.nextSyncApplyId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.syncApplyRequests.delete(requestId)
+        log.warn(`No config sync apply answer within ${timeoutMs} ms`)
+        resolve(null)
+      }, timeoutMs)
+      this.syncApplyRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        resolve(result)
+      })
+      if (!this.host.post({ type: 'host:sync-apply-request', requestId, request })) {
+        this.syncApplyRequests.get(requestId)?.(null)
+        this.syncApplyRequests.delete(requestId)
       }
     })
   }
@@ -1344,6 +1410,26 @@ export class AgentHost {
         )
         break
       }
+      case 'host:sync-snapshot': {
+        const resolve = this.syncSnapshotRequests.get(message.requestId)
+        if (!resolve) break
+        this.syncSnapshotRequests.delete(message.requestId)
+        if (message.error) {
+          log.warn(`Agent host failed to read config sync snapshot: ${message.error}`)
+        }
+        resolve(message.snapshot ?? null)
+        break
+      }
+      case 'host:sync-apply': {
+        const resolve = this.syncApplyRequests.get(message.requestId)
+        if (!resolve) break
+        this.syncApplyRequests.delete(message.requestId)
+        if (message.error) {
+          log.warn(`Agent host failed to apply config sync changes: ${message.error}`)
+        }
+        resolve(message.result ?? null)
+        break
+      }
       case 'host:granted':
         this.grants.answered(message.requestId)
         break
@@ -1521,6 +1607,10 @@ export class AgentHost {
     this.busyRequests.clear()
     for (const resolve of this.updateResumeRequests.values()) resolve([])
     this.updateResumeRequests.clear()
+    for (const resolve of this.syncSnapshotRequests.values()) resolve(null)
+    this.syncSnapshotRequests.clear()
+    for (const resolve of this.syncApplyRequests.values()) resolve(null)
+    this.syncApplyRequests.clear()
     this.grants.failAll()
     for (const resolve of this.contentRequests.values()) resolve({ kind: 'failed' })
     this.contentRequests.clear()

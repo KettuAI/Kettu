@@ -1982,6 +1982,8 @@ export class Hosts {
       case 'host:artifact-content':
       case 'host:artifact-list':
       case 'host:artifact-import':
+      case 'host:sync-snapshot':
+      case 'host:sync-apply':
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)

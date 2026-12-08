@@ -82,6 +82,7 @@ import {
   type SessionBrowserTab,
 } from '@shared/browser'
 import { isControlOutcome, isControlStep, SURFACE_ACCESS_WAIT_MS } from '@shared/control'
+import type { HostSyncApplyRequest } from '@shared/config-sync-bridge'
 import type {
   AgentProcess,
   AttentionFront,
@@ -317,6 +318,7 @@ import {
   type HttpTransport,
 } from './plugin-runtime/network'
 import { PluginStorage } from './plugin-runtime/storage'
+import { AgentHostSyncBridge } from './sync-bridge'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
@@ -898,6 +900,8 @@ export class AgentHost {
   private readonly ownPlugins: OwnPluginsService
   /** The skills catalog, the skills Kettu keeps, and what each agent gets of them. */
   private readonly marketSkills: MarketSkillsService
+  /** E2EE 云同步在 agent-host 侧的 5 域读写桥接协调器。 */
+  private readonly syncBridge: AgentHostSyncBridge
   /** 按 Agent 可选开启的终端 CLI Skills 目录受管软链同步服务。 */
   private readonly skillTerminal: SkillTerminalService
   /** The Kettu Marketplace's listings and the downloads of their files. */
@@ -3692,6 +3696,22 @@ export class AgentHost {
           })
         : (options.git ?? null)
     if (this.git) this.wireGit(this.git)
+    // 聚合 plugins、skills.custom、bots、routines、providers 五个真实 Store 供主进程云同步调用。
+    this.syncBridge = new AgentHostSyncBridge({
+      plugins: this.plugins,
+      marketSkills: this.marketSkills,
+      bots: this.bots,
+      routines: this.routines,
+      providers: this.providerLibrary,
+      listProjects: () => this.projects.list(),
+      onCustomSkillsChanged: async () => {
+        await this.skillTerminal.sync()
+        this.hub.broadcast({ type: 'market.skillTerminalChanged' })
+        this.sessions.libraryChanged(() => true)
+      },
+      onPluginsChanged: () => this.pluginScripts.whenReady(),
+      log,
+    })
   }
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
@@ -6136,6 +6156,30 @@ export class AgentHost {
       requestId,
       sessions: this.sessions.interruptedByUpdate(),
     })
+  }
+
+  /** `host:sync-snapshot-request`：读取 agent-host 托管的 5 个云同步域快照并回复主进程。 */
+  async readConfigSyncSnapshot(requestId: number): Promise<void> {
+    try {
+      const snapshot = await this.syncBridge.readSnapshot()
+      this.options.send({ type: 'host:sync-snapshot', requestId, snapshot })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.diagnostics.log('warn', `Failed to read config sync snapshot: ${message}`)
+      this.options.send({ type: 'host:sync-snapshot', requestId, snapshot: null, error: message })
+    }
+  }
+
+  /** `host:sync-apply-request`：将云同步增量或回滚变更应用到 agent-host 托管的 5 个真实 Store。 */
+  async applyConfigSyncChanges(requestId: number, request: HostSyncApplyRequest): Promise<void> {
+    try {
+      const result = await this.syncBridge.applyChanges(request)
+      this.options.send({ type: 'host:sync-apply', requestId, result })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.diagnostics.log('warn', `Failed to apply config sync changes: ${message}`)
+      this.options.send({ type: 'host:sync-apply', requestId, result: null, error: message })
+    }
   }
 
   /** Resolves once startup interrupted-session reconciliation has settled. */

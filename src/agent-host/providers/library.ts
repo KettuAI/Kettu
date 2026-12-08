@@ -4,10 +4,12 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
+import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_COUNT,
   isLocalEndpoints,
+  isProviderAuthKind,
   maskKeyLast4,
   type ModelPrice,
   type ModelProvider,
@@ -48,6 +50,38 @@ import { testProviderConnection } from './probe'
 
 const STORE_VERSION = 1
 const MANIFEST_REFRESH_TIMEOUT_MS = 15_000
+/** 敏感请求头名识别正则（与主进程 provider.ts 保持一致，避免同步覆盖本机敏感头或写入远端凭据）。 */
+const SENSITIVE_HEADER_NAME_RE =
+  /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
+/** 疑似密钥/令牌值特征（与主进程 provider.ts 保持一致）。 */
+const SECRET_HEADER_VALUE_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /^Bearer\s+\S{8,}/i,
+  /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
+  /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
+  /^gh[pousr]_[A-Za-z0-9]{20,}/,
+  /^github_pat_[A-Za-z0-9_]{20,}/,
+  /^xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /^AIza[0-9A-Za-z_-]{20,}/,
+  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+]
+
+function isSensitiveHeader(name: string, value: string): boolean {
+  if (SENSITIVE_HEADER_NAME_RE.test(name.trim())) return true
+  const trimmed = value.trim()
+  return trimmed.length > 0 && SECRET_HEADER_VALUE_PATTERNS.some((re) => re.test(trimmed))
+}
+
+function sanitizeSyncEndpointUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    parsed.username = ''
+    parsed.password = ''
+    return parsed.toString()
+  } catch {
+    return rawUrl.trim()
+  }
+}
 
 /** Persisted provider record; never contains API keys. */
 interface StoredProvider {
@@ -603,6 +637,172 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (!existed) return
     await this.persist()
     this.notify()
+  }
+
+  /**
+   * 应用来自云同步的脱敏模型服务商结构（无 API Key）：
+   * - 若本机已存在同 ID 服务商：仅更新脱敏结构，完整保留本机已有 API Key 与本机敏感 Header，绝不清空或覆盖；
+   * - 若本机不存在：写入脱敏后的服务商结构（无 API Key，自动呈现待补凭据状态）。
+   */
+  async syncUpsertStructure(
+    item: HostSyncModelProviderItem,
+  ): Promise<{ status: 'created' | 'updated' | 'skipped'; warning?: string }> {
+    if (
+      typeof item.id !== 'string' ||
+      !PROVIDER_ID_RE.test(item.id) ||
+      typeof item.name !== 'string' ||
+      item.name.trim().length === 0
+    ) {
+      return {
+        status: 'skipped',
+        warning: `Skipped invalid synced model provider: ${String(item?.id)}`,
+      }
+    }
+
+    const endpoints: ProviderEndpoints = {}
+    for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+      const raw = item.endpoints?.[protocol]
+      if (typeof raw === 'string' && raw.trim().length > 0) {
+        endpoints[protocol] = sanitizeSyncEndpointUrl(raw)
+      }
+    }
+    if (Object.keys(endpoints).length === 0) {
+      return {
+        status: 'skipped',
+        warning: `Skipped synced model provider "${item.id}" without valid endpoints`,
+      }
+    }
+
+    const remoteSafeHeaders: Record<string, string> = {}
+    for (const [k, v] of Object.entries(item.headers ?? {})) {
+      if (typeof v !== 'string' || isSensitiveHeader(k, v)) continue
+      remoteSafeHeaders[k] = v
+    }
+
+    const isLocal = isLocalEndpoints(endpoints)
+    const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
+      ? item.authKind
+      : isLocal
+        ? 'none'
+        : 'bearer'
+    const presetId =
+      typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId) ? item.presetId : null
+    const icon =
+      typeof item.icon === 'string' && PROVIDER_ID_RE.test(item.icon) ? item.icon : 'custom'
+    const models: ProviderModel[] = Array.isArray(item.models)
+      ? item.models
+          .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
+          .map((m) => ({
+            id: m.id,
+            ...(m.name !== undefined ? { name: m.name } : {}),
+            contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : null,
+            ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
+            ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
+            ...(m.reasoningLevels !== undefined ? { reasoningLevels: [...m.reasoningLevels] } : {}),
+            ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
+            price: m.price ? structuredClone(m.price) : null,
+            enabled: Boolean(m.enabled),
+            ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
+            source:
+              m.source === 'preset' || m.source === 'synced' || m.source === 'custom'
+                ? m.source
+                : 'custom',
+          }))
+      : []
+
+    const now = this.now()
+    const current = this.entries.get(item.id)
+    if (current) {
+      // 安全红线：合并请求头时完整保留本机已存在的敏感 Header，绝不触碰本机 API Key
+      const mergedHeaders: Record<string, string> = { ...remoteSafeHeaders }
+      for (const [k, v] of Object.entries(current.headers)) {
+        if (isSensitiveHeader(k, v)) {
+          mergedHeaders[k] = v
+        }
+      }
+      const nextKind: ProviderKind =
+        isLocal && item.providerKind !== 'plugin'
+          ? 'local'
+          : item.providerKind === 'preset' ||
+              item.providerKind === 'custom' ||
+              item.providerKind === 'local' ||
+              item.providerKind === 'plugin'
+            ? item.providerKind
+            : current.kind
+
+      const updated: StoredProvider = {
+        ...cloneProvider(current),
+        name: item.name.trim(),
+        icon,
+        kind: nextKind,
+        presetId,
+        followPresetUpdates: Boolean(item.followPresetUpdates),
+        endpoints,
+        authKind,
+        headers: mergedHeaders,
+        currency: typeof item.currency === 'string' ? item.currency : null,
+        budget: item.budget ? { ...item.budget } : null,
+        models,
+        balanceSpec: isLocal ? null : current.balanceSpec,
+        balance: isLocal ? null : current.balance,
+        updatedAt: now,
+      }
+      this.entries.set(item.id, updated)
+      await this.persist()
+      this.notify()
+      return { status: 'updated' }
+    }
+
+    if (this.entries.size >= PROVIDER_MAX_COUNT) {
+      return {
+        status: 'skipped',
+        warning: `Skipped synced model provider "${item.id}": provider limit reached`,
+      }
+    }
+
+    const preset = presetId ? this.findPreset(presetId) : null
+    const kind: ProviderKind =
+      isLocal && item.providerKind !== 'plugin'
+        ? 'local'
+        : item.providerKind === 'preset' ||
+            item.providerKind === 'custom' ||
+            item.providerKind === 'local' ||
+            item.providerKind === 'plugin'
+          ? item.providerKind
+          : preset
+            ? 'preset'
+            : 'custom'
+
+    const created: StoredProvider = {
+      id: item.id,
+      name: item.name.trim(),
+      icon,
+      kind,
+      presetId,
+      followPresetUpdates: Boolean(item.followPresetUpdates),
+      endpoints,
+      authKind,
+      headers: remoteSafeHeaders,
+      currency: typeof item.currency === 'string' ? item.currency : (preset?.currency ?? null),
+      balanceSpec: isLocal ? null : (preset?.balance ?? null),
+      balance: null,
+      budget: item.budget ? { ...item.budget } : null,
+      status: defaultStatus(),
+      models,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.entries.set(item.id, created)
+    await this.persist()
+    this.notify()
+    return { status: 'created' }
+  }
+
+  /** 移除远端同步删除的模型服务商结构，并按安全规范清理对应孤儿密钥与广播刷新。 */
+  async syncRemoveStructure(providerId: string): Promise<boolean> {
+    if (!this.entries.has(providerId)) return false
+    await this.remove(providerId)
+    return true
   }
 
   async test(input: ProviderTestInput): Promise<ProviderTestResult> {

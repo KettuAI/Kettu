@@ -14,7 +14,8 @@ import type {
   Project,
   SessionSummary,
 } from '@shared/agent-host'
-import { harnessOf, type AgentId } from '@shared/agents'
+import { harnessOf, isAgentId, type AgentId } from '@shared/agents'
+import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
 import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
@@ -237,6 +238,7 @@ import {
 } from './delivery'
 import { botExportName, botExportZip } from './export'
 import {
+  BOT_ID_RE,
   BotStorage,
   MAX_HANDOFF_HISTORY,
   collectMoveFiles,
@@ -3577,6 +3579,183 @@ export class BotManager {
    */
   async delete(botId: string, keepSessions = true): Promise<void> {
     await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
+  }
+
+  /** 导出当前全部 Bot 元数据与 ROLE.md 内容，供配置 E2EE 云同步按白名单脱敏。 */
+  async exportPersonasForSync(): Promise<HostSyncBotPersonaSnapshot[]> {
+    await this.load()
+    return [...this.bots.values()]
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((bot) => ({
+        bot: structuredClone(bot),
+        roleMarkdown: this.roles.get(bot.id) ?? '',
+      }))
+  }
+
+  /**
+   * 应用来自云同步的 Bot 人设模板：
+   * - 若本机已存在同 ID Bot：仅更新人设字段，完整保留本机已绑定渠道、Webhook、授权主机归属（hostId）与历史会话；
+   * - 若本机不存在：在本地新建模板 Bot（无任何渠道绑定与跨机主机归属，写入 ROLE.md）并立即广播刷新。
+   */
+  async syncUpsertPersona(
+    item: HostSyncBotPersonaItem,
+  ): Promise<{ status: 'created' | 'updated' | 'skipped'; warning?: string }> {
+    await this.load()
+    if (typeof item.id !== 'string' || !BOT_ID_RE.test(item.id)) {
+      return {
+        status: 'skipped',
+        warning: `Skipped synced Bot persona with invalid id: ${String(item?.id)}`,
+      }
+    }
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, BOT_NAME_CHARS) : ''
+    if (!name || !isAgentId(item.agentId)) {
+      return {
+        status: 'skipped',
+        warning: `Skipped synced Bot persona "${item.id}": missing name or invalid agentId`,
+      }
+    }
+
+    const description = (typeof item.description === 'string' ? item.description : '')
+      .trim()
+      .slice(0, BOT_DESCRIPTION_CHARS)
+    const rawAvatar = item.avatar as BotAvatar | undefined
+    // 严禁接受跨机传来的本地图片头像，仅接受预设或字母头像
+    const normalizedAvatar =
+      rawAvatar && rawAvatar.kind !== 'image' ? normalizeBotAvatar(rawAvatar) : null
+    const safeAvatar: Exclude<BotAvatar, { kind: 'image' }> =
+      normalizedAvatar && normalizedAvatar.kind !== 'image'
+        ? normalizedAvatar
+        : { kind: 'preset', preset: 'fox', palette: 'fox' }
+
+    const roleMarkdown = (typeof item.roleMarkdown === 'string' ? item.roleMarkdown : '').slice(
+      0,
+      BOT_ROLE_CHARS,
+    )
+    const limits = normalizeBotLimits(item.limits)
+    const resolvedHandle = this.resolveUniqueSyncHandle(item.handle, name, item.id)
+    const now = this.now()
+    const current = this.bots.get(item.id)
+
+    if (current) {
+      // 安全红线：完整保留 current.channels、current.webhooks、current.grants（hostId）、chats 与会话
+      const next: Bot = {
+        ...current,
+        name,
+        handle: resolvedHandle,
+        description,
+        // 若远端头像为合法非本地图片则更新；若本机原本是自定义本地图片头像也保护不破坏本地文件
+        avatar:
+          rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar ? safeAvatar : current.avatar,
+        agentId: item.agentId,
+        model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
+        effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
+        limits,
+        updatedAt: now,
+      }
+      if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
+        next.chatLevel = item.chatLevel
+      } else if (item.chatLevel === undefined) {
+        delete next.chatLevel
+      }
+      if (item.notify !== undefined) {
+        const notify = normalizeBotNotify(item.notify)
+        if (Object.values(notify).includes(false)) next.notify = notify
+        else delete next.notify
+      } else {
+        delete next.notify
+      }
+      if (item.collab !== undefined) {
+        const collab = normalizeBotCollab(item.collab)
+        collab.exceptions = collab.exceptions.filter((id) => id !== current.id)
+        if (isDefaultBotCollab(collab)) delete next.collab
+        else next.collab = collab
+      } else {
+        delete next.collab
+      }
+      const prevRole = this.roles.get(current.id) ?? ''
+      if (roleMarkdown !== prevRole) next.roleChangedAt = now
+
+      await this.writeBot(current.id, () => this.storage.saveBot(next, roleMarkdown))
+      this.bots.set(current.id, next)
+      this.roles.set(current.id, roleMarkdown)
+      if (next.name !== current.name || next.handle !== current.handle) {
+        this.deps.sessions.syncBotIdentity?.(current.id, {
+          botName: next.name,
+          botHandle: next.handle,
+        })
+      }
+      if (roleMarkdown !== prevRole) {
+        for (const sessionId of this.openChatSessions(next)) {
+          this.deps.sessions.markBotContextDirty?.(sessionId)
+        }
+      }
+      await this.emitBotChanged(next)
+      return { status: 'updated' }
+    }
+
+    const notify = item.notify !== undefined ? normalizeBotNotify(item.notify) : null
+    const collab = item.collab !== undefined ? normalizeBotCollab(item.collab) : null
+    if (collab) {
+      collab.exceptions = collab.exceptions.filter((id) => id !== item.id)
+    }
+
+    // 新机创建 Bot 人设模板：零渠道绑定、零 Webhook、零跨机主机授权、未激活常驻连接
+    const created: Bot = {
+      id: item.id,
+      name,
+      handle: resolvedHandle,
+      description,
+      avatar: safeAvatar,
+      agentId: item.agentId,
+      model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
+      effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
+      grants: [],
+      limits,
+      paused: false,
+      mainSessionId: null,
+      chats: [],
+      ...(item.chatLevel && isBotGrantLevel(item.chatLevel) ? { chatLevel: item.chatLevel } : {}),
+      ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
+      ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),
+      ...(roleMarkdown ? { roleChangedAt: now } : {}),
+      createdBy: { kind: 'user', at: now },
+      createdAt: now,
+      updatedAt: now,
+    }
+    await this.writeBot(created.id, () => this.storage.saveBot(created, roleMarkdown))
+    this.bots.set(created.id, created)
+    this.roles.set(created.id, roleMarkdown)
+    await this.emitBotChanged(created)
+    return { status: 'created' }
+  }
+
+  /** 安全删除远端同步移除的 Bot 人设（默认保留项目工作会话，不破坏本机已有关键资源）。 */
+  async syncDeletePersona(botId: string): Promise<boolean> {
+    await this.load()
+    if (!this.bots.has(botId)) return false
+    await this.delete(botId, true)
+    return true
+  }
+
+  /** 为同步写入的 Bot 分配唯一合法 handle，冲突时自动追加序号避免覆盖本机其他 Bot。 */
+  private resolveUniqueSyncHandle(
+    rawHandle: string | undefined,
+    name: string,
+    selfId: string,
+  ): string {
+    const baseCandidate = (rawHandle?.trim() || slugifyBotHandle(name)).toLowerCase()
+    const base = isBotHandle(baseCandidate) ? baseCandidate : slugifyBotHandle(name) || 'bot'
+    const takenByOther = (candidate: string): boolean => {
+      const existing = this.findByHandle(candidate)
+      return existing !== null && existing.id !== selfId
+    }
+    if (!takenByOther(base)) return base
+    for (let n = 2; n < 1000; n++) {
+      const suffix = `-${n}`
+      const candidate = `${base.slice(0, 32 - suffix.length).replace(/[-_]+$/, '')}${suffix}`
+      if (isBotHandle(candidate) && !takenByOther(candidate)) return candidate
+    }
+    return `${base.slice(0, 20)}-${selfId.slice(-6)}`
   }
 
   private async removeBotRecord(

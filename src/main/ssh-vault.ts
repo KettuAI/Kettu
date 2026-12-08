@@ -197,7 +197,10 @@ export class SshVault {
     return this.snapshot()
   }
 
-  async upsertServer(input: SshServerUpsertInput): Promise<ManagedSshServer> {
+  async upsertServer(
+    input: SshServerUpsertInput,
+    options?: { preserveId?: boolean; hostKey?: SshHostKey },
+  ): Promise<ManagedSshServer> {
     const alias = input.alias.trim()
     const host = input.host.trim()
     const username = input.username.trim()
@@ -249,8 +252,23 @@ export class SshVault {
     const now = Date.now()
     const firstServer = !existing && this.activeServerCount() === 0
 
+    // 跨机配置同步时允许保留远端稳定 id（含复活同 id 的软删记录），防止新机生成随机 UUID 造成漂移。
+    const preservedId =
+      options?.preserveId === true &&
+      typeof input.id === 'string' &&
+      /^[A-Za-z0-9._-]{1,128}$/.test(input.id)
+        ? input.id
+        : undefined
+    const targetId = existing?.id ?? preservedId ?? randomUUID()
+    const anyExistingIndex =
+      existingIndex >= 0
+        ? existingIndex
+        : preservedId
+          ? this.servers.findIndex((s) => s.id === preservedId)
+          : -1
+
     const record: ManagedSshServer = {
-      id: existing?.id ?? randomUUID(),
+      id: targetId,
       alias,
       host,
       port,
@@ -260,12 +278,17 @@ export class SshVault {
       note,
       ...(jumpServerId ? { jumpServerId } : {}),
       ...(credentialId ? { credentialId } : {}),
-      ...(existing?.hostKey && !endpointChanged ? { hostKey: { ...existing.hostKey } } : {}),
+      ...(existing?.hostKey && !endpointChanged
+        ? { hostKey: { ...existing.hostKey } }
+        : !existing && options?.hostKey
+          ? { hostKey: { ...options.hostKey } }
+          : {}),
       updatedAt: now,
     }
 
-    if (existingIndex >= 0) {
-      this.servers[existingIndex] = record
+    if (anyExistingIndex >= 0) {
+      this.servers[anyExistingIndex] = record
+      if (firstServer) this.enabled = true
     } else {
       this.servers.push(record)
       // Automatically enable managed SSH tools when the first server is added.

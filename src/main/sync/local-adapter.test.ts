@@ -1,0 +1,1483 @@
+// 桌面端工作区同步适配器与 11 域端到端集成测试：
+// 覆盖 5 个新接通同步域（plugins、skills.custom、optional.bots、optional.routines、optional.providers）
+// 的导出 -> E2EE 加密 -> 跨机解密 -> 落盘闭环、安全红线、S6 门禁批准后真实安装、
+// 4 个可选扩展开关隔离、删除同步、11 域快照回滚与 agent-host 未就绪优雅降级。
+
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AccountStatus } from '@shared/account'
+import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
+import type { BotRemoteAnswer } from '@shared/bots'
+import type {
+  ConfigSyncDomain,
+  SyncDeleteResult,
+  SyncPutResult,
+  SyncRemoteGetResult,
+  SyncRemoteItemMeta,
+  SyncRemoteStatus,
+  SyncStorageBackend,
+} from '@shared/config-sync'
+import type { HostConfigSyncBridge } from '@shared/config-sync-bridge'
+import type { CommunityListing } from '@shared/market-community'
+import type { MarketListing } from '@shared/market-publish'
+import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { BotManager, type BotSessionBridge } from '../../agent-host/bots/manager'
+import {
+  MarketSkillsService,
+  skillFolder,
+  skillsCatalogFile,
+} from '../../agent-host/marketplace/skills'
+import { PluginsService } from '../../agent-host/plugins/service'
+import { emptyPluginsFile, type PluginsFile } from '../../agent-host/plugins/store'
+import { ProviderLibrary } from '../../agent-host/providers/library'
+import { RoutinesManager } from '../../agent-host/routines/manager'
+import { routinesFile } from '../../agent-host/storage'
+import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
+import type { ThreadStore } from '../../agent-host/threads/store'
+import { emptyWorkflowsFile, WorkflowLibrary } from '../../agent-host/workflow/library'
+import { createLogger } from '../log'
+import { SettingsStore } from '../settings'
+import { SshSecretsStore } from '../ssh-secrets'
+import { SshVault, sshVaultFile } from '../ssh-vault'
+import { InMemorySyncKeyStore } from './crypto'
+import { DesktopLocalSyncAdapter } from './local-adapter'
+import { ConfigSyncService } from './service'
+
+const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+const MCP_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
+const noopLog = () => {}
+const testLogger = createLogger('sync-test')
+
+let root: string
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), 'kettu-sync-e2e-'))
+})
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true })
+})
+
+/** 内存云端密文库：仅保存密文与元数据，便于断言零明文密钥泄漏与验证删除墓碑。 */
+class FakeSyncVaultServer implements SyncStorageBackend {
+  readonly id = 'kettu-cloud'
+  vaultGeneration = 1
+  private revision = 0
+  readonly store = new Map<
+    string,
+    {
+      domain: ConfigSyncDomain
+      itemId: string
+      schemaVersion: number
+      etag: string
+      revision: number
+      updatedAt: number
+      deleted: boolean
+      ciphertext: Uint8Array | null
+      deviceId: string | null
+    }
+  >()
+
+  private k(domain: ConfigSyncDomain, itemId: string): string {
+    return `${domain}\0${itemId}`
+  }
+
+  private usedBytes(): number {
+    let total = 0
+    for (const item of this.store.values()) {
+      if (!item.deleted && item.ciphertext) total += item.ciphertext.byteLength
+    }
+    return total
+  }
+
+  async status(): Promise<SyncRemoteStatus> {
+    return {
+      enabled: true,
+      vaultGeneration: this.vaultGeneration,
+      cursor: this.revision,
+      usedBytes: this.usedBytes(),
+      quotaBytes: 20 * 1024 * 1024,
+    }
+  }
+
+  async list(params?: {
+    domain?: ConfigSyncDomain
+    since?: number
+    includeDeleted?: boolean
+  }): Promise<{ vaultGeneration: number; nextCursor: number; items: SyncRemoteItemMeta[] }> {
+    const since = params?.since ?? 0
+    const items: SyncRemoteItemMeta[] = []
+    for (const entry of this.store.values()) {
+      if (params?.domain && entry.domain !== params.domain) continue
+      if (entry.revision <= since) continue
+      if (entry.deleted && !params?.includeDeleted) continue
+      items.push({
+        domain: entry.domain,
+        itemId: entry.itemId,
+        schemaVersion: entry.schemaVersion,
+        etag: entry.etag,
+        revision: entry.revision,
+        updatedAt: entry.updatedAt,
+        deleted: entry.deleted,
+        sizeBytes: entry.ciphertext?.byteLength ?? 0,
+        deviceId: entry.deviceId,
+      })
+    }
+    items.sort((a, b) => a.revision - b.revision)
+    return { vaultGeneration: this.vaultGeneration, nextCursor: this.revision, items }
+  }
+
+  async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
+    const entry = this.store.get(this.k(domain, itemId))
+    if (!entry) return null
+    if (entry.deleted) {
+      return {
+        deleted: true,
+        revision: entry.revision,
+        updatedAt: entry.updatedAt,
+        etag: entry.etag,
+      }
+    }
+    return {
+      deleted: false,
+      domain: entry.domain,
+      itemId: entry.itemId,
+      schemaVersion: entry.schemaVersion,
+      vaultGeneration: this.vaultGeneration,
+      etag: entry.etag,
+      revision: entry.revision,
+      updatedAt: entry.updatedAt,
+      ciphertext: new Uint8Array(entry.ciphertext!),
+      deviceId: entry.deviceId,
+    }
+  }
+
+  async put(params: {
+    domain: ConfigSyncDomain
+    itemId: string
+    schemaVersion: number
+    vaultGeneration: number
+    ciphertext: Uint8Array
+    ifMatch?: string
+    ifNoneMatch?: '*'
+    deviceId: string
+  }): Promise<SyncPutResult> {
+    if (params.vaultGeneration !== this.vaultGeneration) {
+      return {
+        ok: false,
+        reason: 'vault_generation_mismatch',
+        serverGeneration: this.vaultGeneration,
+      }
+    }
+    const key = this.k(params.domain, params.itemId)
+    const existing = this.store.get(key)
+    if (params.ifNoneMatch === '*' && existing && !existing.deleted) {
+      return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
+    }
+    if (params.ifMatch && existing && !existing.deleted && existing.etag !== params.ifMatch) {
+      return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
+    }
+    this.revision += 1
+    const etag = createHash('sha256')
+      .update(params.ciphertext)
+      .update(`:${this.revision}`)
+      .digest('hex')
+      .slice(0, 24)
+    const updatedAt = Date.now()
+    this.store.set(key, {
+      domain: params.domain,
+      itemId: params.itemId,
+      schemaVersion: params.schemaVersion,
+      etag,
+      revision: this.revision,
+      updatedAt,
+      deleted: false,
+      ciphertext: new Uint8Array(params.ciphertext),
+      deviceId: params.deviceId,
+    })
+    return {
+      ok: true,
+      etag,
+      revision: this.revision,
+      updatedAt,
+      vaultGeneration: this.vaultGeneration,
+      usedBytes: this.usedBytes(),
+    }
+  }
+
+  async delete(params: {
+    domain: ConfigSyncDomain
+    itemId: string
+    vaultGeneration: number
+    ifMatch?: string
+  }): Promise<SyncDeleteResult> {
+    if (params.vaultGeneration !== this.vaultGeneration) {
+      return {
+        ok: false,
+        reason: 'vault_generation_mismatch',
+        serverGeneration: this.vaultGeneration,
+      }
+    }
+    const key = this.k(params.domain, params.itemId)
+    const existing = this.store.get(key)
+    if (!existing || existing.deleted) return { ok: false, reason: 'not_found' }
+    this.revision += 1
+    const updatedAt = Date.now()
+    this.store.set(key, {
+      ...existing,
+      deleted: true,
+      ciphertext: null,
+      revision: this.revision,
+      updatedAt,
+    })
+    return {
+      ok: true,
+      revision: this.revision,
+      updatedAt,
+      vaultGeneration: this.vaultGeneration,
+      usedBytes: this.usedBytes(),
+    }
+  }
+
+  async reset(): Promise<{ vaultGeneration: number; usedBytes: number }> {
+    this.store.clear()
+    this.vaultGeneration += 1
+    this.revision = 0
+    return { vaultGeneration: this.vaultGeneration, usedBytes: 0 }
+  }
+
+  /** 将云端所有密文字节合并，用于验证任何明文凭据从未裸露于密文载荷中。 */
+  allCiphertextUtf8(): string {
+    const chunks: string[] = []
+    for (const entry of this.store.values()) {
+      if (entry.ciphertext) chunks.push(Buffer.from(entry.ciphertext).toString('utf8'))
+    }
+    return chunks.join('\n')
+  }
+}
+
+interface MarketPackageSpec {
+  id: string
+  name: string
+  version: string
+  files: Record<string, string | Buffer>
+}
+
+function makeHostSettings(settings: SettingsStore): HostSettings {
+  const file = settings.get()
+  return {
+    locale: 'zh-CN',
+    initialSetupDone: true,
+    agents: {},
+    addedAgents: [],
+    disabledAgents: [],
+    proxy: { mode: 'environment' },
+    git: { ...DEFAULT_SETTINGS.git },
+    mcp: { kettu: { off: file.mcp.kettu.off } },
+    marketplace: file.marketplace,
+    startModes: {},
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    bots: { maxConcurrent: 6, allowAgentHandoff: true },
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    defaultAgent: 'claude-code',
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+}
+
+function fakeAgent(id: AgentStatus['id'], name: string): AgentStatus {
+  return {
+    id,
+    name,
+    harnessId: id as AgentStatus['harnessId'],
+    harnessName: name,
+    isDefault: true,
+    hidden: false,
+    disabled: false,
+    apiKey: null,
+    state: 'ready',
+    version: '1.0.0',
+    package: null,
+    signIn: 'signed-in',
+    authMethods: [],
+    canLogout: false,
+    account: null,
+    limits: [],
+    detail: null,
+    installUrl: null,
+    progress: [],
+    launchCommand: id,
+    binaryOverride: null,
+    binaryCommand: null,
+    update: null,
+    updateCheckedAt: null,
+    updateSkipped: false,
+    task: null,
+    installMethods: [],
+    cli: null,
+    configDir: null,
+    kettuServer: { runs: true, active: true },
+    capabilities: {
+      loadSession: true,
+      listSessions: true,
+      resumeSession: true,
+      closeSession: true,
+      deleteSession: true,
+      forkSession: false,
+      forkAtMessage: false,
+      steering: true,
+      reports: false,
+      context: false,
+      liveContext: false,
+      account: false,
+      mcpHttp: true,
+      prompt: null,
+    },
+  }
+}
+
+function makeFakeBotSessions(): BotSessionBridge {
+  let seq = 1
+  return {
+    deliverReport: vi.fn(async () => {}),
+    showReport: vi.fn(async () => {}),
+    stopSession: vi.fn(async () => {}),
+    createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
+    createWorkSession: vi.fn(async () => ({ sessionId: `work-${seq++}`, branch: 'main' })),
+    sendMessage: vi.fn(async () => {}),
+    archiveSession: vi.fn(async () => {}),
+    deleteSession: vi.fn(async () => {}),
+    refreshRelease: vi.fn(async () => {}),
+    releaseBotSessions: vi.fn(async () => []),
+    deleteBotSessions: vi.fn(async () => []),
+    detachSession: vi.fn(async () => true),
+    addBotWorkRequestEntry: vi.fn(),
+    settleBotWorkRequestEntry: vi.fn(),
+    pendingWorkPermissions: vi.fn(() => []),
+    hasActiveMainSession: vi.fn(() => false),
+    isSessionWaiting: vi.fn(() => false),
+    workState: vi.fn(() => null),
+    readLatestReply: vi.fn(async () => null),
+    syncBotIdentity: vi.fn(),
+    rebindBotSessionsHome: vi.fn(async () => []),
+    countBotWorkSessions: () => 0,
+    countBotMainSessions: () => 0,
+    isBotMainNonEmpty: () => false,
+    isSessionRunning: () => false,
+    isSessionInFront: () => false,
+    markRead: vi.fn(),
+    upsertReceiptJob: vi.fn(),
+    upsertRequestCard: vi.fn(),
+    addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
+    updateHandoffEntry: vi.fn(),
+  }
+}
+
+async function getBotOrNull(bots: BotManager, botId: string) {
+  return bots.get(botId).catch(() => null)
+}
+
+const PRO_ACCOUNT: AccountStatus = {
+  state: 'signed-in',
+  account: { id: 'acct-e2e-1', email: 'dev@kettu.sh', name: 'Maintainer', avatar: null },
+  subscription: 'active',
+  plan: { id: 'pro', name: 'Pro', maxDevices: 10, storageBytes: 20 * 1024 * 1024 * 1024 },
+  usage: null,
+  points: null,
+  manageUrl: 'https://www.kettu.sh/account/',
+  pointsUrl: 'https://www.kettu.sh/points/',
+  plainText: false,
+}
+
+async function createDesktopDevice(params: {
+  deviceId: string
+  deviceName: string
+  vault: FakeSyncVaultServer
+  marketPackages: Record<string, MarketPackageSpec>
+  projects?: Project[]
+}) {
+  const userDataPath = path.join(root, params.deviceId)
+  await mkdir(userDataPath, { recursive: true })
+
+  const settings = await SettingsStore.load(userDataPath)
+  const sshSecrets = await SshSecretsStore.load({
+    file: path.join(userDataPath, 'ssh-secrets.json'),
+    cipher: null,
+    changed: () => {},
+    log: testLogger,
+  })
+  const sshVault = await SshVault.load({
+    file: sshVaultFile(userDataPath),
+    secrets: sshSecrets,
+    changed: () => {},
+    log: testLogger,
+  })
+
+  const events: HostEvent[] = []
+  const warnings: string[] = []
+  const pluginSecrets: Record<string, Record<string, string>> = {}
+  const providerKeys: Record<string, string> = {}
+  const projects = params.projects ?? []
+  let agentHostOnline = true
+
+  const marketSkills = new MarketSkillsService({
+    userDataPath,
+    file: skillsCatalogFile(userDataPath, noopLog),
+    log: noopLog,
+    platform: process.platform === 'win32' ? 'win32' : 'darwin',
+    home: userDataPath,
+    settings: () => settings.get().marketplace.skills,
+    agents: () => [],
+    configFolder: () => null,
+    codexSkills: async () => null,
+    kettu: async () => {
+      throw new Error('not used')
+    },
+  })
+
+  let workflowsSaved = emptyWorkflowsFile()
+  const workflows: WorkflowLibrary = new WorkflowLibrary({
+    dir: path.join(userDataPath, 'workflows'),
+    file: {
+      load: async () => structuredClone(workflowsSaved),
+      save: (value) => {
+        workflowsSaved = structuredClone(value)
+      },
+      flush: async () => {},
+    },
+    knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+    log: noopLog,
+    pluginOn: (id) => plugins.on(id),
+  })
+  await workflows.load()
+
+  let pluginsSaved: PluginsFile = emptyPluginsFile()
+  const listingFor = (spec: MarketPackageSpec): MarketListing => ({
+    id: spec.id,
+    handle: 'kettu',
+    slug: spec.name,
+    name: spec.name,
+    kind: 'agent-plugin',
+    description: `${spec.name} plugin`,
+    visibility: 'public',
+    official: false,
+    version: spec.version,
+    versions: [spec.version],
+    installs: 0,
+    updatedAt: '2026-12-08T00:00:00Z',
+    mine: false,
+  })
+
+  const plugins: PluginsService = new PluginsService({
+    userDataPath,
+    file: {
+      load: async () => structuredClone(pluginsSaved),
+      save: (value) => {
+        pluginsSaved = structuredClone(value)
+      },
+      flush: async () => {},
+    },
+    log: noopLog,
+    appVersion: '0.3.0',
+    settings: async () => {
+      const m = settings.get().marketplace
+      return { skills: [...m.skills], servers: [...m.mcp] }
+    },
+    editSettings: async (edit) => {
+      const m = settings.get().marketplace
+      const nextSkills: MarketSkill[] = edit.skills
+        ? applyListEdit(m.skills, edit.skills)
+        : m.skills
+      const nextServers: MarketServer[] = edit.servers ? applyListEdit(m.mcp, edit.servers) : m.mcp
+      settings.update({ marketplace: { skills: nextSkills, mcp: nextServers } }, { plugins: true })
+    },
+    keepSkill: (id, name, files) => marketSkills.keepFiles(id, name, files),
+    workflows: {
+      install: (text, origin) => workflows.installPlugin(text, origin),
+      remove: (id, keep) => workflows.removePlugin(id, keep),
+      changed: () => workflows.pluginChanged(),
+    },
+    kettu: async (listingId) => {
+      const spec = params.marketPackages[listingId]
+      if (!spec) throw new Error(`Listing ${listingId} not found`)
+      return {
+        listing: listingFor(spec),
+        files: Object.entries(spec.files).map(([filePath, data]) => ({
+          path: filePath,
+          data: typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data),
+        })),
+      }
+    },
+    listing: async (listingId): Promise<CommunityListing> => {
+      const spec = params.marketPackages[listingId]
+      if (!spec) return { state: 'gone' }
+      return { state: 'listed', listing: listingFor(spec), server: null, bundle: null }
+    },
+    secretsSet: (pluginId) => Object.keys(pluginSecrets[pluginId] ?? {}),
+    changed: () => {},
+  })
+  await plugins.load()
+
+  const bots = new BotManager({
+    userDataPath,
+    platform: 'darwin',
+    hostName: () => params.deviceName,
+    settings: () => makeHostSettings(settings),
+    projects: () => projects,
+    agents: () => [fakeAgent('claude-code', 'Claude Code'), fakeAgent('codex', 'Codex')],
+    sessions: makeFakeBotSessions(),
+    remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+    emit: (event) => events.push(event),
+    log: noopLog,
+  })
+  await bots.load()
+
+  const fakeThreads = {
+    routine: async (name: string) => {
+      if (name === 'active') return []
+      if (name === 'page') return { runs: [], older: null }
+      if (name === 'stats') {
+        return {
+          runs: 0,
+          sessions: 0,
+          unseenFailed: 0,
+          unseenEnded: 0,
+          last: null,
+          active: null,
+        }
+      }
+      return null
+    },
+  } as unknown as ThreadStore
+
+  const routines = new RoutinesManager({
+    userDataPath,
+    file: routinesFile(userDataPath, noopLog),
+    threads: fakeThreads,
+    sessions: {
+      createRun: async () => ({ id: 'run-1' }) as SessionSummary,
+      cancel: async () => {},
+      delete: async () => {},
+      has: () => false,
+      summary: () => null,
+    },
+    agents: {
+      limits: () => [],
+      modelOption: () => undefined,
+      readLimits: async () => {},
+      name: (id) => id,
+    },
+    log: noopLog,
+    resolveProject: async (p) => p,
+    events: {
+      changed: (routine) => events.push({ type: 'routine.changed', routine }),
+      removed: (routineId) => events.push({ type: 'routine.removed', routineId }),
+      run: () => {},
+      attention: () => {},
+      working: () => {},
+      paused: () => {},
+    },
+  })
+  await routines.load()
+
+  const providers = new ProviderLibrary({
+    userDataPath,
+    saveSecretKey: async (providerId, apiKey) => {
+      if (apiKey === null) delete providerKeys[providerId]
+      else providerKeys[providerId] = apiKey
+    },
+    log: noopLog,
+  })
+  await providers.load()
+
+  const hostBridge = new AgentHostSyncBridge({
+    plugins,
+    marketSkills,
+    bots,
+    routines,
+    providers,
+    listProjects: () => projects,
+    log: noopLog,
+  })
+
+  const guardedHostBridge: HostConfigSyncBridge = {
+    readSnapshot: async () => (agentHostOnline ? hostBridge.readSnapshot() : null),
+    applyChanges: async (req) => (agentHostOnline ? hostBridge.applyChanges(req) : null),
+  }
+
+  const adapter = new DesktopLocalSyncAdapter({
+    userDataPath,
+    settings,
+    sshVault,
+    agentHost: guardedHostBridge,
+    log: {
+      info: () => {},
+      warn: (msg) => warnings.push(msg),
+      error: (msg) => warnings.push(msg),
+    },
+  })
+
+  const keyStore = new InMemorySyncKeyStore()
+  const service = new ConfigSyncService({
+    userDataPath,
+    getDeviceId: () => params.deviceId,
+    getDeviceName: () => params.deviceName,
+    getAccountStatus: () => PRO_ACCOUNT,
+    isCloudEnabled: () => true,
+    getAccessToken: async () => 'fake-access-token',
+    keyStore,
+    adapter,
+    createBackend: () => params.vault,
+    log: {
+      info: () => {},
+      warn: (msg) => warnings.push(msg),
+      error: (msg) => warnings.push(msg),
+    },
+  })
+  await service.start()
+
+  return {
+    userDataPath,
+    settings,
+    sshVault,
+    marketSkills,
+    plugins,
+    bots,
+    routines,
+    providers,
+    adapter,
+    service,
+    pluginSecrets,
+    providerKeys,
+    events,
+    warnings,
+    setAgentHostOnline: (online: boolean) => {
+      agentHostOnline = online
+    },
+    dispose: async () => {
+      service.stop()
+      await bots.dispose()
+      await routines.shutdown()
+    },
+  }
+}
+
+function makeStandardPackages(): Record<string, MarketPackageSpec> {
+  return {
+    'pkg-plain': {
+      id: 'pkg-plain',
+      name: 'plain-helper',
+      version: '1.0.0',
+      files: {
+        'plugin.json': JSON.stringify({
+          $schema: SCHEMA,
+          name: 'plain-helper',
+          version: '1.0.0',
+          extensions: {
+            'sh.kettu': {
+              format: 1,
+              settings: [
+                { key: 'mode', type: 'string', title: 'Mode', default: 'fast' },
+                { key: 'apiToken', type: 'secret', title: 'API Token' },
+              ],
+            },
+          },
+        }),
+        'skills/plain-s/SKILL.md': '---\nname: plain-s\ndescription: Plain skill.\n---\nHi.\n',
+      },
+    },
+    'pkg-script': {
+      id: 'pkg-script',
+      name: 'script-runner',
+      version: '1.0.0',
+      files: {
+        'plugin.json': JSON.stringify({
+          $schema: SCHEMA,
+          name: 'script-runner',
+          version: '1.0.0',
+          extensions: {
+            'sh.kettu': {
+              format: 1,
+              script: './sh.kettu/main.js',
+              api: 1,
+              permissions: ['sessions.content'],
+              settings: [{ key: 'tag', type: 'string', title: 'Tag', default: 'v1' }],
+            },
+          },
+        }),
+        'sh.kettu/main.js': 'export default function() {}\n',
+      },
+    },
+    'pkg-native': {
+      id: 'pkg-native',
+      name: 'native-mcp',
+      version: '1.0.0',
+      files: {
+        'plugin.json': JSON.stringify({
+          $schema: SCHEMA,
+          name: 'native-mcp',
+          version: '1.0.0',
+          extensions: { 'sh.kettu': { format: 1 } },
+        }),
+        'mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: {
+            helper: { type: 'stdio', command: './bin/helper', args: [] },
+          },
+        }),
+        'bin/helper.node': Buffer.from([0x7f, 0x45, 0x4c, 0x46]),
+      },
+    },
+  }
+}
+
+describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测试', () => {
+  it('5 个新同步域完整闭环（导出->E2EE加密->跨机解密->落盘）并坚守全部安全红线', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'device-a',
+      deviceName: 'Alice Mac',
+      vault,
+      marketPackages: packages,
+      projects: [{ path: '/Users/alice/Kettu', name: 'Kettu', missing: false, lastOpenedAt: 1000 }],
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'device-b',
+      deviceName: 'Bob Mac',
+      vault,
+      marketPackages: packages,
+      projects: [
+        { path: '/Users/bob/work/Kettu', name: 'Kettu', missing: false, lastOpenedAt: 2000 },
+      ],
+    })
+
+    try {
+      // A 机开启全部 4 个可选扩展域
+      await devA.service.setDomainEnabled('botPersonas', true)
+      await devA.service.setDomainEnabled('routines', true)
+      await devA.service.setDomainEnabled('sshBookmarks', true)
+      await devA.service.setDomainEnabled('modelProviders', true)
+
+      // 1) A 机安装 1 个非开发插件（含本机密钥）+ 1 个本地开发插件（绝不导出）
+      const plainPlan = await devA.plugins.inspect({ kind: 'kettu', id: 'pkg-plain' })
+      const plainInstalled = await devA.plugins.install(plainPlan.token)
+      await devA.plugins.setSetting(plainInstalled.id, 'mode', 'strict')
+      devA.pluginSecrets[plainInstalled.id] = { apiToken: 'sk-alice-plugin-secret-111111' }
+
+      const devPluginDir = path.join(devA.userDataPath, 'local-dev-plugin')
+      await mkdir(path.join(devPluginDir, 'skills', 'dev-only'), { recursive: true })
+      await writeFile(
+        path.join(devPluginDir, 'plugin.json'),
+        JSON.stringify({
+          $schema: SCHEMA,
+          name: 'dev-local-only',
+          version: '0.0.1',
+          extensions: { 'sh.kettu': { format: 1 } },
+        }),
+      )
+      await writeFile(
+        path.join(devPluginDir, 'skills', 'dev-only', 'SKILL.md'),
+        '---\nname: dev-only\ndescription: Dev only.\n---\nDev.\n',
+      )
+      const devPlan = await devA.plugins.inspect({ kind: 'local', path: devPluginDir })
+      await devA.plugins.install(devPlan.token)
+
+      // 2) A 机创建自建纯文本 Skill（混入软链与 .wasm 二进制文件验证跳过）
+      const customSkillId = 'local:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const skillDirA = path.join(
+        devA.userDataPath,
+        'marketplace',
+        'skills',
+        skillFolder(customSkillId),
+        'my-custom-guide',
+      )
+      await mkdir(path.join(skillDirA, 'rules'), { recursive: true })
+      await writeFile(
+        path.join(skillDirA, 'SKILL.md'),
+        '---\nname: my-custom-guide\ndescription: Team coding guide.\n---\nFollow rules.\n',
+      )
+      await writeFile(path.join(skillDirA, 'rules', 'ts.md'), 'Prefer strict TypeScript.\n')
+      await writeFile(path.join(skillDirA, 'bad.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]))
+      const outside = path.join(devA.userDataPath, 'outside-secret.txt')
+      await writeFile(outside, 'DO_NOT_SYNC_OUTSIDE')
+      await symlink(outside, path.join(skillDirA, 'link.md'))
+      devA.settings.update({
+        marketplace: {
+          skills: [
+            ...devA.settings.get().marketplace.skills,
+            {
+              id: customSkillId,
+              name: 'my-custom-guide',
+              description: 'Team coding guide.',
+              source: 'local',
+              origin: skillDirA,
+              version: null,
+              agents: ['claude-code'],
+              on: true,
+            },
+          ],
+        },
+      })
+
+      // 3) A 机创建带渠道绑定与主机归属的 Bot
+      const botA = await devA.bots.create({
+        name: '架构师 Bot',
+        handle: 'architect',
+        agentId: 'claude-code',
+        description: '负责方案评审',
+        roleMarkdown: '# 架构师\n严审边界与性能。',
+      })
+      await devA.bots.update(botA.id, {
+        channels: {
+          'plugin:kettu-telegram:telegram': {
+            enabled: true,
+            maxLevel: 'write',
+            scope: ['alice-private-group'],
+          },
+        },
+        grants: [
+          {
+            kind: 'project',
+            hostId: 'alice-host-secret-id',
+            hostName: 'Alice Mac',
+            path: '/Users/alice/Kettu',
+            level: 'write',
+          },
+        ],
+      })
+
+      // 4) A 机创建已开启（enabled: true）的 Routine
+      const routineA = await devA.routines.create({
+        name: '每晚巡检',
+        prompt: '运行测试并汇报',
+        agentId: 'claude-code',
+        projectPath: '/Users/alice/Kettu',
+        options: [],
+        trigger: {
+          kind: 'schedule',
+          schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '22:00' },
+        },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+
+      // 5) A 机创建带真实 API Key 和敏感 Header 的模型服务商
+      const providerA = await devA.providers.create({
+        name: 'Team Relay',
+        icon: 'openai',
+        endpoints: { chat: 'https://relay.example.com/v1?api_key=sk-url-leak-9999999999999999' },
+        authKind: 'bearer',
+        headers: {
+          'X-Team': 'core',
+          Authorization: 'Bearer sk-alice-header-secret-9999999999999999',
+        },
+        apiKey: 'sk-alice-provider-key-8888888888888888',
+        models: [
+          { id: 'gpt-5', contextWindow: 200000, price: null, enabled: true, source: 'custom' },
+        ],
+      })
+
+      // A 机初始化 E2EE 密钥并推送
+      const { recovery } = await devA.service.enableFresh()
+
+      // 验证云端存储对象绝不包含本地开发插件或任何明文凭据
+      expect([...vault.store.keys()].some((k) => k.includes('dev-local-only'))).toBe(false)
+      const cipherDump = vault.allCiphertextUtf8()
+      expect(cipherDump).not.toContain('sk-alice-plugin-secret')
+      expect(cipherDump).not.toContain('sk-alice-provider-key')
+      expect(cipherDump).not.toContain('sk-alice-header-secret')
+      expect(cipherDump).not.toContain('alice-host-secret-id')
+      expect(cipherDump).not.toContain('DO_NOT_SYNC_OUTSIDE')
+
+      // B 机开启全部 4 个可选扩展开关并通过恢复码拉取解密还原
+      await devB.service.setDomainEnabled('botPersonas', true)
+      await devB.service.setDomainEnabled('routines', true)
+      await devB.service.setDomainEnabled('sshBookmarks', true)
+      await devB.service.setDomainEnabled('modelProviders', true)
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      // 校验 B 机 5 域全部生效且坚守红线
+      const pluginsB = await devB.plugins.listForSync()
+      const plainB = pluginsB.find((p) => p.source.kind === 'kettu' && p.source.id === 'pkg-plain')
+      expect(plainB).toBeDefined()
+      expect(plainB?.values?.mode).toBe('strict')
+      expect(plainB?.values?.apiToken).toBeUndefined()
+      expect(pluginsB.some((p) => p.contents.name === 'dev-local-only')).toBe(false)
+
+      const customSkillEntryB = devB.settings
+        .get()
+        .marketplace.skills.find((s) => s.id === customSkillId)
+      expect(customSkillEntryB?.source).toBe('local')
+      expect(customSkillEntryB?.origin.startsWith(devB.userDataPath)).toBe(true)
+      expect(await readFile(path.join(customSkillEntryB!.origin, 'rules', 'ts.md'), 'utf8')).toBe(
+        'Prefer strict TypeScript.\n',
+      )
+      expect(existsSync(path.join(customSkillEntryB!.origin, 'bad.wasm'))).toBe(false)
+      expect(existsSync(path.join(customSkillEntryB!.origin, 'link.md'))).toBe(false)
+
+      const botB = await getBotOrNull(devB.bots, botA.id)
+      expect(botB?.name).toBe('架构师 Bot')
+      expect(botB?.roleMarkdown).toBe('# 架构师\n严审边界与性能。')
+      expect(botB?.channels ?? {}).toEqual({})
+      expect(botB?.grants).toEqual([])
+
+      const routineB = (await devB.routines.listRawForSync()).find((r) => r.id === routineA.id)
+      expect(routineB?.name).toBe('每晚巡检')
+      expect(routineB?.enabled).toBe(false)
+      expect(routineB?.projectPath).toBe('/Users/bob/work/Kettu')
+
+      const providerB = devB.providers.get(providerA.id)
+      expect(providerB?.name).toBe('Team Relay')
+      expect(providerB?.endpoints.chat).toBe('https://relay.example.com/v1')
+      expect(providerB?.headers).toEqual({ 'X-Team': 'core' })
+      expect(providerB?.key.set).toBe(false)
+
+      // 阶段二：B 机填入本机密钥、渠道绑定与 API Key，A 机随后修改配置再次同步，验证绝不覆盖 B 机凭据/渠道/暂停态
+      devB.pluginSecrets[plainB!.id] = { apiToken: 'sk-bob-local-plugin-secret' }
+      await devB.bots.update(botA.id, {
+        channels: {
+          'plugin:kettu-slack:slack': {
+            enabled: true,
+            maxLevel: 'read',
+            scope: ['bob-slack-channel'],
+          },
+        },
+        grants: [
+          {
+            kind: 'computer',
+            hostId: 'bob-host-id',
+            hostName: 'Bob Mac',
+            level: 'write',
+          },
+        ],
+      })
+      await devB.providers.setKey(providerA.id, 'sk-bob-local-provider-key-777777')
+      await devB.providers.update(providerA.id, {
+        headers: {
+          'X-Team': 'core',
+          Authorization: 'Bearer sk-bob-local-header-777777',
+        },
+      })
+
+      await devA.plugins.setSetting(plainInstalled.id, 'mode', 'balanced')
+      await devA.bots.update(botA.id, { description: '第二版评审规范', roleMarkdown: '# V2' })
+      await devA.routines.update(routineA.id, { prompt: '第二版巡检提示词' })
+      await devA.providers.update(providerA.id, { name: 'Team Relay V2' })
+
+      await devA.service.syncNow()
+      await devB.service.syncNow()
+
+      expect(
+        (await devB.plugins.listForSync()).find((p) => p.id === plainB!.id)?.values?.mode,
+      ).toBe('balanced')
+      expect(devB.pluginSecrets[plainB!.id]?.apiToken).toBe('sk-bob-local-plugin-secret')
+
+      const botBAfter = await getBotOrNull(devB.bots, botA.id)
+      expect(botBAfter?.description).toBe('第二版评审规范')
+      expect(botBAfter?.roleMarkdown).toBe('# V2')
+      expect(botBAfter?.channels?.['plugin:kettu-slack:slack']?.scope).toEqual([
+        'bob-slack-channel',
+      ])
+      expect(botBAfter?.grants[0]?.kind === 'computer' && botBAfter.grants[0].hostId).toBe(
+        'bob-host-id',
+      )
+
+      const routineBAfter = (await devB.routines.listRawForSync()).find((r) => r.id === routineA.id)
+      expect(routineBAfter?.prompt).toBe('第二版巡检提示词')
+      expect(routineBAfter?.enabled).toBe(false)
+
+      const providerBAfter = devB.providers.get(providerA.id)
+      expect(providerBAfter?.name).toBe('Team Relay V2')
+      expect(providerBAfter?.key.set).toBe(true)
+      expect(devB.providerKeys[providerA.id]).toBe('sk-bob-local-provider-key-777777')
+      expect(providerBAfter?.headers.Authorization).toBe('Bearer sk-bob-local-header-777777')
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('S6 门禁：带脚本与含原生二进制新插件未批准绝不安装，调用 resolveGateItems 批准后真正下载安装', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'gate-a',
+      deviceName: 'Mac A',
+      vault,
+      marketPackages: packages,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'gate-b',
+      deviceName: 'Mac B',
+      vault,
+      marketPackages: packages,
+    })
+
+    try {
+      const scriptPlan = await devA.plugins.inspect({ kind: 'kettu', id: 'pkg-script' })
+      const scriptInstalled = await devA.plugins.install(scriptPlan.token)
+      await devA.plugins.setSetting(scriptInstalled.id, 'tag', 'release-v2')
+
+      const nativePlan = await devA.plugins.inspect({ kind: 'kettu', id: 'pkg-native' })
+      await devA.plugins.install(nativePlan.token)
+
+      const { recovery } = await devA.service.enableFresh()
+
+      // B 机拉取后两款可执行插件全部被 S6 门禁拦截，绝未安装
+      const stateBeforeApprove = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateBeforeApprove.pendingApprovals).toHaveLength(2)
+      expect(stateBeforeApprove.pendingApprovals.map((p) => p.itemId).sort()).toEqual([
+        'kettu:pkg-native',
+        'kettu:pkg-script',
+      ])
+      expect(await devB.plugins.listForSync()).toEqual([])
+
+      // 仅批准 script 插件 -> 只有 script 插件下载安装并恢复非密钥设置，native 仍待审批未安装
+      const scriptApproval = stateBeforeApprove.pendingApprovals.find(
+        (p) => p.itemId === 'kettu:pkg-script',
+      )!
+      const nativeApproval = stateBeforeApprove.pendingApprovals.find(
+        (p) => p.itemId === 'kettu:pkg-native',
+      )!
+      const stateMid = await devB.service.resolveGateItems({
+        approveIds: [scriptApproval.id],
+        rejectIds: [],
+      })
+      expect(stateMid.pendingApprovals.map((p) => p.itemId)).toEqual(['kettu:pkg-native'])
+      const afterScript = await devB.plugins.listForSync()
+      expect(afterScript).toHaveLength(1)
+      expect(afterScript[0]?.contents.name).toBe('script-runner')
+      expect(afterScript[0]?.values?.tag).toBe('release-v2')
+
+      // 批准 native 插件 -> 真正下载安装
+      const stateAfter = await devB.service.resolveGateItems({
+        approveIds: [nativeApproval.id],
+        rejectIds: [],
+      })
+      expect(stateAfter.pendingApprovals).toEqual([])
+      const afterBoth = await devB.plugins.listForSync()
+      expect(afterBoth.map((p) => p.contents.name).sort()).toEqual(['native-mcp', 'script-runner'])
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('4 个可选扩展开关严格隔离：关闭时绝不导出、不应用、不误删云端，重新开启后拉回历史数据', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'opt-a',
+      deviceName: 'Mac A',
+      vault,
+      marketPackages: packages,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'opt-b',
+      deviceName: 'Mac B',
+      vault,
+      marketPackages: packages,
+    })
+
+    try {
+      await devA.service.setDomainEnabled('botPersonas', true)
+      await devA.service.setDomainEnabled('routines', true)
+      await devA.service.setDomainEnabled('sshBookmarks', true)
+      await devA.service.setDomainEnabled('modelProviders', true)
+
+      const botA = await devA.bots.create({
+        name: '云端 Bot',
+        handle: 'cloud-bot',
+        agentId: 'claude-code',
+        roleMarkdown: '# Cloud',
+      })
+      const routineA = await devA.routines.create({
+        name: '云端 Routine',
+        prompt: 'Check',
+        agentId: 'claude-code',
+        projectPath: null,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      const sshA = await devA.sshVault.upsertServer({
+        alias: 'prod-box',
+        host: '10.0.0.10',
+        port: 22,
+        username: 'ops',
+        groups: ['prod'],
+        tier: 'standard',
+        note: 'Core server',
+      })
+      const providerA = await devA.providers.create({
+        name: 'Cloud Provider',
+        icon: 'openai',
+        endpoints: { chat: 'https://api.example.com/v1' },
+        authKind: 'bearer',
+        models: [],
+      })
+
+      const { recovery } = await devA.service.enableFresh()
+
+      // B 机关闭全部 4 个可选扩展开关，并创建本机独有数据
+      await devB.service.setDomainEnabled('botPersonas', false)
+      await devB.service.setDomainEnabled('routines', false)
+      await devB.service.setDomainEnabled('sshBookmarks', false)
+      await devB.service.setDomainEnabled('modelProviders', false)
+
+      const localBotB = await devB.bots.create({
+        name: 'B 机本地私密 Bot',
+        handle: 'local-only-bot',
+        agentId: 'claude-code',
+        roleMarkdown: '# Private',
+      })
+
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      // B 机绝未应用云端的 4 项可选数据，也绝未导出本机私密 Bot 或误删云端任何对象
+      expect(await getBotOrNull(devB.bots, botA.id)).toBeNull()
+      expect((await devB.routines.listRawForSync()).some((r) => r.id === routineA.id)).toBe(false)
+      expect(devB.sshVault.snapshot().servers.some((s) => s.id === sshA.id)).toBe(false)
+      expect(devB.providers.get(providerA.id)).toBeNull()
+      expect(vault.store.has(`optional\0bot-persona:${localBotB.id}`)).toBe(false)
+      expect(vault.store.get(`optional\0bot-persona:${botA.id}`)?.deleted).toBe(false)
+      expect(vault.store.get(`optional\0model-provider:${providerA.id}`)?.deleted).toBe(false)
+
+      // 稍后 B 机仅开启 modelProviders 与 sshBookmarks -> 立即从游标 0 拉回这两项，其余两项保持隔离
+      await devB.service.setDomainEnabled('modelProviders', true)
+      await devB.service.setDomainEnabled('sshBookmarks', true)
+      await devB.service.syncNow()
+
+      expect(devB.providers.get(providerA.id)?.name).toBe('Cloud Provider')
+      expect(devB.sshVault.snapshot().servers.some((s) => s.id === sshA.id)).toBe(true)
+      expect(await getBotOrNull(devB.bots, botA.id)).toBeNull()
+      expect((await devB.routines.listRawForSync()).some((r) => r.id === routineA.id)).toBe(false)
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('删除同步与 11 域快照回滚：正确删除同步新增项，坚守密钥/渠道/暂停态/未启用扩展域安全红线', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'rb-a',
+      deviceName: 'Mac A',
+      vault,
+      marketPackages: packages,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'rb-b',
+      deviceName: 'Mac B',
+      vault,
+      marketPackages: packages,
+    })
+
+    try {
+      // 两台设备开启 botPersonas、routines、modelProviders，但故意关闭 sshBookmarks
+      for (const dev of [devA, devB]) {
+        await dev.service.setDomainEnabled('botPersonas', true)
+        await dev.service.setDomainEnabled('routines', true)
+        await dev.service.setDomainEnabled('modelProviders', true)
+        await dev.service.setDomainEnabled('sshBookmarks', false)
+      }
+
+      // 初始基线：A 机装插件、Bot、Routine、Provider
+      const plainPlan = await devA.plugins.inspect({ kind: 'kettu', id: 'pkg-plain' })
+      const plainA = await devA.plugins.install(plainPlan.token)
+      await devA.plugins.setSetting(plainA.id, 'mode', 'v1')
+      const botA = await devA.bots.create({
+        name: 'Bot V1',
+        handle: 'rb-bot',
+        agentId: 'claude-code',
+        roleMarkdown: '# V1',
+      })
+      const routineA = await devA.routines.create({
+        name: 'Routine V1',
+        prompt: 'Prompt V1',
+        agentId: 'claude-code',
+        projectPath: null,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      const provA = await devA.providers.create({
+        name: 'Prov V1',
+        icon: 'openai',
+        endpoints: { chat: 'https://v1.example.com/v1' },
+        authKind: 'bearer',
+        models: [],
+      })
+
+      const { recovery } = await devA.service.enableFresh()
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      // B 机写入本机密钥、渠道绑定、API Key 与一条未启用同步的本地 SSH 书签
+      const plainB = (await devB.plugins.listForSync()).find(
+        (p) => p.source.kind === 'kettu' && p.source.id === 'pkg-plain',
+      )!
+      devB.pluginSecrets[plainB.id] = { apiToken: 'sk-bob-keep-on-rollback' }
+      await devB.bots.update(botA.id, {
+        channels: {
+          'plugin:kettu-telegram:telegram': {
+            enabled: true,
+            maxLevel: 'read',
+            scope: ['keep-on-rollback'],
+          },
+        },
+      })
+      await devB.providers.setKey(provA.id, 'sk-bob-provider-keep-on-rollback')
+      const localSshB = await devB.sshVault.upsertServer({
+        alias: 'local-only-ssh',
+        host: '192.168.1.9',
+        port: 22,
+        username: 'bob',
+        groups: [],
+        tier: 'standard',
+        note: 'Do not touch on rollback',
+      })
+
+      // A 机做出修改 + 新增一条 Bot、Routine、Provider 与自建 Skill
+      await devA.plugins.setSetting(plainA.id, 'mode', 'v2')
+      await devA.bots.update(botA.id, { name: 'Bot V2', roleMarkdown: '# V2' })
+      const addedBotA = await devA.bots.create({
+        name: 'Added Bot',
+        handle: 'added-bot',
+        agentId: 'claude-code',
+        roleMarkdown: '# Added',
+      })
+      const addedRoutineA = await devA.routines.create({
+        name: 'Added Routine',
+        prompt: 'Added',
+        agentId: 'claude-code',
+        projectPath: null,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 120, from: 2000 } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      const addedProvA = await devA.providers.create({
+        name: 'Added Prov',
+        icon: 'deepseek',
+        endpoints: { chat: 'https://added.example.com/v1' },
+        authKind: 'bearer',
+        models: [],
+      })
+      await devA.providers.update(provA.id, { name: 'Prov V2' })
+
+      const addedSkillId = 'local:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      const addedSkillDir = path.join(
+        devA.userDataPath,
+        'marketplace',
+        'skills',
+        skillFolder(addedSkillId),
+        'added-skill',
+      )
+      await mkdir(addedSkillDir, { recursive: true })
+      await writeFile(
+        path.join(addedSkillDir, 'SKILL.md'),
+        '---\nname: added-skill\ndescription: Added skill.\n---\nHi.\n',
+      )
+      devA.settings.update({
+        marketplace: {
+          skills: [
+            ...devA.settings.get().marketplace.skills,
+            {
+              id: addedSkillId,
+              name: 'added-skill',
+              description: 'Added skill.',
+              source: 'local',
+              origin: addedSkillDir,
+              version: null,
+              agents: 'all',
+              on: true,
+            },
+          ],
+        },
+      })
+
+      await devA.service.syncNow()
+      const stateAfterPull = await devB.service.syncNow()
+
+      expect((await getBotOrNull(devB.bots, botA.id))?.name).toBe('Bot V2')
+      expect((await getBotOrNull(devB.bots, addedBotA.id))?.name).toBe('Added Bot')
+      expect(devB.providers.get(addedProvA.id)?.name).toBe('Added Prov')
+      expect(devB.settings.get().marketplace.skills.some((s) => s.id === addedSkillId)).toBe(true)
+      expect(stateAfterPull.snapshots.length).toBeGreaterThan(0)
+
+      // 一键回滚到本轮同步前快照
+      const latestSnap = stateAfterPull.snapshots[0]!
+      await devB.service.restoreSnapshot(latestSnap.id)
+
+      // 验证回滚：V2 还原回 V1，新增的 Bot / Routine / Provider / Custom Skill 全部被删掉
+      expect((await devB.plugins.listForSync()).find((p) => p.id === plainB.id)?.values?.mode).toBe(
+        'v1',
+      )
+      expect((await getBotOrNull(devB.bots, botA.id))?.name).toBe('Bot V1')
+      expect((await getBotOrNull(devB.bots, botA.id))?.roleMarkdown).toBe('# V1')
+      expect(await getBotOrNull(devB.bots, addedBotA.id)).toBeNull()
+      expect((await devB.routines.listRawForSync()).some((r) => r.id === addedRoutineA.id)).toBe(
+        false,
+      )
+      expect(devB.providers.get(provA.id)?.name).toBe('Prov V1')
+      expect(devB.providers.get(addedProvA.id)).toBeNull()
+      expect(devB.settings.get().marketplace.skills.some((s) => s.id === addedSkillId)).toBe(false)
+
+      // 验证回滚安全红线：密钥、渠道、Routine 暂停态、未启用的 SSH 书签完好无损
+      expect(devB.pluginSecrets[plainB.id]?.apiToken).toBe('sk-bob-keep-on-rollback')
+      expect(
+        (await getBotOrNull(devB.bots, botA.id))?.channels?.['plugin:kettu-telegram:telegram']
+          ?.scope,
+      ).toEqual(['keep-on-rollback'])
+      expect(
+        (await devB.routines.listRawForSync()).find((r) => r.id === routineA.id)?.enabled,
+      ).toBe(false)
+      expect(devB.providerKeys[provA.id]).toBe('sk-bob-provider-keep-on-rollback')
+      expect(devB.providers.get(provA.id)?.key.set).toBe(true)
+      expect(devB.sshVault.snapshot().servers.some((s) => s.id === localSshB.id)).toBe(true)
+
+      // 先让 B 机的回滚结果推送到云端并被 A 机同步收敛，再验证无冲突的跨机删除同步
+      await devB.service.syncNow()
+      await devA.service.syncNow()
+
+      // 删除同步测试：A 机新增一条 HTTP MCP 后双端对齐，再由 A 机删除 botA、routineA、provA、plainA、MCP 后同步
+      const delMcpId = 'manual:cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+      devA.settings.update({
+        marketplace: {
+          mcp: [
+            ...devA.settings.get().marketplace.mcp,
+            {
+              id: delMcpId,
+              name: 'sync-http-del',
+              title: 'Sync HTTP Del',
+              source: 'manual',
+              version: null,
+              spec: {
+                type: 'http',
+                transport: 'streamable-http',
+                url: 'https://mcp.example.com/v1',
+                headers: [],
+              },
+              agents: 'all',
+              on: true,
+            },
+          ],
+        },
+      })
+      await devA.service.syncNow()
+      await devB.service.syncNow()
+      expect(devB.settings.get().marketplace.mcp.some((m) => m.id === delMcpId)).toBe(true)
+
+      await devA.bots.delete(botA.id, true)
+      await devA.routines.delete(routineA.id)
+      await devA.providers.remove(provA.id)
+      await devA.plugins.uninstall(plainA.id)
+      devA.settings.update({
+        marketplace: {
+          mcp: devA.settings.get().marketplace.mcp.filter((m) => m.id !== delMcpId),
+        },
+      })
+      await devA.service.syncNow()
+      await devB.service.syncNow()
+
+      expect(await getBotOrNull(devB.bots, botA.id)).toBeNull()
+      expect((await devB.routines.listRawForSync()).some((r) => r.id === routineA.id)).toBe(false)
+      expect(devB.providers.get(provA.id)).toBeNull()
+      expect(
+        (await devB.plugins.listForSync()).some(
+          (p) => p.source.kind === 'kettu' && p.source.id === 'pkg-plain',
+        ),
+      ).toBe(false)
+      expect(devB.settings.get().marketplace.mcp.some((m) => m.id === delMcpId)).toBe(false)
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('agent-host 未就绪时优雅降级：主进程域照常同步、绝不误删云端 5 域，就绪后自动补拉生效', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'deg-a',
+      deviceName: 'Mac A',
+      vault,
+      marketPackages: packages,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'deg-b',
+      deviceName: 'Mac B',
+      vault,
+      marketPackages: packages,
+    })
+
+    try {
+      await devA.service.setDomainEnabled('botPersonas', true)
+      await devA.service.setDomainEnabled('sshBookmarks', true)
+      await devB.service.setDomainEnabled('botPersonas', true)
+      await devB.service.setDomainEnabled('sshBookmarks', true)
+
+      devA.settings.update({ general: { sendKey: 'mod-enter' } })
+      const sshA = await devA.sshVault.upsertServer({
+        alias: 'edge-1',
+        host: '10.1.0.5',
+        port: 22,
+        username: 'ubuntu',
+        groups: [],
+        tier: 'standard',
+        note: '',
+      })
+      const botA = await devA.bots.create({
+        name: '待恢复 Bot',
+        handle: 'wait-bot',
+        agentId: 'claude-code',
+        roleMarkdown: '# Wait',
+      })
+
+      const { recovery } = await devA.service.enableFresh()
+
+      // B 机在 agent-host 未就绪状态下执行首次同步
+      devB.setAgentHostOnline(false)
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      // 主进程域（settings 与 sshBookmarks）正常同步生效；Bot 暂缓且云端未被误删
+      expect(devB.settings.get().general.sendKey).toBe('mod-enter')
+      expect(devB.sshVault.snapshot().servers.some((s) => s.id === sshA.id)).toBe(true)
+      expect(await getBotOrNull(devB.bots, botA.id)).toBeNull()
+      expect(vault.store.get(`optional\0bot-persona:${botA.id}`)?.deleted).toBe(false)
+
+      // 再执行一轮未就绪同步也绝不会误删云端 Bot
+      await devB.service.syncNow()
+      expect(vault.store.get(`optional\0bot-persona:${botA.id}`)?.deleted).toBe(false)
+
+      // agent-host 恢复就绪后再次同步 -> 之前延后的 Bot 立即补拉落盘
+      devB.setAgentHostOnline(true)
+      await devB.service.syncNow()
+      expect((await getBotOrNull(devB.bots, botA.id))?.name).toBe('待恢复 Bot')
+      expect((await getBotOrNull(devB.bots, botA.id))?.roleMarkdown).toBe('# Wait')
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+})

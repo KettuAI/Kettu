@@ -12,6 +12,7 @@ import {
   type ConfigSyncDomain,
   type SyncBackupSnapshot,
   type SyncConflictCopy,
+  type SyncOptionalDomains,
 } from '@shared/config-sync'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 
@@ -450,6 +451,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
   async createBackup(params: {
     reason: string
     domains: ConfigSyncDomain[]
+    optionalDomains?: SyncOptionalDomains
     itemCount: number
     state: TState
     now?: number
@@ -462,6 +464,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
         createdAt,
         reason: params.reason,
         domains: [...new Set(params.domains)],
+        ...(params.optionalDomains ? { optionalDomains: { ...params.optionalDomains } } : {}),
         itemCount: params.itemCount,
         sizeBytes: 0,
       },

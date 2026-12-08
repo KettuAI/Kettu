@@ -288,6 +288,20 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:update-resume-request':
         withHost((h) => h.updateResumeSnapshot(message.requestId))
         break
+      case 'host:sync-snapshot-request':
+        if (Number.isSafeInteger(message.requestId)) {
+          withHost((h) => void h.readConfigSyncSnapshot(message.requestId))
+        }
+        break
+      case 'host:sync-apply-request':
+        if (
+          Number.isSafeInteger(message.requestId) &&
+          typeof message.request === 'object' &&
+          message.request !== null
+        ) {
+          withHost((h) => void h.applyConfigSyncChanges(message.requestId, message.request))
+        }
+        break
       case 'host:report-request':
         if (Number.isSafeInteger(message.requestId)) withHost((h) => void h.report(message))
         break

@@ -10,6 +10,7 @@ import {
   type HarnessId,
 } from '@shared/agents'
 import type { Bot, BotAvatar } from '@shared/bots'
+import type { HostSyncInstalledPlugin, SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   type ConfigSyncDomain,
@@ -489,13 +490,15 @@ export interface LocalSyncInput {
   }
   workflows?: LocalWorkflowInput[]
   commandsRoles?: LocalCommandRoleInput[]
-  plugins?: InstalledKettuPlugin[]
+  plugins?: ReadonlyArray<InstalledKettuPlugin | HostSyncInstalledPlugin>
   optional?: {
     botPersonas?: LocalBotPersonaInput[]
     routines?: Routine[]
     sshBookmarks?: ManagedSshServer[]
     modelProviders?: ModelProvider[]
   }
+  /** 当前轮次未能从 agent-host 成功读取的子域列表（用于阻止误删云端对象）。 */
+  unavailableScopes?: readonly SyncUnavailableScope[]
   /** 以下红线数据即使意外传入也必须被彻底忽略。 */
   memory?: unknown
   conversations?: unknown
@@ -524,6 +527,8 @@ export interface ExportedSyncItems {
   plugins: Record<string, PortablePluginItem>
   optional: Record<string, PortableOptionalItem>
   warnings: string[]
+  /** 仅当存在未能读取的托管子域时附带，用于提醒同步管理器跳过对应子域的删除检测。 */
+  unavailableScopes?: SyncUnavailableScope[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -931,7 +936,9 @@ export function sanitizeCustomSkill(
 }
 
 /** 导出便携插件条目：彻底排除本机开发目录插件与所有密钥设置项。 */
-export function sanitizePluginItem(plugin: InstalledKettuPlugin): PortablePluginItem | null {
+export function sanitizePluginItem(
+  plugin: InstalledKettuPlugin | HostSyncInstalledPlugin,
+): PortablePluginItem | null {
   if (plugin.development || plugin.source.kind === 'local') return null
 
   let source: PortablePluginItem['source']
@@ -965,6 +972,10 @@ export function sanitizePluginItem(plugin: InstalledKettuPlugin): PortablePlugin
   const needsCredentials =
     strippedSecretSetting || secretSettingKeys.size > 0 || (plugin.secretsSet?.length ?? 0) > 0
 
+  const hasNativeBinary =
+    ('hasNativeBinary' in plugin && plugin.hasNativeBinary === true) ||
+    (plugin.contents?.servers ?? []).some((server) => server.type === 'stdio')
+
   const stableId = source.kind === 'kettu' ? `kettu:${source.id}` : `github:${source.url}`
 
   return {
@@ -982,6 +993,7 @@ export function sanitizePluginItem(plugin: InstalledKettuPlugin): PortablePlugin
       : {}),
     ...(plugin.channelKinds ? { channelKinds: cloneJson(plugin.channelKinds) } : {}),
     hasScript: plugin.contents.script !== null,
+    ...(hasNativeBinary ? { hasNativeBinary: true } : {}),
     permissions: [...(plugin.contents.permissions ?? [])],
     needsCredentials,
   }
@@ -1322,6 +1334,11 @@ export function exportPortableWorkspace(
     }
   }
 
+  const unavailableScopes =
+    input.unavailableScopes && input.unavailableScopes.length > 0
+      ? [...new Set(input.unavailableScopes)]
+      : undefined
+
   const bundle: ExportedSyncItems = {
     settings,
     themes,
@@ -1332,6 +1349,7 @@ export function exportPortableWorkspace(
     plugins,
     optional,
     warnings,
+    ...(unavailableScopes ? { unavailableScopes } : {}),
   }
 
   // 第二道纵深安全防线：断言导出结果中不存在任何敏感泄漏
