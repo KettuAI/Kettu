@@ -544,22 +544,23 @@ function DiscoverBody({
     onSelect: () => void
   }[]
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
+  const locale = i18n.language
   const { useMarketplaceStore } = useHostScope()
   const src = useDiscoverSources()
   const isSearching = query.length > 0
 
   const searchBuckets = useMemo(
-    () => (isSearching ? buildSearchBuckets(src, query, registry) : null),
-    [isSearching, src, query, registry],
+    () => (isSearching ? buildSearchBuckets(src, query, registry, locale) : null),
+    [isSearching, src, query, registry, locale],
   )
 
   const sections = useMemo(() => {
     if (isSearching) return []
-    if (kind === 'all') return buildDiscoverAllSections(src)
-    if (kind === 'workflow') return buildWorkflowDiscoverSections(src)
-    return buildKindDiscoverSections(src, kind)
-  }, [isSearching, kind, src])
+    if (kind === 'all') return buildDiscoverAllSections(src, locale)
+    if (kind === 'workflow') return buildWorkflowDiscoverSections(src, locale)
+    return buildKindDiscoverSections(src, kind, locale)
+  }, [isSearching, kind, src, locale])
 
   const expandedSection = expandedSectionId
     ? (sections.find((s) => s.id === expandedSectionId) ?? null)

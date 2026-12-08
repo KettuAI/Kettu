@@ -12,6 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  communityName,
   kettuId,
   type BundleInput,
   type BundlePlan,
@@ -334,7 +335,8 @@ function Blocked({ plan }: { plan: BundlePlan }) {
 
 /** A bundle listing's Install: staged on the host for review before installing. */
 export function BundleInstallButton({ listing }: { listing: MarketListing }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
+  const name = communityName(listing, i18n.language)
   const scope = useHostScope()
   const installing = useInstalling(kettuId(listing.id))
   const [preparing, setPreparing] = useState(false)
@@ -353,7 +355,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
       const staged = await scope.request('market.bundlePrepare', { id: listing.id })
       setPlan(staged)
     } catch (e) {
-      warn(t('toast.installFailed', { name: listing.name, error: errorMessage(e) }))
+      warn(t('toast.installFailed', { name, error: errorMessage(e) }))
     } finally {
       setPreparing(false)
     }
@@ -375,7 +377,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
           cancel(scope, plan)
           setPlan(null)
         }}
-        title={t('install.title', { name: listing.name })}
+        title={t('install.title', { name })}
       >
         {plan && (
           <div className="kettu-sd__body">
