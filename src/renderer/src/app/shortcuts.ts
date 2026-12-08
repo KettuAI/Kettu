@@ -102,7 +102,9 @@ export function useKeyboardShortcuts(): void {
               view.projectPath,
               useProjectsStore.getState().projects,
             ))
-          : null
+          : view.main.kind === 'bot'
+            ? shownPanel(view)
+            : null
         if (!panel || view.settings.open) return
         if (event.shiftKey) emitAppEvent({ kind: 'new-terminal', panel })
         else toggleTerminal(panel)
