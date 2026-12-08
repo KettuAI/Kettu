@@ -104,7 +104,11 @@ import {
 } from './config'
 import { estimateMcpServers, estimateSkills } from './context'
 import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
-import { configWarningDedupeKey, parseConfigWarningNotification } from './config-warning'
+import {
+  configWarningDedupeKey,
+  isOmittedServiceTierWarningMessage,
+  parseConfigWarningNotification,
+} from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
 import { childThreads, childTurnEffect, ThreadMapper } from './mapper'
 import {
@@ -1172,7 +1176,11 @@ export class CodexConnection implements AgentConnection {
       sandbox: sandboxMode(mode.sandbox),
       config: await this.buildSessionConfig(cwd, options),
       ...(codexProvider
-        ? { modelProvider: codexProvider.modelProvider, model: codexProvider.model }
+        ? {
+            modelProvider: codexProvider.modelProvider,
+            model: codexProvider.model,
+            serviceTier: STANDARD_SERVICE_TIER,
+          }
         : {}),
       ...developerInstructions(options),
       ephemeral: hidden,
@@ -1218,7 +1226,11 @@ export class CodexConnection implements AgentConnection {
         : {}),
       config: await this.buildSessionConfig(cwd, options),
       ...(codexProvider
-        ? { modelProvider: codexProvider.modelProvider, model: codexProvider.model }
+        ? {
+            modelProvider: codexProvider.modelProvider,
+            model: codexProvider.model,
+            serviceTier: STANDARD_SERVICE_TIER,
+          }
         : {}),
       ...developerInstructions(options),
       excludeTurns: true,
@@ -1907,14 +1919,18 @@ export class CodexConnection implements AgentConnection {
     }
     if (!QUIET.has(method)) {
       if (method === 'warning' && typeof p.message === 'string') {
-        const matched = this.recentConfigWarnings.get(p.message.trim())
-        if (matched) {
-          this.deliver(threadId, {
-            method: 'configWarning',
-            params: { ...matched, summary: p.message },
-          })
+        if (isOmittedServiceTierWarningMessage(p.message)) {
+          this.hooks.log('info', `Codex: ${p.message.trim()}`)
         } else {
-          this.deliver(threadId, { method, params })
+          const matched = this.recentConfigWarnings.get(p.message.trim())
+          if (matched) {
+            this.deliver(threadId, {
+              method: 'configWarning',
+              params: { ...matched, summary: p.message },
+            })
+          } else {
+            this.deliver(threadId, { method, params })
+          }
         }
       } else {
         this.deliver(threadId, { method, params })

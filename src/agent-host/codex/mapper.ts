@@ -52,6 +52,7 @@ import {
   buildCodexConfigWarningNotice,
   configWarningDedupeKey,
   isCodexConfigWarningMessage,
+  isOmittedServiceTierWarningMessage,
   parseConfigWarningNotification,
   type CodexConfigWarningContext,
 } from './config-warning'
@@ -502,6 +503,7 @@ export class ThreadMapper {
       }
       case 'warning': {
         const message = String(p.message ?? '')
+        if (isOmittedServiceTierWarningMessage(message)) break
         if (isCodexConfigWarningMessage(message)) {
           this.addConfigWarning(ctx, out, { summary: message })
         } else {
