@@ -2951,8 +2951,8 @@ export class AgentHost {
           )
         })
       },
-      botChatFileSent: (sessionId, name, bytes) => {
-        void this.bots?.keepSentFile(sessionId, name, bytes)
+      botChatFileSent: (sessionId, name, bytes, mimeType) => {
+        void this.bots?.keepSentFile(sessionId, name, bytes, mimeType)
       },
       botWorkPermissionSettled: (workSessionId, requestId, result) => {
         void this.bots

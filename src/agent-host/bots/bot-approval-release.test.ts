@@ -412,9 +412,10 @@ describe('BotManager work waiting on the user', () => {
     const h = harness()
     const { bot, mainId } = await h.setup()
     await h.manager.keepSentFile(mainId, 'brief.pdf', new Uint8Array([1, 2, 3]))
+    await h.manager.keepSentFile(mainId, '图片 1', new Uint8Array([1, 2, 3]), 'image/png')
     await h.manager.keepSentFile('someone-else', 'other.pdf', new Uint8Array([1]))
     const space = await h.manager.listSpace(bot.id)
-    expect(space.inbox.map((entry) => entry.name)).toEqual(['brief.pdf'])
+    expect(space.inbox.map((entry) => entry.name).sort()).toEqual(['brief.pdf', '图片 1.png'])
   })
 
   it('lists outside memory proposals for the Bot until they are answered', async () => {

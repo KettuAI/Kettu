@@ -225,6 +225,7 @@ import {
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
+import { formatRpcErrorMessage } from './rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
 /** A message-level stream to an agent, from a process's stdio or an in-process agent. */
@@ -276,7 +277,7 @@ function routerText(error: RequestError): string {
     return t('agent.sessionFolderMissing', { folder: String(data.folder ?? '(none)') })
   }
   if (data?.reason === 'no_session_flag') return t('agent.noSessionFlag')
-  return error.message
+  return formatRpcErrorMessage(error)
 }
 
 const GLM_MISSING_KEY = /no api key found.*Z_AI_API_KEY/i
@@ -1934,7 +1935,12 @@ export class AcpConnection implements AgentConnection {
         }
       }
       if (error.code === AUTH_REQUIRED) {
-        return new AgentRequestError('auth_required', error.message, error.code, error.data)
+        return new AgentRequestError(
+          'auth_required',
+          formatRpcErrorMessage(error),
+          error.code,
+          error.data,
+        )
       }
       // glm-acp-agent throws an uncoded Error when Z_AI_API_KEY and credentials.json are both absent.
       if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {

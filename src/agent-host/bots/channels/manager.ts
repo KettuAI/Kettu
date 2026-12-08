@@ -58,6 +58,14 @@ const DEDUP_TTL_MS = 24 * 60 * 60_000
 /** The most groups one connection keeps; the oldest declined or asking ones go first. */
 export const MAX_CHANNEL_GROUPS = 200
 const MAX_CREDENTIAL_CHARS = 4096
+/** 路由回调返回这些确定性策略原因时按规则忽略并落盘去重，避免平台重推反复触发。 */
+const POLICY_IGNORED_ROUTE_REASONS: ReadonlySet<string> = new Set([
+  'direct_not_supported',
+  'private',
+  'paused',
+])
+/** 单条出站回执失败摘要的最大保留字符数。 */
+const MAX_REPLY_ERROR_CHARS = 260
 const VALID_STATES = new Set<BotChannelConnectionState>([
   'off',
   'connecting',
@@ -198,6 +206,33 @@ function shortString(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null
 }
 
+/** 安全提取任意抛出对象的可读错误文本，避免非 Error 异常打出 undefined。 */
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name
+  return String(error)
+}
+
+/** 构造出站回执诊断上下文，便于从日志快速定位通道、Bot、会话与投递标识。 */
+function formatReplyContext(
+  target: ChannelReplyTarget,
+  payload: ChannelReplyPayload,
+  connectionId: string | null,
+  replyMode?: BotChannelReplyMode,
+): string {
+  const parts = [
+    `channel=${target.channelKey}`,
+    `bot=${target.botId}`,
+    `chat=${target.chatId}`,
+    ...(connectionId ? [`connection=${connectionId}`] : []),
+    ...(target.threadId ? [`thread=${target.threadId}`] : []),
+    ...(target.messageId ? [`message=${target.messageId}`] : []),
+    ...(target.deliveryId ? [`delivery=${target.deliveryId}`] : []),
+    ...(payload.status ? [`status=${payload.status}`] : []),
+    ...(replyMode ? [`replyMode=${replyMode}`] : []),
+  ]
+  return parts.join(' ')
+}
+
 function defaultShortLabel(decl: InstalledBotChannel): string {
   if (decl.channel.shortLabel) return decl.channel.shortLabel
   const clean = decl.channel.id.replace(/[^a-z0-9]/gi, '').toUpperCase()
@@ -299,7 +334,8 @@ function parseInboundFiles(raw: unknown): ChannelInboundFile[] {
     const bytes = item.bytes instanceof Uint8Array ? item.bytes : base64File(item.base64)
     if (!name || !bytes) continue
     if (bytes.byteLength === 0 || bytes.byteLength > CHANNEL_INBOUND_FILE_MAX_BYTES) continue
-    files.push({ name, bytes })
+    const mimeType = shortString(item.mimeType, 128)
+    files.push(mimeType ? { name, bytes, mimeType } : { name, bytes })
   }
   return files
 }
@@ -433,6 +469,10 @@ export class BotChannelManager {
     { pluginId: string; channelKey: string; botId: string; values: Record<string, string> }
   >()
   private readonly dedup = new Map<string, number>()
+  /** 正在异步路由或执行命令中的入站去重键，用于在未落盘前拦截同一消息的并发重推。 */
+  private readonly inFlightDedup = new Set<string>()
+  /** 最近一次出站回执失败摘要（按连接 ID 或共享通道键索引），成功投递后清空。 */
+  private readonly lastReplyErrors = new Map<string, string>()
   private readonly ownerDmChats = new Map<string, { channelKey: string; chatId: string }>()
   private readonly now: () => number
   private disposed = false
@@ -992,23 +1032,59 @@ export class BotChannelManager {
     await this.syncAll()
   }
 
+  /** 返回指定通道（或某 Bot 专属连接）最近一次出站回执失败的诊断摘要。 */
+  lastReplyError(channelKey: string, botId?: string | null): string | null {
+    if (botId) {
+      const conn = this.connectionOf(botId, channelKey)
+      if (conn) {
+        const connErr = this.lastReplyErrors.get(conn.id)
+        if (connErr) return connErr
+      }
+    }
+    return this.lastReplyErrors.get(channelKey) ?? null
+  }
+
+  /** 记录出站回执失败摘要与可诊断告警日志。 */
+  private recordReplyFailure(runtimeKey: string, context: string, reason: string): void {
+    const clean = reason.trim().slice(0, MAX_REPLY_ERROR_CHARS) || 'unknown error'
+    this.lastReplyErrors.set(runtimeKey, clean)
+    this.deps.log('warn', `Outbound channel reply failed (${context}): ${clean}`)
+  }
+
   /** Delivers an outbound reply back to the originating channel plugin. */
   async sendReply(target: ChannelReplyTarget, payload: ChannelReplyPayload): Promise<boolean> {
     const installed = this.findInstalled(target.channelKey)
-    if (!installed) return false
+    if (!installed) {
+      this.recordReplyFailure(
+        target.channelKey,
+        formatReplyContext(target, payload, null),
+        'channel plugin is not installed or enabled',
+      )
+      return false
+    }
     const mode = botChannelMode(installed.channel)
-    if (mode === 'legacy') return false
+    if (mode === 'legacy') {
+      this.recordReplyFailure(
+        target.channelKey,
+        formatReplyContext(target, payload, null),
+        'legacy channel plugin requires update',
+      )
+      return false
+    }
     let connection: string | null = null
+    let runtimeKey = target.channelKey
     if (mode === 'connections') {
       const conn = this.connectionOf(target.botId, target.channelKey)
       if (!conn) {
-        this.deps.log(
-          'warn',
-          `No connection of Bot ${target.botId} on ${target.channelKey} to reply on`,
+        this.recordReplyFailure(
+          target.channelKey,
+          formatReplyContext(target, payload, null),
+          `no connection of Bot ${target.botId} on ${target.channelKey}`,
         )
         return false
       }
       connection = conn.id
+      runtimeKey = conn.id
     }
     const bot = this.deps.botById(target.botId)
     // Kettu already cut the text to length; the plugin is told which, as plugins have been.
@@ -1016,6 +1092,7 @@ export class BotChannelManager {
       target.replyMode ??
       bot?.channels?.[target.channelKey]?.replyLength ??
       defaultReplyMode(installed)
+    const context = formatReplyContext(target, payload, connection, replyMode)
     try {
       await this.deps.plugins.deliver(
         installed.pluginId,
@@ -1035,12 +1112,10 @@ export class BotChannelManager {
           payload,
         },
       )
+      this.lastReplyErrors.delete(runtimeKey)
       return true
     } catch (error) {
-      this.deps.log(
-        'warn',
-        `Failed to deliver reply to ${target.channelKey}: ${(error as Error).message}`,
-      )
+      this.recordReplyFailure(runtimeKey, context, errorMessage(error))
       return false
     }
   }
@@ -1049,7 +1124,7 @@ export class BotChannelManager {
   async notifyWaitingApproval(req: BotRequest): Promise<void> {
     const src = req.source
     if (src.kind !== 'channel' || !src.channelKey || !src.chatId) return
-    await this.sendReply(
+    const sent = await this.sendReply(
       {
         botId: req.botId,
         channelKey: src.channelKey,
@@ -1066,12 +1141,20 @@ export class BotChannelManager {
         status: 'waiting_user',
       },
     )
+    if (!sent) {
+      const reason = this.lastReplyError(src.channelKey, req.botId)
+      this.deps.log(
+        'warn',
+        `Waiting-approval notice was not delivered for request ${req.id} (bot=${req.botId} channel=${src.channelKey} chat=${src.chatId})${reason ? `: ${reason}` : ''}`,
+      )
+    }
   }
 
   /** Sends a proactive alert to the owner's private chat with one of the Bot's channels. */
   async notifyOwnerAlert(botId: string, title: string, body: string): Promise<boolean> {
     const bot = this.deps.botById(botId)
     if (!bot || bot.paused) return false
+    let attempted = 0
     for (const item of this.deps.plugins.installedChannels()) {
       const mode = botChannelMode(item.channel)
       let dm: { channelKey: string; chatId: string } | undefined
@@ -1086,11 +1169,18 @@ export class BotChannelManager {
         dm = this.ownerDmChats.get(item.channelKey)
       }
       if (!dm) continue
+      attempted++
       const ok = await this.sendReply(
         { botId, channelKey: item.channelKey, chatId: dm.chatId },
         { title, body, status: 'failed' },
       )
       if (ok) return true
+    }
+    if (attempted > 0) {
+      this.deps.log(
+        'warn',
+        `Owner alert "${title}" for Bot ${botId} could not be delivered on any active channel (${attempted} attempted)`,
+      )
     }
     return false
   }
@@ -1263,6 +1353,51 @@ export class BotChannelManager {
     return this.inboundOnSharedApp(installed, rawMessage.botHandle, fields)
   }
 
+  /**
+   * 使用进程内 `inFlightDedup` 防并发重推；持久 24h 去重仅由回调内部在确定性完成或成功路由后提交，
+   * 避免在路由/唤醒失败时提前落盘而导致重试被静默吞掉。
+   */
+  private async withInboundDedup(
+    dedupKey: string,
+    run: (commitDedup: () => void) => Promise<InboundResult>,
+  ): Promise<InboundResult> {
+    if (this.isDuplicate(dedupKey) || this.inFlightDedup.has(dedupKey)) {
+      return { accepted: false, action: 'deduped', reason: 'Duplicate delivery' }
+    }
+    this.inFlightDedup.add(dedupKey)
+    let committed = false
+    const commitDedup = () => {
+      if (committed) return
+      committed = true
+      this.markDedup(dedupKey)
+    }
+    try {
+      return await run(commitDedup)
+    } finally {
+      this.inFlightDedup.delete(dedupKey)
+    }
+  }
+
+  /** 发送入站流程中的即时回执（配对、拒绝提示、命令结果、受理 ack），失败时补充语义告警日志。 */
+  private async sendInboundReply(
+    reply: ReplyFn,
+    body: string,
+    status: ChannelReplyPayload['status'],
+    kind: string,
+    meta: { botId: string; channelKey: string; chatId: string; dedupId: string },
+    title?: string,
+  ): Promise<boolean> {
+    const sent = await reply(body, status, title)
+    if (!sent) {
+      const reason = this.lastReplyError(meta.channelKey, meta.botId)
+      this.deps.log(
+        'warn',
+        `Inbound ${kind} reply was not delivered (channel=${meta.channelKey} bot=${meta.botId} chat=${meta.chatId} dedupId=${meta.dedupId} status=${status ?? 'none'})${reason ? `: ${reason}` : ''}`,
+      )
+    }
+    return sent
+  }
+
   private async inboundOnConnection(
     installed: InstalledBotChannel,
     rawConnection: unknown,
@@ -1278,84 +1413,128 @@ export class BotChannelManager {
     if (!bot || !this.runningConnections.has(conn.id)) {
       return { accepted: false, action: 'ignored', reason: 'Connection is not running' }
     }
-    if (this.isDuplicate(`${conn.id}:${m.dedupId}`)) {
-      return { accepted: false, action: 'deduped', reason: 'Duplicate delivery' }
-    }
-    this.markDedup(`${conn.id}:${m.dedupId}`)
+    const dedupKey = `${conn.id}:${m.dedupId}`
+    return this.withInboundDedup(dedupKey, async (commitDedup) => {
+      const reply = this.replyOn(bot.id, key, m)
+      const meta = { botId: bot.id, channelKey: key, chatId: m.chatId, dedupId: m.dedupId }
 
-    const reply = this.replyOn(bot.id, key, m)
+      const usesPairing = installed.channel.capabilities?.pairing !== false
+      const cmd = parseChannelCommand(m.text)
+      if (usesPairing && cmd?.kind === 'pair') {
+        if (!m.isDirect) {
+          commitDedup()
+          await this.sendInboundReply(
+            reply,
+            t('bot.channel.reply.pairInPrivate'),
+            'failed',
+            'pair-notice',
+            meta,
+          )
+          return {
+            accepted: false,
+            action: 'command',
+            botId: bot.id,
+            reason: 'Pairing only in a private chat',
+          }
+        }
+        const check = this.checkPairing(conn.id, cmd.code)
+        if (check !== 'ok') {
+          commitDedup()
+          await this.sendInboundReply(
+            reply,
+            t(`bot.channel.reply.pair_${check}`),
+            'failed',
+            'pair-notice',
+            meta,
+          )
+          return {
+            accepted: false,
+            action: 'command',
+            botId: bot.id,
+            reason: 'Invalid pairing code',
+          }
+        }
+        const owner: BotChannelOwner = {
+          id: m.senderId,
+          label: m.senderLabel,
+          pairedAt: this.now(),
+        }
+        if (spec.ownerIdentity === 'platform') {
+          this.platformOwners.set(key, upsertOwner(this.platformOwners.get(key) ?? [], owner))
+        } else {
+          this.connections.set(conn.id, {
+            ...conn,
+            owners: upsertOwner(conn.owners, owner),
+            updatedAt: this.now(),
+          })
+        }
+        this.ownerDmChats.set(conn.id, { channelKey: key, chatId: m.chatId })
+        commitDedup()
+        await this.persist()
+        this.emitChanged()
+        await this.sendInboundReply(
+          reply,
+          t('bot.channel.reply.paired', { name: bot.name }),
+          'done',
+          'pair-ack',
+          meta,
+        )
+        return { accepted: true, action: 'paired', botId: bot.id }
+      }
 
-    const usesPairing = installed.channel.capabilities?.pairing !== false
-    const cmd = parseChannelCommand(m.text)
-    if (usesPairing && cmd?.kind === 'pair') {
-      if (!m.isDirect) {
-        await reply(t('bot.channel.reply.pairInPrivate'), 'failed')
+      if (!m.isDirect && isBotPrivate(bot)) {
+        // A private Bot takes only private chats: a group, joined or new, hears so and asks nothing.
+        commitDedup()
+        await this.sendInboundReply(
+          reply,
+          t('bot.channel.reply.privateOnly', { name: bot.name }),
+          'failed',
+          'policy-notice',
+          meta,
+        )
         return {
           accepted: false,
-          action: 'command',
+          action: 'ignored',
           botId: bot.id,
-          reason: 'Pairing only in a private chat',
+          reason: 'Bot only takes private chats',
         }
       }
-      const check = this.checkPairing(conn.id, cmd.code)
-      if (check !== 'ok') {
-        await reply(t(`bot.channel.reply.pair_${check}`), 'failed')
-        return { accepted: false, action: 'command', botId: bot.id, reason: 'Invalid pairing code' }
+
+      if (usesPairing && !this.isConnectionOwner(conn, spec, m.senderId)) {
+        commitDedup()
+        await this.sendInboundReply(
+          reply,
+          t(m.isDirect ? 'bot.channel.reply.notPaired' : 'bot.channel.reply.onlyOwner'),
+          'failed',
+          'policy-notice',
+          meta,
+        )
+        return {
+          accepted: false,
+          action: 'ignored',
+          botId: bot.id,
+          reason: 'Sender is not a paired owner',
+        }
       }
-      const owner: BotChannelOwner = { id: m.senderId, label: m.senderLabel, pairedAt: this.now() }
-      if (spec.ownerIdentity === 'platform') {
-        this.platformOwners.set(key, upsertOwner(this.platformOwners.get(key) ?? [], owner))
+
+      if (!m.isDirect && bot.paused) {
+        // A paused Bot asks the owner about no new group; a group it is in hears that it is paused.
+        if (conn.groups[m.chatId]?.state !== 'joined') {
+          commitDedup()
+          return { accepted: false, action: 'ignored', botId: bot.id, reason: 'Bot is paused' }
+        }
+      } else if (!m.isDirect) {
+        const held = await this.admitGroup(conn.id, bot, m, reply)
+        if (held) {
+          commitDedup()
+          return held
+        }
       } else {
-        this.connections.set(conn.id, {
-          ...conn,
-          owners: upsertOwner(conn.owners, owner),
-          updatedAt: this.now(),
-        })
+        this.ownerDmChats.set(conn.id, { channelKey: key, chatId: m.chatId })
+        void this.persist()
       }
-      this.ownerDmChats.set(conn.id, { channelKey: key, chatId: m.chatId })
-      await this.persist()
-      this.emitChanged()
-      await reply(t('bot.channel.reply.paired', { name: bot.name }), 'done')
-      return { accepted: true, action: 'paired', botId: bot.id }
-    }
-
-    if (!m.isDirect && isBotPrivate(bot)) {
-      // A private Bot takes only private chats: a group, joined or new, hears so and asks nothing.
-      await reply(t('bot.channel.reply.privateOnly', { name: bot.name }), 'failed')
-      return {
-        accepted: false,
-        action: 'ignored',
-        botId: bot.id,
-        reason: 'Bot only takes private chats',
-      }
-    }
-
-    if (usesPairing && !this.isConnectionOwner(conn, spec, m.senderId)) {
-      await reply(
-        t(m.isDirect ? 'bot.channel.reply.notPaired' : 'bot.channel.reply.onlyOwner'),
-        'failed',
-      )
-      return {
-        accepted: false,
-        action: 'ignored',
-        botId: bot.id,
-        reason: 'Sender is not a paired owner',
-      }
-    }
-
-    if (!m.isDirect && bot.paused) {
-      // A paused Bot asks the owner about no new group; a group it is in hears that it is paused.
-      if (conn.groups[m.chatId]?.state !== 'joined') {
-        return { accepted: false, action: 'ignored', botId: bot.id, reason: 'Bot is paused' }
-      }
-    } else if (!m.isDirect) {
-      const held = await this.admitGroup(conn.id, bot, m, reply)
-      if (held) return held
-    } else {
-      this.ownerDmChats.set(conn.id, { channelKey: key, chatId: m.chatId })
-      void this.persist()
-    }
-    return this.deliver(installed, bot, conn.id, cmd, m, reply)
+      return this.deliver(installed, bot, conn.id, cmd, m, reply, commitDedup)
+    })
   }
 
   /** A command, else the message for the Bot. */
@@ -1366,14 +1545,16 @@ export class BotChannelManager {
     cmd: ReturnType<typeof parseChannelCommand>,
     m: InboundFields,
     reply: ReplyFn,
+    commitDedup?: () => void,
   ): Promise<InboundResult> {
-    const command = await this.runCommand(bot, installed.channelKey, cmd, m, reply)
+    const command = await this.runCommand(bot, installed.channelKey, cmd, m, reply, commitDedup)
     if (command) return command
     const body = m.text.trim()
     if (!body && !m.files?.length) {
+      commitDedup?.()
       return { accepted: false, action: 'ignored', reason: 'Empty message body' }
     }
-    return this.route(installed, bot, connectionId, { ...m, text: body }, reply)
+    return this.route(installed, bot, connectionId, { ...m, text: body }, reply, commitDedup)
   }
 
   /**
@@ -1428,7 +1609,18 @@ export class BotChannelManager {
     await this.persist()
     this.emitChanged()
     this.deps.onGroupsChanged?.(bot.id)
-    await reply(t('bot.channel.reply.groupAsking'), 'waiting_user')
+    await this.sendInboundReply(
+      reply,
+      t('bot.channel.reply.groupAsking'),
+      'waiting_user',
+      'group-ask-notice',
+      {
+        botId: bot.id,
+        channelKey: conn.channelKey,
+        chatId: m.chatId,
+        dedupId: m.dedupId,
+      },
+    )
     return held
   }
 
@@ -1540,120 +1732,171 @@ export class BotChannelManager {
       return { accepted: false, action: 'ignored', reason: 'Channel is turned off' }
     }
     const dedupKey = `${key}:${m.dedupId}`
-    if (this.isDuplicate(dedupKey)) {
-      return { accepted: false, action: 'deduped', reason: 'Duplicate delivery' }
-    }
-    this.markDedup(dedupKey)
-    const explicitHandle =
-      typeof rawHandle === 'string' && rawHandle.trim() ? rawHandle.trim().toLowerCase() : null
-    const replyAs =
-      (botId: string) => (body: string, status: ChannelReplyPayload['status'], title?: string) =>
-        this.sendReply(
-          {
-            botId,
-            channelKey: key,
-            chatId: m.chatId,
-            threadId: m.threadId,
-            messageId: m.messageId,
-            deliveryId: m.deliveryId,
-          },
-          { ...(title ? { title } : {}), body, status },
+    return this.withInboundDedup(dedupKey, async (commitDedup) => {
+      const explicitHandle =
+        typeof rawHandle === 'string' && rawHandle.trim() ? rawHandle.trim().toLowerCase() : null
+      const replyAs =
+        (botId: string) => (body: string, status: ChannelReplyPayload['status'], title?: string) =>
+          this.sendReply(
+            {
+              botId,
+              channelKey: key,
+              chatId: m.chatId,
+              threadId: m.threadId,
+              messageId: m.messageId,
+              deliveryId: m.deliveryId,
+            },
+            { ...(title ? { title } : {}), body, status },
+          )
+      const fallbackBotId = cfg.defaultBotId ?? this.deps.bots()[0]?.id ?? 'kettu'
+      const metaFor = (botId: string) => ({
+        botId,
+        channelKey: key,
+        chatId: m.chatId,
+        dedupId: m.dedupId,
+      })
+
+      const usesPairing = installed.channel.capabilities?.pairing !== false
+      const cmd = parseChannelCommand(m.text)
+      if (usesPairing && cmd?.kind === 'pair') {
+        const check = this.checkPairing(key, cmd.code)
+        if (check !== 'ok') {
+          commitDedup()
+          await this.sendInboundReply(
+            replyAs(fallbackBotId),
+            t(`bot.channel.reply.pair_${check}`),
+            'failed',
+            'pair-notice',
+            metaFor(fallbackBotId),
+          )
+          return { accepted: false, action: 'command', reason: 'Invalid pairing code' }
+        }
+        const owners = cfg.ownerIds.includes(m.senderId)
+          ? cfg.ownerIds
+          : [...cfg.ownerIds, m.senderId]
+        this.configs.set(key, { ...cfg, ownerIds: owners })
+        if (m.isDirect) this.ownerDmChats.set(key, { channelKey: key, chatId: m.chatId })
+        commitDedup()
+        await this.persist()
+        this.emitChanged()
+        await this.sendInboundReply(
+          replyAs(fallbackBotId),
+          t('bot.channel.reply.pairedShared'),
+          'done',
+          'pair-ack',
+          metaFor(fallbackBotId),
         )
-    const fallbackBotId = cfg.defaultBotId ?? this.deps.bots()[0]?.id ?? 'kettu'
-
-    const usesPairing = installed.channel.capabilities?.pairing !== false
-    const cmd = parseChannelCommand(m.text)
-    if (usesPairing && cmd?.kind === 'pair') {
-      const check = this.checkPairing(key, cmd.code)
-      if (check !== 'ok') {
-        await replyAs(fallbackBotId)(t(`bot.channel.reply.pair_${check}`), 'failed')
-        return { accepted: false, action: 'command', reason: 'Invalid pairing code' }
+        return { accepted: true, action: 'paired' }
       }
-      const owners = cfg.ownerIds.includes(m.senderId)
-        ? cfg.ownerIds
-        : [...cfg.ownerIds, m.senderId]
-      this.configs.set(key, { ...cfg, ownerIds: owners })
-      if (m.isDirect) this.ownerDmChats.set(key, { channelKey: key, chatId: m.chatId })
-      await this.persist()
-      this.emitChanged()
-      await replyAs(fallbackBotId)(t('bot.channel.reply.pairedShared'), 'done')
-      return { accepted: true, action: 'paired' }
-    }
-    if (usesPairing && !cfg.ownerIds.includes(m.senderId)) {
-      if (m.isDirect) await replyAs(fallbackBotId)(t('bot.channel.reply.notPaired'), 'failed')
-      return { accepted: false, action: 'ignored', reason: 'Sender is not a paired owner' }
-    }
-    if (!m.isDirect && installed.channel.capabilities?.group) {
-      if (!cfg.allowGroupMention) {
-        return { accepted: false, action: 'ignored', reason: 'Group mentions are disabled' }
+      if (usesPairing && !cfg.ownerIds.includes(m.senderId)) {
+        commitDedup()
+        if (m.isDirect) {
+          await this.sendInboundReply(
+            replyAs(fallbackBotId),
+            t('bot.channel.reply.notPaired'),
+            'failed',
+            'policy-notice',
+            metaFor(fallbackBotId),
+          )
+        }
+        return { accepted: false, action: 'ignored', reason: 'Sender is not a paired owner' }
       }
-      if (cfg.allowedChatIds.length > 0 && !cfg.allowedChatIds.includes(m.chatId)) {
-        return { accepted: false, action: 'ignored', reason: 'Chat is not in allowlist' }
-      }
-    }
-
-    // Explicit handle > leading @handle|/handle > scope match > default Bot > single enabled Bot.
-    const eligible = this.deps
-      .bots()
-      .filter((b) => botAllowsSharedChannel(b, key, cfg.defaultBotId))
-    const named = this.namedPrivateBot(key, cfg.defaultBotId, explicitHandle, eligible, m.text)
-    if (named) {
-      await replyAs(named.id)(t('bot.channel.reply.privateOnly', { name: named.name }), 'failed')
-      return {
-        accepted: false,
-        action: 'ignored',
-        botId: named.id,
-        reason: 'Bot only takes private chats',
-      }
-    }
-    if (eligible.length === 0) {
-      return { accepted: false, action: 'ignored', reason: 'No active Bots bound to this channel' }
-    }
-    let cleanedText = m.text.trim()
-    let targetBot: Bot | undefined
-    if (explicitHandle) targetBot = eligible.find((b) => b.handle === explicitHandle)
-    if (!targetBot) {
-      const parsed = parseExternalHandleMention(cleanedText)
-      if (parsed) {
-        const matched = eligible.find((b) => b.handle === parsed.handle)
-        if (matched) {
-          targetBot = matched
-          cleanedText = parsed.body
+      if (!m.isDirect && installed.channel.capabilities?.group) {
+        if (!cfg.allowGroupMention) {
+          commitDedup()
+          return { accepted: false, action: 'ignored', reason: 'Group mentions are disabled' }
+        }
+        if (cfg.allowedChatIds.length > 0 && !cfg.allowedChatIds.includes(m.chatId)) {
+          commitDedup()
+          return { accepted: false, action: 'ignored', reason: 'Chat is not in allowlist' }
         }
       }
-    }
-    if (!targetBot && m.scope) {
-      const lowerScope = m.scope.toLowerCase()
-      targetBot = eligible.find((b) =>
-        (b.channels?.[key]?.scope ?? []).some((item) => item.toLowerCase() === lowerScope),
-      )
-    }
-    if (!targetBot && cfg.defaultBotId) targetBot = eligible.find((b) => b.id === cfg.defaultBotId)
-    if (!targetBot && eligible.length === 1) targetBot = eligible[0]
-    if (!targetBot) {
-      if (m.isDirect) {
-        const handles = eligible.map((b) => `@${b.handle} (${b.name})`).join(', ')
-        await replyAs(eligible[0]!.id)(t('bot.channel.reply.whichBot', { handles }), 'failed')
+
+      // Explicit handle > leading @handle|/handle > scope match > default Bot > single enabled Bot.
+      const eligible = this.deps
+        .bots()
+        .filter((b) => botAllowsSharedChannel(b, key, cfg.defaultBotId))
+      const named = this.namedPrivateBot(key, cfg.defaultBotId, explicitHandle, eligible, m.text)
+      if (named) {
+        commitDedup()
+        await this.sendInboundReply(
+          replyAs(named.id),
+          t('bot.channel.reply.privateOnly', { name: named.name }),
+          'failed',
+          'policy-notice',
+          metaFor(named.id),
+        )
+        return {
+          accepted: false,
+          action: 'ignored',
+          botId: named.id,
+          reason: 'Bot only takes private chats',
+        }
       }
-      return { accepted: false, action: 'ignored', reason: 'No matching or default Bot' }
-    }
-    const reply = replyAs(targetBot.id)
-    const command = await this.runCommand(
-      targetBot,
-      key,
-      cmd ?? parseChannelCommand(cleanedText),
-      m,
-      reply,
-    )
-    if (command) return command
-    if (!cleanedText && !m.files?.length) {
-      return { accepted: false, action: 'ignored', reason: 'Empty message body' }
-    }
-    if (m.isDirect) {
-      this.ownerDmChats.set(key, { channelKey: key, chatId: m.chatId })
-      void this.persist()
-    }
-    return this.route(installed, targetBot, null, { ...m, text: cleanedText }, reply)
+      if (eligible.length === 0) {
+        commitDedup()
+        return {
+          accepted: false,
+          action: 'ignored',
+          reason: 'No active Bots bound to this channel',
+        }
+      }
+      let cleanedText = m.text.trim()
+      let targetBot: Bot | undefined
+      if (explicitHandle) targetBot = eligible.find((b) => b.handle === explicitHandle)
+      if (!targetBot) {
+        const parsed = parseExternalHandleMention(cleanedText)
+        if (parsed) {
+          const matched = eligible.find((b) => b.handle === parsed.handle)
+          if (matched) {
+            targetBot = matched
+            cleanedText = parsed.body
+          }
+        }
+      }
+      if (!targetBot && m.scope) {
+        const lowerScope = m.scope.toLowerCase()
+        targetBot = eligible.find((b) =>
+          (b.channels?.[key]?.scope ?? []).some((item) => item.toLowerCase() === lowerScope),
+        )
+      }
+      if (!targetBot && cfg.defaultBotId)
+        targetBot = eligible.find((b) => b.id === cfg.defaultBotId)
+      if (!targetBot && eligible.length === 1) targetBot = eligible[0]
+      if (!targetBot) {
+        commitDedup()
+        if (m.isDirect) {
+          const handles = eligible.map((b) => `@${b.handle} (${b.name})`).join(', ')
+          await this.sendInboundReply(
+            replyAs(eligible[0]!.id),
+            t('bot.channel.reply.whichBot', { handles }),
+            'failed',
+            'policy-notice',
+            metaFor(eligible[0]!.id),
+          )
+        }
+        return { accepted: false, action: 'ignored', reason: 'No matching or default Bot' }
+      }
+      const reply = replyAs(targetBot.id)
+      const command = await this.runCommand(
+        targetBot,
+        key,
+        cmd ?? parseChannelCommand(cleanedText),
+        m,
+        reply,
+        commitDedup,
+      )
+      if (command) return command
+      if (!cleanedText && !m.files?.length) {
+        commitDedup()
+        return { accepted: false, action: 'ignored', reason: 'Empty message body' }
+      }
+      if (m.isDirect) {
+        this.ownerDmChats.set(key, { channelKey: key, chatId: m.chatId })
+        void this.persist()
+      }
+      return this.route(installed, targetBot, null, { ...m, text: cleanedText }, reply, commitDedup)
+    })
   }
 
   /**
@@ -1695,11 +1938,18 @@ export class BotChannelManager {
     cmd: ReturnType<typeof parseChannelCommand>,
     m: InboundFields,
     reply: ReplyFn,
+    commitDedup?: () => void,
   ): Promise<InboundResult | null> {
+    const meta = { botId: bot.id, channelKey, chatId: m.chatId, dedupId: m.dedupId }
     if (cmd?.kind === 'status') {
-      await reply(
-        this.deps.onStatusCommand(bot.id),
+      const statusText = this.deps.onStatusCommand(bot.id)
+      commitDedup?.()
+      await this.sendInboundReply(
+        reply,
+        statusText,
         'done',
+        'command',
+        meta,
         t('bot.channel.reply.statusTitle', { name: bot.name }),
       )
       return { accepted: true, action: 'command', botId: bot.id }
@@ -1711,11 +1961,13 @@ export class BotChannelManager {
         threadId: m.threadId,
         isDirect: m.isDirect,
       })
-      await reply(stopText, 'done')
+      commitDedup?.()
+      await this.sendInboundReply(reply, stopText, 'done', 'command', meta)
       return { accepted: true, action: 'command', botId: bot.id }
     }
     if (cmd?.kind === 'new') {
-      await reply(t('bot.channel.reply.newGone'), 'done')
+      commitDedup?.()
+      await this.sendInboundReply(reply, t('bot.channel.reply.newGone'), 'done', 'command', meta)
       return { accepted: false, action: 'command', botId: bot.id }
     }
     return null
@@ -1727,6 +1979,7 @@ export class BotChannelManager {
     connectionId: string | null,
     m: InboundFields,
     reply: ReplyFn,
+    commitDedup?: () => void,
   ): Promise<InboundResult> {
     const inbound: ChannelInboundMessage = {
       botId: bot.id,
@@ -1750,8 +2003,40 @@ export class BotChannelManager {
       ...(m.quoted ? { quoted: m.quoted } : {}),
       ...(m.files?.length ? { files: m.files } : {}),
     }
-    const res = await this.deps.onAuthorizedMessage(inbound)
-    if (res.reply) await reply(res.reply, res.accepted ? 'accepted' : 'failed')
+    let res: { accepted: boolean; reply?: string; reason?: string }
+    try {
+      res = await this.deps.onAuthorizedMessage(inbound)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Inbound channel routing failed without persisting dedup (channel=${installed.channelKey} bot=${bot.id} chat=${m.chatId} dedupId=${m.dedupId}): ${errorMessage(error)}`,
+      )
+      throw error
+    }
+    const policyIgnored =
+      !res.accepted && res.reason !== undefined && POLICY_IGNORED_ROUTE_REASONS.has(res.reason)
+    if (res.accepted || policyIgnored) {
+      commitDedup?.()
+    } else {
+      this.deps.log(
+        'warn',
+        `Inbound channel delivery was not accepted; skipping 24h dedup to allow retry (channel=${installed.channelKey} bot=${bot.id} chat=${m.chatId} dedupId=${m.dedupId}${res.reason ? ` reason=${res.reason}` : ''})`,
+      )
+    }
+    if (res.reply) {
+      await this.sendInboundReply(
+        reply,
+        res.reply,
+        res.accepted ? 'accepted' : 'failed',
+        res.accepted ? 'ack' : 'failure-notice',
+        {
+          botId: bot.id,
+          channelKey: installed.channelKey,
+          chatId: m.chatId,
+          dedupId: m.dedupId,
+        },
+      )
+    }
     return {
       accepted: res.accepted,
       action: 'routed',
@@ -1882,6 +2167,7 @@ export class BotChannelManager {
     this.runtimeStates.delete(id)
     this.pairingCodes.delete(id)
     this.ownerDmChats.delete(id)
+    this.lastReplyErrors.delete(id)
   }
 
   private async runTest(

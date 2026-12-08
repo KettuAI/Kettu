@@ -1147,7 +1147,12 @@ export interface SessionManagerDeps {
     result: NonNullable<ToolEntry['permissionResult']>,
   ): void
   /** A file the user sent in one of a Bot's chats, for the Bot's space to keep. */
-  botChatFileSent?(sessionId: string, name: string, bytes: Uint8Array): void
+  botChatFileSent?(
+    sessionId: string,
+    name: string,
+    bytes: Uint8Array,
+    mimeType?: string | null,
+  ): void
   /** Forwards a user's answer from an escalated `bot_work_request` card in Bot main chat back to its work session. */
   botWorkRequestAnswered?(
     mainSessionId: string,
@@ -18823,7 +18828,9 @@ export class SessionManager {
     if (record.size !== null && record.size > BOT_SPACE_ADD_MAX_BYTES) return
     try {
       const data = await store.bytes(record)
-      if (data.byteLength <= BOT_SPACE_ADD_MAX_BYTES) keep(sessionId, record.name, data)
+      if (data.byteLength <= BOT_SPACE_ADD_MAX_BYTES) {
+        keep(sessionId, record.name, data, record.mimeType)
+      }
     } catch {
       // The message still goes; the space just misses this file.
     }
