@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import {
   DEFAULT_SETTINGS,
   type CodeSize,
@@ -17,6 +18,32 @@ const darkQuery =
   typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia('(prefers-color-scheme: dark)')
     : null
+
+const reducedMotionQuery =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null
+
+const reducedMotionListeners = new Set<() => void>()
+let reducedMotionListening = false
+
+function subscribeOsReducedMotion(listener: () => void): () => void {
+  if (!reducedMotionQuery) return () => {}
+  if (!reducedMotionListening) {
+    reducedMotionListening = true
+    reducedMotionQuery.addEventListener('change', () => {
+      for (const cb of reducedMotionListeners) cb()
+    })
+  }
+  reducedMotionListeners.add(listener)
+  return () => {
+    reducedMotionListeners.delete(listener)
+  }
+}
+
+function getOsReducedMotion(): boolean {
+  return reducedMotionQuery?.matches ?? false
+}
 
 /** Applies the selected code font size preset onto `:root`. */
 export function applyCodeSize(root: HTMLElement, size: CodeSize): void {
@@ -75,7 +102,7 @@ export async function initSettings(): Promise<void> {
   applyLanguage(settings.general.language)
 }
 
-/** Whether motion is reduced right now, from the setting or the OS. */
+/** 当前是否启用了减少动态效果（应用设置或操作系统偏好）。 */
 export function prefersReducedMotion(): boolean {
   return (
     useSettingsStore.getState().settings.appearance.reduceMotion === 'always' ||
@@ -83,4 +110,11 @@ export function prefersReducedMotion(): boolean {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   )
+}
+
+/** 响应式订阅减少动态效果状态（合并应用内设置与系统 `prefers-reduced-motion`）。 */
+export function usePrefersReducedMotion(): boolean {
+  const always = useSettingsStore((s) => s.settings.appearance.reduceMotion === 'always')
+  const osReduced = useSyncExternalStore(subscribeOsReducedMotion, getOsReducedMotion, () => false)
+  return always || osReduced
 }

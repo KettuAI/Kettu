@@ -51,15 +51,16 @@ import {
 } from '@renderer/features/session/media/named'
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
+import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import { Blockquote } from './alert'
-import { splitIntoChunks } from './chunks'
+import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
 import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from './local-images'
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { bareReferenceNumber } from './github-refs'
 import { preprocessMarkdown } from './preprocess'
-import { useSmoothStream } from './smooth-stream'
+import { useConcurrentStreaming, useSmoothStream } from './smooth-stream'
 import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
@@ -369,25 +370,28 @@ function MarkdownImpl({
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
 }: MarkdownProps) {
-  // 高低 TPS 自适应平滑器：将突发大块熨平为 ~40Hz 均匀水流，消除整段跳行与高速特效脱节。
+  // 高低 TPS 自适应平滑器：将突发大块熨平为 ~31Hz 均匀水流，消除整段跳行与高速特效脱节。
   const { text: smoothText, draining, pace } = useSmoothStream(markdown, streaming)
   const activeStreaming = streaming || draining
+  const reducedMotion = usePrefersReducedMotion()
+  const multiStreaming = useConcurrentStreaming(activeStreaming)
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
   const live = useDeferredValue(activeStreaming)
   const chunks = useChunks(usePreprocessedMarkdown(smoothText, live))
   const [named] = useState(() => new NamedMedia())
+  const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
   return (
     <div className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
         {chunks.map((chunk, i) => (
           // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-          // 高 TPS（pace === 'fast'）下由 useSmoothStream 保持 31Hz 匀速顺滑流淌，同时关闭逐词 span 动画净降 DOM 与 CPU 开销。
+          // 高 TPS、启用减少动态效果、或 2 个及以上分屏同时流式时关闭逐词 span 包装以净降 DOM 与 CPU 开销。
           <Chunk
             key={i}
             markdown={chunk}
             live={live}
-            reveal={live && pace === 'normal' && i === chunks.length - 1}
+            reveal={allowReveal && i === chunks.length - 1}
             components={customComponents}
             remarkPlugins={customRemarkPlugins}
             hardBreaks={hardBreaks}
@@ -465,6 +469,7 @@ const Chunk = memo(function Chunk({
           className="markdown-chunk"
           mode="streaming"
           parseIncompleteMarkdown={live}
+          parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
           isAnimating={live}
           animated={reveal ? REVEAL : false}
           BlockComponent={RevealBlock}

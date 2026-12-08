@@ -59,7 +59,14 @@ import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
 import { encodeNativeImageToDataUrl } from './png-encoder'
 import { BrowserPolicy, isAllowedNavigation, isHttp } from './policy'
-import { MAX_LIVE_TABS, TabStrip, tabsToRelease } from './tabs'
+import {
+  IDLE_TAB_RELEASE_MS,
+  idleTabsToRelease,
+  MAX_LIVE_TABS,
+  TabStrip,
+  tabsToRelease,
+  type LiveTab,
+} from './tabs'
 
 const log = createLogger('browser')
 
@@ -169,8 +176,10 @@ interface Tab {
   lastUrl: string | null
   lastTitle: string | null
   notice: BrowserNotice | null
-  /** When the pane last showed it, which the live limit releases by. */
+  /** 最近一次可见或离开视野的时间戳（用于上限 LRU 与隐藏空闲释放计时）。 */
   lastShown: number
+  /** 当前页面视图是否处于屏幕可见状态，用于在从可见切换为隐藏瞬间刷新 `lastShown`。 */
+  shown: boolean
   loading: boolean
   /** Its page was released to stay within the live limit; showing it loads it again. */
   released: boolean
@@ -392,6 +401,8 @@ export interface BrowserViewsDeps {
   createDevToolsWindow?(title: string): BrowserWindow | null
   /** How long a new origin waits for the user; set only by tests, which cannot wait 2 minutes. */
   originWaitMs?: number
+  /** 后台隐藏标签页空闲超时释放时长（毫秒）；未指定时使用 `IDLE_TAB_RELEASE_MS`。 */
+  idleReleaseMs?: number
 }
 
 /** How many device pixels a CSS pixel takes on a phone and a tablet; others take the screen's. */
@@ -496,8 +507,13 @@ export class BrowserViews {
   private readonly htmlFullscreenWindows = new Set<BrowserWindow>()
   /** Focus ownership tracked per visible host window so background/reloading views never steal focus. */
   private readonly hostFocus = new WeakMap<BrowserWindow, HostFocusState>()
+  /** 后台隐藏页面空闲释放的单例按需定时器（无待释放页面时不常驻）。 */
+  private idleReleaseTimer: ReturnType<typeof setTimeout> | null = null
+  private schedulingIdleRelease = false
+  private readonly idleReleaseMs: number
 
   constructor(private readonly deps: BrowserViewsDeps) {
+    this.idleReleaseMs = deps.idleReleaseMs ?? IDLE_TAB_RELEASE_MS
     this.policy = new BrowserPolicy(this.browserSession, {
       downloadBlocked: (contents) => this.downloadBlocked(contents.id),
     })
@@ -1043,6 +1059,7 @@ export class BrowserViews {
     }
     this.syncOverlay()
     this.reclaimHiddenWindowIfIdle()
+    this.scheduleIdleRelease()
   }
 
   /**
@@ -1891,6 +1908,7 @@ export class BrowserViews {
 
   /** Closes every open browser across all sessions (for example once the app exits). */
   closeAll(): void {
+    this.clearIdleReleaseTimer()
     for (const [sessionId, browser] of [...this.browsers]) {
       this.removeBrowser(sessionId, browser, false)
     }
@@ -2011,6 +2029,7 @@ export class BrowserViews {
       lastTitle: null,
       notice: null,
       lastShown: Date.now(),
+      shown: false,
       loading: false,
       released: false,
       pending: null,
@@ -2061,26 +2080,39 @@ export class BrowserViews {
     const visible = browser.shown && !browser.frozen && browser.framed
     this.syncHostFocus(window)
     this.preservingHostFocus(window, () => {
-      for (const tab of this.tabsOf(browser)) {
+      const tabs = this.tabsOf(browser)
+      let shownTab: Tab | null = null
+      // 先隐藏所有失活标签页并刷新其离开视野的时间戳，确保随后重载左侧已释放标签时，
+      // 刚切走的当前页在 LRU 与空闲计时中均按最新离开时刻计算、不会被误释放。
+      for (const tab of tabs) {
         const host = tab.hostWindow ?? window
         const hostFullscreen = Boolean(host && this.htmlFullscreenWindows.has(host))
         const on = visible && !hostFullscreen && tab.id === selected
         if (on) {
-          tab.lastShown = Date.now()
-          if (tab.released && !tab.view && tab.lastUrl) {
-            this.open(tab, tab.lastUrl)
-            continue
-          }
-          this.place(tab)
+          shownTab = tab
+          continue
         }
-        this.setVisible(tab, on)
+        this.setVisible(tab, false)
         if (tab.devtoolsMode === 'docked') {
-          const dtOn = on && browser.devtoolsBounds !== null
-          if (dtOn) this.placeDevTools(tab)
-          this.setDevToolsVisible(tab, dtOn)
+          this.setDevToolsVisible(tab, false)
+        }
+      }
+      if (shownTab) {
+        shownTab.lastShown = Date.now()
+        if (shownTab.released && !shownTab.view && shownTab.lastUrl) {
+          this.open(shownTab, shownTab.lastUrl)
+        } else {
+          this.place(shownTab)
+          this.setVisible(shownTab, true)
+        }
+        if (shownTab.devtoolsMode === 'docked') {
+          const dtOn = browser.devtoolsBounds !== null
+          if (dtOn) this.placeDevTools(shownTab)
+          this.setDevToolsVisible(shownTab, dtOn)
         }
       }
     })
+    this.scheduleIdleRelease()
   }
 
   /** Loads `url` in the tab, making its page when it has none, and waits for its end. */
@@ -2295,37 +2327,103 @@ export class BrowserViews {
       const driving = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
       view.webContents.setBackgroundThrottling(!driving)
     }
+    this.scheduleIdleRelease()
     return view
   }
 
-  /**
-   * Releases the least recently shown pages so that one more fits under the live limit. A page on
-   * screen, or the agent's in a turn that uses it, stays.
-   */
-  private releaseFor(making: Tab): void {
-    const candidates = [...this.tabs.values()].map((tab) => {
+  /** 将指定存活标签页的 WebContents 释放以回收内存，并保留 URL 供再次切回时自动重载。 */
+  private releaseTab(tab: Tab): void {
+    const url = this.urlOf(tab)
+    this.endNavigation(tab, { ok: false, error: 'The page was released to save memory.' })
+    this.destroy(tab)
+    tab.released = url !== null
+    tab.lastUrl = url
+    this.emitTab(tab)
+  }
+
+  /** 汇总当前所有标签页的存活与保活状态（`strictIdle` 用于后台超时释放，附加保护加载中/调试中/推流中页面）。 */
+  private collectLiveTabs(making?: Tab, strictIdle = false): LiveTab[] {
+    return [...this.tabs.values()].map((tab) => {
       const browser = this.browsers.get(tab.sessionId)
       const onScreen = !!browser?.shown && browser.strip.selected === tab.id
+      const controlActive = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
       const agentInTurn =
-        browser?.strip.agent === tab.id &&
-        (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
+        browser?.strip.agent === tab.id && (controlActive || (strictIdle && !!browser?.driving))
+      const extraKeep =
+        strictIdle &&
+        (tab.loading ||
+          tab.asking ||
+          tab.pending !== null ||
+          tab.devtoolsMode !== 'closed' ||
+          tab.frameSubscribers.size > 0)
       return {
         id: tab.id,
         live: tab.view !== null,
         lastShown: tab.lastShown,
-        keep: tab === making || onScreen || agentInTurn,
+        keep: tab === making || onScreen || agentInTurn || extraKeep,
       }
     })
-    for (const id of tabsToRelease(candidates, MAX_LIVE_TABS)) {
+  }
+
+  /**
+   * 释放最久未展示的空闲页面，使新页面可落入常驻上限；屏幕可见或 Agent 正在操控的页面始终保留。
+   */
+  private releaseFor(making: Tab): void {
+    for (const id of tabsToRelease(this.collectLiveTabs(making, false), MAX_LIVE_TABS)) {
       const tab = this.tabs.get(id)
       if (!tab) continue
-      const url = this.urlOf(tab)
-      this.endNavigation(tab, { ok: false, error: 'The page was released to save memory.' })
-      this.destroy(tab)
-      tab.released = url !== null
-      tab.lastUrl = url
-      this.emitTab(tab)
+      this.releaseTab(tab)
     }
+  }
+
+  private clearIdleReleaseTimer(): void {
+    if (this.idleReleaseTimer !== null) {
+      clearTimeout(this.idleReleaseTimer)
+      this.idleReleaseTimer = null
+    }
+  }
+
+  /** 按需调度下一次后台隐藏页面超时释放；若当前无待释放的后台页面则立即停表。 */
+  private scheduleIdleRelease(): void {
+    if (this.schedulingIdleRelease) return
+    this.schedulingIdleRelease = true
+    try {
+      this.clearIdleReleaseTimer()
+      const { release, nextCheckIn } = idleTabsToRelease(
+        this.collectLiveTabs(undefined, true),
+        Date.now(),
+        this.idleReleaseMs,
+      )
+      if (release.length > 0) {
+        for (const id of release) {
+          const tab = this.tabs.get(id)
+          if (!tab || !tab.view) continue
+          this.releaseTab(tab)
+        }
+        // 释放完毕后再检查是否还有未到期的隐藏页面需要继续计时。
+        const follow = idleTabsToRelease(
+          this.collectLiveTabs(undefined, true),
+          Date.now(),
+          this.idleReleaseMs,
+        )
+        if (follow.nextCheckIn !== null) this.armIdleReleaseTimer(follow.nextCheckIn)
+        return
+      }
+      if (nextCheckIn !== null) this.armIdleReleaseTimer(nextCheckIn)
+    } finally {
+      this.schedulingIdleRelease = false
+    }
+  }
+
+  private armIdleReleaseTimer(delayMs: number): void {
+    this.idleReleaseTimer = setTimeout(
+      () => {
+        this.idleReleaseTimer = null
+        this.scheduleIdleRelease()
+      },
+      Math.max(1, delayMs),
+    )
+    this.idleReleaseTimer.unref?.()
   }
 
   /**
@@ -2800,6 +2898,14 @@ export class BrowserViews {
   }
 
   private setVisible(tab: Tab, visible: boolean): void {
+    if (visible) {
+      tab.shown = true
+      tab.lastShown = Date.now()
+    } else if (tab.shown) {
+      // 从可见切换为隐藏瞬间刷新时间戳，保证空闲计时从离开视野时起算。
+      tab.shown = false
+      tab.lastShown = Date.now()
+    }
     if (!visible) {
       this.dropCover(tab.id)
       this.clearFocusRestore(tab)
@@ -2814,6 +2920,7 @@ export class BrowserViews {
   }
 
   private destroy(tab: Tab): void {
+    tab.shown = false
     this.clearFocusRestore(tab)
     this.clearConsoleErrorFlush(tab)
     this.closeDevToolsForTab(tab, false)
@@ -2844,6 +2951,7 @@ export class BrowserViews {
     if (keepHostFocus || wasTabFocused) this.restoreHostFocus(hostWindow)
     this.deps.closed?.(tab.id)
     this.reclaimHiddenWindowIfIdle()
+    this.scheduleIdleRelease()
   }
 
   /**
@@ -2936,8 +3044,10 @@ export class BrowserViews {
       tab.loading = false
       emit()
       // A navigation held for the user's answer settles when the answer comes.
-      if (tab.asking) return
-      this.endNavigation(tab, { ok: true, url: contents.getURL(), title: contents.getTitle() })
+      if (!tab.asking) {
+        this.endNavigation(tab, { ok: true, url: contents.getURL(), title: contents.getTitle() })
+      }
+      this.scheduleIdleRelease()
     })
     // Chromium sends the size only to a frame its renderer has made, and sends it again only when a
     // navigation moves to another frame, so a new page's first frame is told here, before its
@@ -3406,7 +3516,9 @@ export class BrowserViews {
       if (keepHostFocus || wasFocused) this.restoreHostFocus(this.visibleWindow())
     }
     this.closeDetachedDevToolsWindow(tab)
+    if (wasOpen && !tab.shown) tab.lastShown = Date.now()
     if (wasOpen && notify) this.emitTab(tab)
+    if (wasOpen && tab.view) this.scheduleIdleRelease()
   }
 
   private clearConsoleErrorFlush(tab: Tab): void {
@@ -3854,10 +3966,16 @@ export class BrowserViews {
           void this.disableAnnotate(tab)
         }
       }
+      // Agent 结束对浏览器控制时，从此刻重新开始隐藏空闲计时，避免长回合结束后立刻被回收。
+      if ((this.deps.control?.(sessionId) ?? IDLE_CONTROL).kind === 'idle' && browser.strip.agent) {
+        const agentTab = this.tabs.get(browser.strip.agent)
+        if (agentTab && !agentTab.shown) agentTab.lastShown = Date.now()
+      }
       this.syncThrottling(browser)
       this.syncDesktopFreeze(browser)
       this.emit(browser)
     }
     this.syncOverlay()
+    this.scheduleIdleRelease()
   }
 }
