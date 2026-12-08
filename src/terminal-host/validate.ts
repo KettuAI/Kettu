@@ -99,6 +99,7 @@ export const validators: Validators = {
     return { projectPath: projectPath(params), sessionId: string(params, 'sessionId', MAX_ID) }
   },
   'terminals.attach': (raw) => ({ id: string(object(raw, ['id']), 'id', MAX_ID) }),
+  'terminals.detach': (raw) => ({ id: string(object(raw, ['id']), 'id', MAX_ID) }),
   'terminals.input': (raw) => {
     const params = object(raw, ['id', 'data'])
     const id = string(params, 'id', MAX_ID)

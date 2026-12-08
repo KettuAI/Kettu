@@ -66,6 +66,8 @@ export interface TerminalContract {
   'terminals.assign': { params: { projectPath: string; sessionId: string }; result: void }
   'terminals.list': { params: { projectPath?: string }; result: TerminalInfo[] }
   'terminals.attach': { params: { id: string }; result: { replay: string } }
+  /** 取消当前端口对单个终端输出流的订阅，并同步释放对应流控水位。 */
+  'terminals.detach': { params: { id: string }; result: void }
   'terminals.input': { params: { id: string; data: string }; result: void }
   'terminals.resize': { params: { id: string; cols: number; rows: number }; result: void }
   'terminals.ack': { params: { id: string; chars: number }; result: void }
@@ -116,6 +118,7 @@ export const TERMINAL_METHODS = [
   'terminals.list',
   'terminals.assign',
   'terminals.attach',
+  'terminals.detach',
   'terminals.input',
   'terminals.resize',
   'terminals.ack',

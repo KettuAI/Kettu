@@ -84,6 +84,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/stores/threads.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/renderer/src/stores/workflow-choice.test.ts',
+  'src/renderer/src/stores/xterm-registry.test.ts',
   'src/renderer/src/web/hosted/hosts.test.ts',
   'src/renderer/src/web/relay/start.test.ts',
   'src/renderer/src/web/sandbox-html.test.ts',
