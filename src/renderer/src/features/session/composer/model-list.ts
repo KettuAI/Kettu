@@ -105,9 +105,14 @@ function compareVersions(a: readonly number[], b: readonly number[]): number {
 
 function providerOf(choice: Pick<Choice, 'value' | 'name' | 'group' | 'modelId'>): string {
   if (choice.group) return choice.group
-  if (choice.modelId && choice.value.endsWith(`/${choice.modelId}`)) {
-    const prefix = choice.value.slice(0, -(choice.modelId.length + 1))
-    if (prefix) return prefix
+  if (choice.modelId) {
+    if (choice.value.endsWith(`/${choice.modelId}`)) {
+      const prefix = choice.value.slice(0, -(choice.modelId.length + 1))
+      if (prefix) return prefix
+    }
+    // Explicit modelId without a `<provider>/` prefix in `value` means a bare single-provider
+    // model (e.g. Codex custom model `group/pro`), not `provider/model`.
+    return ''
   }
   const named = choice.name.lastIndexOf('/')
   if (named > 0) return choice.name.slice(0, named)
@@ -130,7 +135,7 @@ export function splitChoiceName(
   ) {
     return [`${provider}/`, choice.name.slice(provider.length + 1)]
   }
-  if (choice.group) return ['', choice.name]
+  if (choice.group || (choice.modelId && !provider)) return ['', choice.name]
   return splitName(choice.name)
 }
 

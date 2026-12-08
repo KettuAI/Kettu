@@ -148,18 +148,19 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         headers: { 'X-Proxy': 'local' },
         endpoints: { responses: 'http://127.0.0.1:8317/v1' },
       }),
-      binding: { providerId: 'cliproxy', mainModel: 'gpt-5' },
+      binding: { providerId: 'cliproxy', mainModel: 'group/pro' },
       protocol: 'responses',
-      model: 'gpt-5',
+      model: 'group/pro',
       baseUrl: 'http://127.0.0.1:8317/v1',
       apiKey: 'cliproxy-short-token',
     })
     expect(bearerSpec.codexThreadConfig).toMatchObject({
       modelProvider: 'kettu_cliproxy',
-      model: 'gpt-5',
+      model: 'group/pro',
       config: {
         model_provider: 'kettu_cliproxy',
-        model: 'gpt-5',
+        model: 'group/pro',
+        service_tier: 'default',
         model_providers: {
           kettu_cliproxy: {
             base_url: 'http://127.0.0.1:8317/v1',

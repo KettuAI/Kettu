@@ -379,13 +379,16 @@ export function buildConfig(settings: Settings, models: readonly Model[]): Confi
   const modelChoices: NonNullable<ConfigOption['choices']> = listed.map((model) => ({
     value: model.id,
     name: modelName(model.displayName),
+    modelId: model.model || model.id,
     ...(model.description ? { description: model.description } : {}),
     ...(older.has(model.id) ? { older: true as const } : {}),
   }))
   if (!listed.some((model) => model.id === settings.model)) {
+    const activeModelId = current?.model || settings.model
     modelChoices.unshift({
       value: settings.model,
       name: modelName(current?.displayName ?? settings.model),
+      ...(activeModelId ? { modelId: activeModelId } : {}),
     })
   }
   const options: ConfigOption[] = [

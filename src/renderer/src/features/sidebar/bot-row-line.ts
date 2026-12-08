@@ -11,8 +11,8 @@ import {
   type BotView,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
-import type { AgentId, ConfigOption } from '@shared/thread'
-import { splitQualifier } from '@renderer/features/session/composer/model-list'
+import { isMultiVendorAgent, type AgentId, type ConfigOption } from '@shared/thread'
+import { splitChoiceName, splitQualifier } from '@renderer/features/session/composer/model-list'
 import { collapsedFolderStatus } from './folder-status'
 import type { RowStatus } from './row-status'
 
@@ -268,8 +268,11 @@ export function formatBotModelShort(
   const raw = model?.trim()
   if (!raw) return agentDisplayName
   const matched = choices.find((c) => c.value === raw || c.modelId === raw)
-  const label = matched ? splitQualifier(matched.name)[0].trim() : raw
-  const withoutProvider = label.includes('/') ? label.slice(label.lastIndexOf('/') + 1) : label
+  const withoutProvider = matched
+    ? splitQualifier(splitChoiceName(matched)[1])[0].trim()
+    : isMultiVendorAgent(agentId) && raw.includes('/')
+      ? raw.slice(raw.lastIndexOf('/') + 1)
+      : raw
   const prefix = AGENT_PREFIX[agentId]
   const stripped = prefix ? withoutProvider.replace(prefix, '').trim() : withoutProvider
   return stripped || withoutProvider || agentDisplayName

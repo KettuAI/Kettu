@@ -406,6 +406,8 @@ export function buildSessionProviderLaunch(
       const config: Record<string, unknown> = {
         model_provider: providerKey,
         model,
+        // 第三方模型服务商会话重置 service_tier，避免用户 ~/.codex/config.toml 中的 `fast` 泄漏并触发不支持告警。
+        service_tier: 'default',
         ...(contextWindow ? { model_context_window: contextWindow } : {}),
         model_providers: {
           [providerKey]: entry,

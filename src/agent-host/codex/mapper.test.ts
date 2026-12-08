@@ -953,6 +953,28 @@ describe('other items', () => {
       title: 'Approaching rate limit.',
     })
   })
+
+  it('ignores omitted service_tier warnings for custom models while keeping other warnings', () => {
+    const omittedPriority =
+      'Configured service tier `priority` is not advertised as supported for model `group/pro` and will be omitted from requests.'
+    const omittedEmpty =
+      'Configured service tier `` is not advertised as supported for model `group/pro` and will be omitted from requests.'
+
+    const { entries } = run([
+      ['warning', { threadId: 'thread-1', message: omittedPriority }],
+      ['warning', { threadId: 'thread-1', message: omittedEmpty }],
+      ['warning', { threadId: 'thread-1', message: 'Approaching rate limit.' }],
+    ])
+
+    expect(entries).toEqual([
+      {
+        kind: 'notice',
+        id: 'e:1',
+        severity: 'warning',
+        title: 'Approaching rate limit.',
+      },
+    ])
+  })
 })
 
 describe('replayed user messages and titles with Kettu preambles', () => {
