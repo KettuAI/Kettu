@@ -1,11 +1,6 @@
 import { memo, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import {
-  AiChat02Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  BubbleChatIcon,
-} from '@hugeicons/core-free-icons'
+import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { isBotWorkSession } from '@shared/bots'
@@ -41,6 +36,7 @@ import {
 } from './session-header-layout'
 import { SessionHeaderOverflow } from './session-header-overflow'
 import { SessionWorkspaceChip } from './session-workspace-chip'
+import { SUBAGENT_ICON } from './subagent/icon'
 import { TurnDots } from './turn-dots'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
@@ -90,7 +86,7 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
         >
           <Icon icon={ArrowLeft01Icon} size={13} />
           {parent.origin === 'subagent' ? (
-            <Icon icon={AiChat02Icon} size={14} />
+            <Icon icon={SUBAGENT_ICON} size={14} />
           ) : (
             <AgentMark agent={parent.agentId} size={14} hostId={hostOfSession(parent)} />
           )}
@@ -317,7 +313,7 @@ export const SessionHeader = memo(function SessionHeader({
           {originTask ? (
             <Icon icon={BubbleChatIcon} size={16} />
           ) : summary.origin === 'subagent' ? (
-            <Icon icon={AiChat02Icon} size={16} />
+            <Icon icon={SUBAGENT_ICON} size={16} />
           ) : (
             <AgentMark agent={summary.agentId} size={16} hostId={hostOfSession(summary)} />
           )}

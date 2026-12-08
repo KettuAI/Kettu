@@ -1,4 +1,3 @@
-import { BotIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import {
@@ -12,6 +11,7 @@ import {
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { revealSubagent } from '@renderer/features/session/reveal-subagent'
+import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { setShowFinishedSubagents } from '@renderer/stores/view'
@@ -35,7 +35,7 @@ export function SubagentsMenu({
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
-        <MenuGlyph icon={BotIcon} />
+        <MenuGlyph icon={SUBAGENT_ICON} />
         <span className="min-w-0 flex-1 truncate">{t('row.subagents')}</span>
         <span className="shrink-0 pl-4 text-hint text-tertiary tabular-nums">{listed.length}</span>
       </DropdownMenuSubTrigger>

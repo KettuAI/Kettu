@@ -1,10 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
-import {
-  AiChat02Icon,
-  AlertCircleIcon,
-  ArrowRight01Icon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -25,6 +20,7 @@ import { cn } from '@renderer/lib/utils'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useRevealRequest, useRevealScroll } from '../reveal-subagent'
+import { SUBAGENT_ICON } from '../subagent/icon'
 import { useLoadSubagent, useProgressOf, useSubagentDigest } from '../subagent/progress'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -118,7 +114,7 @@ function SubagentBlock({
         className="ks-subagent__head focus-visible:ring-inset"
       >
         <HugeiconsIcon
-          icon={AiChat02Icon}
+          icon={SUBAGENT_ICON}
           strokeWidth={1.9}
           aria-hidden
           className="ks-subagent__icon size-4 shrink-0"
