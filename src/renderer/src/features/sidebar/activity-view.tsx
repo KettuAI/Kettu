@@ -3,12 +3,17 @@ import { Activity01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { botChatOfSession } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
 import { Button } from '@renderer/components/ui/button'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { useBotChannels } from '@renderer/features/bots/bot-page-model'
+import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { updateTask } from '@renderer/features/tasks/actions'
 import { errorMessage } from '@renderer/lib/host'
+import { useBotsStore } from '@renderer/stores/bots'
 import {
   dismissInterruptedSession,
   dismissInterruptedSessions,
@@ -21,6 +26,7 @@ import {
   collectInterruptedSessionIds,
   collectUnreadSessionIds,
   collectUnreadTaskIds,
+  shownBotChatSessionId,
   unreadIdsForOpen,
   type ActivityItem,
   type ActivitySession,
@@ -45,15 +51,26 @@ const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
 export function ActivityView() {
   const { t } = useTranslation('sidebar')
   const { items, showHost, activeIds, activeTaskIds } = useActivitySessions()
-  const shownId = useViewStore((s) => {
+  const shownDirectId = useViewStore((s) => {
     if (s.settings.open) return null
     if (s.main.kind === 'session') return s.main.sessionId
     if (s.main.kind === 'task') return s.main.taskId
     return null
   })
+  const shownBotId = useViewStore((s) =>
+    !s.settings.open && s.main.kind === 'bot' ? s.main.botId : null,
+  )
+  const shownBotSessionId = useBotsStore((s) =>
+    shownBotId ? shownBotChatSessionId(s.byId[shownBotId], s.chatShown) : null,
+  )
+  const shownId = shownDirectId ?? shownBotSessionId
 
   const waiting = useMemo(() => items.filter((item) => item.bucket === 'waiting'), [items])
   const interrupted = useMemo(() => items.filter((item) => item.bucket === 'interrupted'), [items])
+  const dismissibleInterruptedIds = useMemo(
+    () => collectInterruptedSessionIds(interrupted),
+    [interrupted],
+  )
   const running = useMemo(
     () => items.filter((item) => item.bucket === 'running' || item.bucket === 'background'),
     [items],
@@ -76,9 +93,8 @@ export function ActivityView() {
   }
 
   const handleDismissAllInterrupted = () => {
-    const ids = collectInterruptedSessionIds(interrupted)
-    if (ids.length === 0) return
-    void dismissInterruptedSessions(ids)
+    if (dismissibleInterruptedIds.length === 0) return
+    void dismissInterruptedSessions(dismissibleInterruptedIds)
   }
 
   const handleOpenCompletedSession = (item: ActivitySession, opened: SessionSummary) => {
@@ -152,14 +168,16 @@ export function ActivityView() {
               tabStopId={tabStopId}
               showHost={showHost}
               action={
-                <button
-                  type="button"
-                  data-activity-dismiss-all=""
-                  onClick={handleDismissAllInterrupted}
-                  className="kettu-activity-section__action"
-                >
-                  {t('activity.dismissAll')}
-                </button>
+                dismissibleInterruptedIds.length > 0 ? (
+                  <button
+                    type="button"
+                    data-activity-dismiss-all=""
+                    onClick={handleDismissAllInterrupted}
+                    className="kettu-activity-section__action"
+                  >
+                    {t('activity.dismissAll')}
+                  </button>
+                ) : undefined
               }
             />
           )}
@@ -312,14 +330,61 @@ function ActivitySessionItem({
   showHost: boolean
   onOpen?: (opened: SessionSummary) => void
 }) {
+  if (item.botRole === 'main' && item.botId) {
+    return (
+      <BotMainActivityItem
+        item={item}
+        botId={item.botId}
+        tabStopId={tabStopId}
+        showHost={showHost}
+        onOpen={onOpen}
+      />
+    )
+  }
+  return (
+    <StandardOrBotWorkActivityItem
+      item={item}
+      tabStopId={tabStopId}
+      showHost={showHost}
+      onOpen={onOpen}
+    />
+  )
+}
+
+/** Bot 主对话活动行：左侧展示 Bot 折纸头像，副标题区分外部渠道或内置 Bot 对话。 */
+function BotMainActivityItem({
+  item,
+  botId,
+  tabStopId,
+  showHost,
+  onOpen,
+}: {
+  item: ActivitySession
+  botId: string
+  tabStopId: string | null
+  showHost: boolean
+  onOpen?: (opened: SessionSummary) => void
+}) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
+  const bot = useBotsStore((s) => s.byId[botId])
+  const channels = useBotChannels(botId)
+  const chat = bot ? botChatOfSession(bot, item.node.summary.id) : null
+  const channelView = chat?.channel
+    ? channels.find((ch) => ch.channelKey === chat.channel!.channelKey)
+    : undefined
+  const channelLabel = chat?.channel
+    ? channelView?.shortLabel.trim() || chat.channel.channelKey
+    : null
   const context = activityContextText(item, {
     noProjectLabel: t('project.noProject'),
+    botLabel: t('activity.botLabel'),
+    channelLabel,
     hostName,
     showHost,
     separator: t('activity.separator'),
   })
+  const contextIcon = chat?.channel ? <ChannelMark channel={channelView} size={11} /> : undefined
   const footer =
     item.bucket === 'interrupted' && item.node.summary.interrupted ? (
       <InterruptedRowActions summary={item.node.summary} />
@@ -329,6 +394,62 @@ function ActivitySessionItem({
       node={item.node}
       tabStopId={tabStopId}
       context={context}
+      contextIcon={contextIcon}
+      footer={footer}
+      onOpen={onOpen}
+      asBot
+    />
+  )
+}
+
+/** 普通项目会话与 Bot 工作会话活动行：bot_work 左侧保持 Agent 标志，副标题前置 12px 迷你 Bot 头像且遵循只读保护。 */
+function StandardOrBotWorkActivityItem({
+  item,
+  tabStopId,
+  showHost,
+  onOpen,
+}: {
+  item: ActivitySession
+  tabStopId: string | null
+  showHost: boolean
+  onOpen?: (opened: SessionSummary) => void
+}) {
+  const { t } = useTranslation('sidebar')
+  const hostName = useHostLabel(item.hostId)
+  const botOwner = useBotsStore((s) =>
+    item.botRole === 'work' && item.botId ? s.byId[item.botId] : undefined,
+  )
+  const context = activityContextText(item, {
+    noProjectLabel: t('project.noProject'),
+    botLabel: t('activity.botLabel'),
+    hostName,
+    showHost,
+    separator: t('activity.separator'),
+  })
+  const contextIcon =
+    item.botRole === 'work' && botOwner ? (
+      <BotAvatar
+        avatar={botOwner.avatar}
+        name={botOwner.name}
+        botId={botOwner.id}
+        size={12}
+        surface="sidebar"
+      />
+    ) : undefined
+  // bot_work 对用户只读，不展示直接写入主机的「继续执行 / 忽略」按钮。
+  const footer =
+    item.bucket === 'interrupted' &&
+    item.node.summary.interrupted &&
+    item.node.summary.origin !== 'bot_work' ? (
+      <InterruptedRowActions summary={item.node.summary} />
+    ) : undefined
+  return (
+    <SessionRow
+      node={item.node}
+      tabStopId={tabStopId}
+      context={context}
+      contextIcon={contextIcon}
+      statusOverride={item.botRole === 'work' ? item.status : undefined}
       footer={footer}
       onOpen={onOpen}
     />
