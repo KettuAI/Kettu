@@ -246,6 +246,16 @@ import {
   validateProviderTest,
   validateProviderUpdate,
 } from './providers/validate'
+import {
+  validateAgentProviderAgentParam,
+  validateAgentProviderDisconnect,
+  validateAgentProviderImport,
+  validateAgentProviderSetDefault,
+  validateAgentProvidersSetSelected,
+  validateAgentProviderUpdateBinding,
+  validateOptionalSessionProvider,
+  validateProvidersDiscover,
+} from './providers/agent-validate'
 
 const ID_CHARS = 256
 const ACP_ID_CHARS = 1_024
@@ -3324,6 +3334,7 @@ export function createValidators(platform: Platform): Validators {
       const title = optionalString(o, 'title', 160)
       const language = optionalLanguageTag(o)
       const options = o.options === undefined ? undefined : configValues(o.options)
+      const provider = validateOptionalSessionProvider(o.provider)
       let scope: import('@shared/routines').PermissionScope | undefined
       if (o.scope !== undefined) {
         if (!isPermissionScope(o.scope)) throw invalidParams('scope is invalid')
@@ -3385,6 +3396,7 @@ export function createValidators(platform: Platform): Validators {
         projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
         ...(parentId !== undefined ? { parentId } : {}),
         ...(options !== undefined ? { options } : {}),
+        ...(provider !== undefined ? { provider } : {}),
         ...(o.prompt !== undefined ? { prompt: promptContent(o.prompt) } : {}),
         ...(preparedId !== undefined ? { preparedId } : {}),
         ...(role !== undefined ? { role } : {}),
@@ -3404,6 +3416,7 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const parentId = optionalString(o, 'parentId', ID_CHARS)
       const options = o.options === undefined ? undefined : configValues(o.options)
+      const provider = validateOptionalSessionProvider(o.provider)
       if (o.replace !== undefined && typeof o.replace !== 'boolean') {
         throw invalidParams('replace must be a boolean')
       }
@@ -3412,6 +3425,7 @@ export function createValidators(platform: Platform): Validators {
         projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
         ...(parentId !== undefined ? { parentId } : {}),
         ...(options !== undefined ? { options } : {}),
+        ...(provider !== undefined ? { provider } : {}),
         ...(o.replace === true ? { replace: true } : {}),
       }
     },
@@ -3711,12 +3725,14 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('summarize must be a boolean')
       }
       const options = o.options === undefined ? undefined : configValues(o.options)
+      const provider = validateOptionalSessionProvider(o.provider)
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
         agentId: agentId(o),
         content: promptContent(o.content),
         ...(options !== undefined ? { options } : {}),
+        ...(provider !== undefined ? { provider } : {}),
         ...(o.summarize === true ? { summarize: true } : {}),
         ...(language !== undefined ? { language } : {}),
       }
@@ -5833,5 +5849,26 @@ export function createValidators(platform: Platform): Validators {
       providerId: validateProviderId(fields(params).providerId),
     }),
     'providers.applyModelSync': validateProviderSyncApply,
+    'providers.discover': validateProvidersDiscover,
+    'providers.import': validateAgentProviderImport,
+    'agentProviders.listAll': none,
+    'agentProviders.get': validateAgentProviderAgentParam,
+    'agentProviders.setSelected': validateAgentProvidersSetSelected,
+    'agentProviders.updateBinding': validateAgentProviderUpdateBinding,
+    'agentProviders.disconnect': validateAgentProviderDisconnect,
+    'agentProviders.setDefault': validateAgentProviderSetDefault,
+    'agentProviders.discover': validateAgentProviderAgentParam,
+    'agentProviders.import': validateAgentProviderImport,
+    'sessions.setProvider': (params) => {
+      const o = fields(params)
+      const provider = validateOptionalSessionProvider(o.provider)
+      if (provider === undefined) throw invalidParams('provider must be an object or null')
+      const sameProtocol = optionalFlag(o, 'sameProtocol')
+      return {
+        sessionId: sessionId(o),
+        provider,
+        ...(sameProtocol !== undefined ? { sameProtocol } : {}),
+      }
+    },
   }
 }

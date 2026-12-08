@@ -27,6 +27,7 @@ import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
 import type { PromptCacheDrop, TurnCacheTotals } from './prompt-cache'
+import type { ProviderProtocol } from './providers'
 import type {
   HighRiskMatch,
   SshAccessLevel,
@@ -132,6 +133,13 @@ export type SessionStatus =
   | 'failed' // could not start or recover; needs user action
   | 'closed'
 
+/** 会话当前选用的第三方模型服务商（为空或缺省表示走默认透传 / 官方账号）。 */
+export interface SessionProviderView {
+  providerId: string
+  model: string
+  protocol?: ProviderProtocol
+}
+
 export interface SessionView {
   id: string // Kettu id; ACP ids are only unique per agent
   agentId: AgentId
@@ -139,6 +147,8 @@ export interface SessionView {
   acpSessionId: string | null
   status: SessionStatus
   title: string | null
+  /** 会话选用的模型服务商；为 null 或缺省时不注入服务商覆盖。 */
+  provider?: SessionProviderView | null
   config: ConfigOption[]
   commands: SlashCommand[]
   usage: SessionUsage | null

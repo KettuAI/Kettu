@@ -389,10 +389,15 @@ import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
+import type { AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
+import { AgentProviderManager } from './providers/manager'
+import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
+import { createHostProviderLibraryPort } from './providers/port'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
+  agentProvidersFile,
   agentsFile,
   agentUpdatesFile,
   observeStorageWrites,
@@ -405,6 +410,7 @@ import {
   routinesFile,
   runningSessionsFile,
   sessionsFile,
+  type AgentProvidersFile,
   type AgentsFile,
   type AgentUpdatesFile,
   type JsonFile,
@@ -423,8 +429,8 @@ import { LOG_READERS } from './usage/readers'
 import { AGY_EXTRA_HOMES_ENV } from './usage/readers/antigravity'
 import { UsageStore, type UsageWorkerFactory } from './usage/store'
 import { createValidators } from './validate'
+import { backupKey, providerTerminalBackupsFile, SealedConfigBackups } from './config-backup'
 import {
-  backupKey,
   bridgeDataArg,
   McpTerminal,
   McpTerminalStale,
@@ -947,6 +953,11 @@ export class AgentHost {
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
   readonly providers: ProviderLibraryService
   private readonly providerLibrary: ProviderLibrary
+  /** 持久化的各智能体模型服务商绑定与历史迁移标志。 */
+  private readonly agentProvidersStore: JsonFile<AgentProvidersFile>
+  private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
+  /** 协调智能体服务商绑定、加密终端直写、只读发现与 OpenCode 进程级配置注入。 */
+  readonly agentProviders: AgentProviderManager
   private sshVault: SshVaultSnapshot = {
     enabled: false,
     servers: [],
@@ -1556,6 +1567,7 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'providers', message),
     })
     this.providers = this.providerLibrary
+    this.agentProvidersStore = agentProvidersFile(options.userDataPath, log)
     this.providerLibrary.onChange(() => {
       this.hub.broadcast({ type: 'providers.changed' })
     })
@@ -2377,10 +2389,13 @@ export class AgentHost {
       rememberRegistry: (file) => this.registryListing.save(file),
       rememberManifest: (file) => this.harnessManifest.save(file),
       ...(options.userAgent ? { userAgent: options.userAgent } : {}),
-      launchEnv: (agentId, env) => ({
-        ...this.marketSkills.launchEnv(agentId, env),
-        ...(this.agentEnvKeys[agentId] ?? {}),
-      }),
+      launchEnv: (agentId, env) => {
+        const withSkills = this.marketSkills.launchEnv(agentId, env)
+        const withEnvKeys = { ...withSkills, ...(this.agentEnvKeys[agentId] ?? {}) }
+        return this.agentProviders
+          ? this.agentProviders.launchEnv(agentId, withEnvKeys)
+          : withEnvKeys
+      },
       envKeyIsSet: (agentId, variable) =>
         typeof this.agentEnvKeys[agentId]?.[variable] === 'string',
     })
@@ -2445,9 +2460,52 @@ export class AgentHost {
       send: (portIds, event) => this.hub.send(portIds, event),
       log: (level, message) => this.diagnostics.log(level, message),
     })
+    this.agentProviders = new AgentProviderManager({
+      agents: {
+        harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
+        nameOf: (agentId) => this.agents.name(agentId),
+        envOf: (agentId) => this.env.agentEnv(agentId) as Env,
+        configDirOf: (agentId) => this.agents.configFolder(agentId),
+        listAgentIds: () => this.agents.ids(),
+      },
+      persistence: {
+        read: (agentId) => this.agentProvidersData.agents[agentId] ?? { bindings: [] },
+        write: async (agentId, config) => {
+          this.agentProvidersData = {
+            ...this.agentProvidersData,
+            agents: {
+              ...this.agentProvidersData.agents,
+              [agentId]: config,
+            },
+          }
+          this.agentProvidersStore.save(this.agentProvidersData)
+        },
+        readAll: () => ({ ...this.agentProvidersData.agents }),
+      },
+      platform,
+      home,
+      port: createHostProviderLibraryPort(this.providers, (listener) =>
+        this.providerLibrary.onChange(listener),
+      ),
+      backups: new SealedConfigBackups({
+        folder: path.join(options.userDataPath, 'provider-terminal-backups'),
+        ledger: providerTerminalBackupsFile(options.userDataPath, log),
+        log,
+        key: () => this.backupKey,
+        ensureKey: () => this.ensureBackupKey(),
+      }),
+      log: (level, message) => this.diagnostics.log(level, message),
+      onChange: (agentId) => {
+        this.hub.broadcast({ type: 'agentProviders.changed', agentId })
+      },
+      onOpenCodeEnvChanged: (agentId) => {
+        void this.agents.agentEnvChanged(agentId).catch(() => {})
+      },
+    })
     this.sessions = new SessionManager({
       platform,
       agents: this.agents,
+      agentProviders: this.agentProviders,
       projects: this.projects,
       scratch: this.scratch,
       worktrees: this.worktrees,
@@ -3665,6 +3723,8 @@ export class AgentHost {
       ,
       ,
       pendingUpdateResume,
+      ,
+      loadedAgentProviders,
     ] = await Promise.all([
       host.scratch.ready(),
       host.projects.load(),
@@ -3692,7 +3752,9 @@ export class AgentHost {
         log: (level, message) => writeLog(level, 'host', message),
       }),
       host.providerLibrary.load(),
+      host.agentProvidersStore.load(),
     ])
+    host.agentProvidersData = loadedAgentProviders
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
     // so every client sees them immediately without auto-rerunning any turn.
     const interruptedIds = await host.sessions
@@ -3723,6 +3785,17 @@ export class AgentHost {
     host.agents.restoreRegistry(listing)
     host.agents.restoreManifest(manifest)
     host.agents.restoreUpdates(updates)
+    // 在发送 host:ready 前完成一次性旧版 API Key 迁移与 OpenCode 注入缓存预热，杜绝与首个 sessions.prepare 竞态。
+    await host.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
+      writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
+    })
+    await host.agentProviders.refreshOpenCodeCache(false).catch((error: unknown) => {
+      writeLog(
+        'warn',
+        'providers',
+        `初始化 OpenCode 服务商注入缓存失败: ${(error as Error).message}`,
+      )
+    })
     host.routines.start()
     void host.marketSkills.sync()
     host.plugins.start()
@@ -3765,6 +3838,70 @@ export class AgentHost {
       host.firstStart()
     })
     return host
+  }
+
+  /** 将曾使用旧版 API Key 表单的 Claude Code / Codex 平滑迁移至统一静态模型服务商库。 */
+  private async migrateLegacyApiKeys(remembered: AgentsFile): Promise<void> {
+    if (this.agentProvidersData.legacyMigrated) return
+    const candidates: LegacyApiKeyAgent[] = []
+    for (const agentId of this.agents.ids()) {
+      const harnessId = harnessOf(agentId)
+      if (harnessId !== 'claude-code' && harnessId !== 'codex') continue
+      if (remembered.agents[agentId]?.apiKey !== true) continue
+      candidates.push({
+        agentId,
+        harnessId,
+        hasLegacyApiKey: true,
+        configDir: this.agents.configFolder(agentId),
+        env: this.env.agentEnv(agentId) as Env,
+      })
+    }
+    if (candidates.length === 0) {
+      this.agentProvidersData = { ...this.agentProvidersData, legacyMigrated: true }
+      this.agentProvidersStore.save(this.agentProvidersData)
+      return
+    }
+    const result = await migrateLegacyAgentApiKeys({
+      agents: candidates,
+      existingConfigs: this.agentProvidersData.agents,
+      port: createHostProviderLibraryPort(this.providers),
+      platform: this.options.platform,
+      home: this.options.homeDir ?? os.homedir(),
+    })
+    const nextAgents: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      ...this.agentProvidersData.agents,
+    }
+    for (const item of result.migrated) {
+      const prev = nextAgents[item.agentId] ?? { bindings: [] }
+      if (!prev.bindings.some((b) => b.providerId === item.providerId)) {
+        nextAgents[item.agentId] = {
+          bindings: [...prev.bindings, item.binding],
+          defaultSelection: prev.defaultSelection ?? {
+            kind: 'provider',
+            providerId: item.providerId,
+            model: item.defaultModel,
+          },
+        }
+      }
+      this.agents.clearLegacyApiKeyFlag(item.agentId)
+      this.hub.broadcast({ type: 'agentProviders.changed', agentId: item.agentId })
+    }
+    if (result.errors.length === 0) {
+      this.agentProvidersData = {
+        ...this.agentProvidersData,
+        legacyMigrated: true,
+        agents: nextAgents,
+      }
+    } else {
+      this.agentProvidersData = { ...this.agentProvidersData, agents: nextAgents }
+      for (const err of result.errors) {
+        this.diagnostics.log(
+          'warn',
+          `Legacy API key migration skipped for ${err.agentId}: ${err.message}`,
+        )
+      }
+    }
+    this.agentProvidersStore.save(this.agentProvidersData)
   }
 
   /**
@@ -5274,6 +5411,7 @@ export class AgentHost {
     } else {
       this.providerLibrary.setSecretKeys({}, false)
     }
+    void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
     // Left out when there are none.
     this.botWebhookSecrets =
       typeof webhookSecrets === 'object' &&
@@ -7185,6 +7323,7 @@ export class AgentHost {
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
       this.sessions.shutdown()
+      this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
       this.pluginHost.stop()
@@ -7216,6 +7355,7 @@ export class AgentHost {
         this.projects.dispose(),
         this.sessions.flush(),
         this.remembered.flush(),
+        this.agentProvidersStore.flush(),
         this.updates.flush(),
         this.registryListing.flush(),
         this.harnessManifest.flush(),
@@ -9101,6 +9241,31 @@ export class AgentHost {
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
       'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
       'providers.applyModelSync': (input) => this.providers.applyModelSync(input),
+      'providers.discover': (input) =>
+        input?.agentId
+          ? this.agentProviders.discoverForAgent(input.agentId)
+          : this.agentProviders.discoverAll(),
+      'providers.import': async (input) => {
+        const result = await this.agentProviders.importDiscoveredProvider(input)
+        this.hub.broadcast({ type: 'providers.changed' })
+        return { provider: result.provider, agentId: input.agentId }
+      },
+      'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
+      'agentProviders.get': ({ agentId }) => this.agentProviders.getConfig(agentId),
+      'agentProviders.setSelected': ({ agentId, selections }) =>
+        this.agentProviders.setSelectedProviders(agentId, selections),
+      'agentProviders.updateBinding': ({ agentId, binding }) =>
+        this.agentProviders.updateBinding(agentId, binding),
+      'agentProviders.disconnect': ({ agentId, providerId }) =>
+        this.agentProviders.disconnectProvider(agentId, providerId),
+      'agentProviders.setDefault': ({ agentId, choice }) =>
+        this.agentProviders.setDefaultSelection(agentId, choice),
+      'agentProviders.discover': ({ agentId }) => this.agentProviders.discoverForAgent(agentId),
+      'agentProviders.import': (params) => this.agentProviders.importDiscoveredProvider(params),
+      'sessions.setProvider': ({ sessionId, provider, sameProtocol }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.setProvider(sessionId, provider, sameProtocol === true)
+      },
     }
   }
 }

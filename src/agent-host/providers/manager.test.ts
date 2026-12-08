@@ -1,0 +1,302 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentProvidersConfig } from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
+import type { AgentId } from '@shared/thread'
+import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import { AgentProviderManager } from './manager'
+import type { ImportProviderPayload, ProviderLibraryPort } from './port'
+
+const tempDirs: string[] = []
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-agent-providers-mgr-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
+  return {
+    id: 'magpie',
+    name: 'Magpie Local',
+    icon: 'custom',
+    kind: 'local',
+    presetId: null,
+    followPresetUpdates: false,
+    endpoints: {
+      anthropic: 'http://127.0.0.1:3425',
+      chat: 'http://127.0.0.1:3425/v1',
+    },
+    authKind: 'bearer',
+    headers: {},
+    isLocal: true,
+    key: { set: true, last4: 'code' },
+    currency: null,
+    balanceSpec: null,
+    balance: null,
+    budget: null,
+    models: [
+      {
+        id: 'claude-sonnet-4-5',
+        name: 'Claude Sonnet 4.5',
+        contextWindow: 200_000,
+        price: null,
+        enabled: true,
+        source: 'custom',
+      },
+    ],
+    status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => {
+  it('prepareSessionLaunch 静态直连上游且保留本机反代令牌，支持连续多次调用无租约吊销', async () => {
+    const root = await makeTempDir()
+    const provider = makeProvider()
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      'claude-code': {
+        bindings: [{ providerId: 'magpie', mainModel: 'claude-sonnet-4-5' }],
+      },
+    }
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [provider],
+        getProvider: async (id) => (id === provider.id ? provider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'local-claude-code',
+        importProvider: async () => provider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    const first = await manager.prepareSessionLaunch({
+      agentId: 'claude-code',
+      providerId: 'magpie',
+      model: 'claude-sonnet-4-5',
+    })
+    const second = await manager.prepareSessionLaunch({
+      agentId: 'claude-code',
+      providerId: 'magpie',
+      model: 'claude-sonnet-4-5',
+    })
+    expect(first.launch.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      ANTHROPIC_AUTH_TOKEN: 'local-claude-code',
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+    })
+    expect(second.launch.claudeFlagEnv).toEqual(first.launch.claudeFlagEnv)
+  })
+
+  it('OpenCode 绑定和底层密钥变更时实时刷新 OPENCODE_CONFIG_CONTENT 镜像并触发 env 刷新回调', async () => {
+    const root = await makeTempDir()
+    let secret = 'sk-opencode-v1'
+    const provider = makeProvider({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      kind: 'preset',
+      isLocal: false,
+      endpoints: { anthropic: 'https://api.deepseek.com/anthropic' },
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const listeners = new Set<() => void>()
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {}
+    const onOpenCodeEnvChanged = vi.fn()
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'opencode' ? 'opencode' : null),
+        nameOf: () => 'OpenCode',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['opencode'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [provider],
+        getProvider: async (id) => (id === 'deepseek' ? provider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => secret,
+        importProvider: async () => provider,
+        onProvidersChanged: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onOpenCodeEnvChanged,
+    })
+
+    await manager.refreshOpenCodeCache(false)
+    expect(manager.launchEnv('opencode', { FOO: '1' })).toEqual({ FOO: '1' })
+
+    await manager.setSelectedProviders('opencode', [
+      { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+    ])
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
+
+    const env1 = manager.launchEnv('opencode', {
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ skills: { paths: ['/tmp/kettu-skills'] } }),
+    })
+    const cfg1 = JSON.parse(env1.OPENCODE_CONFIG_CONTENT!)
+    expect(cfg1.skills).toEqual({ paths: ['/tmp/kettu-skills'] })
+    expect(cfg1.provider.kettu_deepseek.options).toMatchObject({
+      baseURL: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-opencode-v1',
+      headers: { Authorization: 'Bearer sk-opencode-v1' },
+    })
+
+    // 底层服务商更换密钥后，自动通知刷新并更新镜像。
+    secret = 'sk-opencode-v2'
+    for (const listener of listeners) listener()
+    await vi.waitFor(() => expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2))
+    const cfg2 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(cfg2.provider.kettu_deepseek.options.apiKey).toBe('sk-opencode-v2')
+    expect(cfg2.provider.kettu_deepseek.options.headers.Authorization).toBe('Bearer sk-opencode-v2')
+  })
+
+  it('只读导入保留本机反代令牌与 authKind，且终端直写对本机反代完整落盘令牌并加密备份', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const settingsPath = path.join(claudeDir, 'settings.json')
+    const rawSettings = JSON.stringify(
+      {
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          ANTHROPIC_AUTH_TOKEN: 'magpie-short-key',
+          ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+        },
+      },
+      null,
+      2,
+    )
+    await writeFile(settingsPath, rawSettings)
+
+    const importedPayloads: ImportProviderPayload[] = []
+    let storedProvider: ModelProvider | null = null
+    let storedSecret: string | null = null
+    const port: ProviderLibraryPort = {
+      listProviders: async () => (storedProvider ? [storedProvider] : []),
+      getProvider: async (id) => (storedProvider?.id === id ? storedProvider : null),
+      listPresets: async () => [],
+      readProviderKey: async () => storedSecret,
+      importProvider: async (input) => {
+        importedPayloads.push(input)
+        storedSecret = input.key ?? null
+        storedProvider = makeProvider({
+          id: 'magpie-imported',
+          name: input.name,
+          endpoints: input.endpoints,
+          authKind: input.authKind ?? 'bearer',
+          isLocal: true,
+        })
+        return storedProvider
+      },
+    }
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {}
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port,
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    const { provider } = await manager.importDiscoveredProvider({
+      agentId: 'claude-code',
+      discoveredId: 'claude:settings.json',
+      name: 'Magpie',
+    })
+    expect(importedPayloads[0]).toMatchObject({
+      key: 'magpie-short-key',
+      authKind: 'bearer',
+    })
+    // 导入严格只读，不修改原文件。
+    expect(await readFile(settingsPath, 'utf8')).toBe(rawSettings)
+
+    // 显式开启“同时写入终端配置”时，保留本机反代令牌并生成加密备份。
+    await manager.updateBinding('claude-code', {
+      providerId: provider.id,
+      mainModel: 'claude-sonnet-4-5',
+      terminal: { enabled: true },
+    })
+    const written = JSON.parse(await readFile(settingsPath, 'utf8'))
+    expect(written.env.ANTHROPIC_AUTH_TOKEN).toBe('magpie-short-key')
+    const backups = await manager.listTerminalBackups('claude-code')
+    expect(backups.length).toBeGreaterThanOrEqual(1)
+  })
+})

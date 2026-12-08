@@ -92,6 +92,7 @@ import type {
   SshServerUpsertInput,
   SshVaultSnapshot,
 } from './ssh-vault'
+import type { AgentProvidersApi } from './agent-providers'
 import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
@@ -1595,6 +1596,7 @@ export interface KettuApi {
   }
   agents: AgentsApi
   providers: ProvidersApi
+  agentProviders: AgentProvidersApi
   terminals: TerminalsApi
   /** The mobile devices of this computer, through the device host. */
   devices: DevicesApi & {

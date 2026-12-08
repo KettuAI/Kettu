@@ -1,6 +1,8 @@
 // Model provider contracts shared across main, agent host, daemon, preload, and clients.
 // Secrets never travel in these views; clients only receive masked key state.
 
+import type { AgentId, HarnessId } from './agents'
+
 export type ProviderProtocol = 'anthropic' | 'chat' | 'responses'
 
 export const PROVIDER_PROTOCOLS: readonly ProviderProtocol[] = ['anthropic', 'chat', 'responses']
@@ -263,6 +265,66 @@ export interface ProviderSyncApplyInput {
   remove?: readonly string[]
 }
 
+/** 从智能体配置文件中只读发现的第三方服务商或本地反代脱敏视图（不含明文密钥）。 */
+export interface DiscoveredConfigProvider {
+  /** 智能体作用域内稳定的发现项标识，用于导入操作。 */
+  id: string
+  agentId: AgentId
+  harnessId: HarnessId
+  /** 主机上该配置文件的绝对路径。 */
+  sourceFile: string
+  /** 供界面文案展示的短文件名（如 settings.json、config.toml）。 */
+  sourceFileName: string
+  protocol: ProviderProtocol
+  baseUrl: string
+  /** 供提示展示的域名与路径摘要（如 open.bigmodel.cn/api/anthropic）。 */
+  hostLabel: string
+  /** 记录地址的环境变量或配置键名（如 ANTHROPIC_BASE_URL）。 */
+  endpointField: string
+  /** 记录密钥或令牌的环境变量或配置键名（如有）。 */
+  keyField?: string | null
+  /** 根据配置字段推断出的上游鉴权方式（绝不因本机地址强行清零）。 */
+  authKind: ProviderAuthKind
+  keyFound: boolean
+  /** 密钥末四位脱敏展示（长度不足或未设置时为 null）。 */
+  keyLast4?: string | null
+  /** 若配置文件中声明了额外自定义请求头，原样携带（仅展示键/非敏感值）。 */
+  headers?: Record<string, string>
+  /** 当 baseUrl 指向本机环回地址（127.0.0.1 / localhost / ::1）时为 true。 */
+  isLocal: boolean
+  model?: string | null
+  modelField?: string | null
+  fastModel?: string | null
+  subagentModel?: string | null
+  contextWindow?: number | null
+  /** 在智能体配置表中的原始键名（如 Codex 的 `[model_providers.<key>]`）。 */
+  configKey?: string | null
+  /** 按地址匹配到的预设服务商 ID 与名称（如有）。 */
+  matchedPresetId?: string | null
+  matchedPresetName?: string | null
+  /** 若 Kettu 服务商库中已存在同地址条目，对应的服务商 ID 与名称。 */
+  matchedProviderId?: string | null
+  matchedProviderName?: string | null
+}
+
+export interface ProviderDiscoverInput {
+  /** 指定时仅扫描该智能体的配置目录；省略时扫描全部支持模型服务商的智能体。 */
+  agentId?: AgentId
+}
+
+export interface ProviderImportInput {
+  agentId: AgentId
+  discoveredId: string
+  name: string
+  /** 导入后是否同时绑定到该智能体（默认 true）。 */
+  bindAgent?: boolean
+}
+
+export interface ProviderImportResult {
+  provider: ModelProvider
+  agentId: AgentId
+}
+
 export interface ProvidersApi {
   list(): Promise<ModelProvider[]>
   get(providerId: string): Promise<ModelProvider | null>
@@ -276,6 +338,8 @@ export interface ProvidersApi {
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
   syncModels(providerId: string): Promise<ProviderSyncModelsResult>
   applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
+  discover(input?: ProviderDiscoverInput): Promise<DiscoveredConfigProvider[]>
+  import(input: ProviderImportInput): Promise<ProviderImportResult>
   onChanged(listener: () => void): () => void
 }
 
