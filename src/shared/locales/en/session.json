@@ -1166,6 +1166,7 @@
     "picker": {
       "search": "Search agents",
       "noMatch": "No matching agents",
+      "notSignedIn": "Not signed in",
       "signedOut": "Signed out · sign in to use",
       "noProvider": "No model provider · add one to use",
       "failed": "Failed to start",
@@ -1204,8 +1205,7 @@
         "left": "{{window}} {{percent}}% left",
         "compactUsed": "{{percent}}% used",
         "compactLeft": "{{percent}}% left",
-        "compactUsedUp": "Used up",
-        "limitWindow": "{{window}} limit"
+        "compactUsedUp": "Used up"
       },
       "rowState": "{{name}}, {{state}}",
       "manage": "Manage agents…"
