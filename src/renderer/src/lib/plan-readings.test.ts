@@ -2,10 +2,19 @@ import { describe, expect, it } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { planReset, planResetShort } from '@renderer/features/sidebar/plan-usage'
 import {
+  cardRings,
+  cardSections,
+  nearestReset,
+  orderCardsForGrid,
+  usageCards,
+  windowPace,
+} from '@renderer/features/usage/plan-cards'
+import {
   accountAgents,
   accountCardKey,
   accountKey,
   focusUnidentifiedAccounts,
+  limitWays,
   newestReadings,
   ownKey,
   tightestAccountOf,
@@ -360,5 +369,397 @@ describe('plan-readings multi-host account identity and compact focus', () => {
     expect(planReset(NOW + 2 * HOUR, NOW)).toBeTruthy()
     expect(planReset(NOW + 48 * HOUR, NOW)).toBeTruthy()
     expect(planResetShort(NOW + 2 * HOUR, NOW)).toBeTruthy()
+  })
+
+  it('按稳定账号身份合并同邮箱不同读取阶段的 Profile，并择优保留完整套餐档位', () => {
+    const partialProfile = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude', email: 'Alice@Example.com' },
+      limits: [],
+    })
+    const richProfile = makeAgent({
+      id: 'claude-code~work',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: {
+        kind: 'account',
+        label: 'Claude Ultra',
+        email: 'alice@example.com',
+        tier: '20x',
+        accountId: 'acc-1',
+      },
+      limits: [makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 78 })],
+    })
+    const hosts: HostAgentList[] = [{ hostId: null, agents: [partialProfile, richProfile] }]
+    const accounts = accountAgents(hosts, newestReadings(hosts))
+    expect(accounts).toHaveLength(1)
+    expect(accounts[0]!.agent.account).toMatchObject({
+      label: 'Claude Ultra',
+      tier: '20x',
+      accountId: 'acc-1',
+    })
+    expect(accounts[0]!.limits[0]!.usedPercent).toBe(78)
+  })
+
+  it('同邮箱不同组织 orgId 保持独立，同名不同账号自动使用邮箱消歧', () => {
+    const personal = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: {
+        kind: 'account',
+        label: 'Claude Pro',
+        email: 'alice@example.com',
+        orgId: 'org-personal',
+      },
+    })
+    const company = makeAgent({
+      id: 'claude-code~team',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: {
+        kind: 'account',
+        label: 'Claude Team',
+        email: 'alice@example.com',
+        orgId: 'org-company',
+      },
+    })
+    const otherUser = makeAgent({
+      id: 'claude-code~bob',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Ultra', email: 'bob@example.com' },
+    })
+    const hosts: HostAgentList[] = [{ hostId: null, agents: [personal, company, otherUser] }]
+    const accounts = accountAgents(hosts, newestReadings(hosts))
+    expect(accounts).toHaveLength(3)
+    expect(accounts.map((entry) => entry.name)).toEqual([
+      'alice@example.com',
+      'alice@example.com',
+      'bob@example.com',
+    ])
+  })
+
+  it('limitWays 跳过走第三方网关、外部云商或默认静态服务商且无已读限额的配置', () => {
+    const gatewayClaude = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      account: { kind: 'gateway', label: 'Custom model gateway', email: null },
+      limits: [],
+    })
+    const customProviderCodex = makeAgent({
+      id: 'codex',
+      harnessId: 'codex',
+      account: null,
+      usesCustomProvider: true,
+      limits: [],
+    })
+    const officialClaude = makeAgent({
+      id: 'claude-code~official',
+      harnessId: 'claude-code',
+      account: { kind: 'account', label: 'Claude Ultra', email: 'alice@example.com' },
+      limits: [],
+    })
+    const ways = limitWays(
+      [{ hostId: null, agents: [gatewayClaude, customProviderCodex, officialClaude] }],
+      () => true,
+    )
+    expect([...ways.keys()]).toEqual([accountCardKey(accountKey(officialClaude)!)])
+  })
+})
+
+describe('usageCards 零空卡白名单、同账号聚合与卡片分组排序', () => {
+  const DAY = 24 * HOUR
+
+  it('第三方网关、API Key、外部云商与静态第三方服务商绝不产生空卡，也不污染顶部提示', () => {
+    const gatewayClaude = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'gateway', label: 'Custom model gateway', email: null },
+      limits: [],
+    })
+    const externalClaude = makeAgent({
+      id: 'claude-code~bedrock',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Bedrock',
+      account: { kind: 'external', label: 'AWS Bedrock', email: null },
+      limits: [],
+    })
+    const staticProviderCodex = makeAgent({
+      id: 'codex',
+      harnessId: 'codex',
+      harnessName: 'Codex',
+      name: 'Codex',
+      account: null,
+      usesCustomProvider: true,
+      limits: [],
+    })
+    const pi = makeAgent({
+      id: 'pi',
+      harnessId: 'pi',
+      harnessName: 'Pi',
+      name: 'Pi',
+      account: null,
+      limits: [],
+      capabilities: {
+        ...makeAgent().capabilities,
+        reports: false,
+      },
+    })
+    const hosts: HostAgentList[] = [
+      { hostId: null, agents: [gatewayClaude, externalClaude, staticProviderCodex, pi] },
+    ]
+    const result = usageCards(
+      hosts,
+      newestReadings(hosts),
+      { '': ['claude-code', 'claude-code~bedrock', 'codex', 'pi'] },
+      {},
+      NOW,
+    )
+    expect(result.cards).toHaveLength(0)
+    // 只有原生架构不支持限额的 Pi 进入轻量提示，第三方模型全部静默。
+    expect(result.unreported.map((agent) => agent.id)).toEqual(['pi'])
+  })
+
+  it('双栖配置（官方订阅 + 默认第三方静态服务商）有官方额度时正常展示，无额度时不画空卡', () => {
+    const hybridEmpty = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Pro', email: 'empty@example.com' },
+      usesCustomProvider: true,
+      limits: [],
+    })
+    const hybridWithLimits = makeAgent({
+      id: 'claude-code~with-limits',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Official',
+      account: { kind: 'account', label: 'Claude Ultra', email: 'active@example.com' },
+      usesCustomProvider: true,
+      limits: [makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 62 })],
+    })
+    const hosts: HostAgentList[] = [{ hostId: null, agents: [hybridEmpty, hybridWithLimits] }]
+    const result = usageCards(
+      hosts,
+      newestReadings(hosts),
+      { '': ['claude-code', 'claude-code~with-limits'] },
+      {},
+      NOW,
+    )
+    expect(result.cards).toHaveLength(1)
+    expect(result.cards[0]!.email).toBe('active@example.com')
+  })
+
+  it('同一账号不同读取阶段与多 Profile 合并为单卡，择优保留档位并兼容同名消歧', () => {
+    const incomplete = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude', email: 'alice@example.com' },
+      limits: [],
+    })
+    const complete = makeAgent({
+      id: 'claude-code~second',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Ultra', email: 'alice@example.com', tier: '20x' },
+      limits: [makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 78 })],
+    })
+    const anotherAccount = makeAgent({
+      id: 'claude-code~bob',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Pro', email: 'bob@example.com' },
+      limits: [makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 12 })],
+    })
+    const hosts: HostAgentList[] = [
+      { hostId: null, agents: [incomplete, complete, anotherAccount] },
+    ]
+    const result = usageCards(hosts, newestReadings(hosts), {}, {}, NOW)
+    expect(result.cards).toHaveLength(2)
+    expect(result.cards[0]!.places).toHaveLength(2)
+    expect(result.cards[0]!.plan).toBe('Claude Ultra')
+    expect(result.cards[0]!.tier).toBe('Ultra')
+    expect(result.cards[0]!.state).toBe('ready')
+    expect(result.cards[0]!.name).toBe('alice@example.com')
+    expect(result.cards[1]!.name).toBe('bob@example.com')
+  })
+
+  it('多模型多周期账号拆分为双栏宽卡，单池账号保持单卡', () => {
+    const agyRings = cardRings(
+      [
+        makeLimit({
+          window: 'seven_day_gemini',
+          label: 'Weekly · Gemini',
+          usedPercent: 63,
+          resetsAt: NOW + 3 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_gemini',
+          label: '5-hour · Gemini',
+          usedPercent: 0,
+          resetsAt: NOW + 4 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_claude_and_gpt',
+          label: 'Weekly · Claude and GPT',
+          usedPercent: 69,
+          resetsAt: NOW + 3 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_claude_and_gpt',
+          label: '5-hour · Claude and GPT',
+          usedPercent: 0,
+          resetsAt: NOW + 4 * HOUR,
+        }),
+      ],
+      NOW,
+    )
+    const agySections = cardSections(agyRings)
+    expect(agySections.double).toBe(true)
+    expect(agySections.sections.map((section) => section.heading)).toEqual([
+      'Gemini',
+      'Claude and GPT',
+    ])
+
+    const claudeRings = cardRings(
+      [
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 78,
+          resetsAt: NOW + 3 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_fable',
+          label: 'Weekly · Fable',
+          usedPercent: 0,
+          resetsAt: NOW + 3 * DAY,
+        }),
+      ],
+      NOW,
+    )
+    const claudeSections = cardSections(claudeRings)
+    expect(claudeSections.double).toBe(false)
+    expect(claudeSections.sections).toHaveLength(1)
+  })
+
+  it('orderCardsForGrid 将双卡排在前面，风险排序下已用尽优先于高占比', () => {
+    const lowSingle = makeAgent({
+      id: 'codex',
+      harnessId: 'codex',
+      name: 'Codex',
+      account: { kind: 'account', label: 'ChatGPT Free', email: 'a@example.com' },
+      limits: [
+        makeLimit({
+          window: 'monthly',
+          label: 'Monthly',
+          usedPercent: 20,
+          resetsAt: NOW + 10 * DAY,
+        }),
+      ],
+    })
+    const reachedSingle = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Ultra', email: 'b@example.com' },
+      limits: [
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 100,
+          state: 'reached',
+          resetsAt: NOW + 3 * DAY,
+        }),
+      ],
+    })
+    const doubleCard = makeAgent({
+      id: 'antigravity',
+      harnessId: 'antigravity',
+      name: 'Main',
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'c@example.com' },
+      limits: [
+        makeLimit({
+          window: 'seven_day_gemini',
+          label: 'Weekly · Gemini',
+          usedPercent: 24,
+          resetsAt: NOW + 3 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_gemini',
+          label: '5-hour · Gemini',
+          usedPercent: 2,
+          resetsAt: NOW + 4 * HOUR,
+        }),
+      ],
+    })
+    const hosts: HostAgentList[] = [
+      { hostId: null, agents: [lowSingle, reachedSingle, doubleCard] },
+    ]
+    const { cards } = usageCards(hosts, newestReadings(hosts), {}, {}, NOW)
+    const ordered = orderCardsForGrid(cards, 'risk', NOW)
+    expect(ordered.map((item) => item.card.name)).toEqual(['Main', 'Claude Code', 'Codex'])
+  })
+
+  it('nearestReset 优先展示有消耗的活跃窗口，windowPace 提高门槛防止周期初期误报', () => {
+    const agy = makeAgent({
+      id: 'antigravity',
+      harnessId: 'antigravity',
+      name: 'Main',
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'c@example.com' },
+      limits: [
+        makeLimit({
+          window: 'five_hour_gemini',
+          label: '5-hour · Gemini',
+          usedPercent: 0,
+          resetsAt: NOW + HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_gemini',
+          label: 'Weekly · Gemini',
+          usedPercent: 65,
+          resetsAt: NOW + 6 * HOUR,
+        }),
+      ],
+    })
+    const hosts: HostAgentList[] = [{ hostId: null, agents: [agy] }]
+    const { cards } = usageCards(hosts, newestReadings(hosts), {}, {}, NOW)
+    expect(nearestReset(cards, NOW)?.ring.limit.window).toBe('seven_day_gemini')
+
+    expect(
+      windowPace(
+        makeLimit({ window: 'seven_day', usedPercent: 50, resetsAt: NOW + 7 * DAY * 0.9 }),
+        NOW,
+      )?.outAt,
+    ).toBeNull()
+    expect(
+      windowPace(
+        makeLimit({ window: 'seven_day', usedPercent: 30, resetsAt: NOW + 7 * DAY * 0.8 }),
+        NOW,
+      )?.outAt,
+    ).toBeNull()
+    expect(
+      windowPace(
+        makeLimit({ window: 'seven_day', usedPercent: 60, resetsAt: NOW + 7 * DAY * 0.75 }),
+        NOW,
+      )?.outAt,
+    ).not.toBeNull()
   })
 })
