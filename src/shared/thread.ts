@@ -106,6 +106,24 @@ import {
   type DecisionSnapshot,
   type DecisionStatus,
 } from './decision'
+import type { SwarmMemberInfo, SwarmSnapshot } from './swarm'
+
+export type {
+  SwarmBadgeSummary,
+  SwarmMember,
+  SwarmMemberInfo,
+  SwarmMemberRole,
+  SwarmMemberState,
+  SwarmOverview,
+  SwarmPost,
+  SwarmPostKind,
+  SwarmSnapshot,
+  SwarmSource,
+  SwarmStatus,
+  SwarmWorkerRole,
+  SwarmWorkspaceMode,
+  SwarmWorkstream,
+} from './swarm'
 
 export {
   AUTO_AGENT_HARNESSES,
@@ -218,6 +236,8 @@ export interface SessionView {
    * or unexpected crash. Cleared once the user resumes, sends a new prompt, dismisses, or archives.
    */
   interrupted?: SessionInterrupted | null
+  /** 当前会话关联的 Swarm 协同全量快照；非 Swarm 会话缺省或为 null。 */
+  swarm?: SwarmSnapshot | null
 }
 
 /** Why an actively running session was interrupted before its turn finished. */
@@ -882,6 +902,8 @@ export interface SubagentInfo {
   stopReason: string | null // from the last `idle` state
   /** The model id of the child's latest request, which can differ from its parent's model. */
   model?: string
+  /** 当该子代理隶属于某个 Swarm 协同组时的成员元数据。 */
+  swarmMember?: SwarmMemberInfo | null
 }
 
 /** 挂起的配置切换正在等待什么结束，或已在重启切换中。 */

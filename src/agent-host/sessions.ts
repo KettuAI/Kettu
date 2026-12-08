@@ -21,6 +21,7 @@ import type {
   RemoteToolMarkReadResult,
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
+import { deriveSwarmBadgeSummary } from '@shared/swarm'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir, realpath, stat } from 'node:fs/promises'
@@ -3060,6 +3061,14 @@ export class SessionManager {
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
+      ...(session?.swarm
+        ? {
+            swarm: deriveSwarmBadgeSummary(
+              session.swarm,
+              this.swarmWaitingApprovalCount(record.id, permissionCount, now),
+            ),
+          }
+        : {}),
       ...(record.origin === 'bot_main' && !this.isNonEmptyBotMain(record)
         ? { empty: true as const }
         : {}),
@@ -3723,6 +3732,20 @@ export class SessionManager {
     return record ? workDir(record) : null
   }
 
+  /** 汇总 Swarm 根会话及全部后代子代理的待审批/提问数量。 */
+  private swarmWaitingApprovalCount(rootId: string, ownCount: number, now: number): number {
+    let total = ownCount
+    for (const sub of this.descendants(rootId, 'subagent')) {
+      const subLive = this.live.get(sub.id)
+      const subPersisted =
+        !subLive && sub.archivedAt === undefined ? (sub.waitingDecisions?.length ?? 0) : 0
+      total +=
+        (subLive ? this.waitingCountOf(subLive, now) : subPersisted) +
+        (this.deps.cards?.waiting(sub.id) ?? 0)
+    }
+    return total
+  }
+
   /** Sends the summary to every port if it changed, after the session's pending patches. */
   private touch(sessionId: string): void {
     if (!this.has(sessionId)) return
@@ -3743,6 +3766,24 @@ export class SessionManager {
       }
     }
     this.propagateBusy(sessionId)
+    // 子代理权限数等变动时，若其祖先会话承载活跃 Swarm，联动刷新根会话的聚合摘要。
+    if (summary.origin === 'subagent') {
+      const rootLive = live ? this.rootOf(live) : this.swarmRootLiveOf(sessionId)
+      if (rootLive && rootLive.id !== sessionId && rootLive.thread.session.swarm) {
+        this.touch(rootLive.id)
+      }
+    }
+  }
+
+  /** 沿 parentId 链查找给定子代理会话对应的活跃根会话。 */
+  private swarmRootLiveOf(sessionId: string): Live | null {
+    let current = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    const seen = new Set<string>()
+    while (current && current.origin === 'subagent' && current.parentId && !seen.has(current.id)) {
+      seen.add(current.id)
+      current = this.live.get(current.parentId)?.record ?? this.records.get(current.parentId)
+    }
+    return current && current.origin !== 'subagent' ? (this.live.get(current.id) ?? null) : null
   }
 
   /**
@@ -10384,6 +10425,7 @@ export class SessionManager {
             commands: page.session.commands,
             usage: storedUsage ?? null,
             subagent,
+            ...(page.session.swarm ? { swarm: page.session.swarm } : {}),
             ...storedContext(page.session.context),
             ...storedSide(view, page.session.sideChat),
             ...storedMetrics(page.session.speed, page.session.lastRequest, page.session.turnCache),
@@ -12563,6 +12605,9 @@ export class SessionManager {
       child.record.description = effect.description
     }
     if (effect.canCancel !== undefined) nextInfo.canCancel = effect.canCancel
+    if (effect.swarmMember !== undefined) {
+      nextInfo.swarmMember = effect.swarmMember
+    }
     // The path is the agent's word: only one inside the folder it works in is kept.
     if (
       effect.worktree &&
@@ -12741,6 +12786,7 @@ export class SessionManager {
     if (child.record.origin !== 'subagent') return false
     if (!child.saved || child.closing || child.replaying || child.partial) return false
     if (child.childRunning || child.permissions.size > 0) return false
+    if (child.turn && !child.turn.ended) return false
     const { status } = child.thread.session
     if (status === 'running' || status === 'starting' || status === 'awaiting_permission') {
       return false
@@ -17155,6 +17201,14 @@ export class SessionManager {
       if (!this.deps.agents.has(record.agentId)) {
         return this.makeLive(record, true, 'closed')
       }
+      // Swarm Worker 子代理不单独启动新进程，保留就绪内存态并交由父进程按需加载。
+      if (record.origin === 'subagent') {
+        const live = this.makeLive(record, true, 'ready')
+        if (stored?.session.subagent) {
+          live.thread.session.subagent = stored.session.subagent
+        }
+        return live
+      }
       // Nothing stored, an empty cached replay, or nothing readable: replay from the agent.
       const live = this.makeLive(record, true, 'starting')
       if (stored && stored.session.config.length > 0) {
@@ -17305,8 +17359,18 @@ export class SessionManager {
     }
     live.windowFrom = left.length > 0 ? (stored as StoredWindow).from : 0
     if (left.length === 0) this.linkless.add(live.id)
-    const { config, commands, usage, context, sideChat, speed, lastRequest, turnCache, subagent } =
-      stored.session
+    const {
+      config,
+      commands,
+      usage,
+      context,
+      sideChat,
+      speed,
+      lastRequest,
+      turnCache,
+      subagent,
+      swarm,
+    } = stored.session
     live.thread = {
       session: {
         ...live.thread.session,
@@ -17314,6 +17378,7 @@ export class SessionManager {
         commands,
         usage,
         ...(subagent ? { subagent } : {}),
+        ...(swarm ? { swarm } : {}),
         ...storedContext(context),
         ...storedSide(live.thread.session, sideChat),
         ...storedMetrics(speed, lastRequest, turnCache),
@@ -17328,6 +17393,72 @@ export class SessionManager {
     else this.scheduleCheckpoint(live)
   }
 
+  /** 同步判断活跃内存中的子代理是否为允许直连私信的未移除 Swarm Worker。 */
+  private isLiveDirectPromptableSwarmWorker(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const member = live?.thread.session.subagent?.swarmMember
+    return member?.directPromptable === true && member.killed !== true
+  }
+
+  /**
+   * 校验子代理会话是否允许直接发送私信：
+   * 仅当 `subagent.swarmMember.directPromptable === true && !killed` 时放行，
+   * 普通子代理与已 `killed` 的 Worker 继续严格保持只读拒绝。
+   */
+  private async assertSubagentCanPrompt(sessionId: string): Promise<void> {
+    const record = this.recordOf(sessionId)
+    if (record.origin !== 'subagent') return
+    if (this.live.has(sessionId)) {
+      if (this.isLiveDirectPromptableSwarmWorker(sessionId)) return
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
+    const stored = await this.readThread(record, true)
+    const member = stored?.session.subagent?.swarmMember
+    if (member?.directPromptable === true && member.killed !== true) return
+    throw new HostError('restricted', t('session.subagent.noPrompt'))
+  }
+
+  /**
+   * 将未移除的 Swarm Worker 按需挂入其父会话的同一底层 ACP 进程，供直连私信直接执行 `prompt`。
+   */
+  private async attachSwarmWorker(live: Live): Promise<AgentConnection> {
+    if (!this.isLiveDirectPromptableSwarmWorker(live.id)) {
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
+    let parentRecord: SessionRecord | undefined = live.record
+    const seen = new Set<string>()
+    while (
+      parentRecord &&
+      parentRecord.origin === 'subagent' &&
+      parentRecord.parentId &&
+      !seen.has(parentRecord.id)
+    ) {
+      seen.add(parentRecord.id)
+      parentRecord =
+        this.live.get(parentRecord.parentId)?.record ?? this.records.get(parentRecord.parentId)
+    }
+    if (!parentRecord || parentRecord.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
+    const parentLive = await this.revive(parentRecord.id)
+    const connection = await this.connect(parentLive)
+    if (live.connection !== connection) {
+      this.attach(live, connection)
+    }
+    if (live.record.acpSessionId && parentLive.record.acpSessionId) {
+      // 用户私信发出前已写入线程，加载到父进程时必须静默（quiet=true），避免历史回放插队到新私信之后。
+      await connection.ensureSubagentLoaded?.(
+        live.record.acpSessionId,
+        parentLive.record.acpSessionId,
+        true,
+      )
+    }
+    if (live.thread.session.status === 'closed') {
+      this.update(live, { status: 'ready' })
+    }
+    return connection
+  }
+
   /**
    * Attaches a session that came back from its stored thread to its agent, shared by every caller
    * until it settles. The session keeps its status; the caller sets the next one.
@@ -17337,6 +17468,15 @@ export class SessionManager {
     targetMode?: string,
     options?: { recoverMissingHistory?: boolean },
   ): Promise<AgentConnection> {
+    if (live.record.origin === 'subagent') {
+      live.attaching ??= (async () => {
+        if (live.detaching) await live.detaching.catch(() => {})
+        return this.attachSwarmWorker(live)
+      })().finally(() => {
+        live.attaching = null
+      })
+      return live.attaching
+    }
     if (live.connection) return Promise.resolve(live.connection)
     live.attaching ??= (async () => {
       if (live.detaching) await live.detaching.catch(() => {})
@@ -18191,12 +18331,16 @@ export class SessionManager {
     language?: string,
   ): Promise<void> {
     this.assertRegistered(sessionId)
-    if (this.recordOf(sessionId).origin === 'subagent') {
-      throw new HostError('restricted', t('session.subagent.noPrompt'))
-    }
+    await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId)
     this.reportsSent.delete(sessionId)
     const revived = await this.revive(sessionId)
+    if (
+      revived.record.origin === 'subagent' &&
+      !this.isLiveDirectPromptableSwarmWorker(sessionId)
+    ) {
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
     const { live, content: hydrated } = await this.withCommand(revived, this.hydrate(content))
     if (!canSend(live.thread.session.status) || this.waitsForWorktree(live)) {
       throw busyError(live.thread.session.status)
@@ -18808,6 +18952,8 @@ export class SessionManager {
    */
   private async aheadText(live: Live, connection: AgentConnection): Promise<string | null> {
     const { record } = live
+    // Swarm Worker 直连私信保持轻量，不注入主会话的 Kettu 指南、记忆或角色前置块。
+    if (record.origin === 'subagent') return null
     const own = connection.ownInstructions && !record.instructionsAhead
     if (own || record.memorySentTo === record.acpSessionId) return null
     // Its creation carried them in its system prompt, which it keeps through a compaction.
@@ -19267,9 +19413,7 @@ export class SessionManager {
     options?: { kettu?: true; from?: FromSession; language?: string; channel?: FromChannel },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
-    if (this.recordOf(sessionId).origin === 'subagent') {
-      throw new HostError('restricted', t('session.subagent.noPrompt'))
-    }
+    await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId)
     const kettu = options?.kettu === true ? (true as const) : undefined
     const from = options?.from
@@ -19282,6 +19426,12 @@ export class SessionManager {
       if (active?.turn && !active.turn.ended) active.turn.markReadOnEnd = false
     }
     const revived = await this.revive(sessionId)
+    if (
+      revived.record.origin === 'subagent' &&
+      !this.isLiveDirectPromptableSwarmWorker(sessionId)
+    ) {
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
     const { live, content } = kettu
       ? { live: revived, content: this.hydrate(input) }
       : await this.withCommand(revived, this.hydrate(input))
@@ -19528,9 +19678,7 @@ export class SessionManager {
    */
   async restoreUnqueued(sessionId: string, itemId: string): Promise<{ restored: boolean }> {
     this.assertRegistered(sessionId)
-    if (this.recordOf(sessionId).origin === 'subagent') {
-      throw new HostError('restricted', t('session.subagent.noPrompt'))
-    }
+    await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId)
     const held = this.unqueuedUndo.get(sessionId)
     if (!held || held.item.id !== itemId) return { restored: false }
@@ -23813,7 +23961,10 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
-    if (live.record.origin === 'subagent') {
+    if (
+      live.record.origin === 'subagent' &&
+      !(live.turn && !live.turn.ended && this.isLiveDirectPromptableSwarmWorker(sessionId))
+    ) {
       if (!live.thread.session.subagent?.canCancel) {
         throw new HostError('restricted', t('session.subagent.noCancel'))
       }
