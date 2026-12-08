@@ -106,7 +106,7 @@ import type {
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import type { ComputerFrame } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
-import { limitsForModel } from '@shared/plan-limits'
+import { isNonLimitTurnError, limitsForModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
@@ -4081,16 +4081,21 @@ export class AgentHost {
         this.sessions.has(failed.sessionId)
       ) {
         const status = this.agents.status(notice.agentId)
+        const failedSummary = this.sessions.summary(failed.sessionId)
+        const lastTurn = failedSummary.lastTurn
         const model = sessionModel(
           this.agentOptions.get(notice.agentId) ?? undefined,
-          this.sessions.summary(failed.sessionId).model,
+          failedSummary.model,
         )
         const candidates = status.limits.some((limit) => limit.window === notice.limit.window)
           ? status.limits
           : [...status.limits, notice.limit]
-        const applies = limitsForModel(candidates, model).some(
-          (limit) => limit.window === notice.limit.window,
-        )
+        // 仅当最近一次失败确实仍处于 failed 状态、非断网/缺模型/需登录等非限额故障，且命中当前模型适用的限额窗口时才升级为限额拦截。
+        const applies =
+          failedSummary.status !== 'auth_required' &&
+          lastTurn?.reason === 'failed' &&
+          !isNonLimitTurnError(lastTurn.error) &&
+          limitsForModel(candidates, model).some((limit) => limit.window === notice.limit.window)
         if (applies) {
           sessionId = failed.sessionId
           this.stoppedBy.set(notice.key, sessionId)

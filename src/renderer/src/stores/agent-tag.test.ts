@@ -2,11 +2,13 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import { modelOptionForValue } from '@shared/plan-limits'
 import { agentPickerRowModel, agentTag } from '@renderer/features/session/new-session/agent-tag'
 import { i18n } from '@renderer/lib/i18n'
 
 const initialLanguage = i18n.language
 const NOW = Date.UTC(2026, 11, 7, 10, 0, 0)
+const GEMINI_MODEL = modelOptionForValue(undefined, 'gemini-4-neon')
 
 afterEach(async () => {
   if (i18n.language !== initialLanguage) {
@@ -66,7 +68,7 @@ describe('agentTag() 限额文案间距与主副分层拆分', () => {
       now: NOW,
       view: 'left',
       limits: [makeLimit({ usedPercent: 92 })],
-      model: undefined,
+      model: GEMINI_MODEL,
     })
 
     expect(tag).not.toBeNull()
@@ -95,7 +97,7 @@ describe('agentTag() 限额文案间距与主副分层拆分', () => {
       now: NOW,
       view: 'left',
       limits: [makeLimit({ usedPercent: 92 })],
-      model: undefined,
+      model: GEMINI_MODEL,
     })
     expect(leftTag?.text).toBe('5h Gemini 8% left')
     expect(leftTag?.compact).toBe('8% left')
@@ -110,7 +112,7 @@ describe('agentTag() 限额文案间距与主副分层拆分', () => {
       now: NOW,
       view: 'used',
       limits: [makeLimit({ usedPercent: 92 })],
-      model: undefined,
+      model: GEMINI_MODEL,
     })
     expect(usedTag?.text).toBe('5h Gemini 92%')
     expect(usedTag?.compact).toBe('92% used')
@@ -161,7 +163,7 @@ describe('agentTag() 限额文案间距与主副分层拆分', () => {
       now: NOW,
       view: 'left',
       limits: [makeLimit({ state: 'reached', usedPercent: 100, resetsAt: null })],
-      model: undefined,
+      model: GEMINI_MODEL,
     })
     expect(usedUpNoReset?.tone).toBe('danger')
     expect(usedUpNoReset?.text).toBe('5 小时 Gemini 已用完')
@@ -177,7 +179,7 @@ describe('agentTag() 限额文案间距与主副分层拆分', () => {
       now: NOW,
       view: 'left',
       limits: [makeLimit({ state: 'reached', usedPercent: 100, resetsAt: NOW + 3 * 60 * 60_000 })],
-      model: undefined,
+      model: GEMINI_MODEL,
     })
     expect(usedUpWithReset?.tone).toBe('danger')
     expect(usedUpWithReset?.compact).toBe('已用完')
@@ -190,7 +192,7 @@ describe('agentTag() 限额文案间距与主副分层拆分', () => {
       now: NOW,
       view: 'left',
       limits: [makeLimit({ state: 'reached', usedPercent: 100, extraUsage: true })],
-      model: undefined,
+      model: GEMINI_MODEL,
     })
     expect(extraUsage?.tone).toBe('attention')
     expect(extraUsage?.compact).toBe('额外用量')
@@ -262,7 +264,7 @@ describe('agentPickerRowModel() 四种下拉项状态布局判定', () => {
       now: NOW,
       view: 'left',
       limits: [makeLimit({ usedPercent: 92 })],
-      model: undefined,
+      model: GEMINI_MODEL,
     })
     const row = agentPickerRowModel(status, 1, tag)
     expect(row).toEqual({
@@ -280,7 +282,7 @@ describe('agentPickerRowModel() 四种下拉项状态布局判定', () => {
       now: NOW,
       view: 'left',
       limits: [makeLimit({ usedPercent: 92 })],
-      model: undefined,
+      model: GEMINI_MODEL,
     })
     const row = agentPickerRowModel(status, 2, tag)
     expect(row).toEqual({
