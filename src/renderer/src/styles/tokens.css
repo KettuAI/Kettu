@@ -887,6 +887,13 @@
   --control-light-blend: normal;
   --control-light-glow: 0.62;
   --control-light-core: 0.42;
+
+  /* 未内置厂商图标的模型服务商首字母方块背景色。 */
+  --provider-tile-openai: #0d0d0d;
+  --provider-tile-openrouter: #6467f2;
+  --provider-tile-siliconflow: #7c3aed;
+  --provider-tile-ark: #1664ff;
+  --provider-tile-mimo: #ff6900;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1440,6 +1447,13 @@
     --control-light-blend: plus-lighter;
     --control-light-glow: 0.82;
     --control-light-core: 0.62;
+
+    /* 未内置厂商图标的模型服务商首字母方块背景色。 */
+    --provider-tile-openai: #2b2b30;
+    --provider-tile-openrouter: #6467f2;
+    --provider-tile-siliconflow: #7c3aed;
+    --provider-tile-ark: #2570ff;
+    --provider-tile-mimo: #ff6900;
   }
 }
 
@@ -1992,6 +2006,13 @@
   --control-light-blend: plus-lighter;
   --control-light-glow: 0.82;
   --control-light-core: 0.62;
+
+  /* 未内置厂商图标的模型服务商首字母方块背景色。 */
+  --provider-tile-openai: #2b2b30;
+  --provider-tile-openrouter: #6467f2;
+  --provider-tile-siliconflow: #7c3aed;
+  --provider-tile-ark: #2570ff;
+  --provider-tile-mimo: #ff6900;
 }
 
 /* themes: an installed theme sets only the tokens a theme file may hold (THEME_TOKENS in

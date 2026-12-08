@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, SessionProviderView } from '@shared/thread'
 import type { OptionValues } from '@renderer/stores/agent-options'
 
 /** Another agent picked to take a session over from its next message, until that message goes. */
@@ -9,6 +9,8 @@ export interface PendingSwitch {
   values: OptionValues
   /** It reads the earlier conversation and summarizes it before carrying on. */
   summarize: boolean
+  /** 跨不兼容服务商交接时携带的目标模型服务商（为 null 表示切回官方账号）。 */
+  provider?: SessionProviderView | null
 }
 
 interface AgentSwitchStore {

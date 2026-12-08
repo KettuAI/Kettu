@@ -116,6 +116,10 @@ import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/store
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
+import {
+  loadHostModelProviders,
+  receiveAgentProviderHostEvent,
+} from '@renderer/stores/agent-providers'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
 import {
   fleetHostClosed,
@@ -124,6 +128,7 @@ import {
   initFleetUpdates,
 } from '@renderer/stores/fleet-updates'
 import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
 import { initSharing } from '@renderer/stores/sharing'
 import { initTerminals } from '@renderer/stores/terminals'
@@ -339,6 +344,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
   }
   receiveArtifactEvent(event, hostId)
+  receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
@@ -402,6 +408,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'ssh.leases':
       receiveSshLeases(null, event.leases)
       break
+    case 'providers.changed':
+      receiveProvidersChanged(null)
+      break
   }
 }
 
@@ -441,6 +450,7 @@ export async function loadHostState(): Promise<void> {
     loadGitHubStar(),
     loadUsageStatus(),
     loadToday(),
+    loadHostModelProviders(null),
   ])
 }
 

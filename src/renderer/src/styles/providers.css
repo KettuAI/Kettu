@@ -1,0 +1,222 @@
+/* 纯静态模型服务商全局样式（智能体页绑定、发现条、分组模型菜单与切换提示）。
+   统一使用 .kmp-* 独立命名空间，严禁使用 .kp-* 避免与 affect.css 冲突。 */
+
+.kmp-tile {
+  display: grid;
+  place-items: center;
+  width: var(--kmp-s, 24px);
+  height: var(--kmp-s, 24px);
+  border-radius: calc(var(--kmp-s, 24px) * 0.28);
+  background: var(--kmp-bg, var(--shell-ink));
+  color: var(--shell-on-ink);
+  font-size: calc(var(--kmp-s, 24px) * 0.38);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.kmp-tile--plain {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+}
+
+.kmp-balance {
+  font-size: 13px;
+  color: var(--shell-ink);
+  margin-right: 4px;
+}
+
+.kmp-warn {
+  color: var(--warning);
+}
+
+/* 智能体选择弹窗中不兼容的服务商行。 */
+.kmp-agent[data-off] {
+  opacity: 0.55;
+}
+.kmp-agent[data-off] > label {
+  cursor: default;
+}
+
+.kmp-facts {
+  margin: 0 !important;
+}
+
+/* 内联状态提示条（如导入时已匹配库内服务商或测试结果）。 */
+.kmp-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.kmp-result > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.kmp-result > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+.kmp-result small {
+  color: var(--shell-muted);
+  font-size: 12px;
+}
+.kmp-result[data-tone='ok'] {
+  background: color-mix(in srgb, var(--success) 8%, transparent);
+}
+.kmp-result[data-tone='ok'] > svg {
+  color: var(--success);
+}
+.kmp-result[data-tone='warn'] {
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+.kmp-result[data-tone='warn'] > svg {
+  color: var(--warning);
+}
+.kmp-result[data-tone='error'] {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.kmp-result[data-tone='error'] > svg {
+  color: var(--danger);
+}
+
+/* 弹窗内两列字段网格。 */
+.kmp-row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.kmp-row2 .k-select,
+.kmp-row2 .ui-as-anchor {
+  width: 100%;
+}
+.kettu-sd .kmp-row2 > .kettu-sd__field + .kettu-sd__field,
+.kmp-row2 > .kettu-sd__field {
+  margin-top: 0 !important;
+}
+
+/* 轻量新增操作按钮。 */
+.kmp-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--shell-muted);
+  justify-self: start;
+  cursor: pointer;
+}
+.kmp-add:hover {
+  background: var(--bg-subtle);
+  color: var(--shell-ink);
+}
+.kmp-add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 智能体选择弹窗中的服务商行。 */
+.kmp-agent > label {
+  align-items: center !important;
+}
+.kmp-agent > label > [data-slot='checkbox'],
+.kmp-nocheck {
+  flex: none;
+}
+.kmp-nocheck {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  opacity: 0.5;
+}
+.kmp-agent .kettu-sd__choice-extra {
+  padding-left: 58px;
+}
+.kmp-agent .kettu-sd__field label {
+  font-size: 12px;
+}
+
+/* 绑定弹窗中“同时写入终端配置”直写开关卡片。 */
+.kmp-term > label {
+  align-items: center !important;
+  justify-content: space-between;
+}
+.kmp-term__hint {
+  margin: 0;
+  padding-top: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--shell-muted);
+}
+.kmp-term small code,
+.kmp-found small code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+/* 只读发现配置文件条目行。 */
+.kmp-found {
+  align-items: flex-start !important;
+  gap: 10px;
+}
+.kmp-found > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--shell-muted);
+}
+.kmp-found .ui-sg-label small {
+  white-space: normal;
+}
+
+/* 会话分组模型菜单：服务商分组标题与右侧余额/状态。 */
+.kmp-mhead {
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  font-size: 11px !important;
+}
+.ui-mdpc__list .kmp-mhead:not(:first-child) {
+  margin-top: 4px;
+}
+.kmp-mhead__meta {
+  font-variant-numeric: tabular-nums;
+}
+.kmp-optnote {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--tone-amber);
+}
+.kmp-optnote svg {
+  flex: none;
+}
+
+/* 输入框上方的下轮切换与本机反代不可达气泡。 */
+.kmp-switch {
+  align-items: flex-start;
+}
+.kmp-switch p {
+  margin: 1px 0 0;
+}
+.kettu-cache-notice[data-tone='warn'] > svg {
+  color: var(--tone-amber);
+}
+.kmp-switch .kmp-actions {
+  display: flex;
+  gap: 2px;
+  margin: 6px 0 0 -8px;
+}
+.kmp-switch .kmp-actions:empty {
+  display: none;
+}
