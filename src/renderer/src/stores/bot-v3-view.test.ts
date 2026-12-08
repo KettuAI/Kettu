@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotView } from '@shared/bots'
 import type { MemoryEntry } from '@shared/memory'
 import { refreshBotMemory, useBotMemoryStore } from '@renderer/features/bots/bot-memory-store'
 import {
@@ -19,7 +20,12 @@ import {
   setBotPanelWidth,
   useBotPanelStore,
 } from './bot-panel'
-import { useBotsStore } from './bots'
+import {
+  botEmptyStartKey,
+  isDefaultBotEmptyStart,
+  resolveBotEmptyStart,
+  useBotsStore,
+} from './bots'
 import {
   botPanel,
   closeBotManage,
@@ -50,6 +56,7 @@ describe('Bot column & view store invariants', () => {
     useBotsStore.setState({
       byId: {},
       chatShown: {},
+      emptyStart: {},
     })
     useBotPanelStore.setState({
       closed: {},
@@ -241,5 +248,167 @@ describe('Bot column & view store invariants', () => {
     await refreshBotMemory('bot-mem', retry)
     expect(retry).toHaveBeenCalledTimes(1)
     expect(useBotMemoryStore.getState().entries['bot-mem']).toEqual([updated])
+  })
+
+  it('持久化空对话起始模型与权限模式并在发送、归档、删除及 Bot 移除后精准清理 (#4668)', () => {
+    const makeBot = (overrides: Partial<BotView> = {}): BotView =>
+      ({
+        id: 'bot-draft',
+        name: 'Research Bot',
+        handle: 'research',
+        description: '',
+        avatar: 'sparkles',
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'medium',
+        paused: false,
+        mainSessionId: null,
+        chats: [
+          {
+            id: 'chat-main',
+            kind: 'main',
+            title: 'Main',
+            sessionId: null,
+            archived: false,
+            createdAt: 100,
+            updatedAt: 100,
+          },
+          {
+            id: 'chat-side',
+            kind: 'user',
+            title: 'Side',
+            sessionId: null,
+            archived: false,
+            createdAt: 200,
+            updatedAt: 200,
+          },
+        ],
+        grants: [],
+        unread: false,
+        createdAt: 100,
+        updatedAt: 100,
+        ...overrides,
+      }) as unknown as BotView
+
+    const bot = makeBot()
+    const mainKey = botEmptyStartKey(bot.id, 'chat-main')
+    const sideKey = botEmptyStartKey(bot.id, 'chat-side')
+
+    // 未覆写时动态跟随 Bot 默认值。
+    expect(resolveBotEmptyStart(bot, useBotsStore.getState().emptyStart[mainKey])).toEqual({
+      agentId: 'codex',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      mode: null,
+    })
+
+    // 分别覆写两个空对话的模型/权限模式，模拟切走卸载后重新读取，两者互不干扰。
+    useBotsStore.getState().setEmptyStart(mainKey, {
+      agentId: 'antigravity',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+      mode: 'auto',
+    })
+    useBotsStore.getState().setEmptyStart(sideKey, {
+      agentId: 'claude-code',
+      model: 'claude-opus-4-6',
+      effort: 'high',
+      mode: 'plan',
+    })
+    expect(resolveBotEmptyStart(bot, useBotsStore.getState().emptyStart[mainKey])).toEqual({
+      agentId: 'antigravity',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+      mode: 'auto',
+    })
+    expect(isDefaultBotEmptyStart(bot, useBotsStore.getState().emptyStart[mainKey]!)).toBe(false)
+    expect(
+      isDefaultBotEmptyStart(bot, {
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'medium',
+        mode: null,
+      }),
+    ).toBe(true)
+
+    // 主对话发送首条消息并创建 mainSessionId 后，仅清理主对话缓存，保留另一空对话缓存。
+    useBotsStore.getState().receiveBot(
+      makeBot({
+        mainSessionId: 'sess-main-1',
+        chats: [
+          {
+            id: 'chat-main',
+            kind: 'main',
+            title: 'Main',
+            sessionId: 'sess-main-1',
+            archived: false,
+            createdAt: 100,
+            updatedAt: 300,
+          },
+          {
+            id: 'chat-side',
+            kind: 'user',
+            title: 'Side',
+            sessionId: null,
+            archived: false,
+            createdAt: 200,
+            updatedAt: 200,
+          },
+        ],
+      }),
+    )
+    expect(useBotsStore.getState().emptyStart[mainKey]).toBeUndefined()
+    expect(useBotsStore.getState().emptyStart[sideKey]).toEqual({
+      agentId: 'claude-code',
+      model: 'claude-opus-4-6',
+      effort: 'high',
+      mode: 'plan',
+    })
+
+    // 侧对话被归档后，其缓存也同步清理。
+    useBotsStore.getState().receiveBot(
+      makeBot({
+        mainSessionId: 'sess-main-1',
+        chats: [
+          {
+            id: 'chat-main',
+            kind: 'main',
+            title: 'Main',
+            sessionId: 'sess-main-1',
+            archived: false,
+            createdAt: 100,
+            updatedAt: 300,
+          },
+          {
+            id: 'chat-side',
+            kind: 'user',
+            title: 'Side',
+            sessionId: null,
+            archived: true,
+            createdAt: 200,
+            updatedAt: 400,
+          },
+        ],
+      }),
+    )
+    expect(useBotsStore.getState().emptyStart[sideKey]).toBeUndefined()
+
+    // Bot 被删除时清理其全部残留缓存，不影响其他 Bot。
+    const otherKey = botEmptyStartKey('bot-other', 'chat-1')
+    useBotsStore.getState().setEmptyStart(sideKey, {
+      agentId: 'codex',
+      model: 'gpt-5.4',
+      effort: 'low',
+      mode: 'auto',
+    })
+    useBotsStore.getState().setEmptyStart(otherKey, {
+      agentId: 'antigravity',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      mode: null,
+    })
+    useBotsStore.getState().receiveRemoved(bot.id)
+    expect(useBotsStore.getState().emptyStart[sideKey]).toBeUndefined()
+    expect(useBotsStore.getState().emptyStart[otherKey]).toBeDefined()
   })
 })
