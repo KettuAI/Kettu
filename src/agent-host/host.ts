@@ -389,6 +389,7 @@ import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
+import { ProviderLibrary, type ProviderLibraryService } from './providers'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
@@ -863,6 +864,8 @@ export class AgentHost {
   private botChannelSecretsLoaded = false
   private readonly botChannelSecretCalls = new Map<number, (error: string | null) => void>()
   private nextBotChannelSecretCall = 1
+  private readonly providerKeyCalls = new Map<number, (error: string | null) => void>()
+  private nextProviderKeyCall = 1
   /** The Kettu account signed in on this host, null for none; webhook entries need one. */
   private accountId: string | null = null
   /** Brings the calls to the Bots' webhook entries from Kettu's connector service. */
@@ -941,6 +944,9 @@ export class AgentHost {
   private readonly decisionTools: DecisionTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
+  /** 本机静态模型服务商库（不含自建运行时网关）。 */
+  readonly providers: ProviderLibraryService
+  private readonly providerLibrary: ProviderLibrary
   private sshVault: SshVaultSnapshot = {
     enabled: false,
     servers: [],
@@ -1542,6 +1548,17 @@ export class AgentHost {
     this.updates = agentUpdatesFile(options.userDataPath, log)
     this.registryListing = registryListingFile(options.userDataPath, log)
     this.harnessManifest = harnessManifestFile(options.userDataPath, log)
+    this.providerLibrary = new ProviderLibrary({
+      userDataPath: options.userDataPath,
+      saveSecretKey: (providerId, apiKey) => this.askProviderKey(providerId, apiKey),
+      fetch: net,
+      userAgent: options.userAgent,
+      log: (level, message) => writeLog(level, 'providers', message),
+    })
+    this.providers = this.providerLibrary
+    this.providerLibrary.onChange(() => {
+      this.hub.broadcast({ type: 'providers.changed' })
+    })
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
       git: () => this.git,
@@ -3674,6 +3691,7 @@ export class AgentHost {
       consumeUpdateResume(options.userDataPath, {
         log: (level, message) => writeLog(level, 'host', message),
       }),
+      host.providerLibrary.load(),
     ])
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
     // so every client sees them immediately without auto-rerunning any turn.
@@ -5239,8 +5257,23 @@ export class AgentHost {
     sealKey?: unknown,
     webhookSecrets?: unknown,
     channelSecrets?: unknown,
+    providerKeys?: unknown,
+    providerKeysPlainText?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
+    if (providerKeys !== undefined) {
+      const clean =
+        typeof providerKeys === 'object' && providerKeys !== null && !Array.isArray(providerKeys)
+          ? Object.fromEntries(
+              Object.entries(providerKeys).filter(
+                (entry): entry is [string, string] => typeof entry[1] === 'string',
+              ),
+            )
+          : {}
+      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true)
+    } else {
+      this.providerLibrary.setSecretKeys({}, false)
+    }
     // Left out when there are none.
     this.botWebhookSecrets =
       typeof webhookSecrets === 'object' &&
@@ -5856,6 +5889,24 @@ export class AgentHost {
     const resolve = this.botChannelSecretCalls.get(callId)
     if (!resolve) return
     this.botChannelSecretCalls.delete(callId)
+    resolve(error)
+  }
+
+  /** 将模型服务商 API Key 持久化到主进程或 daemon 的加密密钥库，传 null 时清除。 */
+  private async askProviderKey(providerId: string, value: string | null): Promise<void> {
+    const callId = this.nextProviderKeyCall++
+    const error = await new Promise<string | null>((resolve) => {
+      this.providerKeyCalls.set(callId, resolve)
+      this.options.send({ type: 'host:provider-key', callId, providerId, value })
+    })
+    if (error !== null) throw new HostError('unavailable', error)
+  }
+
+  /** `provider-key-result`：接收主进程或 daemon 对服务商密钥写入/清除的应答。 */
+  providerKeyResult(callId: number, error: string | null): void {
+    const resolve = this.providerKeyCalls.get(callId)
+    if (!resolve) return
+    this.providerKeyCalls.delete(callId)
     resolve(error)
   }
 
@@ -6972,6 +7023,9 @@ export class AgentHost {
     for (const resolve of this.botWebhookSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.botWebhookSecretCalls.clear()
+    for (const resolve of this.providerKeyCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.providerKeyCalls.clear()
   }
 
   /** 250ms 防抖合并实时活动快照上报，仅在摘要内容实际变化时发往父进程与 remote-host。 */
@@ -7157,6 +7211,7 @@ export class AgentHost {
         this.artifactService.stop(),
         this.htmlPreviews.stop(),
         this.computer?.shutdown(),
+        this.providerLibrary.flush(),
         this.projects.flush(),
         this.projects.dispose(),
         this.sessions.flush(),
@@ -9034,6 +9089,18 @@ export class AgentHost {
         return { deviceIds: this.deviceAccess.list() }
       },
       'devices.forget': ({ deviceId }) => this.deviceAccess.remove(deviceId),
+      'providers.list': () => this.providers.list(),
+      'providers.get': ({ providerId }) => this.providers.get(providerId),
+      'providers.presets': (params) => this.providers.presets(params ?? undefined),
+      'providers.create': (input) => this.providers.create(input),
+      'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
+      'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
+      'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
+      'providers.remove': ({ providerId }) => this.providers.remove(providerId),
+      'providers.test': (input) => this.providers.test(input),
+      'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
+      'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
+      'providers.applyModelSync': (input) => this.providers.applyModelSync(input),
     }
   }
 }

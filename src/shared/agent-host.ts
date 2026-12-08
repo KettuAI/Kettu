@@ -23,6 +23,17 @@ import type {
 import type { DeviceAccessDecision } from './device-agent'
 import type { ExternalMcpStatus } from './external-mcp'
 import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
+import type {
+  ModelProvider as ProviderEntry,
+  ProviderBalance as ProviderBalanceReading,
+  ProviderCreateInput,
+  ProviderPresetsState,
+  ProviderSyncApplyInput,
+  ProviderSyncModelsResult,
+  ProviderTestInput,
+  ProviderTestResult,
+  ProviderUpdatePatch,
+} from './providers'
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
 import type { ArtifactChanges } from './artifact-changes'
@@ -3591,6 +3602,28 @@ export interface HostContract {
     params: { serverIds: string[] }
     result: SshTestResult[]
   }
+  // 本机静态模型服务商库（不含自建运行时网关）。
+  'providers.list': { params: void; result: ProviderEntry[] }
+  'providers.get': { params: { providerId: string }; result: ProviderEntry | null }
+  'providers.presets': { params: { refresh?: boolean } | void; result: ProviderPresetsState }
+  'providers.create': { params: ProviderCreateInput; result: ProviderEntry }
+  'providers.update': {
+    params: { providerId: string; patch: ProviderUpdatePatch }
+    result: ProviderEntry
+  }
+  'providers.setKey': {
+    params: { providerId: string; apiKey: string }
+    result: ProviderEntry
+  }
+  'providers.clearKey': { params: { providerId: string }; result: ProviderEntry }
+  'providers.remove': { params: { providerId: string }; result: void }
+  'providers.test': { params: ProviderTestInput; result: ProviderTestResult }
+  'providers.refreshBalance': {
+    params: { providerId: string }
+    result: ProviderBalanceReading | null
+  }
+  'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
+  'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
 }
 
 export type HostMethod = keyof HostContract
@@ -4143,6 +4176,18 @@ export const HOST_METHODS = [
   'ssh.listLeases',
   'ssh.revokeLease',
   'ssh.probeServers',
+  'providers.list',
+  'providers.get',
+  'providers.presets',
+  'providers.create',
+  'providers.update',
+  'providers.setKey',
+  'providers.clearKey',
+  'providers.remove',
+  'providers.test',
+  'providers.refreshBalance',
+  'providers.syncModels',
+  'providers.applyModelSync',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -4269,6 +4314,7 @@ export type HostEvent =
   | { type: 'browser.askAnswered'; sessionId: string; outcome: ControlOutcome }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+  | { type: 'providers.changed' }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

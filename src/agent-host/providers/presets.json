@@ -1,0 +1,426 @@
+{
+  "sequence": 1,
+  "updatedAt": "2026-12-07T00:00:00Z",
+  "pricesAsOf": "2026-12-01",
+  "presets": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "icon": "deepseek",
+      "category": "official",
+      "currency": "CNY",
+      "keyUrl": "https://platform.deepseek.com/api_keys",
+      "endpoints": {
+        "anthropic": "https://api.deepseek.com/anthropic",
+        "chat": "https://api.deepseek.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "deepseek",
+        "url": "https://api.deepseek.com/user/balance"
+      },
+      "models": [
+        {
+          "id": "deepseek-reasoner",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 4,
+            "output": 16,
+            "cacheRead": 1
+          }
+        },
+        {
+          "id": "deepseek-chat",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 2,
+            "output": 8,
+            "cacheRead": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "zhipu",
+      "name": "Zhipu GLM",
+      "icon": "zhipu",
+      "category": "official",
+      "currency": "CNY",
+      "keyUrl": "https://open.bigmodel.cn/usercenter/apikeys",
+      "endpoints": {
+        "anthropic": "https://open.bigmodel.cn/api/anthropic",
+        "chat": "https://open.bigmodel.cn/api/paas/v4"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "models": [
+        {
+          "id": "glm-4.6",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 4,
+            "output": 16,
+            "cacheRead": 0.8
+          }
+        },
+        {
+          "id": "glm-4.5-air",
+          "contextWindow": 131072,
+          "price": {
+            "currency": "CNY",
+            "input": 0.8,
+            "output": 2,
+            "cacheRead": 0.16
+          }
+        }
+      ]
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax",
+      "icon": "minimax",
+      "category": "official",
+      "currency": "CNY",
+      "keyUrl": "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+      "endpoints": {
+        "anthropic": "https://api.minimaxi.com/anthropic",
+        "chat": "https://api.minimaxi.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "models": [
+        {
+          "id": "MiniMax-M2",
+          "contextWindow": 204800,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 2.1,
+            "output": 8.4,
+            "cacheRead": 0.21
+          }
+        }
+      ]
+    },
+    {
+      "id": "bailian",
+      "name": "Alibaba Bailian",
+      "icon": "bailian",
+      "category": "official",
+      "currency": "CNY",
+      "keyUrl": "https://bailian.console.aliyun.com/",
+      "endpoints": {
+        "anthropic": "https://dashscope.aliyuncs.com/apps/anthropic",
+        "chat": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "models": [
+        {
+          "id": "qwen3-coder-plus",
+          "contextWindow": 1000000,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 4,
+            "output": 16,
+            "cacheRead": 0.8
+          }
+        },
+        {
+          "id": "qwen3-max",
+          "contextWindow": 262144,
+          "reasoning": true,
+          "price": {
+            "currency": "CNY",
+            "input": 6,
+            "output": 24,
+            "cacheRead": 1.2
+          }
+        }
+      ]
+    },
+    {
+      "id": "ark",
+      "name": "Volcengine Ark",
+      "icon": "ark",
+      "category": "official",
+      "currency": "CNY",
+      "keyUrl": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+      "endpoints": {
+        "anthropic": "https://ark.cn-beijing.volces.com/api/compatible",
+        "chat": "https://ark.cn-beijing.volces.com/api/v3"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "models": [
+        {
+          "id": "doubao-seed-code",
+          "contextWindow": 256000,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 1.2,
+            "output": 8
+          }
+        }
+      ]
+    },
+    {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "icon": "anthropic",
+      "category": "official",
+      "currency": "USD",
+      "keyUrl": "https://console.anthropic.com/settings/keys",
+      "endpoints": {
+        "anthropic": "https://api.anthropic.com"
+      },
+      "authKind": "x-api-key",
+      "balance": null,
+      "models": [
+        {
+          "id": "claude-sonnet-4-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high"],
+          "recommended": true,
+          "price": {
+            "currency": "USD",
+            "input": 3,
+            "output": 15,
+            "cacheRead": 0.3,
+            "cacheWrite": 3.75
+          }
+        },
+        {
+          "id": "claude-opus-4-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high", "max"],
+          "price": {
+            "currency": "USD",
+            "input": 15,
+            "output": 75,
+            "cacheRead": 1.5,
+            "cacheWrite": 18.75
+          }
+        },
+        {
+          "id": "claude-haiku-4-5",
+          "contextWindow": 200000,
+          "price": {
+            "currency": "USD",
+            "input": 1,
+            "output": 5,
+            "cacheRead": 0.1,
+            "cacheWrite": 1.25
+          }
+        }
+      ]
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "icon": "openai",
+      "category": "official",
+      "currency": "USD",
+      "keyUrl": "https://platform.openai.com/api-keys",
+      "endpoints": {
+        "responses": "https://api.openai.com/v1",
+        "chat": "https://api.openai.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "models": [
+        {
+          "id": "gpt-5.2",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high", "xhigh"],
+          "recommended": true,
+          "price": {
+            "currency": "USD",
+            "input": 1.75,
+            "output": 14,
+            "cacheRead": 0.175
+          }
+        },
+        {
+          "id": "gpt-5.2-mini",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high"],
+          "price": {
+            "currency": "USD",
+            "input": 0.25,
+            "output": 2,
+            "cacheRead": 0.025
+          }
+        }
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Coding",
+      "icon": "kimi",
+      "category": "coding_plan",
+      "currency": "CNY",
+      "keyUrl": "https://platform.moonshot.cn/console/api-keys",
+      "isCodingPlan": true,
+      "endpoints": {
+        "anthropic": "https://api.kimi.com/coding",
+        "chat": "https://api.moonshot.cn/v1"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "moonshot",
+        "url": "https://api.moonshot.cn/v1/users/me/balance"
+      },
+      "models": [
+        {
+          "id": "kimi-for-coding",
+          "contextWindow": 262144,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "kimi-k2-0905-preview",
+          "contextWindow": 262144,
+          "price": {
+            "currency": "CNY",
+            "input": 4,
+            "output": 16,
+            "cacheRead": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "zhipu-coding",
+      "name": "Zhipu GLM Coding Plan",
+      "icon": "zhipu",
+      "category": "coding_plan",
+      "currency": "CNY",
+      "keyUrl": "https://open.bigmodel.cn/usercenter/apikeys",
+      "isCodingPlan": true,
+      "endpoints": {
+        "anthropic": "https://open.bigmodel.cn/api/anthropic"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "models": [
+        {
+          "id": "glm-4.6",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "icon": "openrouter",
+      "category": "aggregator",
+      "currency": "USD",
+      "keyUrl": "https://openrouter.ai/settings/keys",
+      "endpoints": {
+        "anthropic": "https://openrouter.ai/api",
+        "chat": "https://openrouter.ai/api/v1"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "openrouter",
+        "url": "https://openrouter.ai/api/v1/credits"
+      },
+      "models": [
+        {
+          "id": "anthropic/claude-sonnet-4.5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "USD",
+            "input": 3,
+            "output": 15,
+            "cacheRead": 0.3
+          }
+        },
+        {
+          "id": "openai/gpt-5.2",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "price": {
+            "currency": "USD",
+            "input": 1.75,
+            "output": 14,
+            "cacheRead": 0.175
+          }
+        },
+        {
+          "id": "deepseek/deepseek-r1",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "price": {
+            "currency": "USD",
+            "input": 0.55,
+            "output": 2.19
+          }
+        }
+      ]
+    },
+    {
+      "id": "siliconflow",
+      "name": "SiliconFlow",
+      "icon": "siliconflow",
+      "category": "aggregator",
+      "currency": "CNY",
+      "keyUrl": "https://cloud.siliconflow.cn/account/ak",
+      "endpoints": {
+        "anthropic": "https://api.siliconflow.cn/v1",
+        "chat": "https://api.siliconflow.cn/v1"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "siliconflow",
+        "url": "https://api.siliconflow.cn/v1/user/info"
+      },
+      "models": [
+        {
+          "id": "deepseek-ai/DeepSeek-R1",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 4,
+            "output": 16
+          }
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V3",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 2,
+            "output": 8
+          }
+        }
+      ]
+    }
+  ]
+}

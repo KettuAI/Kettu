@@ -1,0 +1,49 @@
+// Host-side model provider library interface and exports.
+
+import type {
+  ModelPrice,
+  ModelProvider,
+  ProviderBalance,
+  ProviderCreateInput,
+  ProviderPresetsState,
+  ProviderSyncApplyInput,
+  ProviderSyncModelsResult,
+  ProviderTestInput,
+  ProviderTestResult,
+  ProviderUpdatePatch,
+} from '@shared/providers'
+
+export { ProviderLibrary, type ProviderLibraryDeps } from './library'
+export {
+  PROVIDERS_MANIFEST_KEYS,
+  PROVIDERS_MANIFEST_URL,
+  fetchProviderManifest,
+  loadBundledProviderManifest,
+  mergePresetIntoProvider,
+  parseProviderManifest,
+  verifyProviderManifest,
+  type ProviderManifestResult,
+  type SignedProviderManifest,
+} from './manifest'
+export { readProviderBalance, hasBalanceReader } from './balance'
+export { testProviderConnection, modelsEndpointUrl, buildProviderAuthHeaders } from './probe'
+
+export interface ProviderLibraryService {
+  list(): ModelProvider[]
+  get(providerId: string): ModelProvider | null
+  presets(options?: { refresh?: boolean }): Promise<ProviderPresetsState>
+  create(input: ProviderCreateInput): Promise<ModelProvider>
+  update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider>
+  setKey(providerId: string, apiKey: string): Promise<ModelProvider>
+  clearKey(providerId: string): Promise<ModelProvider>
+  remove(providerId: string): Promise<void>
+  test(input: ProviderTestInput): Promise<ProviderTestResult>
+  refreshBalance(providerId: string): Promise<ProviderBalance | null>
+  syncModels(providerId: string): Promise<ProviderSyncModelsResult>
+  applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
+  /** Internal host-only secret lookup; never exposed over RPC. */
+  getSecretKey(providerId: string): string | null
+  /** Internal price lookup for usage cost calculation. */
+  getModelPrice(providerId: string, modelId: string): ModelPrice | null
+  onChange(listener: () => void): () => void
+}
