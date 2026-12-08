@@ -63,9 +63,17 @@ export const TERMINAL_TOOLS: Tool[] = [
     name: 'terminal_run',
     title: 'Run in a terminal',
     description:
-      "Opens a new terminal tab in this session's folder, beside the conversation, and runs a one-line command in the user's shell, such as a dev server, a watcher or a long build. The user sees it and can take it over. Give it a short `name` that says what it is for; without one the tab shows the command. Returns the terminal's id; read its output with terminal_read.",
+      "Runs a one-line command in a terminal tab beside the conversation, where the user sees it and can take it over. Use this only for dev servers, watchers, long builds, commands that may ask for a password or interactive input, or commands the user wants to watch — use your own shell tool for ordinary one-shot commands. Pass `terminalId` to reuse an existing idle terminal instead of opening another tab; otherwise Kettu reuses an idle agent terminal when possible or opens a new tab (capped per session). Close temporary terminals with `terminal_stop` (`close: true`) when done. Give a short `name` that says what it is for; without one the tab shows the command. Returns the terminal's id; read its output with terminal_read.",
     inputSchema: object(
-      { command: { type: 'string', description: 'One line, run as typed.' }, name: NAME },
+      {
+        command: { type: 'string', description: 'One line, run as typed.' },
+        name: NAME,
+        terminalId: {
+          type: 'string',
+          description:
+            'Optional id of an existing idle terminal from terminal_list or an earlier terminal_run to reuse instead of opening a new tab.',
+        },
+      },
       ['command'],
     ),
     annotations: { ...ACTS, destructiveHint: true },
@@ -106,7 +114,7 @@ export const TERMINAL_TOOLS: Tool[] = [
     name: 'terminal_stop',
     title: 'Stop a terminal',
     description:
-      "Sends Ctrl+C to one of this session's terminals, stopping its command. `close` also ends the shell and closes the tab. Waits like terminal_input while the user has it." +
+      "Sends Ctrl+C to one of this session's terminals, stopping its command. Set `close: true` to end the shell and close the tab — always close temporary agent terminals you no longer need so tabs and shells do not pile up. Waits like terminal_input while the user has it." +
       USERS,
     inputSchema: object({ terminalId: TERMINAL_ID, close: { type: 'boolean', default: false } }, [
       'terminalId',
@@ -273,6 +281,10 @@ export function terminalCallOf(
       return { kind: 'list', sessionId }
     case 'terminal_run': {
       const command = typed(given.command, 'command', false)
+      const reuseId =
+        given.terminalId === undefined || given.terminalId === null
+          ? undefined
+          : terminalId(given.terminalId)
       if (!context.agentId || !context.folder) {
         throw new TerminalArgsError('This session has no folder to open a terminal in')
       }
@@ -285,6 +297,13 @@ export function terminalCallOf(
         folder: context.folder,
         command,
         ...(name ? { name } : {}),
+        ...(reuseId
+          ? {
+              terminalId: reuseId,
+              ...(context.planning ? { readOnly: true } : {}),
+              ...(context.passwords ? { passwords: true } : {}),
+            }
+          : {}),
       }
     }
     case 'terminal_rename':
@@ -548,12 +567,24 @@ export class TerminalTools {
     const { result } = answer
     switch (result.kind) {
       case 'terminal': {
-        const status = describe(result.terminal, this.passwords)
-        return reply(status, { terminal: result.terminal, status })
+        const described = describe(result.terminal, this.passwords)
+        const status = result.reused ? `${described} Reused existing terminal.` : described
+        return reply(status, {
+          terminal: result.terminal,
+          status,
+          ...(result.reused ? { reused: true } : {}),
+        })
       }
       case 'output': {
         const described = describe(result.terminal, this.passwords)
-        const status = result.reason ? `${described} ${WAIT_REASONS[result.reason]}` : described
+        const cleanupHint =
+          result.terminal.opener === 'agent' &&
+          (result.reason === 'ended' || result.reason === 'exited')
+            ? ' Reuse it via terminal_run (terminalId) or close it with terminal_stop (close: true) if no longer needed.'
+            : ''
+        const status = result.reason
+          ? `${described} ${WAIT_REASONS[result.reason]}${cleanupHint}`
+          : described
         const output = result.output || '(no output yet)'
         return reply(`${status}\n\n${output}`, {
           terminal: result.terminal,

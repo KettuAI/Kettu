@@ -104,6 +104,7 @@ export function startTerminalHost(
         'terminals.list': (_, params) => terminals.list(params.projectPath),
         'terminals.assign': (_, params) => terminals.assign(params.projectPath, params.sessionId),
         'terminals.attach': (port, params) => terminals.attach(port, params.id),
+        'terminals.detach': (port, params) => terminals.detachTerminal(port, params.id),
         'terminals.input': (_, params) => terminals.input(params.id, params.data),
         'terminals.resize': (_, params) => terminals.resize(params.id, params.cols, params.rows),
         'terminals.ack': (port, params) => terminals.ack(port, params.id, params.chars),

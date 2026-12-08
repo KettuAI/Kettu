@@ -47,7 +47,12 @@ describe('terminal tool arguments', () => {
 
   it('treats null optional arguments as omitted', () => {
     expect(
-      terminalCallOf('terminal_run', 's1', { command: 'pnpm dev', name: null }, context),
+      terminalCallOf(
+        'terminal_run',
+        's1',
+        { command: 'pnpm dev', name: null, terminalId: null },
+        context,
+      ),
     ).toEqual({
       kind: 'run',
       sessionId: 's1',
@@ -102,6 +107,39 @@ describe('terminal tool arguments', () => {
     expect(() =>
       terminalCallOf('terminal_run', 's1', { command: 'ls' }, { ...context, folder: null }),
     ).toThrow(TerminalArgsError)
+  })
+
+  it('builds a reuse call when terminalId is provided, carrying planning and passwords flags', () => {
+    expect(
+      terminalCallOf(
+        'terminal_run',
+        's1',
+        { command: 'pnpm test', name: 'Tests', terminalId: 't1' },
+        { ...context, planning: true, passwords: true },
+      ),
+    ).toEqual({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'claude-code',
+      folder: '/work/app',
+      command: 'pnpm test',
+      name: 'Tests',
+      terminalId: 't1',
+      readOnly: true,
+      passwords: true,
+    })
+    expect(() =>
+      terminalCallOf('terminal_run', 's1', { command: 'pnpm test', terminalId: '' }, context),
+    ).toThrow(TerminalArgsError)
+  })
+
+  it('guides agents to use their own shell for one-shot commands and reuse or close terminals', () => {
+    const runTool = TERMINAL_TOOLS.find((tool) => tool.name === 'terminal_run')!
+    const stopTool = TERMINAL_TOOLS.find((tool) => tool.name === 'terminal_stop')!
+    expect(runTool.description).toContain('use your own shell tool for ordinary one-shot commands')
+    expect(runTool.description).toContain('terminalId')
+    expect(runTool.description).toContain('terminal_stop')
+    expect(stopTool.description).toContain('close: true')
   })
 
   it('acts as the session a subagent runs under', async () => {
@@ -366,5 +404,42 @@ describe('passwords in the terminal tools', () => {
     expect(input.description).toContain(
       "Types a password only when the user gave it to you for that or the project's files hold it",
     )
+  })
+
+  it('announces terminal reuse and hints cleanup once an agent command ends', async () => {
+    const idleAgentTerminal: AgentTerminal = {
+      ...USER_TERMINAL,
+      opener: 'agent',
+      usable: true,
+      busy: false,
+      password: false,
+    }
+    const terminalTools = new TerminalTools({
+      call: async (call) => {
+        if (call.kind === 'run') {
+          return { result: { kind: 'terminal', terminal: idleAgentTerminal, reused: true } }
+        }
+        return {
+          result: { kind: 'output', terminal: idleAgentTerminal, output: 'done', reason: 'ended' },
+        }
+      },
+      sessionOf: (sessionId) => sessionId,
+      agentOf: () => 'pi',
+      folderOf: () => '/work/app',
+      accessOf: () => ({ fullAccess: false, planning: false }),
+      ask: async () => 'deny',
+      used: () => undefined,
+      shared: () => false,
+    })
+
+    const runResult = await terminalTools.call(caller, 'terminal_run', {
+      command: 'pnpm test',
+      terminalId: 't1',
+    })
+    expect(text(runResult)).toContain('Reused existing terminal.')
+    expect(runResult.structuredContent).toMatchObject({ reused: true })
+
+    const waitResult = await terminalTools.call(caller, 'terminal_wait', { terminalId: 't1' })
+    expect(text(waitResult)).toContain('terminal_stop (close: true)')
   })
 })
