@@ -7,8 +7,8 @@ import {
   type DragMoveEvent,
   type DragStartEvent,
 } from '@dnd-kit/react'
-import { BotIcon } from '@hugeicons/core-free-icons'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { dropViewAt } from '@renderer/stores/view'
@@ -80,7 +80,7 @@ function SessionChip({ sessionId }: { sessionId: string | undefined }) {
       className="flex h-8 max-w-60 items-center gap-[9px] rounded-lg bg-surface py-1.5 pr-2.5 pl-2 text-ui text-primary shadow-menu"
     >
       {summary.origin === 'subagent' ? (
-        <Glyph icon={BotIcon} size={14} className="shrink-0 text-secondary" />
+        <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0 text-secondary" />
       ) : (
         <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
       )}
