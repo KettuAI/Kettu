@@ -1,6 +1,4 @@
-// In-app Google OAuth sign-in and credential import dialog for Google Antigravity (`agy`).
-// Follows the finalized B-series dual-card layout with progressive bottom drawers for
-// read-only keyring snapshot import, token file import, and manual terminal fallback.
+// Google Antigravity (`agy`) 应用内官方 Google OAuth 登录弹窗，并提供手动终端登录兜底命令面板。
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
@@ -9,16 +7,13 @@ import {
   Cancel01Icon,
   ComputerTerminal01Icon,
   Copy01Icon,
-  FolderOpenIcon,
   Key01Icon,
   RefreshIcon,
   SquareLock02Icon,
   Tick02Icon,
-  Upload01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentStatus, AgyKeychainProbe } from '@shared/agent-host'
-import { parseImportedAgyTokenFile, type ParsedAgyTokenFile } from '@shared/antigravity-token-parse'
+import type { AgentStatus } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { agentColor } from '@shared/settings'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -31,10 +26,8 @@ import { openSignInPage } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
 import { CommandLine, LoadingDots, Segmented, SetButton, Skel } from './controls'
-import { AntigravityTokenErrorSlot, AntigravityTokenPicker } from './antigravity-token-picker'
 import { SettingsDialogContent } from './settings-dialog'
 
-type AuxDrawer = 'keychain' | 'file' | 'terminal' | null
 type FallbackShell = 'posix' | 'powershell' | 'cmd'
 
 function defaultFallbackShell(targetPlatform: Platform): FallbackShell {
@@ -91,14 +84,12 @@ function AntigravityLoginDialogBody({
   status: AgentStatus
   onClose: () => void
 }) {
-  const { api, hostId, request, useAgentsStore, useSettingsStore } = useHostScope()
+  const { hostId, request, useSettingsStore } = useHostScope()
   const targetPlatform = useHostPlatform()
   const { t } = useTranslation(['settings', 'common'])
   const dot = useSettingsStore((s) =>
     status.color ? agentColor(s.settings.addedAgents, status.id) : null,
   )
-  const agentsById = useAgentsStore((s) => s.byId)
-  const currentEmail = status.account?.kind === 'account' ? status.account.email : null
   const isIsolated = status.isolation?.mode === 'file'
   const unsupported = !status.isDefault && !!status.isolation && !status.isolation.supported
   const [starting, setStarting] = useState(!unsupported)
@@ -108,34 +99,25 @@ function AntigravityLoginDialogBody({
   const [code, setCode] = useState('')
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [drawer, setDrawer] = useState<AuxDrawer>(null)
+  const [showTerminalFallback, setShowTerminalFallback] = useState(false)
   const [shell, setShell] = useState<FallbackShell>(() => defaultFallbackShell(targetPlatform))
-  const [keychain, setKeychain] = useState<AgyKeychainProbe | null>(null)
-  const [probingKeychain, setProbingKeychain] = useState(false)
-  const [importing, setImporting] = useState(false)
-  const [pickedFile, setPickedFile] = useState<{
-    name: string
-    parsed: ParsedAgyTokenFile
-    seq: number
-  } | null>(null)
-  const [selectedTokenIndex, setSelectedTokenIndex] = useState<number | null>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
-  const seqRef = useRef({ start: 0, keychain: 0, file: 0 })
+  const startSeqRef = useRef(0)
 
   const cancelActive = useCallback((): void => {
     void request('agents.cancelAgyLogin', { agentId: status.id }).catch(() => {})
   }, [request, status.id])
 
   const runStart = useCallback((): void => {
-    const seq = ++seqRef.current.start
+    const seq = ++startSeqRef.current
     void request('agents.startAgyLogin', { agentId: status.id })
       .then((result) => {
-        if (seqRef.current.start !== seq) return
+        if (startSeqRef.current !== seq) return
         setUrl(result.url)
         setStarting(false)
       })
       .catch((e: unknown) => {
-        if (seqRef.current.start !== seq) return
+        if (startSeqRef.current !== seq) return
         setError(errorMessage(e))
         setStarting(false)
       })
@@ -150,26 +132,8 @@ function AntigravityLoginDialogBody({
     runStart()
   }
 
-  const probeKeychain = (): void => {
-    if (!isIsolated) return
-    const seq = ++seqRef.current.keychain
-    setProbingKeychain(true)
-    setError(null)
-    void request('agents.probeAgyKeychain', undefined)
-      .then((result) => {
-        if (seqRef.current.keychain === seq) setKeychain(result)
-      })
-      .catch(() => {
-        if (seqRef.current.keychain === seq) setKeychain({ available: false, email: null })
-      })
-      .finally(() => {
-        if (seqRef.current.keychain === seq) setProbingKeychain(false)
-      })
-  }
-
   useEffect(() => {
     if (unsupported) return
-    const seq = seqRef.current
     // Defer by a tick so React StrictMode's instant mount/cleanup cycle does not spawn and kill
     // an extra `agy acp --login` child process before the real mount runs.
     let started = false
@@ -179,24 +143,10 @@ function AntigravityLoginDialogBody({
     }, 0)
     return () => {
       clearTimeout(timer)
-      seq.start++
-      seq.keychain++
+      startSeqRef.current++
       if (started) cancelActive()
     }
   }, [unsupported, runStart, cancelActive])
-
-  const toggleDrawer = (target: Exclude<AuxDrawer, null>): void => {
-    const next = drawer === target ? null : target
-    setDrawer(next)
-    setError(null)
-    if (next !== 'file') {
-      setPickedFile(null)
-      setSelectedTokenIndex(null)
-    }
-    if (next === 'keychain' && !keychain && !probingKeychain) {
-      probeKeychain()
-    }
-  }
 
   const handleOpenBrowser = (): void => {
     if (!url) return
@@ -218,72 +168,6 @@ function AntigravityLoginDialogBody({
     } finally {
       setSubmitting(false)
     }
-  }
-
-  const importKeychain = async (): Promise<void> => {
-    if (importing) return
-    setImporting(true)
-    setError(null)
-    try {
-      cancelActive()
-      await request('agents.importAgyToken', {
-        agentId: status.id,
-        source: { kind: 'keychain' },
-      })
-      onClose()
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setImporting(false)
-    }
-  }
-
-  const importNormalizedToken = async (normalizedJson: string): Promise<void> => {
-    setImporting(true)
-    setError(null)
-    try {
-      cancelActive()
-      await request('agents.importAgyToken', {
-        agentId: status.id,
-        source: { kind: 'file', content: normalizedJson },
-      })
-      onClose()
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setImporting(false)
-    }
-  }
-
-  const importFile = async (): Promise<void> => {
-    if (importing) return
-    setError(null)
-    try {
-      const picked = await api.dialogs.chooseTokenFile()
-      if (!picked) return
-      const parsed = parseImportedAgyTokenFile(picked.content)
-      if (parsed.ok && parsed.accounts.length === 1 && parsed.accounts[0]?.normalizedJson) {
-        setPickedFile(null)
-        setSelectedTokenIndex(null)
-        await importNormalizedToken(parsed.accounts[0].normalizedJson)
-        return
-      }
-      setPickedFile({ name: picked.name, parsed, seq: ++seqRef.current.file })
-      setSelectedTokenIndex(null)
-    } catch (e) {
-      setError(errorMessage(e))
-    }
-  }
-
-  const selectedTokenCandidate =
-    pickedFile?.parsed.ok && selectedTokenIndex !== null
-      ? (pickedFile.parsed.accounts[selectedTokenIndex] ?? null)
-      : null
-
-  const importSelectedAccount = async (): Promise<void> => {
-    if (importing || !selectedTokenCandidate?.usable || !selectedTokenCandidate.normalizedJson)
-      return
-    await importNormalizedToken(selectedTokenCandidate.normalizedJson)
   }
 
   const copyLink = (): void => {
@@ -543,177 +427,25 @@ function AntigravityLoginDialogBody({
                 </div>
               )}
 
-              {(isIsolated || commands) && (
+              {commands && (
                 <div className="k-agy-aux-bar">
-                  <div className="k-agy-aux-group">
-                    {isIsolated && (
-                      <>
-                        <SetButton
-                          size="sm"
-                          variant="ghost"
-                          className="k-agy-aux-btn"
-                          data-open={drawer === 'keychain' || undefined}
-                          icon={<Icon icon={Key01Icon} size={14} />}
-                          onClick={() => toggleDrawer('keychain')}
-                        >
-                          {t('agents.antigravity.loginDialog.auxKeychain')}
-                        </SetButton>
-                        <SetButton
-                          size="sm"
-                          variant="ghost"
-                          className="k-agy-aux-btn"
-                          data-open={drawer === 'file' || undefined}
-                          icon={<Icon icon={Upload01Icon} size={14} />}
-                          onClick={() => toggleDrawer('file')}
-                        >
-                          {t('agents.antigravity.loginDialog.auxFile')}
-                        </SetButton>
-                      </>
-                    )}
-                  </div>
-                  {commands && (
-                    <SetButton
-                      size="sm"
-                      variant="ghost"
-                      className="k-agy-aux-btn"
-                      data-open={drawer === 'terminal' || undefined}
-                      icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
-                      onClick={() => toggleDrawer('terminal')}
-                    >
-                      {t('agents.antigravity.loginDialog.fallbackToggle')}
-                    </SetButton>
-                  )}
+                  <SetButton
+                    size="sm"
+                    variant="ghost"
+                    className="k-agy-aux-btn"
+                    data-open={showTerminalFallback || undefined}
+                    icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
+                    onClick={() => {
+                      setShowTerminalFallback((prev) => !prev)
+                      setError(null)
+                    }}
+                  >
+                    {t('agents.antigravity.loginDialog.fallbackToggle')}
+                  </SetButton>
                 </div>
               )}
 
-              {drawer === 'keychain' && isIsolated && (
-                <div className="k-agy-aux-panel">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="k-agy-slot__lead">
-                      {probingKeychain ? (
-                        <LoadingDots decorative className="size-3.5" />
-                      ) : (
-                        <Icon icon={Key01Icon} size={15} />
-                      )}
-                      <div className="k-agy-slot__text">
-                        <span className="k-agy-slot__title">
-                          {probingKeychain
-                            ? t('agents.antigravity.sourceKeychainProbing')
-                            : keychain?.available
-                              ? (keychain.email ?? status.harnessName)
-                              : t('agents.antigravity.sourceKeychainMissing')}
-                        </span>
-                        <span className="k-agy-slot__sub">
-                          {t('agents.antigravity.loginDialog.importHint')}
-                        </span>
-                      </div>
-                    </div>
-                    <SetButton
-                      size="sm"
-                      variant="secondary"
-                      loading={importing}
-                      disabled={probingKeychain || !keychain?.available}
-                      onClick={() => void importKeychain()}
-                    >
-                      {t('agents.antigravity.loginDialog.importKeychainButton')}
-                    </SetButton>
-                  </div>
-                </div>
-              )}
-
-              {drawer === 'file' && isIsolated && (
-                <div
-                  className="k-agy-aux-panel"
-                  data-tone={pickedFile && !pickedFile.parsed.ok ? 'danger' : undefined}
-                >
-                  {!pickedFile ? (
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="k-agy-slot__lead">
-                        <Icon icon={FolderOpenIcon} size={15} />
-                        <div className="k-agy-slot__text">
-                          <span className="k-agy-slot__title">
-                            {t('agents.antigravity.sourceFileTitle')}
-                          </span>
-                          <span className="k-agy-slot__sub">
-                            {t('agents.antigravity.sourceFileHint')}
-                          </span>
-                        </div>
-                      </div>
-                      <SetButton
-                        size="sm"
-                        variant="secondary"
-                        loading={importing}
-                        icon={<Icon icon={FolderOpenIcon} size={13} />}
-                        onClick={() => void importFile()}
-                      >
-                        {t('agents.antigravity.loginDialog.importFileButton')}
-                      </SetButton>
-                    </div>
-                  ) : !pickedFile.parsed.ok ? (
-                    <AntigravityTokenErrorSlot
-                      embedded
-                      parsed={pickedFile.parsed}
-                      disabled={importing}
-                      onReplaceFile={() => void importFile()}
-                    />
-                  ) : (
-                    <AntigravityTokenPicker
-                      key={pickedFile.seq}
-                      filename={pickedFile.name}
-                      parsed={pickedFile.parsed}
-                      selectedIndex={selectedTokenIndex}
-                      currentEmail={currentEmail}
-                      agentsById={agentsById}
-                      excludeAgentId={status.id}
-                      disabled={importing}
-                      onSelect={(index) => {
-                        setSelectedTokenIndex(index)
-                        setError(null)
-                      }}
-                      onReplaceFile={() => void importFile()}
-                      statusNote={
-                        importing ? (
-                          <span className="k-agy-picker__note-importing">
-                            {t('agents.antigravity.tokenPicker.importingNote')}
-                          </span>
-                        ) : (
-                          <>
-                            <Icon icon={SquareLock02Icon} size={12} />
-                            <span>{t('agents.antigravity.tokenPicker.overwriteNote')}</span>
-                          </>
-                        )
-                      }
-                      actions={
-                        <>
-                          <SetButton
-                            size="sm"
-                            variant="ghost"
-                            disabled={importing}
-                            onClick={() => {
-                              setPickedFile(null)
-                              setSelectedTokenIndex(null)
-                              setError(null)
-                            }}
-                          >
-                            {t('common:actions.cancel')}
-                          </SetButton>
-                          <SetButton
-                            size="sm"
-                            variant="primary"
-                            loading={importing}
-                            disabled={!selectedTokenCandidate?.usable}
-                            onClick={() => void importSelectedAccount()}
-                          >
-                            {t('agents.antigravity.tokenPicker.importSelectedButton')}
-                          </SetButton>
-                        </>
-                      }
-                    />
-                  )}
-                </div>
-              )}
-
-              {drawer === 'terminal' && commands && (
+              {showTerminalFallback && commands && (
                 <div className="k-agy-aux-panel">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Segmented<FallbackShell>

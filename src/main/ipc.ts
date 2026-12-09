@@ -1,6 +1,5 @@
-import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -810,23 +809,6 @@ export function registerIpcHandlers({
       ? await dialog.showOpenDialog(window, options)
       : await dialog.showOpenDialog(options)
     return result.canceled ? null : (result.filePaths[0] ?? null)
-  })
-
-  handle('dialog:choose-token-file', 0, async ({ window }) => {
-    const options: Electron.OpenDialogOptions = {
-      title: t('dialogs.chooseTokenFile'),
-      properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
-    }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    const file = result.canceled ? null : (result.filePaths[0] ?? null)
-    if (!file) return null
-    const info = await stat(file)
-    if (!info.isFile()) throw new Error('Selected path is not a file')
-    if (info.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
-    const content = await readFile(file, 'utf8')
-    return { name: basename(file), content }
   })
 
   handle('dialog:choose-shell', 0, async ({ window }) => {

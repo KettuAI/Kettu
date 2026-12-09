@@ -125,12 +125,6 @@ export interface AddAgentOptions {
   sharedConfig?: boolean
 }
 
-/** A small UTF-8 file picked by the user (e.g. an Antigravity OAuth token file). */
-export interface PickedTextFile {
-  name: string
-  content: string
-}
-
 /** How a host of the account is connected to: alone, or in a batch under one code. */
 export interface DiscoveredPairOptions {
   group?: PairGroup
@@ -367,8 +361,6 @@ export interface IpcInvokeContract {
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
   'dialog:choose-mcpb-file': { args: []; result: string | null }
-  // A small UTF-8 credential file (e.g. antigravity-oauth-token); null when cancelled.
-  'dialog:choose-token-file': { args: []; result: PickedTextFile | null }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
   'settings:add-agent': {
     args: [
@@ -1393,8 +1385,6 @@ export interface KettuApi {
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
     chooseMcpbFile(): Promise<string | null>
-    /** Picks a small UTF-8 credential file (e.g. `antigravity-oauth-token`) and reads its text. */
-    chooseTokenFile(): Promise<PickedTextFile | null>
     chooseShell(): Promise<string | null>
     /**
      * Asks where to save a session's conversation as Markdown, named after its title. The path

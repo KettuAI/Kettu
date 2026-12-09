@@ -72,12 +72,7 @@ export interface ScopeApi {
   remote: KettuApi['remote']
   dialogs: Pick<
     KettuApi['dialogs'],
-    | 'chooseAgentFolder'
-    | 'chooseMcpbFile'
-    | 'chooseTokenFile'
-    | 'chooseAgentBinary'
-    | 'chooseShell'
-    | 'openProject'
+    'chooseAgentFolder' | 'chooseMcpbFile' | 'chooseAgentBinary' | 'chooseShell' | 'openProject'
   >
   /** Shows a file of the host in this computer's file manager, or copies a path it cannot show. */
   showItem(path: string): Promise<void>
@@ -680,7 +675,6 @@ function createScope(hostId: string): OtherScope {
       dialogs: {
         chooseAgentFolder: () => askPath('agentFolder', null),
         chooseMcpbFile: () => Promise.resolve(null),
-        chooseTokenFile: () => window.kettu.dialogs.chooseTokenFile(),
         openProject: () => askPath('project', null),
         chooseAgentBinary: (harnessId: HarnessId) =>
           askPath(

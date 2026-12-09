@@ -25,8 +25,6 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agents.finishAgyLogin': NONE,
   'agents.cancelAgyLogin': HOST_MS,
   'agents.probeAgyFolder': HOST_MS,
-  'agents.probeAgyKeychain': HOST_MS,
-  'agents.importAgyToken': AGENT_MS,
   'agents.logout': AGENT_MS,
   'agents.providerAction': NONE,
   'agents.retry': NONE,
