@@ -10,7 +10,7 @@
 <h3>颜值也是生产力。</h3>
 
 <p>
-  并排运行 <b>Claude Code</b>、<b>Codex</b>、<b>OpenCode</b>、<b>Pi</b> 等 48 款编码 Agent，桌面专注协作，手机与网页随时接力。
+  并排运行 <b>Claude Code</b>、<b>Codex</b>、<b>OpenCode</b>、<b>Pi</b> 等 49 款编码 Agent，桌面专注协作，手机与网页随时接力。
 </p>
 
 <p>
@@ -18,14 +18,14 @@
   <a href="https://app.kettu.sh">网页版</a> &nbsp;·&nbsp;
   <a href="https://www.kettu.sh/zh-CN/docs/">文档</a> &nbsp;·&nbsp;
   <a href="https://www.kettu.sh/zh-CN/">官网</a> &nbsp;·&nbsp;
-  <a href="#社区与参与贡献">交流群</a> &nbsp;·&nbsp;
+  <a href="#社区与支持">交流群</a> &nbsp;·&nbsp;
   <a href="./README.md">English</a>
 </p>
 
 <p>
   <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=%E7%89%88%E6%9C%AC&style=flat-square&labelColor=27272a&color=fa5615" alt="最新版本"></a>
   <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square&labelColor=27272a&color=52525b" alt="总下载量"></a>
-  <a href="#支持的-agent"><img src="https://img.shields.io/badge/Agent-48-52525b?style=flat-square&labelColor=27272a" alt="支持 48 款 Agent"></a>
+  <a href="#支持的-agent"><img src="https://img.shields.io/badge/Agent-49-52525b?style=flat-square&labelColor=27272a" alt="支持 49 款 Agent"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square&labelColor=27272a&color=52525b" alt="开源许可证"></a>
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
@@ -35,7 +35,7 @@
   <a href="https://www.kettu.sh/go/yuyu-api/readme-zh" rel="sponsored nofollow noopener noreferrer">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-zh-dark.svg">
-      <img src="./assets/sponsors/yuyu-api-zh-light.svg" alt="鱼鱼API — 多模型统一 API" height="32">
+      <img src="./assets/sponsors/yuyu-api-zh-light.svg" alt="鱼鱼API — 多模型统一 API" height="48">
     </picture>
   </a>
 </p>
@@ -96,89 +96,85 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## 核心体验
 
-### 多 Agent 并排调度，一切尽在掌控
+- **49 款 Agent 同窗协作**：直接复用本机 CLI、订阅与自定义模型服务商；支持最多九分屏、自动 Git Worktree 隔离、跨 Agent 交接、分叉（Fork）与运行中插话。
+- **透明审批与结构化决策**：改动前先看语法高亮 Diff 与风险命令标记，一键放行或拒绝；多步提问收纳于选项卡片作答。
 
-- **直接复用本机 Agent**：原生接入 Claude Code、Codex、OpenCode、Pi、Cline、DeepSeek、Google Antigravity 等 48 款编码 Agent，沿用已有的安装、订阅与配置。
-- **最多九分屏与 Git Worktree 隔离**：多会话并行推进，自动创建和清理独立 Git Worktree；侧边栏圆点一眼标出运行中、等你拍板与已完成状态。
-- **无缝交接、分叉与中途引导**：两轮对话间可将上下文移交另一个 Agent（如 Claude Code 编码、Codex 审查），支持从任意回复分叉（Fork）、消息排队与运行中插话。
-- **透明审批与结构化提问**：修改前先看语法高亮 Diff 与风险命令标记，一键允许或拒绝；多步提问收纳于选项卡片中作答，执行计划常驻顶栏同步更新。
-
-### 就在会话旁的一体化研发工作台
+### 就在会话旁的一体化工作台
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
-    <img src="./assets/workbench-light.webp" width="100%" alt="Kettu 会话旁侧的统一单行胶囊标签栏，集中打开 Artifact 页面、项目文件树、代码 Diff 与 Git 状态">
+    <img src="./assets/workbench-light.webp" width="100%" alt="Kettu 会话旁侧的统一侧边面板，实时预览 Q4 Retention Deck 幻灯片，并与文件树、Git 标签页共享顶栏">
   </picture>
 </p>
 
-- **统一单行侧边面板**：文件树、代码 Diff、Git 状态、每会话终端、后台任务面板（Board）、旁路问答与 Artifacts 全部收纳于右侧一排清爽标签页。
-- **Artifacts 预览、批注与发布**：网页、文档、幻灯片与画布实时渲染，支持圈选批注给 Agent、导出 Word / PowerPoint，或一键发布到 `kettu.page`。
-- **代码、PDF 与 Office 原生预览**：多标签页编辑项目源码，直接预览 PDF、Word 与 Excel，对话中的 GitHub PR 与 Issue 链接实时同步状态。
-- **内置浏览器、移动设备与电脑操控**：Agent 可操作内置浏览器、iOS / Android 模拟器、手机真机及桌面应用，你随时可以一键接管。
+- **统一单行侧边面板**：文件树、Diff、Git 状态、每会话终端、任务面板、旁路问答与 Artifacts 全部收纳于右侧一排清爽标签页。
+- **实时 Artifacts 与内置工具**：预览网页、文档、幻灯片、PDF 与 Office 文件，支持圈选批注、导出 Word / PowerPoint 或一键发布到 `kettu.page`；内置浏览器、iOS / Android 设备与桌面操控随时可一键接管。
 
-### 多阶段可视化工作流
+### 工作流与插件市场
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/workflows-dark.webp">
-    <img src="./assets/workflows-light.webp" width="100%" alt="Kettu 可视化工作流流程图：按调研、设计、计划、开发、Codex 交叉代码审查与发布自动推进任务">
-  </picture>
-</p>
-
-- **异构 Agent 流水线**：按可视化流程图推进调研、设计、编码与交叉审查，在人工审阅节点自动停下把关，并在 **总览（Overview）** 集中掌控全部任务进度。
-- **Routines 定时任务与额度圆环**：按计划自动执行巡检或日报任务；在 **用量（Usage）** 以圆环与网格实时查看各账号套餐余量与 Token 费用。
-
-### 跨 Agent 通用插件市场
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/marketplace-dark.webp">
-    <img src="./assets/marketplace-light.webp" width="100%" alt="Kettu Marketplace 插件市场：展示带真实图标的 Linear、飞书/Lark、ntfy、Sentry 官方沙箱插件及 Skills、MCP 服务器与工作流">
-  </picture>
-</p>
-
-- **装一次、全 Agent 通用**：内置 **Marketplace** 汇集 WebAssembly 沙箱插件（Linear、飞书 / Lark、Sentry、ntfy 等）、Skills、工作流与一键 OAuth 授权的 MCP 服务器，统一管理、全员共享。
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./assets/workflows-dark.webp">
+        <img src="./assets/workflows-light.webp" width="100%" alt="Kettu 可视化工作流流程图：按调研、设计、计划、开发、Codex 交叉审查与发布自动推进任务">
+      </picture>
+      <br><br>
+      <b>可视化工作流、定时任务与用量</b><br>
+      用流程图编排异构 Agent 流水线并设人工把关节点；用 <b>Routines</b> 定时巡检，在 <b>Usage</b> 实时查看各账号套餐额度圆环与费用。
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./assets/marketplace-dark.webp">
+        <img src="./assets/marketplace-light.webp" width="100%" alt="Kettu Marketplace 插件市场：展示官方插件、Skills、MCP 服务器与工作流">
+      </picture>
+      <br><br>
+      <b>跨 Agent 插件市场与 Bots</b><br>
+      一次安装沙箱插件（Linear、飞书 / Lark、Sentry、GitHub）、Skills、工作流、一键 OAuth MCP 与聊天频道 <b>Bots</b>，全部 Agent 通用共享。
+    </td>
+  </tr>
+</table>
 
 ### 离开电脑也能随时接力，全程端到端加密
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/mobile-dark.webp">
-    <img src="./assets/mobile-light.webp" width="100%" alt="原生运行在 iOS 与 Android 上的 Kettu：多电脑聚合会话收件箱、会话内代码 Diff 审批与移动端提问卡片">
+    <img src="./assets/mobile-light.webp" width="100%" alt="原生运行在移动端的 Kettu：多电脑聚合收件箱、会话内代码 Diff 审批与结构化提问卡片">
   </picture>
 </p>
 
-- **原生 iOS 与 Android 应用**：多台电脑的会话装进口袋，待处理请求自动置顶；随时随地审批 Diff、回答提问、查看 Artifacts 或发起新任务。
-- **浏览器、局域网直连或 SSH**：通过 [`app.kettu.sh`](https://app.kettu.sh) 无需端口转发或 VPN 即可连接，也支持局域网 / Tailscale / SSH 免账号扫码直连，或桌面端互连。
-- **一条命令私有化自建中继**：需要内网合规或完全自主托管？用开源 [`kettu-relay`](https://github.com/KettuAI/relay)（单 Go 程序或 Docker 镜像，含网页版）即可独立部署。
-- **本地优先与隐私保护**：代码、会话与 Agent 凭据始终留在你自己的设备，不收集对话遥测；远程连接全程端到端加密，中继仅转发无法解密的密文。_（下载服务仅记录版本、系统、地区和 IP 用于统计下载量；可在「设置 › 关于 › 下载来源」切为「仅 GitHub」关闭。）_
+- **原生移动端与 Web 客户端**：iOS、Android、HarmonyOS 与 [`app.kettu.sh`](https://app.kettu.sh) 随时连回你的电脑，待处理请求置顶，随时审批 Diff、回答提问或发起任务。
+- **局域网、SSH 或自建中继**：局域网 / Tailscale / SSH 免账号扫码直连，或用开源 [`kettu-relay`](https://github.com/KettuAI/relay) 一条命令私有化部署。
+- **本地优先与端到端加密**：代码、会话与凭据始终留在本地、零对话遥测；远程连接与可选工作区配置同步均采用端到端加密。_（下载服务仅记录版本、系统、地区和 IP 用于统计；可在「设置 › 关于 › 下载来源」切为「仅 GitHub」关闭。）_
 
 <a id="支持的-agent"></a>
 
 ## 支持的 Agent
 
-Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Codex、OpenCode、Pi、Cline 与 DeepSeek Harness，并通过 Agent Client Protocol (ACP) 完整支持其余 42 款编码 Agent。
+原生驱动 **Claude Code、Codex、OpenCode、Pi、Cline、DeepSeek Harness 与 ZCode**，并通过 Agent Client Protocol (ACP) 完整支持其余 **42 款**编码 Agent。
 
 <details>
-<summary><b>查看全部 48 款支持的 Agent</b></summary>
+<summary><b>查看全部 49 款支持的 Agent</b></summary>
 
 <br>
 
 |                                                                     |                                                                             |                                                       |                                                                                     |
 | :------------------------------------------------------------------ | :-------------------------------------------------------------------------- | :---------------------------------------------------- | :---------------------------------------------------------------------------------- |
 | [Claude Code](https://github.com/anthropics/claude-code)            | [Codex](https://github.com/openai/codex)                                    | [OpenCode](https://opencode.ai)                       | [Pi](https://pi.dev)                                                                |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | [fast-agent](https://fast-agent.ai)                                         | [Minion Code](https://github.com/femto/minion-code)   | [Auggie CLI](https://github.com/augmentcode/auggie)                                 |
-| [Codebuddy Code](https://www.codebuddy.cn/cli/)                     | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [DimCode](https://dimagent.cn/)                       | [Dirac](https://dirac.run)                                                          |
-| [GLM Agent](https://github.com/stefandevo/glm-acp-agent)            | [Nova](https://www.compassap.ai/portfolio/nova.html)                        | [Qoder CLI](https://qoder.com)                        | [siGit Code](https://github.com/getsigit/sigit)                                     |
-| [Agoragentic](https://agoragentic.com)                              | [Autohand Code](https://www.autohand.ai/cli/)                               | [Cursor](https://cursor.com/docs/cli/acp)             | [Kimi Code CLI](https://moonshotai.github.io/kimi-cli/)                             |
-| [Amp](https://ampcode.com)                                          | [goose](https://block.github.io/goose/)                                     | [Kilo Code](https://kilo.ai)                          | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                           |
-| [GitHub Copilot](https://github.com/github/copilot-cli)             | [Qwen Code](https://github.com/QwenLM/qwen-code)                            | [Grok](https://x.ai/cli)                              | [Cline](https://cline.bot/cli)                                                      |
-| [Factory Droid](https://factory.ai/product/cli)                     | [OMP (Oh My Pi)](https://omp.sh)                                            | [Hermes Agent](https://hermes-agent.nousresearch.com) | [Muse Code](https://dev.meta.ai)                                                    |
-| [CodeWhale](https://codewhale.net)                                  | [Bob](https://bob.ibm.com)                                                  | [MiniMax Code](https://agent.minimax.io)              | [Harn](https://harnlang.com)                                                        |
-| [Kimchi](https://kimchi.dev)                                        | [Google Antigravity](https://antigravity.google)                            | [Devin](https://docs.devin.ai/cli)                    | [Cortex Code](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli) |
-| [Corust Agent](https://corust.ai)                                   | [crow-cli](https://github.com/crow-cli/crow-cli)                            | [Junie](https://junie.jetbrains.com)                  | [Mistral Vibe](https://github.com/mistralai/mistral-vibe)                           |
-| [Poolside](https://poolside.ai)                                     | [Stakpak](https://stakpak.dev)                                              | [VT Code](https://github.com/vinhnx/VTCode)           | [Qoder CN](https://qoder.cn)                                                        |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | [ZCode](https://github.com/zai-org/ZCode)                                   | [Cline](https://cline.bot/cli)                        | [Google Antigravity](https://antigravity.google)                                    |
+| [Cursor](https://cursor.com/docs/cli/acp)                           | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                   | [GitHub Copilot](https://github.com/github/copilot-cli) | [Amp](https://ampcode.com)                                                        |
+| [Kimi Code CLI](https://moonshotai.github.io/kimi-cli/)             | [Qwen Code](https://github.com/QwenLM/qwen-code)                            | [Grok](https://x.ai/cli)                              | [MiniMax Code](https://agent.minimax.io)                                            |
+| [GLM Agent](https://github.com/stefandevo/glm-acp-agent)            | [Qoder CLI](https://qoder.com)                                              | [Qoder CN](https://qoder.cn)                          | [Codebuddy Code](https://www.codebuddy.cn/cli/)                                     |
+| [Factory Droid](https://factory.ai/product/cli)                     | [Devin](https://docs.devin.ai/cli)                                          | [Auggie CLI](https://github.com/augmentcode/auggie)   | [Kilo Code](https://kilo.ai)                                                        |
+| [goose](https://block.github.io/goose/)                             | [Junie](https://junie.jetbrains.com)                                        | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) | [Cortex Code](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli) |
+| [OMP (Oh My Pi)](https://omp.sh)                                    | [Hermes Agent](https://hermes-agent.nousresearch.com)                       | [Muse Code](https://dev.meta.ai)                      | [Bob](https://bob.ibm.com)                                                          |
+| [fast-agent](https://fast-agent.ai)                                 | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [Minion Code](https://github.com/femto/minion-code)   | [Autohand Code](https://www.autohand.ai/cli/)                                       |
+| [Agoragentic](https://agoragentic.com)                              | [CodeWhale](https://codewhale.net)                                          | [Corust Agent](https://corust.ai)                     | [crow-cli](https://github.com/crow-cli/crow-cli)                                    |
+| [DimCode](https://dimagent.cn/)                                     | [Dirac](https://dirac.run)                                                  | [Harn](https://harnlang.com)                          | [Kimchi](https://kimchi.dev)                                                        |
+| [Nova](https://www.compassap.ai/portfolio/nova.html)                | [Poolside](https://poolside.ai)                                             | [siGit Code](https://github.com/getsigit/sigit)       | [Stakpak](https://stakpak.dev)                                                      |
+| [VT Code](https://github.com/vinhnx/VTCode)                         |                                                                             |                                                       |                                                                                     |
 
 </details>
 
@@ -348,20 +344,13 @@ Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Cod
 
 [前往 kettu.sh 查看完整互动贡献墙 →](https://www.kettu.sh/zh-CN/contributors/)
 
-<a id="社区与参与贡献"></a>
+<a id="社区与支持"></a>
 
-## 社区与参与贡献
+## 社区与支持
 
-- **问题反馈**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，或在应用内通过「帮助 › 报告问题…」直接发送诊断报告。
-- **用户交流群**：加入 [Discord（`kettu.sh/discord`）](https://kettu.sh/discord)、[Telegram 群（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信交流群二维码。
-- **路线图、源码构建与安全报告**：查看 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md) 了解后续规划，从源码构建请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)，安全漏洞请按 [SECURITY.md](./SECURITY.md) 私密上报。
-
-## 支持项目
-
-Kettu 的桌面端、移动端与自建中继全部开源免费。如果 Kettu 帮到了你的日常开发，欢迎支持项目的持续迭代与官方中继服务器开销：
-
-- **微信赞赏**：访问 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/) 查看赞赏码、心意回馈与支持者鸣谢墙。
-- **中继节点 / 企业赞助**：欢迎联系 [hello@kettu.sh](mailto:hello@kettu.sh) 沟通合作。
+- **反馈与交流群**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，加入 [Discord](https://kettu.sh/discord) / [Telegram（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信群二维码。
+- **参与共建**：参阅 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)、[CONTRIBUTING.md](./CONTRIBUTING.md) 与 [SECURITY.md](./SECURITY.md)。
+- **支持项目**：微信赞赏与支持者墙见 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)；中继节点或企业赞助欢迎联系 [hello@kettu.sh](mailto:hello@kettu.sh)。
 
 ## Star History
 

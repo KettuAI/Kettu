@@ -10,7 +10,7 @@
 <h3>Beauty is productivity.</h3>
 
 <p>
-  One native-feeling workbench for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode</b>, <b>Pi</b>, and 44 more coding agents — side by side on your desktop, and in your pocket wherever you go.
+  One native-feeling workbench for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode</b>, <b>Pi</b>, and 45 more coding agents — side by side on your desktop, and in your pocket wherever you go.
 </p>
 
 <p>
@@ -25,7 +25,7 @@
 <p>
   <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=release&style=flat-square&labelColor=27272a&color=fa5615" alt="Latest release"></a>
   <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=downloads&style=flat-square&labelColor=27272a&color=52525b" alt="Downloads"></a>
-  <a href="#agents"><img src="https://img.shields.io/badge/agents-48-52525b?style=flat-square&labelColor=27272a" alt="48 coding agents"></a>
+  <a href="#agents"><img src="https://img.shields.io/badge/agents-49-52525b?style=flat-square&labelColor=27272a" alt="49 coding agents"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
@@ -35,7 +35,7 @@
   <a href="https://www.kettu.sh/go/yuyu-api/readme-en" rel="sponsored nofollow noopener noreferrer">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-en-dark.svg">
-      <img src="./assets/sponsors/yuyu-api-en-light.svg" alt="YUYU.API — Unified LLM API" height="32">
+      <img src="./assets/sponsors/yuyu-api-en-light.svg" alt="YUYU.API — Unified LLM API" height="48">
     </picture>
   </a>
 </p>
@@ -96,89 +96,85 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## Highlights
 
-### Side-by-Side Agents, Full Control
+- **49 coding agents, one window**: Reuse your existing CLIs, subscriptions, and custom API providers across up to nine split panes with automatic Git worktrees, context hand-offs, forks, and mid-turn steering.
+- **Approvals & structured decisions**: Inspect syntax-highlighted file diffs and flagged commands before anything runs, and answer multi-step agent questions in structured cards.
 
-- **Bring your own agents**: Drives 48 coding agents — Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek, Google Antigravity, and more — using your existing CLIs, plans, and credentials.
-- **Parallel panes & Git worktrees**: Split a window into up to nine panes with automatic per-session Git worktrees; sidebar dots show at a glance what is running, waiting for you, or done.
-- **Hand-offs, forks & steering**: Hand a thread to another agent with full context, fork from any reply even mid-run, queue follow-ups, or steer a running turn.
-- **Clear approvals & question cards**: Review syntax-highlighted file diffs and flagged commands before anything runs, answer multi-step questions in structured cards, and track live step plans.
-
-### Integrated Workbench Beside Every Session
+### Workbench Beside Every Session
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
-    <img src="./assets/workbench-light.webp" width="100%" alt="A Kettu session alongside the unified single-row side panel showing an artifact tab, project files, git diffs, and status">
+    <img src="./assets/workbench-light.webp" width="100%" alt="A Kettu session alongside the unified side panel showing a live Q4 Retention Deck slide preview, project files, and Git tabs">
   </picture>
 </p>
 
-- **Unified side panel**: Files, diffs, Git status, per-session terminals, the session board, side chat, and artifacts share one clean row of tabs right beside the thread.
-- **Interactive artifacts & publishing**: Preview pages, docs, slide decks, and canvases live; annotate elements for the agent, export to Word or PowerPoint, or publish to `kettu.page`.
-- **Code, PDF & Office previews**: Edit source files in tabs, preview PDFs, Word docs, and spreadsheets natively, and see live GitHub PR and issue status badges inside replies.
-- **Browser, devices & computer use**: Let agents drive a built-in browser, iOS simulators, Android emulators, physical phones, or desktop apps — and take over yourself at any moment.
+- **Unified side panel**: Files, diffs, Git status, per-session terminals, session board, side chat, and live artifacts share one clean tab bar beside the thread.
+- **Interactive artifacts & built-in tools**: Preview pages, docs, slide decks, PDFs, and Office files; annotate elements, export to Word/PowerPoint, or publish to `kettu.page` — plus a built-in browser, iOS/Android device control, and computer use you can take over any time.
 
-### Visual Multi-Agent Workflows
+### Workflows & Marketplace
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/workflows-dark.webp">
-    <img src="./assets/workflows-light.webp" width="100%" alt="A visual multi-agent workflow flowchart orchestrating Research, Design, Plan, Build, Code review on Codex, and Ship">
-  </picture>
-</p>
-
-- **Multi-stage flowcharts**: Orchestrate tasks across agents — e.g., build with Claude Code, cross-review on Codex — pausing at human review gates with a unified **Overview** across every task.
-- **Routines & Usage**: Schedule recurring runs as **Routines**, and track daily token spend plus real-time subscription rate-limit rings on the **Usage** grid.
-
-### Universal Marketplace for Plugins, Skills & MCP
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/marketplace-dark.webp">
-    <img src="./assets/marketplace-light.webp" width="100%" alt="The Kettu Marketplace showing official sandboxed plugins for Linear, Feishu/Lark, ntfy, and Sentry alongside skills, MCP servers, and workflows">
-  </picture>
-</p>
-
-- **Install once, use everywhere**: Discover sandboxed Kettu plugins (Linear, Feishu / Lark, Sentry, ntfy, and more), skills, workflows, and one-click OAuth MCP servers — shared across all your agents from one place.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./assets/workflows-dark.webp">
+        <img src="./assets/workflows-light.webp" width="100%" alt="Visual multi-agent workflow flowchart orchestrating Research, Design, Plan, Build, Code review on Codex, and Ship">
+      </picture>
+      <br><br>
+      <b>Visual Workflows, Routines &amp; Usage</b><br>
+      Orchestrate multi-agent flowcharts with human review gates, schedule recurring <b>Routines</b>, and track live plan rate-limit rings on <b>Usage</b>.
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./assets/marketplace-dark.webp">
+        <img src="./assets/marketplace-light.webp" width="100%" alt="Kettu Marketplace showing official plugins, skills, MCP servers, and workflows">
+      </picture>
+      <br><br>
+      <b>Universal Marketplace &amp; Bots</b><br>
+      Install sandboxed plugins (Linear, Feishu/Lark, Sentry, GitHub), skills, workflows, one-click OAuth MCP servers, and chat-channel <b>Bots</b> once — shared across all your agents.
+    </td>
+  </tr>
+</table>
 
 ### Everywhere You Go — End-to-End Encrypted
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/mobile-dark.webp">
-    <img src="./assets/mobile-light.webp" width="100%" alt="Kettu running natively on iOS and Android: multi-computer session inbox, inline code diff approval, and structured agent questions on mobile">
+    <img src="./assets/mobile-light.webp" width="100%" alt="Kettu running natively on mobile: multi-computer session inbox, inline code diff approval, and structured agent questions">
   </picture>
 </p>
 
-- **Native iOS & Android apps**: Keep every computer's sessions in your pocket with needs-you requests surfaced first — approve diffs, answer questions, inspect artifacts, or start tasks from anywhere.
-- **Browser, LAN or SSH**: Reach your machines via [`app.kettu.sh`](https://app.kettu.sh) with zero port forwarding, pair over Wi-Fi / Tailscale / SSH without an account, or link desktop instances directly.
-- **Self-hosted relay**: Deploy [`kettu-relay`](https://github.com/KettuAI/relay) — a single Go binary or Docker container that also serves the web client — on your own infrastructure in one command.
-- **Local-first privacy**: Code, sessions, and agent credentials never leave your machines. Kettu collects no conversation telemetry, and remote traffic is end-to-end encrypted so relays only forward ciphertext. _(Download counts log version, OS, region, and IP; switch **Settings › About › Download source** to **GitHub only** to opt out.)_
+- **Native mobile & web clients**: Keep every computer's sessions in your pocket on iOS, Android, HarmonyOS, or [`app.kettu.sh`](https://app.kettu.sh) — approve diffs, answer questions, or kick off tasks from anywhere.
+- **LAN, SSH, or self-hosted relay**: Pair over Wi-Fi, Tailscale, or SSH without an account, or deploy [`kettu-relay`](https://github.com/KettuAI/relay) on your own server in one command.
+- **Local-first & E2EE**: Code, sessions, and credentials stay on your machines with zero conversation telemetry; remote traffic and optional workspace config sync are end-to-end encrypted. _(Download counts log version, OS, region, and IP; switch **Settings › About › Download source** to **GitHub only** to opt out.)_
 
 <a id="agents"></a>
 
 ## Supported Agents
 
-Kettu integrates deeply with Claude Code, Codex, OpenCode, Pi, Cline, and DeepSeek Harness through their native SDKs and servers, and supports 42 additional harnesses over the Agent Client Protocol (ACP).
+Native integrations for **Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek Harness, and ZCode**, plus **42 more harnesses** over the Agent Client Protocol (ACP).
 
 <details>
-<summary><b>View all 48 supported agents</b></summary>
+<summary><b>View all 49 supported agents</b></summary>
 
 <br>
 
 |                                                                     |                                                                             |                                                       |                                                                                     |
 | :------------------------------------------------------------------ | :-------------------------------------------------------------------------- | :---------------------------------------------------- | :---------------------------------------------------------------------------------- |
 | [Claude Code](https://github.com/anthropics/claude-code)            | [Codex](https://github.com/openai/codex)                                    | [OpenCode](https://opencode.ai)                       | [Pi](https://pi.dev)                                                                |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | [fast-agent](https://fast-agent.ai)                                         | [Minion Code](https://github.com/femto/minion-code)   | [Auggie CLI](https://github.com/augmentcode/auggie)                                 |
-| [Codebuddy Code](https://www.codebuddy.cn/cli/)                     | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [DimCode](https://dimagent.cn/)                       | [Dirac](https://dirac.run)                                                          |
-| [GLM Agent](https://github.com/stefandevo/glm-acp-agent)            | [Nova](https://www.compassap.ai/portfolio/nova.html)                        | [Qoder CLI](https://qoder.com)                        | [siGit Code](https://github.com/getsigit/sigit)                                     |
-| [Agoragentic](https://agoragentic.com)                              | [Autohand Code](https://www.autohand.ai/cli/)                               | [Cursor](https://cursor.com/docs/cli/acp)             | [Kimi Code CLI](https://moonshotai.github.io/kimi-cli/)                             |
-| [Amp](https://ampcode.com)                                          | [goose](https://block.github.io/goose/)                                     | [Kilo Code](https://kilo.ai)                          | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                           |
-| [GitHub Copilot](https://github.com/github/copilot-cli)             | [Qwen Code](https://github.com/QwenLM/qwen-code)                            | [Grok](https://x.ai/cli)                              | [Cline](https://cline.bot/cli)                                                      |
-| [Factory Droid](https://factory.ai/product/cli)                     | [OMP (Oh My Pi)](https://omp.sh)                                            | [Hermes Agent](https://hermes-agent.nousresearch.com) | [Muse Code](https://dev.meta.ai)                                                    |
-| [CodeWhale](https://codewhale.net)                                  | [Bob](https://bob.ibm.com)                                                  | [MiniMax Code](https://agent.minimax.io)              | [Harn](https://harnlang.com)                                                        |
-| [Kimchi](https://kimchi.dev)                                        | [Google Antigravity](https://antigravity.google)                            | [Devin](https://docs.devin.ai/cli)                    | [Cortex Code](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli) |
-| [Corust Agent](https://corust.ai)                                   | [crow-cli](https://github.com/crow-cli/crow-cli)                            | [Junie](https://junie.jetbrains.com)                  | [Mistral Vibe](https://github.com/mistralai/mistral-vibe)                           |
-| [Poolside](https://poolside.ai)                                     | [Stakpak](https://stakpak.dev)                                              | [VT Code](https://github.com/vinhnx/VTCode)           | [Qoder CN](https://qoder.cn)                                                        |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | [ZCode](https://github.com/zai-org/ZCode)                                   | [Cline](https://cline.bot/cli)                        | [Google Antigravity](https://antigravity.google)                                    |
+| [Cursor](https://cursor.com/docs/cli/acp)                           | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                   | [GitHub Copilot](https://github.com/github/copilot-cli) | [Amp](https://ampcode.com)                                                        |
+| [Kimi Code CLI](https://moonshotai.github.io/kimi-cli/)             | [Qwen Code](https://github.com/QwenLM/qwen-code)                            | [Grok](https://x.ai/cli)                              | [MiniMax Code](https://agent.minimax.io)                                            |
+| [GLM Agent](https://github.com/stefandevo/glm-acp-agent)            | [Qoder CLI](https://qoder.com)                                              | [Qoder CN](https://qoder.cn)                          | [Codebuddy Code](https://www.codebuddy.cn/cli/)                                     |
+| [Factory Droid](https://factory.ai/product/cli)                     | [Devin](https://docs.devin.ai/cli)                                          | [Auggie CLI](https://github.com/augmentcode/auggie)   | [Kilo Code](https://kilo.ai)                                                        |
+| [goose](https://block.github.io/goose/)                             | [Junie](https://junie.jetbrains.com)                                        | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) | [Cortex Code](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli) |
+| [OMP (Oh My Pi)](https://omp.sh)                                    | [Hermes Agent](https://hermes-agent.nousresearch.com)                       | [Muse Code](https://dev.meta.ai)                      | [Bob](https://bob.ibm.com)                                                          |
+| [fast-agent](https://fast-agent.ai)                                 | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [Minion Code](https://github.com/femto/minion-code)   | [Autohand Code](https://www.autohand.ai/cli/)                                       |
+| [Agoragentic](https://agoragentic.com)                              | [CodeWhale](https://codewhale.net)                                          | [Corust Agent](https://corust.ai)                     | [crow-cli](https://github.com/crow-cli/crow-cli)                                    |
+| [DimCode](https://dimagent.cn/)                                     | [Dirac](https://dirac.run)                                                  | [Harn](https://harnlang.com)                          | [Kimchi](https://kimchi.dev)                                                        |
+| [Nova](https://www.compassap.ai/portfolio/nova.html)                | [Poolside](https://poolside.ai)                                             | [siGit Code](https://github.com/getsigit/sigit)       | [Stakpak](https://stakpak.dev)                                                      |
+| [VT Code](https://github.com/vinhnx/VTCode)                         |                                                                             |                                                       |                                                                                     |
 
 </details>
 
@@ -350,18 +346,11 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 
 <a id="community"></a>
 
-## Community & Contributing
+## Community & Support
 
-- **Issues & feedback**: Open an [issue](https://github.com/KettuAI/Kettu/issues/new/choose) in any language, or use **Help › Report a Problem…** inside the app.
-- **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
-- **Roadmap, development & security**: Check [ROADMAP.md](./ROADMAP.md) for what is coming next, [CONTRIBUTING.md](./CONTRIBUTING.md) to build from source, and [SECURITY.md](./SECURITY.md) to report vulnerabilities privately.
-
-## Support & Sponsors
-
-Kettu’s desktop app, mobile apps, and self-hosted relay are free and open source. If Kettu helps your daily workflow, you can support ongoing development and official relay infrastructure:
-
-- **Voluntary tip (WeChat Reward)**: Visit [kettu.sh/sponsor](https://www.kettu.sh/sponsor/) for the reward QR code, thank-you perks, and the supporter wall.
-- **Relay nodes & corporate sponsorship**: Reach out at [hello@kettu.sh](mailto:hello@kettu.sh).
+- **Feedback & community**: Open an [issue](https://github.com/KettuAI/Kettu/issues/new/choose), join [Discord](https://kettu.sh/discord) / [Telegram (`@KettuAI`)](https://t.me/KettuAI), or get the WeChat group QR at [kettu.sh/community](https://www.kettu.sh/community/).
+- **Contributing**: See [ROADMAP.md](./ROADMAP.md), [CONTRIBUTING.md](./CONTRIBUTING.md), and [SECURITY.md](./SECURITY.md).
+- **Support Kettu**: Voluntary tips at [kettu.sh/sponsor](https://www.kettu.sh/sponsor/); relay nodes or corporate sponsorship via [hello@kettu.sh](mailto:hello@kettu.sh).
 
 ## Star History
 
