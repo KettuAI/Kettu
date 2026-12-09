@@ -145,7 +145,13 @@ import { exportUsageFile } from './usage-export'
 import { exportBotFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
-import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel } from './window'
+import {
+  isComputerOverlay,
+  isDevToolsContents,
+  isOverlay,
+  isPanel,
+  syncWindowColorMode,
+} from './window'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -1563,6 +1569,15 @@ export function registerIpcHandlers({
     if (typeof hidden !== 'boolean') return
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) onPageVisibility?.(window.id, hidden)
+  })
+
+  on('window:color-mode', (event, mode) => {
+    if (mode !== 'light' && mode !== 'dark') {
+      log.warn('Rejected "window:color-mode" with invalid mode')
+      return
+    }
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (window) syncWindowColorMode(window, mode)
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
