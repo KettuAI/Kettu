@@ -223,6 +223,7 @@ import {
   hasTrailingRetryableNotice,
   retryableTurn,
   trailingRetryableNotice,
+  trailingSameErrorNotice,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
   stripToolOutputMeta,
@@ -547,6 +548,7 @@ import {
 import {
   MAX_DISMISSED_REFERENCES,
   MAX_SESSION_PULL_REQUESTS,
+  type CancelledLimitWindow,
   type EarlierAgent,
   type JsonFile,
   type OutsideValues,
@@ -1282,6 +1284,8 @@ interface Turn {
   requested: boolean
   /** The agent started it between the host's turns, with no message, and says when it ends. */
   byAgent: boolean
+  /** 本回合启动前上一轮留下的限额窗口信息（`openTurn` 清除 `lastTurn` 前捕获，用于判定同窗口重复失败）。 */
+  priorLimit: LastTurnLimit | null
   /** True when this turn carries an inter-session message or child completion report. */
   interSession: boolean
   /** Whether the turn added visible output, work, or steered input to the thread. */
@@ -1911,6 +1915,41 @@ function lastTurnLimit(status: AgentStatus, limit: PlanLimit): LastTurnLimit {
     account: status.account?.label || status.name,
     resetsAt: limit.resetsAt,
   }
+}
+
+/** 同一限额重置周期允许的时间戳精度差（兼容 `/usage` 分钟级与事件秒级精度差异）。 */
+const LIMIT_WINDOW_TOLERANCE_MS = 60_000
+
+/** 判断两个带重置时间的限额窗口签名是否指向同一个限额重置周期。 */
+function sameLimitWindow(
+  a: Pick<CancelledLimitWindow, 'window' | 'resetsAt'>,
+  b: Pick<CancelledLimitWindow, 'window' | 'resetsAt'>,
+): boolean {
+  return a.window === b.window && Math.abs(a.resetsAt - b.resetsAt) < LIMIT_WINDOW_TOLERANCE_MS
+}
+
+/** 判断两个回合限额信息是否属于同一个限额窗口（两者均无重置时间时按窗口标识匹配）。 */
+function sameTurnLimitWindow(
+  a: Pick<LastTurnLimit, 'window' | 'resetsAt'>,
+  b: Pick<LastTurnLimit, 'window' | 'resetsAt'>,
+): boolean {
+  if (a.window !== b.window) return false
+  if (a.resetsAt === null && b.resetsAt === null) return true
+  if (a.resetsAt === null || b.resetsAt === null) return false
+  return Math.abs(a.resetsAt - b.resetsAt) < LIMIT_WINDOW_TOLERANCE_MS
+}
+
+/** 从 `lastTurn` 提取可持久化的限额窗口签名（`window` + `resetsAt`）；缺少重置时间时返回 `null`。 */
+function limitWindowOf(turn: LastTurn | undefined): CancelledLimitWindow | null {
+  if (turn?.reason !== 'limit' || !turn.limit) return null
+  const resetsAt =
+    typeof turn.limit.resetsAt === 'number'
+      ? turn.limit.resetsAt
+      : typeof turn.continuesAt === 'number'
+        ? turn.continuesAt
+        : null
+  if (resetsAt === null) return null
+  return { window: turn.limit.window, resetsAt }
 }
 
 /** Whether a patch can change the latest plan, which the session's summary carries. */
@@ -16537,6 +16576,8 @@ export class SessionManager {
       await this.recoverMissingStartOptionsForRetry(live)
       if (live.closing || this.live.get(sessionId) !== live || live.opening) return
       live.used = true
+      // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
+      delete live.record.cancelledLimit
       if (failedAfterTurnEnd(live.thread, failed)) {
         // The opening user prompt already settled before a background wakeup failed; resume in
         // place instead of resending a stale prompt from an earlier turn segment.
@@ -16566,6 +16607,8 @@ export class SessionManager {
       await this.recoverMissingStartOptionsForRetry(live)
       if (live.closing || this.live.get(sessionId) !== live || live.opening) return
       live.used = true
+      // 用户主动重试截断页末尾的失败回合时，同样清除已取消的限额窗口标记。
+      delete live.record.cancelledLimit
       this.sendPrompt(
         live,
         [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
@@ -16585,6 +16628,7 @@ export class SessionManager {
       const taken = live.thread.session.status
       if ((taken !== 'failed' && taken !== 'auth_required') || live.failure !== failure) return
     }
+    delete live.record.cancelledLimit
     switch (failure?.action) {
       case 'create':
         this.update(live, { status: 'starting', error: null })
@@ -18917,6 +18961,7 @@ export class SessionManager {
     await this.letGo(live)
     delete record.carried
     delete record.noRewind
+    delete record.cancelledLimit
     // A takeover whose turn never went keeps its line in the thread, now for this agent.
     const pending = record.carry
     const entryId =
@@ -19830,7 +19875,10 @@ export class SessionManager {
         }
       }
       live.userTurn = !item.approval && !item.kettu && !item.from
-      if (live.userTurn) this.deps.onUserPrompt?.(live.id)
+      if (live.userTurn) {
+        delete live.record.cancelledLimit
+        this.deps.onUserPrompt?.(live.id)
+      }
       this.stopSuggesting(live.id)
       this.update(live, {
         waitingBackground: false,
@@ -20047,8 +20095,9 @@ export class SessionManager {
     const deliveredMeta = live.kettuQueued.get(itemId)
     live.kettuQueued.delete(itemId)
     live.interruptibleWaits.clear()
-    // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约。
+    // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约；用户主动插话同时清除限额取消态。
     if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
+    if (isUserMessage) delete live.record.cancelledLimit
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = steered.id
       live.turn.content = resolved.shown
@@ -20293,6 +20342,8 @@ export class SessionManager {
     const knownExpiredBeforeSend = expiredBeforeSend && prevUsed >= CACHE_NOTICE_MIN_TOKENS
     const compactedBeforeTurn = live.compactedSinceBaseline
     live.compactedSinceBaseline = false
+    const previousTurn = live.record.lastTurn
+    const priorLimit = previousTurn?.reason === 'limit' ? (previousTurn.limit ?? null) : null
     const turn: Turn = {
       startedAt: now,
       segmentStartedAt: now,
@@ -20309,6 +20360,7 @@ export class SessionManager {
       silentStall: null,
       requested: false,
       byAgent,
+      priorLimit,
       interSession,
       hadOutput: false,
       ends: [],
@@ -20338,6 +20390,19 @@ export class SessionManager {
     this.deps.events.seen(live.id)
     // A running turn has no ending, so a list never shows the last one's on it.
     delete live.record.lastTurn
+    if (!byAgent && live.userTurn) {
+      // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
+      delete live.record.cancelledLimit
+    } else if (
+      byAgent &&
+      !live.record.cancelledLimit &&
+      previousTurn?.reason === 'limit' &&
+      previousTurn.continuesAt === null
+    ) {
+      // 兼容旧版持久化数据：升级前点过「不自动继续」仅保留了 continuesAt: null，后台唤醒清空 lastTurn 前补记窗口签名。
+      const legacyCancelled = limitWindowOf(previousTurn)
+      if (legacyCancelled) live.record.cancelledLimit = legacyCancelled
+    }
     const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
     this.clearContinueTimer(live.id)
     this.continueRetries.delete(live.id)
@@ -22708,6 +22773,23 @@ export class SessionManager {
   private planContinue(record: SessionRecord): void {
     const turn = record.lastTurn
     if (turn?.reason !== 'limit' || !turn.limit?.resetsAt) return
+    const currentWindow: CancelledLimitWindow = {
+      window: turn.limit.window,
+      resetsAt: turn.limit.resetsAt,
+    }
+    if (record.cancelledLimit) {
+      if (sameLimitWindow(record.cancelledLimit, currentWindow)) {
+        // 同一限额窗口已被用户主动取消自动继续：保持 continuesAt: null，不重新排期。
+        if (record.origin !== 'subagent' && !this.isArchived(record)) {
+          turn.continuesAt = null
+        }
+        this.clearContinueTimer(record.id)
+        this.continueRetries.delete(record.id)
+        return
+      }
+      // 限额窗口已变更（进入新周期或切换到其他窗口）：清除旧取消态，按常规流程评估自动继续。
+      delete record.cancelledLimit
+    }
     if (record.origin === 'subagent' || this.isArchived(record)) return
     if (!this.deps.settings().continueAfterLimit) return
     turn.continuesAt = turn.limit.resetsAt
@@ -22837,6 +22919,30 @@ export class SessionManager {
   /** Drops the continuation planned for a session, as its Don't continue line asks. */
   async cancelContinue(sessionId: string): Promise<void> {
     this.assertRegistered(sessionId)
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (record) {
+      // 记录用户主动取消自动继续的限额窗口签名；若点击瞬间恰逢后台唤醒回合刚清掉 lastTurn，则从 priorLimit 兜底捕获。
+      const cancelled =
+        limitWindowOf(record.lastTurn) ??
+        (live?.turn?.byAgent && typeof live.turn.priorLimit?.resetsAt === 'number'
+          ? {
+              window: live.turn.priorLimit.window,
+              resetsAt: live.turn.priorLimit.resetsAt,
+            }
+          : null)
+      const needsRecord =
+        cancelled !== null &&
+        (!record.cancelledLimit || !sameLimitWindow(record.cancelledLimit, cancelled))
+      if (needsRecord) record.cancelledLimit = cancelled
+      const hadPlanned = record.lastTurn?.continuesAt != null
+      this.dropContinue(sessionId)
+      if (needsRecord && !hadPlanned) {
+        if (live) this.persist(live)
+        else this.saveIndex(sessionId)
+      }
+      return
+    }
     this.dropContinue(sessionId)
   }
 
@@ -23644,7 +23750,26 @@ export class SessionManager {
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
     const reuseNotice =
       existingNoticeId !== null && live.thread.byId[existingNoticeId]?.kind === 'notice'
-    const noticeId = reuseNotice ? existingNoticeId : this.nextId(live)
+    const currentLimit =
+      live.record.lastTurn.reason === 'limit' ? (live.record.lastTurn.limit ?? null) : null
+    const previousLimitWindow = turn.priorLimit ?? live.record.cancelledLimit ?? null
+    // 后台任务唤醒回合（byAgent）因同一未重置限额窗口再次失败，且线程末尾紧邻上一条可见条目已是同报错的失败卡时，
+    // 就地复用原失败卡，确保「重试 / 报告问题」按钮与「自动继续 / 不会自动继续」状态行完整留在同一张卡片上。
+    const reusedLimitNotice =
+      turn.byAgent &&
+      !reuseNotice &&
+      !authRequired &&
+      !closed &&
+      !isOutOfCredit(mapped) &&
+      !contextOverflow &&
+      !(error instanceof BotReportStallError) &&
+      currentLimit !== null &&
+      (currentLimit.resetsAt === null || currentLimit.resetsAt > now) &&
+      previousLimitWindow !== null &&
+      sameTurnLimitWindow(previousLimitWindow, currentLimit)
+        ? trailingSameErrorNotice(live.thread, mapped.message)
+        : null
+    const noticeId = reuseNotice ? existingNoticeId : (reusedLimitNotice?.id ?? this.nextId(live))
     if (authRequired) live.signInNotices.push(noticeId)
     live.cutNoticeId = closed ? noticeId : null
     if (contextOverflow) live.contextOverflowNoticeShown = true
@@ -23682,27 +23807,50 @@ export class SessionManager {
                   // A turn of a message has Retry, which sends it again; the agent's own has none.
                   ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                 }
-    this.emit(live, [
-      reuseNotice
-        ? {
+    if (reusedLimitNotice) {
+      // 仅当标题或描述文本发生变化时原地更新，且保留原卡片原有的 cause（如 turn_failed）。
+      const nextDescription = noticeDetails.description ?? ''
+      if (
+        reusedLimitNotice.title !== noticeDetails.title ||
+        (reusedLimitNotice.description ?? '') !== nextDescription
+      ) {
+        this.emit(live, [
+          {
             op: 'entry.update',
-            id: noticeId,
+            id: reusedLimitNotice.id,
             changes: {
               severity: 'error',
-              ...noticeDetails,
-            },
-          }
-        : {
-            op: 'entry.add',
-            entry: {
-              kind: 'notice',
-              id: noticeId,
-              severity: 'error',
-              ...noticeDetails,
-              after: agentEntryBefore(live.thread),
+              title: noticeDetails.title,
+              ...(noticeDetails.description !== undefined
+                ? { description: noticeDetails.description }
+                : {}),
             },
           },
-    ])
+        ])
+      }
+    } else {
+      this.emit(live, [
+        reuseNotice
+          ? {
+              op: 'entry.update',
+              id: noticeId,
+              changes: {
+                severity: 'error',
+                ...noticeDetails,
+              },
+            }
+          : {
+              op: 'entry.add',
+              entry: {
+                kind: 'notice',
+                id: noticeId,
+                severity: 'error',
+                ...noticeDetails,
+                after: agentEntryBefore(live.thread),
+              },
+            },
+      ])
+    }
     if (authRequired) {
       // A turn the agent started has no message to send again; Retry reopens the session.
       live.failure = turn.byAgent
@@ -31741,6 +31889,7 @@ export class SessionManager {
         throw busyError(live.thread.session.status)
       }
       const promptText = interruptedResumePrompt(interrupted)
+      delete live.record.cancelledLimit
       this.sendPrompt(
         live,
         [{ type: 'text', text: promptText }],

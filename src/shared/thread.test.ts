@@ -3,13 +3,18 @@ import {
   applyPatchInPlace,
   applyPatches,
   coalescePatches,
+  EMPTY_RETRY_CONTENT,
   entryMessageId,
   failedAfterTurnEnd,
+  failedTurnRetryContent,
   hasTrailingRetryableNotice,
   isDiffHunk,
   isKettuDividerEvent,
+  isLatestLimitContinueNotice,
   isThreadEntry,
   isToolContent,
+  lastVisibleEntry,
+  latestErrorNotice,
   outOfCreditTurn,
   parseAgyInlineWarning,
   parseFromKettuEvent,
@@ -19,6 +24,7 @@ import {
   retryableTurn,
   sessionReportFrom,
   trailingRetryableNotice,
+  trailingSameErrorNotice,
   stripLegacyBotContext,
   stripLegacyBotContextFromContent,
   stripLegacyBotContextFromEntry,
@@ -1298,6 +1304,115 @@ describe('retryableTurn', () => {
     const wakeupTurn = state([user, done, turnEnd, { ...done, id: 'm:2' }, failed])
     const wakeupFailed = retryableTurn(wakeupTurn)!
     expect(failedAfterTurnEnd(wakeupTurn, wakeupFailed)).toBe(true)
+  })
+
+  it('精准定位末尾可见条目并匹配同报错限额失败 notice（跳过隐藏条目，隔离非同报错与专用卡）', () => {
+    const limitError = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
+    const limitFailed: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:32',
+      severity: 'error',
+      title: 'The turn failed',
+      description: limitError,
+      cause: 'turn_failed',
+    }
+    const hiddenPlan: ThreadEntry = {
+      kind: 'plan',
+      id: 'e:33',
+      items: [{ content: 'Step 1', priority: 'medium', status: 'in_progress' }],
+    }
+    const hiddenApproval: ThreadEntry = {
+      kind: 'user',
+      id: 'e:34',
+      content: [{ type: 'text', text: 'Approved' }],
+      approval: true,
+    }
+
+    // 紧邻末尾或仅隔着隐藏的 plan / approval 条目时，均命中原失败卡。
+    expect(lastVisibleEntry(state([user, limitFailed, hiddenPlan, hiddenApproval]))?.id).toBe(
+      'e:32',
+    )
+    expect(
+      trailingSameErrorNotice(
+        state([user, limitFailed, hiddenPlan, hiddenApproval]),
+        `  ${limitError}\r\n`,
+      )?.id,
+    ).toBe('e:32')
+    expect(latestErrorNotice(state([user, limitFailed, hiddenPlan]))?.id).toBe('e:32')
+
+    // 若原失败卡无 cause（例如早期 byAgent 失败卡）同样支持就地复用。
+    const plainLimitFailed: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:35',
+      severity: 'error',
+      title: 'The turn failed',
+      description: limitError,
+    }
+    expect(trailingSameErrorNotice(state([user, plainLimitFailed]), limitError)?.id).toBe('e:35')
+
+    // 若中间新增了可见回复、报错文案不同、或卡片为专用 cause，则不复用。
+    expect(trailingSameErrorNotice(state([user, limitFailed, done]), limitError)).toBeNull()
+    expect(
+      trailingSameErrorNotice(
+        state([user, limitFailed]),
+        "You've hit your weekly limit · resets Mon",
+      ),
+    ).toBeNull()
+    const stoppedCard: ThreadEntry = { ...limitFailed, cause: 'agent_stopped' }
+    expect(trailingSameErrorNotice(state([user, stoppedCard]), limitError)).toBeNull()
+    expect(trailingSameErrorNotice(state([user, unpaid]), 'Out of credit')).toBeNull()
+  })
+
+  it('复用原限额失败卡后，重试操作按钮与限额续跑状态行完整挂载在同一张卡片上', () => {
+    const limitError = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
+    const primaryCard: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:32',
+      severity: 'error',
+      title: '本轮对话失败',
+      description: limitError,
+      cause: 'turn_failed',
+    }
+    const singleCardState = state([user, primaryCard])
+    expect(failedTurnRetryContent({ state: singleCardState, older: null }, 'e:32')).toEqual(
+      user.content,
+    )
+    expect(isLatestLimitContinueNotice(singleCardState, 'e:32')).toBe(true)
+
+    // 对比：若叠出第二张无 cause 的失败卡，重试按钮停在第 1 张而状态行被吸到第 2 张（割裂形态）。
+    const duplicateCard: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:33',
+      severity: 'error',
+      title: '本轮对话失败',
+      description: limitError,
+    }
+    const splitState = state([user, primaryCard, duplicateCard])
+    expect(failedTurnRetryContent({ state: splitState, older: null }, 'e:32')).toEqual(user.content)
+    expect(failedTurnRetryContent({ state: splitState, older: null }, 'e:33')).toBeNull()
+    expect(isLatestLimitContinueNotice(splitState, 'e:32')).toBe(false)
+    expect(isLatestLimitContinueNotice(splitState, 'e:33')).toBe(true)
+
+    // 分页截断导致起始用户消息在页外时，单卡同时挂载空内容重试引用与限额状态行。
+    const pagedState = state([primaryCard])
+    expect(failedTurnRetryContent({ state: pagedState, older: 500 }, 'e:32')).toBe(
+      EMPTY_RETRY_CONTENT,
+    )
+    expect(isLatestLimitContinueNotice(pagedState, 'e:32')).toBe(true)
+
+    // 运行中与子代理会话不展示重试按钮或状态行。
+    const runningState: ThreadState = {
+      ...singleCardState,
+      session: { ...singleCardState.session, status: 'running' },
+    }
+    expect(failedTurnRetryContent({ state: runningState, older: null }, 'e:32')).toBeNull()
+    expect(isLatestLimitContinueNotice(runningState, 'e:32')).toBe(false)
+
+    const subagentState: ThreadState = {
+      ...singleCardState,
+      session: { ...singleCardState.session, origin: 'subagent' },
+    }
+    expect(failedTurnRetryContent({ state: subagentState, older: null }, 'e:32')).toBeNull()
   })
 })
 

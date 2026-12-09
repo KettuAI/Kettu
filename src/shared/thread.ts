@@ -2859,6 +2859,91 @@ export function hasTrailingRetryableNotice(state: Pick<ThreadState, 'order' | 'b
   return trailingRetryableNotice(state) !== null
 }
 
+/** 规范化失败提示卡报错文案，用于比对同报错的限额失败提示。 */
+function normalizeNoticeErrorText(text: string): string {
+  return text.replace(/\r\n/g, '\n').trim()
+}
+
+/**
+ * 查找线程末尾紧邻的上一条可见条目，跳过不在对话流中直接渲染的隐藏条目
+ *（如顶部栏展示的 `plan` 与由交互卡片代展的 `approval` 确认消息）。
+ */
+export function lastVisibleEntry(state: Pick<ThreadState, 'order' | 'byId'>): ThreadEntry | null {
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'plan') continue
+    if (entry.kind === 'user' && entry.approval) continue
+    return entry
+  }
+  return null
+}
+
+/**
+ * 查找线程末尾紧邻的上一条可见条目是否为与当前报错文本一致的失败 notice：
+ * 当后台任务唤醒回合（`byAgent`）再次撞上同一未重置限额窗口时，用于就地复用原失败卡，
+ * 避免叠出缺操作按钮的割裂失败卡。
+ */
+export function trailingSameErrorNotice(
+  state: Pick<ThreadState, 'order' | 'byId'>,
+  errorText: string,
+): Notice | null {
+  const entry = lastVisibleEntry(state)
+  if (!entry || entry.kind !== 'notice' || entry.severity !== 'error') return null
+  // 仅复用普通回合失败提示卡，排除进程退出、余额不足、暂停汇报、更新恢复等专用提示卡。
+  if (entry.cause !== undefined && entry.cause !== 'turn_failed') return null
+  const expected = normalizeNoticeErrorText(errorText)
+  if (!expected) return null
+  const existing = normalizeNoticeErrorText(entry.description ?? entry.title)
+  return existing === expected ? entry : null
+}
+
+/** 倒序查找线程中最后一条错误级别（`severity === 'error'`）的提示卡。 */
+export function latestErrorNotice(state: Pick<ThreadState, 'order' | 'byId'>): Notice | null {
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (entry?.kind === 'notice' && entry.severity === 'error') return entry
+  }
+  return null
+}
+
+/** 分页截断导致起始用户消息在页外时，供失败卡片重试按钮使用的稳定空内容引用。 */
+export const EMPTY_RETRY_CONTENT: readonly UserContent[] = []
+
+/**
+ * 判断指定失败提示卡是否应展示「重试 / 报告问题」操作按钮，并返回待重发的用户内容引用；
+ * 返回 `null` 表示当前卡片不展示操作按钮（例如非末尾失败、子代理会话或会话仍在运行）。
+ */
+export function failedTurnRetryContent(
+  replica: { state: ThreadState | null; older: number | null } | undefined,
+  entryId: string,
+): readonly UserContent[] | null {
+  const state = replica?.state
+  if (!state || state.session.origin === 'subagent') return null
+  const { status } = state.session
+  // 优先检查状态，避免流式输出期间扫描整条线程。
+  if (status !== 'ready' && status !== 'closed') return null
+  const turn = retryableTurn(state)
+  if (turn) return turn.notice.id === entryId ? turn.prompt.content : null
+  if (replica.older !== null && trailingRetryableNotice(state)?.id === entryId) {
+    return EMPTY_RETRY_CONTENT
+  }
+  return null
+}
+
+/**
+ * 判断指定错误提示卡是否为当前应挂载「限额自动继续 / 不会自动继续」状态行的最新失败卡：
+ * 仅在会话空闲（`ready` / `closed`）且该条目为线程中最后一条错误提示卡时返回 `true`。
+ */
+export function isLatestLimitContinueNotice(
+  state: ThreadState | null | undefined,
+  entryId: string,
+): boolean {
+  if (!state) return false
+  if (state.session.status !== 'ready' && state.session.status !== 'closed') return false
+  return latestErrorNotice(state)?.id === entryId
+}
+
 /**
  * Whether a failed turn's opening user prompt had already settled on an earlier `turn_end` before
  * this failure (for example, a background wakeup resumed work after `waitingBackground` and then
