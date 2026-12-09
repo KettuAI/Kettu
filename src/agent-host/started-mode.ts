@@ -25,6 +25,7 @@ import {
   type Mode as DshMode,
 } from './dsh/options'
 import { tEnglish } from './i18n'
+import { DEFAULT_PI_MODE, PI_MODE_KEYS, PI_MODES, type PiMode } from './pi/options'
 
 export { FULL_ACCESS_RANK, type ModeRank, type RankedHarness }
 
@@ -83,6 +84,7 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
   deepseek: DSH_MODES,
   antigravity: AGY_MODES,
   grok: GROK_MODES,
+  pi: PI_MODES,
 }
 
 // A plan mode ends its turn waiting for the user to approve the plan.
@@ -105,6 +107,8 @@ export function fullAccessModeId(harness: RankedHarness): string {
       return ANTIGRAVITY_FULL_ACCESS
     case 'grok':
       return 'bypassPermissions'
+    case 'pi':
+      return 'full-access'
   }
 }
 
@@ -238,6 +242,8 @@ export function defaultMode(harness: RankedHarness): string {
       return 'default'
     case 'grok':
       return 'default'
+    case 'pi':
+      return DEFAULT_PI_MODE
     case 'claude-code':
       return 'default'
   }
@@ -285,6 +291,14 @@ export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
       return {
         name: tEnglish(`grok.mode.${key}.name`),
         description: tEnglish(`grok.mode.${key}.description`),
+      }
+    }
+    case 'pi': {
+      if (!Object.hasOwn(PI_MODE_KEYS, mode)) return { name: mode, description: '' }
+      const key = PI_MODE_KEYS[mode as PiMode]
+      return {
+        name: tEnglish(`pi.mode.${key}.name`),
+        description: tEnglish(`pi.mode.${key}.description`),
       }
     }
   }

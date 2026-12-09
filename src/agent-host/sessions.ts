@@ -689,7 +689,7 @@ import { normalizeModel, priceFor, type UsageRow } from './usage/model'
 import { buildTurnUsage, recordRows } from './usage/record'
 
 /** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
-const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex'])
+const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi'])
 
 /** Harnesses that keep one full CLI process per live session and share the idle process budget. */
 const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
@@ -13882,10 +13882,10 @@ export class SessionManager {
         } else {
           live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
         }
-      } else if (harness === 'pi') {
-        live.startedMode = null
-        live.sessionAlwaysAllow = resolved.fullAccess
-        if (resolved.fullAccess) live.record.sessionAlwaysAllow = true
+        if (harness === 'pi' && resolved.fullAccess) {
+          live.sessionAlwaysAllow = true
+          live.record.sessionAlwaysAllow = true
+        }
       } else {
         live.startedMode = null
       }
@@ -15384,25 +15384,13 @@ export class SessionManager {
         }
         live.routineScope = null
         live.routineMode = null
+        if (harness === 'pi' && isFullAccessMode(wanted)) {
+          live.sessionAlwaysAllow = true
+          live.record.sessionAlwaysAllow = true
+        }
       } else {
         live.routineScope = scope
         live.routineMode = askingModeForScope(agentId, scope.level)
-      }
-      return
-    }
-    if (harness === 'pi') {
-      live.startedMode = null
-      live.routineMode = null
-      if (permissionMode === 'full-access' && allowFullAccess) {
-        live.routineScope = null
-        live.sessionAlwaysAllow = true
-        live.record.sessionAlwaysAllow = true
-      } else if (permissionMode === 'ask') {
-        live.routineScope = null
-      } else if (permissionMode === 'accept-edits') {
-        live.routineScope = { level: 'edit', web: scope.web }
-      } else {
-        live.routineScope = { level: 'commands', web: scope.web }
       }
       return
     }
