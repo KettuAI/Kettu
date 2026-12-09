@@ -1870,6 +1870,15 @@ export function openBot(botId: string, { replace = false }: { replace?: boolean 
   else open()
 }
 
+/** 记录当前展示的 Bot 页面所用面板键；botId 与 panel 均未变化时跳过写入，避免无谓订阅重渲。 */
+export function setBotPagePanel(botId: string, panel: string): void {
+  useViewStore.setState((s) =>
+    s.botPagePanel?.botId === botId && s.botPagePanel.panel === panel
+      ? s
+      : { botPagePanel: { botId, panel } },
+  )
+}
+
 /** Bot v3 配置中心 4 个高内聚标签页：角色与大脑、授权与边界、入口与触发、运行与系统。 */
 export type BotManageTab = 'brain' | 'access' | 'triggers' | 'system'
 

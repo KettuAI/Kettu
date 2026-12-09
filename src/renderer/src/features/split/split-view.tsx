@@ -12,12 +12,13 @@ import {
   allPanes,
   cornerPane,
   isSplit,
+  resolveSplitShownPanes,
   shownLayout,
   shownMinLength,
-  visibleLayout,
   type Layout,
   type Pane,
   type ShownNode,
+  type Size,
 } from './layout'
 import { Pane as PaneFrame } from './pane'
 import { PaneContent } from './pane-content'
@@ -30,12 +31,15 @@ import { registerSplitBox } from './session-drag-model'
  */
 // The panes the split has drawn: one it has not, as a drop adds it, fades in.
 const drawn = new Set<string>(allPanes(useViewStore.getState().layout).map((pane) => pane.id))
+// 跨视图切换缓存最近一次测得的非零分屏容器尺寸，切回会话视图时首帧即可直接定位可见窗格，消除白屏空帧。
+let lastSplitSize: Size | null = null
 
 export function SplitView() {
   const layout = useViewStore((s) => s.layout)
   const visiblePanes = useViewStore((s) => s.visiblePanes)
   const box = useRef<HTMLDivElement>(null)
-  const [size, setSize] = useState<{ width: number; height: number } | null>(null)
+  const [size, setSize] = useState<Size | null>(() => lastSplitSize)
+  const split = isSplit(layout)
 
   useEffect(() => {
     registerSplitBox(box.current)
@@ -46,44 +50,74 @@ export function SplitView() {
   useLayoutEffect(() => {
     const element = box.current
     if (!element) return
+    const apply = (width: number, height: number) => {
+      if (width <= 0 || height <= 0) return
+      const next: Size = { width, height }
+      lastSplitSize = next
+      setSize((prev) => {
+        const { layout: curLayout, visiblePanes: curVisible } = useViewStore.getState()
+        if (!isSplit(curLayout)) return prev
+        if (prev === null) return next
+        const beforeKey = resolveSplitShownPanes(curLayout, prev, curVisible).join(',')
+        const afterKey = resolveSplitShownPanes(curLayout, next, curVisible).join(',')
+        return beforeKey === afterKey ? prev : next
+      })
+    }
+    // 仅在冷启动即为多分屏且尚无历史尺寸时同步测量一次，普通单窗格或切页回挂绝不触发强制同步回流。
+    if (lastSplitSize === null && isSplit(useViewStore.getState().layout)) {
+      const rect = element.getBoundingClientRect()
+      apply(rect.width, rect.height)
+    }
     const observer = new ResizeObserver(([entry]) => {
       const rect = entry?.contentRect
-      if (rect) setSize({ width: rect.width, height: rect.height })
+      if (rect) apply(rect.width, rect.height)
     })
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
 
+  // 单窗格缩放期间跳过 setSize 重渲；当布局切换或扩展为多分屏时，同步最新的容器实测尺寸。
+  useLayoutEffect(() => {
+    if (!split || !lastSplitSize) return
+    const latest = lastSplitSize
+    const syncLatest = () => {
+      setSize((prev) => {
+        if (prev && prev.width === latest.width && prev.height === latest.height) return prev
+        const { layout: curLayout, visiblePanes: curVisible } = useViewStore.getState()
+        if (
+          prev &&
+          resolveSplitShownPanes(curLayout, prev, curVisible).join(',') ===
+            resolveSplitShownPanes(curLayout, latest, curVisible).join(',')
+        ) {
+          return prev
+        }
+        return latest
+      })
+    }
+    syncLatest()
+  }, [layout, split])
+
   // What showed last is kept, while it still fits around the focus. The size decides only which
   // panes fit, so a resize that keeps them, as every sidebar toggle does, keeps the tree and the
   // panes are not rendered again.
   const shown = useMemo(
-    () => (size ? visibleLayout(layout, size, visiblePanes).panes.join(',') : null),
+    () => resolveSplitShownPanes(layout, size, visiblePanes).join(','),
     [layout, size, visiblePanes],
   )
-  const visible = useMemo(
-    () => (shown ? shownLayout(layout, new Set(shown.split(','))) : null),
-    [layout, shown],
-  )
+  const visible = useMemo(() => shownLayout(layout, new Set(shown.split(','))), [layout, shown])
 
   useEffect(() => {
-    setVisiblePanes(shown ? shown.split(',') : [])
+    setVisiblePanes(shown.split(','))
   }, [shown])
 
   const parts = useMemo(
-    () =>
-      visible && (
-        <>
-          <Part
-            node={visible.root}
-            layout={layout}
-            split={isSplit(layout)}
-            corner={cornerPane(visible.root)}
-          />
-          <DropHint />
-        </>
-      ),
-    [visible, layout],
+    () => (
+      <>
+        <Part node={visible.root} layout={layout} split={split} corner={cornerPane(visible.root)} />
+        <DropHint />
+      </>
+    ),
+    [visible, layout, split],
   )
 
   return (

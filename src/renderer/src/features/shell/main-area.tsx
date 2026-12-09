@@ -25,6 +25,7 @@ import {
   paneProjectPath,
   panelOf,
   resolveSplitSidePanel,
+  sessionsShown,
   shownLayoutSessions,
   shownProjects,
   taskPanel,
@@ -131,7 +132,8 @@ function MainAreaContent() {
   const hostsStatus = useHostsStore((s) => s.status)
   const sidePane = useViewStore((s) => s.sidePane)
   const sideTabs = useViewStore((s) => s.sideTabs)
-  const botPagePanel = useViewStore((s) => s.botPagePanel)
+  // 仅在普通会话分屏视图下订阅 botPagePanel，避免 Bot 页挂载/切换话题写入 botPagePanel 时级联重渲 MainAreaContent。
+  const botPagePanel = useViewStore((s) => (sessionsShown(s.main) ? s.botPagePanel : null))
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const boardPlacement = useViewStore((s) => s.boardPlacement)
   const retainedSidePanel = useViewStore((s) => s.retainedSidePanel)

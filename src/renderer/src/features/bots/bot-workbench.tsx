@@ -141,16 +141,18 @@ import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
   botPanelWidth,
-  clampBotPanelWidth,
   closeBotMemoryDoc,
+  estimateBotSheetWidth,
   ICONS_ONLY_BOT_PANEL_WIDTH,
-  MIN_BOT_CHAT_WIDTH,
-  MIN_BOT_PANEL_WIDTH,
   openBotColumn,
+  resolveBotSheetLayout,
+  sameBotSheetLayout,
   setBotPanelOpen,
   setBotPanelOverlay,
   setBotRecord,
   useBotPanelStore,
+  type BotSheetLayout,
+  type BotSheetMeasurement,
 } from '@renderer/stores/bot-panel'
 import {
   botEmptyStartKey,
@@ -181,6 +183,7 @@ import {
   closeBotManage,
   openBotEditor,
   openBotManage,
+  setBotPagePanel,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
@@ -203,6 +206,13 @@ const NO_COMMANDS: SlashCommand[] = []
 const BOT_COLUMN_GLIDE_MS = 320
 /** 窄窗浮层模式进出场动画时长（毫秒）。 */
 const BOT_FLOAT_GLIDE_MS = 220
+
+/** 跨切页缓存最近一次观测到的 Bot 单卡片宽度与窗口宽度，避免重挂首帧同步回流与二次渲染。 */
+let lastBotSheetMeasurement: BotSheetMeasurement | null = null
+
+function currentWindowWidth(): number {
+  return typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0
+}
 
 const BotSettings = lazy(() => import('./bot-settings'))
 const TerminalBottomDock = lazy(() =>
@@ -250,7 +260,18 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const oneRef = useRef<HTMLDivElement>(null)
   const chatColRef = useRef<HTMLDivElement>(null)
   const slotRef = useRef<HTMLDivElement>(null)
-  const [sheetWidth, setSheetWidth] = useState(0)
+  const preferredWidth = useBotPanelStore((s) => botPanelWidth(s, botId))
+  const dockedOpen = useBotPanelStore((s) => !s.closed[botId])
+  const overlayOpen = useBotPanelStore((s) => s.overlay === botId)
+  const sheetWidthRef = useRef<number>(
+    estimateBotSheetWidth(lastBotSheetMeasurement, currentWindowWidth(), preferredWidth),
+  )
+  const [sheetLayout, setSheetLayout] = useState<BotSheetLayout>(() =>
+    resolveBotSheetLayout(
+      estimateBotSheetWidth(lastBotSheetMeasurement, currentWindowWidth(), preferredWidth),
+      preferredWidth,
+    ),
+  )
   const [liveWidth, setLiveWidth] = useState<number | null>(null)
   const [resizing, setResizing] = useState(false)
 
@@ -258,17 +279,31 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   useLayoutEffect(() => {
     const el = sheetRef.current
     if (!el) return
-    const measure = () => setSheetWidth(Math.round(el.clientWidth))
-    measure()
-    const observer = new ResizeObserver(measure)
+    const syncLayout = (rawWidth: number, recordMeasurement: boolean) => {
+      const width = Math.round(rawWidth)
+      if (width > 0) {
+        sheetWidthRef.current = width
+        if (recordMeasurement) {
+          lastBotSheetMeasurement = {
+            sheetWidth: width,
+            windowWidth: currentWindowWidth(),
+          }
+        }
+      }
+      const next = resolveBotSheetLayout(sheetWidthRef.current, preferredWidth)
+      setSheetLayout((prev) => (sameBotSheetLayout(prev, next) ? prev : next))
+    }
+    // 仅按内存中的已知宽度校对偏好列宽，绝不在挂载期同步读取 el.clientWidth 触发强制回流；
+    // 真实容器尺寸由 ResizeObserver 在浏览器自然布局后异步校对，且仅在布局状态变更时触发更新。
+    syncLayout(sheetWidthRef.current, false)
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) syncLayout(entry.contentRect.width, true)
+    })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [botId, hasBot])
+  }, [botId, hasBot, preferredWidth])
 
-  const preferredWidth = useBotPanelStore((s) => botPanelWidth(s, botId))
-  const dockedOpen = useBotPanelStore((s) => !s.closed[botId])
-  const overlayOpen = useBotPanelStore((s) => s.overlay === botId)
-  const floating = sheetWidth > 0 && sheetWidth - preferredWidth < MIN_BOT_CHAT_WIDTH
+  const { floating, dockedWidth, floatWidth } = sheetLayout
   const columnOpen = floating ? overlayOpen : dockedOpen
   const showColumnArea = settingsPage === null && memoryDoc === null && !recordShown
 
@@ -335,12 +370,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       }
       return
     }
-    const width =
-      slot && slot.offsetWidth > 0
-        ? slot.offsetWidth
-        : sheetWidth > 0
-          ? clampBotPanelWidth(preferredWidth, sheetWidth)
-          : preferredWidth
+    const width = slot && slot.offsetWidth > 0 ? slot.offsetWidth : dockedWidth
     const previousTx = interruptedTxRef.current
     interruptedTxRef.current = null
     const clampedTx = previousTx === null ? null : Math.min(Math.max(previousTx, 0), width)
@@ -364,7 +394,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       one.style.removeProperty('--kbp-glide-open-x')
       one.style.removeProperty('--kbp-glide-from-x')
     }
-  }, [dockedGlide, floating, preferredWidth, sheetWidth, showColumnArea])
+  }, [dockedGlide, dockedWidth, floating, showColumnArea])
 
   useEffect(() => {
     if (!dockedGlide) return
@@ -438,7 +468,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   const panel = chatSessionId ?? bot?.mainSessionId ?? botPanel(botId)
   useEffect(() => {
-    useViewStore.setState({ botPagePanel: { botId, panel } })
+    setBotPagePanel(botId, panel)
   }, [botId, panel])
 
   const placeSummary = chatSummary ?? mainSummary
@@ -550,12 +580,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     memoryDoc === null &&
     !recordShown
 
-  const dockedWidth =
-    sheetWidth > 0 ? clampBotPanelWidth(preferredWidth, sheetWidth) : preferredWidth
-  const floatWidth =
-    sheetWidth > 0
-      ? Math.min(preferredWidth, Math.max(MIN_BOT_PANEL_WIDTH, sheetWidth - 12))
-      : preferredWidth
   const effectiveDockedWidth = liveWidth ?? dockedWidth
   const iconsOnly = effectiveDockedWidth < ICONS_ONLY_BOT_PANEL_WIDTH
 
@@ -817,7 +841,6 @@ export function BotTopBar({
 }) {
   const { t } = useTranslation('bots')
   const newChat = useNewChat(bot.id)
-  const counts = useBotColumnCounts(bot)
 
   const toggleSettings = () => {
     closeBotMemoryDoc()
@@ -877,26 +900,7 @@ export function BotTopBar({
         {showCollapsedControls && (
           <>
             <span aria-hidden className="kbw-bar-sep" />
-            {showStatusButton && counts.totalWaiting > 0 ? (
-              <button
-                type="button"
-                className="kbw-bar-btn kbp-bar-status"
-                data-tone="fox"
-                onClick={() => openBotColumn(bot.id, 'tasks')}
-              >
-                <span className="kbp-fdot" aria-hidden />
-                <span>{t('profile.barWaiting', { count: counts.totalWaiting })}</span>
-              </button>
-            ) : showStatusButton && counts.working > 0 ? (
-              <button
-                type="button"
-                className="kbw-bar-btn kbp-bar-status"
-                onClick={() => openBotColumn(bot.id, 'tasks')}
-              >
-                <TurnDots phase="working" className="text-(--thread-fox)" />
-                <span>{t('profile.barWorking', { count: counts.working })}</span>
-              </button>
-            ) : null}
+            {showStatusButton && <BotTopBarStatusButton bot={bot} />}
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -919,6 +923,38 @@ export function BotTopBar({
       </NoDrag>
     </TopBar>
   )
+}
+
+/** 仅在右侧 Bot 独立列收起时挂载的顶栏状态按钮，避免列展开时与 BotProfileColumn 重复计算任务计数。 */
+function BotTopBarStatusButton({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const counts = useBotColumnCounts(bot)
+  if (counts.totalWaiting > 0) {
+    return (
+      <button
+        type="button"
+        className="kbw-bar-btn kbp-bar-status"
+        data-tone="fox"
+        onClick={() => openBotColumn(bot.id, 'tasks')}
+      >
+        <span className="kbp-fdot" aria-hidden />
+        <span>{t('profile.barWaiting', { count: counts.totalWaiting })}</span>
+      </button>
+    )
+  }
+  if (counts.working > 0) {
+    return (
+      <button
+        type="button"
+        className="kbw-bar-btn kbp-bar-status"
+        onClick={() => openBotColumn(bot.id, 'tasks')}
+      >
+        <TurnDots phase="working" className="text-(--thread-fox)" />
+        <span>{t('profile.barWorking', { count: counts.working })}</span>
+      </button>
+    )
+  }
+  return null
 }
 
 /** 开启 Bot 新对话，并自动退出配置中心与记忆文档视图。 */

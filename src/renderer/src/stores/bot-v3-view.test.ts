@@ -1,19 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BotView } from '@shared/bots'
+import type { BotSpaceList, BotView } from '@shared/bots'
 import type { MemoryEntry } from '@shared/memory'
 import { refreshBotMemory, useBotMemoryStore } from '@renderer/features/bots/bot-memory-store'
+import { refreshSpace, useSpaceStore } from '@renderer/features/bots/bot-space-store'
+import { createLayout, resolveSplitShownPanes, splitAt } from '@renderer/features/split/layout'
 import {
   activeBotPanel,
   botPanelWidth,
   botPanelWidthBounds,
   closeBotMemoryDoc,
   DEFAULT_BOT_PANEL_WIDTH,
+  estimateBotSheetWidth,
   MAX_BOT_PANEL_WIDTH,
   MIN_BOT_PANEL_WIDTH,
   openBotColumn,
   openBotMemoryDoc,
   openBotTask,
   resetBotPanelWidth,
+  resolveBotSheetLayout,
+  sameBotSheetLayout,
   setBotPanelOpen,
   setBotPanelOverlay,
   setBotPanelView,
@@ -33,6 +38,7 @@ import {
   normalizeBotManagePage,
   openBot,
   openBotManage,
+  setBotPagePanel,
   toggleTerminal,
   useViewStore,
 } from './view'
@@ -69,6 +75,7 @@ describe('Bot column & view store invariants', () => {
       memoryDoc: null,
     })
     useBotMemoryStore.setState({ entries: {} })
+    useSpaceStore.setState({ lists: {} })
   })
 
   afterEach(() => {
@@ -410,5 +417,130 @@ describe('Bot column & view store invariants', () => {
     useBotsStore.getState().receiveRemoved(bot.id)
     expect(useBotsStore.getState().emptyStart[sideKey]).toBeUndefined()
     expect(useBotsStore.getState().emptyStart[otherKey]).toBeDefined()
+  })
+
+  it('deduplicates concurrent refreshSpace calls and prevents stale responses from overwriting forced refreshes (#4720)', async () => {
+    const makeSpace = (totalBytes: number): BotSpaceList => ({
+      botId: 'bot-space',
+      displayPath: '/tmp/bot-space/workspace',
+      totalBytes,
+      notes: [],
+      inbox: [],
+      temp: [],
+    })
+
+    let resolveFirst!: (list: BotSpaceList) => void
+    const firstPromise = new Promise<BotSpaceList>((resolve) => {
+      resolveFirst = resolve
+    })
+    const firstFetcher = vi.fn().mockReturnValueOnce(firstPromise)
+
+    const p1 = refreshSpace('bot-space', { fetchList: firstFetcher })
+    const p2 = refreshSpace('bot-space', { fetchList: firstFetcher })
+    expect(firstFetcher).toHaveBeenCalledTimes(1)
+
+    // 强制刷新发起新请求并更快返回，后续旧慢请求落地时不得覆写缓存。
+    const forcedFetcher = vi.fn().mockResolvedValueOnce(makeSpace(2048))
+    const forced = await refreshSpace('bot-space', { force: true, fetchList: forcedFetcher })
+    expect(forcedFetcher).toHaveBeenCalledTimes(1)
+    expect(forced.totalBytes).toBe(2048)
+    expect(useSpaceStore.getState().lists['bot-space']?.totalBytes).toBe(2048)
+
+    resolveFirst(makeSpace(512))
+    await Promise.all([p1, p2])
+    expect(useSpaceStore.getState().lists['bot-space']?.totalBytes).toBe(2048)
+
+    // 失败请求结束后释放槽位且不清空已有缓存。
+    const failing = vi.fn().mockRejectedValueOnce(new Error('offline'))
+    await expect(refreshSpace('bot-space', { fetchList: failing })).rejects.toThrow('offline')
+    expect(useSpaceStore.getState().lists['bot-space']?.totalBytes).toBe(2048)
+  })
+
+  it('resolves equivalent initial and wide-window Bot sheet layouts to avoid mount double-renders (#4720)', () => {
+    const initial = resolveBotSheetLayout(0, DEFAULT_BOT_PANEL_WIDTH)
+    const wide = resolveBotSheetLayout(1200, DEFAULT_BOT_PANEL_WIDTH)
+    const wideAtThreshold = resolveBotSheetLayout(960, DEFAULT_BOT_PANEL_WIDTH)
+    expect(sameBotSheetLayout(initial, wide)).toBe(true)
+    expect(sameBotSheetLayout(wide, wideAtThreshold)).toBe(true)
+    expect(wide).toEqual({
+      floating: false,
+      dockedWidth: DEFAULT_BOT_PANEL_WIDTH,
+      floatWidth: DEFAULT_BOT_PANEL_WIDTH,
+    })
+
+    // 可用聊天区低于 560 px 时切为浮层模式并夹紧宽度。
+    const narrow = resolveBotSheetLayout(900, DEFAULT_BOT_PANEL_WIDTH)
+    expect(narrow.floating).toBe(true)
+    expect(sameBotSheetLayout(wide, narrow)).toBe(false)
+    expect(narrow.dockedWidth).toBe(340)
+    expect(narrow.floatWidth).toBe(DEFAULT_BOT_PANEL_WIDTH)
+
+    // 极窄窗口下浮层列宽不低于最小列宽，也不超过偏好列宽。
+    expect(resolveBotSheetLayout(360, DEFAULT_BOT_PANEL_WIDTH)).toEqual({
+      floating: true,
+      dockedWidth: MIN_BOT_PANEL_WIDTH,
+      floatWidth: 348,
+    })
+
+    // 历史测量按窗口宽度增量推算切页回挂初始宽度；无历史时窄窗直接预判浮层。
+    expect(estimateBotSheetWidth(null, 1400, DEFAULT_BOT_PANEL_WIDTH)).toBe(0)
+    expect(estimateBotSheetWidth(null, 800, DEFAULT_BOT_PANEL_WIDTH)).toBe(800)
+    expect(
+      estimateBotSheetWidth({ sheetWidth: 1140, windowWidth: 1400 }, 1400, DEFAULT_BOT_PANEL_WIDTH),
+    ).toBe(1140)
+    expect(
+      estimateBotSheetWidth({ sheetWidth: 1140, windowWidth: 1400 }, 800, DEFAULT_BOT_PANEL_WIDTH),
+    ).toBe(540)
+  })
+
+  it('skips redundant botPagePanel writes so unchanged remounts never notify view subscribers (#4720)', () => {
+    const listener = vi.fn()
+    const unsubscribe = useViewStore.subscribe(listener)
+    try {
+      setBotPagePanel('bot-1', 'sess-1')
+      expect(listener).toHaveBeenCalledTimes(1)
+      const ref1 = useViewStore.getState().botPagePanel
+      expect(ref1).toEqual({ botId: 'bot-1', panel: 'sess-1' })
+
+      // 相同 botId 与 panel 不应写入新对象或触发订阅通知。
+      setBotPagePanel('bot-1', 'sess-1')
+      expect(listener).toHaveBeenCalledTimes(1)
+      expect(useViewStore.getState().botPagePanel).toBe(ref1)
+
+      // 切换话题或 Bot 时正常更新。
+      setBotPagePanel('bot-1', 'sess-2')
+      expect(listener).toHaveBeenCalledTimes(2)
+      expect(useViewStore.getState().botPagePanel).toEqual({ botId: 'bot-1', panel: 'sess-2' })
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('resolves non-empty SplitView panes on frame 1 even before ResizeObserver measures (#4720)', () => {
+    const single = createLayout({
+      kind: 'session',
+      sessionId: 'sess-a',
+      projectPath: '/tmp/proj',
+    })
+    const p1 = single.focus
+    // 单窗格不依赖容器尺寸，size=null 时首帧即返回唯一窗格，消除白屏空帧。
+    expect(resolveSplitShownPanes(single, null, [])).toEqual([p1])
+
+    // 多窗格分屏在尚未测量时：若有含焦点窗格的先前可见列表则直接沿用，否则先渲染焦点窗格。
+    const split = splitAt(
+      single,
+      p1,
+      'right',
+      { kind: 'session', sessionId: 'sess-b', projectPath: '/tmp/proj' },
+      { width: 1200, height: 800 },
+    )!
+    const p2 = split.focus
+    expect(resolveSplitShownPanes(split, null, [])).toEqual([p2])
+    expect(resolveSplitShownPanes(split, null, [p1, p2])).toEqual([p1, p2])
+    expect(resolveSplitShownPanes(split, null, [p1])).toEqual([p2])
+
+    // 有实测尺寸时按空间折叠或同时展示全部窗格。
+    expect(resolveSplitShownPanes(split, { width: 1200, height: 800 }, [])).toEqual([p1, p2])
+    expect(resolveSplitShownPanes(split, { width: 500, height: 800 }, [p1, p2])).toEqual([p2])
   })
 })
