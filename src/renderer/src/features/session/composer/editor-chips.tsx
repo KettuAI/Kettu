@@ -21,6 +21,7 @@ import {
 } from '@codemirror/view'
 import type { EditorState, Line } from '@codemirror/state'
 import { createRoot, type Root } from 'react-dom/client'
+import { findSessionMentionTokens } from '@shared/bot-session-mentions'
 import { findSkillTokens } from '@shared/slash'
 import { RenderedChip, type ChipState } from './chip-view'
 import { findChips, findLinks, mentionEndingAt, type Chip, type ChipContext } from './chips'
@@ -159,6 +160,17 @@ function sameChip(a: Chip, b: Chip): boolean {
       a.quote.turnNumber === b.quote.turnNumber
     )
   }
+  if (a.kind === 'session' || b.kind === 'session') {
+    return (
+      a.kind === 'session' &&
+      b.kind === 'session' &&
+      a.session.id === b.session.id &&
+      a.session.sessionId === b.session.sessionId &&
+      a.session.title === b.session.title &&
+      a.session.projectName === b.session.projectName &&
+      a.session.hostId === b.session.hostId
+    )
+  }
   if (a.kind === 'bot' || b.kind === 'bot') {
     return (
       a.kind === 'bot' &&
@@ -205,6 +217,7 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
           ...(hooks.skills ? { skills: hooks.skills } : {}),
           resolve: hooks.resolve,
           ...(hooks.resolveQuote ? { resolveQuote: hooks.resolveQuote } : {}),
+          ...(hooks.resolveSession ? { resolveSession: hooks.resolveSession } : {}),
           githubRepo,
           githubRepos,
         }
@@ -310,7 +323,13 @@ function draw(
       marks.push(commandMark.range(chip.from, chip.to), slashMark.range(chip.from, chip.from + 1))
       continue
     }
-    if (chip.kind !== 'quote' && typing && typing.from <= chip.to && typing.to >= chip.from)
+    if (
+      chip.kind !== 'quote' &&
+      chip.kind !== 'session' &&
+      typing &&
+      typing.from <= chip.to &&
+      typing.to >= chip.from
+    )
       continue
     if (chip.kind === 'link') {
       let kept = false
@@ -428,6 +447,7 @@ const chipPlugin = ViewPlugin.fromClass(
         hooks?.skills !== before?.skills ||
         hooks?.resolve !== before?.resolve ||
         hooks?.resolveQuote !== before?.resolveQuote ||
+        hooks?.resolveSession !== before?.resolveSession ||
         hooks?.githubRepo?.owner !== before?.githubRepo?.owner ||
         hooks?.githubRepo?.repo !== before?.githubRepo?.repo
       const deleted = update.docChanged ? wholeChipsDeleted(update, this.found) : null
@@ -489,15 +509,27 @@ const chipPlugin = ViewPlugin.fromClass(
     copySelection(event: ClipboardEvent, isCut: boolean): boolean {
       const sel = this.view.state.selection.main
       if (sel.empty || !event.clipboardData) return false
-      const resolveQuote = this.view.state.facet(chipHooks)?.resolveQuote
-      if (!resolveQuote) return false
+      const hooks = this.view.state.facet(chipHooks)
+      const resolveQuote = hooks?.resolveQuote
+      const resolveSession = hooks?.resolveSession
+      if (!resolveQuote && !resolveSession) return false
       const raw = this.view.state.doc.sliceString(sel.from, sel.to)
-      const matched = findQuoteTokens(raw, resolveQuote)
-      if (matched.length === 0) return false
-      const quotes = matched.map((item) => item.quote)
-      event.clipboardData.setData('text/plain', serializeComposerQuotes(raw, quotes))
-      const encoded = encodeClipboardQuotes(raw, quotes)
-      if (encoded) event.clipboardData.setData(CLIPBOARD_QUOTES_MIME, encoded)
+      const matchedQuotes = resolveQuote ? findQuoteTokens(raw, resolveQuote) : []
+      const matchedSessions = resolveSession ? findSessionMentionTokens(raw, resolveSession) : []
+      if (matchedQuotes.length === 0 && matchedSessions.length === 0) return false
+      const quotes = matchedQuotes.map((item) => item.quote)
+      let plain = matchedQuotes.length > 0 ? serializeComposerQuotes(raw, quotes) : raw
+      if (matchedSessions.length > 0 && resolveSession) {
+        plain = plain.replace(/\[\[session:([A-Za-z0-9_-]+)\]\]/g, (full, id: string) => {
+          const found = resolveSession(id)
+          return found ? `"${found.title}"` : full
+        })
+      }
+      event.clipboardData.setData('text/plain', plain)
+      if (matchedQuotes.length > 0) {
+        const encoded = encodeClipboardQuotes(raw, quotes)
+        if (encoded) event.clipboardData.setData(CLIPBOARD_QUOTES_MIME, encoded)
+      }
       event.preventDefault()
       if (isCut) {
         this.view.dispatch({
