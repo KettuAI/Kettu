@@ -222,7 +222,10 @@
     "ssh_list_servers": "List managed SSH servers",
     "ssh_request_access": "Request SSH access",
     "ssh_read_file": "Read remote SSH file",
-    "ssh_exec": "Run SSH command"
+    "ssh_exec": "Run SSH command",
+    "ssh_list_ports": "List remote SSH ports",
+    "ssh_forward_port": "Forward remote SSH port",
+    "ssh_stop_forward": "Manage SSH port forwards"
   },
   "agyTool": {
     "invoke_subagent": "Start sub-agent",
@@ -2797,6 +2800,20 @@
       "unverifiedTitle": "Blocked: unverified SSH host {{alias}}",
       "unverifiedBody": "Verify and trust the fingerprint of {{host}} in Settings › SSH servers before agents can connect.",
       "openSettings": "Open Settings"
+    },
+    "forwards": {
+      "regionLabel": "Active SSH port forwards",
+      "countLabel_one": "{{count}} SSH tunnel",
+      "countLabel_other": "{{count}} SSH tunnels",
+      "open": "Preview",
+      "copyUrl": "Copy URL",
+      "disconnect": "Disconnect",
+      "disconnectAll": "Disconnect all",
+      "showAll": "Show all",
+      "hide": "Collapse",
+      "copiedToast": "Copied {{url}}",
+      "remoteHostHint": "Bound to 127.0.0.1 on {{host}}",
+      "localLoopbackOnly": "Bound to host 127.0.0.1"
     }
   },
   "stateRow": {

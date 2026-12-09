@@ -3704,6 +3704,8 @@
         "revoke": "撤销租约",
         "read_file": "读取文件",
         "exec": "执行命令",
+        "list_ports": "端口探测",
+        "port_forward": "端口转发",
         "blocked": "安全阻断"
       }
     },
@@ -3832,6 +3834,13 @@
       "revoke": "立即撤销",
       "revokeAll": "全部撤销"
     },
+    "forwards": {
+      "title": "活跃端口转发",
+      "open": "预览",
+      "copyUrl": "复制地址",
+      "stop": "断开",
+      "stopAll": "全部断开"
+    },
     "toast": {
       "disabledDisconnected": "已关闭托管 SSH，全部活跃连接已立即断开。",
       "serverAdded": "已添加 SSH 服务器。",
@@ -3841,7 +3850,10 @@
       "bulkUpdated_other": "已批量更新 {{count}} 台服务器。",
       "removed_other": "已删除 {{count}} 台服务器。",
       "leaseRevoked": "已撤销该 SSH 租约并强制断连。",
-      "allLeasesRevoked": "已撤销全部 SSH 租约并强制断连。"
+      "allLeasesRevoked": "已撤销全部 SSH 租约并强制断连。",
+      "forwardStopped": "已断开该 SSH 端口转发隧道。",
+      "allForwardsStopped": "已断开全部 SSH 端口转发隧道。",
+      "forwardCopied": "已复制 {{url}}"
     }
   },
   "providers": {

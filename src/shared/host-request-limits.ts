@@ -542,6 +542,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.answerSshRollout': AGENT_MS,
   'ssh.listLeases': HOST_MS,
   'ssh.revokeLease': HOST_MS,
+  'ssh.listForwards': HOST_MS,
+  'ssh.stopForward': HOST_MS,
   'ssh.probeServers': null,
   'providers.list': HOST_MS,
   'providers.get': HOST_MS,

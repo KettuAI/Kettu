@@ -206,7 +206,10 @@
     "ssh_list_servers": "列出托管 SSH 服务器",
     "ssh_request_access": "申请 SSH 访问授权",
     "ssh_read_file": "读取远程 SSH 文件",
-    "ssh_exec": "执行 SSH 命令"
+    "ssh_exec": "执行 SSH 命令",
+    "ssh_list_ports": "探测远程 SSH 端口",
+    "ssh_forward_port": "转发远程 SSH 端口",
+    "ssh_stop_forward": "管理 SSH 端口转发"
   },
   "agyTool": {
     "invoke_subagent": "启动子智能体",
@@ -2672,6 +2675,19 @@
       "unverifiedTitle": "已阻断：未验证的 SSH 主机 {{alias}}",
       "unverifiedBody": "请先在「设置 › SSH 服务器」中测试并信任 {{host}} 的主机指纹，智能体才能发起连接。",
       "openSettings": "打开设置"
+    },
+    "forwards": {
+      "regionLabel": "活跃 SSH 端口转发隧道",
+      "countLabel_other": "{{count}} 条 SSH 隧道",
+      "open": "预览",
+      "copyUrl": "复制地址",
+      "disconnect": "断开",
+      "disconnectAll": "全部断开",
+      "showAll": "展开",
+      "hide": "收起",
+      "copiedToast": "已复制 {{url}}",
+      "remoteHostHint": "监听在 {{host}} 的 127.0.0.1",
+      "localLoopbackOnly": "仅监听于主机 127.0.0.1"
     }
   },
   "stateRow": {

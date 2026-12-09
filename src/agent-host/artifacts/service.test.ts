@@ -144,6 +144,9 @@ describe('the servers a session attaches with', () => {
       'ssh_request_access',
       'ssh_read_file',
       'ssh_exec',
+      'ssh_list_ports',
+      'ssh_forward_port',
+      'ssh_stop_forward',
       'read_kettu_guide',
       // It only searches the descriptions of the tools behind the gateway.
       'find_tools',

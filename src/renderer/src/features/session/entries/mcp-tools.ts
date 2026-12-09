@@ -141,6 +141,9 @@ const TARGETS = {
   ssh_request_access: [{ list: 'servers', separator: ', ' }],
   ssh_read_file: ['path', 'server'],
   ssh_exec: ['command'],
+  ssh_list_ports: ['server'],
+  ssh_forward_port: ['server', 'remotePort'],
+  ssh_stop_forward: ['id'],
 } satisfies Record<KettuTool, readonly Target[]>
 
 const known = (tool: string): tool is KettuTool => Object.hasOwn(TARGETS, tool)

@@ -107,6 +107,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
   'ssh.revokeLease',
+  'ssh.stopForward',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */

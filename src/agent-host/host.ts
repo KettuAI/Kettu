@@ -1418,6 +1418,7 @@ export class AgentHost {
       recordAlert: (sessionId, draft) => this.sessions.sshAlertRecorded(sessionId, draft),
       audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
       onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
+      onForwardsChanged: (forwards) => this.hub.broadcast({ type: 'ssh.forwards', forwards }),
       botGrants: (sessionId) => {
         const ref = this.sessions.botRefOf(sessionId)
         return ref ? this.bots.sshGrantsFor(ref, sessionId) : null
@@ -2828,7 +2829,7 @@ export class AgentHost {
           this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
           this.decisionTools.turnEnded(sessionId)
-          this.sshTools.abortSession(sessionId)
+          this.sshTools.abortTurn(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
             this.options.send({ type: 'host:device-turn-ended', sessionId })
           }
@@ -3066,6 +3067,7 @@ export class AgentHost {
           }
           this.browserTabs.removeSessions([sessionId])
           this.bots.clearTemporaryGrantsForSession(sessionId)
+          this.sshTools.cleanupSession(sessionId)
           void this.bots.onMainSessionRemoved(sessionId)
           void this.bots.onLocalSessionRemoved(sessionId)
           this.hub.broadcast(event)
@@ -5444,10 +5446,29 @@ export class AgentHost {
 
   /** Updates the host-local Managed SSH vault snapshot; turning off immediately disconnects all sessions. */
   setSshVault(vault: SshVaultSnapshot): void {
-    const wasEnabled = this.sshVault.enabled
+    const prev = this.sshVault
     this.sshVault = vault
-    if (wasEnabled && !vault.enabled) {
+    if (prev.enabled && !vault.enabled) {
       this.sshTools.disconnectAll()
+      return
+    }
+    // 当服务器被删除、主机地址/端口变更或信任指纹被清除/替换时，立即回收对应连接与活跃隧道。
+    const nextById = new Map(vault.servers.filter((s) => !s.deletedAt).map((s) => [s.id, s]))
+    const invalidated: string[] = []
+    for (const oldServer of prev.servers) {
+      const next = nextById.get(oldServer.id)
+      if (
+        !next ||
+        next.host !== oldServer.host ||
+        next.port !== oldServer.port ||
+        next.username !== oldServer.username ||
+        next.hostKey?.fingerprint !== oldServer.hostKey?.fingerprint
+      ) {
+        invalidated.push(oldServer.id)
+      }
+    }
+    if (invalidated.length > 0) {
+      this.sshTools.onVaultServersInvalidated(invalidated)
     }
   }
 
@@ -7561,6 +7582,7 @@ export class AgentHost {
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
       this.sessions.shutdown()
+      this.sshTools.disconnectAll()
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
@@ -9395,6 +9417,10 @@ export class AgentHost {
         if (!leaseId) return { revoked: 0 }
         return { revoked: this.sshTools.leases.revoke(leaseId) ? 1 : 0 }
       },
+      'ssh.listForwards': (params) => this.sshTools.portForwards.list(params?.sessionId),
+      'ssh.stopForward': ({ id, sessionId, all }) => ({
+        stopped: this.sshTools.stopForwardsFromUi({ id, sessionId, all }),
+      }),
       'ssh.probeServers': async ({ serverIds }) => {
         const snap = this.sshVault
         const targets = serverIds

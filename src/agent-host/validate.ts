@@ -5830,6 +5830,28 @@ export function createValidators(platform: Platform): Validators {
         ...(o.all === undefined ? {} : { all: o.all }),
       }
     },
+    'ssh.listForwards': (params) => {
+      if (params === undefined) return undefined
+      const o = fields(params)
+      return o.sessionId === undefined ? {} : { sessionId: sessionId(o) }
+    },
+    'ssh.stopForward': (params) => {
+      const o = fields(params)
+      if (
+        o.id !== undefined &&
+        (typeof o.id !== 'string' || o.id.length === 0 || o.id.length > ID_CHARS)
+      ) {
+        throw invalidParams('id must be a valid string')
+      }
+      if (o.all !== undefined && typeof o.all !== 'boolean') {
+        throw invalidParams('all must be a boolean')
+      }
+      return {
+        ...(o.id === undefined ? {} : { id: o.id }),
+        ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }),
+        ...(o.all === undefined ? {} : { all: o.all }),
+      }
+    },
     'ssh.probeServers': (params) => {
       const o = fields(params)
       if (!Array.isArray(o.serverIds) || o.serverIds.length === 0 || o.serverIds.length > 100) {

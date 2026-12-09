@@ -2,12 +2,14 @@
 // Isolates local and paired remote hosts by `hostId` (`null` = this computer).
 
 import { create } from 'zustand'
-import type { SshAccessLease, SshVaultSnapshot } from '@shared/ssh-vault'
+import type { SshAccessLease, SshPortForward, SshVaultSnapshot } from '@shared/ssh-vault'
+import { hostAt } from '@renderer/lib/host'
 import type { HostScope } from './host-scope'
 
 export interface HostSshState {
   snapshot: SshVaultSnapshot | null
   leases: SshAccessLease[]
+  forwards: SshPortForward[]
   loaded: boolean
   loading: boolean
   error: string | null
@@ -16,6 +18,7 @@ export interface HostSshState {
 const EMPTY_HOST_SSH: HostSshState = {
   snapshot: null,
   leases: [],
+  forwards: [],
   loaded: false,
   loading: false,
   error: null,
@@ -66,17 +69,34 @@ export function receiveSshLeases(hostId: string | null, leases: SshAccessLease[]
   patchHost(hostId, { leases })
 }
 
-/** Loads both vault snapshot and active leases for the given host scope. */
+/** 更新指定主机的活跃 SSH 本地端口转发隧道快照（由 `ssh.forwards` 事件或拉取触发）。 */
+export function receiveSshForwards(hostId: string | null, forwards: SshPortForward[]): void {
+  patchHost(hostId, { forwards })
+}
+
+/** 主动向指定主机拉取一次当前活跃的 SSH 端口转发隧道列表。 */
+export async function loadHostSshForwards(hostId: string | null): Promise<void> {
+  try {
+    const forwards = await hostAt(hostId, 'ssh.listForwards', undefined)
+    receiveSshForwards(hostId, forwards)
+  } catch {
+    // 主机暂不可用或版本较旧时静默跳过，避免影响主启动流程。
+  }
+}
+
+/** Loads vault snapshot, active leases and active port forwards for the given host scope. */
 export async function refreshSshVault(scope: HostScope): Promise<void> {
   patchHost(scope.hostId, { loading: true, error: null })
   try {
-    const [snapshot, leases] = await Promise.all([
+    const [snapshot, leases, forwards] = await Promise.all([
       scope.api.sshVault.get(),
       scope.request('ssh.listLeases', undefined).catch(() => [] as SshAccessLease[]),
+      scope.request('ssh.listForwards', undefined).catch(() => [] as SshPortForward[]),
     ])
     patchHost(scope.hostId, {
       snapshot,
       leases,
+      forwards,
       loaded: true,
       loading: false,
       error: null,

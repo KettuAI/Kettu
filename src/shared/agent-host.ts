@@ -22,7 +22,12 @@ import type {
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
 import type { ExternalMcpStatus } from './external-mcp'
-import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
+import type {
+  SshAccessLease,
+  SshLeaseDurationMinutes,
+  SshPortForward,
+  SshTestResult,
+} from './ssh-vault'
 import type {
   AgentDefaultProviderChoice,
   AgentProviderBindingUpdateInput,
@@ -3637,6 +3642,14 @@ export interface HostContract {
     params: { leaseId?: string; all?: boolean }
     result: { revoked: number }
   }
+  'ssh.listForwards': {
+    params: { sessionId?: string } | void
+    result: SshPortForward[]
+  }
+  'ssh.stopForward': {
+    params: { id?: string; sessionId?: string; all?: boolean }
+    result: { stopped: number }
+  }
   'ssh.probeServers': {
     params: { serverIds: string[] }
     result: SshTestResult[]
@@ -4258,6 +4271,8 @@ export const HOST_METHODS = [
   'sessions.answerSshRollout',
   'ssh.listLeases',
   'ssh.revokeLease',
+  'ssh.listForwards',
+  'ssh.stopForward',
   'ssh.probeServers',
   'providers.list',
   'providers.get',
@@ -4311,6 +4326,7 @@ export type HostEvent =
   | { type: 'agent.removed'; agentId: AgentId }
   | { type: 'agent.options'; options: AgentOptions }
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
+  | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
   // `noProject` is absent from hosts that cannot pin No project.

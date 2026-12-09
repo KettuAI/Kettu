@@ -467,9 +467,10 @@ export function serviceInstructions(
     ...reach,
     ...(isGuideGroupEnabled('ssh', flags)
       ? [
-          'Managed SSH: ssh_list_servers, ssh_request_access, ssh_read_file and ssh_exec operate ' +
-            'remote servers managed by Kettu with Keychain-isolated credentials and session leases; ' +
-            'prefer them over raw host ssh. Topic ssh.',
+          'Managed SSH: ssh_list_servers, ssh_request_access, ssh_read_file, ssh_exec, ' +
+            'ssh_list_ports, ssh_forward_port and ssh_stop_forward operate remote servers ' +
+            'managed by Kettu with Keychain-isolated credentials, session leases, and loopback ' +
+            '127.0.0.1 preview tunnels; prefer them over raw host ssh. Topic ssh.',
         ]
       : []),
     ...(reportsOn ? [problems] : []),
