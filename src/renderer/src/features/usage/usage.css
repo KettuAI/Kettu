@@ -627,7 +627,9 @@
   min-width: 0;
 }
 .k-u-plan[data-failed] .k-u-rings,
-.k-u-plan[data-failed] .k-u-plan__line {
+.k-u-plan[data-failed] .k-u-plan__line,
+.k-u-plan[data-failed] .k-u-plan__pace,
+.k-u-plan[data-failed] .k-u-plan__below {
   opacity: 0.5;
 }
 .k-u-rings--empty {
@@ -676,6 +678,7 @@
 .k-u-plan__window {
   display: flex;
   flex-direction: column;
+  gap: 1px;
   min-width: 0;
 }
 .k-u-plan__line {
@@ -719,8 +722,34 @@
   .k-u-plan__line small {
     display: block;
   }
+  /* 宽卡下普通窗口已在行尾展开重置时间，隐藏仅作窄卡兜底的底栏倒计时以避免重复 */
+  .k-u-plan__next[data-compact-only],
+  .k-u-plan__end[data-compact-only] {
+    display: none;
+  }
+  .k-u-plan__end:has(> .k-u-plan__next[data-compact-only]) .k-u-plan__extras {
+    justify-content: flex-start;
+  }
+  .k-u-plan__end:has(> .k-u-plan__next[data-compact-only]) .k-u-plan__use {
+    margin-left: auto;
+  }
+  .k-u-plan__end[data-compact-only] + .k-u-plan__foot {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
 }
-/* Under a window: when it resets, or when it runs out at its pace before then */
+/* 按当前速率估算的预计用完提示，以警示色与下方实际重置时间拉开语义层级 */
+.k-u-plan__pace {
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--warning);
+}
+/* 窗口实际重置时间（中性静音色，与上方预测提示区分） */
 .k-u-plan__below {
   overflow: hidden;
   font-size: 11.5px;
@@ -728,9 +757,6 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--muted);
-}
-.k-u-plan__below[data-out] {
-  color: var(--plan-bad-text);
 }
 .k-u-plan__amount {
   overflow: hidden;
@@ -805,6 +831,12 @@
   justify-content: flex-end;
   gap: 6px 10px;
   min-width: 0;
+}
+.k-u-plan__end[data-extras-only] .k-u-plan__extras {
+  justify-content: flex-start;
+}
+.k-u-plan__end[data-extras-only] .k-u-plan__use {
+  margin-left: auto;
 }
 .k-u-plan__extra > b {
   flex: none;
