@@ -2911,6 +2911,11 @@
   gap: 3px;
   padding: 0 5px;
 }
+/* 窄屏折叠为纯图标胶囊后锁定不收缩，防止 shrink-1000 压扁胶囊导致图标裁切或溢出。 */
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-crumb:has(.ks-crumb__label) {
+  flex-shrink: 0;
+}
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb__label,
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__full {
   display: none;
@@ -3411,7 +3416,9 @@
   }
 }
 /* App Shell's buttons inherit their color, which outranks a color utility. */
+/* 顶栏左侧导航胶囊统一左对齐，避免收缩时继承按钮居中对齐导致左侧图标被裁切。 */
 .ks-crumb {
+  justify-content: flex-start;
   color: var(--shell-muted);
 }
 .ks-title,

@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { usePane } from '@renderer/features/split/pane-context'
 import { usePaneDragSource } from '@renderer/features/split/session-drag-model'
 import { PrBarChip } from '@renderer/features/git/pr-bar-chip'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { HeaderTools, SessionMoreMenu } from '@renderer/features/shell/header-tools'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
@@ -78,7 +79,7 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
               variant="quiet"
               size="compact"
               aria-label={label}
-              className="ks-crumb h-6.5 min-w-16 shrink-1000 gap-1.5 pr-2 pl-1 font-normal"
+              className="ks-crumb h-6.5 min-w-16 shrink-1000 justify-start gap-1.5 pr-2 pl-1 font-normal"
               onClick={() =>
                 backTo({ kind: 'session', sessionId: parent.id }, () =>
                   openSession(parent.id, parent.projectPath),
@@ -87,13 +88,18 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
             />
           }
         >
-          <Icon icon={ArrowLeft01Icon} size={13} />
+          <Glyph icon={ArrowLeft01Icon} size={13} className="shrink-0" />
           {parent.origin === 'subagent' ? (
-            <Icon icon={SUBAGENT_ICON} size={14} />
+            <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
           ) : (
-            <AgentMark agent={parent.agentId} size={14} hostId={hostOfSession(parent)} />
+            <AgentMark
+              agent={parent.agentId}
+              size={14}
+              hostId={hostOfSession(parent)}
+              className="shrink-0"
+            />
           )}
-          <span className="ks-crumb__label max-w-24 truncate">{title}</span>
+          <span className="ks-crumb__label min-w-0 max-w-24 truncate">{title}</span>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
@@ -115,13 +121,21 @@ function BotCrumb({ summary }: { summary: SessionSummary }) {
       <Button
         variant="quiet"
         size="compact"
-        className="ks-crumb min-w-16 shrink-1000 gap-1.5 px-1.5"
+        className="ks-crumb min-w-16 shrink-1000 justify-start gap-1.5 px-1.5"
         aria-label={t('page.back', { name })}
         title={t('page.back', { name })}
         onClick={() => openBot(ref.botId)}
       >
-        {bot && <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />}
-        <span className="ks-crumb__label truncate">{name}</span>
+        {bot && (
+          <BotAvatar
+            avatar={bot.avatar}
+            name={bot.name}
+            botId={bot.id}
+            size={14}
+            className="shrink-0"
+          />
+        )}
+        <span className="ks-crumb__label min-w-0 truncate">{name}</span>
       </Button>
       <span className="ks-crumb-sep">
         <Icon icon={ArrowRight01Icon} size={14} />
@@ -345,11 +359,11 @@ export const SessionHeader = memo(function SessionHeader({
             <Button
               variant="quiet"
               size="compact"
-              className="ks-crumb min-w-16 shrink-1000 px-1.5"
+              className="ks-crumb min-w-16 shrink-1000 justify-start px-1.5"
               aria-label={ts('routine.link', { name: routine.name })}
               onClick={() => openRoutine(summary.routine!.routineId)}
             >
-              <span className="truncate">{routine.name}</span>
+              <span className="min-w-0 truncate">{routine.name}</span>
             </Button>
             <span className="ks-crumb-sep">
               <Icon icon={ArrowRight01Icon} size={14} />
