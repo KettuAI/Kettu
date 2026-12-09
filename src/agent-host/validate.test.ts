@@ -4067,4 +4067,35 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('validates optional start options on bots.sendMain with parity to bots.sendChat (#4807)', () => {
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        start: {
+          agentId: 'claude-code',
+          model: 'claude-opus-4-6',
+          effort: 'high',
+          mode: 'bypassPermissions',
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      text: 'Hello',
+      start: {
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        mode: 'bypassPermissions',
+      },
+    })
+    rejects(() =>
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        start: { mode: 123 },
+      }),
+    )
+  })
 })

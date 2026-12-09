@@ -13,7 +13,12 @@ import {
   sshGrantsAt,
   widerGrantIndices,
 } from './bot-grants'
-import type { BotGrant } from './bots'
+import {
+  resolveAuthorizedTarget,
+  type BotAuthorizedHost,
+  type BotGrant,
+  type BotHostTarget,
+} from './bots'
 
 describe('Bot grant levels', () => {
   it('runs a session at the lowest of its grant, its entry ceiling and what was asked for', () => {
@@ -66,6 +71,9 @@ describe('Bot grant levels', () => {
     // A computer grant does not cover folders that are not projects.
     expect(at(null, '/Users/dev/other', 'extra_folder')).toBeNull()
     expect(at(null, '/Users/dev/notes', 'extra_folder')).toBe('read')
+    // Subdirectories under a granted folder inherit its level; sibling prefixes never match (#4281).
+    expect(at(null, '/Users/dev/notes/sub/nested', 'extra_folder')).toBe('read')
+    expect(at(null, '/Users/dev/notes-private', 'extra_folder')).toBeNull()
     // Grants never cross computers.
     expect(at('host-linux', '/srv/api', 'project')).toBe('commands')
     expect(at('host-linux', '/srv/billing', 'project')).toBeNull()
@@ -281,5 +289,62 @@ describe('wider grant detection for Bot-proposed create_bot cards', () => {
       { kind: 'ssh', serverId: 'srv-stage', level: 'exec' },
     ]
     expect(widerGrantIndices(proposed, proposerGrants, () => 'darwin')).toEqual([1, 2])
+  })
+
+  it('resolves subdirectories inside granted extra folders while rejecting sibling prefixes and dangerous subdirs (#4281)', () => {
+    const localHost: BotHostTarget = {
+      hostId: null,
+      name: 'MacBook Pro',
+      platform: 'darwin',
+      online: true,
+      self: true,
+      projects: [{ path: '/Users/alice/repo', name: 'repo' }],
+      agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+      load: { cpuPct: null, memPct: null, workingSessions: 0 },
+    }
+    const remoteHost: BotHostTarget = {
+      hostId: 'host-linux',
+      name: 'Linux Box',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/api', name: 'api' }],
+      agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+      load: { cpuPct: null, memPct: null, workingSessions: 0 },
+    }
+    const hosts: BotAuthorizedHost[] = [
+      {
+        hostId: 'host-linux',
+        projectMode: 'all_projects',
+        projects: [],
+        extraFolders: [{ path: '/srv/shared/notes', name: 'notes', access: 'write' }],
+      },
+    ]
+
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: hosts },
+        'host-linux',
+        '/srv/shared/notes/ideas/sub',
+        [localHost, remoteHost],
+      ),
+    ).toMatchObject({
+      ok: true,
+      source: 'extra_folder',
+      folderAccess: 'write',
+      project: { path: '/srv/shared/notes/ideas/sub', name: 'sub' },
+    })
+    expect(
+      resolveAuthorizedTarget({ authorizedHosts: hosts }, 'host-linux', '/srv/shared/notes-other', [
+        localHost,
+        remoteHost,
+      ]),
+    ).toMatchObject({ ok: false })
+    expect(
+      resolveAuthorizedTarget({ authorizedHosts: hosts }, 'host-linux', '/srv/shared/notes/.ssh', [
+        localHost,
+        remoteHost,
+      ]),
+    ).toMatchObject({ ok: false, code: 'dangerous_path' })
   })
 })

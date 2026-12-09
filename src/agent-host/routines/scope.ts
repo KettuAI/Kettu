@@ -48,12 +48,15 @@ function allowedKinds(level: PermissionScope['level']): readonly ToolKind[] {
 export interface ScopeCheckOptions {
   /** 允许对项目目录之外的路径执行只读与搜索操作（如定时任务启用 full-access 时）。 */
   allowOutsideReads?: boolean
+  /** 除项目目录外，允许按当前 scope 级别进行读写与命令执行的额外已授权文件夹根路径。 */
+  writeRoots?: readonly string[]
 }
 
 /**
  * Whether the request is inside the scope: its kind at the level, every location it names in
- * the project and outside `.git`, and no location only for the kinds that name none. Reads and
- * searches may also name locations under `readRoots`, or anywhere when `allowOutsideReads` is set.
+ * the project (or an explicitly granted `writeRoots` folder) and outside `.git`, and no location
+ * only for the kinds that name none. Reads and searches may also name locations under `readRoots`,
+ * or anywhere when `allowOutsideReads` is set.
  */
 export function withinScope(
   scope: PermissionScope,
@@ -71,16 +74,26 @@ export function withinScope(
   if (locations.length === 0) {
     return toolKind === 'think' || toolKind === 'fetch' || toolKind === 'execute'
   }
+  const sep = separator(platform)
   const project = pathKey(projectPath, platform)
-  const git = pathKey(`${projectPath}${separator(platform)}.git`, platform)
+  const git = pathKey(`${projectPath}${sep}.git`, platform)
   const edit = toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move'
   const roots = reading ? readRoots.map((root) => pathKey(root, platform)) : []
+  const writeEntries = (options?.writeRoots ?? []).map((root) => ({
+    key: pathKey(root, platform),
+    git: pathKey(`${root}${sep}.git`, platform),
+  }))
   return locations.every((location) => {
     const key = locationKey(projectPath, location, platform)
-    if (!inside(key, project, platform)) {
-      return roots.some((root) => inside(key, root, platform))
+    if (inside(key, project, platform)) {
+      return !edit || !inside(key, git, platform)
     }
-    return !edit || !inside(key, git, platform)
+    for (const writable of writeEntries) {
+      if (inside(key, writable.key, platform)) {
+        return !edit || !inside(key, writable.git, platform)
+      }
+    }
+    return roots.some((root) => inside(key, root, platform))
   })
 }
 

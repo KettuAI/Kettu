@@ -1984,4 +1984,71 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     )
     expect(seen.asked).toHaveLength(0)
   })
+
+  it('settles pending permission dialogs and clears extension UI BEFORE sending clear_queue/abort on cancel (#4159)', async () => {
+    const { connection, spawned, cwd } = await connect({ version: '1.5.2' })
+    const opened = await connection.newSession(cwd, { enforcePermissions: true })
+    const pi = spawned[0]!
+    const nonce = pi.options.env[PERMISSION_NONCE_VARIABLE]!
+
+    let pendingSignal: AbortSignal | null = null
+    const seen = watch((_request, signal) => {
+      pendingSignal = signal
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason as Error))
+      })
+    })
+    connection.register(opened.sessionId, seen.target)
+
+    // Populate extension UI status so we also verify cancel() clears extensionUi cleanly.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'st-1',
+      method: 'setStatus',
+      statusKey: 'gate',
+      statusText: 'Awaiting approval',
+    })
+    await vi.waitFor(() =>
+      expect(seen.thread().session.extensionUi?.statuses).toEqual([
+        { key: 'gate', text: 'Awaiting approval' },
+      ]),
+    )
+
+    pi.runs.push([{ type: 'agent_start' }])
+    const running = connection.prompt(opened.sessionId, [{ type: 'text', text: 'run bash' }])
+    await vi.waitFor(() => expect(pi.sent('prompt')).toHaveLength(1))
+
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'req-gate-cancel',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce,
+        toolCallId: 'call-gate-cancel',
+        toolName: 'bash',
+        input: { command: 'echo hi' },
+      }),
+    })
+    await vi.waitFor(() => expect(pendingSignal).not.toBeNull())
+
+    await connection.cancel(opened.sessionId)
+    expect(pendingSignal!.aborted).toBe(true)
+    expect(seen.thread().session.extensionUi).toBeNull()
+    expect((await running).stopReason).toBe('cancelled')
+
+    // Wire ordering: extension_ui_response(cancelled) must precede clear_queue and abort, and fire once.
+    const types = pi.commands.map((cmd) => cmd.type)
+    const uiIdx = types.indexOf('extension_ui_response')
+    const clearIdx = types.indexOf('clear_queue')
+    const abortIdx = types.indexOf('abort')
+    expect(uiIdx).toBeGreaterThanOrEqual(0)
+    expect(clearIdx).toBeGreaterThan(uiIdx)
+    expect(abortIdx).toBeGreaterThan(clearIdx)
+    expect(pi.sent('extension_ui_response')).toEqual([
+      { type: 'extension_ui_response', id: 'req-gate-cancel', cancelled: true },
+    ])
+
+    await connection.closeSession(opened.sessionId)
+  })
 })

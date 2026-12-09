@@ -3,6 +3,7 @@
 import {
   BOT_MAX_GRANTS,
   isBotGrant,
+  isBotPathEqualOrInside,
   normalizeAuthorizedHosts,
   normalizeBotProjectPath,
   type BotAuthorizedFolder,
@@ -214,11 +215,12 @@ export function grantLevelForTarget(
 ): BotGrantLevel | null {
   const want = normalizeBotProjectPath(target.path, platform)
   const same = (path: string) => normalizeBotProjectPath(path, platform) === want
+  const coversFolder = (root: string) => isBotPathEqualOrInside(target.path, root, platform)
   let level: BotGrantLevel | null = null
   for (const grant of grants) {
     if (grant.kind === 'ssh' || grant.hostId !== target.hostId) continue
     if (target.source === 'extra_folder') {
-      if (grant.kind === 'folder' && same(grant.path)) level = maxLevel(level, grant.level)
+      if (grant.kind === 'folder' && coversFolder(grant.path)) level = maxLevel(level, grant.level)
       continue
     }
     if (grant.kind === 'computer' || (grant.kind === 'project' && same(grant.path))) {
@@ -230,7 +232,7 @@ export function grantLevelForTarget(
     const covers =
       target.source === 'project'
         ? once.projectMode === 'all_projects' || once.projectPaths.some(same)
-        : (once.folderPaths ?? []).some(same)
+        : (once.folderPaths ?? []).some(coversFolder)
     if (covers) level = maxLevel(level, once.level ?? 'read')
   }
   return level

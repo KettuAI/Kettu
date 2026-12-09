@@ -2975,6 +2975,7 @@ export class AgentHost {
           })
       },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
+      botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
       restoreBotChat: (sessionId) =>
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       botMainContext: (botId, sessionId) =>
@@ -2985,6 +2986,8 @@ export class AgentHost {
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      botWorkHasActiveRequest: (sessionId) =>
+        this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -8235,7 +8238,19 @@ export class AgentHost {
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(beforeOffset !== undefined ? { beforeOffset } : {}),
         }),
-      'sessions.retry': ({ sessionId }, { portId }) => {
+      'sessions.retry': async ({ sessionId }, { portId }) => {
+        if (sessions.isBotWork(sessionId)) {
+          await sessions.assertUserRetryableBotWork(sessionId)
+          const rearm = await this.bots.rearmForRework(null, sessionId)
+          try {
+            const started = await sessions.retryBotWork(sessionId, portId)
+            if (!started) await rearm?.rollback()
+          } catch (error) {
+            await rearm?.rollback()
+            throw error
+          }
+          return
+        }
         sessions.assertUserWritable(sessionId)
         return sessions.retry(sessionId, portId)
       },

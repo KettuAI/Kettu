@@ -2128,6 +2128,7 @@ export interface HostContract {
       content?: UserContent[]
       sourceSessionId?: string
       sourceHostId?: string | null
+      start?: BotChatStart
     }
     result: { sessionId: string; bot: BotView }
   }

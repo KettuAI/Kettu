@@ -1,16 +1,22 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import type { Bot, BotGrantLevel } from '@shared/bots'
-import type { ConfigOption, PermissionOption, StopReason, ToolEntry } from '@shared/thread'
+import type {
+  ConfigOption,
+  FromSession,
+  PermissionOption,
+  StopReason,
+  ToolEntry,
+} from '@shared/thread'
 import type { AgentManager } from '../agents'
-import type { PermissionRequest, SessionTarget } from '../connection'
+import type { PermissionRequest, PromptBlock, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 
 const ALLOW_AND_DENY: PermissionOption[] = [
@@ -96,6 +102,8 @@ describe("A Bot main chat's permissions in its workspace", () => {
     botMainScope?: ConstructorParameters<typeof SessionManager>[0]['botMainScope']
     botChatLevel?: ConstructorParameters<typeof SessionManager>[0]['botChatLevel']
     botChatCeiling?: ConstructorParameters<typeof SessionManager>[0]['botChatCeiling']
+    botReadRoots?: ConstructorParameters<typeof SessionManager>[0]['botReadRoots']
+    botWriteRoots?: ConstructorParameters<typeof SessionManager>[0]['botWriteRoots']
     initialConfig?: ConfigOption[]
     agentId?: Bot['agentId']
   }) {
@@ -104,6 +112,8 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ? structuredClone(options.initialConfig)
       : []
     const setConfigCalls: { optionId: string; value: string | boolean }[] = []
+    const newSessionCalls: { cwd: string; fullAccess?: boolean }[] = []
+    const loadSessionCalls: { sessionId: string; fullAccess?: boolean }[] = []
     const agentId = options?.agentId ?? 'claude-code'
     const connection = {
       isClosed: false,
@@ -112,15 +122,22 @@ describe("A Bot main chat's permissions in its workspace", () => {
         target = t
       },
       unregister: () => {},
-      newSession: async () => ({
-        sessionId: 'acp-bot-main',
-        config: structuredClone(currentConfig),
-        commands: [],
-      }),
-      loadSession: async () => ({
-        config: structuredClone(currentConfig),
-        commands: [],
-      }),
+      reopen: () => {},
+      newSession: async (cwd: string, attach?: { fullAccess?: boolean }) => {
+        newSessionCalls.push({ cwd, fullAccess: attach?.fullAccess })
+        return {
+          sessionId: 'acp-bot-main',
+          config: structuredClone(currentConfig),
+          commands: [],
+        }
+      },
+      loadSession: async (sessionId: string, _cwd: string, attach?: { fullAccess?: boolean }) => {
+        loadSessionCalls.push({ sessionId, fullAccess: attach?.fullAccess })
+        return {
+          config: structuredClone(currentConfig),
+          commands: [],
+        }
+      },
       setConfigOption: async (_acpSessionId: string, optionId: string, value: string | boolean) => {
         setConfigCalls.push({ optionId, value })
         currentConfig = currentConfig.map((opt) =>
@@ -184,9 +201,17 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ...(options?.botMainScope ? { botMainScope: options.botMainScope } : {}),
       ...(options?.botChatLevel ? { botChatLevel: options.botChatLevel } : {}),
       ...(options?.botChatCeiling ? { botChatCeiling: options.botChatCeiling } : {}),
+      ...(options?.botReadRoots ? { botReadRoots: options.botReadRoots } : {}),
+      ...(options?.botWriteRoots ? { botWriteRoots: options.botWriteRoots } : {}),
     })
     managers.push(sessions)
-    return { sessions, getTarget: () => target, setConfigCalls }
+    return {
+      sessions,
+      getTarget: () => target,
+      setConfigCalls,
+      newSessionCalls,
+      loadSessionCalls,
+    }
   }
 
   it('allows reads, edits and commands inside workspaceDir and never outside it', async () => {
@@ -619,5 +644,682 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
     await agyReloaded.sessions.load()
     expect(agyReloaded.sessions.starterRank(agyMain)).toBe(4)
+  })
+
+  it('launches ranked agents in native Full access mode when chatLevel is full without explicit start.mode and preserves fullAccess on reopen (#4807)', async () => {
+    const cases: Array<{
+      agentId: Bot['agentId']
+      expectedMode: string
+      choices: Array<{ value: string; name: string }>
+    }> = [
+      {
+        agentId: 'claude-code',
+        expectedMode: 'bypassPermissions',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'acceptEdits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+      {
+        agentId: 'codex',
+        expectedMode: 'agent-full-access',
+        choices: [
+          { value: 'read-only', name: 'Read only' },
+          { value: 'workspace-write', name: 'Workspace write' },
+          { value: 'agent-full-access', name: 'Full access' },
+        ],
+      },
+      {
+        agentId: 'grok',
+        expectedMode: 'bypassPermissions',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+      {
+        agentId: 'antigravity',
+        expectedMode: ANTIGRAVITY_FULL_ACCESS,
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+      },
+    ]
+
+    for (const item of cases) {
+      const modeOption: ConfigOption = {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: item.choices[0]!.value,
+        choices: item.choices,
+      }
+      const h = createHarness({
+        agentId: item.agentId,
+        initialConfig: [modeOption],
+        botChatLevel: () => 'full',
+      })
+      await h.sessions.load()
+      const bot = makeBot({
+        id: `bot-full-${item.agentId}`,
+        agentId: item.agentId,
+        chatLevel: 'full',
+      })
+      const { sessionId } = await h.sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: bot.name,
+        level: 'full',
+      })
+      expect(h.newSessionCalls[0]?.fullAccess).toBe(true)
+      expect(h.setConfigCalls).toContainEqual({ optionId: 'mode', value: item.expectedMode })
+      expect(h.sessions.starterRank(sessionId)).toBe(4)
+
+      // Shut down and reopen from stored record: fullAccess must be preserved on loadSession.
+      h.sessions.shutdown()
+      await h.sessions.flush()
+      const hReopen = createHarness({
+        agentId: item.agentId,
+        initialConfig: [
+          {
+            ...modeOption,
+            value: item.expectedMode,
+          },
+        ],
+        botChatLevel: () => 'full',
+      })
+      await hReopen.sessions.load()
+      await hReopen.sessions.queue(sessionId, [{ type: 'text', text: 'Continue after restart' }])
+      await vi.waitFor(() => expect(hReopen.loadSessionCalls).toHaveLength(1))
+      expect(hReopen.loadSessionCalls[0]?.fullAccess).toBe(true)
+      hReopen.sessions.shutdown()
+      await hReopen.sessions.flush()
+
+      // Also verify cross-agent 'full-access' alias normalizes cleanly to the agent's native mode on a fresh session.
+      const hAlias = createHarness({
+        agentId: item.agentId,
+        initialConfig: [modeOption],
+        botChatLevel: () => 'commands',
+      })
+      await hAlias.sessions.load()
+      await hAlias.sessions.createBotMainSession({
+        bot: makeBot({ id: `bot-alias-${item.agentId}`, agentId: item.agentId }),
+        workspaceDir,
+        workspaceScoped: true,
+        title: `${bot.name} alias`,
+        level: 'commands',
+        mode: 'full-access',
+      })
+      expect(hAlias.newSessionCalls[0]?.fullAccess).toBe(true)
+      expect(hAlias.setConfigCalls).toContainEqual({ optionId: 'mode', value: item.expectedMode })
+      hAlias.sessions.shutdown()
+      await hAlias.sessions.flush()
+    }
+  })
+
+  it('allows reads and writes inside granted folder subdirectories across scope-gated, native-auto, symlinked, and Pi full-access Bot sessions (#4281)', async () => {
+    const realShared = path.join(tmpDir, 'real-share', 'ideas')
+    const subDir = path.join(realShared, 'sub')
+    const linkShared = path.join(tmpDir, 'link-ideas')
+    await mkdir(subDir, { recursive: true })
+    await symlink(realShared, linkShared)
+
+    // 1. Scope-gated Claude Code bot_main: granted writable folder subdirectory is allowed, while ungranted project edit still waits.
+    const claude = createHarness({
+      agentId: 'claude-code',
+      botReadRoots: () => [realShared, linkShared],
+      botWriteRoots: () => [realShared, linkShared],
+    })
+    await claude.sessions.load()
+    const claudeBot = makeBot({ agentId: 'claude-code' })
+    await claude.sessions.createBotMainSession({
+      bot: claudeBot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: claudeBot.name,
+      level: 'commands',
+    })
+    const claudeTarget = claude.getTarget()!
+    expect(
+      await claudeTarget.requestPermission(
+        makeToolPermissionRequest('granted-sub-read', 'read', [
+          path.join(linkShared, 'sub', 'a.md'),
+        ]),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+    expect(
+      await claudeTarget.requestPermission(
+        makeToolPermissionRequest('granted-sub-edit', 'edit', [
+          path.join(realShared, 'sub', 'a.md'),
+        ]),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    // 2. Native-mode Antigravity bot_main (routineScope === null): outside write inside granted folder auto-approves, while ungranted folder still waits.
+    const agyMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'auto',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+    const agy = createHarness({
+      agentId: 'antigravity',
+      initialConfig: [agyMode],
+      botReadRoots: () => [realShared, linkShared],
+      botWriteRoots: () => [realShared, linkShared],
+    })
+    await agy.sessions.load()
+    const agyBot = makeBot({ id: 'bot-agy-folder', agentId: 'antigravity' })
+    await agy.sessions.createBotMainSession({
+      bot: agyBot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: agyBot.name,
+      level: 'commands',
+    })
+    const agyTarget = agy.getTarget()!
+    expect(
+      await agyTarget.requestPermission(
+        {
+          ...makeToolPermissionRequest('agy-granted-sub-edit', 'edit', [
+            path.join(linkShared, 'sub', 'plan.md'),
+          ]),
+          risk: 'risky',
+        },
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    // Ungranted project outside workspaceDir still waits for user approval.
+    const ungrantedAbort = new AbortController()
+    let ungrantedSettled = false
+    const ungrantedPromise = agyTarget
+      .requestPermission(
+        {
+          ...makeToolPermissionRequest('agy-ungranted-edit', 'edit', [
+            path.join(projectDir, 'index.ts'),
+          ]),
+          risk: 'risky',
+        },
+        ungrantedAbort.signal,
+      )
+      .then((res) => {
+        ungrantedSettled = true
+        return res
+      })
+      .catch(() => 'aborted')
+    await new Promise((r) => setTimeout(r, 15))
+    expect(ungrantedSettled).toBe(false)
+    ungrantedAbort.abort(new Error('cleanup'))
+    await ungrantedPromise
+
+    // 3. Pi bot_work at level 'full' enables sessionAlwaysAllow and auto-approves non-destructive edits in subdirectories.
+    const pi = createHarness({
+      agentId: 'pi',
+      botReadRoots: () => [realShared],
+      botWriteRoots: () => [realShared],
+    })
+    await pi.sessions.load()
+    const piBot = makeBot({ id: 'bot-pi-folder', agentId: 'pi' })
+    await pi.sessions.createBotWorkSession({
+      projectPath: realShared,
+      agentId: 'pi',
+      model: null,
+      prompt: 'Edit file in subdir',
+      title: 'Pi folder work',
+      level: 'full',
+      registerProject: false,
+      bot: {
+        botId: piBot.id,
+        role: 'work',
+        requestId: 'req-pi-full',
+        homeHostId: null,
+        botName: piBot.name,
+        botHandle: piBot.handle,
+        sourceKind: 'main',
+      },
+    })
+    const piTarget = pi.getTarget()!
+    expect(
+      await piTarget.requestPermission(
+        makeToolPermissionRequest('pi-full-sub-edit', 'edit', [path.join(subDir, 'notes.md')]),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+  })
+})
+
+describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)', () => {
+  interface PromptInvocation {
+    index: number
+    blocks: readonly PromptBlock[]
+    target: SessionTarget | null
+    resolve: (result: PromptResult) => void
+  }
+
+  let tmpDir: string
+  let workspaceDir: string
+  const managers: SessionManager[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(tmpdir(), 'kettu-bot-stall-'))
+    workspaceDir = path.join(tmpDir, 'bots', 'bot-stall-112233', 'workspace')
+    await mkdir(workspaceDir, { recursive: true })
+  })
+
+  afterEach(async () => {
+    for (const manager of managers.splice(0)) {
+      manager.shutdown()
+      await manager.flush()
+    }
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  function makeReportFrom(): FromSession {
+    return {
+      sessionId: 'work-session-1',
+      title: 'Build feature',
+      ended: { agent: 'Antigravity', stopReason: 'end_turn', completedAt: 5000 },
+    }
+  }
+
+  function createStallHarness(options?: {
+    botReportSilentStallMs?: number
+    cancelFallbackMs?: number
+    releaseHiddenMs?: number
+    initialConfig?: ConfigOption[]
+    botWorkHasActiveRequest?: (sessionId: string) => boolean
+    onPrompt?: (invocation: PromptInvocation) => void
+  }) {
+    const closeCalls: string[] = []
+    const cancelCalls: string[] = []
+    const promptCalls: PromptInvocation[] = []
+    const promptWaiters: Array<{ count: number; resolve: () => void }> = []
+    let target: SessionTarget | null = null
+    let currentConfig: ConfigOption[] = options?.initialConfig
+      ? structuredClone(options.initialConfig)
+      : []
+
+    const waitForPromptCount = (count: number): Promise<void> => {
+      if (promptCalls.length >= count) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        promptWaiters.push({ count, resolve })
+      })
+    }
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: (_acpId: string, nextTarget: SessionTarget) => {
+        target = nextTarget
+      },
+      unregister: () => {
+        target = null
+      },
+      reopen: () => {},
+      newSession: async () => ({
+        sessionId: 'acp-bot-stall',
+        config: structuredClone(currentConfig),
+      }),
+      loadSession: async () => ({ config: structuredClone(currentConfig) }),
+      resumeSession: async () => ({ config: structuredClone(currentConfig) }),
+      setConfigOption: async (_acpSessionId: string, optionId: string, value: string | boolean) => {
+        currentConfig = currentConfig.map((opt) =>
+          opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt,
+        )
+        return structuredClone(currentConfig)
+      },
+      closeSession: async (sessionId: string) => {
+        closeCalls.push(sessionId)
+      },
+      prompt: (_sessionId: string, blocks: readonly PromptBlock[]) => {
+        let resolve!: (result: PromptResult) => void
+        const promise = new Promise<PromptResult>((res) => {
+          resolve = res
+        })
+        const invocation: PromptInvocation = {
+          index: promptCalls.length,
+          blocks,
+          target,
+          resolve,
+        }
+        promptCalls.push(invocation)
+        for (let i = promptWaiters.length - 1; i >= 0; i--) {
+          if (promptCalls.length >= promptWaiters[i]!.count) {
+            promptWaiters.splice(i, 1)[0]!.resolve()
+          }
+        }
+        options?.onPrompt?.(invocation)
+        return promise
+      },
+      cancel: async (sessionId: string) => {
+        cancelCalls.push(sessionId)
+      },
+    }
+
+    const runtime = {
+      agentId: 'antigravity' as const,
+      init: {
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          closeSession: true,
+          steering: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Antigravity',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(tmpDir, () => {}),
+      returned: returnedFile(tmpDir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(tmpDir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => ({ startModes: {} }) as never,
+      ...(options?.botWorkHasActiveRequest
+        ? { botWorkHasActiveRequest: options.botWorkHasActiveRequest }
+        : {}),
+      timings: {
+        ...(options?.botReportSilentStallMs !== undefined
+          ? { botReportSilentStallMs: options.botReportSilentStallMs }
+          : {}),
+        ...(options?.cancelFallbackMs !== undefined
+          ? { cancelFallbackMs: options.cancelFallbackMs }
+          : {}),
+        ...(options?.releaseHiddenMs !== undefined
+          ? { releaseHiddenMs: options.releaseHiddenMs }
+          : {}),
+      },
+    })
+    managers.push(sessions)
+    return { sessions, closeCalls, cancelCalls, promptCalls, waitForPromptCount }
+  }
+
+  it('defaults botReportSilentStallMs to 5 minutes (300_000 ms) so long-context reasoning turns are not aborted (#4714)', () => {
+    expect(SESSION_TIMINGS.botReportSilentStallMs).toBe(300_000)
+  })
+
+  it('disarms silent stall on plan updates, real usage progression, request effects, and contextRefresh (#4714)', async () => {
+    const scenarios = ['plan', 'usage', 'request', 'contextRefresh'] as const
+    for (const kind of scenarios) {
+      let pendingPrompt: PromptInvocation | null = null
+      const harness = createStallHarness({
+        botReportSilentStallMs: 35,
+        cancelFallbackMs: 15,
+        onPrompt: (inv) => {
+          pendingPrompt = inv
+          if (kind === 'plan') {
+            inv.target?.apply({
+              patches: [
+                {
+                  op: 'entry.add',
+                  entry: {
+                    kind: 'plan',
+                    id: 'plan-1',
+                    items: [{ content: 'Inspect logs', status: 'in_progress', priority: 'medium' }],
+                  },
+                },
+              ],
+              effects: [],
+            })
+          } else if (kind === 'usage') {
+            inv.target?.apply({
+              patches: [
+                {
+                  op: 'session.update',
+                  changes: {
+                    usage: {
+                      used: 42_000,
+                      size: 1_000_000,
+                      cost: null,
+                      tokens: {
+                        total: 42_000,
+                        input: 40_000,
+                        output: 2_000,
+                        thought: 1_500,
+                        cacheRead: null,
+                        cacheWrite: null,
+                      },
+                    },
+                  },
+                },
+              ],
+              effects: [],
+            })
+          } else if (kind === 'request') {
+            inv.target?.apply({ patches: [], effects: [{ kind: 'request' }] })
+          } else if (kind === 'contextRefresh') {
+            inv.target?.apply({ patches: [], effects: [{ kind: 'contextRefresh' }] })
+          }
+        },
+      })
+      await harness.sessions.load()
+      const bot = makeBot({ id: `bot-stall-${kind}`, agentId: 'antigravity' })
+      const { sessionId } = await harness.sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: bot.name,
+        level: 'commands',
+      })
+      await harness.sessions.queue(
+        sessionId,
+        [{ type: 'text', text: `Work completed (${kind})` }],
+        undefined,
+        undefined,
+        undefined,
+        { kettu: true, from: makeReportFrom() },
+      )
+      await harness.waitForPromptCount(1)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(harness.promptCalls).toHaveLength(1)
+      expect(harness.cancelCalls).toHaveLength(0)
+
+      pendingPrompt!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      await vi.waitFor(() => expect(harness.sessions.summary(sessionId).status).toBe('ready'))
+    }
+  })
+
+  it('unpauses and drains queued follow-up messages after retrying a silently stalled Bot report turn (#4723)', async () => {
+    const harness = createStallHarness({
+      botReportSilentStallMs: 35,
+      cancelFallbackMs: 15,
+      onPrompt: (inv) => {
+        if (inv.index === 2 || inv.index === 3) {
+          inv.target?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: `a-ok-${inv.index}`,
+                  markdown: `Handled prompt ${inv.index}.`,
+                  streaming: false,
+                  attachments: [],
+                },
+              },
+            ],
+            effects: [],
+          })
+          inv.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+        }
+      },
+    })
+    await harness.sessions.load()
+    const bot = makeBot({ id: 'bot-stall-queue', agentId: 'antigravity' })
+    const { sessionId } = await harness.sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+      level: 'commands',
+    })
+
+    await harness.sessions.queue(
+      sessionId,
+      [{ type: 'text', text: 'Work completed: build' }],
+      undefined,
+      undefined,
+      undefined,
+      { kettu: true, from: makeReportFrom() },
+    )
+    await harness.waitForPromptCount(1)
+
+    const followUp = await harness.sessions.queue(sessionId, [
+      { type: 'text', text: 'Next: run release checks' },
+    ])
+    expect(followUp.itemId).not.toBeNull()
+
+    await vi.waitFor(
+      () => expect(harness.sessions.summary(sessionId).lastTurn?.reason).toBe('failed'),
+      { timeout: 2000, interval: 5 },
+    )
+    const stalledSnap = await harness.sessions.snapshot(sessionId)
+    expect(stalledSnap.session.queuePaused).toBe(true)
+    expect(stalledSnap.session.queue).toHaveLength(1)
+
+    await harness.sessions.retry(sessionId)
+    await harness.waitForPromptCount(4)
+    await vi.waitFor(() => expect(harness.sessions.summary(sessionId).status).toBe('ready'), {
+      timeout: 2000,
+      interval: 5,
+    })
+    const finalSnap = await harness.sessions.snapshot(sessionId)
+    expect(finalSnap.session.queue).toHaveLength(0)
+    expect(finalSnap.session.queuePaused).toBe(false)
+    expect(
+      harness.promptCalls[3]!.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n'),
+    ).toContain('Next: run release checks')
+  })
+
+  it('holds bot_work sessions from out-of-view idle release while an active BotRequest or background work is present (#4604)', async () => {
+    let activeRequest = true
+    const holder: { target: SessionTarget | null } = { target: null }
+    const agyMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+    const harness = createStallHarness({
+      releaseHiddenMs: 30,
+      initialConfig: [agyMode],
+      botWorkHasActiveRequest: () => activeRequest,
+      onPrompt: (inv) => {
+        holder.target = inv.target
+        inv.target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'a-work',
+                markdown: 'Done work.',
+                streaming: false,
+                attachments: [],
+              },
+            },
+          ],
+          effects: [],
+        })
+        inv.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      },
+    })
+    await harness.sessions.load()
+    const bot = makeBot({ id: 'bot-hold-work', agentId: 'antigravity' })
+    const { sessionId: workId } = await harness.sessions.createBotWorkSession({
+      projectPath: workspaceDir,
+      agentId: 'antigravity',
+      model: null,
+      prompt: 'Execute task',
+      title: 'Long task',
+      level: 'commands',
+      worktree: false,
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        requestId: 'req-hold-1',
+        homeHostId: null,
+        botName: bot.name,
+        botHandle: bot.handle,
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(() => expect(harness.sessions.summary(workId).status).toBe('ready'))
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(harness.closeCalls).toHaveLength(0)
+    expect(harness.sessions.summary(workId).status).toBe('ready')
+
+    holder.target?.apply({
+      patches: [],
+      effects: [{ kind: 'backgroundRunning', running: true, listed: false }],
+    })
+    activeRequest = false
+    harness.sessions.refreshSessionRelease(workId)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(harness.closeCalls).toHaveLength(0)
+    expect(harness.sessions.summary(workId).status).toBe('ready')
+
+    holder.target?.apply({
+      patches: [],
+      effects: [{ kind: 'backgroundRunning', running: false, listed: false }],
+    })
+    await vi.waitFor(() => expect(harness.closeCalls).toEqual(['acp-bot-stall']), {
+      timeout: 1000,
+      interval: 5,
+    })
+    expect(harness.sessions.summary(workId).status).toBe('closed')
   })
 })
