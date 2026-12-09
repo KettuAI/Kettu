@@ -16,6 +16,7 @@ import {
   ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
+  RequestPermissionSubject,
   SessionUpdate,
   StateUpdate,
   type AnyMessage,
@@ -58,6 +59,7 @@ import { addTokenTotals, isStopReason } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
 import { HELD_MODE, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
+import { AgyUserAskRules } from '../agy-auto-policy'
 import {
   agyDirectCli,
   createAgySessionCleaner,
@@ -78,6 +80,7 @@ import {
   SESSION_ARGS_META,
 } from '../agy-store'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
+import { resolveHiddenPermission } from '../hidden-permission'
 import {
   DELETE_AGAIN_MS,
   hiddenRemoval,
@@ -282,6 +285,9 @@ export class AcpV2Connection implements AgentConnection {
   private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
   private readonly unregistered = new Set<string>()
   private readonly collectors = new Map<string, (update: SessionUpdate) => void>()
+  /** 隐藏会话（侧聊/摘要等）打开或 fork 时的工作目录，用于只读权限敏感路径判定。 */
+  private readonly hiddenCwds = new Map<string, string>()
+  private readonly agyUserAskRules = new AgyUserAskRules()
   private readonly runs = new Map<string, SessionRunState>()
   private readonly subagentParents = new Map<string, string>()
   private readonly terminals = new V2TerminalTracker()
@@ -339,6 +345,30 @@ export class AcpV2Connection implements AgentConnection {
       .onRequest(methods.client.session.requestPermission, async (ctx) => {
         const target = this.targets.get(ctx.params.sessionId)
         if (!target) {
+          // 隐藏收集会话（侧聊 fork/hidden、后台标题/摘要等）不在 targets 中，按只读策略静默裁决：
+          // 安全只读工具放行，写/执行/危险/未知工具返回 reject_once 而非 cancelled，避免整轮中止。
+          if (this.collectors.has(ctx.params.sessionId)) {
+            const subject = ctx.params.subject
+            const toolCall =
+              subject && RequestPermissionSubject.isToolCall(subject) ? subject.toolCall : null
+            const userAskRules = this.agy
+              ? await this.agyUserAskRules.read(this.hooks.home)
+              : undefined
+            const resolved = resolveHiddenPermission(toolCall, ctx.params.options, {
+              cwd: this.hiddenCwds.get(ctx.params.sessionId) ?? null,
+              agy: this.agy,
+              platform: this.hooks.platform,
+              homeDir: this.hooks.home,
+              userAskRules,
+            })
+            if (resolved.decision === 'cancelled') {
+              hooks.log(
+                'warn',
+                `Hidden session ${ctx.params.sessionId} permission request lacked reject_once option`,
+              )
+            }
+            return resolved.response
+          }
           hooks.log('warn', `Permission request for unknown session ${ctx.params.sessionId}`)
           return { outcome: { outcome: 'cancelled' as const } }
         }
@@ -1059,6 +1089,7 @@ export class AcpV2Connection implements AgentConnection {
       }),
     )
     if (options.hidden) {
+      this.hiddenCwds.set(response.sessionId, cwd)
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
       if (this.agy) this.agyHidden.add(response.sessionId)
     }
@@ -1204,6 +1235,7 @@ export class AcpV2Connection implements AgentConnection {
         throw retryError
       }
     }
+    if (options.hidden) this.hiddenCwds.set(response.sessionId, cwd)
     if (this.agy) {
       if (options.hidden) {
         this.agyHidden.add(response.sessionId)
@@ -1263,6 +1295,7 @@ export class AcpV2Connection implements AgentConnection {
     }
     this.runs.delete(sessionId)
     this.pending.delete(sessionId)
+    this.hiddenCwds.delete(sessionId)
     this.acpMetrics.forget(sessionId)
     this.unprompted.delete(sessionId)
     this.agyHidden.delete(sessionId)

@@ -781,6 +781,195 @@ describe('ACP v2 connection end-to-end', () => {
     })
     conn.close()
   })
+
+  it('在 ACP v2 隐藏侧聊（collectors）中自动放行只读工具、对写/命令/无 subject 返回 reject_once，未知会话仍返回 cancelled (#4725)', async () => {
+    const logs: { level: string; message: string }[] = []
+    const outcomes: Record<string, unknown> = {}
+    const options = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' as const },
+    ]
+    let clientRef: {
+      request: (method: unknown, params: unknown) => Promise<unknown>
+      notify: (method: unknown, params: unknown) => Promise<void>
+    } | null = null
+
+    const app = v2Agent({ name: 'agy-v2-side-perm' })
+      .onConnect((conn) => {
+        clientRef = conn.client as unknown as typeof clientRef
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: { session: { fork: {} } },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'v2-main' }))
+      .onRequest(v2Methods.agent.session.fork, () => ({ sessionId: 'v2-fork' }))
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({}))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        const sid = ctx.params.sessionId
+        void (async () => {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          outcomes.read = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: sid,
+            title: 'Read README.md',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'v2-tc-read',
+                kind: 'read',
+                title: 'Read README.md',
+                locations: [{ path: '/repo/README.md' }],
+              },
+            },
+            options,
+          })
+          outcomes.fetch = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: sid,
+            title: 'Fetch docs',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'v2-tc-fetch',
+                kind: 'fetch',
+                title: 'Fetch docs',
+                rawInput: { url: 'https://docs.example.com/api' },
+              },
+            },
+            options,
+          })
+          outcomes.edit = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: sid,
+            title: 'Edit file',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'v2-tc-edit',
+                kind: 'edit',
+                title: 'Edit README.md',
+                locations: [{ path: '/repo/README.md' }],
+              },
+            },
+            options,
+          })
+          outcomes.sensitiveRead = await ctx.client.request(
+            v2Methods.client.session.requestPermission,
+            {
+              sessionId: sid,
+              title: 'Read private key',
+              subject: {
+                type: 'tool_call',
+                toolCall: {
+                  toolCallId: 'v2-tc-ssh',
+                  kind: 'read',
+                  title: 'Read id_rsa',
+                  locations: [{ path: '/Users/dev/.ssh/id_rsa' }],
+                },
+              },
+              options,
+            },
+          )
+          outcomes.command = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: sid,
+            title: 'Run command',
+            subject: {
+              type: 'command',
+              command: 'rm -rf tmp',
+              cwd: '/repo',
+            },
+            options,
+          })
+          outcomes.noSubject = await ctx.client.request(
+            v2Methods.client.session.requestPermission,
+            {
+              sessionId: sid,
+              title: 'Approve opaque action',
+              options,
+            },
+          )
+          outcomes.unknown = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: 'v2-unknown-session',
+            title: 'Read file on unknown session',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'v2-tc-unknown',
+                kind: 'read',
+                title: 'Read README.md',
+                locations: [{ path: '/repo/README.md' }],
+              },
+            },
+            options,
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'agent_message',
+              messageId: 'm-side-1',
+              content: [{ type: 'text', text: 'v2 侧聊自然作答成功。' }],
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+          })
+        })()
+        return { messageId: 'u-side-1' }
+      })
+
+    const { hooks } = makeHooks({
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home: '/Users/dev',
+      platform: 'darwin',
+      agyCleaner: async () => {},
+      log: (level, message) => logs.push({ level, message }),
+    })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const main = await conn.newSession('/repo')
+    const forked = await conn.forkSession(main.sessionId, '/repo', { hidden: 'side' })
+
+    const answer = await conn.collect(forked.sessionId, 'v2 侧聊问题')
+    expect(answer).toEqual(['v2 侧聊自然作答成功。'])
+    expect(outcomes.read).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(outcomes.fetch).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(outcomes.edit).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.sensitiveRead).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.command).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.noSubject).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.unknown).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(
+      logs.filter((entry) => entry.level === 'warn' && entry.message.includes('unknown session')),
+    ).toEqual([
+      { level: 'warn', message: 'Permission request for unknown session v2-unknown-session' },
+    ])
+
+    // collect() 结束后晚到请求回退为 unknown session -> cancelled。
+    const lateOutcome = await clientRef!.request(v2Methods.client.session.requestPermission, {
+      sessionId: forked.sessionId,
+      title: 'Late read',
+      subject: {
+        type: 'tool_call',
+        toolCall: {
+          toolCallId: 'v2-tc-late',
+          kind: 'read',
+          title: 'Read README.md',
+          locations: [{ path: '/repo/README.md' }],
+        },
+      },
+      options,
+    })
+    expect(lateOutcome).toEqual({ outcome: { outcome: 'cancelled' } })
+
+    await conn.removeHidden(forked.sessionId, () => {})
+    conn.close()
+  })
 })
 
 describe('DualAcpConnection protocol negotiation', () => {
