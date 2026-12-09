@@ -2821,6 +2821,12 @@ export class SessionManager {
     return record?.projectPath ?? null
   }
 
+  /** 返回会话归属的主项目路径（优先 `projectOwner`，否则回退 `projectPath`）。 */
+  sessionProjectOwner(sessionId: string): string | null {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record?.projectOwner ?? record?.projectPath ?? null
+  }
+
   /** 同步维护某条会话记录在 parentId/startedBy 反向索引中的边。 */
   private indexRecordLinks(record: SessionRecord): void {
     const nextParent = record.parentId ?? null

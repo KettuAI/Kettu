@@ -234,6 +234,12 @@ import {
   ViewDataError,
 } from './plugin-runtime/view-data'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
+import {
+  PROJECT_SCRIPT_ID_MAX,
+  PROJECT_SCRIPT_ID_RE,
+  validateProjectScripts,
+  type ProjectScript,
+} from '@shared/project-scripts'
 import { MAX_IGNORED_REPOSITORIES, normalizeRepositoryPath } from './project-repositories'
 import { MAX_PROJECT_FOLDERS, PROJECT_NAME_MAX } from './projects'
 import { TITLE_CHARS } from './session-tools'
@@ -3200,12 +3206,19 @@ export function createValidators(platform: Platform): Validators {
           return normalized
         })
       }
+      let scripts: ProjectScript[] | undefined
+      if (o.scripts !== undefined) {
+        const checked = validateProjectScripts(o.scripts)
+        if (!checked.ok) throw invalidParams(checked.reason)
+        scripts = checked.scripts
+      }
       return {
         path,
         ...(name !== undefined ? { name } : {}),
         ...(folders !== undefined ? { folders } : {}),
         ...(icon !== undefined ? { icon } : {}),
         ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
+        ...(scripts !== undefined ? { scripts } : {}),
       }
     },
     'projects.rescan': folder,
@@ -3991,6 +4004,14 @@ export function createValidators(platform: Platform): Validators {
       const problem = replyCommandProblem(command)
       if (problem) throw invalidParams(`command cannot run: ${problem}`)
       return { sessionId: sessionId(o), command, notify: flag(o, 'notify') }
+    },
+    'sessions.runProjectScript': (params) => {
+      const o = fields(params)
+      const scriptId = string(o, 'scriptId', PROJECT_SCRIPT_ID_MAX)
+      if (!PROJECT_SCRIPT_ID_RE.test(scriptId)) {
+        throw invalidParams('scriptId must be a valid project script identifier')
+      }
+      return { sessionId: sessionId(o), scriptId }
     },
     'sessions.unqueue': (params) => {
       const o = fields(params)

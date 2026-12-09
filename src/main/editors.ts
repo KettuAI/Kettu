@@ -1,6 +1,6 @@
-// The code editors a session's menu opens its folder or a file in: the known ones installed on
-// this computer, then the apps the user chose. Main keeps every app's path; the page names an
-// editor only by its id.
+// 本机可供会话或文件在外部打开的应用（代码编辑器、IDE 与主流外部终端）：
+// 先列出自动检测到的已知应用，再列出用户手动选择的应用。
+// 主进程全权掌握真实可执行路径，渲染进程仅通过 ID 引用。
 
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -8,7 +8,7 @@ import { realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { app, dialog, nativeImage, type BrowserWindow } from 'electron'
-import type { EditorApp, EditorList } from '@shared/editors'
+import type { EditorApp, EditorKind, EditorList } from '@shared/editors'
 import type { Platform } from '@shared/platform'
 import { findCommand, isExecutableFile, type Env } from '../agent-host/find-command'
 import { t } from './i18n'
@@ -17,22 +17,35 @@ import { createLogger } from './log'
 
 const log = createLogger('editors')
 
-interface KnownEditor {
+export interface KnownEditor {
   id: string
   name: string
-  /** The URL scheme the app registers, which finds it wherever it is installed (macOS, Windows). */
+  /** 应用类别：编辑器或外部终端（默认视作编辑器）。 */
+  kind?: EditorKind
+  /** 应用注册的 URL Scheme，可在 macOS / Windows 上不受安装路径限制地定位。 */
   scheme?: string
-  /** Its bundle's names in /Applications or ~/Applications, without `.app` (macOS). */
+  /** macOS `.app` 包名列表（不含 `.app` 后缀），默认在 /Applications 与 ~/Applications 查找。 */
   bundles: string[]
-  /** The command it puts on PATH (Linux). */
+  /** macOS 额外查找目录（例如系统内置工具 /System/Applications/Utilities）。 */
+  macFolders?: readonly string[]
+  /** Linux PATH 上对应的可执行命令名。 */
   command?: string
+  /** Windows PATH 或常见安装目录中查找的可执行文件名列表。 */
+  winCommands?: readonly string[]
+  /** macOS 通过 `open -a <app> --args ...` 启动时需要附加的参数（为空时直接传目录目标）。 */
+  macArgs?: (target: string) => string[]
+  /** Windows 启动参数构造器（缺省为 `[target]`）。 */
+  winArgs?: (target: string) => string[]
+  /** Linux 启动参数构造器（缺省为 `[target]`）。 */
+  linuxArgs?: (target: string) => string[]
 }
 
-/** In the order the menu lists them. */
+/** 已知代码编辑器与 IDE，按展示顺序排列。 */
 export const KNOWN_EDITORS: readonly KnownEditor[] = [
   {
     id: 'vscode',
     name: 'Visual Studio Code',
+    kind: 'editor',
     scheme: 'vscode',
     bundles: ['Visual Studio Code'],
     command: 'code',
@@ -40,34 +53,45 @@ export const KNOWN_EDITORS: readonly KnownEditor[] = [
   {
     id: 'vscode-insiders',
     name: 'VS Code Insiders',
+    kind: 'editor',
     scheme: 'vscode-insiders',
     bundles: ['Visual Studio Code - Insiders'],
     command: 'code-insiders',
   },
-  { id: 'cursor', name: 'Cursor', scheme: 'cursor', bundles: ['Cursor'], command: 'cursor' },
+  {
+    id: 'cursor',
+    name: 'Cursor',
+    kind: 'editor',
+    scheme: 'cursor',
+    bundles: ['Cursor'],
+    command: 'cursor',
+  },
   {
     id: 'windsurf',
     name: 'Windsurf',
+    kind: 'editor',
     scheme: 'windsurf',
     bundles: ['Windsurf'],
     command: 'windsurf',
   },
-  { id: 'zed', name: 'Zed', scheme: 'zed', bundles: ['Zed'], command: 'zed' },
+  { id: 'zed', name: 'Zed', kind: 'editor', scheme: 'zed', bundles: ['Zed'], command: 'zed' },
   {
     id: 'sublime-text',
     name: 'Sublime Text',
+    kind: 'editor',
     scheme: 'subl',
     bundles: ['Sublime Text'],
     command: 'subl',
   },
-  { id: 'xcode', name: 'Xcode', bundles: ['Xcode'] },
-  { id: 'nova', name: 'Nova', bundles: ['Nova'] },
-  { id: 'bbedit', name: 'BBEdit', bundles: ['BBEdit'] },
-  { id: 'textmate', name: 'TextMate', bundles: ['TextMate'] },
+  { id: 'xcode', name: 'Xcode', kind: 'editor', bundles: ['Xcode'] },
+  { id: 'nova', name: 'Nova', kind: 'editor', bundles: ['Nova'] },
+  { id: 'bbedit', name: 'BBEdit', kind: 'editor', bundles: ['BBEdit'] },
+  { id: 'textmate', name: 'TextMate', kind: 'editor', bundles: ['TextMate'] },
   {
     id: 'intellij-idea',
     name: 'IntelliJ IDEA',
-    // The Toolbox names the bundle after the edition.
+    kind: 'editor',
+    // JetBrains Toolbox 会按版本命名 .app 包。
     bundles: [
       'IntelliJ IDEA',
       'IntelliJ IDEA Ultimate',
@@ -76,18 +100,147 @@ export const KNOWN_EDITORS: readonly KnownEditor[] = [
     ],
     command: 'idea',
   },
-  { id: 'webstorm', name: 'WebStorm', bundles: ['WebStorm'], command: 'webstorm' },
+  {
+    id: 'webstorm',
+    name: 'WebStorm',
+    kind: 'editor',
+    bundles: ['WebStorm'],
+    command: 'webstorm',
+  },
   {
     id: 'pycharm',
     name: 'PyCharm',
+    kind: 'editor',
     bundles: ['PyCharm', 'PyCharm Professional Edition', 'PyCharm CE', 'PyCharm Community Edition'],
     command: 'pycharm',
   },
-  { id: 'goland', name: 'GoLand', bundles: ['GoLand'], command: 'goland' },
-  { id: 'rustrover', name: 'RustRover', bundles: ['RustRover'], command: 'rustrover' },
-  { id: 'android-studio', name: 'Android Studio', bundles: ['Android Studio'] },
-  { id: 'fleet', name: 'Fleet', bundles: ['Fleet'] },
+  { id: 'goland', name: 'GoLand', kind: 'editor', bundles: ['GoLand'], command: 'goland' },
+  {
+    id: 'rustrover',
+    name: 'RustRover',
+    kind: 'editor',
+    bundles: ['RustRover'],
+    command: 'rustrover',
+  },
+  {
+    id: 'android-studio',
+    name: 'Android Studio',
+    kind: 'editor',
+    bundles: ['Android Studio'],
+  },
+  { id: 'fleet', name: 'Fleet', kind: 'editor', bundles: ['Fleet'] },
 ]
+
+/** 已知外部终端应用（按主流程度排序），打开时一律传参数数组避免任何 Shell 拼接注入。 */
+export const KNOWN_TERMINALS: readonly KnownEditor[] = [
+  {
+    id: 'ghostty',
+    name: 'Ghostty',
+    kind: 'terminal',
+    bundles: ['Ghostty'],
+    command: 'ghostty',
+    winCommands: ['ghostty.exe'],
+    linuxArgs: (target) => [`--working-directory=${target}`],
+    winArgs: (target) => [`--working-directory=${target}`],
+  },
+  {
+    id: 'iterm2',
+    name: 'iTerm2',
+    kind: 'terminal',
+    bundles: ['iTerm'],
+  },
+  {
+    id: 'warp',
+    name: 'Warp',
+    kind: 'terminal',
+    scheme: 'warp',
+    bundles: ['Warp'],
+    command: 'warp-terminal',
+    winCommands: ['warp.exe'],
+    linuxArgs: (target) => [target],
+    winArgs: (target) => [target],
+  },
+  {
+    id: 'terminal',
+    name: 'Terminal',
+    kind: 'terminal',
+    bundles: ['Terminal'],
+    macFolders: ['/System/Applications/Utilities', '/Applications/Utilities'],
+  },
+  {
+    id: 'windows-terminal',
+    name: 'Windows Terminal',
+    kind: 'terminal',
+    bundles: [],
+    winCommands: ['wt.exe'],
+    winArgs: (target) => ['-d', target],
+  },
+  {
+    id: 'wezterm',
+    name: 'WezTerm',
+    kind: 'terminal',
+    bundles: ['WezTerm'],
+    command: 'wezterm',
+    winCommands: ['wezterm-gui.exe'],
+    linuxArgs: (target) => ['start', '--cwd', target],
+    winArgs: (target) => ['start', '--cwd', target],
+  },
+  {
+    id: 'alacritty',
+    name: 'Alacritty',
+    kind: 'terminal',
+    bundles: ['Alacritty'],
+    command: 'alacritty',
+    winCommands: ['alacritty.exe'],
+    macArgs: (target) => ['--working-directory', target],
+    linuxArgs: (target) => ['--working-directory', target],
+    winArgs: (target) => ['--working-directory', target],
+  },
+  {
+    id: 'kitty',
+    name: 'kitty',
+    kind: 'terminal',
+    bundles: ['kitty'],
+    command: 'kitty',
+    macArgs: (target) => ['--directory', target],
+    linuxArgs: (target) => ['--directory', target],
+  },
+  {
+    id: 'powershell',
+    name: 'PowerShell',
+    kind: 'terminal',
+    bundles: [],
+    winCommands: ['pwsh.exe'],
+    winArgs: (target) => ['-NoExit', '-WorkingDirectory', target],
+  },
+  {
+    id: 'gnome-terminal',
+    name: 'GNOME Terminal',
+    kind: 'terminal',
+    bundles: [],
+    command: 'gnome-terminal',
+    linuxArgs: (target) => ['--working-directory', target],
+  },
+  {
+    id: 'konsole',
+    name: 'Konsole',
+    kind: 'terminal',
+    bundles: [],
+    command: 'konsole',
+    linuxArgs: (target) => ['--workdir', target],
+  },
+  {
+    id: 'foot',
+    name: 'Foot',
+    kind: 'terminal',
+    bundles: [],
+    command: 'foot',
+    linuxArgs: (target) => ['--working-directory', target],
+  },
+]
+
+const KNOWN_APPS: readonly KnownEditor[] = [...KNOWN_EDITORS, ...KNOWN_TERMINALS]
+const KNOWN_BY_ID = new Map<string, KnownEditor>(KNOWN_APPS.map((entry) => [entry.id, entry]))
 
 const PATH_MAX_CHARS = 4_096
 const ID_MAX_CHARS = 256
@@ -97,35 +250,48 @@ const DETECTION_TTL_MS = 60_000
 const OPEN_TIMEOUT_MS = 15_000
 const CUSTOM_PREFIX = 'custom:'
 
-/** An editor found or chosen, with the program that starts it, which never leaves main. */
+/** 已检测或用户选择的应用记录，真实路径仅留在主进程内。 */
 interface Editor {
   id: string
   name: string
-  /** The `.app` bundle on macOS, the `.exe` on Windows, the command's file on Linux. */
+  kind: EditorKind
+  /** macOS 上为 `.app` 路径，Windows 上为 `.exe` 路径，Linux 上为命令路径。 */
   program: string
 }
 
-/** What editors.json holds. */
+/** 构造完毕、可直接安全传给 execFile/spawn 的启动参数描述。 */
+export interface EditorLaunchSpec {
+  executable: string
+  args: string[]
+  cwd?: string
+  kind: EditorKind
+}
+
+/** `editors.json` 持久化结构。 */
 interface EditorsState {
   last: string | null
-  /** The apps the user chose, most recent first. */
+  /** 用户手动选择的应用，按最近使用倒序排列。 */
   custom: { id: string; name: string; path: string }[]
 }
 
 export type PathKind = 'file' | 'directory' | null
 
 export interface EditorsOptions {
-  /** `<userData>/editors.json`. */
+  /** `<userData>/editors.json`。 */
   file: string
   platform?: Platform
   home?: string
   env?: Env
-  /** What is at a path: a file, a folder, or null for nothing or anything else. */
+  /** 检测路径是文件、目录还是不存在。 */
   kind?(file: string): Promise<PathKind>
-  /** Whether a file is a program the user may run. */
+  /** 判断文件是否为可执行程序。 */
   isExecutable?(file: string): Promise<boolean>
-  /** Starts `program` on `target`, resolving once it started. */
-  launch?(program: string, target: string): Promise<void>
+  /** 查询注册了指定 URL Scheme 的本地应用路径（测试可注入）。 */
+  appForScheme?(scheme: string): Promise<string | null>
+  /** 读取应用图标的 PNG data URL（测试可注入以避免依赖 Electron nativeImage）。 */
+  readIcon?(program: string): Promise<string | null>
+  /** 使用安全参数启动目标应用。 */
+  launch?(program: string, target: string, spec: EditorLaunchSpec): Promise<void>
   now?(): number
 }
 
@@ -147,7 +313,7 @@ export async function pathKind(file: string): Promise<PathKind> {
   }
 }
 
-/** A chosen app's id, the same for its path on every run; Windows paths ignore case. */
+/** 根据应用路径生成稳定自定义 ID；Windows 路径忽略大小写。 */
 export function customId(program: string, platform: Platform): string {
   const key = platform === 'win32' ? program.toLowerCase() : program
   return `${CUSTOM_PREFIX}${createHash('sha256').update(key).digest('hex').slice(0, 12)}`
@@ -160,7 +326,7 @@ function appName(program: string, platform: Platform): string {
   return named && base.length > extension.length ? base.slice(0, -extension.length) : base
 }
 
-/** editors.json as read: entries that are not what main wrote are dropped. */
+/** 解析 `editors.json`，自动过滤异常或非主进程写入的脏项。 */
 function parseState(raw: unknown, platform: Platform): EditorsState {
   const state: EditorsState = { last: null, custom: [] }
   if (typeof raw !== 'object' || raw === null) return state
@@ -190,18 +356,17 @@ function parseState(raw: unknown, platform: Platform): EditorsState {
   return state
 }
 
-async function appForScheme(scheme: string): Promise<string | null> {
+async function defaultAppForScheme(scheme: string): Promise<string | null> {
   try {
     const info = await app.getApplicationInfoForProtocol(`${scheme}://`)
     return info.path || null
   } catch {
-    return null // no app registers the scheme
+    return null // 当前系统没有应用注册该 Scheme
   }
 }
 
 /**
- * PATH with the folders editors install their commands into. An app started from a desktop launcher
- * gets a minimal PATH, without the user's own folders.
+ * 补齐 Linux 桌面启动器精简 PATH 中常缺失的用户/包管理器可执行目录。
  */
 function linuxSearchPath(inherited: string | undefined, home: string): string {
   const extra = [
@@ -214,7 +379,32 @@ function linuxSearchPath(inherited: string | undefined, home: string): string {
   return [...folders, ...extra.filter((folder) => !folders.includes(folder))].join(':')
 }
 
-/** Main's environment, without what makes another Electron app run as Node.js or as Kettu. */
+/**
+ * 补齐 Windows 常见外部终端安装路径（WindowsApps、Warp、WezTerm、Alacritty、PowerShell 7）。
+ */
+function windowsSearchPath(inherited: string | undefined, home: string, env: Env): string {
+  const localAppData = env.LOCALAPPDATA || path.win32.join(home, 'AppData', 'Local')
+  const programFiles = env.ProgramFiles || 'C:\\Program Files'
+  const extra = [
+    path.win32.join(localAppData, 'Microsoft', 'WindowsApps'),
+    path.win32.join(localAppData, 'Programs', 'Warp'),
+    path.win32.join(programFiles, 'WezTerm'),
+    path.win32.join(programFiles, 'Alacritty'),
+    path.win32.join(programFiles, 'Ghostty'),
+    path.win32.join(programFiles, 'PowerShell', '7'),
+  ]
+  const folders = inherited ? inherited.split(';').filter(Boolean) : []
+  const seen = new Set(folders.map((entry) => entry.toLowerCase()))
+  for (const folder of extra) {
+    if (!seen.has(folder.toLowerCase())) {
+      folders.push(folder)
+      seen.add(folder.toLowerCase())
+    }
+  }
+  return folders.join(';')
+}
+
+/** 清理主进程环境变量，避免拉起其他 Electron 应用时被误当作 Node.js 或 Kettu 运行。 */
 function launchEnv(env: Env): Env {
   return Object.fromEntries(
     Object.entries(env).filter(([key]) => {
@@ -224,16 +414,48 @@ function launchEnv(env: Env): Env {
   )
 }
 
+/**
+ * 根据应用定义与目标平台构造安全的参数数组启动规格（绝不使用 Shell 字符串拼接）。
+ */
+export function buildLaunchSpec(
+  editor: Pick<Editor, 'id' | 'kind' | 'program'>,
+  target: string,
+  platform: Platform,
+): EditorLaunchSpec {
+  const known = KNOWN_BY_ID.get(editor.id)
+  if (platform === 'darwin') {
+    const extraArgs = known?.macArgs?.(target)
+    return {
+      executable: '/usr/bin/open',
+      args:
+        extraArgs && extraArgs.length > 0
+          ? ['-a', editor.program, '--args', ...extraArgs]
+          : ['-a', editor.program, target],
+      kind: editor.kind,
+    }
+  }
+  const args =
+    platform === 'win32'
+      ? (known?.winArgs?.(target) ?? [target])
+      : (known?.linuxArgs?.(target) ?? [target])
+  return {
+    executable: editor.program,
+    args,
+    ...(editor.kind === 'terminal' ? { cwd: target } : {}),
+    kind: editor.kind,
+  }
+}
+
 function defaultLaunch(
   platform: Platform,
   env: Env,
-): (program: string, target: string) => Promise<void> {
+): (program: string, target: string, spec: EditorLaunchSpec) => Promise<void> {
   if (platform === 'darwin') {
-    return (program, target) =>
+    return (_program, _target, spec) =>
       new Promise((resolve, reject) => {
         execFile(
-          '/usr/bin/open',
-          ['-a', program, target],
+          spec.executable,
+          spec.args,
           { timeout: OPEN_TIMEOUT_MS },
           (error, _stdout, stderr) => {
             if (error) reject(new Error(String(stderr).trim() || error.message))
@@ -242,12 +464,13 @@ function defaultLaunch(
         )
       })
   }
-  return (program, target) =>
+  return (_program, _target, spec) =>
     new Promise((resolve, reject) => {
-      const child = spawn(program, [target], {
+      const child = spawn(spec.executable, spec.args, {
         detached: true,
         stdio: 'ignore',
-        // No windowsHide: Windows would apply it to a GUI app's first window.
+        // 不设置 windowsHide，避免隐藏 Windows GUI 应用的首个窗口。
+        ...(spec.cwd ? { cwd: spec.cwd } : {}),
         env: launchEnv(env),
       })
       child.once('error', reject)
@@ -264,12 +487,18 @@ export class Editors {
   private readonly env: Env
   private readonly kind: (file: string) => Promise<PathKind>
   private readonly isExecutable: (file: string) => Promise<boolean>
-  private readonly launch: (program: string, target: string) => Promise<void>
+  private readonly appForScheme: (scheme: string) => Promise<string | null>
+  private readonly readIcon: ((program: string) => Promise<string | null>) | undefined
+  private readonly launch: (
+    program: string,
+    target: string,
+    spec: EditorLaunchSpec,
+  ) => Promise<void>
   private readonly now: () => number
   private readonly writer: JsonFileWriter
   private state: Promise<EditorsState> | null = null
   private detected: { at: number; editors: Promise<Editor[]> } | null = null
-  /** Each app's icon, by its path, for the app's life. */
+  /** 进程生命周期内按应用路径缓存的图标数据。 */
   private readonly icons = new Map<string, Promise<string | null>>()
 
   constructor(private readonly options: EditorsOptions) {
@@ -278,6 +507,8 @@ export class Editors {
     this.env = options.env ?? process.env
     this.kind = options.kind ?? pathKind
     this.isExecutable = options.isExecutable ?? ((file) => isExecutableFile(file, this.platform))
+    this.appForScheme = options.appForScheme ?? defaultAppForScheme
+    this.readIcon = options.readIcon
     this.launch = options.launch ?? defaultLaunch(this.platform, this.env)
     this.now = options.now ?? Date.now
     this.writer = new JsonFileWriter(options.file, log, 0)
@@ -291,24 +522,29 @@ export class Editors {
     }
   }
 
-  /** Opens a file or folder in a listed editor, which becomes the last one. */
+  /** 在指定已检测应用中打开文件或目录，并将其记为上次使用的应用。 */
   async open(editorId: unknown, target: unknown): Promise<void> {
     if (typeof editorId !== 'string' || editorId.length === 0 || editorId.length > ID_MAX_CHARS) {
       throw new Error(`An editor id must be a string of 1 to ${ID_MAX_CHARS} characters`)
     }
-    const file = await this.target(target)
+    const resolved = await this.target(target)
     const editor = (await this.installed()).find((item) => item.id === editorId)
     if (!editor) throw new Error(`Unknown editor "${editorId}"`)
-    await this.start(editor, file)
+    // 若通过外部终端打开单个文件，自动定位到其所在目录，避免终端无法接收文件路径。
+    const launchTarget =
+      editor.kind === 'terminal' && resolved.kind === 'file'
+        ? pathApi(this.platform).dirname(resolved.path)
+        : resolved.path
+    await this.start(editor, launchTarget)
     await this.update((state) => ({ ...state, last: editor.id }))
   }
 
   /**
-   * Asks for an app and opens a file or folder in it. An app the known editors do not list is
-   * remembered, so `list` offers it after them. Null when the dialog was cancelled.
+   * 弹出系统应用选择器并打开目标文件或目录；若选择了未知应用则记住以便后续直接列出。
+   * 用户取消选择时返回 null。
    */
   async choose(window: BrowserWindow | null, target: unknown): Promise<EditorApp | null> {
-    const file = await this.target(target)
+    const resolved = await this.target(target)
     const programs = t('dialogs.programs')
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseEditor'),
@@ -335,12 +571,17 @@ export class Editors {
       }
     }
     const custom = editor === null
-    const chosen = editor ?? {
+    const chosen: Editor = editor ?? {
       id: customId(picked, this.platform),
       name: appName(picked, this.platform),
+      kind: 'editor',
       program: picked,
     }
-    await this.start(chosen, file)
+    const launchTarget =
+      chosen.kind === 'terminal' && resolved.kind === 'file'
+        ? pathApi(this.platform).dirname(resolved.path)
+        : resolved.path
+    await this.start(chosen, launchTarget)
     await this.update((state) => ({
       last: chosen.id,
       custom: custom
@@ -353,20 +594,20 @@ export class Editors {
     return this.shown(chosen)
   }
 
-  /** Resolves once editors.json holds every change made so far. */
+  /** 等待 `editors.json` 完成当前所有排队的落盘写入。 */
   async flush(): Promise<void> {
     await this.state
     await this.writer.flush()
   }
 
-  /** The known editors installed, then the chosen apps still there, each once. */
+  /** 返回本机已安装的已知应用以及仍然存在的用户自定义应用（去重）。 */
   private async installed(): Promise<Editor[]> {
     const [known, state] = await Promise.all([this.knownEditors(), this.load()])
     const programs = new Set(known.map((editor) => editor.program))
     const custom = await Promise.all(
       state.custom.map(async (item) =>
         !programs.has(item.path) && (await this.isApp(item.path))
-          ? { id: item.id, name: item.name, program: item.path }
+          ? { id: item.id, name: item.name, kind: 'editor' as const, program: item.path }
           : null,
       ),
     )
@@ -382,25 +623,35 @@ export class Editors {
   }
 
   private async detect(): Promise<Editor[]> {
-    const programs = await Promise.all(KNOWN_EDITORS.map((editor) => this.find(editor)))
+    const programs = await Promise.all(KNOWN_APPS.map((editor) => this.find(editor)))
     const seen = new Set<string>()
     const found: Editor[] = []
-    KNOWN_EDITORS.forEach((editor, index) => {
+    KNOWN_APPS.forEach((editor, index) => {
       const program = programs[index]
-      // Two schemes can lead to one app, which is listed once.
+      // 多个 Scheme 可能映射到同一应用，按路径去重只展示一次。
       if (!program || seen.has(program)) return
       seen.add(program)
-      found.push({ id: editor.id, name: editor.name, program })
+      found.push({
+        id: editor.id,
+        name: editor.name,
+        kind: editor.kind ?? 'editor',
+        program,
+      })
     })
     return found
   }
 
-  /** Where a known editor is installed, or null when it is not. */
+  /** 定位某已知应用的安装路径，未安装返回 null。 */
   private async find(editor: KnownEditor): Promise<string | null> {
     if (this.platform === 'darwin') {
-      const registered = editor.scheme ? await appForScheme(editor.scheme) : null
+      const registered = editor.scheme ? await this.appForScheme(editor.scheme) : null
       if (registered) return registered
-      for (const folder of ['/Applications', path.posix.join(this.home, 'Applications')]) {
+      const folders = [
+        '/Applications',
+        path.posix.join(this.home, 'Applications'),
+        ...(editor.macFolders ?? []),
+      ]
+      for (const folder of folders) {
         for (const bundle of editor.bundles) {
           const file = path.posix.join(folder, `${bundle}.app`)
           if ((await this.kind(file)) === 'directory') return file
@@ -408,7 +659,21 @@ export class Editors {
       }
       return null
     }
-    if (this.platform === 'win32') return editor.scheme ? appForScheme(editor.scheme) : null
+    if (this.platform === 'win32') {
+      const registered = editor.scheme ? await this.appForScheme(editor.scheme) : null
+      if (registered) return registered
+      if (!editor.winCommands || editor.winCommands.length === 0) return null
+      const searchPath = windowsSearchPath(this.env.PATH ?? this.env.Path, this.home, this.env)
+      for (const command of editor.winCommands) {
+        const found = await findCommand(command, {
+          platform: this.platform,
+          env: { ...this.env, PATH: searchPath, Path: searchPath },
+          isExecutable: this.isExecutable,
+        })
+        if (found) return found
+      }
+      return null
+    }
     if (!editor.command) return null
     return findCommand(editor.command, {
       platform: this.platform,
@@ -417,7 +682,7 @@ export class Editors {
     })
   }
 
-  /** Whether a path is an app this system starts: a bundle, an `.exe`, or a program file. */
+  /** 校验所选路径是否为当前系统允许启动的应用程序包或可执行文件。 */
   private async isApp(file: string): Promise<boolean> {
     const extension = pathApi(this.platform).extname(file).toLowerCase()
     if (this.platform === 'darwin') {
@@ -434,8 +699,8 @@ export class Editors {
     return this.platform === 'win32' ? real.toLowerCase() : real
   }
 
-  /** A path the page asks to open: untrusted input, so only an existing file or folder. */
-  private async target(value: unknown): Promise<string> {
+  /** 校验渲染进程传入的目标路径：必须为非空、不含 NUL、绝对且实际存在的文件或目录。 */
+  private async target(value: unknown): Promise<{ path: string; kind: 'file' | 'directory' }> {
     if (
       typeof value !== 'string' ||
       value.length === 0 ||
@@ -444,15 +709,18 @@ export class Editors {
     ) {
       throw new Error(`A path to open must be a string of 1 to ${PATH_MAX_CHARS} characters`)
     }
-    if (!path.isAbsolute(value)) throw new Error('A path to open must be absolute')
-    if ((await this.kind(value)) === null)
-      throw new Error(t('editors.notFileOrFolder', { path: value }))
-    return value
+    if (!pathApi(this.platform).isAbsolute(value)) {
+      throw new Error('A path to open must be absolute')
+    }
+    const kind = await this.kind(value)
+    if (kind === null) throw new Error(t('editors.notFileOrFolder', { path: value }))
+    return { path: value, kind }
   }
 
   private async start(editor: Editor, file: string): Promise<void> {
+    const spec = buildLaunchSpec(editor, file, this.platform)
     try {
-      await this.launch(editor.program, file)
+      await this.launch(editor.program, file, spec)
     } catch (error) {
       log.warn(`Could not open ${file} in ${editor.program}: ${messageOf(error)}`)
       throw new Error(t('editors.openFailed', { editor: editor.name, reason: messageOf(error) }), {
@@ -462,15 +730,21 @@ export class Editors {
   }
 
   private async shown(editor: Editor): Promise<EditorApp> {
-    return { id: editor.id, name: editor.name, icon: await this.icon(editor.program) }
+    return {
+      id: editor.id,
+      name: editor.name,
+      kind: editor.kind,
+      icon: await this.icon(editor.program),
+    }
   }
 
   private icon(program: string): Promise<string | null> {
-    // Linux has no icon for a command, and GTK would give a file type's generic one.
+    if (this.readIcon) return this.readIcon(program)
+    // Linux 命令通常无独立图标，GTK 仅返回通用文件类型图标。
     if (this.platform !== 'darwin' && this.platform !== 'win32') return Promise.resolve(null)
     let icon = this.icons.get(program)
     if (!icon) {
-      // macOS's file icon is the generic one for every app; a thumbnail is the app's own.
+      // macOS 上使用缩略图读取 .app 自身图标，避免拿到通用文件图标。
       const read =
         this.platform === 'darwin'
           ? nativeImage.createThumbnailFromPath(program, { width: 32, height: 32 })
@@ -496,7 +770,7 @@ export class Editors {
     return this.state
   }
 
-  /** Changes run in order, each on the state the one before left. */
+  /** 按顺序串行应用状态变更，保证每次修改都基于前一次结果落盘。 */
   private update(change: (state: EditorsState) => EditorsState): Promise<EditorsState> {
     this.state = this.load().then((state) => {
       const next = change(state)

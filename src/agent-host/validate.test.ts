@@ -918,6 +918,35 @@ describe('createValidators', () => {
     rejects(() => update({ path: '/a', ignoreRepositories: [''] }))
     rejects(() => update({ path: '/a', ignoreRepositories: ['/abs'] }))
     rejects(() => update({ path: '/a', ignoreRepositories: ['../outside'] }))
+
+    expect(
+      update({
+        path: '/a',
+        scripts: [
+          { id: 'dev', name: '  Dev  ', command: 'pnpm dev', icon: 'rocket' },
+          { id: 'test', name: 'Test', command: 'pnpm test' },
+        ],
+      }),
+    ).toEqual({
+      path: '/a',
+      scripts: [
+        { id: 'dev', name: 'Dev', command: 'pnpm dev', icon: 'rocket' },
+        { id: 'test', name: 'Test', command: 'pnpm test' },
+      ],
+    })
+    expect(update({ path: '/a', scripts: [] })).toEqual({ path: '/a', scripts: [] })
+    rejects(() => update({ path: '/a', scripts: 'pnpm dev' }))
+    rejects(() => update({ path: '/a', scripts: [{ id: 'bad id', name: 'A', command: 'ls' }] }))
+    rejects(() => update({ path: '/a', scripts: [{ id: 'a', name: 'A', command: 'ls\u202e' }] }))
+    rejects(() =>
+      update({
+        path: '/a',
+        scripts: [
+          { id: 'dup', name: 'A', command: 'ls' },
+          { id: 'dup', name: 'B', command: 'pwd' },
+        ],
+      }),
+    )
     rejects(() => update({ path: '/a', ignoreRepositories: ['a/../../b'] }))
     rejects(() => update({ path: '/a', ignoreRepositories: ['a\0b'] }))
     rejects(() =>
@@ -2584,6 +2613,20 @@ describe('worktree requests', () => {
       }),
     )
     rejects(() => posix['sessions.runCommand']({ sessionId: 's', command: 'ls' }))
+  })
+
+  it('validates sessions.runProjectScript strictly', () => {
+    expect(
+      posix['sessions.runProjectScript']({ sessionId: 's', scriptId: 'script_abc123-1' }),
+    ).toEqual({
+      sessionId: 's',
+      scriptId: 'script_abc123-1',
+    })
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's', scriptId: '' }))
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's', scriptId: '../escape' }))
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's', scriptId: 'a b' }))
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's', scriptId: 'x'.repeat(65) }))
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's' }))
   })
 
   it('validates sessions.previewUndoTurn and sessions.undoTurn payloads strictly', () => {

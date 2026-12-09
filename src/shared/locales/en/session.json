@@ -906,9 +906,11 @@
     "openInFiles": "Open in Files"
   },
   "workspace": {
-    "title": "Session workspace",
+    "title": "Workspace",
+    "chipShort": "Workspace",
     "chip_one": "{{name}} + {{count}} folder",
     "chip_other": "{{name}} + {{count}} folders",
+    "foldersTitle": "Directories",
     "writable": "Writable",
     "readOnly": "Read-only",
     "primary": "Primary cwd",
@@ -916,7 +918,48 @@
     "granted": "Granted",
     "notGranted": "Not granted",
     "cwdOnlyHint": "{{agent}} can only access the primary working directory (cwd). Additional external folders are not granted to its sandbox.",
-    "acpDependsHint": "Additional folder access depends on whether {{agent}}’s ACP adapter declares support."
+    "acpDependsHint": "Additional folder access depends on whether {{agent}}’s ACP adapter declares support.",
+    "openIn": {
+      "fileManagerAction": "Open in {{name}}",
+      "appAction": "Open in {{name}}",
+      "chooseTarget": "Choose external app",
+      "groupFileManager": "File manager",
+      "groupEditors": "Editors & IDEs",
+      "groupTerminals": "Terminals"
+    },
+    "scripts": {
+      "title": "Project scripts",
+      "addShort": "Add",
+      "addButton": "Add project script",
+      "addTitle": "Add project script",
+      "editTitle": "Edit project script",
+      "empty": "Save frequent commands here and run them in the built-in terminal with one click.",
+      "nameLabel": "Name",
+      "namePlaceholder": "Dev server, Test, Lint…",
+      "iconLabel": "Icon",
+      "commandLabel": "Shell command",
+      "commandPlaceholder": "pnpm dev",
+      "runDirHint": "Runs in the built-in terminal under {{name}} (or this session’s worktree).",
+      "runDisabled": "Built-in terminal is unavailable for this session.",
+      "cancel": "Cancel",
+      "saveAdd": "Add script",
+      "saveEdit": "Save changes",
+      "edit": "Edit script",
+      "delete": "Delete script",
+      "deleted": "Removed script “{{name}}”",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "icons": {
+        "play": "Run",
+        "terminal": "Terminal",
+        "hammer": "Build",
+        "test": "Test",
+        "rocket": "Launch",
+        "wrench": "Tooling",
+        "bug": "Debug",
+        "spark": "Quick action"
+      }
+    }
   },
   "undoTurn": {
     "title": "Undo turn changes",

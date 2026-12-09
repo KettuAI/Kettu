@@ -132,6 +132,8 @@ import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { ProjectIcon } from './project-icon'
 export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
+import type { ProjectScript } from './project-scripts'
+export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
   AgentOwnPlugins,
@@ -1130,6 +1132,8 @@ export interface Project {
    * and are not yet added to the project. Suggested only; never auto-authorized.
    */
   suggestedFolders?: SuggestedFolder[]
+  /** 项目级自定义一键脚本列表，按用户配置的顺序展示（未配置时省略）。 */
+  scripts?: ProjectScript[]
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -1958,6 +1962,8 @@ export interface HostContract {
       icon?: ProjectIcon | null
       // Paths relative to the project folder of found repositories to leave out.
       ignoreRepositories?: string[]
+      // 项目级自定义一键脚本列表；传空数组表示清空全部自定义脚本。
+      scripts?: ProjectScript[]
     }
     result: Project
   }
@@ -2903,6 +2909,13 @@ export interface HostContract {
   'sessions.runCommand': {
     params: { sessionId: string; command: string; notify: boolean }
     result: { terminalId: string; notified: boolean }
+  }
+  /**
+   * 在当前会话的工作目录（含 worktree）对应的内置终端中一键运行已持久化的项目脚本。
+   */
+  'sessions.runProjectScript': {
+    params: { sessionId: string; scriptId: string }
+    result: { terminalId: string }
   }
   'sessions.unqueue': {
     params: { sessionId: string; itemId: string; holdForUndo?: boolean }
@@ -3929,6 +3942,7 @@ export const HOST_METHODS = [
   'sessions.contextEstimates',
   'sessions.queue',
   'sessions.runCommand',
+  'sessions.runProjectScript',
   'sessions.unqueue',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
