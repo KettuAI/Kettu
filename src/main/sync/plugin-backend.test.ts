@@ -12,7 +12,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { AccountStatus } from '@shared/account'
-import type { ConfigSyncBackendOption, SyncStorageBackend } from '@shared/config-sync'
+import {
+  resolveFreePluginBackendRowState,
+  resolveSyncPageMode,
+  shouldShowOnboardingBackendRow,
+  type ConfigSyncBackendOption,
+  type ConfigSyncState,
+  type SyncStorageBackend,
+} from '@shared/config-sync'
 import type { PluginScript } from '@shared/plugin-host'
 import {
   PLUGIN_SYNC_LIMITS,
@@ -373,9 +380,14 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
     })
     await serviceA.start()
 
-    // 1. Free 账号的 availableBackends 包含第三方插件后端且 requiresPro === false
+    // 1. Free 账号安装插件后但未切换后端：停留在 free 态，但「自选存储后端插件」行检测到已安装插件可一键切换
     const initialState = await serviceA.getState()
     expect(initialState.plan).toBe('free')
+    expect(resolveSyncPageMode(initialState)).toBe('free')
+    expect(resolveFreePluginBackendRowState(initialState)).toMatchObject({
+      hasInstalledPlugins: true,
+      selectedBackendId: '',
+    })
     expect(initialState.availableBackends).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -387,15 +399,19 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
       ]),
     )
 
-    // 2. Free 账号在默认官方后端下受 Pro 订阅限制，切换至第三方插件后端后免 Pro 直接完成加密上传
+    // 2. Free 账号在默认官方后端下受 Pro 订阅限制；选中第三方插件后端后先进入 onboarding 态，再免 Pro 完成加密上传进入 active 态
     await expect(serviceA.enableFresh()).rejects.toThrow()
-    await serviceA.setBackend(backendId)
+    const selectedState = await serviceA.setBackend(backendId)
+    expect(resolveSyncPageMode(selectedState)).toBe('onboarding')
+    expect(shouldShowOnboardingBackendRow(selectedState)).toBe(true)
+
     const { state: enabledState, recovery } = await serviceA.enableFresh()
     const recoveryCode = recovery.recoveryCode
     expect(enabledState.enabled).toBe(true)
     expect(enabledState.backendId).toBe(backendId)
     expect(enabledState.status).toBe('idle')
     expect(enabledState.lastSyncAt).not.toBeNull()
+    expect(resolveSyncPageMode(enabledState)).toBe('active')
     expect(recoveryCode.length).toBeGreaterThan(20)
 
     // 3. 零知识核查：插件侧仅收到合法 Base64 密文，绝不含明文配置或主密钥
@@ -434,11 +450,13 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
       createBackend,
     })
     await serviceB.start()
-    await serviceB.setBackend(backendId)
+    const selectedB = await serviceB.setBackend(backendId)
+    expect(resolveSyncPageMode(selectedB)).toBe('onboarding')
     const restoredState = await serviceB.restoreWithRecoveryCode(recoveryCode)
     expect(restoredState.enabled).toBe(true)
     expect(restoredState.status).toBe('idle')
     expect(restoredState.lastSyncAt).not.toBeNull()
+    expect(resolveSyncPageMode(restoredState)).toBe('active')
     expect(adapterB.settings).toMatchObject({
       appearance: { theme: 'solarized-secret-theme', zoom: 1 },
     })
@@ -467,16 +485,25 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
       domain: 'commands-roles',
     })
 
-    // 6. 重置加密库：触发 sync.resetVault 递增代次清空远端
+    // 6. 重置加密库：触发 sync.resetVault 递增代次清空远端，且页面回退到 onboarding 态等待重新初始化
     const afterReset = await serviceA.resetCloudVault()
     expect(afterReset.vaultGeneration).toBe(2)
+    expect(resolveSyncPageMode(afterReset)).toBe('onboarding')
 
-    // 7. 插件禁用后调用 onPluginBackendsChanged()，availableBackends 实时移除该插件后端
-    const observedStates: ConfigSyncBackendOption[][] = []
-    serviceA.onChange((s) => observedStates.push(s.availableBackends))
+    // 7. 插件禁用后调用 onPluginBackendsChanged()，availableBackends 实时移除该插件后端并干净回退至 free 静态态；切回官方后端亦保持 free 态
+    const observedStates: ConfigSyncState[] = []
+    serviceA.onChange((s) => observedStates.push(s))
     pluginEnabled = false
     await serviceA.onPluginBackendsChanged()
-    expect(observedStates.at(-1)?.some((b) => b.id === backendId)).toBe(false)
+    const afterDisable = observedStates.at(-1)!
+    expect(afterDisable.availableBackends.some((b) => b.id === backendId)).toBe(false)
+    expect(resolveSyncPageMode(afterDisable)).toBe('free')
+    expect(resolveFreePluginBackendRowState(afterDisable).hasInstalledPlugins).toBe(false)
+
+    const backToOfficial = await serviceA.setBackend('kettu-cloud')
+    expect(backToOfficial.backendId).toBe('kettu-cloud')
+    expect(backToOfficial.status).toBe('pro_required')
+    expect(resolveSyncPageMode(backToOfficial)).toBe('free')
 
     serviceA.stop()
     serviceB.stop()

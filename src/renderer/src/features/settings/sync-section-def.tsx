@@ -3,7 +3,11 @@
 import { useEffect } from 'react'
 import { CloudUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { resolveSyncPageMode, useConfigSyncStore } from '@renderer/stores/config-sync'
+import {
+  resolveSyncPageMode,
+  shouldShowOnboardingBackendRow,
+  useConfigSyncStore,
+} from '@renderer/stores/config-sync'
 import { Pill, SettingSwitch } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { SyncDialogsHost } from './sync-dialogs'
@@ -132,7 +136,7 @@ export function useSyncSection(): SectionDef {
     return { ...base, rows }
   }
 
-  // ---- 形态二：Pro 首次开启引导态
+  // ---- 形态二：Pro 或已选定第三方存储后端插件的首次开启引导态
   if (mode === 'onboarding') {
     const heroGroup = group('onboarding-hero', t('sync.onboarding.heroGroup'), {
       unlabeled: true,
@@ -143,6 +147,10 @@ export function useSyncSection(): SectionDef {
         </>
       ),
     })
+    const showBackendPicker = shouldShowOnboardingBackendRow(state)
+    const backendGroup = group('backend', t('sync.backend.group'), {
+      description: t('sync.backend.description'),
+    })
     const howKeyWorksGroup = group('how-key-works', t('sync.onboarding.howKeyGroup'))
     const rows: RowDef[] = [
       {
@@ -151,6 +159,17 @@ export function useSyncSection(): SectionDef {
         group: heroGroup,
         render: () => null,
       },
+      ...(showBackendPicker
+        ? [
+            {
+              id: 'backend',
+              setting: 'sync.backend',
+              group: backendGroup,
+              layout: 'custom' as const,
+              render: () => <SyncBackendRow />,
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'master-key',
         setting: 'sync.master-key',

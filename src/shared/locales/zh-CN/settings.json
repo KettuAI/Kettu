@@ -4244,7 +4244,9 @@
       "description": "主体内置官方云端密文库，也可在 Marketplace 安装社区同步后端插件改存到你自己的存储。",
       "storageName": "离线密文存储后端",
       "storageDesc": "官方默认使用零知识加密 R2 存储，计入账号 20 GB 配额。",
+      "pluginStorageDesc": "使用已选第三方存储后端插件保存端到端加密密文，无需 Pro 订阅，也不占用官方云端配额。",
       "officialOption": "Kettu Cloud（官方）",
+      "officialProHint": "需要 Pro 订阅；切回将返回免费引导页",
       "relayPushName": "在线设备中继热推",
       "relayPushDesc": "同账号已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"
     },
@@ -4295,6 +4297,8 @@
       "relaySyncDesc": "当你的两台已配对电脑同时在线时，经官方中继端到端加密同步配置变更，不落官方云端存储。",
       "pluginBackendName": "自选存储后端插件（Git / WebDAV / S3）",
       "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
+      "pluginBackendInstalledDesc_other": "已检测到 {{count}} 个存储后端插件，选择一个即可继续初始化端到端加密同步。",
+      "selectPluginBackend": "选择插件后端",
       "openMarketplace": "去 Marketplace 查看"
     },
     "dialogs": {

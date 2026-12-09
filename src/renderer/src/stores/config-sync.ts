@@ -12,27 +12,21 @@ import type {
 } from '@shared/config-sync'
 import { formatStorageBytes } from './remote-data-services'
 
-/** 云同步设置页三种视图形态：开启态 / Pro 首次引导态 / Free 或未登录引导态。 */
-export type SyncPageMode = 'active' | 'onboarding' | 'free'
+export {
+  buildSyncBackendOptions,
+  isUsingPluginSyncBackend,
+  listInstalledPluginBackends,
+  OFFICIAL_SYNC_BACKEND_ID,
+  resolveFreePluginBackendRowState,
+  resolveSyncPageMode,
+  shouldShowOnboardingBackendRow,
+  type FreePluginBackendRowState,
+  type SyncBackendSelectOption,
+  type SyncPageMode,
+} from '@shared/config-sync'
 
 /** 主密钥弹窗打开时的初始焦点模式。 */
 export type KeyDialogMode = 'recovery' | 'restore' | 'handoff'
-
-/** 计算云同步设置页当前应渲染的视图形态。 */
-export function resolveSyncPageMode(state: ConfigSyncState | null): SyncPageMode {
-  if (!state) return 'onboarding'
-  if (state.plan === 'pro') {
-    return state.enabled && state.keyInitialized ? 'active' : 'onboarding'
-  }
-  // Free / 未登录场景若明确切换到了已安装的第三方存储后端且已完成初始化与开启，也展示管理态。
-  const usingPluginBackend =
-    state.backendId !== 'kettu-cloud' &&
-    state.availableBackends.some((item) => item.id === state.backendId && item.kind === 'plugin')
-  if (usingPluginBackend && state.enabled && state.keyInitialized) {
-    return 'active'
-  }
-  return 'free'
-}
 
 /** 将主密钥指纹格式化为紧凑形式（`kt-xxxx…xxxx`）。 */
 export function formatKeyFingerprint(fingerprint: string | null | undefined): string {
