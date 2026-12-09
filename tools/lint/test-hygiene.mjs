@@ -10,14 +10,37 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const SKIP_DIRS = new Set(['node_modules', '.git', 'out', 'dist', '.worktrees'])
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
 
-// Directories where tests are disallowed by AGENTS.md (UI rendering, styling, copy, wiring, tools).
+// Directories where tests are disallowed by AGENTS.md (UI rendering, layout/view-models, desktop
+// chrome, copy, vendor scrapers, harness installers, request inspectors, tooling).
 const FORBIDDEN_TEST_PREFIXES = [
   'src/renderer/src/features/',
   'src/renderer/src/components/',
   'src/renderer/src/app/',
   'src/renderer/src/viewers/',
+  'src/renderer/src/lib/',
+  'src/renderer/src/stores/',
+  'src/main/island/',
+  'src/agent-host/vendor-usage/',
+  'src/agent-host/harnesses/',
+  'src/agent-host/model-requests/',
   'tools/',
 ]
+
+// Audited security, isolation, privacy, or sign-in boundary tests explicitly permitted inside
+// otherwise UI/non-core directories. Keep this list tight; new entries require a real boundary.
+const ALLOWED_CORE_EXCEPTIONS = new Set([
+  'src/renderer/src/lib/host.test.ts',
+  'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
+  'src/renderer/src/stores/artifacts-isolation.test.ts',
+  'src/renderer/src/stores/media-grants.test.ts',
+  'src/renderer/src/stores/web-previews.test.ts',
+  'src/agent-host/harnesses/sign-in-refresh.test.ts',
+  'src/agent-host/vendor-usage/stored-sign-in.test.ts',
+])
+
+// Only `src/agent-host/integration/**/*.test.ts` may use a wildcard in INTEGRATION_TESTS; other
+// forked tests must be listed explicitly so pure unit tests are never pulled into cold forks.
+const ALLOWED_INTEGRATION_GLOBS = new Set(['src/agent-host/integration/**/*.test.ts'])
 
 const REACT_DOM_IMPORT_RE = /\bfrom\s+['"]react-dom(?:\/[^'"]+)?['"]/
 const RENDERER_LOCALE_IMPORT_RE = /\bfrom\s+['"]@shared\/locales\//
@@ -66,7 +89,20 @@ files.sort()
 /** @type {string[]} */
 const errors = []
 
-// 1. Verify declared ISOLATED_UNIT_TESTS entries still exist (prevent stale config drift).
+// 1. Verify declared project entries still exist and forbid coarse wildcard globs in forks.
+for (const entry of INTEGRATION_TESTS) {
+  if (entry.includes('*')) {
+    if (!ALLOWED_INTEGRATION_GLOBS.has(entry)) {
+      errors.push(
+        `${entry}: wildcard globs in INTEGRATION_TESTS are disallowed (list forked tests explicitly in tools/testing/projects.mjs)`,
+      )
+    }
+  } else if (!existsSync(join(ROOT, entry))) {
+    errors.push(
+      `${entry}: listed in INTEGRATION_TESTS (tools/testing/projects.mjs) but file does not exist`,
+    )
+  }
+}
 for (const entry of ISOLATED_UNIT_TESTS) {
   if (!entry.includes('*') && !existsSync(join(ROOT, entry))) {
     errors.push(
@@ -74,15 +110,22 @@ for (const entry of ISOLATED_UNIT_TESTS) {
     )
   }
 }
+for (const entry of ALLOWED_CORE_EXCEPTIONS) {
+  if (!existsSync(join(ROOT, entry))) {
+    errors.push(`${entry}: listed in ALLOWED_CORE_EXCEPTIONS but file does not exist`)
+  }
+}
 
 for (const rel of files) {
-  // 2. Disallow UI/component/wiring/tooling test directories.
-  const forbidden = FORBIDDEN_TEST_PREFIXES.find((prefix) => rel.startsWith(prefix))
-  if (forbidden) {
-    errors.push(
-      `${rel}: tests under ${forbidden} are disallowed by AGENTS.md (cover core security, storage, protocol, or pure state logic instead)`,
-    )
-    continue
+  // 2. Disallow non-core UI, layout, desktop chrome, scraper, installer, inspector, and tool dirs.
+  if (!ALLOWED_CORE_EXCEPTIONS.has(rel)) {
+    const forbidden = FORBIDDEN_TEST_PREFIXES.find((prefix) => rel.startsWith(prefix))
+    if (forbidden) {
+      errors.push(
+        `${rel}: tests under ${forbidden} are disallowed by AGENTS.md (cover core security, storage, or protocol boundaries instead)`,
+      )
+      continue
+    }
   }
 
   // 3. Keep src/agent-host/ root clean: root test files must pair 1:1 with a root source module.
