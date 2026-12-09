@@ -36,8 +36,7 @@
     text-rendering: optimizeLegibility;
     scrollbar-color: var(--scrollbar-thumb) transparent;
     scrollbar-width: thin;
-    /* The window is the desk the sheets lie on, painted here alone: on macOS it is translucent, and
-       a second layer would thicken it. */
+    /* 窗口底层桌面色统一使用不透明 --bg-desk（即 --bg-sidebar），各面板作为实体卡片叠在其上。 */
     background-color: var(--bg-desk);
   }
   /* Interface text is --ui-size; the root stays 16 px so Tailwind's rem scale is unchanged. */
@@ -496,10 +495,22 @@
   }
 }
 
-/* The running turn's dots (features/session/turn-dots.tsx), whose loops are Web Animations set
-   there. `contain: strict` isolates the 3x3 grid. */
+/* 侧栏更新卡片不确定进度条的扫光轨道与滑块：隔离合成层并以 20fps 步进限帧，避免高刷屏整窗重绘。 */
+.kettu-update-sheen-track {
+  contain: layout paint style;
+  isolation: isolate;
+}
+.kettu-update-sheen {
+  animation: sheen 1.4s steps(28, end) infinite;
+  will-change: transform;
+}
+
+/* 运行中状态九点网格（features/session/turn-dots.tsx）：由共享限帧时钟统一驱动，
+   通过 contain: strict 与独立合成层将重绘严格限制在 12×12px 区域内，不扩散到侧栏或整窗。 */
 [data-turn-dots] {
   contain: strict;
+  isolation: isolate;
+  transform: translateZ(0);
 }
 [data-turn-dots] > span {
   width: 70%;
@@ -507,6 +518,18 @@
   border-radius: 9999px;
   background: currentColor;
   opacity: 0.22;
+}
+
+/* 环形加载指示器隔离绘制边界，侧栏及更新卡片内的旋转小环限帧至 20fps，避免高刷屏空烧 GPU。 */
+[data-slot='spinner'] {
+  contain: layout paint style;
+}
+span[data-slot='spinner'] {
+  will-change: transform;
+}
+.ui-as-side :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin),
+[data-update-card] :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin) {
+  animation-timing-function: steps(18, end);
 }
 /* A session's row becoming its task's (features/sidebar/task-row.tsx): the ring turns in where
    the agent's mark was. */
@@ -547,10 +570,17 @@
   .animate-attention,
   .animate-breathe,
   .shimmer,
+  .kettu-update-sheen,
   [data-caret],
   [data-sd-animate],
   [data-sd-animate-marker]::marker {
     animation: none !important;
+  }
+  .kettu-update-sheen {
+    opacity: 0.4;
+  }
+  .kettu-update-sheen > span {
+    width: 100%;
   }
   /* The jump button's dots hold their frame and change at once; it neither nudges nor shakes. */
   [data-jump-dots] circle {
@@ -587,10 +617,17 @@
   & .animate-attention,
   & .animate-breathe,
   & .shimmer,
+  & .kettu-update-sheen,
   & [data-caret],
   & [data-sd-animate],
   & [data-sd-animate-marker]::marker {
     animation: none !important;
+  }
+  & .kettu-update-sheen {
+    opacity: 0.4;
+  }
+  & .kettu-update-sheen > span {
+    width: 100%;
   }
   & [data-jump-dots] circle {
     animation-play-state: paused !important;
@@ -619,6 +656,7 @@
   & .animate-attention,
   & .animate-breathe,
   & .shimmer,
+  & .kettu-update-sheen,
   & [data-caret],
   & [data-jump-dots] circle,
   & .ks-status__glint,

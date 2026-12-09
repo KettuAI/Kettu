@@ -30,10 +30,8 @@ import {
 
 const log = createLogger('window')
 
-// Windows and Linux: must match --bg-sidebar in the renderer's tokens.css, or the window flashes
-// on load. On macOS the window is clear over the system's sidebar material, which the page tints.
+// 全平台（含 macOS）均须与渲染器 tokens.css 的 --bg-sidebar 保持一致，防止启动或切主题时白闪/黑闪。
 const BACKGROUND_COLOR = { light: '#f8f8f8', dark: '#0e0e10' }
-const CLEAR = '#00000000'
 
 // The symbols of the Windows and Linux window controls: --text-primary of each theme.
 const SYMBOL_COLOR = { light: '#10161e', dark: '#e8ecf1' }
@@ -207,7 +205,7 @@ function colors(): WindowColors {
 }
 
 export function backgroundColor(): string {
-  return process.platform === 'darwin' ? CLEAR : colors().background
+  return colors().background
 }
 
 function titleBarOverlay(): { color: string; symbolColor: string; height: number } {
@@ -341,12 +339,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     ...(icon ? { icon } : {}),
     titleBarStyle: 'hidden',
     ...(isMac
-      ? {
-          trafficLightPosition: trafficLightPosition(zoom),
-          vibrancy: 'sidebar',
-          // Grays out with the window when another one is active, as the system's sidebars do.
-          visualEffectState: 'followWindow',
-        }
+      ? { trafficLightPosition: trafficLightPosition(zoom) }
       : { titleBarOverlay: titleBarOverlay() }),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -368,21 +361,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   window.on('show', reapplyAlwaysOnTop)
   window.on('restore', reapplyAlwaysOnTop)
   window.on('leave-full-screen', reapplyAlwaysOnTop)
-  // macOS 隐藏或最小化窗口时主动释放 sidebar 毛玻璃合成，恢复显示时重新挂载，显著降低后台 WindowServer 占用。
   if (isMac) {
-    if (start === 'hidden') window.setVibrancy(null)
-    window.on('hide', () => {
-      if (!window.isDestroyed()) window.setVibrancy(null)
-    })
-    window.on('minimize', () => {
-      if (!window.isDestroyed()) window.setVibrancy(null)
-    })
-    window.on('show', () => {
-      if (!window.isDestroyed()) window.setVibrancy('sidebar')
-    })
-    window.on('restore', () => {
-      if (!window.isDestroyed()) window.setVibrancy('sidebar')
-    })
     // 同步 macOS 原生全屏态至渲染进程，系统隐藏交通灯时收回顶栏左侧占位。
     const syncFullScreen = (fullScreen: boolean): void => {
       if (!window.isDestroyed() && !window.webContents.isDestroyed()) {

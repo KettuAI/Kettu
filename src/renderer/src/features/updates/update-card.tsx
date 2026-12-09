@@ -555,7 +555,7 @@ function BatchBar({ items }: { items: BatchItem[] }) {
         <span
           key={item.agentId}
           className={cn(
-            'relative h-0.75 flex-1 overflow-hidden rounded-xs',
+            'kettu-update-sheen-track relative h-0.75 flex-1 overflow-hidden rounded-xs',
             item.state === 'waiting'
               ? 'bg-[repeating-linear-gradient(-45deg,var(--border-soft)_0_3px,transparent_3px_5px)] shadow-[inset_0_0_0_var(--hairline)_var(--border-soft)]'
               : 'bg-border-soft',
@@ -566,11 +566,8 @@ function BatchBar({ items }: { items: BatchItem[] }) {
           )}
           {item.state === 'failed' && <span className="absolute inset-0 rounded-xs bg-danger" />}
           {item.state === 'installing' && (
-            <span
-              aria-hidden
-              className="absolute inset-0 motion-safe:animate-[sheen_1.4s_var(--ease-standard)_infinite] motion-reduce:opacity-40"
-            >
-              <span className="block h-full w-2/5 rounded-xs bg-(--text-secondary) motion-reduce:w-full" />
+            <span aria-hidden className="kettu-update-sheen absolute inset-0">
+              <span className="block h-full w-2/5 rounded-xs bg-(--text-secondary)" />
             </span>
           )}
         </span>
@@ -683,13 +680,10 @@ function WaitingCard({
 function UpdateBar({ percent, label }: { percent: number | null; label: string }) {
   return (
     <ProgressPrimitive.Root value={percent} aria-label={label}>
-      <ProgressPrimitive.Track className="relative h-0.75 overflow-hidden rounded-xs bg-border-soft">
+      <ProgressPrimitive.Track className="kettu-update-sheen-track relative h-0.75 overflow-hidden rounded-xs bg-border-soft">
         {percent === null ? (
-          <span
-            aria-hidden
-            className="absolute inset-0 motion-safe:animate-[sheen_1.4s_var(--ease-standard)_infinite] motion-reduce:opacity-40"
-          >
-            <span className="block h-full w-2/5 rounded-xs bg-(--text-secondary) motion-reduce:w-full" />
+          <span aria-hidden className="kettu-update-sheen absolute inset-0">
+            <span className="block h-full w-2/5 rounded-xs bg-(--text-secondary)" />
           </span>
         ) : (
           <ProgressPrimitive.Indicator className="h-full rounded-xs bg-(--text-secondary) transition-[width] duration-(--duration-base)" />

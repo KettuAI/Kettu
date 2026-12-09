@@ -6,6 +6,9 @@ import { MAC_APP_DID_HIDE_NOTIFICATION, MAC_APP_DID_UNHIDE_NOTIFICATION } from '
 const harness = vi.hoisted(() => ({
   windows: [] as MockBrowserWindow[],
   focused: null as MockBrowserWindow | null,
+  nativeThemeListeners: new Set<() => void>(),
+  shouldUseDarkColors: false,
+  themeSource: 'system' as 'system' | 'light' | 'dark',
 }))
 
 class MockWebContents extends EventEmitter {
@@ -28,13 +31,17 @@ class MockWebContents extends EventEmitter {
 
 class MockBrowserWindow extends EventEmitter {
   readonly webContents = new MockWebContents()
+  readonly options: Record<string, unknown>
+  readonly vibrancyCalls: unknown[] = []
+  readonly backgroundColorCalls: string[] = []
   visible = false
   minimized = false
   fullScreen = false
   destroyed = false
 
-  constructor() {
+  constructor(options: Record<string, unknown> = {}) {
     super()
+    this.options = options
     harness.windows.push(this)
   }
 
@@ -79,8 +86,12 @@ class MockBrowserWindow extends EventEmitter {
   }
 
   setAlwaysOnTop(): void {}
-  setVibrancy(): void {}
-  setBackgroundColor(): void {}
+  setVibrancy(type: unknown): void {
+    this.vibrancyCalls.push(type)
+  }
+  setBackgroundColor(color: string): void {
+    this.backgroundColorCalls.push(color)
+  }
   setWindowButtonPosition(): void {}
   setTitleBarOverlay(): void {}
   maximize(): void {}
@@ -133,9 +144,21 @@ vi.mock('electron', () => ({
   BaseWindow: class {},
   BrowserWindow: MockBrowserWindow,
   nativeTheme: {
-    shouldUseDarkColors: false,
-    themeSource: 'system',
-    on: vi.fn(),
+    get shouldUseDarkColors() {
+      return harness.shouldUseDarkColors
+    },
+    set shouldUseDarkColors(value: boolean) {
+      harness.shouldUseDarkColors = value
+    },
+    get themeSource() {
+      return harness.themeSource
+    },
+    set themeSource(value: 'system' | 'light' | 'dark') {
+      harness.themeSource = value
+    },
+    on: (event: string, listener: () => void) => {
+      if (event === 'updated') harness.nativeThemeListeners.add(listener)
+    },
   },
   screen: {
     getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1440, height: 900 } }],
@@ -166,6 +189,8 @@ vi.mock('./renderer', () => ({
 }))
 
 const {
+  applyWindowTheme,
+  backgroundColor,
   configureWindows,
   createMainWindow,
   hasVisibleAppWindow,
@@ -173,6 +198,7 @@ const {
   isAppHidden,
   isHiddenOnClose,
   markPanel,
+  watchTheme,
   watchWindowVisibility,
 } = await import('./window')
 
@@ -194,6 +220,10 @@ describe('window.ts 主窗口可见性同步接线', () => {
   beforeEach(() => {
     harness.windows.length = 0
     harness.focused = null
+    harness.shouldUseDarkColors = false
+    harness.themeSource = 'system'
+    harness.nativeThemeListeners.clear()
+    applyWindowTheme(null)
     configureWindows({ state: createMockWindowState(), systemLocale: 'zh-CN' })
   })
 
@@ -202,6 +232,9 @@ describe('window.ts 主窗口可见性同步接线', () => {
     stopWatch = null
     harness.windows.length = 0
     harness.focused = null
+    harness.shouldUseDarkColors = false
+    harness.nativeThemeListeners.clear()
+    applyWindowTheme(null)
   })
 
   it('主窗口最小化/恢复、隐藏/显示与红叉 hideOnClose（含全屏）均准确同步且无重复发送', () => {
@@ -343,6 +376,67 @@ describe('window.ts 主窗口可见性同步接线', () => {
       winWin.emit('enter-full-screen')
       winWin.emit('leave-full-screen')
       expect(winWin.webContents.sentFullScreens).toEqual([])
+    } finally {
+      platformSpy.mockRestore()
+    }
+  })
+
+  it('macOS 主窗口不启用 vibrancy/visualEffectState，且显隐生命周期不再调用 setVibrancy', () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    try {
+      const macWin = createMainWindow('window') as unknown as MockBrowserWindow
+      expect(macWin.options['vibrancy']).toBeUndefined()
+      expect(macWin.options['visualEffectState']).toBeUndefined()
+      expect(macWin.options['backgroundColor']).toBe('#f8f8f8')
+
+      macWin.hide()
+      macWin.minimize()
+      macWin.restore()
+      macWin.show()
+      expect(macWin.vibrancyCalls).toEqual([])
+
+      const hiddenMacWin = createMainWindow('hidden') as unknown as MockBrowserWindow
+      expect(hiddenMacWin.options['vibrancy']).toBeUndefined()
+      expect(hiddenMacWin.vibrancyCalls).toEqual([])
+    } finally {
+      platformSpy.mockRestore()
+    }
+  })
+
+  it('macOS 主窗口背景色随系统浅暗模式与自定义主题实时同步，保持零白闪', () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    try {
+      watchTheme()
+      const macWin = createMainWindow('window') as unknown as MockBrowserWindow
+      expect(backgroundColor()).toBe('#f8f8f8')
+      expect(macWin.options['backgroundColor']).toBe('#f8f8f8')
+
+      // 切换系统为深色模式：实时重刷不透明背景色为深色 --bg-sidebar
+      harness.shouldUseDarkColors = true
+      for (const listener of harness.nativeThemeListeners) listener()
+      expect(backgroundColor()).toBe('#0e0e10')
+      expect(macWin.backgroundColorCalls).toEqual(['#0e0e10'])
+
+      // 应用自定义主题：同步主题中定义的深/浅 bg-sidebar
+      applyWindowTheme({
+        version: '1.0.0',
+        name: 'Custom Desk',
+        light: { colors: { 'bg-sidebar': '#f0ece6' } },
+        dark: { colors: { 'bg-sidebar': '#181a1f' } },
+      })
+      expect(backgroundColor()).toBe('#181a1f')
+      expect(macWin.backgroundColorCalls).toEqual(['#0e0e10', '#181a1f'])
+
+      // 切回浅色模式：同步自定义主题的浅色 bg-sidebar
+      harness.shouldUseDarkColors = false
+      for (const listener of harness.nativeThemeListeners) listener()
+      expect(backgroundColor()).toBe('#f0ece6')
+      expect(macWin.backgroundColorCalls).toEqual(['#0e0e10', '#181a1f', '#f0ece6'])
+
+      // 恢复内置主题：回到默认浅色 --bg-sidebar
+      applyWindowTheme(null)
+      expect(backgroundColor()).toBe('#f8f8f8')
+      expect(macWin.backgroundColorCalls).toEqual(['#0e0e10', '#181a1f', '#f0ece6', '#f8f8f8'])
     } finally {
       platformSpy.mockRestore()
     }

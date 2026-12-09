@@ -280,6 +280,11 @@
     transform: translateX(-14px);
   }
 }
+/* 侧栏滚动导航区隔离绘制与层叠边界，防止行内微动画与悬停态触发主内容区或整窗重绘。 */
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
+  contain: layout paint style;
+  isolation: isolate;
+}
 /* The sidebar's head keeps the corner controls' room however long the list grows; the list
    scrolls instead of squeezing it. */
 .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__head {
@@ -1693,7 +1698,10 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-host-mark__dot[data-state='connecting'] {
   background: var(--limit-warn);
-  animation: kettu-host-dot 1.2s ease-in-out infinite;
+  contain: strict;
+  will-change: opacity;
+  /* 限制主机重连状态点以 15fps 步进闪烁，降低高刷屏合成频率。 */
+  animation: kettu-host-dot 1.2s steps(18, end) infinite;
 }
 @keyframes kettu-host-dot {
   50% {
@@ -1823,6 +1831,9 @@ li[data-row-exit='dust'] > * {
   .kettu-host-mark__dot[data-state='connecting'] {
     animation: none;
   }
+}
+:root[data-reduce-motion='always'] .kettu-host-mark__dot[data-state='connecting'] {
+  animation: none;
 }
 
 /* The account row's plan ring (features/account/plan-ring.tsx). Its wrapper lays out no box, so
