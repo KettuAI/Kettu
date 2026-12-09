@@ -21623,3 +21623,687 @@ describe('custom scratch session root (#4565)', () => {
     expect(restarted.added).toHaveLength(0)
   })
 })
+
+describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
+  const LIMIT_ERR_5H = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
+  const LIMIT_ERR_NEXT_5H = "You've hit your 5-hour limit · resets 12am (Asia/Shanghai)"
+  const LIMIT_ERR_7D = "You've hit your weekly limit · resets Mon 9am (Asia/Shanghai)"
+
+  function createLimitHarness(initialNow: number) {
+    let clock = initialNow
+    let acpSeq = 0
+    const targets = new Map<string, SessionTarget>()
+    let agentLimits: PlanLimit[] = []
+    let promptHandler: (
+      acpId: string,
+      blocks: unknown,
+    ) => Promise<{
+      stopReason: StopReason
+      tokens: null
+    }> = async () => {
+      throw new AgentRequestError('agent_error', LIMIT_ERR_5H)
+    }
+
+    // 使用内存 ThreadStore 保存快照，支持模拟宿主机重启后完整恢复线程条目。
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      load: async (sessionId: string) => storedThreads.get(sessionId) ?? null,
+      page: async (sessionId: string) => {
+        const stored = storedThreads.get(sessionId)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: stored.entries[0]?.pos ?? 0,
+          older: null,
+          plan: null,
+        }
+      },
+      write: async (sessionId: string, write: ThreadWrite) => {
+        const prev = storedThreads.get(sessionId)
+        const byPos = new Map<number, ThreadEntry>(
+          (prev?.entries ?? []).map((item) => [item.pos, item.entry]),
+        )
+        if (write.replace) byPos.clear()
+        if (write.cut !== undefined) {
+          for (const pos of [...byPos.keys()]) {
+            if (pos >= write.cut) byPos.delete(pos)
+          }
+        }
+        for (const item of write.entries) byPos.set(item.pos, item.entry)
+        const entries = [...byPos.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        storedThreads.set(sessionId, {
+          head: write.head,
+          session: write.session ?? prev?.session ?? EMPTY_SESSION,
+          entries,
+          setAside: write.setAside ?? prev?.setAside ?? [],
+        })
+      },
+      remove: async (sessionIds: readonly string[]) => {
+        for (const sessionId of sessionIds) storedThreads.delete(sessionId)
+      },
+    }
+
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: (acpId: string, target: SessionTarget) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-limit-${++acpSeq}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: (acpId: string, blocks: unknown) => promptHandler(acpId, blocks),
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: { capabilities },
+      connection,
+    }
+    const agentStatus = () => ({
+      id: 'claude-code' as const,
+      name: 'Claude Code',
+      state: 'ready' as const,
+      capabilities,
+      account: { kind: 'account' as const, label: 'Claude Pro', email: 'me@example.com' },
+      limits: agentLimits,
+    })
+    const makeManager = (continueAfterLimit = true) =>
+      manager(
+        {},
+        {
+          now: () => clock,
+          threads,
+          settings: { continueAfterLimit },
+          agents: {
+            name: () => 'Claude Code',
+            has: () => true,
+            isDisabled: () => false,
+            status: agentStatus,
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+            refreshLimits: async () => {},
+            runningConfig: () => ({ folder: null, chosen: null }),
+            environmentConfig: () => null,
+            signedIn: () => {},
+            sessionsChanged: () => {},
+            restoreConfig: (_agentId: string, config: unknown) => config,
+          },
+        },
+      )
+
+    return {
+      makeManager,
+      targets,
+      storedThreads,
+      setClock: (next: number) => {
+        clock = next
+      },
+      getClock: () => clock,
+      setLimits: (next: PlanLimit[]) => {
+        agentLimits = next
+      },
+      setPromptHandler: (next: typeof promptHandler) => {
+        promptHandler = next
+      },
+      agentStatus,
+    }
+  }
+
+  it('点过「不自动继续」后，byAgent 后台唤醒再次撞上同一限额窗口不会重排期也不会叠出重复失败卡', async () => {
+    const repo = path.join(dir, 'repo-limit-cancel-by-agent')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run background build' }],
+    })
+    const sid = created.id
+
+    // 主回合撞上 5 小时限额，生成第 1 张带 cause: 'turn_failed' 的失败卡并排期自动继续。
+    await vi.waitFor(() => {
+      const lastTurn = sessions.summary(sid).lastTurn
+      expect(lastTurn?.reason).toBe('limit')
+      expect(lastTurn?.continuesAt).toBe(resetsAt5h)
+    })
+    const afterFirst = await sessions.open(sid)
+    const firstNotices = afterFirst.entries.filter((entry) => entry.kind === 'notice')
+    expect(firstNotices).toHaveLength(1)
+    expect(firstNotices[0]).toMatchObject({
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+      description: LIMIT_ERR_5H,
+    })
+    const firstNoticeId = firstNotices[0]!.id
+    const acpId = afterFirst.session.acpSessionId!
+    const target = harness.targets.get(acpId)!
+    expect(target).toBeDefined()
+
+    // 用户点击「不自动继续」：continuesAt 置为 null，同时记下已取消的限额窗口签名。
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+
+    // 模拟后台命令退出触发 byAgent 唤醒回合，并带入 12 秒精度的同一 5h 重置时间戳（兼容 /usage 与事件差异）。
+    harness.setClock(baseNow + 90_000)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h + 12_000,
+        state: 'reached',
+        observedAt: baseNow + 90_000,
+      },
+    ])
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    expect(sessions.summary(sid).status).toBe('running')
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+
+    // 不重新开启自动继续，保持 continuesAt: null。
+    expect(sessions.summary(sid).status).toBe('ready')
+    expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+
+    // 线程中依然只有原失败卡，不叠出第二张无 cause 的割裂卡片。
+    const afterWakeup = await sessions.open(sid)
+    const wakeupNotices = afterWakeup.entries.filter((entry) => entry.kind === 'notice')
+    expect(wakeupNotices).toHaveLength(1)
+    expect(wakeupNotices[0]).toMatchObject({
+      id: firstNoticeId,
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+      description: LIMIT_ERR_5H,
+    })
+
+    // 连续第二次后台唤醒再次撞上同一限额窗口，依旧不重排期、不叠卡。
+    harness.setClock(baseNow + 180_000)
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    const afterSecondWakeup = await sessions.open(sid)
+    expect(afterSecondWakeup.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+  })
+
+  it('用户主动点击重试或发送新消息会清除已取消的限额窗口标记', async () => {
+    const repo = path.join(dir, 'repo-limit-cancel-user-retry')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'First attempt' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h))
+
+    // 取消自动继续。
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+
+    // 用户主动点击重试：清除取消态，若再次撞上限额则恢复按全局设置排期自动继续。
+    await sessions.retry(sid)
+    await vi.waitFor(() => {
+      expect(sessions.summary(sid).status).toBe('ready')
+      expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+      expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h)
+    })
+
+    // 再次取消后，用户主动发送新消息同样清除取消态。
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    await sessions.prompt(sid, [{ type: 'text', text: 'Manual follow-up' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(sid).status).toBe('ready')
+      expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+      expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h)
+    })
+  })
+
+  it('进入新限额窗口或切换不同限额窗口后清除旧取消态，恢复正常自动继续排期', async () => {
+    const repo = path.join(dir, 'repo-limit-new-window')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const resetsAtNext5h = resetsAt5h + 5 * 3_600_000
+    const resetsAt7d = baseNow + 3 * 24 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Long running job' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h))
+
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+
+    const snap = await sessions.open(sid)
+    const target = harness.targets.get(snap.session.acpSessionId!)!
+
+    // 进入新的 5 小时限额窗口：清除旧窗口取消态并正常排期新重置时间，同时新增新窗口失败卡。
+    const later = resetsAt5h + 30 * 60_000
+    harness.setClock(later)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAtNext5h,
+        state: 'reached',
+        observedAt: later,
+      },
+    ])
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_NEXT_5H),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAtNext5h)
+    expect((await sessions.open(sid)).entries.filter((e) => e.kind === 'notice')).toHaveLength(2)
+
+    // 取消该 5h 窗口后，如果切换撞上 7 天限额窗口，同样属于新窗口并正常排期。
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    harness.setLimits([
+      {
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 100,
+        resetsAt: resetsAt7d,
+        state: 'reached',
+        observedAt: later + 60_000,
+      },
+    ])
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_7D),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt7d)
+  })
+
+  it('用户未点击「不自动继续」时，byAgent 撞上同一限额窗口仍保持正常自动继续排期且不叠卡', async () => {
+    const repo = path.join(dir, 'repo-limit-normal-by-agent')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Watch build' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h))
+
+    const snap = await sessions.open(sid)
+    const firstNoticeId = snap.entries.find((e) => e.kind === 'notice')!.id
+    const target = harness.targets.get(snap.session.acpSessionId!)!
+
+    // 用户没有取消自动继续；后台唤醒撞上同一未重置限额窗口时，继续保留自动续跑排期，且复用原卡不叠出割裂卡片。
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+
+    expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h)
+    const notices = (await sessions.open(sid)).entries.filter((e) => e.kind === 'notice')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ id: firstNoticeId, cause: 'turn_failed' })
+  })
+
+  it('byAgent 产生可见输出后失败不误复用旧卡，且延迟到达的 turnLimited 同样尊重已取消窗口', async () => {
+    const repo = path.join(dir, 'repo-limit-visible-output-and-delayed')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const limit5h: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: resetsAt5h,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([limit5h])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run job' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h))
+
+    await sessions.cancelContinue(sid)
+    const snap = await sessions.open(sid)
+    const target = harness.targets.get(snap.session.acpSessionId!)!
+
+    // 场景 A：byAgent 先输出了新的可见 agent 回复，再撞上同一限额——不重排期，但正常新增失败卡不吞掉中间内容。
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'm:bg-reply',
+            markdown: '后台任务已完成，准备汇总结果',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    expect((await sessions.open(sid)).entries.filter((e) => e.kind === 'notice')).toHaveLength(2)
+
+    // 场景 B：byAgent 失败瞬间 limits 尚未到达（先落为 failed），随后 turnLimited 延迟升级为同一已取消窗口。
+    harness.setLimits([])
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.reason).toBe('failed')
+
+    harness.setLimits([limit5h])
+    sessions.turnLimited(sid, harness.agentStatus() as never, limit5h)
+    expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+  })
+
+  it('持久化重启后保留已取消窗口签名，且兼容旧版仅保存 continuesAt: null 的持久化记录', async () => {
+    const repo = path.join(dir, 'repo-limit-persist-compat')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const limit5h: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: resetsAt5h,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([limit5h])
+
+    // 1. 新版流程：撞限额 → 取消自动继续 → flush 落盘 → 模拟宿主机重启。
+    const first = harness.makeManager(true)
+    await first.sessions.load()
+    const created = await first.sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Persist cancel' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() =>
+      expect(first.sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h),
+    )
+    const firstSnap = await first.sessions.open(sid)
+    const firstNoticeId = firstSnap.entries.find((e) => e.kind === 'notice')!.id
+    await first.sessions.cancelContinue(sid)
+    await first.sessions.flush()
+    first.sessions.shutdown()
+
+    // 验证磁盘 sessions.json 已持久化 cancelledLimit。
+    const persisted = await first.file.load()
+    const saved = persisted.sessions.find((item) => item.id === sid)
+    expect(saved?.cancelledLimit).toEqual({ window: 'five_hour', resetsAt: resetsAt5h })
+
+    // 2. 同时向 sessions.json 注入一条旧版记录（无 cancelledLimit，仅保留 lastTurn.continuesAt: null）。
+    const legacyId = 'sess-legacy-cancelled-limit'
+    const legacyAcpId = 'acp-legacy-limit'
+    const legacyNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:legacy-fail',
+      severity: 'error',
+      title: 'The turn failed',
+      description: LIMIT_ERR_5H,
+      cause: 'turn_failed',
+    }
+    harness.storedThreads.set(legacyId, {
+      head: { agentId: 'claude-code', acpSessionId: legacyAcpId },
+      session: EMPTY_SESSION,
+      entries: [
+        {
+          pos: 0,
+          entry: { kind: 'user', id: 'e:legacy-u', content: [{ type: 'text', text: 'hi' }] },
+        },
+        { pos: 1, entry: legacyNotice },
+      ],
+      setAside: [],
+    })
+    first.file.save({
+      version: 1,
+      sessions: [
+        ...persisted.sessions,
+        {
+          id: legacyId,
+          agentId: 'claude-code',
+          acpSessionId: legacyAcpId,
+          projectPath: repo,
+          title: 'Legacy cancelled session',
+          createdAt: baseNow,
+          updatedAt: baseNow,
+          lastViewedAt: baseNow,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          lastTurn: {
+            reason: 'limit',
+            endedAt: baseNow,
+            error: LIMIT_ERR_5H,
+            limit: {
+              window: 'five_hour',
+              label: '5-hour',
+              account: 'Claude Pro',
+              resetsAt: resetsAt5h,
+            },
+            continuesAt: null,
+          },
+        } satisfies SessionRecord,
+      ],
+    })
+    await first.file.flush()
+
+    // 3. 启动全新 SessionManager（模拟重启后恢复），通过 attachEarly 恢复底层连接但不发用户消息，
+    // 验证新旧两条记录在重启后遇到 byAgent 同窗口限额失败时，均不会重排期也不会叠出重复失败卡。
+    const restarted = harness.makeManager(true)
+    await restarted.sessions.load()
+    expect(restarted.sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    expect(restarted.sessions.summary(legacyId).lastTurn?.continuesAt).toBeNull()
+
+    // 3a. 新版持久化恢复（带 cancelledLimit）
+    await restarted.sessions.attachEarly(sid)
+    const restartedSnap = await restarted.sessions.open(sid)
+    const restartedTarget = harness.targets.get(restartedSnap.session.acpSessionId!)!
+    expect(restartedTarget).toBeDefined()
+    restartedTarget.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    restartedTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(restarted.sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(restarted.sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    const restartedNotices = (await restarted.sessions.open(sid)).entries.filter(
+      (entry) => entry.kind === 'notice',
+    )
+    expect(restartedNotices).toHaveLength(1)
+    expect(restartedNotices[0]).toMatchObject({ id: firstNoticeId, cause: 'turn_failed' })
+
+    // 3b. 旧版持久化升级兼容（无 cancelledLimit，仅带 lastTurn.continuesAt: null）
+    await restarted.sessions.attachEarly(legacyId)
+    const legacyTarget = harness.targets.get(legacyAcpId)!
+    expect(legacyTarget).toBeDefined()
+    legacyTarget.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    legacyTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(restarted.sessions.summary(legacyId).lastTurn?.reason).toBe('limit')
+    expect(restarted.sessions.summary(legacyId).lastTurn?.continuesAt).toBeNull()
+    const legacyNotices = (await restarted.sessions.open(legacyId)).entries.filter(
+      (entry) => entry.kind === 'notice',
+    )
+    expect(legacyNotices).toHaveLength(1)
+    expect(legacyNotices[0]).toMatchObject({ id: 'e:legacy-fail', cause: 'turn_failed' })
+    await restarted.sessions.flush()
+    const upgraded = (await restarted.file.load()).sessions.find((item) => item.id === legacyId)
+    expect(upgraded?.cancelledLimit).toEqual({ window: 'five_hour', resetsAt: resetsAt5h })
+  })
+})

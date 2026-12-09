@@ -458,6 +458,30 @@ describe('the host files', () => {
     })
   })
 
+  it('保留合法的已取消限额窗口签名，并兼容缺省或畸形数据', () => {
+    const cancelledLimit = { window: 'five_hour', resetsAt: 1_800_000_000_000 }
+    const withCancelled = { ...session, cancelledLimit }
+    expect(parseSessionsFile({ sessions: [withCancelled] })).toEqual({
+      version: 1,
+      sessions: [withCancelled],
+    })
+    // 缺少 window、空 window、非数字或负数 resetsAt 等畸形字段均被安全丢弃，不影响整体加载。
+    for (const invalid of [
+      null,
+      'five_hour',
+      { window: '', resetsAt: 1_800_000_000_000 },
+      { window: 'five_hour', resetsAt: null },
+      { window: 'five_hour', resetsAt: -1 },
+      { window: 'five_hour', resetsAt: 'soon' },
+      { resetsAt: 1_800_000_000_000 },
+    ]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, cancelledLimit: invalid }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
   it("keeps a session's opened pull requests and drops addresses that are not one", () => {
     const pullRequests = [
       'https://github.com/KettuAI/Kettu/pull/1',
