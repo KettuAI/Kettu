@@ -39,10 +39,11 @@ import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import '@renderer/features/swarm/swarm.css'
 import { errorMessage, host } from '@renderer/lib/host'
-import { platform } from '@renderer/lib/platform'
+import { isWeb, platform } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { controlDevice, useDevicesStore } from '@renderer/stores/devices'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -58,6 +59,7 @@ import {
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   focusPane,
+  isBotBoardPanel,
   shownPanel,
   toggleBoard,
   toggleSidePane,
@@ -130,7 +132,7 @@ function BackgroundCountdownRow({
 }: {
   work: BackgroundWork
   hint: ScheduleHint
-  onOpenBoard: () => void
+  onOpenBoard?: () => void
   item?: boolean
 }) {
   const { t } = useTranslation('session')
@@ -157,7 +159,7 @@ function BackgroundRowView({
   headline: string
   hint: string | null
   openBoardLabel: string
-  onOpenBoard: () => void
+  onOpenBoard?: () => void
   item?: boolean
 }) {
   const fullTitle = hint ? `${headline} · ${hint}` : headline
@@ -181,12 +183,14 @@ function BackgroundRowView({
           </>
         )}
       </span>
-      <div className="ks-row__end">
-        <button type="button" className="ks-tray-btn ks-tray-btn--quiet" onClick={onOpenBoard}>
-          {openBoardLabel}
-          <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3" aria-hidden />
-        </button>
-      </div>
+      {onOpenBoard && (
+        <div className="ks-row__end">
+          <button type="button" className="ks-tray-btn ks-tray-btn--quiet" onClick={onOpenBoard}>
+            {openBoardLabel}
+            <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3" aria-hidden />
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -222,12 +226,13 @@ interface DockHandlers {
   onBrowserTakeOver: () => void
   onBrowserHandBack: () => void
   onBrowserDone: () => void
+  onOpenBrowser?: () => void
   onDeviceTakeOver: (id: string) => void
   onDeviceHandBack: (id: string) => void
   onTerminalTakeOver: (id: string) => void
   onTerminalHandBack: (id: string) => void
   onTerminalPassword: (id: string) => void
-  onOpenBoard: () => void
+  onOpenBoard?: () => void
   onOpenSwarm: () => void
 }
 
@@ -294,6 +299,7 @@ function DockEntryRow({
   const { t: tControl } = useTranslation('control')
   const { t: tSession } = useTranslation('session')
   const { t: tTerminal } = useTranslation('terminal')
+  const { t: tBots } = useTranslation('bots')
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const textId = useId()
   const agentName = handlers.agent?.name ?? tControl('agent')
@@ -435,14 +441,32 @@ function DockEntryRow({
       title = entry.ask.target ?? tControl('target.browser')
       text = <AskText ask={entry.ask} agentName={agentName} fallback={tControl('target.browser')} />
       actions = (
-        <button
-          type="button"
-          className="ks-tray-btn ks-tray-btn--amber"
-          aria-describedby={textId}
-          onClick={handlers.onBrowserDone}
-        >
-          {tControl('actions.done')}
-        </button>
+        <>
+          {handlers.onOpenBrowser && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--quiet"
+              aria-describedby={textId}
+              onClick={handlers.onOpenBrowser}
+            >
+              <HugeiconsIcon
+                icon={Globe02Icon}
+                strokeWidth={1.9}
+                className="size-3.5"
+                aria-hidden
+              />
+              {tBots('browser.open')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--amber"
+            aria-describedby={textId}
+            onClick={handlers.onBrowserDone}
+          >
+            {tControl('actions.done')}
+          </button>
+        </>
       )
       break
 
@@ -845,6 +869,10 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   const stopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
   const projects = useProjectsStore((s) => s.projects)
   const swarm = useSwarmContext(sessionId)
+  const sidePanelAvailable = useViewStore(
+    (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
+  )
+  const browserOpen = useViewStore((s) => s.sidePane[sessionId] === 'browser')
   const swarmPaneOpen = useViewStore(
     (s) => shownPanel(s, projects) === sessionId && s.sidePane[sessionId] === 'swarm',
   )
@@ -854,7 +882,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   )
   const rawDevices = useDevicesStore(
     useShallow((s) =>
-      showSurfaces
+      showSurfaces && sidePanelAvailable
         ? s.devices.filter((device) => device.sessionId === sessionId && device.operator !== null)
         : [],
     ),
@@ -916,7 +944,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   )
 
   const dockSwarm = useMemo<DockSwarmInput | null>(() => {
-    if (!swarm.hasSwarm || swarmPaneOpen) return null
+    if (!sidePanelAvailable || !swarm.hasSwarm || swarmPaneOpen) return null
     const snapshot = swarm.snapshot
     const badge = swarm.badge
     const latest = snapshot?.posts.at(-1)
@@ -946,7 +974,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
           }
         : null,
     }
-  }, [swarm.hasSwarm, swarm.snapshot, swarm.badge, swarmPaneOpen, tSession])
+  }, [sidePanelAvailable, swarm.hasSwarm, swarm.snapshot, swarm.badge, swarmPaneOpen, tSession])
 
   const entries = useMemo(
     () =>
@@ -1041,6 +1069,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerStop: () => void onComputerStop(),
       onBrowserTakeOver: () => {
         onError(null)
+        if (!isWeb && !sidePanelAvailable) openBotBrowser(sessionId)
         window.kettu.browser.takeOver(sessionId).catch(browserFailed)
       },
       onBrowserHandBack: () => {
@@ -1051,6 +1080,14 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         onError(null)
         window.kettu.browser.answerAsk(sessionId, 'done').catch(browserFailed)
       },
+      ...(!isWeb && !sidePanelAvailable && !browserOpen
+        ? {
+            onOpenBrowser: () => {
+              close()
+              openBotBrowser(sessionId)
+            },
+          }
+        : {}),
       onDeviceTakeOver: (id) => controlDevice('devices.takeOver', id, sessionId),
       onDeviceHandBack: (id) => controlDevice('devices.handBack', id, sessionId),
       onTerminalTakeOver: (id) => takeOverTerminal(id),
@@ -1059,12 +1096,13 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         close()
         revealTerminal(id)
       },
-      onOpenBoard: openBoard,
+      ...(sidePanelAvailable ? { onOpenBoard: openBoard } : {}),
       onOpenSwarm: openSwarm,
     }),
     [
       agent,
       browserFailed,
+      browserOpen,
       close,
       computerIcon,
       onComputerControl,
@@ -1074,6 +1112,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       openSwarm,
       scheduleHint,
       sessionId,
+      sidePanelAvailable,
       stopTitle,
     ],
   )

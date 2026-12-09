@@ -33,7 +33,7 @@ import {
   useOverlayBoundary,
 } from '@renderer/features/shell/overlay-boundary'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
-import { newSessionPanel, openBot } from '@renderer/stores/view'
+import { hasSessionSidePanel, newSessionPanel, openBot } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { draftKey } from '../media/viewer-items'
@@ -287,6 +287,7 @@ export function usePromptChips({
       return
     }
     if (isSurfaceMention(chip.kind)) {
+      if (chip.kind === 'device' && !hasSessionSidePanel(panel)) return
       if (chip.surfaceId && panel) revealSurface(panel, chip.kind, chip.surfaceId)
       return
     }

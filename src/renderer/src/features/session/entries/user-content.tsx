@@ -44,7 +44,7 @@ import { useTerminalsStore } from '@renderer/stores/terminals'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
-import { openBot } from '@renderer/stores/view'
+import { hasSessionSidePanel, openBot } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { AttachmentTile, type TileView } from '../attachments/attachment-tile'
 import { openAttachmentPath } from '../attachments/open-attachment'
@@ -465,6 +465,7 @@ function ChipText({
           !!useBrowserStore.getState().bySession[sessionId]?.tabs.some((tab) => tab.id === id)
         return hasLocal ? () => revealSurface(sessionId, kind, id) : null
       }
+      if (kind === 'device' && !hasSessionSidePanel(sessionId)) return null
       return () => revealSurface(sessionId, kind, id)
     }
     const attachment = attachments.find((a) => a.id === chip.attachmentKey)

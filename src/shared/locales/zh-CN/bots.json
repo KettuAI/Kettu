@@ -1464,5 +1464,22 @@
     "replied": "已发回",
     "handedBack": "交回了",
     "working": "在做"
+  },
+  "browser": {
+    "button": "浏览器",
+    "title": "内置浏览器",
+    "needsYou": "浏览器 · 等你操作",
+    "open": "打开浏览器",
+    "close": "收起浏览器（标签页保持后台运行）",
+    "expand": "展开浏览器",
+    "restore": "还原分栏",
+    "resize": "调整浏览器面板宽度",
+    "newTab": "新建标签页",
+    "closeTab": "关闭标签页"
+  },
+  "openTarget": {
+    "diffReadOnly": "只读",
+    "remoteFileUnsupported": "无法在本地应用中打开远端文件 {{path}}",
+    "remoteFolderUnsupported": "无法在本地文件管理器中显示远端目录 {{path}}"
   }
 }

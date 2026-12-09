@@ -192,7 +192,8 @@ function SessionBody({
   )
   const lit = computer && session?.computer?.control !== 'you' && !paneShown
   // The Computer tab joins the side panel's row by itself once the session uses this computer.
-  const computerTab = computer && !isWeb && hostId === null
+  const isBotMain = summary.origin === 'bot_main'
+  const computerTab = computer && !isWeb && hostId === null && !isBotMain
   useEffect(() => {
     if (computerTab) addSideTab(sessionId, 'computer')
   }, [computerTab, sessionId])
@@ -228,7 +229,7 @@ function SessionBody({
   const isSubagent = summary.origin === 'subagent'
   const isBotWork = isBotWorkSession(summary)
   const swarmMember = session?.subagent?.swarmMember ?? null
-  const hasOwnSwarm = !isSubagent && Boolean(session?.swarm || summary.swarm)
+  const hasOwnSwarm = !isSubagent && !isBotMain && Boolean(session?.swarm || summary.swarm)
   const phone = usePhoneWindow()
   // 主会话首次激活 Swarm 时自动将 Swarm 标签加入侧栏；若用户未手动关闭且侧栏空闲则顺畅展开。
   useEffect(() => {

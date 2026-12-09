@@ -11,7 +11,7 @@ import { host } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateSessionOutputs } from '@renderer/features/sidebar/use-outputs'
 import { useSessionsStore } from './sessions'
-import { openSession, toggleBoard } from './view'
+import { hasSessionSidePanel, openSession, toggleBoard } from './view'
 
 const ORDER_KEY = 'board.sectionOrder'
 const OPEN_KEY = 'board.sectionOpen'
@@ -166,10 +166,10 @@ export function openBoardSection(
   section: BoardSectionId,
   options?: { expandDrawer?: boolean },
 ): void {
-  openSession(sessionId, projectPath)
   const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
-  if (isBotMain) toggleBoard(sessionId, true, { allowFloating: false })
-  else toggleBoard(sessionId, true)
+  if (isBotMain || !hasSessionSidePanel(sessionId)) return
+  openSession(sessionId, projectPath)
+  toggleBoard(sessionId, true)
   setBoardSectionOpen(section, true)
   if (options?.expandDrawer) {
     setBoardHistoryOpen(sessionId, section, true)

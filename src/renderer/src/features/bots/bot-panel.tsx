@@ -77,9 +77,11 @@ import {
   closeBotMemoryDoc,
   setBotPanelView,
   setBotRecord,
+  takeBotFileFocus,
   takeBotTaskFocus,
   useBotPanelStore,
   type BotPanelView,
+  type BotSpaceFileFocus,
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
@@ -98,7 +100,7 @@ import {
   BotSpaceSection,
 } from './bot-panel-views'
 import { refreshBotMemory } from './bot-memory-store'
-import { refreshSpace } from './bot-space-store'
+import { refreshSpace, useSpaceStore } from './bot-space-store'
 import { useBotTaskExtras, type BotTaskExtra } from './bot-task-extras'
 import {
   approvalMinutesLeft,
@@ -130,6 +132,22 @@ function focusPage(focus: BotTaskFocus | null): TasksPage | null {
   return focus.kind === 'request'
     ? { kind: 'task', id: focus.id }
     : { kind: 'workflow', id: focus.id }
+}
+
+function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotWorkspaceEntry | null {
+  if (!focus) return null
+  const list = useSpaceStore.getState().lists[botId]
+  const existing = list
+    ? [...list.notes, ...list.inbox, ...list.temp].find((entry) => entry.path === focus.path)
+    : undefined
+  if (existing && existing.kind === 'file') return existing
+  return {
+    name: basename(focus.path) || focus.path,
+    path: focus.path,
+    kind: 'file',
+    size: 0,
+    updatedAt: 0,
+  }
 }
 
 /** Extracts the first plain sentence from a Bot's ROLE.md text for the profile header. */
@@ -184,7 +202,19 @@ export function BotProfileColumn({
     if (focus) takeBotTaskFocus()
   }, [focus])
 
-  const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(null)
+  const fileFocus = useBotPanelStore((s) => (s.fileFocus?.botId === bot.id ? s.fileFocus : null))
+  const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(() =>
+    focusSpaceEntry(bot.id, fileFocus),
+  )
+  const [seenFileFocus, setSeenFileFocus] = useState(fileFocus)
+  if (fileFocus !== seenFileFocus) {
+    setSeenFileFocus(fileFocus)
+    const next = focusSpaceEntry(bot.id, fileFocus)
+    if (next) setPreviewFile(next)
+  }
+  useEffect(() => {
+    if (fileFocus) takeBotFileFocus()
+  }, [fileFocus])
   const [scrolled, setScrolled] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [copy, setCopy] = useState<BotRequest | null>(null)
