@@ -29,26 +29,26 @@ export interface AgentImportSummary {
   sourceNames: string[]
 }
 
-/** Merge external agent skills by path, skipping plugin-owned or already-managed skill names. */
+/** Merge external agent skills by directory, skipping plugin-owned or already-managed skill names. */
 export function collectExternalSkills(
   own: readonly AgentOwnSkill[] | undefined,
   keptSkills: readonly MarketSkill[],
 ): ExternalSkillCandidate[] {
   if (!own || own.length === 0) return []
   const keptNames = new Set(keptSkills.map((skill) => skill.name))
-  const byPath = new Map<string, ExternalSkillCandidate>()
+  const byDir = new Map<string, ExternalSkillCandidate>()
   for (const item of own) {
     if (item.plugin) continue
     if (keptNames.has(item.name)) continue
-    const existing = byPath.get(item.path)
+    const skillDir = item.path.replace(/[/\\]SKILL\.md$/i, '').replace(/[/\\]+$/, '')
+    const existing = byDir.get(skillDir)
     if (existing) {
       if (!existing.agents.includes(item.agentId)) existing.agents.push(item.agentId)
       continue
     }
-    const skillDir = item.path.replace(/[/\\]SKILL\.md$/i, '')
     const container = parentPath(skillDir) || skillDir
-    byPath.set(item.path, {
-      key: `skill:${item.path}`,
+    byDir.set(skillDir, {
+      key: `skill:${skillDir}`,
       path: item.path,
       folder: skillDir,
       folderShort: homeShort(container),
@@ -57,7 +57,7 @@ export function collectExternalSkills(
       agents: [item.agentId],
     })
   }
-  return [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name))
+  return [...byDir.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
 /** Collect unimported external MCP servers and skills together with the agent names they came from. */
@@ -73,11 +73,18 @@ export function buildAgentImportSummary(
   const sourceNames = new Set<string>()
   const mcp: ExternalMcpCandidate[] = []
 
-  for (const row of discovery?.servers ?? []) {
-    const actionable =
+  const actionableRows = (discovery?.servers ?? []).filter(
+    (row) =>
       row.existing.length === 0 ||
-      (row.differentKeys.length > 0 && row.sources.some((source) => !source.imported))
-    if (!actionable) continue
+      (row.differentKeys.length > 0 && row.sources.some((source) => !source.imported)),
+  )
+  const nameCounts = new Map<string, number>()
+  for (const row of actionableRows) {
+    const normalized = row.name.trim().toLowerCase()
+    nameCounts.set(normalized, (nameCounts.get(normalized) ?? 0) + 1)
+  }
+
+  for (const row of actionableRows) {
     const rowSources = [
       ...new Set(
         row.sources.map((source) =>
@@ -86,8 +93,12 @@ export function buildAgentImportSummary(
       ),
     ]
     for (const name of rowSources) sourceNames.add(name)
+    const duplicateName = (nameCounts.get(row.name.trim().toLowerCase()) ?? 0) > 1
     const needsReview =
-      row.existing.length > 0 || row.differentKeys.length > 0 || row.nameConflict === true
+      row.existing.length > 0 ||
+      row.differentKeys.length > 0 ||
+      row.nameConflict === true ||
+      duplicateName
     mcp.push({
       key: `mcp:${row.id}`,
       row,

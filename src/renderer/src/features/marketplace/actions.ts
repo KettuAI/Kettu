@@ -444,6 +444,7 @@ export async function importExternalSkillAction(
     conflict?: ExternalSkillConflictStrategy
     newName?: string
   },
+  options?: { silent?: boolean },
 ): Promise<ExternalSkillImportResult | null> {
   const busy = busyKey('skill', `import:${params.path}`)
   const market = scope.useMarketplaceStore
@@ -451,7 +452,7 @@ export async function importExternalSkillAction(
   setBusy(market, busy, true)
   try {
     const res = await scope.request('market.importExternalSkill', params)
-    if (res.status === 'imported') {
+    if (res.status === 'imported' && !options?.silent) {
       readyToast(scope, res.skill.name, res.skill.agents)
       void market.getState().loadSkills(false, true)
     }

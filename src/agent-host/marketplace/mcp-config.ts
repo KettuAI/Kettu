@@ -62,7 +62,8 @@ function inputs(
     unique.set(caseInsensitive ? name.toLowerCase() : name, [name, value])
   }
   return [...unique.values()].map(([name, value]) => {
-    if (SHELL_REFERENCE.test(value)) return { name, value }
+    // Empty values carry no secret and are rejected by the key store; keep them as literals.
+    if (value === '' || SHELL_REFERENCE.test(value)) return { name, value }
     secrets[name] = value
     return { name, input: true, secret: true, required: true }
   })
