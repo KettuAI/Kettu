@@ -615,6 +615,8 @@ export interface HostInfo extends AppInfo {
   artifactRecords?: ArtifactRecord[]
   /** Supports host-local Managed SSH Servers vault and audit APIs; absent from older hosts. */
   sshVault?: boolean
+  /** Fetches trusted GitHub/Gravatar avatar images as data URLs (`avatars.load`); absent from older hosts. */
+  avatars?: boolean
 }
 
 /**
@@ -881,6 +883,8 @@ export interface HostAdminContract {
   }
   'sshVault.queryAudit': { params: { query?: SshAuditQuery }; result: SshAuditRecord[] }
   'sshVault.exportAudit': { params: undefined; result: string }
+  /** Fetches a trusted GitHub or Gravatar avatar image on the host and returns a data: URL. */
+  'avatars.load': { params: { url: string }; result: string | null }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -970,6 +974,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sshVault.importServers': true,
   'sshVault.queryAudit': true,
   'sshVault.exportAudit': true,
+  'avatars.load': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {

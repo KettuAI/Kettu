@@ -44,6 +44,7 @@ import {
   avatarOf,
   ghStateOf,
   hostGitOf,
+  HOVER_STALE_MS,
   isReferenceSettled,
   loadAvatar,
   loadGitTools,
@@ -895,7 +896,7 @@ export function ReferenceCard({
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   // Shown again a while later, a live one is read again behind what it shows.
   useEffect(() => {
-    loadReference(reference, true, hostId)
+    loadReference(reference, true, hostId, HOVER_STALE_MS)
     const state = hostGitOf(useGitStore.getState(), hostId)
     if (!state.tools && !state.toolsError) void loadGitTools(hostId)
   }, [reference, hostId])

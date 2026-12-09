@@ -3094,7 +3094,10 @@ export interface HostContract {
     params: { owner: string; repo: string; query: string }
     result: RepositoryReferenceSearchResult
   }
-  'git.watchReferences': { params: { urls: string[]; boardUrls?: string[] }; result: void }
+  'git.watchReferences': {
+    params: { urls: string[]; boardUrls?: string[]; refresh?: boolean }
+    result: void
+  }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }

@@ -412,7 +412,11 @@ describe('host-admin-remote', () => {
   function createAdmin(
     settings: SettingsStore,
     remoteOverrides: Partial<AdminRemote> = {},
-    options: { remotePair?: boolean; updates?: AdminUpdates | null } = {},
+    options: {
+      remotePair?: boolean
+      updates?: AdminUpdates | null
+      avatars?: { load: (url: string) => Promise<string | null> } | null
+    } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
     const remote: AdminRemote = {
@@ -537,6 +541,7 @@ describe('host-admin-remote', () => {
       updates: options.updates ?? null,
       themes: {} as never,
       marketKeys: {} as never,
+      avatars: options.avatars ?? null,
       thumbnail: null,
       png: null,
       remotePair: options.remotePair,
@@ -1145,6 +1150,33 @@ describe('host-admin-remote', () => {
       })
       expect('result' in reset).toBe(true)
       expect((reset as { result: HostSettingsPart }).result.general.scratchRoot).toBeNull()
+    })
+
+    it('validates and delegates avatars.load through HostAdmin', async () => {
+      const settings = await SettingsStore.load(dir)
+      const load = vi.fn(async (url: string) =>
+        url === 'https://avatars.githubusercontent.com/u/1?v=4'
+          ? 'data:image/png;base64,iVBORw0KGgo='
+          : null,
+      )
+      const { admin } = createAdmin(settings, {}, { avatars: { load } })
+
+      const ok = await admin.answer(CALLER_ID, 'avatars.load', {
+        url: 'https://avatars.githubusercontent.com/u/1?v=4',
+      })
+      expect(ok).toEqual({ result: 'data:image/png;base64,iVBORw0KGgo=' })
+      expect(load).toHaveBeenCalledWith('https://avatars.githubusercontent.com/u/1?v=4')
+
+      for (const bad of [{}, { url: '' }, { url: 42 }, { url: 'a'.repeat(8193) }]) {
+        const res = await admin.answer(CALLER_ID, 'avatars.load', bad)
+        expect(res).toMatchObject({ error: { code: 'invalid_params' } })
+      }
+
+      const withoutAvatars = createAdmin(settings, {}, { avatars: null })
+      const empty = await withoutAvatars.admin.answer(CALLER_ID, 'avatars.load', {
+        url: 'https://avatars.githubusercontent.com/u/1?v=4',
+      })
+      expect(empty).toEqual({ result: null })
     })
   })
 })

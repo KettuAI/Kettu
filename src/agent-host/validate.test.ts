@@ -2244,6 +2244,10 @@ describe('computer use requests', () => {
       urls: [pull],
       boardUrls: [pull],
     })
+    expect(posix['git.watchReferences']({ urls: [pull], refresh: true })).toEqual({
+      urls: [pull],
+      refresh: true,
+    })
     expect(posix['git.pullRequest']({ url: pull, fresh: true })).toEqual({
       url: pull,
       fresh: true,
@@ -2251,6 +2255,7 @@ describe('computer use requests', () => {
     expect(posix['git.issue']({ url: issue, fresh: true })).toEqual({ url: issue, fresh: true })
     expect(posix['git.watchReferences']({ urls: [] })).toEqual({ urls: [] })
     rejects(() => posix['git.watchReferences']({ urls: [], boardUrls: 'not-array' }))
+    rejects(() => posix['git.watchReferences']({ urls: [pull], refresh: 'yes' }))
     rejects(() =>
       posix['git.watchReferences']({ urls: [], boardUrls: ['https://github.com/a/b/commit/1'] }),
     )

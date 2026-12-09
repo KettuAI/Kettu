@@ -11,6 +11,7 @@ import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { AgentFolders } from '../main/agent-folders'
+import { Avatars } from '../main/avatars'
 import {
   AdminError,
   HostAdmin,
@@ -119,6 +120,8 @@ export async function startDaemonAdmin({
   const sourcesFile = path.join(dataPath, 'theme-sources.json')
   const pluginFile = path.join(dataPath, PLUGIN_THEMES_FILE)
   let admin: HostAdmin | null = null
+  const avatarFetch = proxiedFetch(() => settings.get().proxy, env)
+  const avatars = new Avatars(avatarFetch)
   const themes = new ThemeStore(
     await readThemeFolder(themesDir),
     await readThemeSources(sourcesFile),
@@ -128,7 +131,7 @@ export async function startDaemonAdmin({
       dir: themesDir,
       sourcesFile,
       pluginFile,
-      catalog: new ThemeCatalog(proxiedFetch(() => settings.get().proxy, env)),
+      catalog: new ThemeCatalog(avatarFetch),
       // The daemon has no window to show a theme in; each device shows the one it chose.
       select: () => {},
       changed: () => admin?.themesChanged(themes.hostThemes()),
@@ -208,6 +211,7 @@ export async function startDaemonAdmin({
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],
         sshVault: Boolean(sshVault),
+        avatars: true,
       }
     },
     restart: (which) => void hosts.restart(which),
@@ -220,6 +224,7 @@ export async function startDaemonAdmin({
     marketKeys,
     sshVault,
     sshAudit,
+    avatars,
     thumbnail: null,
     png: null,
     remoteAlwaysOn: true,
@@ -233,6 +238,7 @@ export async function startDaemonAdmin({
   settings.onChange((next, changed) => {
     hosts.settingsChanged(changed)
     admin.settingsChanged(next)
+    if (changed.has('proxy')) avatars.resetRetryState()
     // The remote host reports no change of the host's name, which the settings hold.
     if (changed.has('remote')) admin.remoteChanged(hosts.remoteAccess())
   })

@@ -162,6 +162,7 @@ export interface GitServiceApi {
     subscriberId: string,
     urls: readonly string[],
     boardUrls?: readonly string[],
+    options?: { refresh?: boolean },
   ): void
   /** The subscribers that watch a reference URL. */
   referenceWatchers(url: string): string[]

@@ -79,6 +79,7 @@ import {
 import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
 import { isAbsolutePath } from '../agent-host/paths'
 import type { AgentFolders } from './agent-folders'
+import type { Avatars } from './avatars'
 import { isExecutableFile } from './executable'
 import { t } from './i18n'
 import { createLogger } from './log'
@@ -95,6 +96,7 @@ const log = createLogger('host-admin')
 // Windows extended-length paths go up to 32,767 characters.
 const PATH_CHARS = 32_767
 const FILE_NAME_CHARS = 255
+const AVATAR_URL_CHARS = 8_192
 
 /** A call refused with the code its caller is answered, such as `invalid_params`. */
 export class AdminError extends Error {
@@ -286,6 +288,8 @@ export interface HostAdminDeps {
   sshVault?: SshVault | null
   /** Host-local Managed SSH audit log; optional for hosts or tests without it. */
   sshAudit?: SshAuditLog | null
+  /** Fetches trusted GitHub/Gravatar avatar images as data URLs for web clients. */
+  avatars?: Pick<Avatars, 'load'> | null
   /** An artifact version's preview as a data URL; null where the host cannot capture, as the daemon. */
   thumbnail: ((id: unknown, version: unknown, layout: unknown) => Promise<string | null>) | null
   partThumbnail?: ((id: unknown, version: unknown, part: unknown) => Promise<string | null>) | null
@@ -1200,6 +1204,14 @@ export class HostAdmin {
       case 'sshVault.exportAudit': {
         if (!this.deps.sshAudit) throw new AdminError('unavailable', 'Managed SSH is unavailable')
         return this.deps.sshAudit.exportJsonl()
+      }
+      case 'avatars.load': {
+        const { url } = fields(params)
+        if (typeof url !== 'string' || url.length === 0 || url.length > AVATAR_URL_CHARS) {
+          throw invalid(`url must be a string of 1 to ${AVATAR_URL_CHARS} characters`)
+        }
+        if (!this.deps.avatars) return null
+        return this.deps.avatars.load(url)
       }
     }
   }
