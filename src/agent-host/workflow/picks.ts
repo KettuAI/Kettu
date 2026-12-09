@@ -215,6 +215,7 @@ export function blockedFor(
   pick: StepPick,
   step: WorkflowStep,
   now: number,
+  options?: { ignorePlanLimits?: boolean },
 ): BlockedReason | null {
   const unusable = (why: Extract<BlockedReason, { kind: 'unusable' }>['why']): BlockedReason => ({
     kind: 'unusable',
@@ -235,8 +236,10 @@ export function blockedFor(
       return unusable('effort')
     }
   }
-  const reached = reachedLimit(agent.limits(pick.model), now)
-  if (reached) return { kind: 'limit', agentId: pick.agentId, resetsAt: reached.resetsAt }
+  if (!options?.ignorePlanLimits) {
+    const reached = reachedLimit(agent.limits(pick.model), now)
+    if (reached) return { kind: 'limit', agentId: pick.agentId, resetsAt: reached.resetsAt }
+  }
   return null
 }
 
@@ -330,7 +333,7 @@ export function checkPick(
   }
   // Steps without Kettu MCP fall back to structured text reporting, so no agent is blocked on MCP.
   line('tools', true)
-  const reached = reachedLimit(agent.limits(resolved.model), now)
+  const reached = task.ignorePlanLimits ? null : reachedLimit(agent.limits(resolved.model), now)
   line(
     'limit',
     reached === null,

@@ -8779,6 +8779,8 @@ export class AgentHost {
       'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
         this.tasks.extendSendBackLimit(taskId, stepId),
+      'tasks.ignorePlanLimits': ({ taskId, stepId, note }) =>
+        this.tasks.ignorePlanLimits(taskId, stepId ?? null, note ?? null),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
       'tasks.delete': ({ taskId }) => this.tasks.delete(taskId),
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),

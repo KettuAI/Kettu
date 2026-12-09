@@ -543,6 +543,8 @@ export interface TaskView extends TaskSummary {
   permission?: TaskPermissionPolicy | null
   /** Per-task step model policy chosen at task start; absent from an older host. */
   stepModel?: TaskStepModelPolicy | null
+  /** 本次工作流是否已标记跳过本地套餐限额预检；旧宿主或未开启时省略。 */
+  ignorePlanLimits?: boolean
   /** What it delivered so far; absent from an older host. */
   deliverables?: TaskDeliverable[]
 }
@@ -570,6 +572,8 @@ export interface TaskStart {
   pins?: Record<string, StepPick>
   /** Optional per-task step model policy overriding host defaultStepAgent and Auto picks. */
   stepModel?: TaskStepModelPolicy
+  /** 为本次工作流跳过本地套餐限额预检（默认关闭，保留套餐耗尽时的保护等待）。 */
+  ignorePlanLimits?: boolean
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
   worktree?: { base: string; branch?: string; repositories?: string[] }
   /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */

@@ -3031,8 +3031,9 @@ describe('worktree requests', () => {
         text: 'Ship feature',
         agentId: 'codex',
         autoAgent: true,
+        ignorePlanLimits: true,
       }),
-    ).toMatchObject({ pace: 'balanced', autoAgent: true })
+    ).toMatchObject({ pace: 'balanced', autoAgent: true, ignorePlanLimits: true })
     rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',
@@ -3042,6 +3043,34 @@ describe('worktree requests', () => {
         autoAgent: 'yes',
       }),
     )
+    rejects(() =>
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'codex',
+        ignorePlanLimits: 'yes',
+      }),
+    )
+
+    expect(posix['tasks.ignorePlanLimits']({ taskId: 't-0123456789ab' })).toEqual({
+      taskId: 't-0123456789ab',
+    })
+    expect(
+      posix['tasks.ignorePlanLimits']({
+        taskId: 't-0123456789ab',
+        stepId: 'split',
+        note: 'Use add-on credits',
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'split',
+      note: 'Use add-on credits',
+    })
+    rejects(() => posix['tasks.ignorePlanLimits']({}))
+    rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 'bad-id' }))
+    rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 't-0123456789ab', stepId: 123 }))
+    rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 't-0123456789ab', note: 123 }))
   })
 
   it('validates sessions.recordRemoteDelegation payloads strictly', () => {

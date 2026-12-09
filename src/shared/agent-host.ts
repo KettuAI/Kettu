@@ -2536,6 +2536,11 @@ export interface HostContract {
   'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
   // 退回达到上限后单次追加 +1 轮上限并继续推进。
   'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 为本次工作流标记跳过本地套餐限额预检并立即恢复当前受限步骤。
+  'tasks.ignorePlanLimits': {
+    params: { taskId: string; stepId?: string; note?: string }
+    result: TaskView
+  }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -4093,6 +4098,7 @@ export const HOST_METHODS = [
   'tasks.reopenRound',
   'tasks.runLocal',
   'tasks.extendSendBackLimit',
+  'tasks.ignorePlanLimits',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',

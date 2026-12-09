@@ -148,7 +148,9 @@
     "hostOffline": "主机“{{host}}”当前离线，重新连上后自动开始。",
     "hostUnknown": "主机“{{host}}”未与这台电脑配对，请先配对或固定到其他主机。",
     "pin": "切换智能体 / 自定义模型…",
-    "runLocal": "转到本机续跑"
+    "runLocal": "转到本机续跑",
+    "ignoreLimit": "忽略限额继续",
+    "ignoreLimitHint": "为本次工作流跳过本地套餐限额预检，适合账号有额外积分或余额时使用。"
   },
   "stuckTitle": "{{step}} 卡住了",
   "stuck": {

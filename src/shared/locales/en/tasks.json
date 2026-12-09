@@ -148,7 +148,9 @@
     "hostOffline": "Host “{{host}}” is offline. The step starts once it reconnects.",
     "hostUnknown": "Host “{{host}}” isn’t paired with this computer. Pair it or pin another host.",
     "pin": "Switch agent / custom model…",
-    "runLocal": "Run locally instead"
+    "runLocal": "Run locally instead",
+    "ignoreLimit": "Ignore limit and continue",
+    "ignoreLimitHint": "Skip local plan-limit checks for this task (useful when your account has extra credits or balance)."
   },
   "stuckTitle": "{{step}} is stuck",
   "stuck": {

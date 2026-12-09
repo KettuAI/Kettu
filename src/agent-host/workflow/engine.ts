@@ -945,6 +945,7 @@ export class TaskEngine implements TaskSessionHooks {
       )
     const agents = this.deps.agents()
     const stepModel = params.stepModel ? structuredClone(params.stepModel) : null
+    const ignorePlanLimits = params.ignorePlanLimits === true
     const defaultStepAgent: WorkflowDefaultStepAgent =
       stepModel?.mode === 'auto'
         ? { mode: 'auto' }
@@ -1026,7 +1027,9 @@ export class TaskEngine implements TaskSessionHooks {
             !a.missing &&
             STEP_HARNESSES.has(a.harness) &&
             this.deps.library.autoPick(a.id, a.apiKey).allowed &&
-            blockedFor(a, { agentId: a.id, model: null, effort: null }, first, now) === null,
+            blockedFor(a, { agentId: a.id, model: null, effort: null }, first, now, {
+              ignorePlanLimits,
+            }) === null,
         )
         const preferred = pool.find((a) => !a.apiKey) ?? pool[0]
         if (preferred) effectiveAgentId = preferred.id
@@ -1119,6 +1122,7 @@ export class TaskEngine implements TaskSessionHooks {
       origin,
       ...(permission ? { permission } : {}),
       ...(stepModel ? { stepModel } : {}),
+      ...(ignorePlanLimits ? { ignorePlanLimits: true } : {}),
       pins: structuredClone(params.pins ?? {}),
       status: 'running',
       end: null,
@@ -1280,6 +1284,7 @@ export class TaskEngine implements TaskSessionHooks {
     )
     if (!same) return base
     const now = this.now()
+    const ignorePlanLimits = task.ignorePlanLimits === true
     const inherited = this.inheritedPick(task)
     const candidates = agents.filter(
       (agent) => !agent.disabled && !agent.missing && STEP_HARNESSES.has(agent.harness),
@@ -1295,7 +1300,7 @@ export class TaskEngine implements TaskSessionHooks {
       const collides = reviewedDone.some(
         (done) => done.agentId === pick.agentId && done.model === pick.model,
       )
-      if (!collides && blockedFor(candidate, pick, step, now) === null) {
+      if (!collides && blockedFor(candidate, pick, step, now, { ignorePlanLimits }) === null) {
         return {
           by: pick,
           pickedBy: base.pickedBy,
@@ -1310,7 +1315,7 @@ export class TaskEngine implements TaskSessionHooks {
         const collides = reviewedDone.some(
           (done) => done.agentId === pick.agentId && done.model === pick.model,
         )
-        if (!collides && blockedFor(candidate, pick, step, now) === null) {
+        if (!collides && blockedFor(candidate, pick, step, now, { ignorePlanLimits }) === null) {
           return {
             by: pick,
             pickedBy: base.pickedBy,
@@ -1510,16 +1515,21 @@ export class TaskEngine implements TaskSessionHooks {
     ]
     const buildPick = (agent: WorkflowAgent): StepPick =>
       resolveStepPick({ agentId: agent.id, model: null, effort: null }, inherited, agent)
+    const ignorePlanLimits = task.ignorePlanLimits === true
     const usable = preferOrder
       .map((agent) => ({ agent, pick: buildPick(agent) }))
-      .filter(({ agent, pick }) => blockedFor(agent, pick, step, now) === null)
+      .filter(
+        ({ agent, pick }) => blockedFor(agent, pick, step, now, { ignorePlanLimits }) === null,
+      )
     const distinct = usable.find(
       ({ pick }) =>
         !reviewedDone.some((done) => done.agentId === pick.agentId && done.model === pick.model),
     )
     const chosen = distinct ?? usable[0]
     if (!chosen) {
-      const firstBlocked = blockedFor(preferOrder[0], buildPick(preferOrder[0]!), step, now)
+      const firstBlocked = blockedFor(preferOrder[0], buildPick(preferOrder[0]!), step, now, {
+        ignorePlanLimits,
+      })
       return { blocked: firstBlocked ?? { kind: 'no_agent' } }
     }
     const pickedBy: PickedBy = prev.by
@@ -1739,6 +1749,7 @@ export class TaskEngine implements TaskSessionHooks {
         who.by,
         step,
         now,
+        { ignorePlanLimits: task.ignorePlanLimits === true },
       )
       if (blocked) {
         waiting.blocked = blocked
@@ -4664,6 +4675,63 @@ export class TaskEngine implements TaskSessionHooks {
   /** 一键逃生门：退回次数达到上限时追加 +1 轮上限并继续推进。 */
   extendSendBackLimit(taskId: string, stepId: string): Promise<TaskView> {
     return this.retry(taskId, stepId, null)
+  }
+
+  /**
+   * 为本次工作流标记跳过本地套餐限额预检，并立即解除当前所有受限额阻塞的等待步骤与限额暂停轮次，
+   * 方便账号有额外积分/余额的用户在启动等待态与步骤继续等待态直接放行执行。
+   */
+  ignorePlanLimits(
+    taskId: string,
+    stepId: string | null = null,
+    note: string | null = null,
+  ): Promise<TaskView> {
+    return this.locked(() => {
+      const task = this.task(taskId)
+      if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
+      if (stepId !== null && !stepOf(task.workflow, stepId)) {
+        throw notFound(t('tasks.notFound'))
+      }
+      const text = note?.trim() || null
+      task.ignorePlanLimits = true
+
+      // 唤醒当前任务中所有因套餐限额暂停的活跃轮次（附带说明仅传递给触发该操作的步骤）。
+      for (const round of task.rounds) {
+        if (!WORKING.has(round.state) || !round.limited) continue
+        const stepNote = stepId === null || round.stepId === stepId ? text : null
+        round.limited = null
+        if (stepNote) round.retryNote = stepNote
+        this.pausedByQuestion.delete(round.id)
+        this.resumedFromStuck.delete(round.id)
+        const message = [
+          stepNote,
+          round.structuredReport
+            ? structuredCarryOnPrompt()
+            : carryOnPrompt(round.state === 'picking'),
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+        if (round.sessionId) {
+          if (round.hostId) void this.sendRemoteMessage(round.hostId, round.sessionId, message)
+          else void this.message(round.sessionId, message)
+        }
+      }
+
+      // 解除当前任务中所有因本地套餐预检阻塞的等待步骤（启动等待态与后续步骤等待态）。
+      for (const waiting of task.waiting) {
+        if (waiting.blocked?.kind !== 'limit') continue
+        waiting.blocked = null
+        if (text && (stepId === null || waiting.stepId === stepId)) {
+          waiting.retryNote = text
+        }
+      }
+
+      this.advance(task)
+      this.save(task)
+      this.syncRemoteEvents()
+      this.pump()
+      return this.view(task)
+    })
   }
 
   update(
