@@ -2380,22 +2380,6 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { folder: absolutePath(o, 'folder', platform) }
     },
-    'agents.probeAgyKeychain': none,
-    'agents.importAgyToken': (params) => {
-      const o = fields(params)
-      const src = fields(o.source)
-      if (src.kind === 'keychain') {
-        return { agentId: agentId(o), source: { kind: 'keychain' as const } }
-      }
-      if (src.kind === 'file') {
-        const content = string(src, 'content', 1024 * 1024)
-        if (!content.trim() || content.includes('\0')) {
-          throw invalidParams('token file content is invalid')
-        }
-        return { agentId: agentId(o), source: { kind: 'file' as const, content } }
-      }
-      throw invalidParams('source.kind must be keychain or file')
-    },
     'agents.logout': agent,
     'agents.providerAction': (params) => {
       const o = fields(params)

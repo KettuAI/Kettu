@@ -638,24 +638,6 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseMcpbFile: () => Promise.resolve(null),
-      chooseTokenFile: async () => {
-        const file = await new Promise<File | null>((resolve) => {
-          const input = document.createElement('input')
-          input.type = 'file'
-          let settled = false
-          const finish = (picked: File | null): void => {
-            if (settled) return
-            settled = true
-            resolve(picked)
-          }
-          input.onchange = () => finish(input.files?.[0] ?? null)
-          input.oncancel = () => finish(null)
-          input.click()
-        })
-        if (!file) return null
-        if (file.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
-        return { name: file.name, content: await file.text() }
-      },
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',

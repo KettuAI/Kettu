@@ -678,15 +678,6 @@ export interface AgyFolderProbe {
   hasSessions: boolean
 }
 
-/** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
-export interface AgyKeychainProbe {
-  available: boolean
-  email: string | null
-}
-
-/** Source used to import OAuth credentials into an isolated Antigravity agent folder. */
-export type AgyTokenImportSource = { kind: 'keychain' } | { kind: 'file'; content: string }
-
 /** Isolation status and fallback terminal commands for a Google Antigravity agent. */
 export interface AgyIsolationInfo {
   mode: 'file' | 'keychain'
@@ -1644,13 +1635,6 @@ export interface HostContract {
   'agents.cancelAgyLogin': { params: { agentId: AgentId }; result: void }
   // Probes an existing folder for Antigravity tokens, config and sessions before adding it.
   'agents.probeAgyFolder': { params: { folder: string }; result: AgyFolderProbe }
-  // Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in.
-  'agents.probeAgyKeychain': { params: void; result: AgyKeychainProbe }
-  // Imports an OAuth token snapshot (from system keyring or token file) into an isolated agent.
-  'agents.importAgyToken': {
-    params: { agentId: AgentId; source: AgyTokenImportSource }
-    result: { email: string | null }
-  }
   'agents.logout': { params: { agentId: AgentId }; result: void }
   'agents.providerAction': { params: AgentProviderAction; result: void }
   'agents.retry': { params: { agentId: AgentId }; result: void }
@@ -3733,8 +3717,6 @@ export const HOST_METHODS = [
   'agents.finishAgyLogin',
   'agents.cancelAgyLogin',
   'agents.probeAgyFolder',
-  'agents.probeAgyKeychain',
-  'agents.importAgyToken',
   'agents.logout',
   'agents.providerAction',
   'agents.retry',

@@ -18,8 +18,6 @@ import type {
   AgentUpdate,
   AgyFolderProbe,
   AgyIsolationInfo,
-  AgyKeychainProbe,
-  AgyTokenImportSource,
   AutoCompactChange,
   AutoCompactSettings,
   ClaudeSettingChange,
@@ -85,16 +83,13 @@ import {
   AGY_ISOLATION_MIN_VERSION,
   antigravityTokenFile,
   antigravityUsageProbeHome,
-  importAgyTokenText,
   isAgyTransientNetworkError,
   probeAntigravityFolder,
-  probeSystemKeychainAgyAccount,
   readAgyLogIdentity,
   readAgyTokenSummary,
   readDefaultAgyObservedIdentity,
   removeAgyLocalSignIn,
   sanitizeAgyIsolatedEnv,
-  snapshotKeychainToFolder,
   stripAgyFileTokenEnv,
   supportsAgyIsolation,
 } from './antigravity-token'
@@ -9014,65 +9009,6 @@ export class AgentManager {
   /** Probes an existing folder for Antigravity OAuth tokens, config and sessions. */
   async probeAntigravityFolder(folder: string): Promise<AgyFolderProbe> {
     return await probeAntigravityFolder(folder, this.deps.platform)
-  }
-
-  /** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
-  async probeAntigravityKeychain(): Promise<AgyKeychainProbe> {
-    return await probeSystemKeychainAgyAccount({
-      platform: this.deps.platform,
-      home: os.homedir(),
-    })
-  }
-
-  /**
-   * Imports a file-backed OAuth token into an isolated Antigravity agent folder from either a
-   * read-only system keyring snapshot or a user-selected `antigravity-oauth-token` file.
-   */
-  async importAntigravityToken(
-    agentId: AgentId,
-    source: AgyTokenImportSource,
-  ): Promise<{ email: string | null }> {
-    const slot = this.registeredSlot(agentId)
-    const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
-    if (!ownHome) {
-      throw invalidParams(t('agent.agyIsolatedOnly', { agent: slot.name }))
-    }
-    await this.detectAll()
-    await slot.h.binaryVersionAsked
-    const version = this.programVersion(
-      slot.h,
-      slot.h.detection?.state === 'available' ? slot.h.detection.spec : null,
-    )
-    if (version && !supportsAgyIsolation(version)) {
-      throw new HostError(
-        'agent_unavailable',
-        t('agent.agyIsolationTooOld', {
-          version,
-          minVersion: AGY_ISOLATION_MIN_VERSION,
-        }),
-      )
-    }
-    const imported =
-      source.kind === 'keychain'
-        ? await snapshotKeychainToFolder(ownHome, {
-            platform: this.deps.platform,
-            home: os.homedir(),
-          })
-        : await importAgyTokenText(ownHome, source.content, { platform: this.deps.platform })
-    await this.releaseAfterAntigravitySwitch(slot)
-    this.resetAntigravityAccountCache(slot)
-    await this.syncAntigravityIdentity(slot)
-    this.emit(slot)
-    this.hooks.signedIn(agentId)
-    if (this.hasLimits(agentId)) {
-      this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
-        )
-      })
-    }
-    return { email: slot.agyEmail ?? imported.email }
   }
 
   // Status.

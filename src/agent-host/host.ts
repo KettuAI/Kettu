@@ -7696,9 +7696,6 @@ export class AgentHost {
       'agents.finishAgyLogin': ({ agentId, code }) => agents.finishAntigravityLogin(agentId, code),
       'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),
       'agents.probeAgyFolder': ({ folder }) => agents.probeAntigravityFolder(folder),
-      'agents.probeAgyKeychain': () => agents.probeAntigravityKeychain(),
-      'agents.importAgyToken': ({ agentId, source }) =>
-        agents.importAntigravityToken(agentId, source),
       'agents.logout': ({ agentId }) => agents.logout(agentId),
       'agents.providerAction': (input) => agents.providerAction(input),
       'agents.retry': ({ agentId }) => agents.retry(agentId),
