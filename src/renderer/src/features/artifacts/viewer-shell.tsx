@@ -13,6 +13,7 @@ import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cardIn, cardOut } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayer } from '@renderer/stores/back-layers'
@@ -110,13 +111,21 @@ export function ArtifactShell({
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
-    const initial = Math.round(el.getBoundingClientRect().width)
-    if (initial > 0) setWidth(initial)
+    const syncWidth = () => {
+      const measured = Math.round(el.getBoundingClientRect().width)
+      if (measured > 0) setWidth(measured)
+    }
+    syncWidth()
+    const resizeDefer = createShellResizeDeferrer(el, syncWidth)
     const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
       if (entry) setWidth(Math.round(entry.contentRect.width))
     })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
 
   // Below wide the cards take turns: the right one folds the left, which comes back after it.

@@ -5,6 +5,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BoundedMap } from '@renderer/lib/bounded-map'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { parse } from 'pptxtojson/dist/index.js'
@@ -161,9 +162,16 @@ export default function PptxStage({
     if (!container) return
     const measure = () => setWidth(container.clientWidth)
     measure()
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(container, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(container)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
 
   // Back to the place left, once the slides are laid out.

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { createShellResizeDeferrer } from './shell-resize'
 
 /** Below this width unselected tabs collapse to icon-only mode. */
 export const MIN_TAB_PX = 72
@@ -244,7 +245,11 @@ export function useTabRowFit(signature: string): {
     if (!row || !head) return
     const controller = createTabRowFitController(row, head, setTight)
     controllerRef.current = controller
-    const observer = new ResizeObserver(() => controller.resize())
+    const resizeDefer = createShellResizeDeferrer(head, () => controller.resize())
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      controller.resize()
+    })
     observer.observe(head)
     let cancelled = false
     const fonts = typeof document !== 'undefined' ? document.fonts : undefined
@@ -255,6 +260,7 @@ export function useTabRowFit(signature: string): {
     }
     return () => {
       cancelled = true
+      resizeDefer.dispose()
       observer.disconnect()
       if (controllerRef.current === controller) controllerRef.current = null
     }

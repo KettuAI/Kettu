@@ -15,6 +15,7 @@ import { OFFICE_PREVIEW_LIMIT } from '@shared/media'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { readMedia } from '@renderer/lib/media-bytes'
 import { PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SheetChartView } from '@renderer/viewers/sheet/chart'
 import type { DocumentFailure } from './document-failure'
 import { Lines } from './file-preview'
@@ -201,9 +202,16 @@ function SheetGrid({ sheet, placeKey }: { sheet: SheetData; placeKey: string }) 
   useEffect(() => {
     const el = box.current
     if (!el) return
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(el, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [measure])
 
   const { rows, cols, headWidth } = layout

@@ -1,4 +1,5 @@
 import { useEffect, useState, type RefObject } from 'react'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { hasRailRoom } from './rail'
 
 export interface RailBox {
@@ -28,10 +29,17 @@ export function useRailBox(
       )
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(view, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(view)
     observer.observe(column)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [viewport, content])
   return box
 }

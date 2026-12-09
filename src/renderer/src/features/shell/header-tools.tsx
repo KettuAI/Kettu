@@ -49,6 +49,7 @@ import {
   measureTopBarOuterMetrics,
   observeTopBarOuterContainer,
 } from './top-bar-layout'
+import { createShellResizeDeferrer } from './shell-resize'
 
 /**
  * 会话顶栏右侧工具区：常驻看板和文件快捷按钮，分屏时显示关闭窗格按钮，
@@ -147,12 +148,19 @@ function useToolSlots(ref: RefObject<HTMLElement | null>, fixedSlots: number): n
       const next = computeTopBarToolSlots(metrics, fixedSlots)
       setSlots((prev) => (prev === next ? prev : next))
     }
+    const resizeDefer = createShellResizeDeferrer(bar, measure)
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(measure)
+      observer = new ResizeObserver(() => {
+        if (resizeDefer.defer()) return
+        measure()
+      })
       observeTopBarOuterContainer(observer, bar)
     }
     measure()
-    return () => observer?.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer?.disconnect()
+    }
   }, [ref, fixedSlots])
   return slots
 }

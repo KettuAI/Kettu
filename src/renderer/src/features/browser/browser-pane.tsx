@@ -60,6 +60,7 @@ import {
 } from '@renderer/components/ui/resizable'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneBody, PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { isInGlidingSidePanel } from '@renderer/features/shell/side-panel-glide'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
@@ -268,7 +269,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // rounds the page's corners as the frame's are, since nothing in the renderer can clip a view.
   const report = useCallback(() => {
     const element = page.current
-    if (!element || !sessionId || isInGlidingSidePanel(element)) return
+    if (!element || !sessionId || isInGlidingSidePanel(element) || isShellResizing(element)) return
     const rect = element.getBoundingClientRect()
     // With no page or a transient mount/collapse strip there is no settled frame; keep the last one.
     if (rect.width === 0 || rect.height === 0) return
@@ -310,7 +311,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const coverCheck = useRef(0)
   const checkCover = useCallback(() => {
     cancelAnimationFrame(coverCheck.current)
-    if (!sessionId || isInGlidingSidePanel(body.current ?? page.current)) return
+    const target = body.current ?? page.current
+    if (!sessionId || isInGlidingSidePanel(target) || isShellResizing(target)) return
     const thaw = () => {
       const needsThaw =
         Boolean(useBrowserStore.getState().stills[sessionId]) ||
@@ -377,7 +379,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
 
   const reportDevToolsBounds = useCallback(() => {
     const element = devtoolsBody.current
-    if (!element || !sessionId || isInGlidingSidePanel(element)) return
+    if (!element || !sessionId || isInGlidingSidePanel(element) || isShellResizing(element)) return
     const rect = element.getBoundingClientRect()
     if (rect.width === 0 || rect.height === 0) return
     const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
@@ -426,7 +428,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       },
       checkCover: onCheckCover,
     })
+    const stopShellResize = observeShellResize(body.current, (resizing) => {
+      if (resizing) return
+      onReportBounds()
+      onCheckCover()
+    })
     return () => {
+      stopShellResize()
       controller.dispose()
     }
   }, [sessionId, agent, readOnly, externalMode])

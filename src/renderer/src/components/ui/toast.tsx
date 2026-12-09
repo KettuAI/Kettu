@@ -15,6 +15,7 @@ import {
   type ToastId,
   type ToastOptions as AffectToastOptions,
 } from '@renderer/components/affect/toaster'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useOverlayStore } from '@renderer/stores/overlays'
 
 /** What a toast reports, which picks its icon and its color. */
@@ -355,7 +356,11 @@ export function Toaster() {
       box.style.height = '0px'
     }
     fit()
-    const observer = new ResizeObserver(fit)
+    const resizeDefer = createShellResizeDeferrer(area, fit)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      fit()
+    })
     observer.observe(area)
     for (const el of floorElements) observer.observe(el)
     const shell = area.closest<HTMLElement>('.ui-as-app')
@@ -365,6 +370,7 @@ export function Toaster() {
     shell?.addEventListener('transitionend', onShellTransitionEnd)
     window.addEventListener('resize', fit)
     return () => {
+      resizeDefer.dispose()
       observer.disconnect()
       shell?.removeEventListener('transitionend', onShellTransitionEnd)
       window.removeEventListener('resize', fit)

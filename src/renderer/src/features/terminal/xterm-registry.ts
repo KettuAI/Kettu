@@ -5,6 +5,7 @@ import { isTerminalControlKey, matchesShortcutEvent, resolveShortcut } from '@sh
 import { TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
+import { isShellResizing } from '@renderer/features/shell/shell-resize'
 import { createCssColorResolver } from '@renderer/lib/css-color'
 import { notifyTerminal, terminals } from '@renderer/lib/host'
 import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
@@ -567,7 +568,14 @@ function isGliding(instance: Instance): boolean {
 }
 
 export function fitNow(instance: Instance): boolean {
-  if (!instance.visible || !instance.element.isConnected || isGliding(instance)) return false
+  if (
+    !instance.visible ||
+    !instance.element.isConnected ||
+    isGliding(instance) ||
+    isShellResizing(instance.element)
+  ) {
+    return false
+  }
   const dims = instance.fit.proposeDimensions()
   if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return false
   const cols = Math.max(2, Math.min(1000, dims.cols))
