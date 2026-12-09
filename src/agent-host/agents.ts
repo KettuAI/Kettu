@@ -1439,7 +1439,7 @@ export class AgentManager {
               isExecutable,
             })
           : [],
-        this.cliMethod(h, detection),
+        this.cliMethod(h, detection, env),
       ])
       effective = detection
     }
@@ -1508,6 +1508,7 @@ export class AgentManager {
   private async cliMethod(
     h: Harness,
     detection: Detection,
+    env: Env,
   ): Promise<{ method: ProgramMethod | null; global: GlobalInstall | null }> {
     const none = { method: null, global: null }
     const { platform } = this.deps
@@ -1519,20 +1520,26 @@ export class AgentManager {
         ? (binaryProgramOf(h.def, detection) ?? undefined)
         : undefined)
     if (!found) return none
+    const xdgDataHome = getEnv(env, 'XDG_DATA_HOME', platform)?.trim() || undefined
     const routeOf = (file: string) => {
-      const method = installMethodOf(installs, file, { platform, home: os.homedir() })
+      const method = installMethodOf(installs, file, {
+        platform,
+        home: os.homedir(),
+        ...(xdgDataHome ? { xdgDataHome } : {}),
+      })
       if (!method) return null
       const global = installs.npm ? globalInstallOf(file, installs.npm, platform) : null
       return { method, global: global?.manager === method ? global : null }
     }
-    const real = await realpath(found).catch(() => found)
-    const direct = routeOf(real)
-    if (direct) return direct
-    // pnpm's global commands are shell scripts, and every package manager's are `.cmd` files on
-    // Windows, which start the package's file.
+    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
+    // package-manager method instead of falling into a script fallback folder.
     const target = await shimTarget(found, platform)
-    if (!target) return none
-    return routeOf(target) ?? routeOf(await realpath(target).catch(() => target)) ?? none
+    if (target) {
+      const fromShim = routeOf(target) ?? routeOf(await realpath(target).catch(() => target))
+      if (fromShim) return fromShim
+    }
+    const real = await realpath(found).catch(() => found)
+    return routeOf(real) ?? none
   }
 
   /**

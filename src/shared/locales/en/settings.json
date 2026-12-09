@@ -3474,6 +3474,8 @@
       "wentBack": "Went back from {{from}} to {{to}} {{ago}}: the ACP Registry withdrew {{from}}",
       "onKettu": "Installs the version Kettu's checks recommend in the background. Running sessions keep going, and the next start uses it.",
       "offKettu": "Stays on the version it runs, and offers each new version Kettu's checks recommend.",
+      "onSdk": "Installs the SDK version Kettu's checks recommend in the background. Your own {{command}} CLI is not changed; running sessions keep going, and the next start uses it.",
+      "offSdk": "Stays on the SDK version it runs, and offers each new version Kettu's checks recommend. Your own {{command}} CLI is updated separately.",
       "wentBackBroken": "Went back from {{from}} to {{to}} {{ago}}: Kettu's checks found {{from}} does not work with this version of Kettu",
       "wentBackManifest": "Went back from {{from}} to {{to}} {{ago}}: Kettu's checks recommend {{to}}",
       "wentBackBundled": "Went back from {{from}} to {{to}} {{ago}}: this version of Kettu comes with {{to}}",
