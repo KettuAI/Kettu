@@ -1269,39 +1269,66 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       if (def.cli && !ctx.binaryOverride) {
         const result = await userCli(def, def.cli, ctx, def.cli.oldest ?? null)
         if ('missing' in result) return result.missing
-        const { installed, env: cliEnv } = result.found
-        const program = installed.path
+        const { installed, env: cliEnv, runner } = result.found
+        const command = runner ?? installed.path
+        const args = [...(runner ? [installed.path] : []), ...launch.args]
         const runEnv = { ...env, ...cliEnv }
+        const cliDisplay = runner ? { command, args, env: runEnv } : { ...display, env: runEnv }
         if (launch.perSession && ctx.sessionRouterPath) {
           return {
-            ...routedDetection(program, launch, ctx, display, runEnv),
+            ...routedDetection(command, { ...launch, args }, ctx, cliDisplay, runEnv),
             cli: installed,
           }
         }
         return {
-          ...binaryDetection(program, launch.args, ctx.platform, display, runEnv),
+          ...binaryDetection(command, args, ctx.platform, cliDisplay, runEnv),
           cli: installed,
         }
       }
       if (ctx.binaryOverride) {
-        if (!(await ctx.isExecutable(ctx.binaryOverride))) {
+        const files = ctx.cliFiles ?? CLI_FILES
+        const isScriptOverride = /\.(?:cjs|mjs|js)$/i.test(ctx.binaryOverride)
+        const canRunOverride =
+          (await ctx.isExecutable(ctx.binaryOverride)) ||
+          (isScriptOverride && !!def.cli && (await files.isFile(ctx.binaryOverride)))
+        if (!canRunOverride) {
           return chosenUnusable(def, ctx.binaryOverride)
         }
         if (await isDesktopApp(ctx.binaryOverride, ctx)) {
           return chosenDesktopApp(def, ctx.binaryOverride)
         }
+        const resolvedOverride =
+          isScriptOverride && def.cli
+            ? await def.cli.resolve(
+                ctx.binaryOverride,
+                ctx.platform,
+                files,
+                ctx.node.nodePath,
+                ctx.env,
+              )
+            : null
+        const overrideRunner = resolvedOverride?.runner
+        const command = overrideRunner ?? ctx.binaryOverride
+        const args = [...(overrideRunner ? [ctx.binaryOverride] : []), ...launch.args]
+        const runEnv = resolvedOverride ? { ...env, ...resolvedOverride.env } : env
+        const overrideDisplay = overrideRunner
+          ? { command, args, env: runEnv }
+          : { ...display, env: runEnv }
         // Probe the chosen executable with `--version` so Settings and update checks see its real
         // version even when launched through the per-session router.
         let cli: InstalledCli | undefined
         if (ctx.probeCli) {
-          const asked = await ctx.probeCli(ctx.binaryOverride, ctx.env)
+          const probeEnv = resolvedOverride ? { ...ctx.env, ...resolvedOverride.env } : ctx.env
+          const asked = overrideRunner
+            ? await ctx.probeCli(overrideRunner, probeEnv, [ctx.binaryOverride])
+            : await ctx.probeCli(ctx.binaryOverride, probeEnv)
           const version = 'version' in asked ? asked.version : null
           cli = { path: ctx.binaryOverride, version, variable: null, problem: null }
         }
         const detected =
           launch.perSession && ctx.sessionRouterPath
-            ? routedDetection(ctx.binaryOverride, launch, ctx, display, env)
-            : binaryDetection(ctx.binaryOverride, launch.args, ctx.platform, display, env)
+            ? routedDetection(command, { ...launch, args }, ctx, overrideDisplay, runEnv)
+            : binaryDetection(command, args, ctx.platform, overrideDisplay, runEnv)
         return cli ? { ...detected, cli } : detected
       }
       let program: string | null = null

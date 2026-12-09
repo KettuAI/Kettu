@@ -24,7 +24,7 @@ import {
   type SignInClient,
 } from '../connection'
 import type { HostedContext } from '../driver'
-import { getEnv } from '../find-command'
+import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import {
   formatZCodeError,
@@ -35,12 +35,15 @@ import {
   zcodeProviderForMethod,
 } from './auth'
 import {
+  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
   inspectZCodeSignIn,
+  isZCodeIsolatedDir,
   readZCodeModelCatalog,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
+  zcodeProviderConfigFile,
 } from './credentials'
 import { ZCodeTurnMapper } from './mapper'
 
@@ -190,8 +193,43 @@ export class ZCodeConnection implements AgentConnection {
     const command = this.context.currentCli
       ? await this.context.currentCli(this.context.spec.command)
       : this.context.spec.command
-    // 若 spec.command 是 node runner（例如运行 zcode.cjs / zcode.mjs），保留其入口参数。
+    // 若 spec.command 是 node / Electron runner（例如运行 zcode.cjs / zcode.mjs），保留其入口参数。
     return { command, baseArgs: this.context.spec.args }
+  }
+
+  /**
+   * 构造子进程启动环境变量：合并探测得到的 `spec.env`（如 ZCode Desktop 自带 CLI 所需的
+   * `ELECTRON_RUN_AS_NODE=1` 与内置/个人 provider config 路径）和实例自身 `context.env`，
+   * 同时确保多账号隔离实例不串用默认主目录的 `provider_config.json`。
+   */
+  private launchEnv(): Env {
+    const specEnv = this.context.spec.env ?? {}
+    const merged: Env = { ...specEnv, ...this.context.env }
+    // ZCode Desktop 自带 CLI 必须保留 Electron Node 运行时标志，避免意外拉起桌面 GUI 窗口。
+    const specElectronAsNode = getEnv(specEnv, 'ELECTRON_RUN_AS_NODE', this.platform)?.trim()
+    if (specElectronAsNode) {
+      deleteEnv(merged, 'ELECTRON_RUN_AS_NODE', this.platform)
+      merged.ELECTRON_RUN_AS_NODE = specElectronAsNode
+    }
+    const explicitPersonal = getEnv(
+      this.context.env,
+      ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
+      this.platform,
+    )?.trim()
+    const specPersonal = getEnv(specEnv, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)?.trim()
+    if (
+      !explicitPersonal &&
+      specPersonal &&
+      isZCodeIsolatedDir(this.context.env, this.home, this.platform)
+    ) {
+      deleteEnv(merged, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)
+      merged[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = zcodeProviderConfigFile(
+        this.context.env,
+        this.home,
+        this.platform,
+      )
+    }
+    return applyZCodeEnvCompat(merged, this.platform)
   }
 
   private async buildConfig(mode: ZCodeMode): Promise<ConfigOption[]> {
@@ -283,7 +321,7 @@ export class ZCodeConnection implements AgentConnection {
       command,
       baseArgs,
       provider,
-      env: this.context.env,
+      env: this.launchEnv(),
       platform: this.platform,
       home: this.home,
       cacheFile: this.cacheFile,
@@ -300,7 +338,7 @@ export class ZCodeConnection implements AgentConnection {
     await runZCodeLogout({
       command,
       baseArgs,
-      env: this.context.env,
+      env: this.launchEnv(),
       platform: this.platform,
       home: this.home,
       cacheFile: this.cacheFile,
@@ -430,7 +468,7 @@ export class ZCodeConnection implements AgentConnection {
         platform: this.platform,
       })
       const { command, baseArgs } = await this.resolveProgram()
-      const env = applyZCodeEnvCompat(this.context.env, this.platform)
+      const env = this.launchEnv()
       const args = [
         ...baseArgs,
         '--prompt',
@@ -549,7 +587,7 @@ export class ZCodeConnection implements AgentConnection {
     const session = this.sessions.get(sessionId)
     if (!session) return []
     const { command, baseArgs } = await this.resolveProgram()
-    const env = applyZCodeEnvCompat(this.context.env, this.platform)
+    const env = this.launchEnv()
     const args = [
       ...baseArgs,
       '--prompt',

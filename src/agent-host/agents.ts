@@ -175,11 +175,13 @@ import {
   writeGlmKey,
 } from './glm/credentials'
 import {
+  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
   inspectZCodeSignIn,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
+  zcodeProviderConfigFile,
 } from './zcode/credentials'
 import { zcodeAuthMethods } from './zcode/auth'
 import { PI_SIGN_IN_METHOD } from './pi/connection'
@@ -9513,6 +9515,19 @@ export class AgentManager {
     folderArgs: readonly string[],
   ): string {
     const env = { ...display.env, ...method.env, ...folderEnv }
+    // ZCode Desktop 自带 CLI 在默认 display.env 中写入了默认个人配置路径，多账号隔离终端登录时需指向隔离目录。
+    if (
+      slot.def.id === 'zcode' &&
+      folderEnv.ZCODE_DATA_BASE_DIR &&
+      display.env?.[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] &&
+      !method.env?.[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]
+    ) {
+      env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = zcodeProviderConfigFile(
+        folderEnv,
+        os.homedir(),
+        this.deps.platform,
+      )
+    }
     if (slot.def.id === 'kimi' && method.id === 'login') {
       return formatCommand(
         { command: display.command, args: [display.args[0], '--login'], env },
