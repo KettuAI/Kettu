@@ -82,6 +82,10 @@ export interface DaemonAdminOptions {
   marketKeys: HostAdminDeps['marketKeys']
   sshVault?: HostAdminDeps['sshVault']
   sshAudit?: HostAdminDeps['sshAudit']
+  /** 可选：与本 daemon 共享的主题存储实例（供云同步复用并实时通知主题变更）。 */
+  themes?: ThemeStore
+  /** 可选：本 daemon 托管的 E2EE 配置云同步服务，供已配对客户端远程管理。 */
+  sync?: HostAdminDeps['sync']
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay: AdminRemote['useOwnRelay']
 }
@@ -119,6 +123,8 @@ export async function startDaemonAdmin({
   marketKeys,
   sshVault = null,
   sshAudit = null,
+  themes: sharedThemes,
+  sync = null,
   useOwnRelay,
 }: DaemonAdminOptions): Promise<HostAdmin> {
   const canUpdate = Boolean(updates && updates.supported !== false)
@@ -128,21 +134,23 @@ export async function startDaemonAdmin({
   let admin: HostAdmin | null = null
   const avatarFetch = proxiedFetch(() => settings.get().proxy, env)
   const avatars = new Avatars(avatarFetch)
-  const themes = new ThemeStore(
-    await readThemeFolder(themesDir),
-    await readThemeSources(sourcesFile),
-    await readPluginThemes(pluginFile),
-    BUILTIN_THEME_ID,
-    {
-      dir: themesDir,
-      sourcesFile,
-      pluginFile,
-      catalog: new ThemeCatalog(avatarFetch),
-      // The daemon has no window to show a theme in; each device shows the one it chose.
-      select: () => {},
-      changed: () => admin?.themesChanged(themes.hostThemes()),
-    },
-  )
+  const themes =
+    sharedThemes ??
+    new ThemeStore(
+      await readThemeFolder(themesDir),
+      await readThemeSources(sourcesFile),
+      await readPluginThemes(pluginFile),
+      BUILTIN_THEME_ID,
+      {
+        dir: themesDir,
+        sourcesFile,
+        pluginFile,
+        catalog: new ThemeCatalog(avatarFetch),
+        // The daemon has no window to show a theme in; each device shows the one it chose.
+        select: () => {},
+        changed: () => admin?.themesChanged(themes.hostThemes()),
+      },
+    )
   const removed = path.join(dataPath, 'removed-agent-config')
   const agentFolders = new AgentFolders(
     settings,
@@ -219,6 +227,7 @@ export async function startDaemonAdmin({
         sshVault: Boolean(sshVault),
         avatars: true,
         remoteDataControl: true,
+        configSync: Boolean(sync),
       }
     },
     restart: (which) => void hosts.restart(which),
@@ -240,6 +249,7 @@ export async function startDaemonAdmin({
     inbox: {
       status: () => hosts.inboxStatus(),
     },
+    sync,
     thumbnail: null,
     png: null,
     remoteAlwaysOn: true,

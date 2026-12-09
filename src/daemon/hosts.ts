@@ -1,4 +1,15 @@
 import type { McpInstallEntry } from '@shared/mcp-discovery'
+import type { ConfigSyncOnlinePeer } from '@shared/config-sync'
+import type {
+  HostSyncApplyRequest,
+  HostSyncApplyResult,
+  HostSyncSnapshot,
+} from '@shared/config-sync-bridge'
+import type {
+  PluginSyncBackendAnswer,
+  PluginSyncBackendCall,
+  PluginSyncBackendInfo,
+} from '@shared/plugin-sync'
 // The daemon's side of the hosts, as main's AgentHost, TerminalHost and RemoteHost are the app's:
 // their init, what they ask of main, and what is left after a crash. The daemon has no windows,
 // notifications, tray or browser, so what serves those is not answered; remote access is always on,
@@ -30,6 +41,9 @@ import type {
   RelayInit,
   RemoteHostStatus,
   RemoteHostToMain,
+  RemoteSyncHandoffConfirmPrompt,
+  RemoteSyncHandoffResult,
+  RemoteSyncPeerNotificationWire,
   SettingsCallAnswer,
   TerminalHostToMain,
 } from '@shared/host-control'
@@ -259,6 +273,14 @@ export interface HostsOptions {
   deviceJoined?(device: JoinedDevice, via: JoinedVia): void
   /** An official relay refused the active credential (4401); parent refreshes if still current. */
   relayUnauthorized?(token: string): void
+  /** 同账号已配对主机经 Noise 推送的配置同步增量通知。 */
+  syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
+  /** 入站同步主密钥转交确认请求（高信任开启时自动放行）。 */
+  syncHandoffConfirm?(prompt: RemoteSyncHandoffConfirmPrompt): void
+  /** agent-host 已启用第三方同步后端插件列表发生变化。 */
+  pluginSyncBackendsChanged?(): void
+  /** 自建中继特性能力列表探测或更新完成。 */
+  ownRelayCapsChanged?(): void
 }
 
 type AnyHost = ForkedHost<unknown, { type: string }>
@@ -338,6 +360,22 @@ export class Hosts {
   /** 最近一次从 agent-host 同步的已启用插件权限与标题，remote-host 重启后自动重放。 */
   private pluginPermissions: Record<string, string[]> = {}
   private pluginTitles: Record<string, string> = {}
+  private pluginSyncBackends: PluginSyncBackendInfo[] = []
+  private readonly syncSnapshotRequests = new Map<
+    number,
+    (snapshot: HostSyncSnapshot | null) => void
+  >()
+  private nextSyncSnapshotId = 1
+  private readonly syncApplyRequests = new Map<
+    number,
+    (result: HostSyncApplyResult | null) => void
+  >()
+  private nextSyncApplyId = 1
+  private readonly syncBackendRequests = new Map<
+    number,
+    (answer: PluginSyncBackendAnswer) => void
+  >()
+  private nextSyncBackendId = 1
   private readonly ownRelayCaps = new OwnRelayCapabilities()
 
   constructor(private readonly options: HostsOptions) {
@@ -734,6 +772,155 @@ export class Hosts {
   ): void {
     this.ownRelayCaps.seed(url, pin, features)
     this.pushAgentSettings()
+    this.options.ownRelayCapsChanged?.()
+  }
+
+  /** 读取已探测缓存的自建中继特性列表（用于判断 `sync` 与 `webhooks` 支持）。 */
+  ownRelayFeatures(url: string, pin: string | null): readonly string[] | null {
+    return this.ownRelayCaps.peek(url, pin)
+  }
+
+  /** 订阅出向已配对主机列表在线状态变化，供云同步感知在线对端设备。 */
+  onHostsChanged(listener: () => void): () => void {
+    this.hostsListeners.add(listener)
+    return () => this.hostsListeners.delete(listener)
+  }
+
+  /** 返回当前在线的已配对对端主机列表，供云同步热推与主密钥交接使用。 */
+  onlinePeers(): ConfigSyncOnlinePeer[] {
+    return this.remoteHosts
+      .filter((host) => !host.removed && host.connection.state === 'online')
+      .map((host) => ({
+        hostId: host.id,
+        name: hostDisplayName(host),
+        platform: host.platform,
+      }))
+  }
+
+  /** 向 agent-host 请求读取托管同步域快照；未就绪或超时时返回 null 优雅降级。 */
+  readConfigSyncSnapshot(timeoutMs = 15_000): Promise<HostSyncSnapshot | null> {
+    if (this.agent.state !== 'ready') return Promise.resolve(null)
+    const requestId = this.nextSyncSnapshotId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.syncSnapshotRequests.delete(requestId)
+        resolve(null)
+      }, timeoutMs)
+      this.syncSnapshotRequests.set(requestId, (snapshot) => {
+        clearTimeout(timer)
+        resolve(snapshot)
+      })
+      if (!this.agent.post({ type: 'host:sync-snapshot-request', requestId })) {
+        this.syncSnapshotRequests.get(requestId)?.(null)
+        this.syncSnapshotRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** 将远端云同步变更下发至 agent-host 真实存储落盘；未就绪或超时返回 null。 */
+  applyConfigSyncChanges(
+    request: HostSyncApplyRequest,
+    timeoutMs = 30_000,
+  ): Promise<HostSyncApplyResult | null> {
+    if (this.agent.state !== 'ready') return Promise.resolve(null)
+    const requestId = this.nextSyncApplyId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.syncApplyRequests.delete(requestId)
+        resolve(null)
+      }, timeoutMs)
+      this.syncApplyRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        resolve(result)
+      })
+      if (!this.agent.post({ type: 'host:sync-apply-request', requestId, request })) {
+        this.syncApplyRequests.get(requestId)?.(null)
+        this.syncApplyRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** 返回当前已启用插件声明的第三方同步后端列表副本。 */
+  listPluginSyncBackends(): PluginSyncBackendInfo[] {
+    return this.pluginSyncBackends.map((item) => ({ ...item }))
+  }
+
+  /** 经 agent-host 调用指定第三方同步后端插件的 `sync.*` 事件处理器。 */
+  invokePluginSyncBackend(
+    call: PluginSyncBackendCall,
+    timeoutMs = 30_000,
+  ): Promise<PluginSyncBackendAnswer> {
+    if (this.agent.state !== 'ready') {
+      return Promise.resolve({
+        ok: false,
+        code: 'unavailable',
+        message: 'Agent host is not ready',
+      })
+    }
+    const requestId = this.nextSyncBackendId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.syncBackendRequests.delete(requestId)
+        resolve({ ok: false, code: 'timeout', message: 'Sync backend plugin call timed out' })
+      }, timeoutMs)
+      this.syncBackendRequests.set(requestId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
+      if (!this.agent.post({ type: 'host:sync-backend-call', requestId, call })) {
+        this.syncBackendRequests.get(requestId)?.({
+          ok: false,
+          code: 'unavailable',
+          message: 'Agent host is not ready',
+        })
+        this.syncBackendRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** 经 remote-host 向在线配对主机热推配置同步增量通知。 */
+  sendSyncPeerNotification(notification: RemoteSyncPeerNotificationWire): boolean {
+    return this.remote.post({ type: 'remote-host:sync-notify', notification })
+  }
+
+  /** 经 remote-host 向指定在线配对主机发起 Noise 通道同步主密钥交接请求。 */
+  async requestSyncKeyHandoff(params: {
+    hostId: string
+    accountId: string
+    targetDeviceId: string
+    nonce: string
+    ttlMs?: number
+  }): Promise<RemoteSyncHandoffResult> {
+    const answer = await this.request(
+      (requestId) => ({
+        type: 'remote-host:sync-handoff-request',
+        requestId,
+        hostId: params.hostId,
+        accountId: params.accountId,
+        targetDeviceId: params.targetDeviceId,
+        nonce: params.nonce,
+        ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
+      }),
+      (params.ttlMs ?? 60_000) + 5_000,
+    )
+    if (answer?.type !== 'remote-host:sync-handoff-result') {
+      return { ok: false, code: 'timeout', message: 'Key handoff request timed out' }
+    }
+    return answer.result
+  }
+
+  /** 应答入站同步主密钥交接确认（高信任自动批准或人工确认）。 */
+  answerSyncKeyHandoffConfirm(
+    confirmId: number,
+    approved: boolean,
+    masterKeyBase64?: string,
+  ): boolean {
+    return this.remote.post({
+      type: 'remote-host:sync-handoff-confirm-answer',
+      confirmId,
+      approved,
+      ...(approved && masterKeyBase64 ? { masterKeyBase64 } : {}),
+    })
   }
 
   private buildHostSettings(file: SettingsFile = this.settings()) {
@@ -767,6 +954,7 @@ export class Hosts {
     if (!file.remote.ownRelayEnabled || !own) return
     void this.ownRelayCaps.ensure(own.url, own.pin).then(() => {
       this.pushAgentSettings()
+      this.options.ownRelayCapsChanged?.()
     })
   }
 
@@ -1968,8 +2156,14 @@ export class Hosts {
         }
         break
       case 'remote-host:sync-peer-notify':
+        if (message.notification) this.options.syncPeerNotified?.(message.notification)
+        break
       case 'remote-host:sync-handoff-confirm':
+        if (message.prompt) this.options.syncHandoffConfirm?.(message.prompt)
+        break
       case 'remote-host:sync-handoff-result':
+        this.requests.get(message.requestId)?.(message)
+        break
       case 'remote-host:client-tunnel-result':
       case 'remote-host:client-tunnels-list':
       case 'remote-host:client-ports-result':
@@ -2039,6 +2233,17 @@ export class Hosts {
         this.options.pluginThemes?.()
         break
       case 'host:plugin-state':
+        this.pluginSyncBackends = Array.isArray(message.syncBackends)
+          ? message.syncBackends.filter(
+              (item): item is PluginSyncBackendInfo =>
+                typeof item === 'object' &&
+                item !== null &&
+                typeof item.id === 'string' &&
+                typeof item.pluginId === 'string' &&
+                typeof item.name === 'string',
+            )
+          : []
+        this.options.pluginSyncBackendsChanged?.()
         this.pluginPermissions =
           typeof message.permissions === 'object' &&
           message.permissions !== null &&
@@ -2320,10 +2525,31 @@ export class Hosts {
       case 'host:artifact-content':
       case 'host:artifact-list':
       case 'host:artifact-import':
-      case 'host:sync-snapshot':
-      case 'host:sync-apply':
-      case 'host:sync-backend-result':
         break
+      case 'host:sync-snapshot': {
+        const resolve = this.syncSnapshotRequests.get(message.requestId)
+        if (resolve) {
+          this.syncSnapshotRequests.delete(message.requestId)
+          resolve(message.snapshot ?? null)
+        }
+        break
+      }
+      case 'host:sync-apply': {
+        const resolve = this.syncApplyRequests.get(message.requestId)
+        if (resolve) {
+          this.syncApplyRequests.delete(message.requestId)
+          resolve(message.result ?? null)
+        }
+        break
+      }
+      case 'host:sync-backend-result': {
+        const resolve = this.syncBackendRequests.get(message.requestId)
+        if (resolve) {
+          this.syncBackendRequests.delete(message.requestId)
+          resolve(message.answer)
+        }
+        break
+      }
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
     }
@@ -2342,6 +2568,18 @@ export class Hosts {
     }
     for (const answer of [...this.agentBusyRequests.values()]) answer([])
     for (const answer of [...this.externalMcpRequests.values()]) answer(null)
+    for (const answer of [...this.syncSnapshotRequests.values()]) answer(null)
+    this.syncSnapshotRequests.clear()
+    for (const answer of [...this.syncApplyRequests.values()]) answer(null)
+    this.syncApplyRequests.clear()
+    for (const answer of [...this.syncBackendRequests.values()]) {
+      answer({ ok: false, code: 'unavailable', message: 'Agent host exited' })
+    }
+    this.syncBackendRequests.clear()
+    if (this.pluginSyncBackends.length > 0) {
+      this.pluginSyncBackends = []
+      this.options.pluginSyncBackendsChanged?.()
+    }
     const roots = this.agentProcesses
     this.agentProcesses = []
     // After a clean stop the host has stopped every agent itself.
