@@ -109,3 +109,41 @@ export function isDirectoryReadError(error: unknown): boolean {
     (data as { reason?: unknown }).reason === 'is_directory'
   )
 }
+
+/** 主机全盘浏览快速入口目录（主目录、桌面、下载、文档、磁盘根）。 */
+export interface HostFsRoot {
+  label: string
+  path: string
+  kind: 'home' | 'desktop' | 'downloads' | 'documents' | 'drive' | 'root'
+}
+
+export interface HostFsRootsResult {
+  home: string
+  sep: '/' | '\\'
+  roots: HostFsRoot[]
+}
+
+/** 主机全盘目录中的单条文件/文件夹元数据。 */
+export interface HostFsEntry {
+  name: string
+  path: string
+  kind: 'file' | 'dir' | 'symlink'
+  targetKind?: 'file' | 'dir' | 'broken'
+  size: number
+  mtimeMs: number
+  hidden: boolean
+  readable: boolean
+  writable: boolean
+}
+
+export interface HostFsListDirResult {
+  path: string
+  parent: string | null
+  entries: HostFsEntry[]
+  truncated: boolean
+}
+
+export interface HostFsStatResult extends HostFsEntry {
+  mimeType?: string
+  isText?: boolean
+}

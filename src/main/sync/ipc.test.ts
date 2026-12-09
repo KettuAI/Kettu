@@ -770,15 +770,16 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     ).rejects.toThrow()
     await expect(ipc.invoke('config-sync:restore-recovery-code', '   ')).rejects.toThrow()
 
-    // 远程主机安全边界校验：端口隧道开关与收件箱配置始终在只读保护键集合内
+    // 远程主机高信任模型：配对设备可直接管理端口隧道与收件箱设置，仅底层连接开关保持主机本机只读
     expect(
       readOnlyHostKeys({
         remote: {
           allowUserForwards: true,
           inbox: { dir: '/tmp/other', requireConfirm: false },
+          enabled: false,
         },
       }),
-    ).toEqual(expect.arrayContaining(['remote.allowUserForwards', 'remote.inbox']))
+    ).toEqual(['remote.enabled'])
 
     service.stop()
   })

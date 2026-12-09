@@ -640,6 +640,24 @@ function absolutePath(o: Fields, key: string, platform: Platform): string {
   return value
 }
 
+function hostFsPath(o: Fields, key: string, platform: Platform): string {
+  const value = string(o, key, PATH_CHARS).trim()
+  if (value.length === 0) throw invalidParams(`${key} must be a non-empty path`)
+  if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
+  if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) return value
+  if (!isAbsolutePath(value, platform))
+    throw invalidParams(`${key} must be an absolute path or ~/...`)
+  return value
+}
+
+function hostFsPaths(o: Fields, key: string, platform: Platform): string[] {
+  const value = o[key]
+  if (!Array.isArray(value) || value.length === 0 || value.length > FILE_OPERATION_PATHS) {
+    throw invalidParams(`${key} must be a list of 1 to ${FILE_OPERATION_PATHS} paths`)
+  }
+  return value.map((_, index) => hostFsPath(value as unknown as Fields, String(index), platform))
+}
+
 function relativePath(o: Fields, key: string, platform: Platform): string {
   const value = string(o, key, PATH_CHARS)
   if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
@@ -5267,6 +5285,77 @@ export function createValidators(platform: Platform): Validators {
     'files.preview': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), path: relativePath(o, 'path', platform) }
+    },
+    'fs.roots': none,
+    'fs.listDir': (params) => {
+      const o = fields(params)
+      const includeHidden = optionalFlag(o, 'includeHidden')
+      let limit: number | undefined
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isSafeInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > 5_000
+        ) {
+          throw invalidParams('limit must be an integer between 1 and 5000')
+        }
+        limit = o.limit
+      }
+      return {
+        path: hostFsPath(o, 'path', platform),
+        ...(includeHidden === undefined ? {} : { includeHidden }),
+        ...(limit === undefined ? {} : { limit }),
+      }
+    },
+    'fs.stat': (params) => {
+      const o = fields(params)
+      return { path: hostFsPath(o, 'path', platform) }
+    },
+    'fs.read': (params) => {
+      const o = fields(params)
+      const asText = optionalFlag(o, 'asText')
+      return {
+        path: hostFsPath(o, 'path', platform),
+        ...(asText === undefined ? {} : { asText }),
+      }
+    },
+    'fs.write': (params) => {
+      const o = fields(params)
+      if (typeof o.text !== 'string') throw invalidParams('text must be a string')
+      const target = hostFsPath(o, 'path', platform)
+      const writeLimit = fileReadLimit(target)
+      if (o.text.length > writeLimit) {
+        throw invalidParams(
+          writeLimit === FILE_READ_LIMIT
+            ? t('validate.textTooLarge')
+            : t('files.textTooLarge', { bytes: writeLimit }),
+        )
+      }
+      return {
+        path: target,
+        text: o.text,
+        version: o.version === null ? null : string(o, 'version', ID_CHARS),
+      }
+    },
+    'fs.mkdir': (params) => {
+      const o = fields(params)
+      return { path: hostFsPath(o, 'path', platform) }
+    },
+    'fs.rename': (params) => {
+      const o = fields(params)
+      return {
+        from: hostFsPath(o, 'from', platform),
+        to: hostFsPath(o, 'to', platform),
+      }
+    },
+    'fs.delete': (params) => {
+      const o = fields(params)
+      const permanently = optionalFlag(o, 'permanently')
+      return {
+        paths: hostFsPaths(o, 'paths', platform),
+        ...(permanently === undefined ? {} : { permanently }),
+      }
     },
     'artifacts.list': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)

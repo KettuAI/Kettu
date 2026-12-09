@@ -448,4 +448,20 @@ describe('只读回环端口发现与脱敏解析 (core:ports)', () => {
       { host: '::1', port: 4001 },
     ])
   })
+
+  it('supports optional allowLanForwards and host-side listListeningPorts', async () => {
+    const { parseUserForwardMeta } = await import('@shared/remote/user-forwards')
+    expect(parseUserForwardMeta({ host: '192.168.1.50', port: 5432 })).toMatchObject({
+      ok: false,
+      code: 'forbidden',
+    })
+    expect(parseUserForwardMeta({ host: '192.168.1.50', port: 5432 }, { allowLan: true })).toEqual({
+      ok: true,
+      target: { host: '192.168.1.50', port: 5432 },
+    })
+    expect(parseUserForwardMeta({ host: '0.0.0.0', port: 80 }, { allowLan: true })).toMatchObject({
+      ok: false,
+      code: 'invalid_params',
+    })
+  })
 })

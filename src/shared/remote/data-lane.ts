@@ -29,13 +29,14 @@ export const LANE_CREDIT_THRESHOLD = 0.25
 export const FALLBACK_RATE_LIMIT_BYTES_PER_SEC = 2 * 1024 * 1024
 
 /** 允许通过核心内置服务路由的数据面服务名。 */
-export type CoreLaneService = 'forward' | 'inbox' | 'ports' | 'sync'
+export type CoreLaneService = 'forward' | 'inbox' | 'ports' | 'sync' | 'file-transfer'
 
 const CORE_LANE_SERVICES: ReadonlySet<string> = new Set<CoreLaneService>([
   'forward',
   'inbox',
   'ports',
   'sync',
+  'file-transfer',
 ])
 
 /** 逻辑流的路由目标：插件命名空间或主体内置核心服务。 */

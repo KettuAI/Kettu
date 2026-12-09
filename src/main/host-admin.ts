@@ -47,6 +47,8 @@ import { isAccountId } from '@shared/remote/protocol'
 import type { PairingState } from '@shared/remote/pairing'
 import { parseReportRequest, type ReportRequest, type ReportSubmitResult } from '@shared/report'
 import type { RemoteStatus } from '@shared/remote/status'
+import type { HostInboxStatus } from '@shared/remote/inbox'
+import type { DiscoveredLoopbackPort, UserForwardsStatus } from '@shared/remote/user-forwards'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
 import type {
   SharingConnectResult,
@@ -290,6 +292,16 @@ export interface HostAdminDeps {
   sshAudit?: SshAuditLog | null
   /** Fetches trusted GitHub/Gravatar avatar images as data URLs for web clients. */
   avatars?: Pick<Avatars, 'load'> | null
+  /** Remote management of port forwards and discovered loopback ports; optional for older setups/tests. */
+  forwards?: {
+    status(): UserForwardsStatus
+    disconnectAll(): UserForwardsStatus
+    listPorts(): Promise<DiscoveredLoopbackPort[]>
+  } | null
+  /** Remote status of the host's streaming file inbox; optional for older setups/tests. */
+  inbox?: {
+    status(): Promise<HostInboxStatus>
+  } | null
   /** An artifact version's preview as a data URL; null where the host cannot capture, as the daemon. */
   thumbnail: ((id: unknown, version: unknown, layout: unknown) => Promise<string | null>) | null
   partThumbnail?: ((id: unknown, version: unknown, part: unknown) => Promise<string | null>) | null
@@ -365,6 +377,16 @@ export class HostAdmin {
     if (sent === this.sentSettings) return
     this.sentSettings = sent
     this.deps.send({ type: 'settings.changed', settings: part }, null)
+  }
+
+  /** Pushes updated port-forward status to all connected owner devices. */
+  forwardsChanged(status: UserForwardsStatus): void {
+    this.deps.send({ type: 'forwards.changed', status }, null)
+  }
+
+  /** Pushes updated file inbox status to all connected owner devices. */
+  inboxChanged(status: HostInboxStatus): void {
+    this.deps.send({ type: 'inbox.changed', status }, null)
   }
 
   /**
@@ -1212,6 +1234,34 @@ export class HostAdmin {
         }
         if (!this.deps.avatars) return null
         return this.deps.avatars.load(url)
+      }
+      case 'forwards.status': {
+        if (!this.deps.forwards) {
+          return {
+            enabled: this.deps.settings.get().remote.allowUserForwards,
+            activeTunnels: [],
+          }
+        }
+        return this.deps.forwards.status()
+      }
+      case 'forwards.disconnectAll': {
+        if (!this.deps.forwards) {
+          return {
+            enabled: this.deps.settings.get().remote.allowUserForwards,
+            activeTunnels: [],
+          }
+        }
+        return this.deps.forwards.disconnectAll()
+      }
+      case 'forwards.listPorts': {
+        if (!this.deps.forwards) return []
+        return this.deps.forwards.listPorts()
+      }
+      case 'inbox.status': {
+        if (!this.deps.inbox) {
+          throw new AdminError('unavailable', 'File inbox status is unavailable on this host')
+        }
+        return this.deps.inbox.status()
       }
     }
   }

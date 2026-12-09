@@ -1586,6 +1586,7 @@ async function start(): Promise<void> {
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
     allowUserForwards: () => settings.get().remote.allowUserForwards,
+    allowLanForwards: () => settings.get().remote.allowLanForwards,
     inbox: () => settings.get().remote.inbox,
     blockedForwardPorts: () =>
       [localServicePort, externalServicePort].filter((port): port is number => port !== null),
@@ -1654,12 +1655,15 @@ async function start(): Promise<void> {
     activeTunnels: remoteHost.activeUserForwards,
   })
   const broadcastUserForwardsChanged = (): void => {
-    broadcast('remote:user-forwards-changed', userForwardsStatus())
+    const status = userForwardsStatus()
+    broadcast('remote:user-forwards-changed', status)
+    hostAdmin?.forwardsChanged(status)
   }
   const disconnectAllUserForwards = (): UserForwardsStatus => {
     remoteHost.dropUserForwards()
     const status = userForwardsStatus()
     broadcast('remote:user-forwards-changed', status)
+    hostAdmin?.forwardsChanged(status)
     return status
   }
   const inboxStatus = async (): Promise<HostInboxStatus> => {
@@ -1682,6 +1686,7 @@ async function start(): Promise<void> {
   const broadcastInboxChanged = async (): Promise<void> => {
     const status = await inboxStatus()
     broadcast('remote:inbox-changed', status)
+    hostAdmin?.inboxChanged(status)
   }
   const chooseInboxDir = async (window: BrowserWindow | null): Promise<HostInboxStatus | null> => {
     const current = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
@@ -2061,6 +2066,7 @@ async function start(): Promise<void> {
       artifactRecords: [...ARTIFACT_RECORDS],
       sshVault: true,
       avatars: true,
+      remoteDataControl: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
@@ -2088,6 +2094,14 @@ async function start(): Promise<void> {
     sshVault,
     sshAudit,
     avatars,
+    forwards: {
+      status: userForwardsStatus,
+      disconnectAll: disconnectAllUserForwards,
+      listPorts: () => remoteHost.listListeningPorts(),
+    },
+    inbox: {
+      status: inboxStatus,
+    },
     thumbnail: (id, version, layout) => artifacts.thumbnail(ownArtifact(id), version, layout),
     partThumbnail: (id, version, part) => artifacts.partThumbnail(ownArtifact(id), version, part),
     png: (id, version, page, size) => artifacts.png(ownArtifact(id), version, page, size),

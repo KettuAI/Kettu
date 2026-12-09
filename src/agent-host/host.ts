@@ -231,6 +231,7 @@ import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
+import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
 import { MediaService } from './media'
 import { MemoryError, type MemoryErrorCode } from './memory/errors'
@@ -794,6 +795,7 @@ export class AgentHost {
   /** Runs git for the project's files, with the agent environment. */
   private readonly execRunner: ExecRunner
   private readonly files: FilesService
+  private readonly hostFs: HostFsService
   /** The projects whose folders ports watch for the Files pane. */
   private readonly fileWatches: FilesWatches
   private readonly agentFiles: AgentFiles
@@ -1297,6 +1299,13 @@ export class AgentHost {
     this.files = new FilesService({
       exec: this.execRunner.exec,
       platform,
+      media: (real, info) => this.media.grantFile(real, info, null, true),
+      describeMedia: (real, info) => this.media.describe(real, info, true),
+      trash: (paths) => this.trash(paths),
+    })
+    this.hostFs = new HostFsService({
+      platform,
+      homeDir: () => options.homeDir ?? os.homedir(),
       media: (real, info) => this.media.grantFile(real, info, null, true),
       describeMedia: (real, info) => this.media.describe(real, info, true),
       trash: (paths) => this.trash(paths),
@@ -9106,11 +9115,21 @@ export class AgentHost {
         ),
       'files.delete': ({ projectPath, paths, permanently }) =>
         this.filesCall(projectPath, (root) => this.files.delete(root, paths, permanently === true)),
-      'files.preview': ({ sessionId, path }, { device }) => {
-        // Served on this computer's loopback address, which only its own browser reaches.
-        if (device) throw new HostError('forbidden', 'Only a window may call "files.preview"')
-        return this.htmlPreviews.url(sessionId, path)
-      },
+      'files.preview': ({ sessionId, path }) => this.htmlPreviews.url(sessionId, path),
+      'fs.roots': () => this.hostFs.roots(),
+      'fs.listDir': ({ path, includeHidden, limit }) =>
+        this.hostFs.listDir({
+          path,
+          ...(includeHidden === undefined ? {} : { includeHidden }),
+          ...(limit === undefined ? {} : { limit }),
+        }),
+      'fs.stat': ({ path }) => this.hostFs.stat(path),
+      'fs.read': ({ path, asText }, { device }) =>
+        this.hostFs.read(path, asText === true, device !== null),
+      'fs.write': ({ path, text, version }) => this.hostFs.write(path, text, version),
+      'fs.mkdir': ({ path }) => this.hostFs.mkdir(path),
+      'fs.rename': ({ from, to }) => this.hostFs.rename(from, to),
+      'fs.delete': ({ paths, permanently }) => this.hostFs.delete(paths, permanently === true),
       'media.open': async ({ projectPath, path, sessionId }) => {
         const root = await projects.resolveDirectory(projectPath)
         await this.assertOpenFolder(root)

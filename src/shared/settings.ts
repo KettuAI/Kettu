@@ -347,8 +347,10 @@ export interface SettingsFile {
     discoverable: boolean
     // Whether this desktop computer blocks idle system sleep while remote access is on.
     preventSleep: RemotePreventSleep
-    // 默认关闭：开启后允许已配对设备经独立数据面转发本机回环端口与探测回环监听端口。
+    // 默认开启：允许已配对设备经独立数据面转发本机回环端口与探测回环监听端口。
     allowUserForwards: boolean
+    // 默认关闭：开启后允许已配对设备通过主机转发局域网内其他地址（如内网数据库/开发机）。
+    allowLanForwards: boolean
     // 主机内置流式文件收件箱设置（独立于聊天附件上传大小限制）。
     inbox: RemoteInboxSettings
   }
@@ -828,7 +830,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     ownRelay: null,
     discoverable: true,
     preventSleep: 'off',
-    allowUserForwards: false,
+    allowUserForwards: true,
+    allowLanForwards: false,
     inbox: { ...DEFAULT_REMOTE_INBOX_SETTINGS },
   },
   computerUse: { enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: '' },
@@ -952,6 +955,7 @@ export interface SettingsPatch {
     discoverable?: boolean
     preventSleep?: RemotePreventSleep
     allowUserForwards?: boolean
+    allowLanForwards?: boolean
     inbox?: Partial<RemoteInboxSettings>
   }
 }

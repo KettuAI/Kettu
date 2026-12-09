@@ -119,6 +119,9 @@ import type {
   FileSearch,
   FileWritten,
   FolderList,
+  HostFsListDirResult,
+  HostFsRootsResult,
+  HostFsStatResult,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
 import type {
@@ -3196,9 +3199,28 @@ export interface HostContract {
     result: void
   }
   // The address at which the agent host serves an HTML file of the session's folder, read-only on
-  // the loopback address, for Kettu's browser on the same computer; `path` is relative to that
-  // folder. A paired device is refused it.
+  // the loopback address, for Kettu's browser (or a paired desktop client forwarding that port).
   'files.preview': { params: { sessionId: string; path: string }; result: string }
+  // Host-wide filesystem browsing and editing outside project roots (for local windows and paired
+  // owner devices). Paths may be absolute or `~`/`~/...`.
+  'fs.roots': { params: void; result: HostFsRootsResult }
+  'fs.listDir': {
+    params: { path: string; includeHidden?: boolean; limit?: number }
+    result: HostFsListDirResult
+  }
+  'fs.stat': { params: { path: string }; result: HostFsStatResult }
+  'fs.read': {
+    params: { path: string; asText?: boolean }
+    result: FileContent
+    deviceResult: DeviceFileContent
+  }
+  'fs.write': {
+    params: { path: string; text: string; version: string | null }
+    result: FileWritten
+  }
+  'fs.mkdir': { params: { path: string }; result: void }
+  'fs.rename': { params: { from: string; to: string }; result: void }
+  'fs.delete': { params: { paths: string[]; permanently?: boolean }; result: void }
   // `path` as the thread writes it: absolute, `~/`, a `file:` URI, or relative to `projectPath`,
   // the session's folder. `sessionId` lets a file outside it through when that thread names it.
   'media.open': {
@@ -4184,6 +4206,14 @@ export const HOST_METHODS = [
   'files.upload',
   'files.delete',
   'files.preview',
+  'fs.roots',
+  'fs.listDir',
+  'fs.stat',
+  'fs.read',
+  'fs.write',
+  'fs.mkdir',
+  'fs.rename',
+  'fs.delete',
   'media.open',
   'media.authorize',
   'usage.summary',
