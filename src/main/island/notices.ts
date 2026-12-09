@@ -59,16 +59,30 @@ function appNotice(status: UpdateStatus | null): [IslandNotice, NoticeAction] | 
   ]
 }
 
-/** This computer's harnesses with an update on offer, as the sidebar's card offers them. */
-function agentNotice(local: HostState | undefined): [IslandNotice, NoticeAction] | null {
-  if (!local) return null
-  const offering = [...local.agents.values()].filter(
-    (status) =>
-      status.isDefault &&
-      !status.updateSkipped &&
-      !(status.task?.kind === 'update' && status.task.state === 'running') &&
-      updateOffer(status) !== null,
-  )
+/** Online hosts' harnesses with an update on offer (local first, deduplicated by harness). */
+function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] | null {
+  const ordered = [...hosts].sort((a, b) => {
+    if (a.host === null && b.host !== null) return -1
+    if (a.host !== null && b.host === null) return 1
+    return 0
+  })
+  const seen = new Set<string>()
+  const offering: AgentStatus[] = []
+  for (const state of ordered) {
+    for (const status of state.agents.values()) {
+      if (
+        !status.isDefault ||
+        status.updateSkipped ||
+        (status.task?.kind === 'update' && status.task.state === 'running') ||
+        updateOffer(status) === null ||
+        seen.has(status.harnessId)
+      ) {
+        continue
+      }
+      seen.add(status.harnessId)
+      offering.push(status)
+    }
+  }
   if (offering.length === 0) return null
   const names = offering.map((status) => status.harnessName)
   const title =
@@ -147,11 +161,9 @@ export function buildNotices(
   hosts: readonly HostState[],
   now: number,
 ): BuiltNotices {
-  const built = [
-    appNotice(update),
-    agentNotice(hosts.find((state) => state.host === null)),
-    limitNotice(hosts, now),
-  ].filter((entry) => entry !== null)
+  const built = [appNotice(update), agentNotice(hosts), limitNotice(hosts, now)].filter(
+    (entry) => entry !== null,
+  )
   return {
     notices: built.map(([notice]) => notice),
     actions: new Map(built.map(([notice, action]) => [notice.key, action])),

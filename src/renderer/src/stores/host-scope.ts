@@ -6,7 +6,7 @@
 import { createContext, useContext } from 'react'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
-import type { HostEvent } from '@shared/agent-host'
+import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
 import type { AppInfo, KettuApi } from '@shared/ipc'
@@ -34,13 +34,13 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
-import type { AgentId, HarnessId } from '@shared/thread'
+import { sortAgentIds, type AgentId, type HarnessId } from '@shared/thread'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
 import { host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
-import { createAgentsStore, useAgentsStore, type AgentsStoreHook } from './agents'
+import { createAgentsStore, setHostAgents, useAgentsStore, type AgentsStoreHook } from './agents'
 import { useDebugStore } from './debug'
 import { useLocalDiagnosticsStore, type DiagnosticsStore } from './diagnostics'
 import { hostGitOf, loadGitTools, receiveGitTools, useGitStore } from './git'
@@ -233,6 +233,17 @@ const scopes = new Map<string, OtherScope>()
 /** The scope of another host if already initialized, without triggering remote loads during render. */
 export function cachedHostScopeOf(hostId: string): HostScope | null {
   return scopes.get(hostId)?.scope ?? null
+}
+
+/** Pushes fresh remote agent statuses into an already-open HostScope without duplicating global writes. */
+export function syncHostScopeAgents(hostId: string, statuses: AgentStatus[]): void {
+  const other = scopes.get(hostId)
+  if (!other) return
+  other.scope.useAgentsStore.setState({
+    byId: Object.fromEntries(statuses.map((s) => [s.id, s])),
+    order: sortAgentIds(statuses.map((s) => s.id)),
+    loaded: true,
+  })
 }
 
 function ensureScope(hostId: string): OtherScope {
@@ -757,7 +768,9 @@ function createScope(hostId: string): OtherScope {
       },
     },
     useSettingsStore: settings,
-    useAgentsStore: createAgentsStore(request),
+    useAgentsStore: createAgentsStore(request, {
+      onStatuses: (statuses) => setHostAgents(hostId, statuses),
+    }),
     useRemoteStore: remote,
     sharing: createSharing(() => sharingApi),
     useUsageStore: usage,

@@ -1,0 +1,194 @@
+import { EventEmitter } from 'node:events'
+import { describe, expect, it, vi } from 'vitest'
+import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
+import { isOtherHostMethod } from '@shared/host-sessions'
+import { forbiddenToDevices } from '@shared/remote/allow-list'
+
+vi.mock('electron', () => ({
+  MessageChannelMain: class {
+    port1 = new FakePort()
+    port2 = new FakePort()
+  },
+}))
+
+class FakePort extends EventEmitter {
+  peer: FakePort | null = null
+  closed = false
+  started = false
+  sent: unknown[] = []
+
+  postMessage(message: unknown): void {
+    this.sent.push(message)
+    if (this.peer && !this.peer.closed) {
+      this.peer.emit('message', { data: message })
+    }
+  }
+
+  start(): void {
+    this.started = true
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.emit('close')
+  }
+}
+
+function portPair(): [FakePort, FakePort] {
+  const a = new FakePort()
+  const b = new FakePort()
+  a.peer = b
+  b.peer = a
+  return [a, b]
+}
+
+const { HostSessions } = await import('./host-sessions')
+
+const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+describe('HostSessions remote harness update proxy', () => {
+  it('allows every harness check, update, skip, cancel, and session guard RPC across remote hosts', () => {
+    const methods = [
+      'agents.list',
+      'agents.checkUpdates',
+      'agents.update',
+      'agents.updateCli',
+      'agents.skipUpdate',
+      'agents.unskipUpdate',
+      'agents.cancelTask',
+      'sessions.list',
+      'sessions.cancel',
+    ] as const
+
+    for (const method of methods) {
+      expect(isOtherHostMethod(method)).toBe(true)
+      expect(forbiddenToDevices(method, {})).toBe(false)
+    }
+
+    expect(HOST_REQUEST_LIMITS['agents.checkUpdates']).toBeGreaterThan(0)
+    expect(HOST_REQUEST_LIMITS['agents.update']).toBeNull()
+    expect(HOST_REQUEST_LIMITS['agents.updateCli']).toBeNull()
+  })
+
+  it('forwards remote harness update checks, triggers, and agent.status events and degrades cleanly on offline or dropped hosts', async () => {
+    const relay = new HostSessions()
+    const [windowEnd, relayWindowEnd] = portPair()
+    const [remoteEnd, relayRemoteEnd] = portPair()
+
+    const receivedOnWindow: unknown[] = []
+    windowEnd.on('message', ({ data }) => receivedOnWindow.push(data))
+    windowEnd.start()
+
+    relay.attach(relayWindowEnd)
+    relay.opened(HOST_A, relayRemoteEnd)
+
+    const remoteReceived: { id: number; method: string; params: unknown }[] = []
+    remoteEnd.on('message', ({ data }) => {
+      const msg = data as { type: string; id: number; method: string; params: unknown }
+      if (msg.type !== 'request') return
+      remoteReceived.push({ id: msg.id, method: msg.method, params: msg.params })
+      if (msg.method === 'agents.checkUpdates') {
+        remoteEnd.postMessage({
+          type: 'response',
+          id: msg.id,
+          result: [{ id: 'codex', harnessId: 'codex', isDefault: true }],
+        })
+      } else if (msg.method === 'agents.updateCli') {
+        // Emit live running task event back to the window before completing.
+        remoteEnd.postMessage({
+          type: 'event',
+          event: {
+            type: 'agent.status',
+            status: { id: 'codex', task: { kind: 'update', state: 'running' } },
+          },
+        })
+        remoteEnd.postMessage({ type: 'response', id: msg.id, result: null })
+      }
+    })
+
+    // 1. Window triggers agents.checkUpdates on online remote host.
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: { type: 'request', id: 10, method: 'agents.checkUpdates', params: undefined },
+    })
+    // 2. Window triggers agents.updateCli on online remote host.
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 11,
+        method: 'agents.updateCli',
+        params: { agentId: 'codex' },
+      },
+    })
+    // 3. Window calls agents.checkUpdates on an offline host -> immediate host_offline error.
+    windowEnd.postMessage({
+      hostId: HOST_OFFLINE,
+      message: { type: 'request', id: 12, method: 'agents.checkUpdates', params: undefined },
+    })
+
+    expect(remoteReceived.map((r) => r.method)).toEqual(['agents.checkUpdates', 'agents.updateCli'])
+    expect(remoteReceived[1]?.params).toEqual({ agentId: 'codex' })
+
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: {
+        type: 'response',
+        id: 10,
+        result: [{ id: 'codex', harnessId: 'codex', isDefault: true }],
+      },
+    })
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: {
+        type: 'event',
+        event: {
+          type: 'agent.status',
+          status: { id: 'codex', task: { kind: 'update', state: 'running' } },
+        },
+      },
+    })
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: { type: 'response', id: 11, result: null },
+    })
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_OFFLINE,
+      message: {
+        type: 'error',
+        id: 12,
+        error: expect.objectContaining({ code: 'host_offline' }),
+      },
+    })
+
+    // 4. In-flight remote agents.update settles cleanly with host_restarted if the remote drops.
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 13,
+        method: 'agents.update',
+        params: { agentId: 'claude-code' },
+      },
+    })
+    relay.closed(HOST_A, relayRemoteEnd)
+
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: {
+        type: 'error',
+        id: 13,
+        error: expect.objectContaining({ code: 'host_restarted' }),
+      },
+    })
+
+    relay.close()
+  })
+})

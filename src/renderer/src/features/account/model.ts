@@ -412,16 +412,20 @@ export function settingsAttention({
   dot,
   status,
   items,
+  fleetPending = false,
 }: {
   signIn: number
   dot: boolean
   status: UpdateStatus | null
   items: readonly UpdateItem[]
+  fleetPending?: boolean
 }): boolean {
   if (signIn > 0) return true
   if (!dot) return false
   const state = status?.state
   const appDismissed =
     (state?.kind === 'ready' || state?.kind === 'available') && status?.dismissed === state.version
-  return appDismissed || items.some((item) => item.kind === 'harness' && item.skipped)
+  return (
+    appDismissed || fleetPending || items.some((item) => item.kind === 'harness' && item.skipped)
+  )
 }

@@ -1,0 +1,963 @@
+// Pure multi-host harness update aggregation, deduplication, cross-host version drift detection,
+// and per-host serialized / cross-host parallel idle-aware queue orchestration.
+
+import type { AgentStatus, AgentTask } from './agent-host'
+import { updateOffer, type AgentUpdateOffer } from './agent-update-offer'
+import type { Platform } from './platform'
+import { harnessOf, type AgentId, type HarnessId } from './thread'
+import type { FleetOverallPhase, FleetSummary } from './fleet-updates'
+
+export const FLEET_HARNESS_SELF_KEY = '__self__'
+
+export type FleetHarnessRoute = 'cli' | 'package'
+
+export type FleetHarnessPhase =
+  'available' | 'manual' | 'waiting' | 'queued' | 'installing' | 'updated' | 'failed' | 'skipped'
+
+export interface FleetHarnessTarget {
+  hostId: string | null
+  agentId: AgentId
+}
+
+export interface FleetHarnessTaskError {
+  kind: AgentTask['kind']
+  message: string
+}
+
+export interface FleetHarnessHostInput {
+  hostId: string | null
+  hostName: string
+  platform: Platform
+  isSelf: boolean
+  online: boolean
+  statuses: readonly AgentStatus[]
+  taskErrors?: Partial<Record<AgentId, FleetHarnessTaskError>>
+  runningByHarness?: Partial<Record<HarnessId, number>>
+  totalByHarness?: Partial<Record<HarnessId, number>>
+}
+
+export interface FleetHarnessBatchEntry {
+  key: string
+  hostId: string | null
+  hostName: string
+  agentId: AgentId
+  harnessId: HarnessId
+  name: string
+  from: string | null
+  to: string
+  command: string | null
+  ended: 'updated' | 'failed' | null
+}
+
+export interface FleetHarnessFailure {
+  key: string
+  hostId: string | null
+  hostName: string
+  agentId: AgentId
+  harnessId: HarnessId
+  name: string
+  error: string
+  retry: FleetHarnessRoute
+  command: string | null
+  output: string[]
+}
+
+export interface FleetHarnessItem {
+  key: string
+  hostId: string | null
+  hostName: string
+  platform: Platform
+  isSelf: boolean
+  agentId: AgentId
+  harnessId: HarnessId
+  name: string
+  from: string | null
+  to: string
+  versions: string
+  offer: AgentUpdateOffer | null
+  route: FleetHarnessRoute | null
+  command: string | null
+  requiresConfirm: boolean
+  phase: FleetHarnessPhase
+  running: number
+  agents: number
+  skipped: boolean
+  canTrigger: boolean
+  output: string[]
+  failure: FleetHarnessFailure | null
+  inBatch: boolean
+}
+
+export interface FleetHarnessHostGroup {
+  hostId: string | null
+  hostName: string
+  platform: Platform
+  isSelf: boolean
+  items: FleetHarnessItem[]
+  triggerableCount: number
+  activeCount: number
+  waitingCount: number
+  failedCount: number
+  manualCount: number
+  updatedCount: number
+}
+
+export interface FleetHarnessSummary {
+  items: FleetHarnessItem[]
+  groups: FleetHarnessHostGroup[]
+  triggerableItems: FleetHarnessItem[]
+  hasRemoteItems: boolean
+  hasRemoteActionable: boolean
+  hasActiveBatch: boolean
+  hasInstallingOrQueued: boolean
+  installingHosts: string[]
+  versionSkewHarnesses: HarnessId[]
+  fingerprint: string | null
+  counts: {
+    total: number
+    triggerable: number
+    remoteTriggerable: number
+    confirmRequired: number
+    manual: number
+    installing: number
+    queued: number
+    waiting: number
+    updated: number
+    failed: number
+    skipped: number
+  }
+}
+
+export interface FleetHarnessSummaryInput {
+  hosts: readonly FleetHarnessHostInput[]
+  waiting: readonly string[]
+  queued: readonly string[]
+  installing: readonly string[]
+  batch: readonly FleetHarnessBatchEntry[]
+}
+
+export interface FleetProgramCommand {
+  hostId: string | null
+  hostName: string | null
+  agentId: AgentId
+  name: string
+  command: string
+}
+
+export interface FleetCombinedView {
+  shouldShowSidebar: boolean
+  shouldShowSettingsCard: boolean
+  overallPhase: FleetOverallPhase
+  progressPercent: number
+  dismissKey: string | null
+  hasRemoteParticipation: boolean
+  totalTriggerable: number
+  totalFailed: number
+  totalAttention: number
+  totalActive: number
+  totalWaiting: number
+  totalUpdated: number
+  totalScope: number
+}
+
+/** Stable string key for a host (null maps to `__self__`). */
+export function fleetHarnessHostKey(hostId: string | null): string {
+  return hostId ?? FLEET_HARNESS_SELF_KEY
+}
+
+/** Stable composite key uniquely identifying one harness on one host. */
+export function fleetHarnessKey(hostId: string | null, agentId: AgentId): string {
+  return `${fleetHarnessHostKey(hostId)}\0${agentId}`
+}
+
+/** Parses a composite key produced by `fleetHarnessKey`. */
+export function parseFleetHarnessKey(key: string): FleetHarnessTarget | null {
+  const sep = key.indexOf('\0')
+  if (sep <= 0 || sep === key.length - 1) return null
+  const rawHost = key.slice(0, sep)
+  const agentId = key.slice(sep + 1) as AgentId
+  return {
+    hostId: rawHost === FLEET_HARNESS_SELF_KEY ? null : rawHost,
+    agentId,
+  }
+}
+
+/** Formats "2.4.1 → 2.5.0", naming the package first when the versions are its own. */
+export function fleetHarnessVersionsText(
+  from: string | null,
+  to: string,
+  pkg?: { name: string; versions: boolean } | null,
+): string {
+  if (!from) return to
+  const start = pkg?.versions ? `${pkg.name} ${from}` : from
+  return `${start} → ${to}`
+}
+
+/** Deduplicates self-managed CLI update commands per `(hostId, command)` while keeping host order. */
+export function collectFleetProgramCommands(
+  entries: readonly {
+    hostId: string | null
+    hostName: string | null
+    agentId: AgentId
+    name: string
+    command: string | null
+  }[],
+): FleetProgramCommand[] {
+  const seen = new Set<string>()
+  const result: FleetProgramCommand[] = []
+  for (const entry of entries) {
+    if (!entry.command) continue
+    const dedupeKey = `${fleetHarnessHostKey(entry.hostId)}\0${entry.command}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    result.push({
+      hostId: entry.hostId,
+      hostName: entry.hostName,
+      agentId: entry.agentId,
+      name: entry.name,
+      command: entry.command,
+    })
+  }
+  return result
+}
+
+function installedVersionOf(status: AgentStatus): string | null {
+  if (
+    status.uninstalled ||
+    status.state === 'not-installed' ||
+    status.state === 'node-missing' ||
+    status.state === 'node-outdated'
+  ) {
+    return null
+  }
+  const raw =
+    status.cli?.installed?.version ??
+    status.release?.version ??
+    status.version ??
+    status.package?.version ??
+    null
+  const trimmed = raw?.trim().replace(/^v/i, '') ?? ''
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function failureOfStatus(
+  hostId: string | null,
+  hostName: string,
+  status: AgentStatus,
+  taskError: FleetHarnessTaskError | undefined,
+): FleetHarnessFailure | null {
+  const key = fleetHarnessKey(hostId, status.id)
+  const { task } = status
+  if (task?.kind === 'update' && task.state === 'failed') {
+    return {
+      key,
+      hostId,
+      hostName,
+      agentId: status.id,
+      harnessId: status.harnessId,
+      name: status.harnessName,
+      error: task.error ?? task.command,
+      retry: task.method ? 'cli' : 'package',
+      command: task.command,
+      output: task.progress,
+    }
+  }
+  if (!task && taskError?.kind === 'update') {
+    return {
+      key,
+      hostId,
+      hostName,
+      agentId: status.id,
+      harnessId: status.harnessId,
+      name: status.harnessName,
+      error: taskError.message,
+      retry: status.cli?.update ? 'cli' : 'package',
+      command: null,
+      output: [],
+    }
+  }
+  return null
+}
+
+/**
+ * Aggregates updatable, active, failed, waiting, manual-only, and completed harness updates
+ * across this computer and all currently online paired remote hosts.
+ *
+ * Offline or unauthenticated remote hosts are strictly excluded from offers and active triggers
+ * so Fleet Updates never attempts remote updates against unreachable computers.
+ */
+export function deriveFleetHarnessSummary(input: FleetHarnessSummaryInput): FleetHarnessSummary {
+  const waitingSet = new Set(input.waiting)
+  const queuedSet = new Set(input.queued)
+  const installingSet = new Set(input.installing)
+  const batchByKey = new Map<string, FleetHarnessBatchEntry>()
+  for (const entry of input.batch) {
+    batchByKey.set(entry.key, entry)
+  }
+
+  // Sort self first, then remote hosts alphabetically by display name (with stable id tie-break).
+  const orderedHosts = [...input.hosts].sort((a, b) => {
+    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1
+    const byName = a.hostName.localeCompare(b.hostName)
+    if (byName !== 0) return byName
+    return fleetHarnessHostKey(a.hostId).localeCompare(fleetHarnessHostKey(b.hostId))
+  })
+
+  // Deduplicate hosts by hostId while preserving order.
+  const seenHosts = new Set<string>()
+  const onlineHosts: FleetHarnessHostInput[] = []
+  for (const host of orderedHosts) {
+    const hKey = fleetHarnessHostKey(host.hostId)
+    if (seenHosts.has(hKey)) continue
+    seenHosts.add(hKey)
+    if (!host.isSelf && !host.online) continue
+    onlineHosts.push(host)
+  }
+
+  // Track installed versions per harness across online hosts to detect cross-host version skew.
+  const versionsByHarness = new Map<HarnessId, Set<string>>()
+
+  const items: FleetHarnessItem[] = []
+  const groups: FleetHarnessHostGroup[] = []
+
+  for (const host of onlineHosts) {
+    const hostItems: FleetHarnessItem[] = []
+    const defaultById = new Map<AgentId, AgentStatus>()
+    const seenAgentIds = new Set<AgentId>()
+    const visibleAgentsByHarness = new Map<HarnessId, number>()
+
+    for (const status of host.statuses) {
+      if (status.registered === false) continue
+      if (seenAgentIds.has(status.id)) continue
+      seenAgentIds.add(status.id)
+      if (!status.hidden) {
+        visibleAgentsByHarness.set(
+          status.harnessId,
+          (visibleAgentsByHarness.get(status.harnessId) ?? 0) + 1,
+        )
+      }
+      if (status.isDefault) {
+        defaultById.set(status.id, status)
+        const installedVersion = installedVersionOf(status)
+        if (installedVersion) {
+          let versions = versionsByHarness.get(status.harnessId)
+          if (!versions) {
+            versions = new Set()
+            versionsByHarness.set(status.harnessId, versions)
+          }
+          versions.add(installedVersion)
+        }
+      }
+    }
+
+    const handledKeys = new Set<string>()
+    for (const status of defaultById.values()) {
+      const key = fleetHarnessKey(host.hostId, status.id)
+      const batchEntry = batchByKey.get(key) ?? null
+      const offer = updateOffer(status)
+      const manualNewer = !offer ? (status.cli?.newerVersion ?? null) : null
+      const task = status.task
+      const runningTask = task?.kind === 'update' && task.state === 'running'
+      const failure = failureOfStatus(
+        host.hostId,
+        host.hostName,
+        status,
+        host.taskErrors?.[status.id],
+      )
+      const isInstalling = runningTask || installingSet.has(key)
+      const isWaiting = !isInstalling && waitingSet.has(key)
+      const isQueued = !isInstalling && !isWaiting && queuedSet.has(key)
+      const isFailed =
+        !isInstalling &&
+        !isWaiting &&
+        !isQueued &&
+        (failure !== null || batchEntry?.ended === 'failed')
+      const isUpdated =
+        !isInstalling &&
+        !isWaiting &&
+        !isQueued &&
+        !isFailed &&
+        batchEntry?.ended === 'updated' &&
+        (!offer || offer.to !== batchEntry.to)
+
+      if (
+        !isInstalling &&
+        !isWaiting &&
+        !isQueued &&
+        !isFailed &&
+        !isUpdated &&
+        !offer &&
+        !manualNewer
+      ) {
+        continue
+      }
+
+      handledKeys.add(key)
+      let phase: FleetHarnessPhase
+      if (isInstalling) phase = 'installing'
+      else if (isWaiting) phase = 'waiting'
+      else if (isQueued) phase = 'queued'
+      else if (isFailed) phase = 'failed'
+      else if (isUpdated) phase = 'updated'
+      else if (status.updateSkipped) phase = 'skipped'
+      else if (offer) phase = 'available'
+      else phase = 'manual'
+
+      const from = offer
+        ? offer.from
+        : manualNewer
+          ? (status.cli?.installed?.version ?? status.version ?? null)
+          : (batchEntry?.from ?? installedVersionOf(status))
+      const to = offer ? offer.to : (manualNewer ?? batchEntry?.to ?? '')
+      const versions = offer
+        ? fleetHarnessVersionsText(offer.from, offer.to, offer.package)
+        : fleetHarnessVersionsText(from, to)
+      const command = offer?.command ?? batchEntry?.command ?? null
+      const route: FleetHarnessRoute | null = offer
+        ? offer.command === null
+          ? 'package'
+          : 'cli'
+        : (failure?.retry ?? (batchEntry ? (batchEntry.command ? 'cli' : 'package') : null))
+      const running = host.runningByHarness?.[status.harnessId] ?? 0
+      const agents = visibleAgentsByHarness.get(status.harnessId) ?? 0
+      const resolvedFailure: FleetHarnessFailure | null =
+        phase === 'failed'
+          ? (failure ?? {
+              key,
+              hostId: host.hostId,
+              hostName: host.hostName,
+              agentId: status.id,
+              harnessId: status.harnessId,
+              name: status.harnessName,
+              error: 'Update failed',
+              retry: route ?? 'package',
+              command,
+              output: [],
+            })
+          : null
+
+      hostItems.push({
+        key,
+        hostId: host.hostId,
+        hostName: host.hostName,
+        platform: host.platform,
+        isSelf: host.isSelf,
+        agentId: status.id,
+        harnessId: status.harnessId,
+        name: status.harnessName,
+        from,
+        to,
+        versions,
+        offer,
+        route,
+        command,
+        requiresConfirm: command !== null,
+        phase,
+        running,
+        agents,
+        skipped: phase === 'skipped',
+        canTrigger: phase === 'available',
+        output: runningTask ? task.progress : (resolvedFailure?.output ?? []),
+        failure: resolvedFailure,
+        inBatch: batchEntry !== null,
+      })
+    }
+
+    // Include completed batch entries whose status is no longer in defaultById (e.g. during reload).
+    for (const entry of input.batch) {
+      if (fleetHarnessHostKey(entry.hostId) !== fleetHarnessHostKey(host.hostId)) continue
+      if (handledKeys.has(entry.key)) continue
+      const isInstalling = installingSet.has(entry.key)
+      const isWaiting = !isInstalling && waitingSet.has(entry.key)
+      const isQueued = !isInstalling && !isWaiting && queuedSet.has(entry.key)
+      const phase: FleetHarnessPhase = isInstalling
+        ? 'installing'
+        : isWaiting
+          ? 'waiting'
+          : isQueued
+            ? 'queued'
+            : entry.ended === 'failed'
+              ? 'failed'
+              : entry.ended === 'updated'
+                ? 'updated'
+                : 'queued'
+      const route: FleetHarnessRoute = entry.command ? 'cli' : 'package'
+      hostItems.push({
+        key: entry.key,
+        hostId: entry.hostId,
+        hostName: host.hostName,
+        platform: host.platform,
+        isSelf: host.isSelf,
+        agentId: entry.agentId,
+        harnessId: entry.harnessId,
+        name: entry.name,
+        from: entry.from,
+        to: entry.to,
+        versions: fleetHarnessVersionsText(entry.from, entry.to),
+        offer: null,
+        route,
+        command: entry.command,
+        requiresConfirm: entry.command !== null,
+        phase,
+        running: host.runningByHarness?.[entry.harnessId] ?? 0,
+        agents: visibleAgentsByHarness.get(entry.harnessId) ?? 0,
+        skipped: false,
+        canTrigger: false,
+        output: [],
+        failure:
+          phase === 'failed'
+            ? {
+                key: entry.key,
+                hostId: entry.hostId,
+                hostName: host.hostName,
+                agentId: entry.agentId,
+                harnessId: entry.harnessId,
+                name: entry.name,
+                error: 'Update failed',
+                retry: route,
+                command: entry.command,
+                output: [],
+              }
+            : null,
+        inBatch: true,
+      })
+    }
+
+    if (hostItems.length === 0) continue
+
+    // Sort harnesses within a host by usage frequency descending (stable for ties).
+    const used = host.totalByHarness ?? {}
+    hostItems.sort((a, b) => (used[b.harnessId] ?? 0) - (used[a.harnessId] ?? 0))
+
+    items.push(...hostItems)
+    groups.push({
+      hostId: host.hostId,
+      hostName: host.hostName,
+      platform: host.platform,
+      isSelf: host.isSelf,
+      items: hostItems,
+      triggerableCount: hostItems.filter((item) => item.canTrigger).length,
+      activeCount: hostItems.filter(
+        (item) => item.phase === 'installing' || item.phase === 'queued',
+      ).length,
+      waitingCount: hostItems.filter((item) => item.phase === 'waiting').length,
+      failedCount: hostItems.filter((item) => item.phase === 'failed').length,
+      manualCount: hostItems.filter((item) => item.phase === 'manual').length,
+      updatedCount: hostItems.filter((item) => item.phase === 'updated').length,
+    })
+  }
+
+  const triggerableItems = items.filter((item) => item.canTrigger)
+  const installingHostsSet = new Set<string>()
+  for (const item of items) {
+    if (item.phase === 'installing' || item.phase === 'queued') {
+      installingHostsSet.add(fleetHarnessHostKey(item.hostId))
+    }
+  }
+
+  const versionSkewHarnesses: HarnessId[] = []
+  for (const [harnessId, versions] of versionsByHarness) {
+    if (versions.size > 1) versionSkewHarnesses.push(harnessId)
+  }
+  versionSkewHarnesses.sort()
+
+  const offerTokens = items
+    .filter((item) => item.phase === 'available' || item.phase === 'manual')
+    .map((item) => `${item.key}=${item.to}`)
+    .sort()
+  const fingerprint = offerTokens.length > 0 ? offerTokens.join('|') : null
+
+  const counts = {
+    total: items.length,
+    triggerable: triggerableItems.length,
+    remoteTriggerable: triggerableItems.filter((item) => !item.isSelf).length,
+    confirmRequired: triggerableItems.filter((item) => item.requiresConfirm).length,
+    manual: items.filter((item) => item.phase === 'manual').length,
+    installing: items.filter((item) => item.phase === 'installing').length,
+    queued: items.filter((item) => item.phase === 'queued').length,
+    waiting: items.filter((item) => item.phase === 'waiting').length,
+    updated: items.filter((item) => item.phase === 'updated').length,
+    failed: items.filter((item) => item.phase === 'failed').length,
+    skipped: items.filter((item) => item.phase === 'skipped').length,
+  }
+
+  const hasRemoteItems = items.some((item) => !item.isSelf)
+  const hasRemoteActionable = items.some((item) => !item.isSelf && item.phase !== 'skipped')
+  const hasInstallingOrQueued = counts.installing > 0 || counts.queued > 0
+  const hasActiveBatch =
+    hasInstallingOrQueued || counts.waiting > 0 || items.some((item) => item.inBatch)
+
+  return {
+    items,
+    groups,
+    triggerableItems,
+    hasRemoteItems,
+    hasRemoteActionable,
+    hasActiveBatch,
+    hasInstallingOrQueued,
+    installingHosts: [...installingHostsSet],
+    versionSkewHarnesses,
+    fingerprint,
+    counts,
+  }
+}
+
+/** Combines Kettu client fleet summary and cross-host harness summary into unified UI policy state. */
+export function deriveFleetCombinedView(
+  clients: FleetSummary,
+  harnesses: FleetHarnessSummary,
+  options: { dismissedKey: string | null; batchActive: boolean },
+): FleetCombinedView {
+  const hasRemoteClients = clients.primaryNodes.some((node) => !node.isSelf)
+  const hasRemoteParticipation =
+    hasRemoteClients || options.batchActive || harnesses.hasRemoteActionable
+
+  const totalTriggerable = clients.counts.triggerable + harnesses.counts.triggerable
+  const totalFailed = clients.counts.failed + harnesses.counts.failed
+  const totalAttention = clients.counts.needsAttention + totalFailed
+  const totalActive = clients.counts.active + harnesses.counts.installing + harnesses.counts.queued
+  const totalWaiting = clients.counts.waitingIdle + harnesses.counts.waiting
+  const totalUpdated = clients.counts.updated + harnesses.counts.updated
+
+  const trackedHarnesses = harnesses.items.filter(
+    (item) =>
+      item.inBatch ||
+      item.phase === 'installing' ||
+      item.phase === 'queued' ||
+      item.phase === 'waiting' ||
+      item.phase === 'failed' ||
+      item.phase === 'updated',
+  )
+  const totalScope = clients.primaryNodes.length + trackedHarnesses.length
+
+  let progressPercent = 0
+  if (totalScope > 0) {
+    const clientWeight = clients.primaryNodes.length * clients.progressPercent
+    const harnessWeight = trackedHarnesses.reduce((acc, item) => {
+      switch (item.phase) {
+        case 'updated':
+          return acc + 100
+        case 'installing':
+          return acc + 50
+        case 'waiting':
+          return acc + 25
+        case 'queued':
+          return acc + 10
+        default:
+          return acc
+      }
+    }, 0)
+    progressPercent = Math.round((clientWeight + harnessWeight) / totalScope)
+  }
+
+  const clientParts = [
+    clients.highestTargetVersion ? `c:${clients.highestTargetVersion}` : null,
+    harnesses.fingerprint ? `h:${harnesses.fingerprint}` : null,
+  ].filter((part): part is string => part !== null)
+  const dismissKey = clientParts.length > 0 ? clientParts.join('||') : null
+
+  const allHarnessesDone =
+    trackedHarnesses.length > 0 &&
+    trackedHarnesses.every((item) => item.phase === 'updated') &&
+    totalTriggerable === 0
+  const allClientsDone =
+    clients.primaryNodes.length > 0 && clients.counts.updated === clients.primaryNodes.length
+
+  let overallPhase: FleetOverallPhase = 'idle'
+  if (clients.overallPhase === 'checking') {
+    overallPhase = 'checking'
+  } else if (totalAttention > 0) {
+    overallPhase = 'attention'
+  } else if (clients.overallPhase === 'self_ready' && !harnesses.hasInstallingOrQueued) {
+    overallPhase = 'self_ready'
+  } else if (totalActive > 0 || totalWaiting > 0 || clients.overallPhase === 'running') {
+    overallPhase = 'running'
+  } else if (
+    (allClientsDone || clients.primaryNodes.length === 0) &&
+    (allHarnessesDone || trackedHarnesses.length === 0) &&
+    totalUpdated > 0
+  ) {
+    overallPhase = 'done'
+  } else if (totalTriggerable > 0 || harnesses.counts.manual > 0) {
+    overallPhase = 'available'
+  }
+
+  const isDismissed =
+    overallPhase === 'available' &&
+    options.dismissedKey !== null &&
+    dismissKey !== null &&
+    options.dismissedKey === dismissKey
+
+  const shouldShowSidebar =
+    hasRemoteParticipation && overallPhase !== 'idle' && overallPhase !== 'checking' && !isDismissed
+
+  const shouldShowSettingsCard =
+    clients.overallPhase !== 'idle' ||
+    clients.primaryNodes.length > 0 ||
+    clients.counts.manual > 0 ||
+    harnesses.items.length > 0
+
+  return {
+    shouldShowSidebar,
+    shouldShowSettingsCard,
+    overallPhase,
+    progressPercent,
+    dismissKey,
+    hasRemoteParticipation,
+    totalTriggerable,
+    totalFailed,
+    totalAttention,
+    totalActive,
+    totalWaiting,
+    totalUpdated,
+    totalScope,
+  }
+}
+
+export interface MultiHostHarnessQueueState {
+  /** Composite keys waiting for their harness's running sessions on their host to end. */
+  waiting: string[]
+  /** Composite keys queued behind an active update on the same host. */
+  queued: string[]
+  /** Composite keys currently installing (at most one per host). */
+  installing: string[]
+}
+
+export interface MultiHostHarnessQueueDeps {
+  /** Runs one update on its target host; resolves once done, failed, or cancelled. */
+  run(target: FleetHarnessTarget): Promise<void>
+  /** Running session count for `(hostId, harnessOf(agentId))`. */
+  busy(hostId: string | null, agentId: AgentId): number
+  /** Whether the target host is currently online (defaults to true). */
+  isOnline?(hostId: string | null): boolean
+  /** Subscribes to session state changes; returns unsubscribe function. */
+  watch(onChange: () => void): () => void
+  /** Notifies listeners whenever waiting/queued/installing snapshots change. */
+  changed(state: MultiHostHarnessQueueState): void
+}
+
+interface HostBucket {
+  hostId: string | null
+  waiting: AgentId[]
+  queued: AgentId[]
+  installing: AgentId | null
+  forced: Set<AgentId>
+}
+
+/**
+ * Multi-host harness update queue.
+ *
+ * Updates on the same host serialize strictly one after another so package managers never contend
+ * on disk or locks, while updates on different hosts run concurrently. Idle-wait protection is
+ * strictly scoped to `(hostId, harnessOf(agentId))` so a running session on one host never blocks
+ * updates on another host or another harness.
+ */
+export class MultiHostHarnessQueue {
+  private readonly buckets = new Map<string, HostBucket>()
+  private unwatch: (() => void) | null = null
+
+  constructor(private readonly deps: MultiHostHarnessQueueDeps) {}
+
+  private bucketOf(hostId: string | null): HostBucket {
+    const key = fleetHarnessHostKey(hostId)
+    let bucket = this.buckets.get(key)
+    if (!bucket) {
+      bucket = { hostId, waiting: [], queued: [], installing: null, forced: new Set() }
+      this.buckets.set(key, bucket)
+    }
+    return bucket
+  }
+
+  private online(hostId: string | null): boolean {
+    return this.deps.isOnline ? this.deps.isOnline(hostId) : true
+  }
+
+  /** Requests updates for one or more `(hostId, agentId)` targets. */
+  request(targets: readonly FleetHarnessTarget[], { now = false }: { now?: boolean } = {}): void {
+    const hostsToDrain = new Set<string>()
+    const seen = new Set<string>()
+    for (const target of targets) {
+      const composite = fleetHarnessKey(target.hostId, target.agentId)
+      if (seen.has(composite)) continue
+      seen.add(composite)
+      if (!this.online(target.hostId)) continue
+
+      const bucket = this.bucketOf(target.hostId)
+      if (target.agentId === bucket.installing) continue
+      bucket.waiting = bucket.waiting.filter((id) => id !== target.agentId)
+      if (now) bucket.forced.add(target.agentId)
+      if (!now && this.deps.busy(target.hostId, target.agentId) > 0) {
+        bucket.waiting.push(target.agentId)
+      } else if (!bucket.queued.includes(target.agentId)) {
+        bucket.queued.push(target.agentId)
+        hostsToDrain.add(fleetHarnessHostKey(target.hostId))
+      }
+    }
+    this.emit()
+    for (const hostKey of hostsToDrain) {
+      void this.drain(hostKey)
+    }
+  }
+
+  /** Moves any waiting target whose host+harness sessions ended into its host's queue. */
+  check(): void {
+    const hostsToDrain: string[] = []
+    let changed = false
+    for (const [hostKey, bucket] of this.buckets) {
+      if (bucket.waiting.length === 0) continue
+      if (!this.online(bucket.hostId)) {
+        bucket.waiting = []
+        bucket.queued = []
+        bucket.forced.clear()
+        changed = true
+        continue
+      }
+      const free = bucket.waiting.filter((id) => this.deps.busy(bucket.hostId, id) === 0)
+      if (free.length === 0) continue
+      bucket.waiting = bucket.waiting.filter((id) => !free.includes(id))
+      for (const id of free) {
+        if (!bucket.queued.includes(id)) bucket.queued.push(id)
+      }
+      hostsToDrain.push(hostKey)
+      changed = true
+    }
+    if (!changed) return
+    this.emit()
+    for (const hostKey of hostsToDrain) {
+      void this.drain(hostKey)
+    }
+  }
+
+  /** Puts a target back into waiting (e.g. when a pre-flight remote session probe finds busy work). */
+  holdWaiting(hostId: string | null, agentId: AgentId): void {
+    if (!this.online(hostId)) return
+    const bucket = this.bucketOf(hostId)
+    bucket.queued = bucket.queued.filter((id) => id !== agentId)
+    bucket.forced.delete(agentId)
+    if (!bucket.waiting.includes(agentId)) bucket.waiting.push(agentId)
+    this.emit()
+  }
+
+  /** Removes a single target from waiting and queued lists. */
+  forget(hostId: string | null, agentId: AgentId): void {
+    const bucket = this.buckets.get(fleetHarnessHostKey(hostId))
+    if (!bucket) return
+    bucket.waiting = bucket.waiting.filter((id) => id !== agentId)
+    bucket.queued = bucket.queued.filter((id) => id !== agentId)
+    bucket.forced.delete(agentId)
+    this.prune(fleetHarnessHostKey(hostId))
+    this.emit()
+  }
+
+  /** Drops queued and waiting updates for a remote host that went offline. */
+  dropHost(hostId: string): void {
+    const hostKey = fleetHarnessHostKey(hostId)
+    const bucket = this.buckets.get(hostKey)
+    if (!bucket) return
+    bucket.waiting = []
+    bucket.queued = []
+    bucket.forced.clear()
+    this.prune(hostKey)
+    this.emit()
+  }
+
+  /** Clears queued items (for one host when `hostId` is given, or across all hosts). */
+  clear(hostId?: string | null): void {
+    if (hostId !== undefined) {
+      const hostKey = fleetHarnessHostKey(hostId)
+      const bucket = this.buckets.get(hostKey)
+      if (!bucket) return
+      bucket.queued = []
+      bucket.forced.clear()
+      this.prune(hostKey)
+      this.emit()
+      return
+    }
+    for (const [hostKey, bucket] of [...this.buckets]) {
+      bucket.queued = []
+      bucket.forced.clear()
+      this.prune(hostKey)
+    }
+    this.emit()
+  }
+
+  /** Current snapshot across all hosts. */
+  state(): MultiHostHarnessQueueState {
+    const waiting: string[] = []
+    const queued: string[] = []
+    const installing: string[] = []
+    for (const bucket of this.buckets.values()) {
+      for (const id of bucket.waiting) waiting.push(fleetHarnessKey(bucket.hostId, id))
+      for (const id of bucket.queued) queued.push(fleetHarnessKey(bucket.hostId, id))
+      if (bucket.installing) installing.push(fleetHarnessKey(bucket.hostId, bucket.installing))
+    }
+    return { waiting, queued, installing }
+  }
+
+  private prune(hostKey: string): void {
+    const bucket = this.buckets.get(hostKey)
+    if (
+      bucket &&
+      bucket.waiting.length === 0 &&
+      bucket.queued.length === 0 &&
+      bucket.installing === null
+    ) {
+      this.buckets.delete(hostKey)
+    }
+  }
+
+  private emit(): void {
+    const snapshot = this.state()
+    if (snapshot.waiting.length > 0) {
+      this.unwatch ??= this.deps.watch(() => this.check())
+    } else if (this.unwatch) {
+      this.unwatch()
+      this.unwatch = null
+    }
+    this.deps.changed(snapshot)
+  }
+
+  private async drain(hostKey: string): Promise<void> {
+    const bucket = this.buckets.get(hostKey)
+    if (!bucket || bucket.installing) return
+    for (let next = bucket.queued.shift(); next; next = bucket.queued.shift()) {
+      if (!this.online(bucket.hostId)) {
+        bucket.queued = []
+        bucket.waiting = []
+        bucket.forced.clear()
+        this.prune(hostKey)
+        this.emit()
+        return
+      }
+      // A session that started while this update was queued holds it again.
+      if (!bucket.forced.has(next) && this.deps.busy(bucket.hostId, next) > 0) {
+        if (!bucket.waiting.includes(next)) bucket.waiting.push(next)
+        this.emit()
+        continue
+      }
+      bucket.forced.delete(next)
+      bucket.installing = next
+      this.emit()
+      try {
+        await this.deps.run({ hostId: bucket.hostId, agentId: next })
+      } catch (error) {
+        console.warn(`Could not update ${next} on ${hostKey}`, error)
+      } finally {
+        bucket.installing = null
+        this.prune(hostKey)
+        this.emit()
+      }
+    }
+    this.prune(hostKey)
+    this.emit()
+  }
+}
+
+/** Convenience helper checking whether `agentId`'s harness matches any target in a list. */
+export function isTargetHarness(
+  target: FleetHarnessTarget,
+  hostId: string | null,
+  agentId: AgentId,
+): boolean {
+  return target.hostId === hostId && harnessOf(target.agentId) === harnessOf(agentId)
+}

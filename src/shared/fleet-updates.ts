@@ -802,11 +802,11 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
 /** Aggregates all node snapshots into the fleet-wide summary shown in Settings and the Sidebar card. */
 export function deriveFleetSummary(
   rawNodes: readonly FleetNodeSnapshot[],
-  options: { checkingAll: boolean; batchActive: boolean },
+  options: { checkingAll: boolean; batchActive: boolean; extraRemoteBlocking?: boolean },
 ): FleetSummary {
-  const remoteBlocking = rawNodes.some(
-    (node) => !node.isSelf && blocksLocalRestart(node.phase, node.restartTimedOut),
-  )
+  const remoteBlocking =
+    options.extraRemoteBlocking === true ||
+    rawNodes.some((node) => !node.isSelf && blocksLocalRestart(node.phase, node.restartTimedOut))
   const shouldHoldSelfRestart = options.batchActive && remoteBlocking
 
   // Promote self `ready` into `ready_self_hold` whenever a batch is active so self never restarts first.

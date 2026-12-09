@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { FleetHarnessBatchEntry } from '@shared/fleet-harness-updates'
 import type { AgentId } from '@shared/thread'
 import {
   compareReleaseVersions,
@@ -48,6 +49,14 @@ interface UpdatesStore {
   harnessInstalling: AgentId | null
   /** The harness updates asked for since the card last settled, in the order asked. */
   harnessBatch: HarnessBatchEntry[]
+  /** Composite `(hostId, agentId)` keys waiting for running sessions on their host to end. */
+  fleetHarnessWaiting: string[]
+  /** Composite `(hostId, agentId)` keys queued behind another update on their host. */
+  fleetHarnessQueued: string[]
+  /** Composite `(hostId, agentId)` keys currently installing across all hosts. */
+  fleetHarnessInstalling: string[]
+  /** Cross-host harness updates asked for in the active or most recent fleet batch. */
+  fleetHarnessBatch: FleetHarnessBatchEntry[]
   /** The update card was closed on updates still to do, so Settings shows a dot until opened. */
   settingsDot: boolean
   /** Counts the asks from outside the window, such as the notch island, to show the update list. */
@@ -67,6 +76,10 @@ export const useUpdatesStore = create<UpdatesStore>()(() => ({
   harnessQueued: [],
   harnessInstalling: null,
   harnessBatch: [],
+  fleetHarnessWaiting: [],
+  fleetHarnessQueued: [],
+  fleetHarnessInstalling: [],
+  fleetHarnessBatch: [],
   settingsDot: readJson<unknown>(SETTINGS_DOT_KEY, false) === true,
   listAsked: 0,
 }))
