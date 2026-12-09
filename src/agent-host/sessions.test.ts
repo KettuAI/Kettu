@@ -106,6 +106,8 @@ function manager(
     memory?: SessionManagerDeps['memory']
     botMainContext?: SessionManagerDeps['botMainContext']
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
+    botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
+    onBotChatTitleChanged?: SessionManagerDeps['onBotChatTitleChanged']
     mcp?: SessionManagerDeps['mcp']
     routine?: SessionManagerDeps['routine']
     task?: SessionManagerDeps['task']
@@ -168,6 +170,10 @@ function manager(
     ...(extra.memory ? { memory: extra.memory } : {}),
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
+    ...(extra.botChatAutoTitleEligible
+      ? { botChatAutoTitleEligible: extra.botChatAutoTitleEligible }
+      : {}),
+    ...(extra.onBotChatTitleChanged ? { onBotChatTitleChanged: extra.onBotChatTitleChanged } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
     ...(extra.routine ? { routine: extra.routine } : {}),
     ...(extra.task ? { task: extra.task } : {}),
@@ -2520,7 +2526,7 @@ describe('agent-given session titles', () => {
     const prompt = vi.fn(async (id: string) => {
       const target = targets.get(id)
       if (target && opts.onPrompt) await opts.onPrompt(id, target)
-      return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
     })
     const connection = {
       closed: new Promise<void>(() => {}),
@@ -3756,6 +3762,454 @@ describe('agent-given session titles', () => {
     await fallbackSessions.flush()
   })
 
+  it('auto-titles eligible bot_main personal chats after the first turn with constraints and syncs back (#4736)', async () => {
+    const constraint = '始终使用简体中文，12 字以内，保留英文技术词'
+    const makeBot = (id: string, agentId: AgentId = 'codex') => ({
+      id,
+      name: 'Dev Bot',
+      handle: 'devbot',
+      description: '',
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+      agentId,
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxConcurrent: 3,
+        maxDaily: 50,
+        timeLimitMinutes: 60 as const,
+        maxUnattendedRounds: 10,
+      },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+
+    // 1. ownTitles: null 智能体（如 Codex）在首轮运行中不提前写标题，首轮结束后按命名约束生成短标题并同步回 Bot 对话。
+    let finishFirstTurn!: () => void
+    const writtenAgent = titleAgent({
+      ownTitles: null,
+      writtenTitle: '排查 WebSocket 重连重复消费',
+      onPrompt: async () => {
+        await new Promise<void>((resolve) => {
+          finishFirstTurn = resolve
+        })
+      },
+    })
+    const synced: { sessionId: string; title: string; source: 'auto' | 'regenerate' }[] = []
+    const { sessions: writtenSessions } = manager(
+      {},
+      {
+        agents: writtenAgent.agents,
+        settings: {
+          ...titleSettings,
+          locale: 'zh-CN',
+          sessionTitleConstraints: constraint,
+        },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (sessionId, title, source) => {
+          synced.push({ sessionId, title, source })
+        },
+      },
+    )
+    await writtenSessions.load()
+    const ws = path.join(dir, 'bot-ws-auto-title')
+    const { sessionId: botMainId } = await writtenSessions.createBotMainSession({
+      bot: makeBot('bot-1', 'codex'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: '请帮我详细分析一下当前项目里 WebSocket 断线重连后为什么会出现消息重复消费的问题',
+      mode: 'default',
+      autoTitle: true,
+    })
+    expect(writtenAgent.newSession.mock.calls[0]?.[1]?.titled).toBeUndefined()
+
+    await writtenSessions.queue(botMainId, [
+      {
+        type: 'text',
+        text: '请帮我详细分析一下当前项目里 WebSocket 断线重连后为什么会出现消息重复消费的问题，并给出排查清单',
+      },
+    ])
+    await vi.waitFor(() => expect(writtenAgent.prompt).toHaveBeenCalledTimes(1))
+    // 首轮尚未结束前不提前触发自动命名，避免与首轮派发任务改名竞态。
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(writtenAgent.collect).not.toHaveBeenCalled()
+    expect(synced).toEqual([])
+
+    finishFirstTurn()
+    await vi.waitFor(() => expect(writtenSessions.summary(botMainId).status).toBe('ready'))
+    await vi.waitFor(() =>
+      expect(writtenSessions.summary(botMainId).title).toBe('排查 WebSocket 重连重复消费'),
+    )
+    expect(writtenAgent.collect).toHaveBeenCalledTimes(1)
+    expect(writtenAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(constraint))
+    expect(synced).toEqual([
+      { sessionId: botMainId, title: '排查 WebSocket 重连重复消费', source: 'auto' },
+    ])
+    await writtenSessions.flush()
+
+    // 2. ownTitles: 'sent' 智能体（如 Claude Code）接收上游短标题、按命名约束本地化并同步回 Bot 对话。
+    const sentAgent = titleAgent({
+      ownTitles: 'sent',
+      writtenTitle: '排查接口超时问题',
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Debug API Timeout Issue' } }],
+          effects: [{ kind: 'title', title: 'Debug API Timeout Issue' }],
+        })
+      },
+    })
+    const sentSynced: { sessionId: string; title: string; source: 'auto' | 'regenerate' }[] = []
+    const { sessions: sentSessions } = manager(
+      {},
+      {
+        agents: sentAgent.agents,
+        settings: {
+          ...titleSettings,
+          localizeUpstreamTitles: true,
+          locale: 'zh-CN',
+          sessionTitleConstraints: constraint,
+        },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (sessionId, title, source) => {
+          sentSynced.push({ sessionId, title, source })
+        },
+      },
+    )
+    await sentSessions.load()
+    const { sessionId: sentBotMainId } = await sentSessions.createBotMainSession({
+      bot: makeBot('bot-2', 'claude-code'),
+      workspaceDir: ws,
+      workspaceScoped: true,
+      title: '帮我查一下线上登录接口频繁超时的原因',
+      mode: 'default',
+      autoTitle: true,
+    })
+    expect(sentAgent.newSession.mock.calls[0]?.[1]?.titled).toBeUndefined()
+    await sentSessions.queue(sentBotMainId, [
+      { type: 'text', text: '帮我查一下线上登录接口频繁超时的原因' },
+    ])
+    await vi.waitFor(() =>
+      expect(sentSessions.summary(sentBotMainId).title).toBe('排查接口超时问题'),
+    )
+    expect(sentAgent.collect).toHaveBeenCalledTimes(1)
+    expect(sentAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(constraint))
+    expect(sentSynced).toEqual([
+      { sessionId: sentBotMainId, title: 'Debug API Timeout Issue', source: 'auto' },
+      { sessionId: sentBotMainId, title: '排查接口超时问题', source: 'auto' },
+    ])
+    await sentSessions.flush()
+
+    // 3. ownTitles: 'listed' 智能体在首轮结束后读取列表标题、同步并本地化。
+    const listedAgent = titleAgent({
+      ownTitles: 'listed',
+      listedTitle: 'Investigate Cache Stampede',
+      writtenTitle: '排查缓存击穿问题',
+    })
+    const listedSynced: { sessionId: string; title: string; source: 'auto' | 'regenerate' }[] = []
+    const { sessions: listedSessions } = manager(
+      {},
+      {
+        agents: listedAgent.agents,
+        settings: {
+          ...titleSettings,
+          localizeUpstreamTitles: true,
+          locale: 'zh-CN',
+          sessionTitleConstraints: constraint,
+        },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (sessionId, title, source) => {
+          listedSynced.push({ sessionId, title, source })
+        },
+      },
+    )
+    await listedSessions.load()
+    const { sessionId: listedBotMainId } = await listedSessions.createBotMainSession({
+      bot: makeBot('bot-3', 'opencode'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: '帮我看下缓存击穿怎么解决',
+      mode: 'default',
+      autoTitle: true,
+    })
+    await listedSessions.queue(listedBotMainId, [
+      { type: 'text', text: '帮我看下缓存击穿怎么解决' },
+    ])
+    await vi.waitFor(() =>
+      expect(listedSessions.summary(listedBotMainId).title).toBe('排查缓存击穿问题'),
+    )
+    expect(listedSynced).toEqual([
+      { sessionId: listedBotMainId, title: 'Investigate Cache Stampede', source: 'auto' },
+      { sessionId: listedBotMainId, title: '排查缓存击穿问题', source: 'auto' },
+    ])
+    await listedSessions.flush()
+  })
+
+  it('blocks bot_main auto-titling for manual rename, disabled setting, external channel, archived, or cancelled turns (#4736)', async () => {
+    const makeBot = (id: string, agentId: AgentId = 'codex') => ({
+      id,
+      name: 'Guard Bot',
+      handle: 'guardbot',
+      description: '',
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+      agentId,
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxConcurrent: 3,
+        maxDaily: 50,
+        timeLimitMinutes: 60 as const,
+        maxUnattendedRounds: 10,
+      },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const ws = path.join(dir, 'bot-ws-auto-title-guards')
+
+    // 1. 异步生成标题飞行期间用户手动重命名，绝不覆盖手动名称，也不回调同步。
+    let releaseMidFlight!: (title: string) => void
+    const midAgent = titleAgent({
+      ownTitles: null,
+      holdWrite: () => new Promise<string>((resolve) => (releaseMidFlight = resolve)),
+    })
+    const midSynced: string[] = []
+    const { sessions: midSessions } = manager(
+      {},
+      {
+        agents: midAgent.agents,
+        settings: { ...titleSettings, locale: 'zh-CN' },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (_id, title) => midSynced.push(title),
+      },
+    )
+    await midSessions.load()
+    const { sessionId: midId } = await midSessions.createBotMainSession({
+      bot: makeBot('bot-mid'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: '原始长消息占位标题',
+      mode: 'default',
+      autoTitle: true,
+    })
+    await midSessions.queue(midId, [{ type: 'text', text: '原始长消息占位标题，帮我整理方案' }])
+    await vi.waitFor(() => expect(midAgent.collect).toHaveBeenCalledTimes(1))
+    midSessions.rename(midId, '用户手工锁定标题')
+    releaseMidFlight('晚到的自动标题')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(midSessions.summary(midId).title).toBe('用户手工锁定标题')
+    expect(midSynced).toEqual([])
+    await midSessions.flush()
+
+    // 2. 异步生成标题飞行期间对话被归档或 BotManager 撤销资格（如已派发任务），绝不覆盖也不回调。
+    let releaseIneligible!: (title: string) => void
+    const ineligibleAgent = titleAgent({
+      ownTitles: null,
+      holdWrite: () => new Promise<string>((resolve) => (releaseIneligible = resolve)),
+    })
+    let stillEligible = true
+    const ineligibleSynced: string[] = []
+    const { sessions: ineligibleSessions } = manager(
+      {},
+      {
+        agents: ineligibleAgent.agents,
+        settings: { ...titleSettings, locale: 'zh-CN' },
+        botChatAutoTitleEligible: () => stillEligible,
+        onBotChatTitleChanged: (_id, title) => ineligibleSynced.push(title),
+      },
+    )
+    await ineligibleSessions.load()
+    const { sessionId: taskRaceId } = await ineligibleSessions.createBotMainSession({
+      bot: makeBot('bot-race'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: '原始占位标题',
+      mode: 'default',
+      autoTitle: true,
+    })
+    await ineligibleSessions.queue(taskRaceId, [{ type: 'text', text: '请帮我排查问题' }])
+    await vi.waitFor(() => expect(ineligibleAgent.collect).toHaveBeenCalledTimes(1))
+    stillEligible = false
+    releaseIneligible('不应回写的自动标题')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(ineligibleSessions.summary(taskRaceId).title).toBe('原始占位标题')
+    expect(ineligibleSynced).toEqual([])
+    await ineligibleSessions.flush()
+
+    // 3. 关闭「为新会话生成标题」开关时，ownTitles: null 与 ownTitles: 'sent' 均不自动改名且传递 titled: true。
+    const offSent = titleAgent({
+      ownTitles: 'sent',
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [
+            { op: 'session.update', changes: { title: 'Upstream Title Should Be Ignored' } },
+          ],
+          effects: [{ kind: 'title', title: 'Upstream Title Should Be Ignored' }],
+        })
+      },
+    })
+    const offSynced: string[] = []
+    const { sessions: offSessions } = manager(
+      {},
+      {
+        agents: offSent.agents,
+        settings: { ...titleSettings, sessionTitles: false, locale: 'zh-CN' },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (_id, title) => offSynced.push(title),
+      },
+    )
+    await offSessions.load()
+    const { sessionId: offId } = await offSessions.createBotMainSession({
+      bot: makeBot('bot-off', 'claude-code'),
+      workspaceDir: ws,
+      workspaceScoped: true,
+      title: '关闭开关时的首条消息原文',
+      mode: 'default',
+      autoTitle: true,
+    })
+    expect(offSent.newSession.mock.calls[0]?.[1]?.titled).toBe(true)
+    await offSessions.queue(offId, [{ type: 'text', text: '关闭开关时的首条消息原文' }])
+    await vi.waitFor(() => expect(offSessions.summary(offId).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(offSessions.summary(offId).title).toBe('关闭开关时的首条消息原文')
+    expect(offSynced).toEqual([])
+    await offSessions.flush()
+
+    // 4. 外部渠道对话（outside: true）、未传 autoTitle 的固定标题对话与已归档对话均不自动起名。
+    const guardAgent = titleAgent({ ownTitles: null, writtenTitle: '不应生成的标题' })
+    const guardSynced: string[] = []
+    const { sessions: guardSessions } = manager(
+      {},
+      {
+        agents: guardAgent.agents,
+        settings: { ...titleSettings, locale: 'zh-CN' },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (_id, title) => guardSynced.push(title),
+      },
+    )
+    await guardSessions.load()
+    const { sessionId: outsideId } = await guardSessions.createBotMainSession({
+      bot: makeBot('bot-outside', 'pi'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: '研发群',
+      outside: true,
+      autoTitle: true,
+    })
+    const { sessionId: fixedId } = await guardSessions.createBotMainSession({
+      bot: makeBot('bot-fixed'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: 'Telegram 私聊',
+      mode: 'default',
+    })
+    const { sessionId: archivedId } = await guardSessions.createBotMainSession({
+      bot: makeBot('bot-arch'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: '待归档个人对话',
+      mode: 'default',
+      autoTitle: true,
+    })
+    await guardSessions.queue(outsideId, [{ type: 'text', text: '群里发一条长消息' }])
+    await guardSessions.queue(fixedId, [{ type: 'text', text: '私聊发一条长消息' }])
+    guardSessions.archive(archivedId, true)
+    await vi.waitFor(() => expect(guardSessions.summary(outsideId).status).toBe('ready'))
+    await vi.waitFor(() => expect(guardSessions.summary(fixedId).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(guardAgent.collect).not.toHaveBeenCalled()
+    expect(guardSessions.summary(outsideId).title).toBe('研发群')
+    expect(guardSessions.summary(fixedId).title).toBe('Telegram 私聊')
+    expect(guardSessions.summary(archivedId).title).toBe('待归档个人对话')
+    expect(guardSynced).toEqual([])
+
+    // 5. 系统 kettu 消息不会抢占首条用户消息的标题生成来源，真实用户首条消息结束后仍正常生成短标题。
+    const kettuAgent = titleAgent({ ownTitles: null, writtenTitle: '真实用户首句标题' })
+    const kettuSynced: string[] = []
+    const { sessions: kettuSessions } = manager(
+      {},
+      {
+        agents: kettuAgent.agents,
+        settings: { ...titleSettings, locale: 'zh-CN' },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (_id, title) => kettuSynced.push(title),
+      },
+    )
+    await kettuSessions.load()
+    const { sessionId: kettuId } = await kettuSessions.createBotMainSession({
+      bot: makeBot('bot-kettu'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: 'Guard Bot',
+      mode: 'default',
+      autoTitle: true,
+    })
+    await kettuSessions.queue(
+      kettuId,
+      [{ type: 'text', text: '[System] Work report delivered' }],
+      undefined,
+      undefined,
+      undefined,
+      { kettu: true },
+    )
+    await vi.waitFor(() => expect(kettuSessions.summary(kettuId).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(kettuAgent.collect).not.toHaveBeenCalled()
+    expect(kettuSynced).toEqual([])
+    await kettuSessions.queue(kettuId, [{ type: 'text', text: '请帮我总结一下刚才的部署清单' }])
+    await vi.waitFor(() => expect(kettuSessions.summary(kettuId).title).toBe('真实用户首句标题'))
+    expect(kettuAgent.collect).toHaveBeenCalledTimes(1)
+    expect(kettuSynced).toEqual(['真实用户首句标题'])
+
+    // 6. 首轮被取消（stopReason === 'cancelled'）时不触发自动命名。
+    let releaseCancelledPrompt!: (res: {
+      stopReason: 'cancelled'
+      tokens: null
+      models: []
+    }) => void
+    const cancelAgent = titleAgent({ ownTitles: null, writtenTitle: '取消回合不应生成标题' })
+    cancelAgent.prompt.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseCancelledPrompt = resolve
+        }),
+    )
+    const cancelSynced: string[] = []
+    const { sessions: cancelSessions } = manager(
+      {},
+      {
+        agents: cancelAgent.agents,
+        settings: { ...titleSettings, locale: 'zh-CN' },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (_id, title) => cancelSynced.push(title),
+      },
+    )
+    await cancelSessions.load()
+    const { sessionId: cancelId } = await cancelSessions.createBotMainSession({
+      bot: makeBot('bot-cancel'),
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: '被取消的首条消息原文',
+      mode: 'default',
+      autoTitle: true,
+    })
+    await cancelSessions.queue(cancelId, [{ type: 'text', text: '被取消的首条消息原文' }])
+    await vi.waitFor(() => expect(cancelAgent.prompt).toHaveBeenCalledTimes(1))
+    releaseCancelledPrompt({ stopReason: 'cancelled', tokens: null, models: [] })
+    await vi.waitFor(() => expect(cancelSessions.summary(cancelId).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(cancelAgent.collect).not.toHaveBeenCalled()
+    expect(cancelSessions.summary(cancelId).title).toBe('被取消的首条消息原文')
+    expect(cancelSynced).toEqual([])
+
+    await cancelSessions.flush()
+    await kettuSessions.flush()
+    await guardSessions.flush()
+  })
+
   it('keeps an explicit start_session title on a real Claude Code connection', async () => {
     const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-'))
     const entry = path.join(sdkDir, 'sdk.mjs')
@@ -3827,6 +4281,101 @@ describe('agent-given session titles', () => {
 
       sessions.rename(titledId, 'Renamed by user')
       expect(sessions.summary(titledId).title).toBe('Renamed by user')
+      await sessions.flush()
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('auto-titles an eligible bot_main personal chat on a real Claude Code connection (#4736)', async () => {
+    const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-bot-title-'))
+    const entry = path.join(sdkDir, 'sdk.mjs')
+    await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const sdk = new FakeClaudeSdk()
+    sdk.generatedTitle = '排查连接超时问题'
+    sdk.script = (query) => {
+      query.running()
+      query.finish()
+    }
+    const connection = claudeSdkDriver(async () => sdk).connect({
+      def: CLAUDE_CODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: entry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: entry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: dir },
+      claudeSettingsDir: path.join(sdkDir, 'settings'),
+      spawn: () => new FakeChild() as never,
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'claude-code' as const, kettu: false, init, connection }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const synced: { sessionId: string; title: string; source: 'auto' | 'regenerate' }[] = []
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        settings: { ...titleSettings, locale: 'zh-CN' },
+        botChatAutoTitleEligible: () => true,
+        onBotChatTitleChanged: (sessionId, title, source) => {
+          synced.push({ sessionId, title, source })
+        },
+      },
+    )
+    await sessions.load()
+    const ws = path.join(dir, 'bot-ws-real-claude')
+    const bot = {
+      id: 'bot-claude',
+      name: 'Claude Bot',
+      handle: 'claudebot',
+      description: '',
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+      agentId: 'claude-code' as const,
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxConcurrent: 3,
+        maxDaily: 50,
+        timeLimitMinutes: 60 as const,
+        maxUnattendedRounds: 10,
+      },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    try {
+      const { sessionId } = await sessions.createBotMainSession({
+        bot,
+        workspaceDir: ws,
+        workspaceScoped: true,
+        title: '帮我分析一下线上长连接频繁断线重连导致超时的问题根因是什么',
+        autoTitle: true,
+      })
+      await sessions.queue(sessionId, [
+        { type: 'text', text: '帮我分析一下线上长连接频繁断线重连导致超时的问题根因是什么' },
+      ])
+      await vi.waitFor(() => expect(sessions.summary(sessionId).title).toBe('排查连接超时问题'))
+      expect(sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(true)
+      expect(synced).toEqual([{ sessionId, title: '排查连接超时问题', source: 'auto' }])
       await sessions.flush()
     } finally {
       connection.close()

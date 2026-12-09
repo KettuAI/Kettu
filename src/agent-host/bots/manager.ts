@@ -402,6 +402,8 @@ export interface BotSessionBridge {
     mode?: string | null
     /** A group chat: someone else's text reaches it, so its memory writes wait for the owner. */
     outside?: true
+    /** 是否允许该个人对话在首轮结束后按全局设置自动生成/同步短标题。 */
+    autoTitle?: boolean
   }): Promise<{ sessionId: string }>
   /** Every local `bot_main` session of a Bot, archived ones included, for moving topics into chats. */
   botMainSessions?(botId: string): {
@@ -6090,7 +6092,7 @@ export class BotManager {
   async ensureMainSession(
     botId: string,
     initialTitle?: string,
-    options?: { emit?: boolean; start?: BotChatStart },
+    options?: { emit?: boolean; start?: BotChatStart; autoTitle?: boolean },
   ): Promise<string> {
     await this.load()
     const bot = this.bots.get(botId)
@@ -6115,8 +6117,12 @@ export class BotManager {
       const workspaceDir = await this.storage.ensureWorkspace(botId)
       const startBot = this.chatStartBot(bot, options?.start)
       const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId))
-      const defaultChat = botDefaultChat(bot) ?? botChats(bot)[0]!
+      const currentDefaultForStart = botDefaultChat(bot)
+      const defaultChat = currentDefaultForStart ?? botChats(bot)[0]!
       const title = defaultChat.title || mainTitleFromText(initialTitle, bot.name)
+      const autoTitle =
+        options?.autoTitle !== false &&
+        (currentDefaultForStart ? this.isAutoTitleEligibleChat(currentDefaultForStart) : true)
       const { sessionId } = await this.deps.sessions.createMainSession({
         bot: startBot,
         workspaceDir,
@@ -6124,6 +6130,7 @@ export class BotManager {
         title,
         level: botChatLevel(bot, defaultChat),
         ...(options?.start?.mode !== undefined ? { mode: options.start.mode } : {}),
+        ...(autoTitle ? { autoTitle: true as const } : {}),
       })
       const latest = this.bots.get(botId)
       if (!latest || (this.mainSessionGen.get(botId) ?? 0) !== gen) {
@@ -6324,6 +6331,7 @@ export class BotManager {
       const workspaceDir = await this.storage.ensureWorkspace(botId)
       const startBot = this.chatStartBot(bot, start)
       const title = chat.title || mainTitleFromText(initialTitle, bot.name)
+      const autoTitle = this.isAutoTitleEligibleChat(chat)
       const { sessionId } = await this.deps.sessions.createMainSession({
         bot: startBot,
         workspaceDir,
@@ -6332,6 +6340,7 @@ export class BotManager {
         level: botChatLevel(bot, chat),
         ...(start?.mode !== undefined ? { mode: start.mode } : {}),
         ...(isBotOutsideChat(chat) ? { outside: true as const } : {}),
+        ...(autoTitle ? { autoTitle: true as const } : {}),
       })
       const latest = this.bots.get(botId)
       const latestChat = latest ? botChats(latest).find((item) => item.id === chatId) : undefined
@@ -6552,6 +6561,80 @@ export class BotManager {
 
   private chatTitleKey(botId: string, chatId: string): string {
     return `${botId}::${chatId}`
+  }
+
+  /** 判断某条 Bot 对话是否满足自动生成/同步标题资格：未归档、非外部渠道且未手动重命名的个人对话。 */
+  private isAutoTitleEligibleChat(chat: BotChat | null | undefined): chat is BotChat {
+    return Boolean(chat && isBotDefaultCandidate(chat) && !chat.titleManuallySet)
+  }
+
+  /**
+   * 判断某个本地 `bot_main` 会话归属的对话当前是否允许自动生成或同步标题：
+   * - 已绑定到 `BotChat` 时，严格要求未归档、非外部渠道（`main`/`user`）、未手动重命名且未被派发/返工任务占用；
+   * - 若尚处于 `createMainSession` 内部建连阶段（`sessionId` 尚未回绑到 `chat`），放行该 Bot 正在打开的会话，由 `createBotMainSession` 的 `autoTitle` 标记把关。
+   */
+  canAutoTitleChatSession(sessionId: string, botId?: string): boolean {
+    if (!this.loaded || this.disposed) return false
+    const candidates = botId
+      ? [this.bots.get(botId)].filter((bot): bot is Bot => Boolean(bot))
+      : [...this.bots.values()]
+    for (const bot of candidates) {
+      const chat = botChatOfSession(bot, sessionId)
+      if (!chat) continue
+      if (!this.isAutoTitleEligibleChat(chat)) return false
+      if (this.chatTitleTokens.has(this.chatTitleKey(bot.id, chat.id))) return false
+      return true
+    }
+    if (botId) {
+      if (this.mainSessionOpening.has(botId)) return true
+      const prefix = `${botId}::`
+      for (const key of this.chatSessionOpening.keys()) {
+        if (key.startsWith(prefix)) return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * 将底层 `bot_main` 会话自动生成（或手动 AI 重新生成）的短标题同步回写到对应个人对话的 `chat.title`：
+   * - `source === 'auto'`：要求全局「为新会话生成标题」开启，严格排除外部渠道、已归档、已手动重命名（`titleManuallySet`）及已由派发/返工任务命名的对话，且不写入 `titleManuallySet`（保留后续任务自动跟名能力）；
+   * - `source === 'regenerate'`：仍排除外部渠道与已归档对话，允许覆盖并清除旧手动标记与任务令牌。
+   */
+  async syncChatTitleFromSession(
+    sessionId: string,
+    title: string,
+    source: 'auto' | 'regenerate' = 'auto',
+  ): Promise<boolean> {
+    await this.load()
+    if (this.disposed) return false
+    if (source === 'auto' && !this.deps.settings().sessionTitles) return false
+    const clean = title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
+    if (!clean) return false
+    for (const bot of this.bots.values()) {
+      const chat = botChatOfSession(bot, sessionId)
+      if (!chat) continue
+      if (!isBotDefaultCandidate(chat)) return false
+      if (source === 'auto') {
+        if (chat.titleManuallySet) return false
+        if (this.chatTitleTokens.has(this.chatTitleKey(bot.id, chat.id))) return false
+      }
+      if (chat.title === clean && (source === 'auto' || !chat.titleManuallySet)) {
+        return false
+      }
+      const now = this.now()
+      const updatedChat: BotChat = { ...chat, title: clean, updatedAt: now }
+      if (source === 'regenerate') {
+        delete updatedChat.titleManuallySet
+        this.chatTitleTokens.delete(this.chatTitleKey(bot.id, chat.id))
+      }
+      const next = this.withChat(bot, updatedChat)
+      next.updatedAt = now
+      this.bots.set(bot.id, next)
+      await this.persistBot(bot.id)
+      await this.emitBotChanged(this.bots.get(bot.id) ?? next)
+      return true
+    }
+    return false
   }
 
   /**
@@ -7001,7 +7084,7 @@ export class BotManager {
       })
     }
     // A chat this hand-off opens is named for the job, as its notices are.
-    const botSessionId = await this.ensureMainSession(bot.id, title)
+    const botSessionId = await this.ensureMainSession(bot.id, title, { autoTitle: false })
     const entryId =
       this.deps.sessions.addHandoffEntry(params.sessionId, {
         botId: bot.id,

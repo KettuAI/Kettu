@@ -1146,6 +1146,10 @@ export interface SessionManagerDeps {
     botId: string,
     sessionId: string,
   ): { main: true } | { main: false; title: string } | null
+  /** 判断 `bot_main` 会话归属的对话当前是否允许自动生成/同步标题（未归档、非外部渠道、未手动改名且未被任务占用）。 */
+  botChatAutoTitleEligible?(sessionId: string, botId?: string): boolean
+  /** 当 `bot_main` 会话自动生成或同步到新标题时通知 `BotManager` 回写 `chat.title`。 */
+  onBotChatTitleChanged?(sessionId: string, title: string, source: 'auto' | 'regenerate'): void
   /** Folders a Bot session may read outside its own: the Bot's local grants and one-time grants. */
   botReadRoots?(botId: string, sessionId: string): string[]
   /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
@@ -7613,6 +7617,8 @@ export class SessionManager {
     /** 个人对话首条消息显式选定的原生权限模式。 */
     mode?: string | null
     outside?: true
+    /** 是否允许在首轮结束后按全局设置自动生成/同步短标题（仅未归档、非外部渠道、未手动重命名的个人对话开启）。 */
+    autoTitle?: boolean
   }): Promise<{ sessionId: string }> {
     const { agents } = this.deps
     if (!agents.has(params.bot.agentId)) {
@@ -7639,13 +7645,14 @@ export class SessionManager {
               : null
         : null
     const initialNativeMode = explicitMode ?? agyNativeMode
+    const autoTitle = params.autoTitle === true && !params.outside
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.bot.agentId,
       acpSessionId: '',
       projectPath: params.workspaceDir,
       title: params.title,
-      titleSource: 'written',
+      ...(autoTitle ? {} : { titleSource: 'written' as const }),
       createdAt: now,
       updatedAt: now,
       lastViewedAt: now,
@@ -11411,7 +11418,8 @@ export class SessionManager {
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
       ...(record.customTitle !== undefined ||
       record.titleSource === 'given' ||
-      record.titleSource === 'written'
+      record.titleSource === 'written' ||
+      (record.origin === 'bot_main' && !this.canAutoTitleBotMain(record))
         ? { titled: true }
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
@@ -12177,7 +12185,11 @@ export class SessionManager {
     if (live.closing) return
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
-    const keepTitle = live.record.titleSource === 'given' || live.record.titleSource === 'written'
+    const keepTitle =
+      live.record.titleSource === 'given' ||
+      live.record.titleSource === 'written' ||
+      (live.record.origin === 'bot_main' &&
+        !this.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' }))
     const patches =
       this.deps.toolSkills || keepTitle
         ? output.patches.flatMap((patch): Patch[] => {
@@ -12360,6 +12372,12 @@ export class SessionManager {
         break
       case 'title': {
         if (live.record.titleSource === 'given' || live.record.titleSource === 'written') break
+        if (
+          live.record.origin === 'bot_main' &&
+          !this.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' })
+        ) {
+          break
+        }
         if (effect.title === null) {
           delete live.record.titleSource
           const fallback = this.firstUserText(live)
@@ -12370,6 +12388,9 @@ export class SessionManager {
           live.record.titleSource = 'agent'
           live.titlePrompt = null
           if (!live.replaying) {
+            if (live.record.origin === 'bot_main') {
+              this.notifyBotChatTitle(live.id, effect.title, 'auto')
+            }
             this.maybeLocalizeUpstreamTitle(live, effect.title, live.titleLanguage)
           }
         }
@@ -19262,6 +19283,20 @@ export class SessionManager {
     language?: string,
     channel?: FromChannel,
   ): string {
+    const isRealUserPrompt =
+      kettu !== true && from === undefined && approval !== true && channel === undefined
+    const hadRealUserMessage =
+      this.leftOut(live) > 0 ||
+      live.thread.order.some((id) => {
+        const existing = live.thread.byId[id]
+        return (
+          existing?.kind === 'user' &&
+          !existing.kettu &&
+          !existing.from &&
+          !existing.approval &&
+          !existing.channel
+        )
+      })
     const entryId = this.nextId(live)
     const entry: ThreadEntry = {
       kind: 'user',
@@ -19292,6 +19327,18 @@ export class SessionManager {
           live.titlePrompt = content
           live.titleLanguage = language ?? live.titleLanguage ?? null
         }
+      }
+    } else if (
+      live.record.origin === 'bot_main' &&
+      isRealUserPrompt &&
+      !hadRealUserMessage &&
+      live.titlePrompt === null &&
+      this.canAutoTitleBotMain(live.record, { ignoreSetting: true })
+    ) {
+      // Bot 个人对话在创建时已写入首条消息原文作为占位标题；仍记录首条真实用户消息供首轮结束后自动生成短标题。
+      if (titleMessageText(content).trim() !== '') {
+        live.titlePrompt = content
+        live.titleLanguage = language ?? live.titleLanguage ?? null
       }
     }
     return entryId
@@ -20152,7 +20199,7 @@ export class SessionManager {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
     }
-    this.maybeWriteTitle(live)
+    if (live.record.origin !== 'bot_main') this.maybeWriteTitle(live)
     void this.runTurn(live, turn)
   }
 
@@ -20281,21 +20328,73 @@ export class SessionManager {
   }
 
   /**
+   * 判断 `bot_main` 会话当前是否允许自动生成或同步标题：
+   * 仅放行未归档、非外部渠道（`bot.sourceKind !== 'channel'`）、未手动重命名（`customTitle === undefined`）、
+   * 开启全局「为新会话生成标题」且经 `BotManager` 确认仍为合格个人对话的会话。
+   */
+  private canAutoTitleBotMain(
+    record: SessionRecord,
+    options?: {
+      titleSource?: 'unset' | 'agent' | 'unset-or-agent'
+      ignoreSetting?: boolean
+    },
+  ): boolean {
+    if (record.origin !== 'bot_main') return false
+    if (!options?.ignoreSetting && !this.deps.settings().sessionTitles) return false
+    if (this.isArchived(record)) return false
+    if (record.bot?.sourceKind === 'channel') return false
+    if (record.customTitle !== undefined) return false
+    const expectedSource = options?.titleSource ?? 'unset'
+    if (expectedSource === 'unset' && record.titleSource !== undefined) return false
+    if (expectedSource === 'agent' && record.titleSource !== 'agent') return false
+    if (
+      expectedSource === 'unset-or-agent' &&
+      record.titleSource !== undefined &&
+      record.titleSource !== 'agent'
+    ) {
+      return false
+    }
+    if (
+      this.deps.botChatAutoTitleEligible &&
+      !this.deps.botChatAutoTitleEligible(record.id, record.bot?.botId)
+    ) {
+      return false
+    }
+    return true
+  }
+
+  /** 将 `bot_main` 会话自动生成或同步到的标题清理后通知 `BotManager` 回写 `chat.title`。 */
+  private notifyBotChatTitle(
+    sessionId: string,
+    rawTitle: string,
+    source: 'auto' | 'regenerate',
+  ): void {
+    const clean = sanitizedTitle(rawTitle)?.trim()
+    if (!clean) return
+    this.deps.onBotChatTitleChanged?.(sessionId, clean, source)
+  }
+
+  /**
    * Starts a written title for the message that gave the session its first title, when a turn of
-   * it starts: once, and again on a later turn only after the last try failed 5 minutes ago.
+   * it starts (or ends for an eligible personal `bot_main` chat): once, and again on a later turn
+   * only after the last try failed 5 minutes ago.
    */
   private maybeWriteTitle(live: Live): void {
     const message = live.titlePrompt
     if (this.stopped || !message || live.titleWriting) return
     if (!this.deps.settings().sessionTitles) return
-    if (live.record.origin !== 'user' || live.record.titleSource !== undefined) return
-    if (live.record.customTitle !== undefined) return
+    const eligible =
+      live.record.origin === 'user'
+        ? live.record.titleSource === undefined && live.record.customTitle === undefined
+        : live.record.origin === 'bot_main' && this.canAutoTitleBotMain(live.record)
+    if (!eligible) return
     if (titleMessageText(message).trim() === '') return
     if (live.titleFailedAt !== null && this.now() - live.titleFailedAt < SUMMARY_RETRY_MS) {
       return
     }
     live.titleWriting = true
-    void this.writeTitle(live, message, live.titleLanguage)
+    const startSeq = this.titleMutationSeq.get(live.id) ?? 0
+    void this.writeTitle(live, message, live.titleLanguage, startSeq)
   }
 
   /** Asks the agent's hidden session for a title and applies it, unless another came meanwhile. */
@@ -20303,6 +20402,7 @@ export class SessionManager {
     live: Live,
     message: UserContent[],
     language: string | null,
+    startSeq: number,
   ): Promise<void> {
     const { agentId } = live.record
     const target = lightTarget(
@@ -20325,7 +20425,7 @@ export class SessionManager {
       if (this.stopped) return
       const title = await this.askTitle(writer, target.model, message, language)
       if (this.stopped) return
-      this.applyWrittenTitle(live, title)
+      this.applyWrittenTitle(live, title, startSeq)
     } catch (error) {
       live.titleFailedAt = this.now()
       this.deps.diagnostics.log(
@@ -20394,10 +20494,12 @@ export class SessionManager {
   }
 
   /** A title a hidden session wrote, under the user's and over the cut first line. */
-  private applyWrittenTitle(live: Live, title: string): void {
+  private applyWrittenTitle(live: Live, title: string, startSeq: number): void {
+    if ((this.titleMutationSeq.get(live.id) ?? 0) !== startSeq) return
     const current = this.live.get(live.id)
     const record = current?.record ?? this.records.get(live.id)
-    if (!record || record.titleSource !== undefined) return
+    if (!record || record.customTitle !== undefined || record.titleSource !== undefined) return
+    if (record.origin === 'bot_main' && !this.canAutoTitleBotMain(record)) return
     this.commitWrittenTitle(live, current, record, title)
   }
 
@@ -20416,14 +20518,19 @@ export class SessionManager {
     if (!settings.sessionTitles) return
     if (!(settings.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles))
       return
-    if (live.record.origin !== 'user') return
-    if (live.record.customTitle !== undefined || live.record.titleSource !== 'agent') return
+    const eligible =
+      live.record.origin === 'user'
+        ? live.record.customTitle === undefined && live.record.titleSource === 'agent'
+        : live.record.origin === 'bot_main' &&
+          this.canAutoTitleBotMain(live.record, { titleSource: 'agent' })
+    if (!eligible) return
     const runtime = this.deps.agents.runtime(live.record.agentId)
     if (!runtime || runtime.init.capabilities.ownTitles === null) return
     const language = clientLanguage ?? this.hostTitleLanguage()
     if (!shouldLocalizeUpstreamTitle(upstreamTitle, language)) return
     live.titleLocalizationAttempted = true
-    void this.localizeUpstreamTitle(live, upstreamTitle, language)
+    const startSeq = this.titleMutationSeq.get(live.id) ?? 0
+    void this.localizeUpstreamTitle(live, upstreamTitle, language, startSeq)
   }
 
   /** Asks the configured lightweight model to localize an upstream title, keeping it on failure. */
@@ -20431,6 +20538,7 @@ export class SessionManager {
     live: Live,
     upstreamTitle: string,
     language: string,
+    startSeq: number,
   ): Promise<void> {
     const { agentId } = live.record
     const target = lightTarget(
@@ -20462,7 +20570,7 @@ export class SessionManager {
       if (!cleaned) return
       if (cleaned.toLowerCase() === upstreamTitle.trim().toLowerCase()) return
       if (expectsNonLatinScript(language) && shouldLocalizeUpstreamTitle(cleaned, language)) return
-      this.applyLocalizedTitle(live, cleaned)
+      this.applyLocalizedTitle(live, cleaned, startSeq)
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -20472,10 +20580,17 @@ export class SessionManager {
   }
 
   /** Applies a localized display title over an upstream agent title, under user and given titles. */
-  private applyLocalizedTitle(live: Live, title: string): void {
+  private applyLocalizedTitle(live: Live, title: string, startSeq: number): void {
+    if ((this.titleMutationSeq.get(live.id) ?? 0) !== startSeq) return
     const current = this.live.get(live.id)
     const record = current?.record ?? this.records.get(live.id)
     if (!record || record.customTitle !== undefined || record.titleSource !== 'agent') return
+    if (
+      record.origin === 'bot_main' &&
+      !this.canAutoTitleBotMain(record, { titleSource: 'agent' })
+    ) {
+      return
+    }
     this.commitWrittenTitle(live, current, record, title)
   }
 
@@ -20650,10 +20765,13 @@ export class SessionManager {
       this.update(current, { title })
       this.persist(current)
       this.touch(current.id)
-      return
+    } else {
+      record.title = title
+      this.saveRecord(live.id)
     }
-    record.title = title
-    this.saveRecord(live.id)
+    if (record.origin === 'bot_main') {
+      this.notifyBotChatTitle(live.id, title, 'auto')
+    }
   }
 
   /**
@@ -22973,6 +23091,10 @@ export class SessionManager {
     this.followAgentTurn(live)
     // An agent that lists its titles sends none in the thread: the turn's end reads the session's.
     this.maybeReadListedTitle(live, this.userMessages(live) === 1)
+    if (live.record.origin === 'bot_main' && stopReason !== 'cancelled') {
+      // Bot 个人对话延后到首轮结束再触发自动起名，避免与首轮内派发任务改名竞态或白耗额度。
+      this.maybeWriteTitle(live)
+    }
     this.checkpoint(live)
     this.refreshContext(live, 0, true)
   }
@@ -23040,6 +23162,7 @@ export class SessionManager {
   private maybeReadListedTitle(live: Live, afterFirstTurn: boolean): void {
     if (this.stopped || this.live.get(live.id) !== live || live.record.titleSource !== undefined)
       return
+    if (live.record.origin === 'bot_main' && !this.canAutoTitleBotMain(live.record)) return
     const runtime = this.deps.agents.runtime(live.record.agentId)
     if (!runtime || runtime.init.capabilities.ownTitles !== 'listed') return
     if (!runtime.init.capabilities.listSessions) return
@@ -23067,12 +23190,16 @@ export class SessionManager {
     }
     if (this.stopped || this.live.get(live.id) !== live || live.record.titleSource !== undefined)
       return
+    if (live.record.origin === 'bot_main' && !this.canAutoTitleBotMain(live.record)) return
     if (title !== null) {
       live.record.titleSource = 'agent'
       live.titlePrompt = null
       this.update(live, { title })
       this.persist(live)
       this.touch(live.id)
+      if (live.record.origin === 'bot_main') {
+        this.notifyBotChatTitle(live.id, title, 'auto')
+      }
       this.maybeLocalizeUpstreamTitle(live, title, live.titleLanguage)
       return
     }

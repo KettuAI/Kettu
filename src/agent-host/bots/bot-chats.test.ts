@@ -67,10 +67,11 @@ function makeHarness(tmpDir: string) {
     level: string | undefined
     mode?: string | null
   }[] = []
+  const createdAutoTitles = new Map<string, boolean | undefined>()
   const restored: string[] = []
 
   const bridge: BotSessionBridge = {
-    createMainSession: vi.fn(async ({ bot, title, level, mode }) => {
+    createMainSession: vi.fn(async ({ bot, title, level, mode, autoTitle }) => {
       const sessionId = `chat-${++seq}`
       sessions.set(sessionId, {
         botId: bot.id,
@@ -85,6 +86,7 @@ function makeHarness(tmpDir: string) {
         level,
         ...(mode !== undefined ? { mode } : {}),
       })
+      createdAutoTitles.set(sessionId, autoTitle)
       return { sessionId }
     }),
     createWorkSession: vi.fn(async () => ({ sessionId: `work-${++seq}`, branch: null })),
@@ -160,13 +162,13 @@ function makeHarness(tmpDir: string) {
   }
 
   const managers: BotManager[] = []
-  function makeManager(): BotManager {
+  function makeManager(settingsOverride?: Partial<HostSettings>): BotManager {
     const manager = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       homeDir: tmpDir,
       hostName: () => 'Test Mac',
-      settings: () => makeHostSettings(),
+      settings: () => ({ ...makeHostSettings(), ...settingsOverride }),
       projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
       agents: () => [],
       sessions: bridge,
@@ -187,6 +189,7 @@ function makeHarness(tmpDir: string) {
     dispatchCards,
     levels,
     created,
+    createdAutoTitles,
     restored,
     makeManager,
     disposeAll: async () => {
@@ -1211,5 +1214,234 @@ describe('BotManager chats', () => {
     expect(botChats(view).find((c) => c.id === 'chat-group')?.title).toBe('研发群')
     expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('默认个人对话')
     expect(h.sessions.get(main.sessionId)?.title).toBe('默认个人对话')
+  })
+
+  it('个人对话首轮自动生成标题回写 chat.title，与任务派发互补并严守手动改名、渠道、归档与开关边界 (#4736)', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+
+    // 1. 默认主对话与新建个人对话创建底层会话时开启 autoTitle，允许同步自动生成的短标题且不写入 titleManuallySet。
+    const main = await manager.sendMain({
+      botId: bot.id,
+      text: '请帮我详细分析一下当前系统里为什么会出现缓存雪崩和数据库连接池耗尽的问题',
+    })
+    const { chatId: secondId } = await manager.newChat(bot.id)
+    const second = await manager.sendChat({
+      botId: bot.id,
+      chatId: secondId,
+      text: '顺便帮我整理一份前端首屏加载性能优化的详细排查步骤',
+    })
+    expect(h.createdAutoTitles.get(main.sessionId)).toBe(true)
+    expect(h.createdAutoTitles.get(second.sessionId)).toBe(true)
+    expect(manager.canAutoTitleChatSession(main.sessionId, bot.id)).toBe(true)
+    expect(manager.canAutoTitleChatSession(second.sessionId, bot.id)).toBe(true)
+
+    expect(await manager.syncChatTitleFromSession(main.sessionId, '排查缓存雪崩与连接池耗尽')).toBe(
+      true,
+    )
+    expect(await manager.syncChatTitleFromSession(second.sessionId, '前端首屏性能优化清单')).toBe(
+      true,
+    )
+    let view = await manager.get(bot.id)
+    const mainChatAfterAuto = botChats(view).find((c) => c.sessionId === main.sessionId)
+    const secondChatAfterAuto = botChats(view).find((c) => c.id === secondId)
+    expect(mainChatAfterAuto?.title).toBe('排查缓存雪崩与连接池耗尽')
+    expect(mainChatAfterAuto?.titleManuallySet).toBeUndefined()
+    expect(secondChatAfterAuto?.title).toBe('前端首屏性能优化清单')
+    expect(secondChatAfterAuto?.titleManuallySet).toBeUndefined()
+
+    // 2. 与 #4450 互补：首轮自动起名后，后续派发与返工任务仍可顺利切换为任务名；任务接管后晚到的自动标题绝不回滚覆盖任务名。
+    const task1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: '修复连接池泄漏',
+      prompt: '修复连接池泄漏问题',
+      source: { kind: 'main', sessionId: main.sessionId, hostId: null },
+    })
+    view = await manager.get(bot.id)
+    expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('修复连接池泄漏')
+    expect(manager.canAutoTitleChatSession(main.sessionId, bot.id)).toBe(false)
+    expect(await manager.syncChatTitleFromSession(main.sessionId, '晚到的首轮自动标题')).toBe(false)
+    expect(
+      botChats(await manager.get(bot.id)).find((c) => c.sessionId === main.sessionId)?.title,
+    ).toBe('修复连接池泄漏')
+
+    await manager.onLocalSessionUpdate({
+      sessionId: task1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => {
+      expect((await manager.workOf(bot.id)).find((r) => r.id === task1.id)?.status).toBe(
+        'delivered',
+      )
+    })
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: '补齐压测基准',
+      prompt: '补齐压测',
+      source: { kind: 'main', sessionId: main.sessionId, hostId: null },
+    })
+    expect(
+      botChats(await manager.get(bot.id)).find((c) => c.sessionId === main.sessionId)?.title,
+    ).toBe('补齐压测基准')
+
+    // 3. 手动重命名保护：对已有对话 renameChat、对空白对话预先 renameChat、以及经 sessions.rename 改名均锁定不覆盖。
+    await manager.renameChat(bot.id, secondId, '前端专项笔记')
+    expect(manager.canAutoTitleChatSession(second.sessionId, bot.id)).toBe(false)
+    expect(await manager.syncChatTitleFromSession(second.sessionId, '不应覆盖手动标题')).toBe(false)
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === secondId)).toMatchObject({
+      title: '前端专项笔记',
+      titleManuallySet: true,
+    })
+
+    const { chatId: preNamedId } = await manager.newChat(bot.id)
+    await manager.renameChat(bot.id, preNamedId, '预先手写名称')
+    const preNamed = await manager.sendChat({
+      botId: bot.id,
+      chatId: preNamedId,
+      text: '在预先手写名称的空对话里发第一条消息',
+    })
+    expect(h.createdAutoTitles.get(preNamed.sessionId)).toBeUndefined()
+    expect(manager.canAutoTitleChatSession(preNamed.sessionId, bot.id)).toBe(false)
+    expect(await manager.syncChatTitleFromSession(preNamed.sessionId, '自动标题不应覆盖')).toBe(
+      false,
+    )
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === preNamedId)).toMatchObject({
+      title: '预先手写名称',
+      titleManuallySet: true,
+    })
+
+    // 4. 用户主动触发 sessions.regenerateTitle（source === 'regenerate'）可更新未归档个人对话并清除旧手动标记。
+    expect(
+      await manager.syncChatTitleFromSession(second.sessionId, '重新生成的专项标题', 'regenerate'),
+    ).toBe(true)
+    const regeneratedChat = botChats(await manager.get(bot.id)).find((c) => c.id === secondId)
+    expect(regeneratedChat?.title).toBe('重新生成的专项标题')
+    expect(regeneratedChat?.titleManuallySet).toBeUndefined()
+
+    // 5. 已归档对话、外部渠道群聊、外部渠道私聊、以及全局关闭 sessionTitles 均绝不覆盖。
+    await manager.archiveChat(bot.id, secondId)
+    expect(manager.canAutoTitleChatSession(second.sessionId, bot.id)).toBe(false)
+    expect(await manager.syncChatTitleFromSession(second.sessionId, '已归档不应改名')).toBe(false)
+    expect(
+      await manager.syncChatTitleFromSession(
+        second.sessionId,
+        '已归档重新生成也不应改名',
+        'regenerate',
+      ),
+    ).toBe(false)
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === secondId)?.title).toBe(
+      '重新生成的专项标题',
+    )
+
+    const botJsonPath = path.join(tmpDir, 'bots', bot.id, 'bot.json')
+    const stored = JSON.parse(await readFile(botJsonPath, 'utf8')) as {
+      chats: Record<string, unknown>[]
+    }
+    const groupSessionId = 'chat-auto-ext-group'
+    const directSessionId = 'chat-auto-ext-direct'
+    h.sessions.set(groupSessionId, {
+      botId: bot.id,
+      nonEmpty: true,
+      archived: false,
+      title: '研发讨论群',
+      createdAt: 200,
+    })
+    h.sessions.set(directSessionId, {
+      botId: bot.id,
+      nonEmpty: true,
+      archived: false,
+      title: '飞书私聊',
+      createdAt: 201,
+    })
+    stored.chats.push(
+      {
+        id: 'chat-ext-group',
+        kind: 'channel',
+        sessionId: groupSessionId,
+        title: '研发讨论群',
+        archived: false,
+        createdAt: 200,
+        updatedAt: 200,
+        channel: { channelKey: 'plugin:lark:feishu', chatId: 'g-1', chatTitle: '研发讨论群' },
+      },
+      {
+        id: 'chat-ext-direct',
+        kind: 'channel',
+        sessionId: directSessionId,
+        title: '飞书私聊',
+        archived: false,
+        createdAt: 201,
+        updatedAt: 201,
+        channel: { channelKey: 'plugin:lark:feishu', chatId: 'd-1', direct: true },
+      },
+      {
+        id: 'chat-ext-direct-unopened',
+        kind: 'channel',
+        sessionId: null,
+        title: 'Telegram 私聊',
+        archived: false,
+        createdAt: 202,
+        updatedAt: 202,
+        channel: { channelKey: 'plugin:tg:telegram', chatId: 'd-2', direct: true },
+      },
+    )
+    await writeFile(botJsonPath, JSON.stringify(stored, null, 2), 'utf8')
+
+    const reloaded = h.makeManager()
+    // 外部渠道私聊首次发送创建底层会话时也不传 autoTitle: true。
+    const directOpened = await reloaded.sendChat({
+      botId: bot.id,
+      chatId: 'chat-ext-direct-unopened',
+      text: '来自外部私聊的首条长消息',
+    })
+    expect(h.createdAutoTitles.get(directOpened.sessionId)).toBeUndefined()
+    expect(reloaded.canAutoTitleChatSession(groupSessionId, bot.id)).toBe(false)
+    expect(reloaded.canAutoTitleChatSession(directSessionId, bot.id)).toBe(false)
+    expect(await reloaded.syncChatTitleFromSession(groupSessionId, '不应改群名')).toBe(false)
+    expect(await reloaded.syncChatTitleFromSession(directSessionId, '不应改私聊名')).toBe(false)
+    const afterExtView = await reloaded.get(bot.id)
+    expect(botChats(afterExtView).find((c) => c.id === 'chat-ext-group')?.title).toBe('研发讨论群')
+    expect(botChats(afterExtView).find((c) => c.id === 'chat-ext-direct')?.title).toBe('飞书私聊')
+
+    // 6. handoff({ byUser: true }) 使用显式工作名打开主对话时，不开启 autoTitle。
+    const handoffBot = await reloaded.create({
+      name: 'Reviewer',
+      handle: 'reviewer',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const handed = await reloaded.handoff({
+      botId: handoffBot.id,
+      sessionId: 'user-origin-session',
+      text: '帮我审查支付模块的并发锁',
+      title: '支付并发锁审查',
+      byUser: true,
+    })
+    expect(h.createdAutoTitles.get(handed.botSessionId)).toBeUndefined()
+
+    // 关闭全局「为新会话生成标题」开关时，自动同步直接拒绝。
+    const disabledManager = h.makeManager({ sessionTitles: false })
+    const { chatId: offChatId } = await disabledManager.newChat(bot.id)
+    const offChat = await disabledManager.sendChat({
+      botId: bot.id,
+      chatId: offChatId,
+      text: '开关关闭时的首条消息原文',
+    })
+    expect(
+      await disabledManager.syncChatTitleFromSession(offChat.sessionId, '开关关闭不应覆盖'),
+    ).toBe(false)
+    expect(botChats(await disabledManager.get(bot.id)).find((c) => c.id === offChatId)?.title).toBe(
+      '开关关闭时的首条消息原文',
+    )
   })
 })
