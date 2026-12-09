@@ -121,21 +121,23 @@ function makeHooks(extra: Partial<AcpHooks> = {}): {
   ignored: { sessionId: string | null; what: string }[]
   accounts: unknown[]
   authStates: string[]
+  logs: { level: string; message: string; data?: Record<string, unknown> }[]
 } {
   const traffic: { direction: 'in' | 'out'; message: unknown }[] = []
   const ignored: { sessionId: string | null; what: string }[] = []
   const accounts: unknown[] = []
   const authStates: string[] = []
+  const logs: { level: string; message: string; data?: Record<string, unknown> }[] = []
   const hooks: AcpHooks = {
     traffic: (direction, message) => traffic.push({ direction, message }),
     account: (acc) => accounts.push(acc),
     authState: (state) => authStates.push(state),
     ignored: (sessionId, what) => ignored.push({ sessionId, what }),
-    log: () => {},
+    log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
     name: 'Fake Agent',
     ...extra,
   }
-  return { hooks, traffic, ignored, accounts, authStates }
+  return { hooks, traffic, ignored, accounts, authStates, logs }
 }
 
 async function loadFakeV2Agent(): Promise<(opts?: Record<string, unknown>) => V2AgentApp> {
@@ -461,7 +463,7 @@ describe('ACP v2 mapper', () => {
 describe('ACP v2 connection end-to-end', () => {
   it('completes prompt lifecycle, streaming terminals, diffs, permissions, background cancel, and replay', async () => {
     const createFakeV2Agent = await loadFakeV2Agent()
-    const { hooks, accounts, authStates } = makeHooks()
+    const { hooks, accounts, authStates, logs } = makeHooks()
     const conn = AcpV2Connection.connect(inProcessTransport(createFakeV2Agent()), hooks)
 
     const init = await conn.initialize('1.0.0')
@@ -572,6 +574,15 @@ describe('ACP v2 connection end-to-end', () => {
     await new Promise((r) => setTimeout(r, 20))
     await conn.cancel(opened.sessionId)
     expect((await slowTurn).stopReason).toBe('cancelled')
+    const cancelLog = logs.find((entry) => entry.message === 'acp v2 cancel timing')
+    expect(cancelLog?.data).toMatchObject({
+      sessionId: opened.sessionId,
+      stopReason: 'cancelled',
+      failed: false,
+    })
+    expect(typeof cancelLog?.data?.acpResponseMs).toBe('number')
+    expect(typeof cancelLog?.data?.promptExitMs).toBe('number')
+    expect(typeof cancelLog?.data?.postResponseMs).toBe('number')
 
     // 10. Hidden fork suggestion prompt returns a clean suggestion instead of echoing instructions.
     const forked = await conn.forkSession(opened.sessionId, '/repo', { hidden: 'side' })

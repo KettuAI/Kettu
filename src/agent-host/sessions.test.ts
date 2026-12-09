@@ -11741,11 +11741,13 @@ describe('Antigravity full-access switching under prompts, background work, and 
     } | null = null
     let holdNextPrompt = false
     let holdNextClose = false
+    let holdNextResume = false
     const heldPrompts: {
       resolve: (reason?: 'end_turn' | 'cancelled') => void
       reject: (error: Error) => void
     }[] = []
     let resolveClose: (() => void) | null = null
+    let resolveResume: (() => void) | null = null
     let ignoreCancel = false
     const sent: { method: string; params: Record<string, unknown> }[] = []
 
@@ -11779,9 +11781,16 @@ describe('Antigravity full-access switching under prompts, background work, and 
         sessionMode = 'default'
         return { sessionId: 'agy-s1', configOptions: [modeOption()] }
       })
-      .onRequest(methods.agent.session.resume, (ctx) => {
+      .onRequest(methods.agent.session.resume, async (ctx) => {
         const params = ctx.params as Record<string, unknown>
         sent.push({ method: 'resume', params })
+        if (holdNextResume) {
+          holdNextResume = false
+          await new Promise<void>((resolve) => {
+            resolveResume = resolve
+          })
+          resolveResume = null
+        }
         const meta = params._meta as Record<string, unknown> | undefined
         fullAccessProcess = meta?.['sh.kettu/session-flag'] === true
         sessionMode = 'default'
@@ -11833,11 +11842,12 @@ describe('Antigravity full-access switching under prompts, background work, and 
         if (!ignoreCancel) heldPrompts.at(-1)?.resolve('cancelled')
       })
 
+    const diagnostics = new Diagnostics()
     const connection = AcpConnection.connect(inProcessTransport(app), {
       traffic: () => {},
       account: () => {},
       ignored: () => {},
-      log: () => {},
+      log: (level, message, data) => diagnostics.log(level, message, data),
       agentId: 'antigravity',
       name: 'Google Antigravity',
       ...(opts.agyStore ? { agyStore: opts.agyStore } : {}),
@@ -11853,7 +11863,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       runtime: () => runtime,
       ensureReady: async () => runtime,
     }
-    const { sessions } = manager({}, { agents, threads, timings: opts.timings })
+    const { sessions } = manager({}, { agents, threads, diagnostics, timings: opts.timings })
     await sessions.load()
 
     const created = await sessions.create({
@@ -11870,6 +11880,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
     return {
       sessions,
       connection,
+      diagnostics,
       db,
       sessionId: created.id,
       acpSessionId: 'agy-s1',
@@ -11882,6 +11893,9 @@ describe('Antigravity full-access switching under prompts, background work, and 
       holdClose: () => {
         holdNextClose = true
       },
+      holdResume: () => {
+        holdNextResume = true
+      },
       setIgnoreCancel: (value: boolean) => {
         ignoreCancel = value
       },
@@ -11893,7 +11907,11 @@ describe('Antigravity full-access switching under prompts, background work, and 
         vi.waitFor(() => expect(heldPrompts.length).toBeGreaterThanOrEqual(minCount)),
       finishClose: () => resolveClose?.(),
       hasPendingClose: () => resolveClose !== null,
+      finishResume: () => resolveResume?.(),
+      hasPendingResume: () => resolveResume !== null,
+      waitForPendingResume: () => vi.waitFor(() => expect(resolveResume).not.toBeNull()),
       cleanup: async () => {
+        resolveResume?.()
         resolveClose?.()
         while (heldPrompts.length > 0) heldPrompts.shift()?.resolve('cancelled')
         connection.close()
@@ -12416,6 +12434,138 @@ describe('Antigravity full-access switching under prompts, background work, and 
       // Once cancelled and idle, switching to Full access succeeds immediately.
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
       expect(fx.isFullAccessProcess()).toBe(true)
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('ends turn immediately on cancel with pending Full access switch without cancelFallbackMs detach, and logs cancel timings (#4722)', async () => {
+    const fx = await setupAgyFixture({ timings: { cancelFallbackMs: 80 } })
+    try {
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'running turn' }])
+      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+
+      // 回合中途切换完全访问（挂起等待当前回合结束），并模拟新进程重启耗时超过 cancelFallbackMs。
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.pending,
+      ).toEqual({ value: AGY_FULL, wait: 'turn' })
+
+      fx.holdResume()
+      await fx.sessions.cancel(fx.sessionId)
+
+      // agy 响应 cancel 后，本轮必须立即 endTurn 收敛为 ready，不等后台 session/resume。
+      await vi.waitFor(async () => {
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.status).toBe('ready')
+      })
+      await fx.waitForPendingResume()
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.pending,
+      ).toEqual({ value: AGY_FULL, wait: 'restarting' })
+
+      // 超过 cancelFallbackMs（80ms）后，绝不误触发取消未确认警告或 detachStale 强关重启。
+      await new Promise((resolve) => setTimeout(resolve, 130))
+      const duringRestart = await fx.sessions.snapshot(fx.sessionId)
+      expect(duringRestart?.entries.some((entry) => entry.kind === 'notice')).toBe(false)
+      expect(fx.sent.map((m) => m.method)).not.toContain('close')
+      expect(fx.hasPendingResume()).toBe(true)
+
+      // 放行后台 session/resume，完全访问切换顺利完成。
+      fx.finishResume()
+      await vi.waitFor(async () => {
+        const settled = await fx.sessions.snapshot(fx.sessionId)
+        const mode = settled?.session.config.find((o) => o.id === 'mode')
+        expect(mode?.value).toBe(AGY_FULL)
+        expect(mode?.pending).toBeUndefined()
+      })
+      expect(fx.isFullAccessProcess()).toBe(true)
+
+      // 验证取消链路关键阶段结构化耗时打点已完整记录。
+      const entries = fx.diagnostics.logEntries()
+      const acpLog = entries.find((entry) => entry.message === 'acp cancel timing')
+      const sessionLog = entries.find((entry) => entry.message === 'session cancel completed')
+      expect(acpLog?.data).toMatchObject({
+        sessionId: fx.acpSessionId,
+        stopReason: 'cancelled',
+        failed: false,
+        pendingSwitch: true,
+      })
+      expect(typeof acpLog?.data?.acpResponseMs).toBe('number')
+      expect(typeof acpLog?.data?.promptExitMs).toBe('number')
+      expect(typeof acpLog?.data?.postResponseMs).toBe('number')
+
+      expect(sessionLog?.data).toMatchObject({
+        sessionId: fx.sessionId,
+        acpSessionId: fx.acpSessionId,
+        agentId: 'antigravity',
+        stopReason: 'cancelled',
+        fallbackTriggered: false,
+      })
+      expect(typeof sessionLog?.data?.promptExitMs).toBe('number')
+      expect(typeof sessionLog?.data?.convergeMs).toBe('number')
+      expect(typeof sessionLog?.data?.endTurnMs).toBe('number')
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('serializes next prompt and setConfigOption after fast cancel while background Full access restart is in flight (#4722)', async () => {
+    const fx = await setupAgyFixture({ timings: { cancelFallbackMs: 5_000 } })
+    try {
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'turn 1' }])
+      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      fx.holdResume()
+      await fx.sessions.cancel(fx.sessionId)
+
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+      await fx.waitForPendingResume()
+
+      // 重启尚未完成时立即发下一轮 prompt，必须等待后台重启完成并在完全访问进程上执行。
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'turn 2 after cancel' }])
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(fx.sent.map((m) => m.method)).toEqual(['prompt', 'cancel', 'resume'])
+
+      fx.finishResume()
+      await vi.waitFor(async () => {
+        expect(fx.sent.map((m) => m.method)).toEqual(['prompt', 'cancel', 'resume', 'prompt'])
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+      expect(fx.isFullAccessProcess()).toBe(true)
+
+      // 再次在回合中挂起切回默认模式并取消秒停，在后台重启期间立刻调用 setConfigOption 切至 plan。
+      fx.sent.length = 0
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'turn 3' }])
+      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'default')
+      fx.holdResume()
+      await fx.sessions.cancel(fx.sessionId)
+
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+      await fx.waitForPendingResume()
+
+      const switchToPlan = fx.sessions.setConfigOption(fx.sessionId, 'mode', 'plan')
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(fx.sent.map((m) => m.method)).toEqual(['prompt', 'cancel', 'resume'])
+
+      fx.finishResume()
+      await switchToPlan
+      expect(fx.isFullAccessProcess()).toBe(false)
+      const finalSnap = await fx.sessions.snapshot(fx.sessionId)
+      expect(finalSnap?.session.config.find((o) => o.id === 'mode')?.value).toBe('plan')
+      expect(finalSnap?.session.config.find((o) => o.id === 'mode')?.pending).toBeUndefined()
     } finally {
       await fx.cleanup()
     }

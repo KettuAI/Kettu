@@ -279,6 +279,17 @@ function glmMissingKeyText(error: RequestError): string | null {
   return null
 }
 
+/** 单个 ACP v2 会话取消链路的关键时间点（单调时钟毫秒）。 */
+interface AcpV2CancelTrace {
+  startedAt: number
+  notifiedAt: number | null
+  responseAt: number | null
+}
+
+function v2ElapsedMs(start: number, end: number): number {
+  return Math.max(0, Math.round(end - start))
+}
+
 export class AcpV2Connection implements AgentConnection {
   private readonly connection: ClientConnection
   private readonly targets = new Map<string, SessionTarget>()
@@ -292,6 +303,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly subagentParents = new Map<string, string>()
   private readonly terminals = new V2TerminalTracker()
   private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
+  private readonly cancelTraces = new Map<string, AcpV2CancelTrace>()
   private readonly acpMetrics: AcpMetrics
   private readonly unprompted = new Set<string>()
   private readonly agyHidden = new Set<string>()
@@ -695,6 +707,10 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   private idleOutcome(sessionId: string, update: IdleStateUpdate & { state: 'idle' }): IdleOutcome {
+    const activeCancel = this.cancelTraces.get(sessionId)
+    if (activeCancel && activeCancel.responseAt === null) {
+      activeCancel.responseAt = performance.now()
+    }
     const called = this.gooseCalls.get(sessionId)?.tokens ?? null
     this.gooseCalls.delete(sessionId)
 
@@ -804,6 +820,7 @@ export class AcpV2Connection implements AgentConnection {
     const early = this.pending.get(sessionId)
     if (!early) return
     this.pending.delete(sessionId)
+    this.cancelTraces.delete(sessionId)
     this.acpMetrics.forget(sessionId)
     for (const update of early.updates) {
       const out = mapV2SessionUpdate(update, target.context(), {
@@ -820,6 +837,7 @@ export class AcpV2Connection implements AgentConnection {
     this.targets.delete(sessionId)
     if (options?.unload) return
     this.pending.delete(sessionId)
+    this.cancelTraces.delete(sessionId)
     this.acpMetrics.forget(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
@@ -852,6 +870,7 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   close(): void {
+    this.cancelTraces.clear()
     this.acpMetrics.stop()
     this.terminals.clearAll()
     this.connection.close()
@@ -1305,6 +1324,7 @@ export class AcpV2Connection implements AgentConnection {
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)
+    this.cancelTraces.delete(sessionId)
   }
 
   async listSessions(
@@ -1340,6 +1360,7 @@ export class AcpV2Connection implements AgentConnection {
       this.agyDirtyHidden.add(sessionId)
     }
     const run = this.runOf(sessionId)
+    this.cancelTraces.delete(sessionId)
     this.gooseCalls.delete(sessionId)
     this.acpMetrics.onPromptStart(sessionId)
 
@@ -1390,13 +1411,21 @@ export class AcpV2Connection implements AgentConnection {
       throw error
     }
 
-    return turnDone
+    try {
+      const result = await turnDone
+      this.logCancelTiming(sessionId, { stopReason: result.stopReason, failed: false })
+      return result
+    } catch (error) {
+      this.logCancelTiming(sessionId, { stopReason: null, failed: true })
+      throw error
+    }
   }
 
   async collect(sessionId: string, text: string): Promise<string[]> {
     const order: string[] = []
     const byId = new Map<string, string>()
     this.pending.delete(sessionId)
+    this.cancelTraces.delete(sessionId)
     this.acpMetrics.forget(sessionId)
     this.collectors.set(sessionId, (update) => {
       if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
@@ -1442,8 +1471,41 @@ export class AcpV2Connection implements AgentConnection {
     return 'injected'
   }
 
+  /** 输出 ACP v2 取消链路的关键阶段耗时打点（cancel 下发、ACP 响应、prompt 退出与收尾耗时）。 */
+  private logCancelTiming(
+    sessionId: string,
+    outcome: { stopReason: PromptResult['stopReason'] | null; failed: boolean },
+  ): void {
+    const trace = this.cancelTraces.get(sessionId)
+    if (!trace) return
+    this.cancelTraces.delete(sessionId)
+    const exitAt = performance.now()
+    const cancelNotifyMs =
+      trace.notifiedAt !== null ? v2ElapsedMs(trace.startedAt, trace.notifiedAt) : null
+    const acpResponseMs =
+      trace.responseAt !== null ? v2ElapsedMs(trace.startedAt, trace.responseAt) : null
+    const promptExitMs = v2ElapsedMs(trace.startedAt, exitAt)
+    const postResponseMs = trace.responseAt !== null ? v2ElapsedMs(trace.responseAt, exitAt) : null
+    this.hooks.log('info', 'acp v2 cancel timing', {
+      sessionId,
+      cancelNotifyMs,
+      acpResponseMs,
+      promptExitMs,
+      postResponseMs,
+      stopReason: outcome.stopReason,
+      failed: outcome.failed,
+    })
+  }
+
   async cancel(sessionId: string): Promise<void> {
+    const trace: AcpV2CancelTrace = {
+      startedAt: performance.now(),
+      notifiedAt: null,
+      responseAt: null,
+    }
+    this.cancelTraces.set(sessionId, trace)
     await this.call(() => this.connection.agent.notify(methods.agent.session.cancel, { sessionId }))
+    trace.notifiedAt = performance.now()
   }
 
   async stopTask(sessionId: string, taskId: string): Promise<void> {

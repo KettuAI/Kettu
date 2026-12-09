@@ -542,6 +542,17 @@ interface AgyPlans {
   last: string | null
 }
 
+/** 单个会话取消链路的关键时间点（单调时钟毫秒），用于定位取消卡顿阶段。 */
+interface AcpCancelTrace {
+  startedAt: number
+  notifiedAt: number | null
+  responseAt: number | null
+}
+
+function elapsedMs(start: number, end: number): number {
+  return Math.max(0, Math.round(end - start))
+}
+
 /** agy 会话的访问模式与重启状态（同时承载完全访问重启与 Kettu 托管 Auto 模式）。 */
 interface AgyAccess {
   cwd: string
@@ -746,6 +757,10 @@ export class AcpConnection implements AgentConnection {
   private readonly grokAccess = new Map<string, GrokAccess>()
   /** Per-session serialization tail for config mutations and agy access restarts. */
   private readonly configQueues = new Map<string, Promise<void>>()
+  /** 正在入口等待挂起配置或 agy 重启完成的 prompt 取消唤醒回调集合（按 sessionId 索引）。 */
+  private readonly promptConfigWaiters = new Map<string, Set<() => void>>()
+  /** 当前会话进行中的取消耗时追踪记录（按 sessionId 索引），供退出 prompt 时输出结构化日志。 */
+  private readonly cancelTraces = new Map<string, AcpCancelTrace>()
   /** agy 根会话（及其子智能体共享）的「本会话总是允许」授权记忆。 */
   private readonly agySessionGrants = new Map<string, AgySessionGrants>()
   /** agy 用户 settings.json 中 permissions.ask 规则缓存（按文件 mtime 自动刷新）。 */
@@ -884,9 +899,12 @@ export class AcpConnection implements AgentConnection {
           const rootId = this.agyRootOf(ctx.params.sessionId)
           const access = this.agyAccess.get(rootId)
           const cwd = this.agyOpened.get(rootId)?.cwd ?? null
-          // 用户已切到完全访问（含回合运行中挂起等待重启生效期间）时，自动放行工具权限请求，
+          // 用户已切到完全访问（含回合运行中挂起或后台重启切换中）时，自动放行工具权限请求，
           // 避免本轮或子代理结束前仍反复弹窗（仍遵守下方 PLUG-7 插件预检）。
-          const fullAccess = access?.full === true || access?.pending === FULL_ACCESS
+          const fullAccess =
+            access?.full === true ||
+            access?.pending === FULL_ACCESS ||
+            access?.switching === FULL_ACCESS
           const autoMode = !fullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
           agyGrants = this.agyGrantsOf(rootId)
           const userAskRules = autoMode
@@ -1202,7 +1220,7 @@ export class AcpConnection implements AgentConnection {
           const target = this.targets.get(sessionId)
           if (target) this.showCommands(target, commands)
           if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-            void this.switchPending(sessionId)
+            this.triggerSwitchPending(sessionId)
           }
           return
         }
@@ -1236,7 +1254,7 @@ export class AcpConnection implements AgentConnection {
               const target = this.targets.get(sessionId)
               if (target) this.showCommands(target, commands)
               if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-                void this.switchPending(sessionId)
+                this.triggerSwitchPending(sessionId)
               }
               return
             }
@@ -1260,7 +1278,7 @@ export class AcpConnection implements AgentConnection {
         const target = this.targets.get(sessionId)
         if (target) this.showCommands(target, commands)
         if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-          void this.switchPending(sessionId)
+          this.triggerSwitchPending(sessionId)
         }
       }
       this.taskLog = async (sessionId, taskId, options) => {
@@ -1953,6 +1971,8 @@ export class AcpConnection implements AgentConnection {
     if (options?.unload) return
     this.pending.delete(sessionId)
     this.prompting.delete(sessionId)
+    this.cancelPromptConfigWaiters(sessionId)
+    this.cancelTraces.delete(sessionId)
     const access = this.agyAccess.get(sessionId)
     if (access) access.pending = null
     this.agyPlans.delete(sessionId)
@@ -2001,6 +2021,8 @@ export class AcpConnection implements AgentConnection {
 
   close(): void {
     this.configQueues.clear()
+    this.cancelAllPromptConfigWaiters()
+    this.cancelTraces.clear()
     this.prompting.clear()
     for (const commands of this.agyCommands.values()) commands.dispose()
     this.agyCommands.clear()
@@ -2176,7 +2198,9 @@ export class AcpConnection implements AgentConnection {
                 await this.targets.get(parentId)?.prepareSubagent?.(childId)
               },
               load: (childId, parentId, quiet) => this.loadSubagent(childId, parentId, quiet),
-              settled: (id) => void this.switchPending(id),
+              settled: (id) => {
+                this.triggerSwitchPending(id)
+              },
               childEnded: (parentId, childId) => {
                 this.finishAgySuggestion(childId, this.targets.get(childId), 'replay')
                 const commands = this.agyCommands.get(parentId)
@@ -2184,7 +2208,7 @@ export class AcpConnection implements AgentConnection {
                 if (commands && target && commands.onSenderEvent(childId, Date.now())) {
                   this.showCommands(target, commands)
                   if (!this.prompting.has(parentId) && !this.runsCommands(parentId)) {
-                    void this.switchPending(parentId)
+                    this.triggerSwitchPending(parentId)
                   }
                 }
               },
@@ -2847,6 +2871,8 @@ export class AcpConnection implements AgentConnection {
     this.agyWindows.delete(sessionId)
     this.codebuddyContext.delete(sessionId)
     this.configQueues.delete(sessionId)
+    this.cancelPromptConfigWaiters(sessionId)
+    this.cancelTraces.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
     this.agyHidden.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
@@ -2906,8 +2932,16 @@ export class AcpConnection implements AgentConnection {
     if (this.agy && this.agyHidden.has(sessionId)) {
       this.agyDirtyHidden.add(sessionId)
     }
-    await this.configQueues.get(sessionId)
-    await this.agyAccess.get(sessionId)?.restarting
+    if (!(await this.waitForPendingConfig(sessionId))) {
+      this.logCancelTiming(sessionId, {
+        stopReason: 'cancelled',
+        failed: false,
+        pendingSwitch: false,
+        cancelledWhileWaitingConfig: true,
+      })
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    this.cancelTraces.delete(sessionId)
     const planning = this.agy && plansAgy(this.version) && this.targets.has(sessionId)
     if (planning) {
       const plans = this.agyPlans.get(sessionId)
@@ -2948,6 +2982,7 @@ export class AcpConnection implements AgentConnection {
     let called: TokenTotals | null = null
     let failed = false
     let ranCompact = false
+    let pendingSwitch = false
     let totalTokens: TokenTotals | null = null
     let totalModels: ModelTokens[] = []
     let nextPrompt: readonly PromptBlock[] = prompt
@@ -2981,7 +3016,15 @@ export class AcpConnection implements AgentConnection {
               models: mapModelUsage(response._meta),
             }
           }
+          const activeCancel = this.cancelTraces.get(sessionId)
+          if (activeCancel && activeCancel.responseAt === null) {
+            activeCancel.responseAt = performance.now()
+          }
         } catch (attemptError) {
+          const activeCancel = this.cancelTraces.get(sessionId)
+          if (activeCancel && activeCancel.responseAt === null) {
+            activeCancel.responseAt = performance.now()
+          }
           const currentPrompt = this.prompting.get(sessionId) === promptToken
           if (
             this.agy &&
@@ -3117,7 +3160,15 @@ export class AcpConnection implements AgentConnection {
         this.carryCommands(sessionId, aborted)
         this.subagents?.turnEnded(sessionId)
         this.agySwarm?.onPromptEnd(sessionId)
-        await this.switchPending(sessionId, { aborted })
+        // 同步占位后异步执行挂起的完全访问切换，避免重启进程阻塞 prompt() 退出与 cancel 收敛。
+        pendingSwitch = this.triggerSwitchPending(sessionId, { aborted })
+        if (failed) {
+          this.logCancelTiming(sessionId, {
+            stopReason: null,
+            failed: true,
+            pendingSwitch,
+          })
+        }
       }
     }
     const { response, tokens, models } = answer!
@@ -3135,6 +3186,11 @@ export class AcpConnection implements AgentConnection {
     if (this.agy && result.stopReason === 'end_turn' && compactsAgy(this.version)) {
       if (ranCompact) this.showCompaction(sessionId)
     }
+    this.logCancelTiming(sessionId, {
+      stopReason: result.stopReason,
+      failed: false,
+      pendingSwitch,
+    })
     return result
   }
 
@@ -3158,7 +3214,7 @@ export class AcpConnection implements AgentConnection {
       if (commands?.onSenderEvent(update.senderSessionId, Date.now())) {
         this.showCommands(target, commands)
         if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-          void this.switchPending(sessionId)
+          this.triggerSwitchPending(sessionId)
         }
       }
       return
@@ -3176,7 +3232,7 @@ export class AcpConnection implements AgentConnection {
           if (!current || !tracked || tracked !== commands) return
           this.showCommands(current, tracked)
           if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-            void this.switchPending(sessionId)
+            this.triggerSwitchPending(sessionId)
           }
         },
       })
@@ -3186,7 +3242,7 @@ export class AcpConnection implements AgentConnection {
     this.bindBackgroundCommands(sessionId, commands)
     if (!changed) return
     this.showCommands(target, commands)
-    if (!inTurn && !this.runsCommands(sessionId)) void this.switchPending(sessionId)
+    if (!inTurn && !this.runsCommands(sessionId)) this.triggerSwitchPending(sessionId)
   }
 
   /** The turn ended: the commands still running carry on, on the session board. */
@@ -3333,6 +3389,15 @@ export class AcpConnection implements AgentConnection {
     const target = this.targets.get(sessionId)
     if (!plans || !written || !target?.readAgentFile) return
     plans.last = written.file
+    const access = this.agyAccess.get(sessionId)
+    if (
+      (access?.switching !== null &&
+        access?.switching !== undefined &&
+        access.switching !== PLAN_MODE) ||
+      (access?.pending !== null && access?.pending !== undefined && access.pending !== PLAN_MODE)
+    ) {
+      return
+    }
     const { config } = target.context().thread.session
     if (currentMode(config) !== PLAN_MODE) return
     const options = planOptions(config, [
@@ -3492,13 +3557,122 @@ export class AcpConnection implements AgentConnection {
     )
   }
 
+  /** 等待当前会话挂起的配置队列与 agy 重启全部完成；若等待期间被取消则返回 false。 */
+  private async waitForPendingConfig(sessionId: string): Promise<boolean> {
+    let cancelled = false
+    let notifyCancel: (() => void) | null = null
+    const cancelPromise = new Promise<'cancelled'>((resolve) => {
+      notifyCancel = () => {
+        cancelled = true
+        resolve('cancelled')
+      }
+    })
+    let waiters = this.promptConfigWaiters.get(sessionId)
+    if (!waiters) {
+      waiters = new Set()
+      this.promptConfigWaiters.set(sessionId, waiters)
+    }
+    const wake = notifyCancel!
+    waiters.add(wake)
+    try {
+      for (;;) {
+        if (cancelled) return false
+        const queued = this.configQueues.get(sessionId)
+        if (queued) {
+          const outcome = await Promise.race([queued.then(() => 'done' as const), cancelPromise])
+          if (outcome === 'cancelled' || cancelled) return false
+          continue
+        }
+        const restarting = this.agyAccess.get(sessionId)?.restarting
+        if (restarting) {
+          const outcome = await Promise.race([
+            restarting.then(() => 'done' as const),
+            cancelPromise,
+          ])
+          if (outcome === 'cancelled' || cancelled) return false
+          continue
+        }
+        return true
+      }
+    } finally {
+      waiters.delete(wake)
+      if (waiters.size === 0 && this.promptConfigWaiters.get(sessionId) === waiters) {
+        this.promptConfigWaiters.delete(sessionId)
+      }
+    }
+  }
+
+  /** 唤醒指定会话正在入口等待配置/重启的 prompt，使其立即按取消退出。 */
+  private cancelPromptConfigWaiters(sessionId: string): boolean {
+    const waiters = this.promptConfigWaiters.get(sessionId)
+    if (!waiters || waiters.size === 0) return false
+    this.promptConfigWaiters.delete(sessionId)
+    for (const wake of waiters) wake()
+    return true
+  }
+
+  /** 连接关闭时唤醒全部等待中的 prompt 入口，避免永久挂起。 */
+  private cancelAllPromptConfigWaiters(): void {
+    for (const waiters of this.promptConfigWaiters.values()) {
+      for (const wake of waiters) wake()
+    }
+    this.promptConfigWaiters.clear()
+  }
+
+  /** 输出 ACP 取消链路的关键阶段耗时打点（cancel 下发、ACP 响应、prompt 退出与收尾耗时）。 */
+  private logCancelTiming(
+    sessionId: string,
+    outcome: {
+      stopReason: PromptResult['stopReason'] | null
+      failed: boolean
+      pendingSwitch: boolean
+      cancelledWhileWaitingConfig?: boolean
+    },
+  ): void {
+    const trace = this.cancelTraces.get(sessionId)
+    if (!trace) return
+    this.cancelTraces.delete(sessionId)
+    const exitAt = performance.now()
+    const cancelNotifyMs =
+      trace.notifiedAt !== null ? elapsedMs(trace.startedAt, trace.notifiedAt) : null
+    const acpResponseMs =
+      trace.responseAt !== null ? elapsedMs(trace.startedAt, trace.responseAt) : null
+    const promptExitMs = elapsedMs(trace.startedAt, exitAt)
+    const postResponseMs = trace.responseAt !== null ? elapsedMs(trace.responseAt, exitAt) : null
+    this.hooks.log('info', 'acp cancel timing', {
+      sessionId,
+      cancelNotifyMs,
+      acpResponseMs,
+      promptExitMs,
+      postResponseMs,
+      stopReason: outcome.stopReason,
+      failed: outcome.failed,
+      pendingSwitch: outcome.pendingSwitch,
+      ...(outcome.cancelledWhileWaitingConfig ? { cancelledWhileWaitingConfig: true } : {}),
+    })
+  }
+
   async cancel(sessionId: string): Promise<void> {
+    const trace: AcpCancelTrace = {
+      startedAt: performance.now(),
+      notifiedAt: null,
+      responseAt: null,
+    }
+    this.cancelTraces.set(sessionId, trace)
     if (this.agy) {
       this.agyPendingCompact.delete(sessionId)
       this.agyNotFoundRetry.get(sessionId)?.cancel()
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
     }
+    // 若当前没有已发出的 prompt，仅存在入口等待配置/重启的 prompt，直接取消等待而不误向重启中的进程发 cancel。
+    if (!this.prompting.has(sessionId) && this.cancelPromptConfigWaiters(sessionId)) {
+      const doneAt = performance.now()
+      trace.notifiedAt = doneAt
+      trace.responseAt = doneAt
+      return
+    }
     await this.call(() => this.connection.agent.notify(methods.agent.session.cancel, { sessionId }))
+    trace.notifiedAt = performance.now()
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
@@ -3630,7 +3804,11 @@ export class AcpConnection implements AgentConnection {
     if (access.pending !== null) {
       return {
         value: access.pending,
-        wait: this.prompting.has(sessionId) ? 'turn' : 'background',
+        wait: this.prompting.has(sessionId)
+          ? 'turn'
+          : this.runsCommands(sessionId)
+            ? 'background'
+            : 'restarting',
       }
     }
     return null
@@ -3913,6 +4091,22 @@ export class AcpConnection implements AgentConnection {
     }
     access.pending = null
     return this.restartAgy(sessionId, access, full, mode)
+  }
+
+  /**
+   * 同步在会话配置队列（及无前序阻塞时的重启态）占位后异步执行挂起的 agy 完全访问切换，
+   * 确保不阻塞当前回合结束与取消收敛，同时兜底捕获异常防止产生 unhandledRejection。
+   */
+  private triggerSwitchPending(sessionId: string, options: { aborted?: boolean } = {}): boolean {
+    if (!this.agyAccess.get(sessionId)?.pending) return false
+    void this.switchPending(sessionId, options).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      this.hooks.log(
+        'warn',
+        `Unexpected error during background agy access switch for ${sessionId}: ${message}`,
+      )
+    })
+    return true
   }
 
   /**

@@ -4928,7 +4928,7 @@ export class AgentManager {
         }
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
-      log: (level, message) => diagnostics.log(level, `${slot.name}: ${message}`),
+      log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       accountRefused: () => {
         if (slot.accountRefused) return
         slot.accountRefused = true
