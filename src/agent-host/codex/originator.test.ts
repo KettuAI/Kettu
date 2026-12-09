@@ -1270,4 +1270,179 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       await agents.stopAll()
     }
   })
+
+  it('surfaces Codex Enterprise spend limits and credit balances on AgentManager and clears them for API key (#4841)', async () => {
+    const dir = await tempFolder('kettu-codex-enterprise-limits-')
+    const addedDir = path.join(dir, 'codex-ent')
+    await mkdir(addedDir, { recursive: true })
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+
+    let accountMode: 'enterprise' | 'apiKey' = 'enterprise'
+    const server = new FakeAppServer()
+    server.on('account/read', () => ({
+      account:
+        accountMode === 'enterprise'
+          ? {
+              type: 'chatgpt',
+              email: 'dev@corp.example',
+              planType: 'enterprise_cbp_usage_based',
+            }
+          : { type: 'apiKey' },
+      requiresOpenaiAuth: true,
+    }))
+    server.on('account/rateLimits/read', () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise_cbp_usage_based',
+        primary: null,
+        secondary: null,
+        individualLimit: {
+          unit: 'usd',
+          used: '958.26',
+          limit: '5682.00',
+          remainingPercent: 83,
+          resetsAt: 2_000_000_000,
+        },
+        credits: {
+          hasCredits: true,
+          unlimited: false,
+          balance: '4723.74',
+        },
+      },
+      rateLimitsByLimitId: null,
+    }))
+
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { codex: { enabled: true } },
+      addedAgents: [
+        { id: 'codex~ent', name: 'Codex Enterprise', configDir: addedDir, created: true },
+      ],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const envService = new EnvironmentService({
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {
+        PATH: '',
+        ...(platform === 'win32' ? { USERPROFILE: dir } : { HOME: dir }),
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    envService.setConfigFolders(configFolders([CODEX], settings))
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.60',
+      env: envService,
+      diagnostics: new Diagnostics(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: '/usr/local/bin/codex',
+          args: ['app-server'],
+          env: {},
+          shell: false,
+          display: { command: '/usr/local/bin/codex', args: ['app-server'], env: {} },
+        },
+        adapter: null,
+        cli: { path: '/usr/local/bin/codex', version: '0.174.0', variable: null, problem: null },
+      }),
+      launcher: {
+        launch: () => {
+          let resolveExited!: (info: { code: number | null; signal: null }) => void
+          let exitedFlag = false
+          const exited = new Promise<{ code: number | null; signal: null }>((resolve) => {
+            resolveExited = resolve
+          })
+          const finish = (): void => {
+            if (exitedFlag) return
+            exitedFlag = true
+            resolveExited({ code: 0, signal: null })
+          }
+          return {
+            transport: server.transport,
+            pid: 3002,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return exitedFlag
+            },
+            stop: async () => {
+              finish()
+              return exited
+            },
+            kill: async () => finish(),
+          }
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      drivers: { 'codex-app-server': CODEX_DRIVER },
+      probeCli: async () => ({ version: '0.174.0' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.refreshAccount('codex~ent')
+      const entStatus = agents.status('codex~ent')
+      expect(entStatus.account).toEqual({
+        kind: 'account',
+        label: 'ChatGPT Enterprise',
+        email: 'dev@corp.example',
+      })
+      expect(entStatus.limits).toEqual([
+        expect.objectContaining({
+          window: 'monthly',
+          usedPercent: 17,
+          amount: { used: 958.26, total: 5682, unit: 'USD' },
+        }),
+      ])
+      expect(entStatus.balances).toEqual([
+        { label: 'Balance', amount: 4723.74, currency: 'credits' },
+      ])
+
+      // 切换为 API Key 后，旧企业版限额与信用点余额必须一并清空。
+      accountMode = 'apiKey'
+      await agents.refreshAccount('codex~ent', { force: true, afterSignIn: true })
+      const apiKeyStatus = agents.status('codex~ent')
+      expect(apiKeyStatus.account).toMatchObject({ kind: 'api_key', email: null })
+      expect(apiKeyStatus.limits).toEqual([])
+      expect(apiKeyStatus.balances).toBeUndefined()
+      expect(apiKeyStatus.limitsError).toBeUndefined()
+    } finally {
+      await agents.stopAll()
+    }
+  })
 })

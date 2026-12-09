@@ -453,7 +453,11 @@ export function planCardResetPlan(rings: readonly CardRing[], now: number): Plan
     .sort((a, b) => a.ring.limit.resetsAt! - b.ring.limit.resetsAt!)
 
   if (upcoming.length === 0) {
-    return { windows, footerReset: { kind: 'not-started' } }
+    const allUnlimited = windows.every(
+      (slot) =>
+        slot.ring.limit.window === 'unlimited' || slot.ring.limit.window.endsWith('_unlimited'),
+    )
+    return { windows, footerReset: allUnlimited ? { kind: 'none' } : { kind: 'not-started' } }
   }
 
   const earliest = upcoming[0]!

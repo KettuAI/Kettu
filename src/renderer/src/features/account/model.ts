@@ -40,7 +40,15 @@ export function identityOf(status: AccountStatus | null): Identity {
 }
 
 /** The windows a card draws as rings, ordered from shortest to longest. */
-const RING_WINDOWS = ['five_hour', 'seven_day', 'monthly'] as const
+const RING_WINDOWS = [
+  'five_hour',
+  'seven_day',
+  'monthly',
+  'annual',
+  'budget',
+  'usage',
+  'unlimited',
+] as const
 export type RingWindow = (typeof RING_WINDOWS)[number]
 
 /** OpenCode Go's rolling window is its 5-hour one. */
@@ -50,6 +58,10 @@ const RING_OF: Readonly<Record<string, RingWindow>> = {
   seven_day: 'seven_day',
   weekly: 'seven_day',
   monthly: 'monthly',
+  annual: 'annual',
+  budget: 'budget',
+  usage: 'usage',
+  unlimited: 'unlimited',
 }
 
 export interface CardWindow {

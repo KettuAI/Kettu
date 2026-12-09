@@ -55,7 +55,8 @@ import { projectRoots } from '../project-settings'
 import {
   chatGptPlanLabel,
   mapAccount,
-  mapRateLimits,
+  mapRateLimitsResponse,
+  mapRateLimitsSnapshot,
   planName,
   rateLimitsPlanType,
 } from './account'
@@ -2217,15 +2218,21 @@ export class CodexConnection implements AgentConnection {
   private pushLimits(snapshot: RateLimitSnapshot | undefined): void {
     if (!snapshot) return
     this.syncPlanFromLimits(snapshot.planType)
-    const limits = mapRateLimits(snapshot, Date.now())
-    if (limits.length === 0) return
+    const mapped = mapRateLimitsSnapshot(snapshot, Date.now())
+    if (mapped.balances.length > 0 || mapped.hasCreditsField) {
+      this.hooks.balances?.(mapped.balances)
+    }
+    if (mapped.limits.length === 0) return
     // The limits are the account's, so any session can carry them; one with a turn first.
     const threadId =
       [...this.targets.keys()].find((id) => this.threads.get(id)?.running) ??
       this.targets.keys().next().value
     const target = threadId ? this.targets.get(threadId) : undefined
     if (!target) return
-    target.apply({ patches: [], effects: limits.map((limit) => ({ kind: 'limit', limit })) })
+    target.apply({
+      patches: [],
+      effects: mapped.limits.map((limit) => ({ kind: 'limit', limit })),
+    })
   }
 
   // Requests from app-server.
@@ -2999,11 +3006,11 @@ export class CodexConnection implements AgentConnection {
     const response = await this.call<GetAccountRateLimitsResponse>('account/rateLimits/read')
     this.syncPlanFromLimits(rateLimitsPlanType(response))
     const now = Date.now()
-    const byId = response.rateLimitsByLimitId
-      ? Object.values(response.rateLimitsByLimitId).filter((s) => s !== undefined)
-      : []
-    const snapshots = byId.length > 0 ? byId : response.rateLimits ? [response.rateLimits] : []
-    return snapshots.flatMap((snapshot) => mapRateLimits(snapshot, now))
+    const mapped = mapRateLimitsResponse(response, now)
+    if (mapped.balances.length > 0 || mapped.hasCreditsField) {
+      this.hooks.balances?.(mapped.balances)
+    }
+    return mapped.limits
   }
 }
 
