@@ -198,18 +198,15 @@ export function BotProfileColumn({
 
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id])
-  const loadProposals = useBotsStore((s) => s.loadMemoryProposals)
   const addToSpace = useBotsStore((s) => s.addToSpace)
   const now = useNow()
   const extras = useBotTaskExtras(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
 
   useEffect(() => {
-    // 预热 Memory 提案、记忆列表与工作区文件缓存，确保 Tab 首次及反复切换零闪烁。
-    void loadProposals(bot.id).catch(() => {})
+    // 仅预热轻量记忆列表；记忆提案由 BotWorkbench 统一拉取，工作区文件清单延迟至切入「文件」Tab 后按需扫描。
     void refreshBotMemory(bot.id).catch(() => {})
-    void refreshSpace(bot.id).catch(() => {})
-  }, [bot.id, loadProposals])
+  }, [bot.id])
 
   useEffect(() => {
     if (!undo || undoHover) return
@@ -283,7 +280,7 @@ export function BotProfileColumn({
     }
     if (added > 0) {
       toast(t('space.added', { count: added, name: bot.name }), undefined, { tone: 'success' })
-      await refreshSpace(bot.id).catch(() => {})
+      await refreshSpace(bot.id, { force: true }).catch(() => {})
     }
   }
 

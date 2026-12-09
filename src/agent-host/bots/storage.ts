@@ -443,6 +443,41 @@ export interface SweepTempOptions {
 const MAX_STORED_REQUESTS = 500
 /** How deep the workspace size walk goes, against runaway nesting or link loops. */
 const MAX_WORKSPACE_WALK_DEPTH = 32
+/** 工作区体积单次扫描允许检查的最大文件系统条目数（目录 + 文件），避免巨型目录拖垮 agent-host。 */
+export const MAX_WORKSPACE_WALK_ENTRIES = 10_000
+/** 工作区体积单次扫描的时间预算（毫秒），超时后提前收口返回已统计体积。 */
+export const MAX_WORKSPACE_WALK_MS = 200
+/** 单目录内并发执行 lstat 的批次上限，控制 libuv 线程池压力。 */
+const WORKSPACE_WALK_CONCURRENCY = 6
+/** 每处理固定数量条目后让出一次事件循环，避免长目录遍历饿死其他主机 RPC。 */
+const WORKSPACE_WALK_YIELD_EVERY = 128
+/** 工作区总字节内存缓存有效期（毫秒），过期前复用缓存避免切页反复全盘扫描。 */
+export const WORKSPACE_BYTES_CACHE_TTL_MS = 30_000
+
+/** 工作区体积扫描的可选安全限流与预算参数。 */
+export interface WorkspaceBytesScanOptions {
+  maxDepth?: number
+  maxEntries?: number
+  maxDurationMs?: number
+  concurrency?: number
+  yieldEvery?: number
+  /** 可注入时间源（毫秒），便于确定性单元测试。 */
+  now?: () => number
+}
+
+/** 工作区体积扫描结果。 */
+export interface WorkspaceBytesScanResult {
+  totalBytes: number
+  visitedEntries: number
+  truncated: boolean
+}
+
+/** BotStorage 可选运行时调优参数。 */
+export interface BotStorageOptions {
+  workspaceBytesCacheTtlMs?: number
+  workspaceScanOptions?: WorkspaceBytesScanOptions
+  now?: () => number
+}
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
 /** Extensions taken as binary without decoding the file. */
@@ -804,31 +839,119 @@ function compareWorkspaceEntries(a: BotWorkspaceEntry, b: BotWorkspaceEntry): nu
   )
 }
 
-/** Total bytes of the workspace's regular files; links are not followed. */
-async function sumWorkspaceBytes(dir: string, depth = 0): Promise<number> {
-  if (depth > MAX_WORKSPACE_WALK_DEPTH) return 0
-  let entries
-  try {
-    entries = await readdir(dir, { withFileTypes: true })
-  } catch {
-    return 0
-  }
-  let total = 0
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue
-    const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      total += await sumWorkspaceBytes(full, depth + 1)
-    } else if (entry.isFile()) {
-      try {
-        const info = await lstat(full)
-        if (info.isFile()) total += info.size
-      } catch {
-        // Deleted meanwhile.
+/**
+ * 统计工作区普通文件总字节数（BFS + 受限并发 lstat + 事件循环让出 + 条目/时间预算保护）；
+ * 绝不跟随任何符号链接。
+ */
+export async function scanWorkspaceBytes(
+  dir: string,
+  options?: WorkspaceBytesScanOptions,
+): Promise<WorkspaceBytesScanResult> {
+  const maxDepth = Math.max(0, options?.maxDepth ?? MAX_WORKSPACE_WALK_DEPTH)
+  const maxEntries = Math.max(0, options?.maxEntries ?? MAX_WORKSPACE_WALK_ENTRIES)
+  const maxDurationMs = Math.max(0, options?.maxDurationMs ?? MAX_WORKSPACE_WALK_MS)
+  const concurrency = Math.max(1, options?.concurrency ?? WORKSPACE_WALK_CONCURRENCY)
+  const yieldEvery = Math.max(1, options?.yieldEvery ?? WORKSPACE_WALK_YIELD_EVERY)
+  const now = options?.now ?? (() => Date.now())
+  const startedAt = now()
+  const isTimedOut = () => now() - startedAt >= maxDurationMs
+  const yieldEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+  let totalBytes = 0
+  let visitedEntries = 0
+  let truncated = false
+  let opsSinceYield = 0
+  const queue: { dir: string; depth: number }[] = [{ dir, depth: 0 }]
+  let head = 0
+
+  while (head < queue.length) {
+    if (visitedEntries >= maxEntries || isTimedOut()) {
+      truncated = true
+      break
+    }
+    const current = queue[head++]!
+    let entries
+    try {
+      entries = await readdir(current.dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+
+    const files: string[] = []
+    let nonFileOps = 0
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      if (visitedEntries >= maxEntries || isTimedOut()) {
+        truncated = true
+        break
+      }
+      visitedEntries++
+      const full = path.join(current.dir, entry.name)
+      if (entry.isDirectory()) {
+        nonFileOps++
+        if (current.depth < maxDepth) {
+          queue.push({ dir: full, depth: current.depth + 1 })
+        }
+      } else if (entry.isFile()) {
+        files.push(full)
       }
     }
+
+    for (let i = 0; i < files.length; i += concurrency) {
+      if (isTimedOut()) {
+        truncated = true
+        break
+      }
+      const batch = files.slice(i, i + concurrency)
+      const sizes = await Promise.all(
+        batch.map(async (filePath) => {
+          try {
+            const info = await lstat(filePath)
+            return info.isFile() ? info.size : 0
+          } catch {
+            // 扫描期间文件可能被并发删除或不可读，安全忽略。
+            return 0
+          }
+        }),
+      )
+      for (const size of sizes) totalBytes += size
+      opsSinceYield += batch.length
+      if (opsSinceYield >= yieldEvery) {
+        opsSinceYield = 0
+        await yieldEventLoop()
+      }
+    }
+
+    if (truncated) break
+    opsSinceYield += nonFileOps
+    if (opsSinceYield >= yieldEvery) {
+      opsSinceYield = 0
+      await yieldEventLoop()
+    }
   }
-  return total
+
+  return { totalBytes, visitedEntries, truncated }
+}
+
+/** 采集工作区根目录及三块顶层空间目录的轻量 stat 指纹，用于低开销探测外部增删变更。 */
+async function workspaceTopLevelFingerprint(rootReal: string): Promise<string> {
+  const targets = [
+    rootReal,
+    path.join(rootReal, BOT_SPACE_FOLDERS.notes),
+    path.join(rootReal, BOT_SPACE_FOLDERS.inbox),
+    path.join(rootReal, BOT_SPACE_FOLDERS.temp),
+  ]
+  const stats = await Promise.all(
+    targets.map(async (target) => {
+      try {
+        const info = await stat(target, { bigint: true })
+        return `${info.ino}:${info.mtimeNs}:${info.ctimeNs}:${info.size}`
+      } catch {
+        return 'missing'
+      }
+    }),
+  )
+  return stats.join('|')
 }
 
 /** 临时目录中单个顶层条目的扫描快照，用于配额统计与 LRU 淘汰。 */
@@ -1354,21 +1477,105 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
   }
 }
 
+/** 工作区总字节内存缓存项。 */
+interface WorkspaceBytesCacheEntry {
+  rootReal: string
+  fingerprint: string
+  totalBytes: number
+  updatedAt: number
+  truncated: boolean
+}
+
+/** 进行中的工作区体积扫描去重记录。 */
+interface WorkspaceBytesInFlightEntry {
+  rootReal: string
+  fingerprint: string
+  generation: number
+  promise: Promise<number>
+}
+
 /** File-backed storage for Bot configs, ROLE.md files, avatars, and dispatch ledger. */
 export class BotStorage {
   readonly botsRoot: string
   readonly requestsFile: string
   readonly handoffsFile: string
   readonly runtimeFile: string
+  private readonly workspaceBytesCacheTtlMs: number
+  private readonly workspaceScanOptions?: WorkspaceBytesScanOptions
+  private readonly now: () => number
+  private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
+  private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
+  private readonly workspaceBytesGeneration = new Map<string, number>()
 
   constructor(
     userDataPath: string,
     private readonly log: LogFn,
+    options?: BotStorageOptions,
   ) {
     this.botsRoot = path.join(userDataPath, 'bots')
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
     this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
     this.runtimeFile = path.join(userDataPath, 'state', 'bots-runtime.json')
+    this.workspaceBytesCacheTtlMs = Math.max(
+      0,
+      options?.workspaceBytesCacheTtlMs ?? WORKSPACE_BYTES_CACHE_TTL_MS,
+    )
+    this.workspaceScanOptions = options?.workspaceScanOptions
+    this.now = options?.now ?? (() => Date.now())
+  }
+
+  /** 失效指定 Bot 的工作区体积缓存并单调递增代际，防止在途旧扫描结果回写污染缓存。 */
+  invalidateWorkspaceBytesCache(botId: string): void {
+    this.workspaceBytesCache.delete(botId)
+    this.workspaceBytesInFlight.delete(botId)
+    this.workspaceBytesGeneration.set(botId, (this.workspaceBytesGeneration.get(botId) ?? 0) + 1)
+  }
+
+  /** 读取工作区总字节数：命中未过期缓存直接返回，否则合并并发扫描并在安全预算内刷新缓存。 */
+  private async readWorkspaceBytes(botId: string, rootReal: string): Promise<number> {
+    const now = this.now()
+    const fingerprint = await workspaceTopLevelFingerprint(rootReal)
+    const cached = this.workspaceBytesCache.get(botId)
+    if (
+      cached &&
+      cached.rootReal === rootReal &&
+      cached.fingerprint === fingerprint &&
+      now - cached.updatedAt < this.workspaceBytesCacheTtlMs
+    ) {
+      return cached.totalBytes
+    }
+
+    const existing = this.workspaceBytesInFlight.get(botId)
+    if (existing && existing.rootReal === rootReal && existing.fingerprint === fingerprint) {
+      return existing.promise
+    }
+
+    const generation = this.workspaceBytesGeneration.get(botId) ?? 0
+    const promise = scanWorkspaceBytes(rootReal, {
+      ...this.workspaceScanOptions,
+      now: this.workspaceScanOptions?.now ?? this.now,
+    })
+      .then((result) => {
+        if ((this.workspaceBytesGeneration.get(botId) ?? 0) === generation) {
+          this.workspaceBytesCache.set(botId, {
+            rootReal,
+            fingerprint,
+            totalBytes: result.totalBytes,
+            updatedAt: this.now(),
+            truncated: result.truncated,
+          })
+        }
+        return result.totalBytes
+      })
+      .finally(() => {
+        const active = this.workspaceBytesInFlight.get(botId)
+        if (active?.promise === promise) {
+          this.workspaceBytesInFlight.delete(botId)
+        }
+      })
+
+    this.workspaceBytesInFlight.set(botId, { rootReal, fingerprint, generation, promise })
+    return promise
   }
 
   /** Directory holding a single Bot's files. */
@@ -1513,7 +1720,7 @@ export class BotStorage {
       part(BOT_SPACE_FOLDERS.notes),
       part(BOT_SPACE_FOLDERS.inbox),
       part(BOT_SPACE_FOLDERS.temp),
-      sumWorkspaceBytes(rootReal),
+      this.readWorkspaceBytes(botId, rootReal),
     ])
     const loose = root.filter((entry) => !folders.has(entry.name) && !entry.name.startsWith('.'))
     return {
@@ -1564,6 +1771,7 @@ export class BotStorage {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
         throw error
       }
+      this.invalidateWorkspaceBytesCache(botId)
       return spaceEntry(candidate, bytes.byteLength, Date.now())
     }
     throw new Error('Too many files of the same name in the Bot space')
@@ -1658,6 +1866,7 @@ export class BotStorage {
       }
     }
 
+    if (removed > 0) this.invalidateWorkspaceBytesCache(botId)
     return removed
   }
 
@@ -1712,7 +1921,7 @@ export class BotStorage {
     }
     const [entries, totalBytes] = await Promise.all([
       listWorkspaceDir(targetReal, relPosix, rootReal, platform),
-      sumWorkspaceBytes(rootReal),
+      this.readWorkspaceBytes(botId, rootReal),
     ])
     return {
       botId,
@@ -1796,6 +2005,7 @@ export class BotStorage {
         await rm(full, { recursive: !item.isSymbolicLink(), force: true })
         removed++
       }
+      if (removed > 0) this.invalidateWorkspaceBytesCache(botId)
       return { removed }
     }
 
@@ -1828,6 +2038,7 @@ export class BotStorage {
     }
     if (linkInfo.isSymbolicLink()) {
       await rm(safeTarget, { force: true })
+      this.invalidateWorkspaceBytesCache(botId)
       return { removed: 1 }
     }
     const targetReal = await realpath(safeTarget)
@@ -1835,6 +2046,7 @@ export class BotStorage {
       throw invalidParams('Path escapes Bot workspace via symlink')
     }
     await rm(targetReal, { recursive: true, force: true })
+    this.invalidateWorkspaceBytesCache(botId)
     return { removed: 1 }
   }
 
@@ -1935,6 +2147,7 @@ export class BotStorage {
 
   /** Removes a Bot's directory on disk (session retention is handled by BotManager). */
   async deleteBotDir(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
   }
 
