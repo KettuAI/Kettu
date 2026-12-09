@@ -22,6 +22,7 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -60,9 +61,12 @@ function useAsk(): { label: string; agentId: AgentId | null; hostId: string | nu
   }
 }
 
-/** Whether any panel or split resize handle is actively being dragged. */
-function isDraggingResizeHandle(): boolean {
-  return document.querySelector('[data-slot="resizable-handle"][data-separator="active"]') !== null
+/** Whether any panel, split, or shell resize handle is actively being dragged. */
+function isDraggingResizeHandle(element: Element | null): boolean {
+  return (
+    isShellResizing(element) ||
+    document.querySelector('[data-slot="resizable-handle"][data-separator="active"]') !== null
+  )
 }
 
 /**
@@ -137,9 +141,12 @@ export function TerminalView({
       fitNow(instance)
     }
 
+    const shellResizeDefer = createShellResizeDeferrer(el, fitAfterDrag)
+
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
-      const dragging = isDraggingResizeHandle()
+      if (shellResizeDefer.defer()) return
+      const dragging = isDraggingResizeHandle(el)
       if (dragging && !waitingPointerUp) {
         waitingPointerUp = true
         window.addEventListener('pointerup', fitAfterDrag, { once: true })
@@ -165,6 +172,7 @@ export function TerminalView({
     if (area) glide.observe(area, { attributes: true, attributeFilter: ['data-glide'] })
     return () => {
       clearTimeout(timer)
+      shellResizeDefer.dispose()
       if (waitingPointerUp) {
         window.removeEventListener('pointerup', fitAfterDrag)
         window.removeEventListener('pointercancel', fitAfterDrag)

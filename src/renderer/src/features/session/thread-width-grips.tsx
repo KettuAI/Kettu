@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   dragThreadWidth,
@@ -43,10 +44,17 @@ function useSize(outer: RefObject<HTMLDivElement | null>, box: RefObject<HTMLDiv
       )
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(room, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(room)
     observer.observe(column)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [outer, box])
   return size
 }

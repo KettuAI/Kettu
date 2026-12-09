@@ -61,6 +61,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
+import { createShellResizeDeferrer } from './shell-resize'
 import {
   clearPaneGlideDom,
   finishPaneGlideState,
@@ -98,6 +99,9 @@ const BrowserPane = lazy(() =>
 
 // The content and the panel share one minimum width.
 const MIN_WIDTH = 360
+// Latest measured pane area width; kept outside React state because it is only read when opening
+// an artifact panel and must not re-render the whole workspace on every resize frame.
+let lastAreaWidth = 0
 // The panel keeps one width whatever tab it shows.
 const PANEL = { id: 'side-panel', defaultSize: '480px', minSize: MIN_WIDTH } as const
 // An artifact opens the panel at the width tier its kind reads at: the middle one for a canvas, a
@@ -264,12 +268,11 @@ export function SidePanelArea({
   const renderProjectPath = heldProjectPath
   const doc = useViewStore((s) => shownDoc(s, renderPanel))
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
-  const [areaWidth, setAreaWidth] = useState(0)
   const artifactWidth = useArtifactsStore((s) => {
     const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
     return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
   })
-  const fits = artifactWidth !== null && areaWidth - artifactWidth >= CONTENT_ROOM
+  const fits = artifactWidth !== null && lastAreaWidth - artifactWidth >= CONTENT_ROOM
   const openSize = fits ? `${artifactWidth}px` : PANEL.defaultSize
   // Taken once as the panel opens; what it shows next keeps the width it has.
   const [opensAt, setOpensAt] = useState({ open: !!held, size: openSize })
@@ -287,11 +290,20 @@ export function SidePanelArea({
   useLayoutEffect(() => {
     const area = areaRef.current
     if (!area) return
+    const syncWidth = () => {
+      const next = Math.round(area.clientWidth)
+      if (next > 0) lastAreaWidth = next
+    }
+    const resizeDefer = createShellResizeDeferrer(area, syncWidth)
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setAreaWidth(Math.round(entry.contentRect.width))
+      if (resizeDefer.defer()) return
+      if (entry) lastAreaWidth = Math.round(entry.contentRect.width)
     })
     observer.observe(area)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)

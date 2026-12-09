@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type RefObject } from 'react'
 import { onAppEvent } from '@renderer/app/events'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
@@ -121,10 +122,15 @@ export function ReplyMarks({
       if (records.some((r) => !layer.contains(r.target))) schedule()
     })
     mutations.observe(column, { childList: true, subtree: true, characterData: true })
-    const sizes = new ResizeObserver(schedule)
+    const resizeDefer = createShellResizeDeferrer(column, schedule)
+    const sizes = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      schedule()
+    })
     sizes.observe(column)
     return () => {
       cancelAnimationFrame(frame)
+      resizeDefer.dispose()
       mutations.disconnect()
       sizes.disconnect()
       marked.delete(key)

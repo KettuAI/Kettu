@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { BoundedMap } from '@renderer/lib/bounded-map'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useLinkOpener } from '@renderer/features/session/composer/link-opener'
 import { useLinkSessionId } from '@renderer/features/session/open-link'
 import type { PictureControls } from '@renderer/features/session/media/picture-zoom'
@@ -126,11 +127,16 @@ export default function PdfStage({
       viewer.setDocument(opened.document)
       linkService.setDocument(opened.document, null)
 
-      const resized = new ResizeObserver(() => {
+      const syncFit = () => {
         if (!viewer.pagesCount) return
         fit = widthFit()
         if (atFit || viewer.currentScale < fit) zoomTo(fit)
         else report()
+      }
+      const resizeDefer = createShellResizeDeferrer(container, syncFit)
+      const resized = new ResizeObserver(() => {
+        if (resizeDefer.defer()) return
+        syncFit()
       })
       resized.observe(container)
 
@@ -157,6 +163,7 @@ export default function PdfStage({
       container.addEventListener('wheel', onWheel, { passive: false })
 
       teardown = () => {
+        resizeDefer.dispose()
         resized.disconnect()
         container.removeEventListener('click', onLink, true)
         container.removeEventListener('wheel', onWheel)

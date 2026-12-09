@@ -20,6 +20,7 @@ import { Button } from '@renderer/components/affect/button'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { setDeviceStream } from '@renderer/stores/devices'
@@ -156,9 +157,16 @@ export function DeviceScreen({
       if (width > 0 && height > 0) setRoom({ width, height })
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(element, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
 
   useEffect(() => {

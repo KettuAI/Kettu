@@ -56,6 +56,7 @@ import {
 } from '@shared/artifact-runtime/document-sheet'
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
 import { formatShortcut } from '@renderer/lib/platform'
 import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
@@ -224,11 +225,18 @@ export function DocumentSheet({
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
+    const resizeDefer = createShellResizeDeferrer(el, () => {
+      setRoom(Math.round(el.clientWidth))
+    })
     const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
       if (entry) setRoom(Math.round(entry.contentRect.width))
     })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
   const marking = !!walk && latest && version === walk.to
   const docParagraphs = useDocParagraphs(id, version)

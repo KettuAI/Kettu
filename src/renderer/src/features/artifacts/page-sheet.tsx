@@ -13,6 +13,7 @@ import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import { Dropdown, Icon, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { errorMessage } from '@renderer/lib/host'
 import { usePageWidth, type PageWidth } from '@renderer/stores/artifact-page-width'
 import { CompareDock, type CompareSwitch } from './compare-dock'
@@ -119,11 +120,18 @@ export function PageSheet({
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
+    const resizeDefer = createShellResizeDeferrer(el, () => {
+      setRoom(Math.round(el.clientWidth))
+    })
     const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
       if (entry) setRoom(Math.round(entry.contentRect.width))
     })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
 
   // The file the frame loads: one asked for at once, and on a new version or a reload the one a

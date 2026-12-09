@@ -38,6 +38,7 @@ import {
 } from '@renderer/features/board/floating-board-glide'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
@@ -504,9 +505,16 @@ function SessionBody({
     }
     syncComposerHeight()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(syncComposerHeight)
+    const resizeDefer = createShellResizeDeferrer(composer, syncComposerHeight)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      syncComposerHeight()
+    })
     observer.observe(composer)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [mountFloatingBoard, sessionId])
 
   useLayoutEffect(() => {
@@ -525,9 +533,16 @@ function SessionBody({
     }
     check()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(check)
+    const resizeDefer = createShellResizeDeferrer(stage, check)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      check()
+    })
     observer.observe(stage)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- measureOverlayMetrics reads the pre-resize DOM snapshot before setPanelBoardNarrow commits
   }, [boardHost, sessionId])
 

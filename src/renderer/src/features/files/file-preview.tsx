@@ -58,6 +58,7 @@ import {
   PaneIcon,
   PanelButton,
 } from '@renderer/features/shell/panel-button'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   canDownloadFromProject,
@@ -1529,11 +1530,17 @@ function PictureStage({
 
   useEffect(() => {
     if (!element) return
+    const syncStage = () => setStage({ width: element.clientWidth, height: element.clientHeight })
+    const resizeDefer = createShellResizeDeferrer(element, syncStage)
     const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
       if (entry) setStage({ width: entry.contentRect.width, height: entry.contentRect.height })
     })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [element])
 
   useEffect(() => {
