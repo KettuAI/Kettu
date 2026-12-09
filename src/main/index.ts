@@ -811,7 +811,11 @@ async function start(): Promise<void> {
           ? { kind: 'app' }
           : target.kind === 'new-session'
             ? { kind: 'new-session' }
-            : { kind: 'session', sessionId: target.sessionId },
+            : {
+                kind: 'session',
+                sessionId: target.sessionId,
+                ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+              },
       )
     },
     updateStatus: () => updaterMade?.getStatus() ?? null,

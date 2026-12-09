@@ -1,6 +1,8 @@
 // Request-to-row model, batch eligibility, and badge counting for the Overview Inbox.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { botChatOfSession } from '@shared/bots'
+import { userWaitingCount } from '@shared/session-groups'
 import type {
   AgentId,
   PendingPermission,
@@ -13,7 +15,13 @@ import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import { relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import type { SessionNode } from '@renderer/stores/sessions'
-import { countByState, overviewRows, replyLine, type OverviewRow } from './model'
+import {
+  countByState,
+  overviewRows,
+  replyLine,
+  type OverviewRow,
+  type OverviewRowsOptions,
+} from './model'
 
 export type InboxRequestKind =
   'permission' | 'decision' | 'question' | 'plan' | 'form' | 'workflow' | 'access' | 'step' | 'task'
@@ -666,28 +674,33 @@ export function hasOwnTaskNeed(
 }
 
 /**
- * Sidebar Overview badge counts across every connected host:
- * - `waiting`: individual pending requests on non-bot_work active sessions plus tasks waiting on
- *   human/review/blocked steps not already represented by a step session's `permissionCount`.
- * - `ready`: ready-to-deliver sessions and tasks (fallback when `waiting === 0`).
+ * 侧边栏总览角标计数（覆盖所有已连接宿主）：
+ * - `waiting`：所有未归档会话直接需要用户处理的等待项总数（`bot_work` 仅计直审非工具请求，不与 `bot_main` 上报卡重复）
+ *   加上仅由工作流任务自身阻塞的人工/审阅步骤；
+ * - `ready`：无等待项时回退展示的可交付条目数。
  */
 export function overviewBadgeCounts(
   tasks: Record<string, TaskSummary>,
   sessionsById: Record<string, SessionSummary>,
   overviewTree: readonly SessionNode[],
   escalatedWorkIds?: ReadonlySet<string>,
+  options?: OverviewRowsOptions,
 ): OverviewBadgeCounts {
   let waiting = 0
+  const bots = options?.bots
   for (const summary of Object.values(sessionsById)) {
     if (summary.archivedAt !== null) continue
-    // Bot work sessions are read-only; escalated requests are counted on their Bot main chat.
-    if (summary.origin === 'bot_work') continue
-    if (summary.permissionCount > 0) waiting += summary.permissionCount
+    if (summary.origin === 'bot_main') {
+      const bot = summary.bot?.botId ? bots?.[summary.bot.botId] : undefined
+      if (bot && botChatOfSession(bot, summary.id)?.archived) continue
+    }
+    const count = userWaitingCount(summary)
+    if (count > 0) waiting += count
   }
   for (const task of Object.values(tasks)) {
     if (hasOwnTaskNeed(task, sessionsById)) waiting += 1
   }
-  const ready = countByState(overviewRows(tasks, overviewTree, escalatedWorkIds)).ready
+  const ready = countByState(overviewRows(tasks, overviewTree, escalatedWorkIds, options)).ready
   return { waiting, ready }
 }
 

@@ -791,6 +791,55 @@ describe('answers', () => {
     })
     expect(s.helper().of('answered')).toEqual([{ type: 'answered', id: 'a1', result: 'answered' }])
   })
+
+  it('surfaces direct non-tool requests on bot_work while keeping tool permissions filtered out', async () => {
+    const botWork = summary('w-origin', {
+      origin: 'bot_work',
+      projectPath: '/work/review',
+      title: 'Review MR',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 2,
+      directPermissionCount: 1,
+      updatedAt: 220,
+    })
+    const originEntry: ThreadEntry = {
+      kind: 'browser_origin',
+      id: 'o1',
+      requestId: 9,
+      origin: 'https://devops.aliyun.com',
+      decision: null,
+      after: null,
+    }
+    const s = setup([botWork], { 'w-origin': [TOOL, originEntry] })
+    await started(s)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+
+    const requests = sentRequests(s)
+    expect(requests.map((r) => [r.key, r.kind])).toEqual([['w-origin#o1', 'origin']])
+
+    // 在灵动岛点击直接允许站点授权，路由到 browser.answerOrigin。
+    s.helper().say({ type: 'answer', id: 'a-origin', request: 'w-origin#o1', option: 'session' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.request).toHaveBeenCalledWith('browser.answerOrigin', {
+      sessionId: 'w-origin',
+      entryId: 'o1',
+      decision: 'session',
+    })
+    expect(s.helper().of('answered')).toEqual([
+      { type: 'answered', id: 'a-origin', result: 'answered' },
+    ])
+
+    // 点击打开请求时携带 entryId 供渲染端精准定位卡片。
+    s.helper().say({ type: 'openRequest', request: 'w-origin#o1' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.opened).toContainEqual({
+      kind: 'session',
+      hostKey: 'local',
+      sessionId: 'w-origin',
+      entryId: 'o1',
+    })
+  })
 })
 
 describe('opens and pops', () => {
@@ -859,6 +908,35 @@ describe('opens and pops', () => {
       { type: 'pop', row: 's1', kind: 'turn-ended', title: 'Done', body: 'kettu' },
       { type: 'pop', row: 's1', kind: 'turn-ended', title: 'Done', body: 'kettu' },
     ])
+  })
+
+  it('flushes queued summary updates before emitting attention pop so newly waiting sessions carry row', async () => {
+    const s = setup([], {}, [], { windowFocused: () => false })
+    await started(s)
+    // session.summary 刚进入 50ms 合批队列尚未 flush，紧接着收到 permission attention。
+    s.emit({
+      type: 'session.summary',
+      summary: summary('bm-1', {
+        origin: 'bot_main',
+        status: 'awaiting_permission',
+        attention: 'permission',
+        permissionCount: 1,
+      }),
+    })
+    s.bridge.attention({
+      sessionId: 'bm-1',
+      kind: 'permission',
+      title: '云效评审助手',
+      body: 'Open https://devops.aliyun.com',
+      front: { any: false, devices: [] },
+    })
+    const pop = s.helper().of('pop').at(-1)!
+    expect(pop).toMatchObject({
+      type: 'pop',
+      row: 'bm-1',
+      kind: 'permission',
+      title: '云效评审助手',
+    })
   })
 
   it('leaves a workflow task to its notification, popping nothing for it', async () => {

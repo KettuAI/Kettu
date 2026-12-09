@@ -2,6 +2,13 @@
 // in one of five states, with its steps as every view draws them.
 
 import { isActivelyRunning, isWaitingBackground, type SessionOutputs } from '@shared/agent-host'
+import {
+  botChatOfSession,
+  botRequestChatSession,
+  isBotRequestAwaitingApproval,
+  type BotRequest,
+  type BotView,
+} from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import type { StepState, TaskSummary } from '@shared/workflow'
 import { joinBackground, type Background } from '@renderer/features/sidebar/row-status'
@@ -94,13 +101,55 @@ export function childSessionState(node: SessionNode): Exclude<OverviewState, 're
   return null
 }
 
-function sessionState(
-  node: SessionNode,
-  escalatedWorkIds?: ReadonlySet<string>,
-): OverviewState | null {
+/** 总览行计算的可选 Bot 上下文，用于过滤已归档对话及对已上报工作会话去重。 */
+export interface OverviewRowsOptions {
+  bots?: Record<string, BotView>
+  requestsById?: Record<string, BotRequest>
+}
+
+interface BotWorkOverviewContext {
+  escalatedWorkIds?: ReadonlySet<string>
+  waitingBotMainIds: ReadonlySet<string>
+  waitingBotIds: ReadonlySet<string>
+  botMainByWorkId: ReadonlyMap<string, string>
+}
+
+function childWaitingInNode(node: SessionNode): boolean {
+  return node.children.some(
+    (child) =>
+      child.summary.archivedAt == null &&
+      (child.permissionCount > 0 || child.summary.status === 'awaiting_permission'),
+  )
+}
+
+function sessionState(node: SessionNode, workCtx?: BotWorkOverviewContext): OverviewState | null {
   const { summary } = node
   if (summary.origin === 'bot_work') {
-    if (escalatedWorkIds ? escalatedWorkIds.has(summary.id) : node.permissionCount > 0) return 'you'
+    const directWaiting = (summary.directPermissionCount ?? 0) > 0
+    const childWaiting = childWaitingInNode(node)
+    if (directWaiting || childWaiting) return 'you'
+
+    const isEscalated = workCtx?.escalatedWorkIds
+      ? workCtx.escalatedWorkIds.has(summary.id)
+      : node.permissionCount > 0
+    if (isEscalated) {
+      const targetMain = workCtx?.botMainByWorkId.get(summary.id)
+      const coveredByWaitingMain = targetMain
+        ? (workCtx?.waitingBotMainIds.has(targetMain) ?? false)
+        : Boolean(summary.bot?.botId && workCtx?.waitingBotIds.has(summary.bot.botId))
+      if (!coveredByWaitingMain) return 'you'
+      // 对应 bot_main 已在等你处理：避免同一上报审批在 Flow/Timeline 重复展示为两条「等你处理」行。
+      const childRunning = node.children.some(
+        (c) => !c.summary.archivedAt && (c.running || c.summary.status === 'starting'),
+      )
+      if (childRunning) return 'running'
+      if (summary.attention === 'error' || summary.status === 'failed') return 'stopped'
+      if (sessionBackground(node) !== null) return 'waiting'
+      const unread =
+        summary.attention === 'unread' ||
+        node.children.some((c) => !c.summary.archivedAt && c.summary.attention === 'unread')
+      return unread ? 'ready' : null
+    }
     if (summary.attention === 'error' || summary.status === 'failed') return 'stopped'
     const starting =
       summary.status === 'starting' ||
@@ -112,7 +161,7 @@ function sessionState(
       node.children.some((c) => !c.summary.archivedAt && c.summary.attention === 'unread')
     return unread ? 'ready' : null
   }
-  if (node.permissionCount > 0) return 'you'
+  if (node.permissionCount > 0 || summary.status === 'awaiting_permission') return 'you'
   if (summary.attention === 'error' || summary.status === 'failed') return 'stopped'
   const starting =
     summary.status === 'starting' ||
@@ -125,11 +174,28 @@ function sessionState(
   return unread ? 'ready' : null
 }
 
+/** 从 Bot 请求表解析上报待审批工作会话与目标 bot_main 的映射。 */
+function resolveBotMainByWorkId(
+  requestsById: Record<string, BotRequest> | undefined,
+  bots: Record<string, BotView> | undefined,
+): Map<string, string> {
+  const map = new Map<string, string>()
+  if (!requestsById) return map
+  for (const req of Object.values(requestsById)) {
+    if (!isBotRequestAwaitingApproval(req) || !req.sessionId) continue
+    const bot = bots?.[req.botId]
+    const targetMain = req.escalatedSessionId ?? (bot ? botRequestChatSession(bot, req) : null)
+    if (targetMain) map.set(req.sessionId, targetMain)
+  }
+  return map
+}
+
 /** The rows of every state, the latest first within each. */
 export function overviewRows(
   tasks: Record<string, TaskSummary>,
   sessions: readonly SessionNode[],
   escalatedWorkIds?: ReadonlySet<string>,
+  options?: OverviewRowsOptions,
 ): OverviewRow[] {
   const rows: OverviewRow[] = []
   for (const task of Object.values(tasks)) {
@@ -145,8 +211,47 @@ export function overviewRows(
       updatedAt: task.updatedAt,
     })
   }
+  const bots = options?.bots
+  const waitingBotMainIds = new Set<string>()
+  const waitingBotIds = new Set<string>()
+  const botWorkNodes: SessionNode[] = []
+
+  // 第一阶段：先分类普通会话与未归档的 bot_main，收集已在「等你处理」中的 Bot 主对话用于第二阶段防重。
   for (const node of sessions) {
-    const state = sessionState(node, escalatedWorkIds)
+    if (node.summary.origin === 'bot_work') {
+      botWorkNodes.push(node)
+      continue
+    }
+    if (node.summary.origin === 'bot_main') {
+      const bot = node.summary.bot?.botId ? bots?.[node.summary.bot.botId] : undefined
+      if (bot && botChatOfSession(bot, node.summary.id)?.archived) continue
+    }
+    const state = sessionState(node)
+    if (!state) continue
+    if (node.summary.origin === 'bot_main' && state === 'you') {
+      waitingBotMainIds.add(node.summary.id)
+      if (node.summary.bot?.botId) waitingBotIds.add(node.summary.bot.botId)
+    }
+    rows.push({
+      kind: 'session',
+      key: `session:${node.summary.id}`,
+      state,
+      node,
+      projectPath: node.summary.projectPath,
+      hostId: hostOfPath(node.summary.projectPath),
+      updatedAt: node.summary.updatedAt,
+    })
+  }
+
+  // 第二阶段：分类 bot_work 工作会话，已由对应 bot_main 承载的上报审批不再重复展示。
+  const workCtx: BotWorkOverviewContext = {
+    escalatedWorkIds,
+    waitingBotMainIds,
+    waitingBotIds,
+    botMainByWorkId: resolveBotMainByWorkId(options?.requestsById, bots),
+  }
+  for (const node of botWorkNodes) {
+    const state = sessionState(node, workCtx)
     if (!state) continue
     rows.push({
       kind: 'session',

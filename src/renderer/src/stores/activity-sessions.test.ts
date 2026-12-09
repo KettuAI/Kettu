@@ -795,4 +795,29 @@ describe('activityItems — Bot 对话与 Bot 启动的工作会话接入（方�
       ),
     ).toBe('Dev · kettu · kettu-it2')
   })
+
+  it('bot_work 触发直审非工具权限（directPermissionCount > 0）时进入 waiting 桶而非被折叠到 running', () => {
+    const project = makeProject('/proj/kettu', { name: 'kettu' })
+    const bot = makeBot('bot-review', { name: '云效评审助手' })
+    const workDirect = makeSummary('work-direct', {
+      origin: 'bot_work',
+      projectPath: '/proj/kettu',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+      directPermissionCount: 1,
+      updatedAt: 80,
+      bot: { botId: 'bot-review', role: 'work', botName: '云效评审助手' },
+    })
+    const items = activityItems({ [workDirect.id]: workDirect }, {}, [project], {
+      bots: { 'bot-review': bot },
+    })
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({
+      kind: 'session',
+      id: 'work-direct',
+      bucket: 'waiting',
+      status: { waiting: 1 },
+    })
+  })
 })

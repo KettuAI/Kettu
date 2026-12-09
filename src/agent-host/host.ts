@@ -145,7 +145,9 @@ import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import type {
   AgentId,
   DigestedThreadEntry,
+  FormValues,
   FromDevice,
+  QuestionAnswer,
   ThreadEntry,
   UserContent,
 } from '@shared/thread'
@@ -3045,6 +3047,9 @@ export class AgentHost {
             sessionId: summary.id,
             status: summary.status,
             permissionCount: summary.permissionCount,
+            ...(summary.directPermissionCount !== undefined
+              ? { directPermissionCount: summary.directPermissionCount }
+              : {}),
             error: lastTurnError(summary.lastTurn),
             branch: summary.branch,
             archivedAt: summary.archivedAt,
@@ -6315,23 +6320,34 @@ export class AgentHost {
     this.options.send({ type: 'host:report', requestId: message.requestId, result })
   }
 
+  /** 统一受理权限响应：`bot_work` 先经 BotManager 走幂等锁、并发槽位与主对话双向消卡链路，其余交由会话层处理。 */
+  private async respondPermission(
+    sessionId: string,
+    requestId: string,
+    answer:
+      { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
+    from?: FromDevice,
+  ): Promise<void> {
+    if (this.sessions.isBotWork(sessionId)) {
+      const handled = await this.bots.answerWorkPermissionFromUser(
+        sessionId,
+        requestId,
+        answer,
+        from,
+      )
+      if (handled) return
+    }
+    await this.sessions.respond(sessionId, requestId, answer, from)
+  }
+
   /** Allow once from a request's notification; a request already answered elsewhere is left. */
   answerPermission(sessionId: string, requestId: string, optionId: string): void {
-    try {
-      void Promise.resolve(this.sessions.respond(sessionId, requestId, { optionId })).catch(
-        (error: unknown) => {
-          this.diagnostics.log(
-            'info',
-            `A notification's answer was not taken: ${(error as Error).message}`,
-          )
-        },
-      )
-    } catch (error) {
+    void this.respondPermission(sessionId, requestId, { optionId }).catch((error: unknown) => {
       this.diagnostics.log(
         'info',
         `A notification's answer was not taken: ${(error as Error).message}`,
       )
-    }
+    })
   }
 
   /** Takes the paths main granted for attachments, then says so, before main answers the renderer. */
@@ -8841,18 +8857,7 @@ export class AgentHost {
           : values
             ? { values }
             : { optionId: optionId!, ...(note === undefined ? {} : { note }) }
-        const from = fromDevice(device)
-        // 允许在 bot_work 工作会话内就地审批，由 BotManager 统一走幂等锁、并发槽位与主对话双向消卡链路。
-        if (sessions.isBotWork(sessionId)) {
-          const handled = await this.bots.answerWorkPermissionFromUser(
-            sessionId,
-            requestId,
-            answer,
-            from,
-          )
-          if (handled) return
-        }
-        return sessions.respond(sessionId, requestId, answer, from)
+        return this.respondPermission(sessionId, requestId, answer, fromDevice(device))
       },
       'git.status': async ({ projectPath, watcher }, { portId }) => {
         const git = this.requireGit()
@@ -9340,9 +9345,8 @@ export class AgentHost {
         browserApp(ctx)
         this.reportBrowserTabs(ctx.portId, sessionId, tabs)
       },
-      // The first answer goes to the page, whose waiting call then settles the card.
+      // 允许在普通会话与 Bot 工作会话中回应控制步骤交接，避免 bot_work 触发浏览器人工登录时被误拦。
       'control.answerAsk': ({ sessionId, entryId, outcome }, { device }) => {
-        sessions.assertUserWritable(sessionId)
         sessions.answerControlAsk(sessionId, entryId, outcome, fromDevice(device))
         const target = this.browserTurns.targetOf(sessionId)
         if (!target || target.kind === 'main') {

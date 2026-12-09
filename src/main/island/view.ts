@@ -121,7 +121,13 @@ export interface BuiltView {
 }
 
 export type RequestOwner =
-  | { hostKey: string; sessionId: string; decisionEntryId?: string; taskId?: never }
+  | {
+      hostKey: string
+      sessionId: string
+      entryId?: string
+      decisionEntryId?: string
+      taskId?: never
+    }
   | { hostKey: string; taskId: string }
 
 const ORIGIN_DECISIONS: BrowserOriginDecision[] = ['session', 'project', 'deny']
@@ -772,6 +778,7 @@ export function buildView(
       requestOwners.set(built.request.key, {
         hostKey: state.key,
         sessionId: summary.id,
+        entryId: pending.entryId,
         ...(pending.kind === 'decision' ? { decisionEntryId: pending.entryId } : {}),
       })
     }

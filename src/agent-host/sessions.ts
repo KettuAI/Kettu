@@ -3033,9 +3033,13 @@ export class SessionManager {
     // while the session is not live.
     const persistedDecisions =
       !live && record.archivedAt === undefined ? (record.waitingDecisions?.length ?? 0) : 0
+    const waitingCards = this.deps.cards?.waiting(record.id) ?? 0
     const permissionCount =
-      (live ? this.waitingCountOf(live, now) : persistedDecisions) +
-      (this.deps.cards?.waiting(record.id) ?? 0)
+      (live ? this.waitingCountOf(live, now) : persistedDecisions) + waitingCards
+    const directPermissionCount =
+      record.origin === 'bot_work'
+        ? (live ? this.directWaitingCountOf(live, now) : persistedDecisions) + waitingCards
+        : 0
     let attention: SessionAttention = 'none'
     if (permissionCount > 0) attention = 'permission'
     else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
@@ -3068,6 +3072,7 @@ export class SessionManager {
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
       permissionCount,
+      ...(directPermissionCount > 0 ? { directPermissionCount } : {}),
       createdAt: record.createdAt,
       updatedAt: session?.updatedAt ?? record.updatedAt,
       parentId: record.parentId,
@@ -3907,19 +3912,21 @@ export class SessionManager {
     const waiting: Record<string, string[]> = {}
     const now = this.now()
     for (const live of this.live.values()) {
-      // Bot work session requests are handled by the owning Bot or escalated into its main chat.
-      if (live.record.origin === 'bot_work') continue
-      count += this.waitingCountOf(live, now)
-      const ids = this.waitingIdsOf(live, now)
+      // bot_work 的工具权限由所属 Bot 接管或上报到主对话，此处仅计入无法上报的直审等待项（站点/应用/设备/控制等）。
+      const liveCount =
+        live.record.origin === 'bot_work'
+          ? this.directWaitingCountOf(live, now)
+          : this.waitingCountOf(live, now)
+      const ids =
+        live.record.origin === 'bot_work'
+          ? this.directWaitingIdsOf(live, now)
+          : this.waitingIdsOf(live, now)
+      count += liveCount
       if (ids.length > 0) waiting[live.id] = ids
       stampWaiting(live, ids, now)
     }
     for (const record of this.records.values()) {
-      if (
-        this.live.has(record.id) ||
-        record.archivedAt !== undefined ||
-        record.origin === 'bot_work'
-      ) {
+      if (this.live.has(record.id) || record.archivedAt !== undefined) {
         continue
       }
       const pending = record.waitingDecisions
@@ -3948,14 +3955,14 @@ export class SessionManager {
       if (status === 'awaiting_permission' || (status === 'running' && !waitingBackground)) {
         running++
       }
-      if (live.record.origin !== 'bot_work' && this.waitingCountOf(live, now) > 0) waiting++
+      const liveWaiting =
+        live.record.origin === 'bot_work'
+          ? this.directWaitingCountOf(live, now)
+          : this.waitingCountOf(live, now)
+      if (liveWaiting > 0) waiting++
     }
     for (const record of this.records.values()) {
-      if (
-        this.live.has(record.id) ||
-        record.archivedAt !== undefined ||
-        record.origin === 'bot_work'
-      ) {
+      if (this.live.has(record.id) || record.archivedAt !== undefined) {
         continue
       }
       if ((record.waitingDecisions?.length ?? 0) > 0) waiting++
@@ -6767,10 +6774,26 @@ export class SessionManager {
       })
   }
 
+  /** 当前等待用户直接就地处理的非工具请求数（扣除由 Bot 接管/上报的 `live.permissions`）。 */
+  private directWaitingCountOf(live: Live, now = this.now()): number {
+    return Math.max(0, this.waitingCountOf(live, now) - live.permissions.size)
+  }
+
   /** 返回当前等待中请求的标识列表：权限用 requestId，其余用条目 ID。 */
   private waitingIdsOf(live: Live, now = this.now()): string[] {
     return [
       ...live.permissions.keys(),
+      ...live.workRequests.keys(),
+      ...this.activeOriginEntryIds(live, now),
+      ...live.apps.values(),
+      ...live.setups.values(),
+      ...(live.ask ? [live.ask.entryId] : []),
+    ]
+  }
+
+  /** 返回不经 Bot 接管/上报的非工具等待项标识列表，供 `bot_work` 的角标与推送同步使用。 */
+  private directWaitingIdsOf(live: Live, now = this.now()): string[] {
+    return [
       ...live.workRequests.keys(),
       ...this.activeOriginEntryIds(live, now),
       ...live.apps.values(),
@@ -9002,7 +9025,24 @@ export class SessionManager {
     this.persist(live)
     this.updateBadge()
     const permission = draft.permission!
-    const allow = permission.options.find((o) => o.kind === 'allow_once')
+    // 复用全站统一的 allowOnceOption 安全护栏，避免对表单/提问/计划/多行高危命令发出无效快捷审批按钮导致点击失败卡住。
+    const toolForNotice: ToolEntry | undefined =
+      permission.plan || permission.questions || permission.elicitation
+        ? undefined
+        : {
+            kind: 'tool',
+            id: entryId,
+            title: draft.toolTitle,
+            toolKind: draft.toolKind,
+            status: 'pending',
+            locations: draft.locations,
+            content: [],
+            ...(draft.rawInput !== undefined ? { rawInput: draft.rawInput } : {}),
+            permission,
+            permissionResult: null,
+          }
+    const allowOptionId = allowOnceOption(toolForNotice, permission.options)
+    const allow = allowOptionId ? permission.options.find((o) => o.id === allowOptionId) : undefined
     const deny = permission.options.find((o) => o.kind === 'reject_once')
     const body =
       permission.questions && permission.questions.length > 0 && permission.questions[0]!.question

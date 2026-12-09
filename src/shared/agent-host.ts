@@ -1258,6 +1258,11 @@ export interface SessionSummary {
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
   permissionCount: number
+  /**
+   * Bot 工作会话（`bot_work`）中不经 Bot 接管或上报、须由用户直接就地处理的等待项数量
+   * （如浏览器站点授权、应用/设备/界面授权、控制交接、决策/GenUI 卡片或工作流建议）；仅在值大于 0 时提供。
+   */
+  directPermissionCount?: number
   createdAt: number
   updatedAt: number
   parentId: string | null

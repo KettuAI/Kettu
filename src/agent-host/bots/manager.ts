@@ -11159,6 +11159,7 @@ export class BotManager {
     sessionId: string
     status: string
     permissionCount: number
+    directPermissionCount?: number
     error?: string | null
     branch?: string | null
     archivedAt?: number | null
@@ -12772,6 +12773,7 @@ export class BotManager {
     update: {
       status: string
       permissionCount: number
+      directPermissionCount?: number
       error?: string | null
       branch?: string | null
       archivedAt?: number | null
@@ -12848,7 +12850,10 @@ export class BotManager {
           update.lastTurnEndedAt === null)
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
-          if (this.hasEscalatedWorkPermission(request.sessionId)) {
+          if (
+            (update.directPermissionCount ?? 0) > 0 ||
+            this.hasEscalatedWorkPermission(request.sessionId)
+          ) {
             request.status = 'waiting_user'
           } else if (this.hasHandlingWorkPermission(request.sessionId)) {
             request.status = 'running'

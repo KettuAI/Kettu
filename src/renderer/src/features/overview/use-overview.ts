@@ -26,16 +26,22 @@ function escalatedWorkSet(
 export function useOverviewRows(): OverviewRow[] {
   const tasks = useTasksStore((s) => s.summaries)
   const byId = useSessionsStore((s) => s.byId)
+  const bots = useBotsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
   return useMemo(
-    () => overviewRows(tasks, activeOverviewTree(byId), escalatedWorkSet(requestsById)),
-    [tasks, byId, requestsById],
+    () =>
+      overviewRows(tasks, activeOverviewTree(byId), escalatedWorkSet(requestsById), {
+        bots,
+        requestsById,
+      }),
+    [tasks, byId, bots, requestsById],
   )
 }
 
 let cachedBadge: {
   tasks: object
   byId: object
+  bots: object
   requestsById: object
   counts: OverviewBadgeCounts
 } | null = null
@@ -43,11 +49,13 @@ let cachedBadge: {
 function computeBadge(
   tasks: Parameters<typeof overviewRows>[0],
   byId: Parameters<typeof activeOverviewTree>[0],
+  bots: ReturnType<typeof useBotsStore.getState>['byId'],
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById'],
 ): OverviewBadgeCounts {
   if (
     cachedBadge?.tasks !== tasks ||
     cachedBadge.byId !== byId ||
+    cachedBadge.bots !== bots ||
     cachedBadge.requestsById !== requestsById
   ) {
     const counts = overviewBadgeCounts(
@@ -55,15 +63,16 @@ function computeBadge(
       byId,
       activeOverviewTree(byId),
       escalatedWorkSet(requestsById),
+      { bots, requestsById },
     )
     if (
       cachedBadge &&
       cachedBadge.counts.waiting === counts.waiting &&
       cachedBadge.counts.ready === counts.ready
     ) {
-      cachedBadge = { tasks, byId, requestsById, counts: cachedBadge.counts }
+      cachedBadge = { tasks, byId, bots, requestsById, counts: cachedBadge.counts }
     } else {
-      cachedBadge = { tasks, byId, requestsById, counts }
+      cachedBadge = { tasks, byId, bots, requestsById, counts }
     }
   }
   return cachedBadge.counts
@@ -75,8 +84,9 @@ function computeBadge(
  */
 export function useOverviewBadge(): OverviewBadgeCounts {
   const tasks = useTasksStore((s) => s.summaries)
+  const bots = useBotsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
-  return useSessionsStore((s) => computeBadge(tasks, s.byId, requestsById))
+  return useSessionsStore((s) => computeBadge(tasks, s.byId, bots, requestsById))
 }
 
 /** Total waiting + ready items (kept for callers expecting a single count). */

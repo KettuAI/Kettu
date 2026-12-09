@@ -3,6 +3,7 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs } from '@shared/agent-host'
+import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { backgroundText, hasNamedBackground } from '@renderer/features/sidebar/row-status'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
@@ -58,9 +59,12 @@ export function useRowFacts(row: OverviewRow): RowFacts {
   const { t } = useTranslation('overview')
   const { t: tt } = useTranslation('tasks')
   const { t: ts } = useTranslation('sidebar')
+  const { t: tb } = useTranslation('bots')
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const view = useTasksStore((s) => (row.kind === 'task' ? s.views[row.task.id] : undefined))
+  const botId = row.kind === 'session' ? (row.node.summary.bot?.botId ?? null) : null
+  const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
   const read = useSessionOutputs(row)
   return useMemo(() => {
     const host = namesHosts ? hostName(row.hostId) : null
@@ -115,9 +119,13 @@ export function useRowFacts(row: OverviewRow): RowFacts {
       })),
     ]
     const background = row.state === 'waiting' ? sessionBackground(row.node) : null
+    const waitingCount =
+      summary.origin === 'bot_work' && (summary.directPermissionCount ?? 0) > 0
+        ? summary.directPermissionCount!
+        : Math.max(1, row.node.permissionCount)
     const now =
       row.state === 'you'
-        ? t('now.requests', { count: row.node.permissionCount })
+        ? t('now.requests', { count: waitingCount })
         : row.state === 'stopped'
           ? t('now.failed')
           : row.state === 'running'
@@ -127,9 +135,20 @@ export function useRowFacts(row: OverviewRow): RowFacts {
                 ? t('now.waiting', { work: backgroundText(ts, background) })
                 : t('now.waitingBackground')
               : (replyLine(read?.reply) ?? t('now.finished'))
+    const isBotMain = summary.origin === 'bot_main'
+    const chat = isBotMain && bot ? botChatOfSession(bot, summary.id) : null
+    const rawBotTitle =
+      chat?.title || (chat?.kind === 'main' ? tb('chats.main') : sessionTitle(summary))
+    const title = isBotMain
+      ? botSessionTitle(summary.bot, rawBotTitle, bot?.name)
+      : sessionTitle(summary)
     return {
-      title: sessionTitle(summary),
-      project: summary.scratch ? ts('project.noProject') : basename(hostPath(summary.projectPath)),
+      title,
+      project: isBotMain
+        ? ''
+        : summary.scratch
+          ? ts('project.noProject')
+          : basename(hostPath(summary.projectPath)),
       by: agentName(summary.agentId, row.hostId),
       host,
       steps,
@@ -138,22 +157,29 @@ export function useRowFacts(row: OverviewRow): RowFacts {
       since: read?.turnStartedAt ?? summary.updatedAt,
       read,
       open: () => {
-        if (summary.origin === 'bot_work' && row.state === 'you' && summary.bot?.botId) {
-          const botId = summary.bot.botId
-          const botsState = useBotsStore.getState()
-          const bot = botsState.byId[botId]
-          const req = Object.values(botsState.requestsById).find((r) => r.sessionId === summary.id)
-          openBotChat(
-            botId,
-            req?.escalatedSessionId ?? bot?.mainSessionId ?? null,
-            req?.escalatedEntryId ?? null,
-          )
+        if (isBotMain && !summary.archivedAt && summary.bot?.botId) {
+          openBotChat(summary.bot.botId, summary.id)
           return
+        }
+        if (
+          summary.origin === 'bot_work' &&
+          row.state === 'you' &&
+          summary.bot?.botId &&
+          !(summary.directPermissionCount && summary.directPermissionCount > 0)
+        ) {
+          const targetBotId = summary.bot.botId
+          const botsState = useBotsStore.getState()
+          const req = Object.values(botsState.requestsById).find((r) => r.sessionId === summary.id)
+          // 仅当工作会话已将权限上报到主对话时跳转主对话；未上报直审项直接打开工作会话就地处理。
+          if (req?.escalatedSessionId) {
+            openBotChat(targetBotId, req.escalatedSessionId, req.escalatedEntryId ?? null)
+            return
+          }
         }
         openSession(summary.id, summary.projectPath)
       },
     }
-  }, [row, view, read, namesHosts, hostName, t, tt, ts])
+  }, [row, view, bot, read, namesHosts, hostName, t, tt, ts, tb])
 }
 
 function useSessionOutputs(row: OverviewRow): SessionOutputs | null {

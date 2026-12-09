@@ -25,12 +25,20 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
 }))
 
+const openBotChatMock = vi.fn()
+const openSessionMock = vi.fn()
+const revealMessageMock = vi.fn()
+
 vi.mock('@renderer/features/bots/open-bot-chat', () => ({
-  openBotChat: vi.fn(),
+  openBotChat: (...args: unknown[]) => openBotChatMock(...args),
 }))
 
 vi.mock('@renderer/stores/view', () => ({
-  openSession: vi.fn(),
+  openSession: (...args: unknown[]) => openSessionMock(...args),
+}))
+
+vi.mock('@renderer/stores/reveal', () => ({
+  revealMessage: (...args: unknown[]) => revealMessageMock(...args),
 }))
 
 interface EffectSlot {
@@ -219,10 +227,12 @@ import {
   forgetInboxSession,
   inboxHostOpened,
   observeInboxSessionSummary,
+  openRequestSession,
   receiveInboxSuggestion,
   resetInboxRequestsStore,
   useInboxRequests,
 } from '@renderer/features/overview/use-inbox-requests'
+import { entryToInboxItem } from '@renderer/features/overview/inbox-model'
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -282,6 +292,9 @@ async function flushMicrotasks(): Promise<void> {
 describe('useInboxRequests (#4618)', () => {
   beforeEach(() => {
     hostMock.mockReset()
+    openBotChatMock.mockReset()
+    openSessionMock.mockReset()
+    revealMessageMock.mockReset()
     resetInboxRequestsStore()
     resetSuggestionsStore()
     useSessionsStore.setState({ byId: {} })
@@ -435,6 +448,83 @@ describe('useInboxRequests (#4618)', () => {
     expect(hostMock).toHaveBeenCalledTimes(2)
 
     forgetInboxSession('s-1')
+    view.unmount()
+  })
+
+  it('bot_work 带直审非工具权限时进入 Inbox 并过滤工具条目，openRequestSession 对 bot_main 切对话定位卡片', async () => {
+    const botWork = makeSummary({
+      id: 'bw-1',
+      origin: 'bot_work',
+      permissionCount: 2,
+      directPermissionCount: 1,
+      bot: { botId: 'bot-1', botName: '云效评审助手', role: 'work' },
+    })
+    const botMain = makeSummary({
+      id: 'bm-topic-2',
+      origin: 'bot_main',
+      permissionCount: 1,
+      bot: { botId: 'bot-1', botName: '云效评审助手', role: 'main' },
+    })
+    observeInboxSessionSummary(botWork)
+    observeInboxSessionSummary(botMain)
+    useSessionsStore.setState({ byId: { [botWork.id]: botWork, [botMain.id]: botMain } })
+
+    const originEntry = {
+      kind: 'browser_origin' as const,
+      id: 'e-origin',
+      requestId: 7,
+      origin: 'https://devops.aliyun.com',
+      decision: null,
+      after: null,
+    }
+    const toolEntry = {
+      kind: 'tool' as const,
+      id: 'e-tool',
+      title: 'Run shell',
+      toolKind: 'execute' as const,
+      status: 'pending' as const,
+      locations: [],
+      content: [],
+      permission: {
+        requestId: 'req-tool',
+        options: [{ id: 'once', name: 'Allow', kind: 'allow_once' as const }],
+      },
+      permissionResult: null,
+    }
+
+    hostMock.mockImplementation(async (_method: string, params: { sessionId: string }) => {
+      if (params.sessionId === botWork.id) {
+        return {
+          entries: [toolEntry, originEntry],
+          askedAt: { 'e-origin': 2_000 },
+          suggestions: [],
+        }
+      }
+      return { entries: [originEntry], askedAt: { 'e-origin': 3_000 }, suggestions: [] }
+    })
+
+    const view = mountHook(() => useInboxRequests([], 'zh-CN'))
+    await flushMicrotasks()
+
+    // bot_work 仅暴露非工具直审项（browser_origin），不重复暴露工具权限；bot_main 正常暴露自身站点授权（按 askedAt 倒序）。
+    expect(view.current.map((item) => item.key)).toEqual(['bm-topic-2:e-origin', 'bw-1:e-origin'])
+
+    // 从 Inbox 打开 bot_main 自身站点授权时，精准走 openBotChat 切换对话并定位卡片。
+    const mainItem = entryToInboxItem(originEntry, botMain, 3_000)!
+    openRequestSession(mainItem)
+    expect(openBotChatMock).toHaveBeenCalledWith('bot-1', 'bm-topic-2', 'e-origin')
+    expect(openSessionMock).not.toHaveBeenCalled()
+
+    // 从 Inbox 打开 bot_work 的非工具直审项时，直接打开工作会话并定位对应条目。
+    const workItem = entryToInboxItem(originEntry, botWork, 2_000)!
+    openRequestSession(workItem)
+    expect(openSessionMock).toHaveBeenCalledWith('bw-1', '/repo')
+    expect(revealMessageMock).toHaveBeenCalledWith({
+      sessionId: 'bw-1',
+      entryId: 'e-origin',
+      pos: null,
+    })
+
     view.unmount()
   })
 })

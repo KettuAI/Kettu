@@ -61,7 +61,7 @@ export function panelHeight(value: unknown): number | null {
 }
 
 /** Where main sends the user: the panel's targets, and a session, as the island opens one. */
-export type OpenTarget = TrayTarget | { kind: 'session'; sessionId: string }
+export type OpenTarget = TrayTarget | { kind: 'session'; sessionId: string; entryId?: string }
 
 const PAGE_COMMANDS = {
   usage: 'open-usage',
@@ -97,7 +97,11 @@ export function openTrayTarget(target: OpenTarget): void {
       sendCommand({ kind: PAGE_COMMANDS[target.page] })
       return
     case 'session':
-      sendCommand({ kind: 'open-session', sessionId: target.sessionId })
+      sendCommand({
+        kind: 'open-session',
+        sessionId: target.sessionId,
+        ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+      })
   }
 }
 
