@@ -97,6 +97,28 @@ export interface PiRegisteredProviderPayload {
   }[]
 }
 
+export interface DshProviderLaunchModel {
+  id: string
+  name: string
+  contextWindow?: number
+  maxTokens?: number
+  input?: ('text' | 'image')[]
+}
+
+/** DeepSeek Harness (`dsh --profile sdk`) 单会话静态模型服务商直连配置。 */
+export interface DshProviderLaunchPayload {
+  providerKey: string
+  displayName: string
+  api: 'anthropic-messages' | 'openai-completions' | 'openai-responses'
+  baseUrl: string
+  model: string
+  authKind: ProviderAuthKind
+  /** 仅通过子进程环境变量传入 dsh，绝不写入临时 `--patch` 文件或用户配置文件。 */
+  apiKey: string | null
+  headers?: Record<string, string>
+  models: DshProviderLaunchModel[]
+}
+
 /** 启动或打开 Kettu 托管会话时应用到智能体适配器的覆盖配置。 */
 export interface SessionProviderLaunchSpec {
   /** 合并到智能体进程环境的变量。 */
@@ -117,6 +139,8 @@ export interface SessionProviderLaunchSpec {
   }
   /** Pi 扩展注册单个模型服务商的负载（通过进程环境变量传入并在加载后销毁）。 */
   piProvider?: PiRegisteredProviderPayload
+  /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
+  dshProvider?: DshProviderLaunchPayload
 }
 
 export interface TerminalConfigContext {
@@ -500,6 +524,106 @@ export function buildSessionProviderLaunch(
       return {
         env: { [PI_PROVIDERS_ENV]: JSON.stringify([payload]) },
         piProvider: payload,
+      }
+    }
+
+    case 'deepseek': {
+      const listed =
+        input.provider.models.length > 0
+          ? input.provider.models
+          : [
+              {
+                id: model,
+                name: model,
+                contextWindow: contextWindow ?? undefined,
+                maxOutputTokens: undefined,
+              },
+            ]
+      const seen = new Set<string>()
+      const dshModels: DshProviderLaunchModel[] = []
+      const pushModel = (entry: {
+        id: string
+        name?: string
+        contextWindow?: number | null
+        maxOutputTokens?: number | null
+      }): void => {
+        const trimmedId = entry.id.trim()
+        if (!trimmedId || seen.has(trimmedId)) return
+        seen.add(trimmedId)
+        const ctx = (trimmedId === model ? contextWindow : null) ?? entry.contextWindow ?? null
+        const maxTokens =
+          typeof entry.maxOutputTokens === 'number' &&
+          Number.isInteger(entry.maxOutputTokens) &&
+          entry.maxOutputTokens > 0
+            ? entry.maxOutputTokens
+            : undefined
+        dshModels.push({
+          id: trimmedId,
+          name: entry.name?.trim() || trimmedId,
+          ...(typeof ctx === 'number' && Number.isInteger(ctx) && ctx > 0
+            ? { contextWindow: ctx }
+            : {}),
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
+          input: ['text', 'image'],
+        })
+      }
+      for (const m of listed) {
+        pushModel(m)
+      }
+      pushModel({ id: model, name: model, contextWindow })
+      if (fastModel !== model) pushModel({ id: fastModel, name: fastModel })
+      if (subagentModel !== model && subagentModel !== fastModel) {
+        pushModel({ id: subagentModel, name: subagentModel })
+      }
+
+      const headers: Record<string, string> = { ...customHeaders }
+      let resolvedApiKey: string | null = null
+      if (input.protocol === 'anthropic') {
+        if (token && input.provider.authKind === 'bearer') {
+          if (!findHeaderInsensitive(headers, 'authorization')) {
+            headers.Authorization = `Bearer ${token}`
+          }
+        } else if (token && input.provider.authKind === 'x-api-key') {
+          resolvedApiKey = token
+        } else {
+          // pi-ai 的 anthropic-messages 要求存在 apiKey 或鉴权头；免鉴权本机反代未自带鉴权头时补占位符。
+          const hasExplicitAuth =
+            Boolean(findHeaderInsensitive(headers, 'authorization')) ||
+            Boolean(findHeaderInsensitive(headers, 'x-api-key')) ||
+            Boolean(findHeaderInsensitive(headers, 'cf-aig-authorization'))
+          if (!hasExplicitAuth) resolvedApiKey = 'local-no-key'
+        }
+      } else {
+        if (token && input.provider.authKind === 'bearer') {
+          resolvedApiKey = token
+        } else if (token && input.provider.authKind === 'x-api-key') {
+          if (!findHeaderInsensitive(headers, 'x-api-key')) {
+            headers['x-api-key'] = token
+          }
+          resolvedApiKey = token
+        } else {
+          // pi-ai 的 OpenAI 系列协议要求存在 apiKey 或 Authorization 头；免鉴权本机反代补占位符。
+          const hasExplicitAuth =
+            Boolean(findHeaderInsensitive(headers, 'authorization')) ||
+            Boolean(findHeaderInsensitive(headers, 'cf-aig-authorization'))
+          if (!hasExplicitAuth) resolvedApiKey = 'local-no-key'
+        }
+      }
+
+      const dshProvider: DshProviderLaunchPayload = {
+        providerKey,
+        displayName: input.provider.name.trim() || providerKey,
+        api: piApiForProtocol(input.protocol),
+        baseUrl,
+        model,
+        authKind: input.provider.authKind,
+        apiKey: resolvedApiKey,
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        models: dshModels,
+      }
+      return {
+        env: {},
+        dshProvider,
       }
     }
 
