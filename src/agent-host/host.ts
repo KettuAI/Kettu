@@ -2180,6 +2180,23 @@ export class AgentHost {
             { readOnly: false, browserTarget: true },
             SURFACE_ACCESS_WAIT_MS,
           ),
+        askUpload: (sessionId, upload) =>
+          this.sessions.surfaceAccessAsked(
+            sessionId,
+            { surface: 'browser', id: upload.id, name: upload.site },
+            {
+              readOnly: false,
+              browserUpload: {
+                url: upload.url,
+                files: upload.files.map((file) => ({
+                  path: file.path,
+                  name: file.name,
+                  size: file.size,
+                })),
+              },
+            },
+            SURFACE_ACCESS_WAIT_MS,
+          ),
         used: (sessionId, title) => this.sessions.surfaceUsed(sessionId, 'browser', title),
         shared: (sessionId, tabId) => sharedWith(this.sharedTabs, tabId, sessionId),
       },
@@ -7254,6 +7271,7 @@ export class AgentHost {
         projectPath: request.projectPath,
         ...(request.allowTab ? { allowTab: request.allowTab } : {}),
         ...(request.allowTarget ? { allowTarget: request.allowTarget } : {}),
+        ...(request.allowUpload ? { allowUpload: request.allowUpload } : {}),
         ...(request.isolated ? { isolated: true } : {}),
       })
     })

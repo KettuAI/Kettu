@@ -961,5 +961,30 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       engine: 'builtin',
       isolated: true,
     })
+
+    // 9. 扩展模式不支持 browser_upload_file：返回明确 unavailable 提示并引导回退 browser_ask_user；
+    // 隔离 Bot 会话仍优先触发既有的 not_allowed 外部浏览器拦截（#4602）。
+    const extUpload = await tools.call(17, 's-ext-upload', 'browser_upload_file', {
+      selector: 'input[type="file"]',
+      paths: ['/tmp/demo.pdf'],
+    })
+    expect('error' in extUpload).toBe(true)
+    if ('error' in extUpload) {
+      expect(extUpload.error.code).toBe('unavailable')
+      expect(extUpload.error.message).toContain('Desktop extension')
+      expect(extUpload.error.message).toContain('browser_ask_user')
+    }
+
+    const botUpload = await tools.call(
+      18,
+      'bot-work-ext-upload',
+      'browser_upload_file',
+      { selector: 'input[type="file"]', paths: ['/tmp/demo.pdf'] },
+      '',
+      undefined,
+      undefined,
+      { isolated: true },
+    )
+    expect('error' in botUpload && botUpload.error.code).toBe('not_allowed')
   })
 })

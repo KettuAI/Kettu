@@ -8,10 +8,14 @@ import {
   isBrowserForwardPort,
   loopbackForward,
   MAX_COMPANION_FORWARDS,
+  MAX_UPLOAD_FILES,
+  MAX_UPLOAD_PATH_CHARS,
   type BrowserCallAnswer,
   type BrowserCallRequest,
   type BrowserDeviceCall,
   type BrowserForward,
+  type BrowserUploadApprovalRequest,
+  type BrowserUploadFileInfo,
 } from '@shared/browser'
 import type { PortDevice } from '@shared/remote/device'
 import type { TurnSender } from './sessions'
@@ -37,14 +41,16 @@ export const BROWSER_GONE =
 /** What main or a desktop app answered a browser call: its result, or the error that refused it. */
 export function answerOf(result: unknown, problem: unknown): BrowserCallAnswer {
   const error = problem as
-    { code?: unknown; message?: unknown; tab?: unknown; target?: unknown } | undefined
+    | { code?: unknown; message?: unknown; tab?: unknown; target?: unknown; upload?: unknown }
+    | undefined
   if (error && typeof error === 'object') {
     const code = typeof error.code === 'string' && ERROR_CODES.has(error.code) ? error.code : null
     if (code) {
       const tab = code === 'needs_allow' ? tabOf(error.tab) : null
       const target = code === 'needs_allow' ? targetOf(error.target) : null
-      // A tab or external browser target that cannot be named cannot be asked about either.
-      if (code === 'needs_allow' && !tab && !target) {
+      const upload = code === 'needs_allow' ? uploadOf(error.upload) : null
+      // A tab, external browser target, or file upload request that cannot be named cannot be asked about either.
+      if (code === 'needs_allow' && !tab && !target && !upload) {
         return { error: { code: 'invalid', message: 'Main gave no answer to the call.' } }
       }
       return {
@@ -53,6 +59,7 @@ export function answerOf(result: unknown, problem: unknown): BrowserCallAnswer {
           message: typeof error.message === 'string' ? error.message : 'The call failed.',
           ...(tab ? { tab } : {}),
           ...(target ? { target } : {}),
+          ...(upload ? { upload } : {}),
         },
       }
     }
@@ -92,6 +99,36 @@ function targetOf(value: unknown): { id: string; name: string } | null {
   const { id, name } = (value ?? {}) as { id?: unknown; name?: unknown }
   if (typeof id !== 'string' || id === '' || id.length > MAX_TARGET_ID) return null
   return { id, name: typeof name === 'string' ? name.slice(0, MAX_TAB_TITLE) : id }
+}
+
+const MAX_UPLOAD_ID = 128
+const MAX_UPLOAD_SITE = 256
+const MAX_UPLOAD_URL = 8_192
+const MAX_UPLOAD_NAME = 512
+
+/** 解析 `needs_allow` 携带的待审批本地文件上传信息，拒绝畸形载荷。 */
+function uploadOf(value: unknown): BrowserUploadApprovalRequest | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { id, site, url, files } = value as {
+    id?: unknown
+    site?: unknown
+    url?: unknown
+    files?: unknown
+  }
+  if (typeof id !== 'string' || id === '' || id.length > MAX_UPLOAD_ID) return null
+  if (typeof site !== 'string' || site === '' || site.length > MAX_UPLOAD_SITE) return null
+  if (typeof url !== 'string' || url === '' || url.length > MAX_UPLOAD_URL) return null
+  if (!Array.isArray(files) || files.length === 0 || files.length > MAX_UPLOAD_FILES) return null
+  const parsed: BrowserUploadFileInfo[] = []
+  for (const item of files) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return null
+    const { path, name, size } = item as { path?: unknown; name?: unknown; size?: unknown }
+    if (typeof path !== 'string' || path === '' || path.length > MAX_UPLOAD_PATH_CHARS) return null
+    if (typeof name !== 'string' || name === '' || name.length > MAX_UPLOAD_NAME) return null
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return null
+    parsed.push({ path, name, size })
+  }
+  return { id, site, url, files: parsed }
 }
 
 /** The ports the host serves, as far as the browser's routing reads them. */
@@ -139,6 +176,15 @@ export class DeviceBrowserCalls {
 
   /** Sends the call to the app's port; it settles with the app's answer. */
   call(portId: string, request: BrowserCallRequest): Promise<BrowserCallAnswer> {
+    if (request.tool === 'browser_upload_file') {
+      return Promise.resolve({
+        error: {
+          code: 'unavailable',
+          message:
+            'browser_upload_file only supports local files on the same computer as the browser. Cross-host file upload is not supported; use browser_ask_user to ask the user to choose the file manually.',
+        },
+      })
+    }
     const url = request.tool === 'browser_navigate' ? request.args.url : undefined
     const forward = typeof url === 'string' ? loopbackForward(url) : null
     const servicePort = this.deps.servicePort()

@@ -150,6 +150,7 @@
     "browser_press_key": "Press key on page",
     "browser_scroll": "Scroll page",
     "browser_select_option": "Choose option on page",
+    "browser_upload_file": "Upload file on page",
     "browser_take_screenshot": "Browser screenshot",
     "browser_wait_for": "Wait for page",
     "browser_console_messages": "Read console",
@@ -369,6 +370,20 @@
   },
   "browserTargetAccess": {
     "where": "Opens and controls pages in this browser profile, using its sign-ins"
+  },
+  "browserUploadAccess": {
+    "where_one": "Uploads {{count}} local file from this computer to {{url}}",
+    "where_other": "Uploads {{count}} local files from this computer to {{url}}",
+    "filesTitle_one": "File to upload ({{count}})",
+    "filesTitle_other": "Files to upload ({{count}})",
+    "decision": {
+      "allow": "Allow upload",
+      "deny": "Don’t allow"
+    },
+    "answer": {
+      "allow": "Upload allowed",
+      "deny": "Upload denied"
+    }
   },
   "terminalRename": {
     "to": "To “{{name}}”",
@@ -1993,6 +2008,7 @@
       "terminal": "use your terminal",
       "tab": "use your tab",
       "browserTarget": "switch to your browser",
+      "browserUpload": "upload local files to",
       "terminalRename": "rename your terminal",
       "app": "use an app",
       "projectMcp": "start MCP servers",

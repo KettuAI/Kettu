@@ -299,6 +299,15 @@ export class RemoteBrowser {
 
   private async answer(hostId: string, call: BrowserDeviceCall): Promise<BrowserCallAnswer> {
     const { callId, sessionId, tool } = call
+    if (tool === 'browser_upload_file') {
+      return {
+        error: {
+          code: 'unavailable',
+          message:
+            'browser_upload_file only supports local files on the same computer as the browser. Cross-host file upload is not supported; use browser_ask_user to ask the user to choose the file manually.',
+        },
+      }
+    }
     const owner = this.hosts.get(sessionId)
     if ((owner !== undefined && owner !== hostId) || this.local.has(sessionId)) {
       return { error: { code: 'no_page', message: t('browserRemote.otherHost') } }
