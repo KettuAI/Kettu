@@ -1,0 +1,1133 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { SessionSummary } from '@shared/agent-host'
+import { DEFAULT_CHOICES, LIVE_ACTIVITY_V2, type DevicePush } from '@shared/remote/push'
+import type { RoundView, TaskStepSummary, TaskView, Workflow } from '@shared/workflow'
+import { parseHostActivity } from '../remote-host/notifications'
+import { Notifier, type PushJob } from '../remote-host/notifier'
+import {
+  buildHostActivitySnapshot,
+  HOST_ACTIVITY_ENDED_WINDOW_MS,
+  HOST_ACTIVITY_ERROR_WINDOW_MS,
+} from './live-activity'
+
+const BASE_NOW = 1_760_000_000_000
+
+const SAMPLE_WORKFLOW: Workflow = {
+  format: 1,
+  name: 'Feature Flow',
+  description: 'Design, build and ship a feature.',
+  locales: {},
+  sendBackLimit: 3,
+  steps: [
+    {
+      id: 'design',
+      name: 'Design',
+      prompt: 'Design it',
+      by: 'agent',
+      handIn: 'document',
+      outcomes: [{ name: 'Done', to: ['build'], end: null, limit: null }],
+      youReview: true,
+      hint: null,
+      reviewOf: [],
+      tools: { mcp: [], skills: [] },
+    },
+    {
+      id: 'build',
+      name: 'Build',
+      prompt: 'Build it',
+      by: 'agent',
+      handIn: 'outcome',
+      outcomes: [{ name: 'Done', to: ['ship'], end: null, limit: null }],
+      youReview: false,
+      hint: null,
+      reviewOf: [],
+      tools: { mcp: [], skills: [] },
+    },
+    {
+      id: 'ship',
+      name: 'Ship it',
+      prompt: 'Confirm shipping',
+      by: 'you',
+      handIn: 'outcome',
+      outcomes: [{ name: 'Yes', to: [], end: 'done', limit: null }],
+      youReview: false,
+      hint: null,
+      reviewOf: [],
+      tools: { mcp: [], skills: [] },
+    },
+  ],
+}
+
+function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: 'session-1',
+    agentId: 'claude-code',
+    projectPath: '/Users/dev/Kettu',
+    scratch: false,
+    title: 'Origin chat',
+    status: 'ready',
+    attention: 'none',
+    permissionCount: 0,
+    createdAt: BASE_NOW - 60_000,
+    updatedAt: BASE_NOW - 10_000,
+    parentId: null,
+    origin: 'user',
+    routine: null,
+    description: null,
+    missing: false,
+    branch: null,
+    pr: null,
+    cache: null,
+    model: null,
+    pinnedAt: null,
+    archivedAt: null,
+    acpSessionId: null,
+    ...overrides,
+  }
+}
+
+function makeRound(overrides: Partial<RoundView> = {}): RoundView {
+  return {
+    id: 'r-1',
+    stepId: 'design',
+    n: 1,
+    state: 'working',
+    by: { agentId: 'claude-code', model: 'sonnet', effort: null },
+    pickedBy: { kind: 'first' },
+    reason: null,
+    sessionId: 'step-design-1',
+    branch: null,
+    queuedAt: BASE_NOW - 50_000,
+    startedAt: BASE_NOW - 49_000,
+    endedAt: null,
+    outcome: null,
+    note: null,
+    document: null,
+    sentBack: null,
+    stuck: null,
+    asking: false,
+    merge: null,
+    ...overrides,
+  }
+}
+
+function makeStep(overrides: Partial<TaskStepSummary> = {}): TaskStepSummary {
+  return {
+    id: 'design',
+    name: 'Design',
+    state: 'not_reached',
+    rounds: 0,
+    agentId: null,
+    sessionId: null,
+    startedAt: null,
+    endedAt: null,
+    ...overrides,
+  }
+}
+
+function makeTask(overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    id: 't-111111111111',
+    projectPath: '/Users/dev/Kettu',
+    title: 'Fix Live Activity',
+    text: 'Keep Live Activity alive for workflows',
+    workflowId: 'wf-feature',
+    workflowName: 'Feature Flow',
+    status: 'running',
+    end: null,
+    steps: [
+      makeStep({
+        id: 'design',
+        name: 'Design',
+        state: 'running',
+        rounds: 1,
+        agentId: 'claude-code',
+        sessionId: 'step-design-1',
+      }),
+      makeStep({ id: 'build', name: 'Build', state: 'not_reached' }),
+      makeStep({ id: 'ship', name: 'Ship it', state: 'not_reached' }),
+    ],
+    at: 1,
+    needsYou: false,
+    needKinds: [],
+    error: false,
+    running: true,
+    branch: null,
+    worktreePath: null,
+    agents: ['claude-code'],
+    pinnedAt: null,
+    archivedAt: null,
+    unread: false,
+    createdAt: BASE_NOW - 50_000,
+    updatedAt: BASE_NOW - 5_000,
+    endedAt: null,
+    from: { sessionId: 'origin-chat' },
+    pace: 'balanced',
+    paceReason: null,
+    workflow: SAMPLE_WORKFLOW,
+    workflowHash: 'hash',
+    pins: {},
+    notes: [],
+    rounds: [makeRound()],
+    waiting: [],
+    arrows: [],
+    needs: [],
+    ...overrides,
+  }
+}
+
+describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
+  it('工作流启动后即使原发起会话已空闲，仍以稳定任务级条目在 running 中保活', () => {
+    const originIdle = makeSession({ id: 'origin-chat', status: 'ready', attention: 'none' })
+    const queuedTask = makeTask({
+      steps: [
+        makeStep({ id: 'design', name: 'Design', state: 'waiting', rounds: 1 }),
+        makeStep({ id: 'build', name: 'Build', state: 'not_reached' }),
+        makeStep({ id: 'ship', name: 'Ship it', state: 'not_reached' }),
+      ],
+      rounds: [
+        makeRound({
+          state: 'queued',
+          sessionId: null,
+          startedAt: null,
+        }),
+      ],
+    })
+
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [originIdle],
+      tasks: [queuedTask],
+    })
+
+    // 刚启动尚未建步骤会话时平滑回退到原发起会话 ID，并通过跨进程解析校验。
+    expect(snap.running).toEqual([
+      {
+        sessionId: 'origin-chat',
+        agentId: 'claude-code',
+        title: 'Fix Live Activity',
+        turnStartedAt: queuedTask.createdAt,
+        project: 'Kettu',
+        phase: 'working',
+        plan: { done: 0, total: 3, current: 'Design' },
+        parentId: null,
+      },
+    ])
+    expect(snap.error).toEqual([])
+    expect(snap.ended).toEqual([])
+    expect(parseHostActivity(snap)).toEqual(snap)
+
+    // 若无原发起会话且尚无步骤会话，兜底使用任务 ID 且保持合法协议格式。
+    const standaloneTask = makeTask({
+      id: 't-222222222222',
+      from: null,
+      agents: [],
+      rounds: [],
+      waiting: [{ stepId: 'design', since: BASE_NOW - 1_000, blocked: null, pick: null }],
+      steps: [
+        makeStep({ id: 'design', name: 'Design', state: 'waiting' }),
+        makeStep({ id: 'build', name: 'Build', state: 'not_reached' }),
+      ],
+    })
+    const standaloneSnap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [standaloneTask],
+    })
+    expect(standaloneSnap.running[0]).toMatchObject({
+      sessionId: 't-222222222222',
+      agentId: 'kettu',
+      plan: { done: 0, total: 2, current: 'Design' },
+      parentId: null,
+    })
+    expect(parseHostActivity(standaloneSnap)).toEqual(standaloneSnap)
+  })
+
+  it('步骤切换间隙不掉线且实时更新进度与本机步骤实时活动，远端步骤不误用远端 sessionId', () => {
+    const step1Summary = makeSession({
+      id: 'step-design-1',
+      origin: 'task',
+      status: 'running',
+      phase: 'execute',
+      activity: {
+        entryId: 'tool-1',
+        toolKind: 'execute',
+        title: 'Run tests',
+        detail: 'pnpm vitest run',
+        startedAt: BASE_NOW - 3_000,
+      },
+    })
+
+    // 阶段 1：步骤 1 本机执行中，复用其工具活动、phase 与 activityKind。
+    const step1Running = makeTask()
+    const snap1 = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [step1Running],
+      stepSessionSummary: (id) => (id === 'step-design-1' ? step1Summary : null),
+    })
+    expect(snap1.running).toEqual([
+      {
+        sessionId: 'step-design-1',
+        agentId: 'claude-code',
+        title: 'Fix Live Activity',
+        turnStartedAt: step1Running.createdAt,
+        project: 'Kettu',
+        body: 'pnpm vitest run',
+        phase: 'execute',
+        activityKind: 'execute',
+        plan: { done: 0, total: 3, current: 'Design' },
+        parentId: null,
+      },
+    ])
+
+    // 阶段 2：步骤 1 刚完成，步骤 2 尚在 waiting（尚未创建 step-build-1）的切换间隙。
+    const betweenSteps = makeTask({
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          state: 'done',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'step-design-1',
+        }),
+        makeStep({ id: 'build', name: 'Build', state: 'waiting', rounds: 0 }),
+        makeStep({ id: 'ship', name: 'Ship it', state: 'not_reached' }),
+      ],
+      rounds: [
+        makeRound({
+          id: 'r-1',
+          stepId: 'design',
+          state: 'done',
+          sessionId: 'step-design-1',
+          endedAt: BASE_NOW - 1_000,
+          outcome: 'Done',
+        }),
+      ],
+      waiting: [{ stepId: 'build', since: BASE_NOW - 1_000, blocked: null, pick: null }],
+    })
+    const snap2 = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [betweenSteps],
+    })
+    expect(snap2.running).toEqual([
+      {
+        sessionId: 'step-design-1',
+        agentId: 'claude-code',
+        title: 'Fix Live Activity',
+        turnStartedAt: betweenSteps.createdAt,
+        project: 'Kettu',
+        phase: 'working',
+        plan: { done: 1, total: 3, current: 'Build', lastCompleted: 'Design' },
+        parentId: null,
+      },
+    ])
+
+    // 阶段 3：步骤 2 在远端主机上运行，不得误传远端 sessionId，而是回退至最近本机步骤 ID 并展示远端主机名。
+    const remoteStep = makeTask({
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          state: 'done',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'step-design-1',
+        }),
+        makeStep({
+          id: 'build',
+          name: 'Build',
+          state: 'running',
+          rounds: 1,
+          agentId: 'codex',
+          sessionId: 'remote-only-sid',
+          hostId: 'remote-linux',
+          hostName: 'kettu-it2',
+        }),
+        makeStep({ id: 'ship', name: 'Ship it', state: 'not_reached' }),
+      ],
+      rounds: [
+        makeRound({
+          id: 'r-1',
+          stepId: 'design',
+          state: 'done',
+          sessionId: 'step-design-1',
+          endedAt: BASE_NOW - 20_000,
+          outcome: 'Done',
+        }),
+        makeRound({
+          id: 'r-2',
+          stepId: 'build',
+          state: 'working',
+          by: { agentId: 'codex', model: 'gpt-5', effort: null },
+          sessionId: 'remote-only-sid',
+          hostId: 'remote-linux',
+          hostName: 'kettu-it2',
+          startedAt: BASE_NOW - 15_000,
+        }),
+      ],
+    })
+    const snap3 = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [remoteStep],
+    })
+    expect(snap3.running[0]).toMatchObject({
+      sessionId: 'step-design-1',
+      agentId: 'codex',
+      body: 'Running on kettu-it2',
+      phase: 'working',
+      plan: { done: 1, total: 3, current: 'Build', lastCompleted: 'Design' },
+    })
+  })
+
+  it('等待人工审核、人工步骤、交互回复及权限确认均在 running 中保活并写入 waitingMeta', () => {
+    // 1. 等待人工审核（reviewing）
+    const reviewingTask = makeTask({
+      needsYou: true,
+      needKinds: ['review'],
+      running: false,
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          state: 'needs_you',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'step-design-1',
+        }),
+        makeStep({ id: 'build', name: 'Build', state: 'not_reached' }),
+        makeStep({ id: 'ship', name: 'Ship it', state: 'not_reached' }),
+      ],
+      rounds: [makeRound({ state: 'reviewing', startedAt: BASE_NOW - 30_000 })],
+      needs: [{ kind: 'review', stepId: 'design', roundId: 'r-1' }],
+    })
+    const reviewSnap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [reviewingTask],
+    })
+    expect(reviewSnap.running).toHaveLength(1)
+    expect(reviewSnap.running[0]).toMatchObject({
+      sessionId: 'step-design-1',
+      body: 'Waiting for review',
+      plan: { done: 0, total: 3, current: 'Design' },
+    })
+    expect(reviewSnap.waitingMeta['step-design-1']).toEqual({
+      agentId: 'claude-code',
+      title: 'Fix Live Activity',
+      since: BASE_NOW - 30_000,
+      project: 'Kettu',
+    })
+
+    // 2. 交互步骤等待用户回复（awaitingUser）
+    const interactiveTask = makeTask({
+      id: 't-interactive1',
+      needsYou: false,
+      running: false,
+      rounds: [
+        makeRound({
+          id: 'r-i1',
+          stepId: 'design',
+          state: 'working',
+          sessionId: 'step-interactive-1',
+          awaitingUser: true,
+        }),
+      ],
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          state: 'needs_you',
+          rounds: 1,
+          sessionId: 'step-interactive-1',
+        }),
+        makeStep({ id: 'build', name: 'Build', state: 'not_reached' }),
+      ],
+    })
+    const interactiveSnap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [interactiveTask],
+      stepSessionSummary: (id) =>
+        id === 'step-interactive-1'
+          ? makeSession({ id, origin: 'task', updatedAt: BASE_NOW - 4_000 })
+          : null,
+    })
+    expect(interactiveSnap.running[0]).toMatchObject({
+      sessionId: 'step-interactive-1',
+      body: 'Waiting for your reply',
+    })
+    expect(interactiveSnap.waitingMeta['step-interactive-1']).toEqual({
+      agentId: 'claude-code',
+      title: 'Fix Live Activity',
+      since: BASE_NOW - 4_000,
+      project: 'Kettu',
+    })
+
+    // 3. 人工决策步骤（person，无独立步骤会话）
+    const personTask = makeTask({
+      id: 't-person000001',
+      needsYou: true,
+      needKinds: ['person'],
+      running: false,
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          state: 'done',
+          rounds: 1,
+          sessionId: 'step-design-1',
+        }),
+        makeStep({
+          id: 'build',
+          name: 'Build',
+          state: 'done',
+          rounds: 1,
+          sessionId: 'step-build-1',
+        }),
+        makeStep({ id: 'ship', name: 'Ship it', state: 'needs_you', rounds: 1 }),
+      ],
+      rounds: [
+        makeRound({ id: 'r-1', stepId: 'design', state: 'done', sessionId: 'step-design-1' }),
+        makeRound({ id: 'r-2', stepId: 'build', state: 'done', sessionId: 'step-build-1' }),
+        makeRound({
+          id: 'r-3',
+          stepId: 'ship',
+          state: 'person',
+          by: null,
+          sessionId: null,
+          startedAt: BASE_NOW - 8_000,
+        }),
+      ],
+      needs: [{ kind: 'person', stepId: 'ship', roundId: 'r-3' }],
+    })
+    const personSnap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [personTask],
+    })
+    expect(personSnap.running[0]).toMatchObject({
+      sessionId: 'step-build-1',
+      body: 'Waiting for your answer',
+      plan: { done: 2, total: 3, current: 'Ship it', lastCompleted: 'Build' },
+    })
+    expect(personSnap.waitingMeta['step-build-1']).toEqual({
+      agentId: 'claude-code',
+      title: 'Fix Live Activity',
+      since: BASE_NOW - 8_000,
+      project: 'Kettu',
+    })
+
+    // 4. 步骤会话内待权限审批（asking / permissionCount > 0）
+    const askingTask = makeTask({
+      id: 't-asking000001',
+      needsYou: true,
+      needKinds: ['asking'],
+      rounds: [
+        makeRound({
+          id: 'r-ask',
+          stepId: 'build',
+          state: 'working',
+          by: { agentId: 'codex', model: 'gpt-5', effort: null },
+          sessionId: 'step-build-ask',
+          asking: true,
+        }),
+      ],
+      needs: [{ kind: 'asking', stepId: 'build', roundId: 'r-ask', sessionId: 'step-build-ask' }],
+    })
+    const askingSnap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [askingTask],
+      stepSessionSummary: (id) =>
+        id === 'step-build-ask'
+          ? makeSession({
+              id,
+              agentId: 'codex',
+              origin: 'task',
+              status: 'awaiting_permission',
+              permissionCount: 1,
+              updatedAt: BASE_NOW - 2_000,
+            })
+          : null,
+    })
+    expect(askingSnap.running).toHaveLength(1)
+    expect(askingSnap.waitingMeta['step-build-ask']).toEqual({
+      agentId: 'codex',
+      title: 'Fix Live Activity',
+      since: BASE_NOW - 2_000,
+      project: 'Kettu',
+    })
+  })
+
+  it('任务完成进入 ended 2 分钟窗口，超时或已读后自然清空', () => {
+    const doneTask = makeTask({
+      status: 'done',
+      end: 'done',
+      running: false,
+      unread: true,
+      createdAt: BASE_NOW - 180_000,
+      endedAt: BASE_NOW - 30_000,
+      updatedAt: BASE_NOW - 30_000,
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          state: 'done',
+          rounds: 1,
+          sessionId: 'step-design-1',
+        }),
+        makeStep({
+          id: 'build',
+          name: 'Build',
+          state: 'done',
+          rounds: 1,
+          sessionId: 'step-build-1',
+        }),
+      ],
+      rounds: [
+        makeRound({
+          id: 'r-2',
+          stepId: 'build',
+          state: 'done',
+          sessionId: 'step-build-1',
+          endedAt: BASE_NOW - 30_000,
+          note: 'All checks passed\nDetails...',
+        }),
+      ],
+    })
+
+    const activeEnded = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [doneTask],
+    })
+    expect(activeEnded.running).toEqual([])
+    expect(activeEnded.error).toEqual([])
+    expect(activeEnded.ended).toEqual([
+      {
+        sessionId: 'step-build-1',
+        agentId: 'claude-code',
+        title: 'Fix Live Activity',
+        endedAt: BASE_NOW - 30_000,
+        workedMs: 150_000,
+        body: 'All checks passed',
+        project: 'Kettu',
+      },
+    ])
+
+    // 超过 2 分钟窗口后退出
+    const expiredEnded = buildHostActivitySnapshot({
+      now: BASE_NOW + HOST_ACTIVITY_ENDED_WINDOW_MS,
+      sessions: [],
+      tasks: [doneTask],
+    })
+    expect(expiredEnded.ended).toEqual([])
+
+    // 标为已读后立即退出
+    const readEnded = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [{ ...doneTask, unread: false }],
+    })
+    expect(readEnded.ended).toEqual([])
+  })
+
+  it('任务失败（stuck / end_merge）进入 error 15 分钟窗口；并行分支仍在跑时继续留 running', () => {
+    const stuckTask = makeTask({
+      status: 'running',
+      running: false,
+      needsYou: true,
+      error: true,
+      unread: true,
+      updatedAt: BASE_NOW - 60_000,
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          state: 'error',
+          rounds: 1,
+          sessionId: 'step-design-1',
+        }),
+        makeStep({ id: 'build', name: 'Build', state: 'not_reached' }),
+      ],
+      rounds: [
+        makeRound({
+          id: 'r-1',
+          stepId: 'design',
+          state: 'stuck',
+          sessionId: 'step-design-1',
+          stuck: { reason: 'start_failed', detail: 'Agent process exited with 1' },
+        }),
+      ],
+      needs: [
+        {
+          kind: 'stuck',
+          stepId: 'design',
+          roundId: 'r-1',
+          reason: 'start_failed',
+          detail: 'Agent process exited with 1',
+        },
+      ],
+    })
+
+    const errorSnap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [stuckTask],
+    })
+    expect(errorSnap.running).toEqual([])
+    expect(errorSnap.error).toEqual([
+      {
+        sessionId: 'step-design-1',
+        agentId: 'claude-code',
+        title: 'Fix Live Activity',
+        endedAt: BASE_NOW - 60_000,
+        body: 'Agent process exited with 1',
+        project: 'Kettu',
+      },
+    ])
+
+    // 超过 15 分钟窗口后自然退出
+    const expiredError = buildHostActivitySnapshot({
+      now: BASE_NOW + HOST_ACTIVITY_ERROR_WINDOW_MS,
+      sessions: [],
+      tasks: [stuckTask],
+    })
+    expect(expiredError.error).toEqual([])
+
+    // 并行分支里另一条步骤仍在跑时，整任务保留在 running 而不同时占 error
+    const parallelMixed = makeTask({
+      ...stuckTask,
+      running: true,
+      rounds: [
+        ...stuckTask.rounds,
+        makeRound({
+          id: 'r-2',
+          stepId: 'build',
+          state: 'working',
+          sessionId: 'step-build-1',
+          startedAt: BASE_NOW - 5_000,
+        }),
+      ],
+    })
+    const parallelSnap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [parallelMixed],
+    })
+    expect(parallelSnap.running).toHaveLength(1)
+    expect(parallelSnap.running[0]!.sessionId).toBe('step-build-1')
+    expect(parallelSnap.error).toEqual([])
+
+    // 结束合并冲突（end_merge）同样进入 error 15 分钟窗口
+    const mergeFailedTask = makeTask({
+      id: 't-mergefail001',
+      status: 'running',
+      running: false,
+      needsYou: true,
+      error: true,
+      unread: true,
+      updatedAt: BASE_NOW - 10_000,
+      rounds: [
+        makeRound({ id: 'r-m1', stepId: 'build', state: 'done', sessionId: 'step-merge-1' }),
+      ],
+      needs: [
+        {
+          kind: 'end_merge',
+          stepId: 'build',
+          conflicts: ['src/index.ts'],
+          error: null,
+        },
+      ],
+    })
+    const mergeSnap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [mergeFailedTask],
+    })
+    expect(mergeSnap.running).toEqual([])
+    expect(mergeSnap.error).toEqual([
+      {
+        sessionId: 'step-merge-1',
+        agentId: 'claude-code',
+        title: 'Fix Live Activity',
+        endedAt: BASE_NOW - 10_000,
+        body: 'Branch merge conflict',
+        project: 'Kettu',
+      },
+    ])
+  })
+
+  it('任务取消、丢弃或归档后彻底清空，不进入任何快照槽位', () => {
+    const cancelled = makeTask({
+      id: 't-cancelled001',
+      status: 'cancelled',
+      end: null,
+      running: false,
+      unread: true,
+      endedAt: BASE_NOW - 1_000,
+    })
+    const dropped = makeTask({
+      id: 't-dropped00001',
+      status: 'dropped',
+      end: 'dropped',
+      running: false,
+      unread: true,
+      endedAt: BASE_NOW - 1_000,
+    })
+    const archived = makeTask({
+      id: 't-archived0001',
+      status: 'running',
+      archivedAt: BASE_NOW - 500,
+    })
+
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [cancelled, dropped, archived],
+    })
+    expect(snap).toEqual({
+      running: [],
+      error: [],
+      ended: [],
+      limit: null,
+      waitingMeta: {},
+    })
+  })
+
+  it('普通会话与工作流并存时遵循顶层优先时间倒序排序，并在共享原发起会话 ID 时严格去重', () => {
+    const olderNormal = makeSession({
+      id: 'normal-old',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 60_000,
+      parentId: null,
+    })
+    const newerNormal = makeSession({
+      id: 'normal-new',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 10_000,
+      parentId: null,
+      permissionCount: 1,
+      updatedAt: BASE_NOW - 5_000,
+    })
+    const subagent = makeSession({
+      id: 'sub-1',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 1_000,
+      parentId: 'normal-new',
+    })
+    // 工作流 A 处于两者之间启动，应排在 newerNormal 之后、olderNormal 之前，且高于子会话 subagent。
+    const middleWorkflow = makeTask({
+      id: 't-middle000001',
+      createdAt: BASE_NOW - 30_000,
+      rounds: [makeRound({ sessionId: 'step-middle-1' })],
+    })
+    // 工作流 B 刚从正在运行的 normal-new 启动且尚无步骤会话，应退避为 task.id 避免 sessionId 撞车，
+    // 同时不得覆盖 normal-new 原有的 waitingMeta。
+    const collidingWorkflow = makeTask({
+      id: 't-collide00001',
+      title: 'Colliding flow',
+      createdAt: BASE_NOW - 20_000,
+      from: { sessionId: 'normal-new' },
+      rounds: [makeRound({ state: 'person', sessionId: null, by: null })],
+      needs: [{ kind: 'person', stepId: 'design', roundId: 'r-1' }],
+      needsYou: true,
+    })
+
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [olderNormal, newerNormal, subagent],
+      tasks: [middleWorkflow, collidingWorkflow],
+    })
+
+    expect(snap.running.map((item) => item.sessionId)).toEqual([
+      'normal-new',
+      't-collide00001',
+      'step-middle-1',
+      'normal-old',
+      'sub-1',
+    ])
+    // 所有 running 条目 sessionId 严格唯一
+    expect(new Set(snap.running.map((item) => item.sessionId)).size).toBe(snap.running.length)
+    // normal-new 原有 waitingMeta 不被工作流覆盖，碰撞工作流自己的等待元数据落在 t-collide00001 下
+    expect(snap.waitingMeta['normal-new']?.title).toBe('Origin chat')
+    expect(snap.waitingMeta['t-collide00001']?.title).toBe('Colliding flow')
+
+    // error 与 ended 槽位同样按 endedAt 降序并在共享原会话 ID 时去重
+    const normalEnded = makeSession({
+      id: 'shared-origin',
+      status: 'ready',
+      attention: 'unread',
+      lastTurn: {
+        endedAt: BASE_NOW - 20_000,
+        reason: 'end_turn',
+        summary: 'Normal turn finished',
+      },
+    })
+    const workflowEndedNewer = makeTask({
+      id: 't-ended0000001',
+      title: 'Workflow done',
+      status: 'done',
+      end: 'done',
+      running: false,
+      unread: true,
+      from: { sessionId: 'shared-origin' },
+      rounds: [],
+      endedAt: BASE_NOW - 5_000,
+      updatedAt: BASE_NOW - 5_000,
+    })
+    const normalError = makeSession({
+      id: 'normal-err',
+      status: 'failed',
+      attention: 'error',
+      lastTurn: {
+        endedAt: BASE_NOW - 15_000,
+        reason: 'failed',
+        error: 'Command failed',
+      },
+    })
+    const workflowErrorNewer = makeTask({
+      id: 't-err000000001',
+      title: 'Workflow error',
+      status: 'running',
+      running: false,
+      needsYou: true,
+      error: true,
+      unread: true,
+      updatedAt: BASE_NOW - 3_000,
+      rounds: [
+        makeRound({
+          id: 'r-err',
+          stepId: 'design',
+          state: 'stuck',
+          sessionId: 'step-err-1',
+          stuck: { reason: 'no_report', detail: null },
+        }),
+      ],
+      needs: [
+        { kind: 'stuck', stepId: 'design', roundId: 'r-err', reason: 'no_report', detail: null },
+      ],
+    })
+
+    const mixedRecent = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [normalEnded, normalError],
+      tasks: [workflowEndedNewer, workflowErrorNewer],
+    })
+    expect(mixedRecent.ended.map((item) => item.sessionId)).toEqual([
+      't-ended0000001',
+      'shared-origin',
+    ])
+    expect(mixedRecent.error.map((item) => item.sessionId)).toEqual(['step-err-1', 'normal-err'])
+    expect(mixedRecent.error[0]!.body).toBe('Design failed')
+  })
+
+  it('端到端联动 parseHostActivity 与 Notifier：工作流跨步骤/审批/审阅全程保活，完成 2 分钟后自然结束', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(BASE_NOW)
+      const device: { id: string; push: DevicePush } = {
+        id: 'iphone',
+        push: {
+          target: {
+            apns: { token: 'a1'.repeat(32), environment: 'sandbox' },
+            activity: {
+              start: 'b2'.repeat(32),
+              update: 'c3'.repeat(32),
+              version: LIVE_ACTIVITY_V2,
+            },
+          },
+          choices: { ...DEFAULT_CHOICES, onlyAway: false },
+        },
+      }
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+
+      const pushSnapshot = (snap: ReturnType<typeof buildHostActivitySnapshot>): void => {
+        const parsed = parseHostActivity(snap)
+        expect(parsed).not.toBeNull()
+        notifier.setActivity(parsed!)
+        vi.advanceTimersByTime(20)
+      }
+
+      // 1. 原会话空闲，工作流 Step 1 开始运行 -> 发送 running update 保活，不发 end
+      pushSnapshot(
+        buildHostActivitySnapshot({
+          now: Date.now(),
+          sessions: [makeSession({ id: 'origin-chat', status: 'ready' })],
+          tasks: [makeTask()],
+        }),
+      )
+      expect(jobs.at(-1)).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: {
+          kind: 'running',
+          sessionId: 'step-design-1',
+          plan: { done: 0, total: 3, current: 'Design' },
+        },
+      })
+
+      // 2. Step 1 弹出权限请求 -> host:waiting 与 waitingMeta 联手升为 P1 waiting
+      const askingTask = makeTask({
+        needsYou: true,
+        needKinds: ['asking'],
+        rounds: [makeRound({ sessionId: 'step-design-1', asking: true })],
+        needs: [{ kind: 'asking', stepId: 'design', roundId: 'r-1', sessionId: 'step-design-1' }],
+      })
+      notifier.setWaiting({ 'step-design-1': ['req-1'] })
+      pushSnapshot(
+        buildHostActivitySnapshot({
+          now: Date.now(),
+          sessions: [makeSession({ id: 'origin-chat', status: 'ready' })],
+          tasks: [askingTask],
+        }),
+      )
+      expect(jobs.at(-1)).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: {
+          kind: 'waiting',
+          count: 1,
+          sessionId: 'step-design-1',
+          title: 'Fix Live Activity',
+          agentId: 'claude-code',
+        },
+      })
+
+      // 3. 权限通过，Step 1 结束并进入 Step 2 切换间隙 -> 回落 P3 running（不发 end）
+      notifier.setWaiting({})
+      const switchingTask = makeTask({
+        steps: [
+          makeStep({
+            id: 'design',
+            name: 'Design',
+            state: 'done',
+            rounds: 1,
+            sessionId: 'step-design-1',
+          }),
+          makeStep({ id: 'build', name: 'Build', state: 'waiting' }),
+          makeStep({ id: 'ship', name: 'Ship it', state: 'not_reached' }),
+        ],
+        rounds: [makeRound({ state: 'done', sessionId: 'step-design-1', endedAt: Date.now() })],
+        waiting: [{ stepId: 'build', since: Date.now(), blocked: null, pick: null }],
+      })
+      pushSnapshot(
+        buildHostActivitySnapshot({
+          now: Date.now(),
+          sessions: [],
+          tasks: [switchingTask],
+        }),
+      )
+      expect(jobs.at(-1)).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: {
+          kind: 'running',
+          sessionId: 'step-design-1',
+          plan: { done: 1, total: 3, current: 'Build', lastCompleted: 'Design' },
+        },
+      })
+
+      // 4. 工作流进入人工审核 -> 继续保活不发 end
+      const reviewingTask = makeTask({
+        running: false,
+        needsYou: true,
+        steps: [
+          makeStep({
+            id: 'design',
+            name: 'Design',
+            state: 'done',
+            rounds: 1,
+            sessionId: 'step-design-1',
+          }),
+          makeStep({
+            id: 'build',
+            name: 'Build',
+            state: 'needs_you',
+            rounds: 1,
+            sessionId: 'step-build-1',
+          }),
+          makeStep({ id: 'ship', name: 'Ship it', state: 'not_reached' }),
+        ],
+        rounds: [
+          makeRound({ id: 'r-1', stepId: 'design', state: 'done', sessionId: 'step-design-1' }),
+          makeRound({ id: 'r-2', stepId: 'build', state: 'reviewing', sessionId: 'step-build-1' }),
+        ],
+        needs: [{ kind: 'review', stepId: 'build', roundId: 'r-2' }],
+      })
+      pushSnapshot(
+        buildHostActivitySnapshot({
+          now: Date.now(),
+          sessions: [],
+          tasks: [reviewingTask],
+        }),
+      )
+      expect(jobs.at(-1)).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: {
+          kind: 'running',
+          sessionId: 'step-build-1',
+          body: 'Waiting for review',
+        },
+      })
+      expect(jobs.some((j) => j.type === 'activity' && j.action === 'end')).toBe(false)
+
+      // 5. 工作流全部完成 -> 切入 P4 turn-ended，2 分钟窗口到期后由 Notifier 自动发 end
+      const finishedAt = Date.now()
+      const doneTask = makeTask({
+        status: 'done',
+        end: 'done',
+        running: false,
+        unread: true,
+        endedAt: finishedAt,
+        updatedAt: finishedAt,
+        rounds: [
+          makeRound({
+            id: 'r-2',
+            stepId: 'build',
+            state: 'done',
+            sessionId: 'step-build-1',
+            endedAt: finishedAt,
+            note: 'Feature shipped',
+          }),
+        ],
+      })
+      pushSnapshot(
+        buildHostActivitySnapshot({
+          now: finishedAt,
+          sessions: [],
+          tasks: [doneTask],
+        }),
+      )
+      expect(jobs.at(-1)).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: {
+          kind: 'turn-ended',
+          sessionId: 'step-build-1',
+          body: 'Feature shipped',
+        },
+      })
+
+      vi.advanceTimersByTime(HOST_ACTIVITY_ENDED_WINDOW_MS + 50)
+      expect(jobs.at(-1)).toMatchObject({
+        type: 'activity',
+        action: 'end',
+      })
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

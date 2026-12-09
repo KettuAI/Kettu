@@ -1,0 +1,625 @@
+// 主机实时活动快照（`host:live-activity`）纯函数聚合模块：
+// 将普通公开会话与工作流任务统一聚合成移动端灵动岛/锁屏实时活动所需的 `HostActivitySnapshot`，
+// 保持普通会话列表（`isListedOrigin`）不暴露碎片化的 `origin === 'task'` 步骤会话，
+// 同时让工作流在整段生命周期（运行、跨步骤切换、等待人工审核/交互、短时终态窗口）内稳定保活。
+
+import path from 'node:path'
+import type { SessionSummary } from '@shared/agent-host'
+import type {
+  HostActivityLimit,
+  HostActivityRecent,
+  HostActivityRunning,
+  HostActivitySnapshot,
+  HostActivityWaitingMeta,
+} from '@shared/host-control'
+import type { RoundView, TaskNeed, TaskView } from '@shared/workflow'
+import { t } from './i18n'
+import { WORKING } from './workflow/views'
+
+/** 失败状态在实时活动中的展示窗口（15 分钟）。 */
+export const HOST_ACTIVITY_ERROR_WINDOW_MS = 15 * 60_000
+/** 完成状态在实时活动中的展示窗口（2 分钟）。 */
+export const HOST_ACTIVITY_ENDED_WINDOW_MS = 2 * 60_000
+/** 套餐限额暂停状态在实时活动中的展示窗口（30 分钟）。 */
+export const HOST_ACTIVITY_LIMIT_WINDOW_MS = 30 * 60_000
+
+const MAX_RUNNING_ITEMS = 50
+const MAX_RECENT_ITEMS = 10
+const FALLBACK_WORKFLOW_AGENT_ID = 'kettu'
+
+export interface HostActivitySnapshotInput {
+  /** 当前主机时间戳（ms）。 */
+  now: number
+  /** `sessions.activitySummaries(now)` 返回的普通公开会话摘要。 */
+  sessions: readonly SessionSummary[]
+  /** 当前主机上活跃及近期结束的工作流任务视图。 */
+  tasks: readonly TaskView[]
+  /** 按需查询工作流本机步骤会话（或原发起会话）的实时摘要，用于提取实时工具活动与权限等待元数据。 */
+  stepSessionSummary?: (sessionId: string) => SessionSummary | null
+}
+
+function firstNonEmptyLine(text: string | null | undefined): string | undefined {
+  if (!text) return undefined
+  const line = text
+    .split('\n')
+    .map((part) => part.trim())
+    .find((part) => part.length > 0)
+  return line || undefined
+}
+
+function projectNameOf(projectPath: string): string | undefined {
+  const trimmed = projectPath.trim()
+  if (!trimmed) return undefined
+  return path.basename(trimmed) || undefined
+}
+
+/** 选出最能代表该工作流任务的合法 `agentId`（始终返回非空标识以通过跨端协议校验）。 */
+function resolveTaskAgentId(
+  task: TaskView,
+  focusRound: RoundView | undefined,
+  stepSummary: SessionSummary | null,
+  sessionById: ReadonlyMap<string, SessionSummary>,
+  stepSessionSummary?: (sessionId: string) => SessionSummary | null,
+): string {
+  if (stepSummary?.agentId) return stepSummary.agentId
+  if (focusRound?.by?.agentId) return focusRound.by.agentId
+  for (let i = task.rounds.length - 1; i >= 0; i--) {
+    const agentId = task.rounds[i]?.by?.agentId
+    if (agentId) return agentId
+  }
+  if (task.agents[0]) return task.agents[0]
+  for (const waiting of task.waiting) {
+    if (waiting.pick?.by.agentId) return waiting.pick.by.agentId
+    if (
+      waiting.blocked &&
+      (waiting.blocked.kind === 'limit' || waiting.blocked.kind === 'unusable')
+    ) {
+      return waiting.blocked.agentId
+    }
+  }
+  const pinned = Object.values(task.pins)[0]
+  if (pinned?.agentId) return pinned.agentId
+  if (task.from?.sessionId) {
+    const fromSummary =
+      sessionById.get(task.from.sessionId) ?? stepSessionSummary?.(task.from.sessionId) ?? null
+    if (fromSummary?.agentId) return fromSummary.agentId
+  }
+  return FALLBACK_WORKFLOW_AGENT_ID
+}
+
+/** 判断某轮次是否持有可用于本机深链跳转的真实本机会话 ID（排除远端步骤与已删除会话）。 */
+function usableLocalSessionId(round: RoundView | undefined): string | null {
+  if (!round || round.hostId || !round.sessionId) return null
+  if (round.stuck?.reason === 'session_gone') return null
+  return round.sessionId
+}
+
+/**
+ * 为工作流任务级条目挑选稳定的 `sessionId`：
+ * 1. 优先焦点轮次的本机会话 ID（已发布 iOS 客户端点击灵动岛可直接打开步骤并自动补全 Task 返回栈）；
+ * 2. 跨步骤切换或远端/人工步骤时，回退至最近一个本机步骤会话，避免步骤间隙断连；
+ * 3. 尚无任何本机步骤会话时回退至原发起会话（前提是未被同槽位其他条目占用）；
+ * 4. 最终兜底使用任务级 `task.id`，保证去重唯一且符合跨端 ID 协议。
+ */
+function pickTaskSessionId(
+  task: TaskView,
+  preferredRound: RoundView | undefined,
+  takenIds: ReadonlySet<string>,
+): string {
+  const preferred = usableLocalSessionId(preferredRound)
+  if (preferred && !takenIds.has(preferred)) return preferred
+  for (let i = task.rounds.length - 1; i >= 0; i--) {
+    const candidate = usableLocalSessionId(task.rounds[i])
+    if (candidate && !takenIds.has(candidate)) return candidate
+  }
+  const fromSessionId = task.from?.sessionId
+  if (fromSessionId && !takenIds.has(fromSessionId)) return fromSessionId
+  return task.id
+}
+
+function roundRecency(round: RoundView): number {
+  return round.endedAt ?? round.startedAt ?? round.queuedAt
+}
+
+/** 从候选轮次集合中选出最新活跃的一轮（时间相同优先数组靠后的最新轮次）。 */
+function pickLatestRound(rounds: readonly RoundView[]): RoundView | undefined {
+  let best: RoundView | undefined
+  let bestAt = -1
+  for (const round of rounds) {
+    const at = roundRecency(round)
+    if (!best || at >= bestAt) {
+      best = round
+      bestAt = at
+    }
+  }
+  return best
+}
+
+function stepNameMap(task: TaskView): Map<string, string> {
+  const names = new Map<string, string>()
+  for (const step of task.steps) {
+    names.set(step.id, step.name)
+  }
+  for (const step of task.workflow.steps) {
+    if (!names.has(step.id)) names.set(step.id, step.name)
+  }
+  return names
+}
+
+/** 计算与 iOS `PlanStepTrailCard` 兼容的工作流总体进度对象。 */
+function buildTaskPlan(
+  task: TaskView,
+  names: ReadonlyMap<string, string>,
+  currentStepId: string | undefined,
+): HostActivityRunning['plan'] {
+  const total = task.steps.length
+  if (total <= 0) return undefined
+  let done = 0
+  for (const step of task.steps) {
+    if (step.state === 'done') done++
+  }
+  done = Math.min(done, total)
+
+  const currentName =
+    (currentStepId ? names.get(currentStepId)?.trim() : undefined) ??
+    task.steps.find((s) => s.state === 'running')?.name.trim() ??
+    task.steps.find((s) => s.state === 'needs_you')?.name.trim() ??
+    task.steps.find((s) => s.state === 'waiting')?.name.trim() ??
+    task.steps.find((s) => s.state === 'error')?.name.trim() ??
+    task.steps.find((s) => s.state !== 'done')?.name.trim() ??
+    undefined
+
+  let lastCompleted: string | undefined
+  for (let i = task.rounds.length - 1; i >= 0; i--) {
+    const round = task.rounds[i]!
+    if (round.state !== 'done') continue
+    const name = names.get(round.stepId)?.trim()
+    if (name && name !== currentName) {
+      lastCompleted = name
+      break
+    }
+  }
+  if (!lastCompleted) {
+    for (let i = task.steps.length - 1; i >= 0; i--) {
+      const step = task.steps[i]!
+      if (step.state !== 'done') continue
+      const name = step.name.trim()
+      if (name && name !== currentName) {
+        lastCompleted = name
+        break
+      }
+    }
+  }
+
+  return {
+    done,
+    total,
+    ...(currentName ? { current: currentName } : {}),
+    ...(lastCompleted ? { lastCompleted } : {}),
+  }
+}
+
+function isRoundActivelyWorking(round: RoundView, limitedStepIds: ReadonlySet<string>): boolean {
+  return WORKING.has(round.state) && !round.awaitingUser && !limitedStepIds.has(round.stepId)
+}
+
+function taskErrorNeed(
+  task: TaskView,
+): Extract<TaskNeed, { kind: 'stuck' | 'end_merge' }> | undefined {
+  for (let i = task.needs.length - 1; i >= 0; i--) {
+    const need = task.needs[i]!
+    if (need.kind === 'stuck' || need.kind === 'end_merge') return need
+  }
+  return undefined
+}
+
+function taskErrorBody(
+  task: TaskView,
+  need: Extract<TaskNeed, { kind: 'stuck' | 'end_merge' }>,
+  names: ReadonlyMap<string, string>,
+): string {
+  if (need.kind === 'end_merge') {
+    const detail = firstNonEmptyLine(need.error)
+    if (detail) return detail
+    return t('tasks.liveMergeFailed')
+  }
+  const detail = firstNonEmptyLine(need.detail)
+  if (detail) return detail
+  const stepName = names.get(need.stepId)?.trim() || task.workflowName.trim() || task.title.trim()
+  return t('tasks.liveStuck', { step: stepName || 'Step' })
+}
+
+/**
+ * 聚合普通公开会话与工作流任务，生成发往父进程与 `remote-host` 的实时活动快照。
+ */
+export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): HostActivitySnapshot {
+  const { now, sessions, tasks, stepSessionSummary } = input
+
+  const running: HostActivityRunning[] = []
+  const error: HostActivityRecent[] = []
+  const ended: HostActivityRecent[] = []
+  const waitingMeta: Record<string, HostActivityWaitingMeta> = {}
+  const sessionById = new Map<string, SessionSummary>()
+  const runningIds = new Set<string>()
+  const errorIds = new Set<string>()
+  const endedIds = new Set<string>()
+
+  let limitPausedCount = 0
+  let latestLimitSession: SessionSummary | null = null
+
+  // 1. 聚合普通公开会话（保持既有过滤、窗口与字段语义完全不变）
+  for (const s of sessions) {
+    sessionById.set(s.id, s)
+    const title = s.title?.trim() || 'Session'
+    const project = s.scratch ? undefined : projectNameOf(s.projectPath)
+    if (s.permissionCount > 0) {
+      waitingMeta[s.id] = {
+        agentId: s.agentId,
+        title,
+        since: s.updatedAt,
+        ...(project ? { project } : {}),
+      }
+    }
+    if (s.status === 'running' || s.status === 'awaiting_permission') {
+      if (!runningIds.has(s.id)) {
+        runningIds.add(s.id)
+        const activityBody = s.activity?.detail ? s.activity.detail : s.activity?.title || undefined
+        running.push({
+          sessionId: s.id,
+          agentId: s.agentId,
+          title,
+          turnStartedAt: s.turnStartedAt ?? s.updatedAt,
+          ...(project ? { project } : {}),
+          ...(activityBody ? { body: activityBody } : {}),
+          ...(s.phase ? { phase: s.phase } : {}),
+          ...(s.activity?.toolKind ? { activityKind: s.activity.toolKind } : {}),
+          ...(s.plan && s.plan.total > 0
+            ? {
+                plan: {
+                  done: s.plan.done,
+                  total: s.plan.total,
+                  ...(s.plan.current?.text ? { current: s.plan.current.text } : {}),
+                  ...(s.plan.lastCompleted?.text
+                    ? { lastCompleted: s.plan.lastCompleted.text }
+                    : {}),
+                },
+              }
+            : {}),
+          parentId: s.parentId,
+        })
+      }
+    }
+    if (
+      s.lastTurn?.reason === 'limit' &&
+      now - s.lastTurn.endedAt <= HOST_ACTIVITY_LIMIT_WINDOW_MS
+    ) {
+      limitPausedCount++
+      if (!latestLimitSession || s.lastTurn.endedAt > (latestLimitSession.lastTurn?.endedAt ?? 0)) {
+        latestLimitSession = s
+      }
+    } else if (
+      s.attention === 'error' &&
+      s.lastTurn?.reason !== 'limit' &&
+      now - (s.lastTurn?.endedAt ?? s.updatedAt) <= HOST_ACTIVITY_ERROR_WINDOW_MS
+    ) {
+      if (!errorIds.has(s.id)) {
+        errorIds.add(s.id)
+        error.push({
+          sessionId: s.id,
+          agentId: s.agentId,
+          title,
+          endedAt: s.lastTurn?.endedAt ?? s.updatedAt,
+          ...(s.lastTurn?.error ? { body: s.lastTurn.error } : {}),
+          ...(s.lastTurn?.exitCode !== undefined ? { exitCode: s.lastTurn.exitCode } : {}),
+          ...(project ? { project } : {}),
+        })
+      }
+    } else if (
+      s.attention === 'unread' &&
+      s.lastTurn &&
+      s.lastTurn.reason !== 'failed' &&
+      s.lastTurn.reason !== 'limit' &&
+      s.lastTurn.reason !== 'cancelled' &&
+      now - s.lastTurn.endedAt <= HOST_ACTIVITY_ENDED_WINDOW_MS
+    ) {
+      if (!endedIds.has(s.id)) {
+        endedIds.add(s.id)
+        ended.push({
+          sessionId: s.id,
+          agentId: s.agentId,
+          title,
+          endedAt: s.lastTurn.endedAt,
+          ...(s.lastTurn.summary ? { body: s.lastTurn.summary } : {}),
+          ...(s.lastTurn.workedMs !== undefined ? { workedMs: s.lastTurn.workedMs } : {}),
+          ...(s.lastTurn.changedFiles !== undefined
+            ? { changedFiles: s.lastTurn.changedFiles }
+            : {}),
+          ...(project ? { project } : {}),
+        })
+      }
+    }
+  }
+
+  // 2. 以整个工作流任务为单位聚合活跃、待人工介入、出错与近期完成的工作流
+  for (const task of tasks) {
+    // 已归档、已取消或已丢弃的任务不纳入实时活动，立即退出保活。
+    if (task.archivedAt !== null) continue
+    if (task.status === 'cancelled' || task.status === 'dropped') continue
+
+    const title = task.title.trim() || task.workflowName.trim() || 'Workflow'
+    const project = projectNameOf(task.projectPath)
+    const names = stepNameMap(task)
+
+    // 2a. 工作流正常完成（done）：纳入 2 分钟短时结束展示窗口（未读时展示）
+    if (task.status === 'done') {
+      const endedAt = task.endedAt ?? task.updatedAt
+      if (!task.unread || now - endedAt > HOST_ACTIVITY_ENDED_WINDOW_MS) continue
+      const lastDoneRound = pickLatestRound(task.rounds.filter((r) => r.state === 'done'))
+      const sessionId = pickTaskSessionId(task, lastDoneRound, endedIds)
+      if (endedIds.has(sessionId)) continue
+      endedIds.add(sessionId)
+      const localStepSummary =
+        usableLocalSessionId(lastDoneRound) && stepSessionSummary
+          ? stepSessionSummary(lastDoneRound!.sessionId!)
+          : null
+      const agentId = resolveTaskAgentId(
+        task,
+        lastDoneRound,
+        localStepSummary,
+        sessionById,
+        stepSessionSummary,
+      )
+      const doneBody =
+        firstNonEmptyLine(lastDoneRound?.note) ??
+        (task.workflowName.trim()
+          ? t('tasks.endedBody', {
+              workflow: task.workflowName.trim(),
+              steps: task.steps.length,
+            })
+          : undefined)
+      ended.push({
+        sessionId,
+        agentId,
+        title,
+        endedAt,
+        workedMs: Math.max(0, endedAt - task.createdAt),
+        ...(doneBody ? { body: doneBody } : {}),
+        ...(project ? { project } : {}),
+      })
+      continue
+    }
+
+    // 2b. 以下均为 `task.status === 'running'`：先盘点各步骤状态（执行中 / 切换排队 / 待人工介入 / 错误）
+    const limitedStepIds = new Set(
+      task.needs
+        .filter((need) => need.kind === 'blocked' && need.reason.kind === 'limit')
+        .map((need) => need.stepId),
+    )
+    const workingRounds = task.rounds.filter((r) => isRoundActivelyWorking(r, limitedStepIds))
+    const queuedRounds = task.rounds.filter((r) => r.state === 'queued')
+    const transitionWaitings = task.waiting.filter(
+      (w) => w.blocked === null || w.blocked.kind === 'picking',
+    )
+    const blockedWaitings = task.waiting.filter(
+      (w) => w.blocked !== null && w.blocked.kind !== 'picking',
+    )
+    const askingRounds = task.rounds.filter((r) => {
+      if (!WORKING.has(r.state)) return false
+      if (r.asking) return true
+      const localSid = usableLocalSessionId(r)
+      if (!localSid || !stepSessionSummary) return false
+      return (stepSessionSummary(localSid)?.permissionCount ?? 0) > 0
+    })
+    const reviewingRounds = task.rounds.filter((r) => r.state === 'reviewing')
+    const personRounds = task.rounds.filter((r) => r.state === 'person')
+    const awaitingUserRounds = task.rounds.filter(
+      (r) => WORKING.has(r.state) && r.awaitingUser === true,
+    )
+    const limitedWorkingRounds = task.rounds.filter(
+      (r) => WORKING.has(r.state) && limitedStepIds.has(r.stepId),
+    )
+
+    const hasActiveWork =
+      workingRounds.length > 0 || queuedRounds.length > 0 || transitionWaitings.length > 0
+    const hasHumanOrBlockedWait =
+      askingRounds.length > 0 ||
+      reviewingRounds.length > 0 ||
+      personRounds.length > 0 ||
+      awaitingUserRounds.length > 0 ||
+      limitedWorkingRounds.length > 0 ||
+      blockedWaitings.length > 0
+    const errNeed = taskErrorNeed(task)
+
+    // 2c. 纯失败卡死态（无任何活跃运行或人工审核/交互步骤，仅有 stuck / end_merge 错误）：
+    // 按与普通会话一致的 15 分钟窗口纳入 `error`，避免卡死任务永久伪装为运行中。
+    if (errNeed && !hasActiveWork && !hasHumanOrBlockedWait) {
+      const stuckRound =
+        errNeed.kind === 'stuck'
+          ? task.rounds.find((r) => r.id === errNeed.roundId)
+          : pickLatestRound(task.rounds.filter((r) => r.stepId === errNeed.stepId))
+      const errorAt = stuckRound?.endedAt ?? task.updatedAt
+      if (!task.unread || now - errorAt > HOST_ACTIVITY_ERROR_WINDOW_MS) continue
+      const sessionId = pickTaskSessionId(task, stuckRound, errorIds)
+      if (errorIds.has(sessionId)) continue
+      errorIds.add(sessionId)
+      const localStepSummary =
+        usableLocalSessionId(stuckRound) && stepSessionSummary
+          ? stepSessionSummary(stuckRound!.sessionId!)
+          : null
+      const agentId = resolveTaskAgentId(
+        task,
+        stuckRound,
+        localStepSummary,
+        sessionById,
+        stepSessionSummary,
+      )
+      error.push({
+        sessionId,
+        agentId,
+        title,
+        endedAt: errorAt,
+        body: taskErrorBody(task, errNeed, names),
+        ...(project ? { project } : {}),
+      })
+      continue
+    }
+
+    // 2d. 活跃运行 / 跨步骤切换间隙 / 等待人工审核或输入：以稳定任务级条目写入 `running` 保活
+    const focusRound =
+      pickLatestRound(workingRounds) ??
+      pickLatestRound(queuedRounds) ??
+      pickLatestRound(askingRounds) ??
+      pickLatestRound(reviewingRounds) ??
+      pickLatestRound(awaitingUserRounds) ??
+      pickLatestRound(personRounds) ??
+      pickLatestRound(limitedWorkingRounds)
+    const focusWaiting =
+      focusRound === undefined ? (transitionWaitings.at(-1) ?? blockedWaitings.at(-1)) : undefined
+    const currentStepId = focusRound?.stepId ?? focusWaiting?.stepId
+    const focusLocalSid = usableLocalSessionId(focusRound)
+    const focusStepSummary =
+      focusLocalSid && stepSessionSummary ? stepSessionSummary(focusLocalSid) : null
+
+    const taskSessionId = pickTaskSessionId(task, focusRound, runningIds)
+    const taskAgentId = resolveTaskAgentId(
+      task,
+      focusRound,
+      focusStepSummary,
+      sessionById,
+      stepSessionSummary,
+    )
+    const plan = buildTaskPlan(task, names, currentStepId)
+
+    let phase: string | undefined = 'working'
+    let activityKind: string | undefined
+    let body: string | undefined
+
+    if (focusRound && workingRounds.includes(focusRound)) {
+      if (focusRound.hostId) {
+        phase = 'working'
+        if (focusRound.hostName?.trim()) {
+          body = t('tasks.liveRemote', { host: focusRound.hostName.trim() })
+        }
+      } else if (focusStepSummary) {
+        phase = focusStepSummary.phase || 'working'
+        activityKind = focusStepSummary.activity?.toolKind || undefined
+        body = focusStepSummary.activity?.detail
+          ? focusStepSummary.activity.detail
+          : focusStepSummary.activity?.title || undefined
+        if (!body && (focusRound.asking || focusStepSummary.permissionCount > 0)) {
+          body = t('tasks.liveAsking')
+        }
+      } else if (focusRound.asking) {
+        body = t('tasks.liveAsking')
+      }
+    } else if (focusRound && askingRounds.includes(focusRound)) {
+      body = t('tasks.liveAsking')
+    } else if (focusRound?.state === 'reviewing') {
+      body = t('tasks.liveReviewing')
+    } else if (focusRound?.state === 'person') {
+      body = t('tasks.livePerson')
+    } else if (focusRound?.awaitingUser) {
+      body = t('tasks.liveAwaitingUser')
+    } else if (focusRound && limitedWorkingRounds.includes(focusRound)) {
+      body = t('tasks.liveLimit')
+    } else if (focusWaiting?.blocked) {
+      body = focusWaiting.blocked.kind === 'limit' ? t('tasks.liveLimit') : t('tasks.liveBlocked')
+    }
+
+    if (!runningIds.has(taskSessionId)) {
+      runningIds.add(taskSessionId)
+      running.push({
+        sessionId: taskSessionId,
+        agentId: taskAgentId,
+        title,
+        turnStartedAt: task.createdAt,
+        ...(project ? { project } : {}),
+        ...(body ? { body } : {}),
+        ...(phase ? { phase } : {}),
+        ...(activityKind ? { activityKind } : {}),
+        ...(plan ? { plan } : {}),
+        parentId: null,
+      })
+    }
+
+    // 2e. 为所有待权限审批、提问、人工审核、交互回复或受阻等待的步骤同步补齐 `waitingMeta`，
+    // 使 `host:waiting` 命中步骤会话时灵动岛能展示完整的任务标题、智能体、项目与等待时长。
+    const waitingRounds = [
+      ...askingRounds,
+      ...reviewingRounds,
+      ...awaitingUserRounds,
+      ...limitedWorkingRounds,
+    ]
+    let hasSessionlessWait = personRounds.length > 0 || blockedWaitings.length > 0
+    for (const round of waitingRounds) {
+      const localSid = usableLocalSessionId(round)
+      if (!localSid) {
+        hasSessionlessWait = true
+        continue
+      }
+      const roundSummary = stepSessionSummary?.(localSid) ?? null
+      const roundAgentId = roundSummary?.agentId ?? round.by?.agentId ?? taskAgentId
+      const since =
+        roundSummary?.updatedAt ??
+        round.endedAt ??
+        round.startedAt ??
+        round.queuedAt ??
+        task.updatedAt
+      // 步骤会话不在普通 `sessions` 中；若已有同 ID 键（例如多次遍历同一轮次），避免重复覆盖。
+      if (!waitingMeta[localSid]) {
+        waitingMeta[localSid] = {
+          agentId: roundAgentId,
+          title,
+          since,
+          ...(project ? { project } : {}),
+        }
+      }
+    }
+    if (hasSessionlessWait && !waitingMeta[taskSessionId]) {
+      const waitingSince =
+        focusStepSummary?.updatedAt ??
+        focusRound?.endedAt ??
+        focusRound?.startedAt ??
+        focusWaiting?.since ??
+        task.updatedAt
+      waitingMeta[taskSessionId] = {
+        agentId: taskAgentId,
+        title,
+        since: waitingSince,
+        ...(project ? { project } : {}),
+      }
+    }
+  }
+
+  // 3. 与既有规则一致的稳定排序与条数上限裁剪
+  running.sort((a, b) => {
+    const aTop = a.parentId ? 1 : 0
+    const bTop = b.parentId ? 1 : 0
+    if (aTop !== bTop) return aTop - bTop
+    return b.turnStartedAt - a.turnStartedAt
+  })
+  error.sort((a, b) => b.endedAt - a.endedAt)
+  ended.sort((a, b) => b.endedAt - a.endedAt)
+
+  // 仅当存在近期因套餐限额暂停的会话时才在实时活动展示限额卡片。
+  let limit: HostActivityLimit | null = null
+  if (latestLimitSession?.lastTurn?.limit && limitPausedCount > 0) {
+    const lim = latestLimitSession.lastTurn.limit
+    limit = {
+      agentId: latestLimitSession.agentId,
+      label: lim.label,
+      ...(lim.account ? { planLabel: lim.account } : {}),
+      ...(lim.resetsAt !== null ? { resetsAt: lim.resetsAt } : {}),
+      pausedSessions: limitPausedCount,
+      pausedAt: latestLimitSession.lastTurn.endedAt,
+    }
+  }
+
+  return {
+    running: running.slice(0, MAX_RUNNING_ITEMS),
+    error: error.slice(0, MAX_RECENT_ITEMS),
+    ended: ended.slice(0, MAX_RECENT_ITEMS),
+    limit,
+    waitingMeta,
+  }
+}

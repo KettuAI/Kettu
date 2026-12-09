@@ -302,10 +302,11 @@ async function harness(
   const createdDocuments: { id: string; title: string; content: string }[] = []
   const events: {
     changed: TaskView[]
+    removed: string[]
     attention: string[]
     ended: { view: TaskView; written: boolean }[]
     sessionBound: string[]
-  } = { changed: [], attention: [], ended: [], sessionBound: [] }
+  } = { changed: [], removed: [], attention: [], ended: [], sessionBound: [] }
   const files = new Set(options.files ?? [])
   const logs: { level: 'info' | 'warn' | 'error'; message: string }[] = []
   let n = 0
@@ -414,7 +415,7 @@ async function harness(
     ...(options.sourcePermission ? { sourcePermission: options.sourcePermission } : {}),
     events: {
       changed: (view) => events.changed.push(view),
-      removed: () => {},
+      removed: (taskId) => events.removed.push(taskId),
       attention: (task, kind) => events.attention.push(`${task.title}:${kind}`),
       ended: (view, written) => events.ended.push({ view, written }),
       sessionBound: (sessionId) => events.sessionBound.push(sessionId),
@@ -5421,6 +5422,80 @@ steps:
       stepId: 'build',
       state: 'working',
     })
+    hs.engine.close()
+  })
+})
+
+describe('workflow activityViews (#4753)', () => {
+  it('activityViews 仅返回未归档的运行中及近 30 分钟内完成任务，并过滤取消/丢弃/超窗任务', async () => {
+    const hs = await harness({ workflows: { reviewed: REVIEWED } })
+
+    // 1. 运行中任务（含步骤切换与等待人工审核）始终包含在 activityViews 中
+    const runningTask = await hs.start('reviewed')
+    expect(hs.engine.activityViews().map((t) => t.id)).toEqual([runningTask.id])
+
+    // 2. 完成的任务在 30 分钟窗口内包含，超过 30 分钟后自动排除
+    const doneTask = await hs.start('reviewed')
+    const designDone = hs.sessionOf(doneTask.id, 'design')
+    hs.documents.add('art_done_1')
+    await hs.engine.report(designDone, { outcome: null, note: null, artifactId: 'art_done_1' })
+    await hs.engine.pick(designDone, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'ok' },
+    ])
+    await hs.engine.review(doneTask.id, hs.engine.get(doneTask.id).rounds[0]!.id, true, null)
+    await hs.settle()
+    const buildDone = hs.sessionOf(doneTask.id, 'build')
+    await hs.engine.report(buildDone, { outcome: 'Done', note: 'Built cleanly', artifactId: null })
+    const shipRound = hs.engine.get(doneTask.id).rounds.find((r) => r.stepId === 'ship')!
+    await hs.engine.answer(doneTask.id, shipRound.id, 'Yes', null)
+    const doneView = hs.engine.get(doneTask.id)
+    expect(doneView.status).toBe('done')
+    const doneAt = doneView.endedAt!
+
+    // 3. 取消与丢弃的任务立即从 activityViews 排除
+    const cancelledTask = await hs.start('reviewed')
+    await hs.engine.cancel(cancelledTask.id)
+    expect(hs.engine.get(cancelledTask.id).status).toBe('cancelled')
+
+    const droppedTask = await hs.start('reviewed')
+    const designDrop = hs.sessionOf(droppedTask.id, 'design')
+    hs.documents.add('art_drop_1')
+    await hs.engine.report(designDrop, { outcome: null, note: null, artifactId: 'art_drop_1' })
+    await hs.engine.pick(designDrop, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'ok' },
+    ])
+    await hs.engine.review(droppedTask.id, hs.engine.get(droppedTask.id).rounds[0]!.id, true, null)
+    await hs.settle()
+    const buildDrop = hs.sessionOf(droppedTask.id, 'build')
+    await hs.engine.report(buildDrop, { outcome: 'Done', note: 'Drop candidate', artifactId: null })
+    const shipDrop = hs.engine.get(droppedTask.id).rounds.find((r) => r.stepId === 'ship')!
+    await hs.engine.answer(droppedTask.id, shipDrop.id, 'No', null)
+    expect(hs.engine.get(droppedTask.id).status).toBe('dropped')
+
+    // 4. 归档任务立即排除
+    const archivedTask = await hs.start('reviewed')
+    await hs.engine.update(archivedTask.id, { archived: true })
+
+    expect(
+      hs.engine
+        .activityViews(doneAt + 1_000)
+        .map((t) => t.id)
+        .sort(),
+    ).toEqual([runningTask.id, doneTask.id].sort())
+
+    // 推进 31 分钟后，已完成任务滑出 30 分钟窗口，仅剩运行中任务
+    expect(hs.engine.activityViews(doneAt + 31 * 60_000).map((t) => t.id)).toEqual([runningTask.id])
+
+    // 取消并删除运行中任务均触发变更/移除事件并彻底清空
+    const changedBefore = hs.events.changed.length
+    const removedBefore = hs.events.removed.length
+    await hs.engine.cancel(runningTask.id)
+    expect(hs.events.changed.length).toBeGreaterThan(changedBefore)
+    expect(hs.engine.activityViews(doneAt + 31 * 60_000)).toEqual([])
+    await hs.engine.delete(runningTask.id)
+    expect(hs.events.removed).toContain(runningTask.id)
+    expect(hs.events.removed.length).toBeGreaterThan(removedBefore)
+
     hs.engine.close()
   })
 })
