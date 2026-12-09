@@ -2057,7 +2057,8 @@
     "starting": "Wait until the session has started",
     "noPoint": "The agent's history no longer has this message",
     "nothing": "There is nothing to put back",
-    "failed": "Could not go back to the edited message: {{reason}}"
+    "failed": "Could not go back to the edited message: {{reason}}",
+    "failedMissing": "Could not go back to the edited message: {{reason}}. Restored the earlier turns so you can keep sending here, or start a new session."
   },
   "branch": {
     "unsupported": "{{agent}} does not support switching branches inside a session",

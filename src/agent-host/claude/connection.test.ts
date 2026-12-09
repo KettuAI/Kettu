@@ -4154,6 +4154,146 @@ describe('sessions', () => {
     expect(forked.refs).toEqual({ u1: 'f1', a1: 'f2' })
   })
 
+  it('resolves multi-level fork ancestor refs and image-only prompts during rewindSession', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-fork-img-'))
+    dirs.push(config)
+    const s = await setup({ CLAUDE_CONFIG_DIR: config })
+    const folder = path.join(config, 'projects', '-repo')
+    await mkdir(folder, { recursive: true })
+    const lines = (records: unknown[]) => records.map((r) => JSON.stringify(r)).join('\n')
+    const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abc' } }
+
+    // 三级链 s0 -> s1 -> s2，其中 s2 携带指向 s1 的 forkedFrom，但点位仍持有 s0 的旧 uuid。
+    await writeFile(
+      path.join(folder, 's0.jsonl'),
+      lines([
+        { type: 'user', uuid: 'u1', parentUuid: null, message: { role: 'user', content: 'One' } },
+        { type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { content: 'Done.' } },
+        { type: 'user', uuid: 'u2', parentUuid: 'a1', message: { role: 'user', content: [img] } },
+        { type: 'assistant', uuid: 'a2', parentUuid: 'u2', message: { content: 'Saw image.' } },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 's1.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'f1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 's0', messageUuid: 'u1' },
+          message: { role: 'user', content: 'One' },
+        },
+        {
+          type: 'assistant',
+          uuid: 'f2',
+          parentUuid: 'f1',
+          forkedFrom: { sessionId: 's0', messageUuid: 'a1' },
+          message: { content: 'Done.' },
+        },
+        {
+          type: 'user',
+          uuid: 'f3',
+          parentUuid: 'f2',
+          forkedFrom: { sessionId: 's0', messageUuid: 'u2' },
+          message: { role: 'user', content: [img] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'f4',
+          parentUuid: 'f3',
+          forkedFrom: { sessionId: 's0', messageUuid: 'a2' },
+          message: { content: 'Saw image.' },
+        },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 's2.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'g1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 's1', messageUuid: 'f1' },
+          message: { role: 'user', content: 'One' },
+        },
+        {
+          type: 'assistant',
+          uuid: 'g2',
+          parentUuid: 'g1',
+          forkedFrom: { sessionId: 's1', messageUuid: 'f2' },
+          message: { content: 'Done.' },
+        },
+        {
+          type: 'user',
+          uuid: 'g3',
+          parentUuid: 'g2',
+          forkedFrom: { sessionId: 's1', messageUuid: 'f3' },
+          message: { role: 'user', content: [img] },
+        },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 'fork-of-s2.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'h1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 's2', messageUuid: 'g1' },
+          message: { role: 'user', content: 'One' },
+        },
+        {
+          type: 'assistant',
+          uuid: 'h2',
+          parentUuid: 'h1',
+          forkedFrom: { sessionId: 's2', messageUuid: 'g2' },
+          message: { content: 'Done.' },
+        },
+      ]),
+    )
+
+    // 1) 通过祖先链解析 s0 的旧 uuid u2，精准切到 g2。
+    const rewound = await s.connection.rewindSession!(
+      's2',
+      '/repo',
+      { ref: 'u2', text: '', occurrence: 2 },
+      null,
+    )
+    expect(rewound).toEqual({
+      sessionId: 'fork-of-s2',
+      refs: { g1: 'h1', g2: 'h2', f1: 'h1', f2: 'h2' },
+    })
+    expect(s.sdk.calls.at(-1)?.args).toEqual(['s2', { dir: '/repo', upToMessageId: 'g2' }])
+
+    // 2) 当 fork 记录缺少 forkedFrom 且 ref 缺失时，纯图片消息也能按序号匹配并完成回退。
+    await writeFile(
+      path.join(folder, 's-no-meta.jsonl'),
+      lines([
+        { type: 'user', uuid: 'n1', parentUuid: null, message: { role: 'user', content: 'One' } },
+        { type: 'assistant', uuid: 'n2', parentUuid: 'n1', message: { content: 'Done.' } },
+        { type: 'user', uuid: 'n3', parentUuid: 'n2', message: { role: 'user', content: [img] } },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 'fork-of-s-no-meta.jsonl'),
+      lines([
+        { type: 'user', uuid: 'm1', parentUuid: null, message: { role: 'user', content: 'One' } },
+        { type: 'assistant', uuid: 'm2', parentUuid: 'm1', message: { content: 'Done.' } },
+      ]),
+    )
+    const rewoundNoMeta = await s.connection.rewindSession!(
+      's-no-meta',
+      '/repo',
+      { ref: 'stale-u2', text: '', occurrence: 2 },
+      null,
+    )
+    expect(rewoundNoMeta).toEqual({
+      sessionId: 'fork-of-s-no-meta',
+      refs: { n1: 'm1' },
+    })
+    expect(s.sdk.calls.at(-1)?.args).toEqual(['s-no-meta', { dir: '/repo', upToMessageId: 'n2' }])
+  })
+
   it('copies a session under a new id without opening it', async () => {
     const s = await setup()
     expect(await s.connection.copySession!('t', '/repo')).toBe('fork-of-t')

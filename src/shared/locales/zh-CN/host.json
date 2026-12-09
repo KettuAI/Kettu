@@ -2045,7 +2045,8 @@
     "starting": "请等会话启动完成",
     "noPoint": "智能体的历史里已经没有这条消息",
     "nothing": "没有可以放回原处的内容",
-    "failed": "没能回到重新编辑的消息：{{reason}}"
+    "failed": "没能回到重新编辑的消息：{{reason}}",
+    "failedMissing": "没能回到重新编辑的消息：{{reason}}。已恢复原有对话，你可以直接继续发送，或新建会话。"
   },
   "branch": {
     "unsupported": "{{agent}} 不支持在同一会话中切换分支",

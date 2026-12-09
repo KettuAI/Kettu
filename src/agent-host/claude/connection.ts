@@ -111,7 +111,16 @@ import {
   mapUsageLimits,
   mergeClaudeSettings,
 } from './reports'
-import { forkedUuids, rewindCut, RewindPointMissing, transcriptRecords } from './rewind'
+import {
+  chainForkedUuids,
+  forkedFromSessions,
+  forkedUuids,
+  hasDirectRef,
+  rewindCut,
+  RewindPointMissing,
+  transcriptRecords,
+  type TranscriptRecord,
+} from './rewind'
 import { TerminalCommands } from './terminal-commands'
 import { askedQuestions } from './tools'
 import type {
@@ -988,6 +997,38 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   /**
+   * 当历史多级 fork 会话仍保留更早祖先会话的 prompt uuid 时，沿 `forkedFrom.sessionId` 向上回溯
+   * 最多 4 层父 transcript 建立映射，避免仅凭单层 `forkedFrom` 漏匹配。
+   */
+  private async resolveAncestorRefs(
+    sessionId: string,
+    cwd: string,
+    records: readonly TranscriptRecord[],
+    targetRef: string,
+  ): Promise<Record<string, string> | undefined> {
+    if (hasDirectRef(records, targetRef)) return undefined
+    const seen = new Set<string>([sessionId])
+    let refs = forkedUuids(records)
+    let frontier = forkedFromSessions(records)
+    for (let depth = 0; depth < 4 && frontier.length > 0; depth++) {
+      const nextFrontier: string[] = []
+      for (const parentId of frontier) {
+        if (seen.has(parentId)) continue
+        seen.add(parentId)
+        const parent = await this.transcript(parentId, cwd).catch(() => null)
+        if (!parent) continue
+        refs = chainForkedUuids(refs, parent)
+        if (targetRef in refs) return refs
+        for (const grandId of forkedFromSessions(parent)) {
+          if (!seen.has(grandId)) nextFrontier.push(grandId)
+        }
+      }
+      frontier = nextFrontier
+    }
+    return Object.keys(refs).length > 0 ? refs : undefined
+  }
+
+  /**
    * Cuts before the prompt `point` names with a fork that ends at the record before it, which the
    * fork copies with new uuids; the session itself is left as it is. Before the first prompt there
    * is nothing to copy, so the cut is an empty session the host starts.
@@ -1003,7 +1044,11 @@ export class ClaudeConnection implements AgentConnection {
     let upTo: string | null
     try {
       source = await this.transcript(sessionId, cwd, true)
-      upTo = rewindCut(source, point)
+      const resolvedRefs =
+        point.ref !== null
+          ? await this.resolveAncestorRefs(sessionId, cwd, source, point.ref)
+          : undefined
+      upTo = rewindCut(source, point, resolvedRefs)
     } catch (error) {
       if (!(error instanceof RewindPointMissing)) throw error
       throw new RewindPointMissingError(t('rewind.noPoint'))

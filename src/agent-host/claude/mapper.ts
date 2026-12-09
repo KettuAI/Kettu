@@ -1100,10 +1100,14 @@ export class ClaudeMapper {
       out.patches.push({
         op: 'entry.update',
         id,
-        changes: { content: appendContent(existing.content, content) },
+        changes: {
+          content: appendContent(existing.content, content),
+          ...(existing.agentRef || !uuid ? {} : { agentRef: uuid }),
+        },
       })
     } else {
-      addEntry(ctx, out, { kind: 'user', id, content })
+      // 回放历史用户消息时保留其 Claude transcript uuid 作为 agentRef，供后续 fork / rewind 精确匹配。
+      addEntry(ctx, out, { kind: 'user', id, content, ...(uuid ? { agentRef: uuid } : {}) })
     }
     return out
   }

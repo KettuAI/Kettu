@@ -550,6 +550,7 @@ import {
   type OutsideValues,
   type PendingCarry,
   type ReturnedFile,
+  type RewoundRecord,
   type RunningSessionSnapshot,
   type JsonFileSaveOptions,
   type RunningSessionsFile,
@@ -23561,21 +23562,38 @@ export class SessionManager {
     if (live.record.rewound !== rewound || live.setAside !== aside) {
       throw new HostError('restricted', t('rewind.nothing'))
     }
-    const from = aside[0]?.pos ?? live.nextPos
-    // Entries added since, as a notice, follow the returned ones as they followed the cut.
-    const later = live.thread.order.flatMap((id) => {
-      const entry = live.thread.byId[id]
-      const pos = live.positions.get(id)
-      return entry && pos !== undefined && pos > from ? [{ pos, entry }] : []
-    })
-    if (later[0]) this.emit(live, [{ op: 'thread.truncate', id: later[0].entry.id }])
-    const back = [...aside, ...later].sort((a, b) => a.pos - b.pos)
-    for (const { pos, entry } of back) live.positions.set(entry.id, pos)
-    this.emit(
-      live,
-      back.map(({ entry }): Patch => ({ op: 'entry.add', entry })),
+    this.restoreRewoundState(live, rewound)
+    const held = new Set(this.deps.attachments?.held(attachmentIds(rewound.draft)) ?? [])
+    const draft = rewound.draft.filter(
+      (item) =>
+        item.type !== 'ref' || item.ref.kind !== 'attachment' || held.has(item.ref.attachment.id),
     )
-    live.cutAt = Math.min(live.cutAt ?? from, from)
+    return { draft }
+  }
+
+  /**
+   * 撤销挂起的回退态：将 `live.setAside` 中被暂存的对话条目按原位置放回，
+   * 清除 `record.rewound` 与暂存状态，并恢复用量与上一轮结局。
+   */
+  private restoreRewoundState(live: Live, rewound: RewoundRecord): void {
+    const aside = live.setAside ?? []
+    if (aside.length > 0) {
+      const from = aside[0]?.pos ?? live.nextPos
+      // Entries added since, as a notice or failed prompt, follow the returned ones as they followed the cut.
+      const later = live.thread.order.flatMap((id) => {
+        const entry = live.thread.byId[id]
+        const pos = live.positions.get(id)
+        return entry && pos !== undefined && pos > from ? [{ pos, entry }] : []
+      })
+      if (later[0]) this.emit(live, [{ op: 'thread.truncate', id: later[0].entry.id }])
+      const back = [...aside, ...later].sort((a, b) => a.pos - b.pos)
+      for (const { pos, entry } of back) live.positions.set(entry.id, pos)
+      this.emit(
+        live,
+        back.map(({ entry }): Patch => ({ op: 'entry.add', entry })),
+      )
+      live.cutAt = Math.min(live.cutAt ?? from, from)
+    }
     live.setAside = null
     live.setAsideDirty = true
     delete live.record.rewound
@@ -23603,12 +23621,20 @@ export class SessionManager {
     this.persist(live)
     this.touch(live.id)
     this.checkpoint(live)
-    const held = new Set(this.deps.attachments?.held(attachmentIds(rewound.draft)) ?? [])
-    const draft = rewound.draft.filter(
-      (item) =>
-        item.type !== 'ref' || item.ref.kind !== 'attachment' || held.has(item.ref.attachment.id),
-    )
-    return { draft }
+  }
+
+  /**
+   * 当底层智能体历史确认缺失目标回退点时，自动撤销已损坏的回退挂起态并放回原对话，
+   * 避免后续每一轮发送都重复命中同一错误而卡死会话。
+   */
+  private async restoreFailedRewind(
+    live: Live,
+    record: SessionRecord,
+    rewound: RewoundRecord,
+  ): Promise<void> {
+    await this.unstageRewind(live).catch(() => {})
+    if (live.record !== record || record.rewound !== rewound) return
+    this.restoreRewoundState(live, rewound)
   }
 
   /**
@@ -23728,6 +23754,17 @@ export class SessionManager {
             !hasAgentOutput(asideEntries)
           ) {
             cut = { sessionId: from }
+          } else if (error instanceof RewindPointMissingError) {
+            // 底层历史确已缺失目标回退点：清除坏回退挂起态并恢复原对话，给出可操作兜底提示。
+            if (live.record === record && record.rewound === rewound) {
+              await this.restoreFailedRewind(live, record, rewound)
+            }
+            const mapped = agentError(error)
+            throw new HostError(
+              mapped.code,
+              t('rewind.failedMissing', { reason: mapped.message }),
+              mapped.data,
+            )
           } else {
             const mapped = agentError(error)
             throw new HostError(
