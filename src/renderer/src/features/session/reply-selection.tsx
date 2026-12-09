@@ -12,6 +12,7 @@ import { addComment } from '@renderer/stores/reply-comments'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { getCachedOutline } from './outline/outline-cache'
 import { passageOffsets } from './passage-range'
 import { normalizeQuoteText, turnNumberOfEntry } from './selection-quote'
@@ -149,8 +150,13 @@ export function ReplyToSelection({
     setPassage(null)
   }
 
-  // A sub-agent's page has no side chat.
-  const sideOn = useThreadsStore((s) => !!s.replicas[sessionId]?.state?.session.sideChat)
+  // A sub-agent's page or a Bot chat without SidePanelArea has no side chat.
+  const sidePanelAvailable = useViewStore(
+    (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
+  )
+  const sideOn = useThreadsStore(
+    (s) => sidePanelAvailable && !!s.replicas[sessionId]?.state?.session.sideChat,
+  )
   const askAside = () => {
     if (!passage) return
     const text = passage.text

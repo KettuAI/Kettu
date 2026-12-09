@@ -7,6 +7,8 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isMod, isWeb } from '@renderer/lib/platform'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { iconFor, loadSiteIcons, useSiteIconsStore } from '@renderer/stores/site-icons'
@@ -88,9 +90,12 @@ function isHttpUrl(url: string): boolean {
 }
 
 function hasSessionTarget(sessionId: string | null): boolean {
-  if (isWeb || !sessionId || !hasSessionSidePanel(sessionId)) return false
+  if (isWeb || !sessionId) return false
   const summary = useSessionsStore.getState().byId[sessionId]
-  if (summary?.origin === 'bot_main') return false
+  if (summary?.origin === 'bot_main') {
+    return summary.archivedAt === null
+  }
+  if (!hasSessionSidePanel(sessionId)) return false
   if (summary) return true
   const { main } = useViewStore.getState()
   return main.kind === 'session' && main.sessionId === sessionId
@@ -98,7 +103,8 @@ function hasSessionTarget(sessionId: string | null): boolean {
 
 /**
  * Opens a link in the default browser, or in the session's browser in Kettu (selecting a matching
- * tab without reloading or opening a new tab), which the session's side panel then shows.
+ * tab without reloading or opening a new tab), which the session's side panel or Bot browser
+ * drawer then shows.
  */
 export function openLinkIn(url: string, destination: LinkDestination, sessionId: string | null) {
   // Either place makes the site one opened from Kettu, which is not asked about as new again.
@@ -108,6 +114,16 @@ export function openLinkIn(url: string, destination: LinkDestination, sessionId:
   if (destination === 'session' && !isWeb && sessionId && hasSessionTarget(sessionId)) {
     const { main } = useViewStore.getState()
     const summary = useSessionsStore.getState().byId[sessionId]
+    if (summary?.origin === 'bot_main' && summary.bot?.botId) {
+      if (main.kind !== 'bot' || main.botId !== summary.bot.botId) {
+        openBotChat(summary.bot.botId, sessionId, null)
+      }
+      openBotBrowser(sessionId, summary.bot.botId)
+      window.kettu.browser
+        .openLink(sessionId, url)
+        .catch((e: unknown) => toast(i18n.t('session:link.openFailed', { error: errorMessage(e) })))
+      return
+    }
     if (main.kind !== 'session' || main.sessionId !== sessionId) {
       if (!summary) {
         window.open(url, '_blank', 'noreferrer')

@@ -1,5 +1,6 @@
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
+import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -7,6 +8,7 @@ import { isSurfaceKind, kindOfKey, type SurfaceKind } from '@renderer/stores/sur
 import { showTerminal, terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
 import {
   docKey,
+  hasSessionSidePanel,
   isBoardFloatingNow,
   isDocKind,
   panelSession,
@@ -92,9 +94,10 @@ export function revealSurface(
       .getState()
       .bySession[sessionId]?.tabs.some((tab) => tab.id === id)
     if (!hasLocal) return
-    toggleSidePane(panel, 'browser', true)
+    if (!hasSessionSidePanel(panel)) openBotBrowser(sessionId)
+    else toggleSidePane(panel, 'browser', true)
     void window.kettu.browser.selectTab(sessionId, id)
-  } else if (sessionId) {
+  } else if (sessionId && hasSessionSidePanel(panel)) {
     toggleSidePane(panel, 'devices', true)
     selectDevice(sessionId, id)
   }

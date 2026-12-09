@@ -8,9 +8,10 @@ import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb, platform } from '@renderer/lib/platform'
+import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { toggleSidePane } from '@renderer/stores/view'
+import { hasSessionSidePanel, toggleSidePane } from '@renderer/stores/view'
 
 /** Whether `path`, relative to the session's folder, names an HTML file a page can show. */
 export function isHtmlFile(path: string): boolean {
@@ -56,7 +57,8 @@ export async function previewHtml(sessionId: string, path: string): Promise<void
       return
     }
     await window.kettu.browser.navigate(sessionId, url)
-    toggleSidePane(sessionId, 'browser', true)
+    if (!hasSessionSidePanel(sessionId)) openBotBrowser(sessionId)
+    else toggleSidePane(sessionId, 'browser', true)
   } catch (error) {
     toast(i18n.t('files:htmlPreview.failed', { error: errorMessage(error) }))
   }

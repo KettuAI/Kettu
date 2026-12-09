@@ -1464,5 +1464,22 @@
     "replied": "Replied",
     "handedBack": "Handed back",
     "working": "In progress"
+  },
+  "browser": {
+    "button": "Browser",
+    "title": "Built-in browser",
+    "needsYou": "Browser · Needs you",
+    "open": "Open browser",
+    "close": "Hide browser (keep tabs running)",
+    "expand": "Expand browser",
+    "restore": "Restore split view",
+    "resize": "Resize browser panel",
+    "newTab": "New tab",
+    "closeTab": "Close tab"
+  },
+  "openTarget": {
+    "diffReadOnly": "Read-only",
+    "remoteFileUnsupported": "Can’t open remote file {{path}} in a local app",
+    "remoteFolderUnsupported": "Can’t reveal remote folder {{path}} in the local file manager"
   }
 }

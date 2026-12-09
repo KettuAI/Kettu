@@ -63,7 +63,13 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
-import { artifactShown, openBotManage, toggleSidePane, useViewStore } from '@renderer/stores/view'
+import {
+  artifactShown,
+  isBotBoardPanel,
+  openBotManage,
+  toggleSidePane,
+  useViewStore,
+} from '@renderer/stores/view'
 import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { askSide, openSideChat, sideQuestionOf } from '@renderer/stores/side-chat'
@@ -463,17 +469,21 @@ export function Composer({
   const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const queueKey = steerDefault ? secondaryKey : primaryKey
   const steerKey = steerDefault ? primaryKey : secondaryKey
-  // `/btw` is Kettu's own: what follows it is asked in the side chat, beside the turn, never queued.
-  const sideOn = session.sideChat !== undefined
+  // `/btw` and Swarm side panels only exist where SidePanelArea is mounted (not Bot chats).
+  const sidePanelAvailable = useViewStore(
+    (s) => !isBotMain && s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
+  )
+  const sideOn = sidePanelAvailable && session.sideChat !== undefined
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
   const builtin = useMemo(
-    () => builtinCommands(sideOn, t, { hasSwarm: swarm.hasSwarm }),
-    [sideOn, t, swarm.hasSwarm],
+    () => builtinCommands(sideOn, t, { hasSwarm: sidePanelAvailable && swarm.hasSwarm }),
+    [sideOn, t, sidePanelAvailable, swarm.hasSwarm],
   )
   const commands = useSlashCommands(hostId, builtin, session.commands)
   // 本地拦截精确输入的 `/swarm board`：直接打开右侧 Swarm 面板并清空输入框，绝不调用 sessions.send 发给模型。
   const openSwarmBoardLocally = (): boolean => {
+    if (!sidePanelAvailable) return false
     const raw = box.editor.current?.text() ?? box.source.text
     if (!isSwarmBoardCommand(raw)) return false
     if (!swarm.hasSwarm) {

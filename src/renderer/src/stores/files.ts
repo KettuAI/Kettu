@@ -16,6 +16,12 @@ import {
   invalidateAllMedia,
   invalidateMediaForProject,
 } from '@renderer/features/session/media/grants'
+import {
+  activeBotPageId,
+  openDiffOnBotPage,
+  openFileOnBotPage,
+  revealFolderOnBotPage,
+} from '@renderer/features/bots/bot-open-targets'
 import { useGitStore } from './git'
 import { isPathWithinRepo } from './project-repos'
 import { useProjectsStore } from './projects'
@@ -673,6 +679,11 @@ export function openFile(
   line: number | null = null,
   options: OpenDocOptions & { agent?: OpenFile['agent']; root?: string } = {},
 ): void {
+  const botId = activeBotPageId(useViewStore.getState().main)
+  if (botId) {
+    openFileOnBotPage(botId, projectPath, path, line, options, panelProjects)
+    return
+  }
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   notePanel(panel, projectPath)
@@ -715,6 +726,11 @@ export function revealFolder(
   path: string,
   options: { fromPanel?: boolean; root?: string } = {},
 ): void {
+  const botId = activeBotPageId(useViewStore.getState().main)
+  if (botId) {
+    revealFolderOnBotPage(botId, projectPath, path, options, panelProjects)
+    return
+  }
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
@@ -1132,23 +1148,31 @@ export function showOpenDiff(projectPath: string, target: DiffTarget): void {
  * `preview` open the preview tab's place, else a new tab.
  */
 export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
+  const { path, oldPath, ref, projectFile, repoPath } = target
+  const tab: Extract<DocTab, { kind: 'diff' }> = {
+    kind: 'diff',
+    id: diffId(target),
+    path,
+    oldPath,
+    ref,
+    projectFile,
+    ...(repoPath && { repoPath }),
+    preview: options?.preview ?? false,
+  }
+  const botId = activeBotPageId(useViewStore.getState().main)
+  if (botId) {
+    const routed = openDiffOnBotPage(botId, projectPath, tab)
+    if (routed.kind !== 'work-session') return
+    notePanel(routed.sessionId, routed.projectPath)
+    const replaced = openDoc(routed.sessionId, tab, options)
+    if (replaced) release(routed.sessionId, routed.projectPath, replaced)
+    showOpenDiff(routed.projectPath, target)
+    return
+  }
   const panel = panelIn(projectPath, options?.fromPanel === true)
   if (!panel) return
   notePanel(panel, projectPath)
-  const { path, oldPath, ref, projectFile, repoPath } = target
-  const replaced = openDoc(
-    panel,
-    {
-      kind: 'diff',
-      id: diffId(target),
-      path,
-      oldPath,
-      ref,
-      projectFile,
-      ...(repoPath && { repoPath }),
-    },
-    options,
-  )
+  const replaced = openDoc(panel, tab, options)
   if (replaced) release(panel, projectPath, replaced)
   showOpenDiff(projectPath, target)
 }
