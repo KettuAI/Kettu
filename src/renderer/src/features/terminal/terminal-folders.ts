@@ -14,6 +14,7 @@ import {
   repoPathBasename,
   sameRepoPath,
 } from '@renderer/stores/project-repos'
+import { carryActiveNewSessionDraftToProject } from '@renderer/features/session/new-session/draft-transfer'
 import { isFolderMissing, projectFolders } from '@renderer/stores/projects'
 import { createTerminal } from '@renderer/stores/terminals'
 import {
@@ -129,6 +130,7 @@ export function openTerminalForFolder(
   const sessionId = panelSession(panel)
   if (!sessionId && option.targetProjectPath !== projectPath) {
     // New session panels are keyed by the selected source folder; switch target when picking an external folder.
+    carryActiveNewSessionDraftToProject(option.targetProjectPath)
     chooseNewSessionProject(option.targetProjectPath)
     const nextPanel = newSessionPanel(option.targetProjectPath)
     toggleTerminal(nextPanel, true)

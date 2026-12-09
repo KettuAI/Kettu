@@ -62,7 +62,7 @@ export function ProjectMenu({
   project: Project | null
   noProject: boolean
   onError: (message: string | null) => void
-  onChoose?: (projectPath: string | null) => void
+  onChoose?: (projectPath: string | null, hostId?: string | null) => void
   /** As New session's composer shows it: a link on its tray, beside the host's and the agent's. */
   chip?: boolean
   /** Lists only this host's projects, null being this computer, as the chosen host's. */
@@ -132,7 +132,7 @@ export function ProjectMenu({
   }
   const selectNoProject = (targetHost: string | null) => {
     syncRemoteNoProject(targetHost)
-    if (onChoose) onChoose(null)
+    if (onChoose) onChoose(null, targetHost)
     else chooseNewSessionProject(null, targetHost)
   }
 

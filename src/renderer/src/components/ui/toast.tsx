@@ -72,11 +72,12 @@ const actionOf = (action: ToastActionSpec) => ({
   onClick: () => action.onClick(),
 })
 
-/**
- * Confirms a finished action at the foot of the window, such as a removal whose row is gone. An
- * action, such as Undo, keeps the toast up longer and closes it when chosen.
- */
-export function toast(title: string, action?: ToastActionSpec, options: ToastOptions = {}) {
+/** 显示一条 Toast 并返回其 ID，供调用方按需调用 `dismissToast` 提前关闭。 */
+export function showToast(
+  title: string,
+  action?: ToastActionSpec,
+  options: ToastOptions = {},
+): ToastId {
   const { tone, icon, duration, description } = options
   const show =
     tone === 'success' ? affectToast.success : tone === 'info' ? affectToast.info : affectToast
@@ -91,12 +92,20 @@ export function toast(title: string, action?: ToastActionSpec, options: ToastOpt
     ) : icon ? (
       <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.75 text-icon" />
     ) : undefined
-  track((settings) => show(title, settings), {
+  return track((settings) => show(title, settings), {
     icon: mark,
     ...(description !== undefined && { description }),
     ...(action && { action: actionOf(action) }),
     ...((duration !== undefined || action) && { duration: duration ?? 6000 }),
   })
+}
+
+/**
+ * Confirms a finished action at the foot of the window, such as a removal whose row is gone. An
+ * action, such as Undo, keeps the toast up longer and closes it when chosen.
+ */
+export function toast(title: string, action?: ToastActionSpec, options: ToastOptions = {}): void {
+  void showToast(title, action, options)
 }
 
 /**

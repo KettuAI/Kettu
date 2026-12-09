@@ -253,8 +253,16 @@ export function usePromptBox({
     hydrateDraftDelegateTarget(draft)
     closeHistory()
     const next = readDraft(draft)
-    source.set(next, null)
-    editor.current?.setText(next)
+    const current = editor.current?.text() ?? source.text
+    // 同输入框切换发送目标并原地迁移草稿时，文本已一致则保留编辑器选区与撤销栈，避免闪烁。
+    if (next !== current) {
+      source.set(next, null)
+      editor.current?.setText(next)
+    } else if (source.text !== next) {
+      source.set(next, source.caret)
+    }
+    setArtifactPickerOpen(false)
+    setDelegatePickerOpen(false)
     setError(null)
   }, [draft, source, closeHistory])
 
