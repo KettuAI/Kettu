@@ -34,7 +34,7 @@ import {
 import { isOutOfCredit } from '../out-of-credit'
 import { setLocale } from '../i18n'
 import { newTurnScope, type MapperEffect } from '../session-updates'
-import { AcpConnection, inProcessTransport, type AcpOptions } from './connection'
+import { AcpConnection, inProcessTransport, type AcpHooks } from './connection'
 import { isAgyProcessLostError } from './agy-access'
 import { AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT } from './agy-not-found-retry'
 import { AgyContextEstimator } from './agy-context'
@@ -55,7 +55,7 @@ function connect(
   tiers: (typeof TIER | null)[] = [],
   declared = true,
   stopReason: 'end_turn' | 'cancelled' = 'end_turn',
-  extra: Partial<AcpOptions> = {},
+  extra: Partial<AcpHooks> = {},
 ) {
   const prompted: string[] = []
   const opened: { method: string; meta: unknown }[] = []
@@ -1432,6 +1432,156 @@ describe("agy's ACP mode", () => {
       method: 'fork',
       meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
     })
+    connection.close()
+  })
+
+  it('隐藏侧聊（collectors）放行安全只读工具、对写/执行/敏感工具返回 reject_once，真正未知会话仍返回 cancelled (#4725)', async () => {
+    const logs: { level: string; message: string }[] = []
+    const outcomes: Record<string, unknown> = {}
+    const options = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' as const },
+    ]
+    let clientRef: AgentContext | null = null
+
+    const { connection } = connect(
+      '1.5.27',
+      async (client, sessionId) => {
+        clientRef = client
+        outcomes.read = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-read',
+            name: 'read_file',
+            kind: 'read',
+            title: 'Read README.md',
+            locations: [{ path: '/repo/README.md' }],
+            rawInput: { Path: '/repo/README.md' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.search = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-search',
+            name: 'grep_search',
+            kind: 'other',
+            title: 'Search code',
+            rawInput: { SearchPath: '/repo/src' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.edit = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-edit',
+            name: 'edit_file',
+            kind: 'edit',
+            title: 'Edit README.md',
+            locations: [{ path: '/repo/README.md' }],
+            rawInput: { Path: '/repo/README.md', Target: 'a', Replacement: 'b' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.exec = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-exec',
+            name: 'run_command',
+            kind: 'execute',
+            title: 'Run rm -rf',
+            rawInput: { CommandLine: 'rm -rf tmp' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.sensitiveRead = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-ssh',
+            name: 'read_file',
+            kind: 'read',
+            title: 'Read ssh key',
+            locations: [{ path: '/Users/dev/.ssh/id_rsa' }],
+            rawInput: { Path: '/Users/dev/.ssh/id_rsa' },
+          } as ToolCallUpdate,
+          options,
+        })
+        outcomes.mcp = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: {
+            toolCallId: 'tc-mcp',
+            name: 'call_mcp_tool',
+            kind: 'other',
+            title: 'Call MCP',
+            rawInput: { ServerName: 'kettu', ToolName: 'remember', Arguments: { text: 'x' } },
+          } as ToolCallUpdate,
+          options,
+        })
+        // 真正未知会话（既不在 targets 也不在 collectors 中）即使请求只读工具也必须走既有 cancelled 逻辑。
+        outcomes.unknown = await client.request(methods.client.session.requestPermission, {
+          sessionId: 'unknown-session-id',
+          toolCall: {
+            toolCallId: 'tc-unknown',
+            name: 'read_file',
+            kind: 'read',
+            title: 'Read README.md',
+            rawInput: { Path: '/repo/README.md' },
+          } as ToolCallUpdate,
+          options,
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '已根据只读检查完成回答。' },
+          },
+        })
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        home: '/Users/dev',
+        platform: 'darwin',
+        agyCleaner: async () => {},
+        log: (level, message) => logs.push({ level, message }),
+      },
+    )
+
+    await connection.initialize('1.0.0')
+    const main = await connection.newSession('/repo')
+    const forked = await connection.forkSession(main.sessionId, '/repo', { hidden: 'side' })
+
+    const answer = await connection.collect(forked.sessionId, '侧聊查证问题')
+    expect(answer).toEqual(['已根据只读检查完成回答。'])
+    expect(outcomes.read).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(outcomes.search).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(outcomes.edit).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.exec).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.sensitiveRead).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.mcp).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.unknown).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(
+      logs.filter((entry) => entry.level === 'warn' && entry.message.includes('unknown session')),
+    ).toEqual([
+      { level: 'warn', message: 'Permission request for unknown session unknown-session-id' },
+    ])
+
+    // collect() 结束后，若该隐藏会话再收到晚到的权限请求，不再位于 collectors，应回退 unknown session。
+    const lateOutcome = await clientRef!.request(methods.client.session.requestPermission, {
+      sessionId: forked.sessionId,
+      toolCall: {
+        toolCallId: 'tc-late',
+        name: 'read_file',
+        kind: 'read',
+        title: 'Late read',
+        rawInput: { Path: '/repo/README.md' },
+      } as ToolCallUpdate,
+      options,
+    })
+    expect(lateOutcome).toEqual({ outcome: { outcome: 'cancelled' } })
+
+    await connection.removeHidden(forked.sessionId, () => {})
     connection.close()
   })
 })

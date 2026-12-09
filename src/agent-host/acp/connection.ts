@@ -222,6 +222,7 @@ import {
 import { fromCodeMode } from './code-mode'
 import { fromCodebuddy, parseCodebuddyContextBreakdown } from './codebuddy-tools'
 import { forkPointMeta, forksAtMessage } from './fork-point'
+import { resolveHiddenPermission } from './hidden-permission'
 import {
   DELETE_AGAIN_MS,
   hiddenRemoval,
@@ -691,6 +692,8 @@ export class AcpConnection implements AgentConnection {
   private readonly unregistered = new Set<string>()
   /** Sessions Kettu runs a report in, which no thread shows. */
   private readonly collectors = new Map<string, (update: SessionUpdate) => void>()
+  /** 隐藏会话（侧聊/摘要等）打开或 fork 时的工作目录，用于只读权限敏感路径判定。 */
+  private readonly hiddenCwds = new Map<string, string>()
   /** OpenCode's subagent sessions, to the session each runs under. */
   private readonly children = new Map<string, string>()
   /** How its hidden sessions go, once `initialize` has answered. */
@@ -842,6 +845,28 @@ export class AcpConnection implements AgentConnection {
       .onRequest(methods.client.session.requestPermission, async (ctx) => {
         const target = this.targets.get(ctx.params.sessionId)
         if (!target) {
+          // 隐藏收集会话（侧聊 fork/hidden、后台标题/摘要等）不在 targets 中，按只读策略静默裁决：
+          // 安全只读工具放行，写/执行/危险/未知工具返回 reject_once 而非 cancelled，避免整轮中止。
+          if (this.collectors.has(ctx.params.sessionId)) {
+            const asked = this.agy ? unwrapAgyMcpTool(ctx.params.toolCall) : ctx.params.toolCall
+            const userAskRules = this.agy
+              ? await this.agyUserAskRules.read(this.hooks.home)
+              : undefined
+            const resolved = resolveHiddenPermission(asked, ctx.params.options, {
+              cwd: this.hiddenCwds.get(ctx.params.sessionId) ?? null,
+              agy: this.agy,
+              platform: this.hooks.platform,
+              homeDir: this.hooks.home,
+              userAskRules,
+            })
+            if (resolved.decision === 'cancelled') {
+              hooks.log(
+                'warn',
+                `Hidden session ${ctx.params.sessionId} permission request lacked reject_once option`,
+              )
+            }
+            return resolved.response
+          }
           // Never approve without the user: a request for an unknown session is declined.
           hooks.log('warn', `Permission request for unknown session ${ctx.params.sessionId}`)
           return { outcome: { outcome: 'cancelled' } }
@@ -2455,6 +2480,7 @@ export class AcpConnection implements AgentConnection {
     this.recordSessionProcess(response.sessionId, response._meta)
     this.allowWithoutAsking(response.sessionId, options)
     if (options.hidden) {
+      this.hiddenCwds.set(response.sessionId, cwd)
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
       if (this.agy) this.agyHidden.add(response.sessionId)
     } else {
@@ -2752,6 +2778,7 @@ export class AcpConnection implements AgentConnection {
     this.readPlan(response._meta)
     this.recordSessionProcess(response.sessionId, response._meta)
     this.allowWithoutAsking(response.sessionId, options)
+    if (options.hidden) this.hiddenCwds.set(response.sessionId, cwd)
     if (this.agy) {
       if (options.hidden) {
         this.agyHidden.add(response.sessionId)
@@ -2808,6 +2835,7 @@ export class AcpConnection implements AgentConnection {
 
   private forgetSession(sessionId: string): void {
     this.pending.delete(sessionId)
+    this.hiddenCwds.delete(sessionId)
     this.prompting.delete(sessionId)
     this.unprompted.delete(sessionId)
     this.muted.delete(sessionId)
