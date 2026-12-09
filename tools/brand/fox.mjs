@@ -728,11 +728,18 @@ const TRAY_LEVELS = { forehead: 1, ear: 0.85, inner: 0.55, cheek: 0.62 }
 // The menu bar's fox is as wide as its canvas, the size of the system's own icons beside it.
 const MENU_BAR_FOX_WIDTH = 18
 
-/**
- * The tray's glyph as SVG text, `size` px wide (the framing's side by default) in `color`, its top
- * and left edges on whole pixels at that size.
- */
-export function trayGlyphSvg(framing = 'menubar', { size, color = '#000' } = {}) {
+// Flat three-tone brand orange fox tuned for crisp 16–48 px tray/menu bar legibility on any bar.
+const TRAY_BRAND_COLORS = {
+  earLeft: '#FF863E',
+  innerLeft: '#FFD4B4',
+  earRight: '#F5722C',
+  innerRight: '#FFC49C',
+  forehead: '#FA5615',
+  cheekLeft: '#FFF0E2',
+  cheekRight: '#FFE0C7',
+}
+
+function trayGlyphGeometry(framing, size) {
   if (!GLYPH_FRAMINGS.includes(framing)) throw new Error(`Unknown framing: ${framing}`)
   const numbers = Object.values(SHAPES).flatMap((d) => d.match(/-?[\d.]+/g).map(Number))
   const xs = numbers.filter((_, i) => i % 2 === 0)
@@ -752,6 +759,15 @@ export function trayGlyphSvg(framing = 'menubar', { size, color = '#000' } = {})
   const dx = (Math.round(left) - left) / unit
   const dy = (Math.round(top) - top) / unit
   const transform = `translate(${+(c + dx).toFixed(6)} ${+(c + dy).toFixed(6)}) scale(${+scale.toFixed(6)}) translate(${-(x0 + x1) / 2} ${-(y0 + y1) / 2})`
+  return { side, m, px, transform }
+}
+
+/**
+ * The tray's glyph as SVG text, `size` px wide (the framing's side by default) in `color`, its top
+ * and left edges on whole pixels at that size.
+ */
+export function trayGlyphSvg(framing = 'menubar', { size, color = '#000' } = {}) {
+  const { side, m, px, transform } = trayGlyphGeometry(framing, size)
   // Opaque grays in a luminance mask, so a part drawn over another replaces it there.
   const gray = (level) => {
     const v = Math.round(level * 255)
@@ -771,5 +787,26 @@ export function trayGlyphSvg(framing = 'menubar', { size, color = '#000' } = {})
     `<mask id="glyph" maskUnits="userSpaceOnUse" x="${m}" y="${m}" width="${side}" height="${side}">` +
     `<g transform="${transform}">${parts.map(([d, level]) => `<path d="${d}" fill="${gray(level)}"/>`).join('')}</g></mask>` +
     `<rect x="${m}" y="${m}" width="${side}" height="${side}" fill="${color}" mask="url(#glyph)"/></svg>\n`
+  )
+}
+
+/**
+ * Flat three-tone brand orange tray fox, pixel-aligned on the same grid as `trayGlyphSvg`, for
+ * high-contrast rendering on light, dark, colored accent and translucent bars.
+ */
+export function trayBrandGlyphSvg(framing = 'menubar', { size } = {}) {
+  const { side, m, px, transform } = trayGlyphGeometry(framing, size)
+  const parts = [
+    [SHAPES['ear-left'], TRAY_BRAND_COLORS.earLeft],
+    [EAR_INNER.left, TRAY_BRAND_COLORS.innerLeft],
+    [SHAPES['ear-right'], TRAY_BRAND_COLORS.earRight],
+    [EAR_INNER.right, TRAY_BRAND_COLORS.innerRight],
+    [SHAPES.forehead, TRAY_BRAND_COLORS.forehead],
+    [SHAPES['cheek-left'], TRAY_BRAND_COLORS.cheekLeft],
+    [SHAPES['cheek-right'], TRAY_BRAND_COLORS.cheekRight],
+  ]
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="${m} ${m} ${side} ${side}">` +
+    `<g transform="${transform}">${parts.map(([d, fill]) => `<path d="${d}" fill="${fill}"/>`).join('')}</g></svg>\n`
   )
 }

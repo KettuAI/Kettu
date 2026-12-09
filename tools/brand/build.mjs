@@ -17,6 +17,7 @@ import {
   foxSvg,
   GLYPH_CANVAS,
   glyphSvg,
+  trayBrandGlyphSvg,
   trayGlyphSvg,
 } from './fox.mjs'
 
@@ -345,6 +346,36 @@ async function main() {
     const size = GLYPH_CANVAS * scale
     const png = await render(trayGlyphSvg('menubar', { size }), size, size)
     writeFileSync(join(tray, `tray-menubar${suffix}.png`), png)
+    const brandPng = await render(trayBrandGlyphSvg('menubar', { size }), size, size)
+    writeFileSync(join(tray, `tray-menubar-brand${suffix}.png`), brandPng)
+  }
+  // Square-filling monochrome masks for runtime custom color tinting on Windows (1x/2x/3x).
+  for (const [size, suffix] of [
+    [16, ''],
+    [32, '@2x'],
+    [48, '@3x'],
+  ]) {
+    writeFileSync(
+      join(tray, `tray-mask${suffix}.png`),
+      await render(trayGlyphSvg('tray', { size, color: '#fff' }), size, size),
+    )
+  }
+  // Flat three-tone brand orange fox for Windows (.ico) and Linux (padded PNG).
+  {
+    const sizes = []
+    for (const size of [16, 20, 24, 32, 40, 48]) {
+      sizes.push({ size, data: await render(trayBrandGlyphSvg('tray', { size }), size, size) })
+    }
+    writeFileSync(join(tray, 'tray-brand.ico'), ico(sizes))
+    for (const [size, suffix] of [
+      [24, ''],
+      [48, '@2x'],
+    ]) {
+      writeFileSync(
+        join(tray, `tray-brand${suffix}.png`),
+        await render(trayBrandGlyphSvg('linux-tray', { size }), size, size),
+      )
+    }
   }
   for (const [name, color] of [
     ['black', '#000'],

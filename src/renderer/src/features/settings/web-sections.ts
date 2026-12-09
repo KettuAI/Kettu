@@ -20,7 +20,14 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
     'cloud',
     'other-connections',
   ],
-  appearance: ['app-icon', 'zoom', 'always-on-top', 'toolbar-pin'],
+  appearance: [
+    'app-icon',
+    'tray-icon-style',
+    'tray-icon-color',
+    'zoom',
+    'always-on-top',
+    'toolbar-pin',
+  ],
   notifications: ['badge'],
 }
 
