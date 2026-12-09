@@ -12,6 +12,7 @@ import {
   isBotBoundToChannel,
   type BotChannelGraceMap,
 } from '@renderer/stores/bots'
+import { botsGroupKey } from '@renderer/stores/view'
 
 export interface BotSidebarSubtitle {
   text: string
@@ -144,5 +145,43 @@ export function botSidebarSubtitle(
   return {
     text: `${t('sidebar.subReady')} · @${bot.handle}`,
     tone: 'muted',
+  }
+}
+
+/** 多机「全部电脑」视图下某台主机顶部 Bot 分区的展示状态。 */
+export interface HostBotsSectionState {
+  /** 是否显示该主机的 Bot 分区（至少存在 1 个 Bot 时显示）。 */
+  visible: boolean
+  /** 该主机上的 Bot 总数。 */
+  count: number
+  /** 复用的按主机隔离折叠持久化键。 */
+  foldKey: string
+  /** 当前分组标题是否展开。 */
+  open: boolean
+  /** 分组标题文本（如中文 `Bot (2)`、英文 `Bots (2)`）。 */
+  title: string
+  /** 是否展示下方 Bot 卡片列表及分隔间距。 */
+  showList: boolean
+}
+
+/**
+ * 解析多机「全部电脑」视图下指定主机顶部 Bot 分区的显示状态：
+ * 无 Bot 时不渲染；有 Bot 时渲染「Bot (N)」可折叠标题，收起后仅保留单行释放项目与会话空间。
+ */
+export function resolveHostBotsSection(params: {
+  hostId: string | null
+  botCount: number
+  open: boolean
+  formatTitle: (count: number) => string
+}): HostBotsSectionState {
+  const count = Math.max(0, params.botCount)
+  const visible = count > 0
+  return {
+    visible,
+    count,
+    foldKey: botsGroupKey(params.hostId),
+    open: params.open,
+    title: visible ? params.formatTitle(count) : '',
+    showList: visible && params.open,
   }
 }

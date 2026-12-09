@@ -48,6 +48,7 @@
   },
   "sidebar": {
     "section": "Bot",
+    "sectionWithCount": "Bot ({{count}})",
     "add": "新建 Bot",
     "empty": "创建一个常驻 Bot，统一承接 Telegram、飞书、GitHub 与定时任务，并按需跨项目或跨电脑调度工作会话。",
     "pendingHost": "{{count}} 条离线待办",

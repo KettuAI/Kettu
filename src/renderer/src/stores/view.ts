@@ -1847,6 +1847,30 @@ export function cycleBotDensity(): void {
   })
 }
 
+/** 生成指定主机侧边栏 Bot 分区在 `collapsedProjects` 中的持久化折叠键。 */
+export function botsGroupKey(hostId: string | null): string {
+  return `bots:${hostId ?? THIS_COMPUTER}`
+}
+
+/** 判断指定主机的侧边栏 Bot 分区当前是否处于展开状态（默认展开）。 */
+export function isBotsGroupOpen(
+  collapsedProjects: Readonly<Record<string, true>>,
+  hostId: string | null,
+): boolean {
+  return !collapsedProjects[botsGroupKey(hostId)]
+}
+
+/** 切换指定主机侧边栏 Bot 分区的展开/收起状态，并复用 `collapsedProjects` 自动持久化。 */
+export function toggleBotsGroup(hostId: string | null): void {
+  const key = botsGroupKey(hostId)
+  useViewStore.setState((s) => {
+    const collapsedProjects = { ...s.collapsedProjects }
+    if (collapsedProjects[key]) delete collapsedProjects[key]
+    else collapsedProjects[key] = true
+    return { collapsedProjects }
+  })
+}
+
 /** 切换侧边栏某个 Bot 卡片下的多对话子列表展开/收起状态。 */
 export function toggleBotExpanded(botId: string): void {
   useViewStore.setState((s) => {
