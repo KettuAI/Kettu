@@ -4317,6 +4317,28 @@
   outline: 1.5px solid var(--focus);
   outline-offset: -1px;
 }
+.ks-family__foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+.ks-family__foot-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--shell-muted);
+}
+.ks-family__foot-note > svg {
+  flex: none;
+  margin-top: 1px;
+}
 
 /* Native session branch navigator (Pi). */
 .ks-branch-chip {

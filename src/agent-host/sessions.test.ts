@@ -8,7 +8,7 @@ import type { PlanLimit, SessionSummary } from '@shared/agent-host'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
-import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
+import type { AgentId, ConfigOption, StopReason, ThreadEntry, TurnUsage } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager, AgentRuntime } from './agents'
@@ -97,6 +97,7 @@ function manager(
     cacheTtl?: SessionManagerDeps['cacheTtl']
     idleRelease?: SessionManagerDeps['idleRelease']
     threads?: Partial<ThreadStore>
+    usage?: SessionManagerDeps['usage']
     settings?: Record<string, unknown>
     options?: AgentOptionsStore
     prepared?: PreparedRecords
@@ -180,6 +181,7 @@ function manager(
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
     ...(extra.projectHooks ? { projectHooks: extra.projectHooks } : {}),
     ...(extra.folderDeclared ? { folderDeclared: extra.folderDeclared } : {}),
+    ...(extra.usage ? { usage: extra.usage } : {}),
     ...(extra.now ? { now: extra.now } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
@@ -7165,9 +7167,282 @@ describe('SessionManager.usages', () => {
     expect(usagesSpy).toHaveBeenCalledWith(['s-stored', 's-empty'])
     expect(result).toEqual([
       { sessionId: created.id, usage: liveUsage },
-      { sessionId: 's-stored', usage: storedUsage },
+      {
+        sessionId: 's-stored',
+        usage: {
+          ...storedUsage,
+          cost: { amount: 0.25, currency: 'USD', source: 'reported' },
+        },
+      },
       { sessionId: 's-empty', usage: null },
     ])
+  })
+
+  it('在协议费用缺失时汇总 live 线程的 turn_end.usage.costUsd，并对历史存储会话回退查询 sessionTurnUsage', async () => {
+    const storedRecords: SessionRecord[] = [
+      {
+        id: 's-legacy',
+        agentId: 'antigravity',
+        projectPath: '/repo',
+        acpSessionId: 'acp-legacy',
+        title: 'Legacy agy session',
+        createdAt: 10,
+        updatedAt: 20,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+      {
+        id: 's-unpriced',
+        agentId: 'codex',
+        projectPath: '/repo',
+        acpSessionId: 'acp-unpriced',
+        title: 'Unpriced session',
+        createdAt: 15,
+        updatedAt: 25,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+    ]
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: storedRecords })
+    await store.flush()
+
+    const legacyStoredUsage = {
+      used: 18_000,
+      size: 1_000_000,
+      cost: null,
+      tokens: {
+        total: 40_000,
+        input: 30_000,
+        output: 10_000,
+        thought: null,
+        cacheRead: null,
+        cacheWrite: null,
+      },
+    }
+    const sessionTurnUsage = vi.fn(
+      async (sessionId: string): Promise<Record<string, TurnUsage>> => {
+        if (sessionId === 's-legacy') {
+          return {
+            'e:1': {
+              models: [
+                {
+                  model: 'gemini-4-neon',
+                  input: 20_000,
+                  output: 5_000,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  costUsd: 0.72,
+                },
+              ],
+              costUsd: 0.72,
+            },
+            'e:2': {
+              models: [
+                {
+                  model: 'gemini-4-neon',
+                  input: 10_000,
+                  output: 5_000,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  costUsd: 0.38,
+                },
+              ],
+              costUsd: 0.38,
+            },
+          }
+        }
+        if (sessionId === 's-unpriced') {
+          return {
+            'e:1': {
+              models: [
+                {
+                  model: 'private-local-model',
+                  input: 5_000,
+                  output: 1_000,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  costUsd: null,
+                },
+              ],
+              costUsd: null,
+            },
+          }
+        }
+        return {}
+      },
+    )
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => ({
+            init: { capabilities: {} },
+            connection: {
+              newSession: async () => ({ sessionId: 'acp-live-agy', config: [] }),
+              prompt: () => new Promise(() => {}),
+              register: () => {},
+              unregister: () => {},
+              isClosed: false,
+            },
+          }),
+        },
+        threads: {
+          usages: async (ids: readonly string[]) =>
+            Object.fromEntries(ids.map((id) => [id, id === 's-legacy' ? legacyStoredUsage : null])),
+          write: async () => undefined,
+        },
+        usage: {
+          record: () => {},
+          syncAgents: async () => {},
+          sessionTurnUsage,
+        },
+      },
+    )
+    await sessions.load()
+
+    const liveAgy = await sessions.create({ agentId: 'antigravity', projectPath: '/repo' })
+    const liveReported = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    const liveMap = (
+      sessions as unknown as {
+        live: Map<
+          string,
+          {
+            thread: {
+              order: string[]
+              byId: Record<string, unknown>
+              session: { usage: unknown }
+            }
+          }
+        >
+      }
+    ).live
+
+    const agyEntry = liveMap.get(liveAgy.id)!
+    agyEntry.thread.session.usage = {
+      used: 50_000,
+      size: 1_000_000,
+      cost: null,
+      tokens: {
+        total: 120_000,
+        input: 90_000,
+        output: 30_000,
+        thought: null,
+        cacheRead: null,
+        cacheWrite: null,
+      },
+    }
+    agyEntry.thread.order.push('e:1', 'e:2')
+    agyEntry.thread.byId['e:1'] = {
+      kind: 'turn_end',
+      id: 'e:1',
+      stopReason: 'end_turn',
+      durationMs: 1_000,
+      usage: {
+        models: [
+          {
+            model: 'gemini-4-neon',
+            input: 60_000,
+            output: 20_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: 0.9,
+          },
+        ],
+        costUsd: 0.9,
+      },
+    }
+    agyEntry.thread.byId['e:2'] = {
+      kind: 'turn_end',
+      id: 'e:2',
+      stopReason: 'end_turn',
+      durationMs: 1_200,
+      usage: {
+        models: [
+          {
+            model: 'custom-unpriced',
+            input: 30_000,
+            output: 10_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: null,
+          },
+        ],
+        costUsd: null,
+      },
+    }
+
+    const reportedEntry = liveMap.get(liveReported.id)!
+    reportedEntry.thread.session.usage = {
+      used: 10_000,
+      size: 200_000,
+      cost: { amount: 0.55, currency: 'USD' },
+      tokens: null,
+    }
+    reportedEntry.thread.order.push('e:1')
+    reportedEntry.thread.byId['e:1'] = {
+      kind: 'turn_end',
+      id: 'e:1',
+      stopReason: 'end_turn',
+      durationMs: 800,
+      usage: {
+        models: [
+          {
+            model: 'claude-sonnet-4-6',
+            input: 5_000,
+            output: 2_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: 1.2,
+          },
+        ],
+        costUsd: 1.2,
+      },
+    }
+
+    const result = await sessions.usages([liveAgy.id, liveReported.id, 's-legacy', 's-unpriced'])
+
+    // live 会话：缺省协议费用时汇总 turn_end 并标 partial；实报存在时优先采用实报且不改写原内存对象
+    expect(result[0]).toEqual({
+      sessionId: liveAgy.id,
+      usage: {
+        ...(agyEntry.thread.session.usage as object),
+        cost: { amount: 0.9, currency: 'USD', source: 'estimated', partial: true },
+      },
+    })
+    expect((agyEntry.thread.session.usage as { cost: unknown }).cost).toBeNull()
+    expect(result[1]).toEqual({
+      sessionId: liveReported.id,
+      usage: {
+        ...(reportedEntry.thread.session.usage as object),
+        cost: { amount: 0.55, currency: 'USD', source: 'reported' },
+      },
+    })
+    // stored 历史会话：通过 usage.sessionTurnUsage 补齐估算费用；全无定价保持 null
+    expect(result[2]).toEqual({
+      sessionId: 's-legacy',
+      usage: {
+        ...legacyStoredUsage,
+        cost: { amount: 0.72 + 0.38, currency: 'USD', source: 'estimated' },
+      },
+    })
+    expect(result[3]).toEqual({
+      sessionId: 's-unpriced',
+      usage: null,
+    })
+    // 已有有效费用的 live 会话不会多余查询 usage.db
+    expect(sessionTurnUsage).toHaveBeenCalledTimes(2)
+    expect(sessionTurnUsage).toHaveBeenCalledWith('s-legacy')
+    expect(sessionTurnUsage).toHaveBeenCalledWith('s-unpriced')
   })
 
   it('passes enforcePermissions only for routine and workflow step sessions, never ordinary user sessions', async () => {

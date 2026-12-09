@@ -872,10 +872,22 @@ export interface FromDevice {
   name: string
 }
 
+/** 会话级费用的来源口径：`reported` 为协议层实报，`estimated` 为按各轮 `turn_end.usage.costUsd` 估算兜底。 */
+export type SessionUsageCostSource = 'reported' | 'estimated'
+
+/** 会话级费用信息；未携带 `source` 的旧数据或旧服务端响应向后兼容视为实报。 */
+export interface SessionUsageCost {
+  amount: number
+  currency: string
+  source?: SessionUsageCostSource
+  /** 仅在 `source === 'estimated'` 且存在无定价轮次或模型时置为 `true`。 */
+  partial?: true
+}
+
 export interface SessionUsage {
   used: number // tokens in the context window now
   size: number // the context window
-  cost: { amount: number; currency: string } | null
+  cost: SessionUsageCost | null
   tokens: TokenTotals | null // session totals, when the agent reports them
   cache?: PromptCache // the main thread's prompt cache, from its first request on
   /** True right after compaction while waiting for the next model request's fresh count. */

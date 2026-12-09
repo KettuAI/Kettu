@@ -203,8 +203,54 @@ it('reads stored usages after pending writes for those sessions settle', async (
     },
   })
   expect(await store.usages(['s1', 's-missing'])).toEqual({
-    s1: usage,
+    s1: { ...usage, cost: { amount: 0.15, currency: 'USD', source: 'reported' } },
     's-missing': null,
+  })
+  // 缺失协议层费用时通过 worker 通道聚合 turn_end.usage.costUsd 兜底
+  void store.write('s2', {
+    head: { agentId: 'antigravity', acpSessionId: 'acp-2' },
+    session: {
+      title: null,
+      config: [],
+      commands: [],
+      usage: { ...usage, cost: null },
+      subagent: null,
+      context: null,
+      sideChat: null,
+      speed: null,
+      lastRequest: null,
+    },
+    entries: [
+      { pos: 0, entry: { kind: 'user', id: 'u0', content: [{ type: 'text', text: 'hi' }] } },
+      {
+        pos: 1,
+        entry: {
+          kind: 'turn_end',
+          id: 'e1',
+          stopReason: 'end_turn',
+          durationMs: 500,
+          usage: {
+            models: [
+              {
+                model: 'gemini-4-neon',
+                input: 1000,
+                output: 500,
+                cacheRead: 0,
+                cacheWrite: 0,
+                costUsd: 0.32,
+              },
+            ],
+            costUsd: 0.32,
+          },
+        },
+      },
+    ],
+  })
+  expect(await store.usages(['s2'])).toEqual({
+    s2: {
+      ...usage,
+      cost: { amount: 0.32, currency: 'USD', source: 'estimated' },
+    },
   })
   expect(await store.usages([])).toEqual({})
 })

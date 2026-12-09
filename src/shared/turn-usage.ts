@@ -3,6 +3,7 @@
 
 import type { AgentAccount, PlanLimit } from './agent-host'
 import { harnessOf, type AgentId } from './agents'
+import type { SessionUsage, SessionUsageCost } from './thread'
 
 /** Per-model token and cost breakdown for one completed turn. */
 export interface TurnModelUsage {
@@ -158,4 +159,171 @@ export function isSubscriptionAccount(
   }
   if (limits && limits.length > 0) return true
   return undefined
+}
+
+/** 单轮估算费用的最小输入结构，同时兼容内存 `TurnUsage` 与数据库标量提取结果。 */
+export interface TurnCostSample {
+  costUsd: number | null
+  partialCost?: boolean
+}
+
+/** 判断会话费用是否包含合法的非负金额与非空货币/计费单位。 */
+export function hasValidSessionCost(
+  cost: SessionUsageCost | null | undefined,
+): cost is SessionUsageCost {
+  return (
+    cost !== null &&
+    cost !== undefined &&
+    typeof cost.amount === 'number' &&
+    Number.isFinite(cost.amount) &&
+    cost.amount >= 0 &&
+    typeof cost.currency === 'string' &&
+    cost.currency.trim().length > 0
+  )
+}
+
+/**
+ * 汇总会话各轮 `turn_end.usage.costUsd` 生成兜底估算费用（USD）：
+ * - 累加所有有限非负的 `costUsd`；
+ * - 若存在任意无定价轮次（`costUsd === null`）或单轮部分无定价（`partialCost === true`），标记 `partial: true`；
+ * - 若没有任何轮次具备可用定价，返回 `null`，绝不伪造 `$0.00`。
+ */
+export function estimateSessionCostFromTurns(
+  turns: Iterable<TurnCostSample>,
+): SessionUsageCost | null {
+  let totalUsd = 0
+  let pricedTurns = 0
+  let hasUnpriced = false
+  for (const turn of turns) {
+    if (typeof turn.costUsd === 'number' && Number.isFinite(turn.costUsd) && turn.costUsd >= 0) {
+      totalUsd += turn.costUsd
+      pricedTurns++
+      if (turn.partialCost === true) hasUnpriced = true
+    } else if (turn.costUsd === null) {
+      hasUnpriced = true
+    }
+  }
+  if (pricedTurns === 0) return null
+  return {
+    amount: totalUsd,
+    currency: 'USD',
+    source: 'estimated',
+    ...(hasUnpriced ? { partial: true as const } : {}),
+  }
+}
+
+/**
+ * 生成对外返回的会话用量，统一区分协议层实报与单轮估算兜底：
+ * - 若协议层已上报有效非估算 `cost`，优先保留并显式标记 `source: 'reported'`；
+ * - 否则在存在 `estimatedCost` 时以估算值兜底（即便原 `usage` 为 `null` 也构造含费用的兜底对象）；
+ * - 若均无有效费用，则保留原有状态（不覆盖为 0）。
+ */
+export function resolveSessionUsageCost(
+  usage: SessionUsage | null,
+  estimatedCost: SessionUsageCost | null,
+): SessionUsage | null {
+  if (usage && hasValidSessionCost(usage.cost) && usage.cost.source !== 'estimated') {
+    const cost: SessionUsageCost =
+      usage.cost.source === 'reported'
+        ? usage.cost
+        : { amount: usage.cost.amount, currency: usage.cost.currency, source: 'reported' }
+    return cost === usage.cost ? usage : { ...usage, cost }
+  }
+  if (!estimatedCost) return usage
+  if (!usage) {
+    return {
+      used: 0,
+      size: 0,
+      cost: estimatedCost,
+      tokens: null,
+    }
+  }
+  return {
+    ...usage,
+    cost: estimatedCost,
+  }
+}
+
+/** 按币种或计费单位聚合后的费用总计项。 */
+export interface CurrencyAmount {
+  currency: string
+  amount: number
+  /** 该币种汇总包含按内置价目表估算兜底的会话费用时为 `true`。 */
+  estimated?: true
+}
+
+/** 多会话费用汇总结果，显式区分实报、估算、部分无定价估算及缺失数量。 */
+export interface SessionCostRollup {
+  /** 按币种聚合的已知费用总计（USD 优先，其余按字母序）；无已知费用时为空。 */
+  totals: CurrencyAmount[]
+  knownCount: number
+  reportedCount: number
+  estimatedCount: number
+  partialEstimatedCount: number
+  missingCount: number
+  partial: boolean
+}
+
+function compareCurrencyAmounts(a: CurrencyAmount, b: CurrencyAmount): number {
+  if (a.currency === b.currency) return 0
+  if (a.currency === 'USD') return -1
+  if (b.currency === 'USD') return 1
+  return a.currency.localeCompare(b.currency)
+}
+
+/**
+ * 汇总一组会话的费用（支持实报与估算混合、跨币种/计费单位、部分无定价与缺失口径）：
+ * - 3 位字母货币码统一转大写聚合，其余计费单位（如 `credits`）转小写聚合；
+ * - 同一币种只要包含任意估算来源，该币种项即标记 `estimated: true`；
+ * - 缺失或无效费用绝不按 0 计入，存在缺失或部分无定价估算时 `partial` 为 `true`。
+ */
+export function rollupSessionCosts(
+  costs: Iterable<SessionUsageCost | null | undefined>,
+): SessionCostRollup {
+  let knownCount = 0
+  let reportedCount = 0
+  let estimatedCount = 0
+  let partialEstimatedCount = 0
+  let missingCount = 0
+  const byCurrency = new Map<string, { amount: number; estimated: boolean }>()
+
+  for (const cost of costs) {
+    if (!hasValidSessionCost(cost)) {
+      missingCount++
+      continue
+    }
+    knownCount++
+    const estimated = cost.source === 'estimated'
+    if (estimated) {
+      estimatedCount++
+      if (cost.partial === true) partialEstimatedCount++
+    } else {
+      reportedCount++
+    }
+    const trimmed = cost.currency.trim()
+    const code = /^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : trimmed.toLowerCase()
+    const prev = byCurrency.get(code)
+    byCurrency.set(code, {
+      amount: (prev?.amount ?? 0) + cost.amount,
+      estimated: (prev?.estimated ?? false) || estimated,
+    })
+  }
+
+  const totals: CurrencyAmount[] = [...byCurrency.entries()]
+    .map(([currency, item]) => ({
+      currency,
+      amount: item.amount,
+      ...(item.estimated ? { estimated: true as const } : {}),
+    }))
+    .sort(compareCurrencyAmounts)
+
+  return {
+    totals,
+    knownCount,
+    reportedCount,
+    estimatedCount,
+    partialEstimatedCount,
+    missingCount,
+    partial: knownCount > 0 && (missingCount > 0 || partialEstimatedCount > 0),
+  }
 }

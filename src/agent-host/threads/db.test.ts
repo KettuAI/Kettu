@@ -2478,9 +2478,191 @@ describe("the thread database's token counts", () => {
     db.write('s-without', { head, session: withoutUsage, entries: [] })
 
     expect(db.usages(['s-with', 's-without', 's-missing', 's-with'])).toEqual({
-      's-with': withUsage.usage,
+      's-with': {
+        ...withUsage.usage,
+        cost: { amount: 0.42, currency: 'USD', source: 'reported' },
+      },
       's-without': null,
       's-missing': null,
+    })
+    db.close()
+  })
+
+  it('在 session.usage.cost 缺失时按有效时间线各轮 turn_end.usage.costUsd 兜底估算，并妥善处理实报优先与无定价边界', () => {
+    const db = open()
+    const makeTurnEnd = (id: string, costUsd: number | null, partialCost?: true): ThreadEntry => ({
+      kind: 'turn_end',
+      id,
+      stopReason: 'end_turn',
+      durationMs: 1_000,
+      usage: {
+        models: [
+          {
+            model: 'gemini-4-neon',
+            input: 10_000,
+            output: 2_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd,
+          },
+        ],
+        costUsd,
+        ...(partialCost ? { partialCost } : {}),
+      },
+    })
+    const tokensOnly: StoredSession = {
+      ...EMPTY_SESSION,
+      usage: {
+        used: 30_000,
+        size: 1_000_000,
+        cost: null,
+        tokens: {
+          total: 120_000,
+          input: 100_000,
+          output: 20_000,
+          thought: null,
+          cacheRead: null,
+          cacheWrite: null,
+        },
+      },
+    }
+
+    // 1. 实报优先：即使存在 turn_end.usage.costUsd，也保留协议层实报费用
+    db.write('s-reported', {
+      head,
+      session: {
+        ...tokensOnly,
+        usage: { ...tokensOnly.usage!, cost: { amount: 0.88, currency: 'USD' } },
+      },
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 1.5) },
+      ],
+    })
+
+    // 2. 缺失协议 cost 时累加多轮估算费用（同时忽略无 usage 的空取消轮次）
+    db.write('s-estimated', {
+      head,
+      session: tokensOnly,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 0.8) },
+        { pos: 2, entry: user('u1') },
+        { pos: 3, entry: { kind: 'turn_end', id: 'e1', stopReason: 'cancelled', durationMs: 200 } },
+        { pos: 4, entry: user('u2') },
+        { pos: 5, entry: makeTurnEnd('e2', 0.62) },
+      ],
+    })
+
+    // 3. 部分轮次无定价：累加有定价轮次并标记 partial: true
+    db.write('s-partial-turn', {
+      head,
+      session: tokensOnly,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 0.5) },
+        { pos: 2, entry: user('u1') },
+        { pos: 3, entry: makeTurnEnd('e1', null) },
+      ],
+    })
+
+    // 4. 单轮内部分模型无定价（partialCost: true）：同样标记 partial: true
+    db.write('s-partial-model', {
+      head,
+      session: tokensOnly,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 0.35, true) },
+      ],
+    })
+
+    // 5. 全无定价：保持 cost: null，绝不伪造 $0.00
+    db.write('s-unpriced', {
+      head,
+      session: tokensOnly,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', null) },
+        { pos: 2, entry: user('u1') },
+        { pos: 3, entry: makeTurnEnd('e1', null) },
+      ],
+    })
+
+    // 6. 原 session.usage 为 null 但存在可定价 turn_end：构造兜底 SessionUsage
+    db.write('s-usage-null', {
+      head,
+      session: { ...EMPTY_SESSION, usage: null },
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 0.25) },
+      ],
+    })
+
+    // 7. Rewind 截断后（cut）只累计当前有效时间线上的 turn_end
+    db.write('s-rewound', {
+      head,
+      session: tokensOnly,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 0.4) },
+        { pos: 2, entry: user('u1') },
+        { pos: 3, entry: makeTurnEnd('e1', 0.9) },
+      ],
+    })
+    db.write('s-rewound', {
+      head,
+      entries: [],
+      cut: 2,
+      setAside: [
+        { pos: 2, entry: user('u1') },
+        { pos: 3, entry: makeTurnEnd('e1', 0.9) },
+      ],
+    })
+
+    const result = db.usages([
+      's-reported',
+      's-estimated',
+      's-partial-turn',
+      's-partial-model',
+      's-unpriced',
+      's-usage-null',
+      's-rewound',
+    ])
+
+    expect(result['s-reported']?.cost).toEqual({
+      amount: 0.88,
+      currency: 'USD',
+      source: 'reported',
+    })
+    expect(result['s-estimated']?.cost).toEqual({
+      amount: 0.8 + 0.62,
+      currency: 'USD',
+      source: 'estimated',
+    })
+    expect(result['s-estimated']?.tokens).toEqual(tokensOnly.usage!.tokens)
+    expect(result['s-partial-turn']?.cost).toEqual({
+      amount: 0.5,
+      currency: 'USD',
+      source: 'estimated',
+      partial: true,
+    })
+    expect(result['s-partial-model']?.cost).toEqual({
+      amount: 0.35,
+      currency: 'USD',
+      source: 'estimated',
+      partial: true,
+    })
+    expect(result['s-unpriced']?.cost).toBeNull()
+    expect(result['s-usage-null']).toEqual({
+      used: 0,
+      size: 0,
+      cost: { amount: 0.25, currency: 'USD', source: 'estimated' },
+      tokens: null,
+    })
+    expect(result['s-rewound']?.cost).toEqual({
+      amount: 0.4,
+      currency: 'USD',
+      source: 'estimated',
     })
     db.close()
   })
