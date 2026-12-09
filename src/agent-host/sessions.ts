@@ -361,6 +361,8 @@ import {
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { GROK_MODE_OPTION } from './acp/grok-access'
+import { OMP_MODE_OPTION } from './acp/omp-access'
+import { CONFIG as PI_CONFIG } from './pi/options'
 import { parseContextReport } from './acp/claude-reports'
 import { workflowToolStructured } from './workflow/tools'
 import {
@@ -15596,6 +15598,9 @@ export class SessionManager {
     const option = live.thread.session.config.find(
       (candidate) => candidate.id === optionId && candidate.type === 'select',
     )
+    // Legacy Pi (< 1.0.0) and minimal Pi test connections omit the `mode` option and govern
+    // permissions via `enforcePermissions`, `routineScope`, or `sessionAlwaysAllow` instead.
+    if (harness === 'pi' && !option) return
     const held = live.startValues[optionId]
     const limit = Math.min(
       ceiling,
@@ -33069,6 +33074,10 @@ function modeOptionId(agentId: AgentId): string | null {
       return AGY_MODE_OPTION
     case 'grok':
       return GROK_MODE_OPTION
+    case 'pi':
+      return PI_CONFIG.mode
+    case 'omp':
+      return OMP_MODE_OPTION
     default:
       return null
   }

@@ -37,6 +37,7 @@ const CLAUDE_CHOICES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermiss
 const CODEX_CHOICES = ['read-only', 'workspace-write', 'agent', 'agent-full-access']
 const AGY_CHOICES = ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS]
 const PI_CHOICES = ['default', 'accept-edits', 'auto', 'plan', 'full-access']
+const OMP_CHOICES = ['default', 'auto', 'plan', 'full-access']
 const DSH_CHOICES = ['plan', 'read-only', 'workspace-write', 'danger-full-access']
 
 describe('permission mode inheritance mapping', () => {
@@ -304,6 +305,11 @@ describe('workflow step permission capture and resolution (#3312)', () => {
       level: 'ask',
       agentId: 'pi',
     })
+    expect(captureTaskPermissionFromConfig('omp', [modeSelect('plan', OMP_CHOICES)])).toEqual({
+      source: 'inherited',
+      level: 'ask',
+      agentId: 'omp',
+    })
 
     // Unknown mode on a ranked harness fails closed to ask.
     expect(
@@ -560,6 +566,32 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
         options: allowOnceAndReject,
       }),
     ).toBeNull()
+    expect(
+      resolveSessionAlwaysAllowAction({
+        agentId: 'omp',
+        origin: 'user',
+        config: [modeSelect('default', OMP_CHOICES)],
+        hasRoutineScope: false,
+        isPlainToolRequest: true,
+        toolKind: 'execute',
+        risk: 'safe',
+        heuristicRisky: false,
+        options: allowOnceAndReject,
+      }),
+    ).toEqual({ kind: 'mode', optionId: 'mode', value: 'full-access' })
+    expect(
+      resolveSessionAlwaysAllowAction({
+        agentId: 'omp',
+        origin: 'user',
+        config: [modeSelect('plan', OMP_CHOICES)],
+        hasRoutineScope: false,
+        isPlainToolRequest: true,
+        toolKind: 'execute',
+        risk: 'safe',
+        heuristicRisky: false,
+        options: allowOnceAndReject,
+      }),
+    ).toBeNull()
   })
 
   it('offers mode upgrade on ranked harnesses when no protocol allow_always option is present', () => {
@@ -736,5 +768,9 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     expect(botModeAllowedByCeiling('codex', 'workspace-write', 'read')).toBe(false)
     expect(botModeAllowedByCeiling('pi', 'plan', 'read')).toBe(true)
     expect(botModeAllowedByCeiling('pi', 'accept-edits', 'read')).toBe(false)
+    expect(botModeAllowedByCeiling('omp', 'plan', 'read')).toBe(true)
+    expect(botModeAllowedByCeiling('omp', 'auto', 'write')).toBe(false)
+    expect(botModeAllowedByCeiling('omp', 'auto', 'commands')).toBe(true)
+    expect(botModeAllowedByCeiling('omp', 'full-access', 'commands')).toBe(false)
   })
 })
