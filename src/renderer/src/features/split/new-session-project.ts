@@ -51,8 +51,12 @@ export function newSessionPaneDraft(
   if (view.noProject) return newSessionDraftId({ noProject: true, hostId: view.hostId ?? null })
   const project = newSessionProject(view, selected, projects)
   const folder = newSessionFolder(view, selected, project)
+  // 若目标主机上尚无项目，避免回退到其他主机的 `selected` 路径，保持与 NewSessionView 一致。
+  const onHost = (path: string | null | undefined): string | null =>
+    path && (view.hostId === undefined || hostOfPath(path) === view.hostId) ? path : null
+  const fallback = projects.length === 0 ? (onHost(view.projectPath) ?? onHost(selected)) : null
   return newSessionDraftId({
-    projectPath: folder ?? project?.path ?? view.projectPath ?? selected,
+    projectPath: folder ?? project?.path ?? fallback,
     noProject: false,
     hostId: view.hostId ?? null,
   })

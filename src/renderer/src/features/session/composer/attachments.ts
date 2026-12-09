@@ -18,6 +18,7 @@ import { attachmentHost, errorMessage, host, hostAt, learnAttachmentHost } from 
 import { i18n } from '@renderer/lib/i18n'
 import {
   draftAttachments,
+  findAttachmentDraft,
   patchDraftAttachment,
   setDraftAttachments,
   useAttachmentsStore,
@@ -137,8 +138,9 @@ async function addImage(
 ): Promise<void> {
   try {
     const image = await prepareImage(file)
-    if (!isHeld(draft, item.key)) return
-    patchDraftAttachment(draft, item.key, {
+    const currentDraft = resolveAttachmentDraft(draft, item.key)
+    if (!currentDraft) return
+    patchDraftAttachment(currentDraft, item.key, {
       thumb: image.thumb,
       size: image.bytes.byteLength,
       pixels: { width: image.width, height: image.height },
@@ -149,14 +151,18 @@ async function addImage(
       thumb: image.thumb,
     })
     // Removed while it was being added: the host's record goes too.
-    if (!isHeld(draft, item.key)) {
+    const latestDraft = resolveAttachmentDraft(currentDraft, item.key)
+    if (!latestDraft) {
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
-    patchDraftAttachment(draft, item.key, { status: 'ready', attachment })
+    patchDraftAttachment(latestDraft, item.key, { status: 'ready', attachment })
   } catch (error) {
     console.warn(`Could not attach ${item.name}`, error)
-    patchDraftAttachment(draft, item.key, { status: 'failed', error: errorMessage(error) })
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (latestDraft) {
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error: errorMessage(error) })
+    }
   }
 }
 
@@ -227,12 +233,13 @@ async function addBytes(
       thumb: null,
     })
     // Removed while it was being added: the host's record goes too.
-    if (!isHeld(draft, item.key)) {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (!latestDraft) {
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
     // 同步主机端最终判定的类型与缩略图（例如超过内联阈值的粘贴文本或大文本文件会转为 file 链接）。
-    patchDraftAttachment(draft, item.key, {
+    patchDraftAttachment(latestDraft, item.key, {
       status: 'ready',
       kind: attachment.type,
       thumb: attachment.thumb,
@@ -241,7 +248,10 @@ async function addBytes(
     })
   } catch (error) {
     console.warn(`Could not attach ${item.name}`, error)
-    patchDraftAttachment(draft, item.key, { status: 'failed', error: errorMessage(error) })
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (latestDraft) {
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error: errorMessage(error) })
+    }
   }
 }
 
@@ -354,33 +364,41 @@ export async function attachFiles(
     granted = await window.kettu.attachments.fromFiles([...taken])
   } catch (error) {
     for (const item of added) {
-      patchDraftAttachment(draft, item.key, { status: 'failed', error: errorMessage(error) })
+      const latestDraft = resolveAttachmentDraft(draft, item.key)
+      if (latestDraft) {
+        patchDraftAttachment(latestDraft, item.key, {
+          status: 'failed',
+          error: errorMessage(error),
+        })
+      }
     }
     return files.length - taken.length
   }
   added.forEach((item, i) => {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (!latestDraft) return
     const grant = granted[i]
     const file = taken[i]!
     if (hostId !== null && grant?.kind === 'folder') {
       const error = i18n.t('composer:attachments.folderOtherHost')
-      patchDraftAttachment(draft, item.key, { kind: 'folder', status: 'failed', error })
+      patchDraftAttachment(latestDraft, item.key, { kind: 'folder', status: 'failed', error })
     } else if (grant && hostId === null) {
-      void addGranted(draft, item, grant, file)
+      void addGranted(latestDraft, item, grant, file)
     } else if (file.type.startsWith('image/')) {
       // An image dragged out of a page has no file on disk; it is added as a pasted one is.
-      patchDraftAttachment(draft, item.key, { kind: 'image' })
-      void addImage(draft, item, file, hostId)
+      patchDraftAttachment(latestDraft, item.key, { kind: 'image' })
+      void addImage(latestDraft, item, file, hostId)
     } else if (hostId !== null && file.size > ATTACHMENT_BYTES) {
       const error = i18n.t('composer:attachments.tooLargeOtherHost', {
         limit: `${ATTACHMENT_BYTES / 1024 / 1024} MB`,
       })
-      patchDraftAttachment(draft, item.key, { status: 'failed', error })
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error })
     } else if (onWeb() || hostId !== null) {
       const type = file.type || 'application/octet-stream'
-      void addBytes(draft, item, file.arrayBuffer(), type, hostId)
+      void addBytes(latestDraft, item, file.arrayBuffer(), type, hostId)
     } else {
       const error = i18n.t('composer:attachments.notOnDisk')
-      patchDraftAttachment(draft, item.key, { status: 'failed', error })
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error })
     }
   })
   return files.length - taken.length
@@ -432,7 +450,8 @@ async function addFromHost(
   try {
     attachment = await host('attachments.add', { source, thumb: null })
     if (attachment.type === 'image') {
-      patchDraftAttachment(draft, item.key, { kind: 'image' })
+      const currentDraft = resolveAttachmentDraft(draft, item.key)
+      if (currentDraft) patchDraftAttachment(currentDraft, item.key, { kind: 'image' })
       const id = attachment.id
       const image = await prepareImage(
         file ??
@@ -448,36 +467,53 @@ async function addFromHost(
         thumb: image.thumb,
         scaled: changed ? { bytes: image.bytes, mimeType: image.mimeType } : null,
       })
-      patchDraftAttachment(draft, item.key, {
-        thumb: image.thumb,
-        pixels: { width: image.width, height: image.height },
-        scaled: image.scaled,
-      })
+      const scaledDraft = resolveAttachmentDraft(draft, item.key)
+      if (scaledDraft) {
+        patchDraftAttachment(scaledDraft, item.key, {
+          thumb: image.thumb,
+          pixels: { width: image.width, height: image.height },
+          scaled: image.scaled,
+        })
+      }
     } else if (attachment.type !== item.kind) {
-      patchDraftAttachment(draft, item.key, { kind: attachment.type })
+      const currentDraft = resolveAttachmentDraft(draft, item.key)
+      if (currentDraft) patchDraftAttachment(currentDraft, item.key, { kind: attachment.type })
     }
     // Removed while it was being added: the host's record goes too.
-    if (!isHeld(draft, item.key)) {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (!latestDraft) {
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
-    patchDraftAttachment(draft, item.key, { status: 'ready', attachment, size: attachment.size })
+    patchDraftAttachment(latestDraft, item.key, {
+      status: 'ready',
+      attachment,
+      size: attachment.size,
+    })
   } catch (error) {
     console.warn(`Could not attach ${item.name}`, error)
-    if (attachment && !isHeld(draft, item.key)) {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (attachment && !latestDraft) {
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
     }
     // Its record, when the host made one, goes when the tile is removed.
-    patchDraftAttachment(draft, item.key, {
-      status: 'failed',
-      attachment,
-      error: errorMessage(error),
-    })
+    if (latestDraft) {
+      patchDraftAttachment(latestDraft, item.key, {
+        status: 'failed',
+        attachment,
+        error: errorMessage(error),
+      })
+    }
   }
 }
 
 function isHeld(draft: string, key: string): boolean {
   return draftAttachments(draft).some((item) => item.key === key)
+}
+
+/** 解析附件当前归属的草稿 key；若已被新建会话目标切换迁走，自动追踪到最新目标草稿。 */
+function resolveAttachmentDraft(draft: string, key: string): string | null {
+  return isHeld(draft, key) ? draft : findAttachmentDraft(key)
 }
 
 export function removeAttachment(draft: string, key: string): void {
