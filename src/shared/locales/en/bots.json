@@ -48,6 +48,7 @@
   },
   "sidebar": {
     "section": "Bots",
+    "sectionWithCount": "Bots ({{count}})",
     "add": "New Bot",
     "empty": "Create a persistent Bot to coordinate projects, receive Telegram, Feishu, GitHub & Routine triggers, and dispatch real sessions.",
     "pendingHost": "{{count}} pending offline",

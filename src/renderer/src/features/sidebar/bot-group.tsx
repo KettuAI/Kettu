@@ -61,16 +61,20 @@ import {
   type SessionNode,
 } from '@renderer/stores/sessions'
 import {
+  botsGroupKey,
   closeBotManage,
+  isBotsGroupOpen,
   openBot,
   openBotEditor,
   openNewSession,
   setBotDensity,
   THIS_COMPUTER,
   toggleBotExpanded,
+  toggleBotsGroup,
   useViewStore,
   type BotSidebarDensity,
 } from '@renderer/stores/view'
+import { resolveHostBotsSection } from './bot-group-model'
 import { BotMenuItems, BotSizeMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
 import {
@@ -98,11 +102,6 @@ const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
   compact: 32,
   comfortable: 38,
   detailed: 44,
-}
-
-/** 单个主机下 Bot 分区的折叠存储键。 */
-function botsGroup(hostId: string | null): string {
-  return `bots:${hostId ?? THIS_COMPUTER}`
 }
 
 /** 获取指定主机的 Bot 列表，按本机拖拽排序优先，其余按创建时间排序。 */
@@ -137,6 +136,121 @@ function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boole
 }
 
 /**
+ * Bots 分区可折叠标题栏：单机与多机「全部电脑」视图共用同一套折叠按钮、样式与右键/悬停行尺寸菜单。
+ */
+function BotsSectionHeader({
+  label,
+  open,
+  showSizeControl,
+  showAdd,
+  density,
+  hostId,
+  nested = false,
+  onToggle,
+}: {
+  label: string
+  open: boolean
+  showSizeControl: boolean
+  showAdd: boolean
+  density: BotSidebarDensity
+  hostId: string | null
+  nested?: boolean
+  onToggle: () => void
+}) {
+  const { t } = useTranslation('bots')
+  const [sizeOpen, setSizeOpen] = useState(false)
+  const [sizeMounted, setSizeMounted] = useState(false)
+  const [ctxOpen, setCtxOpen] = useState(false)
+  const [ctxMounted, setCtxMounted] = useState(false)
+  const sizeMenuItems =
+    sizeMounted || ctxMounted ? <BotSizeMenuItems value={density} onChange={setBotDensity} /> : null
+
+  const headerButton = (
+    <button
+      type="button"
+      data-sidebar-row=""
+      data-bots-group-toggle={botsGroupKey(hostId)}
+      tabIndex={-1}
+      aria-expanded={open}
+      onClick={onToggle}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowRight' && !open) onToggle()
+        else if (event.key === 'ArrowLeft' && open) onToggle()
+      }}
+      className="ui-as-side__label kettu-host-label kettu-side-label"
+    >
+      <span className={cn('kettu-host-label__name', nested && 'tabular-nums')}>{label}</span>
+      <span className="kettu-side-label__arrow" aria-hidden>
+        <Glyph icon={ArrowRight01Icon} size={12} />
+      </span>
+    </button>
+  )
+
+  return (
+    <div
+      className={cn('kettu-host-head', nested && 'kettu-host-bots__head')}
+      data-menu={sizeOpen || ctxOpen || undefined}
+    >
+      {showSizeControl ? (
+        <ContextMenu
+          onOpenChange={(next) => {
+            setCtxOpen(next)
+            if (next) setCtxMounted(true)
+          }}
+          onOpenChangeComplete={(next) => {
+            if (!next) setCtxMounted(false)
+          }}
+        >
+          <ContextMenuTrigger render={headerButton} />
+          {ctxMounted && <ContextMenuContent>{sizeMenuItems}</ContextMenuContent>}
+        </ContextMenu>
+      ) : (
+        headerButton
+      )}
+      {showSizeControl && (
+        <DropdownMenu
+          open={sizeOpen}
+          onOpenChange={(next) => {
+            setSizeOpen(next)
+            if (next) setSizeMounted(true)
+          }}
+          onOpenChangeComplete={(next) => {
+            if (!next) setSizeMounted(false)
+          }}
+        >
+          <DropdownMenuTrigger
+            render={
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t('sidebar.menu.rowSize')}
+                title={t('sidebar.menu.rowSize')}
+                className="ui-as-chat-row__tool kettu-bot-size-tool"
+              />
+            }
+          >
+            <Glyph icon={UnfoldMoreIcon} size={13.5} />
+          </DropdownMenuTrigger>
+          {sizeMounted && <DropdownMenuContent align="start">{sizeMenuItems}</DropdownMenuContent>}
+        </DropdownMenu>
+      )}
+      {showAdd && (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={t('sidebar.add')}
+          title={t('sidebar.add')}
+          onClick={() => openBotEditor(null, { hostId })}
+          className="ui-as-chat-row__tool kettu-add-project"
+        >
+          <Glyph icon={Add01Icon} size={14} />
+        </button>
+      )}
+    </div>
+  )
+}
+
+/**
  * 单主机视图下位于项目列表上方的 Bots 分区：支持折叠、对齐 Pinned 的悬停行尺寸菜单（含右键）及新建 Bot。
  */
 export function BotsGroup({
@@ -150,115 +264,62 @@ export function BotsGroup({
   const loaded = useBotsStore((s) => s.loaded)
   const botCount = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length)
   const density = useViewStore((s) => s.botDensity)
-  const key = botsGroup(hostId)
-  const open = useViewStore((s) => !s.collapsedProjects[key])
-  const [sizeOpen, setSizeOpen] = useState(false)
-  const [sizeMounted, setSizeMounted] = useState(false)
-  const [ctxOpen, setCtxOpen] = useState(false)
-  const [ctxMounted, setCtxMounted] = useState(false)
+  const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
   if (!loaded) return null
-  const toggle = () => toggleFold(key)
-  const showSizeControl = botCount > 0
-  const sizeMenuItems =
-    sizeMounted || ctxMounted ? <BotSizeMenuItems value={density} onChange={setBotDensity} /> : null
-
-  const headerButton = (
-    <button
-      type="button"
-      data-sidebar-row=""
-      tabIndex={-1}
-      aria-expanded={open}
-      onClick={toggle}
-      onKeyDown={(event) => {
-        if (event.key === 'ArrowRight' && !open) toggle()
-        else if (event.key === 'ArrowLeft' && open) toggle()
-      }}
-      className="ui-as-side__label kettu-host-label kettu-side-label"
-    >
-      <span className="kettu-host-label__name">{t('sidebar.section')}</span>
-      <span className="kettu-side-label__arrow" aria-hidden>
-        <Glyph icon={ArrowRight01Icon} size={12} />
-      </span>
-    </button>
-  )
+  const label = t('sidebar.section')
 
   return (
-    <section aria-label={t('sidebar.section')} className="ui-as-side__group">
-      <div className="kettu-host-head" data-menu={sizeOpen || ctxOpen || undefined}>
-        {showSizeControl ? (
-          <ContextMenu
-            onOpenChange={(next) => {
-              setCtxOpen(next)
-              if (next) setCtxMounted(true)
-            }}
-            onOpenChangeComplete={(next) => {
-              if (!next) setCtxMounted(false)
-            }}
-          >
-            <ContextMenuTrigger render={headerButton} />
-            {ctxMounted && <ContextMenuContent>{sizeMenuItems}</ContextMenuContent>}
-          </ContextMenu>
-        ) : (
-          headerButton
-        )}
-        {showSizeControl && (
-          <DropdownMenu
-            open={sizeOpen}
-            onOpenChange={(next) => {
-              setSizeOpen(next)
-              if (next) setSizeMounted(true)
-            }}
-            onOpenChangeComplete={(next) => {
-              if (!next) setSizeMounted(false)
-            }}
-          >
-            <DropdownMenuTrigger
-              render={
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={t('sidebar.menu.rowSize')}
-                  title={t('sidebar.menu.rowSize')}
-                  className="ui-as-chat-row__tool kettu-bot-size-tool"
-                />
-              }
-            >
-              <Glyph icon={UnfoldMoreIcon} size={13.5} />
-            </DropdownMenuTrigger>
-            {sizeMounted && (
-              <DropdownMenuContent align="start">{sizeMenuItems}</DropdownMenuContent>
-            )}
-          </DropdownMenu>
-        )}
-        {!away && (
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={t('sidebar.add')}
-            title={t('sidebar.add')}
-            onClick={() => openBotEditor(null, { hostId })}
-            className="ui-as-chat-row__tool kettu-add-project"
-          >
-            <Glyph icon={Add01Icon} size={14} />
-          </button>
-        )}
-      </div>
+    <section aria-label={label} className="ui-as-side__group">
+      <BotsSectionHeader
+        label={label}
+        open={open}
+        showSizeControl={botCount > 0}
+        showAdd={!away}
+        density={density}
+        hostId={hostId}
+        onToggle={() => toggleBotsGroup(hostId)}
+      />
       {open && <BotList hostId={hostId} away={away} />}
     </section>
   )
 }
 
 /**
- * 多主机视图下每台电脑顶部的 Bot 列表，与下方项目以轻量间距分隔。
+ * 多主机「全部电脑」视图下每台电脑顶部的可折叠 Bot 分区：展示「Bot (N)」分组标题，
+ * 复用单主机视图的折叠组件、样式与按主机独立持久化状态；收起后压成单行释放项目与会话空间。
  */
 export function HostBots({ hostId, away }: { hostId: string | null; away: boolean }) {
-  const has = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length > 0)
-  if (!has) return null
+  const { t } = useTranslation('bots')
+  const botCount = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length)
+  const density = useViewStore((s) => s.botDensity)
+  const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
+  const section = resolveHostBotsSection({
+    hostId,
+    botCount,
+    open,
+    formatTitle: (count) => t('sidebar.sectionWithCount', { count }),
+  })
+  if (!section.visible) return null
+
   return (
-    <>
-      <BotList hostId={hostId} away={away} />
-      <div aria-hidden className="kettu-bots-split" />
-    </>
+    <div className="kettu-host-bots" role="group" aria-label={section.title}>
+      <BotsSectionHeader
+        label={section.title}
+        open={section.open}
+        showSizeControl
+        showAdd={false}
+        density={density}
+        hostId={hostId}
+        nested
+        onToggle={() => toggleBotsGroup(hostId)}
+      />
+      {section.showList && (
+        <>
+          <BotList hostId={hostId} away={away} />
+          <div aria-hidden className="kettu-bots-split" />
+        </>
+      )}
+    </div>
   )
 }
 
@@ -1072,13 +1133,4 @@ function BotSubChatRow({
       </span>
     </div>
   )
-}
-
-function toggleFold(key: string): void {
-  useViewStore.setState((s) => {
-    const collapsedProjects = { ...s.collapsedProjects }
-    if (collapsedProjects[key]) delete collapsedProjects[key]
-    else collapsedProjects[key] = true
-    return { collapsedProjects }
-  })
 }

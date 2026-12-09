@@ -1223,6 +1223,7 @@ li[data-row-exit='dust'] > * {
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
+.ui-as-app[data-collapsed] .kettu-host-bots__head,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
 .ui-as-app[data-collapsed] .kettu-bot-subchats {
   display: none;
@@ -1244,6 +1245,13 @@ li[data-row-exit='dust'] > * {
   .kettu-bot-size-tool {
     opacity: 1;
   }
+}
+/* 多主机「全部电脑」视图下每台电脑内嵌套的 Bot 折叠标题：紧凑贴合所属主机，收起后仅占单行。 */
+.kettu-host-head.kettu-host-bots__head {
+  margin: 2px 0 4px;
+}
+.kettu-host-bots__head > .kettu-bot-size-tool:last-child {
+  margin-right: 4px;
 }
 /* 多主机视图下 Bot 与下方项目列表的间隔。 */
 .kettu-bots-split {
