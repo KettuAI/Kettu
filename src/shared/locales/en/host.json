@@ -1980,6 +1980,7 @@
     "outcomeTwice": "another outcome is named \"{{name}}\"",
     "personHandsOutcome": "a person's step hands in an outcome",
     "personNotReviewed": "a person's step is not reviewed",
+    "personNotInteractive": "a person's step cannot be interactive",
     "personNoAgent": "a person's step has no agent to pick",
     "personNoReview": "a person's step reviews nothing",
     "personNoTools": "a person's step has no session to hand tools to",

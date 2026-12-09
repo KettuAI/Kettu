@@ -20,6 +20,7 @@ export type StepChangeKind =
   | 'by'
   | 'hand_in'
   | 'you_review'
+  | 'interactive'
   | 'outcomes'
   | 'tools'
   | 'role'
@@ -118,6 +119,7 @@ function diffStep(prev: WorkflowStep, next: WorkflowStep): ModifiedStepSummary |
   if (prev.by !== next.by) changes.push('by')
   if (prev.handIn !== next.handIn) changes.push('hand_in')
   if (prev.youReview !== next.youReview) changes.push('you_review')
+  if (Boolean(prev.interactive) !== Boolean(next.interactive)) changes.push('interactive')
   if (outcomeSignature(prev.outcomes) !== outcomeSignature(next.outcomes)) changes.push('outcomes')
 
   const addedMcp = setDiff(next.tools.mcp, prev.tools.mcp)

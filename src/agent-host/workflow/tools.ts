@@ -145,7 +145,8 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'order, the first being the start. A step has `id` (kebab-case), `name`, `prompt`, `by` ' +
       '(agent or you), `hand_in` (document, outcome or note), `outcomes` (each a `name` with `to` ' +
       'naming one step, several steps to run at once, or `end: done` / `end: dropped`), and ' +
-      "optionally `you_review`, `hint`, `review_of`, `role` (a role of Kettu's, whose " +
+      'optionally `you_review`, `interactive` (boolean, default false; set true when the step ' +
+      "needs normal multi-turn conversation with the user before finishing), `hint`, `review_of`, `role` (a role of Kettu's, whose " +
       "instructions the step's session is given), `host` (a paired host name or id to run the " +
       'step on, plus optional `project` for its folder or project name) and `tools`: `mcp` and ' +
       '`skills`, each a name Kettu has installed or a Marketplace entry that Start installs (an ' +
