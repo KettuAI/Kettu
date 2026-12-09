@@ -159,6 +159,7 @@ import {
 } from '../session-tools'
 import {
   BrowserTools,
+  BROWSER_ASKING_TOOLS,
   BROWSER_AUTO_MODE_TOOLS,
   BROWSER_READ_TOOLS,
   BROWSER_TOOLS,
@@ -331,6 +332,7 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,
   ...BOT_ASKING_TOOLS,
+  ...BROWSER_ASKING_TOOLS,
   SSH_REQUEST_ACCESS,
   SSH_EXEC,
   FILE_ACCESS_TOOL,
@@ -649,6 +651,7 @@ function entry(
         ...DATA_READ_TOOLS,
         ...TERMINAL_READ_TOOLS,
         ...BROWSER_READ_TOOLS,
+        ...BROWSER_ASKING_TOOLS,
         ...DEVICE_READ_TOOLS,
         ...COMPUTER_READ_TOOLS,
         REPORT_TOOL,
@@ -777,6 +780,12 @@ export class ArtifactService {
       pageOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
       projectOf: (sessionId) =>
         this.externalContexts.get(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
+      folderOf: (sessionId) =>
+        this.externalContexts.get(sessionId)?.folder ||
+        this.externalContexts.get(sessionId)?.project ||
+        deps.sessionFolder?.(sessionId) ||
+        deps.sessionProject?.(sessionId) ||
+        null,
       isolated: (sessionId) => this.sessionRoleOf(sessionId).origin === 'bot_work',
       ...(deps.browserAccess ? { access: deps.browserAccess } : {}),
     })

@@ -698,6 +698,7 @@ export const BROWSER_TOOL_NAMES = [
   'browser_press_key',
   'browser_scroll',
   'browser_select_option',
+  'browser_upload_file',
   'browser_take_screenshot',
   'browser_wait_for',
   'browser_console_messages',
@@ -741,6 +742,37 @@ export const BROWSER_NO_WINDOW =
   '(for example, during a background Routine run or while all desktop windows are closed). ' +
   'Continue without the browser, or ask the user to open a Kettu desktop window and check the page.'
 
+/** 单次 `browser_upload_file` 允许上传的最大本地文件数。 */
+export const MAX_UPLOAD_FILES = 20
+
+/** 单个本地上传文件路径的最大字符数。 */
+export const MAX_UPLOAD_PATH_CHARS = 4_096
+
+/** `browser_upload_file` CSS 选择器的最大字符数。 */
+export const MAX_UPLOAD_SELECTOR_CHARS = 500
+
+/** 经本机校验后的单个待上传文件元数据，用于安全审批卡展示与结构化返回。 */
+export interface BrowserUploadFileInfo {
+  /** 规范化后的本机绝对路径（已解析符号链接真实目标）。 */
+  path: string
+  /** 文件名（basename）。 */
+  name: string
+  /** 文件大小（字节）。 */
+  size: number
+}
+
+/** 待用户确认的浏览器本地文件上传审批载荷。 */
+export interface BrowserUploadApprovalRequest {
+  /** 单次上传审批唯一标识（单次有效，不跨调用复用）。 */
+  id: string
+  /** 目标页面站点域名（如 `gemini.google.com` 或 `localhost:3000`）。 */
+  site: string
+  /** 目标页面完整 URL。 */
+  url: string
+  /** 经本机存在性、非目录、可读性与路径安全校验后的文件清单。 */
+  files: BrowserUploadFileInfo[]
+}
+
 /** A refused browser call, whose message says what to do next. */
 export interface BrowserToolError {
   code: BrowserToolErrorCode
@@ -749,6 +781,8 @@ export interface BrowserToolError {
   tab?: { id: string; title: string }
   /** 携带 `needs_allow` 时，待用户确认切换的外部浏览器目标（Profile）信息。 */
   target?: { id: string; name: string }
+  /** 携带 `needs_allow` 时，待用户确认上传的本机文件与目标站点清单。 */
+  upload?: BrowserUploadApprovalRequest
 }
 
 /** What main answers for a browser call: the tool's result, or its error. */
@@ -775,6 +809,8 @@ export interface BrowserCallRequest {
   allowTab?: string
   /** 用户刚刚批准本会话切换到的外部浏览器目标 ID（扩展 instanceId 或 'autoconnect'）。 */
   allowTarget?: string
+  /** 用户刚刚批准的单次本地文件上传审批令牌（仅匹配同一审批请求，不跨调用复用）。 */
+  allowUpload?: string
   /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器，禁止切换或操控外部桌面浏览器）。 */
   isolated?: boolean
 }

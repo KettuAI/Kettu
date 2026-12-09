@@ -644,6 +644,8 @@ export type HostToMain =
       allowTab?: string
       /** 用户刚刚批准切换的外部浏览器目标 ID。 */
       allowTarget?: string
+      /** 用户刚刚批准的单次本地文件上传审批令牌。 */
+      allowUpload?: string
       /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器）。 */
       isolated?: boolean
     }

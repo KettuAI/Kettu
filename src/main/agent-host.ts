@@ -1777,7 +1777,17 @@ export class AgentHost {
 
   /** Runs a call on the session's page and posts its answer; a page that fails says why. */
   private browserCall(message: Extract<HostToMain, { type: 'host:browser-call' }>): void {
-    const { callId, sessionId, tool, args, projectPath, allowTab, allowTarget, isolated } = message
+    const {
+      callId,
+      sessionId,
+      tool,
+      args,
+      projectPath,
+      allowTab,
+      allowTarget,
+      allowUpload,
+      isolated,
+    } = message
     if (
       !Number.isSafeInteger(callId) ||
       typeof sessionId !== 'string' ||
@@ -1797,6 +1807,7 @@ export class AgentHost {
           projectPath: typeof projectPath === 'string' ? projectPath : '',
           ...(typeof allowTab === 'string' ? { allowTab } : {}),
           ...(typeof allowTarget === 'string' ? { allowTarget } : {}),
+          ...(typeof allowUpload === 'string' ? { allowUpload } : {}),
           ...(isolated === true ? { isolated: true } : {}),
         })
       : Promise.resolve({

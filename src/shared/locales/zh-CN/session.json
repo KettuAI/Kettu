@@ -134,6 +134,7 @@
     "browser_press_key": "在网页中按键",
     "browser_scroll": "滚动网页",
     "browser_select_option": "在网页中选择",
+    "browser_upload_file": "在网页中上传文件",
     "browser_take_screenshot": "浏览器截图",
     "browser_wait_for": "等待网页",
     "browser_console_messages": "读取控制台",
@@ -353,6 +354,18 @@
   },
   "browserTargetAccess": {
     "where": "在这个浏览器配置中打开并操作网页，使用的是里面的登录状态"
+  },
+  "browserUploadAccess": {
+    "where_other": "将这台电脑上的 {{count}} 个本地文件上传到 {{url}}",
+    "filesTitle_other": "待上传文件（{{count}}）",
+    "decision": {
+      "allow": "允许上传",
+      "deny": "拒绝"
+    },
+    "answer": {
+      "allow": "已允许上传",
+      "deny": "已拒绝上传"
+    }
   },
   "terminalRename": {
     "to": "改成「{{name}}」",
@@ -1914,6 +1927,7 @@
       "terminal": "使用你的终端",
       "tab": "使用你的标签页",
       "browserTarget": "切换到你的浏览器",
+      "browserUpload": "上传本地文件到",
       "terminalRename": "给你的终端改名",
       "app": "使用应用",
       "projectMcp": "启动 MCP 服务器",

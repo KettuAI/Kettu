@@ -350,6 +350,7 @@ A page you use lays out at desktop width (at least 1280 px wide, filling the use
 ## Reading and acting
 
 - \`browser_snapshot\` gives the page as an outline with a ref on each element you can act on. Act by ref with \`browser_click\`, \`browser_type\`, \`browser_select_option\`, \`browser_press_key\` and \`browser_scroll\`; they return the page with a fresh snapshot.
+- \`browser_upload_file\` attaches one or more local files on this computer to an \`<input type="file">\` element (located by snapshot \`ref\` or CSS \`selector\`, including hidden inputs) in Kettu's built-in browser or Chrome direct (\`autoconnect\`). Every upload asks the user to confirm in an approval card showing the target site and local file list (never bypassed even in Full access). Desktop extension mode and cross-host browser sessions do not support direct file upload—call \`browser_ask_user\` there or switch targets with \`browser_select_target\`.
 - \`browser_take_screenshot\` shows how the page looks: use it to check layout, colors and images, not to find elements.
 - \`browser_wait_for\` waits for text to show or to go.
 - \`browser_console_messages\` and \`browser_network_requests\` show errors and failed requests; \`since_navigation\` keeps those of the current page.

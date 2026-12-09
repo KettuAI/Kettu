@@ -238,6 +238,7 @@ function askedTabs(sessionId: string | null): string {
       entry?.kind === 'surface_access' &&
       entry.surface === 'browser' &&
       !entry.browserTarget &&
+      !entry.browserUpload &&
       entry.decision === null
     ) {
       ids.push(entry.targetId)

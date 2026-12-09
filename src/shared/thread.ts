@@ -1446,6 +1446,19 @@ export interface DeviceAccessEntry {
   after: string | null
 }
 
+/** 浏览器本地文件上传审批卡片中的单个文件元数据。 */
+export interface SurfaceAccessUploadFile {
+  path: string
+  name: string
+  size: number
+}
+
+/** 浏览器本地文件上传审批卡片携带的目标 URL 与本机文件清单。 */
+export interface SurfaceAccessBrowserUpload {
+  url: string
+  files: SurfaceAccessUploadFile[]
+}
+
 /**
  * An agent asked to use a terminal the user opened in its session. `decision` is null while it
  * waits for the user, then the answer, `timeout` when none came.
@@ -1465,6 +1478,8 @@ export interface SurfaceAccessEntry {
   rename?: string
   /** 为 true 时表示本次审批为跨 Profile 切换外部浏览器目标，而非访问单个用户标签页。 */
   browserTarget?: true
+  /** 存在时表示本次审批为向浏览器页面上传本机文件，展示目标 URL 与文件清单。 */
+  browserUpload?: SurfaceAccessBrowserUpload
   decision: SurfaceAccessAnswer | null
   /** When an unanswered request counts as denied, in the host's milliseconds. */
   expiresAt?: number
@@ -3554,6 +3569,27 @@ function isBotSshAccessOutcome(value: unknown): value is BotSshAccessOutcome {
   return value.decision === 'decline' || value.decision === 'expired' || value.decision === 'ended'
 }
 
+function isSurfaceAccessUploadFile(value: unknown): value is SurfaceAccessUploadFile {
+  return (
+    isRecord(value) &&
+    typeof value.path === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.size === 'number' &&
+    Number.isFinite(value.size) &&
+    value.size >= 0
+  )
+}
+
+function isSurfaceAccessBrowserUpload(value: unknown): value is SurfaceAccessBrowserUpload {
+  return (
+    isRecord(value) &&
+    typeof value.url === 'string' &&
+    Array.isArray(value.files) &&
+    value.files.length > 0 &&
+    value.files.every(isSurfaceAccessUploadFile)
+  )
+}
+
 /**
  * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
  * renderer reads without checking. Entries read back from disk pass through it.
@@ -3695,6 +3731,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.targetId === 'string' &&
         (value.rename === undefined || typeof value.rename === 'string') &&
         (value.browserTarget === undefined || value.browserTarget === true) &&
+        (value.browserUpload === undefined || isSurfaceAccessBrowserUpload(value.browserUpload)) &&
         typeof value.targetName === 'string' &&
         (value.decision === null ||
           value.decision === 'allow' ||

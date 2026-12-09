@@ -1136,8 +1136,12 @@ async function start(): Promise<void> {
             request.projectPath,
             undefined,
             request.allowTab,
-            request.allowTarget || request.isolated
-              ? { allowTarget: request.allowTarget, isolated: request.isolated }
+            request.allowTarget || request.allowUpload || request.isolated
+              ? {
+                  allowTarget: request.allowTarget,
+                  allowUpload: request.allowUpload,
+                  isolated: request.isolated,
+                }
               : undefined,
           )
         : Promise.resolve({

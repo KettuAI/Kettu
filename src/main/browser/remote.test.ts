@@ -242,4 +242,27 @@ describe('RemoteBrowser forwarding', () => {
       { allowTarget: 'prof-test2', isolated: true },
     )
   })
+
+  it('rejects cross-host browser_upload_file with unavailable guidance to browser_ask_user (#4602)', async () => {
+    const { remote, run, request } = makeRemote(async (_h, _s, fwd) => fwd.port)
+
+    await remote.call(HOST_ID, {
+      callId: 15,
+      sessionId: 's-remote',
+      tool: 'browser_upload_file',
+      args: { selector: 'input[type="file"]', paths: ['/etc/hosts'] },
+      projectPath: '/proj',
+    })
+
+    expect(run).not.toHaveBeenCalled()
+    expect(request).toHaveBeenLastCalledWith(HOST_ID, 'browser.answer', {
+      callId: 15,
+      answer: {
+        error: {
+          code: 'unavailable',
+          message: expect.stringContaining('browser_ask_user'),
+        },
+      },
+    })
+  })
 })

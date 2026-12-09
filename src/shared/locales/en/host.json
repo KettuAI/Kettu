@@ -337,6 +337,8 @@
     "terminalAccess": "Wants to use your terminal {{terminal}}",
     "tabAccess": "Wants to use your tab {{tab}}",
     "browserTargetAccess": "Wants to switch to {{target}}",
+    "browserUploadAccess_one": "Wants to upload {{count}} file to {{site}}",
+    "browserUploadAccess_other": "Wants to upload {{count}} files to {{site}}",
     "terminalRename": "Wants to rename your terminal {{terminal}} to {{name}}",
     "computerApp": "Wants to use {{app}}",
     "computerSetup": "Wants to use your computer",

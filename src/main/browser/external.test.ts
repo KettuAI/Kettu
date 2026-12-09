@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { IDLE_CONTROL } from '@shared/control'
@@ -150,10 +153,28 @@ class MockChromeCdpServer {
             })
           case 'DOM.resolveNode':
             return reply({ object: { objectId: 'obj-42' } })
-          case 'Runtime.callFunctionOn':
+          case 'DOM.describeNode':
+            return reply({ node: { backendNodeId: 42 } })
+          case 'Runtime.callFunctionOn': {
+            const fn = String(params.functionDeclaration ?? '')
+            if (fn.includes("type !== 'file'")) {
+              return reply({
+                result: { value: { ok: true, viaLabel: false, multiple: true, disabled: false } },
+              })
+            }
             return reply({ result: { value: { x: 120, y: 80, covered: null, inside: true } } })
-          case 'Runtime.evaluate':
+          }
+          case 'Runtime.evaluate': {
+            const expr = String(params.expression ?? '')
+            if (expr.includes('querySelector(sel)')) {
+              return reply({
+                result: { type: 'object', subtype: 'node', objectId: 'obj-file-42' },
+              })
+            }
             return reply({ result: { type: 'string', value: 'ok' } })
+          }
+          case 'DOM.setFileInputFiles':
+            return reply({})
           default:
             return reply({})
         }
@@ -530,6 +551,50 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       engine: 'autoconnect',
       currentTarget: { id: 'autoconnect', online: true },
       targets: [expect.objectContaining({ id: 'autoconnect', online: true, current: true })],
+    })
+  })
+
+  it('uploads local files over Chrome direct (autoconnect) via DOM.setFileInputFiles after approval (#4602)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-autoconnect-upload-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const localFile = path.join(dir, '合同 附件.docx')
+    await writeFile(localFile, Buffer.from('docx-binary-content'))
+
+    const { server, tools } = await setup()
+    const nav = await tools.call(1, 's-upload', 'browser_navigate', {
+      url: 'https://upload.example.com/docs',
+    })
+    expect('result' in nav).toBe(true)
+
+    const needAllow = await tools.call(2, 's-upload', 'browser_upload_file', {
+      selector: 'input[type="file"]',
+      paths: [localFile],
+    })
+    expect('error' in needAllow).toBe(true)
+    if (!('error' in needAllow)) return
+    expect(needAllow.error.code).toBe('needs_allow')
+    expect(needAllow.error.upload).toMatchObject({
+      site: 'upload.example.com',
+      url: 'https://upload.example.com/docs',
+      files: [{ name: '合同 附件.docx', size: Buffer.byteLength('docx-binary-content') }],
+    })
+    expect(server.commands.some((c) => c.method === 'DOM.setFileInputFiles')).toBe(false)
+
+    const uploaded = await tools.call(
+      3,
+      's-upload',
+      'browser_upload_file',
+      { selector: 'input[type="file"]', paths: [localFile] },
+      '',
+      undefined,
+      undefined,
+      { allowUpload: needAllow.error.upload!.id },
+    )
+    expect('result' in uploaded).toBe(true)
+    const cdpUpload = server.commands.find((c) => c.method === 'DOM.setFileInputFiles')
+    expect(cdpUpload?.params).toEqual({
+      backendNodeId: 42,
+      files: [needAllow.error.upload!.files[0]!.path],
     })
   })
 })
