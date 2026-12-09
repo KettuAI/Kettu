@@ -90,6 +90,17 @@ export function mediaKindOfName(name: string): MediaKind | null {
   return null
 }
 
+const BINARY_MEDIA_PLACEHOLDER =
+  /^Showing binary file of type (?:image|audio|video)\/[a-z0-9.+-]+$/i
+
+/**
+ * Whether a read tool's sole text result is only a binary-file placeholder for media that the
+ * tool card renders directly from disk (for example agy's `Showing binary file of type image/jpeg`).
+ */
+export function isBinaryMediaPlaceholder(text: string): boolean {
+  return BINARY_MEDIA_PLACEHOLDER.test(text.trim())
+}
+
 export interface ByteRange {
   start: number
   end: number // inclusive

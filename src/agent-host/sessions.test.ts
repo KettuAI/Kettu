@@ -39,6 +39,7 @@ import { HostError } from './errors'
 import { SessionTools } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
+  entryHolds,
   fallbackTitle,
   SessionManager,
   type SessionEvents,
@@ -22884,5 +22885,47 @@ describe('ACP v1 跨目录导入列表与缺少 cwd 时的优雅降级 (#4778)',
     } finally {
       movedSessions.shutdown()
     }
+  })
+})
+
+describe('entryHolds', () => {
+  const readTool: ThreadEntry = {
+    kind: 'tool',
+    id: 't-read',
+    title: 'Read file',
+    toolKind: 'read',
+    status: 'completed',
+    content: [{ type: 'markdown', markdown: 'Showing binary file of type image/jpeg' }],
+    locations: [{ path: '/Users/me/.gemini-agy/brain/s1/shot.jpg' }],
+    permission: null,
+    permissionResult: null,
+  }
+
+  it('matches exact tool locations and diff paths while keeping deletions, carried images and text out', () => {
+    expect(entryHolds(readTool, '/Users/me/.gemini-agy/brain/s1/shot.jpg')).toBe(true)
+    expect(entryHolds(readTool, '/Users/me/.gemini-agy/brain/s1/')).toBe(false)
+    expect(entryHolds(readTool, 'shot.jpg')).toBe(false)
+    expect(entryHolds(readTool, 'Showing binary file of type image/jpeg')).toBe(false)
+    expect(entryHolds(readTool, '')).toBe(false)
+
+    const diffTool: ThreadEntry = {
+      ...readTool,
+      id: 't-edit',
+      toolKind: 'edit',
+      locations: [],
+      content: [{ type: 'diff', path: '/tmp/out.svg', oldText: null, newText: '<svg/>' }],
+    }
+    expect(entryHolds(diffTool, '/tmp/out.svg')).toBe(true)
+    expect(entryHolds(diffTool, '/tmp/')).toBe(false)
+
+    const deleteTool: ThreadEntry = { ...readTool, id: 't-del', toolKind: 'delete' }
+    expect(entryHolds(deleteTool, '/Users/me/.gemini-agy/brain/s1/shot.jpg')).toBe(false)
+
+    const carriedTool: ThreadEntry = {
+      ...readTool,
+      id: 't-carried',
+      content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'AA' } }],
+    }
+    expect(entryHolds(carriedTool, '/Users/me/.gemini-agy/brain/s1/shot.jpg')).toBe(false)
   })
 })

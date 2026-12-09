@@ -1048,6 +1048,115 @@ describe('the thread database', () => {
     db.close()
   })
 
+  it('authorizes exact tool locations and diff paths without leaking tool text or sibling files', () => {
+    const db = open()
+    const brainImage = '/Users/me/.gemini-agy/brain/conv-1/render.jpg'
+    const winImage = 'C:\\Users\\me\\.gemini-agy\\brain\\conv-1\\render.png'
+    const diffImage = '/tmp/shots/edited.svg'
+    const deletedImage = '/tmp/shots/deleted.png'
+    const carriedImage = '/tmp/shots/carried.png'
+    const stdoutImage = '/tmp/shots/stdout-only.png'
+    const entries: PositionedEntry[] = [
+      {
+        pos: 0,
+        entry: {
+          kind: 'tool',
+          id: 't-read-posix',
+          title: 'Read file',
+          toolKind: 'read',
+          status: 'completed',
+          content: [{ type: 'markdown', markdown: 'Showing binary file of type image/jpeg' }],
+          locations: [{ path: brainImage }],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+      {
+        pos: 1,
+        entry: {
+          kind: 'tool',
+          id: 't-read-win',
+          title: 'Read file',
+          toolKind: 'read',
+          status: 'completed',
+          content: [],
+          locations: [{ path: winImage }],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+      {
+        pos: 2,
+        entry: {
+          kind: 'tool',
+          id: 't-diff',
+          title: 'Edit file',
+          toolKind: 'edit',
+          status: 'completed',
+          content: [{ type: 'diff', path: diffImage, oldText: null, newText: '<svg/>' }],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+      {
+        pos: 3,
+        entry: {
+          kind: 'tool',
+          id: 't-delete',
+          title: 'Delete file',
+          toolKind: 'delete',
+          status: 'completed',
+          content: [],
+          locations: [{ path: deletedImage }],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+      {
+        pos: 4,
+        entry: {
+          kind: 'tool',
+          id: 't-carried',
+          title: 'Read file',
+          toolKind: 'read',
+          status: 'completed',
+          content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'AA' } }],
+          locations: [{ path: carriedImage }],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+      {
+        pos: 5,
+        entry: {
+          kind: 'tool',
+          id: 't-exec',
+          title: `ls ${stdoutImage}`,
+          toolKind: 'execute',
+          status: 'completed',
+          content: [{ type: 'markdown', markdown: stdoutImage }],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+    ]
+    db.write('s-tools', { head, entries })
+
+    expect(db.mentions('s-tools', brainImage)).toBe(true)
+    expect(db.mentions('s-tools', winImage)).toBe(true)
+    expect(db.mentions('s-tools', diffImage)).toBe(true)
+    // Exact path only: parent folders, basenames and sibling files stay forbidden.
+    expect(db.mentions('s-tools', '/Users/me/.gemini-agy/brain/conv-1/')).toBe(false)
+    expect(db.mentions('s-tools', 'render.jpg')).toBe(false)
+    expect(db.mentions('s-tools', '/Users/me/.gemini-agy/brain/conv-1/other.jpg')).toBe(false)
+    expect(db.mentions('s-tools', deletedImage)).toBe(false)
+    expect(db.mentions('s-tools', carriedImage)).toBe(false)
+    expect(db.mentions('s-tools', stdoutImage)).toBe(false)
+    db.close()
+  })
+
   it('removes threads with their images', () => {
     const file = tempFile()
     const db = open(file)
