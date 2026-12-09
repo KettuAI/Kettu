@@ -851,6 +851,7 @@
   "replyFooter": {
     "copyReply": "Copy reply",
     "fork": "Fork from here",
+    "forkCarried": "Fork from here (carries earlier context)",
     "forking": "Forking…",
     "forkNotReady": "Forks once the session is ready",
     "label": "Reply actions",

@@ -380,6 +380,7 @@ import {
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
+import { AGY_FORK_MIN_VERSION } from './acp/agy-fork'
 import {
   allowsBypassPermissions as allowsClaudeBypass,
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
@@ -744,8 +745,20 @@ const WHOLE_HOLD_MS = 10 * 60_000
  */
 const RECOVERED_CARRY_ID = '__recovered__'
 
+/**
+ * Antigravity 历史消息点降级分叉的 carry 标记前缀：紧随其后的是分叉提示 notice 的 entryId，
+ * 以便首轮注入上下文时精准停在分叉点之前，且不属于跨智能体接管（保留源会话模型与模式配置）。
+ */
+const FORK_CARRY_PREFIX = '__fork_carry__:'
+
+const isForkCarry = (carry: PendingCarry | undefined): carry is PendingCarry =>
+  carry !== undefined && carry.entryId.startsWith(FORK_CARRY_PREFIX)
+
+const forkCarryNoticeId = (carry: PendingCarry | undefined): string | null =>
+  isForkCarry(carry) ? carry.entryId.slice(FORK_CARRY_PREFIX.length) : null
+
 const isTakeoverCarry = (carry: PendingCarry | undefined): carry is PendingCarry =>
-  carry !== undefined && carry.entryId !== RECOVERED_CARRY_ID
+  carry !== undefined && carry.entryId !== RECOVERED_CARRY_ID && !isForkCarry(carry)
 
 /** 会话列表增量同步保留的最大删除墓碑数；客户端落后超出该窗口时自动回退全量同步。 */
 /** 判断补丁是否属于可按低频合批的纯流式文本/输出增量。 */
@@ -17530,13 +17543,10 @@ export class SessionManager {
     let resumed = false
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
     if (record.acpSessionId === '') {
-      // An agent taking the session over that never had it.
-      config = await this.renew(
-        live,
-        connection,
-        await this.attachOptions(live.id, record, runtime, { freshPrefix: true }),
-        runtime,
-      )
+      // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
+      let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
+      if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      config = await this.renew(live, connection, attach, runtime)
       this.deps.options?.started(
         record.agentId,
         config,
@@ -18877,7 +18887,8 @@ export class SessionManager {
     stopAtEntryId: string | null = null,
   ): CarriedContext | null {
     const { order, byId } = live.thread
-    let end = order.indexOf(carry.entryId)
+    const markerId = forkCarryNoticeId(carry) ?? carry.entryId
+    let end = order.indexOf(markerId)
     // A missing-history recovery carry has no takeover entry in the thread; stop right before the
     // prompt being sent so the current user message is never duplicated into earlier_conversation.
     if (end < 0 && stopAtEntryId) end = order.indexOf(stopAtEntryId)
@@ -20580,7 +20591,8 @@ export class SessionManager {
     const at = entryId ?? (turnRuns ? replyBeforeTurn(source.thread) : undefined)
     // While source has an unapplied rewind, the agent still holds set-aside turns past the end of
     // source.thread, so an explicit reply fork must always carry a ForkPoint.
-    const cut = at === undefined ? null : forkCut(source.thread, at, Boolean(source.record.rewound))
+    const cut =
+      at === undefined ? null : forkSlice(source.thread, at, Boolean(source.record.rewound))
     // Nothing before the running turn, or a reply of it, has no end to cut at yet.
     if (turnRuns && cut === null) throw busyError(status)
     // A reply of an agent that had the session before goes to that agent, as a takeover would.
@@ -20590,6 +20602,20 @@ export class SessionManager {
         : writerOf(source.thread, at, this.firstAgentOf(source.record))
     if (cut && writer !== source.record.agentId)
       return this.forkToEarlier(source, cut.entries, writer)
+    const isAgy = harnessOf(source.record.agentId) === 'antigravity'
+    const carryNoticeId = forkCarryNoticeId(source.record.carry)
+    // 若源会话本身是尚未发送首条消息的 Antigravity 历史点降级分叉（尚无后端 acpSessionId），
+    // 直接基于其保留历史再次构造降级分叉，避免对空会话 ID 发起无效的 attach/fork。
+    if (isAgy && source.record.acpSessionId === '' && carryNoticeId !== null) {
+      const runtime = await this.deps.agents.ensureReady(source.record.agentId)
+      if (!runtime.init.capabilities.forkSession) {
+        throw this.cannotForkError(source.record.agentId, runtime.init.version)
+      }
+      const kept = (cut?.entries ?? threadEntries(source.thread)).filter(
+        (entry) => entry.id !== carryNoticeId,
+      )
+      return this.forkAntigravityCarried(source, kept, worktree)
+    }
     // Not every agent forks a session it does not have open, so a closed one attaches first.
     try {
       await this.attachClosed(source)
@@ -20598,18 +20624,26 @@ export class SessionManager {
     }
     const runtime = await this.deps.agents.ensureReady(source.record.agentId)
     if (!runtime.init.capabilities.forkSession) {
-      throw new HostError(
-        'agent_unavailable',
-        t('session.cannotFork', { agent: this.deps.agents.name(source.record.agentId) }),
-      )
+      throw this.cannotForkError(source.record.agentId, runtime.init.version)
     }
-    if (cut && !runtime.init.capabilities.forkAtMessage) {
-      // Without a reply to name, the session menu's fork cannot say where a running turn starts.
-      if (entryId === undefined) throw busyError(status)
-      throw new HostError(
-        'agent_unavailable',
-        t('session.cannotForkAt', { agent: this.deps.agents.name(source.record.agentId) }),
-      )
+    if (cut && (!runtime.init.capabilities.forkAtMessage || cut.point === null)) {
+      // Antigravity CLI 当前仅原生支持末尾整会话分叉（且流式回复常省略 messageId）；
+      // 指定历史消息点或运行中上一回复分叉时优雅降级为携带截断上下文的新会话。
+      if (isAgy) {
+        const kept = carryNoticeId
+          ? cut.entries.filter((entry) => entry.id !== carryNoticeId)
+          : cut.entries
+        return this.forkAntigravityCarried(source, kept, worktree)
+      }
+      if (!runtime.init.capabilities.forkAtMessage) {
+        // Without a reply to name, the session menu's fork cannot say where a running turn starts.
+        if (entryId === undefined) throw busyError(status)
+        throw new HostError(
+          'agent_unavailable',
+          t('session.cannotForkAt', { agent: this.deps.agents.name(source.record.agentId) }),
+        )
+      }
+      throw new HostError('invalid_params', t('session.noForkPoint'))
     }
     // A closed session takes prompts while it attaches; a turn that started since then wins,
     // unless the fork ends at a reply, which that turn does not change.
@@ -20639,7 +20673,7 @@ export class SessionManager {
           source.record.acpSessionId,
           forkCwd,
           forkAttach,
-          cut?.point,
+          cut?.point ?? undefined,
         )
       } catch (error) {
         if (emptyForkSource && error instanceof AgentRequestError && unknownSession(error)) {
@@ -20853,6 +20887,128 @@ export class SessionManager {
       }
     }
     return config
+  }
+
+  /** 构造不支持原生分叉的错误提示；针对旧版 Antigravity CLI 明确提示所需最低版本。 */
+  private cannotForkError(agentId: AgentId, version: string | null): HostError {
+    const agent = this.deps.agents.name(agentId)
+    if (harnessOf(agentId) === 'antigravity') {
+      const message = version
+        ? t('session.cannotForkAgyVersion', {
+            agent,
+            version,
+            minVersion: AGY_FORK_MIN_VERSION,
+          })
+        : t('session.cannotForkAgyUpgrade', {
+            agent,
+            minVersion: AGY_FORK_MIN_VERSION,
+          })
+      return new HostError('agent_unavailable', message)
+    }
+    return new HostError('agent_unavailable', t('session.cannotFork', { agent }))
+  }
+
+  /**
+   * Antigravity 历史消息点分叉的优雅降级实现：
+   * 保留截至指定回复的完整对话条目、附件 blob、工作树选项与模型/模式配置，
+   * 并在线程末尾标注上下文延续提示，待用户发送下一条消息时开启新会话并注入截断历史。
+   */
+  private async forkAntigravityCarried(
+    source: Live,
+    entries: ThreadEntry[],
+    worktree: 'new' | 'same',
+  ): Promise<SessionSummary> {
+    const kept = entries.filter((entry) => entry.kind !== 'subagent')
+    const reading = Promise.all(
+      [...storedBlobs(kept)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
+    )
+    const forkId = randomUUID()
+    const own = await this.forkWorktree(source.record, worktree)
+    const blobs = (await reading).filter((blob) => blob !== null)
+    const now = this.now()
+    const sourceTitle = source.record.customTitle ?? source.thread.session.title
+    const title =
+      sourceTitle === null
+        ? null
+        : forkTitle(forkBase(sourceTitle), this.titlesIn(source.record.projectPath))
+    const ids = new Set(kept.map((entry) => entry.id))
+    const record: SessionRecord = {
+      ...source.record,
+      ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
+      origin: 'user',
+      id: forkId,
+      acpSessionId: '',
+      title,
+      createdAt: now,
+      updatedAt: now,
+      lastViewedAt: now,
+      branch: null,
+      ...(own ? { worktree: own } : {}),
+    }
+    if (own) delete record.folders
+    for (const key of [
+      'bot',
+      'queue',
+      'rewound',
+      'carried',
+      'pinnedAt',
+      'archivedAt',
+      'leftSubSessions',
+      'routine',
+      'task',
+      'interrupted',
+      'sessionAlwaysAllow',
+      'promptPrefixSnapshot',
+      'memorySentTo',
+      'systemPromptSentTo',
+      'memorySentAt',
+      'suggestRoute',
+    ] as const) {
+      delete record[key]
+    }
+    if (title === null) delete record.customTitle
+    else record.customTitle = title
+    const earlier = (source.record.earlier ?? [])
+      .filter((item) => ids.has(item.endedAt))
+      .map((item) => ({ ...item, acpSessionId: '' }))
+    if (earlier.length > 0) record.earlier = earlier
+    else delete record.earlier
+    this.stampConfig(record)
+    const live = this.makeLive(record, false, 'starting')
+    live.unread = false
+    live.used = true
+    live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
+    for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
+    this.emit(
+      live,
+      kept.map((entry): Patch => ({ op: 'entry.add', entry })),
+    )
+    const noticeId = this.nextId(live)
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: noticeId,
+          severity: 'info',
+          title: t('notice.forkCarried.title'),
+          description: t('notice.forkCarried.description'),
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+    record.carry = { entryId: `${FORK_CARRY_PREFIX}${noticeId}`, fromTurn: 1 }
+    this.update(live, {
+      acpSessionId: '',
+      config: source.thread.session.config,
+      usage: null,
+      status: 'closed',
+    })
+    this.save(live)
+    this.persist(live)
+    this.touch(live.id)
+    if (own) this.prepareWorktree(record.projectPath, own)
+    return this.summary(live.id)
   }
 
   /**
@@ -26224,10 +26380,11 @@ export class SessionManager {
     option: ConfigOption,
     value: string | boolean,
   ): value is string {
+    const unprompted = live.thread.order.length === 0 || isForkCarry(live.record.carry)
     if (
       live.record.imported ||
       live.turn !== null ||
-      live.thread.order.length > 0 ||
+      !unprompted ||
       (live.setAside ?? []).length > 0 ||
       (!live.prepared && live.thread.session.status !== 'ready') ||
       !live.connection
@@ -31264,14 +31421,14 @@ export function replyBeforeTurn(thread: Pick<ThreadState, 'order' | 'byId'>): st
 }
 
 /**
- * A fork from a reply's agent message: the thread up to the end of its turn, and the fork point
- * that tells the agent where. Null in the latest turn, where the fork takes the whole session.
+ * 将线程截断至指定回复末尾，并在回复带有消息 ID 时构造原生 `ForkPoint`；
+ * 当目标位于最新回合末尾且不强制要求截断点时返回 null（代表整会话分叉）。
  */
-export function forkCut(
+export function forkSlice(
   thread: Pick<ThreadState, 'order' | 'byId'>,
   entryId: string,
   forcePoint = false,
-): { entries: ThreadEntry[]; point: ForkPoint } | null {
+): { entries: ThreadEntry[]; point: ForkPoint | null } | null {
   const entry = thread.byId[entryId]
   if (entry?.kind !== 'agent') throw new HostError('invalid_params', t('session.noForkPoint'))
   const at = thread.order.indexOf(entryId)
@@ -31286,9 +31443,9 @@ export function forkCut(
     throw new HostError('invalid_params', t('session.noForkPoint'))
   }
   if (end === thread.order.length && !forcePoint) return null
-  const messageId = entryMessageId(entryId)
-  if (messageId === null) throw new HostError('invalid_params', t('session.noForkPoint'))
   const entries = thread.order.slice(0, end).map((id) => thread.byId[id]!)
+  const messageId = entryMessageId(entryId)
+  if (messageId === null) return { entries, point: null }
   // The adapters fall back to the text, the nth agent message with it, when the id is unknown.
   const occurrence = entries
     .slice(0, at + 1)
@@ -31296,6 +31453,21 @@ export function forkCut(
       (e) => e.kind === 'agent' && entryMessageId(e.id) !== null && e.markdown === entry.markdown,
     ).length
   return { entries, point: { messageId, text: entry.markdown, occurrence } }
+}
+
+/**
+ * A fork from a reply's agent message: the thread up to the end of its turn, and the fork point
+ * that tells the agent where. Null in the latest turn, where the fork takes the whole session.
+ */
+export function forkCut(
+  thread: Pick<ThreadState, 'order' | 'byId'>,
+  entryId: string,
+  forcePoint = false,
+): { entries: ThreadEntry[]; point: ForkPoint } | null {
+  const sliced = forkSlice(thread, entryId, forcePoint)
+  if (sliced === null) return null
+  if (sliced.point === null) throw new HostError('invalid_params', t('session.noForkPoint'))
+  return { entries: sliced.entries, point: sliced.point }
 }
 
 /** The plan limit that stopped a session's last turn, and when it carries on; null for none. */

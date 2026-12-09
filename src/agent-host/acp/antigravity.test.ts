@@ -5819,4 +5819,82 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
       await rm(fakeHome, { recursive: true, force: true })
     }
   })
+
+  it('探测 ACP v1 fork 能力、兼容多账号实例，并对旧版与 -32601 提供优雅降级提示 (#4296)', async () => {
+    // 1. 旧版 agy 1.5.22 不声明 sessionCapabilities.fork，initialize 准确关闭 forkSession 与 forkAtMessage。
+    const legacyApp = agent({ name: 'agy-1.5.22' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, load: {}, list: {} },
+      },
+      agentInfo: { name: 'Antigravity ACP Server', version: '1.5.22' },
+      authMethods: [],
+    }))
+    const legacyConn = AcpConnection.connect(inProcessTransport(legacyApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity~work',
+      name: 'Google Antigravity',
+    })
+    const legacyInit = await legacyConn.initialize('1.0.0')
+    expect(legacyInit.capabilities.forkSession).toBe(false)
+    expect(legacyInit.capabilities.forkAtMessage).toBe(false)
+    legacyConn.close()
+
+    // 2. agy 1.5.26 声明标准 fork: {} 时开启 forkSession 但保持 forkAtMessage=false；
+    //    若上游 RPC 返回 -32601（Method not found），转换为带 1.5.23 版本指引的清晰错误。
+    const standardApp = agent({ name: 'agy-1.5.26' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.fork, () => {
+        throw new RequestError(-32601, 'Method not found')
+      })
+    const standardConn = AcpConnection.connect(inProcessTransport(standardApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity~work',
+      name: 'Google Antigravity',
+    })
+    const standardInit = await standardConn.initialize('1.0.0')
+    expect(standardInit.capabilities.forkSession).toBe(true)
+    expect(standardInit.capabilities.forkAtMessage).toBe(false)
+    await expect(standardConn.forkSession('s-1', '/repo')).rejects.toThrow(/1\.5\.23/)
+    standardConn.close()
+
+    // 3. 若未来版本在 _meta.antigravity.forkAtMessage 声明原生消息点分叉，自动开启 forkAtMessage。
+    const futureApp = agent({ name: 'agy-future' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        _meta: { antigravity: { forkAtMessage: true } },
+      },
+      agentInfo: { name: 'Antigravity ACP Server', version: '1.6.0' },
+      authMethods: [],
+    }))
+    const futureConn = AcpConnection.connect(inProcessTransport(futureApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const futureInit = await futureConn.initialize('1.0.0')
+    expect(futureInit.capabilities.forkSession).toBe(true)
+    expect(futureInit.capabilities.forkAtMessage).toBe(true)
+    futureConn.close()
+  })
 })

@@ -840,6 +840,8 @@ export interface AgentStatus {
     deleteSession: boolean
     forkSession: boolean
     forkAtMessage: boolean // `session/fork` up to a message, through the adapters' fork point
+    /** 上游仅原生支持末尾分叉时，历史消息点分叉自动降级为携带截断上下文的新会话。 */
+    forkAtMessageFallback?: boolean
     steering: boolean // `_session/steering` into a running turn
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since

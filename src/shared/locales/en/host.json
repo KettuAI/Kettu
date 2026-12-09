@@ -42,6 +42,8 @@
     "cannotLoad": "{{agent}} can neither load nor resume sessions",
     "cannotSteer": "{{agent}} cannot take messages during a turn",
     "cannotFork": "{{agent}} cannot fork sessions",
+    "cannotForkAgyVersion": "{{agent}} {{version}} does not support native session forking. Update Antigravity CLI to {{minVersion}} or later.",
+    "cannotForkAgyUpgrade": "{{agent}} does not support native session forking. Update Antigravity CLI to {{minVersion}} or later.",
     "cannotForkAt": "{{agent}} can fork only from its latest reply",
     "noForkPoint": "This reply cannot be forked from",
     "forkTitle": "{{title}} (fork)",
@@ -265,6 +267,10 @@
     "botReportStalled": {
       "title": "{{agent}} did not respond to the work report",
       "description": "No output or tool activity arrived after waking the Bot and retrying once. Click Retry or send a message to continue."
+    },
+    "forkCarried": {
+      "title": "Forked from an earlier reply (carried context)",
+      "description": "This Antigravity CLI version natively forks only from the end of a session. This branch keeps the thread up to here and carries that conversation into a new session on your next message."
     },
     "lostValues": {
       "fork": {

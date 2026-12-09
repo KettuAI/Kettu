@@ -178,6 +178,11 @@ import {
   readAgyMaxGenIdx,
   scanAgySkillsOnDisk,
 } from './agy-context'
+import {
+  AGY_FORK_MIN_VERSION,
+  acpDeclaresForkAtMessage,
+  isAgyForkUnsupportedError,
+} from './agy-fork'
 import { AgyMetrics, agyStepReader, type AgyStepReader } from './agy-metrics'
 import { systemPromptMeta, takesSystemPromptAppend } from './agy-prompt'
 import { AGY_ELICITATION, askInCard, asksQuestions, OpenAsks } from './agy-questions'
@@ -1408,9 +1413,9 @@ export class AcpConnection implements AgentConnection {
     return null
   }
 
-  /** Whether the agent is agy, whose tool calls take a shape of their own. */
+  /** 判断当前连接是否属于 Antigravity（含多账号实例），其工具调用与能力探测有专属适配。 */
   private get agy(): boolean {
-    return this.hooks.agentId === 'antigravity'
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'antigravity'
   }
 
   private get goose(): boolean {
@@ -2094,7 +2099,9 @@ export class AcpConnection implements AgentConnection {
         closeSession: session.close != null,
         deleteSession: session.delete != null,
         forkSession: session.fork != null,
-        forkAtMessage: session.fork != null && forksAtMessage(init.agentInfo),
+        forkAtMessage:
+          session.fork != null &&
+          (forksAtMessage(init.agentInfo) || acpDeclaresForkAtMessage(session.fork, caps._meta)),
         ownTitles: ownTitles(init.agentInfo),
         logout: caps.auth?.logout != null,
         authStatus: caps.auth?.status != null,
@@ -2663,6 +2670,22 @@ export class AcpConnection implements AgentConnection {
       .catch(() => {})
   }
 
+  /** 构造 Antigravity 旧版 CLI 不支持原生 `session/fork` 的降级提示错误。 */
+  private agyForkUnsupportedError(): AgentRequestError {
+    const agent = this.hooks.name ?? t('agent.theAgent')
+    const message = this.version
+      ? t('session.cannotForkAgyVersion', {
+          agent,
+          version: this.version,
+          minVersion: AGY_FORK_MIN_VERSION,
+        })
+      : t('session.cannotForkAgyUpgrade', {
+          agent,
+          minVersion: AGY_FORK_MIN_VERSION,
+        })
+    return new AgentRequestError('agent_error', message)
+  }
+
   /**
    * `session/fork`, from ACP's unstable schema: a new session that starts from this one, up to
    * `point` for an agent with `forkAtMessage`.
@@ -2710,11 +2733,21 @@ export class AcpConnection implements AgentConnection {
     try {
       response = await open(full)
     } catch (error) {
+      if (this.agy && isAgyForkUnsupportedError(error)) {
+        throw this.agyForkUnsupportedError()
+      }
       if (!full) throw error
       // 带完全访问参数分支失败时回退为普通分支，由后续模式恢复流程接手处理。
       this.hooks.log('warn', `agy did not fork with full access: ${(error as Error).message}`)
       full = false
-      response = await open(false)
+      try {
+        response = await open(false)
+      } catch (retryError) {
+        if (this.agy && isAgyForkUnsupportedError(retryError)) {
+          throw this.agyForkUnsupportedError()
+        }
+        throw retryError
+      }
     }
     this.readPlan(response._meta)
     this.recordSessionProcess(response.sessionId, response._meta)

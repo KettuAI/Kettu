@@ -75,6 +75,7 @@ import {
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
+import { agyVersionSupportsFork } from './acp/agy-fork'
 import { antigravityAuthFailureKind, readAntigravityUsage } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
@@ -9803,6 +9804,12 @@ export class AgentManager {
             }
           })()
         : undefined
+    const forkSession =
+      capabilities !== undefined
+        ? (capabilities.forkSession ?? false)
+        : slot.def.id === 'antigravity' && agyVersionSupportsFork(resolvedVersion)
+    const forkAtMessage = capabilities?.forkAtMessage ?? false
+    const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession && !forkAtMessage
     return {
       id: slot.id,
       name: slot.name,
@@ -9950,8 +9957,9 @@ export class AgentManager {
         resumeSession: capabilities?.resumeSession ?? false,
         closeSession: capabilities?.closeSession ?? false,
         deleteSession: capabilities?.deleteSession ?? false,
-        forkSession: capabilities?.forkSession ?? false,
-        forkAtMessage: capabilities?.forkAtMessage ?? false,
+        forkSession,
+        forkAtMessage,
+        ...(forkAtMessageFallback ? { forkAtMessageFallback: true } : {}),
         steering: capabilities?.steering ?? false,
         ...(capabilities?.rewind ? { rewind: true } : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),

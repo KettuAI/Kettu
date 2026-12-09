@@ -16493,6 +16493,14 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       omitNonModeOnFork?: boolean
       /** 是否模拟未发过消息的空会话尚未落盘（独立进程 fork/resume 返回 -32002）。 */
       unpersistedUntilPrompt?: boolean
+      /** 模拟上游声明的 Antigravity CLI 版本号。 */
+      version?: string
+      /** 模拟 `sessionCapabilities.fork` 声明（null 表示未声明）。 */
+      forkCapability?: Record<string, unknown> | null
+      /** 是否在每轮 prompt 时发出一条助手回复 chunk。 */
+      emitReplies?: boolean
+      /** 回复 chunk 是否携带 `messageId`（模拟未来原生消息点分叉）。 */
+      replyWithMessageId?: boolean
     } = {},
   ) {
     const repo = path.join(dir, `repo-agy-fork-${Math.random().toString(36).slice(2, 8)}`)
@@ -16565,9 +16573,13 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true,
-          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+          sessionCapabilities: {
+            resume: {},
+            close: {},
+            ...(opts.forkCapability === null ? {} : { fork: opts.forkCapability ?? {} }),
+          },
         },
-        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.25' },
+        agentInfo: { name: 'Antigravity ACP Server', version: opts.version ?? '1.5.25' },
         authMethods: [],
         _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
       }))
@@ -16650,13 +16662,30 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
         liveSessions.delete(sessionId)
         return {}
       })
-      .onRequest(methods.agent.session.prompt, (ctx) => {
-        const { sessionId } = ctx.params as { sessionId: string }
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const { sessionId, prompt } = ctx.params as {
+          sessionId: string
+          prompt?: Array<{ type: string; text?: string }>
+        }
         sent.push({ method: 'prompt', params: ctx.params as Record<string, unknown> })
         if (!liveSessions.has(sessionId)) {
           throw new RequestError(-32602, `Unknown session ${sessionId}`)
         }
         persisted.add(sessionId)
+        if (opts.emitReplies) {
+          const text = (prompt ?? [])
+            .map((block) => (block.type === 'text' ? (block.text ?? '') : ''))
+            .join('')
+          const replyIndex = sent.filter((item) => item.method === 'prompt').length
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              ...(opts.replyWithMessageId ? { messageId: `agy-msg-${replyIndex}` } : {}),
+              content: { type: 'text', text: `Reply #${replyIndex}: ${text.slice(-24)}` },
+            },
+          })
+        }
         return { stopReason: 'end_turn' as const }
       })
 
@@ -16841,6 +16870,146 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       expect(recovered.session.status).toBe('ready')
       expect(recovered.session.config.find((o) => o.id === 'mode')?.value).toBe('accept-edits')
       expect(fx.liveSessions.has(forkedAcpId!)).toBe(true)
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('支持 Antigravity 末尾原生分叉与较早历史消息点降级分叉，保留配置、注入截断上下文且拒绝虚假 Rewind (#4296)', async () => {
+    const fx = await setupAgyForkFixture({ emitReplies: true, unpersistedUntilPrompt: true })
+    try {
+      const source = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        options: { model: 'gemini-4-hydrogen', thought_level: 'medium' },
+        prompt: [{ type: 'text', text: 'turn one question' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      await fx.sessions.prompt(source.id, [{ type: 'text', text: 'turn two question' }])
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+
+      const sourceSnap = await fx.sessions.snapshot(source.id)
+      const agentEntries = sourceSnap.entries.filter((entry) => entry.kind === 'agent')
+      const userEntries = sourceSnap.entries.filter((entry) => entry.kind === 'user')
+      expect(agentEntries).toHaveLength(2)
+      const [firstReply, latestReply] = agentEntries
+
+      // 1. 最新回复点分叉：直接走原生 session/fork。
+      fx.sent.length = 0
+      const latestFork = await fx.sessions.fork(source.id, latestReply!.id)
+      expect(fx.sent.map((item) => item.method)).toContain('fork')
+      const latestForkSnap = await fx.sessions.snapshot(latestFork.id)
+      expect(latestForkSnap.session.status).toBe('ready')
+      expect(latestForkSnap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(2)
+
+      // 2. 较早历史回复点分叉（无 messageId）：优雅降级为携带截断上下文的新会话，并保留源配置。
+      fx.sent.length = 0
+      const earlierFork = await fx.sessions.fork(source.id, firstReply!.id)
+      expect(fx.sent.map((item) => item.method)).not.toContain('fork')
+      const earlierSnap = await fx.sessions.snapshot(earlierFork.id)
+      expect(earlierSnap.session.status).toBe('closed')
+      expect(earlierSnap.session.acpSessionId).toBe('')
+      expect(earlierSnap.session.config.find((o) => o.id === 'model')?.value).toBe(
+        'gemini-4-hydrogen',
+      )
+      expect(earlierSnap.session.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+      expect(earlierSnap.entries.filter((entry) => entry.kind === 'user')).toHaveLength(1)
+      expect(earlierSnap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+      const notices = earlierSnap.entries.filter((entry) => entry.kind === 'notice')
+      expect(notices).toHaveLength(1)
+
+      // 3. 对尚未发送首条消息的降级分叉再次分叉：不报错且不重复堆积降级提示。
+      const secondEarlierFork = await fx.sessions.fork(earlierFork.id)
+      const secondSnap = await fx.sessions.snapshot(secondEarlierFork.id)
+      expect(secondSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+      expect(secondSnap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+
+      // 4. 在降级分叉发送首条消息前切换至 Full Access，走 session/new 而不触发 session/resume。
+      fx.sent.length = 0
+      await fx.sessions.setConfigOption(earlierFork.id, 'mode', AGY_FULL)
+      expect(fx.sent.map((item) => item.method)).toContain('new')
+      expect(fx.sent.map((item) => item.method)).not.toContain('resume')
+      const fullEarlierSnap = await fx.sessions.snapshot(earlierFork.id)
+      expect(fullEarlierSnap.session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
+
+      // 5. 发送新消息时携带截至分叉点的历史上下文（包含第一轮，不含第二轮，也不含降级提示 notice 本身）。
+      fx.sent.length = 0
+      await fx.sessions.prompt(earlierFork.id, [{ type: 'text', text: 'explore branch B' }])
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(earlierFork.id)).session.status).toBe('ready')
+      })
+      const promptCall = fx.sent.find((item) => item.method === 'prompt')
+      const promptBlocks = (promptCall?.params.prompt ?? []) as Array<{ text?: string }>
+      const wireText = promptBlocks.map((block) => block.text ?? '').join('\n')
+      expect(wireText).toContain('<earlier_conversation>')
+      expect(wireText).toContain('turn one question')
+      expect(wireText).not.toContain('turn two question')
+      expect(wireText).not.toContain(notices[0]!.title)
+      expect(wireText).toContain('explore branch B')
+
+      // 6. Rewind 保持清晰边界：上游尚未开放接口前严格拒绝。
+      await expect(fx.sessions.rewind(source.id, userEntries[0]!.id, [])).rejects.toThrow()
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('当上游 Antigravity 声明原生 forkAtMessage 时直接走原生带 ForkPoint 的 session/fork (#4296)', async () => {
+    const fx = await setupAgyForkFixture({
+      version: '1.6.0',
+      forkCapability: { atMessage: true },
+      emitReplies: true,
+      replyWithMessageId: true,
+    })
+    try {
+      const source = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        prompt: [{ type: 'text', text: 'first prompt' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      await fx.sessions.prompt(source.id, [{ type: 'text', text: 'second prompt' }])
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+
+      const firstReply = (await fx.sessions.snapshot(source.id)).entries.find(
+        (entry) => entry.kind === 'agent',
+      )!
+      fx.sent.length = 0
+      const nativeFork = await fx.sessions.fork(source.id, firstReply.id)
+      const forkCall = fx.sent.find((item) => item.method === 'fork')
+      expect(forkCall).toBeDefined()
+      expect(forkCall?.params._meta).toMatchObject({
+        jetbrains: { air: { fork: { version: 1, messageId: 'agy-msg-1', messageOccurrence: 1 } } },
+      })
+      const nativeSnap = await fx.sessions.snapshot(nativeFork.id)
+      expect(nativeSnap.session.status).toBe('ready')
+      expect(nativeSnap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+      expect(nativeSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(0)
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('旧版 Antigravity CLI (< 1.5.23) 未声明 fork 能力时给出明确升级版本提示 (#4296)', async () => {
+    const fx = await setupAgyForkFixture({ version: '1.5.22', forkCapability: null })
+    try {
+      const source = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        prompt: [{ type: 'text', text: 'hello' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      await expect(fx.sessions.fork(source.id)).rejects.toThrow(/1\.5\.22.*1\.5\.23/)
     } finally {
       await fx.cleanup()
     }

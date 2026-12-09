@@ -141,6 +141,55 @@ describe('harness-capabilities', () => {
     })
   })
 
+  it('refines Antigravity fork capability across fallback, native forkAtMessage, and legacy CLI versions while keeping rewind unavailable', () => {
+    const fallback = Object.fromEntries(
+      resolveHarnessCapabilities('antigravity', {
+        forkSession: true,
+        forkAtMessage: false,
+        forkAtMessageFallback: true,
+        mcpHttp: true,
+        prompt: { image: true },
+      }).map((item) => [item.id, item]),
+    )
+    expect(fallback.fork).toEqual({
+      id: 'fork',
+      status: 'partial',
+      gapReason: 'upstream',
+      note: 'agyForkHistoryFallback',
+    })
+    expect(fallback.rewind).toEqual({
+      id: 'rewind',
+      status: 'unavailable',
+      gapReason: 'upstream',
+      note: 'acpNoRewind',
+    })
+
+    const nativeBoth = Object.fromEntries(
+      resolveHarnessCapabilities('antigravity~work', {
+        forkSession: true,
+        forkAtMessage: true,
+        mcpHttp: true,
+        prompt: { image: true },
+      }).map((item) => [item.id, item]),
+    )
+    expect(nativeBoth.fork).toEqual({ id: 'fork', status: 'supported' })
+
+    const legacy = Object.fromEntries(
+      resolveHarnessCapabilities('antigravity', {
+        forkSession: false,
+        forkAtMessage: false,
+        mcpHttp: false,
+        prompt: { image: true },
+      }).map((item) => [item.id, item]),
+    )
+    expect(legacy.fork).toEqual({
+      id: 'fork',
+      status: 'unavailable',
+      gapReason: 'upstream',
+      note: 'agyForkMinVersion',
+    })
+  })
+
   it('has complete en and zh-CN translations for every capability, status, reason, and note', () => {
     const usedNotes = new Set<string>()
     for (const harness of HARNESS_IDS) {
@@ -151,6 +200,8 @@ describe('harness-capabilities', () => {
     // Runtime-only ACP refinement notes.
     usedNotes.add('acpNoForkAtMessage')
     usedNotes.add('acpStdioOnlyNoHttp')
+    usedNotes.add('agyForkHistoryFallback')
+    usedNotes.add('agyForkMinVersion')
 
     for (const catalog of [enSettings, zhSettings]) {
       const cap = catalog.agents.capabilities
