@@ -11,6 +11,8 @@ import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { TerminalCall } from '@shared/terminal-agent'
+import { statfs } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import type {
   AdminAnswer,
@@ -68,7 +70,18 @@ import { relayReport, type RelayReport, type RemoteStatus } from '@shared/remote
 import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
-import type { DirectSettings, SettingsFile } from '@shared/settings'
+import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
+import type {
+  ActiveUserForwardTunnel,
+  DiscoveredLoopbackPort,
+  UserForwardsStatus,
+} from '@shared/remote/user-forwards'
+import {
+  DEFAULT_INBOX_DIR_NAME,
+  type DirectSettings,
+  type RemoteInboxSettings,
+  type SettingsFile,
+} from '@shared/settings'
 import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
@@ -285,6 +298,13 @@ export class Hosts {
   private sentDirect: string | null = null
   /** Whether devices may use the terminal, as the remote host was last told. */
   private sentTerminal: boolean | null = null
+  private sentAllowUserForwards: boolean | null = null
+  private sentAllowLanForwards: boolean | null = null
+  private sentInbox: string | null = null
+  private activeUserForwards: ActiveUserForwardTunnel[] = []
+  private recentInboxItems: InboxRecentItem[] = []
+  private readonly forwardsListeners = new Set<(status: UserForwardsStatus) => void>()
+  private readonly inboxListeners = new Set<(status: HostInboxStatus) => void>()
   private sentHostName: string | null = null
   private readonly requests = new Map<number, (message: RemoteHostToMain | null) => void>()
   private nextRequest = 1
@@ -544,6 +564,9 @@ export class Hosts {
         // out/web, beside the daemon's build in out/daemon.
         webRoot: path.join(options.bundleDir, '../web'),
         terminal: this.initTerminal(),
+        allowUserForwards: this.initAllowUserForwards(),
+        allowLanForwards: this.initAllowLanForwards(),
+        inbox: this.initInbox(),
         // The agent host's socket outlives its restarts, so a device's session finds it again.
         agentHostSocket: this.agent.socketPath ?? undefined,
         ...(this.options.deviceKey
@@ -789,6 +812,74 @@ export class Hosts {
   onAttention(listener: (message: Attention) => void): () => void {
     this.attentionListeners.add(listener)
     return () => this.attentionListeners.delete(listener)
+  }
+
+  /** Calls `listener` whenever active user forwards or switch state changes. */
+  onForwardsChanged(listener: (status: UserForwardsStatus) => void): () => void {
+    this.forwardsListeners.add(listener)
+    return () => this.forwardsListeners.delete(listener)
+  }
+
+  /** Calls `listener` whenever host inbox status or recent items change. */
+  onInboxChanged(listener: (status: HostInboxStatus) => void): () => void {
+    this.inboxListeners.add(listener)
+    return () => this.inboxListeners.delete(listener)
+  }
+
+  userForwardsStatus(): UserForwardsStatus {
+    return {
+      enabled: this.settings().remote.allowUserForwards,
+      activeTunnels: [...this.activeUserForwards],
+    }
+  }
+
+  disconnectAllUserForwards(): UserForwardsStatus {
+    this.remote.post({ type: 'remote-host:user-forwards-drop' })
+    if (this.activeUserForwards.length > 0) {
+      this.activeUserForwards = []
+      this.emitForwardsChanged()
+    }
+    return this.userForwardsStatus()
+  }
+
+  async listListeningPorts(): Promise<DiscoveredLoopbackPort[]> {
+    const reply = await this.request(
+      (requestId) => ({ type: 'remote-host:list-ports', requestId }),
+      5_000,
+    )
+    if (reply?.type !== 'remote-host:ports-list' || !Array.isArray(reply.ports)) return []
+    return reply.ports
+  }
+
+  async inboxStatus(): Promise<HostInboxStatus> {
+    const inbox = this.settings().remote.inbox
+    const defaultDir = path.join(os.homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
+    const customDir = inbox.dir?.trim() || null
+    const resolvedDir = customDir ?? defaultDir
+    let freeBytes: number | null = null
+    let probe = resolvedDir
+    for (let depth = 0; depth < 8; depth += 1) {
+      try {
+        const stats = await statfs(probe)
+        const avail = Number(stats.bavail) * Number(stats.bsize)
+        freeBytes = Number.isFinite(avail) && avail >= 0 ? Math.floor(avail) : null
+        break
+      } catch {
+        const parent = path.dirname(probe)
+        if (parent === probe) break
+        probe = parent
+      }
+    }
+    return {
+      resolvedDir,
+      defaultDir,
+      isCustomDir: customDir !== null,
+      freeBytes,
+      requireConfirm: inbox.requireConfirm,
+      minFreeBytes: inbox.minFreeBytes,
+      activeTransfers: 0,
+      recent: [...this.recentInboxItems],
+    }
   }
 
   /** Renames a device, which its sessions hear; false when it is not paired or not running. */
@@ -1057,6 +1148,8 @@ export class Hosts {
     if (changed.has('remote')) {
       this.directChanged()
       this.terminalChanged()
+      this.userForwardsChanged()
+      this.inboxChanged()
       this.relayChanged()
       this.relayPreferenceChanged()
       this.discoverableChanged()
@@ -1397,6 +1490,57 @@ export class Hosts {
     if (this.remote.post({ type: 'remote-host:terminal', allowed })) this.sentTerminal = allowed
   }
 
+  private initAllowUserForwards(): boolean {
+    this.sentAllowUserForwards = this.settings().remote.allowUserForwards !== false
+    return this.sentAllowUserForwards
+  }
+
+  private initAllowLanForwards(): boolean {
+    this.sentAllowLanForwards = this.settings().remote.allowLanForwards === true
+    return this.sentAllowLanForwards
+  }
+
+  private initInbox(): RemoteInboxSettings {
+    const inbox = this.settings().remote.inbox
+    this.sentInbox = JSON.stringify(inbox)
+    return inbox
+  }
+
+  private userForwardsChanged(): void {
+    const allowed = this.settings().remote.allowUserForwards !== false
+    const allowLan = this.settings().remote.allowLanForwards === true
+    if (allowed === this.sentAllowUserForwards && allowLan === this.sentAllowLanForwards) return
+    if (this.remote.post({ type: 'remote-host:user-forwards', allowed, allowLan })) {
+      this.sentAllowUserForwards = allowed
+      this.sentAllowLanForwards = allowLan
+    }
+    if (!allowed && this.activeUserForwards.length > 0) {
+      this.activeUserForwards = []
+    }
+    this.emitForwardsChanged()
+  }
+
+  private inboxChanged(): void {
+    const inbox = this.settings().remote.inbox
+    const serialized = JSON.stringify(inbox)
+    if (serialized === this.sentInbox) return
+    if (this.remote.post({ type: 'remote-host:inbox', inbox })) {
+      this.sentInbox = serialized
+      void this.emitInboxChanged()
+    }
+  }
+
+  private emitForwardsChanged(): void {
+    const status = this.userForwardsStatus()
+    for (const listener of this.forwardsListeners) listener(status)
+  }
+
+  private async emitInboxChanged(): Promise<void> {
+    if (this.inboxListeners.size === 0) return
+    const status = await this.inboxStatus()
+    for (const listener of this.inboxListeners) listener(status)
+  }
+
   /** The name devices show for this computer: the owner's, or the system's. */
   private hostName(): string {
     return this.settings().remote.name?.trim() || this.options.hostName
@@ -1720,6 +1864,7 @@ export class Hosts {
       case 'remote-host:reset':
       case 'remote-host:discovery-answer':
       case 'remote-host:discovered':
+      case 'remote-host:ports-list':
       case 'remote-host:reverse-host':
       case 'remote-host:plugin-remote-result':
         this.requests.get(message.requestId)?.(message)
@@ -1740,7 +1885,20 @@ export class Hosts {
         }
         break
       case 'remote-host:user-forwards-changed':
+        if (Array.isArray(message.tunnels)) {
+          this.activeUserForwards = message.tunnels
+          this.emitForwardsChanged()
+        }
+        break
       case 'remote-host:inbox-received':
+        if (message.item) {
+          this.recentInboxItems = [
+            message.item,
+            ...this.recentInboxItems.filter((item) => item.transferId !== message.item.transferId),
+          ].slice(0, 10)
+          void this.emitInboxChanged()
+        }
+        break
       case 'remote-host:sync-peer-notify':
       case 'remote-host:sync-handoff-confirm':
       case 'remote-host:sync-handoff-result':

@@ -2533,6 +2533,7 @@ describe('host remote read-only vs writable setting split', () => {
       discoverable: false,
       preventSleep: 'ac',
       allowUserForwards: true,
+      allowLanForwards: false,
       inbox: {
         dir: join(dir, 'drop'),
         requireConfirm: true,
@@ -2558,6 +2559,7 @@ describe('host remote read-only vs writable setting split', () => {
       discoverable: false,
       preventSleep: 'ac',
       allowUserForwards: true,
+      allowLanForwards: false,
       inbox: {
         dir: join(dir, 'drop'),
         requireConfirm: true,
@@ -3718,9 +3720,10 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
   })
 })
 
-describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUserForwards / remote.inbox)', () => {
-  it('默认关闭 allowUserForwards 并提供安全的收件箱默认值，向下兼容缺失字段的旧配置文件', async () => {
-    expect(DEFAULT_SETTINGS.remote.allowUserForwards).toBe(false)
+describe('受控端口转发与主机文件收件箱设置 (remote.allowUserForwards / allowLanForwards / remote.inbox)', () => {
+  it('默认开启 allowUserForwards、关闭 allowLanForwards 并提供安全的收件箱默认值，向下兼容缺失字段的旧配置文件', async () => {
+    expect(DEFAULT_SETTINGS.remote.allowUserForwards).toBe(true)
+    expect(DEFAULT_SETTINGS.remote.allowLanForwards).toBe(false)
     expect(DEFAULT_SETTINGS.remote.inbox).toEqual({
       dir: null,
       requireConfirm: false,
@@ -3729,7 +3732,8 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     expect(DEFAULT_INBOX_MIN_FREE_BYTES).toBe(512 * 1024 * 1024)
 
     const fresh = (await SettingsStore.load(dir)).get().remote
-    expect(fresh.allowUserForwards).toBe(false)
+    expect(fresh.allowUserForwards).toBe(true)
+    expect(fresh.allowLanForwards).toBe(false)
     expect(fresh.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
 
     // 模拟缺少新字段的旧版 settings.json，应无报错兼容加载并补齐默认值
@@ -3739,15 +3743,17 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     })
     const legacy = (await SettingsStore.load(dir)).get().remote
     expect(legacy.name).toBe('Legacy Host')
-    expect(legacy.allowUserForwards).toBe(false)
+    expect(legacy.allowUserForwards).toBe(true)
+    expect(legacy.allowLanForwards).toBe(false)
     expect(legacy.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
   })
 
-  it('校验、合并与持久化合法的 allowUserForwards 与 inbox 更新，并支持局部合并', async () => {
+  it('校验、合并与持久化合法的 allowUserForwards、allowLanForwards 与 inbox 更新，并支持局部合并', async () => {
     const customDir = join(dir, 'custom-drop')
     const patch = validateSettingsPatch({
       remote: {
-        allowUserForwards: true,
+        allowUserForwards: false,
+        allowLanForwards: true,
         inbox: {
           dir: customDir,
           requireConfirm: true,
@@ -3756,7 +3762,8 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
       },
     })
     const merged = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(merged.remote.allowUserForwards).toBe(true)
+    expect(merged.remote.allowUserForwards).toBe(false)
+    expect(merged.remote.allowLanForwards).toBe(true)
     expect(merged.remote.inbox).toEqual({
       dir: customDir,
       requireConfirm: true,
@@ -3778,7 +3785,8 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     const store = await SettingsStore.load(dir)
     store.update({
       remote: {
-        allowUserForwards: true,
+        allowUserForwards: false,
+        allowLanForwards: true,
         inbox: { dir: customDir, requireConfirm: true, minFreeBytes: 1024 * 1024 },
       },
     })
@@ -3786,7 +3794,8 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     await store.flush()
 
     const reloaded = (await SettingsStore.load(dir)).get().remote
-    expect(reloaded.allowUserForwards).toBe(true)
+    expect(reloaded.allowUserForwards).toBe(false)
+    expect(reloaded.allowLanForwards).toBe(true)
     expect(reloaded.inbox).toEqual({
       dir: null,
       requireConfirm: true,
@@ -3794,10 +3803,13 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     })
   })
 
-  it('严格拒绝非法的 allowUserForwards 与 inbox 补丁，并在磁盘损坏时回退安全默认值', async () => {
+  it('严格拒绝非法的 allowUserForwards、allowLanForwards 与 inbox 补丁，并在磁盘损坏时回退安全默认值', async () => {
     for (const badBool of ['true', 1, null, {}]) {
       expect(() =>
         validateSettingsPatch({ remote: { allowUserForwards: badBool as never } }),
+      ).toThrow()
+      expect(() =>
+        validateSettingsPatch({ remote: { allowLanForwards: badBool as never } }),
       ).toThrow()
       expect(() =>
         validateSettingsPatch({ remote: { inbox: { requireConfirm: badBool as never } } }),
@@ -3842,32 +3854,41 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
       )
     }
 
-    await save({ version: 1, remote: { allowUserForwards: 'yes' } })
-    expect((await SettingsStore.load(dir)).get().remote.allowUserForwards).toBe(false)
+    await save({ version: 1, remote: { allowUserForwards: 'yes', allowLanForwards: 'yes' } })
+    const loaded = (await SettingsStore.load(dir)).get().remote
+    expect(loaded.allowUserForwards).toBe(true)
+    expect(loaded.allowLanForwards).toBe(false)
   })
 
-  it('将 allowUserForwards 与 inbox 划为主机只读设置，拒绝配对设备远程修改并兼容旧主机', () => {
-    expect(readOnlyHostKeys({ remote: { allowUserForwards: true } })).toEqual([
-      'remote.allowUserForwards',
-    ])
-    expect(readOnlyHostKeys({ remote: { inbox: { requireConfirm: false } } })).toEqual([
-      'remote.inbox',
-    ])
-    expect(splitSettingsPatch({ remote: { allowUserForwards: true } }).host).toBeNull()
-    expect(splitSettingsPatch({ remote: { inbox: { dir: null } } }).host).toBeNull()
+  it('放开已配对设备对 allowUserForwards、allowLanForwards 与 inbox 的远程管理并兼容旧主机', () => {
+    expect(readOnlyHostKeys({ remote: { allowUserForwards: false } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { allowLanForwards: true } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { inbox: { requireConfirm: false } } })).toEqual([])
+    expect(splitSettingsPatch({ remote: { allowUserForwards: false } }).host).toEqual({
+      remote: { allowUserForwards: false },
+    })
+    expect(splitSettingsPatch({ remote: { allowLanForwards: true } }).host).toEqual({
+      remote: { allowLanForwards: true },
+    })
+    expect(splitSettingsPatch({ remote: { inbox: { dir: null } } }).host).toEqual({
+      remote: { inbox: { dir: null } },
+    })
 
-    // 旧主机省略 allowUserForwards 与 inbox 时安全回落到默认值
+    // 旧主机省略 allowUserForwards / allowLanForwards / inbox 时安全回落到旧版保守值
     const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
     delete olderPart.remote.allowUserForwards
+    delete olderPart.remote.allowLanForwards
     delete olderPart.remote.inbox
     const localChanged = mergeSettings(DEFAULT_SETTINGS, {
       remote: {
         allowUserForwards: true,
+        allowLanForwards: true,
         inbox: { dir: join(dir, 'drop'), requireConfirm: true, minFreeBytes: 1024 },
       },
     })
     const applied = withHostSettings(localChanged, olderPart)
     expect(applied.remote.allowUserForwards).toBe(false)
+    expect(applied.remote.allowLanForwards).toBe(false)
     expect(applied.remote.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
   })
 })

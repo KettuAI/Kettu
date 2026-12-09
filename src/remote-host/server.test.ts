@@ -303,6 +303,8 @@ describe('a paired device', () => {
         'session-scope',
         'response-stream',
         'data-lane',
+        'file-transfer',
+        'host-fs',
       ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
@@ -346,10 +348,6 @@ describe('a paired device', () => {
     await expect(
       device.port.request('attachments.add', { source: { grantId: 'grant' }, thumb: null }),
     ).rejects.toMatchObject({ code: 'forbidden' })
-    // The page would be served on the host's own loopback address, for its own browser.
-    await expect(
-      device.port.request('files.preview', { sessionId: 'none', path: 'index.html' }),
-    ).rejects.toMatchObject({ code: 'forbidden' })
     await expect(
       device.port.request('files.upload', {
         projectPath: t.agent.project,
@@ -357,13 +355,16 @@ describe('a paired device', () => {
         source: { grantId: 'grant' },
       }),
     ).rejects.toMatchObject({ code: 'forbidden' })
+    // `files.preview` is now allowed for paired devices so desktop clients can auto-forward it.
+    await expect(
+      device.port.request('files.preview', { sessionId: 'none', path: 'index.html' }),
+    ).rejects.toMatchObject({ code: 'not_found' })
     expect(await device.port.request('projects.list', undefined)).toEqual([])
     const methods = t.forwarded.map((message) => (message as { method: string }).method)
-    expect(methods).toEqual(['projects.list'])
+    expect(methods).toEqual(['files.preview', 'projects.list'])
     expect(t.logs).toEqual([
       `warn: Device ${t.phone.id} asked for media.open, which devices may not call`,
       `warn: Device ${t.phone.id} asked for attachments.add, which devices may not call`,
-      `warn: Device ${t.phone.id} asked for files.preview, which devices may not call`,
       `warn: Device ${t.phone.id} asked for files.upload, which devices may not call`,
     ])
   })
@@ -515,6 +516,8 @@ describe("a device's notifications", () => {
         'session-scope',
         'response-stream',
         'data-lane',
+        'file-transfer',
+        'host-fs',
         'push',
         'web-push',
         'standby',
@@ -555,6 +558,8 @@ describe("a device's notifications", () => {
         'session-scope',
         'response-stream',
         'data-lane',
+        'file-transfer',
+        'host-fs',
         'standby',
       ],
     })
@@ -572,6 +577,8 @@ describe("a device's notifications", () => {
         'session-scope',
         'response-stream',
         'data-lane',
+        'file-transfer',
+        'host-fs',
         'standby',
       ],
     })
@@ -2191,5 +2198,62 @@ describe('a device of another account', () => {
     if (!('code' in next)) throw new Error('The host refused the exchange')
     await next.channel.send({ ...LAPTOP_HELLO, account: 'account-a' })
     await expect.poll(() => t.discoveryEvents.length).toBe(1)
+  })
+})
+
+describe('control lane file.read and file.archive', () => {
+  it('streams arbitrary files with byte ranges and directories as live ZIP archives', async () => {
+    const t = await setup()
+    const device = await t.connect()
+    const welcome = (await device.first) as { features?: string[] }
+    expect(welcome.features).toEqual(expect.arrayContaining(['file-transfer', 'host-fs']))
+
+    const testDir = await tempFolder('kettu-file-read-')
+    const samplePath = path.join(testDir, 'sample.bin')
+    const sampleBytes = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz')
+    await writeFile(samplePath, sampleBytes)
+
+    const slice = (await (device.port.request as (m: string, p: unknown) => Promise<unknown>)(
+      'file.read',
+      { path: samplePath, offset: 10, length: 10 },
+    )) as {
+      kind: 'granted'
+      name: string
+      size: number
+      offset: number
+      length: number
+      bytes: { $stream: number; size?: number }
+    }
+    expect(slice.kind).toBe('granted')
+    expect(slice.name).toBe('sample.bin')
+    expect(slice.size).toBe(sampleBytes.length)
+    expect(slice.offset).toBe(10)
+    expect(slice.length).toBe(10)
+    const sliceBytes = await device.download(slice.bytes.$stream)
+    expect(Buffer.from(sliceBytes).toString('utf8')).toBe('abcdefghij')
+
+    // Directory returns is_directory for file.read
+    const dirRes = await (device.port.request as (m: string, p: unknown) => Promise<unknown>)(
+      'file.read',
+      { path: testDir },
+    )
+    expect(dirRes).toEqual({ kind: 'is_directory' })
+
+    // Live ZIP archive over control lane
+    const archive = (await (device.port.request as (m: string, p: unknown) => Promise<unknown>)(
+      'file.archive',
+      { paths: [samplePath], archiveName: 'bundle' },
+    )) as {
+      kind: 'granted'
+      archiveName: string
+      entryCount: number
+      bytes: { $stream: number; size?: number }
+    }
+    expect(archive.kind).toBe('granted')
+    expect(archive.archiveName).toBe('bundle.zip')
+    expect(archive.entryCount).toBe(1)
+    const zipBuf = Buffer.from(await device.download(archive.bytes.$stream))
+    expect(zipBuf.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+    expect(zipBuf.includes(sampleBytes)).toBe(true)
   })
 })

@@ -58,7 +58,7 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from './plugin-sync'
-import type { ActiveUserForwardTunnel } from './remote/user-forwards'
+import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
 import type { InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
@@ -918,8 +918,10 @@ export type MainToRemoteHost =
       directWindowEvents?: boolean
       /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
       daemonInfo?: DaemonClientMeta
-      /** 是否允许已配对设备通过数据面转发本机回环端口与探测回环监听端口；缺省关闭。 */
+      /** 是否允许已配对设备通过数据面转发本机回环端口与探测回环监听端口；缺省开启。 */
       allowUserForwards?: boolean
+      /** 是否允许已配对设备通过主机转发局域网内其他地址；缺省关闭。 */
+      allowLanForwards?: boolean
       /** 主机内置流式文件收件箱配置；缺省使用默认值。 */
       inbox?: RemoteInboxSettings
       /** 禁止受控回环端口转发访问的 Kettu 内部端口列表（如内部 MCP 服务端口）。 */
@@ -936,10 +938,17 @@ export type MainToRemoteHost =
   | { type: 'remote-host:device-socket'; requestId: number; socketPath: string | null }
   // The owner allowed devices the terminal or stopped allowing it.
   | { type: 'remote-host:terminal'; allowed: boolean }
-  // 主机切换受控回环端口转发开关或更新内部屏蔽端口列表。
-  | { type: 'remote-host:user-forwards'; allowed: boolean; blockedPorts?: number[] }
+  // 主机切换受控端口转发开关、局域网转发开关或更新内部屏蔽端口列表。
+  | {
+      type: 'remote-host:user-forwards'
+      allowed: boolean
+      allowLan?: boolean
+      blockedPorts?: number[]
+    }
   // 一键断开当前所有活跃的受控回环端口转发隧道（不改变开关状态）。
   | { type: 'remote-host:user-forwards-drop' }
+  // 主进程请求探测本机回环监听端口列表；由 remote-host:ports-list 应答。
+  | { type: 'remote-host:list-ports'; requestId: number }
   // 主机更新内置流式文件收件箱配置。
   | { type: 'remote-host:inbox'; inbox: RemoteInboxSettings }
   // 主进程向在线配对主机广播配置同步热推通知。
@@ -1337,6 +1346,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:relay-unauthorized'; token: string }
   // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
   | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
+  // 应答主进程的本机回环监听端口探测请求。
+  | { type: 'remote-host:ports-list'; requestId: number; ports: DiscoveredLoopbackPort[] }
   // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
   | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
   // 收到同账号其他在线配对主机推送的配置同步变更通知。

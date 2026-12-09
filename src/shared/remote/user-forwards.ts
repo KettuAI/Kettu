@@ -17,9 +17,9 @@ export const MAX_DISCOVERED_PORTS = 512
 /** 端口发现返回的进程短名最大长度（仅限进程名，绝不含命令行参数或环境变量）。 */
 export const MAX_PROCESS_NAME_CHARS = 64
 
-/** `core:forward` 开流 `meta` 校验后的回环目标地址。 */
+/** `core:forward` 开流 `meta` 校验后的目标地址（默认仅回环；开启 `allowLanForwards` 后可为局域网主机）。 */
 export interface UserForwardTarget {
-  host: UserForwardLoopbackHost
+  host: string
   port: number
 }
 
@@ -30,12 +30,12 @@ export interface DiscoveredLoopbackPort {
   process?: string
 }
 
-/** 当前处于活跃状态的受控回环端口转发隧道快照（供设置页实时展示与一键断开）。 */
+/** 当前处于活跃状态的受控端口转发隧道快照（供设置页实时展示与一键断开）。 */
 export interface ActiveUserForwardTunnel {
   id: string
   deviceId: string
   deviceName: string
-  host: UserForwardLoopbackHost
+  host: string
   port: number
   via: 'direct' | 'relay'
   relayLabel?: string | null
@@ -59,9 +59,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
+const LAN_HOST_RE = /^[a-zA-Z0-9.:_-]{1,253}$/
+
 /** 严格校验目标主机是否为字面量 `'127.0.0.1'` 或 `'::1'`。 */
 export function isLoopbackHost(value: unknown): value is UserForwardLoopbackHost {
   return value === '127.0.0.1' || value === '::1'
+}
+
+/** 校验合法的局域网/内网转发目标主机名或 IP 字面量（排除通配符 0.0.0.0 / :: 与控制字符）。 */
+export function isValidForwardHost(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (value.length === 0 || value.length > 253) return false
+  if (value === '0.0.0.0' || value === '::' || value === '[::]') return false
+  return LAN_HOST_RE.test(value)
 }
 
 /** 校验合法 TCP 端口号（1..65535 整数）。 */
@@ -70,11 +80,15 @@ export function isValidForwardPort(value: unknown): value is number {
 }
 
 /**
- * 解析并严格校验 `core:forward` 逻辑流的 `meta` 元数据：
- * - 拒绝非回环主机（含局域网 IP、域名、`localhost`、`0.0.0.0`、`::` 等）并标为 `forbidden`；
+ * 解析并校验 `core:forward` 逻辑流的 `meta` 元数据：
+ * - 默认仅放行回环主机 `'127.0.0.1'` / `'::1'`，拒绝其他主机并标为 `forbidden`；
+ * - 当 `options.allowLan === true` 时，放行合法局域网 IP / 主机名（仍拒绝 `0.0.0.0` / `::` 与非法字符）；
  * - 拒绝缺失或越界端口号（`< 1 || > 65535`）并标为 `invalid_params`。
  */
-export function parseUserForwardMeta(meta: unknown): ParsedUserForwardMeta {
+export function parseUserForwardMeta(
+  meta: unknown,
+  options?: { allowLan?: boolean },
+): ParsedUserForwardMeta {
   if (!isPlainObject(meta)) {
     return {
       ok: false,
@@ -90,11 +104,21 @@ export function parseUserForwardMeta(meta: unknown): ParsedUserForwardMeta {
       message: 'Forward target host must be a non-empty loopback address',
     }
   }
+  const allowLan = options?.allowLan === true
   if (!isLoopbackHost(host)) {
-    return {
-      ok: false,
-      code: 'forbidden',
-      message: 'Only loopback hosts 127.0.0.1 and ::1 are allowed',
+    if (!allowLan) {
+      return {
+        ok: false,
+        code: 'forbidden',
+        message: 'Only loopback hosts 127.0.0.1 and ::1 are allowed',
+      }
+    }
+    if (!isValidForwardHost(host)) {
+      return {
+        ok: false,
+        code: 'invalid_params',
+        message: 'Forward target host is not a valid IP address or hostname',
+      }
     }
   }
   if (!isValidForwardPort(port)) {

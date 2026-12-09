@@ -50,6 +50,12 @@ export type DaemonHosts = Pick<
   | 'adminEvent'
   | 'settingsChanged'
   | 'onAttention'
+  | 'userForwardsStatus'
+  | 'disconnectAllUserForwards'
+  | 'listListeningPorts'
+  | 'inboxStatus'
+  | 'onForwardsChanged'
+  | 'onInboxChanged'
 >
 
 export interface DaemonAdminOptions {
@@ -212,6 +218,7 @@ export async function startDaemonAdmin({
         artifactRecords: [...ARTIFACT_RECORDS],
         sshVault: Boolean(sshVault),
         avatars: true,
+        remoteDataControl: true,
       }
     },
     restart: (which) => void hosts.restart(which),
@@ -225,6 +232,14 @@ export async function startDaemonAdmin({
     sshVault,
     sshAudit,
     avatars,
+    forwards: {
+      status: () => hosts.userForwardsStatus(),
+      disconnectAll: () => hosts.disconnectAllUserForwards(),
+      listPorts: () => hosts.listListeningPorts(),
+    },
+    inbox: {
+      status: () => hosts.inboxStatus(),
+    },
     thumbnail: null,
     png: null,
     remoteAlwaysOn: true,
@@ -244,5 +259,7 @@ export async function startDaemonAdmin({
   })
   hosts.onRemoteChanged(() => admin.remoteChanged(hosts.remoteAccess()))
   hosts.onAttention((message) => admin.attention(message))
+  hosts.onForwardsChanged((status) => admin.forwardsChanged(status))
+  hosts.onInboxChanged((status) => admin.inboxChanged(status))
   return admin
 }

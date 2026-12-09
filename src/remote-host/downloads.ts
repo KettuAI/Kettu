@@ -19,6 +19,32 @@ export interface DownloadSource {
   close(): Promise<void>
 }
 
+/** An unknown-length streaming source (e.g. a live ZIP archive) sent frame-by-frame until EOF. */
+export interface StreamDownloadSource {
+  readonly size: null
+  readonly stream: AsyncIterable<Uint8Array>
+  /** Optional immediate abort hook invoked when the receiver cancels the download. */
+  abort?(): void
+  close(): Promise<void>
+}
+
+export type AnyDownloadSource = DownloadSource | StreamDownloadSource
+
+/** Wraps an `AsyncIterable<Uint8Array>` as a streaming download source with backpressure and cancel support. */
+export function chunkStreamSource(
+  stream: AsyncIterable<Uint8Array>,
+  options?: { abort?: () => void; close?: () => Promise<void> | void },
+): StreamDownloadSource {
+  return {
+    size: null,
+    stream,
+    ...(options?.abort ? { abort: options.abort } : {}),
+    close: async () => {
+      await options?.close?.()
+    },
+  }
+}
+
 /** Bytes already in memory, as a result holds them. */
 export function bytesSource(data: Uint8Array): DownloadSource {
   return {
@@ -53,7 +79,7 @@ export function fileSource(handle: FileHandle, start: number, length: number): D
 
 interface Download {
   stream: number
-  source: DownloadSource
+  source: AnyDownloadSource
   started: boolean
   over: boolean
   /** Settles when the download is cancelled, so a wait for the transport ends with it. */
@@ -98,7 +124,7 @@ export class Downloads {
    * A stream for `source`, which sends nothing until `start`, so the message that names it goes
    * first; `finished` settles once it is over, sent, cancelled or failed.
    */
-  open(source: DownloadSource): { stream: number; finished: Promise<void> } {
+  open(source: AnyDownloadSource): { stream: number; finished: Promise<void> } {
     const stream = this.next
     this.next += 2
     let cancel!: () => void
@@ -129,6 +155,7 @@ export class Downloads {
     const download = this.downloads.get(stream)
     if (!download || download.over) return
     download.over = true
+    if (download.source.size === null) download.source.abort?.()
     download.cancel()
     // One never started has no pump to close its source.
     if (!download.started) void this.settle(download)
@@ -143,18 +170,35 @@ export class Downloads {
     const { stream, source } = download
     const { channel, transport } = this.options
     try {
-      let sent = 0
-      while (sent < source.size) {
-        if (transport.buffered() > this.highWater) {
-          await Promise.race([transport.drained(), download.cancelled])
+      if (source.size === null) {
+        for await (const chunk of source.stream) {
+          if (download.over) return
+          for (let offset = 0; offset < chunk.length; offset += BYTES_PER_FRAME) {
+            if (transport.buffered() > this.highWater) {
+              await Promise.race([transport.drained(), download.cancelled])
+            }
+            if (download.over) return
+            const slice =
+              offset === 0 && chunk.length <= BYTES_PER_FRAME
+                ? chunk
+                : chunk.subarray(offset, offset + BYTES_PER_FRAME)
+            await channel.send({ kind: 'bytes', stream, data: slice })
+          }
         }
-        if (download.over) return
-        const want = Math.min(BYTES_PER_FRAME, source.size - sent)
-        const data = await source.read(sent, want)
-        if (download.over) return
-        if (data.length < want) throw new EndedEarly()
-        await channel.send({ kind: 'bytes', stream, data })
-        sent += data.length
+      } else {
+        let sent = 0
+        while (sent < source.size) {
+          if (transport.buffered() > this.highWater) {
+            await Promise.race([transport.drained(), download.cancelled])
+          }
+          if (download.over) return
+          const want = Math.min(BYTES_PER_FRAME, source.size - sent)
+          const data = await source.read(sent, want)
+          if (download.over) return
+          if (data.length < want) throw new EndedEarly()
+          await channel.send({ kind: 'bytes', stream, data })
+          sent += data.length
+        }
       }
       if (!download.over) this.options.send({ type: 'stream.end', stream })
     } catch (error) {
@@ -162,7 +206,7 @@ export class Downloads {
       const ended = error instanceof EndedEarly
       // Never the error's own message, which may name the file.
       const key = ended ? 'remote.fileShort' : 'remote.bytesUnreadable'
-      const { message, log } = words(key, { size: source.size })
+      const { message, log } = words(key, { size: source.size ?? 0 })
       const failed: PortError = { code: 'internal', message }
       this.options.send({ type: 'stream.cancel', stream, error: failed })
       this.options.failed(ended ? log : `${log} (${errorCode(error)})`)

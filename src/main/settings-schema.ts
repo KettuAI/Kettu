@@ -1749,7 +1749,8 @@ function checkRemote(value: unknown, problems: string[]): void {
       key === 'autoUpdateSshDaemons' ||
       key === 'ownRelayEnabled' ||
       key === 'discoverable' ||
-      key === 'allowUserForwards'
+      key === 'allowUserForwards' ||
+      key === 'allowLanForwards'
     ) {
       const problem = (key === 'name' ? isHostName : isBoolean)(fieldValue, `remote.${key}`)
       if (problem) problems.push(problem)
@@ -2162,6 +2163,7 @@ export function mergeSettings(
       discoverable,
       preventSleep,
       allowUserForwards,
+      allowLanForwards,
       inbox,
     } = patch.remote
     if (enabled !== undefined) next.remote.enabled = enabled
@@ -2198,6 +2200,7 @@ export function mergeSettings(
     if (discoverable !== undefined) next.remote.discoverable = discoverable
     if (preventSleep !== undefined) next.remote.preventSleep = preventSleep
     if (allowUserForwards !== undefined) next.remote.allowUserForwards = allowUserForwards
+    if (allowLanForwards !== undefined) next.remote.allowLanForwards = allowLanForwards
     if (inbox !== undefined) {
       if (inbox.dir !== undefined) next.remote.inbox.dir = inbox.dir
       if (inbox.requireConfirm !== undefined) {
@@ -2756,6 +2759,12 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
     'remote.allowUserForwards',
     isBoolean,
     () => (remote.allowUserForwards = raw.allowUserForwards as boolean),
+  )
+  read(
+    raw.allowLanForwards,
+    'remote.allowLanForwards',
+    isBoolean,
+    () => (remote.allowLanForwards = raw.allowLanForwards as boolean),
   )
   if (raw.inbox !== undefined) {
     if (!isRecord(raw.inbox)) {

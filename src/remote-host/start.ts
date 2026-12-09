@@ -85,6 +85,7 @@ import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
+import { HostFileTransferService } from './file-transfer'
 import { HostStore, uniqueAddresses } from './hosts'
 import { HostInboxService } from './inbox'
 import { LoopbackListener } from './loopback'
@@ -164,8 +165,10 @@ export interface RemoteHostDeps {
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to main for a host's device session; only the desktop app has one. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
-  /** 可选覆盖：是否允许已配对设备使用受控回环端口转发与端口发现（默认关闭）。 */
+  /** 可选覆盖：是否允许已配对设备使用受控端口转发与端口发现（默认开启）。 */
   allowUserForwards?(): boolean
+  /** 可选覆盖：是否允许已配对设备转发局域网内非回环地址（默认关闭）。 */
+  allowLanForwards?(): boolean
   /** 可选回调：判断本机回环端口是否属于 Kettu 内部屏蔽端口（如内部 MCP 服务端口）。 */
   isBlockedForwardPort?(port: number): boolean
   /** 可选覆盖：实时返回主机流式文件收件箱配置。 */
@@ -196,6 +199,8 @@ export interface StartedRemoteHost {
   readonly userForwards: UserForwardsService
   /** 主机内置流式文件收件箱服务（core:inbox）。 */
   readonly inbox: HostInboxService
+  /** 主机内置双向文件/目录流式传输服务（core:file-transfer）。 */
+  readonly fileTransfer: HostFileTransferService
   /** 在线配置同步热推与 Noise 通道密钥交接服务（core:sync）。 */
   readonly syncRelay: SyncRelayService
   /** 主机与客户端统一的插件流总线（Tier 2 消息通道与 Tier 3 原生二进制套接字桥接）。 */
@@ -259,8 +264,9 @@ export function startRemoteHost(
   let systemName = ''
   // 已配对设备默认允许使用终端，握手时始终向客户端同步该状态
   let terminal = true
-  // 受控回环端口转发默认关闭，仅由主机设置显式开启；屏蔽端口默认拦截内部直连/SSH 监听与注入的 MCP 端口。
-  let allowUserForwards = false
+  // 受控回环端口转发默认开启（可由主机或已配对设备关闭）；局域网转发默认关闭；屏蔽端口默认拦截内部直连/SSH 监听与注入的 MCP 端口。
+  let allowUserForwards = true
+  let allowLanForwards = false
   let inboxConfig: RemoteInboxSettings = { ...DEFAULT_REMOTE_INBOX_SETTINGS }
   const blockedForwardPorts = new Set<number>()
   // The relay: its main origin, Use the Kettu relay, and the account's access token now, which
@@ -470,10 +476,15 @@ export function startRemoteHost(
 
   const userForwards = new UserForwardsService({
     allowUserForwards: () => deps.allowUserForwards?.() ?? allowUserForwards,
+    allowLanForwards: () => deps.allowLanForwards?.() ?? allowLanForwards,
     isBlockedPort: isBlockedForwardPort,
     onChanged: () => {
       emitUserForwardsChanged()
     },
+    log,
+  })
+  const fileTransfer = new HostFileTransferService({
+    getInboxConfig: () => deps.inboxConfig?.() ?? inboxConfig,
     log,
   })
   const inbox = new HostInboxService({
@@ -558,6 +569,7 @@ export function startRemoteHost(
   // 将核心数据面服务与插件流总线挂载至持久化 DataLaneRouter，跨 serve 重启保持有效
   userForwards.register(dataLaneRouter)
   inbox.register(dataLaneRouter)
+  fileTransfer.register(dataLaneRouter)
   syncRelay.register(dataLaneRouter)
   const pluginStreamBus = attachPluginStreamBus(dataLaneRouter, {
     openDataStream,
@@ -1129,7 +1141,8 @@ export function startRemoteHost(
         ? message.systemName
         : os.hostname()
     terminal = message.terminal !== false
-    allowUserForwards = message.allowUserForwards === true
+    allowUserForwards = message.allowUserForwards !== false
+    allowLanForwards = message.allowLanForwards === true
     if (message.inbox !== undefined) {
       inboxConfig = normalizeInboxConfig(message.inbox)
     }
@@ -1486,6 +1499,11 @@ export function startRemoteHost(
       case 'remote-host:user-forwards': {
         const allowed = message.allowed === true
         allowUserForwards = allowed
+        if (typeof message.allowLan === 'boolean') {
+          const prevLan = allowLanForwards
+          allowLanForwards = message.allowLan
+          if (prevLan && !allowLanForwards) userForwards.dropNonLoopback()
+        }
         if (Array.isArray(message.blockedPorts)) {
           blockedForwardPorts.clear()
           for (const port of message.blockedPorts) {
@@ -1498,6 +1516,19 @@ export function startRemoteHost(
       case 'remote-host:user-forwards-drop': {
         userForwards.dropActive('Closed by host owner')
         remoteBridge.closeAllTunnels('Closed by host owner')
+        break
+      }
+      case 'remote-host:list-ports': {
+        const { requestId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        void userForwards
+          .listListeningPorts()
+          .then((ports) => {
+            send({ type: 'remote-host:ports-list', requestId, ports })
+          })
+          .catch(() => {
+            send({ type: 'remote-host:ports-list', requestId, ports: [] })
+          })
         break
       }
       case 'remote-host:plugin-permissions': {
@@ -1971,6 +2002,7 @@ export function startRemoteHost(
     dataLaneRouter,
     userForwards,
     inbox,
+    fileTransfer,
     syncRelay,
     pluginStreamBus,
     pluginRemote: remoteBridge,

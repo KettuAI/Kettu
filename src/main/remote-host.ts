@@ -22,7 +22,7 @@ import type {
 } from '@shared/host-control'
 import type { InboxRecentItem } from '@shared/remote/inbox'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
-import type { ActiveUserForwardTunnel } from '@shared/remote/user-forwards'
+import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from '@shared/remote/user-forwards'
 import { pushedAttention } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
 import type { DeviceActivity } from '@shared/remote/activity'
@@ -149,8 +149,10 @@ export interface RemoteHostDeps {
   direct(): DirectSettings
   /** Whether devices may use the terminal now. */
   terminal(): boolean
-  /** 当前是否允许已配对设备建立受控回环端口隧道（默认关闭）。 */
+  /** 当前是否允许已配对设备建立受控端口隧道（默认开启）。 */
   allowUserForwards?(): boolean
+  /** 当前是否允许已配对设备经主机转发局域网内非回环地址（默认关闭）。 */
+  allowLanForwards?(): boolean
   /** 当前主机流式文件收件箱设置。 */
   inbox?(): RemoteInboxSettings
   /** 需要屏蔽的 Kettu 内部回环端口列表。 */
@@ -252,6 +254,7 @@ export class RemoteHost {
   private terminal: boolean | null = null
   /** 受控回环端口转发开关上次同步给子进程的值。 */
   private allowUserForwardsOn: boolean | null = null
+  private allowLanForwardsOn: boolean | null = null
   /** 文件收件箱配置上次同步给子进程的序列化快照。 */
   private inboxOn: string | null = null
   /** 当前活跃的受控回环端口转发隧道快照列表。 */
@@ -430,19 +433,28 @@ export class RemoteHost {
     if (this.host?.post({ type: 'remote-host:terminal', allowed })) this.terminal = allowed
   }
 
-  /** 将最新的端口隧道开关与内部屏蔽端口列表热同步至 remote-host 子进程。 */
+  /** 将最新的端口隧道开关、局域网转发开关与内部屏蔽端口列表热同步至 remote-host 子进程。 */
   userForwardsChanged(): void {
-    const allowed = this.deps.allowUserForwards?.() === true
+    const allowed = this.deps.allowUserForwards?.() !== false
+    const allowLan = this.deps.allowLanForwards?.() === true
     const blockedPorts = this.deps.blockedForwardPorts?.()
-    if (allowed === this.allowUserForwardsOn && !blockedPorts) return
+    if (
+      allowed === this.allowUserForwardsOn &&
+      allowLan === this.allowLanForwardsOn &&
+      !blockedPorts
+    ) {
+      return
+    }
     if (
       this.host?.post({
         type: 'remote-host:user-forwards',
         allowed,
+        allowLan,
         ...(blockedPorts ? { blockedPorts } : {}),
       })
     ) {
       this.allowUserForwardsOn = allowed
+      this.allowLanForwardsOn = allowLan
     }
     if (!allowed) {
       // 关闭本机入站端口隧道开关时，仅清除入站设备隧道，保留本机插件连往其他主机的出站隧道
@@ -452,6 +464,17 @@ export class RemoteHost {
         this.deps.userForwardsChanged?.()
       }
     }
+  }
+
+  /** 主动探测本机回环监听端口列表（通过 remote-host 子进程执行）。 */
+  async listListeningPorts(): Promise<DiscoveredLoopbackPort[]> {
+    if (!this.host) return []
+    const answer = await this.request(
+      (requestId) => ({ type: 'remote-host:list-ports', requestId }),
+      5_000,
+    )
+    if (answer?.type !== 'remote-host:ports-list' || !Array.isArray(answer.ports)) return []
+    return answer.ports
   }
 
   /** 一键断开当前全部活跃的受控回环端口转发隧道（不关闭主开关）。 */
@@ -1296,6 +1319,7 @@ export class RemoteHost {
       webRoot: WEB_ROOT,
       terminal: this.initTerminal(),
       allowUserForwards: this.initAllowUserForwards(),
+      allowLanForwards: this.initAllowLanForwards(),
       ...(this.initInbox() ? { inbox: this.initInbox()! } : {}),
       ...(this.deps.blockedForwardPorts
         ? { blockedForwardPorts: this.deps.blockedForwardPorts() }
@@ -1328,8 +1352,13 @@ export class RemoteHost {
   }
 
   private initAllowUserForwards(): boolean {
-    this.allowUserForwardsOn = this.deps.allowUserForwards?.() === true
+    this.allowUserForwardsOn = this.deps.allowUserForwards?.() !== false
     return this.allowUserForwardsOn
+  }
+
+  private initAllowLanForwards(): boolean {
+    this.allowLanForwardsOn = this.deps.allowLanForwards?.() === true
+    return this.allowLanForwardsOn
   }
 
   private initInbox(): RemoteInboxSettings | undefined {
@@ -1702,6 +1731,7 @@ export class RemoteHost {
       case 'remote-host:forwarding':
       case 'remote-host:ssh-managed':
       case 'remote-host:discovered':
+      case 'remote-host:ports-list':
       case 'remote-host:sync-handoff-result':
       case 'remote-host:plugin-remote-result':
         if (this.host === host) this.requests.get(message.requestId)?.(message)

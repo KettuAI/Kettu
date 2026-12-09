@@ -8,7 +8,8 @@
 
 import { addLogSecret } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
-import { open, realpath, type FileHandle } from 'node:fs/promises'
+import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
+import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
 import type { HostMethod, HostResult } from '@shared/agent-host'
@@ -103,13 +104,19 @@ import {
 } from '@shared/remote/push'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
+import { sanitizeInboxFilename } from '@shared/remote/inbox'
 import {
   BYTES_FEATURE,
+  FILE_TRANSFER_FEATURE,
+  HOST_FS_FEATURE,
   isDeviceStream,
   isUploadRef,
+  MAX_FILE_STREAMS,
   MAX_MEDIA_STREAMS,
   MAX_UPLOADS,
   STREAMED_RESPONSE_BYTES,
+  type FileArchiveResult,
+  type FileReadResult,
   type MediaReadResult,
   type StreamCancel,
   type StreamRef,
@@ -128,7 +135,9 @@ import { DeviceDevices, isDeviceMethod } from './device-devices'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
-import { bytesSource, Downloads, fileSource } from './downloads'
+import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
+import { defaultArchiveFilename, resolveHostPath } from './file-transfer'
+import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-stream'
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
@@ -1328,6 +1337,7 @@ class DeviceSession {
   private asked = 0
   /** Media reads being authorized or streamed. */
   private mediaReads = 0
+  private fileReads = 0
   /** Whether uploads stopped reading the device until the disk catches up, on any connection. */
   private readingPaused = false
   /** The sessions the device last said it shows in front, and the pace it last asked for. */
@@ -1760,6 +1770,8 @@ class DeviceSession {
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
+        FILE_TRANSFER_FEATURE,
+        HOST_FS_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),
@@ -1912,6 +1924,8 @@ class DeviceSession {
       return void this.notificationsRequest(id, method, params)
     }
     if (method === 'media.read') return void this.readMedia(id, params)
+    if (method === 'file.read') return void this.readFile(id, params)
+    if (method === 'file.archive') return void this.archiveFiles(id, params)
     if (method === 'artifacts.openFrame') return void this.openFrame(id, params)
     if (method === 'artifacts.closeFrame') return this.closeFrame(id, params)
     if (method === 'artifacts.frameRuntime') return this.frameRuntime(id, params)
@@ -2086,6 +2100,201 @@ class DeviceSession {
       fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
     } finally {
       if (!streaming) this.mediaReads--
+    }
+  }
+
+  /**
+   * A paired owner device's `file.read`: streams any host file (absolute, `~/...`, or relative to
+   * `projectPath`) directly from disk over the control lane with optional byte range.
+   */
+  private async readFile(id: unknown, params: unknown): Promise<void> {
+    if (typeof id !== 'number') return
+    const reply = (message: unknown): void => {
+      if (this.live) this.send(message)
+    }
+    const fail = (error: PortError): void => reply({ type: 'error', id, error: onWire(error) })
+    if (this.role !== 'owner') {
+      return fail({
+        code: 'forbidden',
+        message: t('remote.deviceMayNotCall', { method: 'file.read' }),
+      })
+    }
+    const range = mediaRange(params)
+    if (typeof range === 'string') return fail({ code: 'invalid_params', message: range })
+    const record = (typeof params === 'object' && params !== null ? params : {}) as Record<
+      string,
+      unknown
+    >
+    const rawPath = typeof record.path === 'string' ? record.path : ''
+    const projectPath = typeof record.projectPath === 'string' ? record.projectPath : undefined
+    const resolved = resolveHostPath(rawPath, projectPath)
+    if (!resolved) {
+      return fail({ code: 'invalid_params', message: 'Invalid file path' })
+    }
+    if (this.fileReads >= MAX_FILE_STREAMS) {
+      const message = t('remote.mediaBusy', { max: MAX_FILE_STREAMS })
+      return fail({ code: 'busy', message })
+    }
+    this.fileReads++
+    let streaming = false
+    let handle: FileHandle | null = null
+    try {
+      let info
+      try {
+        info = await stat(resolved)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        const kind: FileReadResult['kind'] =
+          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
+        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
+      }
+      if (info.isDirectory()) {
+        return reply({
+          type: 'response',
+          id,
+          result: { kind: 'is_directory' } satisfies FileReadResult,
+        })
+      }
+      if (!info.isFile()) {
+        return reply({
+          type: 'response',
+          id,
+          result: { kind: 'not_found' } satisfies FileReadResult,
+        })
+      }
+      try {
+        handle = await open(resolved, 'r')
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        const kind: FileReadResult['kind'] =
+          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
+        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
+      }
+      if (!this.live) {
+        await handle.close().catch(() => {})
+        handle = null
+        return
+      }
+      const statInfo = await handle.stat()
+      if (!statInfo.isFile()) {
+        await handle.close().catch(() => {})
+        handle = null
+        return reply({
+          type: 'response',
+          id,
+          result: { kind: 'not_found' } satisfies FileReadResult,
+        })
+      }
+      if (range.offset > statInfo.size) {
+        await handle.close().catch(() => {})
+        handle = null
+        return fail({ code: 'invalid_params', message: 'offset is past the end of the file' })
+      }
+      const length = Math.min(range.length ?? statInfo.size, statInfo.size - range.offset)
+      const ownedHandle = handle
+      handle = null
+      const { stream, finished } = this.downloads.open(
+        fileSource(ownedHandle, range.offset, length),
+      )
+      streaming = true
+      void finished.then(() => this.fileReads--)
+      const result: FileReadResult = {
+        kind: 'granted',
+        name: path.basename(resolved),
+        size: statInfo.size,
+        mtimeMs: statInfo.mtimeMs,
+        offset: range.offset,
+        length,
+        bytes: { $stream: stream, size: length },
+      }
+      reply({ type: 'response', id, result })
+      this.downloads.start(stream)
+    } catch (error) {
+      await handle?.close().catch(() => {})
+      fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
+    } finally {
+      if (!streaming) this.fileReads--
+    }
+  }
+
+  /**
+   * A paired owner device's `file.archive`: streams one or more host files/directories as a live
+   * ZIP archive over the control lane with zero temporary disk copies.
+   */
+  private async archiveFiles(id: unknown, params: unknown): Promise<void> {
+    if (typeof id !== 'number') return
+    const reply = (message: unknown): void => {
+      if (this.live) this.send(message)
+    }
+    const fail = (error: PortError): void => reply({ type: 'error', id, error: onWire(error) })
+    if (this.role !== 'owner') {
+      return fail({
+        code: 'forbidden',
+        message: t('remote.deviceMayNotCall', { method: 'file.archive' }),
+      })
+    }
+    const record = (typeof params === 'object' && params !== null ? params : {}) as Record<
+      string,
+      unknown
+    >
+    if (!Array.isArray(record.paths) || record.paths.length === 0 || record.paths.length > 200) {
+      return fail({ code: 'invalid_params', message: 'paths must be a non-empty array' })
+    }
+    const projectPath = typeof record.projectPath === 'string' ? record.projectPath : undefined
+    const targets: ZipInputTarget[] = []
+    for (const raw of record.paths) {
+      if (typeof raw !== 'string') {
+        return fail({ code: 'invalid_params', message: 'Every path must be a string' })
+      }
+      const resolved = resolveHostPath(raw, projectPath)
+      if (!resolved) {
+        return fail({ code: 'invalid_params', message: `Invalid path: ${raw}` })
+      }
+      targets.push({ fsPath: resolved, archiveName: path.basename(resolved) })
+    }
+    if (this.fileReads >= MAX_FILE_STREAMS) {
+      const message = t('remote.mediaBusy', { max: MAX_FILE_STREAMS })
+      return fail({ code: 'busy', message })
+    }
+    this.fileReads++
+    let streaming = false
+    try {
+      const abort = new AbortController()
+      const entries = await collectZipEntries(targets, abort.signal)
+      if (!this.live) return
+      if (entries.length === 0) {
+        return reply({
+          type: 'response',
+          id,
+          result: { kind: 'not_found' } satisfies FileArchiveResult,
+        })
+      }
+      const rawName =
+        typeof record.archiveName === 'string' ? sanitizeInboxFilename(record.archiveName) : null
+      const archiveName = rawName
+        ? rawName.toLowerCase().endsWith('.zip')
+          ? rawName
+          : `${rawName}.zip`
+        : defaultArchiveFilename(targets.map((entry) => entry.fsPath))
+      const { stream, finished } = this.downloads.open(
+        chunkStreamSource(streamZipEntries(entries, abort.signal), {
+          abort: () => abort.abort(),
+        }),
+      )
+      streaming = true
+      void finished.then(() => this.fileReads--)
+      const result: FileArchiveResult = {
+        kind: 'granted',
+        archiveName,
+        entryCount: entries.length,
+        bytes: { $stream: stream },
+      }
+      reply({ type: 'response', id, result })
+      this.downloads.start(stream)
+    } catch (error) {
+      fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
+    } finally {
+      if (!streaming) this.fileReads--
     }
   }
 

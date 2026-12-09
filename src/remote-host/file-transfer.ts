@@ -1,0 +1,874 @@
+// Data Lane `core:file-transfer` bidirectional streaming service:
+// - `pull-file`: stream any host file (project-relative or absolute) with optional offset/length
+//   and trailing SHA-256 verification frame; no extension whitelist or size limit.
+// - `pull-archive`: stream one or more files/directories as a standard ZIP archive with zero
+//   temporary disk copies and immediate cancellation on StreamCancel.
+// - `push-file`: stream any file from a paired device directly into either the host's inbox or an
+//   explicit target directory on the host using `.part` atomic writes and optional resume offset.
+
+import { createHash, randomUUID } from 'node:crypto'
+import { constants as fsConstants } from 'node:fs'
+import { mkdir, open, realpath, rename, rm, stat, type FileHandle } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { PortRequestError } from '@shared/port-rpc'
+import type { LaneTarget } from '@shared/remote/data-lane'
+import { formatCollisionFilename, sanitizeInboxFilename } from '@shared/remote/inbox'
+import type { MuxStream } from '@shared/remote/stream-mux'
+import { DEFAULT_INBOX_DIR_NAME, type RemoteInboxSettings } from '@shared/settings'
+import type { LogFn } from '../agent-host/storage'
+import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
+import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-stream'
+
+const CHUNK_BYTES = 64 * 1024
+const MAX_CONTROL_FRAME_BYTES = 16 * 1024
+const MAX_ARCHIVE_PATHS = 200
+const MAX_COLLISION_ATTEMPTS = 10_000
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
+
+export type FileTransferOpenStreamFn = (
+  hostId: string,
+  target: LaneTarget,
+  meta?: Record<string, unknown>,
+  options?: OpenDataStreamOptions,
+) => Promise<MuxStream>
+
+export type FileTransferMeta =
+  | {
+      op: 'pull-file'
+      path: string
+      projectPath?: string
+      offset?: number
+      length?: number
+    }
+  | {
+      op: 'pull-archive'
+      format?: 'zip'
+      paths: string[]
+      projectPath?: string
+      archiveName?: string
+    }
+  | {
+      op: 'push-file'
+      transferId?: string
+      filename: string
+      sizeBytes: number
+      sha256?: string
+      targetDir?: string
+      projectPath?: string
+      overwrite?: 'rename' | 'replace'
+    }
+
+export interface PullFileAck {
+  ok: true
+  filename: string
+  sizeBytes: number
+  offset: number
+  length: number
+  mtimeMs: number
+}
+
+export interface PullArchiveAck {
+  ok: true
+  archiveName: string
+  entryCount: number
+}
+
+export interface PushFileAck {
+  ok: true
+  resumeOffset: number
+}
+
+export interface PushFileDone {
+  done: true
+  savedPath: string
+  savedName: string
+  bytesWritten: number
+  sha256: string
+}
+
+export interface TransferErrorFrame {
+  ok?: false
+  done?: false
+  error: string
+  message?: string
+}
+
+export interface HostFileTransferServiceOptions {
+  getInboxConfig: () => RemoteInboxSettings
+  defaultInboxDir?: () => string
+  log?: LogFn
+}
+
+const defaultInboxDir = (): string => path.join(os.homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function encodeNdjson(frame: unknown): Uint8Array<ArrayBuffer> {
+  return textEncoder.encode(`${JSON.stringify(frame)}\n`)
+}
+
+export function resolveHostPath(targetPath: string, projectPath?: string): string | null {
+  const cleaned = targetPath.trim()
+  if (!cleaned || cleaned.includes('\0')) return null
+  const expanded =
+    cleaned === '~'
+      ? os.homedir()
+      : cleaned.startsWith('~/') || cleaned.startsWith('~\\')
+        ? path.join(os.homedir(), cleaned.slice(2))
+        : cleaned
+  if (path.isAbsolute(expanded)) {
+    return path.normalize(expanded)
+  }
+  if (projectPath && projectPath.trim() !== '') {
+    const root = path.resolve(projectPath.trim())
+    const resolved = path.resolve(root, expanded)
+    const rel = path.relative(root, resolved)
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return null
+    }
+    return resolved
+  }
+  return null
+}
+
+export function defaultArchiveFilename(paths: readonly string[]): string {
+  if (paths.length === 1) {
+    const base = path.basename(paths[0]!.replace(/[\\/]+$/, ''))
+    const safe = sanitizeInboxFilename(base || 'archive')
+    if (safe) return `${safe}.zip`
+  }
+  return 'kettu-archive.zip'
+}
+
+export class HostFileTransferService {
+  private readonly getDefaultInboxDir: () => string
+
+  constructor(private readonly options: HostFileTransferServiceOptions) {
+    this.getDefaultInboxDir = options.defaultInboxDir ?? defaultInboxDir
+  }
+
+  register(router: DataLaneRouter): () => void {
+    return router.registerCore('file-transfer', (req) => this.handleIncoming(req))
+  }
+
+  private async handleIncoming(request: IncomingLaneRequest): Promise<void> {
+    const meta = request.meta
+    if (!isPlainObject(meta) || typeof meta.op !== 'string') {
+      request.reject({ code: 'invalid_params', message: 'file-transfer meta.op is required' })
+      return
+    }
+    switch (meta.op) {
+      case 'pull-file':
+        await this.handlePullFile(request, meta)
+        return
+      case 'pull-archive':
+        await this.handlePullArchive(request, meta)
+        return
+      case 'push-file':
+        await this.handlePushFile(request, meta)
+        return
+      default:
+        request.reject({
+          code: 'invalid_params',
+          message: `Unsupported file-transfer op: ${meta.op}`,
+        })
+    }
+  }
+
+  private async handlePullFile(
+    request: IncomingLaneRequest,
+    meta: Record<string, unknown>,
+  ): Promise<void> {
+    const rawPath = typeof meta.path === 'string' ? meta.path : ''
+    const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
+    const resolved = resolveHostPath(rawPath, projectPath)
+    if (!resolved) {
+      request.reject({ code: 'invalid_params', message: 'Invalid file path' })
+      return
+    }
+    const offset =
+      typeof meta.offset === 'number' && Number.isSafeInteger(meta.offset) && meta.offset >= 0
+        ? meta.offset
+        : 0
+    const requestedLen =
+      typeof meta.length === 'number' && Number.isSafeInteger(meta.length) && meta.length >= 0
+        ? meta.length
+        : undefined
+
+    let info
+    try {
+      info = await stat(resolved)
+    } catch {
+      request.reject({ code: 'not_found', message: 'File not found' })
+      return
+    }
+    if (!info.isFile()) {
+      request.reject({ code: 'invalid_params', message: 'Target path is not a regular file' })
+      return
+    }
+    if (offset > info.size) {
+      request.reject({ code: 'invalid_params', message: 'offset exceeds file size' })
+      return
+    }
+    const length = Math.min(requestedLen ?? info.size - offset, info.size - offset)
+
+    let handle: FileHandle
+    try {
+      handle = await open(resolved, 'r')
+    } catch {
+      request.reject({ code: 'forbidden', message: 'Unable to open file for reading' })
+      return
+    }
+
+    const stream = request.accept()
+    let cancelled = false
+    stream.onClose(() => {
+      cancelled = true
+    })
+
+    try {
+      const ack: PullFileAck = {
+        ok: true,
+        filename: path.basename(resolved),
+        sizeBytes: info.size,
+        offset,
+        length,
+        mtimeMs: info.mtimeMs,
+      }
+      await stream.write(encodeNdjson(ack))
+
+      const buf = Buffer.allocUnsafe(CHUNK_BYTES)
+      let remaining = length
+      let pos = offset
+      while (remaining > 0 && !cancelled && !stream.closed) {
+        const toRead = Math.min(CHUNK_BYTES, remaining)
+        const { bytesRead } = await handle.read(buf, 0, toRead, pos)
+        if (bytesRead === 0) break
+        const chunk = new Uint8Array(bytesRead)
+        chunk.set(buf.subarray(0, bytesRead))
+        await stream.write(chunk)
+        pos += bytesRead
+        remaining -= bytesRead
+      }
+      if (!cancelled && !stream.closed) {
+        await stream.end()
+      }
+    } catch (error) {
+      if (!stream.closed) {
+        void stream.cancel({
+          code: 'internal',
+          message: error instanceof Error ? error.message : 'File read failed',
+        })
+      }
+    } finally {
+      await handle.close().catch(() => {})
+    }
+  }
+
+  private async handlePullArchive(
+    request: IncomingLaneRequest,
+    meta: Record<string, unknown>,
+  ): Promise<void> {
+    if (
+      !Array.isArray(meta.paths) ||
+      meta.paths.length === 0 ||
+      meta.paths.length > MAX_ARCHIVE_PATHS
+    ) {
+      request.reject({ code: 'invalid_params', message: 'paths must be a non-empty array' })
+      return
+    }
+    const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
+    const targets: ZipInputTarget[] = []
+    for (const raw of meta.paths) {
+      if (typeof raw !== 'string') {
+        request.reject({ code: 'invalid_params', message: 'Every path must be a string' })
+        return
+      }
+      const resolved = resolveHostPath(raw, projectPath)
+      if (!resolved) {
+        request.reject({ code: 'invalid_params', message: `Invalid path: ${raw}` })
+        return
+      }
+      targets.push({ fsPath: resolved, archiveName: path.basename(resolved) })
+    }
+
+    const abort = new AbortController()
+    const entries = await collectZipEntries(targets, abort.signal).catch(() => null)
+    if (!entries || entries.length === 0) {
+      request.reject({ code: 'not_found', message: 'No readable files found for archive' })
+      return
+    }
+
+    const rawName =
+      typeof meta.archiveName === 'string' ? sanitizeInboxFilename(meta.archiveName) : null
+    const archiveName = rawName
+      ? rawName.toLowerCase().endsWith('.zip')
+        ? rawName
+        : `${rawName}.zip`
+      : defaultArchiveFilename(targets.map((t) => t.fsPath))
+
+    const stream = request.accept()
+    stream.onClose(() => abort.abort())
+
+    try {
+      const ack: PullArchiveAck = {
+        ok: true,
+        archiveName,
+        entryCount: entries.length,
+      }
+      await stream.write(encodeNdjson(ack))
+      for await (const chunk of streamZipEntries(entries, abort.signal)) {
+        if (abort.signal.aborted || stream.closed) break
+        await stream.write(chunk)
+      }
+      if (!abort.signal.aborted && !stream.closed) {
+        await stream.end()
+      }
+    } catch (error) {
+      if (!stream.closed) {
+        void stream.cancel({
+          code: 'internal',
+          message: error instanceof Error ? error.message : 'Archive stream failed',
+        })
+      }
+    }
+  }
+
+  private async handlePushFile(
+    request: IncomingLaneRequest,
+    meta: Record<string, unknown>,
+  ): Promise<void> {
+    const rawName = typeof meta.filename === 'string' ? sanitizeInboxFilename(meta.filename) : null
+    if (!rawName) {
+      request.reject({ code: 'invalid_params', message: 'Invalid filename' })
+      return
+    }
+    const sizeBytes =
+      typeof meta.sizeBytes === 'number' &&
+      Number.isSafeInteger(meta.sizeBytes) &&
+      meta.sizeBytes >= 0
+        ? meta.sizeBytes
+        : -1
+    if (sizeBytes < 0) {
+      request.reject({ code: 'invalid_params', message: 'Invalid sizeBytes' })
+      return
+    }
+    const expectedSha256 =
+      typeof meta.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(meta.sha256)
+        ? meta.sha256.toLowerCase()
+        : null
+    const overwrite = meta.overwrite === 'replace' ? 'replace' : 'rename'
+    const transferId =
+      typeof meta.transferId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(meta.transferId)
+        ? meta.transferId
+        : randomUUID()
+
+    let targetRoot: string
+    if (typeof meta.targetDir === 'string' && meta.targetDir.trim() !== '') {
+      const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
+      const resolved = resolveHostPath(meta.targetDir, projectPath)
+      if (!resolved) {
+        request.reject({ code: 'invalid_params', message: 'Invalid targetDir' })
+        return
+      }
+      targetRoot = resolved
+    } else if (typeof meta.projectPath === 'string' && meta.projectPath.trim() !== '') {
+      targetRoot = path.resolve(meta.projectPath.trim())
+    } else {
+      const configured = this.options.getInboxConfig().dir?.trim()
+      targetRoot = configured || this.getDefaultInboxDir()
+    }
+
+    try {
+      await mkdir(targetRoot, { recursive: true })
+      targetRoot = await realpath(targetRoot)
+    } catch {
+      request.reject({ code: 'forbidden', message: 'Unable to prepare target directory' })
+      return
+    }
+
+    const partPath = path.join(targetRoot, `.kettu-upload-${transferId}.part`)
+    const stream = request.accept()
+    let handle: FileHandle | null = null
+    const hasher = createHash('sha256')
+    let bytesWritten = 0
+    let writeError: Error | null = null
+    let aborted = false
+    let writeChain: Promise<void> = Promise.resolve()
+
+    try {
+      handle = await open(
+        partPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC,
+        0o600,
+      )
+      await stream.write(encodeNdjson({ ok: true, resumeOffset: 0 } satisfies PushFileAck))
+
+      await new Promise<void>((resolve) => {
+        stream.onData((chunk) => {
+          if (writeError || aborted) {
+            stream.consume(chunk.byteLength)
+            return
+          }
+          writeChain = writeChain.then(async () => {
+            try {
+              if (writeError || aborted || !handle) return
+              if (bytesWritten + chunk.byteLength > sizeBytes) {
+                writeError = new Error('Received more bytes than declared sizeBytes')
+                return
+              }
+              await handle.write(chunk)
+              hasher.update(chunk)
+              bytesWritten += chunk.byteLength
+            } catch (err) {
+              writeError = err instanceof Error ? err : new Error(String(err))
+            } finally {
+              stream.consume(chunk.byteLength)
+            }
+          })
+        })
+        stream.onEnd(() => resolve())
+        stream.onClose((err) => {
+          if (err || !stream.remoteEnded) aborted = true
+          resolve()
+        })
+      })
+
+      await writeChain
+      await handle.close()
+      handle = null
+
+      if (aborted) {
+        await rm(partPath, { force: true }).catch(() => {})
+        return
+      }
+      const failedWrite = writeError as Error | null
+      if (failedWrite) {
+        await rm(partPath, { force: true }).catch(() => {})
+        await stream.write(
+          encodeNdjson({ done: false, error: 'io_error', message: failedWrite.message }),
+        )
+        await stream.end()
+        return
+      }
+      if (bytesWritten !== sizeBytes) {
+        await rm(partPath, { force: true }).catch(() => {})
+        await stream.write(
+          encodeNdjson({ done: false, error: 'size_mismatch', message: 'Incomplete file upload' }),
+        )
+        await stream.end()
+        return
+      }
+      const actualSha = hasher.digest('hex')
+      if (expectedSha256 && actualSha !== expectedSha256) {
+        await rm(partPath, { force: true }).catch(() => {})
+        await stream.write(
+          encodeNdjson({ done: false, error: 'checksum_mismatch', message: 'SHA-256 mismatch' }),
+        )
+        await stream.end()
+        return
+      }
+
+      const final = await this.finalizeUpload(partPath, targetRoot, rawName, overwrite)
+      await stream.write(
+        encodeNdjson({
+          done: true,
+          savedPath: final.savedPath,
+          savedName: final.savedName,
+          bytesWritten,
+          sha256: actualSha,
+        } satisfies PushFileDone),
+      )
+      await stream.end()
+    } catch (error) {
+      await handle?.close().catch(() => {})
+      await rm(partPath, { force: true }).catch(() => {})
+      if (!stream.closed) {
+        void stream.cancel({
+          code: 'internal',
+          message: error instanceof Error ? error.message : 'Upload failed',
+        })
+      }
+    }
+  }
+
+  private async finalizeUpload(
+    partPath: string,
+    root: string,
+    safeName: string,
+    overwrite: 'rename' | 'replace',
+  ): Promise<{ savedName: string; savedPath: string }> {
+    if (overwrite === 'replace') {
+      const dest = path.join(root, safeName)
+      await rename(partPath, dest)
+      return { savedName: safeName, savedPath: dest }
+    }
+    for (let i = 0; i < MAX_COLLISION_ATTEMPTS; i++) {
+      const candidate = formatCollisionFilename(safeName, i)
+      const dest = path.join(root, candidate)
+      const exists = await stat(dest).catch(() => null)
+      if (!exists) {
+        await rename(partPath, dest)
+        return { savedName: candidate, savedPath: dest }
+      }
+    }
+    throw new Error('Too many filename collisions in target directory')
+  }
+}
+
+/** Reads the first NDJSON control line from a MuxStream and preserves any trailing binary bytes. */
+async function readFirstFrameAndRemainder(
+  stream: MuxStream,
+  onBodyChunk: (chunk: Uint8Array) => Promise<void>,
+  onDone: () => void,
+  onAbort: (err: Error) => void,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let headerSettled = false
+    let headerBuf = new Uint8Array(0)
+    let chain: Promise<void> = Promise.resolve()
+
+    const fail = (err: Error): void => {
+      if (!headerSettled) {
+        headerSettled = true
+        reject(err)
+      } else {
+        onAbort(err)
+      }
+    }
+
+    stream.onData((chunk) => {
+      chain = chain.then(async () => {
+        try {
+          if (!headerSettled) {
+            const merged = new Uint8Array(headerBuf.length + chunk.length)
+            merged.set(headerBuf)
+            merged.set(chunk, headerBuf.length)
+            const nl = merged.indexOf(10)
+            if (nl < 0) {
+              if (merged.length > MAX_CONTROL_FRAME_BYTES) {
+                fail(new Error('Control frame exceeded limit'))
+                return
+              }
+              headerBuf = merged
+              return
+            }
+            const line = textDecoder.decode(merged.subarray(0, nl))
+            const rest = merged.subarray(nl + 1)
+            try {
+              const parsed = JSON.parse(line) as unknown
+              headerSettled = true
+              resolve(parsed)
+            } catch (err) {
+              fail(err instanceof Error ? err : new Error('Malformed control frame'))
+              return
+            }
+            if (rest.length > 0) {
+              await onBodyChunk(rest)
+            }
+            return
+          }
+          await onBodyChunk(chunk)
+        } finally {
+          stream.consume(chunk.byteLength)
+        }
+      })
+    })
+
+    stream.onEnd(() => {
+      void chain.then(() => {
+        if (!headerSettled) {
+          fail(new Error('Stream ended before control header'))
+          return
+        }
+        onDone()
+      })
+    })
+
+    stream.onClose((error) => {
+      if (error || !stream.remoteEnded) {
+        fail(new PortRequestError(error ?? { code: 'unavailable', message: 'Transfer cancelled' }))
+      }
+    })
+  })
+}
+
+export interface PullTransferProgress {
+  bytesReceived: number
+  totalBytes: number | null
+}
+
+/** Pulls any remote file over Data Lane directly into `destPath` on local disk. */
+export async function pullRemoteFileToPath(
+  openDataStream: FileTransferOpenStreamFn,
+  hostId: string,
+  params: { path: string; projectPath?: string; destPath: string },
+  options?: { signal?: AbortSignal; onProgress?: (progress: PullTransferProgress) => void },
+): Promise<{ filename: string; bytesWritten: number; sha256: string }> {
+  const stream = await openDataStream(
+    hostId,
+    { kind: 'core', service: 'file-transfer' },
+    {
+      op: 'pull-file',
+      path: params.path,
+      ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+    },
+  )
+  const onAbortSignal = (): void => {
+    stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+  }
+  options?.signal?.addEventListener('abort', onAbortSignal, { once: true })
+
+  const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
+  await mkdir(path.dirname(params.destPath), { recursive: true })
+  const handle = await open(partPath, 'w', 0o644)
+  const hasher = createHash('sha256')
+  let bytesWritten = 0
+  let totalBytes: number | null = null
+  let doneResolve!: () => void
+  let doneReject!: (err: Error) => void
+  const finished = new Promise<void>((res, rej) => {
+    doneResolve = res
+    doneReject = rej
+  })
+
+  try {
+    const rawHeader = await readFirstFrameAndRemainder(
+      stream,
+      async (chunk) => {
+        await handle.write(chunk)
+        hasher.update(chunk)
+        bytesWritten += chunk.byteLength
+        options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes })
+      },
+      () => doneResolve(),
+      (err) => doneReject(err),
+    )
+    if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
+      throw new Error(
+        isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
+          ? rawHeader.message
+          : 'Remote file pull rejected',
+      )
+    }
+    const ack = rawHeader as unknown as PullFileAck
+    totalBytes = ack.length
+    options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes })
+    await finished
+    await handle.close()
+    await rename(partPath, params.destPath)
+    return { filename: ack.filename, bytesWritten, sha256: hasher.digest('hex') }
+  } catch (err) {
+    await handle.close().catch(() => {})
+    await rm(partPath, { force: true }).catch(() => {})
+    throw err
+  } finally {
+    options?.signal?.removeEventListener('abort', onAbortSignal)
+  }
+}
+
+/** Pulls one or more remote files/directories as a streaming ZIP directly into `destPath`. */
+export async function pullRemoteArchiveToPath(
+  openDataStream: FileTransferOpenStreamFn,
+  hostId: string,
+  params: { paths: string[]; projectPath?: string; archiveName?: string; destPath: string },
+  options?: { signal?: AbortSignal; onProgress?: (progress: PullTransferProgress) => void },
+): Promise<{ archiveName: string; entryCount: number; bytesWritten: number }> {
+  const stream = await openDataStream(
+    hostId,
+    { kind: 'core', service: 'file-transfer' },
+    {
+      op: 'pull-archive',
+      format: 'zip',
+      paths: params.paths,
+      ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+      ...(params.archiveName ? { archiveName: params.archiveName } : {}),
+    },
+  )
+  const onAbortSignal = (): void => {
+    stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+  }
+  options?.signal?.addEventListener('abort', onAbortSignal, { once: true })
+
+  const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
+  await mkdir(path.dirname(params.destPath), { recursive: true })
+  const handle = await open(partPath, 'w', 0o644)
+  let bytesWritten = 0
+  let doneResolve!: () => void
+  let doneReject!: (err: Error) => void
+  const finished = new Promise<void>((res, rej) => {
+    doneResolve = res
+    doneReject = rej
+  })
+
+  try {
+    const rawHeader = await readFirstFrameAndRemainder(
+      stream,
+      async (chunk) => {
+        await handle.write(chunk)
+        bytesWritten += chunk.byteLength
+        options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: null })
+      },
+      () => doneResolve(),
+      (err) => doneReject(err),
+    )
+    if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
+      throw new Error(
+        isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
+          ? rawHeader.message
+          : 'Remote archive pull rejected',
+      )
+    }
+    const ack = rawHeader as unknown as PullArchiveAck
+    await finished
+    await handle.close()
+    await rename(partPath, params.destPath)
+    return { archiveName: ack.archiveName, entryCount: ack.entryCount, bytesWritten }
+  } catch (err) {
+    await handle.close().catch(() => {})
+    await rm(partPath, { force: true }).catch(() => {})
+    throw err
+  } finally {
+    options?.signal?.removeEventListener('abort', onAbortSignal)
+  }
+}
+
+/** Pushes any local file directly to a remote host's targetDir (or default inbox) over Data Lane. */
+export async function pushLocalFileToRemote(
+  openDataStream: FileTransferOpenStreamFn,
+  hostId: string,
+  params: {
+    localPath: string
+    filename?: string
+    targetDir?: string
+    projectPath?: string
+    overwrite?: 'rename' | 'replace'
+  },
+  options?: {
+    signal?: AbortSignal
+    onProgress?: (progress: { bytesSent: number; totalBytes: number }) => void
+  },
+): Promise<PushFileDone> {
+  const info = await stat(params.localPath)
+  if (!info.isFile()) throw new Error('Only regular files can be pushed')
+
+  // Compute SHA-256 first for end-to-end integrity.
+  const hasher = createHash('sha256')
+  const hashHandle = await open(params.localPath, 'r')
+  try {
+    const buf = Buffer.allocUnsafe(CHUNK_BYTES)
+    for (;;) {
+      const { bytesRead } = await hashHandle.read(buf, 0, buf.length, null)
+      if (bytesRead === 0) break
+      hasher.update(buf.subarray(0, bytesRead))
+    }
+  } finally {
+    await hashHandle.close()
+  }
+  const sha256 = hasher.digest('hex')
+  const filename = params.filename ?? path.basename(params.localPath)
+
+  const stream = await openDataStream(
+    hostId,
+    { kind: 'core', service: 'file-transfer' },
+    {
+      op: 'push-file',
+      transferId: randomUUID(),
+      filename,
+      sizeBytes: info.size,
+      sha256,
+      ...(params.targetDir ? { targetDir: params.targetDir } : {}),
+      ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+      ...(params.overwrite ? { overwrite: params.overwrite } : {}),
+    },
+  )
+  const onAbortSignal = (): void => {
+    stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+  }
+  options?.signal?.addEventListener('abort', onAbortSignal, { once: true })
+
+  const frames: unknown[] = []
+  let frameWaiter: (() => void) | null = null
+  let streamError: Error | null = null
+  let buf = ''
+  stream.onData((chunk) => {
+    buf += textDecoder.decode(chunk, { stream: true })
+    stream.consume(chunk.byteLength)
+    for (;;) {
+      const nl = buf.indexOf('\n')
+      if (nl < 0) break
+      const line = buf.slice(0, nl).trim()
+      buf = buf.slice(nl + 1)
+      if (line) {
+        try {
+          frames.push(JSON.parse(line))
+        } catch (err) {
+          streamError = err instanceof Error ? err : new Error('Malformed server frame')
+        }
+        frameWaiter?.()
+      }
+    }
+  })
+  stream.onClose((error) => {
+    if (error || frames.length === 0) {
+      streamError = new PortRequestError(
+        error ?? { code: 'unavailable', message: 'Upload cancelled' },
+      )
+      frameWaiter?.()
+    }
+  })
+
+  const nextFrame = async (): Promise<unknown> => {
+    while (frames.length === 0) {
+      if (streamError) throw streamError
+      await new Promise<void>((res) => {
+        frameWaiter = () => {
+          frameWaiter = null
+          res()
+        }
+      })
+    }
+    return frames.shift()
+  }
+
+  try {
+    const ack = await nextFrame()
+    if (!isPlainObject(ack) || ack.ok !== true) {
+      throw new Error(
+        isPlainObject(ack) && typeof ack.message === 'string' ? ack.message : 'Upload rejected',
+      )
+    }
+    const readHandle = await open(params.localPath, 'r')
+    let bytesSent = 0
+    try {
+      const chunkBuf = Buffer.allocUnsafe(CHUNK_BYTES)
+      for (;;) {
+        if (options?.signal?.aborted) throw new Error('Upload cancelled')
+        const { bytesRead } = await readHandle.read(chunkBuf, 0, chunkBuf.length, null)
+        if (bytesRead === 0) break
+        const slice = new Uint8Array(bytesRead)
+        slice.set(chunkBuf.subarray(0, bytesRead))
+        await stream.write(slice)
+        bytesSent += bytesRead
+        options?.onProgress?.({ bytesSent, totalBytes: info.size })
+      }
+    } finally {
+      await readHandle.close()
+    }
+    await stream.end()
+
+    const done = await nextFrame()
+    if (!isPlainObject(done) || done.done !== true) {
+      throw new Error(
+        isPlainObject(done) && typeof done.message === 'string' ? done.message : 'Upload failed',
+      )
+    }
+    return done as unknown as PushFileDone
+  } finally {
+    options?.signal?.removeEventListener('abort', onAbortSignal)
+  }
+}

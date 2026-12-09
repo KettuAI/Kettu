@@ -57,10 +57,12 @@ import type {
 } from '../updates'
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
+import type { HostInboxStatus } from './inbox'
 import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
 import { MAX_REGIONS } from './relay'
 import { isRegionId } from './relay-regions'
 import type { RemoteStatus } from './status'
+import type { DiscoveredLoopbackPort, UserForwardsStatus } from './user-forwards'
 
 /**
  * The settings that take effect on the host, by section: all of it, or the keys in it. A client
@@ -97,7 +99,7 @@ export const HOST_SETTING_KEYS = {
   diagnostics: 'all',
   computerUse: 'all',
   usage: ['fromComputer'],
-  remote: ['name', 'relayRegions'],
+  remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /**
@@ -115,8 +117,6 @@ export const READ_ONLY_HOST_SETTING_KEYS = {
     'ownRelay',
     'discoverable',
     'preventSleep',
-    'allowUserForwards',
-    'inbox',
   ],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
@@ -181,6 +181,7 @@ export interface HostSettingsPart {
     | 'ownRelayEnabled'
     | 'preventSleep'
     | 'allowUserForwards'
+    | 'allowLanForwards'
     | 'inbox'
   > & {
     relay: boolean
@@ -190,8 +191,10 @@ export interface HostSettingsPart {
     ownRelay?: SettingsFile['remote']['ownRelay']
     /** Idle sleep policy on the host; absent from older hosts, which default to off. */
     preventSleep?: SettingsFile['remote']['preventSleep']
-    /** 是否开启受控回环端口转发；旧版主机缺省时按默认关闭处理。 */
+    /** 是否开启受控端口转发；旧版主机缺省时按默认关闭处理。 */
     allowUserForwards?: SettingsFile['remote']['allowUserForwards']
+    /** 是否开启局域网端口转发；旧版主机缺省时按默认关闭处理。 */
+    allowLanForwards?: SettingsFile['remote']['allowLanForwards']
     /** 主机流式文件收件箱配置；旧版主机缺省时使用默认配置。 */
     inbox?: SettingsFile['remote']['inbox']
   }
@@ -268,6 +271,7 @@ function remoteOf(
     ownRelayEnabled,
     preventSleep,
     allowUserForwards,
+    allowLanForwards,
     inbox,
     ...rest
   } = part
@@ -319,6 +323,7 @@ function remoteOf(
       ? preventSleep
       : DEFAULT_SETTINGS.remote.preventSleep,
     allowUserForwards: allowUserForwards === true,
+    allowLanForwards: allowLanForwards === true,
     inbox: resolvedInbox,
   }
 }
@@ -617,6 +622,8 @@ export interface HostInfo extends AppInfo {
   sshVault?: boolean
   /** Fetches trusted GitHub/Gravatar avatar images as data URLs (`avatars.load`); absent from older hosts. */
   avatars?: boolean
+  /** Supports remote control of port forwards & file inbox (`forwards.*`, `inbox.status`, writable `allowUserForwards`/`inbox`); absent from older hosts. */
+  remoteDataControl?: boolean
 }
 
 /**
@@ -885,6 +892,11 @@ export interface HostAdminContract {
   'sshVault.exportAudit': { params: undefined; result: string }
   /** Fetches a trusted GitHub or Gravatar avatar image on the host and returns a data: URL. */
   'avatars.load': { params: { url: string }; result: string | null }
+  /** Remote management of port forwards and file inbox for paired owner devices. */
+  'forwards.status': { params: undefined; result: UserForwardsStatus }
+  'forwards.disconnectAll': { params: undefined; result: UserForwardsStatus }
+  'forwards.listPorts': { params: undefined; result: DiscoveredLoopbackPort[] }
+  'inbox.status': { params: undefined; result: HostInboxStatus }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -975,6 +987,10 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sshVault.queryAudit': true,
   'sshVault.exportAudit': true,
   'avatars.load': true,
+  'forwards.status': true,
+  'forwards.disconnectAll': true,
+  'forwards.listPorts': true,
+  'inbox.status': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {
@@ -996,6 +1012,8 @@ export type HostAdminEvent =
   | { type: 'diagnostics.changed'; status: DiagnosticsStatus }
   | { type: 'themes.changed'; themes: HostThemes }
   | { type: 'sshVault.changed'; snapshot: SshVaultSnapshot }
+  | { type: 'forwards.changed'; status: UserForwardsStatus }
+  | { type: 'inbox.changed'; status: HostInboxStatus }
   | { type: 'attention'; attention: HostAttention }
 
 /** How a device joined the host: a pairing code, the account, SSH, or a host it added in turn. */
@@ -1018,6 +1036,8 @@ const EVENTS: Record<HostAdminEvent['type'], true> = {
   'diagnostics.changed': true,
   'themes.changed': true,
   'sshVault.changed': true,
+  'forwards.changed': true,
+  'inbox.changed': true,
   attention: true,
 }
 
