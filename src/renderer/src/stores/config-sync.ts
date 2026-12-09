@@ -14,9 +14,11 @@ import { formatStorageBytes } from './remote-data-services'
 
 export {
   buildSyncBackendOptions,
+  isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   listInstalledPluginBackends,
   OFFICIAL_SYNC_BACKEND_ID,
+  OWN_RELAY_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
@@ -191,6 +193,8 @@ export interface ConfigSyncStore {
   setEnabled: (enabled: boolean) => Promise<void>
   setDomainEnabled: (domain: ConfigSyncDomainKey, enabled: boolean) => Promise<void>
   setRelayPushEnabled: (enabled: boolean) => Promise<void>
+  setAutoTrustKeyHandoff: (enabled: boolean) => Promise<void>
+  setRequireExecutableGate: (enabled: boolean) => Promise<void>
   setBackend: (backendId: string) => Promise<void>
   syncNow: () => Promise<void>
   resolveGateItems: (input: ConfigSyncResolveGateInput) => Promise<void>
@@ -278,6 +282,16 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
     setRelayPushEnabled: (enabled) =>
       runAction('relay-push', async () => {
         const state = await window.kettu.configSync.setRelayPushEnabled(enabled)
+        set({ state, loaded: true })
+      }),
+    setAutoTrustKeyHandoff: (enabled) =>
+      runAction('auto-trust-handoff', async () => {
+        const state = await window.kettu.configSync.setAutoTrustKeyHandoff(enabled)
+        set({ state, loaded: true })
+      }),
+    setRequireExecutableGate: (enabled) =>
+      runAction('require-executable-gate', async () => {
+        const state = await window.kettu.configSync.setRequireExecutableGate(enabled)
         set({ state, loaded: true })
       }),
     setBackend: (backendId) =>

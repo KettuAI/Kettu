@@ -10,7 +10,12 @@ import {
   type HarnessId,
 } from '@shared/agents'
 import type { Bot, BotAvatar } from '@shared/bots'
-import type { HostSyncInstalledPlugin, SyncUnavailableScope } from '@shared/config-sync-bridge'
+import type {
+  HostSyncInstalledPlugin,
+  HostSyncMemoryEntry,
+  HostSyncProjectMetaItem,
+  SyncUnavailableScope,
+} from '@shared/config-sync-bridge'
 import {
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   type ConfigSyncDomain,
@@ -38,7 +43,12 @@ import type {
   TimeLimitMinutes,
 } from '@shared/routines'
 import type { SettingsFile } from '@shared/settings'
-import type { ManagedSshServer, SshHostKey, SshServerTier } from '@shared/ssh-vault'
+import type {
+  ManagedSshServer,
+  SshCredentialSecret,
+  SshHostKey,
+  SshServerTier,
+} from '@shared/ssh-vault'
 import {
   BUILTIN_THEME_ID,
   parseThemeFile,
@@ -471,6 +481,96 @@ export interface PortableModelProviderItem {
 export type PortableOptionalItem =
   PortableBotPersonaItem | PortableRoutineItem | PortableSshBookmarkItem | PortableModelProviderItem
 
+/** 轻量跨端客户端偏好键白名单（Desktop / Web / Mobile 共享，单对象解密即用）。 */
+export const CLIENT_PREFS_KEYS = [
+  'general.language',
+  'general.defaultAgent',
+  'general.sendKey',
+  'appearance.theme',
+  'appearance.colorTheme',
+  'appearance.textSize',
+  'appearance.codeSize',
+  'appearance.conversationWidth',
+  'appearance.zoom',
+  'appearance.reduceMotion',
+  'usage.tokenUnit',
+] as const
+
+export type PortableMemoryItem = HostSyncMemoryEntry
+
+export type PortableSecretItem =
+  | { kind: 'provider_key'; providerId: string; apiKey: string }
+  | { kind: 'mcp_values'; serverId: string; values: Record<string, string> }
+  | { kind: 'mcp_oauth'; serverId: string; state: string }
+  | { kind: 'agent_env'; agentId: string; env: Record<string, string> }
+  | { kind: 'plugin_secret'; pluginId: string; values: Record<string, string> }
+  | { kind: 'bot_webhook_secret'; entryId: string; secret: string }
+  | { kind: 'bot_channel_secret'; connectionId: string; values: Record<string, string> }
+  | { kind: 'ssh_secret'; credentialId: string; secret: SshCredentialSecret }
+  | { kind: 'own_relay_key'; accessKey: string }
+  | { kind: 'cloudflare_token'; apiToken: string }
+
+export type PortableHostsNetworkItem =
+  | PortableSshBookmarkItem
+  | {
+      kind: 'relay_prefs'
+      relayRegions?: string[] | null
+      ownRelayEnabled?: boolean
+      ownRelayUrl?: string | null
+      ownRelayPin?: string | null
+      allowUserForwards?: boolean
+      allowLanForwards?: boolean
+      inboxRequireConfirm?: boolean
+      inboxMinFreeBytes?: number
+    }
+  | {
+      kind: 'host_alias'
+      hostId: string
+      displayName?: string | null
+      relayRoute?: 'auto' | 'official' | 'own'
+    }
+
+export type PortableTasksBoardItem = HostSyncProjectMetaItem
+
+export interface PortableClientPrefsItem {
+  kind: 'client_prefs'
+  fields: Record<string, unknown>
+}
+
+/** 仅允许经显式 `secrets` 域端到端加密（HKDF 独立子密钥）的凭据库输入。 */
+export interface LocalSecretsVaultInput {
+  providerKeys?: Record<string, string>
+  mcpValues?: Record<string, Record<string, string>>
+  mcpOauth?: Record<string, string>
+  agentEnv?: Record<string, Record<string, string>>
+  pluginSecrets?: Record<string, Record<string, string>>
+  botWebhookSecrets?: Record<string, string>
+  botChannelSecrets?: Record<string, Record<string, string>>
+  sshSecrets?: Record<string, SshCredentialSecret>
+  ownRelayKey?: string | null
+  cloudflareToken?: string | null
+}
+
+/** 跨机可移植主机/网络/中继偏好输入（严禁含主机/设备私钥或中继密钥）。 */
+export interface LocalHostsNetworkInput {
+  sshBookmarks?: ManagedSshServer[]
+  relayPrefs?: {
+    relayRegions?: string[] | null
+    ownRelayEnabled?: boolean
+    ownRelayUrl?: string | null
+    ownRelayPin?: string | null
+    allowUserForwards?: boolean
+    allowLanForwards?: boolean
+    inboxRequireConfirm?: boolean
+    inboxMinFreeBytes?: number
+  }
+  hostAliases?: Array<{
+    hostId: string
+    displayName?: string | null
+    relayRoute?: 'auto' | 'official' | 'own'
+  }>
+}
+
 /** 本机待同步的原始输入集合（允许混入非白名单字段，提供器负责全部剥离）。 */
 export interface LocalSyncInput {
   settings?: Partial<SettingsFile> | Record<string, unknown>
@@ -498,7 +598,15 @@ export interface LocalSyncInput {
     sshBookmarks?: ManagedSshServer[]
     modelProviders?: ModelProvider[]
   }
-  /** 当前轮次未能从 agent-host 成功读取的子域列表（用于阻止误删云端对象）。 */
+  /** 结构化全量记忆输入（Global / Project / Bot），导出至 `memory` 域。 */
+  memories?: HostSyncMemoryEntry[]
+  /** 结构化 E2EE 凭据库输入，仅导出至独立 HKDF 子密钥加密的 `secrets` 域。 */
+  secretsVault?: LocalSecretsVaultInput
+  /** 结构化主机/SSH/中继偏好输入，导出至 `hosts-network` 域。 */
+  hostsNetwork?: LocalHostsNetworkInput
+  /** 结构化项目元数据与看板排序输入，导出至 `tasks-board` 域。 */
+  tasksBoard?: HostSyncProjectMetaItem[]
+  /** 当前轮次未能从 agent-host 或本地密钥库成功读取的子域列表（用于阻止误删云端对象）。 */
   unavailableScopes?: readonly SyncUnavailableScope[]
   /** 以下红线数据即使意外传入也必须被彻底忽略。 */
   memory?: unknown
@@ -527,6 +635,11 @@ export interface ExportedSyncItems {
   'commands-roles': Record<string, PortableCommandRoleItem>
   plugins: Record<string, PortablePluginItem>
   optional: Record<string, PortableOptionalItem>
+  memory: Record<string, PortableMemoryItem>
+  secrets: Record<string, PortableSecretItem>
+  'hosts-network': Record<string, PortableHostsNetworkItem>
+  'tasks-board': Record<string, PortableTasksBoardItem>
+  'client-prefs': Record<string, PortableClientPrefsItem>
   warnings: string[]
   /** 仅当存在未能读取的托管子域时附带，用于提醒同步管理器跳过对应子域的删除检测。 */
   unavailableScopes?: SyncUnavailableScope[]
@@ -1161,6 +1274,57 @@ export function scanForSensitiveLeaks(payload: unknown, basePath = '$'): string[
   return findings
 }
 
+const ALLOWED_SECRET_VAULT_KINDS = new Set([
+  'provider_key',
+  'mcp_values',
+  'mcp_oauth',
+  'agent_env',
+  'plugin_secret',
+  'bot_webhook_secret',
+  'bot_channel_secret',
+  'ssh_secret',
+  'own_relay_key',
+  'cloudflare_token',
+])
+
+const FORBIDDEN_VAULT_KEYS = new Set([
+  'hostidentitykey',
+  'host_identity_key',
+  'deviceprivatekey',
+  'device_private_key',
+  'noiseprivatekey',
+  'noise_private_key',
+  'ed25519privatekey',
+  'x25519privatekey',
+  'backupkey',
+  'backup_key',
+  'masterkey',
+  'master_key',
+  'kettuaccesstoken',
+  'ketturefreshtoken',
+])
+
+/** 校验 `secrets` 域单条 E2EE 凭据库载荷合法，严禁混入主机/设备身份私钥或同步主密钥。 */
+export function assertSafeSecretsVaultItem(payload: unknown, context = 'secrets item'): void {
+  if (!isRecord(payload)) {
+    throw new Error(`Refusing to serialize ${context}: vault item must be an object`)
+  }
+  const kind = payload.kind
+  if (typeof kind !== 'string' || !ALLOWED_SECRET_VAULT_KINDS.has(kind)) {
+    throw new Error(`Refusing to serialize ${context}: unsupported vault kind "${String(kind)}"`)
+  }
+  const visit = (node: unknown, path: string): void => {
+    if (!isRecord(node)) return
+    for (const [k, v] of Object.entries(node)) {
+      if (FORBIDDEN_VAULT_KEYS.has(k.toLowerCase())) {
+        throw new Error(`Refusing to serialize ${context}: forbidden identity key at ${path}.${k}`)
+      }
+      if (isRecord(v)) visit(v, `${path}.${k}`)
+    }
+  }
+  visit(payload, '$')
+}
+
 /** 断言待加密载荷零敏感泄漏；若检出红线内容立即阻断序列化。 */
 export function assertNoSensitiveLeak(payload: unknown, context = 'sync payload'): void {
   const leaks = scanForSensitiveLeaks(payload)
@@ -1335,6 +1499,135 @@ export function exportPortableWorkspace(
     }
   }
 
+  // 9. memory 域（Global / Project / Bot 三层跨机记忆）
+  const memory: Record<string, PortableMemoryItem> = {}
+  for (const entry of input.memories ?? []) {
+    if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) continue
+    const itemId =
+      entry.layer === 'global'
+        ? `global:${entry.id}`
+        : entry.layer === 'project'
+          ? `project:${entry.projectKey || 'default'}:${entry.id}`
+          : `bot:${entry.botId || 'default'}:${entry.id}`
+    memory[itemId] = cloneJson(entry)
+  }
+
+  // 10. secrets 域（E2EE 凭据库，由独立 HKDF 子密钥加密，绝不含主机/设备身份私钥）
+  const secrets: Record<string, PortableSecretItem> = {}
+  if (input.secretsVault) {
+    const vault = input.secretsVault
+    for (const [providerId, apiKey] of Object.entries(vault.providerKeys ?? {})) {
+      if (providerId && apiKey) {
+        secrets[`provider-key:${providerId}`] = { kind: 'provider_key', providerId, apiKey }
+      }
+    }
+    for (const [serverId, values] of Object.entries(vault.mcpValues ?? {})) {
+      if (serverId && Object.keys(values).length > 0) {
+        secrets[`mcp-values:${serverId}`] = {
+          kind: 'mcp_values',
+          serverId,
+          values: { ...values },
+        }
+      }
+    }
+    for (const [serverId, state] of Object.entries(vault.mcpOauth ?? {})) {
+      if (serverId && state) {
+        secrets[`mcp-oauth:${serverId}`] = { kind: 'mcp_oauth', serverId, state }
+      }
+    }
+    for (const [agentId, env] of Object.entries(vault.agentEnv ?? {})) {
+      if (agentId && Object.keys(env).length > 0) {
+        secrets[`agent-env:${agentId}`] = { kind: 'agent_env', agentId, env: { ...env } }
+      }
+    }
+    for (const [pluginId, values] of Object.entries(vault.pluginSecrets ?? {})) {
+      if (pluginId && Object.keys(values).length > 0) {
+        secrets[`plugin-secret:${pluginId}`] = {
+          kind: 'plugin_secret',
+          pluginId,
+          values: { ...values },
+        }
+      }
+    }
+    for (const [entryId, secret] of Object.entries(vault.botWebhookSecrets ?? {})) {
+      if (entryId && secret) {
+        secrets[`bot-webhook-secret:${entryId}`] = {
+          kind: 'bot_webhook_secret',
+          entryId,
+          secret,
+        }
+      }
+    }
+    for (const [connectionId, values] of Object.entries(vault.botChannelSecrets ?? {})) {
+      if (connectionId && Object.keys(values).length > 0) {
+        secrets[`bot-channel-secret:${connectionId}`] = {
+          kind: 'bot_channel_secret',
+          connectionId,
+          values: { ...values },
+        }
+      }
+    }
+    for (const [credentialId, secret] of Object.entries(vault.sshSecrets ?? {})) {
+      if (credentialId && (secret.privateKey || secret.passphrase || secret.password)) {
+        secrets[`ssh-secret:${credentialId}`] = {
+          kind: 'ssh_secret',
+          credentialId,
+          secret: { ...secret },
+        }
+      }
+    }
+    if (vault.ownRelayKey) {
+      secrets['service:own-relay-key'] = { kind: 'own_relay_key', accessKey: vault.ownRelayKey }
+    }
+    if (vault.cloudflareToken) {
+      secrets['service:cloudflare-token'] = {
+        kind: 'cloudflare_token',
+        apiToken: vault.cloudflareToken,
+      }
+    }
+  }
+
+  // 11. hosts-network 域（SSH 书签、中继偏好与主机别名，不含任何私钥）
+  const hostsNetwork: Record<string, PortableHostsNetworkItem> = {}
+  for (const server of input.hostsNetwork?.sshBookmarks ?? []) {
+    const clean = sanitizeSshBookmark(server)
+    if (clean) hostsNetwork[`ssh-bookmark:${clean.id}`] = clean
+  }
+  if (input.hostsNetwork?.relayPrefs) {
+    hostsNetwork['relay-prefs:default'] = {
+      kind: 'relay_prefs',
+      ...cloneJson(input.hostsNetwork.relayPrefs),
+    }
+  }
+  for (const alias of input.hostsNetwork?.hostAliases ?? []) {
+    if (!alias.hostId) continue
+    hostsNetwork[`host-alias:${alias.hostId}`] = {
+      kind: 'host_alias',
+      hostId: alias.hostId,
+      ...(alias.displayName !== undefined ? { displayName: alias.displayName } : {}),
+      ...(alias.relayRoute !== undefined ? { relayRoute: alias.relayRoute } : {}),
+    }
+  }
+
+  // 12. tasks-board 域（跨机项目元数据、脚本、图标与置顶顺序）
+  const tasksBoard: Record<string, PortableTasksBoardItem> = {}
+  for (const meta of input.tasksBoard ?? []) {
+    if (!meta.key) continue
+    tasksBoard[`project:${meta.key}`] = cloneJson(meta)
+  }
+
+  // 13. client-prefs 域（跨端轻量 UI 偏好，供 Web/移动端单对象快速解密读取）
+  const clientPrefs: Record<string, PortableClientPrefsItem> = {}
+  const clientPrefFields: Record<string, unknown> = {}
+  for (const key of CLIENT_PREFS_KEYS) {
+    if (Object.hasOwn(settings, key)) {
+      clientPrefFields[key] = settings[key]
+    }
+  }
+  if (Object.keys(clientPrefFields).length > 0) {
+    clientPrefs['prefs:default'] = { kind: 'client_prefs', fields: clientPrefFields }
+  }
+
   const unavailableScopes =
     input.unavailableScopes && input.unavailableScopes.length > 0
       ? [...new Set(input.unavailableScopes)]
@@ -1349,12 +1642,17 @@ export function exportPortableWorkspace(
     'commands-roles': commandsRoles,
     plugins,
     optional,
+    memory,
+    secrets,
+    'hosts-network': hostsNetwork,
+    'tasks-board': tasksBoard,
+    'client-prefs': clientPrefs,
     warnings,
     ...(unavailableScopes ? { unavailableScopes } : {}),
   }
 
-  // 第二道纵深安全防线：断言导出结果中不存在任何敏感泄漏
-  const domainPayloads: Record<ConfigSyncDomain, unknown> = {
+  // 第二道纵深安全防线：断言非凭据域零敏感泄漏，并对 secrets 域执行身份私钥隔离检查
+  const nonSecretPayloads: Record<Exclude<ConfigSyncDomain, 'secrets' | 'memory'>, unknown> = {
     settings: bundle.settings,
     themes: bundle.themes,
     skills: bundle.skills,
@@ -1363,8 +1661,15 @@ export function exportPortableWorkspace(
     'commands-roles': bundle['commands-roles'],
     plugins: bundle.plugins,
     optional: bundle.optional,
+    'hosts-network': bundle['hosts-network'],
+    'tasks-board': bundle['tasks-board'],
+    'client-prefs': bundle['client-prefs'],
   }
-  assertNoSensitiveLeak(domainPayloads, 'exported sync bundle')
+  assertNoSensitiveLeak(nonSecretPayloads, 'exported sync bundle')
+  assertNoSensitiveLeak(bundle.memory, 'exported memory items')
+  for (const [itemId, item] of Object.entries(bundle.secrets)) {
+    assertSafeSecretsVaultItem(item, `secrets/${itemId}`)
+  }
 
   return bundle
 }

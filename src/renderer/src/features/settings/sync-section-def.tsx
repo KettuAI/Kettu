@@ -12,7 +12,9 @@ import { Pill, SettingSwitch } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { SyncDialogsHost } from './sync-dialogs'
 import {
+  SyncAutoTrustHandoffRow,
   SyncBackendRow,
+  SyncExecutableGateRow,
   SyncFreeHeroCard,
   SyncFreePluginBackendRow,
   SyncFreeRelayRow,
@@ -55,6 +57,26 @@ const CORE_DOMAIN_LIST = [
     i18nKey: 'commandsRoles',
   },
   { key: 'plugins', rowId: 'domain-plugins', setting: 'sync.domain-plugins', i18nKey: 'plugins' },
+  { key: 'memory', rowId: 'domain-memory', setting: 'sync.domain-memory', i18nKey: 'memory' },
+  { key: 'secrets', rowId: 'domain-secrets', setting: 'sync.domain-secrets', i18nKey: 'secrets' },
+  {
+    key: 'hosts-network',
+    rowId: 'domain-hosts-network',
+    setting: 'sync.domain-hosts-network',
+    i18nKey: 'hostsNetwork',
+  },
+  {
+    key: 'tasks-board',
+    rowId: 'domain-tasks-board',
+    setting: 'sync.domain-tasks-board',
+    i18nKey: 'tasksBoard',
+  },
+  {
+    key: 'client-prefs',
+    rowId: 'domain-client-prefs',
+    setting: 'sync.domain-client-prefs',
+    i18nKey: 'clientPrefs',
+  },
 ] as const
 
 const OPTIONAL_DOMAIN_LIST = [
@@ -315,6 +337,20 @@ export function useSyncSection(): SectionDef {
       group: cryptoGroup,
       layout: 'custom',
       render: () => <SyncMasterKeyRow />,
+    },
+    {
+      id: 'auto-trust-handoff',
+      setting: 'sync.auto-trust-handoff',
+      group: cryptoGroup,
+      layout: 'custom',
+      render: () => <SyncAutoTrustHandoffRow />,
+    },
+    {
+      id: 'require-executable-gate',
+      setting: 'sync.require-executable-gate',
+      group: cryptoGroup,
+      layout: 'custom',
+      render: () => <SyncExecutableGateRow />,
     },
     {
       id: 'snapshots',

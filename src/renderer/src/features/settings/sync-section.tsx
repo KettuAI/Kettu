@@ -2,7 +2,6 @@
 // 严格遵循高保真稿布局与视觉红线：打开开关为 Kettu 蓝，绝不使用任何彩色左边框或左竖条。
 
 import {
-  ArrowUpRight01Icon,
   CloudUploadIcon,
   ComputerPhoneSyncIcon,
   Key01Icon,
@@ -18,17 +17,18 @@ import {
   describeAgeBucket,
   formatKeyFingerprint,
   formatQuotaSummary,
+  isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
+  OWN_RELAY_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
   summarizePendingApprovals,
   useConfigSyncStore,
   useSyncDialogStore,
 } from '@renderer/stores/config-sync'
-import { closeSettings, openMarketplace } from '@renderer/stores/view'
+import { closeSettings, openMarketplace, openSettings } from '@renderer/stores/view'
 import {
   ControlError,
   DangerButton,
-  LinkButton,
   Pill,
   SetButton,
   SettingSelect,
@@ -305,6 +305,58 @@ export function SyncMasterKeyRow() {
   )
 }
 
+/** 端到端加密与恢复 —— 高信任自动密钥转交开关行（默认开启）。 */
+export function SyncAutoTrustHandoffRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const setAutoTrustKeyHandoff = useConfigSyncStore((s) => s.setAutoTrustKeyHandoff)
+  if (!state) return null
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.crypto.autoTrustHandoffName')}</b>
+        <small>{t('sync.crypto.autoTrustHandoffDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SettingSwitch
+          label={t('sync.crypto.autoTrustHandoffName')}
+          checked={state.autoTrustPairedKeyHandoff}
+          disabled={busy === 'auto-trust-handoff'}
+          onChange={(next) => void setAutoTrustKeyHandoff(next)}
+        />
+      </span>
+    </div>
+  )
+}
+
+/** 端到端加密与恢复 —— 可选 S6 可执行资产门禁开关行（默认关闭）。 */
+export function SyncExecutableGateRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const setRequireExecutableGate = useConfigSyncStore((s) => s.setRequireExecutableGate)
+  if (!state) return null
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.crypto.executableGateName')}</b>
+        <small>{t('sync.crypto.executableGateDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SettingSwitch
+          label={t('sync.crypto.executableGateName')}
+          checked={state.requireExecutableGate}
+          disabled={busy === 'require-executable-gate'}
+          onChange={(next) => void setRequireExecutableGate(next)}
+        />
+      </span>
+    </div>
+  )
+}
+
 /** 端到端加密与恢复 —— 本地回滚快照管理入口。 */
 export function SyncSnapshotsRow() {
   const { t } = useTranslation('settings')
@@ -335,9 +387,10 @@ export function SyncBackendRow() {
   if (!state) return null
 
   const usingPlugin = isUsingPluginSyncBackend(state)
+  const usingOwnRelay = isUsingOwnRelaySyncBackend(state)
   const options = buildSyncBackendOptions(state, {
     officialOption: t('sync.backend.officialOption'),
-    officialProHint: t('sync.backend.officialProHint'),
+    ownRelayOption: t('sync.backend.ownRelayOption'),
   })
   const activeValue = options.some((option) => option.value === state.backendId)
     ? state.backendId
@@ -348,7 +401,11 @@ export function SyncBackendRow() {
       <span className="ui-sg-label">
         <b>{t('sync.backend.storageName')}</b>
         <small>
-          {usingPlugin ? t('sync.backend.pluginStorageDesc') : t('sync.backend.storageDesc')}
+          {usingOwnRelay
+            ? t('sync.backend.ownRelayStorageDesc')
+            : usingPlugin
+              ? t('sync.backend.pluginStorageDesc')
+              : t('sync.backend.storageDesc')}
         </small>
       </span>
       <span className="ui-sg-control">
@@ -486,11 +543,14 @@ export function SyncOnboardingHeroCard() {
   )
 }
 
-/** Free / 未登录态引导升级 Pro 卡片。 */
+/** 未登录态引导卡片：引导登录免费启用官方 E2EE 云同步（Free 1 GB / Pro 20 GB），或直接切换自建 Relay / 第三方插件后端。 */
 export function SyncFreeHeroCard() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
-  const managePlanUrl = state?.managePlanUrl ?? 'https://www.kettu.sh/pricing'
+  const busy = useConfigSyncStore((s) => s.busy)
+  const setBackend = useConfigSyncStore((s) => s.setBackend)
+  const hasOwnRelay =
+    state?.availableBackends.some((item) => item.id === OWN_RELAY_SYNC_BACKEND_ID) ?? false
 
   return (
     <div className="ui-sg-card">
@@ -500,25 +560,24 @@ export function SyncFreeHeroCard() {
             <Icon icon={CloudUploadIcon} size={18} />
           </span>
           <div>
-            <h3 className="ks-onboard__title">
-              {state?.plan === 'signedOut'
-                ? t('sync.free.signedOutTitle')
-                : t('sync.free.proTitle')}
-            </h3>
-            <p className="ks-onboard__desc">
-              {state?.plan === 'signedOut' ? t('sync.free.signedOutDesc') : t('sync.free.proDesc')}
-            </p>
+            <h3 className="ks-onboard__title">{t('sync.free.signedOutTitle')}</h3>
+            <p className="ks-onboard__desc">{t('sync.free.signedOutDesc')}</p>
           </div>
         </div>
         <div className="ks-onboard__actions">
-          <LinkButton
-            href={managePlanUrl}
-            variant="primary"
-            size="md"
-            icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
-          >
-            {t('sync.free.upgradePro')}
-          </LinkButton>
+          <SetButton variant="primary" size="md" onClick={() => openSettings('account')}>
+            {t('sync.free.signInAction')}
+          </SetButton>
+          {hasOwnRelay && (
+            <SetButton
+              variant="secondary"
+              size="md"
+              loading={busy === 'set-backend'}
+              onClick={() => void setBackend(OWN_RELAY_SYNC_BACKEND_ID)}
+            >
+              {t('sync.free.useOwnRelay')}
+            </SetButton>
+          )}
           <SetButton variant="secondary" size="md" onClick={openSyncPluginsInMarketplace}>
             {t('sync.free.browsePlugins')}
           </SetButton>

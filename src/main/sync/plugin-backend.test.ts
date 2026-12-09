@@ -380,10 +380,10 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
     })
     await serviceA.start()
 
-    // 1. Free 账号安装插件后但未切换后端：停留在 free 态，但「自选存储后端插件」行检测到已安装插件可一键切换
+    // 1. Free 账号已解除 Pro 限制，初始处于 onboarding 态且可直接切换至第三方插件后端
     const initialState = await serviceA.getState()
     expect(initialState.plan).toBe('free')
-    expect(resolveSyncPageMode(initialState)).toBe('free')
+    expect(resolveSyncPageMode(initialState)).toBe('onboarding')
     expect(resolveFreePluginBackendRowState(initialState)).toMatchObject({
       hasInstalledPlugins: true,
       selectedBackendId: '',
@@ -399,8 +399,7 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
       ]),
     )
 
-    // 2. Free 账号在默认官方后端下受 Pro 订阅限制；选中第三方插件后端后先进入 onboarding 态，再免 Pro 完成加密上传进入 active 态
-    await expect(serviceA.enableFresh()).rejects.toThrow()
+    // 2. 选中第三方插件后端后保持 onboarding 态，随后完成零知识加密上传进入 active 态
     const selectedState = await serviceA.setBackend(backendId)
     expect(resolveSyncPageMode(selectedState)).toBe('onboarding')
     expect(shouldShowOnboardingBackendRow(selectedState)).toBe(true)
@@ -490,20 +489,20 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
     expect(afterReset.vaultGeneration).toBe(2)
     expect(resolveSyncPageMode(afterReset)).toBe('onboarding')
 
-    // 7. 插件禁用后调用 onPluginBackendsChanged()，availableBackends 实时移除该插件后端并干净回退至 free 静态态；切回官方后端亦保持 free 态
+    // 7. 插件禁用后调用 onPluginBackendsChanged()，availableBackends 实时移除该插件后端；切回官方后端后 Free 账号仍可直接进入 onboarding 态
     const observedStates: ConfigSyncState[] = []
     serviceA.onChange((s) => observedStates.push(s))
     pluginEnabled = false
     await serviceA.onPluginBackendsChanged()
     const afterDisable = observedStates.at(-1)!
     expect(afterDisable.availableBackends.some((b) => b.id === backendId)).toBe(false)
-    expect(resolveSyncPageMode(afterDisable)).toBe('free')
+    expect(resolveSyncPageMode(afterDisable)).toBe('onboarding')
     expect(resolveFreePluginBackendRowState(afterDisable).hasInstalledPlugins).toBe(false)
 
     const backToOfficial = await serviceA.setBackend('kettu-cloud')
     expect(backToOfficial.backendId).toBe('kettu-cloud')
-    expect(backToOfficial.status).toBe('pro_required')
-    expect(resolveSyncPageMode(backToOfficial)).toBe('free')
+    expect(backToOfficial.status).not.toBe('pro_required')
+    expect(resolveSyncPageMode(backToOfficial)).toBe('onboarding')
 
     serviceA.stop()
     serviceB.stop()

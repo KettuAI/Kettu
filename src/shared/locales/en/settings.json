@@ -4288,7 +4288,7 @@
     },
     "core": {
       "group": "Synced domains",
-      "description": "Only portable settings and assets sync. API keys, sign-ins, OAuth tokens, conversation transcripts and memories never leave this computer.",
+      "description": "Every domain is end-to-end encrypted with an independent HKDF subkey derived from your 256-bit Sync Master Key. Host and device private identity keys never leave this computer.",
       "settings": {
         "name": "Interface & interaction preferences",
         "description": "Language, color mode, fonts, conversation width, sidebar and tray widgets, notifications and sending preferences (excludes window bounds and local paths)."
@@ -4303,11 +4303,11 @@
       },
       "mcp": {
         "name": "MCP server definitions",
-        "description": "Names, URLs, arguments and tool filters; secrets and OAuth tokens are excluded and marked pending on new computers."
+        "description": "Names, URLs, arguments and tool filters; secrets and OAuth tokens sync separately in the E2EE Credentials Vault."
       },
       "workflows": {
         "name": "Workflows",
-        "description": "Custom workflow definitions and default step policies; new or changed workflows require local approval before running."
+        "description": "Custom workflow definitions and default step policies synced across your paired computers."
       },
       "commandsRoles": {
         "name": "Slash commands & agent roles",
@@ -4315,15 +4315,35 @@
       },
       "plugins": {
         "name": "Installed plugin manifest",
-        "description": "Marketplace and GitHub plugin list plus non-secret settings; excludes local dev plugins and plugin secrets."
+        "description": "Marketplace and GitHub plugin list plus non-secret settings; excludes local dev plugins."
+      },
+      "memory": {
+        "name": "Global, project & Bot memories",
+        "description": "Syncs Layer 1 global memory, Layer 2 project memory (matched by repo/folder name), and Layer 3 Bot memory end-to-end."
+      },
+      "secrets": {
+        "name": "E2EE Credentials Vault",
+        "description": "End-to-end encrypted provider API keys, MCP secrets & OAuth sign-ins, plugin secrets, agent env, Bot secrets, SSH credentials and self-hosted relay key (excludes host/device private identity keys)."
+      },
+      "hostsNetwork": {
+        "name": "Hosts, SSH & relay preferences",
+        "description": "Syncs SSH server bookmarks, relay region preferences, self-hosted relay URL and port-forward / inbox policies."
+      },
+      "tasksBoard": {
+        "name": "Project metadata & board order",
+        "description": "Syncs project display names, icons, scripts and pinned ordering across computers matching the same repository or folder name."
+      },
+      "clientPrefs": {
+        "name": "Cross-platform client preferences",
+        "description": "Compact theme, font, language and interaction preferences synced to Web, iOS, Android and HarmonyOS clients."
       }
     },
     "optional": {
       "group": "Optional extensions",
-      "description": "These items include cross-device safety guards or start off by default; enable as needed.",
+      "description": "Additional workspace templates and structures synced alongside your core domains.",
       "botPersonas": {
         "name": "Bot persona templates",
-        "description": "Syncs names, handles, persona prompts and reply modes; never syncs channel tokens or host ownership."
+        "description": "Syncs names, handles, persona prompts and reply modes; channel tokens sync only when the E2EE Credentials Vault is enabled."
       },
       "routines": {
         "name": "Routine schedule templates",
@@ -4331,15 +4351,15 @@
       },
       "sshBookmarks": {
         "name": "SSH server bookmark metadata",
-        "description": "Syncs aliases, addresses and ports only; private keys never sync and each computer uses its own ssh-agent."
+        "description": "Syncs aliases, addresses, ports and host keys; SSH private keys sync only via the E2EE Credentials Vault."
       },
       "modelProviders": {
-        "name": "Keyless model provider definitions",
-        "description": "Off by default. Syncs endpoints, custom model lists and pricing only; never syncs API keys."
+        "name": "Model provider definitions",
+        "description": "Syncs provider endpoints, custom model lists and pricing; pairs automatically with API keys in the E2EE Credentials Vault."
       }
     },
     "crypto": {
-      "group": "End-to-end encryption & recovery",
+      "group": "End-to-end encryption & trust policy",
       "description": "A dedicated 256-bit sync master key is stored in your OS keychain and derives per-domain keys via HKDF. Kettu servers cannot decrypt or recover it.",
       "keyName": "Sync master key",
       "fingerprintPrefix": "Fingerprint",
@@ -4347,6 +4367,10 @@
       "lastVerified": "Last verified {{age}}",
       "viewRecovery": "View recovery code",
       "transferToNew": "Transfer to new device",
+      "autoTrustHandoffName": "Auto-trust paired devices for key handoff",
+      "autoTrustHandoffDesc": "On by default. Devices you already paired over Noise receive your sync master key automatically without re-entering a 6-digit code.",
+      "executableGateName": "Require approval for synced executable configs",
+      "executableGateDesc": "Off by default for your own paired devices. Turn on to review synced stdio MCP commands, scripts and workflows before activating them.",
       "snapshotsName": "Pre-sync local snapshots",
       "snapshotsCatalogDesc": "Automatic local rollback backups saved before applying remote changes.",
       "snapshotsDesc": "Keeps the latest {{max}} automatic local backups before applying remote changes so you can roll back anytime.",
@@ -4354,14 +4378,16 @@
     },
     "backend": {
       "group": "Storage backend & live relay push",
-      "description": "Uses Kettu’s official zero-knowledge encrypted vault by default, or install a community storage backend plugin from Marketplace.",
+      "description": "Uses Kettu’s official zero-knowledge vault (included on Free 1 GB & Pro 20 GB), your own self-hosted relay, or a community storage backend plugin.",
       "storageName": "Offline encrypted vault backend",
-      "storageDesc": "Official zero-knowledge R2 storage counts toward your 20 GB account quota.",
-      "pluginStorageDesc": "Stores end-to-end encrypted ciphertext in the selected third-party backend plugin—no Pro plan required and does not use official cloud quota.",
+      "storageDesc": "Official zero-knowledge R2 storage included on both Free (1 GB) and Pro (20 GB) accounts.",
+      "ownRelayStorageDesc": "Stores end-to-end encrypted ciphertext on your own self-hosted kettu-relay without requiring a Kettu account.",
+      "pluginStorageDesc": "Stores end-to-end encrypted ciphertext in the selected third-party backend plugin—works offline from official cloud storage.",
       "officialOption": "Kettu Cloud (Official)",
-      "officialProHint": "Requires Pro; switching returns to the Free overview",
+      "ownRelayOption": "Self-hosted Relay",
+      "officialProHint": "Sign in to use Kettu Cloud",
       "relayPushName": "Live relay push between online devices",
-      "relayPushDesc": "Paired online computers on the same account push encrypted change notifications over the relay within seconds."
+      "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds."
     },
     "danger": {
       "group": "Danger zone",
@@ -4375,39 +4401,41 @@
     "onboarding": {
       "heroGroup": "Enable cloud sync",
       "title": "Enable end-to-end encrypted workspace sync",
-      "description": "Bring your preferences, themes, skills, sanitized MCP definitions, workflows, slash commands, agent roles and plugin manifest automatically across computers and reinstalls.",
+      "description": "Bring your preferences, themes, skills, memories, E2EE credentials vault, MCP definitions, workflows, slash commands, agent roles, hosts and plugins automatically across devices.",
       "startFresh": "Start new cloud sync",
       "handoffFromPeer": "Transfer key from online computer",
       "restoreWithCode": "Restore with recovery code",
       "syncedTitle": "Synced with end-to-end encryption",
-      "syncedItem1": "Appearance, fonts, sidebar and tray widget layout",
-      "syncedItem2": "Themes, skills, slash commands and agent roles",
-      "syncedItem3": "Sanitized MCP definitions, workflows and plugin list",
-      "syncedItem4": "Optional: bot templates and routines (paused by default)",
+      "syncedItem1": "Preferences, themes, skills, slash commands and agent roles",
+      "syncedItem2": "Global, project and Bot memories plus project metadata",
+      "syncedItem3": "E2EE Credentials Vault (provider keys, MCP/plugin/Bot/SSH secrets)",
+      "syncedItem4": "MCP definitions, workflows, plugins, SSH bookmarks and templates",
       "localOnlyTitle": "Always stays local, never uploaded",
-      "localOnlyItem1": "All API keys, OAuth tokens, accounts and SSH private keys",
-      "localOnlyItem2": "Local project paths, window bounds and direct ports",
-      "localOnlyItem3": "All conversation transcripts, search indexes and artifacts",
-      "localOnlyItem4": "Global and project memories (relay-only plugins)",
+      "localOnlyItem1": "Host Ed25519/X25519 identity keys and device private keys",
+      "localOnlyItem2": "Kettu account OAuth session tokens and local backup keys",
+      "localOnlyItem3": "Local absolute project paths, window bounds and direct ports",
+      "localOnlyItem4": "Full conversation transcripts, search indexes and local dev plugins",
       "howKeyGroup": "How new devices get your key",
       "way1Title": "Option 1: Online paired-device transfer (Recommended)",
-      "way1Desc": "When both computers are online, request transfer over your existing Noise channel and confirm the 6-digit security code on the old computer.",
-      "way1Badge": "No typing",
+      "way1Desc": "When both computers are online, already-paired devices receive the key automatically over Noise (or confirm a 6-digit code if manual approval is enabled).",
+      "way1Badge": "Zero typing",
       "way2Title": "Option 2: Formatted 256-bit recovery code",
       "way2Desc": "Generated on first setup and stored in your password manager to unlock sync when all other devices are offline or after a reinstall.",
       "way2Badge": "Zero-knowledge backup"
     },
     "free": {
-      "heroGroup": "Upgrade to Pro",
-      "proTitle": "Official offline encrypted storage is part of Pro",
-      "proDesc": "Upgrade to Pro ($12/mo or $120/yr) for the official 20 GB zero-knowledge vault with offline sync and reinstall recovery. Free accounts can still use live relay sync or third-party backend plugins below.",
-      "signedOutTitle": "Sign in to Kettu Pro for official offline encrypted sync",
-      "signedOutDesc": "Sign in and upgrade to Pro for the official 20 GB zero-knowledge vault, or use live relay push and third-party storage backend plugins below.",
-      "upgradePro": "Upgrade to Pro",
+      "heroGroup": "Sign in or pick a backend",
+      "proTitle": "End-to-end encrypted cloud sync is free for every account",
+      "proDesc": "Sign in to enable Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or use your self-hosted relay or a third-party storage plugin below.",
+      "signedOutTitle": "Sign in for free Kettu Cloud E2EE sync, or use your own backend",
+      "signedOutDesc": "Every Kettu account includes zero-knowledge encrypted cloud sync (Free 1 GB / Pro 20 GB). In Local Mode you can also sync via your self-hosted relay or a storage plugin below.",
+      "signInAction": "Sign in to Kettu",
+      "useOwnRelay": "Use self-hosted relay",
+      "upgradePro": "Manage storage",
       "browsePlugins": "Browse storage backend plugins",
-      "availableGroup": "Available on Free right now",
+      "availableGroup": "Available without signing in",
       "relaySyncName": "Live encrypted sync over relay while online",
-      "relaySyncDesc": "Sync config changes end-to-end over the relay whenever two paired computers are online at the same time, without storing data in official cloud storage.",
+      "relaySyncDesc": "Sync config changes end-to-end over the relay whenever two paired computers are online at the same time.",
       "pluginBackendName": "Bring-your-own storage backend plugin (Git / WebDAV / S3)",
       "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
       "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",

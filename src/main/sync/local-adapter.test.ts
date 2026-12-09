@@ -1037,7 +1037,8 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
 
       const { recovery } = await devA.service.enableFresh()
 
-      // B 机拉取后两款可执行插件全部被 S6 门禁拦截，绝未安装
+      // B 机开启可选 S6 门禁后拉取，两款可执行插件全部被拦截，绝未安装
+      await devB.service.setRequireExecutableGate(true)
       const stateBeforeApprove = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
       expect(stateBeforeApprove.pendingApprovals).toHaveLength(2)
       expect(stateBeforeApprove.pendingApprovals.map((p) => p.itemId).sort()).toEqual([

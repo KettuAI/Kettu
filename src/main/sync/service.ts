@@ -4,12 +4,15 @@
 // 并发冲突处理、本地回滚快照及状态实时广播。
 
 import { createHash, randomBytes } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AccountStatus } from '@shared/account'
 import { ACCOUNT_URL } from '@shared/account-api'
 import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
+  OFFICIAL_SYNC_BACKEND_ID,
+  OWN_RELAY_SYNC_BACKEND_ID,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBackendOption,
   type ConfigSyncConflictItem,
@@ -48,7 +51,8 @@ import { ConfigSyncManager, type LocalSyncAdapter } from './manager'
 
 const CONFIG_FILE_VERSION = 1
 const CONFIG_FILE_MODE = 0o600
-const OFFICIAL_BACKEND_ID = 'kettu-cloud'
+const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
+const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
 const LOCAL_ACCOUNT_FALLBACK = '__local__'
@@ -61,13 +65,18 @@ const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
   workflows: true,
   'commands-roles': true,
   plugins: true,
+  memory: true,
+  secrets: true,
+  'hosts-network': true,
+  'tasks-board': true,
+  'client-prefs': true,
 }
 
 const DEFAULT_SERVICE_OPTIONAL_DOMAINS: SyncOptionalDomains = {
   botPersonas: true,
   routines: true,
-  sshBookmarks: false,
-  modelProviders: false,
+  sshBookmarks: true,
+  modelProviders: true,
 }
 
 interface PersistedSyncConfig {
@@ -76,8 +85,19 @@ interface PersistedSyncConfig {
   coreDomains: Record<ConfigSyncCoreDomain, boolean>
   optionalDomains: SyncOptionalDomains
   relayPushEnabled: boolean
+  autoTrustPairedKeyHandoff: boolean
+  requireExecutableGate: boolean
   backendId: string
   lastKeyVerifiedAt: number | null
+}
+
+/** 自建 Relay 零知识同步后端配置（仅使用自建 Relay 访问密钥，严格隔离官方云 OAuth Token）。 */
+export interface OwnRelaySyncConfig {
+  url: string
+  pin: string | null
+  supportsSync: boolean
+  getAccessKey: () => Promise<string | null>
+  fetch?: typeof fetch
 }
 
 /** `ConfigSyncService` 的可注入外部依赖（便于主进程挂载与隔离单测）。 */
@@ -112,6 +132,8 @@ export interface ConfigSyncServiceDeps {
   createBackend?: (backendId: string, accountId: string) => SyncStorageBackend
   /** 可选：列出已安装的第三方同步后端插件选项。 */
   listPluginBackends?: () => ConfigSyncBackendOption[]
+  /** 可选：读取已启用且支持 `sync` 特性的自建 Relay 同步配置（支持本地模式 / 未登录同步）。 */
+  getOwnRelaySyncConfig?: () => OwnRelaySyncConfig | null
   /** 可选：列出当前在线、可发起 Noise 密钥转交的已配对主机。 */
   listOnlinePeers?: () => ConfigSyncOnlinePeer[]
   /** 可选：将本机变更经 remote-host 热推给在线配对主机。 */
@@ -154,6 +176,8 @@ function defaultPersistedConfig(): PersistedSyncConfig {
     coreDomains: { ...DEFAULT_CORE_DOMAINS },
     optionalDomains: { ...DEFAULT_SERVICE_OPTIONAL_DOMAINS },
     relayPushEnabled: true,
+    autoTrustPairedKeyHandoff: true,
+    requireExecutableGate: false,
     backendId: OFFICIAL_BACKEND_ID,
     lastKeyVerifiedAt: null,
   }
@@ -248,6 +272,7 @@ export class ConfigSyncService {
   private lastError: string | null = null
   private lastVaultGeneration = 0
   private syncing = false
+  private saveQueue: Promise<void> = Promise.resolve()
 
   constructor(private readonly deps: ConfigSyncServiceDeps) {
     this.syncDir = join(deps.userDataPath, 'sync')
@@ -343,15 +368,52 @@ export class ConfigSyncService {
     }
   }
 
-  /** 源主机收到新设备的 Noise 密钥转交请求：挂起展示 6 位 SAS 安全码等待主人确认。 */
+  /** 源主机收到新设备的 Noise 密钥转交请求：高信任模式下自动放行并记录，关闭时退回 6 位 SAS 人工确认。 */
   handleIncomingKeyHandoffConfirm(prompt: RemoteSyncHandoffConfirmPrompt): void {
     if (this.stopped) {
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
       return
     }
-    const accountId = this.activeAccountId()
-    if (!accountId || accountId !== prompt.accountId) {
+    const accountId = this.storageAccountId()
+    if (accountId !== prompt.accountId) {
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+      return
+    }
+    if (this.config.autoTrustPairedKeyHandoff) {
+      void this.keyStore
+        .loadKey(accountId)
+        .then(async (loaded) => {
+          if (this.stopped || !loaded) {
+            this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+            return
+          }
+          const now = this.now()
+          this.deps.answerRemoteKeyHandoffConfirm?.(
+            prompt.confirmId,
+            true,
+            Buffer.from(loaded.masterKey).toString('base64'),
+          )
+          this.activeHandoff = {
+            requestId: `handoff-in-${prompt.confirmId}`,
+            direction: 'incoming',
+            peerDeviceId: prompt.requestingDeviceId,
+            peerDeviceName: prompt.requestingDeviceName,
+            viaLabel: prompt.via === 'direct' ? 'direct' : 'noise',
+            sasCode: prompt.sasCode,
+            createdAt: prompt.createdAt,
+            expiresAt: prompt.expiresAt,
+            status: 'approved',
+          }
+          this.config.lastKeyVerifiedAt = now
+          await this.saveConfig()
+          this.deps.log?.info(
+            `Auto-approved sync key handoff for paired device "${prompt.requestingDeviceName}" (${prompt.requestingDeviceId})`,
+          )
+          await this.emitChanged()
+        })
+        .catch(() => {
+          this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+        })
       return
     }
     if (this.pendingIncoming) {
@@ -399,15 +461,15 @@ export class ConfigSyncService {
     return this.buildState()
   }
 
-  /** Pro 首次开启全新同步：生成 256-bit 同步主密钥、保存钥匙串、开启同步并执行首轮推送。 */
+  /** 首次开启全新同步（Free 与 Pro 登录账号均开放，自建 Relay / 插件后端支持本地模式）：生成 256-bit 主密钥并执行首轮推送。 */
   async enableFresh(): Promise<{
     state: ConfigSyncState
     recovery: ConfigSyncRecoveryCodeResult
   }> {
     await this.ensureLoaded()
     const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
-    if (this.config.backendId === OFFICIAL_BACKEND_ID && plan !== 'pro') {
-      throw new Error('Official Kettu Cloud sync requires a Pro plan')
+    if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
+      throw new Error('Sign in to your Kettu account or choose a self-hosted / plugin sync backend')
     }
     const manager = await this.requireManager()
     const { recoveryCode, fingerprint } = await manager.initializeNewKey()
@@ -468,11 +530,11 @@ export class ConfigSyncService {
     }
   }
 
-  /** 新设备向在线已配对源主机发起 Noise 密钥转交，立即生成 6 位 SAS 安全码供双方核对。 */
+  /** 新设备向在线已配对源主机发起 Noise 密钥转交（支持云账号与本地模式自建 Relay）。 */
   async requestKeyHandoff(targetHostId?: string): Promise<ConfigSyncState> {
     await this.ensureLoaded()
-    const accountId = this.activeAccountId()
-    if (!accountId) {
+    const accountId = this.storageAccountId()
+    if (this.config.backendId === OFFICIAL_BACKEND_ID && accountId === LOCAL_ACCOUNT_FALLBACK) {
       throw new Error('Sign in to your Kettu account before requesting a key handoff')
     }
     const peers = this.deps.listOnlinePeers?.() ?? []
@@ -601,11 +663,14 @@ export class ConfigSyncService {
     return this.emitChanged()
   }
 
-  /** 切换 7 核心域或 4 可选扩展域中的单项开关。 */
+  /** 切换核心域或可选扩展域中的单项开关（开启凭据库时自动联动开启模型服务商结构）。 */
   async setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
     if ((CONFIG_SYNC_CORE_DOMAINS as readonly string[]).includes(domain)) {
       this.config.coreDomains[domain as ConfigSyncCoreDomain] = enabled
+      if (domain === 'secrets' && enabled && !this.config.optionalDomains.modelProviders) {
+        this.config.optionalDomains.modelProviders = true
+      }
     } else if ((CONFIG_SYNC_OPTIONAL_KEYS as readonly string[]).includes(domain)) {
       this.config.optionalDomains[domain as keyof SyncOptionalDomains] = enabled
     } else {
@@ -616,6 +681,23 @@ export class ConfigSyncService {
       enabledDomainsFromConfig(this.config),
       this.config.optionalDomains,
     )
+    return this.emitChanged()
+  }
+
+  /** 切换已配对设备高信任自动密钥转交策略（默认开启）。 */
+  async setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    this.config.autoTrustPairedKeyHandoff = enabled
+    await this.saveConfig()
+    return this.emitChanged()
+  }
+
+  /** 切换新机可执行资产 S6 审批门禁（默认关闭，高信任直接放行）。 */
+  async setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    this.config.requireExecutableGate = enabled
+    await this.saveConfig()
+    this.manager?.setRequireExecutableGate(enabled)
     return this.emitChanged()
   }
 
@@ -744,6 +826,8 @@ export class ConfigSyncService {
               : {}),
           },
           relayPushEnabled: parsed.relayPushEnabled !== false,
+          autoTrustPairedKeyHandoff: parsed.autoTrustPairedKeyHandoff !== false,
+          requireExecutableGate: parsed.requireExecutableGate === true,
           backendId:
             typeof parsed.backendId === 'string' && parsed.backendId.length > 0
               ? parsed.backendId
@@ -759,11 +843,14 @@ export class ConfigSyncService {
   }
 
   private async saveConfig(): Promise<void> {
-    await writeFileAtomic(
-      this.configPath,
-      `${JSON.stringify(this.config, null, 2)}\n`,
-      CONFIG_FILE_MODE,
-    )
+    const serialized = `${JSON.stringify(this.config, null, 2)}\n`
+    const run = async (): Promise<void> => {
+      await mkdir(this.syncDir, { recursive: true, mode: 0o700 })
+      await writeFileAtomic(this.configPath, serialized, CONFIG_FILE_MODE)
+    }
+    const next = this.saveQueue.then(run, run)
+    this.saveQueue = next.catch(() => {})
+    await next
   }
 
   private activeAccountId(): string | null {
@@ -781,11 +868,22 @@ export class ConfigSyncService {
       id: OFFICIAL_BACKEND_ID,
       name: 'Kettu Cloud',
       kind: 'official',
-      requiresPro: true,
+      requiresPro: false,
+    }
+    const out: ConfigSyncBackendOption[] = [official]
+    const seen = new Set<string>([official.id])
+    const ownRelay = this.deps.getOwnRelaySyncConfig?.()
+    if (ownRelay?.supportsSync && ownRelay.url) {
+      out.push({
+        id: OWN_RELAY_SYNC_BACKEND_ID,
+        name: 'Self-hosted Relay',
+        kind: 'own-relay',
+        description: ownRelay.url,
+        requiresPro: false,
+      })
+      seen.add(OWN_RELAY_SYNC_BACKEND_ID)
     }
     const plugins = this.deps.listPluginBackends?.() ?? []
-    const seen = new Set<string>([official.id])
-    const out: ConfigSyncBackendOption[] = [official]
     for (const item of plugins) {
       if (!seen.has(item.id)) {
         seen.add(item.id)
@@ -841,14 +939,25 @@ export class ConfigSyncService {
     }
 
     this.manager?.stopPeerListening()
+    const ownRelay = this.deps.getOwnRelaySyncConfig?.()
     const backend: SyncStorageBackend = this.deps.createBackend
       ? this.deps.createBackend(backendId, accountId)
-      : new KettuCloudSyncBackend({
-          accountUrl: this.deps.accountBaseUrl ?? ACCOUNT_URL,
-          getAccessToken: () => this.deps.getAccessToken(),
-          deviceId: this.deps.getDeviceId(),
-          ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
-        })
+      : backendId === OWN_RELAY_SYNC_BACKEND_ID && ownRelay?.supportsSync
+        ? new KettuCloudSyncBackend({
+            id: OWN_RELAY_SYNC_BACKEND_ID,
+            syncBaseUrl: `${ownRelay.url.replace(/\/+$/, '')}/v1/sync`,
+            getAccessToken: () => ownRelay.getAccessKey(),
+            deviceId: this.deps.getDeviceId(),
+            ...((ownRelay.fetch ?? this.deps.fetch)
+              ? { fetch: ownRelay.fetch ?? this.deps.fetch }
+              : {}),
+          })
+        : new KettuCloudSyncBackend({
+            accountUrl: this.deps.accountBaseUrl ?? ACCOUNT_URL,
+            getAccessToken: () => this.deps.getAccessToken(),
+            deviceId: this.deps.getDeviceId(),
+            ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
+          })
 
     const accountDir = join(
       this.syncDir,
@@ -873,6 +982,7 @@ export class ConfigSyncService {
       peerNotifier: this.createPeerNotifier(),
       enabledDomains: enabledDomainsFromConfig(this.config),
       optionalDomains: this.config.optionalDomains,
+      requireExecutableGate: this.config.requireExecutableGate,
       maxBackups: SYNC_MAX_BACKUPS,
       now: this.now,
     })
@@ -954,7 +1064,9 @@ export class ConfigSyncService {
             ? accountStatus.plan.storageBytes
             : plan === 'pro'
               ? PRO_DEFAULT_QUOTA_BYTES
-              : null))
+              : plan === 'free'
+                ? FREE_DEFAULT_QUOTA_BYTES
+                : null))
 
     const managePlanUrl =
       accountStatus.state === 'signed-in'
@@ -963,13 +1075,11 @@ export class ConfigSyncService {
 
     const derivedStatus = this.syncing
       ? 'syncing'
-      : plan !== 'pro' && this.config.backendId === OFFICIAL_BACKEND_ID
-        ? 'pro_required'
-        : !this.config.enabled
-          ? 'disabled'
-          : !keyInitialized
-            ? 'locked'
-            : (summary?.state ?? 'idle')
+      : !this.config.enabled
+        ? 'disabled'
+        : !keyInitialized
+          ? 'locked'
+          : (summary?.state ?? 'idle')
 
     const enabledCoreCount = CONFIG_SYNC_CORE_DOMAINS.filter(
       (d) => this.config.coreDomains[d],
@@ -994,6 +1104,8 @@ export class ConfigSyncService {
       backendId: this.config.backendId,
       availableBackends: this.listAvailableBackends(),
       relayPushEnabled: this.config.relayPushEnabled,
+      autoTrustPairedKeyHandoff: this.config.autoTrustPairedKeyHandoff,
+      requireExecutableGate: this.config.requireExecutableGate,
       pendingApprovals,
       conflicts,
       snapshots,

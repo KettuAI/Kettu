@@ -31,11 +31,21 @@ import {
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
 import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
+import {
+  RELAY_TOKENS_FEATURE,
+  RELAY_URL,
+  RELAY_URL_ENV,
+  relayUrlFrom,
+  SYNC_FEATURE,
+} from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
-import type { ConfigSyncBackendOption, ConfigSyncOnlinePeer } from '@shared/config-sync'
+import {
+  OWN_RELAY_SYNC_BACKEND_ID,
+  type ConfigSyncBackendOption,
+  type ConfigSyncOnlinePeer,
+} from '@shared/config-sync'
 import type {
   PluginRemoteAnswer,
   PluginRemoteCall,
@@ -163,7 +173,7 @@ import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { useOwnRelay } from './own-relay'
 import { OwnRelayCapabilities, resolveBotWebhookRoute } from './webhook-route'
-import { checkRelayHere } from '../remote-host/relay-net'
+import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
@@ -932,6 +942,7 @@ async function start(): Promise<void> {
     if (!file.remote.ownRelayEnabled || !own) return
     void ownRelayCaps.ensure(own.url, own.pin).then(() => {
       agentHost.pushSettings(buildHostSettings())
+      void configSyncRef?.onAccountChanged()
     })
   }
   const agentHost = new AgentHost({
@@ -1776,6 +1787,19 @@ async function start(): Promise<void> {
     if (!accountInUse()) return null
     return (await account.currentToken().catch(() => null))?.token ?? null
   }
+  const ownRelaySyncConfig = () => {
+    const { ownRelayEnabled, ownRelay } = settings.get().remote
+    if (!ownRelayEnabled || !ownRelay?.url || !ownRelayKey) return null
+    const features = ownRelayCaps.peek(ownRelay.url, ownRelay.pin)
+    if (!features || !features.includes(SYNC_FEATURE)) return null
+    return {
+      url: ownRelay.url,
+      pin: ownRelay.pin,
+      supportsSync: true,
+      getAccessKey: async () => ownRelayKey,
+      fetch: createPinnedRelayFetch(ownRelay.pin),
+    }
+  }
   const configSync = new ConfigSyncService({
     userDataPath,
     getDeviceId: () => resolvedAccountDeviceId,
@@ -1790,12 +1814,26 @@ async function start(): Promise<void> {
       settings,
       themes,
       sshVault,
+      marketKeys,
+      sshSecrets,
+      ownRelayKey: {
+        read: async () => ownRelayKey,
+        write: async (key) => {
+          if (key) {
+            await saveAccessKey(userDataPath, identityCipher, key)
+            ownRelayKey = key
+          } else {
+            ownRelayKey = null
+          }
+        },
+      },
       agentHost: {
         readSnapshot: () => agentHost.readConfigSyncSnapshot(),
         applyChanges: (request) => agentHost.applyConfigSyncChanges(request),
       },
       log: configSyncLog,
     }),
+    getOwnRelaySyncConfig: ownRelaySyncConfig,
     listPluginBackends: (): ConfigSyncBackendOption[] =>
       agentHost.listPluginSyncBackends().map((backend) => ({
         id: backend.id,
@@ -1812,6 +1850,19 @@ async function start(): Promise<void> {
           getAccessToken: configSyncAccessToken,
           deviceId: resolvedAccountDeviceId,
           fetch: configSyncFetch,
+        })
+      }
+      if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+        const own = ownRelaySyncConfig()
+        if (!own) {
+          throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
+        }
+        return new KettuCloudSyncBackend({
+          id: OWN_RELAY_SYNC_BACKEND_ID,
+          syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
+          getAccessToken: own.getAccessKey,
+          deviceId: resolvedAccountDeviceId,
+          fetch: own.fetch,
         })
       }
       if (parsePluginSyncBackendId(backendId)) {
@@ -1838,7 +1889,10 @@ async function start(): Promise<void> {
     log: configSyncLog,
   })
   configSyncRef = configSync
-  configSync.onChange((state) => broadcast('config-sync:changed', state))
+  configSync.onChange((state) => {
+    broadcast('config-sync:changed', state)
+    hostAdmin?.syncChanged(state)
+  })
   void configSync.start().catch((error: unknown) => {
     configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
   })
@@ -2122,6 +2176,7 @@ async function start(): Promise<void> {
       sshVault: true,
       avatars: true,
       remoteDataControl: true,
+      configSync: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
@@ -2157,6 +2212,7 @@ async function start(): Promise<void> {
     inbox: {
       status: inboxStatus,
     },
+    sync: configSync,
     thumbnail: (id, version, layout) => artifacts.thumbnail(ownArtifact(id), version, layout),
     partThumbnail: (id, version, part) => artifacts.partThumbnail(ownArtifact(id), version, part),
     png: (id, version, page, size) => artifacts.png(ownArtifact(id), version, page, size),

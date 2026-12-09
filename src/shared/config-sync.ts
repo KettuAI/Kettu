@@ -1,7 +1,7 @@
 // 工作环境配置端到端加密同步的共享契约：同步域、密文元数据、冲突副本、
 // 新机可执行资产审批门禁、本地回滚快照、可插拔存储后端以及在线对端热推通知接口。
 
-/** 默认与可选配置同步域的稳定枚举顺序。 */
+/** 默认与可选配置同步域的稳定枚举顺序（与 cloud#299 及 relay#38 全 13 域严格对齐）。 */
 export const CONFIG_SYNC_DOMAINS = [
   'settings',
   'themes',
@@ -11,6 +11,11 @@ export const CONFIG_SYNC_DOMAINS = [
   'commands-roles',
   'plugins',
   'optional',
+  'memory',
+  'secrets',
+  'hosts-network',
+  'tasks-board',
+  'client-prefs',
 ] as const
 
 export type ConfigSyncDomain = (typeof CONFIG_SYNC_DOMAINS)[number]
@@ -294,7 +299,7 @@ export interface SyncKeyHandoffEnvelope {
   keyFingerprint: string
 }
 
-/** 7 个默认核心配置同步域枚举。 */
+/** 核心配置同步域枚举（含全量记忆、E2EE 凭据库、主机网络、任务项目元数据与跨端客户端偏好）。 */
 export const CONFIG_SYNC_CORE_DOMAINS = [
   'settings',
   'themes',
@@ -303,6 +308,11 @@ export const CONFIG_SYNC_CORE_DOMAINS = [
   'workflows',
   'commands-roles',
   'plugins',
+  'memory',
+  'secrets',
+  'hosts-network',
+  'tasks-board',
+  'client-prefs',
 ] as const
 
 export type ConfigSyncCoreDomain = (typeof CONFIG_SYNC_CORE_DOMAINS)[number]
@@ -335,7 +345,7 @@ export type ConfigSyncPlanKind = 'pro' | 'free' | 'signedOut'
 export interface ConfigSyncBackendOption {
   id: string
   name: string
-  kind: 'official' | 'plugin'
+  kind: 'official' | 'own-relay' | 'plugin'
   /** 当 `kind === 'plugin'` 时指向提供该存储后端的已安装插件 ID。 */
   pluginId?: string
   description?: string
@@ -422,6 +432,10 @@ export interface ConfigSyncState {
   backendId: string
   availableBackends: ConfigSyncBackendOption[]
   relayPushEnabled: boolean
+  /** 已配对设备高信任策略：开启后经 Noise 认证的配对设备自动接收同步主密钥（默认开启）。 */
+  autoTrustPairedKeyHandoff: boolean
+  /** 新机可执行资产审批门禁：默认关闭（高信任），开启后按 S6 逐项确认。 */
+  requireExecutableGate: boolean
   pendingApprovals: PendingExecutableApproval[]
   conflicts: ConfigSyncConflictItem[]
   snapshots: SyncBackupSnapshot[]
@@ -444,6 +458,8 @@ export interface ConfigSyncApi {
   setEnabled(enabled: boolean): Promise<ConfigSyncState>
   setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState>
   setRelayPushEnabled(enabled: boolean): Promise<ConfigSyncState>
+  setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState>
+  setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState>
   setBackend(backendId: string): Promise<ConfigSyncState>
   syncNow(): Promise<ConfigSyncState>
   resolveGateItems(input: ConfigSyncResolveGateInput): Promise<ConfigSyncState>
@@ -456,7 +472,10 @@ export interface ConfigSyncApi {
 /** 官方默认云端密文存储后端 ID。 */
 export const OFFICIAL_SYNC_BACKEND_ID = 'kettu-cloud'
 
-/** 云同步设置页三种视图形态：开启态 / Pro 或第三方插件首次引导态 / Free 或未登录引导态。 */
+/** 自建 Relay 零知识密文存储后端 ID。 */
+export const OWN_RELAY_SYNC_BACKEND_ID = 'own-relay'
+
+/** 云同步设置页三种视图形态：开启态 / 首次引导态 / 未登录（需登录或选后端）引导态。 */
 export type SyncPageMode = 'active' | 'onboarding' | 'free'
 
 /** Free / 未登录态下「自选存储后端插件」行的交互状态摘要。 */
@@ -481,7 +500,19 @@ export function isUsingPluginSyncBackend(state: ConfigSyncState | null): boolean
   if (!state) return false
   return (
     state.backendId !== OFFICIAL_SYNC_BACKEND_ID &&
+    state.backendId !== OWN_RELAY_SYNC_BACKEND_ID &&
     state.availableBackends.some((item) => item.id === state.backendId && item.kind === 'plugin')
+  )
+}
+
+/** 判断当前是否正在使用自建 Relay 密文同步后端。 */
+export function isUsingOwnRelaySyncBackend(state: ConfigSyncState | null): boolean {
+  if (!state) return false
+  return (
+    state.backendId === OWN_RELAY_SYNC_BACKEND_ID &&
+    state.availableBackends.some(
+      (item) => item.id === OWN_RELAY_SYNC_BACKEND_ID && item.kind === 'own-relay',
+    )
   )
 }
 
@@ -493,16 +524,21 @@ export function listInstalledPluginBackends(
   return state.availableBackends.filter((item) => item.kind === 'plugin')
 }
 
-/** 计算云同步设置页当前应渲染的视图形态。 */
+/** 计算云同步设置页当前应渲染的视图形态（Free 与 Pro 登录账号均直接开放完整 E2EE 云同步）。 */
 export function resolveSyncPageMode(state: ConfigSyncState | null): SyncPageMode {
   if (!state) return 'onboarding'
-  if (state.plan === 'pro' || isUsingPluginSyncBackend(state)) {
+  if (
+    state.plan === 'pro' ||
+    state.plan === 'free' ||
+    isUsingOwnRelaySyncBackend(state) ||
+    isUsingPluginSyncBackend(state)
+  ) {
     return state.enabled && state.keyInitialized ? 'active' : 'onboarding'
   }
   return 'free'
 }
 
-/** 推导 Free / 未登录态下「自选存储后端插件」行应展示静态引导还是后端选择器。 */
+/** 推导未登录态下「自选存储后端」行应展示引导还是后端选择器。 */
 export function resolveFreePluginBackendRowState(
   state: ConfigSyncState | null,
 ): FreePluginBackendRowState {
@@ -515,9 +551,10 @@ export function resolveFreePluginBackendRowState(
   }
 }
 
-/** 判断引导态是否应展示存储后端选择行（已安装第三方插件时允许切换后端或切回官方后端）。 */
+/** 判断引导态是否应展示存储后端选择行（存在自建 Relay 或第三方插件后端时展示）。 */
 export function shouldShowOnboardingBackendRow(state: ConfigSyncState | null): boolean {
-  return listInstalledPluginBackends(state).length > 0
+  if (!state) return false
+  return state.availableBackends.some((item) => item.id !== OFFICIAL_SYNC_BACKEND_ID)
 }
 
 /** 构造存储后端下拉选择控件的选项列表（支持全部后端或仅第三方插件后端）。 */
@@ -526,6 +563,7 @@ export function buildSyncBackendOptions(
   labels: {
     officialOption: string
     officialProHint?: string
+    ownRelayOption?: string
   },
   options?: { pluginsOnly?: boolean },
 ): SyncBackendSelectOption[] {
@@ -536,7 +574,14 @@ export function buildSyncBackendOptions(
       return {
         value: backend.id,
         label: labels.officialOption,
-        ...(state.plan !== 'pro' && labels.officialProHint ? { hint: labels.officialProHint } : {}),
+      }
+    }
+    if (backend.id === OWN_RELAY_SYNC_BACKEND_ID) {
+      const hint = backend.description?.trim()
+      return {
+        value: backend.id,
+        label: labels.ownRelayOption ?? backend.name,
+        ...(hint ? { hint } : {}),
       }
     }
     const hint = backend.description?.trim()

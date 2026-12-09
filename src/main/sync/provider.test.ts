@@ -632,4 +632,97 @@ describe('sync provider whitelist & sanitization', () => {
       assertNoSensitiveLeak({ text: '-----BEGIN OPENSSH PRIVATE KEY-----\nsecret' }),
     ).toThrow()
   })
+
+  it('支持 5 大新增同步域（memory / secrets / hosts-network / tasks-board / client-prefs）并严格阻断主机身份私钥进入 secrets 域', async () => {
+    const { assertSafeSecretsVaultItem } = await import('./provider')
+    const exported = exportPortableWorkspace({
+      settings: {
+        general: { language: 'zh-CN', defaultAgent: 'codex', sendKey: 'enter' },
+        appearance: { theme: 'dark', zoom: 1 },
+      },
+      memories: [
+        {
+          kind: 'memory',
+          layer: 'global',
+          id: 'pref-style',
+          title: 'Code style',
+          description: 'Short answers',
+          body: 'Prefer concise Chinese updates.',
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_000,
+        },
+        {
+          kind: 'memory',
+          layer: 'project',
+          id: 'arch-note',
+          projectKey: 'kettu',
+          title: 'Architecture',
+          description: 'Multi-process',
+          body: 'Main + agent-host + remote-host.',
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_001,
+        },
+      ],
+      secretsVault: {
+        providerKeys: { deepseek: 'sk-deepseek-test-1234567890' },
+        mcpValues: { 'srv-1': { API_TOKEN: 'tok-mcp-123' } },
+        sshSecrets: { 'cred-1': { passphrase: 'secret-passphrase' } },
+        ownRelayKey: 'own-relay-access-key-xyz',
+      },
+      hostsNetwork: {
+        relayPrefs: {
+          relayRegions: ['us-west'],
+          ownRelayEnabled: true,
+          ownRelayUrl: 'https://relay.example.com',
+          ownRelayPin: null,
+          allowUserForwards: true,
+          allowLanForwards: false,
+        },
+      },
+      tasksBoard: [
+        {
+          kind: 'project_meta',
+          key: 'kettu',
+          name: 'Kettu',
+          pinnedAt: 1_700_000_000_000,
+        },
+      ],
+    })
+
+    expect(Object.keys(exported.memory).sort()).toEqual([
+      'global:pref-style',
+      'project:kettu:arch-note',
+    ])
+    expect(Object.keys(exported.secrets).sort()).toEqual([
+      'mcp-values:srv-1',
+      'provider-key:deepseek',
+      'service:own-relay-key',
+      'ssh-secret:cred-1',
+    ])
+    expect(exported['hosts-network']['relay-prefs:default']).toMatchObject({
+      kind: 'relay_prefs',
+      ownRelayEnabled: true,
+      allowUserForwards: true,
+    })
+    expect(exported['tasks-board']['project:kettu']).toMatchObject({
+      kind: 'project_meta',
+      name: 'Kettu',
+    })
+    expect(exported['client-prefs']['prefs:default']).toMatchObject({
+      kind: 'client_prefs',
+      fields: {
+        'general.language': 'zh-CN',
+        'appearance.theme': 'dark',
+      },
+    })
+
+    // 严格拒绝主机/设备身份私钥与未知类型进入 secrets 域
+    expect(() => assertSafeSecretsVaultItem({ kind: 'unknown_kind' })).toThrow()
+    expect(() =>
+      assertSafeSecretsVaultItem({ kind: 'provider_key', hostIdentityKey: 'ed25519-priv' }),
+    ).toThrow()
+    expect(() =>
+      assertSafeSecretsVaultItem({ kind: 'ssh_secret', nested: { masterKey: 'raw' } }),
+    ).toThrow()
+  })
 })

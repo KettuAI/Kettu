@@ -4225,7 +4225,7 @@
     },
     "core": {
       "group": "同步内容",
-      "description": "仅同步可跨机迁移的配置与资产；所有 API Key、登录态、OAuth 令牌、对话副本与记忆绝不离开本机。",
+      "description": "每个同步域均由 256-bit 同步主密钥经 HKDF 派生独立子密钥端到端加密；主机与设备身份私钥永远不会离开本机。",
       "settings": {
         "name": "界面与交互偏好",
         "description": "语言、外观模式、字体字号、对话宽度、侧边栏与菜单栏小组件布局、通知与发送偏好（不含窗口坐标与本机路径）。"
@@ -4240,11 +4240,11 @@
       },
       "mcp": {
         "name": "MCP 服务器结构",
-        "description": "名称、URL、命令参数与工具过滤；不含密钥与 OAuth 令牌，新机拉回后标为待补凭据。"
+        "description": "名称、URL、命令参数与工具过滤；密钥与 OAuth 令牌由 E2EE 凭据库单独端到端加密同步。"
       },
       "workflows": {
         "name": "Workflows",
-        "description": "自建 Workflow 定义与默认步骤策略；新/变更项在新机运行前需本机批准。"
+        "description": "自建 Workflow 定义与默认步骤策略，在你的已配对电脑之间自动同步。"
       },
       "commandsRoles": {
         "name": "斜杠命令与智能体角色",
@@ -4252,15 +4252,35 @@
       },
       "plugins": {
         "name": "已安装插件清单",
-        "description": "Marketplace / GitHub 插件清单与非密钥设置；不含本地开发目录插件与插件密钥。"
+        "description": "Marketplace / GitHub 插件清单与非密钥设置；不含本地开发目录插件。"
+      },
+      "memory": {
+        "name": "全局、项目与 Bot 记忆",
+        "description": "端到端加密同步第一层全局记忆、第二层项目记忆（按仓库/目录名跨机匹配）与第三层 Bot 记忆。"
+      },
+      "secrets": {
+        "name": "E2EE 凭据库",
+        "description": "使用独立 HKDF 子密钥端到端加密同步模型服务商 API Key、MCP 密钥与 OAuth、插件密钥、Agent 环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。"
+      },
+      "hostsNetwork": {
+        "name": "主机、SSH 与中继偏好",
+        "description": "同步 SSH 服务器书签、中继区域偏好、自建中继地址及端口转发/文件收件箱策略。"
+      },
+      "tasksBoard": {
+        "name": "项目元数据与看板顺序",
+        "description": "按同名仓库或目录跨机同步项目名称、图标、脚本与置顶顺序。"
+      },
+      "clientPrefs": {
+        "name": "跨端客户端偏好",
+        "description": "轻量主题、字体、语言与交互偏好，供 Web、iOS、Android 与鸿蒙客户端快速解密对齐。"
       }
     },
     "optional": {
       "group": "可选扩展项",
-      "description": "以下项目带跨机降级保护或默认关闭，按需单独开启。",
+      "description": "与核心域协同工作的额外工作区模板与结构定义。",
       "botPersonas": {
         "name": "Bot 人设模板",
-        "description": "同步名称、Handle、人设提示词与回复模式；绝不同步渠道 Token 与常驻主机归属。"
+        "description": "同步名称、Handle、人设提示词与回复模式；渠道凭据仅在开启「E2EE 凭据库」时同步。"
       },
       "routines": {
         "name": "Routines 定时任务模板",
@@ -4268,15 +4288,15 @@
       },
       "sshBookmarks": {
         "name": "SSH 主机书签元数据",
-        "description": "仅同步别名、地址与端口元数据，绝不同步私钥文件，目标机使用本机 ssh-agent。"
+        "description": "同步别名、地址、端口与主机指纹；SSH 私钥与口令仅经「E2EE 凭据库」同步。"
       },
       "modelProviders": {
-        "name": "模型服务商无 Key 结构",
-        "description": "默认关闭。仅同步服务商地址、自定义模型清单与价格，绝不同步 API Key。"
+        "name": "模型服务商定义",
+        "description": "同步服务商地址、自定义模型清单与价格，与「E2EE 凭据库」中的 API Key 自动配对。"
       }
     },
     "crypto": {
-      "group": "端到端加密与恢复",
+      "group": "端到端加密与信任策略",
       "description": "256-bit 独立同步主密钥保存在本机系统钥匙串，按同步域经 HKDF 派生子密钥，服务端无法解密或找回。",
       "keyName": "同步主密钥",
       "fingerprintPrefix": "指纹",
@@ -4284,6 +4304,10 @@
       "lastVerified": "上次验证于 {{age}}",
       "viewRecovery": "查看恢复码",
       "transferToNew": "转交给新设备",
+      "autoTrustHandoffName": "已配对设备自动信任并接收主密钥",
+      "autoTrustHandoffDesc": "默认开启。已通过 Noise 授权配对的自有设备请求同步主密钥时自动放行，无需重复核对 6 位码。",
+      "executableGateName": "新机可执行配置启用人工审批门禁",
+      "executableGateDesc": "默认关闭（自有配对设备高信任）。开启后，来自其他设备的本地 stdio MCP、插件脚本与 Workflow 需逐项确认后激活。",
       "snapshotsName": "同步前本地快照",
       "snapshotsCatalogDesc": "每次应用远端变更前自动保留本地回滚备份。",
       "snapshotsDesc": "每次应用远端变更前自动保留最近 {{max}} 份本地备份，误改可一键回滚。",
@@ -4291,14 +4315,16 @@
     },
     "backend": {
       "group": "存储后端与在线热推",
-      "description": "主体内置官方云端密文库，也可在 Marketplace 安装社区同步后端插件改存到你自己的存储。",
+      "description": "默认内置官方零知识加密云库（Free 免费 1 GB / Pro 20 GB），也可直接选用你自己的自建 Relay 或第三方存储插件。",
       "storageName": "离线密文存储后端",
-      "storageDesc": "官方默认使用零知识加密 R2 存储，计入账号 20 GB 配额。",
-      "pluginStorageDesc": "使用已选第三方存储后端插件保存端到端加密密文，无需 Pro 订阅，也不占用官方云端配额。",
+      "storageDesc": "官方零知识加密 R2 存储，Free（1 GB）与 Pro（20 GB）账号均免费开放使用。",
+      "ownRelayStorageDesc": "将端到端加密密文直接存到你自己的自建 kettu-relay，无需登录官方账号，完全本地自主。",
+      "pluginStorageDesc": "使用已选第三方存储后端插件保存端到端加密密文，不依赖官方云端存储。",
       "officialOption": "Kettu Cloud（官方）",
-      "officialProHint": "需要 Pro 订阅；切回将返回免费引导页",
+      "ownRelayOption": "自建 Relay",
+      "officialProHint": "登录账号后即可使用官方云端",
       "relayPushName": "在线设备中继热推",
-      "relayPushDesc": "同账号已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"
+      "relayPushDesc": "已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"
     },
     "danger": {
       "group": "危险操作",
@@ -4312,39 +4338,41 @@
     "onboarding": {
       "heroGroup": "开启云同步",
       "title": "开启端到端加密工作环境同步",
-      "description": "登录新电脑或重装后，偏好设置、主题、Skills、脱敏 MCP 结构、Workflows、斜杠命令、智能体角色与插件清单自动回来；一台电脑改了，其他电脑跟着变。",
+      "description": "偏好设置、主题、Skills、全局/项目/Bot 记忆、E2EE 凭据库、MCP、Workflows、斜杠命令、角色、主机偏好与插件清单在你的所有设备间自动同步。",
       "startFresh": "开启全新云同步",
       "handoffFromPeer": "从在线电脑转交密钥",
       "restoreWithCode": "输入恢复码恢复",
       "syncedTitle": "会端到端加密同步",
-      "syncedItem1": "外观偏好、字体、侧边栏与小组件布局",
-      "syncedItem2": "主题、Skills、斜杠命令、智能体角色",
-      "syncedItem3": "MCP 脱敏结构、Workflows 与插件清单",
-      "syncedItem4": "可选：Bot 模板、Routine 模板（默认暂停）",
+      "syncedItem1": "偏好设置、主题、Skills、斜杠命令与智能体角色",
+      "syncedItem2": "全局、项目与 Bot 记忆，以及项目元数据与看板顺序",
+      "syncedItem3": "E2EE 凭据库（模型 Key、MCP/插件/Bot/SSH 凭据）",
+      "syncedItem4": "MCP 定义、Workflows、插件清单、SSH 书签与模板",
       "localOnlyTitle": "永远留在本机，绝不上云",
-      "localOnlyItem1": "所有 API Key、OAuth 令牌、账号与 SSH 私钥",
-      "localOnlyItem2": "本地项目路径、窗口坐标与本机直连端口",
-      "localOnlyItem3": "全部对话副本、搜索索引与 Artifacts 本体",
-      "localOnlyItem4": "全局与项目记忆（多机同步走纯中继插件）",
+      "localOnlyItem1": "主机 Ed25519/X25519 身份私钥与设备配对私钥",
+      "localOnlyItem2": "Kettu 账号 OAuth 会话令牌与本地备份密钥",
+      "localOnlyItem3": "本地绝对项目路径、窗口坐标与本机直连端口",
+      "localOnlyItem4": "全部完整对话副本、搜索索引与本地开发插件",
       "howKeyGroup": "新设备如何拿密钥",
       "way1Title": "方式一：在线已配对设备免抄写转交（推荐）",
-      "way1Desc": "两台电脑在线时，经既有 Noise 加密通道发起请求，在旧电脑核对 6 位安全码后点确认即可完成转交。",
+      "way1Desc": "两台电脑在线时，已配对的自有设备经 Noise 加密通道自动接收主密钥（若关闭自动信任则按 6 位安全码人工确认）。",
       "way1Badge": "免输入",
       "way2Title": "方式二：256-bit 格式化恢复码",
       "way2Desc": "首次开启时生成并建议存入密码管理器；所有旧电脑离线或重装时输入恢复码即可解密恢复。",
       "way2Badge": "零知识兜底"
     },
     "free": {
-      "heroGroup": "升级到 Pro",
-      "proTitle": "官方云端离线加密存储属于 Pro",
-      "proDesc": "升级 Pro（$12/月 或 $120/年）即可使用官方 20 GB 零知识加密密文库，支持换机重装与离线异步同步；Free 账号仍可免费使用下方的在线中继同步或第三方存储后端插件。",
-      "signedOutTitle": "登录 Kettu Pro 使用官方离线加密云同步",
-      "signedOutDesc": "登录后升级 Pro 即可启用官方 20 GB 零知识加密密文库；未登录或本地模式下仍可通过下方在线中继热推或安装第三方存储后端插件完成同步。",
-      "upgradePro": "升级到 Pro",
+      "heroGroup": "登录或选择存储后端",
+      "proTitle": "端到端加密云同步现已向所有账号免费开放",
+      "proDesc": "登录即可启用 Kettu Cloud 零知识加密云库（Free 1 GB / Pro 20 GB），也可直接使用下方的自建 Relay 或第三方存储后端插件。",
+      "signedOutTitle": "登录免费启用 Kettu Cloud 云同步，或选用自建存储后端",
+      "signedOutDesc": "所有 Kettu 账号均可免费使用端到端加密云同步（Free 1 GB / Pro 20 GB）；在本地模式下也可直接选用自建 Relay 或第三方存储后端插件。",
+      "signInAction": "登录 Kettu 账号",
+      "useOwnRelay": "使用自建 Relay 同步",
+      "upgradePro": "管理存储空间",
       "browsePlugins": "浏览第三方同步后端插件",
-      "availableGroup": "Free 账号现在就能用",
+      "availableGroup": "无需登录也能用",
       "relaySyncName": "在线电脑间经中继实时同步",
-      "relaySyncDesc": "当你的两台已配对电脑同时在线时，经官方中继端到端加密同步配置变更，不落官方云端存储。",
+      "relaySyncDesc": "当你的两台已配对电脑同时在线时，经中继端到端加密同步配置变更。",
       "pluginBackendName": "自选存储后端插件（Git / WebDAV / S3）",
       "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
       "pluginBackendInstalledDesc_other": "已检测到 {{count}} 个存储后端插件，选择一个即可继续初始化端到端加密同步。",
