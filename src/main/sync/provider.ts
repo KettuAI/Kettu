@@ -89,6 +89,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.theme',
   'appearance.colorTheme',
   'appearance.appIcon',
+  // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
+  // colored tray choice does not overwrite a macOS monochrome template preference across machines.
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.conversationWidth',

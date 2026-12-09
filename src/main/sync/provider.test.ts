@@ -119,6 +119,8 @@ describe('sync provider whitelist & sanitization', () => {
       appearance: {
         theme: 'dark',
         colorTheme: 'nord',
+        trayIconStyle: 'brand',
+        trayIconColor: '#3C85E9',
         textSize: 'large',
         codeSize: 'default',
         conversationWidth: 'wide',
@@ -178,6 +180,8 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['general.lightModel']).toBeUndefined()
     expect(portable['general.openAtLogin']).toBeUndefined()
     expect(portable['general.agentPasswords']).toBeUndefined()
+    expect(portable['appearance.trayIconStyle']).toBeUndefined()
+    expect(portable['appearance.trayIconColor']).toBeUndefined()
     expect(portable['general.scratchRoot']).toBeUndefined()
     expect(portable['terminal.shellPath']).toBeUndefined()
     expect(portable['git.worktreeRoot']).toBeUndefined()

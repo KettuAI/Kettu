@@ -390,6 +390,91 @@
         "origami-rose": "折纸玫红"
       }
     },
+    "trayIcon": {
+      "nameMac": "菜单栏图标",
+      "nameWindows": "通知区域图标",
+      "nameLinux": "系统托盘图标",
+      "descriptionMac": "显示在系统顶部菜单栏。默认由系统随壁纸着色，也可切换彩色狐狸或自定义颜色。",
+      "descriptionWindows": "显示在任务栏右下角通知区域。可按任务栏背景自由切换样式或自定义配色。",
+      "descriptionLinux": "显示在系统托盘中。可按桌面面板背景切换样式或自定义配色。",
+      "colorName": "托盘图标颜色",
+      "colorDescription": "当菜单栏或托盘图标样式设为「自定义颜色」时使用的十六进制颜色。",
+      "keywords": "菜单栏 托盘 通知区域 图标 颜色 调色 换色 单色 纯白 纯黑 彩色狐狸 跟随应用图标 menu bar tray icon color",
+      "colorKeywords": "菜单栏 托盘 图标 颜色 十六进制 调色 color hex",
+      "previewGroup": "预览背景",
+      "defaultBadge": "默认",
+      "recommendedBadge": "推荐",
+      "options": {
+        "default": "系统默认",
+        "auto": "自动单色",
+        "autoMac": "自动（模板）",
+        "brand": "彩色狐狸",
+        "app-icon": "跟随应用图标",
+        "white": "纯白",
+        "black": "纯黑",
+        "color": "自定义颜色"
+      },
+      "subtitles": {
+        "autoMac": "系统随壁纸反色",
+        "autoOther": "适配深浅与强调色",
+        "brand": "全底色高辨识",
+        "app-icon": "同步上方所选",
+        "white": "深色/透明栏锁定",
+        "black": "浅色栏锁定",
+        "color": "任意单色染色"
+      },
+      "scenes": {
+        "win-navy": "深蓝强调色",
+        "win-light": "浅色任务栏",
+        "win-dark": "深色任务栏",
+        "win-mica": "半透明壁纸",
+        "mac-light": "浅色壁纸",
+        "mac-dark": "深色壁纸",
+        "mac-color": "彩色壁纸",
+        "mac-notch": "刘海黑栏",
+        "lin-gnome": "GNOME 深色",
+        "lin-kde": "KDE 浅色"
+      },
+      "swatches": {
+        "label": "精选配色",
+        "fox": "狐狸橙",
+        "blue": "控件蓝",
+        "mint": "松青绿",
+        "violet": "紫罗兰",
+        "amber": "琥珀金",
+        "rose": "玫红",
+        "wheel": "自定义色轮",
+        "hex": "十六进制颜色"
+      },
+      "contrast": {
+        "brand": "清晰 · 峰值 {{ratio}}:1",
+        "appIcon": "含 0.5px 外框保底",
+        "ok": "对比度 {{ratio}}:1 · 清晰",
+        "low": "对比度 {{ratio}}:1 · 偏低",
+        "warning": "当前颜色 {{color}} 与此背景对比度仅 {{ratio}}:1，可能不易看清。",
+        "suggestFox": "改用狐狸橙",
+        "suggestWhite": "改用纯白",
+        "suggestBlack": "改用纯黑"
+      },
+      "notes": {
+        "autoMac": "使用 macOS 模板图像，系统随壁纸明暗自动着色为黑或白。",
+        "autoWindows": "同时检测任务栏浅/深模式与主题强调色亮度，自动切换黑白分层狐狸。",
+        "autoLinux": "遵循桌面色彩方案，GNOME 深色顶栏始终使用白色分层狐狸。",
+        "brandMac": "以固定原色在菜单栏绘制狐狸橙图标，不随壁纸反色。",
+        "brandOther": "推荐默认：在浅色、深色、深蓝强调色与半透明任务栏上均保持高辨识度。",
+        "appIcon": "同步上方应用图标（当前：{{name}}），并在相近底色下自动添加 0.5px 柔和外框防隐形。",
+        "white": "强制显示纯白分层狐狸，适合深色、强调色或半透明任务栏。",
+        "black": "强制显示纯黑分层狐狸，适合浅色任务栏。",
+        "color": "以固定单色 {{color}} 绘制分层狐狸，保留 100 / 85 / 55 / 62% 明暗层次。"
+      },
+      "hidden": {
+        "titleMac": "菜单栏图标已隐藏",
+        "titleWindows": "通知区域图标已隐藏",
+        "titleLinux": "系统托盘图标已隐藏",
+        "description": "你在「设置 › 通用」中关闭了显示，开启后可在此调整样式与颜色。",
+        "show": "重新显示"
+      }
+    },
     "textSize": {
       "name": "文字大小",
       "description": "输入框：14、15 或 16 px，对话比它小 1 px。",
@@ -499,6 +584,9 @@
     "groups": {
       "theme": "主题",
       "appIcon": "应用图标",
+      "trayIconMac": "菜单栏图标",
+      "trayIconWindows": "通知区域图标",
+      "trayIconLinux": "系统托盘图标",
       "scale": "缩放与文字",
       "conversation": "会话",
       "window": "窗口",

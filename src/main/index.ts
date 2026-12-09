@@ -503,6 +503,7 @@ async function start(): Promise<void> {
         }
       : {}),
   })
+  tray.setAppearance(settings.get().appearance)
   tray.setVisible(settings.get().general.trayIcon)
 
   const mediaGrants = new MediaGrants()
@@ -2338,6 +2339,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('appearance')) {
       applyAppIcon(next.appearance.appIcon)
+      tray.setAppearance(next.appearance)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
       applyAlwaysOnTop(next.appearance.alwaysOnTop)

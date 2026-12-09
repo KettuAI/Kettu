@@ -3982,3 +3982,47 @@ describe('appearance.zoom 默认缩放与重置行为', () => {
     expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
   })
 })
+
+describe('appearance.trayIconStyle and appearance.trayIconColor', () => {
+  it('defaults to null style (platform default) and fox orange color, validates patches and normalizes hex', async () => {
+    expect(DEFAULT_SETTINGS.appearance.trayIconStyle).toBeNull()
+    expect(DEFAULT_SETTINGS.appearance.trayIconColor).toBe('#FA5615')
+    const initial = (await SettingsStore.load(dir)).get().appearance
+    expect(initial.trayIconStyle).toBeNull()
+    expect(initial.trayIconColor).toBe('#FA5615')
+
+    const patch = validateSettingsPatch({
+      appearance: { trayIconStyle: 'color', trayIconColor: '#3c85e9' },
+    })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.trayIconStyle).toBe('color')
+    expect(next.appearance.trayIconColor).toBe('#3C85E9')
+
+    const shortHex = mergeSettings(
+      next,
+      validateSettingsPatch({ appearance: { trayIconColor: '#f50' } }),
+    )
+    expect(shortHex.appearance.trayIconColor).toBe('#FF5500')
+
+    expect(() =>
+      validateSettingsPatch({ appearance: { trayIconStyle: 'invalid' as never } }),
+    ).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { trayIconColor: 'not-a-color' } })).toThrow()
+
+    await save({
+      version: 1,
+      appearance: { trayIconStyle: 'brand', trayIconColor: '#10b981' },
+    })
+    const loaded = (await SettingsStore.load(dir)).get().appearance
+    expect(loaded.trayIconStyle).toBe('brand')
+    expect(loaded.trayIconColor).toBe('#10B981')
+
+    await save({
+      version: 1,
+      appearance: { trayIconStyle: 'unknown', trayIconColor: 'bad' },
+    })
+    const recovered = (await SettingsStore.load(dir)).get().appearance
+    expect(recovered.trayIconStyle).toBeNull()
+    expect(recovered.trayIconColor).toBe('#FA5615')
+  })
+})

@@ -84,6 +84,7 @@ import {
   UpdateRow,
 } from './about-section'
 import { AppIconTiles } from './app-icon-section'
+import { TrayIconSection } from './tray-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
 import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
@@ -464,6 +465,20 @@ export function useAppearanceSection(): SectionDef {
         ? 'appearance.appIcon.descriptionWindows'
         : 'appearance.appIcon.descriptionLinux',
   )
+  const trayIconGroupLabel = t(
+    isMac
+      ? 'appearance.groups.trayIconMac'
+      : isWindows
+        ? 'appearance.groups.trayIconWindows'
+        : 'appearance.groups.trayIconLinux',
+  )
+  const trayIconDescription = t(
+    isMac
+      ? 'appearance.trayIcon.descriptionMac'
+      : isWindows
+        ? 'appearance.trayIcon.descriptionWindows'
+        : 'appearance.trayIcon.descriptionLinux',
+  )
   const zoomKeys = [formatShortcut('Mod+='), formatShortcut('Mod+-')] as const
   const zoomDescription = t('appearance.zoom.description', {
     zoomIn: zoomKeys[0],
@@ -504,6 +519,22 @@ export function useAppearanceSection(): SectionDef {
         }),
         layout: 'custom',
         render: () => <AppIconTiles />,
+      },
+      {
+        id: 'tray-icon-style',
+        setting: 'appearance.tray-icon-style',
+        group: group('tray-icon', trayIconGroupLabel, {
+          description: trayIconDescription,
+          plain: true,
+        }),
+        layout: 'custom',
+        render: () => <TrayIconSection />,
+      },
+      {
+        id: 'tray-icon-color',
+        setting: 'appearance.tray-icon-color',
+        searchOnly: true,
+        render: () => null,
       },
       {
         id: 'zoom',

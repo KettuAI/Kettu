@@ -391,6 +391,91 @@
         "origami-rose": "Origami Rose"
       }
     },
+    "trayIcon": {
+      "nameMac": "Menu bar icon",
+      "nameWindows": "Notification area icon",
+      "nameLinux": "System tray icon",
+      "descriptionMac": "Shown in the macOS menu bar. Follows the wallpaper by default, or switch to the colored fox or a custom color.",
+      "descriptionWindows": "Shown in the Windows notification area. Switch styles or tint colors to keep it clear on any taskbar.",
+      "descriptionLinux": "Shown in the Linux system tray. Switch styles or tint colors for your desktop panel.",
+      "colorName": "Tray icon color",
+      "colorDescription": "Custom hex color used when the tray or menu bar icon style is set to Custom color.",
+      "keywords": "menu bar tray notification area icon color tint monochrome white black orange fox follow app icon",
+      "colorKeywords": "menu bar tray icon color hex custom tint",
+      "previewGroup": "Preview background",
+      "defaultBadge": "Default",
+      "recommendedBadge": "Recommended",
+      "options": {
+        "default": "Platform default",
+        "auto": "Automatic",
+        "autoMac": "Auto (template)",
+        "brand": "Colored fox",
+        "app-icon": "Follow app icon",
+        "white": "White",
+        "black": "Black",
+        "color": "Custom color"
+      },
+      "subtitles": {
+        "autoMac": "Tinted by wallpaper",
+        "autoOther": "Adapts to bar & accent",
+        "brand": "Clear on every bar",
+        "app-icon": "Matches selection above",
+        "white": "Locked for dark bars",
+        "black": "Locked for light bars",
+        "color": "Any layered tint"
+      },
+      "scenes": {
+        "win-navy": "Accent blue",
+        "win-light": "Light bar",
+        "win-dark": "Dark bar",
+        "win-mica": "Translucent",
+        "mac-light": "Light bar",
+        "mac-dark": "Dark bar",
+        "mac-color": "Color wallpaper",
+        "mac-notch": "Dark notch",
+        "lin-gnome": "GNOME dark",
+        "lin-kde": "KDE light"
+      },
+      "swatches": {
+        "label": "Curated colors",
+        "fox": "Fox orange",
+        "blue": "Control blue",
+        "mint": "Mint green",
+        "violet": "Violet",
+        "amber": "Amber",
+        "rose": "Rose",
+        "wheel": "Color picker",
+        "hex": "Hex color"
+      },
+      "contrast": {
+        "brand": "Clear · peak {{ratio}}:1",
+        "appIcon": "0.5 px edge guard",
+        "ok": "Contrast {{ratio}}:1 · Clear",
+        "low": "Contrast {{ratio}}:1 · Low",
+        "warning": "Color {{color}} has {{ratio}}:1 contrast on this bar and may be hard to spot.",
+        "suggestFox": "Use fox orange",
+        "suggestWhite": "Use white",
+        "suggestBlack": "Use black"
+      },
+      "notes": {
+        "autoMac": "Uses a macOS template image tinted automatically for light or dark wallpapers.",
+        "autoWindows": "Reads taskbar light/dark mode and accent color luminance to switch between white and black.",
+        "autoLinux": "Follows your desktop color scheme and keeps white on GNOME's dark top bar.",
+        "brandMac": "Draws the fox orange mark in fixed colors without macOS template tinting.",
+        "brandOther": "Recommended: stays crisp on light, dark, colored accent and translucent bars.",
+        "appIcon": "Mirrors your chosen app icon ({{name}}) with an automatic 0.5 px edge guard on matching bars.",
+        "white": "Always draws the layered white fox—handy for dark, colored or translucent bars.",
+        "black": "Always draws the layered black fox—handy for light bars.",
+        "color": "Draws the layered fox in fixed {{color}} while keeping its four-level shading."
+      },
+      "hidden": {
+        "titleMac": "Menu bar icon is hidden",
+        "titleWindows": "Notification area icon is hidden",
+        "titleLinux": "System tray icon is hidden",
+        "description": "Turned off in Settings › General. Show it again to customize its style and color.",
+        "show": "Show again"
+      }
+    },
     "textSize": {
       "name": "Text size",
       "description": "The composer: 14, 15 or 16 px. The thread is a pixel smaller.",
@@ -500,6 +585,9 @@
     "groups": {
       "theme": "Theme",
       "appIcon": "App icon",
+      "trayIconMac": "Menu bar icon",
+      "trayIconWindows": "Notification area icon",
+      "trayIconLinux": "System tray icon",
       "scale": "Zoom and text",
       "conversation": "Conversation",
       "window": "Window",

@@ -10,75 +10,65 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  systemPreferences,
   Tray,
   type MenuItemConstructorOptions,
 } from 'electron'
 import type { BusyCounts } from '@shared/host-control'
 import { relaySummary, type RemoteStatus } from '@shared/remote/status'
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_TRAY_ICON_COLOR,
+  normalizeAppIcon,
+  normalizeTrayIconColor,
+  resolveTrayIconStyle,
+  type AppIcon,
+  type TrayIconStyle,
+} from '@shared/settings'
+import { appIconPath } from './app-icon'
 import { isDebugRun } from './debug-mode'
 import { t } from './i18n'
 import { createLogger } from './log'
+import { buildAppIconTrayImage, buildTintedNativeImage } from './tray-image'
+import {
+  isWindowsAccentDark,
+  linuxTrayIsWhite,
+  parseColorScheme,
+  parseWindowsAccentColorRgb,
+  parseWindowsAccentDark,
+  parseWindowsPersonalize,
+  parseWindowsSystemDark,
+  trayImageName,
+  windowsTrayIsWhite,
+  type WindowsPersonalizeValues,
+} from './tray-logic'
+
+export {
+  isWindowsAccentDark,
+  linuxTrayIsWhite,
+  parseColorScheme,
+  parseWindowsAccentColorRgb,
+  parseWindowsAccentDark,
+  parseWindowsPersonalize,
+  parseWindowsSystemDark,
+  trayImageName,
+  windowsTrayIsWhite,
+  type WindowsPersonalizeValues,
+}
 
 const log = createLogger('tray')
 
 const THEME_QUERY_TIMEOUT_MS = 2000
+const MAX_CACHED_IMAGES = 32
 const WINDOWS_PERSONALIZE_KEY =
   'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize'
-const WINDOWS_SYSTEM_LIGHT_VALUE = 'SystemUsesLightTheme'
-// The light value of the XDG desktop portal's org.freedesktop.appearance color-scheme.
-const PREFERS_LIGHT = 2
+const WINDOWS_DWM_KEY = 'HKCU\\Software\\Microsoft\\Windows\\DWM'
+const WINDOWS_ACCENT_COLOR_VALUE = 'AccentColor'
 
-/**
- * Which of resources/tray's images the icon shows. On macOS it is one template image the system
- * tints for each menu bar, whose ink follows the wallpaper rather than the appearance, so nothing
- * there picks between images.
- */
-export function trayImageName(platform: NodeJS.Platform, white: boolean): string {
-  if (platform === 'darwin') return 'tray-menubar.png'
-  const name = `tray-${white ? 'white' : 'black'}`
-  return platform === 'win32' ? `${name}.ico` : `${name}.png`
-}
-
-/** The color scheme in gdbus's reply to the portal, or null when it holds none. */
-export function parseColorScheme(reply: string): number | null {
-  const match = /uint32 (\d+)/.exec(reply)
-  return match ? Number(match[1]) : null
-}
-
-/**
- * Linux trays tint nothing, so the glyph is black only where the desktop prefers light and is not
- * GNOME, whose top bar is dark in both schemes.
- */
-export function linuxTrayIsWhite(
-  currentDesktop: string | undefined,
-  scheme: number | null,
-): boolean {
-  const gnome = (currentDesktop ?? '').split(':').some((name) => name.toUpperCase() === 'GNOME')
-  return gnome || scheme !== PREFERS_LIGHT
-}
-
-/**
- * Parses `reg.exe query ... /v SystemUsesLightTheme` output. Returns `true` when the Windows
- * taskbar/system UI uses the dark theme (`0x0`, needing a white tray glyph), `false` when it uses
- * the light theme (`0x1`), or `null` when the value is absent or malformed.
- */
-export function parseWindowsSystemDark(output: string): boolean | null {
-  const match = /^\s*SystemUsesLightTheme\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)\s*$/im.exec(output)
-  if (!match) return null
-  const raw = match[1]!
-  const value = raw.toLowerCase().startsWith('0x') ? Number.parseInt(raw, 16) : Number(raw)
-  if (value === 0) return true
-  if (value === 1) return false
-  return null
-}
-
-/**
- * Windows trays follow the taskbar's system theme (`SystemUsesLightTheme`) rather than the app's
- * theme, falling back to Electron's `shouldUseDarkColorsForSystemIntegratedUI` when the registry
- * value cannot be read.
- */
-export function windowsTrayIsWhite(systemDark: boolean | null, fallbackDark: boolean): boolean {
-  return systemDark ?? fallbackDark
+export interface TrayAppearance {
+  trayIconStyle: TrayIconStyle | null
+  trayIconColor: string
+  appIcon: AppIcon
 }
 
 /** The menu's first line: how many sessions run and how many of them need approval. */
@@ -155,17 +145,10 @@ async function readColorScheme(signal?: AbortSignal): Promise<number | null> {
   return reply === null ? null : parseColorScheme(reply)
 }
 
-/**
- * Reads Windows' `SystemUsesLightTheme` registry value directly so the tray matches the taskbar
- * theme on startup even when the app uses a light theme (Electron's
- * `shouldUseDarkColorsForSystemIntegratedUI` falls back to the app theme before the first native
- * theme update).
- */
-function readWindowsSystemDark(signal?: AbortSignal): Promise<boolean | null> {
+function queryWindowsRegistry(args: string[], signal?: AbortSignal): Promise<string | null> {
   if (signal?.aborted) return Promise.resolve(null)
   const root = process.env['SystemRoot']
   const regExe = root ? win32.join(root, 'System32', 'reg.exe') : 'reg.exe'
-  const args = ['query', WINDOWS_PERSONALIZE_KEY, '/v', WINDOWS_SYSTEM_LIGHT_VALUE]
   return new Promise((resolve) => {
     execFile(
       regExe,
@@ -177,29 +160,61 @@ function readWindowsSystemDark(signal?: AbortSignal): Promise<boolean | null> {
         maxBuffer: 64 * 1024,
         signal,
       },
-      (error, stdout) => resolve(error ? null : parseWindowsSystemDark(String(stdout))),
+      (error, stdout) => resolve(error ? null : String(stdout)),
     )
   })
+}
+
+/**
+ * Reads Windows' taskbar theme and accent color prevalence directly from the registry so the tray
+ * matches dark, light and colored-accent taskbars accurately on startup and after theme changes.
+ */
+async function readWindowsTaskbarHint(signal?: AbortSignal): Promise<{
+  systemDark: boolean | null
+  colorPrevalence: boolean | null
+  accentDark: boolean | null
+}> {
+  const personalizeOut = await queryWindowsRegistry(['query', WINDOWS_PERSONALIZE_KEY], signal)
+  const parsed = personalizeOut
+    ? parseWindowsPersonalize(personalizeOut)
+    : { systemDark: null, colorPrevalence: null }
+  let accentDark: boolean | null = null
+  if (parsed.colorPrevalence === true) {
+    const dwmOut = await queryWindowsRegistry(
+      ['query', WINDOWS_DWM_KEY, '/v', WINDOWS_ACCENT_COLOR_VALUE],
+      signal,
+    )
+    accentDark = dwmOut ? parseWindowsAccentDark(dwmOut) : null
+  }
+  return { ...parsed, accentDark }
 }
 
 interface SystemThemeHint {
   linuxScheme?: number | null
   windowsDark?: boolean | null
+  windowsColorPrevalence?: boolean | null
+  windowsAccentDark?: boolean | null
 }
 
 /**
- * Windows follows the taskbar's mode (`SystemUsesLightTheme`), falling back to Electron's system
- * UI hint when the registry cannot be read. Linux reads the XDG desktop portal scheme.
+ * Windows follows the taskbar's mode (`ColorPrevalence` + `AccentColor`, then `SystemUsesLightTheme`),
+ * Linux reads the XDG desktop portal scheme, and macOS falls back to `nativeTheme.shouldUseDarkColors`
+ * for adaptive app-icon edge outlines.
  */
 function whiteGlyph(platform: NodeJS.Platform, hint: SystemThemeHint = {}): boolean {
   if (platform === 'win32') {
     return windowsTrayIsWhite(
       hint.windowsDark ?? null,
       nativeTheme.shouldUseDarkColorsForSystemIntegratedUI,
+      hint.windowsColorPrevalence ?? null,
+      hint.windowsAccentDark ?? null,
     )
   }
   if (platform === 'linux') {
     return linuxTrayIsWhite(process.env['XDG_CURRENT_DESKTOP'], hint.linuxScheme ?? null)
+  }
+  if (platform === 'darwin') {
+    return nativeTheme.shouldUseDarkColors
   }
   return false
 }
@@ -239,7 +254,10 @@ export class KettuTray {
   private counts: BusyCounts = { running: 0, waiting: 0 }
   private remote: Pick<RemoteStatus, 'state' | 'online' | 'relay'> = { state: 'off', online: [] }
   private white = false
-  // Read once each from disk, as the taskbar's mode switches between black and white.
+  private style: TrayIconStyle
+  private color: string = DEFAULT_TRAY_ICON_COLOR
+  private appIcon: AppIcon = DEFAULT_SETTINGS.appearance.appIcon
+  // Cached rendered images keyed by style/color/appIcon/polarity, bounded for live color edits.
   private readonly images = new Map<string, Electron.NativeImage>()
   // Only the latest theme reading applies, since async OS queries can answer out of order.
   private reading = 0
@@ -252,6 +270,7 @@ export class KettuTray {
 
   constructor(private readonly deps: TrayDeps) {
     this.platform = deps.platform ?? process.platform
+    this.style = resolveTrayIconStyle(null, this.platform)
   }
 
   get visible(): boolean {
@@ -261,6 +280,22 @@ export class KettuTray {
   setVisible(visible: boolean): void {
     if (visible) this.start()
     else this.stop()
+  }
+
+  /** Applies tray icon style, custom tint color, and selected app icon immediately. */
+  setAppearance(appearance: TrayAppearance): void {
+    const nextStyle = resolveTrayIconStyle(appearance.trayIconStyle, this.platform)
+    const nextColor = normalizeTrayIconColor(appearance.trayIconColor) ?? DEFAULT_TRAY_ICON_COLOR
+    const nextAppIcon = normalizeAppIcon(appearance.appIcon) ?? DEFAULT_SETTINGS.appearance.appIcon
+    if (nextStyle === this.style && nextColor === this.color && nextAppIcon === this.appIcon) {
+      return
+    }
+    this.style = nextStyle
+    this.color = nextColor
+    this.appIcon = nextAppIcon
+    if (this.tray && !this.tray.isDestroyed()) {
+      this.tray.setImage(this.image())
+    }
   }
 
   start(): void {
@@ -275,9 +310,13 @@ export class KettuTray {
         if (event.altKey || event.ctrlKey || !this.deps.togglePanel?.(bounds)) this.popUpMenu()
       })
       this.tray.on('right-click', () => this.popUpMenu())
+      nativeTheme.on('updated', this.onNativeThemeUpdated)
     } else if (this.platform === 'win32' || this.platform === 'linux') {
       this.tray.on('click', () => this.deps.open())
       nativeTheme.on('updated', this.onNativeThemeUpdated)
+      if (this.platform === 'win32') {
+        systemPreferences.on('accent-color-changed', this.onNativeThemeUpdated)
+      }
       void this.readTheme()
     }
     this.updateMenu()
@@ -293,8 +332,9 @@ export class KettuTray {
     this.reading++
     this.themeAbort?.abort()
     this.themeAbort = null
-    if (this.platform === 'win32' || this.platform === 'linux') {
-      nativeTheme.off('updated', this.onNativeThemeUpdated)
+    nativeTheme.off('updated', this.onNativeThemeUpdated)
+    if (this.platform === 'win32') {
+      systemPreferences.off('accent-color-changed', this.onNativeThemeUpdated)
     }
     const tray = this.tray
     this.tray = null
@@ -389,14 +429,46 @@ export class KettuTray {
     this.tray.popUpContextMenu(this.menu())
   }
 
+  private cacheKey(): string {
+    if (this.style === 'color') return `${this.platform}:color:${this.color}`
+    if (this.style === 'app-icon')
+      return `${this.platform}:app:${this.appIcon}:${this.white ? 1 : 0}`
+    if (this.style === 'auto') return `${this.platform}:auto:${this.white ? 1 : 0}`
+    return `${this.platform}:${this.style}`
+  }
+
+  private maskPath(): string {
+    if (this.platform === 'darwin') return join(imagesDir(), 'tray-menubar.png')
+    if (this.platform === 'win32') return join(imagesDir(), 'tray-mask.png')
+    return join(imagesDir(), 'tray-white.png')
+  }
+
   private image(): Electron.NativeImage {
-    const name = trayImageName(this.platform, this.white)
-    const cached = this.images.get(name)
+    const key = this.cacheKey()
+    const cached = this.images.get(key)
     if (cached) return cached
-    const image = nativeImage.createFromPath(join(imagesDir(), name))
-    if (image.isEmpty()) log.warn(`The tray image ${name} is missing`)
-    if (this.platform === 'darwin') image.setTemplateImage(true)
-    this.images.set(name, image)
+
+    let image: Electron.NativeImage
+    if (this.style === 'app-icon') {
+      const pngPath = appIconPath(this.appIcon, 'linux')
+      image = buildAppIconTrayImage(pngPath, this.platform, this.appIcon, this.white)
+    } else if (
+      this.style === 'color' ||
+      (this.platform === 'darwin' && (this.style === 'white' || this.style === 'black'))
+    ) {
+      const hex =
+        this.style === 'white' ? '#FFFFFF' : this.style === 'black' ? '#000000' : this.color
+      const mask = nativeImage.createFromPath(this.maskPath())
+      image = buildTintedNativeImage(mask, hex)
+    } else {
+      const name = trayImageName(this.platform, this.white, this.style)
+      image = nativeImage.createFromPath(join(imagesDir(), name))
+      if (image.isEmpty()) log.warn(`The tray image ${name} is missing`)
+      if (this.platform === 'darwin') image.setTemplateImage(this.style === 'auto')
+    }
+
+    if (this.images.size >= MAX_CACHED_IMAGES) this.images.clear()
+    this.images.set(key, image)
     return image
   }
 
@@ -413,7 +485,12 @@ export class KettuTray {
       } else if (this.platform === 'win32') {
         controller = new AbortController()
         this.themeAbort = controller
-        hint = { windowsDark: await readWindowsSystemDark(controller.signal) }
+        const winHint = await readWindowsTaskbarHint(controller.signal)
+        hint = {
+          windowsDark: winHint.systemDark,
+          windowsColorPrevalence: winHint.colorPrevalence,
+          windowsAccentDark: winHint.accentDark,
+        }
       }
       const white = whiteGlyph(this.platform, hint)
       if (
@@ -425,7 +502,9 @@ export class KettuTray {
         return
       }
       this.white = white
-      this.tray.setImage(this.image())
+      if (this.style === 'auto' || this.style === 'app-icon') {
+        this.tray.setImage(this.image())
+      }
     } finally {
       if (controller && this.themeAbort === controller) this.themeAbort = null
     }

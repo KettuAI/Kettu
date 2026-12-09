@@ -25,6 +25,17 @@ import {
   type ToolbarHideableItem,
   type ToolbarItem,
 } from './toolbar'
+import {
+  DEFAULT_TRAY_ICON_COLOR,
+  defaultTrayIconStyle,
+  isTrayIconColor,
+  isTrayIconStyle,
+  normalizeTrayIconColor,
+  normalizeTrayIconStyle,
+  resolveTrayIconStyle,
+  TRAY_ICON_STYLES,
+  type TrayIconStyle,
+} from './tray-icon'
 import { cloneTrayWidgets, DEFAULT_TRAY_WIDGETS, type TrayWidgetItem } from './tray-widgets'
 import type { UserFonts } from './user-fonts'
 import {
@@ -53,6 +64,17 @@ export {
   type ToolbarLayout,
   type ToolbarSide,
 } from './toolbar'
+export {
+  DEFAULT_TRAY_ICON_COLOR,
+  defaultTrayIconStyle,
+  isTrayIconColor,
+  isTrayIconStyle,
+  normalizeTrayIconColor,
+  normalizeTrayIconStyle,
+  resolveTrayIconStyle,
+  TRAY_ICON_STYLES,
+  type TrayIconStyle,
+}
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
 export {
   cjkFontKey,
@@ -215,6 +237,8 @@ export interface SettingsFile {
     theme: 'system' | 'light' | 'dark' // the color mode, which picks a theme's variant
     colorTheme: string // an installed theme's id, or BUILTIN_THEME_ID
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
+    trayIconStyle: TrayIconStyle | null // null resolves per platform: brand on Windows, auto on macOS/Linux
+    trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     textSize: 'small' | 'default' | 'large' // the composer: 14, 15 or 16 px; thread prose a pixel less
     codeSize: CodeSize // step for code blocks, inline code, the editor and diffs (-1, 0 or +1 px)
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
@@ -761,6 +785,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     theme: 'system',
     colorTheme: BUILTIN_THEME_ID,
     appIcon: 'kettu',
+    trayIconStyle: null,
+    trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     textSize: 'default',
     codeSize: 'default',
     conversationWidth: 'standard',

@@ -41,7 +41,11 @@ import {
   AGENT_COLORS,
   isAgentColor,
   nextAgentColor,
+  DEFAULT_TRAY_ICON_COLOR,
   normalizeAppIcon,
+  normalizeTrayIconColor,
+  normalizeTrayIconStyle,
+  TRAY_ICON_STYLES,
   isFontFamilyName,
   isLinkSite,
   isSessionTitleConstraints,
@@ -321,6 +325,16 @@ const isAppIconChoice: Check = (value, path) =>
   normalizeAppIcon(value) !== null
     ? null
     : `"${path}" must be one of ${APP_ICONS.map((v) => JSON.stringify(v)).join(', ')}`
+
+const isTrayIconStyleChoice: Check = (value, path) =>
+  value === null || normalizeTrayIconStyle(value) !== null
+    ? null
+    : `"${path}" must be null or one of ${TRAY_ICON_STYLES.map((v) => JSON.stringify(v)).join(', ')}`
+
+const isTrayIconColorChoice: Check = (value, path) =>
+  normalizeTrayIconColor(value) !== null
+    ? null
+    : `"${path}" must be a valid hex color (#RGB or #RRGGBB)`
 
 const isStopShortcutValue: Check = (value, path) =>
   isStopShortcut(value)
@@ -607,6 +621,8 @@ const SECTION_FIELDS = {
     theme: oneOf('system', 'light', 'dark'),
     colorTheme: isThemeId,
     appIcon: isAppIconChoice,
+    trayIconStyle: isTrayIconStyleChoice,
+    trayIconColor: isTrayIconColorChoice,
     textSize: oneOf('small', 'default', 'large'),
     codeSize: oneOf(...CODE_SIZES),
     conversationWidth: oneOf(...CONVERSATION_WIDTHS),
@@ -2047,6 +2063,12 @@ export function mergeSettings(
   }
   const normalizedAppIcon = normalizeAppIcon(next.appearance.appIcon)
   if (normalizedAppIcon) next.appearance.appIcon = normalizedAppIcon
+  next.appearance.trayIconStyle =
+    next.appearance.trayIconStyle === null
+      ? null
+      : (normalizeTrayIconStyle(next.appearance.trayIconStyle) ?? null)
+  next.appearance.trayIconColor =
+    normalizeTrayIconColor(next.appearance.trayIconColor) ?? DEFAULT_TRAY_ICON_COLOR
   if (patch.shortcuts?.overrides !== undefined) {
     next.shortcuts.overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
   }
@@ -2514,6 +2536,12 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   }
   const normalizedAppIcon = normalizeAppIcon(settings.appearance.appIcon)
   if (normalizedAppIcon) settings.appearance.appIcon = normalizedAppIcon
+  settings.appearance.trayIconStyle =
+    settings.appearance.trayIconStyle === null
+      ? null
+      : (normalizeTrayIconStyle(settings.appearance.trayIconStyle) ?? null)
+  settings.appearance.trayIconColor =
+    normalizeTrayIconColor(settings.appearance.trayIconColor) ?? DEFAULT_TRAY_ICON_COLOR
   settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
   if (raw.agents !== undefined) {
     if (!isRecord(raw.agents)) problems.push('"agents" must be an object')
