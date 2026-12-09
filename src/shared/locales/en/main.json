@@ -360,5 +360,9 @@
     "noTrash": "This computer has no trash that Kettu can use.",
     "noAccount": "The daemon cannot use an account.",
     "notSignedIn": "The daemon is not signed in to a Kettu account."
+  },
+  "fileAccess": {
+    "openTitle": "Allow Kettu to read this file",
+    "openButton": "Allow"
   }
 }

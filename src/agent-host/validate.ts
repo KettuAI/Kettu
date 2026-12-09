@@ -6036,6 +6036,53 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },
+    'fileAccess.decline': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'fileAccess.pickFile': (params) => {
+      const o = fields(params)
+      const pathValue = optionalString(o, 'path', 4_096)
+      const runningSend = o.runningSend
+      if (runningSend !== undefined && runningSend !== 'queue' && runningSend !== 'steer') {
+        throw invalidParams('runningSend must be "queue" or "steer"')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        ...(pathValue ? { path: pathValue } : {}),
+        ...(runningSend ? { runningSend } : {}),
+      }
+    },
+    'fileAccess.probe': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const sid = o.sessionId === undefined ? undefined : sessionId(o)
+      const eid = optionalString(o, 'entryId', ID_CHARS)
+      return {
+        ...(sid !== undefined ? { sessionId: sid } : {}),
+        ...(eid !== undefined ? { entryId: eid } : {}),
+      }
+    },
+    'fileAccess.reopen': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'fileAccess.dismissFallback': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'fileAccess.completeFallback': (params) => {
+      const o = fields(params)
+      const runningSend = o.runningSend
+      if (runningSend !== undefined && runningSend !== 'queue' && runningSend !== 'steer') {
+        throw invalidParams('runningSend must be "queue" or "steer"')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        ...(runningSend ? { runningSend } : {}),
+      }
+    },
     'providers.list': none,
     'providers.get': (params) => ({ providerId: validateProviderId(fields(params).providerId) }),
     'providers.presets': (params) => {

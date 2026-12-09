@@ -85,6 +85,7 @@ async function createService(
     mcp: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
     bots: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
     genui: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+    fileAccess: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
     skills: {
       of: () => [{ name: 'demo-skill', description: 'Demo skill', dir: '/tmp/demo-skill' }],
     },
@@ -244,6 +245,7 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
     expect(names.has('suggest_next_message')).toBe(false)
     expect(names.has('render_ui')).toBe(false)
     expect(names.has('request_decision')).toBe(false)
+    expect(names.has('request_file_access')).toBe(false)
     expect(names.has('browser_ask_user')).toBe(false)
     expect(names.has('change_settings')).toBe(false)
     expect(names.has('add_mcp_server')).toBe(false)

@@ -141,6 +141,8 @@ describe('the servers a session attaches with', () => {
       'render_ui',
       // Decision cards always wait for the user's explicit choice in Kettu.
       'request_decision',
+      // File access requests wait for the user's explicit choice in Kettu.
+      'request_file_access',
       // Managed SSH tools gate access and commands through Kettu's own approval cards.
       'ssh_list_servers',
       'ssh_request_access',
@@ -292,6 +294,7 @@ async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
     computer: { call: () => Promise.reject(new Error('not in this test')) },
     workflow: { library: { suggest: true }, isStep: () => false },
     genui: {},
+    fileAccess: {},
     skills: { of: () => [] },
   } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)
@@ -706,6 +709,7 @@ describe('an agent that drops tools past a budget of its own', () => {
       computer: { call: () => Promise.reject(new Error('not in this test')) },
       workflow: { library: { suggest: true }, isStep: () => true },
       genui: {},
+      fileAccess: {},
       skills: { of: () => [] },
     } as unknown as ArtifactServiceDeps
     const service = new ArtifactService(deps)
@@ -2065,6 +2069,7 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
             : { id, origin: 'user', startedBy: null },
       },
       bots: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      fileAccess: {},
       workflow: {
         library: { suggest: true },
         isStep: (id: string) => id === 'step-1',
@@ -2099,6 +2104,11 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
     expect(userNames).not.toContain('list_bots')
     expect(userNames).not.toContain('start_session')
     expect(userNames).not.toContain('list_workflows')
+    // Core infrastructure tools remain available even when every optional group is disabled.
+    expect(userNames).toContain('request_file_access')
+    const init = await answer<{ instructions?: string }>(service, 'initialize', INITIALIZE)
+    expect(init.result?.instructions).toContain('request_file_access')
+    expect(init.result?.instructions).toContain('Operation not permitted')
 
     // Workflow 步骤会话强制保留 report_step / pick_step_agents
     const stepNames = await listToolsFor('step-1')

@@ -469,6 +469,11 @@ const api: KettuApi = {
     requestPermission: (kind) => invoke('computer:request-permission', kind),
     appIcon: (path) => invoke('computer:app-icon', path),
   },
+  fileAccess: {
+    status: () => invoke('file-access:status'),
+    openSettings: () => invoke('file-access:open-settings'),
+    startAppDrag: () => invoke('file-access:start-app-drag'),
+  },
   browser: {
     show: (id, agent, readOnly = false) => invoke('browser:show', id, agent, Boolean(readOnly)),
     hide: (id) => invoke('browser:hide', id),

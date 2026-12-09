@@ -17,6 +17,7 @@ import type {
   SessionBrowserTab,
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
+import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from './file-access'
 import type { ExternalMcpStatus } from './external-mcp'
 import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
@@ -166,8 +167,10 @@ export type MainToHost =
       accountId?: string | null
       // Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups.
       canResolveSystemProxy?: boolean
-      // 当前宿主主进程是否自带内置浏览器（桌面应用为 true，无头 daemon 为 false），用于远端桌面端断线后回退本机浏览器
+      // Whether the host runs inside the desktop app (true) rather than the headless daemon.
       hasMainBrowser?: boolean
+      /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
+      isDesktopApp?: boolean
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
@@ -348,6 +351,21 @@ export type MainToHost =
       channel: string
       payload: unknown
     }
+  | { type: 'file-access-probe-result'; callId: number; status: FileAccessStatus }
+  | {
+      type: 'file-access-pick-copy-result'
+      callId: number
+      copied?: FileAccessCopiedFile
+      cancelled?: boolean
+      error?: string
+    }
+  | {
+      type: 'file-access-copy-protected-result'
+      callId: number
+      copiedPath: string | null
+      error?: string
+    }
+  | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   | { type: 'host:shutdown' }
 
 /**
@@ -735,6 +753,33 @@ export type HostToMain =
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
   | { type: 'host:plugin-tunnels-close'; pluginId: string }
+  // Ask main to probe macOS Full Disk Access from a fresh child process.
+  | { type: 'host:file-access-probe'; callId: number }
+  // Ask main to open the single-file picker and copy the picked file into session attachment storage.
+  | {
+      type: 'host:file-access-pick-copy'
+      callId: number
+      sessionId: string
+      defaultPath: string
+      destDir: string
+    }
+  // Ask main to copy a protected path-only attachment into session attachment storage before sending.
+  | {
+      type: 'host:file-access-copy-protected'
+      callId: number
+      sourcePath: string
+      destDir: string
+    }
+  // Ask main to relaunch Kettu after recording a pending Full Disk Access continuation.
+  | {
+      type: 'host:file-access-reopen'
+      callId: number
+      sessionId: string
+      entryId: string
+      paths: string[]
+      access: FileAccessMode
+      source: 'tool' | 'fallback'
+    }
   | { type: 'host:stopped' }
 
 export type MainToTerminalHost =

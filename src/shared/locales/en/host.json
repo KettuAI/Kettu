@@ -187,6 +187,9 @@
       "setup": {
         "gone": "This setup card is no longer waiting for an answer"
       },
+      "fileAccess": {
+        "gone": "This file access request is no longer waiting for an answer"
+      },
       "mcp": {
         "gone": "These MCP servers are no longer waiting for an answer",
         "answered": "These MCP servers were already answered"
@@ -329,6 +332,8 @@
     "terminalRename": "Wants to rename your terminal {{terminal}} to {{name}}",
     "computerApp": "Wants to use {{app}}",
     "computerSetup": "Wants to use your computer",
+    "fileAccess": "Needs macOS file access",
+    "fileAccessFile": "Needs macOS file access for {{file}}",
     "controlAsk": {
       "sign_in": "Needs you to sign in to {{target}}",
       "code": "Needs you to enter the code for {{target}}",
@@ -1973,6 +1978,7 @@
     "noFolder": "This session has no folder to run in",
     "noArtifactFile": "This version of the artifact has no file {{path}}",
     "showHere": "Show app works only on this computer.",
+    "fileAccessHere": "macOS file access can only be granted on this Mac.",
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping"
   },

@@ -96,6 +96,8 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'surfaces.answerAccess',
   'computer.answerApp',
   'computer.declineSetup',
+  'fileAccess.decline',
+  'fileAccess.dismissFallback',
   'workflows.suggestions',
   'genui.saveState',
   'genui.submit',

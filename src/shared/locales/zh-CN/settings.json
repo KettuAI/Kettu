@@ -24,7 +24,8 @@
     "hosts": "电脑",
     "devices": "移动设备",
     "ssh-servers": "SSH 服务器",
-    "computer-use": "Computer use"
+    "computer-use": "Computer use",
+    "system-permissions": "系统权限"
   },
   "page": {
     "title": "设置",
@@ -2115,7 +2116,9 @@
     "devices": "智能体不用先问就能使用的模拟器和手机。",
     "ssh-servers": "按本机托管远程 SSH 服务器清单，凭据隔离存储、主机指纹固定，并通过会话卡片分级授权。",
     "computer-use": "让智能体读取并操作这台电脑上的桌面应用，同一时间只用一个应用、只给一个会话。",
-    "computer-use_web": "让智能体读取并操作 {{host}} 上的桌面应用，同一时间只用一个应用、只给一个会话。"
+    "computer-use_web": "让智能体读取并操作 {{host}} 上的桌面应用，同一时间只用一个应用、只给一个会话。",
+    "system-permissions": "macOS 允许 Kettu 在这台 Mac 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。",
+    "system-permissions_web": "macOS 允许 Kettu 在 {{host}} 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。"
   },
   "archived": {
     "description": "{{project}} · {{when}}归档",
@@ -4550,6 +4553,25 @@
       "conflictCustom": "与“{{name}}”冲突，请先修改该项或改用其他按键。",
       "conflictBuiltin": "与内置快捷键“{{name}}”冲突，请改用其他按键。",
       "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。"
+    }
+  },
+  "systemPermissions": {
+    "on": "已开启",
+    "off": "未开启",
+    "openSettings": "打开系统设置",
+    "finishOnMac": "请在这台 Mac 上完成",
+    "fullDiskAccess": {
+      "name": "完全磁盘访问权限",
+      "description": "智能体需要时，可读取其他应用数据、邮件、信息以及受保护文件夹。",
+      "keywords": "完全磁盘访问权限 full disk access 隐私 受保护文件 微信 邮件 信息"
+    },
+    "accessibility": {
+      "name": "辅助功能",
+      "description": "Computer use：在应用中点击与输入。"
+    },
+    "screenRecording": {
+      "name": "屏幕录制",
+      "description": "Computer use：查看应用窗口内容。"
     }
   }
 }

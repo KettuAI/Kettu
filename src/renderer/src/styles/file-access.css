@@ -1,0 +1,454 @@
+/* macOS file access permission card, step guide, settled tool badge, and turn-end fallback hint.
+   Uses only semantic CSS tokens from tokens.css so light and dark themes match automatically. */
+
+.ks-thread .ui-apc.fa-card .ui-apc__card {
+  box-shadow: var(--attention-ring-shadow);
+}
+.ks-thread .ui-apc.fa-card.fa-card--quiet .ui-apc__card {
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+}
+.fa-card .ui-apc__head {
+  align-items: flex-start;
+}
+.fa-card .ui-apc__titles {
+  flex: 1;
+  min-width: 0;
+}
+.fa-card .ui-apc__title {
+  white-space: normal;
+  overflow: visible;
+}
+.fa-card .ui-apc__preview {
+  max-height: none;
+  overflow: visible;
+}
+[data-elsewhere] .fa-card .ui-apc__approve {
+  display: none;
+}
+
+.fa-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  margin: 1px 0 0 12px;
+  padding: 0 8px 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--attention-dot) 11%, transparent);
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--attention);
+  white-space: nowrap;
+}
+.fa-tag__dots {
+  display: inline-flex;
+  gap: 2.5px;
+}
+.fa-tag__dots i {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 99px;
+  background: var(--attention-dot);
+  animation: fa-wait 1.2s ease-in-out infinite;
+}
+.fa-tag__dots i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.fa-tag__dots i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@keyframes fa-wait {
+  0%,
+  70%,
+  100% {
+    opacity: 0.3;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+.fa-body {
+  display: grid;
+  gap: 12px;
+}
+.fa-files {
+  display: grid;
+  gap: 6px;
+}
+.fa-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+}
+.fa-file__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  color: var(--text-secondary);
+}
+.fa-file__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+.fa-file__text b {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fa-file__text small {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fa-file__text small svg {
+  flex: none;
+  opacity: 0.7;
+}
+.fa-file__sep {
+  margin: 0 3px;
+}
+.fa-file__more {
+  margin: 0;
+  padding-left: 4px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.fa-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.fa-why {
+  margin: 0;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+.fa-why b {
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.fa-opts {
+  display: grid;
+  gap: 8px;
+}
+.fa-opt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  transition:
+    background-color 0.12s,
+    box-shadow 0.12s;
+}
+.fa-opt:hover {
+  background: var(--bg-hover);
+}
+.fa-opt[data-picked='true'] {
+  background: color-mix(in srgb, var(--focus) 6%, var(--bg-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--focus) 70%, transparent);
+}
+.fa-opt__key {
+  margin-top: 1px;
+}
+.fa-opt[data-picked='true'] .fa-opt__key {
+  background: var(--focus);
+  color: var(--bg-surface);
+  box-shadow: none;
+}
+.fa-opt .ks-dec__opt-label {
+  white-space: normal;
+}
+.fa-opt .ks-dec__opt-summary {
+  line-height: 18px;
+}
+.fa-opt__radio {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.fa-opt[data-picked='true'] .fa-opt__radio {
+  box-shadow: inset 0 0 0 5px var(--focus);
+}
+.fa-opt:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.fa-opt:disabled:hover {
+  background: var(--bg-surface);
+}
+.fa-note-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-tertiary);
+}
+
+/* Elsewhere (web client, another computer): where to finish it. */
+.fa-away {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.fa-away svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+/* Setup steps beside the picture. */
+.fa-steps {
+  flex: 1;
+  min-width: 0;
+  gap: 6px !important;
+}
+.fa-steps .ks-plan__label {
+  margin-top: 0;
+}
+.fa-step-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.fa-step-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+.fa-step-text b {
+  font-weight: 550;
+  color: var(--text-primary);
+}
+.fa-step-note {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-tertiary);
+}
+.fa-steps .ks-setup__dots {
+  margin-top: 4px;
+}
+.fa-card .ks-setup__body {
+  align-items: flex-start;
+}
+
+/* Draggable Kettu.app tile for dropping into System Settings › Full Disk Access. */
+.fa-drag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  margin-top: 4px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  cursor: grab;
+  user-select: none;
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-strong),
+    var(--elevation-card);
+}
+.fa-drag:active {
+  cursor: grabbing;
+}
+.fa-drag__grip {
+  display: grid;
+  grid-template-columns: repeat(2, 3px);
+  gap: 2px;
+  margin-right: 1px;
+}
+.fa-drag__grip i {
+  width: 3px;
+  height: 3px;
+  border-radius: 9px;
+  background: var(--text-tertiary);
+  opacity: 0.7;
+}
+.fa-drag b {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+.fa-drag small {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+/* Step 2 picture: Kettu's icon surrounded by a reopen arrow. */
+.fa-reopen {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+}
+.fa-reopen svg.fa-reopen__ring {
+  position: absolute;
+  inset: 0;
+  width: 64px;
+  height: 64px;
+  color: var(--text-tertiary);
+}
+
+/* Settled tool row pill. */
+.fa-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  margin-left: 2px;
+  padding: 0 7px 0 5px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.fa-done svg {
+  color: var(--thread-add);
+  flex: none;
+}
+.fa-done[data-tone='muted'] svg {
+  color: var(--text-tertiary);
+}
+
+/* Quiet non-blocking fallback hint after a turn that hit EPERM without calling the tool. */
+.fa-hint {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  padding: 12px 40px 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+}
+.fa-hint__icon {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+.fa-hint__title {
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.fa-hint__text {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+.fa-hint__actions {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.fa-hint__x {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.fa-hint__x:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.fa-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fa-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.fa-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

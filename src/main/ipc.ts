@@ -137,6 +137,7 @@ import type {
 } from '@shared/ssh-vault'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
+import { fullDiskAccessStatus, openFullDiskAccessSettings, startKettuAppDrag } from './file-access'
 import { framesSettled, isRevoked } from './subframes'
 import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
@@ -1658,6 +1659,9 @@ export function registerIpcHandlers({
     return requestComputerPermission(kind)
   })
   handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
+  handle('file-access:status', 0, () => fullDiskAccessStatus())
+  handle('file-access:open-settings', 0, () => openFullDiskAccessSettings())
+  handle('file-access:start-app-drag', 0, (caller) => startKettuAppDrag(caller.event.sender))
   handle('browser:allowed-sites', 0, () => browserViews.allowedSites())
   handle('browser:remove-allowed-site', 2, (_, projectPath, origin) => {
     browserViews.removeAllowedSite(projectPathArg(projectPath), browserOrigin(origin))

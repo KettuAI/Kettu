@@ -145,10 +145,10 @@ export class QuitFlow {
   }
 
   /** Quits and starts Kettu again with `relaunch`'s arguments, asking first as quitting does. */
-  restart(relaunch: () => Electron.RelaunchOptions): void {
-    if (this.phase !== 'idle') return
+  restart(relaunch: () => Electron.RelaunchOptions, confirmed = false): boolean {
+    if (this.phase !== 'idle') return false
     this.relaunch = relaunch
-    this.request('restart')
+    return this.request('restart', confirmed)
   }
 
   /**

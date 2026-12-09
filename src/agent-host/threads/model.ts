@@ -410,6 +410,11 @@ export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
     case 'computer_setup':
       // A setup still waiting went unfinished: the call that asked ended with the session.
       return entry.outcome === null ? { ...entry, outcome: 'timeout' } : entry
+    case 'file_access':
+      // A blocking file access request still waiting ended with the session.
+      return entry.source === 'tool' && entry.outcome === null
+        ? { ...entry, outcome: 'declined' }
+        : entry
     case 'control_ask':
       // A step still waiting ended with the turn that asked for it.
       return entry.outcome === null ? { ...entry, outcome: 'ended' } : entry

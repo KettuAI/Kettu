@@ -188,6 +188,11 @@ import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
+import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from '@shared/file-access'
+import { removeSessionAttachmentCopies } from './file-access/copy'
+import { probeFullDiskAccess } from './file-access/probe'
+import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
+import { FileAccessTools } from './file-access/service'
 import { probeManagedSshServers } from './ssh/client-pool'
 import { SshTools } from './ssh/tools'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
@@ -652,6 +657,8 @@ export interface HostOptions {
   resolveSystemProxy?: SystemProxyResolver
   /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
   hasMainBrowser?: boolean
+  /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
+  isDesktopApp?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
 }
@@ -959,6 +966,21 @@ export class AgentHost {
     (png: DecisionRenderedPng | null) => void
   >()
   private nextDecisionRenderCall = 1
+  /** Pending main-process macOS file access helper calls. */
+  private readonly fileAccessProbeCalls = new Map<number, (status: FileAccessStatus) => void>()
+  private readonly fileAccessPickCalls = new Map<
+    number,
+    (res: { copied?: FileAccessCopiedFile; cancelled?: boolean; error?: string }) => void
+  >()
+  private readonly fileAccessCopyProtectedCalls = new Map<
+    number,
+    (res: { copiedPath: string | null; error?: string }) => void
+  >()
+  private readonly fileAccessReopenCalls = new Map<
+    number,
+    (res: { ok: boolean; error?: string }) => void
+  >()
+  private nextFileAccessCall = 1
   /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
   private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
   private nextProxyCall = 1
@@ -979,6 +1001,8 @@ export class AgentHost {
   private readonly genuiTools: GenUiTools
   /** Visual decision (`request_decision`) tool group. */
   private readonly decisionTools: DecisionTools
+  /** macOS file access (`request_file_access`) tool service. */
+  private readonly fileAccessTools: FileAccessTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
@@ -1401,6 +1425,16 @@ export class AgentHost {
       create: (sessionId, request) => this.sessions.genuiCreated(sessionId, request, GENUI_WAIT_MS),
       update: (sessionId, entryId, request) =>
         this.sessions.genuiUpdated(sessionId, entryId, request, GENUI_WAIT_MS),
+    })
+    this.fileAccessTools = new FileAccessTools({
+      platform: options.platform,
+      isDesktopApp: options.isDesktopApp === true || options.hasMainBrowser === true,
+      homeDir: options.homeDir ?? os.homedir(),
+      probeFullDiskAccess: () => this.probeFileAccess(),
+      asked: (sessionId, requestId, info) =>
+        this.sessions.fileAccessAsked(sessionId, requestId, info),
+      settled: (requestId, info) => this.sessions.fileAccessSettled(requestId, info),
+      ownerSession: (sessionId) => this.sessions.browserSession(sessionId),
     })
     this.decisionTools = new DecisionTools({
       platform: options.platform,
@@ -2195,6 +2229,7 @@ export class AgentHost {
       bots: this.botTools,
       genui: this.genuiTools,
       decision: this.decisionTools,
+      fileAccess: this.fileAccessTools,
       ssh: this.sshTools,
       plugins: this.pluginTools,
       skills: {
@@ -2697,6 +2732,16 @@ export class AgentHost {
         }),
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       attachments: this.attachments,
+      fileAccess: {
+        isDesktopApp: options.isDesktopApp === true || options.hasMainBrowser === true,
+        homeDir: options.homeDir ?? os.homedir(),
+        probeFullDiskAccess: () => this.probeFileAccess(),
+        copyProtectedPath: (sourcePath, sentDir) =>
+          this.copyProtectedAttachmentViaMain(sourcePath, sentDir),
+        removeSessionCopies: (sessionId) =>
+          removeSessionAttachmentCopies(options.userDataPath, sessionId),
+        stopped: (sessionId) => this.fileAccessTools.stopped(sessionId),
+      },
       mcp: {
         servers: (sessionId, record, connection, suggests, plan = true) => {
           const listing = this.agents.toolListing(record.agentId)
@@ -2826,6 +2871,7 @@ export class AgentHost {
           this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
+          this.fileAccessTools.sessionLeft(sessionId)
           this.browserSites.delete(sessionId)
         },
         guide: (agentId, suggests, plan = true) =>
@@ -2846,6 +2892,7 @@ export class AgentHost {
           this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
           this.decisionTools.turnEnded(sessionId)
+          this.fileAccessTools.turnEnded(sessionId)
           this.sshTools.abortTurn(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
             this.options.send({ type: 'host:device-turn-ended', sessionId })
@@ -3901,6 +3948,13 @@ export class AgentHost {
         `Flagged ${interruptedIds.length} interrupted session(s) for explicit recovery`,
       )
     }
+    const pendingFileAccessReopen = await consumeFileAccessReopen(options.userDataPath, {
+      log: (level, message) => writeLog(level, 'host', message),
+    }).catch(() => null)
+    const fileAccessReopenGranted =
+      pendingFileAccessReopen && options.platform === 'darwin'
+        ? (await host.probeFileAccess().catch(() => 'unknown' as const)) === 'granted'
+        : false
     // After sessions and plugins have loaded, so persisted handoff recovery can write back to
     // source threads and Bot channel plugins are already registered.
     await host.bots.load()
@@ -3940,6 +3994,19 @@ export class AgentHost {
     host.sendFolders()
     void host.sessions.checkWorktrees()
     host.usage.start()
+    if (pendingFileAccessReopen && fileAccessReopenGranted) {
+      setTimeout(() => {
+        void host.sessions
+          .reconcileFileAccessReopenOnStartup(pendingFileAccessReopen, true)
+          .catch((error: unknown) => {
+            writeLog(
+              'warn',
+              'host',
+              `Could not resume reopened file access session: ${String(error)}`,
+            )
+          })
+      }, 150).unref?.()
+    }
     const legacyOwners = await readLegacyKettuOwners(options.userDataPath)
     if (legacyOwners.length > 0) {
       await host.artifacts.claimOwners(legacyOwners).catch((error: unknown) => {
@@ -4891,6 +4958,128 @@ export class AgentHost {
       ...(width !== undefined ? { width } : {}),
       ...(height !== undefined ? { height } : {}),
     })
+  }
+
+  /** Probes macOS Full Disk Access via main (desktop app) or directly from a fresh child process. */
+  private probeFileAccess(): Promise<FileAccessStatus> {
+    if (this.options.platform !== 'darwin') return Promise.resolve('unknown')
+    const isDesktop = this.options.isDesktopApp === true || this.options.hasMainBrowser === true
+    if (!isDesktop) return probeFullDiskAccess({ platform: this.options.platform })
+    const callId = this.nextFileAccessCall++
+    return new Promise<FileAccessStatus>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.fileAccessProbeCalls.delete(callId)) return
+        resolve('unknown')
+      }, 4_000)
+      timer.unref?.()
+      this.fileAccessProbeCalls.set(callId, (status) => {
+        clearTimeout(timer)
+        resolve(status)
+      })
+      this.options.send({ type: 'host:file-access-probe', callId })
+    })
+  }
+
+  fileAccessProbeResult(callId: number, status: FileAccessStatus): void {
+    const resolve = this.fileAccessProbeCalls.get(callId)
+    if (!resolve) return
+    this.fileAccessProbeCalls.delete(callId)
+    resolve(status)
+  }
+
+  private pickAndCopyFileViaMain(
+    sessionId: string,
+    defaultPath: string,
+  ): Promise<{ copied?: FileAccessCopiedFile; cancelled?: boolean; error?: string }> {
+    const callId = this.nextFileAccessCall++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.fileAccessPickCalls.delete(callId)) return
+        resolve({ cancelled: true })
+      }, 10 * 60_000)
+      timer.unref?.()
+      this.fileAccessPickCalls.set(callId, (res) => {
+        clearTimeout(timer)
+        resolve(res)
+      })
+      this.options.send({
+        type: 'host:file-access-pick-copy',
+        callId,
+        sessionId,
+        defaultPath,
+        destDir: this.attachments.sentFolder,
+      })
+    })
+  }
+
+  fileAccessPickCopyResult(
+    callId: number,
+    res: { copied?: FileAccessCopiedFile; cancelled?: boolean; error?: string },
+  ): void {
+    const resolve = this.fileAccessPickCalls.get(callId)
+    if (!resolve) return
+    this.fileAccessPickCalls.delete(callId)
+    resolve(res)
+  }
+
+  private copyProtectedAttachmentViaMain(
+    sourcePath: string,
+    destDir: string,
+  ): Promise<string | null> {
+    const callId = this.nextFileAccessCall++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.fileAccessCopyProtectedCalls.delete(callId)) return
+        resolve(null)
+      }, 10_000)
+      timer.unref?.()
+      this.fileAccessCopyProtectedCalls.set(callId, (res) => {
+        clearTimeout(timer)
+        resolve(res.copiedPath)
+      })
+      this.options.send({
+        type: 'host:file-access-copy-protected',
+        callId,
+        sourcePath,
+        destDir,
+      })
+    })
+  }
+
+  fileAccessCopyProtectedResult(callId: number, copiedPath: string | null, error?: string): void {
+    const resolve = this.fileAccessCopyProtectedCalls.get(callId)
+    if (!resolve) return
+    this.fileAccessCopyProtectedCalls.delete(callId)
+    resolve({ copiedPath, ...(error ? { error } : {}) })
+  }
+
+  private requestFileAccessReopenViaMain(params: {
+    sessionId: string
+    entryId: string
+    paths: string[]
+    access: FileAccessMode
+    source: 'tool' | 'fallback'
+  }): Promise<{ ok: boolean; error?: string }> {
+    const callId = this.nextFileAccessCall++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.fileAccessReopenCalls.delete(callId)) return
+        resolve({ ok: false, error: 'Timed out waiting to reopen Kettu' })
+      }, 10_000)
+      timer.unref?.()
+      this.fileAccessReopenCalls.set(callId, (res) => {
+        clearTimeout(timer)
+        resolve(res)
+      })
+      this.options.send({ type: 'host:file-access-reopen', callId, ...params })
+    })
+  }
+
+  fileAccessReopenResult(callId: number, ok: boolean, error?: string): void {
+    const resolve = this.fileAccessReopenCalls.get(callId)
+    if (!resolve) return
+    this.fileAccessReopenCalls.delete(callId)
+    resolve({ ok, ...(error ? { error } : {}) })
   }
 
   /** Asks main or the daemon to resolve the OS system proxy for an http(s) URL. */
@@ -7521,6 +7710,14 @@ export class AgentHost {
     this.openBrowserCalls.clear()
     for (const resolve of this.decisionRenderCalls.values()) resolve(null)
     this.decisionRenderCalls.clear()
+    for (const resolve of this.fileAccessProbeCalls.values()) resolve('unknown')
+    this.fileAccessProbeCalls.clear()
+    for (const resolve of this.fileAccessPickCalls.values()) resolve({ cancelled: true })
+    this.fileAccessPickCalls.clear()
+    for (const resolve of this.fileAccessCopyProtectedCalls.values()) resolve({ copiedPath: null })
+    this.fileAccessCopyProtectedCalls.clear()
+    for (const resolve of this.fileAccessReopenCalls.values()) resolve({ ok: false })
+    this.fileAccessReopenCalls.clear()
     for (const resolve of this.proxyCalls.values()) resolve(null)
     this.proxyCalls.clear()
     for (const resolve of this.pluginSecretCalls.values())
@@ -7693,6 +7890,11 @@ export class AgentHost {
       await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
+      const reopenItems = this.fileAccessTools.pendingReopenItems()
+      if (reopenItems.length > 0) {
+        await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
+      }
+      this.fileAccessTools.shutdown()
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
       this.agentProviders.dispose()
@@ -9593,6 +9795,69 @@ export class AgentHost {
         if (!this.computer?.declineSetup(requestId)) {
           throw new HostError('not_found', t('session.waiting.setup.gone'))
         }
+      },
+      'fileAccess.decline': ({ sessionId, entryId }, { device }) => {
+        const requestId = sessions.declineFileAccess(sessionId, entryId, fromDevice(device))
+        if (!this.fileAccessTools.decline(requestId)) {
+          throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
+        }
+      },
+      'fileAccess.pickFile': async (
+        { sessionId, entryId, path: pickedDefault, runningSend },
+        { device, portId },
+      ) => {
+        if (device) throw new HostError('forbidden', t('hostError.fileAccessHere'))
+        const found = sessions.findFileAccessEntry(sessionId, entryId)
+        if (!found) throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
+        const targetPath = pickedDefault ?? found.entry.paths[0] ?? ''
+        const res = await this.pickAndCopyFileViaMain(sessionId, targetPath)
+        if (res.error) throw new HostError('unavailable', res.error)
+        if (res.cancelled || !res.copied) return { cancelled: true }
+        if (found.entry.source === 'tool') {
+          if (
+            found.requestId === null ||
+            !this.fileAccessTools.completeCopied(found.requestId, [res.copied])
+          ) {
+            throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
+          }
+          return { cancelled: false, copiedPath: res.copied.copiedPath }
+        }
+        await sessions.completeFileAccessFallback(sessionId, entryId, {
+          mode: 'copied',
+          copied: [res.copied],
+          runningSend,
+          portId,
+        })
+        return { cancelled: false, copiedPath: res.copied.copiedPath }
+      },
+      'fileAccess.probe': async () => {
+        const granted = await this.fileAccessTools.probeNow()
+        return { granted }
+      },
+      'fileAccess.reopen': async ({ sessionId, entryId }, { device }) => {
+        if (device) throw new HostError('forbidden', t('hostError.fileAccessHere'))
+        const found = sessions.findFileAccessEntry(sessionId, entryId)
+        if (!found) throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
+        const res = await this.requestFileAccessReopenViaMain({
+          sessionId,
+          entryId,
+          paths: found.entry.paths,
+          access: found.entry.access,
+          source: found.entry.source,
+        })
+        if (!res.ok && res.error) throw new HostError('unavailable', res.error)
+        return { ok: res.ok }
+      },
+      'fileAccess.dismissFallback': ({ sessionId, entryId }) => {
+        sessions.dismissFileAccessFallback(sessionId, entryId)
+      },
+      'fileAccess.completeFallback': async ({ sessionId, entryId, runningSend }, { portId }) => {
+        const sent = await sessions.completeFileAccessFallback(sessionId, entryId, {
+          mode: 'fda',
+          runningSend,
+          portId,
+        })
+        return { sent }
       },
       'browser.answerOrigin': ({ sessionId, entryId, decision }, { device }) => {
         const { owner, requestId } = sessions.answerOrigin(

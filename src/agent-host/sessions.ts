@@ -83,6 +83,14 @@ import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
+import {
+  classifyProtectedPath,
+  extractProtectedEpermFromTurn,
+  type FileAccessCopiedFile,
+  type FileAccessReopenFile,
+  type FileAccessStatus,
+} from '@shared/file-access'
+import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
 import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
 import {
   canEditAt,
@@ -302,6 +310,7 @@ import {
   type GenUiEntry,
   type ComputerAppEntry,
   type ComputerSetupEntry,
+  type FileAccessEntry,
   type ComputerUseView,
   type DeclaredHook,
   type DeclaredItem,
@@ -1122,6 +1131,15 @@ export interface SessionManagerDeps {
   idleRelease?: IdleRelease
   /** The attachments drafts and queued prompts hold; without it a prompt carries none. */
   attachments?: Attachments
+  /** macOS file access probing, protected attachment copy, and session copy cleanup. */
+  fileAccess?: {
+    isDesktopApp: boolean
+    homeDir: string
+    probeFullDiskAccess: () => Promise<FileAccessStatus>
+    copyProtectedPath: (sourcePath: string, sentDir: string) => Promise<string | null>
+    removeSessionCopies: (sessionId: string) => Promise<void>
+    stopped?: (sessionId: string) => void
+  }
   /** The artifacts service; without it every attach passes no MCP servers. */
   mcp?: SessionMcp
   /**
@@ -1458,6 +1476,8 @@ interface Live {
   appsAnswered: Map<string, FromDevice | null>
   /** Each setup a call waits on: its entry, by the request's id. */
   setups: Map<number, string>
+  /** Each blocking macOS file access request waiting on the user: its entry, by request id. */
+  fileAccessRequests: Map<number, string>
   /** The step the agent asked the user to do on its page, and the first answer a client gave. */
   ask: {
     entryId: string
@@ -1834,6 +1854,16 @@ function retryContinueFrom(): FromSession {
   return { sessionId: '', title: '', report: false, event: { kind: 'retried' } }
 }
 
+/** Marks Kettu's prompt after reopening with macOS Full Disk Access so it renders as a divider. */
+function fileAccessReopenedFrom(): FromSession {
+  return { sessionId: '', title: '', report: false, event: { kind: 'file_access_reopened' } }
+}
+
+/** Marks Kettu's follow-up prompt after a fallback file-access grant so it renders as a divider. */
+function fileAccessAllowedFrom(label: string): FromSession {
+  return { sessionId: '', title: '', report: false, event: { kind: 'file_access_allowed', label } }
+}
+
 /** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
 function interruptedResumePrompt(interrupted: SessionInterrupted): string {
   if (interrupted.waitingForUser) {
@@ -2195,6 +2225,7 @@ const INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
   'surface_access',
   'computer_app',
   'computer_setup',
+  'file_access',
   'problem_report',
   'market_publish',
   'settings_change',
@@ -2622,6 +2653,11 @@ export class SessionManager {
   private readonly memoryAnswers = new Map<string, FromDevice | null>()
   /** Each setup that waits, by the computer use service's request id, with who said Not now. */
   private readonly setupRequests = new Map<
+    number,
+    { sessionId: string; entryId: string; declinedBy: FromDevice | null }
+  >()
+  /** Each blocking macOS file access request that waits, by its service request id. */
+  private readonly fileAccessWaitMap = new Map<
     number,
     { sessionId: string; entryId: string; declinedBy: FromDevice | null }
   >()
@@ -6877,6 +6913,7 @@ export class SessionManager {
       activeOrigins +
       live.apps.size +
       live.setups.size +
+      live.fileAccessRequests.size +
       (live.ask ? 1 : 0)
     )
   }
@@ -6889,6 +6926,7 @@ export class SessionManager {
       ...this.activeOriginEntryIds(live, now),
       ...live.apps.values(),
       ...live.setups.values(),
+      ...live.fileAccessRequests.values(),
       ...(live.ask ? [live.ask.entryId] : []),
     ])
     const at = (id: string): number => live.positions.get(id) ?? Number.MAX_SAFE_INTEGER
@@ -6913,6 +6951,7 @@ export class SessionManager {
       ...this.activeOriginEntryIds(live, now),
       ...live.apps.values(),
       ...live.setups.values(),
+      ...live.fileAccessRequests.values(),
       ...(live.ask ? [live.ask.entryId] : []),
     ]
   }
@@ -6924,6 +6963,7 @@ export class SessionManager {
       ...this.activeOriginEntryIds(live, now),
       ...live.apps.values(),
       ...live.setups.values(),
+      ...live.fileAccessRequests.values(),
       ...(live.ask ? [live.ask.entryId] : []),
     ]
   }
@@ -9770,6 +9810,260 @@ export class SessionManager {
     return requestId
   }
 
+  /** Posts a blocking macOS file access request card and marks the session as waiting. */
+  fileAccessAsked(sessionId: string, requestId: number, info: FileAccessAskInfo): string | null {
+    const live = this.live.get(sessionId)
+    if (!live || this.fileAccessWaitMap.has(requestId)) return null
+    const entry: FileAccessEntry = {
+      kind: 'file_access',
+      id: this.nextId(live),
+      source: 'tool',
+      requestId,
+      paths: info.paths,
+      access: info.access,
+      reason: info.reason,
+      hasDirectory: info.hasDirectory,
+      outcome: null,
+      after: agentEntryBefore(live.thread),
+    }
+    live.fileAccessRequests.set(requestId, entry.id)
+    this.fileAccessWaitMap.set(requestId, { sessionId, entryId: entry.id, declinedBy: null })
+    this.emit(live, [{ op: 'entry.add', entry }])
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    const firstFile = info.paths[0] ? path.basename(info.paths[0]) : ''
+    this.deps.events.attention(
+      live.id,
+      'permission',
+      this.titleOf(live),
+      firstFile ? t('attention.fileAccessFile', { file: firstFile }) : t('attention.fileAccess'),
+      { id: entry.id },
+    )
+    return entry.id
+  }
+
+  /** Updates a blocking file access card once settled and resumes the session status. */
+  fileAccessSettled(requestId: number, info: FileAccessSettleInfo): void {
+    const waiting = this.fileAccessWaitMap.get(requestId)
+    if (!waiting) return
+    this.fileAccessWaitMap.delete(requestId)
+    const live = this.live.get(waiting.sessionId)
+    if (!live) return
+    live.fileAccessRequests.delete(requestId)
+    const device = info.outcome === 'declined' ? waiting.declinedBy : null
+    const entry = live.thread.byId[waiting.entryId]
+    if (entry?.kind === 'file_access') {
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: waiting.entryId,
+          changes: {
+            outcome: info.outcome,
+            ...(info.copied && info.copied.length > 0 ? { copied: info.copied } : {}),
+            ...(device ? { device } : {}),
+          },
+        },
+      ])
+    }
+    this.stopWaiting(live)
+    this.touch(live.id)
+    this.updateBadge()
+  }
+
+  /** Not now on a waiting macOS file access card; returns the host request id to settle. */
+  declineFileAccess(sessionId: string, entryId: string, device?: FromDevice): number {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const requestId = live && [...live.fileAccessRequests].find(([, id]) => id === entryId)?.[0]
+    const waiting = requestId === undefined ? undefined : this.fileAccessWaitMap.get(requestId)
+    if (!waiting || requestId === undefined) throw notFound(t('session.waiting.fileAccess.gone'))
+    waiting.declinedBy = device ?? null
+    return requestId
+  }
+
+  /** Resolves a live `file_access` entry (either blocking tool card or non-blocking fallback card). */
+  findFileAccessEntry(
+    sessionId: string,
+    entryId: string,
+  ): { entry: FileAccessEntry; requestId: number | null } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'file_access') return null
+    const requestId =
+      entry.source === 'tool'
+        ? ([...live.fileAccessRequests].find(([, id]) => id === entryId)?.[0] ?? null)
+        : null
+    return { entry, requestId }
+  }
+
+  /** Dismisses a non-blocking turn-end file access fallback hint card. */
+  dismissFileAccessFallback(sessionId: string, entryId: string): void {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const entry = live?.thread.byId[entryId]
+    if (!live || entry?.kind !== 'file_access' || entry.source !== 'fallback') return
+    if (entry.dismissed) return
+    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { dismissed: true } }])
+    this.persist(live)
+  }
+
+  /**
+   * Settles a fallback file access hint card after the user grants access and sends a Kettu
+   * divider continuation prompt to the session, respecting the running-turn send default.
+   */
+  async completeFileAccessFallback(
+    sessionId: string,
+    entryId: string,
+    options: {
+      mode: 'fda' | 'copied'
+      copied?: FileAccessCopiedFile[]
+      runningSend?: 'queue' | 'steer'
+      portId?: string
+    },
+  ): Promise<boolean> {
+    this.recordOf(sessionId)
+    const live = await this.revive(sessionId)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'file_access' || entry.source !== 'fallback') return false
+    if (entry.outcome !== null) return false
+
+    const copied = options.copied && options.copied.length > 0 ? options.copied : undefined
+    const outcome = options.mode === 'copied' ? 'copied' : 'granted'
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          outcome,
+          ...(copied ? { copied } : {}),
+        },
+      },
+    ])
+    this.persist(live)
+
+    const primaryName =
+      copied?.[0]?.name ?? (entry.paths[0] ? path.basename(entry.paths[0]) : 'file')
+    const label =
+      copied || entry.paths.length <= 1
+        ? primaryName
+        : `${primaryName} (+${entry.paths.length - 1})`
+    const promptText =
+      options.mode === 'copied' && copied?.[0]
+        ? `Allowed reading ${primaryName}. Read the read-only copy at "${copied[0].copiedPath}" (edits do not affect the original) and continue the previous task.`
+        : `Full Disk Access is now enabled for Kettu. Retry accessing ${entry.paths.join(', ')} and continue the previous task.`
+
+    const queued = await this.queue(
+      sessionId,
+      [{ type: 'text', text: promptText }],
+      options.portId,
+      undefined,
+      undefined,
+      { kettu: true, from: fileAccessAllowedFrom(label) },
+    )
+    if (queued.itemId !== null && options.runningSend === 'steer') {
+      await this.steer(sessionId, queued.itemId).catch(() => {})
+    }
+    return true
+  }
+
+  /**
+   * After Kettu reopens following a macOS Full Disk Access prompt, marks the waiting card settled
+   * and posts the Kettu reopened divider so the agent picks up where it left off.
+   */
+  async reconcileFileAccessReopenOnStartup(
+    reopen: FileAccessReopenFile | null,
+    granted: boolean,
+  ): Promise<string[]> {
+    if (!reopen || reopen.items.length === 0 || !granted || this.stopped) return []
+    const resumed: string[] = []
+    for (const item of reopen.items) {
+      const record = this.records.get(item.sessionId)
+      if (!record || this.isArchived(record) || this.isProjectArchived(record)) continue
+      try {
+        const live = await this.revive(item.sessionId)
+        const existing = live.thread.byId[item.entryId]
+        if (existing?.kind === 'file_access') {
+          this.emit(live, [
+            {
+              op: 'entry.update',
+              id: item.entryId,
+              changes: { outcome: 'granted', reopened: true },
+            },
+          ])
+        }
+        this.clearInterrupted(item.sessionId, { save: false, touch: false })
+        this.persist(live)
+        const pathList = item.paths.join(', ')
+        const promptText = `Kettu reopened with Full Disk Access enabled. Retry accessing ${pathList} and continue the previous task.`
+        await this.queue(
+          item.sessionId,
+          [{ type: 'text', text: promptText }],
+          undefined,
+          undefined,
+          undefined,
+          { kettu: true, from: fileAccessReopenedFrom() },
+        )
+        resumed.push(item.sessionId)
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not resume file access session ${item.sessionId} after reopen: ${String(error)}`,
+        )
+      }
+    }
+    if (resumed.length > 0) {
+      this.saveIndex()
+      await this.deps.file.flush()
+    }
+    return resumed
+  }
+
+  /** Checks a finished turn for EPERM on protected macOS paths and appends a fallback hint card. */
+  private maybeAppendFileAccessFallback(live: Live, stopReason: StopReason | null): void {
+    if (stopReason !== 'end_turn' || live.closing || this.stopped) return
+    if (this.deps.platform !== 'darwin' || !this.deps.fileAccess?.isDesktopApp) return
+    if (live.record.origin !== 'user') return
+    if (this.waitingCountOf(live) > 0) return
+
+    const entries = live.thread.order
+      .map((id) => live.thread.byId[id])
+      .filter((entry): entry is ThreadEntry => entry !== undefined)
+    const detected = extractProtectedEpermFromTurn(entries, this.deps.fileAccess.homeDir)
+    if (!detected) return
+
+    const turnAnchor = agentEntryBefore(live.thread)
+    const entryCount = live.thread.order.length
+    void this.deps.fileAccess
+      .probeFullDiskAccess()
+      .then((status) => {
+        if (status === 'granted') return
+        if (this.stopped || live.closing || this.live.get(live.id) !== live) return
+        if (live.turn !== null) return
+        // Skip if new entries arrived while probing.
+        if (live.thread.order.length !== entryCount) return
+        const entry: FileAccessEntry = {
+          kind: 'file_access',
+          id: this.nextId(live),
+          source: 'fallback',
+          requestId: 0,
+          paths: detected.paths,
+          access: detected.access,
+          reason: '',
+          hasDirectory: detected.hasDirectory,
+          outcome: null,
+          after: turnAnchor,
+        }
+        this.emit(live, [{ op: 'entry.add', entry }])
+        this.persist(live)
+      })
+      .catch(() => {})
+  }
+
   /** The user pressed Stop using: the thread says the turn no longer uses the computer. */
   computerStopped(sessionId: string): void {
     const live = this.live.get(sessionId)
@@ -11426,6 +11720,7 @@ export class SessionManager {
       apps: new Map(),
       appsAnswered: new Map(),
       setups: new Map(),
+      fileAccessRequests: new Map(),
       ask: null,
       waitingSince: new Map(),
       activity: new ToolActivity(),
@@ -19804,7 +20099,21 @@ export class SessionManager {
       if (!store) throw invalidParams(t('session.noAttachments'))
       const record = store.get(item.ref.attachment.id)
       if (live.record.bot?.role === 'main') await this.keepInBotSpace(live.id, store, record)
-      const sent = await sendAttachment(store, record, prompt)
+      const fileAccess = this.deps.fileAccess
+      const sent = await sendAttachment(store, record, prompt, {
+        ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
+          ? {
+              copyProtectedPath: async (realPath: string, sentDir: string) => {
+                if (!classifyProtectedPath(realPath, fileAccess.homeDir)) return null
+                const status = await fileAccess
+                  .probeFullDiskAccess()
+                  .catch(() => 'unknown' as const)
+                if (status === 'granted') return null
+                return fileAccess.copyProtectedPath(realPath, sentDir)
+              },
+            }
+          : {}),
+      })
       ids.push(record.id)
       if (sent.blob) blobs.push(sent.blob)
       attach(sent.block)
@@ -21776,6 +22085,7 @@ export class SessionManager {
       live.origins.size > 0 ||
       live.apps.size > 0 ||
       live.setups.size > 0 ||
+      live.fileAccessRequests.size > 0 ||
       live.ask !== null ||
       live.workRequests.size > 0 ||
       live.activity.current(live.thread) !== null ||
@@ -22967,6 +23277,7 @@ export class SessionManager {
         },
       },
     ])
+    this.maybeAppendFileAccessFallback(live, stopReason)
     return id
   }
 
@@ -26926,6 +27237,18 @@ export class SessionManager {
       const entry = live.thread.byId[entryId]
       if (entry?.kind === 'computer_setup' && entry.outcome === null) {
         this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome: 'timeout' } }])
+      }
+    }
+    // And blocking macOS file access requests: stopping or ending the turn counts as declined.
+    if (live.fileAccessRequests.size > 0) {
+      this.deps.fileAccess?.stopped?.(live.id)
+    }
+    for (const [requestId, entryId] of [...live.fileAccessRequests]) {
+      live.fileAccessRequests.delete(requestId)
+      this.fileAccessWaitMap.delete(requestId)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
+        this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome: 'declined' } }])
       }
     }
     if (!keepNonBlocking) {
@@ -31446,7 +31769,10 @@ export class SessionManager {
       }
     }
     void this.deps.attachments?.release(queuedAttachments(all))
-    for (const item of all) this.forget(item.id)
+    for (const item of all) {
+      void this.deps.fileAccess?.removeSessionCopies(item.id)
+      this.forget(item.id)
+    }
     this.saveIndex([])
     this.removeThreads(all.map((item) => item.id))
   }
