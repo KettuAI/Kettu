@@ -6,6 +6,7 @@
     "descriptionThisMac": "Agent tasks on this Mac that run on a schedule, inside the permissions you give them.",
     "descriptionThisComputer": "Agent tasks on this computer that run on a schedule, inside the permissions you give them.",
     "descriptionAll": "Agent tasks on every host that run on a schedule, inside the permissions you give them.",
+    "descriptionOnline": "Agent tasks on online hosts that run on a schedule, inside the permissions you give them.",
     "new": "New routine",
     "emptyTitle": "No routines yet",
     "emptyDescription": "A routine sends a prompt to an agent on a schedule, each run in a session of its own, while Kettu is open.",

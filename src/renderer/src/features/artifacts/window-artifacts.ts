@@ -2,7 +2,8 @@ import { useMemo } from 'react'
 import type { ArtifactSummary } from '@shared/artifacts'
 import { artifactHost } from '@renderer/lib/host'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
-import { useWindowHost, useWindowHostAway } from '@renderer/stores/window-host'
+import { ONLINE_HOSTS, useViewStore } from '@renderer/stores/view'
+import { useShowsHost, useWindowHost, useWindowHostAway } from '@renderer/stores/window-host'
 
 export interface WindowArtifacts {
   /** The lists of the window's host, or of every host; null until read. */
@@ -17,6 +18,8 @@ export interface WindowArtifacts {
 /** The artifacts of the host the window shows, or of every host while it shows them all. */
 export function useWindowArtifacts(): WindowArtifacts {
   const host = useWindowHost()
+  const hostFilter = useViewStore((s) => s.hostFilter)
+  const shows = useShowsHost()
   const hostId = host.kind === 'one' ? host.hostId : undefined
   const away = useWindowHostAway() !== null
   const list = useArtifactsStore((s) => s.list)
@@ -24,7 +27,17 @@ export function useWindowArtifacts(): WindowArtifacts {
   const read = useArtifactsStore((s) => hostId == null || s.hostsRead.includes(hostId))
   const kept = useArtifactsStore((s) => (hostId ? s.awayLists[hostId] : undefined))
   return useMemo(() => {
-    if (hostId === undefined) return { list, deleted, away: false, read: true }
+    if (hostId === undefined) {
+      // 「在线电脑」模式下仅展示当前在线主机的产物；「全部电脑」模式保持全量返回。
+      if (hostFilter !== ONLINE_HOSTS) return { list, deleted, away: false, read: true }
+      const onShown = (a: ArtifactSummary): boolean => shows(artifactHost(a.id))
+      return {
+        list: list ? list.filter(onShown) : null,
+        deleted: deleted ? deleted.filter(onShown) : null,
+        away: false,
+        read: true,
+      }
+    }
     if (away && hostId !== null) {
       return { list: kept ?? [], deleted: [], away: true, read: kept !== undefined }
     }
@@ -35,5 +48,5 @@ export function useWindowArtifacts(): WindowArtifacts {
       away: false,
       read: true,
     }
-  }, [hostId, away, list, deleted, read, kept])
+  }, [hostId, hostFilter, shows, away, list, deleted, read, kept])
 }

@@ -59,17 +59,30 @@ export function useWindowHost(): WindowHost {
   return fromKey(useKey())
 }
 
+/** 窗口全局页面当前覆盖的主机集合（本机 `null` 在前；无其他主机时恒为 `[null]`）。 */
+export function windowHostIds(
+  hosts: readonly OtherHost[],
+  filter: string | null,
+): (string | null)[] {
+  if (hosts.length === 0) return [null]
+  return shownHosts(hosts, filter)
+}
+
 /** The hosts the window's pages list, this computer (null) first. */
 export function windowHosts(): (string | null)[] {
-  const host = windowHost()
-  if (host.kind === 'one') return [host.hostId]
-  return [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
+  return windowHostIds(otherHosts(useHostsStore.getState()), useViewStore.getState().hostFilter)
+}
+
+/** 响应式订阅窗口全局页面当前覆盖的主机集合，按元素浅比较保持引用稳定。 */
+export function useWindowHosts(): (string | null)[] {
+  const filter = useViewStore((s) => s.hostFilter)
+  return useHostsStore(useShallow((s) => windowHostIds(otherHosts(s), filter)))
 }
 
 /** Whether a page lists what is on `hostId`, null being this computer. */
 export function useShowsHost(): (hostId: string | null) => boolean {
-  const key = useKey()
-  return (hostId) => key === ALL || key === hostId
+  const hosts = useWindowHosts()
+  return useCallback((hostId) => hosts.includes(hostId), [hosts])
 }
 
 /**
@@ -106,9 +119,7 @@ export function shownHostAgents(): HostAgentList[] {
 }
 
 export function useShownHostAgents(): HostAgentList[] {
-  const key = useKey()
-  const others = useHostsStore(useShallow((s) => otherHosts(s).map((h) => h.id)))
-  const ids = useMemo(() => (key === ALL ? [null, ...others] : [key]), [key, others])
+  const ids = useWindowHosts()
   const lists = useAgentsStore(useShallow((s) => ids.map((id) => agentsOn(s, id))))
   return useMemo(
     () => ids.map((hostId, index) => ({ hostId, agents: listedAgents(lists[index]!) })),

@@ -185,6 +185,8 @@ export const PINNED_GROUP = 'pinned'
 
 /** This computer as the host the sidebar is narrowed to, which has no id of its own. */
 export const THIS_COMPUTER = 'this-computer'
+/** 仅展示当前在线的电脑（本机及 `connection.state === 'online'` 的远端主机，随上下线自动更新）。 */
+export const ONLINE_HOSTS = 'online-hosts'
 
 /**
  * What the side panel shows: the kind of its row's selected tab, or `surfaces`, the side panel's
@@ -399,7 +401,7 @@ interface ViewStore {
   sidebarPeek: 'open' | 'closing' | null
   /** Groups the user collapsed, by path, `NO_PROJECT_GROUP` or `PINNED_GROUP`; open by default. */
   collapsedProjects: Record<string, true>
-  /** The one host the sidebar lists, by id or `THIS_COMPUTER`; null lists every host. */
+  /** 侧边栏主机筛选：远端 hostId、`THIS_COMPUTER`（本机）、`ONLINE_HOSTS`（仅在线电脑）或 `null`（全部电脑）。 */
   hostFilter: string | null
   /**
    * The order the user dragged the sidebar's hosts into, by id or `THIS_COMPUTER`; empty until
@@ -509,6 +511,11 @@ interface Persisted {
 const KEY = 'view:v1'
 const saved = readJson<Partial<Persisted>>(KEY, {})
 
+/** 从持久化存储读取 `hostFilter`，向后兼容旧版 `null`、`THIS_COMPUTER`、远端 ID 与新版 `ONLINE_HOSTS`。 */
+export function readHostFilter(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
 /** A layout stored by an earlier run, as it was written; `restoredLayout` reads it. */
 export const savedLayout: unknown = saved.layout
 /** The session an earlier run showed, for saves made before the split view. */
@@ -536,7 +543,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidebarDrawer: false,
   sidebarPeek: null,
   collapsedProjects: saved.collapsedProjects ?? {},
-  hostFilter: typeof saved.hostFilter === 'string' ? saved.hostFilter : null,
+  hostFilter: readHostFilter(saved.hostFilter),
   hostOrder: Array.isArray(saved.hostOrder)
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
     : [],

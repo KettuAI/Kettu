@@ -73,7 +73,12 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { artifactHost } from '@renderer/lib/host'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
-import { useHostName, useNamesHosts, useWindowHost } from '@renderer/stores/window-host'
+import {
+  useHostName,
+  useNamesHosts,
+  useWindowHost,
+  useWindowHosts,
+} from '@renderer/stores/window-host'
 import { useWindowArtifacts } from './window-artifacts'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -100,7 +105,13 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { localSharing } from '@renderer/stores/sharing'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openArtifact, returnedTo, setArtifactsView, useViewStore } from '@renderer/stores/view'
+import {
+  ONLINE_HOSTS,
+  openArtifact,
+  returnedTo,
+  setArtifactsView,
+  useViewStore,
+} from '@renderer/stores/view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, isArtifactPublishedNow } from './artifact-host'
 import { ArtifactCard, CardSkeleton } from './artifact-card'
@@ -225,6 +236,8 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const { t, i18n } = useTranslation(['artifacts', 'common'])
   const { list, deleted: trash, away, read } = useWindowArtifacts()
   const windowHost = useWindowHost()
+  const windowHostList = useWindowHosts()
+  const hostFilter = useViewStore((s) => s.hostFilter)
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   // Every host side by side: each card of another host says which one it is on.
@@ -461,7 +474,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     agentFilter,
     statusFilter,
     onlyChanged,
-    windowHost.kind === 'one' ? windowHost.hostId : 'all',
+    windowHostList,
   ])
   const [filterKeyWas, setFilterKeyWas] = useState(filterKey)
   if (filterKey !== filterKeyWas) {
@@ -1124,7 +1137,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
             {!namesHosts
               ? t('page.description')
               : windowHost.kind === 'all'
-                ? t('page.descriptionAll')
+                ? t(hostFilter === ONLINE_HOSTS ? 'page.descriptionOnline' : 'page.descriptionAll')
                 : windowHost.hostId === null
                   ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
                   : t('page.descriptionOn', { host: hostName(windowHost.hostId) })}

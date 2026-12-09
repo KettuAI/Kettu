@@ -9,7 +9,7 @@ import type { UpdateItem } from '@renderer/features/updates/card-model'
 import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
 import type { AccountAgent, CardResets } from '@renderer/lib/plan-readings'
 import { planTier } from '@renderer/lib/plan-tier'
-import { THIS_COMPUTER } from '@renderer/stores/view'
+import { ONLINE_HOSTS, THIS_COMPUTER } from '@renderer/stores/view'
 
 export { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
 
@@ -380,9 +380,9 @@ export function hasModelGroups(card: PlanCard): boolean {
   return card.windows.some((w) => w.model !== null && w.window === 'five_hour')
 }
 
-/** The host choice the menu checks: one host by its filter value, or null for every host. */
+/** 解析当前生效的主机筛选值：单台主机、本机、`ONLINE_HOSTS`（在线电脑）或 `null`（全部电脑）。 */
 export function chosenHost(filter: string | null, hostIds: readonly string[]): string | null {
-  if (filter === null || filter === THIS_COMPUTER) return filter
+  if (filter === null || filter === THIS_COMPUTER || filter === ONLINE_HOSTS) return filter
   return hostIds.includes(filter) ? filter : null
 }
 

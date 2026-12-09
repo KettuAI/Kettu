@@ -36,7 +36,7 @@ import { botEmptyStartKey, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
-import { openUsage, useViewStore } from '@renderer/stores/view'
+import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
 import {
   activeHostId,
   shownHostAgents,
@@ -44,6 +44,7 @@ import {
   useHostName,
   useShownHostAgents,
   useWindowHost,
+  useWindowHosts,
 } from '@renderer/stores/window-host'
 import { closeAccountMenu } from './menu-close'
 import {
@@ -387,8 +388,10 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const sortHint = useId()
   const [announcement, setAnnouncement] = useState('')
   const windowHost = useWindowHost()
+  const windowHostList = useWindowHosts()
+  const hostFilter = useViewStore((s) => s.hostFilter)
   const hostName = useHostName()
-  const shownKey = windowHost.kind === 'all' ? '*' : (windowHost.hostId ?? '')
+  const shownKey = windowHostList.map((id) => id ?? '').join('\n')
   useEffect(() => readLimits(), [shownKey])
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -453,7 +456,9 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
       <div className="kettu-plan-pop__head">
         <span>{t('account.limits')}</span>
         <span className="kettu-plan-pop__host">
-          {windowHost.kind === 'all' ? t('hosts.all') : hostName(windowHost.hostId)}
+          {windowHost.kind === 'all'
+            ? t(hostFilter === ONLINE_HOSTS ? 'hosts.online' : 'hosts.all')
+            : hostName(windowHost.hostId)}
         </span>
         <LimitViewSwitch />
       </div>
