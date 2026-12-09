@@ -19666,3 +19666,893 @@ describe('report_problem 草稿卡保活与释放落盘保护 (#4621)', () => {
     }
   })
 })
+
+describe('recreate gone worktree on user send (#4503)', () => {
+  const OLD_OID = '1'.repeat(40)
+  const NEW_OID = '2'.repeat(40)
+
+  function storedHistoryThread(acpSessionId: string, config: ConfigOption[] = []): StoredThread {
+    return {
+      head: {
+        agentId: 'codex',
+        acpSessionId,
+      },
+      session: {
+        ...EMPTY_SESSION,
+        config,
+      },
+      entries: [
+        {
+          pos: 0,
+          entry: {
+            kind: 'user',
+            id: 'e1',
+            content: [{ type: 'text', text: 'First question on old branch' }],
+            at: 10,
+          },
+        },
+        {
+          pos: 1,
+          entry: {
+            kind: 'agent',
+            id: 'e2',
+            markdown: 'First answer from old worktree',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        {
+          pos: 2,
+          entry: {
+            kind: 'turn_end',
+            id: 'e3',
+            stopReason: 'end_turn',
+            durationMs: 10,
+          },
+        },
+      ],
+      setAside: [],
+    }
+  }
+
+  function memoryThreadStore(initial: Map<string, StoredThread>): Partial<ThreadStore> {
+    const map = new Map(initial)
+    return {
+      load: async (id: string) => map.get(id) ?? null,
+      page: async (id: string) => {
+        const stored = map.get(id)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: 0,
+          older: null,
+          plan: null,
+        }
+      },
+      write: async (sessionId: string, w: ThreadWrite) => {
+        const prev = map.get(sessionId)
+        const byPos = new Map<number, ThreadEntry>()
+        if (prev && !w.replace) {
+          for (const item of prev.entries) byPos.set(item.pos, item.entry)
+        }
+        for (const item of w.entries) byPos.set(item.pos, item.entry)
+        const entries: PositionedEntry[] = [...byPos.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        map.set(sessionId, {
+          head: w.head,
+          session: w.session ?? prev?.session ?? EMPTY_SESSION,
+          entries,
+          setAside: w.setAside ?? prev?.setAside ?? [],
+        })
+      },
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
+  }
+
+  function makeInteractiveAgent(
+    options: {
+      id?: AgentId
+      resumeSession?: boolean
+      loadSession?: boolean
+      initialConfig?: ConfigOption[]
+    } = {},
+  ) {
+    const id = options.id ?? 'codex'
+    const caps = {
+      resumeSession: options.resumeSession ?? true,
+      loadSession: options.loadSession ?? false,
+      forkSession: true,
+      closeSession: true,
+    }
+    const newCalls: Array<{ cwd: string; attach: SessionOptions }> = []
+    const resumeCalls: Array<{ sessionId: string; cwd: string }> = []
+    const loadCalls: Array<{ sessionId: string; cwd: string }> = []
+    const promptCalls: Array<{ sessionId: string; text: string }> = []
+    const configCalls: Array<{ sessionId: string; optionId: string; value: string | boolean }> = []
+    const targets = new Map<string, SessionTarget>()
+    let seq = 0
+
+    const configList = (): ConfigOption[] =>
+      (
+        options.initialConfig ?? [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'gpt-5',
+            choices: [
+              { value: 'gpt-5', name: 'GPT-5' },
+              { value: 'gpt-5-pro', name: 'GPT-5 Pro' },
+            ],
+          },
+        ]
+      ).map((item) => ({ ...item }))
+
+    const connection = {
+      isClosed: false,
+      ownInstructions: true,
+      reopen: vi.fn(),
+      register: vi.fn((sid: string, target: SessionTarget) => {
+        targets.set(sid, target)
+      }),
+      unregister: vi.fn((sid: string) => {
+        targets.delete(sid)
+      }),
+      closeSession: vi.fn(async () => {}),
+      newSession: vi.fn(async (cwd: string, attach: SessionOptions) => {
+        seq += 1
+        const sessionId = `${id}-new-${seq}`
+        newCalls.push({ cwd, attach })
+        return { sessionId, config: configList() }
+      }),
+      resumeSession: vi.fn(async (sessionId: string, cwd: string) => {
+        resumeCalls.push({ sessionId, cwd })
+        return { config: configList() }
+      }),
+      loadSession: vi.fn(async (sessionId: string, cwd: string) => {
+        loadCalls.push({ sessionId, cwd })
+        return { config: configList() }
+      }),
+      setConfigOption: vi.fn(
+        async (sessionId: string, optionId: string, value: string | boolean) => {
+          configCalls.push({ sessionId, optionId, value })
+          return configList().map((item) => (item.id === optionId ? { ...item, value } : item))
+        },
+      ),
+      prompt: vi.fn(async (sessionId: string, wire: Array<{ type: string; text?: string }>) => {
+        const text = wire
+          .filter((b) => b.type === 'text' && typeof b.text === 'string')
+          .map((b) => b.text!)
+          .join('\n')
+        promptCalls.push({ sessionId, text })
+        const target = targets.get(sessionId)
+        target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: `reply-${seq}`,
+                markdown: 'Continued!',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn' as StopReason }
+      }),
+    }
+
+    const runtime = {
+      connection: connection as unknown as AgentConnection,
+      init: { capabilities: caps },
+    }
+
+    const agents = {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      hasContext: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      name: (agentId: string) => agentId,
+      status: () => ({
+        state: 'ready',
+        capabilities: {
+          ...caps,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        limits: [],
+      }),
+      ensureReady: vi.fn(async () => runtime),
+      runtime: () => runtime,
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: ConfigOption[]) => config,
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+    }
+
+    return { agents, connection, newCalls, resumeCalls, loadCalls, promptCalls, configCalls }
+  }
+
+  it('仅查看历史或修改配置不提前建树；用户发消息时基于最新默认分支自动新建单仓工作树并携带历史上下文继续', async () => {
+    const repo = path.join(dir, 'repo-single-gone')
+    const oldWt = path.join(dir, 'wt-old')
+    const newWt = path.join(dir, 'wt-new-latest')
+    await mkdir(repo, { recursive: true })
+
+    const modelConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-5',
+        choices: [
+          { value: 'gpt-5', name: 'GPT-5' },
+          { value: 'gpt-5-pro', name: 'GPT-5 Pro' },
+        ],
+      },
+    ]
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'gone-single',
+          agentId: 'codex',
+          acpSessionId: 'acp-old-1',
+          projectPath: repo,
+          title: 'Old feature',
+          createdAt: 1,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/old-feature',
+          worktree: {
+            path: oldWt,
+            branch: 'kettu/old-feature',
+            base: 'old-base',
+            baseOid: OLD_OID,
+            removed: 'branch',
+          },
+        },
+      ],
+    })
+    await store.flush()
+
+    const createCalls: Array<{ projectPath: string; request: Record<string, unknown> }> = []
+    const copyCalls: Array<{ projectPath: string; worktreePath: string }> = []
+    const worktrees: Partial<WorktreeManager> = {
+      create: vi.fn(async (projectPath, request) => {
+        createCalls.push({ projectPath, request: request as Record<string, unknown> })
+        await mkdir(newWt, { recursive: true })
+        return {
+          path: newWt,
+          branch: 'kettu/continue-on-latest',
+          base: 'origin/main',
+          baseOid: NEW_OID,
+        }
+      }),
+      copyLocalFiles: vi.fn(async (projectPath, record) => {
+        copyCalls.push({ projectPath, worktreePath: record.path })
+      }),
+    }
+
+    const agent = makeInteractiveAgent({ initialConfig: modelConfig })
+    const threads = memoryThreadStore(
+      new Map([['gone-single', storedHistoryThread('acp-old-1', modelConfig)]]),
+    )
+    const { sessions } = manager({}, { agents: agent.agents, threads, worktrees })
+    await sessions.load()
+
+    // 1. 仅查看历史：绝不提前创建工作树，状态仍为 gone 且可读。
+    const opened = await sessions.open('gone-single')
+    expect(opened.entries.some((e) => e.kind === 'user')).toBe(true)
+    expect(sessions.summary('gone-single').worktree?.state).toBe('gone')
+    expect(createCalls).toHaveLength(0)
+
+    // 2. 发消息前切换模型：仅就地更新配置，绝不提前创建工作树或附着旧目录。
+    await sessions.setConfigOption('gone-single', 'model', 'gpt-5-pro')
+    expect(createCalls).toHaveLength(0)
+    expect(agent.resumeCalls).toHaveLength(0)
+    expect(agent.newCalls).toHaveLength(0)
+
+    // 3. 用户通过 Composer（queue）发出下一条消息：基于最新默认分支自动新建工作树并携带历史上下文。
+    const queued = await sessions.queue('gone-single', [
+      { type: 'text', text: 'Continue on latest default' },
+    ])
+    expect(queued).toEqual({ itemId: null })
+    await vi.waitFor(() => expect(agent.promptCalls).toHaveLength(1))
+    await vi.waitFor(() => expect(sessions.summary('gone-single').status).toBe('ready'))
+
+    expect(createCalls).toHaveLength(1)
+    expect(createCalls[0]!.projectPath).toBe(repo)
+    // 单仓工作树省略 base 以使用最新默认分支，并设置 singleRepository 防止误扩为多仓。
+    expect(createCalls[0]!.request).toMatchObject({
+      singleRepository: true,
+      text: 'Continue on latest default',
+    })
+    expect(createCalls[0]!.request.base).toBeUndefined()
+    expect(copyCalls).toEqual([{ projectPath: repo, worktreePath: newWt }])
+
+    // 不按旧目录 resumeSession，而是以新工作树目录开启全新会话并恢复发消息前修改的模型配置。
+    expect(agent.resumeCalls).toHaveLength(0)
+    expect(agent.newCalls).toHaveLength(1)
+    expect(agent.newCalls[0]!.cwd).toBe(newWt)
+    expect(agent.configCalls).toContainEqual({
+      sessionId: 'codex-new-1',
+      optionId: 'model',
+      value: 'gpt-5-pro',
+    })
+
+    // 完整历史上下文随首轮发送带入，且不重复拼入当前消息本身。
+    const sentText = agent.promptCalls[0]!.text
+    expect(sentText).toContain('First question on old branch')
+    expect(sentText).toContain('First answer from old worktree')
+    expect(sentText).toContain('Continue on latest default')
+    expect(sentText.indexOf('Continue on latest default')).toBe(
+      sentText.lastIndexOf('Continue on latest default'),
+    )
+
+    // 会话摘要与工作树状态立即更新为新工作树与新分支。
+    const updated = sessions.summary('gone-single')
+    expect(updated.branch).toBe('kettu/continue-on-latest')
+    expect(updated.worktree).toMatchObject({
+      path: newWt,
+      branch: 'kettu/continue-on-latest',
+      base: 'origin/main',
+      baseOid: NEW_OID,
+      state: 'ready',
+    })
+  })
+
+  it('多仓任务目录工作树和分支删除后，用户发消息按原仓库集合基于各自最新默认分支重建并沿用 cwd', async () => {
+    const workspace = path.join(dir, 'multi-ws')
+    const repoA = path.join(workspace, 'repo-a')
+    const repoB = path.join(workspace, 'repo-b')
+    const oldContainer = path.join(dir, 'wt-multi-old')
+    const newContainer = path.join(dir, 'wt-multi-new')
+    const newCwd = path.join(newContainer, 'repo-a')
+    await mkdir(repoA, { recursive: true })
+    await mkdir(repoB, { recursive: true })
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'gone-multi',
+          agentId: 'codex',
+          acpSessionId: 'acp-multi-old',
+          projectPath: repoA,
+          projectOwner: workspace,
+          title: 'Multi repo task',
+          createdAt: 1,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/multi-old',
+          worktree: {
+            path: oldContainer,
+            cwd: path.join(oldContainer, 'repo-a'),
+            branch: 'kettu/multi-old',
+            base: 'main',
+            baseOid: OLD_OID,
+            removed: 'branch',
+            repositories: [
+              {
+                repo: repoA,
+                path: path.join(oldContainer, 'repo-a'),
+                base: 'main',
+                baseOid: OLD_OID,
+              },
+              {
+                repo: repoB,
+                path: path.join(oldContainer, 'repo-b'),
+                base: 'dev',
+                baseOid: OLD_OID,
+              },
+            ],
+          },
+        },
+      ],
+    })
+    await store.flush()
+
+    const createCalls: Array<Record<string, unknown>> = []
+    const worktrees: Partial<WorktreeManager> = {
+      create: vi.fn(async (_projectPath, request) => {
+        createCalls.push(request as Record<string, unknown>)
+        await mkdir(newCwd, { recursive: true })
+        await mkdir(path.join(newContainer, 'repo-b'), { recursive: true })
+        return {
+          path: newContainer,
+          cwd: newCwd,
+          branch: 'kettu/multi-new',
+          base: 'origin/main',
+          baseOid: NEW_OID,
+          repositories: [
+            { repo: repoA, path: newCwd, base: 'origin/main', baseOid: NEW_OID },
+            {
+              repo: repoB,
+              path: path.join(newContainer, 'repo-b'),
+              base: 'origin/dev',
+              baseOid: NEW_OID,
+            },
+          ],
+        }
+      }),
+      copyLocalFiles: vi.fn(async () => {}),
+    }
+
+    const agent = makeInteractiveAgent()
+    const threads = memoryThreadStore(
+      new Map([['gone-multi', storedHistoryThread('acp-multi-old')]]),
+    )
+    const { sessions } = manager({}, { agents: agent.agents, threads, worktrees })
+    await sessions.load()
+
+    await sessions.prompt('gone-multi', [{ type: 'text', text: 'Follow up in both repos' }])
+    await vi.waitFor(() => expect(agent.promptCalls).toHaveLength(1))
+    await vi.waitFor(() => expect(sessions.summary('gone-multi').status).toBe('ready'))
+
+    expect(createCalls).toHaveLength(1)
+    expect(createCalls[0]).toEqual({
+      repositories: [repoA, repoB],
+      projectRoot: workspace,
+      text: 'Follow up in both repos',
+    })
+    expect(agent.newCalls[0]!.cwd).toBe(newCwd)
+    expect(sessions.summary('gone-multi').worktree).toMatchObject({
+      path: newContainer,
+      cwd: newCwd,
+      branch: 'kettu/multi-new',
+      state: 'ready',
+    })
+    expect(sessions.summary('gone-multi').worktree?.repositories).toHaveLength(2)
+  })
+
+  it('外部删目录与分支触发 recreate not_found 时，发送会话自动重建且不污染共享旧工作树的其他会话', async () => {
+    const repo = path.join(dir, 'repo-ext-del')
+    const sharedOldWt = path.join(dir, 'wt-shared-ext')
+    const freshWt = path.join(dir, 'wt-s1-fresh')
+    await mkdir(repo, { recursive: true })
+
+    const sharedWorktree = {
+      path: sharedOldWt,
+      branch: 'kettu/shared-old',
+      base: 'main',
+      baseOid: OLD_OID,
+    }
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 's1',
+          agentId: 'codex',
+          acpSessionId: 'acp-s1',
+          projectPath: repo,
+          title: 'Session 1',
+          createdAt: 1,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/shared-old',
+          worktree: { ...sharedWorktree },
+        },
+        {
+          id: 's2',
+          agentId: 'codex',
+          acpSessionId: 'acp-s2',
+          projectPath: repo,
+          title: 'Session 2',
+          createdAt: 2,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/shared-old',
+          worktree: { ...sharedWorktree },
+        },
+      ],
+    })
+    await store.flush()
+
+    const worktrees: Partial<WorktreeManager> = {
+      recreate: vi.fn(async () => {
+        throw new HostError('not_found', 'Branch kettu/shared-old no longer exists')
+      }),
+      create: vi.fn(async () => {
+        await mkdir(freshWt, { recursive: true })
+        return {
+          path: freshWt,
+          branch: 'kettu/s1-fresh',
+          base: 'main',
+          baseOid: NEW_OID,
+        }
+      }),
+      copyLocalFiles: vi.fn(async () => {}),
+    }
+
+    const agent = makeInteractiveAgent()
+    const threads = memoryThreadStore(
+      new Map([
+        ['s1', storedHistoryThread('acp-s1')],
+        ['s2', storedHistoryThread('acp-s2')],
+      ]),
+    )
+    const { sessions } = manager({}, { agents: agent.agents, threads, worktrees })
+    await sessions.load()
+
+    await sessions.prompt('s1', [{ type: 'text', text: 'Keep going on s1' }])
+    await vi.waitFor(() => expect(agent.promptCalls).toHaveLength(1))
+    await vi.waitFor(() => expect(sessions.summary('s1').status).toBe('ready'))
+
+    expect(sessions.summary('s1').worktree).toMatchObject({
+      path: freshWt,
+      branch: 'kettu/s1-fresh',
+      state: 'ready',
+    })
+    // s2 仍保持原工作树记录并正确标记为 gone，不会被强行绑定到 s1 的新工作树。
+    expect(sessions.summary('s2').worktree).toMatchObject({
+      path: sharedOldWt,
+      branch: 'kettu/shared-old',
+      state: 'gone',
+    })
+  })
+
+  it('严格保留安全护栏：resumeInterrupted、系统/工具发送与损坏记录一律拒绝，新建失败不破坏原状态且可重试', async () => {
+    const repo = path.join(dir, 'repo-guards')
+    const oldWt = path.join(dir, 'wt-guard-old')
+    const retryWt = path.join(dir, 'wt-guard-retry')
+    await mkdir(repo, { recursive: true })
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'interrupted-gone',
+          agentId: 'codex',
+          acpSessionId: 'acp-int',
+          projectPath: repo,
+          title: 'Interrupted gone',
+          createdAt: 1,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/int-gone',
+          interrupted: { reason: 'update', at: 99, waitingForUser: false },
+          worktree: {
+            path: oldWt,
+            branch: 'kettu/int-gone',
+            base: 'main',
+            baseOid: OLD_OID,
+            removed: 'branch',
+          },
+        },
+        {
+          id: 'interrupted-ext-del',
+          agentId: 'codex',
+          acpSessionId: 'acp-int-ext',
+          projectPath: repo,
+          title: 'Interrupted external deleted branch',
+          createdAt: 2,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/ext-gone',
+          interrupted: { reason: 'restart', at: 99, waitingForUser: false },
+          worktree: {
+            path: path.join(dir, 'wt-ext-missing'),
+            branch: 'kettu/ext-gone',
+            base: 'main',
+            baseOid: OLD_OID,
+          },
+        },
+        {
+          id: 'corrupted-wt',
+          agentId: 'codex',
+          acpSessionId: 'acp-bad',
+          projectPath: repo,
+          title: 'Corrupted',
+          createdAt: 3,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          worktree: { path: '', branch: '', base: '', baseOid: '', removed: 'branch' },
+        },
+      ],
+    })
+    await store.flush()
+
+    let failCreate = true
+    const createMock = vi.fn(async () => {
+      if (failCreate) throw new HostError('git_error', 'disk full during worktree add')
+      await mkdir(retryWt, { recursive: true })
+      return {
+        path: retryWt,
+        branch: 'kettu/retry-ok',
+        base: 'main',
+        baseOid: NEW_OID,
+      }
+    })
+    const worktrees: Partial<WorktreeManager> = {
+      recreate: vi.fn(async () => {
+        throw new HostError('not_found', 'Branch kettu/ext-gone no longer exists')
+      }),
+      create: createMock,
+      copyLocalFiles: vi.fn(async () => {}),
+    }
+
+    const agent = makeInteractiveAgent()
+    const threads = memoryThreadStore(
+      new Map([
+        ['interrupted-gone', storedHistoryThread('acp-int')],
+        ['interrupted-ext-del', storedHistoryThread('acp-int-ext')],
+        ['corrupted-wt', storedHistoryThread('acp-bad')],
+      ]),
+    )
+    const { sessions } = manager({}, { agents: agent.agents, threads, worktrees })
+    await sessions.load()
+
+    // 1. resumeInterrupted 拒绝已标记 removed: 'branch' 的会话，且不调 create。
+    await expect(sessions.resumeInterrupted('interrupted-gone')).rejects.toMatchObject({
+      code: 'restricted',
+      data: { worktreeGone: true },
+    })
+    expect(createMock).not.toHaveBeenCalled()
+
+    // 2. 即使分支在外部被删、尚未标 removed: 'branch'，resumeInterrupted 也绝不自动新建工作树。
+    const resExt = await sessions.resumeInterrupted('interrupted-ext-del')
+    expect(resExt).toEqual({ resumed: true })
+    await vi.waitFor(() => expect(sessions.summary('interrupted-ext-del').status).toBe('failed'))
+    expect(sessions.summary('interrupted-ext-del').worktree?.state).toBe('gone')
+    expect(createMock).not.toHaveBeenCalled()
+
+    // 3. 系统提醒（kettu: true）与 sendFromTool 仍拒绝 gone 工作树。
+    await expect(
+      sessions.queue(
+        'interrupted-gone',
+        [{ type: 'text', text: 'auto' }],
+        undefined,
+        undefined,
+        undefined,
+        {
+          kettu: true,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'restricted', data: { worktreeGone: true } })
+    await expect(
+      sessions.sendFromTool('interrupted-gone', 'tool ping', undefined, false),
+    ).rejects.toMatchObject({ code: 'restricted', data: { worktreeGone: true } })
+
+    // 4. 损坏不可读的 UNREADABLE_WORKTREE 绝不允许通过用户发消息自动恢复。
+    await expect(
+      sessions.queue('corrupted-wt', [{ type: 'text', text: 'try send' }]),
+    ).rejects.toMatchObject({ code: 'restricted', data: { worktreeGone: true } })
+    expect(createMock).not.toHaveBeenCalled()
+
+    // 5. 新建工作树失败时不破坏原有 worktree/acpSessionId 状态，修复后 retry 成功重建并继续。
+    await sessions.queue('interrupted-gone', [{ type: 'text', text: 'User continues' }])
+    await vi.waitFor(() => expect(sessions.summary('interrupted-gone').status).toBe('failed'))
+    expect(sessions.summary('interrupted-gone').error).toContain('disk full during worktree add')
+    expect(sessions.summary('interrupted-gone').worktree).toMatchObject({
+      path: oldWt,
+      branch: 'kettu/int-gone',
+      state: 'gone',
+    })
+    expect(sessions.summary('interrupted-gone').acpSessionId).toBe('acp-int')
+
+    failCreate = false
+    await sessions.retry('interrupted-gone')
+    await vi.waitFor(() => expect(sessions.summary('interrupted-gone').status).toBe('ready'))
+    expect(sessions.summary('interrupted-gone').worktree).toMatchObject({
+      path: retryWt,
+      branch: 'kettu/retry-ok',
+      state: 'ready',
+    })
+    expect(agent.promptCalls).toHaveLength(1)
+  })
+
+  it('无本地缓存的已删分支空会话打开不报 failed，且仅支持 loadSession 的 Agent 也能安全新建工作树续聊', async () => {
+    const repo = path.join(dir, 'repo-load-only')
+    const oldWt = path.join(dir, 'wt-load-old')
+    const newWt = path.join(dir, 'wt-load-new')
+    const emptyNewWt = path.join(dir, 'wt-empty-new')
+    await mkdir(repo, { recursive: true })
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'empty-gone',
+          agentId: 'codex',
+          acpSessionId: 'acp-empty-old',
+          projectPath: repo,
+          title: 'Empty gone session',
+          createdAt: 1,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/empty-old',
+          worktree: {
+            path: oldWt,
+            branch: 'kettu/empty-old',
+            base: 'main',
+            baseOid: OLD_OID,
+            removed: 'branch',
+          },
+        },
+        {
+          id: 'load-only-gone',
+          agentId: 'codex',
+          acpSessionId: 'acp-load-old',
+          projectPath: repo,
+          title: 'Load-only agent session',
+          createdAt: 2,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/load-old',
+          worktree: {
+            path: path.join(dir, 'wt-load-old-2'),
+            branch: 'kettu/load-old',
+            base: 'main',
+            baseOid: OLD_OID,
+            removed: 'branch',
+          },
+        },
+      ],
+    })
+    await store.flush()
+
+    let idx = 0
+    const worktrees: Partial<WorktreeManager> = {
+      create: vi.fn(async () => {
+        idx += 1
+        const target = idx === 1 ? emptyNewWt : newWt
+        await mkdir(target, { recursive: true })
+        return {
+          path: target,
+          branch: `kettu/recovered-${idx}`,
+          base: 'main',
+          baseOid: NEW_OID,
+        }
+      }),
+      copyLocalFiles: vi.fn(async () => {}),
+    }
+
+    const agent = makeInteractiveAgent({ resumeSession: false, loadSession: true })
+    const threads = memoryThreadStore(
+      new Map([['load-only-gone', storedHistoryThread('acp-load-old')]]),
+    )
+    const { sessions } = manager({}, { agents: agent.agents, threads, worktrees })
+    await sessions.load()
+
+    // 1. 无本地缓存的已删分支空会话：open() 保持 closed 不进入 failed，也不提前建树。
+    const emptySnap = await sessions.open('empty-gone')
+    expect(emptySnap.session.status).toBe('closed')
+    expect(worktrees.create).not.toHaveBeenCalled()
+    await sessions.queue('empty-gone', [{ type: 'text', text: 'First real message' }])
+    await vi.waitFor(() => expect(sessions.summary('empty-gone').status).toBe('ready'))
+    expect(agent.loadCalls).toHaveLength(0)
+    expect(agent.newCalls[0]!.cwd).toBe(emptyNewWt)
+
+    // 2. 仅支持 loadSession 的 Agent：不调用旧目录 loadSession，直接新开会话并携带历史上下文。
+    await sessions.queue('load-only-gone', [
+      { type: 'text', text: 'Continue with loadSession agent' },
+    ])
+    await vi.waitFor(() => expect(sessions.summary('load-only-gone').status).toBe('ready'))
+    expect(agent.loadCalls).toHaveLength(0)
+    expect(agent.newCalls[1]!.cwd).toBe(newWt)
+    expect(agent.promptCalls[1]!.text).toContain('First question on old branch')
+    expect(agent.promptCalls[1]!.text).toContain('Continue with loadSession agent')
+  })
+
+  it('已删工作树会话通过 switchAgent 切换智能体发消息时，新建工作树并保留交接上下文', async () => {
+    const repo = path.join(dir, 'repo-switch-gone')
+    const oldWt = path.join(dir, 'wt-switch-old')
+    const newWt = path.join(dir, 'wt-switch-new')
+    await mkdir(repo, { recursive: true })
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'switch-gone',
+          agentId: 'codex',
+          acpSessionId: 'acp-codex-old',
+          projectPath: repo,
+          title: 'Switch agent gone',
+          createdAt: 1,
+          updatedAt: 100,
+          lastViewedAt: 100,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'kettu/switch-old',
+          worktree: {
+            path: oldWt,
+            branch: 'kettu/switch-old',
+            base: 'main',
+            baseOid: OLD_OID,
+            removed: 'branch',
+          },
+        },
+      ],
+    })
+    await store.flush()
+
+    const worktrees: Partial<WorktreeManager> = {
+      create: vi.fn(async () => {
+        await mkdir(newWt, { recursive: true })
+        return {
+          path: newWt,
+          branch: 'kettu/switch-new',
+          base: 'origin/main',
+          baseOid: NEW_OID,
+        }
+      }),
+      copyLocalFiles: vi.fn(async () => {}),
+    }
+
+    const agent = makeInteractiveAgent({ id: 'claude-code' })
+    const threads = memoryThreadStore(
+      new Map([['switch-gone', storedHistoryThread('acp-codex-old')]]),
+    )
+    const { sessions } = manager({}, { agents: agent.agents, threads, worktrees })
+    await sessions.load()
+
+    await sessions.switchAgent({
+      sessionId: 'switch-gone',
+      agentId: 'claude-code',
+      content: [{ type: 'text', text: 'Take over on fresh worktree' }],
+    })
+    await vi.waitFor(() => expect(agent.promptCalls).toHaveLength(1))
+    await vi.waitFor(() => expect(sessions.summary('switch-gone').status).toBe('ready'))
+
+    expect(agent.newCalls[0]!.cwd).toBe(newWt)
+    expect(agent.promptCalls[0]!.text).toContain('First question on old branch')
+    expect(agent.promptCalls[0]!.text).toContain('Take over on fresh worktree')
+    expect(sessions.summary('switch-gone')).toMatchObject({
+      agentId: 'claude-code',
+      branch: 'kettu/switch-new',
+      worktree: {
+        path: newWt,
+        branch: 'kettu/switch-new',
+        state: 'ready',
+      },
+    })
+  })
+})

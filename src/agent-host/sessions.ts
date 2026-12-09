@@ -440,6 +440,7 @@ import { logText } from './localized-error'
 import {
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
+  isWorktreeUnreadable,
   type SessionWorktree,
   type WorktreeFailure,
   type WorktreeKeptRepository,
@@ -15367,8 +15368,9 @@ export class SessionManager {
       }
     }
     // A removed agent cannot replay a session; show what is stored without entering a retryable
-    // failed state.
-    if (!this.deps.agents.has(record.agentId)) {
+    // failed state. Similarly, a session whose worktree and branch were both removed stays closed
+    // while viewing history and creates a new worktree only when the user actually sends a message.
+    if (!this.deps.agents.has(record.agentId) || record.worktree?.removed === 'branch') {
       const hydrated = await this.hydratePage(sessionId, page)
       await this.persistStaleBotTargetCards(record, hydrated?.entries)
       return this.storedSnapshot(record, hydrated)
@@ -17230,9 +17232,18 @@ export class SessionManager {
       isEmptyStoredThread(record, stored.entries.length, 0, null, stored.setAside.length)
     ) {
       // Keep a removed agent's uncached session closed so operations such as switching agents can
-      // still take over instead of failing in an unrecoverable replay.
-      if (!this.deps.agents.has(record.agentId)) {
-        return this.makeLive(record, true, 'closed')
+      // still take over instead of failing in an unrecoverable replay. Likewise, a gone-worktree
+      // session stays closed until a user message explicitly triggers worktree recreation.
+      if (!this.deps.agents.has(record.agentId) || record.worktree?.removed === 'branch') {
+        const live = this.makeLive(record, true, 'closed')
+        if (stored && stored.session.config.length > 0) {
+          live.thread.session.config = this.deps.agents.restoreConfig(
+            record.agentId,
+            stored.session.config,
+            record,
+          )
+        }
+        return live
       }
       // Swarm Worker 子代理不单独启动新进程，保留就绪内存态并交由父进程按需加载。
       if (record.origin === 'subagent') {
@@ -17499,7 +17510,11 @@ export class SessionManager {
   private connect(
     live: Live,
     targetMode?: string,
-    options?: { recoverMissingHistory?: boolean },
+    options?: {
+      recoverMissingHistory?: boolean
+      recoverGoneWorktree?: boolean
+      worktreeHintText?: string
+    },
   ): Promise<AgentConnection> {
     if (live.record.origin === 'subagent') {
       live.attaching ??= (async () => {
@@ -17531,13 +17546,26 @@ export class SessionManager {
   private async attachStored(
     live: Live,
     targetMode?: string,
-    options?: { recoverMissingHistory?: boolean },
+    options?: {
+      recoverMissingHistory?: boolean
+      recoverGoneWorktree?: boolean
+      worktreeHintText?: string
+    },
   ): Promise<AgentConnection> {
     const { record } = live
     const own = live.thread.session.config
     const runtime = await this.deps.agents.ensureReady(record.agentId)
     const caps = runtime.init.capabilities
     const { connection } = runtime
+    // 先校验并按需重建工作树（用户主动续聊已删分支工作树时会在此基于最新默认分支新建工作树并置空旧 acpSessionId）。
+    const resolvedCwd = record.worktree
+      ? await this.cwdOf(
+          live,
+          options?.recoverGoneWorktree
+            ? { recoverGone: true, hintText: options.worktreeHintText }
+            : undefined,
+        )
+      : undefined
     // A takeover's agent opens its own session at the values chosen for it, not the session's.
     const carry = record.carry
     const takeover = isTakeoverCarry(carry)
@@ -17563,7 +17591,7 @@ export class SessionManager {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
-      config = await this.renew(live, connection, attach, runtime)
+      config = await this.renew(live, connection, attach, runtime, resolvedCwd)
       this.deps.options?.started(
         record.agentId,
         config,
@@ -17579,7 +17607,7 @@ export class SessionManager {
       try {
         const setup = await connection.resumeSession(
           record.acpSessionId,
-          await this.cwdOf(live),
+          resolvedCwd ?? (await this.cwdOf(live)),
           attach,
         )
         config = setup.config
@@ -17599,7 +17627,7 @@ export class SessionManager {
           // The session it had is gone, so it starts over with the whole conversation.
           carry.fromTurn = 1
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-          config = await this.renew(live, connection, freshAttach, runtime)
+          config = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
           if (takeover) {
             this.deps.options?.started(
               record.agentId,
@@ -17616,7 +17644,7 @@ export class SessionManager {
           const unanswered = this.neverAnswered(live, error)
           if (!unanswered && options?.recoverMissingHistory === false) throw error
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-          config = await this.renew(live, connection, freshAttach, runtime)
+          config = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
           if (!unanswered) {
             // The agent no longer has this session's transcript in the same config folder (for
             // example, a turn hung and was stopped before Claude Code flushed its history). Renew
@@ -18051,9 +18079,10 @@ export class SessionManager {
     connection: AgentConnection,
     attach: SessionOptions,
     runtime?: AgentRuntime | null,
+    cwd?: string,
   ): Promise<ConfigOption[]> {
     delete live.record.promptPrefixSnapshot
-    const setup = await connection.newSession(await this.cwdOf(live), attach)
+    const setup = await connection.newSession(cwd ?? (await this.cwdOf(live)), attach)
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
@@ -18362,7 +18391,7 @@ export class SessionManager {
   ): Promise<void> {
     this.assertRegistered(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
-    this.refuseIfCannotSend(sessionId)
+    this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
     const revived = await this.revive(sessionId)
     if (
@@ -18678,7 +18707,7 @@ export class SessionManager {
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
-    this.refuseIfCannotSend(sessionId)
+    this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     if (!this.deps.agents.has(agentId)) throw invalidParams(t('agent.unknown', { agent: agentId }))
     this.deps.agents.assertEnabled(agentId)
     this.reportsSent.delete(sessionId)
@@ -19445,7 +19474,9 @@ export class SessionManager {
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
-    this.refuseIfCannotSend(sessionId)
+    this.refuseIfCannotSend(sessionId, {
+      allowRecoverGoneWorktree: options?.kettu !== true && options?.from === undefined,
+    })
     const kettu = options?.kettu === true ? (true as const) : undefined
     const from = options?.from
     const language = options?.language
@@ -19710,7 +19741,7 @@ export class SessionManager {
   async restoreUnqueued(sessionId: string, itemId: string): Promise<{ restored: boolean }> {
     this.assertRegistered(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
-    this.refuseIfCannotSend(sessionId)
+    this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     const held = this.unqueuedUndo.get(sessionId)
     if (!held || held.item.id !== itemId) return { restored: false }
     clearTimeout(held.timer)
@@ -19964,7 +19995,7 @@ export class SessionManager {
 
   async resumeQueue(sessionId: string): Promise<void> {
     this.assertRegistered(sessionId)
-    this.refuseIfCannotSend(sessionId)
+    this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     const live = await this.revive(sessionId)
     this.update(live, { queuePaused: false })
     if (!this.drainInterSessionSync(live)) this.drainQueue(live)
@@ -21316,9 +21347,31 @@ export class SessionManager {
       if (turn.ended) return
     }
     let attempt = 0
+    const turnOpening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+    const allowRecoverGoneWorktree =
+      !turn.byAgent &&
+      !turn.interSession &&
+      turn.autoCompact === undefined &&
+      !(
+        turnOpening?.kind === 'user' &&
+        (turnOpening.kettu === true || turnOpening.from !== undefined)
+      )
+    const worktreeHintText = allowRecoverGoneWorktree
+      ? (fallbackTitle(turn.content) ?? '')
+      : undefined
     for (;;) {
       let connection: AgentConnection
       try {
+        if (
+          allowRecoverGoneWorktree &&
+          live.connection !== null &&
+          live.record.worktree?.removed === 'branch' &&
+          !isWorktreeUnreadable(live.record.worktree)
+        ) {
+          // 防御性断开已绑定在已删工作树上的残留连接，确保走全新工作树与新底层会话续接。
+          await this.letGo(live)
+          if (turn.ended) return
+        }
         if (
           live.releaseAfterIdle !== null &&
           live.connection !== null &&
@@ -21333,7 +21386,11 @@ export class SessionManager {
           await this.detachStale(live)
           if (turn.ended) return
         }
-        connection = await this.connect(live)
+        connection = await this.connect(
+          live,
+          undefined,
+          allowRecoverGoneWorktree ? { recoverGoneWorktree: true, worktreeHintText } : undefined,
+        )
       } catch (error) {
         if (!turn.ended) {
           if (attempt > 0) this.failTurn(live, turn, error)
@@ -26304,6 +26361,38 @@ export class SessionManager {
           }
         }
       }
+      // 工作树与分支均已删除且尚未附着时，发消息前修改模型/模式仅更新本地配置，不提前触发建树。
+      if (
+        !live.connection &&
+        live.record.worktree?.removed === 'branch' &&
+        !isWorktreeUnreadable(live.record.worktree)
+      ) {
+        const previousConfig = live.thread.session.config
+        const next = previousConfig.map((item): ConfigOption =>
+          item.id === optionId ? { ...item, value } : item,
+        )
+        const modelBefore = modelOf(previousConfig)
+        const modelAfter = modelOf(next)
+        const modelChanged =
+          modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+        if (modelChanged) {
+          live.contextRevision++
+          live.contextOverflowCompactTried = false
+          live.contextOverflowNoticeShown = false
+        }
+        this.update(live, {
+          config: next,
+          ...(modelChanged
+            ? { context: { key: '', breakdown: null, loading: false, error: null } }
+            : {}),
+        })
+        if (live.saved) this.persist(live)
+        this.touch(live.id)
+        if (opts.remember && this.shouldRememberOption(live, option)) {
+          this.deps.options?.chose(live.record.agentId, option, value, next)
+        }
+        return
+      }
       try {
         const targetMode =
           option.category === 'mode' && typeof value === 'string' ? value : undefined
@@ -29253,15 +29342,23 @@ export class SessionManager {
     return owner?.archivedAt != null
   }
 
-  /** A message from the user does not bring an archived session back; restoring it does. */
-  private refuseIfCannotSend(sessionId: string): void {
+  /**
+   * 用户发消息不会自动恢复已归档会话；默认仍拒绝已删分支工作树（保留重启恢复等自动路径的保护），
+   * 仅在用户显式续聊且工作树元数据可读时允许进入发送并按需重建新工作树。
+   */
+  private refuseIfCannotSend(
+    sessionId: string,
+    options?: { allowRecoverGoneWorktree?: boolean },
+  ): void {
     const record = this.recordOf(sessionId)
     if (this.isArchived(record)) throw new HostError('restricted', t('session.archived'))
     if (this.isProjectArchived(record)) {
       throw new HostError('restricted', t('session.projectArchived'))
     }
     if (record.worktree?.removed === 'branch') {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      if (options?.allowRecoverGoneWorktree !== true || isWorktreeUnreadable(record.worktree)) {
+        throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      }
     }
   }
 
@@ -29318,13 +29415,22 @@ export class SessionManager {
   }
 
   /**
-   * The folder to start or resume the session's agent in. A worktree Kettu removed, or one whose
-   * folder went away, is made again from its branch first; one whose branch is gone is refused.
+   * 解析启动或恢复智能体会话所使用的工作目录：
+   * - 工作树仅目录缺失而原分支仍在时，按原分支重建原目录；
+   * - 工作树和分支均已删除时，默认拒绝（保护重启自动恢复、工具发送与子会话预热等路径）；
+   *   仅在 `recoverGone: true`（用户主动发下一条消息）且元数据可读时，基于最新默认分支自动新建工作树并续接历史上下文。
    */
-  private async cwdOf(live: Live): Promise<string> {
+  private async cwdOf(
+    live: Live,
+    options?: { recoverGone?: boolean; hintText?: string },
+  ): Promise<string> {
     const { worktree } = live.record
     if (!worktree) return live.record.projectPath
     if (worktree.removed === 'branch') {
+      if (options?.recoverGone === true && !isWorktreeUnreadable(worktree)) {
+        const fresh = await this.recoverGoneWorktree(live, options.hintText)
+        return fresh.cwd ?? fresh.path
+      }
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
     const targetCwd = worktree.cwd ?? worktree.path
@@ -29345,6 +29451,10 @@ export class SessionManager {
         this.markWorktree(worktree.path, (record) => {
           record.removed = 'branch'
         })
+        if (options?.recoverGone === true && !isWorktreeUnreadable(worktree)) {
+          const fresh = await this.recoverGoneWorktree(live, options.hintText)
+          return fresh.cwd ?? fresh.path
+        }
         throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
       }
       throw error
@@ -29354,6 +29464,103 @@ export class SessionManager {
       delete record.removed
     })
     return targetCwd
+  }
+
+  /**
+   * 为工作树与分支均已删除的会话基于最新默认分支自动新建工作树，并重置底层会话 ID、
+   * 通过 `RECOVERED_CARRY_ID` 携带既有历史上下文，避免原分支清理后会话永久锁死。
+   */
+  private async recoverGoneWorktree(live: Live, hintText?: string): Promise<WorktreeRecord> {
+    const { record } = live
+    const previous = record.worktree
+    if (!previous || isWorktreeUnreadable(previous)) {
+      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+    }
+    const manager = this.deps.worktrees
+    if (!manager) {
+      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+    }
+    const text =
+      (hintText && hintText.trim() !== '' ? hintText : null) ??
+      record.customTitle ??
+      live.thread.session.title ??
+      record.title ??
+      ''
+    const isTaskFolder = Boolean(previous.repositories && previous.repositories.length > 0)
+    // 省略 base，让 Git 层为单仓或多仓中的每个子仓解析各自的最新默认分支基线。
+    const request: Parameters<WorktreeManager['create']>[1] = isTaskFolder
+      ? {
+          repositories: previous.repositories!.map((entry) => entry.repo),
+          ...(record.projectOwner ? { projectRoot: record.projectOwner } : {}),
+          text,
+        }
+      : {
+          singleRepository: true,
+          text,
+        }
+    const fresh = await manager.create(record.projectPath, request)
+    if (live.closing || this.live.get(live.id) !== live) {
+      if (!this.has(live.id)) {
+        void this.discardWorktree(record.projectPath, fresh)
+      }
+      throw removedWhileStarting()
+    }
+    if (typeof manager.copyLocalFiles === 'function') {
+      await manager.copyLocalFiles(record.projectPath, fresh)
+    }
+    if (live.closing || this.live.get(live.id) !== live) {
+      if (!this.has(live.id)) {
+        void this.discardWorktree(record.projectPath, fresh)
+      }
+      throw removedWhileStarting()
+    }
+
+    if (live.connection) {
+      await this.letGo(live)
+    }
+    const oldPath = previous.path
+    const oldKey = pathKey(oldPath, this.deps.platform)
+
+    record.worktree = fresh
+    record.branch = fresh.branch
+    record.acpSessionId = ''
+    delete record.promptPrefixSnapshot
+    delete record.systemPromptSentTo
+    delete record.memorySentTo
+    delete record.memorySentAt
+    delete record.branchLeafId
+    delete record.outside
+    delete record.outsideTail
+
+    // 仅当旧路径已无其他会话引用时再清理其缓存状态，避免影响曾共享该工作树的其他会话。
+    if (this.worktreeUsers(oldPath).length === 0) {
+      this.missingWorktrees.delete(oldKey)
+      this.keptWorktrees.delete(oldKey)
+      this.preparing.delete(oldKey)
+    }
+
+    const currentEntryId = live.turn?.entryId ?? null
+    const hasPriorHistory =
+      live.windowFrom > 0 ||
+      live.thread.order.some((id) => {
+        if (id === currentEntryId) return false
+        const entry = live.thread.byId[id]
+        return entry?.kind === 'user' || entry?.kind === 'agent'
+      })
+    if (record.carry) {
+      record.carry = { ...record.carry, fromTurn: 1 }
+    } else if (hasPriorHistory) {
+      record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+    }
+
+    this.update(live, { acpSessionId: null })
+    this.save(live)
+    this.touch(live.id)
+    this.deps.diagnostics.log(
+      'info',
+      `Recreated gone worktree for session ${live.id} on latest default base (branch=${fresh.branch}, base=${fresh.base}, path=${fresh.path})`,
+    )
+    return fresh
   }
 
   /** A new worktree for a fork of a session in one, cut from the source's branch; null to share. */

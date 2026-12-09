@@ -2,6 +2,7 @@
 // asked and what Kettu answered, and the card a suggestion or a workflow to keep shows.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { isWorktreeUnreadable, type SessionWorktree } from '@shared/git'
 import type { CheckLine, CheckNext, PickCheck, ReportCheck } from '@shared/workflow'
 import { kettuGatewayCallOf, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import { hasToolDigest, toolContentItems, type ThreadState, type ToolEntry } from '@shared/thread'
@@ -246,13 +247,14 @@ export function canEditSuggestion({
   away,
   archived,
   origin,
-  worktreeState,
+  worktree,
 }: {
   waiting: boolean
   away: boolean
   archived: boolean
   origin: SessionSummary['origin'] | undefined
-  worktreeState: NonNullable<SessionSummary['worktree']>['state'] | undefined
+  worktree: Pick<SessionWorktree, 'path' | 'branch' | 'state'> | undefined
 }): boolean {
-  return waiting && !away && !archived && origin !== 'subagent' && worktreeState !== 'gone'
+  const unreadableWorktree = worktree?.state === 'gone' && isWorktreeUnreadable(worktree)
+  return waiting && !away && !archived && origin !== 'subagent' && !unreadableWorktree
 }

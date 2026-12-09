@@ -12,6 +12,7 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { isBotWorkSession } from '@shared/bots'
+import { isWorktreeUnreadable } from '@shared/git'
 import type { AgentId } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
@@ -277,6 +278,10 @@ function SessionBody({
     status === 'starting',
   )
 
+  // 仅当工作树元数据本身损坏不可读时保持只读；正常已删工作树与分支允许用户发下一条消息自动新建续聊。
+  const unreadableWorktree =
+    summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree)
+
   // Where the session takes a message, its state is the composer tray's top row.
   const takesMessages =
     !away &&
@@ -284,7 +289,7 @@ function SessionBody({
     !isBotWork &&
     !sessionIsArchived &&
     !archivedProject &&
-    summary.worktree?.state !== 'gone' &&
+    !unreadableWorktree &&
     !!session
   // One state at a time, the one that most stands in the way first.
   const stateRow =
@@ -342,8 +347,8 @@ function SessionBody({
       !archived &&
       !isSubagent &&
       !isBotWork &&
-      summary.worktree.state !== 'ready' &&
-      summary.worktree.state !== 'gone' ? (
+      !unreadableWorktree &&
+      summary.worktree.state !== 'ready' ? (
       <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
     ) : actionError ? (
       <ActionErrorRow error={actionError} onDismiss={() => setActionError(null)} />
@@ -414,11 +419,7 @@ function SessionBody({
           agentName={name}
           working={running}
           commenting={
-            !!session &&
-            !away &&
-            !archived &&
-            summary.origin !== 'subagent' &&
-            summary.worktree?.state !== 'gone'
+            !!session && !away && !archived && summary.origin !== 'subagent' && !unreadableWorktree
           }
         />
         <ThreadWidthGrips gutter={gutter} />
@@ -850,8 +851,8 @@ function SessionBody({
                       )
                     ) : archivedProject ? (
                       <ArchivedProjectComposer project={archivedProject} />
-                    ) : summary.worktree?.state === 'gone' ? (
-                      // Its history stays readable; nothing more can run without the branch.
+                    ) : unreadableWorktree ? (
+                      // 工作树元数据损坏不可读时保持只读，避免误落回项目主目录。
                       <WorktreeGoneComposer />
                     ) : session ? (
                       // Its menus and its tray, grown upward, open over the thread above it.

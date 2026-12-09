@@ -84,6 +84,8 @@ export class WorktreeManager {
       repositories?: string[]
       projectRoot?: string
       projectRepositories?: string[]
+      /** 强制按单仓工作树创建，跳过所属多仓工作区的子仓自动发现。 */
+      singleRepository?: boolean
       text: string
       type?: string
       issue?: string
@@ -93,7 +95,11 @@ export class WorktreeManager {
     const settings = this.settings(projectPath)
     let projectRoot = request.projectRoot
     let projectRepositories = request.projectRepositories
-    if (projectRepositories === undefined && this.deps.projectRepositories) {
+    if (
+      request.singleRepository !== true &&
+      projectRepositories === undefined &&
+      this.deps.projectRepositories
+    ) {
       const discovered = await this.deps.projectRepositories(projectPath)
       if (discovered) {
         projectRoot ??= discovered.projectRoot
@@ -307,11 +313,9 @@ export class WorktreeManager {
   }
 
   /**
-   * Makes the worktree again from its branch, with the project's local files copied in as at its
-   * first start; the setup command is the user's to run again, since it may take long.
+   * 将项目 `.worktreeinclude` 与配置中指定的本地忽略文件复制到工作树；失败仅记录警告，不阻塞续聊。
    */
-  async recreate(projectPath: string, record: WorktreeRecord): Promise<void> {
-    await this.deps.git.recreate(projectPath, record)
+  async copyLocalFiles(projectPath: string, record: WorktreeRecord): Promise<void> {
     const { copy } = this.settings(projectPath)
     const pairs =
       record.repositories && record.repositories.length > 0
@@ -324,6 +328,15 @@ export class WorktreeManager {
         this.deps.log('warn', `Worktree copy failed in ${pair.target}: ${messageOf(error)}`)
       }
     }
+  }
+
+  /**
+   * Makes the worktree again from its branch, with the project's local files copied in as at its
+   * first start; the setup command is the user's to run again, since it may take long.
+   */
+  async recreate(projectPath: string, record: WorktreeRecord): Promise<void> {
+    await this.deps.git.recreate(projectPath, record)
+    await this.copyLocalFiles(projectPath, record)
   }
 
   prune(projectPath: string, record?: WorktreeRecord): Promise<void> {
