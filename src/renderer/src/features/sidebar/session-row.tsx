@@ -88,6 +88,8 @@ import { useRenaming } from './use-renaming'
 export const ROW_PAD = 6
 export const INDENT_PAD = 30
 export const NESTED_STEP = 22
+// Where TreeLine's tick ends past the row's base padding: it sits at base + 7 and is 9px wide.
+const TREE_TICK_END = 16
 
 // Window to swallow the synthesized click WebKit/mobile browsers emit after touch long-press opens
 // the row context menu.
@@ -676,7 +678,17 @@ export const SessionRow = memo(function SessionRow({
             {/* A field cannot sit inside the row's button, so the row is a plain box while renaming. */}
             <div
               className="ui-as-chat-row__rename flex items-center gap-2"
-              style={{ paddingLeft: pad - 1 }}
+              style={
+                branch
+                  ? {
+                      // A sub-session's field starts where its tree line's tick ends, so the
+                      // line and the parent's indent stay uncovered; the title does not move.
+                      marginLeft: base + TREE_TICK_END,
+                      width: `calc(100% - ${base + TREE_TICK_END}px)`,
+                      paddingLeft: NESTED_STEP - TREE_TICK_END - 1,
+                    }
+                  : { paddingLeft: pad - 1 }
+              }
             >
               {caret}
               {mark}
