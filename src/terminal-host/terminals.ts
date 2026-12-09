@@ -20,6 +20,7 @@ import {
 import type { TerminalCommand, TerminalInfo, TerminalParams } from '@shared/terminal-host'
 import { TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
 import { commandTitle, typedTitle } from './command-title'
+import { TerminalDsrResponder } from './dsr'
 import { DeviceFlow, FlowControl } from './flow'
 import { OutputScanner } from './output-scanner'
 import { looksLikePasswordPrompt, readsPassword, type TtyModes } from './password'
@@ -162,6 +163,7 @@ interface Terminal {
   flow: FlowControl // windows' ports
   devices: DeviceFlow // devices' ports
   scanner: OutputScanner
+  dsr: TerminalDsrResponder
   ports: Set<string>
   pending: string
   batchTimer: NodeJS.Timeout | null
@@ -353,6 +355,7 @@ export class TerminalManager {
       flow: new FlowControl(),
       devices: new DeviceFlow(),
       scanner: new OutputScanner(),
+      dsr: new TerminalDsrResponder(),
       ports: new Set(port === null ? [] : [port]),
       pending: '',
       batchTimer: null,
@@ -1149,6 +1152,7 @@ export class TerminalManager {
     terminal.lastFlushAt = 0
     terminal.lastPasswordCheckKey = null
     terminal.scanner.reset()
+    terminal.dsr.reset()
     terminal.flow = new FlowControl()
     terminal.devices = new DeviceFlow()
     await this.spawn(terminal)
@@ -1308,6 +1312,20 @@ export class TerminalManager {
     if (terminal.scanner.localUrl !== prevUrl) {
       terminal.info.localUrl = terminal.scanner.localUrl
       this.options.sink.info(this.view(terminal))
+    }
+    const dsrReplies = terminal.dsr.scan(data, terminal.rows, terminal.cols)
+    if (
+      dsrReplies.length > 0 &&
+      terminal.ports.size === 0 &&
+      terminal.pty &&
+      terminal.info.exitCode === null
+    ) {
+      // 无前端 xterm 附着（headless 或已分离）时由 terminal-host 拦截并应答 DSR，防止交互式 CLI 永久阻塞。
+      try {
+        terminal.pty.write(dsrReplies.join(''))
+      } catch {
+        // PTY 并发关闭时安全忽略。
+      }
     }
     this.outputArrived(terminal, data)
     if (terminal.ports.size > 0) {

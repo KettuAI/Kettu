@@ -268,6 +268,7 @@ import type {
   WorkflowSuggestion,
   StepPick,
   TaskStart,
+  TaskStepModelPolicy,
   TaskSummary,
   TaskView,
 } from './workflow'
@@ -2485,6 +2486,8 @@ export interface HostContract {
       options?: Record<string, string | boolean>
       // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
       permissionMode?: WorkflowPermissionMode | 'inherit'
+      // Optional per-task step model policy for `start`: Auto or locked Agent/model/effort.
+      stepModel?: TaskStepModelPolicy
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }

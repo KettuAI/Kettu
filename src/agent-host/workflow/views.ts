@@ -306,6 +306,9 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
     ...(task.permission !== undefined
       ? { permission: task.permission ? { ...task.permission } : null }
       : {}),
+    ...(task.stepModel !== undefined
+      ? { stepModel: task.stepModel ? structuredClone(task.stepModel) : null }
+      : {}),
     deliverables: deliverablesOf(task, pullRequests),
   }
 }

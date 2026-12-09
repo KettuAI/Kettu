@@ -19302,3 +19302,198 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
     }
   })
 })
+
+describe('report_problem 草稿卡保活与释放落盘保护 (#4621)', () => {
+  it('未发送的 problem_report 草稿卡阻止空闲释放，且在强制释放时等待 checkpoint 写盘完成后再清理内存态', async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'kettu-report-hold-'))
+    let registeredTarget: SessionTarget | null = null
+    const storedById = new Map<string, StoredThread>()
+    const pendingWrites: Array<() => void> = []
+    let deferWrites = false
+
+    const runtime = {
+      kettu: true,
+      init: {
+        version: '1.5.26',
+        capabilities: { mcpHttp: true, loadSession: true },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26' },
+      },
+      connection: {
+        ownInstructions: false,
+        newSession: vi.fn(async () => ({ sessionId: 'acp-report-hold-1', config: [] })),
+        loadSession: vi.fn(async () => ({ config: [] })),
+        prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const })),
+        register: (_sid: string, target: SessionTarget) => {
+          registeredTarget = target
+        },
+        unregister: (_sid: string, target: SessionTarget) => {
+          if (registeredTarget === target) registeredTarget = null
+        },
+        reopen: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.5.26',
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        timings: {
+          releaseHiddenMs: 40,
+          releaseShownMs: 60_000,
+          releaseUnusedMs: 40,
+          checkpointMs: 60_000,
+        },
+        threads: {
+          load: async (id) => storedById.get(id) ?? null,
+          origins: async () => [],
+          page: async (id) => {
+            const stored = storedById.get(id)
+            if (!stored) return null
+            return {
+              head: stored.head,
+              session: stored.session,
+              entries: stored.entries.map((item) => item.entry),
+              from: stored.entries[0]?.pos ?? 0,
+              older: null,
+              plan: null,
+            }
+          },
+          write: async (id, change) => {
+            if (deferWrites) {
+              await new Promise<void>((resolve) => {
+                pendingWrites.push(resolve)
+              })
+            }
+            const prev = storedById.get(id)
+            const map = new Map<string, { pos: number; entry: ThreadEntry }>()
+            if (!change.replace && prev) {
+              for (const item of prev.entries) map.set(item.entry.id, item)
+            }
+            for (const item of change.entries) map.set(item.entry.id, item)
+            storedById.set(id, {
+              head: change.head,
+              session: change.session ??
+                prev?.session ?? {
+                  title: null,
+                  config: [],
+                  commands: [],
+                  usage: null,
+                  subagent: null,
+                  context: null,
+                  sideChat: null,
+                  speed: null,
+                  lastRequest: null,
+                },
+              entries: [...map.values()].sort((a, b) => a.pos - b.pos),
+              setAside: change.setAside ?? prev?.setAside ?? [],
+            })
+          },
+        },
+        agents: {
+          name: () => 'Google Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => runtime,
+          runtime: () => runtime,
+          status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        },
+      },
+    )
+
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: workspace,
+        prompt: [{ type: 'text', text: 'Check report draft persistence' }],
+      })
+      sessions.show([created.id], 'win:1')
+      await vi.waitFor(() => expect(registeredTarget).not.toBeNull())
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap.session.status).toBe('ready')
+      })
+
+      // 1. 生成未发送的 problem_report 草稿卡：会话应立即纳入保活（不被空闲超时释放），且立即落盘。
+      expect(
+        sessions.reportDrafted(created.id, {
+          title: 'Web draft should stay',
+          details: 'Switching to overview must not lose this card',
+          error: null,
+        }),
+      ).toBe('added')
+
+      const internal = sessions as unknown as {
+        live: Map<string, unknown>
+        release(live: unknown, why: string): void
+        releasing: Map<string, Promise<void>>
+      }
+      await vi.waitFor(() => {
+        const stored = storedById.get(created.id)
+        expect(stored?.entries.some((item) => item.entry.kind === 'problem_report')).toBe(true)
+      })
+
+      // 模拟切去总览（从当前视图移出）并等待远超 releaseHiddenMs（40ms），草稿卡保活应阻止释放。
+      sessions.show([], 'win:1')
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      expect(internal.live.has(created.id)).toBe(true)
+
+      // 2. 用户回答第一张草稿卡后解除保活，再模拟第二张草稿卡异步写盘尚未落盘时遭遇强制释放：
+      //    closeOne 必须 await live.lastWrite 写盘完成后再 dropLive，避免随即 revive 丢卡。
+      const firstSnap = await sessions.snapshot(created.id)
+      const firstDraft = firstSnap.entries.find((e) => e.kind === 'problem_report')!
+      sessions.show([created.id], 'win:1')
+      await sessions.answerReport(created.id, firstDraft.id, { kind: 'skipped' })
+
+      const liveBeforeRelease = internal.live.get(created.id)!
+      deferWrites = true
+      expect(
+        sessions.reportDrafted(created.id, {
+          title: 'Second draft in-flight write',
+          details: 'Must finish checkpoint write before live is dropped',
+          error: null,
+        }),
+      ).toBe('added')
+      await vi.waitFor(() => expect(pendingWrites.length).toBeGreaterThan(0))
+
+      internal.release(liveBeforeRelease, 'test slow write')
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      // 落盘未完成前，live 尚未被清掉。
+      expect(internal.live.has(created.id)).toBe(true)
+
+      deferWrites = false
+      while (pendingWrites.length > 0) pendingWrites.shift()!()
+      await internal.releasing.get(created.id)
+
+      // 落盘完成后释放内存态，随即重新打开会话（revive）仍完整保留未发送的第二张草稿卡。
+      expect(internal.live.has(created.id)).toBe(false)
+      sessions.show([], 'win:1')
+      const reopened = await sessions.open(created.id)
+      const draft = reopened.entries.find(
+        (e) => e.kind === 'problem_report' && e.title === 'Second draft in-flight write',
+      )
+      expect(draft).toMatchObject({
+        kind: 'problem_report',
+        title: 'Second draft in-flight write',
+        outcome: null,
+      })
+
+      // 3. 用户回答第二张草稿卡后解除保活，会话可正常走空闲释放。
+      await sessions.answerReport(created.id, draft!.id, { kind: 'saved' })
+      await vi.waitFor(
+        () => {
+          expect(internal.live.has(created.id)).toBe(false)
+        },
+        { timeout: 2_000 },
+      )
+      expect(
+        storedById.get(created.id)?.entries.find((item) => item.entry.id === draft!.id)?.entry,
+      ).toMatchObject({
+        kind: 'problem_report',
+        outcome: { kind: 'saved' },
+      })
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+})

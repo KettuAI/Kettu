@@ -1491,4 +1491,51 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     await vi.advanceTimersByTimeAsync(20)
     expect(dataEvents).toEqual([])
   })
+
+  it('answers DSR cursor queries when no frontend port is attached and defers to xterm while attached (#4621)', async () => {
+    const { manager, ptys, projectPath } = limitedHost()
+    const surveyProbe =
+      '\x1b[0;1;92m? \x1b[0m\x1b[0;1;99mAuthenticate Git with your GitHub credentials? \x1b[0m' +
+      '\x1b[0;39m(Y/n) \x1b[0m\x1b[?25l\x1b7\x1b[999;999f\x1b[6n'
+
+    // 1. headless / 无前端附着（terminal_run / agentCall 创建的终端 ports.size === 0）：自动回写匹配当前行列的 CPR 回执。
+    const headlessId = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's-dsr',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'gh auth login -h github.com -p https -w',
+        name: 'GitHub Auth',
+      }),
+    )
+    await promptShown(ptys[0]!)
+    ptys[0]!.written.length = 0
+    ptys[0]!.emit(surveyProbe)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual(['\x1b[24;100R'])
+
+    // 调整尺寸后跨 chunk 拆分的查询应按新尺寸精确回写。
+    manager.resize(headlessId, 120, 40)
+    ptys[0]!.written.length = 0
+    ptys[0]!.emit('\x1b[999;999f\x1b[')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual([])
+    ptys[0]!.emit('6n')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual(['\x1b[40;120R'])
+
+    // 2. 前端 xterm 附着后（ports.size > 0），交由前端应答，terminal-host 不得重复回写。
+    manager.attach('win:1', headlessId)
+    ptys[0]!.written.length = 0
+    ptys[0]!.emit('\x1b[3;5H\x1b[6n')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual([])
+
+    // 3. 前端分离回到无附着态后，自动恢复应答且保留分离前已追踪的最新光标坐标。
+    manager.detach('win:1')
+    ptys[0]!.emit('\x1b[6n')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual(['\x1b[3;5R'])
+  })
 })

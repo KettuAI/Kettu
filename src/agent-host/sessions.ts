@@ -4346,6 +4346,9 @@ export class SessionManager {
       after: agentEntryBefore(live.thread),
     }
     this.emit(live, [{ op: 'entry.add', entry }])
+    // 待发送的草稿卡纳入会话保活并立刻落盘，防止切去总览/启动工作流期间被释放丢卡。
+    this.refreshRelease(live)
+    if (!this.stopped && !live.closing) this.checkpoint(live)
     return 'added'
   }
 
@@ -4368,6 +4371,8 @@ export class SessionManager {
     }
     const changes = { outcome, ...(device ? { device } : {}) }
     this.emit(live, [{ op: 'entry.update', id: entryId, changes }])
+    this.refreshRelease(live)
+    if (!this.stopped && !live.closing) this.checkpoint(live)
   }
 
   /** A write to the artifacts service by the session, or by a subagent of it, goes in its thread. */
@@ -16664,6 +16669,15 @@ export class SessionManager {
    * Once the agent listed its background work, that list alone says whether subagents run, so a
    * subagent whose end never came does not keep the agent; one waiting for the user still does.
    */
+  /** 会话内是否仍存在尚未发送/处理的 report_problem 草稿卡。 */
+  private hasOpenProblemReport(live: Live): boolean {
+    for (const id of live.thread.order) {
+      const entry = live.thread.byId[id]
+      if (entry?.kind === 'problem_report' && entry.outcome === null) return true
+    }
+    return false
+  }
+
   private holdReason(live: Live): string | null {
     const { status } = live.thread.session
     if (status !== 'ready' && status !== 'closed') return status
@@ -16679,6 +16693,8 @@ export class SessionManager {
     if (live.scheduled > 0) return 'scheduled'
     // Non-blocking decision cards survive idle release; only blocking or other waits hold the agent.
     if (this.nonDecisionWaitingCount(live) > 0) return 'waiting'
+    // 未发送的 problem_report 草稿卡同样保活会话，避免用户切走后丢失草稿。
+    if (this.hasOpenProblemReport(live)) return 'problem report'
     if (this.contextRuns.has(live.id)) return 'context'
     if (this.sideRuns.has(live.id)) return 'side question'
     const [first] = this.workingSubagents(live)
@@ -29976,6 +29992,13 @@ export class SessionManager {
       }
       if (live.saved) this.persist(live)
       this.checkpoint(live, { final: true })
+      this.flushPatches(live)
+      // 若存在尚未落盘的 checkpoint 写入，等待写盘完整结束后再释放内存态，避免随即 revive 读到缺卡旧快照。
+      while (live.inFlightWrites > 0) {
+        const pending = live.lastWrite
+        await pending.catch(() => false)
+        if (live.lastWrite === pending) break
+      }
     }
     this.dropLive(live)
     this.updateBadge()

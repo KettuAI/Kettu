@@ -1988,6 +1988,17 @@
       "firstRun": "First run, no time estimate yet",
       "about": "About {{time}}",
       "autoModel": "Auto · Model per step",
+      "lockedModelBadge": "Locked · {{target}}",
+      "lockedModelEmpty": "Locked · Choose a model",
+      "modelPicker": {
+        "label": "Step model strategy",
+        "auto": "Auto",
+        "locked": "Lock model",
+        "autoHint": "Each step picks the agent and model it needs.",
+        "lockedHint": "All steps use this agent, model, and effort by default, overriding Auto selection.",
+        "agentLabel": "Agent, model & effort",
+        "customModelPlaceholder": "Custom model ID (optional)"
+      },
       "usesMore": "Uses some more than doing it here",
       "usesMuchMore": "Uses a lot more than doing it here",
       "worktree": "New worktree",

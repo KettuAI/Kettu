@@ -620,4 +620,37 @@ describe('the cards file', () => {
       permissionMode: 'full-access',
     })
   })
+
+  it('forwards locked and auto stepModel policies without leaking source session options (#4621)', async () => {
+    const h = harness({
+      sessionOptions: () => ({ model: 'opus', effort: 'high' }),
+    })
+    await h.suggestions.load()
+    const card = await h.suggestions.suggest('chat', SUGGEST)
+    const locked = {
+      mode: 'locked' as const,
+      pick: { agentId: 'codex' as const, model: 'gpt-5.4', effort: 'xhigh' },
+    }
+    const ended = await (
+      await h.suggestions.start(card.id, {
+        stepModel: locked,
+      })
+    ).done
+    expect(ended.answer).toMatchObject({ kind: 'started', taskId: 't-1' })
+    expect(h.started[0]?.params).toMatchObject({
+      agentId: 'codex',
+      options: {},
+      stepModel: locked,
+    })
+
+    const card2 = await h.suggestions.suggest('chat', SUGGEST)
+    await (
+      await h.suggestions.start(card2.id, {
+        stepModel: { mode: 'auto' },
+      })
+    ).done
+    expect(h.started[1]?.params).toMatchObject({
+      stepModel: { mode: 'auto' },
+    })
+  })
 })

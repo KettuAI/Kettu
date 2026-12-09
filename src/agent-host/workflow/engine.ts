@@ -944,7 +944,11 @@ export class TaskEngine implements TaskSessionHooks {
         this.deps.remote?.selfHostName() ?? '',
       )
     const agents = this.deps.agents()
-    const defaultStepAgent = this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT
+    const stepModel = params.stepModel ? structuredClone(params.stepModel) : null
+    const defaultStepAgent: WorkflowDefaultStepAgent =
+      stepModel?.mode === 'auto'
+        ? { mode: 'auto' }
+        : (this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT)
     let origin: StepPick | null = null
     if (from) {
       const sourceAgentId =
@@ -989,8 +993,12 @@ export class TaskEngine implements TaskSessionHooks {
     const firstPinned = Boolean(params.pins?.[first.id] || workflowPins[first.id])
     const firstExplicit = firstPinned || first.role !== undefined
     const firstDefault =
-      first.by === 'agent' && !firstIsRemote && !firstExplicit
-        ? this.resolveDefaultStepPickFor(defaultStepAgent, origin, Boolean(from), agents)
+      first.by === 'agent' && !firstIsRemote && !firstPinned
+        ? stepModel?.mode === 'locked'
+          ? this.resolveLockedStepPick(stepModel.pick, agents)
+          : !firstExplicit
+            ? this.resolveDefaultStepPickFor(defaultStepAgent, origin, Boolean(from), agents)
+            : null
         : null
 
     let effectiveAgentId = firstDefault ? firstDefault.by.agentId : params.agentId
@@ -1004,11 +1012,13 @@ export class TaskEngine implements TaskSessionHooks {
           first,
           now,
         )?.kind === 'unusable'
-      // Auto-pick from the allowed pool when requested, or when a host default strategy falls back
-      // to Auto and the caller's agent cannot run workflow steps.
+      // Auto-pick from the allowed pool when requested, or when a host/task default strategy
+      // falls back to Auto and the caller's agent cannot run workflow steps.
       if (
         params.autoAgent ||
-        (!firstExplicit && defaultStepAgent.mode !== 'auto' && currentUnusable)
+        (!firstExplicit &&
+          (defaultStepAgent.mode !== 'auto' || stepModel?.mode === 'auto') &&
+          currentUnusable)
       ) {
         const pool = agents.filter(
           (a) =>
@@ -1108,6 +1118,7 @@ export class TaskEngine implements TaskSessionHooks {
       first: { agentId: effectiveAgentId, options: { ...startOptions } },
       origin,
       ...(permission ? { permission } : {}),
+      ...(stepModel ? { stepModel } : {}),
       pins: structuredClone(params.pins ?? {}),
       status: 'running',
       end: null,
@@ -1315,6 +1326,39 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
+  /**
+   * 按任务级显式锁定策略解析步骤执行规格：
+   * - 原样保留锁定的 Agent 与模型（含自定义/中转模型 ID）；
+   * - 对已知目录模型按目标支持的思考层级做兼容映射；自定义模型或未加载目录时原样透传 effort。
+   */
+  private resolveLockedStepPick(pick: StepPick, agents: readonly WorkflowAgent[]): HeldPick {
+    const agent = agents.find((a) => a.id === pick.agentId)
+    const model = pick.model
+    const listed =
+      agent !== undefined &&
+      model !== null &&
+      agent.models !== null &&
+      agent.models.some((m) => m.value === model && !m.custom)
+    let effort = pick.effort
+    if (effort !== null && agent && (listed || model === null)) {
+      const offered = effortsOf(agent, model)
+      if (offered !== null) {
+        effort = offered.length > 0 ? carriedEffort(offered, effort) : null
+      }
+    }
+    return {
+      by: {
+        agentId: pick.agentId,
+        model,
+        effort,
+        ...(pick.host !== undefined ? { host: pick.host } : {}),
+        ...(pick.project !== undefined ? { project: pick.project } : {}),
+      },
+      pickedBy: { kind: 'default_pinned' },
+      reason: null,
+    }
+  }
+
   private resolveDefaultStepPick(
     task: TaskRecord,
     step: WorkflowStep,
@@ -1322,6 +1366,12 @@ export class TaskEngine implements TaskSessionHooks {
     agents: readonly WorkflowAgent[],
   ): HeldPick | null {
     if (step.by !== 'agent' || this.isRemoteStep(task, step)) return null
+    if (task.stepModel?.mode === 'locked') {
+      // 任务级全流程锁定优先于宿主默认策略、步骤角色与交叉审查自动换模，仅单步显式 Pin 可覆盖。
+      if (task.pins[step.id] || workflowPins[step.id]) return null
+      return this.resolveLockedStepPick(task.stepModel.pick, agents)
+    }
+    if (task.stepModel?.mode === 'auto') return null
     if (this.isExplicitStep(task, step, workflowPins)) return null
     const setting = this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT
     const origin = task.origin !== undefined ? task.origin : this.inheritedPick(task)
@@ -1628,6 +1678,9 @@ export class TaskEngine implements TaskSessionHooks {
           explicitPick = held.by
           pickedBy = { ...held.pickedBy }
           reason = held.reason
+        } else if (task.stepModel?.mode === 'locked') {
+          explicitPick = task.stepModel.pick
+          pickedBy = { kind: 'default_pinned' }
         } else {
           const prevDone = task.rounds.findLast((r) => r.state === 'done' && r.by !== null)
           pickedBy =

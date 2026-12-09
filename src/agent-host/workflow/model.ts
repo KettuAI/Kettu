@@ -12,6 +12,7 @@ import {
   isPace,
   isPickedBy,
   isStepPick,
+  isTaskStepModelPolicy,
   type BlockedReason,
   type Pace,
   type PickedBy,
@@ -25,6 +26,7 @@ import {
   type TaskEnd,
   type TaskNote,
   type TaskStatus,
+  type TaskStepModelPolicy,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import type { WorktreeRecord } from '../storage'
@@ -134,6 +136,8 @@ export interface TaskRecord {
   origin?: StepPick | null
   /** Task-level permission policy applied across steps; absent from records stored before it. */
   permission?: TaskPermissionPolicy | null
+  /** Task-level step model policy overriding host defaults; absent from records stored before it. */
+  stepModel?: TaskStepModelPolicy | null
   pins: Record<string, StepPick>
   status: TaskStatus
   end: TaskEnd | null
@@ -428,6 +432,9 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.permission === undefined ||
       value.permission === null ||
       isTaskPermissionPolicy(value.permission)) &&
+    (value.stepModel === undefined ||
+      value.stepModel === null ||
+      isTaskStepModelPolicy(value.stepModel)) &&
     isRecord(value.pins) &&
     Object.values(value.pins).every(isStepPick) &&
     STATUSES.has(value.status) &&
