@@ -611,8 +611,8 @@ export function BotProfileColumn({
 }
 
 function chatName(chat: Pick<BotChat, 'kind' | 'title'>, t: T): string {
-  if (chat.kind === 'main') return t('chats.main')
-  return chat.title || t('chats.untitled')
+  if (chat.title) return chat.title
+  return chat.kind === 'main' ? t('chats.main') : t('chats.untitled')
 }
 
 interface DismissUndoState {

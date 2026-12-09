@@ -759,6 +759,16 @@ export interface BotReworkRearmHandle {
   rollback(): Promise<void>
 }
 
+/** 派发或返工自动更新对话标题时的回滚令牌与原标题快照。 */
+interface BotChatTitleRollback {
+  botId: string
+  chatId: string
+  sessionId: string | null
+  previousTitle: string
+  appliedTitle: string
+  token: symbol
+}
+
 /** 显式返工重新武装前的任务字段快照，用于失败回滚与并发防覆盖。 */
 interface BotRequestReworkSnapshot {
   token: symbol
@@ -1352,6 +1362,8 @@ export class BotManager {
   private readonly folderReported = new Set<string>()
   /** 记录每条任务最近一次显式返工重新武装的令牌，用于并发回滚防覆盖。 */
   private readonly reworkRearmTokens = new WeakMap<BotRequest, symbol>()
+  /** 记录每个 Bot 对话最近一次由任务自动改名的令牌，用于失败回滚与并发防覆盖。 */
+  private readonly chatTitleTokens = new Map<string, symbol>()
   /** Fires when the soonest work waiting for a computer expires. */
   private waitTimer: ReturnType<typeof setTimeout> | null = null
   /** Fires when the soonest work waiting for the user gives its slot up or expires. */
@@ -1806,6 +1818,7 @@ export class BotManager {
     this.startupAutoResuming.clear()
     this.resumingInFlight.clear()
     this.queuedResumeOptions.clear()
+    this.chatTitleTokens.clear()
     this.startupSettling = false
     this.drainQueuedResumesAgain = false
     await Promise.all([this.drainWrites(), this.channels.dispose()])
@@ -6202,7 +6215,10 @@ export class BotManager {
       const currentDefault = botDefaultChat(bot)
       // 先将旧默认槽位的 sessionId 清空，再把已有对话内容沉淀为一条普通 user 对话保留下来。
       if (currentDefault && currentDefault.sessionId === previousMainSessionId) {
-        updated = this.withChat(updated, { ...currentDefault, sessionId: null, title: '' })
+        this.chatTitleTokens.delete(this.chatTitleKey(botId, currentDefault.id))
+        const clearedDefault: BotChat = { ...currentDefault, sessionId: null, title: '' }
+        delete clearedDefault.titleManuallySet
+        updated = this.withChat(updated, clearedDefault)
       }
       if (this.deps.sessions.isBotMainNonEmpty?.(previousMainSessionId) === false) {
         this.clearTemporaryGrantsForSession(previousMainSessionId)
@@ -6214,9 +6230,14 @@ export class BotManager {
           id: makeId('chat'),
           kind: 'user',
           sessionId: previousMainSessionId,
-          title: (this.deps.sessions.sessionTitle?.(previousMainSessionId) ?? '')
+          title: (
+            currentDefault?.title ||
+            this.deps.sessions.sessionTitle?.(previousMainSessionId) ||
+            ''
+          )
             .trim()
             .slice(0, BOT_CHAT_TITLE_CHARS),
+          ...(currentDefault?.titleManuallySet ? { titleManuallySet: true as const } : {}),
           archived: false,
           createdAt: now,
           updatedAt: now,
@@ -6398,6 +6419,7 @@ export class BotManager {
       return this.emitBotChanged(bot)
     }
     const now = this.now()
+    this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
     let next: Bot
     if (empty) {
       next = this.withoutChat(bot, chat.id)
@@ -6455,6 +6477,7 @@ export class BotManager {
       return this.emitBotChanged(bot)
     }
     const now = this.now()
+    this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
     const next = this.withoutChat(bot, chat.id)
     next.updatedAt = now
     if (wasDefault) {
@@ -6476,7 +6499,7 @@ export class BotManager {
     return this.emitBotChanged(this.bots.get(botId) ?? next)
   }
 
-  /** 重命名 Bot 对话并同步更新其底层会话标题。 */
+  /** 重命名 Bot 对话并同步更新其底层会话标题，同时记录手动改名标记以防止后续任务覆盖。 */
   async renameChat(botId: string, chatId: string, title: string): Promise<BotView> {
     await this.load()
     const bot = this.bots.get(botId)
@@ -6484,7 +6507,14 @@ export class BotManager {
     const chat = this.chatOf(bot, chatId)
     const clean = title.trim().slice(0, BOT_CHAT_TITLE_CHARS)
     const now = this.now()
-    const next = this.withChat(bot, { ...chat, title: clean, updatedAt: now })
+    const updatedChat: BotChat = { ...chat, title: clean, updatedAt: now }
+    if (clean) {
+      updatedChat.titleManuallySet = true
+    } else {
+      delete updatedChat.titleManuallySet
+    }
+    this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
+    const next = this.withChat(bot, updatedChat)
     next.updatedAt = now
     this.bots.set(botId, next)
     await this.persistBot(botId)
@@ -6492,6 +6522,148 @@ export class BotManager {
       this.deps.sessions.renameSession?.(chat.sessionId, clean || null)
     }
     return this.emitBotChanged(this.bots.get(botId) ?? next)
+  }
+
+  /** 当用户直接通过 `sessions.rename` 重命名 Bot 对话底层会话时，同步标题与手动改名标记。 */
+  async syncChatRenamedFromSession(sessionId: string, title: string | null): Promise<void> {
+    await this.load()
+    if (this.disposed) return
+    const clean = title?.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS) ?? ''
+    for (const bot of this.bots.values()) {
+      const chat = botChatOfSession(bot, sessionId)
+      if (!chat) continue
+      const now = this.now()
+      const updatedChat: BotChat = { ...chat, updatedAt: now }
+      if (clean) {
+        updatedChat.title = clean
+        updatedChat.titleManuallySet = true
+      } else {
+        delete updatedChat.titleManuallySet
+      }
+      this.chatTitleTokens.delete(this.chatTitleKey(bot.id, chat.id))
+      const next = this.withChat(bot, updatedChat)
+      next.updatedAt = now
+      this.bots.set(bot.id, next)
+      await this.persistBot(bot.id)
+      await this.emitBotChanged(this.bots.get(bot.id) ?? next)
+      return
+    }
+  }
+
+  private chatTitleKey(botId: string, chatId: string): string {
+    return `${botId}::${chatId}`
+  }
+
+  /**
+   * 解析某次派发/返工任务对应的可自动改名个人对话：
+   * - 沿 `parentRequestId` 追溯根任务，仅允许 `source.kind === 'main'` 的任务；
+   * - 若根任务携带 `source.sessionId`，仅精确匹配该对话（绝不回落到当前默认对话，避免已归档或外部渠道对话误改他人标题）；
+   * - 严格排除外部渠道、已归档以及已被用户手动重命名过（`titleManuallySet`）的对话。
+   */
+  private resolveAutoTitleChat(bot: Bot, request: BotRequest): BotChat | null {
+    if (request.source.kind !== 'main') return null
+    let rootRequest = request
+    const seen = new Set<string>([request.id])
+    while (rootRequest.parentRequestId && !seen.has(rootRequest.parentRequestId)) {
+      const parent = this.requests.get(rootRequest.parentRequestId)
+      if (!parent) break
+      seen.add(parent.id)
+      rootRequest = parent
+    }
+    if (rootRequest.source.kind !== 'main') return null
+    const chat = rootRequest.source.sessionId
+      ? botChatOfSession(bot, rootRequest.source.sessionId)
+      : bot.mainSessionId
+        ? botChatOfSession(bot, bot.mainSessionId)
+        : null
+    if (!chat || !chat.sessionId || !isBotDefaultCandidate(chat)) return null
+    if (chat.titleManuallySet) return null
+    return chat
+  }
+
+  /**
+   * 根据最新派发或返工的任务标题自动更新归属个人对话名称及底层 `bot_main` 会话标题；
+   * 返回最新 Bot 快照与可用于失败回滚的令牌信息。
+   */
+  private async syncChatTitleFromTask(
+    bot: Bot,
+    request: BotRequest,
+  ): Promise<{ bot: Bot; rollback?: BotChatTitleRollback }> {
+    const latest = this.bots.get(bot.id) ?? bot
+    if (this.disposed) return { bot: latest }
+    const clean = request.title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
+    if (!clean) return { bot: latest }
+    const chat = this.resolveAutoTitleChat(latest, request)
+    if (!chat || chat.title === clean) return { bot: latest }
+    const token = Symbol('bot-chat-title')
+    const key = this.chatTitleKey(latest.id, chat.id)
+    const previousTitle = chat.title
+    const now = this.now()
+    const next = this.withChat(latest, { ...chat, title: clean, updatedAt: now })
+    next.updatedAt = now
+    this.chatTitleTokens.set(key, token)
+    this.bots.set(latest.id, next)
+    await this.persistBot(latest.id)
+    if (chat.sessionId) {
+      try {
+        this.deps.sessions.renameSession?.(chat.sessionId, clean)
+      } catch {
+        // 底层会话记录可能已清理或删除，忽略即可。
+      }
+    }
+    return {
+      bot: next,
+      rollback: {
+        botId: latest.id,
+        chatId: chat.id,
+        sessionId: chat.sessionId,
+        previousTitle,
+        appliedTitle: clean,
+        token,
+      },
+    }
+  }
+
+  /**
+   * 当派发或返工失败时安全回滚本轮自动改写的对话标题；
+   * 若期间对话已被归档、手动改名或由后续任务再次改名，则跳过回滚避免覆盖新状态。
+   */
+  private async restoreChatTitleFromTask(
+    rollback: BotChatTitleRollback | null | undefined,
+  ): Promise<Bot | null> {
+    if (!rollback || this.disposed) return null
+    const key = this.chatTitleKey(rollback.botId, rollback.chatId)
+    if (this.chatTitleTokens.get(key) !== rollback.token) return null
+    const latestBot = this.bots.get(rollback.botId)
+    if (!latestBot) return null
+    const targetChat = botChats(latestBot).find((c) => c.id === rollback.chatId)
+    if (
+      !targetChat ||
+      targetChat.archived ||
+      targetChat.titleManuallySet ||
+      targetChat.title !== rollback.appliedTitle
+    ) {
+      return null
+    }
+    this.chatTitleTokens.delete(key)
+    const now = this.now()
+    const restored = this.withChat(latestBot, {
+      ...targetChat,
+      title: rollback.previousTitle,
+      updatedAt: now,
+    })
+    restored.updatedAt = now
+    this.bots.set(latestBot.id, restored)
+    await this.persistBot(latestBot.id)
+    const sessionId = targetChat.sessionId ?? rollback.sessionId
+    if (sessionId) {
+      try {
+        this.deps.sessions.renameSession?.(sessionId, rollback.previousTitle || null)
+      } catch {
+        // 底层会话记录可能已删除，忽略即可。
+      }
+    }
+    return restored
   }
 
   /** 将指定未归档非群聊对话设为当前默认对话（接收 @mention 与后台汇报）。 */
@@ -7501,14 +7673,16 @@ export class BotManager {
     this.requests.set(request.id, request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
+    const titleSync = await this.syncChatTitleFromTask(bot, request)
+    const titledBot = titleSync.bot
     this.syncRemoteEventsNeeded()
     const linkedHandoff = fromMainChat
-      ? this.attachRequestIdToActiveHandoff(bot.id, request.id)
+      ? this.attachRequestIdToActiveHandoff(titledBot.id, request.id)
       : null
 
     // Work that comes after other work waits for it first, wherever it runs.
     if (before) {
-      await this.queueBehind(bot, request, before, linkedHandoff)
+      await this.queueBehind(titledBot, request, before, linkedHandoff)
       return request
     }
 
@@ -7520,33 +7694,44 @@ export class BotManager {
         await this.persistHandoffs()
         await this.syncHandoffEntry(linkedHandoff)
       }
-      this.syncMainDispatchCard(bot, request)
+      this.syncMainDispatchCard(titledBot, request)
       this.emitRequest(request)
-      await this.emitBotChanged(bot)
+      await this.emitBotChanged(this.bots.get(bot.id) ?? titledBot)
       return request
     }
 
     // A folder without a worktree takes one change at a time; this waits for the one under way.
     if (writerAhead) {
-      await this.queueBehind(bot, request, writerAhead, linkedHandoff, { writer: true })
+      await this.queueBehind(titledBot, request, writerAhead, linkedHandoff, { writer: true })
       return request
     }
 
     // Concurrency limits: queue if either per-Bot or host-wide slot is full.
-    if (!this.hasConcurrencySlot(bot)) {
+    if (!this.hasConcurrencySlot(titledBot)) {
       this.markQueued(request)
       await this.persistRequests()
       if (linkedHandoff) {
         await this.persistHandoffs()
         await this.syncHandoffEntry(linkedHandoff)
       }
-      this.syncMainDispatchCard(bot, request)
+      this.syncMainDispatchCard(titledBot, request)
       this.emitRequest(request)
-      await this.emitBotChanged(bot)
+      await this.emitBotChanged(this.bots.get(bot.id) ?? titledBot)
       return request
     }
 
-    const launched = await this.launchRequest(bot, request, { fromDispatch: true })
+    let launched: BotRequest
+    try {
+      launched = await this.launchRequest(titledBot, request, { fromDispatch: true })
+    } catch (error) {
+      const restored = await this.restoreChatTitleFromTask(titleSync.rollback)
+      if (restored) await this.emitBotChanged(this.bots.get(bot.id) ?? restored)
+      throw error
+    }
+    if (launched.status === 'failed' && titleSync.rollback) {
+      const restored = await this.restoreChatTitleFromTask(titleSync.rollback)
+      if (restored) await this.emitBotChanged(this.bots.get(bot.id) ?? restored)
+    }
     if (linkedHandoff) {
       await this.persistHandoffs()
       await this.syncHandoffEntry(linkedHandoff)
@@ -7770,28 +7955,41 @@ export class BotManager {
     this.requests.set(request.id, request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
+    const titleSync = await this.syncChatTitleFromTask(bot, request)
+    const titledBot = titleSync.bot
     const linkedHandoff = served
       ? this.linkWorkHandoff(served, request.id)
       : fromMainChat
-        ? this.attachRequestIdToActiveHandoff(bot.id, request.id)
+        ? this.attachRequestIdToActiveHandoff(titledBot.id, request.id)
         : null
     if (before) {
-      await this.queueBehind(bot, request, before, linkedHandoff)
+      await this.queueBehind(titledBot, request, before, linkedHandoff)
       return request
     }
-    if (!this.hasConcurrencySlot(bot)) {
+    if (!this.hasConcurrencySlot(titledBot)) {
       this.markQueued(request)
       await this.persistRequests()
       if (linkedHandoff) {
         await this.persistHandoffs()
         await this.syncHandoffEntry(linkedHandoff)
       }
-      this.syncMainDispatchCard(bot, request)
+      this.syncMainDispatchCard(titledBot, request)
       this.emitRequest(request)
-      await this.emitBotChanged(bot)
+      await this.emitBotChanged(this.bots.get(bot.id) ?? titledBot)
       return request
     }
-    const launched = await this.launchRequest(bot, request, { fromDispatch: true })
+    let launched: BotRequest
+    try {
+      launched = await this.launchRequest(titledBot, request, { fromDispatch: true })
+    } catch (error) {
+      const restored = await this.restoreChatTitleFromTask(titleSync.rollback)
+      if (restored) await this.emitBotChanged(this.bots.get(bot.id) ?? restored)
+      throw error
+    }
+    if (launched.status === 'failed' && titleSync.rollback) {
+      const restored = await this.restoreChatTitleFromTask(titleSync.rollback)
+      if (restored) await this.emitBotChanged(this.bots.get(bot.id) ?? restored)
+    }
     if (linkedHandoff) {
       await this.persistHandoffs()
       await this.syncHandoffEntry(linkedHandoff)
@@ -8365,9 +8563,10 @@ export class BotManager {
     if (this.disposed) return request
     request.updatedAt = this.now()
     await this.persistRequests()
-    this.syncMainDispatchCard(bot, request)
+    const latestBot = this.bots.get(bot.id) ?? bot
+    this.syncMainDispatchCard(latestBot, request)
     this.emitRequest(request)
-    await this.emitBotChanged(bot)
+    await this.emitBotChanged(latestBot)
     if (!options?.fromDispatch) {
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
     }
@@ -9088,11 +9287,15 @@ export class BotManager {
 
     const snapshot = this.applyReworkRearm(request, { clearArchived: true })
     await this.persistRequests()
+    let titleRollback: BotChatTitleRollback | undefined
     if (!this.disposed) {
       const latestBot = this.bots.get(request.botId)
-      if (latestBot) this.syncMainDispatchCard(latestBot, request)
+      const titleSync = latestBot ? await this.syncChatTitleFromTask(latestBot, request) : null
+      titleRollback = titleSync?.rollback
+      const titledBot = titleSync?.bot ?? latestBot
+      if (titledBot) this.syncMainDispatchCard(titledBot, request)
       this.emitRequest(request)
-      if (latestBot) await this.emitBotChanged(this.bots.get(request.botId) ?? latestBot)
+      if (titledBot) await this.emitBotChanged(this.bots.get(request.botId) ?? titledBot)
       if (!this.disposed) {
         await this.reconcileHandoffsForRequest(request, { allowSettle: false })
       }
@@ -9106,8 +9309,9 @@ export class BotManager {
         if (!this.canRollbackReworkRearm(request, snapshot, { clearArchived: true })) return
         this.restoreReworkRearm(request, snapshot)
         await this.persistRequests()
+        const restoredBot = await this.restoreChatTitleFromTask(titleRollback)
         if (this.disposed) return
-        const latestBot = this.bots.get(request.botId)
+        const latestBot = this.bots.get(request.botId) ?? restoredBot ?? undefined
         if (latestBot) this.syncMainDispatchCard(latestBot, request)
         this.emitRequest(request)
         if (latestBot) await this.emitBotChanged(this.bots.get(request.botId) ?? latestBot)
@@ -9161,14 +9365,20 @@ export class BotManager {
       }
       throw error
     }
+    const botBeforeSync = this.bots.get(request.botId)
+    const titleSync = botBeforeSync
+      ? await this.syncChatTitleFromTask(botBeforeSync, request)
+      : null
+    const titledBot = titleSync?.bot ?? botBeforeSync
     if (request.status === 'running') {
       request.updatedAt = this.now()
       await this.persistRequests()
-      const bot = this.bots.get(request.botId)
-      if (bot) this.syncMainDispatchCard(bot, request)
+      if (titledBot) this.syncMainDispatchCard(titledBot, request)
       this.emitRequest(request)
-      if (bot) await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
+      if (titledBot) await this.emitBotChanged(this.bots.get(request.botId) ?? titledBot)
       await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+    } else if (titleSync?.rollback && titledBot) {
+      await this.emitBotChanged(this.bots.get(request.botId) ?? titledBot)
     }
     return request
   }
@@ -10333,7 +10543,8 @@ export class BotManager {
     if (existing) {
       const before = existing.channel!
       // A renamed group renames its chat unless the user named it.
-      const named = existing.title !== (before.chatTitle ?? fallback)
+      const named =
+        existing.titleManuallySet === true || existing.title !== (before.chatTitle ?? fallback)
       const changed: BotChat = {
         ...existing,
         channel: {

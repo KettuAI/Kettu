@@ -157,9 +157,7 @@ function titleOf(notice: AttentionNotice): string {
   const chat = bot && summary ? botChatOfSession(bot, summary.id) : null
   const title = !summary
     ? ''
-    : chat?.kind === 'main'
-      ? i18n.t('bots:chats.main')
-      : chat?.title || sessionTitle(summary)
+    : chat?.title || (chat?.kind === 'main' ? i18n.t('bots:chats.main') : sessionTitle(summary))
   const raw = summary ? botSessionTitle(summary.bot, title, bot?.name) : notice.title
   return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
 }

@@ -813,6 +813,8 @@ export interface BotChat {
   sessionId: string | null
   /** Set from the first message; empty until then. */
   title: string
+  /** 是否由用户手动重命名过；为 true 时派发或返工任务不再自动覆盖对话名称。 */
+  titleManuallySet?: true
   archived: boolean
   createdAt: number
   updatedAt: number
@@ -1076,6 +1078,7 @@ export function parseBotChat(raw: unknown): BotChat | null {
     kind: o.kind,
     sessionId: typeof o.sessionId === 'string' && o.sessionId.length > 0 ? o.sessionId : null,
     title: cleanChatText(o.title, BOT_CHAT_TITLE_CHARS),
+    ...(o.titleManuallySet === true ? { titleManuallySet: true as const } : {}),
     archived: o.archived === true,
     createdAt,
     updatedAt: Math.max(createdAt, time(o.updatedAt)),

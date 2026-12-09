@@ -100,7 +100,7 @@ function useChatNameOf(bot: BotView): (sessionId: string | null) => string | nul
     return (sessionId: string | null): string | null => {
       if (!sessionId) return null
       const chat = chats.find((item) => item.sessionId === sessionId)
-      if (chat) return chat.kind === 'main' ? t('chats.main') : chat.title || t('chats.untitled')
+      if (chat) return chat.title || (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
       const request = botRequests.find((item) => item.sessionId === sessionId)
       if (request) {
         if (request.source.kind === 'channel' && request.source.channelTitle) {
@@ -109,7 +109,7 @@ function useChatNameOf(bot: BotView): (sessionId: string | null) => string | nul
         const from = botRequestChatSession(bot, request)
         const owner = chats.find((item) => item.sessionId === from)
         if (owner) {
-          return owner.kind === 'main' ? t('chats.main') : owner.title || t('chats.untitled')
+          return owner.title || (owner.kind === 'main' ? t('chats.main') : t('chats.untitled'))
         }
       }
       const summary = useSessionsStore.getState().byId[sessionId]
