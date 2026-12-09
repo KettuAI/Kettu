@@ -716,4 +716,250 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect((await external.pingExtensionInstance('unknown-prof')).ok).toBe(true)
     expect(external.sessionState('s-vivaldi').browserName).toBe('Vivaldi')
   })
+
+  it('exposes multi-profile browser_targets and enforces approval, isolation, disambiguation and offline errors in browser_select_target (#4814)', async () => {
+    const { external, tools, server } = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'extension' },
+    })
+
+    const extDefault = new MockExtensionClient()
+    extDefault.tabs.set(11, {
+      tabId: 11,
+      windowId: 1,
+      title: 'Default Home',
+      url: 'https://default.example.com',
+      active: true,
+      groupId: 1,
+      inKettuGroup: true,
+    })
+    await extDefault.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extDefault.close())
+    extDefault.hello('prof-default', 'default', { browserName: 'Google Chrome' })
+
+    const extTest2 = new MockExtensionClient()
+    await extTest2.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extTest2.close())
+    extTest2.hello('prof-test2', 'test2', { browserName: 'Google Chrome' })
+
+    const extEdgeWork = new MockExtensionClient()
+    await extEdgeWork.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extEdgeWork.close())
+    extEdgeWork.hello('prof-edge-work', 'work', { browserName: 'Microsoft Edge' })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(3)
+    })
+
+    // 1. 普通会话（含 Bot 主对话）：browser_targets 返回当前绑定目标与全部 3 个已连接 Profile。
+    const initialTargets = await tools.call(1, 's-multi', 'browser_targets', {})
+    expect('result' in initialTargets).toBe(true)
+    if (!('result' in initialTargets)) return
+    expect(initialTargets.result.value).toMatchObject({
+      engine: 'extension',
+      defaultEngine: 'extension',
+      isolated: false,
+      currentTarget: {
+        id: 'prof-default',
+        engine: 'extension',
+        name: 'Google Chrome · default',
+        profileName: 'default',
+        browserId: 'chrome',
+        browserName: 'Google Chrome',
+        mode: 'extension',
+        online: true,
+      },
+    })
+    const listedTargets = initialTargets.result.value.targets as Array<Record<string, unknown>>
+    expect(listedTargets).toHaveLength(3)
+    expect(listedTargets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'prof-default',
+          name: 'Google Chrome · default',
+          profileName: 'default',
+          browserId: 'chrome',
+          mode: 'extension',
+          extensionVersion: '0.1.0',
+          online: true,
+          isDefault: true,
+          activeTabs: 1,
+          current: true,
+        }),
+        expect.objectContaining({
+          id: 'prof-test2',
+          name: 'Google Chrome · test2',
+          profileName: 'test2',
+          isDefault: false,
+          current: false,
+        }),
+        expect.objectContaining({
+          id: 'prof-edge-work',
+          name: 'Microsoft Edge · work',
+          profileName: 'work',
+          browserId: 'edge',
+          isDefault: false,
+          current: false,
+        }),
+      ]),
+    )
+
+    // 2. 选择当前已绑定的默认目标：幂等返回，不弹审批卡。
+    const sameTarget = await tools.call(2, 's-multi', 'browser_select_target', {
+      target: 'default',
+    })
+    expect('result' in sameTarget && sameTarget.result.value).toMatchObject({
+      switched: false,
+      engine: 'extension',
+      currentTarget: { id: 'prof-default' },
+    })
+
+    // 3. 首次跨 Profile 切换至 test2：必须返回 needs_allow 审批要求，且不提前改变绑定状态。
+    const needAllow = await tools.call(3, 's-multi', 'browser_select_target', {
+      target: 'test2',
+    })
+    expect('error' in needAllow).toBe(true)
+    if ('error' in needAllow) {
+      expect(needAllow.error.code).toBe('needs_allow')
+      expect(needAllow.error.target).toEqual({
+        id: 'prof-test2',
+        name: 'Google Chrome · test2',
+      })
+    }
+
+    // 4. 审批通过（携带 allowTarget）后完成切换，并在 test2 内打开网页且与 default 标签隔离。
+    const switched = await tools.call(
+      4,
+      's-multi',
+      'browser_select_target',
+      { target: 'test2' },
+      '',
+      undefined,
+      undefined,
+      { allowTarget: 'prof-test2' },
+    )
+    expect('result' in switched && switched.result.value).toMatchObject({
+      switched: true,
+      engine: 'extension',
+      currentTarget: { id: 'prof-test2', name: 'Google Chrome · test2' },
+    })
+
+    const navInTest2 = await tools.call(5, 's-multi', 'browser_navigate', {
+      url: 'http://localhost:5173/in-test2',
+    })
+    expect('result' in navInTest2).toBe(true)
+    expect(
+      extTest2.commands.some(
+        (c) => c.method === 'Page.navigate' && c.params?.url === 'http://localhost:5173/in-test2',
+      ),
+    ).toBe(true)
+    expect(extDefault.commands.some((c) => c.method === 'Page.navigate')).toBe(false)
+
+    // 5. 切回原本的 default 和再次切去已批准过的 test2 均无需再次审批，且各自标签列表互不串台。
+    const backToDefault = await tools.call(6, 's-multi', 'browser_select_target', {
+      target: 'prof-default',
+    })
+    expect('result' in backToDefault && backToDefault.result.value).toMatchObject({
+      switched: true,
+      currentTarget: { id: 'prof-default' },
+    })
+    const defaultTabs = await tools.call(7, 's-multi', 'browser_tabs', { action: 'list' })
+    expect('result' in defaultTabs && defaultTabs.result.value.tabs).toEqual([])
+
+    const backToTest2 = await tools.call(8, 's-multi', 'browser_select_target', {
+      target: 'Google Chrome · test2',
+    })
+    expect('result' in backToTest2 && backToTest2.result.value).toMatchObject({
+      switched: true,
+      currentTarget: { id: 'prof-test2' },
+    })
+    const test2Tabs = await tools.call(9, 's-multi', 'browser_tabs', { action: 'list' })
+    expect('result' in test2Tabs && (test2Tabs.result.value.tabs as unknown[]).length).toBe(1)
+
+    // 6. 切回 builtin 无需审批；随后切至未批准过的 Edge Profile 需审批。
+    const toBuiltin = await tools.call(10, 's-multi', 'browser_select_target', {
+      target: 'builtin',
+    })
+    expect('result' in toBuiltin && toBuiltin.result.value).toMatchObject({
+      switched: true,
+      engine: 'builtin',
+      currentTarget: { id: 'builtin', mode: 'builtin' },
+    })
+    const needEdgeAllow = await tools.call(11, 's-multi', 'browser_select_target', {
+      target: 'work',
+    })
+    expect('error' in needEdgeAllow && needEdgeAllow.error.code).toBe('needs_allow')
+
+    // 7. 重名 Profile 消歧 + 离线/不存在目标报错提示先调 browser_targets。
+    const extChromeWork = new MockExtensionClient()
+    await extChromeWork.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extChromeWork.close())
+    extChromeWork.hello('prof-chrome-work', 'work', { browserName: 'Google Chrome' })
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(4)
+    })
+
+    const ambiguous = await tools.call(12, 's-multi', 'browser_select_target', { target: 'work' })
+    expect('error' in ambiguous && ambiguous.error.code).toBe('invalid')
+    if ('error' in ambiguous) {
+      expect(ambiguous.error.message).toContain('prof-edge-work')
+      expect(ambiguous.error.message).toContain('prof-chrome-work')
+    }
+
+    extTest2.close()
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(3)
+    })
+    const offline = await tools.call(13, 's-multi', 'browser_select_target', { target: 'test2' })
+    expect('error' in offline && offline.error.code).toBe('unavailable')
+    if ('error' in offline) {
+      expect(offline.error.message).toContain('browser_targets')
+    }
+
+    // 8. 隔离 Bot 工作会话硬拦截：即使 views.isReadOnly() 为 false，传入 isolated: true 也强制锁定内置浏览器。
+    const botTargets = await tools.call(
+      14,
+      'bot-work-isolated',
+      'browser_targets',
+      {},
+      '',
+      undefined,
+      undefined,
+      { isolated: true },
+    )
+    expect('result' in botTargets && botTargets.result.value).toMatchObject({
+      engine: 'builtin',
+      isolated: true,
+      currentTarget: { id: 'builtin', engine: 'builtin' },
+      targets: [],
+    })
+
+    const botSelectExt = await tools.call(
+      15,
+      'bot-work-isolated',
+      'browser_select_target',
+      { target: 'default' },
+      '',
+      undefined,
+      undefined,
+      { isolated: true },
+    )
+    expect('error' in botSelectExt && botSelectExt.error.code).toBe('not_allowed')
+
+    const botSelectBuiltin = await tools.call(
+      16,
+      'bot-work-isolated',
+      'browser_select_target',
+      { target: 'builtin' },
+      '',
+      undefined,
+      undefined,
+      { isolated: true },
+    )
+    expect('result' in botSelectBuiltin && botSelectBuiltin.result.value).toMatchObject({
+      switched: false,
+      engine: 'builtin',
+      isolated: true,
+    })
+  })
 })

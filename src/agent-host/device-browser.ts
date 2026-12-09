@@ -36,13 +36,15 @@ export const BROWSER_GONE =
 
 /** What main or a desktop app answered a browser call: its result, or the error that refused it. */
 export function answerOf(result: unknown, problem: unknown): BrowserCallAnswer {
-  const error = problem as { code?: unknown; message?: unknown; tab?: unknown } | undefined
+  const error = problem as
+    { code?: unknown; message?: unknown; tab?: unknown; target?: unknown } | undefined
   if (error && typeof error === 'object') {
     const code = typeof error.code === 'string' && ERROR_CODES.has(error.code) ? error.code : null
     if (code) {
       const tab = code === 'needs_allow' ? tabOf(error.tab) : null
-      // A tab of the user's that cannot be named cannot be asked about either.
-      if (code === 'needs_allow' && !tab) {
+      const target = code === 'needs_allow' ? targetOf(error.target) : null
+      // A tab or external browser target that cannot be named cannot be asked about either.
+      if (code === 'needs_allow' && !tab && !target) {
         return { error: { code: 'invalid', message: 'Main gave no answer to the call.' } }
       }
       return {
@@ -50,6 +52,7 @@ export function answerOf(result: unknown, problem: unknown): BrowserCallAnswer {
           code: code as Extract<BrowserCallAnswer, { error: unknown }>['error']['code'],
           message: typeof error.message === 'string' ? error.message : 'The call failed.',
           ...(tab ? { tab } : {}),
+          ...(target ? { target } : {}),
         },
       }
     }
@@ -74,6 +77,7 @@ export function answerOf(result: unknown, problem: unknown): BrowserCallAnswer {
 }
 
 const MAX_TAB_ID = 64
+const MAX_TARGET_ID = 256
 const MAX_TAB_TITLE = 200
 
 /** The user's tab a `needs_allow` names, as far as it can be one. */
@@ -81,6 +85,13 @@ function tabOf(value: unknown): { id: string; title: string } | null {
   const { id, title } = (value ?? {}) as { id?: unknown; title?: unknown }
   if (typeof id !== 'string' || id === '' || id.length > MAX_TAB_ID) return null
   return { id, title: typeof title === 'string' ? title.slice(0, MAX_TAB_TITLE) : id }
+}
+
+/** 解析 `needs_allow` 携带的待审批外部浏览器目标信息。 */
+function targetOf(value: unknown): { id: string; name: string } | null {
+  const { id, name } = (value ?? {}) as { id?: unknown; name?: unknown }
+  if (typeof id !== 'string' || id === '' || id.length > MAX_TARGET_ID) return null
+  return { id, name: typeof name === 'string' ? name.slice(0, MAX_TAB_TITLE) : id }
 }
 
 /** The ports the host serves, as far as the browser's routing reads them. */

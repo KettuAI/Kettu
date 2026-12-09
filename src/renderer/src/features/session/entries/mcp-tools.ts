@@ -57,6 +57,8 @@ const TARGETS = {
   request_file_access: [],
   set_plan: [],
   report_problem: ['title'],
+  browser_targets: [],
+  browser_select_target: ['target'],
   browser_navigate: ['url'],
   browser_navigate_back: [],
   browser_reload: [],

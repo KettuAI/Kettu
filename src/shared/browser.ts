@@ -687,6 +687,8 @@ export function activeBrowserControl(state: BrowserState | undefined): ActiveCon
 
 /** The browser tools the `kettu` MCP server offers, which main runs on the page. */
 export const BROWSER_TOOL_NAMES = [
+  'browser_targets',
+  'browser_select_target',
   'browser_navigate',
   'browser_navigate_back',
   'browser_reload',
@@ -745,6 +747,8 @@ export interface BrowserToolError {
   message: string
   /** With `needs_allow`, the user's tab the call would act on. */
   tab?: { id: string; title: string }
+  /** 携带 `needs_allow` 时，待用户确认切换的外部浏览器目标（Profile）信息。 */
+  target?: { id: string; name: string }
 }
 
 /** What main answers for a browser call: the tool's result, or its error. */
@@ -769,6 +773,10 @@ export interface BrowserCallRequest {
   projectPath: string
   /** A tab of the user's they just allowed the agent, which the call may then act on. */
   allowTab?: string
+  /** 用户刚刚批准本会话切换到的外部浏览器目标 ID（扩展 instanceId 或 'autoconnect'）。 */
+  allowTarget?: string
+  /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器，禁止切换或操控外部桌面浏览器）。 */
+  isolated?: boolean
 }
 
 /** A dev server on the agent's own host, which another computer's page reaches through a forward. */
@@ -1030,6 +1038,34 @@ export interface ExternalExtensionInstance {
   extensionId: string
   activeTabs: number
   isDefault: boolean
+}
+
+/** 当前会话实际绑定的浏览器目标摘要（供 `browser_targets` 与 `browser_select_target` 返回）。 */
+export interface BrowserCurrentTarget {
+  id: string | null
+  engine: SessionBrowserEngine
+  name: string
+  profileName: string | null
+  browserId: ExternalExtensionBrowserId | null
+  browserName: string | null
+  mode: SessionBrowserEngine
+  online: boolean
+}
+
+/** 单个已连接（或已发现直连端口）的外部浏览器目标 / Profile 运行态信息。 */
+export interface ExternalBrowserTargetInfo {
+  id: string
+  name: string
+  profileName: string | null
+  browserId: ExternalExtensionBrowserId | null
+  browserName: string
+  browserVersion: string | null
+  mode: 'extension' | 'autoconnect'
+  extensionVersion: string | null
+  online: boolean
+  isDefault: boolean
+  activeTabs: number
+  current: boolean
 }
 
 /** 判断活跃扩展实例是否对应指定已安装浏览器：优先用结构化 `browserId`，缺失时回退名称推断。 */

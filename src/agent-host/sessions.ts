@@ -5053,7 +5053,7 @@ export class SessionManager {
   surfaceAccessAsked(
     sessionId: string,
     target: { surface: 'terminal' | 'browser'; id: string; name: string },
-    ask: { readOnly: boolean; rename?: string; passwords?: boolean },
+    ask: { readOnly: boolean; rename?: string; passwords?: boolean; browserTarget?: boolean },
     waitMs: number,
   ): Promise<SurfaceAccessAnswer> {
     const live = this.live.get(sessionId)
@@ -5067,6 +5067,7 @@ export class SessionManager {
       ...(ask.readOnly ? { readOnly: true as const } : {}),
       ...(ask.passwords ? { passwords: true as const } : {}),
       ...(ask.rename !== undefined ? { rename: ask.rename } : {}),
+      ...(ask.browserTarget ? { browserTarget: true as const } : {}),
       decision: null,
       expiresAt: Date.now() + waitMs,
       after: agentEntryBefore(live.thread),
@@ -5083,7 +5084,9 @@ export class SessionManager {
       'permission',
       this.titleOf(live),
       target.surface === 'browser'
-        ? t('attention.tabAccess', { tab: target.name })
+        ? ask.browserTarget
+          ? t('attention.browserTargetAccess', { target: target.name })
+          : t('attention.tabAccess', { tab: target.name })
         : ask.rename !== undefined
           ? t('attention.terminalRename', { terminal: target.name, name: ask.rename })
           : t('attention.terminalAccess', { terminal: target.name }),

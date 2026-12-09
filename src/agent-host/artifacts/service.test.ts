@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {
@@ -6,6 +6,8 @@ import {
   type CallToolResult,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
+import { GUIDE_TOOL } from '../guide/guide'
+import { answerOf } from '../device-browser'
 import type { MarketTools } from '../marketplace/publish-tools'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
@@ -72,6 +74,7 @@ describe('the servers a session attaches with', () => {
       'terminal_read',
       'terminal_wait',
       'terminal_rename',
+      'browser_targets',
       'browser_snapshot',
       'browser_take_screenshot',
       'browser_wait_for',
@@ -165,6 +168,7 @@ describe('the servers a session attaches with', () => {
       'restore_artifact_version',
       'reply_comment',
       'resolve_comment',
+      'browser_select_target',
       'browser_navigate',
       'browser_navigate_back',
       'browser_reload',
@@ -2119,5 +2123,248 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
     const botNames = await listToolsFor('bot-main')
     expect(botNames).toContain('list_bots')
     expect(botNames).toContain('start_session')
+  })
+})
+
+describe('browser_targets 与 browser_select_target 工具目录、审批门禁、隔离标记与指南 (#4814)', () => {
+  it('正确注册到 browser 组、可经 find_tools 发现、遵循懒加载预算并在 guide(browser) 中区分 Bot 主对话与隔离工作会话', async () => {
+    const service = await everythingOn()
+
+    // 1. toolSummaries 归属 browser 组且不塞进首屏 CORE_TOOLS / alwaysLoad。
+    const summaries = service.toolSummaries()
+    expect(summaries.find((t) => t.name === 'browser_targets')).toMatchObject({
+      group: 'browser',
+      readOnly: true,
+      off: false,
+    })
+    expect(summaries.find((t) => t.name === 'browser_targets')?.alwaysLoad).toBeUndefined()
+    expect(summaries.find((t) => t.name === 'browser_targets')?.core).toBeUndefined()
+    expect(summaries.find((t) => t.name === 'browser_select_target')).toMatchObject({
+      group: 'browser',
+      off: false,
+    })
+    expect(summaries.find((t) => t.name === 'browser_select_target')?.alwaysLoad).toBeUndefined()
+    expect(summaries.find((t) => t.name === 'browser_select_target')?.core).toBeUndefined()
+
+    // 2. 通过 find_tools 可检索到 browser_targets 与 browser_select_target。
+    service.servers('s1', '/repo', 'core')
+    service.routerAccess('s1', '/repo', null)!.gate(['srv-ext'])
+    const search = await answer<CallToolResult>(
+      service,
+      'tools/call',
+      { name: FIND_TOOL, arguments: { query: 'browser profile' } },
+      'core',
+    )
+    const searchText =
+      search.result?.content
+        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n') ?? ''
+    expect(searchText).toContain('browser_targets')
+    expect(searchText).toContain('browser_select_target')
+
+    // 3. read_kettu_guide(topic="browser") 清晰区分 Bot 主对话与隔离 Bot 工作会话并说明两个新工具。
+    const guide = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'browser' },
+    })
+    expect(guide.isError).not.toBe(true)
+    const guideBody =
+      guide.content
+        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n') ?? ''
+    expect(guideBody).toContain('Bot main chat')
+    expect(guideBody).toContain('isolated Bot work session')
+    expect(guideBody).toContain('browser_targets')
+    expect(guideBody).toContain('browser_select_target')
+
+    // 4. 在 minimal 预设（关闭 browser 组）下两个工具同步随 browser 组下线。
+    const minimalService = new ArtifactService({
+      log: () => {},
+      plan: {},
+      sessions: {},
+      builtinFilter: () => ({ disabledGroups: ['browser'] }),
+    } as unknown as ArtifactServiceDeps)
+    services.push(minimalService)
+    await minimalService.start()
+    const { tools: minimalTools } = await rpc<{ tools: Tool[] }>(minimalService, 'tools/list', {})
+    const minimalNames = minimalTools.map((t) => t.name)
+    expect(minimalNames).not.toContain('browser_targets')
+    expect(minimalNames).not.toContain('browser_select_target')
+    const [minimalSrv] = minimalService.servers('s-min', '/repo', 'all')
+    if (minimalSrv?.type === 'http') {
+      expect(minimalSrv.autoAllow).not.toContain('browser_targets')
+      expect(minimalSrv.autoModeAllow).not.toContain('browser_select_target')
+    }
+  })
+
+  it('browser_select_target 复用跨 Profile 审批卡门禁，并为 bot_work 自动注入 isolated 标记（bot_main 不隔离）', async () => {
+    const seenRequests: Array<{
+      sessionId: string
+      tool: string
+      args: Record<string, unknown>
+      allowTarget?: string
+      isolated?: boolean
+    }> = []
+    let askDecision: 'allow' | 'deny' = 'allow'
+    const askTarget = vi.fn(async () => askDecision)
+    const used = vi.fn()
+    let isFullAccess = false
+
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {
+        info: (id: string) =>
+          id === 'bot-work-1'
+            ? { id, origin: 'bot_work', startedBy: null }
+            : id === 'bot-main-1'
+              ? { id, origin: 'bot_main', startedBy: null }
+              : { id, origin: 'user', startedBy: null },
+      },
+      browserCall: async (req: {
+        sessionId: string
+        tool: string
+        args: Record<string, unknown>
+        allowTarget?: string
+        isolated?: boolean
+      }) => {
+        seenRequests.push({
+          sessionId: req.sessionId,
+          tool: req.tool,
+          args: req.args,
+          allowTarget: req.allowTarget,
+          isolated: req.isolated,
+        })
+        if (req.tool === 'browser_select_target' && req.isolated) {
+          return {
+            error: {
+              code: 'not_allowed' as const,
+              message: 'Isolated Bot work sessions are restricted to Kettu built-in browser.',
+            },
+          }
+        }
+        if (req.tool === 'browser_select_target' && !req.allowTarget) {
+          return {
+            error: {
+              code: 'needs_allow' as const,
+              message: 'Needs user confirmation',
+              target: { id: 'prof-test2', name: 'Google Chrome · test2' },
+            },
+          }
+        }
+        return {
+          result: {
+            text: 'Switched to Google Chrome · test2',
+            value: {
+              switched: true,
+              engine: 'extension',
+              isolated: false,
+              currentTarget: {
+                id: 'prof-test2',
+                engine: 'extension',
+                name: 'Google Chrome · test2',
+                profileName: 'test2',
+                browserId: 'chrome',
+                browserName: 'Google Chrome',
+                mode: 'extension',
+                online: true,
+              },
+            },
+          },
+        }
+      },
+      browserAccess: {
+        fullAccess: () => isFullAccess,
+        ask: vi.fn(async () => 'deny' as const),
+        askTarget,
+        used,
+        shared: () => false,
+      },
+    } as unknown as ArtifactServiceDeps
+
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const callFor = async (
+      sessionId: string,
+      tool: string,
+      args: Record<string, unknown>,
+    ): Promise<CallToolResult> => {
+      const [srv] = service.servers(sessionId, '/repo', 'all')
+      if (!srv || srv.type !== 'http') throw new Error('Expected HTTP server')
+      const headers = Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+      const res = await fetch(srv.url, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: tool, arguments: args },
+        }),
+      })
+      const body = (await res.json()) as { result: CallToolResult }
+      return body.result
+    }
+
+    // 1. 普通会话首次切换：触发 askTarget 审批卡，批准后带 allowTarget 重试并成功。
+    const allowedRes = await callFor('user-1', 'browser_select_target', { target: 'test2' })
+    expect(allowedRes.isError).not.toBe(true)
+    expect(askTarget).toHaveBeenCalledWith('user-1', {
+      id: 'prof-test2',
+      name: 'Google Chrome · test2',
+    })
+    expect(seenRequests.slice(-2)).toEqual([
+      expect.objectContaining({ sessionId: 'user-1', allowTarget: undefined, isolated: undefined }),
+      expect.objectContaining({ sessionId: 'user-1', allowTarget: 'prof-test2' }),
+    ])
+
+    // 2. 用户拒绝审批卡：返回 not_allowed，不重发切换请求。
+    askDecision = 'deny'
+    const deniedRes = await callFor('user-2', 'browser_select_target', { target: 'test2' })
+    expect(deniedRes.isError).toBe(true)
+    expect(deniedRes.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // 3. Full access 模式下（如 Bot 主对话）免审批卡放行并记录 used 审计。
+    isFullAccess = true
+    const botMainRes = await callFor('bot-main-1', 'browser_select_target', { target: 'test2' })
+    expect(botMainRes.isError).not.toBe(true)
+    expect(used).toHaveBeenCalledWith('bot-main-1', 'Google Chrome · test2')
+    expect(seenRequests.at(-1)?.isolated).toBeUndefined()
+
+    // 4. 隔离 Bot 工作会话（origin: 'bot_work'）：自动注入 isolated: true，即使在 Full access 下也被硬拒绝。
+    const botWorkRes = await callFor('bot-work-1', 'browser_select_target', { target: 'test2' })
+    expect(botWorkRes.isError).toBe(true)
+    expect(botWorkRes.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(seenRequests.at(-1)?.isolated).toBe(true)
+
+    // 5. 跨设备回包 answerOf 正确解析 needs_allow 携带的 target，并拒绝畸形 target。
+    expect(
+      answerOf(undefined, {
+        code: 'needs_allow',
+        message: 'Confirm switch',
+        target: { id: 'prof-test2', name: 'Google Chrome · test2' },
+      }),
+    ).toEqual({
+      error: {
+        code: 'needs_allow',
+        message: 'Confirm switch',
+        target: { id: 'prof-test2', name: 'Google Chrome · test2' },
+      },
+    })
+    expect(
+      answerOf(undefined, {
+        code: 'needs_allow',
+        message: 'Bad payload',
+        target: { id: '' },
+      }),
+    ).toMatchObject({ error: { code: 'invalid' } })
   })
 })
