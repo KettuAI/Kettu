@@ -1110,6 +1110,127 @@ button.k-run:focus-visible {
   border-bottom-right-radius: 12px;
 }
 
+/* 定时任务权限卡片内的「额外可读文件夹」配置行与路径列表。 */
+.k-roots__add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: var(--shell-card);
+  box-shadow:
+    inset 0 0 0 0.5px var(--border-strong),
+    var(--elevation-control);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--strong);
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+.k-roots__add:hover:not(:disabled) {
+  background: var(--hover);
+}
+.k-roots__add:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.k-roots__add:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  color: var(--muted);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--border-subtle);
+}
+.k-roots__form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px 12px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-roots__input {
+  flex: 1;
+  min-width: 0;
+}
+.k-roots__list {
+  display: grid;
+  margin: 0;
+  padding: 4px 8px 8px;
+  list-style: none;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-roots__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  transition: background-color 120ms ease;
+}
+.k-roots__item:hover {
+  background: var(--hover);
+}
+.k-roots__item[data-disabled] {
+  opacity: 0.65;
+}
+.k-roots__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+}
+.k-roots__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+.k-roots__text b {
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 500;
+  color: var(--strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-roots__text small {
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-roots__remove {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--muted);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.k-roots__remove:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--danger);
+}
+.k-roots__remove:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.k-roots__remove:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 @container k-page (max-width: 900px) {
   .k-routine__grid {
     grid-template-columns: minmax(0, 1fr);

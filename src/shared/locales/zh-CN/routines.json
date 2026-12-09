@@ -222,7 +222,7 @@
     "permissions": "权限",
     "permissionsHint": "它的运行可以不询问就做什么",
     "timeLimit": "时间限制",
-    "timeLimitDescription": "运行到达这个时间就停止，等待你的时间不计入。",
+    "timeLimitDescription": "运行到达这个时间后自动中止，等待批准的时间一并计入。",
     "limits": "限制",
     "keptRuns": "保留的运行会话",
     "keptRunsDescription": "更早的运行会话会被移除，结果仍留在运行记录里。",
@@ -288,6 +288,18 @@
       "name": "使用网络",
       "description": "在任意级别下获取网页和搜索网络。"
     },
+    "readRoots": {
+      "name": "额外可读文件夹",
+      "description": "允许定时任务在项目目录外只读和搜索这些文件夹，无需逐次授权。",
+      "botLockedDescription": "该定时任务已指派给 Bot，额外可读文件夹将由已绑定 Bot 的授权范围接管。",
+      "add": "添加文件夹",
+      "remove": "移除 {{folder}}",
+      "pathPlaceholder": "输入本机文件夹绝对路径",
+      "confirmAdd": "添加",
+      "cancelAdd": "取消",
+      "cardLabel": "额外可读文件夹",
+      "none": "无"
+    },
     "mode": {
       "name": "会话权限模式",
       "description": "直接指定运行会话使用的权限档位（覆盖上方范围）；默认遵循上方权限范围。",
@@ -302,7 +314,7 @@
       "auto": "自动模式",
       "autoDesc": "常规操作自动放行，高风险操作询问",
       "fullAccess": "完全访问",
-      "fullAccessDesc": "不经确认执行全部编辑与命令",
+      "fullAccessDesc": "不经确认执行全部编辑、命令及项目外只读访问",
       "fullAccessWarning": "无人值守运行将在完全访问模式下直接执行编辑与终端命令；如开启下方「允许派生子会话」，子会话同样可继承完全访问上限。"
     },
     "allowSubsessions": {

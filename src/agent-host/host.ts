@@ -1458,6 +1458,7 @@ export class AgentHost {
         const canonical = await this.projects.resolveDirectory(value).catch(() => null)
         return canonical === null ? null : (this.projects.find(canonical)?.path ?? null)
       },
+      folder: (value) => this.projects.resolveDirectory(value).catch(() => null),
       ask: (sessionId, ask) => this.sessions.routineAsked(sessionId, ask, ROUTINE_WAIT_MS),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
@@ -3174,6 +3175,7 @@ export class AgentHost {
           this.bots.notifyRoutineRunEnded(botId, routine, run),
       },
       log,
+      platform,
       resolveProject: (value) => this.projects.resolveDirectory(value),
       timings: options.routineTimings,
       ...(options.routineClock ? { clock: options.routineClock } : {}),

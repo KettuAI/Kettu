@@ -3514,6 +3514,38 @@ describe('worktree requests', () => {
     rejects(() => posix['routines.create']({ ...routineBase, permissionMode: 'invalid' }))
     rejects(() => posix['routines.create']({ ...routineBase, allowSubsessions: 'yes' }))
 
+    // 校验 readRoots 合法绝对路径、清空、相对路径、NUL 与数量上限。
+    expect(
+      posix['routines.create']({ ...routineBase, readRoots: ['/Users/dev/docs', '/opt/notes'] }),
+    ).toMatchObject({ readRoots: ['/Users/dev/docs', '/opt/notes'] })
+    expect(
+      windows['routines.update']({
+        routineId: 'r-0123456789ab',
+        changes: { readRoots: ['C:\\Users\\Me\\Desktop\\other'] },
+      }),
+    ).toEqual({
+      routineId: 'r-0123456789ab',
+      changes: { readRoots: ['C:\\Users\\Me\\Desktop\\other'] },
+    })
+    expect(
+      posix['routines.update']({
+        routineId: 'r-0123456789ab',
+        changes: { readRoots: [] },
+      }),
+    ).toEqual({
+      routineId: 'r-0123456789ab',
+      changes: { readRoots: [] },
+    })
+    rejects(() => posix['routines.create']({ ...routineBase, readRoots: ['relative/path'] }))
+    rejects(() => posix['routines.create']({ ...routineBase, readRoots: ['/bad\0path'] }))
+    rejects(() => posix['routines.create']({ ...routineBase, readRoots: '/not-an-array' }))
+    rejects(() =>
+      posix['routines.create']({
+        ...routineBase,
+        readRoots: Array.from({ length: 21 }, (_, i) => `/dir/${i}`),
+      }),
+    )
+
     expect(
       posix['bots.create']({
         name: 'Ops Bot',

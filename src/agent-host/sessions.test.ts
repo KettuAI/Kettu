@@ -107,6 +107,7 @@ function manager(
     botMainContext?: SessionManagerDeps['botMainContext']
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
     mcp?: SessionManagerDeps['mcp']
+    routine?: SessionManagerDeps['routine']
     task?: SessionManagerDeps['task']
     projectMcp?: SessionManagerDeps['projectMcp']
     projectHooks?: SessionManagerDeps['projectHooks']
@@ -168,6 +169,7 @@ function manager(
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
+    ...(extra.routine ? { routine: extra.routine } : {}),
     ...(extra.task ? { task: extra.task } : {}),
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
     ...(extra.projectHooks ? { projectHooks: extra.projectHooks } : {}),
@@ -18921,5 +18923,382 @@ describe('Swarm 摘要聚合与 Worker 直连私信安全放行', () => {
     await expect(
       sessions.prompt(activeWorker.id, [{ type: 'text', text: 'killed 后再发' }]),
     ).rejects.toThrow(HostError)
+  })
+})
+
+describe('Routine readRoots and full-access outside reads (#3821)', () => {
+  async function createRoutinePermFixture() {
+    const base = await mkdtemp(path.join(tmpdir(), 'kettu-routine-roots-'))
+    const repo = path.join(base, 'project')
+    const extra = path.join(base, 'extra-docs')
+    const outside = path.join(base, 'outside-secret')
+    await mkdir(repo, { recursive: true })
+    await mkdir(extra, { recursive: true })
+    await mkdir(outside, { recursive: true })
+
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const waitingEvents: Array<{ sessionId: string; waiting: boolean }> = []
+    const makeConn = (prefix: string, withMode: boolean) => ({
+      newSession: vi.fn(async () => {
+        const sessionId = `${prefix}-${++seq}`
+        const config: ConfigOption[] = withMode
+          ? [
+              {
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode',
+                type: 'select',
+                value: 'default',
+                choices: [
+                  { value: 'default', name: 'Ask' },
+                  { value: 'acceptEdits', name: 'Accept edits' },
+                  { value: 'auto', name: 'Auto' },
+                  { value: 'bypassPermissions', name: 'Full access' },
+                ],
+              },
+            ]
+          : []
+        return { sessionId, config }
+      }),
+      setConfigOption: vi.fn(async (_sessionId: string, optionId: string, value: string) => [
+        {
+          id: optionId,
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value,
+          choices: [
+            { value: 'default', name: 'Ask' },
+            { value: 'acceptEdits', name: 'Accept edits' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'bypassPermissions', name: 'Full access' },
+          ],
+        },
+      ]),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    })
+    const conns = {
+      'claude-code': makeConn('claude', true),
+      opencode: makeConn('opencode', false),
+      pi: makeConn('pi', false),
+    }
+    const agents = {
+      has: (id: string) => id in conns,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) => id,
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+      runtime: (id: keyof typeof conns) => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: conns[id],
+      }),
+      ensureReady: async (id: keyof typeof conns) => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: conns[id],
+      }),
+    }
+    const routineHooks = {
+      current: {
+        sessionCreated: () => {},
+        turnStarted: () => {},
+        waiting: (sessionId: string, waiting: boolean) => {
+          waitingEvents.push({ sessionId, waiting })
+        },
+        turnEnded: () => {},
+        sessionGone: () => {},
+      },
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        routine: routineHooks,
+        threads: {
+          write: async () => undefined,
+          putOrigin: async () => undefined,
+        },
+      },
+    )
+    await sessions.load()
+
+    const makeToolReq = (
+      id: string,
+      toolKind: 'read' | 'search' | 'edit' | 'other',
+      locations: string[],
+      extraFields?: {
+        questions?: [
+          {
+            header: string
+            question: string
+            options: []
+            multiSelect: boolean
+            allowsText: boolean
+            secret: boolean
+          },
+        ]
+      },
+    ) => ({
+      toolEntryId: id,
+      toolCallId: id,
+      ...(extraFields?.questions ? { questions: extraFields.questions } : {}),
+      options: [
+        { id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const },
+        { id: 'reject', name: 'Deny', kind: 'reject_once' as const },
+      ],
+      output: {
+        patches: [
+          {
+            op: 'entry.add' as const,
+            entry: {
+              id,
+              kind: 'tool' as const,
+              title: `${toolKind} tool`,
+              toolKind,
+              status: 'in_progress' as const,
+              locations: locations.map((p) => ({ path: p })),
+              content: [],
+              permission: null,
+              permissionResult: null,
+              after: null,
+            },
+          },
+        ],
+        effects: [],
+      },
+    })
+
+    return {
+      sessions,
+      targets,
+      waitingEvents,
+      repo,
+      extra,
+      outside,
+      makeToolReq,
+      cleanup: () => rm(base, { recursive: true, force: true }),
+    }
+  }
+
+  it('allows reads and searches under readRoots and blocks writes or paths outside readRoots', async () => {
+    const f = await createRoutinePermFixture()
+    try {
+      const scoped = await f.sessions.createRun({
+        agentId: 'claude-code',
+        projectPath: f.repo,
+        options: {},
+        prompt: 'Sync tracker',
+        routine: { routineId: 'r-1', runId: 'run-1', trigger: 'manual', scheduledFor: null },
+        scope: { level: 'commands', web: false },
+        readRoots: [f.extra],
+        mode: 'default',
+      })
+      const scopedTarget = f.targets.get((await f.sessions.open(scoped.id)).session.acpSessionId!)!
+      expect(
+        await scopedTarget.requestPermission(
+          f.makeToolReq('t-read-extra', 'read', [path.join(f.extra, 'PAPER_TRACKER.md')]),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(
+        await scopedTarget.requestPermission(
+          f.makeToolReq('t-search-extra', 'search', [f.extra]),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(f.waitingEvents).toEqual([])
+
+      // readRoots 内禁止编辑，必须进入 waiting 等待人工审批。
+      const editExtraPending = scopedTarget.requestPermission(
+        f.makeToolReq('t-edit-extra', 'edit', [path.join(f.extra, 'PAPER_TRACKER.md')]),
+        new AbortController().signal,
+      )
+      await vi.waitFor(() =>
+        expect(f.waitingEvents).toContainEqual({ sessionId: scoped.id, waiting: true }),
+      )
+      const editSnap = await f.sessions.snapshot(scoped.id)
+      const editEntry = editSnap?.entries.find((e) => e.id === 't-edit-extra')
+      if (editEntry?.kind !== 'tool' || !editEntry.permission) {
+        throw new Error('Expected pending permission for edit in readRoots')
+      }
+      await f.sessions.respond(scoped.id, editEntry.permission.requestId, { optionId: 'reject' })
+      expect(await editExtraPending).toEqual({ optionId: 'reject' })
+
+      // readRoots 之外的读取同样拦截进入 waiting。
+      f.waitingEvents.length = 0
+      const readOutsidePending = scopedTarget.requestPermission(
+        f.makeToolReq('t-read-outside', 'read', [path.join(f.outside, 'secret.md')]),
+        new AbortController().signal,
+      )
+      await vi.waitFor(() =>
+        expect(f.waitingEvents).toContainEqual({ sessionId: scoped.id, waiting: true }),
+      )
+      const outsideSnap = await f.sessions.snapshot(scoped.id)
+      const outsideEntry = outsideSnap?.entries.find((e) => e.id === 't-read-outside')
+      if (outsideEntry?.kind !== 'tool' || !outsideEntry.permission) {
+        throw new Error('Expected pending permission for read outside readRoots')
+      }
+      await f.sessions.respond(scoped.id, outsideEntry.permission.requestId, {
+        optionId: 'reject',
+      })
+      expect(await readOutsidePending).toEqual({ optionId: 'reject' })
+    } finally {
+      await f.cleanup()
+    }
+  })
+
+  it('covers outside reads and searches under permissionMode full-access while still asking questions', async () => {
+    const f = await createRoutinePermFixture()
+    try {
+      const fullAccess = await f.sessions.createRun({
+        agentId: 'opencode',
+        projectPath: f.repo,
+        options: {},
+        prompt: 'Full access outside read',
+        routine: { routineId: 'r-2', runId: 'run-2', trigger: 'manual', scheduledFor: null },
+        scope: { level: 'commands', web: false },
+        mode: null,
+        permissionMode: 'full-access',
+      })
+      const fullTarget = f.targets.get(
+        (await f.sessions.open(fullAccess.id)).session.acpSessionId!,
+      )!
+      expect(
+        await fullTarget.requestPermission(
+          f.makeToolReq('t-full-read', 'read', [path.join(f.outside, 'PAPER_TRACKER.md')]),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(
+        await fullTarget.requestPermission(
+          f.makeToolReq('t-full-search', 'search', [f.outside]),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(f.waitingEvents).toEqual([])
+
+      // 提问卡片在 full-access 下仍保留给用户确认，绝不自动放行。
+      const questionPending = fullTarget.requestPermission(
+        f.makeToolReq('t-full-question', 'read', [path.join(f.outside, 'PAPER_TRACKER.md')], {
+          questions: [
+            {
+              header: 'Confirm',
+              question: 'Proceed?',
+              options: [],
+              multiSelect: false,
+              allowsText: true,
+              secret: false,
+            },
+          ],
+        }),
+        new AbortController().signal,
+      )
+      await vi.waitFor(() =>
+        expect(f.waitingEvents).toContainEqual({ sessionId: fullAccess.id, waiting: true }),
+      )
+      const qSnap = await f.sessions.snapshot(fullAccess.id)
+      const qEntry = qSnap?.entries.find((e) => e.id === 't-full-question')
+      if (qEntry?.kind !== 'tool' || !qEntry.permission) {
+        throw new Error('Expected pending question card in full-access routine')
+      }
+      await f.sessions.respond(fullAccess.id, qEntry.permission.requestId, { optionId: 'reject' })
+      expect(await questionPending).toEqual({ optionId: 'reject' })
+    } finally {
+      await f.cleanup()
+    }
+  })
+
+  it('auto-allows Pi full-access routine tool calls via sessionAlwaysAllow', async () => {
+    const f = await createRoutinePermFixture()
+    try {
+      const fullPi = await f.sessions.createRun({
+        agentId: 'pi',
+        projectPath: f.repo,
+        options: {},
+        prompt: 'Pi full access',
+        routine: { routineId: 'r-3', runId: 'run-3', trigger: 'manual', scheduledFor: null },
+        scope: { level: 'commands', web: false },
+        mode: null,
+        permissionMode: 'full-access',
+      })
+      const piTarget = f.targets.get((await f.sessions.open(fullPi.id)).session.acpSessionId!)!
+      expect(
+        await piTarget.requestPermission(
+          f.makeToolReq('t-pi-full-read', 'read', [path.join(f.outside, 'PAPER_TRACKER.md')]),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(
+        await piTarget.requestPermission(
+          f.makeToolReq('t-pi-full-other', 'other', []),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(f.waitingEvents).toEqual([])
+    } finally {
+      await f.cleanup()
+    }
+  })
+
+  it('honors readRoots alongside explicit permissionMode auto without allowing writes', async () => {
+    const f = await createRoutinePermFixture()
+    try {
+      const autoWithRoots = await f.sessions.createRun({
+        agentId: 'claude-code',
+        projectPath: f.repo,
+        options: {},
+        prompt: 'Auto with readRoots',
+        routine: { routineId: 'r-4', runId: 'run-4', trigger: 'manual', scheduledFor: null },
+        scope: { level: 'read', web: false },
+        readRoots: [f.extra],
+        mode: 'default',
+        permissionMode: 'auto',
+      })
+      const autoTarget = f.targets.get(
+        (await f.sessions.open(autoWithRoots.id)).session.acpSessionId!,
+      )!
+      expect(
+        await autoTarget.requestPermission(
+          f.makeToolReq('t-auto-read-extra', 'read', [path.join(f.extra, 'PAPER_TRACKER.md')]),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(f.waitingEvents).toEqual([])
+
+      const autoEditPending = autoTarget.requestPermission(
+        f.makeToolReq('t-auto-edit-extra', 'edit', [path.join(f.extra, 'PAPER_TRACKER.md')]),
+        new AbortController().signal,
+      )
+      await vi.waitFor(() =>
+        expect(f.waitingEvents).toContainEqual({ sessionId: autoWithRoots.id, waiting: true }),
+      )
+      const autoSnap = await f.sessions.snapshot(autoWithRoots.id)
+      const autoEntry = autoSnap?.entries.find((e) => e.id === 't-auto-edit-extra')
+      if (autoEntry?.kind !== 'tool' || !autoEntry.permission) {
+        throw new Error('Expected pending permission for edit under auto+readRoots')
+      }
+      await f.sessions.respond(autoWithRoots.id, autoEntry.permission.requestId, {
+        optionId: 'reject',
+      })
+      expect(await autoEditPending).toEqual({ optionId: 'reject' })
+    } finally {
+      await f.cleanup()
+    }
   })
 })

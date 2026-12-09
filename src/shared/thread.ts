@@ -69,6 +69,8 @@ import {
   isPermissionScope,
   isSchedule,
   isTimeLimit,
+  ROUTINE_PATH_CHARS,
+  ROUTINE_READ_ROOTS_LIMIT,
   type PermissionScope,
   type RoutineRef,
   type Schedule,
@@ -1792,6 +1794,8 @@ export interface RoutineCardFields {
   schedule: Schedule
   /** Null for the Routine's own folder. */
   projectPath: string | null
+  /** 允许定时任务在项目目录外只读与搜索的额外文件夹路径。 */
+  readRoots?: string[]
   agentId: AgentId
   /** The model's and effort's names in the agent's menus; null for the agent's own. */
   model: string | null
@@ -4118,6 +4122,16 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
     typeof value.prompt === 'string' &&
     isSchedule(value.schedule) &&
     (value.projectPath === null || typeof value.projectPath === 'string') &&
+    (value.readRoots === undefined ||
+      (Array.isArray(value.readRoots) &&
+        value.readRoots.length <= ROUTINE_READ_ROOTS_LIMIT &&
+        value.readRoots.every(
+          (item) =>
+            typeof item === 'string' &&
+            item.length > 0 &&
+            item.length <= ROUTINE_PATH_CHARS &&
+            !item.includes('\0'),
+        ))) &&
     isAgentId(value.agentId) &&
     (value.model === null || typeof value.model === 'string') &&
     (value.effort === null || typeof value.effort === 'string') &&

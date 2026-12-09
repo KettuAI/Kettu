@@ -63,6 +63,8 @@ import {
   ROUTINE_NAME_CHARS,
   ROUTINE_OPTION_CHARS,
   ROUTINE_OPTION_LIMIT,
+  ROUTINE_PATH_CHARS,
+  ROUTINE_READ_ROOTS_LIMIT,
   PROMPT_CHARS,
   type Routine,
   type RoutineRef,
@@ -831,12 +833,30 @@ function routineOf(value: unknown): Routine | null {
   if (value.allowSubsessions !== undefined && typeof value.allowSubsessions !== 'boolean') {
     return null
   }
+  let readRoots: string[] | undefined
+  if (value.readRoots !== undefined) {
+    if (
+      !Array.isArray(value.readRoots) ||
+      value.readRoots.length > ROUTINE_READ_ROOTS_LIMIT ||
+      !value.readRoots.every(
+        (item): item is string =>
+          typeof item === 'string' &&
+          item.length > 0 &&
+          item.length <= ROUTINE_PATH_CHARS &&
+          !item.includes('\0'),
+      )
+    ) {
+      return null
+    }
+    if (value.readRoots.length > 0) readRoots = [...value.readRoots]
+  }
   return {
     id,
     name,
     prompt,
     agentId: agentId as Routine['agentId'],
     projectPath: value.projectPath as string | null,
+    ...(readRoots ? { readRoots } : {}),
     ...(typeof value.botId === 'string' && value.botId.length > 0 ? { botId: value.botId } : {}),
     options,
     trigger: { kind: 'schedule', schedule: value.trigger.schedule },
