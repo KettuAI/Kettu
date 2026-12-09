@@ -17,6 +17,7 @@ import { useHostHas } from '@renderer/lib/host-features'
 import { setViewerState, useViewerState, type PagesFilter } from '@renderer/stores/artifact-viewer'
 import { FrameThumb } from './canvas-present'
 import { ViewerSlot } from './viewer-shell'
+import { useShell } from './viewer-shell-context'
 import { pageRowLabel } from './page-names'
 import { useInView } from './use-in-view'
 import { NoneHere } from './viewer-states'
@@ -91,6 +92,11 @@ export function PagesCard({
   onOpen: (id: string) => void
 }) {
   const { t } = useTranslation('artifacts')
+  const left = useShell().leftCard
+  const popped = left?.popped ?? false
+  const closePop = () => {
+    if (left?.popped) left.setShown(false)
+  }
   const filter = useViewerState(artifactId, (s) => s.pagesFilter)
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
@@ -276,7 +282,10 @@ export function PagesCard({
           className="k-pages__tree"
           onDoubleClick={(event) => {
             const id = rowOf(event.target)?.dataset.id
-            if (id && frameIds.has(id)) onOpen(id)
+            if (id && frameIds.has(id)) {
+              onOpen(id)
+              closePop()
+            }
           }}
           onKeyDown={(event) => {
             const id = rowOf(event.target)?.dataset.id
@@ -284,6 +293,7 @@ export function PagesCard({
               event.preventDefault()
               event.stopPropagation()
               onOpen(id)
+              closePop()
             }
           }}
           onPointerOver={(event) => {
@@ -320,13 +330,28 @@ export function PagesCard({
               expanded={shownExpanded}
               onExpandedChange={narrowed ? undefined : setExpanded}
               selected={selected}
-              onSelect={(id) => (frameIds.has(id) ? onFrame(id) : onPage(id))}
+              onSelect={(id) => {
+                if (frameIds.has(id)) onFrame(id)
+                else onPage(id)
+                closePop()
+              }}
               guides={false}
               emptyText={t('pages.none')}
               aria-label={t('pages.title')}
             />
           )}
         </div>
+        {popped && (
+          <div className="k-pages__foot">
+            <kbd>↑</kbd>
+            <kbd>↓</kbd>
+            <span>{t('pages.popMove')}</span>
+            <kbd>↵</kbd>
+            <span>{t('pages.popGo')}</span>
+            <span className="k-pages__foot-sp" />
+            <span>{t('pages.closesOnPick')}</span>
+          </div>
+        )}
       </div>
       {hover && hovered && (
         <HoverCard open>

@@ -161,6 +161,7 @@ export function DocumentSheet({
   agent,
   onAsk,
   onHeadings,
+  onSection,
   focusThread,
   writing = null,
   follow = null,
@@ -190,6 +191,8 @@ export function DocumentSheet({
   /** Asks the agent about the document, or about the words or block in `anchor`, beside `at`. */
   onAsk: ((anchor: CommentAnchor | null, at: WindowBox | null) => void) | null
   onHeadings: (count: number) => void
+  /** The section currently on screen (1-based index and total), for the side panel's context bar. */
+  onSection?: (section: { text: string; index: number; count: number } | null) => void
   /** A thread chosen in the comments card, to open under its block and scroll to. */
   focusThread: { thread: string; seq: number } | null
   /** An agent writing it: the section it holds, the tag's words and its cursor. */
@@ -206,7 +209,7 @@ export function DocumentSheet({
   onHere?: (place: ArtifactPlace | null) => void
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier, leftCard } = useShell()
+  const { tier, where, leftCard } = useShell()
   const reduce = useReducedMotionConfig()
   const dark = useDark()
   const root = useRef<HTMLDivElement>(null)
@@ -520,6 +523,17 @@ export function DocumentSheet({
     for (const h of heads) if (h.y <= line) slug = h.slug
     return slug
   }, [outline, view, picked])
+  const currentIndex = useMemo(() => {
+    if (outline.length === 0) return -1
+    const idx = current ? outline.findIndex((h) => h.slug === current) : 0
+    return idx >= 0 ? idx : 0
+  }, [outline, current])
+  const currentHeadingText = currentIndex >= 0 ? (outline[currentIndex]?.text ?? null) : null
+  useEffect(() => {
+    if (!onSection) return
+    if (currentHeadingText === null || currentIndex < 0 || headingCount === 0) onSection(null)
+    else onSection({ text: currentHeadingText, index: currentIndex + 1, count: headingCount })
+  }, [onSection, currentHeadingText, currentIndex, headingCount])
   const scrollFrame = useRef(0)
   const followScroll = useFollowScroll(follow)
   const movedByUser = followScroll.moved
@@ -904,20 +918,22 @@ export function DocumentSheet({
           writing={latest ? writing?.section : null}
         />
       )}
-      <div className="ads-float ads-float--start">
-        {leftCard && (
-          <button
-            type="button"
-            className="ads-icon"
-            title={t('outline.title')}
-            aria-label={t('outline.title')}
-            aria-pressed={leftCard.shown}
-            onClick={() => leftCard.setShown(!leftCard.shown)}
-          >
-            <Icon icon={SidebarLeftIcon} size={16} />
-          </button>
-        )}
-      </div>
+      {where !== 'panel' && (
+        <div className="ads-float ads-float--start">
+          {leftCard && (
+            <button
+              type="button"
+              className="ads-icon"
+              title={t('outline.title')}
+              aria-label={t('outline.title')}
+              aria-pressed={leftCard.shown}
+              onClick={() => leftCard.setShown(!leftCard.shown)}
+            >
+              <Icon icon={SidebarLeftIcon} size={16} />
+            </button>
+          )}
+        </div>
+      )}
       {latest &&
         save &&
         !(save.state === 'saved' && (save.version === null || save.version < shown.version)) &&

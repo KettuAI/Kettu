@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -15,6 +16,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { cardIn, cardOut } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayer } from '@renderer/stores/back-layers'
+import { isEditable } from './keys'
 import {
   EDGE,
   LABELLED_PX,
@@ -102,12 +104,14 @@ export function ArtifactShell({
   const [width, setWidth] = useState(0)
   const [bottomH, setBottomH] = useState(0)
   const [targets, setTargets] = useState<Record<Slot, HTMLElement | null>>(NO_SHELL.targets)
-  const tier = tierOf(width || 1280)
+  const tier = tierOf(width || (where === 'panel' ? 560 : 1280))
   const narrow = tier === 'narrow'
 
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
+    const initial = Math.round(el.getBoundingClientRect().width)
+    if (initial > 0) setWidth(initial)
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setWidth(Math.round(entry.contentRect.width))
     })
@@ -119,10 +123,37 @@ export function ArtifactShell({
   const leftWanted = left ? (left.open ?? (narrow ? false : left.byDefault)) : false
   const leftShown = leftWanted && (tier === 'wide' || !right)
   const rightShown = right !== null
-  useBackLayer(narrow && leftShown && Boolean(left), () => left?.onOpenChange(false))
+  const leftPops = (left?.pop ?? false) && (narrow || (where === 'panel' && tier !== 'wide'))
+  useBackLayer((narrow || leftPops) && leftShown && Boolean(left), () => left?.onOpenChange(false))
   useBackLayer(narrow && Boolean(right), () => right?.onClose())
 
-  const leftPops = (left?.pop ?? false) && (narrow || where === 'panel')
+  // Popped over the content, the left card closes on Esc or a click inside a live frame.
+  useEffect(() => {
+    if (!leftShown || !leftPops || !left) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isEditable(event.target)) return
+      const active = document.activeElement
+      if (active && active !== document.body && !root.current?.contains(active)) return
+      event.preventDefault()
+      left.onOpenChange(false)
+    }
+    const onBlur = () => {
+      const active = document.activeElement
+      if (
+        active instanceof HTMLIFrameElement &&
+        root.current?.querySelector('.avs-content')?.contains(active)
+      ) {
+        left.onOpenChange(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [leftShown, leftPops, left])
+
   const leftWidth = left?.width ?? LEFT_W
   const leftRoom = leftShown && !leftPops ? leftWidth + EDGE : 0
   const rightRoom = rightShown && !narrow ? RIGHT_W + EDGE : 0
@@ -160,14 +191,27 @@ export function ArtifactShell({
   const labelled = (width || 1280) >= LABELLED_PX
   const value = useMemo<ShellValue>(
     () => ({
+      where,
       tier,
       tight,
       labelled,
       insets: { left: insetLeft, right: insetRight },
       targets,
-      leftCard: hasLeft ? { shown: leftShown, setShown: setLeft } : null,
+      leftCard: hasLeft ? { shown: leftShown, popped: leftPops, setShown: setLeft } : null,
     }),
-    [tier, tight, labelled, insetLeft, insetRight, targets, leftShown, hasLeft, setLeft],
+    [
+      where,
+      tier,
+      tight,
+      labelled,
+      insetLeft,
+      insetRight,
+      targets,
+      leftShown,
+      leftPops,
+      hasLeft,
+      setLeft,
+    ],
   )
 
   const bottomCard = useRef<ResizeObserver | null>(null)
@@ -225,8 +269,8 @@ export function ArtifactShell({
             className="avs-content"
             data-ground={ground}
             onPointerDownCapture={() => {
-              // Narrow, the left card lies over the content, and a press on the content folds it.
-              if (narrow && leftShown) left?.onOpenChange(false)
+              // When the left card lies over the content, a press on the content folds it.
+              if ((narrow || leftPops) && leftShown) left?.onOpenChange(false)
             }}
           >
             {children}
@@ -260,10 +304,12 @@ export function ArtifactShell({
                 <div className="avs-card__head">
                   <div className="avs-card__title">{left.title}</div>
                   <div ref={leftHeadTarget} className="avs-card__acts" />
-                  <CardClose
-                    label={t('common:actions.close')}
-                    onClick={() => left.onOpenChange(false)}
-                  />
+                  {!leftPops && (
+                    <CardClose
+                      label={t('common:actions.close')}
+                      onClick={() => left.onOpenChange(false)}
+                    />
+                  )}
                 </div>
                 <div ref={leftTarget} className="avs-card__body" />
               </motion.div>

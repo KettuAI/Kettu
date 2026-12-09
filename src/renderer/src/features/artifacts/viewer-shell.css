@@ -24,14 +24,237 @@
 .avs-top {
   flex: none;
 }
-/* In the side panel only a web page has a bar: its files and mode, under the row of tabs. */
-.avs-head {
-  display: flex;
+/* In the side panel every kind uses the panel's 32 px context bar (.kp-ctx). */
+.avs-ctx {
+  gap: 4px;
+  padding: 0 6px;
+}
+.avs-ctx .kp-ctx__main,
+.avs-ctx .kp-ctx__tools {
+  gap: 2px;
+}
+.avs-ctx .kp-tool[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.avs-ctx .avs-files,
+.avs-ctx .avs-bar__pages {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.avs-ctx__chip {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(280px, 100%);
+  height: 24px;
+  padding: 0 5px 0 7px;
+  border-radius: 6px;
+  font: 500 12.5px/1 var(--font-sans);
+  color: var(--text-primary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    box-shadow 240ms ease;
+}
+.avs-ctx__chip:hover {
+  background: var(--bg-hover);
+}
+.avs-ctx__chip[aria-expanded='true'] {
+  background: var(--bg-selected);
+}
+.avs-ctx__chip[data-flash] {
+  background: color-mix(in srgb, var(--control-on) 8%, transparent);
+  box-shadow: 0 0 0 2px var(--control-on-tint);
+}
+.avs-ctx__chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.avs-ctx__chip--mono .avs-ctx__chip-name {
+  font: 500 12px/1 var(--font-mono);
+}
+.avs-ctx__chip small {
+  flex: none;
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.avs-ctx__chip-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.avs-ctx__chip-crumb > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.avs-ctx__chip-crumb > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.avs-ctx__chip > svg:last-child {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.avs-ctx__chip-writer {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--artifact-writing) 14%, transparent);
+  color: var(--artifact-writing);
+}
+.avs-ctx__ver {
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.avs-ctx__ver:hover,
+.avs-ctx__ver[aria-pressed='true'] {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+.avs-ctx__ver[data-tone='earlier'] {
+  background: color-mix(in srgb, var(--attention) 10%, transparent);
+  color: color-mix(in srgb, var(--attention) 80%, var(--text-primary));
+  font-weight: 500;
+}
+.avs-ctx__ver[data-tone='earlier']:hover,
+.avs-ctx__ver[data-tone='earlier'][aria-pressed='true'] {
+  background: color-mix(in srgb, var(--attention) 16%, transparent);
+  color: color-mix(in srgb, var(--attention) 80%, var(--text-primary));
+}
+.avs-ctx__ver[data-tone='new'] {
+  color: var(--control-on);
+  font-weight: 500;
+}
+.avs-ctx__rule {
+  flex: none;
+  width: 0.5px;
+  height: 14px;
+  margin: 0 4px;
+  background: var(--line-strong);
+}
+.avs-ctx__tool {
+  position: relative;
+  color: var(--text-secondary);
+}
+.avs-ctx__btn {
+  display: inline-flex;
   flex: none;
   align-items: center;
-  height: 44px;
-  padding: 0 8px 0 10px;
-  box-shadow: inset 0 -0.5px 0 var(--line);
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font: 500 12px/1 var(--font-sans);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.avs-ctx__btn:hover,
+.avs-ctx__btn[aria-pressed='true'],
+.avs-ctx__btn[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.avs-ctx__btn > svg:last-child:not(:first-child) {
+  opacity: 0.6;
+  margin-left: -1px;
+}
+.avs-ctx__btn--primary {
+  margin-left: 2px;
+  background: color-mix(in srgb, var(--control-on) 10%, transparent);
+  color: var(--control-on);
+}
+.avs-ctx__btn--primary:hover,
+.avs-ctx__btn--primary[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--control-on) 15%, transparent);
+  color: var(--control-on);
+}
+.avs-ctx__ask {
+  color: var(--text-primary);
+}
+.avs-ctx__size span {
+  font-variant-numeric: tabular-nums;
+}
+.avs-ctx .avs-bar__share .k-share > .ui-buttonc {
+  height: 24px;
+  padding: 0 7px;
+  gap: 5px;
+  border-radius: 6px;
+  font: 500 12px/1 var(--font-sans);
+}
+.avs-ctx .avs-bar__share .k-share > .ui-buttonc[data-compact] {
+  width: 24px;
+  padding: 0;
+}
+.avs-ctx .ui-agc.k-av-faces {
+  margin: 0 4px 0 2px;
+}
+.avs-ctx .k-av-faces .ui-agc__face {
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+  font-size: 10px;
+  box-shadow:
+    0 0 0 1.5px var(--bg-app),
+    inset 0 0 0 0.5px var(--border-default);
+}
+.avs-ctx .k-av-faces .ui-agc__face:first-child {
+  margin-left: 0;
+}
+.avs-ctx .k-av-faces .ui-agc__face.k-av-faces__you {
+  box-shadow: 0 0 0 1.5px var(--bg-app);
+  font-size: 10px;
+}
+.avs-ctx .k-av-faces .ui-agc__face-more {
+  width: auto;
+  min-width: 20px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+.avs-ctx .k-av-faces .ui-agc__face-mark,
+.avs-ctx .k-av-faces .ui-agc__face-mark svg {
+  width: 12px;
+  height: 12px;
+}
+.avs-ctx .k-av-faces .ui-agc__face-initial {
+  font-size: 10px;
+}
+.avs-ctx__chip:focus-visible,
+.avs-ctx__ver:focus-visible,
+.avs-ctx__btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .avs-ctx__chip {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .avs-ctx__chip {
+  transition: none;
 }
 .avs-bar {
   display: flex;
@@ -321,6 +544,41 @@ button.avs-bar__switch:hover,
 .avs-mode[data-open] {
   box-shadow: 0 0 0 3px var(--control-on-tint);
 }
+.avs-mode[data-size='sm'] {
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px 0 8px;
+  border: 0;
+  box-shadow:
+    0 0 0 0.5px var(--border-default),
+    var(--elevation-control);
+  font-size: 12px;
+}
+.avs-mode[data-size='sm'][data-mode='edit'] {
+  background: color-mix(in srgb, var(--control-on) 8%, var(--bg-raised));
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--control-on) 35%, transparent);
+  color: var(--control-on);
+}
+.avs-mode[data-size='sm'][data-mode='comment'] {
+  color: var(--text-primary);
+}
+.avs-mode[data-size='sm'][data-open] {
+  box-shadow:
+    0 0 0 0.5px var(--border-default),
+    0 0 0 3px var(--control-on-tint);
+}
+.avs-mode__n {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--control-on);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+  text-align: center;
+  color: var(--on-fill);
+}
 .avs-mode:focus-visible,
 .avs-bar__file:focus-visible,
 .avs-bar__page:focus-visible {
@@ -454,6 +712,9 @@ button.avs-bar__switch:hover,
 .avs-dock {
   bottom: calc(16px + var(--avs-content-b));
 }
+.avs[data-where='panel'] .avs-dock {
+  bottom: calc(12px + var(--avs-content-b));
+}
 .avs-pill__in,
 .avs-dock {
   display: flex;
@@ -583,6 +844,14 @@ button.avs-bar__switch:hover,
   left: 12px;
   height: min(520px, calc(100% - 112px));
 }
+/* In the side panel the popped navigator opens directly under the context bar's place chip. */
+.avs[data-where='panel'] .avs-card[data-side='left'][data-pop] {
+  top: 4px;
+  bottom: auto;
+  left: 6px;
+  height: auto;
+  max-height: min(520px, calc(100% - 76px));
+}
 .avs-card[data-side='right'] {
   right: 12px;
   width: 320px;
@@ -644,7 +913,9 @@ button.avs-bar__switch:hover,
   z-index: 2;
 }
 .avs-card__body {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   overflow-y: auto;
 }
@@ -675,13 +946,23 @@ button.avs-bar__switch:hover,
 .avs .ui-agc__face-tip {
   z-index: var(--layer-menu);
 }
-.avs :is(.avs-top, .avs-head):has(.ui-as-popover),
-.avs .avs-top:has(.ui-agc__face:is(:hover, :focus-visible)) {
+.avs :is(.avs-top, .avs-ctx):has(.ui-as-popover),
+.avs :is(.avs-top, .avs-ctx):has(.ui-agc__face:is(:hover, :focus-visible)) {
   position: relative;
   z-index: var(--layer-menu);
 }
 .avs :is(.avs-float, .avs-dock, .avs-pill):has(.ui-as-popover) {
   z-index: var(--layer-menu);
+}
+/* Opening More at <480 px focuses the first item (Width submenu); wait for hover, click or
+   keyboard entry into the submenu instead of covering Reload / Share / Ask on open. */
+.avs-ctx
+  .k-av-more
+  .ui-as-menu__sub:not(:hover):not([data-open]):not(:has(.ui-as-menu__subpanel:focus-within))
+  > .ui-as-menu__subpanel {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* ---------- The whole artifact's states ---------- */
