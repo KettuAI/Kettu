@@ -83,6 +83,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/stores/overview-inbox-requests.test.ts',
   'src/renderer/src/stores/sidebar-pages-state.test.ts',
   'src/renderer/src/stores/threads.test.ts',
+  'src/renderer/src/stores/usage-host-filter.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/renderer/src/stores/workflow-choice.test.ts',
   'src/renderer/src/stores/xterm-registry.test.ts',

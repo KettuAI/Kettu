@@ -1,5 +1,5 @@
-// The host the window shows, as the account menu chose it: the sidebar and every global page
-// (Artifacts, Routines, Marketplace, Usage, Search) follow it.
+// 窗口全局主机范围（由账号/侧边栏主机切换器决定）：侧边栏与全局页面（Artifacts、Routines、
+// Marketplace、Search）跟随此范围；用量页使用自身的页内独立设备筛选，不反向修改此处。
 
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
