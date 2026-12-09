@@ -271,6 +271,20 @@ export interface AgentProviderImportResult {
 export interface SessionProviderSwitchResult {
   applied: 'in-place' | 'next-turn'
   provider: SessionProviderView | null
+  /** 为 true 表示当前会话正在执行回合，切换已预约挂起，将在当前回合结束后自动生效。 */
+  pending?: boolean
+}
+
+/** 判断两个会话模型服务商视图是否指向同一提供方与同一模型（均为空时也视为相同）。 */
+export function sameSessionProvider(
+  a: SessionProviderView | null | undefined,
+  b: SessionProviderView | null | undefined,
+): boolean {
+  const left = a ?? null
+  const right = b ?? null
+  if (left === null && right === null) return true
+  if (left === null || right === null) return false
+  return left.providerId === right.providerId && left.model === right.model
 }
 
 export interface AgentProvidersApi {

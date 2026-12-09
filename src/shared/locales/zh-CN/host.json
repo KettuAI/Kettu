@@ -53,6 +53,7 @@
     "cannotList": "{{agent}} 无法列出它的会话",
     "notInAgent": "{{agent}} 在这个文件夹里没有这个会话，它可能已被删除。",
     "configBetweenTurns": "{{option}} 只能在两轮对话之间更改",
+    "providerHandoffWhileRunning": "跨协议或跨官方服务商切换需要交接新建原生会话，请等待当前回合结束或新建会话后再切换。",
     "ultracodeDescription": "大型任务的工作流",
     "fastDescription": "输出更快，用量更多",
     "promptTooLarge": "这条消息连同附件超过 20 MB，请移除一些再发送。",
@@ -232,6 +233,10 @@
       "compacting": "上下文窗口已达到上限，正在压缩上下文后继续…"
     },
     "turnFailed": "本轮对话失败",
+    "pendingModelSwitchFailed": {
+      "title": "未能切换到预约的模型",
+      "description": "{{detail}}。为避免按旧模型继续发送，排队消息已暂停。"
+    },
     "archivedByAgent": "{{agent}} 已归档此会话",
     "notArchivedByAgent": {
       "title": "{{agent}} 没有归档此会话",

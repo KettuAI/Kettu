@@ -2,8 +2,11 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import {
+  classifyProviderSwitch,
   decodeProviderModelChoice,
+  sameSessionProvider,
   type SessionProviderSwitchResult,
+  type SessionProviderTarget,
 } from '@shared/agent-providers'
 import type { DeviceAccessAnswer, DeviceAccessDecision } from '@shared/device-agent'
 import type {
@@ -255,6 +258,7 @@ import {
   type PluginAttached,
   type PendingElicitation,
   type PendingQuestion,
+  type PendingSessionProvider,
   type PermissionOption,
   type PlanEntry,
   type PromptCache,
@@ -1733,6 +1737,12 @@ interface Live {
   cutAt: number | null
   /** The cut of the agent's own session for an edit, while it runs. */
   rewinding: Promise<void> | null
+  /** 运行中预约的模型选项切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
+  pendingModelSwitch: { optionId: string; value: string; remember: boolean } | null
+  /** 运行中预约的模型服务商切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
+  pendingProviderSwitch: PendingSessionProvider | null
+  /** 回合结束后正在异步应用预约模型/服务商切换的 Promise，防止新发送或出队抢跑。 */
+  applyingPendingSwitch: Promise<void> | null
 }
 
 interface KettuQueuedMeta {
@@ -11856,6 +11866,9 @@ export class SessionManager {
       setAsideDirty: false,
       cutAt: null,
       rewinding: null,
+      pendingModelSwitch: null,
+      pendingProviderSwitch: null,
+      applyingPendingSwitch: null,
     }
     this.live.set(record.id, live)
     this.indexRecordLinks(record)
@@ -12682,8 +12695,12 @@ export class SessionManager {
     // Until the stored thread is read, the view has neither, and the record keeps what it had.
     if (session.usage?.cache) live.record.cache = session.usage.cache
     else if (session.usage?.pending) delete live.record.cache
-    const model = modelOf(session.config)
-    if (model !== null) live.record.model = model
+    if (live.record.provider) {
+      live.record.model = live.record.provider.model
+    } else {
+      const model = modelOf(session.config)
+      if (model !== null) live.record.model = model
+    }
     if (
       !isTakeoverCarry(live.record.carry) &&
       session.config.length > 0 &&
@@ -12760,8 +12777,9 @@ export class SessionManager {
       live.record.titleSource === 'written' ||
       (live.record.origin === 'bot_main' &&
         !this.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' }))
+    const hasPendingModel = live.pendingModelSwitch !== null
     const patches =
-      this.deps.toolSkills || keepTitle
+      this.deps.toolSkills || keepTitle || hasPendingModel
         ? output.patches.flatMap((patch): Patch[] => {
             if (patch.op !== 'session.update') return [patch]
             let changes = patch.changes
@@ -12775,6 +12793,12 @@ export class SessionManager {
               changes = {
                 ...changes,
                 commands: this.withToolSkills(live, changes.commands),
+              }
+            }
+            if (hasPendingModel && changes.config) {
+              changes = {
+                ...changes,
+                config: this.withPendingModel(live, changes.config),
               }
             }
             return changes === patch.changes ? [patch] : [{ ...patch, changes }]
@@ -19367,18 +19391,108 @@ export class SessionManager {
     return live.thread.session.status === 'closed'
   }
 
-  /**
-   * 原地或预约在下一轮切换当前会话的模型服务商（或显式切回官方登录）。
-   * 跨协议或跨官方订阅边界的切换由 `switchAgent({ provider })` 交接新建原生会话。
-   */
-  async setProvider(
-    sessionId: string,
-    provider: SessionProviderView | null,
-    sameProtocol = false,
-  ): Promise<SessionProviderSwitchResult> {
-    const live = await this.revive(sessionId)
+  /** 判断会话当前是否处于回合运行中（需将兼容模型/同协议服务商切换预约至本轮结束后生效）。 */
+  private isTurnBusyForModelSwitch(live: Live): boolean {
     const { status } = live.thread.session
-    if (!canSend(status) || live.turn) throw busyError(status)
+    return live.turn !== null || status === 'running' || status === 'awaiting_permission'
+  }
+
+  /** 将内存中的运行中模型预约态叠合到配置列表，避免运行中状态更新或模型列表刷新将其冲掉。 */
+  private withPendingModel(live: Live, config: ConfigOption[]): ConfigOption[] {
+    const pending = live.pendingModelSwitch
+    if (!pending) return config
+    let matched = false
+    let cleared = false
+    const next = config.map((option) => {
+      if (option.id !== pending.optionId) return option
+      matched = true
+      if (String(option.value) === pending.value || !isValueOf(option, pending.value)) {
+        cleared = true
+        if (option.pending === undefined) return option
+        const rest = { ...option }
+        delete rest.pending
+        return rest
+      }
+      if (option.pending?.value === pending.value && option.pending.wait === 'turn') return option
+      return { ...option, pending: { value: pending.value, wait: 'turn' as const } }
+    })
+    if (cleared || !matched) {
+      live.pendingModelSwitch = null
+    }
+    return next
+  }
+
+  /** 同步或清除指定模型选项上的运行中预约标记。 */
+  private syncPendingModelView(live: Live): void {
+    const prev = live.thread.session.config
+    const pending = live.pendingModelSwitch
+    let changed = false
+    const next = prev.map((option) => {
+      if (pending && option.id === pending.optionId && String(option.value) !== pending.value) {
+        if (option.pending?.value === pending.value && option.pending.wait === 'turn') return option
+        changed = true
+        return { ...option, pending: { value: pending.value, wait: 'turn' as const } }
+      }
+      if (option.category === 'model' && option.pending !== undefined) {
+        changed = true
+        const rest = { ...option }
+        delete rest.pending
+        return rest
+      }
+      return option
+    })
+    if (changed) this.update(live, { config: next })
+  }
+
+  /** 校验运行中服务商切换是否跨越官方订阅或协议边界（需要交接新建原生会话的场景）。 */
+  private isProviderHandoffWhileRunning(
+    live: Live,
+    prev: SessionProviderView | null,
+    next: SessionProviderView | null,
+    sameProtocol: boolean,
+  ): boolean {
+    const prevPid = prev?.providerId ?? null
+    const nextPid = next?.providerId ?? null
+    if (prevPid === nextPid) return false
+    if (!sameProtocol) return true
+    const harnessId = harnessOf(live.record.agentId)
+    if (prev === null || next === null) {
+      return harnessId === 'claude-code' || harnessId === 'codex'
+    }
+    if (prev.protocol && next.protocol) {
+      const currentTarget: SessionProviderTarget = {
+        kind: 'provider',
+        providerId: prev.providerId,
+        protocol: prev.protocol,
+        model: prev.model,
+      }
+      const nextTarget: SessionProviderTarget = {
+        kind: 'provider',
+        providerId: next.providerId,
+        protocol: next.protocol,
+        model: next.model,
+      }
+      const mode = classifyProviderSwitch({
+        harnessId,
+        hasTurns: true,
+        current: currentTarget,
+        next: nextTarget,
+      })
+      return mode.kind === 'handoff'
+    }
+    return false
+  }
+
+  /**
+   * 立即落地一次兼容的模型服务商切换（空闲态或当前回合结束后调用）：
+   * - 同服务商换模型：优先尝试原地 `setConfigOption`，若当前进程未列出该模型或切换失败则优雅断开以便下一轮带新启动参数重连；
+   * - 同协议跨服务商或切回官方：优雅断开当前进程但保留 `acpSessionId`，下一轮连接自动注入新服务商配置。
+   */
+  private async applyProviderSwitch(
+    live: Live,
+    provider: SessionProviderView | null,
+    sameProtocol: boolean,
+  ): Promise<SessionProviderSwitchResult> {
     const prev = live.record.provider ?? null
     const prevPid = prev?.providerId ?? null
     const nextPid = provider?.providerId ?? null
@@ -19398,23 +19512,43 @@ export class SessionManager {
     }
     this.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
+      pendingProvider: null,
       ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
     })
     this.save(live)
     this.touch(live.id)
 
     if (prevPid === nextPid) {
-      if (provider && live.connection) {
+      if (provider && live.connection && prev?.model !== provider.model) {
         const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
-        if (modelOpt && modelOpt.value !== provider.model) {
-          await this.setConfigOptionInternal(sessionId, modelOpt.id, provider.model, {
-            remember: false,
-          }).catch(() => {})
+        let appliedInPlace = false
+        if (modelOpt && isValueOf(modelOpt, provider.model)) {
+          if (modelOpt.value === provider.model) {
+            appliedInPlace = true
+          } else {
+            appliedInPlace = await this.setConfigOptionInternal(
+              live.id,
+              modelOpt.id,
+              provider.model,
+              { remember: false, fromPendingSwitch: true },
+            ).then(
+              () => true,
+              () => false,
+            )
+          }
+        }
+        // 自定义服务商模型不在底层初始选项列表中或原地切换失败时，断开当前进程让下一轮按新 providerLaunch 启动生效。
+        if (!appliedInPlace && live.connection) {
+          await this.letGo(live)
+          if (live.thread.session.status !== 'closed') {
+            this.update(live, { status: 'closed' })
+          }
         }
       }
       return {
         applied: 'in-place',
         provider: live.record.provider ? { ...live.record.provider } : null,
+        pending: false,
       }
     }
 
@@ -19427,13 +19561,177 @@ export class SessionManager {
       return {
         applied: hasTurns ? 'next-turn' : 'in-place',
         provider: live.record.provider ? { ...live.record.provider } : null,
+        pending: false,
       }
     }
 
     return {
       applied: 'next-turn',
       provider: live.record.provider ? { ...live.record.provider } : null,
+      pending: false,
     }
+  }
+
+  /**
+   * 原地或预约在下一轮切换当前会话的模型服务商（或显式切回官方登录）。
+   * - 会话运行中：支持同服务商换模型与同协议服务商预约，在当前回合结束后、出队执行排队消息前自动生效；
+   * - 跨协议或跨官方订阅边界的切换必须走 `switchAgent({ provider })` 交接新建原生会话，运行中明确报错拦截。
+   */
+  async setProvider(
+    sessionId: string,
+    provider: SessionProviderView | null,
+    sameProtocol = false,
+  ): Promise<SessionProviderSwitchResult> {
+    const live = await this.revive(sessionId)
+    if (live.applyingPendingSwitch) {
+      await live.applyingPendingSwitch.catch(() => {})
+      if (live.closing || this.live.get(sessionId) !== live) {
+        return {
+          applied: 'in-place',
+          provider: live.record.provider ? { ...live.record.provider } : null,
+          pending: false,
+        }
+      }
+    }
+    const { status } = live.thread.session
+    if (live.opening || live.rewinding) throw busyError(status)
+    if (this.isTurnBusyForModelSwitch(live)) {
+      const prev = live.record.provider ?? null
+      // 切回当前会话原本生效的服务商与模型时，取消运行中预约态。
+      if (sameSessionProvider(prev, provider)) {
+        live.pendingProviderSwitch = null
+        if (live.thread.session.pendingProvider) {
+          this.update(live, { pendingProvider: null })
+        }
+        return {
+          applied: 'in-place',
+          provider: prev ? { ...prev } : null,
+          pending: false,
+        }
+      }
+      if (this.isProviderHandoffWhileRunning(live, prev, provider, sameProtocol)) {
+        throw new HostError('busy', t('session.providerHandoffWhileRunning'))
+      }
+      const nextPending: PendingSessionProvider = {
+        provider: provider ? { ...provider } : null,
+        sameProtocol: (prev?.providerId ?? null) !== (provider?.providerId ?? null),
+      }
+      live.pendingProviderSwitch = nextPending
+      // 切换到具体第三方服务商时清理冲突的官方模型预约，避免回合结束后互相覆盖。
+      if (provider !== null && live.pendingModelSwitch !== null) {
+        live.pendingModelSwitch = null
+        this.syncPendingModelView(live)
+      }
+      this.update(live, { pendingProvider: nextPending })
+      return {
+        applied: 'next-turn',
+        provider: provider ? { ...provider } : null,
+        pending: true,
+      }
+    }
+    if (!canSend(status)) throw busyError(status)
+    live.pendingProviderSwitch = null
+    return this.applyProviderSwitch(live, provider, sameProtocol)
+  }
+
+  /**
+   * 在回合结束后自动落地运行中预约的模型 / 同协议服务商切换；
+   * 若无预约则返回 false（调用方沿原同步路径继续）；有预约则异步落地后再执行 `afterApply`（如出队排队消息）。
+   * 若落地失败则暂停队列并发出明确错误提示，绝不静默沿用旧模型发送排队消息。
+   */
+  private applyPendingSwitchAfterTurn(live: Live, afterApply?: () => void): boolean {
+    const pendingProvider = live.pendingProviderSwitch
+    const pendingModel = live.pendingModelSwitch
+    if (!pendingProvider && !pendingModel) return false
+    live.pendingProviderSwitch = null
+    live.pendingModelSwitch = null
+    const run = Promise.resolve().then(async () => {
+      let succeeded = true
+      try {
+        if (pendingProvider) {
+          await this.applyProviderSwitch(
+            live,
+            pendingProvider.provider,
+            pendingProvider.sameProtocol,
+          )
+        }
+        if (live.closing || this.live.get(live.id) !== live) return
+        if (pendingModel) {
+          const option = live.thread.session.config.find((o) => o.id === pendingModel.optionId)
+          if (!option || !isValueOf(option, pendingModel.value)) {
+            this.syncPendingModelView(live)
+          } else if (live.connection) {
+            await this.setConfigOptionInternal(live.id, pendingModel.optionId, pendingModel.value, {
+              remember: pendingModel.remember,
+              fromPendingSwitch: true,
+            })
+          } else {
+            // 连接已断开（如刚同协议切换服务商或进程退出），直接更新会话配置供下次重连注入。
+            const previousConfig = live.thread.session.config
+            const nextConfig = previousConfig.map((item): ConfigOption => {
+              if (item.id !== pendingModel.optionId) return item
+              const rest = { ...item, value: pendingModel.value }
+              delete rest.pending
+              return rest
+            })
+            const modelBefore = modelOf(previousConfig)
+            const modelAfter = modelOf(nextConfig)
+            const modelChanged =
+              modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+            if (modelChanged) {
+              live.contextRevision++
+              live.contextOverflowCompactTried = false
+              live.contextOverflowNoticeShown = false
+            }
+            this.update(live, {
+              config: nextConfig,
+              ...(modelChanged
+                ? { context: { key: '', breakdown: null, loading: false, error: null } }
+                : {}),
+            })
+            if (live.saved) this.persist(live)
+            this.touch(live.id)
+            if (pendingModel.remember && this.shouldRememberOption(live, option)) {
+              this.deps.options?.chose(live.record.agentId, option, pendingModel.value, nextConfig)
+            }
+          }
+        }
+      } catch (error) {
+        succeeded = false
+        const failureDetail = agentError(error).message
+        if (!live.closing && this.live.get(live.id) === live) {
+          if (live.thread.session.pendingProvider) {
+            this.update(live, { pendingProvider: null })
+          }
+          this.syncPendingModelView(live)
+          this.pauseQueue(live)
+          this.emit(live, [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'notice',
+                id: this.nextId(live),
+                severity: 'error',
+                title: t('notice.pendingModelSwitchFailed.title'),
+                description: t('notice.pendingModelSwitchFailed.description', {
+                  detail: failureDetail,
+                }),
+                after: agentEntryBefore(live.thread),
+              },
+            },
+          ])
+          this.persist(live)
+          this.touch(live.id)
+        }
+      } finally {
+        if (live.applyingPendingSwitch === run) live.applyingPendingSwitch = null
+      }
+      if (succeeded && !live.closing && this.live.get(live.id) === live && !live.turn) {
+        afterApply?.()
+      }
+    })
+    live.applyingPendingSwitch = run
+    return true
   }
 
   /**
@@ -20290,6 +20588,9 @@ export class SessionManager {
     const { live, content } = kettu
       ? { live: revived, content: this.hydrate(input) }
       : await this.withCommand(revived, this.hydrate(input))
+    if (live.applyingPendingSwitch) {
+      await live.applyingPendingSwitch.catch(() => {})
+    }
     const { status, queue, queuePaused } = live.thread.session
     if (canSend(status) && (queue.length === 0 || queuePaused) && !this.waitsForWorktree(live)) {
       // At once: another prompt waiting on the same revive must see this turn running.
@@ -20773,7 +21074,11 @@ export class SessionManager {
     live: Live,
     itemId: string,
   ): Promise<'steered' | 'interrupted' | 'queued'> {
-    if (this.deps.agents.status(live.record.agentId).capabilities.steering) {
+    if (live.applyingPendingSwitch) {
+      await live.applyingPendingSwitch.catch(() => {})
+    }
+    const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
+    if (!hasPendingSwitch && this.deps.agents.status(live.record.agentId).capabilities.steering) {
       if (await this.steerItem(live, itemId)) return 'steered'
       // 当支持 steering 的 Agent（如后台任务等待期间的 OMP）返回 promptRequired，
       // 但当前回合仍在运行且无法直接发送新消息时，回退到中断当前回合以立即发出队首消息，
@@ -20816,6 +21121,9 @@ export class SessionManager {
     this.assertRegistered(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     const live = await this.revive(sessionId)
+    if (live.applyingPendingSwitch) {
+      await live.applyingPendingSwitch.catch(() => {})
+    }
     this.update(live, { queuePaused: false })
     if (!this.drainInterSessionSync(live)) this.drainQueue(live)
     if (live.pendingInterSession.length > 0 && this.canSteerInterSession(live)) {
@@ -20832,6 +21140,7 @@ export class SessionManager {
    * when it is, for the prompt Send now chose.
    */
   private drainQueue(live: Live, chosen = false): void {
+    if (live.applyingPendingSwitch) return
     if (
       !this.deps.agents.has(live.record.agentId) ||
       this.deps.agents.isDisabled(live.record.agentId)
@@ -22669,6 +22978,9 @@ export class SessionManager {
       !live.autoSteering &&
       !live.wakingInterruptible &&
       !live.deliveringInterSession &&
+      live.pendingModelSwitch === null &&
+      live.pendingProviderSwitch === null &&
+      live.applyingPendingSwitch === null &&
       live.thread.session.waitingBackground === true &&
       live.thread.session.status === 'running' &&
       live.turn !== null &&
@@ -23813,6 +24125,7 @@ export class SessionManager {
         }
         this.persist(live)
         this.touch(live.id)
+        this.applyPendingSwitchAfterTurn(live)
       } else if (autoCompactFailed) {
         this.pauseQueue(live)
         this.emitContextOverflowNotice(live, {
@@ -23828,24 +24141,35 @@ export class SessionManager {
         }
         this.persist(live)
         this.touch(live.id)
+        this.applyPendingSwitchAfterTurn(live)
       } else if (autoCompact.replay) {
         const replay = autoCompact.replay
-        live.used = true
-        live.userTurn = replay.userTurn
-        this.startTurn(
-          live,
-          replay.content,
-          this.now(),
-          replay.entryId,
-          replay.portId,
-          replay.interSession,
-        )
+        const startReplay = () => {
+          live.used = true
+          live.userTurn = replay.userTurn
+          this.startTurn(
+            live,
+            replay.content,
+            this.now(),
+            replay.entryId,
+            replay.portId,
+            replay.interSession,
+          )
+        }
+        if (!this.applyPendingSwitchAfterTurn(live, startReplay)) startReplay()
       } else if (autoCompact.chosenInterSession) {
-        if (!this.drainInterSessionSync(live)) this.drainQueue(live, autoCompact.chosen === true)
+        const next = () => {
+          if (!this.drainInterSessionSync(live)) this.drainQueue(live, autoCompact.chosen === true)
+        }
+        if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       } else if (autoCompact.chosen) {
-        this.drainQueue(live, true)
+        const next = () => this.drainQueue(live, true)
+        if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       } else {
-        if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
+        const next = () => {
+          if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
+        }
+        if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       }
     } else if (contextFull && (stopReason === 'end_turn' || stopReason === 'max_tokens')) {
       const wasManualCompact = isCompactCommand(turn.content)
@@ -23855,7 +24179,8 @@ export class SessionManager {
       const nextIsCompact =
         !hasInterSession && hasQueue && isCompactCommand(live.thread.session.queue[0]!.content)
       if (nextIsCompact) {
-        this.drainQueue(live, chosen)
+        const next = () => this.drainQueue(live, chosen)
+        if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       } else if (!wasManualCompact && (hasInterSession || hasQueue) && this.canAutoCompact(live)) {
         this.startAutoCompact(live, { chosen, chosenInterSession })
       } else if (hasInterSession || hasQueue || stopReason === 'max_tokens' || wasManualCompact) {
@@ -23865,15 +24190,26 @@ export class SessionManager {
         })
         this.persist(live)
         this.touch(live.id)
+        this.applyPendingSwitchAfterTurn(live)
+      } else {
+        this.applyPendingSwitchAfterTurn(live)
       }
     } else if (chosenInterSession) {
-      if (!this.drainInterSessionSync(live)) this.drainQueue(live, chosen)
+      const next = () => {
+        if (!this.drainInterSessionSync(live)) this.drainQueue(live, chosen)
+      }
+      if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else if (chosen) {
-      this.drainQueue(live, true)
+      const next = () => this.drainQueue(live, true)
+      if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else if (stopReason === 'end_turn') {
-      if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
+      const next = () => {
+        if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
+      }
+      if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
       this.pauseQueue(live)
+      this.applyPendingSwitchAfterTurn(live)
     }
     this.suggestNext(live, turn, stopReason)
     this.followAgentTurn(live)
@@ -24505,6 +24841,11 @@ export class SessionManager {
     }
     this.logCancelCompleted(live, turn, 'failed')
     this.pauseQueue(live)
+    if (authRequired) {
+      this.clearPendingConfig(live)
+    } else {
+      this.applyPendingSwitchAfterTurn(live)
+    }
     this.persist(live)
     this.touch(live.id)
     if (live.record.origin !== 'subagent' && harnessOf(live.record.agentId) === 'antigravity') {
@@ -25443,15 +25784,24 @@ export class SessionManager {
 
   /** Clears stale pending config-switch badges once the underlying connection has been detached. */
   private clearPendingConfig(live: Live): void {
+    live.pendingModelSwitch = null
+    live.pendingProviderSwitch = null
     const config = live.thread.session.config
-    if (!config.some((option) => option.pending !== undefined)) return
+    const hasPendingOption = config.some((option) => option.pending !== undefined)
+    const hasPendingProvider = Boolean(live.thread.session.pendingProvider)
+    if (!hasPendingOption && !hasPendingProvider) return
     this.update(live, {
-      config: config.map((option) => {
-        if (option.pending === undefined) return option
-        const rest = { ...option }
-        delete rest.pending
-        return rest
-      }),
+      ...(hasPendingOption
+        ? {
+            config: config.map((option) => {
+              if (option.pending === undefined) return option
+              const rest = { ...option }
+              delete rest.pending
+              return rest
+            }),
+          }
+        : {}),
+      ...(hasPendingProvider ? { pendingProvider: null } : {}),
     })
   }
 
@@ -27644,11 +27994,17 @@ export class SessionManager {
     sessionId: string,
     optionId: string,
     value: string | boolean,
-    opts: { remember: boolean; fromBotLevel?: boolean },
+    opts: { remember: boolean; fromBotLevel?: boolean; fromPendingSwitch?: boolean },
   ): Promise<void> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noConfig'))
+    }
+    if (!opts.fromPendingSwitch) {
+      const current = this.live.get(sessionId)
+      if (current?.applyingPendingSwitch) {
+        await current.applyingPendingSwitch.catch(() => {})
+      }
     }
     return this.serializeConfig(sessionId, async () => {
       this.assertRegistered(sessionId)
@@ -27658,17 +28014,38 @@ export class SessionManager {
         if (live.closing || this.live.get(sessionId) !== live) return
       }
       const status = live.thread.session.status
-      if (
-        (!live.connection && status !== 'closed' && status !== 'ready') ||
-        live.opening ||
-        live.rewinding
-      ) {
+      if (live.opening || live.rewinding) {
         throw busyError(status)
       }
       const option = live.thread.session.config.find((o) => o.id === optionId)
       if (!option) throw invalidParams(t('session.noConfigOption', { option: optionId }))
       if (!isValueOf(option, value)) {
         throw invalidParams(t('session.notAChoice', { value: String(value), option: option.name }))
+      }
+      // 会话运行中切换兼容模型时预约至当前回合结束后生效，避免中途覆盖当前回合或被底层运行态忽略/回退。
+      if (
+        option.category === 'model' &&
+        typeof value === 'string' &&
+        !opts.fromPendingSwitch &&
+        this.isTurnBusyForModelSwitch(live)
+      ) {
+        const actual = String(option.value)
+        if (value === actual) {
+          live.pendingModelSwitch = null
+          this.syncPendingModelView(live)
+          return
+        }
+        live.pendingModelSwitch = { optionId, value, remember: opts.remember }
+        // 若此前运行中预约了第三方服务商，则清除冲突服务商预约；若预约的是切回官方（provider: null）则协同保留。
+        if (live.pendingProviderSwitch?.provider) {
+          live.pendingProviderSwitch = null
+          this.update(live, { pendingProvider: null })
+        }
+        this.syncPendingModelView(live)
+        return
+      }
+      if (!live.connection && status !== 'closed' && status !== 'ready') {
+        throw busyError(status)
       }
       if (option.idleOnly && (live.turn || (status !== 'ready' && status !== 'closed'))) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
@@ -27727,7 +28104,7 @@ export class SessionManager {
           live.contextOverflowNoticeShown = false
         }
         this.update(live, {
-          config: next,
+          config: this.withPendingModel(live, next),
           ...(modelChanged
             ? { context: { key: '', breakdown: null, loading: false, error: null } }
             : {}),
@@ -27750,7 +28127,7 @@ export class SessionManager {
           const next = live.thread.session.config.map((o): ConfigOption =>
             o.id === SYNTHETIC_MODE_ID ? { ...o, value } : o,
           )
-          this.update(live, { config: next })
+          this.update(live, { config: this.withPendingModel(live, next) })
           if (live.saved) this.persist(live)
           if (opts.remember && this.shouldRememberOption(live, option)) {
             this.deps.options?.chose(live.record.agentId, option, value, next)
@@ -27801,7 +28178,7 @@ export class SessionManager {
             option.category === 'mode'
               ? mergePreservedConfig(previousConfig, config)
               : config
-          const next = mergeConfig(previousConfig, merged)
+          const next = this.withPendingModel(live, mergeConfig(previousConfig, merged))
           const modelAfter = modelOf(next)
           const modelChanged =
             modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
@@ -28158,7 +28535,7 @@ export class SessionManager {
     const read = withFreshModels(target.thread.session.config, fresh)
     if (!read) return
     for (const model of read.added) target.refreshedModels.add(model)
-    this.update(target, { config: read.config })
+    this.update(target, { config: this.withPendingModel(target, read.config) })
     if (!target.connection && target.saved) this.persist(target)
   }
 
@@ -29553,6 +29930,7 @@ export class SessionManager {
       this.stopped ||
       live.closing ||
       live.removing ||
+      live.applyingPendingSwitch !== null ||
       live.deliveringInterSession ||
       live.pendingInterSession.length === 0 ||
       !this.deps.agents.has(live.record.agentId) ||
