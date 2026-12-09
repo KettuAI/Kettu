@@ -210,7 +210,8 @@
     "ssh_exec": "执行 SSH 命令",
     "ssh_list_ports": "探测远程 SSH 端口",
     "ssh_forward_port": "转发远程 SSH 端口",
-    "ssh_stop_forward": "管理 SSH 端口转发"
+    "ssh_stop_forward": "管理 SSH 端口转发",
+    "register_project": "将文件夹添加为项目"
   },
   "agyTool": {
     "invoke_subagent": "启动子智能体",
@@ -248,6 +249,7 @@
       "allowOnce": "已允许一次",
       "allowAlways": "已始终允许",
       "allowSession": "本会话已始终允许",
+      "allowBotMcp": "已对此 Bot 始终允许",
       "rejectOnce": "已拒绝",
       "rejectAlways": "已始终拒绝",
       "allowedByRoutine": "由定时任务允许",
@@ -282,6 +284,7 @@
       "allowOnce": "允许一次",
       "allowAlways": "始终允许",
       "allowSession": "本会话始终允许",
+      "allowBotMcp": "对此 Bot 始终允许",
       "deny": "拒绝",
       "touches": "涉及的内容",
       "more": "还有 {{count}} 项",
@@ -290,6 +293,7 @@
         "allowOnce": "仅此一次，不会延续到下次",
         "allowAlways": "{{agent}} 不会再为此询问",
         "allowSession": "{{agent}} 在本会话中将不再询问",
+        "allowBotMcp": "已在本 Bot 的所有会话中始终允许，可在 Bot 设置中随时撤销",
         "rejectOnce": "已告知 {{agent}}，它不会执行",
         "rejectAlways": "{{agent}} 不会再为此询问",
         "cancelled": "回合在回答前已结束",

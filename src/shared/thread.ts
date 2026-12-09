@@ -1967,6 +1967,8 @@ export interface BotTargetAccessEntry {
   requestedProjectName: string | null
   /** The requested path is a plain folder, not a registered project; the grant is that folder. */
   requestedFolder?: boolean
+  /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
+  registerProjectOnly?: true
   /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
   availableProjects: { path: string; name: string }[]
   /** Project paths already authorized on this computer prior to this request. */

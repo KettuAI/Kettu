@@ -18,6 +18,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   DEFAULT_BOT_LIMITS,
+  isBotPlaceGrant,
   slugifyBotHandle,
   type BotAvatar as BotAvatarSpec,
   type BotExampleId,
@@ -129,7 +130,9 @@ export default function NewBotPage({
       ? (selfName ?? t('thisComputer'))
       : (others.find((h) => h.id === home)?.name ?? ''))
   const displayName = name.trim() || t('create.namePlaceholder')
-  const places = grants.flatMap((grant, index) => (grant.kind === 'ssh' ? [] : [{ grant, index }]))
+  const places = grants.flatMap((grant, index) =>
+    isBotPlaceGrant(grant) ? [{ grant, index }] : [],
+  )
   const sshGrants = grants.flatMap((grant, index) =>
     grant.kind === 'ssh' ? [{ grant, index }] : [],
   )

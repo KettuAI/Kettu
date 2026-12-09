@@ -90,6 +90,7 @@ import {
   activeBranch,
   blockText,
   forkEntry,
+  mcpTool,
   rewindEntry,
   SessionMapper,
   TIMESTAMP_REF_PREFIX,
@@ -2212,6 +2213,7 @@ export class PiConnection implements AgentConnection {
               }
         pendingGate = { payload, details: permission, abort, autoAllowed: false }
         session.pendingGates.set(request.id, pendingGate)
+        const mcpOrigin = mcpTool(payload.toolName)
         answer = await target.requestPermission(
           {
             toolCallId,
@@ -2221,6 +2223,15 @@ export class PiConnection implements AgentConnection {
             risk: decision.risk,
             ...(decision.reason ? { reason: decision.reason } : {}),
             ...(permission.shell ? { shell: permission.shell } : {}),
+            ...(mcpOrigin
+              ? {
+                  mcpTool: {
+                    server: mcpOrigin.server,
+                    tool: mcpOrigin.tool,
+                    rawInput: payload.input,
+                  },
+                }
+              : {}),
           },
           abort.signal,
         )

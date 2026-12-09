@@ -1532,6 +1532,7 @@ export class AgentHost {
       checkUpdate: (botId, changes) => this.bots.checkUpdate(botId, changes),
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
+      inspectRegisterProject: (params) => this.bots.inspectRegisterProject(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
@@ -2990,6 +2991,10 @@ export class AgentHost {
       },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
+      botHasMcpToolGrant: (botId, server, tool) =>
+        this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
+      grantBotMcpTool: (botId, server, tool) =>
+        this.bots?.grantMcpTool(botId, server, tool) ?? Promise.resolve(false),
       restoreBotChat: (sessionId) =>
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       botMainContext: (botId, sessionId) =>
@@ -3235,6 +3240,7 @@ export class AgentHost {
       locale: () => this.settings.locale,
       settings: () => this.settings,
       projects: () => this.projects.list(),
+      addProject: (folderPath) => this.projects.add(folderPath),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       refreshAgentLimits: (agentId) =>
@@ -9495,7 +9501,7 @@ export class AgentHost {
         this.bots.dropMemoryProposal(sessionId, entryId)
       },
       'sessions.answerBotTargetAccess': (
-        { sessionId, entryId, decision, projectMode, projectPaths, level },
+        { sessionId, entryId, decision, projectMode, projectPaths, level, registerProject },
         { device },
       ) =>
         sessions.answerBotTargetAccess(
@@ -9506,6 +9512,7 @@ export class AgentHost {
           projectPaths,
           fromDevice(device),
           level,
+          registerProject,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) => {
         sessions.assertUserWritable(sessionId)

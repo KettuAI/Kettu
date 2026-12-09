@@ -793,7 +793,9 @@
     "acceptEdits": "允许本会话中的所有修改",
     "allowSession": "本会话始终允许",
     "allowSessionMode": "将本会话切换为{{mode}}模式",
-    "allowSessionDescription": "本会话中后续工具请求不再询问"
+    "allowSessionDescription": "本会话中后续工具请求不再询问",
+    "allowBotMcp": "对此 Bot 始终允许",
+    "allowBotMcpDescription": "在本 Bot 的所有会话中始终允许使用 MCP 工具 {{server}} · {{tool}}"
   },
   "content": {
     "audioTooLarge": "音频，{{size}}，太大，无法显示",

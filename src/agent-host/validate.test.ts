@@ -3353,6 +3353,51 @@ describe('worktree requests', () => {
         projectPaths: [],
       }),
     )
+    expect(
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: true,
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/tmp/new-repo'],
+      registerProject: true,
+    })
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_once',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'decline',
+        registerProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: 'yes',
+      }),
+    )
     rejects(() =>
       posix['sessions.answerBotTargetAccess']({
         sessionId: 's1',

@@ -145,6 +145,7 @@ const TARGETS = {
   ssh_list_ports: ['server'],
   ssh_forward_port: ['server', 'remotePort'],
   ssh_stop_forward: ['id'],
+  register_project: [{ path: 'path' }],
 } satisfies Record<KettuTool, readonly Target[]>
 
 const known = (tool: string): tool is KettuTool => Object.hasOwn(TARGETS, tool)

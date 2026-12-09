@@ -358,6 +358,8 @@ export type BotTargetAccessOutcome =
       projectMode: BotHostProjectMode
       projectPaths: string[]
       level?: BotGrantLevel
+      /** True when the user explicitly promoted an unregistered local folder to a sidebar project. */
+      promotedProject?: true
     }
   | { decision: 'decline' | 'expired' | 'ended' }
 
@@ -373,7 +375,8 @@ export const BOT_MAX_GRANTS = 200
 
 /**
  * One resource a Bot may touch. A computer grant covers every project on it, including ones
- * added later; hostId null is the Bot's home computer.
+ * added later; hostId null is the Bot's home computer. An `mcp_tool` grant persistently allows
+ * one concrete MCP tool (`server` + exact `tool` name, never a blanket router wildcard).
  */
 export type BotGrant =
   | {
@@ -386,6 +389,18 @@ export type BotGrant =
     }
   | { kind: 'computer'; hostId: string | null; hostName?: string; level: BotGrantLevel }
   | { kind: 'ssh'; serverId: string; name?: string; level: BotSshGrantLevel }
+  | { kind: 'mcp_tool'; server: string; tool: string; grantedAt?: number }
+
+/** A Bot grant referencing a computer, registered project, or extra folder. */
+export type BotPlaceGrant = Extract<BotGrant, { kind: 'project' | 'folder' | 'computer' }>
+
+/** A Bot grant persistently allowing one concrete MCP tool (`server` + exact `tool`). */
+export type BotMcpToolGrant = Extract<BotGrant, { kind: 'mcp_tool' }>
+
+/** Whether `grant` targets a computer, registered project, or folder (as opposed to SSH or MCP tool). */
+export function isBotPlaceGrant(grant: BotGrant): grant is BotPlaceGrant {
+  return grant.kind === 'project' || grant.kind === 'folder' || grant.kind === 'computer'
+}
 
 /** How a webhook entry verifies incoming calls. */
 export const BOT_WEBHOOK_AUTH_MODES = ['signature', 'token', 'none'] as const
@@ -1313,6 +1328,8 @@ export interface BotGrantAsk {
   level: BotGrantLevel
   /** When the card stops waiting. */
   expiresAt: number
+  /** True when this card asks to register an unregistered local folder as a sidebar project. */
+  registerProjectOnly?: true
   /** An ask for an SSH server instead, `hostName` being its endpoint. */
   ssh?: { alias: string; level: BotSshGrantLevel }
 }
@@ -2360,7 +2377,8 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
       Array.isArray(o.projectPaths) &&
       o.projectPaths.length <= BOT_MAX_TARGETS &&
       o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0) &&
-      (o.level === undefined || isBotGrantLevel(o.level))
+      (o.level === undefined || isBotGrantLevel(o.level)) &&
+      (o.promotedProject === undefined || o.promotedProject === true)
     )
   }
   return false
@@ -2379,17 +2397,51 @@ const GRANT_KEYS: Record<BotGrant['kind'], ReadonlySet<string>> = {
   folder: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
   computer: new Set(['kind', 'hostId', 'hostName', 'level']),
   ssh: new Set(['kind', 'serverId', 'name', 'level']),
+  mcp_tool: new Set(['kind', 'server', 'tool', 'grantedAt']),
+}
+
+/** Valid concrete MCP server or tool identifier: non-empty, no whitespace, wildcards, or control characters. */
+const BOT_MCP_IDENTIFIER_RE = /^[^\s*?,;]+$/
+
+function isValidBotMcpIdentifier(value: string): boolean {
+  if (!BOT_MCP_IDENTIFIER_RE.test(value)) return false
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return false
+  }
+  return true
 }
 
 /** Whether a value is a well-formed grant with no unknown keys. */
 export function isBotGrant(value: unknown): value is BotGrant {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const o = value as Record<string, unknown>
-  if (o.kind !== 'project' && o.kind !== 'folder' && o.kind !== 'computer' && o.kind !== 'ssh') {
+  if (
+    o.kind !== 'project' &&
+    o.kind !== 'folder' &&
+    o.kind !== 'computer' &&
+    o.kind !== 'ssh' &&
+    o.kind !== 'mcp_tool'
+  ) {
     return false
   }
   if (!Object.keys(o).every((key) => GRANT_KEYS[o.kind as BotGrant['kind']].has(key))) return false
   const optionalText = (v: unknown) => v === undefined || (typeof v === 'string' && v.length <= 200)
+  if (o.kind === 'mcp_tool') {
+    if (typeof o.server !== 'string' || typeof o.tool !== 'string') return false
+    const server = o.server.trim()
+    const tool = o.tool.trim()
+    return (
+      server.length > 0 &&
+      server.length <= 128 &&
+      isValidBotMcpIdentifier(server) &&
+      tool.length > 0 &&
+      tool.length <= 256 &&
+      isValidBotMcpIdentifier(tool) &&
+      (o.grantedAt === undefined ||
+        (typeof o.grantedAt === 'number' && Number.isFinite(o.grantedAt) && o.grantedAt >= 0))
+    )
+  }
   if (o.kind === 'ssh') {
     return (
       typeof o.serverId === 'string' &&

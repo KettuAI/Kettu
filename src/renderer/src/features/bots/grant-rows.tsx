@@ -55,6 +55,14 @@ function hostNameOf(
 
 /** Whether `grant` names the same resource as `other`. */
 function sameResource(grant: BotGrant, other: BotGrant, platform: Platform): boolean {
+  if (grant.kind === 'mcp_tool' || other.kind === 'mcp_tool') {
+    return (
+      grant.kind === 'mcp_tool' &&
+      other.kind === 'mcp_tool' &&
+      grant.server === other.server &&
+      grant.tool === other.tool
+    )
+  }
   if (grant.kind === 'ssh' || other.kind === 'ssh') {
     return grant.kind === 'ssh' && other.kind === 'ssh' && grant.serverId === other.serverId
   }
@@ -141,6 +149,7 @@ export function GrantRow({
 }) {
   const { t } = useTranslation('bots')
   const words = useLevelWords()
+  if (grant.kind === 'mcp_tool') return null
   let icon = Folder01Icon
   let name: string
   let line: string

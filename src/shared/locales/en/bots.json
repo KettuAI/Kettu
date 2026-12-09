@@ -543,6 +543,8 @@
     "decline": "Deny",
     "allowOnce": "Just this once",
     "allowPermanent": "Add to grants",
+    "allowFolderPermanent": "Add folder to grants",
+    "addAsProjectAndAllow": "Add as project & allow",
     "notDoneDeclined": "Declined access to {{host}}",
     "notDoneExpired": "Access request for {{host}} expired",
     "notDoneEnded": "Access request for {{host}} ended with the turn",
@@ -554,10 +556,13 @@
     "wantsHost": "use a computer it has no grant for",
     "wantsReadFolder": "read a folder it has no grant for",
     "wantsWriteFolder": "change a folder it has no grant for",
+    "wantsRegisterProject": "add a local folder as a sidebar project",
     "addedLine": "Added to grants: <b>{{name}}</b> ({{level}})",
+    "promotedLine": "Added as project & authorized: <b>{{name}}</b> ({{level}})",
     "onceLine": "Allowed just this once: <b>{{name}}</b> ({{level}})",
     "wholeComputer": "the whole computer",
     "askRow": "Allow {{what}} {{name}}",
+    "askRowRegisterProject": "Add {{name}} as a project",
     "askRead": "reading",
     "askWrite": "changing",
     "askHost": "using"
@@ -675,6 +680,7 @@
       "read": "Read only",
       "exec": "Can run commands"
     },
+    "mcpToolAlways": "Always allow",
     "levelLabel": "Level for {{name}}",
     "remove": "Remove",
     "folderKind": "Folder",
@@ -805,6 +811,11 @@
     "noGrants": "Nothing granted yet",
     "noGrantsHint": "Until you add one, {{name}} asks before it touches any project.",
     "noSshGrants": "No SSH servers granted",
+    "mcpTools": "MCP tool permissions",
+    "noMcpToolGrants": "No MCP tools granted",
+    "noMcpToolGrantsHint": "Tools you approve with \"Always allow for this Bot\" appear here and can be revoked anytime.",
+    "mcpToolGrantedHint": "Always allowed for this Bot",
+    "revokeMcpTool": "Revoke",
     "entriesSub": "A private chat and each group are a chat of their own, in the chat strip; a comment or a webhook call gets a session for each thing.",
     "you": "You",
     "botPage": "Bot page and phone",
@@ -1179,7 +1190,8 @@
     "grantWrite": "Wants to edit {{name}}, which isn’t in {{bot}}’s access yet.",
     "grantHost": "Wants access to {{name}}, which isn’t in {{bot}}’s access yet.",
     "grantSshRead": "Wants to read {{name}} over SSH, which isn’t in {{bot}}’s access yet.",
-    "grantSshExec": "Wants to run commands on {{name}} over SSH, which isn’t in {{bot}}’s access yet."
+    "grantSshExec": "Wants to run commands on {{name}} over SSH, which isn’t in {{bot}}’s access yet.",
+    "grantRegisterProject": "Wants to add {{name}} as a sidebar project and access it with {{bot}}."
   },
   "tasks": {
     "inProgress_one": "{{count}} in progress",
