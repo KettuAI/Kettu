@@ -12,6 +12,16 @@ export const DOWNLOADS = 'https://download.kettu.sh'
 export const RELEASES = 'https://github.com/KettuAI/Kettu/releases'
 /** Holds the checksums `kettu update` verified, which the install script then takes as they are. */
 export const CHECKSUMS_ENV = 'KETTU_CHECKSUMS'
+/** 指向调用方预下载并校验通过的本地安装包路径，供 install.sh 本地解压安装。 */
+export const PACKAGE_FILE_ENV = 'KETTU_PACKAGE_FILE'
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i
+
+/** 决定发布源策略的用户设置子集。 */
+export interface ReleaseSourceOptions {
+  cloudEnabled: boolean
+  source: 'auto' | 'github'
+}
 
 // The latest release's redirect is small; a place this slow is down.
 const REQUEST_TIMEOUT_MS = 20_000
@@ -20,6 +30,44 @@ const REQUEST_TIMEOUT_MS = 20_000
 export function releaseSources(pinned: string | undefined): string[] {
   const one = pinned?.trim()
   return one ? [one] : [DOWNLOADS, RELEASES]
+}
+
+/** 结合环境变量 `KETTU_RELEASES_URL` 与用户设置解析最终允许的下载源顺序。 */
+export function resolveReleaseSources(
+  pinned: string | undefined,
+  options?: ReleaseSourceOptions,
+): string[] {
+  const one = pinned?.trim()
+  if (one) return [one]
+  if (options && (!options.cloudEnabled || options.source === 'github')) return [RELEASES]
+  return [DOWNLOADS, RELEASES]
+}
+
+/** 返回当前平台与架构对应的守护进程安装包文件名，不支持的平台抛出 UpdateError。 */
+export function daemonPackageFile(platform: NodeJS.Platform, arch: string): string {
+  const supported =
+    (platform === 'linux' && (arch === 'x64' || arch === 'arm64')) ||
+    (platform === 'darwin' && arch === 'arm64')
+  if (!supported) {
+    throw new UpdateError(`The Kettu daemon has no package for ${platform}-${arch}`)
+  }
+  return `kettu-daemon-${platform}-${arch}.tar.gz`
+}
+
+/** 从已验签的 checksums 文本中提取目标文件对应的 64 位小写 SHA-256 摘要，缺失或格式非法返回 null。 */
+export function checksumForFile(checksums: string, fileName: string): string | null {
+  for (const rawLine of checksums.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const match = /^(\S+)\s+(.+)$/.exec(line)
+    if (!match) continue
+    const [, hash, listed] = match
+    if (!hash || !listed) continue
+    if (listed === fileName || listed === `*${fileName}`) {
+      return SHA256_HEX_RE.test(hash) ? hash.toLowerCase() : null
+    }
+  }
+  return null
 }
 
 /** What `kettu update`'s requests say they are, which tells the service an update from a download. */
@@ -71,6 +119,8 @@ export interface UpdateDeps {
   fetch: typeof fetch
   /** The keys the signatures must hold under; the release keys the app has built in by default. */
   keys?: readonly string[]
+  /** 外部取消信号（如远程更新取消或守护进程停止时及时中止网络请求）。 */
+  signal?: AbortSignal
   /** Whether the daemon's service is installed, so the install sets it up again. */
   service: boolean
   /** Whether a daemon runs in the foreground, outside the service, which the update leaves be. */
@@ -82,14 +132,15 @@ export interface UpdateDeps {
   write(text: string): void
 }
 
-type Requests = Pick<UpdateDeps, 'userAgent' | 'fetch'>
+type Requests = Pick<UpdateDeps, 'userAgent' | 'fetch' | 'signal'>
 type Releases = Requests & { releases: string }
 
 function request(deps: Requests, url: string, init: RequestInit = {}): Promise<Response> {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   return deps.fetch(url, {
     ...init,
     headers: { 'User-Agent': deps.userAgent },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout,
   })
 }
 
@@ -99,6 +150,7 @@ export async function latestVersion(deps: Releases) {
   try {
     location = (await request(deps, url, { redirect: 'manual' })).headers.get('location')
   } catch (error) {
+    if (deps.signal?.aborted) throw deps.signal.reason
     throw new UpdateError(`Could not reach ${url}: ${(error as Error).message}`)
   }
   const version = location ? releaseVersion(location) : null
@@ -114,11 +166,15 @@ export async function latestVersion(deps: Releases) {
  * update.
  */
 export async function latestRelease(
-  deps: Pick<UpdateDeps, 'version' | 'releases' | 'userAgent' | 'fetch' | 'keys' | 'write'>,
-): Promise<{ version: string; release: SignedRelease | null }> {
+  deps: Pick<
+    UpdateDeps,
+    'version' | 'releases' | 'userAgent' | 'fetch' | 'keys' | 'signal' | 'write'
+  >,
+): Promise<{ version: string; release: SignedRelease | null; source: string | null }> {
   let failure: unknown = new UpdateError('No place to download releases from')
   let stale: string | null = null
   for (const [index, releases] of deps.releases.entries()) {
+    if (deps.signal?.aborted) throw deps.signal.reason
     try {
       const version = await latestVersion({ ...deps, releases })
       if (isNewer(deps.version, version)) {
@@ -128,15 +184,20 @@ export async function latestRelease(
           deps.write(`${releases} offers ${version}, older than ${deps.version}; trying ${next}\n`)
         continue
       }
-      if (!isNewer(version, deps.version)) return { version, release: null }
-      return { version, release: await signedRelease(deps, releases, version) }
+      if (!isNewer(version, deps.version)) return { version, release: null, source: null }
+      return {
+        version,
+        release: await signedRelease(deps, releases, version),
+        source: releases,
+      }
     } catch (error) {
+      if (deps.signal?.aborted) throw deps.signal.reason
       failure = error
       const next = deps.releases[index + 1]
       if (next) deps.write(`${(error as Error).message}; trying ${next}\n`)
     }
   }
-  if (stale) return { version: stale, release: null }
+  if (stale) return { version: stale, release: null, source: null }
   throw failure
 }
 

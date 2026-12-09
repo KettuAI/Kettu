@@ -819,20 +819,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changed: () => running.relayChanged(),
       check: checkRelayHere,
     })
+  const updaterFetch = proxiedFetch(() => settings.get().proxy, options.env)
   const updater = new DaemonUpdater({
     version: options.version,
     bundleDir: options.bundleDir,
     service: options.env[SERVICE_ENV] === '1',
     env: options.env,
+    proxy: () => settings.get().proxy,
+    logDir: logFolder(),
     releaseOptions: () => {
       const current = settings.get()
       return { cloudEnabled: current.cloud.enabled, source: current.updates.source }
     },
-    fetch: ((input, init) =>
-      proxiedFetch(() => settings.get().proxy, options.env)(
-        String(input),
-        init ?? {},
-      )) as typeof fetch,
+    fetch: ((input, init) => updaterFetch(String(input), init ?? {})) as typeof fetch,
     busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
     onChanged: (next) => admin?.updatesChanged(next),
   })

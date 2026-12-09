@@ -26,6 +26,7 @@ import {
 } from '@shared/report'
 import type { ProxySettings } from '@shared/settings'
 import { version } from '../../package.json'
+import { applyProxy } from '../agent-host/shell-env'
 import { AccountApi, accountBaseUrl, clientInfo } from '../main/account/service'
 import { accountFile, loadAccountDeviceId, readAccount } from '../main/account/store'
 import { readJsonFile } from '../main/json-file'
@@ -78,7 +79,7 @@ import {
   uninstallService,
   type ServiceDeps,
 } from './service'
-import { daemonUserAgent, RELEASES_ENV, releaseSources, update, UpdateError } from './update'
+import { daemonUserAgent, RELEASES_ENV, resolveReleaseSources, update, UpdateError } from './update'
 
 const SUPPORTED: readonly NodeJS.Platform[] = ['darwin', 'linux']
 const START_WAIT_MS = 20_000
@@ -478,13 +479,14 @@ async function runInstallScript(
   script: string,
   args: string[],
   env: Record<string, string>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-update-'))
   try {
     const file = path.join(dir, 'install.sh')
     await writeFile(file, script)
     return await new Promise<number>((resolve, reject) => {
-      spawn('/bin/sh', [file, ...args], { stdio: 'inherit', env: { ...process.env, ...env } })
+      spawn('/bin/sh', [file, ...args], { stdio: 'inherit', env: { ...baseEnv, ...env } })
         .once('error', reject)
         .once('exit', (code, signal) => resolve(code ?? (signal ? 128 : 1)))
     })
@@ -1056,19 +1058,39 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
         () => true,
         () => false,
       )
+      const settings = await readSettings(data)
+      const releases = resolveReleaseSources(process.env[RELEASES_ENV], {
+        cloudEnabled: settings.cloud.enabled,
+        source: settings.updates.source,
+      })
+      const updateFetch = proxiedFetch(() => settings.proxy, process.env)
+      const installBaseEnv = applyProxy(
+        process.env,
+        settings.proxy,
+        process.platform === 'darwin' ? 'darwin' : 'linux',
+      )
       return update({
         version,
         bundleDir: __dirname,
-        releases: releaseSources(process.env[RELEASES_ENV]),
+        releases,
         userAgent: daemonUserAgent(version, process.platform, process.arch),
-        fetch,
+        fetch: ((input, init) => updateFetch(String(input), init ?? {})) as typeof fetch,
         service: serviceInstalled,
         foreground: running !== null && !running.service,
         beforeInstall:
           serviceInstalled && running?.service
             ? () => confirmServiceRestart(socket, running, 'update', command.force)
             : undefined,
-        install: runInstallScript,
+        install: (script, args, env) =>
+          runInstallScript(
+            script,
+            args,
+            {
+              ...env,
+              ...(releases.length === 1 && releases[0] ? { [RELEASES_ENV]: releases[0] } : {}),
+            },
+            installBaseEnv,
+          ),
         write: out,
       })
     }
