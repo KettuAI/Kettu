@@ -25,9 +25,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { ExtraProps } from 'streamdown'
 import {
+  BOT_GRANT_LEVELS,
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
+  DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_LIMITS,
   normalizeBotCollab,
   normalizeBotNotify,
@@ -58,6 +60,7 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
+import { ensureBotHostRoute } from '@renderer/lib/bot-ui-state'
 import { errorMessage } from '@renderer/lib/host'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -192,6 +195,7 @@ function useSave(botId: string) {
   const { t } = useTranslation('bots')
   const update = useBotsStore((s) => s.update)
   return async (changes: BotChanges): Promise<BotView | null> => {
+    ensureBotHostRoute(botId)
     try {
       return await update(botId, changes)
     } catch (error) {
@@ -520,6 +524,15 @@ function BrainPage({ bot, home }: { bot: BotView; home: string | null }) {
               side="bottom"
               align="end"
               className="kbs-agent-field"
+            />
+          </PlainRow>
+          <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
+            <LevelMenu
+              label={t('manage.chatLevel')}
+              value={bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL}
+              levels={BOT_GRANT_LEVELS}
+              words={(level) => t(`grants.levels.${level}`)}
+              onChange={(chatLevel) => void save({ chatLevel })}
             />
           </PlainRow>
         </Section>

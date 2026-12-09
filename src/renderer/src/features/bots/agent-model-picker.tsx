@@ -5,7 +5,6 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
-import { modelHasNoLevels } from '@shared/effort'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { ModelPicker, Swap, type PickerModel } from '@renderer/components/affect/model-picker'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -14,17 +13,20 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { EffortDial } from '@renderer/features/session/composer/effort-dial'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
-import {
-  defaultUses,
-  matchesModel,
-  modelLists,
-} from '@renderer/features/session/composer/model-list'
+import { matchesModel, modelLists } from '@renderer/features/session/composer/model-list'
 import { pickerModels } from '@renderer/features/session/composer/picker-models'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { agentTag, type AgentTag } from '@renderer/features/session/new-session/agent-tag'
-import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { useStartModels } from '@renderer/features/session/new-session/use-start-config'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
+import {
+  botPickerLevelsOn,
+  ensurePickerHostOptions,
+  resolvePickedModelChoice,
+  resolveSavedModel,
+  resolveTriggerModelName,
+  type BotAgentChoice,
+} from '@renderer/lib/bot-ui-state'
 import { errorMessage } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
@@ -44,27 +46,9 @@ import { openAgentSettings } from '@renderer/stores/view'
 import { useBotAgentChoices } from './bot-page-model'
 
 /** What a Bot's main chat runs: the agent, its model and effort, null for the agent's own. */
-export interface AgentChoice {
-  agentId: AgentId
-  model: string | null
-  effort: string | null
-}
+export type AgentChoice = BotAgentChoice
 
 const isModel = (o: ConfigOption): o is SelectOption => o.category === 'model' && isSelect(o)
-const isLevel = (o: ConfigOption): o is SelectOption =>
-  o.category === 'thought_level' && isSelect(o)
-
-/** The levels an agent offers on `model`, else on whatever model it starts on. */
-function levelsOn(
-  options:
-    | { config?: ConfigOption[]; levels?: Record<string, ConfigOption>; noLevels?: string[] }
-    | undefined,
-  model: string | undefined,
-): SelectOption | undefined {
-  if (modelHasNoLevels(options?.noLevels, model)) return undefined
-  const own = model ? options?.levels?.[model] : undefined
-  return own && isLevel(own) ? own : options?.config?.find(isLevel)
-}
 
 /** The rail's agents: the Bot's own stays listed whatever its state, so it always shows. */
 function useRailAgents(hostId: string | null, current: AgentId): AgentStatus[] {
@@ -102,6 +86,7 @@ export function AgentModelPicker({
   // An effort set on an agent only viewed, applied with the model picked there.
   const [viewEffort, setViewEffort] = useState<Partial<Record<AgentId, string | null>>>({})
   const [preview, setPreview] = useState<string | null>(null)
+  const [settledSyncKey, setSettledSyncKey] = useState<string | null>(null)
   const agents = useRailAgents(hostId, value.agentId)
   const shown = agents.find((a) => a.id === viewed) ?? agents.find((a) => a.id === value.agentId)
   const shownId = shown?.id ?? value.agentId
@@ -112,17 +97,32 @@ export function AgentModelPicker({
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId)[shownId])
   const cacheRead = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
   const firstRead = useAgentOptionsStore((s) => s.firstReads[agentKey(hostId, shownId)])
+  const signInRequired = shown?.signIn === 'required'
+  const syncKey =
+    (hostId !== null && !cacheRead) ||
+    (open && !signInRequired && (!options || options.provisional))
+      ? `${hostId ?? ''}\0${shownId}\0${open ? '1' : '0'}\0${options?.provisional ? 'p' : 'm'}`
+      : null
+  const syncingOptions = syncKey !== null && settledSyncKey !== syncKey
   // Until its first read has ended, unless it waits for a sign-in, which reads nothing.
   const reading =
-    !options && shown?.signIn !== 'required' && (!cacheRead || !firstRead || firstRead.reading)
+    !options && !signInRequired && (syncingOptions || !cacheRead || !firstRead || firstRead.reading)
 
   useOverlayPresence(open, { dismissible: true })
   useBackLayer(open, () => setOpen(false))
 
-  // An agent never read before reads its options once, in no session, when it is first viewed.
+  // Hydrate remote host agents/options on mount and probe missing/provisional agent options when
+  // opened (retrying automatically if a prior probe failed).
   useEffect(() => {
-    if (open && cacheRead && !options) void readFirstOptions(hostId, shownId)
-  }, [open, cacheRead, options, hostId, shownId])
+    if (!syncKey) return
+    let cancelled = false
+    void ensurePickerHostOptions(hostId, shownId, { open, signInRequired }).finally(() => {
+      if (!cancelled) setSettledSyncKey(syncKey)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [syncKey, open, hostId, shownId, signInRequired])
 
   // The plan limits the rail's tags say, read again as the agent menu does on opening.
   useEffect(() => {
@@ -145,15 +145,7 @@ export function AgentModelPicker({
     setOpen(next)
   }
 
-  const modelOf = (opts: typeof options, saved: string | null): string | undefined => {
-    const option = opts?.config?.find(isModel)
-    if (!saved) return typeof option?.value === 'string' ? option.value : undefined
-    const choices = option?.choices ?? []
-    if (choices.some((c) => c.value === saved)) return saved
-    const byId = choices.filter((c) => c.modelId === saved)
-    return byId.length === 1 ? byId[0]!.value : saved
-  }
-  const ownModel = modelOf(ownOptions, value.model)
+  const ownModel = resolveSavedModel(ownOptions, value.model)
   const listed = current ? ownModel : undefined
   const modelOption = options?.config?.find(isModel)
   const lists = useMemo(
@@ -176,7 +168,7 @@ export function AgentModelPicker({
   }))
 
   // The levels of the model in use, or of the one the viewed agent starts on.
-  const levels = levelsOn(options, current ? ownModel : modelOf(options, null))
+  const levels = botPickerLevelsOn(options, current ? ownModel : resolveSavedModel(options, null))
   const effortNow = current
     ? (value.effort ?? (levels?.value as string | undefined))
     : (viewEffort[shownId] ?? (levels?.value as string | undefined))
@@ -195,12 +187,9 @@ export function AgentModelPicker({
   }
 
   const pickModel = (id: string) => {
-    const read = byValue.get(id)
-    const model = !read || read.isDefault ? null : id
     // An effort carries over only to a model that offers the same level.
     const wanted = current ? value.effort : (viewEffort[shownId] ?? null)
-    const offered = levelsOn(options, id)?.choices.some((c) => c.value === wanted)
-    onChange({ agentId: shownId, model, effort: wanted && offered ? wanted : null })
+    onChange(resolvePickedModelChoice(shownId, id, byValue, options, wanted))
   }
 
   // The trigger: the Bot's own agent, its model and a level other than the agent's Default.
@@ -209,12 +198,14 @@ export function AgentModelPicker({
     [ownOptions, ownModel],
   )
   const ownRead = ownLists.chosen
-  const ownName =
-    (ownRead?.isDefault ? defaultUses(ownRead, ownLists.all) : null) ??
-    ownRead?.name ??
-    agents.find((a) => a.id === value.agentId)?.name ??
-    value.agentId
-  const ownLevels = levelsOn(ownOptions, ownModel)
+  const ownName = resolveTriggerModelName(
+    ownRead,
+    ownLists.all,
+    value.model,
+    agents.find((a) => a.id === value.agentId)?.name,
+    value.agentId,
+  )
+  const ownLevels = botPickerLevelsOn(ownOptions, ownModel)
   const ownDial = ownLevels
     ? dialStops(ownLevels, value.effort ?? (ownLevels.value as string | undefined))
     : null

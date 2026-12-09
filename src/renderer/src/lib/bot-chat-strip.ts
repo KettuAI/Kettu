@@ -59,8 +59,12 @@ export interface BotChatStripItem {
   id: string
   /** 对话实际展示标题（用于估算标签自然宽度）。 */
   title: string
-  /** 最近活跃时间戳（毫秒），用于对非默认对话降序排序。 */
+  /** 最近活跃时间戳（毫秒），用于溢出裁剪时挑选保留的近期对话与全部列表排序。 */
   activityAt: number
+  /** 对话创建/打开时间戳（毫秒），用于可见非默认标签按创建顺序稳定排列、新标签落在末尾。 */
+  createdAt?: number
+  /** 调用方透传原始对话对象时，自动回退读取 `chat.createdAt`。 */
+  chat?: { createdAt?: number }
   /** 是否带有前导图标（默认对话或外部渠道对话）。 */
   hasLeadIcon?: boolean
 }
@@ -228,7 +232,32 @@ export function estimateBotChatEndWidth(
   return 100 + hiddenDigits * 7 + totalDigits * 7
 }
 
-/** 按指定槽位数上限截取可见对话，确保当前活跃对话始终可见且不破坏前排顺序。 */
+function createdAtOf(item: BotChatStripItem): number | null {
+  const value = item.createdAt ?? item.chat?.createdAt
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/**
+ * 非默认可见标签的稳定排列规则：按创建/打开时间升序排列（新对话自然追加到末尾），
+ * 缺失创建时间时回退按活跃时间升序，最后按 ID 兜底，避免发消息或切换标签时来回跳动。
+ */
+function compareTabOrder(a: BotChatStripItem, b: BotChatStripItem): number {
+  const ca = createdAtOf(a)
+  const cb = createdAtOf(b)
+  if (ca !== null && cb !== null && ca !== cb) return ca - cb
+  if (ca !== null && cb === null) return -1
+  if (ca === null && cb !== null) return 1
+  if (a.activityAt !== b.activityAt) return a.activityAt - b.activityAt
+  return a.id.localeCompare(b.id)
+}
+
+/** 默认对话固定置首，其余可见非默认标签按稳定创建顺序排列（新标签自然落在最后一位）。 */
+function orderVisibleTabs<T extends BotChatStripItem>(lead: T, rest: readonly T[]): T[] {
+  if (rest.length <= 1) return [lead, ...rest]
+  return [lead, ...[...rest].sort(compareTabOrder)]
+}
+
+/** 按指定槽位数上限截取可见对话，按最近活跃挑选子集并保持非默认标签的稳定创建顺序。 */
 function pickBySlotLimit<T extends BotChatStripItem>(
   ordered: readonly T[],
   shown: T,
@@ -242,17 +271,19 @@ function pickBySlotLimit<T extends BotChatStripItem>(
   const recent = ordered.slice(1)
   const maxRecent = cap - 1
   const strip = recent.slice(0, maxRecent)
-  if (shown.id !== lead.id && !strip.some((chat) => chat.id === shown.id)) {
-    return [lead, ...strip.slice(0, maxRecent - 1), shown]
-  }
-  return [lead, ...strip]
+  const picked =
+    shown.id !== lead.id && !strip.some((chat) => chat.id === shown.id)
+      ? [...strip.slice(0, maxRecent - 1), shown]
+      : strip
+  return orderVisibleTabs(lead, picked)
 }
 
 /**
  * 根据对话条容器可用宽度与对话列表，动态规划可见对话标签与溢出计数：
  * 1. 无有效容器宽度时回退到默认 5 个；
  * 2. 优先检验全量能否在无 `+N` 模式下放下，从根源消除临界宽度处的溢出态来回振荡；
- * 3. 存在溢出时先为默认对话与当前活跃对话预留空间，再按最近活跃度顺次铺满，
+ * 3. 存在溢出时先为默认对话与当前活跃对话预留空间，再按最近活跃度挑选保留子集；
+ * 4. 最终可见标签始终保持默认对话置首、非默认标签按创建顺序升序排列（新标签落在末尾），
  *    同时保持极窄屏至少展示当前活跃对话、超宽屏不超过上限 `BOT_CHAT_STRIP_MAX_VISIBLE`。
  */
 export function planBotChatStrip<T extends BotChatStripItem>({
@@ -297,7 +328,7 @@ export function planBotChatStrip<T extends BotChatStripItem>({
     }
     if (totalFitWidth <= availableAll) {
       return {
-        visible: ordered,
+        visible: orderVisibleTabs(lead, others),
         hiddenCount: 0,
         ordered,
         compactEnd,
@@ -325,15 +356,16 @@ export function planBotChatStrip<T extends BotChatStripItem>({
   const maxVisibleCap = Math.min(BOT_CHAT_STRIP_MAX_VISIBLE, ordered.length - 1)
 
   if (shown.id === lead.id) {
-    const visible: T[] = [lead]
+    const picked: T[] = []
     let usedWidth = fitWidthOf(lead)
     for (const candidate of recent) {
-      if (visible.length >= maxVisibleCap) break
+      if (picked.length + 1 >= maxVisibleCap) break
       const nextWidth = usedWidth + STRIP_CHIP_GAP + fitWidthOf(candidate)
       if (nextWidth > availableOverflow) break
-      visible.push(candidate)
+      picked.push(candidate)
       usedWidth = nextWidth
     }
+    const visible = orderVisibleTabs(lead, picked)
     return {
       visible,
       hiddenCount: ordered.length - visible.length,
@@ -368,13 +400,7 @@ export function planBotChatStrip<T extends BotChatStripItem>({
     usedWidth = nextWidth
   }
 
-  // 若当前活跃对话本身位于前排活跃区间，维持其在 ordered 中的自然位置避免切页跳动；
-  // 若是从溢出区选中的旧对话，则追加至末尾与前排最近对话清晰区分。
-  const shownRecentIndex = recent.findIndex((chat) => chat.id === shown.id)
-  const visible: T[] =
-    shownRecentIndex >= 0 && shownRecentIndex <= extras.length
-      ? [lead, ...extras.slice(0, shownRecentIndex), shown, ...extras.slice(shownRecentIndex)]
-      : [lead, ...extras, shown]
+  const visible = orderVisibleTabs(lead, [...extras, shown])
 
   return {
     visible,

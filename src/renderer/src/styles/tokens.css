@@ -176,8 +176,8 @@
   --bot-avatar-plum-bg: #f5effa;
   --bot-avatar-plum-fg: #6b3d96;
   /* Bot Tasks bottom not-done dock surface, scrim and upward sheet shadow. */
-  --bot-dock-bg: #fafafa;
-  --bot-dock-bg-hover: #f3f3f5;
+  --bot-dock-bg: color-mix(in srgb, var(--bg-subtle) 45%, var(--bg-app));
+  --bot-dock-bg-hover: color-mix(in srgb, var(--bg-subtle) 92%, var(--bg-app));
   --bot-dock-scrim: rgb(0 0 0 / 5%);
   --bot-dock-shadow: 0 -8px 22px rgb(0 0 0 / 7%), 0 -1px 0 var(--border-default);
   /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
@@ -1044,8 +1044,8 @@
     --bot-avatar-cyan-fg: #72cfe0;
     --bot-avatar-plum-bg: #2c2136;
     --bot-avatar-plum-fg: #cca2f0;
-    --bot-dock-bg: #19191c;
-    --bot-dock-bg-hover: #202024;
+    --bot-dock-bg: color-mix(in srgb, var(--bg-surface) 38%, var(--bg-app));
+    --bot-dock-bg-hover: color-mix(in srgb, var(--bg-surface) 92%, var(--bg-app));
     --bot-dock-scrim: rgb(0 0 0 / 32%);
     --bot-dock-shadow: 0 -10px 28px rgb(0 0 0 / 48%), 0 -1px 0 var(--border-default);
     --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
@@ -1607,8 +1607,8 @@
   --bot-avatar-cyan-fg: #72cfe0;
   --bot-avatar-plum-bg: #2c2136;
   --bot-avatar-plum-fg: #cca2f0;
-  --bot-dock-bg: #19191c;
-  --bot-dock-bg-hover: #202024;
+  --bot-dock-bg: color-mix(in srgb, var(--bg-surface) 38%, var(--bg-app));
+  --bot-dock-bg-hover: color-mix(in srgb, var(--bg-surface) 92%, var(--bg-app));
   --bot-dock-scrim: rgb(0 0 0 / 32%);
   --bot-dock-shadow: 0 -10px 28px rgb(0 0 0 / 48%), 0 -1px 0 var(--border-default);
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
@@ -2192,6 +2192,21 @@
   --segment-icon: var(--icon-default);
   --segment-wash: var(--bg-hover);
   --segment-fill: var(--bg-selected);
+
+  --bot-dock-bg: light-dark(
+    color-mix(in srgb, var(--bg-subtle) 48%, var(--bg-app)),
+    color-mix(in srgb, var(--bg-surface) 45%, var(--bg-app))
+  );
+  --bot-dock-bg-hover: light-dark(
+    var(--bg-subtle),
+    color-mix(in srgb, var(--bg-surface) 92%, var(--bg-app))
+  );
+  --bot-dock-scrim: light-dark(
+    color-mix(in srgb, var(--scrim) 24%, transparent),
+    color-mix(in srgb, var(--scrim) 64%, transparent)
+  );
+  --bot-dock-shadow:
+    0 -8px 22px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 48%)), 0 -1px 0 var(--border-default);
 }
 
 /* Roles built from the tokens above. They sit on every theme scope, so a subtree with a theme of
