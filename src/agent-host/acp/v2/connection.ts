@@ -57,12 +57,26 @@ import { t } from '../../i18n'
 import { addTokenTotals, isStopReason } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
+import { HELD_MODE, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
 import {
   agyDirectCli,
   createAgySessionCleaner,
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from '../agy-clean'
+import {
+  AGY_FORK_MIN_VERSION,
+  acpDeclaresForkAtMessage,
+  isAgyForkUnsupportedError,
+} from '../agy-fork'
+import {
+  AGY_APP_DATA_DIR_FLAG,
+  DEFAULT_AGY_APP_DATA_DIR,
+  isSafeAgyAppDataDir,
+  offersSessionArg,
+  resolveAgyAppDataDir,
+  SESSION_ARGS_META,
+} from '../agy-store'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import {
   DELETE_AGAIN_MS,
@@ -277,6 +291,12 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyHidden = new Set<string>()
   private readonly agyDirtyHidden = new Set<string>()
   private readonly agyCleaner: AgySessionCleaner | null = null
+  private readonly agyAppDataDirs = new Map<string, string>()
+  private readonly agyModes = new Map<string, ConfigOption>()
+  private version: string | null = null
+  private fullAccess = false
+  private agyAppDataDirRouting = false
+  readonly offersFullAccess?: () => boolean
   private removal: Removal | null = null
   private signIn: SignInClient | null = null
   private readonly signInRequests = new Map<string, SignInClient>()
@@ -285,12 +305,18 @@ export class AcpV2Connection implements AgentConnection {
   private supportsSystemPrompt = false
   private mcpSupport = { stdio: false, http: false }
 
+  /** 判断当前 ACP v2 连接是否属于 Antigravity（含多账号实例）。 */
+  private get agy(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'antigravity'
+  }
+
   private constructor(
     private readonly transport: { stream: Stream; close(): void },
     private readonly hooks: AcpHooks,
     private readonly skipTraffic = false,
   ) {
-    if (hooks.agentId === 'antigravity') {
+    if (this.agy) {
+      this.offersFullAccess = () => this.fullAccess
       const platform = hooks.platform ?? (process.platform as Platform)
       const directCli = agyDirectCli(hooks.spec)
       this.agyCleaner =
@@ -907,7 +933,13 @@ export class AcpV2Connection implements AgentConnection {
         closeSession: hasSession,
         deleteSession: session?.delete != null,
         forkSession: session?.fork != null,
-        forkAtMessage: session?.fork != null && forksAtMessage(init.info),
+        forkAtMessage:
+          session?.fork != null &&
+          (forksAtMessage(init.info) ||
+            acpDeclaresForkAtMessage(
+              session.fork,
+              (caps as { _meta?: unknown })._meta ?? init._meta,
+            )),
         ownTitles: ownTitles(init.info),
         logout: this.hasAuthMethods,
         authStatus: caps.auth?.status != null,
@@ -927,8 +959,58 @@ export class AcpV2Connection implements AgentConnection {
       authMethods,
       raw: init.capabilities ?? null,
     }
+    this.version = result.version
+    this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
+    this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
     this.removal = hiddenRemoval(this.hooks.agentId, result.capabilities, result.version)
     return result
+  }
+
+  /** 构造 Antigravity 旧版 CLI 不支持原生 `session/fork` 的降级提示错误。 */
+  private agyForkUnsupportedError(): AgentRequestError {
+    const agent = this.hooks.name ?? t('agent.theAgent')
+    const message = this.version
+      ? t('session.cannotForkAgyVersion', {
+          agent,
+          version: this.version,
+          minVersion: AGY_FORK_MIN_VERSION,
+        })
+      : t('session.cannotForkAgyUpgrade', {
+          agent,
+          minVersion: AGY_FORK_MIN_VERSION,
+        })
+    return new AgentRequestError('agent_error', message)
+  }
+
+  /** 解析并缓存 Antigravity 会话所属的 `--app-data-dir`，必要时附带到路由器 `_meta`。 */
+  private async agySessionArgsMeta(
+    sessionId: string,
+    reuseCached = false,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (!this.agy) return undefined
+    let dir: string | null = reuseCached ? (this.agyAppDataDirs.get(sessionId) ?? null) : null
+    if (dir === null) {
+      dir = this.hooks.agyAppDataDir
+        ? await this.hooks.agyAppDataDir(sessionId).catch(() => null)
+        : await resolveAgyAppDataDir(sessionId, this.hooks.home).catch(() => null)
+    }
+    if (dir !== null && isSafeAgyAppDataDir(dir)) {
+      this.agyAppDataDirs.set(sessionId, dir)
+    } else {
+      this.agyAppDataDirs.delete(sessionId)
+      dir = null
+    }
+    if (!this.agyAppDataDirRouting || dir === null || dir === DEFAULT_AGY_APP_DATA_DIR) {
+      return undefined
+    }
+    return { [SESSION_ARGS_META]: { [AGY_APP_DATA_DIR_FLAG]: dir } }
+  }
+
+  /** 记录 Antigravity 会话的审批模式选项，供上游 `session/fork` 省略 mode 时兜底沿用。 */
+  private rememberAgyMode(sessionId: string, config: readonly ConfigOption[]): void {
+    if (!this.agy) return
+    const mode = config.find((option) => option.category === 'mode' && option.type === 'select')
+    if (mode) this.agyModes.set(sessionId, mode)
   }
 
   private extraDirectories(
@@ -978,13 +1060,15 @@ export class AcpV2Connection implements AgentConnection {
     )
     if (options.hidden) {
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
-      if (this.hooks.agentId === 'antigravity') this.agyHidden.add(response.sessionId)
+      if (this.agy) this.agyHidden.add(response.sessionId)
     }
     // In v2, setup responses carry the authoritative `availableCommands` (omitted means none).
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
+    const config = mapV2Config(response.configOptions)
+    if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
     return {
       sessionId: response.sessionId,
-      config: mapV2Config(response.configOptions),
+      config,
     }
   }
 
@@ -993,7 +1077,12 @@ export class AcpV2Connection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
-    const meta = sessionMeta(this.hooks.agentId, options)
+    const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId) : undefined
+    const mergedMeta = {
+      ...(sessionMeta(this.hooks.agentId, options) ?? {}),
+      ...(agyStoreMeta ?? {}),
+    }
+    const meta = Object.keys(mergedMeta).length > 0 ? mergedMeta : undefined
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     this.clearChildrenOf(sessionId)
     const run = this.runOf(sessionId)
@@ -1018,7 +1107,9 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
-    return { config: mapV2Config(response.configOptions) }
+    const config = mapV2Config(response.configOptions)
+    if (!options.hidden) this.rememberAgyMode(sessionId, config)
+    return { config }
   }
 
   async resumeSession(
@@ -1026,7 +1117,9 @@ export class AcpV2Connection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
-    const meta = sessionMeta(this.hooks.agentId, options)
+    const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
+    const meta = { ...(sessionMeta(this.hooks.agentId, options) ?? {}), ...(agyStoreMeta ?? {}) }
+    const hasMeta = Object.keys(meta).length > 0
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     this.clearChildrenOf(sessionId)
     const response = await this.call(() =>
@@ -1035,11 +1128,13 @@ export class AcpV2Connection implements AgentConnection {
         cwd,
         ...this.extraDirectories(options),
         ...(servers.length > 0 ? { mcpServers: servers } : {}),
-        ...(meta ? { _meta: meta } : {}),
+        ...(hasMeta ? { _meta: meta } : {}),
       }),
     )
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
-    return { config: mapV2Config(response.configOptions) }
+    const config = mapV2Config(response.configOptions)
+    if (!options.hidden) this.rememberAgyMode(sessionId, config)
+    return { config }
   }
 
   async forkSession(
@@ -1048,29 +1143,91 @@ export class AcpV2Connection implements AgentConnection {
     options: SessionOptions = {},
     point?: ForkPoint,
   ): Promise<OpenedSession> {
-    if (this.hooks.agentId === 'antigravity' && options.hidden && !this.hiddenSessions) {
-      throw new SideQuestionUnsupported('Antigravity hidden sessions require agy 1.5.19 or later')
+    const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
+    const agyStoreDir = this.agy ? (this.agyAppDataDirs.get(sessionId) ?? null) : null
+    if (this.agy && options.hidden) {
+      if (!this.hiddenSessions) {
+        throw new SideQuestionUnsupported('Antigravity hidden sessions require agy 1.5.19 or later')
+      }
+      if (agyStoreDir !== null && agyStoreDir !== DEFAULT_AGY_APP_DATA_DIR) {
+        // 非默认 app_data_dir（如 IDE 导入会话）不在 `agy conversations clean` 清理范围内，
+        // 拒绝隐藏分叉并交由上层降级，避免污染 IDE 历史记录。
+        throw new SideQuestionUnsupported(
+          'Antigravity hidden forks are only cleaned in the default antigravity-cli store',
+        )
+      }
     }
-    const meta = sessionMeta(this.hooks.agentId, options)
-    const forkMeta = point ? { ...meta, ...forkPointMeta(point) } : meta
+    const baseMeta = {
+      ...(sessionMeta(this.hooks.agentId, options) ?? {}),
+      ...(agyStoreMeta ?? {}),
+      ...(point ? forkPointMeta(point) : {}),
+    }
+    const forkMeta = Object.keys(baseMeta).length > 0 ? baseMeta : undefined
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
-    const response = await this.call(() =>
-      this.connection.agent.request(methods.agent.session.fork, {
-        sessionId,
-        cwd,
-        ...this.extraDirectories(options),
-        ...(servers.length > 0 ? { mcpServers: servers } : {}),
-        ...(forkMeta ? { _meta: forkMeta } : {}),
-      }),
-    )
-    if (this.hooks.agentId === 'antigravity' && options.hidden) {
-      this.agyHidden.add(response.sessionId)
-      this.agyDirtyHidden.add(response.sessionId)
+    const open = (flagged: boolean) => {
+      const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
+      return this.call(() =>
+        this.connection.agent.request(methods.agent.session.fork, {
+          sessionId,
+          cwd,
+          ...this.extraDirectories(options),
+          ...(servers.length > 0 ? { mcpServers: servers } : {}),
+          ...(this.supportsSystemPrompt && options.systemPromptAppend && !options.hidden
+            ? {
+                systemPrompt: {
+                  mode: 'append' as const,
+                  content: [{ type: 'text' as const, text: options.systemPromptAppend }],
+                },
+              }
+            : {}),
+          ...(sent ? { _meta: sent } : {}),
+        }),
+      )
+    }
+    const full = this.agy && this.fullAccess && options.fullAccess === true && !options.hidden
+    let response: Awaited<ReturnType<typeof open>>
+    try {
+      response = await open(full)
+    } catch (error) {
+      if (this.agy && isAgyForkUnsupportedError(error)) {
+        throw this.agyForkUnsupportedError()
+      }
+      if (!full) throw error
+      // 带完全访问参数分叉失败时降级为普通 `session/fork`，由后续配置恢复流程兜底。
+      this.hooks.log('warn', `agy did not fork with full access: ${(error as Error).message}`)
+      try {
+        response = await open(false)
+      } catch (retryError) {
+        if (this.agy && isAgyForkUnsupportedError(retryError)) {
+          throw this.agyForkUnsupportedError()
+        }
+        throw retryError
+      }
+    }
+    if (this.agy) {
+      if (options.hidden) {
+        this.agyHidden.add(response.sessionId)
+        this.agyDirtyHidden.add(response.sessionId)
+      } else if (agyStoreDir !== null) {
+        this.agyAppDataDirs.set(response.sessionId, agyStoreDir)
+      }
     }
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
+    let config = mapV2Config(response.configOptions)
+    if (
+      this.agy &&
+      !options.hidden &&
+      !config.some((option) => option.category === 'mode' && option.type === 'select')
+    ) {
+      const sourceMode = this.agyModes.get(sessionId)
+      if (sourceMode) {
+        config = [...config, { ...sourceMode, value: HELD_MODE, pending: undefined }]
+      }
+    }
+    if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
     return {
       sessionId: response.sessionId,
-      config: mapV2Config(response.configOptions),
+      config,
     }
   }
 
@@ -1110,6 +1267,8 @@ export class AcpV2Connection implements AgentConnection {
     this.unprompted.delete(sessionId)
     this.agyHidden.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
+    this.agyAppDataDirs.delete(sessionId)
+    this.agyModes.delete(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -1144,7 +1303,7 @@ export class AcpV2Connection implements AgentConnection {
     if (this.unprompted.has(sessionId)) {
       throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
     }
-    if (this.hooks.agentId === 'antigravity' && this.agyHidden.has(sessionId)) {
+    if (this.agy && this.agyHidden.has(sessionId)) {
       this.agyDirtyHidden.add(sessionId)
     }
     const run = this.runOf(sessionId)

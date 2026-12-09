@@ -40,6 +40,8 @@ export type CapabilityNoteKey =
   | 'acpNoRewind'
   | 'acpStdioAlwaysHttpDepends'
   | 'acpStdioOnlyNoHttp'
+  | 'agyForkHistoryFallback'
+  | 'agyForkMinVersion'
   | 'clineModelRequestsOnly'
   | 'clineSdkOnly'
   | 'codexEstimatesOnly'
@@ -84,6 +86,7 @@ export interface RuntimeCapabilitiesSnapshot {
   readonly steering?: boolean
   readonly forkSession?: boolean
   readonly forkAtMessage?: boolean
+  readonly forkAtMessageFallback?: boolean
   readonly mcpHttp?: boolean | null
   readonly additionalDirectories?: boolean
   readonly prompt?: { readonly image: boolean } | null
@@ -390,6 +393,7 @@ export function harnessCapabilities(id: AgentId): HarnessCapabilityMap {
  * (`prompt !== null` or `mcpHttp !== null`). Static non-ACP entries are returned unchanged.
  */
 function refineWithRuntime(
+  harness: HarnessId,
   id: HarnessCapabilityId,
   entry: HarnessCapabilityEntry,
   runtime: RuntimeCapabilitiesSnapshot,
@@ -404,12 +408,15 @@ function refineWithRuntime(
 
   if (id === 'fork' && entry.note === 'dependsOnAcpAdapter' && observed) {
     if (runtime.forkSession === true) {
-      return runtime.forkAtMessage === true
-        ? SUPPORTED
+      if (runtime.forkAtMessage === true) return SUPPORTED
+      return runtime.forkAtMessageFallback === true
+        ? { status: 'partial', gapReason: 'upstream', note: 'agyForkHistoryFallback' }
         : { status: 'partial', gapReason: 'upstream', note: 'acpNoForkAtMessage' }
     }
     if (runtime.forkSession === false) {
-      return UPSTREAM_UNAVAILABLE
+      return harness === 'antigravity'
+        ? { status: 'unavailable', gapReason: 'upstream', note: 'agyForkMinVersion' }
+        : UPSTREAM_UNAVAILABLE
     }
   }
 
@@ -445,10 +452,11 @@ export function resolveHarnessCapabilities(
   id: AgentId,
   runtime?: RuntimeCapabilitiesSnapshot | null,
 ): ResolvedHarnessCapability[] {
-  const map = harnessCapabilities(id)
+  const harness = harnessOf(id)
+  const map = HARNESS_CAPABILITIES[harness]
   return HARNESS_CAPABILITY_IDS.map((capId) => {
     const base = map[capId]
-    const resolved = runtime ? refineWithRuntime(capId, base, runtime) : base
+    const resolved = runtime ? refineWithRuntime(harness, capId, base, runtime) : base
     return { id: capId, ...resolved }
   })
 }

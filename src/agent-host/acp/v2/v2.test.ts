@@ -8,6 +8,7 @@ import {
   agent as v2Agent,
   agentProtocolRouter,
   methods as v2Methods,
+  RequestError as V2RequestError,
   type AgentApp as V2AgentApp,
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import {
@@ -631,6 +632,152 @@ describe('ACP v2 connection end-to-end', () => {
         .filter((e): e is Extract<MapperEffect, { kind: 'agentTurn' }> => e.kind === 'agentTurn')
         .map((e) => e.phase)
       expect(phases).toEqual(['started', 'ended'])
+    })
+    conn.close()
+  })
+
+  it('支持 Antigravity ACP v2 主会话原生分叉、多账号识别、全访问降级、app-data-dir 透传与 -32601 提示 (#4296)', async () => {
+    const forkCalls: Record<string, unknown>[] = []
+    let failFullAccessOnce = true
+    let omitModeOnFork = false
+    let throwMethodNotFound = false
+    let nextFork = 0
+
+    const modeOption = {
+      configId: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: 'default',
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+
+    const app = v2Agent({ name: 'agy-v2' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.5.26' },
+        capabilities: {
+          session: {
+            fork: {},
+            systemPrompt: {},
+          },
+        },
+        _meta: {
+          'sh.kettu/session-flag': '--dangerously-skip-permissions',
+          'sh.kettu/session-args': ['--app-data-dir'],
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId: 'agy-v2-main',
+        configOptions: [modeOption],
+      }))
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({ configOptions: [modeOption] }))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.fork, (ctx) => {
+        const params = ctx.params as Record<string, unknown>
+        forkCalls.push(params)
+        if (throwMethodNotFound) {
+          throw new V2RequestError(-32601, 'Method not found')
+        }
+        const meta = params._meta as Record<string, unknown> | undefined
+        if (failFullAccessOnce && meta?.['sh.kettu/session-flag'] === true) {
+          failFullAccessOnce = false
+          throw new V2RequestError(-32602, 'flag rejected')
+        }
+        return {
+          sessionId: `agy-v2-fork-${++nextFork}`,
+          configOptions: omitModeOnFork ? [] : [modeOption],
+        }
+      })
+
+    const { hooks } = makeHooks({
+      agentId: 'antigravity~work',
+      name: 'Google Antigravity',
+      agyCleaner: async () => {},
+      agyAppDataDir: async (id) => (id === 'ide-session' ? 'antigravity' : 'antigravity-cli'),
+    })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const init = await conn.initialize('1.0.0')
+    expect(init.capabilities.forkSession).toBe(true)
+    expect(init.capabilities.forkAtMessage).toBe(false)
+    expect(conn.offersFullAccess?.()).toBe(true)
+
+    const main = await conn.newSession('/repo')
+
+    // 1. 带 fullAccess 分叉被拒绝时自动降级重试普通 session/fork，并透传 systemPromptAppend。
+    const degraded = await conn.forkSession(main.sessionId, '/repo', {
+      fullAccess: true,
+      systemPromptAppend: 'keep context',
+    })
+    expect(degraded.sessionId).toBe('agy-v2-fork-1')
+    expect(forkCalls).toHaveLength(2)
+    expect((forkCalls[0]!._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBe(true)
+    expect(forkCalls[1]!._meta).toBeUndefined()
+    expect(forkCalls[1]!.systemPrompt).toEqual({
+      mode: 'append',
+      content: [{ type: 'text', text: 'keep context' }],
+    })
+
+    // 2. 上游 session/fork 省略 mode 时自动沿用源会话 mode 结构。
+    omitModeOnFork = true
+    const omittedMode = await conn.forkSession(main.sessionId, '/repo')
+    expect(omittedMode.config.find((opt) => opt.category === 'mode')?.value).toBe('default')
+
+    // 3. 非默认 IDE app_data_dir：隐藏 fork 被拒绝防污染 IDE，用户主会话 fork 透传 --app-data-dir。
+    await expect(conn.forkSession('ide-session', '/repo', { hidden: 'side' })).rejects.toThrow(
+      /default antigravity-cli store/,
+    )
+    const ideFork = await conn.forkSession('ide-session', '/repo')
+    expect(ideFork.sessionId).toBe('agy-v2-fork-3')
+    expect(forkCalls.at(-1)!._meta).toEqual({
+      'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+    })
+
+    // 4. 上游返回 -32601 时给出清晰的 1.5.23 版本升级提示。
+    throwMethodNotFound = true
+    await expect(conn.forkSession(main.sessionId, '/repo')).rejects.toThrow(/1\.5\.23/)
+    conn.close()
+  })
+
+  it('在 ACP v2 initialize 显式声明 fork.atMessage 时自动启用原生 forkAtMessage (#4296)', async () => {
+    let seenMeta: unknown = null
+    const app = v2Agent({ name: 'agy-v2-at-msg' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: {
+          session: {
+            fork: { _meta: { atMessage: true } },
+          },
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(v2Methods.agent.session.fork, (ctx) => {
+        seenMeta = ctx.params._meta
+        return { sessionId: 's2' }
+      })
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({}))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const init = await conn.initialize('1.0.0')
+    expect(init.capabilities.forkSession).toBe(true)
+    expect(init.capabilities.forkAtMessage).toBe(true)
+
+    await conn.forkSession(
+      's1',
+      '/repo',
+      {},
+      { messageId: 'm-1', text: 'first reply', occurrence: 1 },
+    )
+    expect(seenMeta).toMatchObject({
+      jetbrains: { air: { fork: { version: 1, messageId: 'm-1', messageOccurrence: 1 } } },
     })
     conn.close()
   })

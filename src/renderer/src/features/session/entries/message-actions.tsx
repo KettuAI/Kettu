@@ -21,7 +21,7 @@ import { lastUserEntryId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { ChangesCard } from './changes-card'
 import { useEditable, useEditFrom } from './edit-from-here'
-import { forkBlocked, forkEntry } from './helpers'
+import { forkBlocked, forkEntry, isCarriedForkEntry } from './helpers'
 import { completedTurnDuration } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { TurnUsageTrigger } from './turn-usage'
@@ -190,6 +190,14 @@ export const ReplyFooter = memo(
           )
         : null,
     )
+    const forkCarried = useAgentsStore((s) =>
+      session
+        ? isCarriedForkEntry(
+            { latest, agentIds },
+            agentsOn(s, hostOfSession(session)).byId[session.agentId]?.capabilities,
+          )
+        : false,
+    )
     const [forking, setForking] = useState(false)
     const [costOpen, setCostOpen] = useState(false)
     const [error, setError] = useState<string | null>(null)
@@ -224,7 +232,9 @@ export const ReplyFooter = memo(
       ? t('replyFooter.forking')
       : blocked
         ? t('replyFooter.forkNotReady')
-        : t('replyFooter.fork')
+        : forkCarried
+          ? t('replyFooter.forkCarried')
+          : t('replyFooter.fork')
 
     const completedDuration = completedTurnDuration(end, at)
     const metaTitle = completedDuration?.title ?? (at !== undefined ? fullTime(at) : undefined)

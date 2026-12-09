@@ -42,6 +42,8 @@
     "cannotLoad": "{{agent}} 不支持加载或恢复会话",
     "cannotSteer": "{{agent}} 不支持在对话进行中接收消息",
     "cannotFork": "{{agent}} 不支持复制会话",
+    "cannotForkAgyVersion": "{{agent}} {{version}} 不支持原生会话分叉，请将 Antigravity CLI 升级至 {{minVersion}} 或更高版本。",
+    "cannotForkAgyUpgrade": "{{agent}} 不支持原生会话分叉，请将 Antigravity CLI 升级至 {{minVersion}} 或更高版本。",
     "cannotForkAt": "{{agent}} 只能从最新一条回复另开会话",
     "noForkPoint": "无法从这条回复另开会话",
     "forkTitle": "{{title}}（副本）",
@@ -264,6 +266,10 @@
     "botReportStalled": {
       "title": "{{agent}} 未响应工作汇报",
       "description": "唤醒 Bot 并自动重试一次后仍未收到任何输出或工具活动。可点击重试或发送消息继续。"
+    },
+    "forkCarried": {
+      "title": "已从历史消息点另开会话（上下文延续）",
+      "description": "当前 Antigravity CLI 仅原生支持从会话末尾分叉。此分支保留了截至该回复的对话，并在你发送下一条消息时携上述上下文开启新会话。"
     },
     "lostValues": {
       "fork": {

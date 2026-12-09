@@ -255,4 +255,32 @@ describe('an added Google Antigravity agent', () => {
     expect(after.account).toBeNull()
     expect(after.isolation?.tokenPresent).toBe(false)
   })
+
+  it('未初始化前按已探测 agy CLI 版本预置 forkSession 与历史消息点降级标记，旧版本自动降级关闭', async () => {
+    const dir = await tempFolder('kettu-agy-fork-cap-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+
+    // agy 1.5.22：不支持原生 session/fork，未启动前即关闭分叉入口，且不开启 Rewind。
+    const oldRun = await manager(program, folder, { version: '1.5.22' })
+    await oldRun.agents.detectAll()
+    const oldStatus = oldRun.agents.status('antigravity')
+    expect(oldStatus.capabilities.forkSession).toBe(false)
+    expect(oldStatus.capabilities.forkAtMessage).toBe(false)
+    expect(oldStatus.capabilities.forkAtMessageFallback).toBeUndefined()
+    expect(oldStatus.capabilities.rewind).toBeUndefined()
+
+    // agy 1.5.23+：未启动前即可感知原生分叉能力及历史消息点延续降级，Rewind 保持未支持。
+    const newRun = await manager(program, folder, { version: '1.5.26' })
+    await newRun.agents.detectAll()
+    for (const id of ['antigravity', 'antigravity~work'] as const) {
+      const status = newRun.agents.status(id)
+      expect(status.capabilities.forkSession).toBe(true)
+      expect(status.capabilities.forkAtMessage).toBe(false)
+      expect(status.capabilities.forkAtMessageFallback).toBe(true)
+      expect(status.capabilities.rewind).toBeUndefined()
+    }
+  })
 })
