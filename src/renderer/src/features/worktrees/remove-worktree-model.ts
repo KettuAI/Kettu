@@ -93,7 +93,14 @@ export async function offerWorktreeRemoval(
   reason: Exclude<RemovalReason, 'menu'>,
 ): Promise<void> {
   for (const summary of summaries) {
-    if (summary.parentId !== null || summary.origin === 'subagent') continue
+    // Bot 工作会话的工作树归 Bot 交付与清理流程管理，项目侧归档历史记录时不提示移除。
+    if (
+      summary.parentId !== null ||
+      summary.origin === 'subagent' ||
+      summary.origin === 'bot_work'
+    ) {
+      continue
+    }
     if (!hasLiveWorktree(summary)) continue
     let inspected: Inspected
     try {

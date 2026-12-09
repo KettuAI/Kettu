@@ -8652,10 +8652,24 @@ export class SessionManager {
     return this.records.get(sessionId)?.origin === 'bot_work'
   }
 
-  /** Rejects user-initiated mutations on Bot-owned work sessions. */
+  /** 拒绝用户对 Bot 所属工作会话执行写操作（发消息、改配置、重命名、删除等）。 */
   assertUserWritable(sessionId: string): void {
     if (this.records.get(sessionId)?.origin === 'bot_work') {
       throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+  }
+
+  /**
+   * 校验用户是否可在项目侧独立归档该会话：
+   * 普通会话照常放行；Bot 工作会话（`bot_work`）仅允许在非运行态时归档，
+   * 避免误杀仍在执行或等待审批中的 Bot 任务。
+   */
+  assertUserArchivable(sessionId: string): void {
+    const record = this.records.get(sessionId)
+    if (record?.origin !== 'bot_work') return
+    const status = this.live.get(sessionId)?.thread.session.status
+    if (status === 'starting' || status === 'running' || status === 'awaiting_permission') {
+      throw new HostError('restricted', t('session.botWork.archiveRunning'))
     }
   }
 

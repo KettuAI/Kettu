@@ -107,13 +107,28 @@ function listed(summary: SessionSummary): SessionSummary {
   return shown.parentId === null ? shown : { ...shown, parentId: null }
 }
 
-/** Sessions listed under Projects: routines, workflow steps, and active Bot sessions live in their own areas. */
+/** 项目侧边栏默认收录的普通会话来源：定时任务、工作流步骤与 Bot 会话各自拥有独立视图。 */
 export function listedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
   return (
     summary.origin !== 'routine' &&
     summary.origin !== 'task' &&
     summary.origin !== 'bot_main' &&
     summary.origin !== 'bot_work'
+  )
+}
+
+/**
+ * 判断会话是否应在项目侧边栏中展示：
+ * 包含常规项目会话，以及已完成或至少完成过一轮的 Bot 工作会话（`origin === 'bot_work'`），
+ * 使 Bot 面板归档任务后仍可在对应项目侧边栏回看完整历史并独立归档。
+ */
+export function projectListedSession(
+  summary: Pick<SessionSummary, 'origin' | 'status' | 'lastTurn'>,
+): boolean {
+  if (listedOrigin(summary)) return true
+  return (
+    summary.origin === 'bot_work' &&
+    (summary.status === 'ready' || summary.status === 'closed' || summary.lastTurn != null)
   )
 }
 
@@ -217,7 +232,11 @@ function formatRunningByHostKey(counts: ReadonlyMap<string | null, number>): str
 }
 
 function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null): boolean {
-  return hostId !== null && listedOrigin(summary) && !summary.prepared
+  return (
+    hostId !== null &&
+    (summary.scratch ? listedOrigin(summary) : projectListedSession(summary)) &&
+    !summary.prepared
+  )
 }
 
 /** 活动视图纳入的会话来源：普通用户/子代理会话、Bot 对话（bot_main）以及由 Bot 启动的工作会话（bot_work）。 */
@@ -607,6 +626,7 @@ function updateIndexForUpsert(
     prev.scratch !== next.scratch ||
     prev.parentId !== next.parentId ||
     prev.origin !== next.origin ||
+    projectListedSession(prev) !== projectListedSession(next) ||
     Boolean(prev.archivedAt) !== Boolean(next.archivedAt) ||
     Boolean(prev.pinnedAt) !== Boolean(next.pinnedAt) ||
     Boolean(prev.prepared) !== Boolean(next.prepared) ||
@@ -1103,7 +1123,7 @@ export function sessionTree(
     cached = buildTree(
       byId,
       index.byProject.get(projectPath) ?? EMPTY_SUMMARIES,
-      (s) => listedOrigin(s) && s.projectPath === projectPath,
+      (s) => projectListedSession(s) && s.projectPath === projectPath,
       (s) => !s.pinnedAt && !s.archivedAt,
     ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
     index.projectTrees.set(projectPath, cached)
@@ -1131,7 +1151,7 @@ export function projectSessionTree(
     byId,
     candidates,
     (s) =>
-      listedOrigin(s) &&
+      projectListedSession(s) &&
       !s.scratch &&
       (projectOwnsPath(project, s.projectPath) ||
         (s.projectOwner === project.path &&
@@ -1170,7 +1190,7 @@ export function groupSessionTree(
     summaries,
     path === null
       ? (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId
-      : (s) => listedOrigin(s) && s.projectPath === path,
+      : (s) => projectListedSession(s) && s.projectPath === path,
     (s) => !s.pinnedAt && !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
@@ -1786,7 +1806,15 @@ function isFastVisibleSession(
   sessionId: string,
 ): boolean {
   const s = byId[sessionId]
-  if (!s || s.archivedAt || !listedOrigin(s) || s.origin === 'subagent' || s.parentId) return false
+  if (
+    !s ||
+    s.archivedAt ||
+    !(s.scratch ? listedOrigin(s) : projectListedSession(s)) ||
+    s.origin === 'subagent' ||
+    s.parentId
+  ) {
+    return false
+  }
   const hosts = view.hosts ?? [null]
   const hostId = hostOfSession(s)
   if (!hosts.includes(hostId)) return false

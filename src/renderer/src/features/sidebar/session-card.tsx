@@ -3,6 +3,7 @@ import {
   AlertCircleIcon,
   CheckmarkCircle02Icon,
   GitBranchIcon,
+  RoboticIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
@@ -20,6 +21,7 @@ import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/p
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
@@ -59,6 +61,13 @@ export function SessionCard({
   const ownerProject = useProjectsStore((s) =>
     summary.scratch ? undefined : findProjectForSession(s.projects, summary),
   )
+  const botOwner = useBotsStore((s) =>
+    summary.origin === 'bot_work' && summary.bot ? s.byId[summary.bot.botId] : undefined,
+  )
+  const botLabel =
+    summary.origin === 'bot_work'
+      ? botOwner?.name?.trim() || summary.bot?.botName?.trim() || t('row.botBadgeFallback')
+      : null
   const localPlatform = isWeb ? webPlatform || hostPlatform() : clientPlatform
   const attribution = resolveSessionCardAttribution({
     hostId,
@@ -109,6 +118,21 @@ export function SessionCard({
                   ·
                 </span>
                 <span className="min-w-0 truncate">{attribution.projectName}</span>
+              </>
+            )}
+            {botLabel && (
+              <>
+                <span aria-hidden className="opacity-45">
+                  ·
+                </span>
+                <span
+                  data-session-card-bot=""
+                  title={t('row.botWorkTooltip', { bot: botLabel })}
+                  className="inline-flex min-w-0 items-center gap-1"
+                >
+                  <Glyph icon={RoboticIcon} size={11} className="shrink-0 text-icon" />
+                  <span className="truncate">{botLabel}</span>
+                </span>
               </>
             )}
           </div>

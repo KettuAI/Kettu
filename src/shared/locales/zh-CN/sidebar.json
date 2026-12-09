@@ -369,7 +369,9 @@
     "swarmLabel": "Swarm",
     "swarmActive": "Swarm · {{count}}",
     "swarmUntitled": "未命名 Swarm",
-    "swarmTooltip": "{{title}} · {{active}}/{{total}} 活跃 · {{posts}} 条留言"
+    "swarmTooltip": "{{title}} · {{active}}/{{total}} 活跃 · {{posts}} 条留言",
+    "botBadgeFallback": "Bot",
+    "botWorkTooltip": "由 {{bot}} 执行"
   },
   "export": {
     "menu": "导出对话…",

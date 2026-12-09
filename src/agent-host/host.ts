@@ -8417,13 +8417,10 @@ export class AgentHost {
         return sessions.pin(sessionId, pinned)
       },
       'sessions.archive': ({ sessionId, subSessions }) => {
-        sessions.assertUserWritable(sessionId)
+        sessions.assertUserArchivable(sessionId)
         return sessions.archive(sessionId, subSessions ?? true)
       },
-      'sessions.unarchive': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.unarchive(sessionId)
-      },
+      'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.markUnread(sessionId, unread)

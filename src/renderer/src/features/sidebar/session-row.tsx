@@ -5,6 +5,7 @@ import {
   MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
+  RoboticIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -257,17 +258,35 @@ export const SessionRow = memo(function SessionRow({
   const expiring = cache?.state === 'ending' ? cache.cache : null
   // Collapsed, a parent speaks for its sub-sessions: their count and the loudest status.
   const computedStatus = rowStatus(node, hasChildren && !expanded)
+  const childWaiting =
+    hasChildren && !expanded ? Math.max(0, node.permissionCount - node.own.permissionCount) : 0
+  // 项目侧边栏中的 bot_work 对用户只读，其自身权限由 Bot 处理或上报至主对话，行尾不展示需用户直接审批的黄点。
+  const baseStatus =
+    summary.origin === 'bot_work' && node.own.permissionCount > 0
+      ? {
+          ...computedStatus,
+          waiting: childWaiting,
+          running: computedStatus.running || node.own.permissionCount > 0,
+        }
+      : computedStatus
   const status =
     statusOverride && (!hasChildren || !expanded)
       ? statusOverride
       : summary.origin === 'bot_work' && statusOverride && statusOverride.waiting === 0
         ? {
-            ...computedStatus,
+            ...baseStatus,
             waiting: 0,
-            running: computedStatus.running || computedStatus.waiting > 0,
+            running: baseStatus.running || baseStatus.waiting > 0,
           }
-        : computedStatus
-  const owner = useBotsStore((s) => (asBot && summary.bot ? s.byId[summary.bot.botId] : undefined))
+        : baseStatus
+  const showBotBadge = !context && !asBot && summary.origin === 'bot_work'
+  const botOwner = useBotsStore((s) =>
+    summary.bot && (asBot || showBotBadge) ? s.byId[summary.bot.botId] : undefined,
+  )
+  const owner = asBot ? botOwner : undefined
+  const botBadgeLabel = showBotBadge
+    ? botOwner?.name?.trim() || summary.bot?.botName?.trim() || t('row.botBadgeFallback')
+    : null
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const title = asBot
     ? botSessionTitle(summary.bot, sessionTitle(summary), owner?.name)
@@ -295,7 +314,10 @@ export const SessionRow = memo(function SessionRow({
     (hasSubagentBadge ? BADGE_SUBAGENT : 0)
   const badgeOpen = (badgeMask & activeBadgeBits) !== 0
   const hasEndContent =
-    Boolean(dirTag) || Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, expiring))
+    Boolean(botBadgeLabel) ||
+    Boolean(dirTag) ||
+    Boolean(remoteHostPill) ||
+    (!away && hasSessionIndicator(status, expiring))
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
@@ -448,6 +470,19 @@ export const SessionRow = memo(function SessionRow({
         />
       )}
       <RowEnd empty={!hasEndContent}>
+        {botBadgeLabel && (
+          <span
+            data-session-bot-tag=""
+            title={t('row.botWorkTooltip', { bot: botBadgeLabel })}
+            className={cn(
+              'kettu-bot-tag inline-flex h-4.25 max-w-20 shrink-0 items-center gap-0.75 rounded px-1.25 text-caption leading-none text-tertiary',
+              current ? 'bg-surface' : 'bg-subtle',
+            )}
+          >
+            <Glyph icon={RoboticIcon} size={10} className="shrink-0 opacity-75" />
+            <span className="truncate">{botBadgeLabel}</span>
+          </span>
+        )}
         {dirTag && (
           <span
             data-session-dir-tag=""
@@ -465,7 +500,7 @@ export const SessionRow = memo(function SessionRow({
           <SessionIndicator
             status={status}
             expiring={expiring}
-            collapseEmpty={Boolean(remoteHostPill) || Boolean(dirTag)}
+            collapseEmpty={Boolean(botBadgeLabel) || Boolean(remoteHostPill) || Boolean(dirTag)}
           />
         )}
       </RowEnd>
