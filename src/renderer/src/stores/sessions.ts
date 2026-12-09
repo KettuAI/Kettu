@@ -715,7 +715,7 @@ function updateIndexForUpsert(
   let activityRoots = prevIndex.activityRoots
   let activityTree = prevIndex.activityTree
   if (
-    listedOrigin(root) &&
+    isActivityOrigin(root) &&
     !root.archivedAt &&
     (activityRoots.has(root.id) || isActivityActiveNode(next))
   ) {
