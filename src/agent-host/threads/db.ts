@@ -862,6 +862,25 @@ function prepareAll(db: DatabaseSync) {
         WHERE json_extract(part.value, '$.type') = 'text'
           AND instr(json_extract(part.value, '$.text'), ?) > 0
       ))
+      OR (kind = 'tool'
+        AND json_extract(entries.json, '$.toolKind') IS NOT 'delete'
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(entries.json, '$.content') AS part
+          WHERE json_extract(part.value, '$.type') = 'ref'
+            AND json_extract(part.value, '$.ref.kind') = 'image'
+        )
+        AND (
+          EXISTS (
+            SELECT 1 FROM json_each(entries.json, '$.locations') AS loc
+            WHERE json_extract(loc.value, '$.path') = ?
+          )
+          OR EXISTS (
+            SELECT 1 FROM json_each(entries.json, '$.content') AS part
+            WHERE json_extract(part.value, '$.type') = 'diff'
+              AND json_extract(part.value, '$.path') = ?
+          )
+        )
+      )
     ) ORDER BY pos DESC LIMIT 1`),
     mentions: sql(`SELECT 1 FROM entries WHERE session_id = ? AND (
       (kind = 'agent' AND instr(json_extract(json, '$.markdown'), ?) > 0)
@@ -870,6 +889,25 @@ function prepareAll(db: DatabaseSync) {
         WHERE json_extract(part.value, '$.type') = 'text'
           AND instr(json_extract(part.value, '$.text'), ?) > 0
       ))
+      OR (kind = 'tool'
+        AND json_extract(entries.json, '$.toolKind') IS NOT 'delete'
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(entries.json, '$.content') AS part
+          WHERE json_extract(part.value, '$.type') = 'ref'
+            AND json_extract(part.value, '$.ref.kind') = 'image'
+        )
+        AND (
+          EXISTS (
+            SELECT 1 FROM json_each(entries.json, '$.locations') AS loc
+            WHERE json_extract(loc.value, '$.path') = ?
+          )
+          OR EXISTS (
+            SELECT 1 FROM json_each(entries.json, '$.content') AS part
+            WHERE json_extract(part.value, '$.type') = 'diff'
+              AND json_extract(part.value, '$.path') = ?
+          )
+        )
+      )
     ) ORDER BY pos DESC LIMIT 1`),
     artifact: sql(
       'SELECT id, project, title, head, session_id, created_at, updated_at, deleted_at, seen, owner_account_id FROM artifacts WHERE id = ?',
@@ -2169,16 +2207,16 @@ export class ThreadDb {
   }
 
   /**
-   * Whether the text of an agent reply or a user message of the session holds `text`, as the
-   * live thread tells it (`entryHolds`).
+   * Whether an agent reply, user message, or tool call location/diff of the session authorizes
+   * `text`, matching the live thread check (`entryHolds`).
    */
   mentions(sessionId: string, text: string): boolean {
     if (text === '') return false
     return this.guard(
       (sql) =>
         (isJsonLiteralSafe(text)
-          ? sql.mentionsFast.get(sessionId, text, text, text)
-          : sql.mentions.get(sessionId, text, text)) !== undefined,
+          ? sql.mentionsFast.get(sessionId, text, text, text, text, text)
+          : sql.mentions.get(sessionId, text, text, text, text)) !== undefined,
       false,
     )
   }

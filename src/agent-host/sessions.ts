@@ -2413,10 +2413,24 @@ function queuedAttachments(records: readonly SessionRecord[]): string[] {
   return records.flatMap((record) => (record.queue ?? []).flatMap(promptAttachmentIds))
 }
 
-function entryHolds(entry: ThreadEntry, text: string): boolean {
+/**
+ * Whether an entry authorizes a session's media lookup for `text`: agent and user text holds it,
+ * or a non-delete tool call without carried images names it verbatim in its locations or diffs.
+ */
+export function entryHolds(entry: ThreadEntry, text: string): boolean {
+  if (text === '') return false
   if (entry.kind === 'agent') return entry.markdown.includes(text)
   if (entry.kind === 'user') {
     return entry.content.some((part) => part.type === 'text' && part.text.includes(text))
+  }
+  if (entry.kind === 'tool' && entry.toolKind !== 'delete') {
+    if (entry.content.some((part) => part.type === 'ref' && part.ref.kind === 'image')) {
+      return false
+    }
+    return (
+      entry.locations.some((location) => location.path === text) ||
+      entry.content.some((part) => part.type === 'diff' && part.path === text)
+    )
   }
   return false
 }
@@ -20214,8 +20228,8 @@ export class SessionManager {
   }
 
   /**
-   * Whether an agent or user entry of the session's thread holds `text`: in memory first, since a
-   * reply that is still streaming is not stored yet, then in the thread store.
+   * Whether an agent reply, user message, or tool call location/diff in the session's thread
+   * authorizes `text`: in memory first, since a live turn is not stored yet, then in the thread store.
    */
   async names(sessionId: string, text: string): Promise<boolean> {
     if (!this.records.has(sessionId)) return false
