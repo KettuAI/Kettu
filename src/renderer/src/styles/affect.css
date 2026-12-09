@@ -4685,8 +4685,10 @@ li[data-row-exit='dust'] > * {
   align-items: center;
   padding: 2px;
   border-radius: 999px;
-  background: var(--thread-ink);
-  box-shadow: var(--thread-pill-shadow);
+  background: var(--tooltip-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--tooltip-border),
+    var(--thread-pill-shadow);
 }
 .kp-sel-pill {
   height: 24px;
@@ -4696,11 +4698,11 @@ li[data-row-exit='dust'] > * {
   background: none;
   font-size: 12px;
   font-weight: 500;
-  color: var(--bg-app);
+  color: var(--tooltip-fg);
 }
 .kp-sel-pill:hover {
-  background: color-mix(in srgb, var(--bg-app) 16%, transparent);
-  color: var(--bg-app);
+  background: color-mix(in srgb, var(--tooltip-fg) 16%, transparent);
+  color: var(--tooltip-fg);
 }
 .kp-sel-pill + .kp-sel-pill {
   position: relative;
@@ -4713,7 +4715,7 @@ li[data-row-exit='dust'] > * {
   top: 6px;
   bottom: 6px;
   width: 1px;
-  background: color-mix(in srgb, var(--bg-app) 28%, transparent);
+  background: color-mix(in srgb, var(--tooltip-fg) 28%, transparent);
 }
 .kp-note-pop {
   width: min(368px, calc(100vw - 24px));
