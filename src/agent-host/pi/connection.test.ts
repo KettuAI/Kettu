@@ -282,10 +282,14 @@ interface Setup {
 }
 
 async function connect(
-  options: { version?: string | null; script?: (pi: FakePi, index: number) => void } = {},
+  options: {
+    version?: string | null
+    script?: (pi: FakePi, index: number) => void
+    env?: Record<string, string>
+  } = {},
 ): Promise<Setup> {
   const root = await tempDir()
-  const agentDir = path.join(root, 'agent')
+  const agentDir = options.env?.PI_CODING_AGENT_DIR ?? path.join(root, 'agent')
   const cwd = path.join(root, 'project')
   await mkdir(cwd, { recursive: true })
   const spawned: FakePi[] = []
@@ -307,7 +311,7 @@ async function connect(
       shell: false,
       display: { command: 'pi', args: ['--mode', 'rpc'], env: {} },
     },
-    env: { HOME: root, PI_CODING_AGENT_DIR: agentDir },
+    env: { HOME: root, PI_CODING_AGENT_DIR: agentDir, ...options.env },
     spawn: (spawnOptions) => {
       const index = spawned.length
       const pi = new FakePi(spawnOptions, (fake) => {
@@ -2433,6 +2437,134 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
         type: 'extension_ui_response',
         id: 'gate-write-after',
         confirmed: true,
+      }),
+    )
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('auto-allows reading installed skills in default/accept-edits while guarding escapes, Pi auth, and writes', async () => {
+    const virtualHome = '/kettu-virtual-home'
+    const virtualAgentDir = '/kettu-virtual-pi-agent'
+    const virtualSkillRoot = '/kettu-virtual-store/marketplace/skills/plugin-demo-123'
+    const virtualPluginDir = '/kettu-virtual-store/marketplace/claude/plugin-a'
+    const { connection, spawned, cwd } = await connect({
+      version: '1.8.0',
+      env: { HOME: virtualHome, PI_CODING_AGENT_DIR: virtualAgentDir },
+    })
+
+    // Also attach a real filesystem skill root containing a symlink escaping outside os.tmpdir().
+    const realSkillRoot = await tempDir()
+    await mkdir(path.join(realSkillRoot, 'demo'), { recursive: true })
+    await writeFile(path.join(realSkillRoot, 'demo', 'SKILL.md'), '# demo\n')
+    await symlink('/etc/hosts', path.join(realSkillRoot, 'demo', 'escape-hosts'))
+
+    const opened = await connection.newSession(cwd, {
+      skillRoots: [virtualSkillRoot, realSkillRoot],
+      localPlugins: [virtualPluginDir],
+    })
+    const pi = spawned[0]!
+    const nonce = pi.options.env[PERMISSION_NONCE_VARIABLE]!
+
+    const pending: { request: PermissionRequest; resolve: (a: PermissionAnswer) => void }[] = []
+    const seen = watch((request, signal) => {
+      return new Promise<PermissionAnswer>((resolve, reject) => {
+        pending.push({ request, resolve })
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    connection.register(opened.sessionId, seen.target)
+
+    await connection.setConfigOption(opened.sessionId, 'mode', 'default')
+
+    const sendGate = (id: string, toolCallId: string, toolName: string, input: unknown) =>
+      pi.send({
+        type: 'extension_ui_request',
+        id,
+        method: 'confirm',
+        title: PERMISSION_TITLE,
+        message: JSON.stringify({
+          nonce,
+          toolCallId,
+          toolName,
+          input,
+          parentToolCallId: null,
+        }),
+      })
+
+    // 1. Installed Kettu/plugin skill root, local plugin skills/, user ~/.agents/skills, and
+    //    <PI_CODING_AGENT_DIR>/skills are all auto-allowed for reads in `default` mode.
+    sendGate('req-managed-skill', 'c-s1', 'read', {
+      path: `${virtualSkillRoot}/demo/SKILL.md`,
+    })
+    sendGate('req-plugin-skill', 'c-s2', 'read', {
+      path: `${virtualPluginDir}/skills/helper/SKILL.md`,
+    })
+    sendGate('req-agents-skill', 'c-s3', 'read', {
+      path: `${virtualHome}/.agents/skills/user-a/SKILL.md`,
+    })
+    sendGate('req-pi-skill', 'c-s4', 'read', {
+      path: `${virtualAgentDir}/skills/user-b/SKILL.md`,
+    })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'req-managed-skill', confirmed: true },
+          { type: 'extension_ui_response', id: 'req-plugin-skill', confirmed: true },
+          { type: 'extension_ui_response', id: 'req-agents-skill', confirmed: true },
+          { type: 'extension_ui_response', id: 'req-pi-skill', confirmed: true },
+        ]),
+      ),
+    )
+    expect(pending).toHaveLength(0)
+
+    // 2. Non-skill external read, symlink escape from a skill root, Pi auth read, and write into
+    //    a skill root all prompt for approval.
+    sendGate('req-outside', 'c-o1', 'read', { path: `${virtualHome}/notes.txt` })
+    sendGate('req-escape', 'c-o2', 'read', {
+      path: path.join(realSkillRoot, 'demo', 'escape-hosts'),
+    })
+    sendGate('req-pi-auth', 'c-o3', 'read', { path: `${virtualAgentDir}/auth.json` })
+    sendGate('req-write-skill', 'c-o4', 'write', {
+      path: `${virtualSkillRoot}/demo/SKILL.md`,
+      content: 'tampered',
+    })
+    await vi.waitFor(() => expect(pending).toHaveLength(4))
+    expect(pending.find((item) => item.request.toolCallId === 'c-o3')?.request.risk).toBe('risky')
+    expect(pending.find((item) => item.request.toolCallId === 'c-o4')?.request.risk).toBe('risky')
+    for (const item of pending) item.resolve({ optionId: 'reject' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'req-outside', confirmed: false },
+          { type: 'extension_ui_response', id: 'req-escape', confirmed: false },
+          { type: 'extension_ui_response', id: 'req-pi-auth', confirmed: false },
+          { type: 'extension_ui_response', id: 'req-write-skill', confirmed: false },
+        ]),
+      ),
+    )
+
+    // 3. Switching to accept-edits still auto-allows skill reads and still prompts on skill writes.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'accept-edits')
+    sendGate('req-ae-read', 'c-ae1', 'read', { path: `${virtualSkillRoot}/demo/SKILL.md` })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-ae-read',
+        confirmed: true,
+      }),
+    )
+    sendGate('req-ae-write', 'c-ae2', 'write', {
+      path: `${virtualSkillRoot}/demo/SKILL.md`,
+      content: 'tampered',
+    })
+    await vi.waitFor(() => expect(pending).toHaveLength(5))
+    expect(pending[4]!.request.risk).toBe('risky')
+    pending[4]!.resolve({ optionId: 'reject' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-ae-write',
+        confirmed: false,
       }),
     )
     await connection.closeSession(opened.sessionId)
