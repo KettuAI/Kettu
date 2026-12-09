@@ -46,7 +46,7 @@ export interface SessionTurn {
 }
 
 export interface FetchInit {
-  /** GET, HEAD, POST, PUT, PATCH or DELETE; GET when left out. */
+  /** 支持 GET、HEAD、POST、PUT、PATCH、DELETE、MKCOL、PROPFIND；省略时默认为 GET。 */
   method?: string
   /** Kettu sets Host, Content-Length and the other connection headers itself. */
   headers?: Record<string, string>
