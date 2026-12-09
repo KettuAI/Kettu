@@ -31497,7 +31497,7 @@ export class SessionManager {
         t('session.cannotList', { agent: this.deps.agents.name(agentId) }),
       )
     }
-    const listAll = allFolders && runtime.init.capabilities.listAllSessions === true
+    let listAll = allFolders && runtime.init.capabilities.listAllSessions === true
     const matched: ListedSession[] = []
     const seenCursors = new Set<string | null>()
     let nextCursor: string | null = cursor
@@ -31510,11 +31510,29 @@ export class SessionManager {
         break
       }
       seenCursors.add(nextCursor)
-      let page
+      let page: { sessions: ListedSession[]; nextCursor: string | null }
       try {
         page = await runtime.connection.listSessions(listAll ? null : canonical, nextCursor)
       } catch (error) {
-        throw agentError(error)
+        // 若上游 CLI 拒绝首页省略 `cwd` 的 `session/list` 请求，则先回退按当前项目目录查询：
+        // 带 `cwd` 成功说明仅不支持跨目录列表，自动降级为当前项目并关闭 `listAllSessions`；
+        // 若带 `cwd` 同样失败，则透传原始错误避免掩盖真实故障。
+        if (listAll && step === 0 && nextCursor === null && isListAllFallbackError(error)) {
+          try {
+            page = await runtime.connection.listSessions(canonical, null)
+          } catch {
+            throw agentError(error)
+          }
+          listAll = false
+          runtime.init.capabilities.listAllSessions = false
+          this.deps.agents.markListAllSessionsUnsupported?.(agentId)
+          this.deps.diagnostics?.log(
+            'warn',
+            `${this.deps.agents.name(agentId)}: session/list without cwd failed (${(error as Error)?.message ?? String(error)}); falling back to current project folder`,
+          )
+        } else {
+          throw agentError(error)
+        }
       }
       for (const item of page.sessions) this.remember(agentId, item)
       nextCursor = page.nextCursor
@@ -31773,10 +31791,15 @@ export class SessionManager {
       const canListAll = runtime.init.capabilities.listAllSessions === true
       const cachedCwd = this.listed.get(`${agentId}\n${acpSessionId}`)?.cwd ?? null
       if (canListAll && cachedCwd && !samePath(cachedCwd, projectPath, this.deps.platform)) {
-        const fromOriginal = await search(cachedCwd)
-        if (fromOriginal) {
-          this.remember(agentId, fromOriginal)
-          return fromOriginal
+        try {
+          const fromOriginal = await search(cachedCwd)
+          if (fromOriginal) {
+            this.remember(agentId, fromOriginal)
+            return fromOriginal
+          }
+        } catch (error) {
+          // 历史目录可能已移动或删除，若上游仅因原路径不可用报错，继续回退到当前目录与全量检索。
+          if (!isListAllFallbackError(error)) throw error
         }
       }
       const fromProject = await search(projectPath)
@@ -31785,10 +31808,18 @@ export class SessionManager {
         return fromProject
       }
       if (canListAll) {
-        const fromAny = await search(null)
-        if (fromAny) {
-          this.remember(agentId, fromAny)
-          return fromAny
+        try {
+          const fromAny = await search(null)
+          if (fromAny) {
+            this.remember(agentId, fromAny)
+            return fromAny
+          }
+        } catch (error) {
+          // 当前项目目录的 session/list 已成功，省略 cwd 报错说明上游不支持跨目录检索，
+          // 降级标记并按未找到处理，避免将参数错误伪装为导入失败。
+          if (!isListAllFallbackError(error)) throw error
+          runtime.init.capabilities.listAllSessions = false
+          this.deps.agents.markListAllSessionsUnsupported?.(agentId)
         }
       }
     } catch (error) {
@@ -32371,6 +32402,20 @@ const RESOURCE_NOT_FOUND = -32002
 /** The agent does not have the session it was asked to resume. */
 export function unknownSession(error: AgentRequestError): boolean {
   return error.code === RESOURCE_NOT_FOUND
+}
+
+/**
+ * 判断跨目录 `session/list`（省略 `cwd`）失败是否适合降级回当前项目目录：
+ * 排除未登录（`auth_required`）与连接关闭（`closed` / `agent_unavailable`），其余参数或请求拒绝均允许回退验证。
+ */
+function isListAllFallbackError(error: unknown): boolean {
+  if (error instanceof AgentRequestError) {
+    return error.kind !== 'auth_required' && error.kind !== 'closed'
+  }
+  if (error instanceof HostError) {
+    return error.code !== 'auth_required' && error.code !== 'agent_unavailable'
+  }
+  return true
 }
 
 /** A breakdown stored with the session as its context report, until a read replaces it. */
