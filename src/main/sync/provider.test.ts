@@ -522,6 +522,7 @@ describe('sync provider whitelist & sanitization', () => {
           maxLevel: 'read',
           callbackUrl: null,
           enabled: true,
+          authMode: 'signature',
           createdAt: 1,
           secretAt: 1,
         },

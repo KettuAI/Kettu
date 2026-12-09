@@ -387,10 +387,31 @@ export type BotGrant =
   | { kind: 'computer'; hostId: string | null; hostName?: string; level: BotGrantLevel }
   | { kind: 'ssh'; serverId: string; name?: string; level: BotSshGrantLevel }
 
+/** How a webhook entry verifies incoming calls. */
+export const BOT_WEBHOOK_AUTH_MODES = ['signature', 'token', 'none'] as const
+export type BotWebhookAuthMode = (typeof BOT_WEBHOOK_AUTH_MODES)[number]
+
+/** Valid HTTP header name for a custom static-token header (RFC 9110 token subset). */
+export const BOT_WEBHOOK_AUTH_HEADER_RE = /^[A-Za-z0-9-]+$/
+export const BOT_WEBHOOK_AUTH_HEADER_CHARS = 64
+
+export function isBotWebhookAuthMode(value: unknown): value is BotWebhookAuthMode {
+  return typeof value === 'string' && (BOT_WEBHOOK_AUTH_MODES as readonly string[]).includes(value)
+}
+
+/** Lower-cased valid custom auth header name, or null when empty or invalid. */
+export function cleanBotWebhookAuthHeader(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim().toLowerCase()
+  if (!text || text.length > BOT_WEBHOOK_AUTH_HEADER_CHARS) return null
+  if (!BOT_WEBHOOK_AUTH_HEADER_RE.test(text)) return null
+  return text
+}
+
 /**
  * A webhook entry: an address whose every call opens a work session in the Bot's own folder, the
- * instruction as its prompt and the request's body as data. The secret that signs calls stays in
- * the home computer's key store, never here.
+ * instruction as its prompt and the request's parameters/body as data. The secret stays in the
+ * home computer's key store, never here.
  */
 export interface BotWebhook {
   /** The entry id in the address, made at random by the home computer. */
@@ -404,6 +425,10 @@ export interface BotWebhook {
   callbackUrl: string | null
   /** Off: every call is turned down until it is on again. */
   enabled: boolean
+  /** How incoming calls are authenticated; absent stored entries default to `signature`. */
+  authMode: BotWebhookAuthMode
+  /** Optional custom HTTP header name checked in `token` mode (lower-cased). */
+  authHeader?: string
   /** The granted project a call's work runs in; absent: the Bot's own folder. */
   project?: BotChannelProject
   createdAt: number
@@ -418,6 +443,9 @@ export interface BotWebhookInput {
   maxLevel?: BotWebhook['maxLevel']
   callbackUrl?: string | null
   enabled?: boolean
+  authMode?: BotWebhookAuthMode
+  /** Custom HTTP header name for `token` mode; null clears it. */
+  authHeader?: string | null
   /** null clears it, so calls work in the Bot's own folder. */
   project?: BotChannelProject | null
 }
@@ -563,6 +591,7 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
     const createdAt =
       typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
     const project = parseBotChannelProject(o.project)
+    const authHeader = cleanBotWebhookAuthHeader(o.authHeader)
     seen.add(o.id)
     out.push({
       id: o.id,
@@ -572,6 +601,9 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
       callbackUrl: cleanBotWebhookUrl(o.callbackUrl),
       // Entries saved before the switch were always on.
       enabled: o.enabled !== false,
+      // Entries saved before authMode always enforced HMAC signatures.
+      authMode: isBotWebhookAuthMode(o.authMode) ? o.authMode : 'signature',
+      ...(authHeader ? { authHeader } : {}),
       ...(project ? { project } : {}),
       createdAt,
       secretAt:

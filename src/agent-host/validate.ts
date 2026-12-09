@@ -41,6 +41,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_MAX_PRIVATE_EXCEPTIONS,
+  BOT_WEBHOOK_AUTH_HEADER_CHARS,
   BOT_WEBHOOK_ID_RE,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
@@ -48,6 +49,7 @@ import {
   isBotAuthorizedHost,
   isBotGrant,
   isBotGrantLevel,
+  isBotWebhookAuthMode,
   normalizeBotAvatar,
   isBotHandle,
   isBotHostProjectMode,
@@ -1405,6 +1407,16 @@ function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInpu
       o.callbackUrl === null ? null : boundedText(o, 'callbackUrl', BOT_WEBHOOK_URL_CHARS)
   }
   if (o.enabled !== undefined) out.enabled = flag(o, 'enabled')
+  if (o.authMode !== undefined) {
+    if (!isBotWebhookAuthMode(o.authMode)) {
+      throw invalidParams('authMode must be signature, token or none')
+    }
+    out.authMode = o.authMode
+  }
+  if (o.authHeader !== undefined) {
+    out.authHeader =
+      o.authHeader === null ? null : boundedText(o, 'authHeader', BOT_WEBHOOK_AUTH_HEADER_CHARS)
+  }
   if (o.project !== undefined) {
     if (o.project === null) {
       out.project = null
