@@ -70,6 +70,8 @@ export interface AccountOptions {
   bringToFront: () => void
   /** The picture at an avatar URL as a data: URL; null when it is none or did not load. */
   avatar: (url: string) => Promise<string | null>
+  /** 清理底层头像失败/404 退避缓存并中止挂起请求，便于刷新恢复、切代理或重连时立即重试。 */
+  resetAvatarRetry?: () => void
   /** What the browser shows when the sign-in failed after it came back to Kettu. */
   failureText: () => string
   /** Whether Kettu's services are on for this computer; while off, nothing here reaches them. */
@@ -169,13 +171,16 @@ export class Account {
     reason: null,
     failure: null,
   }
-  private avatar: { url: string; picture: string | null } | null = null
+  /** 已成功加载的账号头像缓存（绝不保存空图占位，失败状态仅由 avatarFailed 记录）。 */
+  private avatar: { url: string; picture: string } | null = null
   /** 当前正在拉取的账号头像元数据，用于并发去重与过期回调丢弃。 */
   private avatarLoading: { url: string; generation: number; attempt: number } | null = null
-  /** 上次头像拉取失败的 URL 与时间戳，用于控制自动重试冷却。 */
+  /** 上次头像拉取失败的 URL 与时间戳，用于控制短 TTL 自动重试退避。 */
   private avatarFailed: { url: string; at: number } | null = null
   /** 每次头像拉取递增的序号，避免旧请求晚到覆盖新请求状态。 */
   private avatarAttempt = 0
+  /** 上一次账号信息检查是否因网络/服务异常失败，用于恢复连通时自动清理头像失败缓存并重试。 */
+  private lastCheckFailed = false
   /** From the last read of the account; not written down, since it changes on the service. */
   private limits: { plan: AccountPlan | null; usage: AccountUsage | null; points: number | null } =
     { plan: null, usage: null, points: null }
@@ -286,11 +291,15 @@ export class Account {
     }
   }
 
-  /** 代理配置更新后清除刷新失败退避并立即重新校验账号状态，避免恢复代理后继续停留在冷却或报错态。 */
+  /** 代理配置更新或手动重连后清除刷新失败退避与头像失败缓存，立即重试拉取头像并校验账号状态。 */
   onProxyChanged(): void {
     this.refreshBackoffAbort?.abort()
     this.resetRefreshCooldown()
+    this.avatarFailed = null
+    this.lastCheckFailed = false
+    this.options.resetAvatarRetry?.()
     if (this.stopped || !this.stored || this.signingIn || !this.options.cloud()) return
+    this.loadAvatar(true)
     void this.check()
   }
 
@@ -301,16 +310,24 @@ export class Account {
   async check(): Promise<AccountStatus> {
     if (!this.stored || this.signingIn || !this.options.cloud()) return this.status()
     const generation = this.generation
+    let forceAvatar = false
     try {
       const me = await this.withToken((token) => this.options.api.me(token))
       if (generation === this.generation) {
+        const recovered = this.lastCheckFailed || this.refreshProblem !== null
+        const avatarChanged = this.stored?.profile.avatarUrl !== me.account.avatarUrl
+        this.lastCheckFailed = false
+        forceAvatar = recovered || avatarChanged
         await this.update(me)
         if (this.options.deviceName) void this.syncClientName()
       }
     } catch (error) {
+      if (generation === this.generation) {
+        this.lastCheckFailed = true
+      }
       await this.failed(error)
     }
-    this.loadAvatar()
+    this.loadAvatar(forceAvatar)
     return this.status()
   }
 
@@ -591,11 +608,15 @@ export class Account {
     if (!stored || this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
     this.avatarLoading = null
     this.avatarFailed = null
+    this.lastCheckFailed = false
     this.refreshProblem = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     this.emit()
-    if (stored && this.options.deviceName) void this.syncClientName()
+    if (stored) {
+      this.loadAvatar(true)
+      if (this.options.deviceName) void this.syncClientName()
+    }
   }
 
   /**
@@ -680,7 +701,7 @@ export class Account {
     }
     loopback.answer({ location: this.page('/signin/app/?done=1') })
     this.signingIn = null
-    this.loadAvatar()
+    this.loadAvatar(true)
     this.emit()
     if (this.options.deviceName) void this.syncClientName()
     this.options.bringToFront()
@@ -703,8 +724,10 @@ export class Account {
     this.stored = stored
     this.limits = { plan: me.plan, usage: me.usage, points: me.points }
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+    if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
     this.avatarLoading = null
     this.avatarFailed = null
+    this.lastCheckFailed = false
     this.refreshProblem = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
@@ -730,6 +753,11 @@ export class Account {
     ) {
       if (limitsChanged || problemCleared) this.emit()
       return
+    }
+    if (profile.avatarUrl !== me.account.avatarUrl) {
+      this.avatar = null
+      this.avatarLoading = null
+      this.avatarFailed = null
     }
     this.stored = { ...stored, profile: me.account, subscription: me.subscription }
     this.emit()
@@ -928,6 +956,7 @@ export class Account {
     this.avatar = null
     this.avatarLoading = null
     this.avatarFailed = null
+    this.lastCheckFailed = false
     this.limits = { plan: null, usage: null, points: null }
     this.signedOut = { reason, failure: null }
     this.emit()
@@ -1110,23 +1139,23 @@ export class Account {
       return
     }
     // 同一 URL 已成功拿到图片时无需重复拉取。
-    if (this.avatar?.url === url && this.avatar.picture !== null) return
+    if (this.avatar?.url === url) return
+    const hadFailure = this.avatarFailed?.url === url
     if (!force) {
       // 同一登录代际下该 URL 正在拉取中，避免并发重复发请求。
       if (this.avatarLoading?.url === url && this.avatarLoading.generation === this.generation) {
         return
       }
-      // 刚失败过的同一 URL 在冷却期内不重复拉取，防止窗口频繁 focus 反复触发。
-      if (
-        this.avatarFailed?.url === url &&
-        this.now() - this.avatarFailed.at < AVATAR_RETRY_COOLDOWN_MS
-      ) {
+      // 刚失败过的同一 URL 在短 TTL 退避冷却期内不重复拉取，防止窗口频繁 focus 反复触发。
+      if (hadFailure && this.now() - this.avatarFailed!.at < AVATAR_RETRY_COOLDOWN_MS) {
         return
       }
     }
-    if (this.avatar?.url !== url) {
-      this.avatar = { url, picture: null }
+    // 强制重试或冷却到期后重试时，同步清理底层头像失败/404 缓存，确保本次真正重新拉取。
+    if (force || hadFailure) {
+      this.options.resetAvatarRetry?.()
     }
+    this.avatar = null
     this.avatarFailed = null
     const generation = this.generation
     const attempt = ++this.avatarAttempt
@@ -1148,7 +1177,8 @@ export class Account {
         this.avatarFailed = null
         this.emit()
       } else {
-        this.avatar = { url, picture: null }
+        // 拉取失败不写空图占位，仅记录短 TTL 退避时间，到期或刷新/重连时自动重试。
+        this.avatar = null
         this.avatarFailed = { url, at: this.now() }
       }
     }

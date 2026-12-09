@@ -1192,6 +1192,7 @@ async function start(): Promise<void> {
       if (process.platform === 'darwin') app.focus({ steal: true })
     },
     avatar: (url) => accountAvatars.load(url),
+    resetAvatarRetry: () => accountAvatars.resetRetryState(),
     failureText: () => t('account.browserFailed'),
     cloud: cloudOn,
     changed: (status) => {
@@ -2204,10 +2205,9 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
-      // 代理切换后清空旧 miss 缓存并中止挂起请求，立即重试此前失败的账号头像、登录态刷新与中继凭证。
+      // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
-      account.retryAvatar()
       void accountProxy.then(() => {
         account.onProxyChanged()
         relayToken.resume()
@@ -2263,6 +2263,8 @@ async function start(): Promise<void> {
     island,
     nativePlugins,
     onRetryRelay: () => {
+      avatars.resetRetryState()
+      accountAvatars.resetRetryState()
       account.onProxyChanged()
       relayToken.resume()
     },
@@ -2450,6 +2452,9 @@ async function start(): Promise<void> {
   const resumeConnections = (): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
     agentHost.power('resume')
+    avatars.resetRetryState()
+    accountAvatars.resetRetryState()
+    account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
   }

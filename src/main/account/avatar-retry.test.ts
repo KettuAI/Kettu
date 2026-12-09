@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import type { Logger } from '../log'
+import { Avatars, accountAvatarRequestUrl } from '../avatars'
 import type { IdentityCipher } from '../remote-identity'
 import { AVATAR_RETRY_COOLDOWN_MS, Account } from './index'
 import { AccountApi, type AccountFetch } from './service'
@@ -23,6 +24,11 @@ const json = (body: unknown): Response =>
 
 const AVATAR_URL = 'https://lh3.googleusercontent.com/a/example-avatar'
 const AVATAR_DATA = 'data:image/png;base64,iVBORw0KGgo='
+const COMMUNITY_RELATIVE_AVATAR =
+  '/api/v1/avatars/11111111-1111-1111-1111-111111111111/0123456789abcdef0123456789abcdef.png'
+const COMMUNITY_RELATIVE_AVATAR_2 =
+  '/api/v1/avatars/11111111-1111-1111-1111-111111111111/fedcba9876543210fedcba9876543210.png'
+const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 /** 等待微任务队列排空，确保异步头像回调完成。 */
 const flushMicrotasks = async (): Promise<void> => {
@@ -231,5 +237,228 @@ describe('Account avatar retry behavior', () => {
     account2.stop()
     account2.retryAvatar()
     expect(avatar).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears underlying Avatars 404/failure cache on reconnect, check recovery, and avatar URL update', async () => {
+    let meOffline = false
+    currentAvatarUrl = COMMUNITY_RELATIVE_AVATAR
+
+    const avatarFetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      // 1. 首次拉取社区相对路径头像返回 404（进入底层 10 分钟 miss 缓存）。
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      // 2. 网络恢复后 check() 自动清理底层失败缓存并重试成功。
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array(PNG_BYTES), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      )
+      // 3. 用户更换新头像时再次遇 503 失败。
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      // 4. 手动重连/切代理（onProxyChanged）跳过冷却并清理失败缓存后立即成功。
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array(PNG_BYTES), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      )
+
+    const avatars = new Avatars(
+      avatarFetcher,
+      (url) => accountAvatarRequestUrl(url, 'https://www.kettu.sh'),
+      () => now,
+    )
+    const pendingAvatarLoads: Array<Promise<string | null>> = []
+    const waitAvatarLoads = async (): Promise<void> => {
+      await Promise.all(pendingAvatarLoads.splice(0))
+      await flushMicrotasks()
+    }
+
+    const apiFetch = vi.fn<AccountFetch>(async (url) => {
+      if (meOffline) throw new Error('network offline')
+      switch (new URL(url).pathname) {
+        case '/api/oauth/token':
+          return json({ access_token: 'access-1', refresh_token: 'refresh-2', expires_in: 3600 })
+        case '/api/v1/me':
+          return json({
+            account: {
+              id: 'acct-1',
+              email: 'me@example.com',
+              name: 'Tester',
+              avatarUrl: currentAvatarUrl,
+            },
+            subscription: { status: 'active' },
+          })
+        default:
+          return new Response(null, { status: 200 })
+      }
+    })
+
+    await writeAccount(file, {
+      profile: {
+        id: 'acct-1',
+        email: 'me@example.com',
+        name: 'Tester',
+        avatarUrl: currentAvatarUrl,
+      },
+      subscription: 'active',
+      token: 'refresh-1',
+      encrypted: false,
+      plainText: true,
+    })
+
+    const account = await Account.load({
+      file,
+      api: new AccountApi('https://www.kettu.sh', apiFetch),
+      cipher: plainCipher,
+      clientInfo: async () => ({
+        kind: 'desktop',
+        name: 'Test',
+        os: 'test',
+        arch: 'x64',
+        version: '1.0.0',
+      }),
+      locale: () => 'zh-CN',
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      avatar: (url) => {
+        const load = avatars.load(url)
+        pendingAvatarLoads.push(load)
+        return load
+      },
+      resetAvatarRetry: () => avatars.resetRetryState(),
+      failureText: () => 'Failed',
+      cloud: () => cloud,
+      changed: (status) => {
+        changes.push(status)
+      },
+      log: silent,
+      now: () => now,
+      refreshRetryDelaysMs: [],
+      refreshCooldownMs: [],
+    })
+
+    // 首次断网检查失败，同时头像拉取返回 404 进入底层 miss 缓存。
+    meOffline = true
+    await account.check()
+    await waitAvatarLoads()
+    expect(avatarFetcher).toHaveBeenCalledTimes(1)
+    expect(avatarFetcher).toHaveBeenNthCalledWith(
+      1,
+      `https://www.kettu.sh${COMMUNITY_RELATIVE_AVATAR}`,
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+    expect(account.status()).toMatchObject({ state: 'signed-in', account: { avatar: null } })
+
+    // 5 秒后（仍在 30s 退避与 10min 404 缓存内）网络恢复，刷新账号信息成功，应自动清缓存并重拉头像成功。
+    now += 5_000
+    meOffline = false
+    await account.check()
+    await waitAvatarLoads()
+    expect(avatarFetcher).toHaveBeenCalledTimes(2)
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      account: { avatar: expect.stringMatching(/^data:image\/png;base64,/) },
+    })
+
+    // 用户在社区更新头像地址后，刷新账号信息立即尝试拉取新头像（先模拟 503 失败）。
+    currentAvatarUrl = COMMUNITY_RELATIVE_AVATAR_2
+    await account.check()
+    await waitAvatarLoads()
+    expect(avatarFetcher).toHaveBeenCalledTimes(3)
+    expect(account.status()).toMatchObject({ state: 'signed-in', account: { avatar: null } })
+
+    // 触发重连/代理变更（onProxyChanged）时跳过冷却清理失败缓存并立即拉回新头像。
+    now += 2_000
+    account.onProxyChanged()
+    await waitAvatarLoads()
+    expect(avatarFetcher).toHaveBeenCalledTimes(4)
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      account: { avatar: expect.stringMatching(/^data:image\/png;base64,/) },
+    })
+  })
+
+  it('clears underlying 404 miss cache once Account cooldown expires on a normal check()', async () => {
+    currentAvatarUrl = COMMUNITY_RELATIVE_AVATAR
+    const avatarFetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array(PNG_BYTES), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      )
+
+    const avatars = new Avatars(
+      avatarFetcher,
+      (url) => accountAvatarRequestUrl(url, 'https://www.kettu.sh'),
+      () => now,
+    )
+    const pendingAvatarLoads: Array<Promise<string | null>> = []
+    const waitAvatarLoads = async (): Promise<void> => {
+      await Promise.all(pendingAvatarLoads.splice(0))
+      await flushMicrotasks()
+    }
+
+    await writeAccount(file, {
+      profile: {
+        id: 'acct-1',
+        email: 'me@example.com',
+        name: 'Tester',
+        avatarUrl: currentAvatarUrl,
+      },
+      subscription: 'active',
+      token: 'refresh-1',
+      encrypted: false,
+      plainText: true,
+    })
+
+    const account = await Account.load({
+      file,
+      api: new AccountApi('https://www.kettu.sh', fetch),
+      cipher: plainCipher,
+      clientInfo: async () => ({
+        kind: 'desktop',
+        name: 'Test',
+        os: 'test',
+        arch: 'x64',
+        version: '1.0.0',
+      }),
+      locale: () => 'zh-CN',
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      avatar: (url) => {
+        const load = avatars.load(url)
+        pendingAvatarLoads.push(load)
+        return load
+      },
+      resetAvatarRetry: () => avatars.resetRetryState(),
+      failureText: () => 'Failed',
+      cloud: () => cloud,
+      changed: (status) => {
+        changes.push(status)
+      },
+      log: silent,
+      now: () => now,
+    })
+
+    // 首次拉取 404 进入 10 分钟 miss 缓存与 30 秒 Account 冷却。
+    await account.check()
+    await waitAvatarLoads()
+    expect(avatarFetcher).toHaveBeenCalledTimes(1)
+    expect(account.status()).toMatchObject({ state: 'signed-in', account: { avatar: null } })
+
+    // 30 秒冷却期满后（仍在 10 分钟 404 TTL 内）再次 check()，应清理底层 miss 缓存并重拉成功。
+    now += AVATAR_RETRY_COOLDOWN_MS
+    await account.check()
+    await waitAvatarLoads()
+    expect(avatarFetcher).toHaveBeenCalledTimes(2)
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      account: { avatar: expect.stringMatching(/^data:image\/png;base64,/) },
+    })
   })
 })
