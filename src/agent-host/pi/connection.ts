@@ -8,6 +8,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import type { SessionBranchesResult } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
@@ -85,6 +86,7 @@ import {
   optionsWithPiSessionGrant,
   PI_SESSION_ALLOW_OPTION_ID,
   PiSessionGrants,
+  type PiPolicyContext,
 } from './policy'
 import {
   activeBranch,
@@ -126,6 +128,7 @@ import { PiClosed, PiCommandError, PiRpc } from './rpc'
 import {
   findSessionFile,
   listSessionFiles,
+  piAgentDir,
   piFolders,
   piSessionDir,
   removeSessionFile,
@@ -2133,15 +2136,11 @@ export class PiConnection implements AgentConnection {
       if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
         withdrawn = true
       } else {
-        const decision = evaluatePiPermission(payload, permission, {
-          mode: session.mode,
-          cwd: session.cwd,
-          enforced: session.options.enforcePermissions === true,
-          grants: session.grants,
-          additionalDirectories: session.options.additionalDirectories,
-          platform: this.platform,
-          homeDir,
-        })
+        const decision = evaluatePiPermission(
+          payload,
+          permission,
+          this.policyContext(session, session.mode, homeDir),
+        )
         if (decision.action === 'allow') {
           if (!dialogEntry.answered) {
             dialogEntry.answered = true
@@ -2398,21 +2397,30 @@ export class PiConnection implements AgentConnection {
    */
   private recheckPendingGates(session: Session): void {
     if (session.mode === null || session.pendingGates.size === 0) return
-    const homeDir = this.homeDir()
+    const ctx = this.policyContext(session, session.mode, this.homeDir())
     for (const gate of [...session.pendingGates.values()]) {
-      const decision = evaluatePiPermission(gate.payload, gate.details, {
-        mode: session.mode,
-        cwd: session.cwd,
-        enforced: session.options.enforcePermissions === true,
-        grants: session.grants,
-        additionalDirectories: session.options.additionalDirectories,
-        platform: this.platform,
-        homeDir,
-      })
+      const decision = evaluatePiPermission(gate.payload, gate.details, ctx)
       if (decision.action === 'allow') {
         gate.autoAllowed = true
         gate.abort.abort(new Error('Allowed by updated permission policy'))
       }
+    }
+  }
+
+  private policyContext(session: Session, mode: PiMode, homeDir?: string): PiPolicyContext {
+    const merged = { ...this.context.env, ...this.context.spec.env }
+    const effectiveHome = homeDir ?? os.homedir()
+    return {
+      mode,
+      cwd: session.cwd,
+      enforced: session.options.enforcePermissions === true,
+      grants: session.grants,
+      additionalDirectories: session.options.additionalDirectories,
+      skillRoots: session.options.skillRoots,
+      localPlugins: session.options.localPlugins,
+      piAgentDir: piAgentDir(merged, effectiveHome, this.platform),
+      platform: this.platform,
+      homeDir,
     }
   }
 

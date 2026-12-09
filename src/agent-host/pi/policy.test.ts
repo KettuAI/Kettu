@@ -1,11 +1,27 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { buildPiPermission, type PiPermissionGatePayload } from './permissions'
 import { evaluatePiPermission, PiSessionGrants, type PiPolicyContext } from './policy'
 
-const CWD = '/workspace/project'
+const CWD = '/kettu-virtual-workspace/project'
 const HOME = '/Users/tester'
 const PLATFORM = 'darwin' as const
+
+const tempDirsToClean: string[] = []
+
+afterEach(async () => {
+  await Promise.all(
+    tempDirsToClean.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+  )
+})
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-pi-policy-'))
+  tempDirsToClean.push(dir)
+  return dir
+}
 
 async function evaluate(
   toolName: string,
@@ -27,6 +43,9 @@ async function evaluate(
     enforced: overrides.enforced ?? false,
     grants: overrides.grants,
     additionalDirectories: overrides.additionalDirectories,
+    skillRoots: overrides.skillRoots,
+    localPlugins: overrides.localPlugins,
+    piAgentDir: overrides.piAgentDir,
     platform: overrides.platform ?? PLATFORM,
     homeDir: overrides.homeDir ?? HOME,
     tempDirs: overrides.tempDirs ?? ['/tmp'],
@@ -258,10 +277,452 @@ describe('evaluatePiPermission', () => {
       await evaluate('read', { path: 'src/index.ts' }, { mode: 'default', enforced: true }),
     ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
     expect(
+      await evaluate(
+        'read',
+        { path: `${HOME}/.agents/skills/demo/SKILL.md` },
+        { mode: 'default', enforced: true, skillRoots: ['/data/marketplace/skills/demo-123'] },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+    expect(
       await evaluate('mcp__github__create_issue', {}, { mode: 'auto', enforced: true }),
     ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
     expect(
       await evaluate('bash', { command: 'rm -rf tmp' }, { mode: 'full-access', enforced: true }),
     ).toEqual({ action: 'allow', source: 'full_access' })
+  })
+
+  it('auto-allows read-only access to installed user, Kettu-managed, and plugin skill directories in default and accept-edits modes', async () => {
+    const skillRoots = [
+      '/data/kettu/marketplace/kettu-skills/set-abc',
+      '/data/kettu/marketplace/skills/pdf-1234567890ab',
+      '/data/kettu/marketplace/skills/plugin-review-abcdef123456',
+    ]
+    const localPlugins = ['/data/kettu/marketplace/claude/kettu-plugin']
+
+    for (const mode of ['default', 'accept-edits'] as const) {
+      // User-level Pi skills (`~/.pi/agent/skills`) and shared `~/.agents/skills`.
+      expect(
+        await evaluate(
+          'read',
+          { path: `${HOME}/.pi/agent/skills/my-skill/SKILL.md` },
+          { mode, skillRoots, localPlugins },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+      expect(
+        await evaluate(
+          'read',
+          { path: '~/.agents/skills/find-skills/SKILL.md' },
+          { mode, skillRoots, localPlugins },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+
+      // Custom PI_CODING_AGENT_DIR skills directory.
+      expect(
+        await evaluate(
+          'read',
+          { path: '/custom/pi-agent/skills/team-guide/SKILL.md' },
+          { mode, piAgentDir: '/custom/pi-agent' },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+
+      // Kettu built-in, Marketplace, and plugin skills handed via `skillRoots`.
+      expect(
+        await evaluate(
+          'read',
+          { path: '/data/kettu/marketplace/kettu-skills/set-abc/kettu-guide/SKILL.md' },
+          { mode, skillRoots },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+      expect(
+        await evaluate(
+          'read',
+          { path: '/data/kettu/marketplace/skills/pdf-1234567890ab/pdf/references/api.md' },
+          { mode, skillRoots },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+      expect(
+        await evaluate(
+          'ls',
+          { path: '/data/kettu/marketplace/skills/plugin-review-abcdef123456/review' },
+          { mode, skillRoots },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+      expect(
+        await evaluate(
+          'grep',
+          { pattern: 'usage', path: '/data/kettu/marketplace/skills/pdf-1234567890ab/pdf' },
+          { mode, skillRoots },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+
+      // Local plugin `skills/` subdir is read-allowed, while sibling plugin files stay gated.
+      expect(
+        await evaluate(
+          'read',
+          { path: '/data/kettu/marketplace/claude/kettu-plugin/skills/helper/SKILL.md' },
+          { mode, localPlugins },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+      expect(
+        await evaluate(
+          'read',
+          { path: '/data/kettu/marketplace/claude/kettu-plugin/plugin.json' },
+          { mode, localPlugins },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+
+      // Sibling prefix attacks and path traversal outside skill roots still prompt.
+      expect(
+        await evaluate(
+          'read',
+          { path: `${HOME}/.pi/agent/skills-other/SKILL.md` },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+      expect(
+        await evaluate('read', { path: `${HOME}/.pi/agent/notes.txt` }, { mode, skillRoots }),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+      expect(
+        await evaluate(
+          'read',
+          { path: '/data/kettu/marketplace/skills/pdf-1234567890ab/../other/secret.txt' },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+
+      // Unsafe roots (`/`, home dir, relative paths) are ignored and never widen read access.
+      expect(
+        await evaluate(
+          'read',
+          { path: '/etc/hosts' },
+          { mode, skillRoots: ['/', HOME, 'relative/skills'] },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+      expect(
+        await evaluate('read', { path: `${HOME}/notes.txt` }, { mode, skillRoots: ['/', HOME] }),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+    }
+  })
+
+  it('keeps sensitive read red lines and Pi auth protection strictly enforced inside and beside skill roots', async () => {
+    const skillRoots = ['/data/kettu/marketplace/skills/demo-123']
+
+    for (const mode of ['default', 'accept-edits', 'auto', 'plan'] as const) {
+      // Sensitive files placed inside an installed skill directory still prompt as risky.
+      expect(
+        await evaluate(
+          'read',
+          { path: '/data/kettu/marketplace/skills/demo-123/demo/.env' },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      expect(
+        await evaluate(
+          'read',
+          { path: `${HOME}/.agents/skills/demo/id_rsa` },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      expect(
+        await evaluate(
+          'read',
+          { path: `${HOME}/.pi/agent/skills/demo/private.pem` },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      expect(
+        await evaluate(
+          'read',
+          { path: `${HOME}/.agents/skills/demo/.ssh/config` },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+
+      // Default and custom Pi auth/settings files are always guarded.
+      for (const file of ['auth.json', 'models-store.json', 'settings.json']) {
+        expect(
+          await evaluate('read', { path: `${HOME}/.pi/agent/${file}` }, { mode, skillRoots }),
+        ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+        expect(
+          await evaluate(
+            'read',
+            { path: `${HOME}/.pi/agent/skills/../${file}` },
+            { mode, skillRoots },
+          ),
+        ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+        expect(
+          await evaluate(
+            'read',
+            { path: `/custom/pi-agent/${file}` },
+            { mode, piAgentDir: '/custom/pi-agent', skillRoots },
+          ),
+        ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      }
+    }
+  })
+
+  it('never relaxes write, edit, or shell command permissions for installed skill directories', async () => {
+    const skillRoots = ['/data/kettu/marketplace/skills/pdf-123']
+    const localPlugins = ['/data/kettu/marketplace/claude/kettu-plugin']
+
+    for (const mode of ['default', 'accept-edits'] as const) {
+      expect(
+        await evaluate(
+          'write',
+          { path: '/data/kettu/marketplace/skills/pdf-123/pdf/SKILL.md', content: 'tampered' },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky' })
+      expect(
+        await evaluate(
+          'edit',
+          { path: `${HOME}/.agents/skills/demo/SKILL.md`, oldText: 'a', newText: 'b' },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky' })
+      expect(
+        await evaluate(
+          'write',
+          { path: `${HOME}/.pi/agent/skills/demo/SKILL.md`, content: 'tampered' },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky' })
+      expect(
+        await evaluate(
+          'write',
+          {
+            path: '/data/kettu/marketplace/claude/kettu-plugin/skills/helper/SKILL.md',
+            content: 'tampered',
+          },
+          { mode, localPlugins },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky' })
+      expect(
+        await evaluate(
+          'bash',
+          { command: `cat ${HOME}/.agents/skills/demo/SKILL.md` },
+          { mode, skillRoots },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+    }
+  })
+
+  it('canonicalizes skill roots and targets via realpath to allow legitimate links and block symlink escapes', async () => {
+    const root = await makeTempDir()
+    const project = path.join(root, 'project')
+    const home = path.join(root, 'home')
+    const piAgent = path.join(home, '.pi', 'agent')
+    const piSkills = path.join(piAgent, 'skills')
+    const agentsSkills = path.join(home, '.agents', 'skills')
+    const managedRoot = path.join(root, 'kettu-data', 'marketplace', 'skills', 'demo-1234')
+    const realExternalSkills = path.join(root, 'real-linked-skills')
+    const linkedSkillRoot = path.join(root, 'symlinked-skill-root')
+    const outside = path.join(root, 'outside')
+    const sshDir = path.join(home, '.ssh')
+
+    await Promise.all([
+      mkdir(project, { recursive: true }),
+      mkdir(path.join(piSkills, 'user-skill'), { recursive: true }),
+      mkdir(path.join(agentsSkills, 'shared-skill'), { recursive: true }),
+      mkdir(path.join(managedRoot, 'demo'), { recursive: true }),
+      mkdir(path.join(realExternalSkills, 'ext-skill'), { recursive: true }),
+      mkdir(outside, { recursive: true }),
+      mkdir(sshDir, { recursive: true }),
+    ])
+    await Promise.all([
+      writeFile(path.join(piSkills, 'user-skill', 'SKILL.md'), '# user skill\n'),
+      writeFile(path.join(agentsSkills, 'shared-skill', 'SKILL.md'), '# shared skill\n'),
+      writeFile(path.join(managedRoot, 'demo', 'SKILL.md'), '# managed skill\n'),
+      writeFile(path.join(realExternalSkills, 'ext-skill', 'SKILL.md'), '# external root skill\n'),
+      writeFile(path.join(outside, 'secret.txt'), 'not-a-skill\n'),
+      writeFile(path.join(outside, '.env'), 'SECRET=1\n'),
+      writeFile(path.join(piAgent, 'auth.json'), '{"token":"secret"}\n'),
+      writeFile(path.join(sshDir, 'id_rsa'), 'PRIVATE KEY\n'),
+    ])
+    // Legitimate symlinked skill root and Kettu terminal-synced skill link (points into managedRoot).
+    await symlink(realExternalSkills, linkedSkillRoot)
+    await symlink(path.join(managedRoot, 'demo'), path.join(piSkills, 'synced-demo'))
+    // Malicious symlink escapes inside skill directories.
+    await symlink(path.join(outside, 'secret.txt'), path.join(managedRoot, 'demo', 'escape.md'))
+    await symlink(outside, path.join(agentsSkills, 'escape-dir'))
+    await symlink(path.join(piAgent, 'auth.json'), path.join(piSkills, 'user-skill', 'auth-link'))
+    await symlink(path.join(sshDir, 'id_rsa'), path.join(managedRoot, 'demo', 'ssh-link'))
+    await symlink(path.join(outside, '.env'), path.join(managedRoot, 'demo', 'env-link'))
+    await symlink(path.join(outside, 'missing.txt'), path.join(managedRoot, 'demo', 'dangling'))
+    await symlink(path.join(managedRoot, 'loop-b'), path.join(managedRoot, 'loop-a'))
+    await symlink(path.join(managedRoot, 'loop-a'), path.join(managedRoot, 'loop-b'))
+
+    const platform = process.platform as 'darwin' | 'linux' | 'win32'
+    const ctxBase: Partial<PiPolicyContext> = {
+      cwd: project,
+      homeDir: home,
+      piAgentDir: piAgent,
+      skillRoots: [managedRoot, linkedSkillRoot],
+      platform,
+      // Explicitly disable tempDirs so files under os.tmpdir() cannot pass via isInTempDir.
+      tempDirs: [],
+    }
+
+    for (const mode of ['default', 'accept-edits'] as const) {
+      // Legitimate reads under real, symlinked-root, and terminal-synced skill directories allow.
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(managedRoot, 'demo', 'SKILL.md') },
+          { ...ctxBase, mode },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(linkedSkillRoot, 'ext-skill', 'SKILL.md') },
+          { ...ctxBase, mode },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(piSkills, 'synced-demo', 'SKILL.md') },
+          { ...ctxBase, mode },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+
+      // Symlink escaping to a regular outside file or directory is blocked.
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(managedRoot, 'demo', 'escape.md') },
+          { ...ctxBase, mode },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(agentsSkills, 'escape-dir', 'secret.txt') },
+          { ...ctxBase, mode },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+
+      // Direct evaluatePiPermission call with an unresolved symlink path still catches the escape.
+      const directEscape = evaluatePiPermission(
+        {
+          toolName: 'read',
+          input: { path: path.join(managedRoot, 'demo', 'escape.md') },
+          parentToolCallId: null,
+        },
+        {
+          title: 'read',
+          toolKind: 'read',
+          locations: [{ path: path.join(managedRoot, 'demo', 'escape.md') }],
+          content: [],
+          options: [],
+        },
+        {
+          mode,
+          cwd: project,
+          enforced: false,
+          homeDir: home,
+          piAgentDir: piAgent,
+          skillRoots: [managedRoot, linkedSkillRoot],
+          platform,
+          tempDirs: [],
+        },
+      )
+      expect(directEscape).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+
+      // Symlinks targeting sensitive files or Pi auth config prompt with risk: 'risky'.
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(piSkills, 'user-skill', 'auth-link') },
+          { ...ctxBase, mode },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(managedRoot, 'demo', 'ssh-link') },
+          { ...ctxBase, mode },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(managedRoot, 'demo', 'env-link') },
+          { ...ctxBase, mode },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+
+      // Dangling symlink and symlink loop fail closed with risk: 'risky'.
+      expect(
+        await evaluate(
+          'read',
+          { path: path.join(managedRoot, 'demo', 'dangling') },
+          { ...ctxBase, mode },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      expect(
+        await evaluate('read', { path: path.join(managedRoot, 'loop-a') }, { ...ctxBase, mode }),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+
+      // Writing through a skill root still requires approval.
+      expect(
+        await evaluate(
+          'write',
+          { path: path.join(managedRoot, 'demo', 'SKILL.md'), content: 'pwn' },
+          { ...ctxBase, mode },
+        ),
+      ).toMatchObject({ action: 'ask', risk: 'risky' })
+    }
+  })
+
+  it('supports Windows installed skill paths without touching POSIX filesystem APIs', () => {
+    const decision = evaluatePiPermission(
+      {
+        toolName: 'read',
+        input: { path: 'C:\\Users\\Alice\\.agents\\skills\\lint\\SKILL.md' },
+        parentToolCallId: null,
+      },
+      {
+        title: 'read',
+        toolKind: 'read',
+        locations: [{ path: 'C:\\Users\\Alice\\.agents\\skills\\lint\\SKILL.md' }],
+        content: [],
+        options: [],
+      },
+      {
+        mode: 'default',
+        cwd: 'C:\\work\\repo',
+        enforced: false,
+        platform: 'win32',
+        homeDir: 'C:\\Users\\Alice',
+        tempDirs: [],
+      },
+    )
+    expect(decision).toEqual({ action: 'allow', source: 'auto' })
+
+    const piAuth = evaluatePiPermission(
+      {
+        toolName: 'read',
+        input: { path: 'C:\\Users\\Alice\\.pi\\agent\\auth.json' },
+        parentToolCallId: null,
+      },
+      {
+        title: 'read',
+        toolKind: 'read',
+        locations: [{ path: 'C:\\Users\\Alice\\.pi\\agent\\auth.json' }],
+        content: [],
+        options: [],
+      },
+      {
+        mode: 'default',
+        cwd: 'C:\\work\\repo',
+        enforced: false,
+        platform: 'win32',
+        homeDir: 'C:\\Users\\Alice',
+        tempDirs: [],
+      },
+    )
+    expect(piAuth).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
   })
 })
