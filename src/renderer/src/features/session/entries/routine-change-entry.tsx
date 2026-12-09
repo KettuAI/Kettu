@@ -60,6 +60,7 @@ type Field =
   | 'project'
   | 'agent'
   | 'scope'
+  | 'readRoots'
   | 'permissionMode'
   | 'allowSubsessions'
   | 'timeLimit'
@@ -73,6 +74,7 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
     'project',
     'agent',
     'scope',
+    'readRoots',
     'permissionMode',
     'allowSubsessions',
     'timeLimit',
@@ -84,12 +86,13 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
     'project',
     'agent',
     'scope',
+    'readRoots',
     'permissionMode',
     'allowSubsessions',
     'timeLimit',
   ],
   delete: ['name', 'schedule', 'project', 'agent'],
-  run: ['name', 'scope', 'permissionMode', 'allowSubsessions'],
+  run: ['name', 'scope', 'readRoots', 'permissionMode', 'allowSubsessions'],
 }
 
 /** Words for a Routine's settings, in the window's language, for the session's host. */
@@ -116,6 +119,10 @@ function useWords(hostId: string | null) {
         return `${tr(`permission.level.${routine.scope.level}.name`)} · ${
           routine.scope.web ? t('routineChange.web') : t('routineChange.noWeb')
         }`
+      case 'readRoots':
+        return routine.readRoots && routine.readRoots.length > 0
+          ? routine.readRoots.join(', ')
+          : tr('permission.readRoots.none')
       case 'permissionMode':
         switch (routine.permissionMode) {
           case 'ask':
@@ -151,6 +158,7 @@ function useLabels(): Record<Field | 'prompt', string> {
     project: tr('routine.project'),
     agent: tr('routine.agent'),
     scope: tr('routine.permissions'),
+    readRoots: tr('permission.readRoots.cardLabel'),
     permissionMode: tr('permission.mode.name'),
     allowSubsessions: tr('permission.allowSubsessions.cardLabel'),
     timeLimit: tr('routine.timeLimit'),
@@ -200,6 +208,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
   const rows: { field: Field; from: string | null; to: string; danger?: boolean }[] = []
   for (const field of FIELDS[entry.action]) {
     if (!before) {
+      if (field === 'readRoots' && (!routine.readRoots || routine.readRoots.length === 0)) continue
       if (field === 'permissionMode' && !routine.permissionMode) continue
       if (field === 'allowSubsessions' && !routine.allowSubsessions) continue
     }

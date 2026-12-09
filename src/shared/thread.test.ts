@@ -784,6 +784,7 @@ describe('isThreadEntry', () => {
         prompt: 'Check the dependencies',
         schedule: { kind: 'weekly', days: [1], time: '09:00' },
         projectPath: '/tmp/project',
+        readRoots: ['/tmp/extra-docs'],
         agentId: 'claude-code',
         model: 'Opus',
         effort: null,

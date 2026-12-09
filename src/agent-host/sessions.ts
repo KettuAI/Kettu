@@ -1554,9 +1554,10 @@ interface Live {
   autoSteering: boolean
   /** Set while it is a prepared session, not yet in the index. */
   prepared: Prepared | null
-  /** A run's session: the mode it must start in, its scope, and its first turn's course. */
+  /** A run's session: the mode it must start in, its scope, extra read roots, and its first turn's course. */
   routineMode: string | null
   routineScope: PermissionScope | null
+  routineReadRoots: readonly string[]
   routineTurnStarted: boolean
   routineTurnEnded: boolean
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
@@ -11164,6 +11165,7 @@ export class SessionManager {
         record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
           ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
           : null,
+      routineReadRoots: [],
       routineTurnStarted: false,
       routineTurnEnded: false,
       botTurn: false,
@@ -13700,6 +13702,7 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
+    live.routineReadRoots = params.readRoots ? [...params.readRoots] : []
     if (params.permissionMode) {
       this.configureScopedOrTieredPermission(live, {
         agentId: params.agentId,
@@ -24942,6 +24945,16 @@ export class SessionManager {
 
   // Permissions.
 
+  /** 判断当前定时任务首轮运行是否启用了 full-access（非 Bot 绑定），用于同步放行项目外只读访问。 */
+  private routineAllowsOutsideReads(live: Live): boolean {
+    return (
+      live.record.origin === 'routine' &&
+      !live.routineTurnEnded &&
+      !live.record.bot &&
+      live.record.permissionPolicy?.level === 'full-access'
+    )
+  }
+
   /** The `allow_once` option the run's scope allows, or null when the request waits. */
   private routineAnswer(
     live: Live,
@@ -24958,6 +24971,10 @@ export class SessionManager {
       if (computedRisk !== 'safe') return null
     }
     const bot = live.record.bot
+    const readRoots = bot
+      ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? [])
+      : live.routineReadRoots
+    const allowOutsideReads = this.routineAllowsOutsideReads(live)
     return scopeAnswer(
       scope,
       workDir(live.record),
@@ -24967,7 +24984,8 @@ export class SessionManager {
         options: request.options,
       },
       this.deps.platform,
-      bot ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? []) : [],
+      readRoots,
+      allowOutsideReads ? { allowOutsideReads: true } : undefined,
     )
   }
 
@@ -25240,6 +25258,31 @@ export class SessionManager {
         return Promise.resolve({ optionId })
       }
     }
+    // 定时任务使用显式 permissionMode（routineScope 为 null）时，仍须放行已声明的额外可读文件夹
+    // 只读/搜索请求，并在 full-access 下同步覆盖项目外只读访问，避免卡在逐次授权审批。
+    if (
+      live.record.origin === 'routine' &&
+      !live.routineTurnEnded &&
+      !live.record.bot &&
+      live.routineScope === null &&
+      (this.routineAllowsOutsideReads(live) || live.routineReadRoots.length > 0)
+    ) {
+      const optionId = this.routineAnswer(live, { level: 'read', web: false }, request)
+      if (optionId !== null) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: request.toolEntryId,
+            changes: {
+              permission: null,
+              permissionResult: { optionId, kind: 'allow_once', by: 'routine' },
+            },
+          },
+        ])
+        this.touch(live.id)
+        return Promise.resolve({ optionId })
+      }
+    }
     // A step answers inside its scope until it reports; anything else waits for the user.
     if (live.record.origin === 'task' && this.deps.task?.current?.working(live.id)) {
       const optionId = this.stepAnswer(live, request)
@@ -25258,14 +25301,15 @@ export class SessionManager {
         return Promise.resolve({ optionId })
       }
     }
-    // Session-scoped auto-allow for Kettu-gated Pi workflow step sessions (enabled via task
-    // Full access or clicking "Always allow in this session"). Never auto-approves plans,
-    // questions, MCP elicitations, non-blocking cards, or destructive requests.
+    // Session-scoped auto-allow for Kettu-gated Pi workflow step and full-access routine sessions
+    // (enabled via Full access or clicking "Always allow in this session"). Never auto-approves
+    // plans, questions, MCP elicitations, non-blocking cards, or destructive requests.
     const gateEntry = live.thread.byId[request.toolEntryId]
     if (
       live.sessionAlwaysAllow &&
       live.routineScope === null &&
-      live.record.origin === 'task' &&
+      (live.record.origin === 'task' ||
+        (live.record.origin === 'routine' && !live.routineTurnEnded)) &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
@@ -25275,13 +25319,14 @@ export class SessionManager {
     ) {
       const allowOnce = request.options.find((option) => option.kind === 'allow_once')
       if (allowOnce) {
+        const by = live.record.origin === 'routine' ? 'routine' : 'task'
         this.emit(live, [
           {
             op: 'entry.update',
             id: request.toolEntryId,
             changes: {
               permission: null,
-              permissionResult: { optionId: allowOnce.id, kind: 'allow_once', by: 'task' },
+              permissionResult: { optionId: allowOnce.id, kind: 'allow_once', by },
             },
           },
         ])

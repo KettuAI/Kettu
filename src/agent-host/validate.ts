@@ -175,6 +175,8 @@ import {
   ROUTINE_NAME_CHARS,
   ROUTINE_OPTION_CHARS,
   ROUTINE_OPTION_LIMIT,
+  ROUTINE_PATH_CHARS,
+  ROUTINE_READ_ROOTS_LIMIT,
   PROMPT_CHARS,
   type RoutineChanges,
   type RoutineDraft,
@@ -1202,6 +1204,24 @@ function routineProjectPath(o: Fields, platform: Platform): string | null {
   return o.projectPath === null ? null : absolutePath(o, 'projectPath', platform)
 }
 
+/** 校验定时任务的额外可读文件夹列表（必须为合法的本机绝对路径数组，且不超过上限）。 */
+function routineReadRoots(value: unknown, platform: Platform): string[] {
+  if (!Array.isArray(value)) throw invalidParams('readRoots must be a list of folder paths')
+  if (value.length > ROUTINE_READ_ROOTS_LIMIT) {
+    throw invalidParams(`readRoots may have at most ${ROUTINE_READ_ROOTS_LIMIT} folders`)
+  }
+  return value.map((item, index) => {
+    if (typeof item !== 'string' || item.length === 0 || item.length > ROUTINE_PATH_CHARS) {
+      throw invalidParams(`readRoots[${index}] must be a non-empty folder path`)
+    }
+    if (item.includes('\0')) throw invalidParams(`readRoots[${index}] contains a NUL character`)
+    if (!isAbsolutePath(item, platform)) {
+      throw invalidParams(`readRoots[${index}] must be an absolute path`)
+    }
+    return item
+  })
+}
+
 function routineDraft(value: unknown, platform: Platform): RoutineDraft {
   const o = fields(value)
   const name = o.name === undefined ? '' : o.name
@@ -1222,11 +1242,13 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
     name,
     prompt: o.prompt,
     agentId: agentId(o),
     projectPath: routineProjectPath(o, platform),
+    ...(readRoots === undefined ? {} : { readRoots }),
     ...(o.botId === undefined
       ? {}
       : {
@@ -1254,6 +1276,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'prompt',
     'agentId',
     'projectPath',
+    'readRoots',
     'botId',
     'options',
     'trigger',
@@ -1282,6 +1305,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   }
   if (o.agentId !== undefined) changes.agentId = agentId(o)
   if (o.projectPath !== undefined) changes.projectPath = routineProjectPath(o, platform)
+  if (o.readRoots !== undefined) changes.readRoots = routineReadRoots(o.readRoots, platform)
   if (o.botId !== undefined) {
     changes.botId = o.botId === null || o.botId === '' ? null : string(o, 'botId', ID_CHARS)
   }

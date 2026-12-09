@@ -53,6 +53,36 @@ describe('the gate a Bot session runs behind, per level', () => {
     expect(answer('commands', 'execute', ['/work/docs'], roots)).toBeNull()
     expect(answer('commands', 'read', ['/work/docs-private/x'], roots)).toBeNull()
   })
+
+  it('allows outside reads and searches when allowOutsideReads is set, without opening edits or commands', () => {
+    const check = (
+      level: 'read' | 'edit' | 'commands',
+      toolKind: ToolKind,
+      locations: string[],
+      web = false,
+    ) =>
+      scopeAnswer(
+        { level, web },
+        '/work/app',
+        { toolKind, locations, options: ALLOW },
+        'darwin',
+        [],
+        { allowOutsideReads: true },
+      )
+
+    expect(check('read', 'read', ['/work/other/PAPER_TRACKER.md'])).toBe('allow')
+    expect(check('read', 'search', ['/work/other'])).toBe('allow')
+    expect(check('read', 'search', [])).toBe('allow')
+    expect(check('commands', 'read', ['../other/PAPER_TRACKER.md'])).toBe('allow')
+    // 仍须严格拦截项目外写/删/执行、项目内 .git 修改以及未开启 web 的 fetch。
+    expect(check('commands', 'edit', ['/work/other/PAPER_TRACKER.md'])).toBeNull()
+    expect(check('commands', 'delete', ['/work/other/PAPER_TRACKER.md'])).toBeNull()
+    expect(check('commands', 'move', ['/work/other/a.md', '/work/other/b.md'])).toBeNull()
+    expect(check('commands', 'execute', ['/work/other'])).toBeNull()
+    expect(check('commands', 'edit', ['/work/app/.git/config'])).toBeNull()
+    expect(check('read', 'fetch', [], false)).toBeNull()
+    expect(check('read', 'other', ['/work/other/x'])).toBeNull()
+  })
 })
 
 describe('askingModeForScope', () => {
