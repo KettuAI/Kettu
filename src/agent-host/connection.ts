@@ -7,6 +7,7 @@ import type {
   ModelProvider,
   PlanLimit,
   PromptCapabilities,
+  ProviderBalance,
   SessionBranchesResult,
 } from '@shared/agent-host'
 import type { ContextEstimates } from '@shared/context'
@@ -127,6 +128,8 @@ export interface SessionTarget {
 export interface ConnectionHooks {
   traffic(direction: 'in' | 'out', message: unknown): void
   account(account: AgentAccount): void
+  /** The account's balances read alongside its plan limits (such as Codex credits). */
+  balances?(balances: ProviderBalance[]): void
   /** When the agent's stored subscription sign-in ends at the latest, as a turn's result says. */
   signInEnds?(at: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */

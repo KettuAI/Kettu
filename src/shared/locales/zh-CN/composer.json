@@ -121,7 +121,8 @@
       "budget": "预算",
       "tool_calls": "工具调用",
       "tokens": "Token",
-      "usage": "用量"
+      "usage": "用量",
+      "unlimited": "无限制"
     },
     "context": {
       "title": "上下文",

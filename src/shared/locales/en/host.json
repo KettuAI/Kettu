@@ -436,6 +436,7 @@
     "tool_calls": "Tool calls",
     "tokens": "Tokens",
     "usage": "Usage",
+    "unlimited": "Unlimited",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -447,6 +448,9 @@
     "minutes": "{{count}}-minute",
     "hours": "{{count}}-hour",
     "days": "{{count}}-day",
+    "budget": "monthly budget",
+    "usage": "usage",
+    "unlimited": "unlimited",
     "scoped": "{{scope}} {{window}}"
   },
   "agent": {

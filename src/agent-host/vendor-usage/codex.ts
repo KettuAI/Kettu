@@ -1,9 +1,16 @@
-// Codex's rate-limit reset credits, which its app-server does not report: read from the ChatGPT
-// backend the Codex CLI itself asks (CLI 0.170.0), with the ChatGPT sign-in the CLI keeps in its
+// Codex's rate-limit reset credits and Enterprise usage supplement, read from the ChatGPT
+// backend the Codex CLI itself asks (CLI 0.170.0+), with the ChatGPT sign-in the CLI keeps in its
 // auth.json. The token is read in memory for the requests and dropped.
 
 import path from 'node:path'
 import type { PlanResets, ResetSpendCode } from '@shared/agent-host'
+import { mapRateLimitsResponse, type MappedRateLimits } from '../codex/account'
+import type {
+  CreditsSnapshot,
+  RateLimitSnapshot,
+  RateLimitWindow,
+  SpendControlLimitSnapshot,
+} from '../codex/protocol'
 import { t } from '../i18n'
 import { number, object, time } from './common'
 import {
@@ -62,10 +69,20 @@ async function signIn(place: CodexPlace): Promise<SignIn | null> {
   if (text === null) return null
   const tokens = object(object(parseSignIn(text))?.tokens)
   const token = typeof tokens?.access_token === 'string' ? tokens.access_token.trim() : ''
-  const account = object(
+  // 多工作空间（含 Enterprise）登录时，CLI 在 `tokens.account_id` 记录当前选中的工作空间 ID。
+  const accountFromTokens =
+    typeof tokens?.account_id === 'string' && tokens.account_id.trim()
+      ? tokens.account_id.trim()
+      : null
+  const accountFromClaims = object(
     claims(tokens?.id_token)?.['https://api.openai.com/auth'],
   )?.chatgpt_account_id
-  if (!token || typeof account !== 'string' || !account) return null
+  const account =
+    accountFromTokens ??
+    (typeof accountFromClaims === 'string' && accountFromClaims.trim()
+      ? accountFromClaims.trim()
+      : null)
+  if (!token || !account) return null
   return { token, account }
 }
 
@@ -92,6 +109,198 @@ function ask(
     },
     place,
   )
+}
+
+function stringOrNumberText(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed ? trimmed : null
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return null
+}
+
+function parseWhamWindow(raw: unknown, now: number): RateLimitWindow | null {
+  const win = object(raw)
+  if (!win) return null
+  const usedPercent = number(win.used_percent ?? win.usedPercent)
+  if (usedPercent === null) return null
+  const windowSeconds = number(win.limit_window_seconds ?? win.limitWindowSeconds)
+  const windowMins =
+    windowSeconds !== null && windowSeconds > 0
+      ? Math.round(windowSeconds / 60)
+      : number(win.window_duration_mins ?? win.windowDurationMins)
+  const resetAtMs = time(win.reset_at ?? win.resets_at ?? win.resetsAt)
+  const resetAfterSeconds = number(win.reset_after_seconds ?? win.resetAfterSeconds)
+  const resetsAt =
+    resetAtMs !== null
+      ? Math.floor(resetAtMs / 1000)
+      : resetAfterSeconds !== null && resetAfterSeconds > 0
+        ? Math.floor(now / 1000) + Math.round(resetAfterSeconds)
+        : null
+  return {
+    usedPercent,
+    windowDurationMins: windowMins !== null && windowMins > 0 ? windowMins : null,
+    resetsAt,
+  }
+}
+
+function parseWhamCredits(raw: unknown): CreditsSnapshot | null {
+  const credits = object(raw)
+  if (!credits) return null
+  const hasCredits = credits.has_credits === true || credits.hasCredits === true
+  const unlimited = credits.unlimited === true
+  const balance = stringOrNumberText(credits.balance)
+  const overageLimitReached =
+    credits.overage_limit_reached === true || credits.overageLimitReached === true
+  return {
+    hasCredits,
+    unlimited,
+    balance,
+    ...(overageLimitReached ? { overageLimitReached } : {}),
+  }
+}
+
+function parseWhamSpendControl(raw: unknown): {
+  reached: boolean | null
+  individualLimit: SpendControlLimitSnapshot | null
+} {
+  const control = object(raw)
+  if (!control) return { reached: null, individualLimit: null }
+  const reached = typeof control.reached === 'boolean' ? control.reached : null
+  const individual = object(control.individual_limit ?? control.individualLimit)
+  if (!individual) return { reached, individualLimit: null }
+
+  const limitText = stringOrNumberText(individual.limit)
+  let usedText = stringOrNumberText(individual.used)
+  const limitNum = number(individual.limit)
+  const remainingNum = number(individual.remaining)
+  if (usedText === null && limitNum !== null && remainingNum !== null && limitNum >= remainingNum) {
+    usedText = String(Math.max(0, limitNum - remainingNum))
+  }
+  const usedNum = number(usedText)
+  let remainingPercent = number(individual.remaining_percent ?? individual.remainingPercent)
+  if (remainingPercent === null) {
+    const usedPercent = number(individual.used_percent ?? individual.usedPercent)
+    if (usedPercent !== null) {
+      remainingPercent = Math.max(0, Math.min(100, 100 - usedPercent))
+    } else if (usedNum !== null && limitNum !== null && limitNum > 0) {
+      remainingPercent = Math.max(0, Math.min(100, Math.round((1 - usedNum / limitNum) * 100)))
+    }
+  }
+  if (remainingPercent === null) return { reached, individualLimit: null }
+
+  const resetMs = time(individual.reset_at ?? individual.resets_at ?? individual.resetsAt)
+  const unit =
+    typeof individual.unit === 'string' && individual.unit.trim() ? individual.unit.trim() : null
+  return {
+    reached,
+    individualLimit: {
+      unit,
+      limit: limitText ?? '',
+      used: usedText ?? '',
+      remainingPercent,
+      resetsAt: resetMs === null ? null : Math.floor(resetMs / 1000),
+    },
+  }
+}
+
+/** `/backend-api/wham/usage` 解析出的套餐标识、窗口限额与余额补充信息。 */
+export interface CodexWhamUsage extends MappedRateLimits {
+  planType: string | null
+}
+
+/** 解析 `/backend-api/wham/usage` 响应中的企业版与通用限额、消费控制及积分余额。 */
+export function parseCodexWhamUsage(usage: unknown, now: number): CodexWhamUsage | null {
+  const root = object(usage)
+  if (!root) return null
+  const planType =
+    typeof root.plan_type === 'string' && root.plan_type.trim()
+      ? root.plan_type.trim()
+      : typeof root.planType === 'string' && root.planType.trim()
+        ? root.planType.trim()
+        : null
+  const rateLimit = object(root.rate_limit ?? root.rateLimit)
+  const credits = parseWhamCredits(root.credits)
+  const spendControl = parseWhamSpendControl(root.spend_control ?? root.spendControl)
+  const reachedType =
+    typeof root.rate_limit_reached_type === 'string'
+      ? root.rate_limit_reached_type
+      : typeof root.rateLimitReachedType === 'string'
+        ? root.rateLimitReachedType
+        : null
+  const additional = Array.isArray(root.additional_rate_limits) ? root.additional_rate_limits : []
+
+  if (
+    planType === null &&
+    rateLimit === null &&
+    credits === null &&
+    spendControl.individualLimit === null &&
+    spendControl.reached === null &&
+    additional.length === 0
+  ) {
+    return null
+  }
+
+  const primarySnapshot: RateLimitSnapshot = {
+    limitId: 'codex',
+    limitName: null,
+    planType,
+    primary: parseWhamWindow(rateLimit?.primary_window ?? rateLimit?.primaryWindow, now),
+    secondary: parseWhamWindow(rateLimit?.secondary_window ?? rateLimit?.secondaryWindow, now),
+    ...(credits ? { credits } : {}),
+    ...(spendControl.individualLimit ? { individualLimit: spendControl.individualLimit } : {}),
+    ...(spendControl.reached !== null ? { spendControlReached: spendControl.reached } : {}),
+    ...(reachedType ? { rateLimitReachedType: reachedType } : {}),
+  }
+
+  const byId: Record<string, RateLimitSnapshot | undefined> = { codex: primarySnapshot }
+  for (const rawEntry of additional) {
+    const entry = object(rawEntry)
+    if (!entry) continue
+    const entryRateLimit = object(entry.rate_limit ?? entry.rateLimit)
+    const limitId =
+      typeof entry.metered_feature === 'string' && entry.metered_feature.trim()
+        ? entry.metered_feature.trim()
+        : typeof entry.limit_id === 'string' && entry.limit_id.trim()
+          ? entry.limit_id.trim()
+          : typeof entry.limitId === 'string' && entry.limitId.trim()
+            ? entry.limitId.trim()
+            : typeof entry.limit_name === 'string' && entry.limit_name.trim()
+              ? entry.limit_name.trim()
+              : null
+    if (!limitId) continue
+    const limitName =
+      typeof entry.limit_name === 'string' && entry.limit_name.trim()
+        ? entry.limit_name.trim()
+        : typeof entry.limitName === 'string' && entry.limitName.trim()
+          ? entry.limitName.trim()
+          : null
+    byId[limitId] = {
+      limitId,
+      limitName,
+      planType,
+      primary: parseWhamWindow(
+        entryRateLimit?.primary_window ?? entryRateLimit?.primaryWindow,
+        now,
+      ),
+      secondary: parseWhamWindow(
+        entryRateLimit?.secondary_window ?? entryRateLimit?.secondaryWindow,
+        now,
+      ),
+    }
+  }
+
+  const mapped = mapRateLimitsResponse(
+    {
+      rateLimits: primarySnapshot,
+      rateLimitsByLimitId: Object.keys(byId).length > 1 ? byId : null,
+    },
+    now,
+    // ChatGPT wham/usage 省略 spend_control.individual_limit.unit 时默认按 credit 计价（对齐官方 Codex CLI）。
+    { defaultSpendUnit: 'credits' },
+  )
+  return { planType, ...mapped }
 }
 
 /** How many credits the account holds, from its usage; null when the reply names none. */
@@ -125,8 +334,10 @@ export function parseCodexResetCredits(reply: unknown, count: number): PlanReset
 
 /** What a read of the credits found, and how the read of their expiries went. */
 export interface CodexResetsRead {
-  resets: PlanResets
+  resets: PlanResets | null
   details: 'read' | 'failed' | 'sign-in-expired'
+  /** 同一次 `/backend-api/wham/usage` 返回的企业版/通用限额与余额补充。 */
+  usage?: CodexWhamUsage
 }
 
 /**
@@ -137,9 +348,21 @@ export interface CodexResetsRead {
 export async function readCodexResets(place: CodexPlace): Promise<CodexResetsRead | null> {
   const signedIn = await signIn(place)
   if (!signedIn) return null
-  const count = parseCodexResetCount(await ask(signedIn, place, { path: '/usage' }))
-  if (count === null) throw new UsageReadError(t('usageRead.noResets', { vendor: VENDOR }))
-  if (count === 0) return { resets: { count, each: [], observedAt: place.now }, details: 'read' }
+  const rawUsage = await ask(signedIn, place, { path: '/usage' })
+  const usage = parseCodexWhamUsage(rawUsage, place.now)
+  const count = parseCodexResetCount(rawUsage)
+  if (count === null) {
+    // 企业版工作空间通常不返回 `rate_limit_reset_credits`，只要 usage 本身合法即正常收敛。
+    if (usage !== null) return { resets: null, details: 'read', usage }
+    throw new UsageReadError(t('usageRead.noResets', { vendor: VENDOR }))
+  }
+  if (count === 0) {
+    return {
+      resets: { count, each: [], observedAt: place.now },
+      details: 'read',
+      ...(usage ? { usage } : {}),
+    }
+  }
   let each: PlanResets['each'] | null = null
   let expired = false
   try {
@@ -154,6 +377,7 @@ export async function readCodexResets(place: CodexPlace): Promise<CodexResetsRea
   return {
     resets: { count, ...(each ? { each } : {}), observedAt: place.now },
     details: each ? 'read' : expired ? 'sign-in-expired' : 'failed',
+    ...(usage ? { usage } : {}),
   }
 }
 

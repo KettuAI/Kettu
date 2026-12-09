@@ -6,7 +6,7 @@ import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/prom
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentAccount } from '@shared/agent-host'
+import type { AgentAccount, ProviderBalance } from '@shared/agent-host'
 import type { MarketServer } from '@shared/marketplace'
 import {
   applyPatches,
@@ -64,15 +64,17 @@ const choice = (label: string, description = '') => ({ label, description })
 
 function hooks() {
   const accounts: AgentAccount[] = []
+  const balances: ProviderBalance[][] = []
   const ignored: string[] = []
   const logs: string[] = []
   const value: ConnectionHooks = {
     traffic: () => {},
     account: (account) => accounts.push(account),
+    balances: (next) => balances.push(next),
     ignored: (_id, what) => ignored.push(what),
     log: (_level, message) => logs.push(message),
   }
-  return { value, accounts, ignored, logs }
+  return { value, accounts, balances, ignored, logs }
 }
 
 async function connect(options: { run?: (o: ProgramOptions) => Promise<ProgramRun> } = {}) {
@@ -3561,6 +3563,64 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       expect.objectContaining({ window: 'five_hour', usedPercent: 35 }),
       expect.objectContaining({ window: 'seven_day', usedPercent: 12 }),
     ])
+  })
+
+  it('maps Enterprise individualLimit, null windowDurationMins, credits and sparse updates (#4841)', async () => {
+    const { server, connection, balances } = await connect()
+    server.on('account/rateLimits/read', () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise_cbp_usage_based',
+        primary: null,
+        secondary: null,
+        individualLimit: {
+          unit: 'usd',
+          used: '958.26',
+          limit: '5682.00',
+          remainingPercent: 83,
+          resetsAt: 1_798_761_600,
+        },
+        credits: {
+          hasCredits: true,
+          unlimited: false,
+          balance: '4723.74',
+        },
+      },
+      rateLimitsByLimitId: null,
+    }))
+    const limits = await connection.readLimits()
+    expect(limits).toEqual([
+      expect.objectContaining({
+        window: 'monthly',
+        usedPercent: 17,
+        resetsAt: 1_798_761_600_000,
+        amount: { used: 958.26, total: 5682, unit: 'USD' },
+      }),
+    ])
+    expect(balances).toEqual([[{ label: 'Balance', amount: 4723.74, currency: 'credits' }]])
+
+    // 稀疏推送不带 credits 时不应清空已上报的余额，且应保留 windowDurationMins === null 的窗口。
+    const { sessionId } = await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register(sessionId, t.target)
+
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise',
+        primary: { usedPercent: 22, windowDurationMins: null, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: null,
+      },
+    })
+    await until(() => t.effects.some((effect) => effect.kind === 'limit'))
+    expect(t.effects).toContainEqual({
+      kind: 'limit',
+      limit: expect.objectContaining({ window: 'usage', usedPercent: 22 }),
+    })
+    expect(balances).toHaveLength(1)
   })
 })
 

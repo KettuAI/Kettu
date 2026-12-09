@@ -121,7 +121,8 @@
       "budget": "Budget",
       "tool_calls": "Tool calls",
       "tokens": "Tokens",
-      "usage": "Usage"
+      "usage": "Usage",
+      "unlimited": "Unlimited"
     },
     "context": {
       "title": "Context",

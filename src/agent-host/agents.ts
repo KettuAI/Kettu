@@ -64,7 +64,9 @@ import {
   readCodexResets,
   spendCodexReset,
   type CodexPlace,
+  type CodexWhamUsage,
 } from './vendor-usage/codex'
+import { chatGptPlanLabel, mergeCodexWhamSupplement, planName } from './codex/account'
 import type { VendorUsage } from './vendor-usage/common'
 import type { ToolListing } from './tool-gateway'
 import {
@@ -4947,6 +4949,12 @@ export class AgentManager {
         }
       },
       account: (account) => this.setAccount(slot, account),
+      balances: (balances) => {
+        if (throughGateway(slot) || codexWithoutChatGptAuth(slot)) return
+        if (JSON.stringify(slot.balances) === JSON.stringify(balances)) return
+        slot.balances = balances
+        this.emit(slot)
+      },
       signInEnds: (at) => {
         // A process that has not yet noticed a new sign-in still reports the old one's end.
         const known = slot.account?.signInEnds
@@ -5043,19 +5051,31 @@ export class AgentManager {
       slot.account = { ...slot.account, signInEnds: ends }
     }
     // A gateway has no plan: windows kept from a sign-in before it would show as its limits.
-    if (throughGateway(slot) || claudeWithoutSubscription(slot)) {
+    if (throughGateway(slot) || claudeWithoutSubscription(slot) || codexWithoutChatGptAuth(slot)) {
       slot.limits.clear()
+      slot.balances = []
       slot.limitsError = null
+      if (slot.def.id === 'codex') {
+        slot.resets = null
+        slot.resetsError = null
+      }
+    }
+    if (named.kind === 'none') {
+      slot.balances = []
     }
     slot.signIn = named.kind === 'none' ? 'required' : 'signed-in'
-    if (
-      before?.kind !== slot.account?.kind ||
-      accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
-    ) {
+    const identityChanged = accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
+    if (before?.kind !== slot.account?.kind || identityChanged) {
       this.resetLimitsBackoff(slot)
+      if (slot.def.id === 'codex' && before !== null && identityChanged) {
+        slot.balances = []
+        slot.resets = null
+        slot.resetsError = null
+        slot.resetsReadAt = 0
+      }
     }
     this.emit(slot)
-    if (accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))) {
+    if (identityChanged) {
       void this.hooks.accountChanged(slot.id)
     }
     if (wasRequired && slot.signIn === 'signed-in') this.hooks.signedIn(slot.id)
@@ -5774,6 +5794,7 @@ export class AgentManager {
       slot.limitsReadAt = now
       slot.limitsError = null
       slot.limits.clear()
+      slot.balances = []
       this.emit(slot)
       return
     }
@@ -5790,8 +5811,10 @@ export class AgentManager {
     }
     if (slot.def.id === 'codex' && slot.signIn === 'required') {
       // 已明确未登录时直接收敛限额状态，避免强行调 account/rateLimits/read 产生多余报错。
-      const hadLimits = slot.limits.size > 0 || slot.limitsError !== null
+      const hadLimits =
+        slot.limits.size > 0 || slot.balances.length > 0 || slot.limitsError !== null
       slot.limits.clear()
+      slot.balances = []
       slot.limitsError = null
       if (hadLimits) this.emit(slot)
       return
@@ -5803,6 +5826,7 @@ export class AgentManager {
       slot.limitsUnsupported = true
       slot.limitsError = null
       slot.limits.clear()
+      slot.balances = []
       this.emit(slot)
       return
     }
@@ -5822,7 +5846,14 @@ export class AgentManager {
     for (const limit of merged) slot.limits.set(limit.window, limit)
     this.emit(slot)
     // The windows do not wait for the reset credits, which arrive in a status of their own.
-    if (slot.def.id === 'codex') void this.readResets(slot)
+    // 当 app-server 未返回任何窗口与余额（例如旧版 Codex CLI 企业版账号）时，等待一次 wham/usage 兜底。
+    if (slot.def.id === 'codex') {
+      if (slot.limits.size === 0 && slot.balances.length === 0) {
+        await this.readResets(slot)
+      } else {
+        void this.readResets(slot)
+      }
+    }
   }
 
   /** Where Codex keeps its ChatGPT sign-in; null for another agent or an unchecked version. */
@@ -5861,11 +5892,13 @@ export class AgentManager {
     const place = this.codexPlace(slot)
     let resets = place ? slot.resets : null
     let error: ResetsError | null = null
+    let whamUsage: CodexWhamUsage | null = null
     if (place) {
       slot.resetsReadAt = place.now
       try {
         const read = await readCodexResets(place)
-        resets = read && read.resets.count > 0 ? read.resets : null
+        resets = read?.resets && read.resets.count > 0 ? read.resets : null
+        whamUsage = read?.usage ?? null
         if (read && read.details !== 'read') {
           error = read.details === 'failed' ? 'details' : read.details
         }
@@ -5885,7 +5918,37 @@ export class AgentManager {
       }, RESETS_RETRY_MS)
       slot.resetsRetry.unref?.()
     }
-    if (JSON.stringify(slot.resets) === JSON.stringify(resets) && slot.resetsError === error) {
+    let usageChanged = false
+    if (
+      whamUsage &&
+      !throughGateway(slot) &&
+      !codexWithoutChatGptAuth(slot) &&
+      slot.account?.kind === 'account'
+    ) {
+      const beforeLimits = [...slot.limits.values()]
+      const beforeBalances = slot.balances
+      const merged = mergeCodexWhamSupplement(beforeLimits, beforeBalances, whamUsage)
+      if (JSON.stringify(beforeLimits) !== JSON.stringify(merged.limits)) {
+        slot.limits.clear()
+        for (const limit of merged.limits) slot.limits.set(limit.window, limit)
+        usageChanged = true
+      }
+      if (JSON.stringify(beforeBalances) !== JSON.stringify(merged.balances)) {
+        slot.balances = merged.balances
+        usageChanged = true
+      }
+      if (
+        whamUsage.planType &&
+        planName(whamUsage.planType) !== null &&
+        slot.account.label === 'ChatGPT'
+      ) {
+        slot.account = { ...slot.account, label: chatGptPlanLabel(whamUsage.planType) }
+        usageChanged = true
+      }
+    }
+    const resetsChanged =
+      JSON.stringify(slot.resets) !== JSON.stringify(resets) || slot.resetsError !== error
+    if (!resetsChanged && !usageChanged) {
       return
     }
     slot.resets = resets

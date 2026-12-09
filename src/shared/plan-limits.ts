@@ -273,6 +273,7 @@ export type WindowKind =
   | 'tool_calls'
   | 'tokens'
   | 'usage'
+  | 'unlimited'
 
 export interface WindowParts {
   /** The OpenCode provider a window belongs to, as it names itself; null for any other. */
@@ -306,7 +307,10 @@ const OTHER_KINDS: Readonly<Record<string, WindowKind>> = {
   auto: 'auto',
   other_models: 'other_models',
   on_demand: 'on_demand',
+  budget: 'budget',
   tool_calls: 'tool_calls',
+  usage: 'usage',
+  unlimited: 'unlimited',
   glm: 'usage',
 }
 
@@ -315,6 +319,7 @@ const OTHER_KINDS: Readonly<Record<string, WindowKind>> = {
 const OTHER_PREFIXES: readonly (readonly [string, WindowKind])[] = [
   ['budget_', 'budget'],
   ['tokens_', 'tokens'],
+  ['usage_', 'usage'],
   ['glm_', 'usage'],
   ['kimi_', 'usage'],
 ]
@@ -370,8 +375,15 @@ export function windowParts(limit: Pick<PlanLimit, 'window' | 'label'>): WindowP
     return { provider, kind: led[1] as WindowKind, count: null, scope }
   }
 
-  const ending = /_(five_hour|seven_day|monthly|annual|\d+_(?:minute|hour|day))$/.exec(id)
-  const pooled = ending && named ? lengthOf(ending[1]!) : null
+  const ending =
+    /_(five_hour|seven_day|monthly|annual|budget|usage|unlimited|\d+_(?:minute|hour|day))$/.exec(id)
+  const pooled =
+    ending && named
+      ? (lengthOf(ending[1]!) ??
+        (Object.hasOwn(OTHER_KINDS, ending[1]!)
+          ? { kind: OTHER_KINDS[ending[1]!]!, count: null }
+          : null))
+      : null
   if (pooled) return { provider, ...pooled, scope: named }
 
   const other =
