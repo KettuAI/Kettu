@@ -15228,3 +15228,55 @@ button.kettu-wf-node.is-selected {
   backdrop-filter: blur(10px);
   box-shadow: var(--thread-float-shadow);
 }
+
+/* 统一收敛 affectUI 运行态双层 mask 扫光与循环微动画至 20fps（光标 10fps）并隔离绘制边界，
+   通过双类名权重覆盖组件内联样式，避免在 100Hz/120Hz 高刷屏上持续满帧提交脏帧给 WindowServer。 */
+.ui-ansc.ui-ansc .ui-ansc__label,
+.ui-thinkc.ui-thinkc .ui-thinkc__shimmer,
+.ui-shm-text.ui-shm-text {
+  contain: paint style;
+  isolation: isolate;
+}
+.ui-ansc.ui-ansc .ui-ansc__glint,
+.ui-thinkc.ui-thinkc .ui-thinkc__glint,
+.ui-stc.ui-stc .ui-stc__glint,
+.ui-cwc.ui-cwc .ui-cwc__glint,
+.ui-shm-text.ui-shm-text .ui-shm-text__glint {
+  contain: paint;
+}
+.ui-ansc.ui-ansc .ui-ansc__glint,
+.ui-ansc.ui-ansc .ui-ansc__glint::after,
+.ui-thinkc.ui-thinkc .ui-thinkc__glint,
+.ui-thinkc.ui-thinkc .ui-thinkc__glint::after,
+.ui-cwc.ui-cwc .ui-cwc__glint,
+.ui-cwc.ui-cwc .ui-cwc__glint::after {
+  animation-timing-function: steps(32, end);
+}
+.ui-stc.ui-stc .ui-stc__glint,
+.ui-stc.ui-stc .ui-stc__glint::after {
+  animation-timing-function: steps(44, end);
+}
+.ui-shm-text.ui-shm-text .ui-shm-text__glint,
+.ui-shm-text.ui-shm-text .ui-shm-text__glint[data-text]::after,
+.ui-shm-text.ui-shm-text .ui-shm-text__glint > span {
+  animation-timing-function: steps(40, end);
+}
+.ui-shm-text.ui-shm-text.kettu-ultra-text .ui-shm-text__glint,
+.ui-shm-text.ui-shm-text.kettu-ultra-text .ui-shm-text__glint[data-text]::after,
+.ui-shm-text.ui-shm-text.kettu-ultra-text .ui-shm-text__glint > span {
+  animation-timing-function: steps(48, end);
+}
+.ui-ansc.ui-ansc[data-phase='writing'] .ui-ansc__mark-big,
+.ui-ansc.ui-ansc[data-phase='writing'] .ui-ansc__mark-small {
+  animation-timing-function: steps(28, end);
+}
+.ui-ansc.ui-ansc .ui-ansc__caret {
+  animation-timing-function: steps(10, end);
+}
+.ui-stc.ui-stc .ui-stc__step-icon[data-status='active'] svg {
+  animation-timing-function: steps(18, end);
+}
+.ui-cwc.ui-cwc .ui-cwc__spinner {
+  contain: layout paint style;
+  animation-timing-function: steps(14, end);
+}

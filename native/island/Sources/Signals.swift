@@ -1,5 +1,12 @@
 import AppKit
+import QuartzCore
 import SwiftUI
+
+/// 限制灵动岛持续循环 CoreAnimation 的帧率范围：保持 30fps 平滑观感，杜绝在 100Hz/120Hz 高刷屏上满帧空跑推高 WindowServer。
+@available(macOS 12.0, *)
+enum SignalAnimationFrameRate {
+  static let loop = CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
+}
 
 /// An agent's mark from the renderer's SVG, or the PNG Chromium drew of one CoreSVG cannot draw.
 enum MarkImages {
@@ -230,6 +237,10 @@ struct TurnDots: NSViewRepresentable {
     view.configure(pattern: pattern, size: size, reduceMotion: reduceMotion)
   }
 
+  static func dismantleNSView(_ view: DotsView, coordinator: ()) {
+    view.stopAnimations()
+  }
+
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: DotsView, context: Context) -> CGSize? {
     CGSize(width: size, height: size)
   }
@@ -345,11 +356,23 @@ final class DotsView: NSView {
             animation.timingFunctions = Array(
               repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: keys.values.count - 1)
           }
+          if #available(macOS 12.0, *) {
+            animation.preferredFrameRateRange = SignalAnimationFrameRate.loop
+          }
           animation.isRemovedOnCompletion = false
           dot.add(animation, forKey: "opacity")
         }
       }
       layer?.addSublayer(dot)
+    }
+  }
+
+  /// 视图移出时显式清除所有循环动画，避免离屏后继续向 Render Server 提交帧。
+  func stopAnimations() {
+    shown = nil
+    for dot in layer?.sublayers ?? [] {
+      dot.removeAllAnimations()
+      dot.removeFromSuperlayer()
     }
   }
 }
@@ -381,6 +404,10 @@ struct SpinnerRing: NSViewRepresentable {
 
   func updateNSView(_ view: SpinnerView, context: Context) {
     view.configure(size: size, reduceMotion: reduceMotion)
+  }
+
+  static func dismantleNSView(_ view: SpinnerView, coordinator: ()) {
+    view.stopAnimations()
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: SpinnerView, context: Context) -> CGSize? {
@@ -434,11 +461,23 @@ final class SpinnerView: NSView {
       spin.toValue = -2 * Double.pi
       spin.duration = 1
       spin.repeatCount = .infinity
+      if #available(macOS 12.0, *) {
+        spin.preferredFrameRateRange = SignalAnimationFrameRate.loop
+      }
       spin.isRemovedOnCompletion = false
       arc.add(spin, forKey: "spin")
     }
     layer?.addSublayer(track)
     layer?.addSublayer(arc)
+  }
+
+  /// 视图移出时显式清除旋转动画，避免离屏后残留循环任务。
+  func stopAnimations() {
+    shown = nil
+    for sublayer in layer?.sublayers ?? [] {
+      sublayer.removeAllAnimations()
+      sublayer.removeFromSuperlayer()
+    }
   }
 }
 

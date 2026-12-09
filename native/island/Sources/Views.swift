@@ -57,7 +57,11 @@ struct IslandRoot: View {
       ZStack(alignment: .top) {
         IslandShape(radius: radius)
           .fill(Theme.surface)
-          .shadow(color: .black.opacity(model.mode == .open ? 0.36 : 0), radius: 20, y: 9)
+          // 仅展开态启用阴影扩散，收起与通知态将半径与偏移归零，避免额外离屏阴影合成及紧凑窗裁切。
+          .shadow(
+            color: .black.opacity(model.mode == .open ? 0.36 : 0),
+            radius: model.mode == .open ? 20 : 0,
+            y: model.mode == .open ? 9 : 0)
         ZStack(alignment: .top) {
           switch model.mode {
           case .hidden, .rest:
@@ -86,10 +90,10 @@ struct IslandRoot: View {
       Spacer(minLength: 0)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    // The panel laid out unseen before it opens, so the island grows to its height in one move.
+    // 展开前隐式预测量面板高度，冻结内部循环信号动画以免隐藏测量层额外向 Render Server 提交帧。
     .overlay(alignment: .top) {
       if model.measuring && model.mode != .open {
-        PanelBody(model: model)
+        PanelBody(model: model, staticSignals: true)
           .padding(.horizontal, Metrics.bodyInset)
           .padding(.top, 6)
           .padding(.bottom, 10)
@@ -127,11 +131,10 @@ extension IslandModel {
   /// title sits in, so the island keeps one outline on every screen.
   var middleWidth: CGFloat { geometry.hasNotch ? geometry.notchWidth : Metrics.plainMiddle }
 
-  /// The island's size in each mode. Collapsed, its two wings match so the middle stays centred
-  /// and follow their content, so it never shows empty black.
-  func frameSize() -> CGSize {
+  /// 计算任意模式下的岛体内容尺寸，支持在模式切换前预估目标窗口尺寸。
+  func frameSize(for targetMode: Mode) -> CGSize {
     let g = geometry
-    switch mode {
+    switch targetMode {
     case .hidden, .rest:
       return CGSize(width: max(g.notchWidth, 1), height: g.notchHeight)
     case .collapsed:
@@ -143,6 +146,11 @@ extension IslandModel {
       let body = min(max(panelHeight, 60), g.maxHeight - openTopBand)
       return CGSize(width: openWidth, height: openTopBand + body)
     }
+  }
+
+  /// 当前模式下的岛体内容尺寸。
+  func frameSize() -> CGSize {
+    frameSize(for: mode)
   }
 
   func radius() -> CGFloat {
@@ -605,6 +613,8 @@ struct PanelContent: View {
 /// or Kettu.
 struct PanelBody: View {
   @ObservedObject var model: IslandModel
+  /// 隐式预测量阶段设为 true，冻结内部循环动画避免无意义帧提交。
+  var staticSignals = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -623,7 +633,8 @@ struct PanelBody: View {
           let oneLine = model.rows.count > Metrics.twoLineRows
           VStack(spacing: oneLine ? 1 : 2) {
             ForEach(model.listRows, id: \.key) { row in
-              SessionRow(model: model, row: row, oneLine: oneLine)
+              SessionRow(
+                model: model, row: row, oneLine: oneLine, staticSignals: staticSignals)
             }
           }
           let more = model.rows.count - model.listRows.count
@@ -792,7 +803,10 @@ struct SessionRow: View {
   @ObservedObject var model: IslandModel
   let row: IslandRow
   let oneLine: Bool
+  var staticSignals = false
   @State private var hover = false
+
+  private var freezeMotion: Bool { model.reduceMotion || staticSignals }
 
   var body: some View {
     let status = model.status(of: row)
@@ -892,7 +906,7 @@ struct SessionRow: View {
   @ViewBuilder private func trailingItems(_ status: String) -> some View {
     HStack(spacing: 7) {
       if let subagents = row.subagents {
-        SubagentBadge(subagents: subagents, reduceMotion: model.reduceMotion)
+        SubagentBadge(subagents: subagents, reduceMotion: freezeMotion)
       }
       trailing(status)
     }
@@ -972,11 +986,11 @@ struct SessionRow: View {
     case "waiting", "sign_in":
       WaitingDot(size: 8)
     case "failed", "limited", "stuck":
-      SignalView(signal: model.signal(of: row) ?? .failed, size: 14, reduceMotion: model.reduceMotion)
+      SignalView(signal: model.signal(of: row) ?? .failed, size: 14, reduceMotion: freezeMotion)
     case "running", "starting":
       TurnDots(
         pattern: status == "starting" ? .think : TurnDots.Pattern(phase: row.phase), size: 12,
-        reduceMotion: model.reduceMotion)
+        reduceMotion: freezeMotion)
     default:
       if let share = model.cacheEnding(row.cache) {
         CacheRing(share: share)
