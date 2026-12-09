@@ -2309,6 +2309,7 @@
       "modalTitle": "Official relay regions",
       "modalDescription": "Choose which official Kettu relay region to prefer when connecting to other computers. Self-hosted relays are configured per computer and never mixed here.",
       "modalPerHostNote": "If a computer also has a self-hosted relay, open that computer’s detail page to choose Auto, Prefer own, or Official only.",
+      "unavailableNote": "Your previously selected region is not in the current list. Using Automatic for now; your saved choice will resume when it is available again.",
       "auto": {
         "name": "Automatic",
         "summaryTitle": "Automatic",

@@ -726,3 +726,97 @@ export function percentiles(samples: readonly number[]): { median: number; p90: 
   const rank = (p: number): number => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)]!
   return { median: Math.round(rank(0.5)), p90: Math.round(rank(0.9)) }
 }
+
+/** 可参与官方中继节点统一排序的最小节点结构。 */
+export interface SortableOfficialRelayNode {
+  rtt: number | null
+  inUse?: boolean
+}
+
+function validMeasuredRtt(rtt: number | null | undefined): number | null {
+  return typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0 ? rtt : null
+}
+
+/**
+ * 统一排序官方中继节点：使用中优先 → 实测 RTT 升序（已测优先于未测）→ 原序。
+ * 返回新数组，不修改入参顺序。
+ */
+export function sortOfficialRelayNodes<T extends SortableOfficialRelayNode>(
+  nodes: readonly T[],
+): T[] {
+  return nodes
+    .map((node, order) => ({
+      node,
+      order,
+      inUse: node.inUse === true,
+      rtt: validMeasuredRtt(node.rtt),
+    }))
+    .sort((a, b) => {
+      if (a.inUse !== b.inUse) return a.inUse ? -1 : 1
+      if (a.rtt !== null && b.rtt !== null && a.rtt !== b.rtt) return a.rtt - b.rtt
+      if (a.rtt === null && b.rtt !== null) return 1
+      if (a.rtt !== null && b.rtt === null) return -1
+      return a.order - b.order
+    })
+    .map(({ node }) => node)
+}
+
+/** 官方中继路由选择解析结果，统一供外层摘要与节点选择弹窗消费。 */
+export interface OfficialRelaySelection<T extends SortableOfficialRelayNode & { id: string }> {
+  /** 当前生效模式：命中可用清单时为手动固定，否则回退为自动择优。 */
+  mode: 'auto' | 'manual'
+  /** 生效选中态（`'auto'` 或 `'official:<id>'`），用于统一外层摘要与弹窗单选态。 */
+  activePreference: string
+  /** 归一化后的持久化官方/自动偏好，原选节点暂不可用时保持不变以便恢复。 */
+  persistedPreference: string
+  /** 持久化偏好指向的官方节点不在当前可用清单时记录其 ID，否则为 `null`。 */
+  unavailablePreferenceId: string | null
+  /** 按「使用中优先 → 实测 RTT 升序 → 原序」排序后的官方节点清单。 */
+  orderedNodes: T[]
+  /** 摘要展示的主节点（手动模式为命中节点，自动模式为排序后首节点）。 */
+  activeNode: T | null
+}
+
+/**
+ * 解析客户端官方中继路由展示状态与排序清单：
+ * - 当持久化偏好为官方节点且命中当前清单时，保持手动固定态；
+ * - 当持久化偏好不在当前清单时，外层与弹窗统一回退高亮 `'auto'` 并标记缺失节点 ID，
+ *   同时保留 `persistedPreference` 以便切回直连或清单恢复后自动生效。
+ */
+export function resolveOfficialRelaySelection<T extends SortableOfficialRelayNode & { id: string }>(
+  nodes: readonly T[],
+  preference: string,
+): OfficialRelaySelection<T> {
+  const orderedNodes = sortOfficialRelayNodes(nodes)
+  const parsed = parseRelayPreference(preference)
+  const persistedPreference = parsed.kind === 'official' ? serializeRelayPreference(parsed) : 'auto'
+  if (parsed.kind === 'official') {
+    const matched = orderedNodes.find((node) => node.id === parsed.id) ?? null
+    if (matched) {
+      return {
+        mode: 'manual',
+        activePreference: persistedPreference,
+        persistedPreference,
+        unavailablePreferenceId: null,
+        orderedNodes,
+        activeNode: matched,
+      }
+    }
+    return {
+      mode: 'auto',
+      activePreference: 'auto',
+      persistedPreference,
+      unavailablePreferenceId: parsed.id,
+      orderedNodes,
+      activeNode: orderedNodes[0] ?? null,
+    }
+  }
+  return {
+    mode: 'auto',
+    activePreference: 'auto',
+    persistedPreference: 'auto',
+    unavailablePreferenceId: null,
+    orderedNodes,
+    activeNode: orderedNodes[0] ?? null,
+  }
+}
