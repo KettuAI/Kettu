@@ -39,7 +39,7 @@ export interface TestPlace {
   /** The version its latest release redirect names. */
   latest: string
   /** What it serves under `download/v<version>/`, by `<version>/<name>`. */
-  files: Record<string, string>
+  files: Record<string, string | Uint8Array>
 }
 
 /**
@@ -51,7 +51,8 @@ export function releasesFetch(places: Record<string, TestPlace>): {
   requests: string[]
 } {
   const requests: string[] = []
-  const served = (async (input: string | URL | Request) => {
+  const served = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.signal?.aborted) throw init.signal.reason ?? new Error('Aborted')
     const url = String(input)
     requests.push(url)
     for (const [base, place] of Object.entries(places)) {
@@ -64,7 +65,11 @@ export function releasesFetch(places: Record<string, TestPlace>): {
       const prefix = `${base}/download/v`
       if (url.startsWith(prefix)) {
         const body = place.files[url.slice(prefix.length)]
-        return body === undefined ? new Response('not found', { status: 404 }) : new Response(body)
+        if (body === undefined) return new Response('not found', { status: 404 })
+        const bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body)
+        return new Response(bytes, {
+          headers: { 'content-length': String(bytes.byteLength) },
+        })
       }
     }
     throw new TypeError('fetch failed')
