@@ -174,6 +174,7 @@
     "hint": "This page keeps its own size. Resizing the panel only scales it.",
     "menu": "Page size",
     "menuDetail": "{{label}} · {{detail}}",
+    "disabledAgent": "Page size · {{agent}} is controlling this page. Take over or wait for it to finish to resize.",
     "fit": "Fill pane",
     "fitScale": "100%",
     "desktop": "Desktop",

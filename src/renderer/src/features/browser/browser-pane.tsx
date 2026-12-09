@@ -28,6 +28,7 @@ import { useTranslation } from 'react-i18next'
 import { isBotWorkSession } from '@shared/bots'
 import {
   fitPageViewport,
+  isAgentOwnedBrowserTab,
   isAnnotatableBrowserUrl,
   isUsableBrowserFrame,
   PANE_PAGE_SIZE_MODES,
@@ -513,8 +514,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
 
   const url = state?.url ?? null
   const annotating = state?.annotating === true
-  const agentOwnsSelected =
-    state?.control.kind === 'agent' && state.selected !== null && state.selected === state.agentTab
+  const agentOwnsSelected = isAgentOwnedBrowserTab(state)
   const noticeBlocksAnnotate =
     state?.notice?.kind === 'load-failed' ||
     state?.notice?.kind === 'crashed' ||
@@ -634,11 +634,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 onNavigate={navigate}
                 trailing={
                   readOnly ? undefined : (
-                    <SignInChip
-                      url={url}
-                      sessionId={sessionId}
-                      hidden={state.control.kind === 'agent' && state.selected === state.agentTab}
-                    />
+                    <SignInChip url={url} sessionId={sessionId} hidden={agentOwnsSelected} />
                   )
                 }
               />
@@ -656,6 +652,10 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                       sessionId={sessionId}
                       viewport={state.viewport}
                       percent={fittedPercent}
+                      disabled={agentOwnsSelected}
+                      disabledTooltip={
+                        agentOwnsSelected ? t('viewport.disabledAgent', { agent: name }) : undefined
+                      }
                     />
                   )}
                 </>
@@ -947,23 +947,31 @@ function AnnotateToggleButton({
 }
 
 /**
- * The size mode of the selected tab's page: native pane fill (100%), responsive desktop width
- * (1280px wide, full pane height), or fixed device presets (tablet, phone, or custom).
+ * 选中标签页的页面尺寸模式菜单：适应窗口（100%）、响应式桌面宽度（1280px 宽，撑满面板高度）
+ * 或固定设备预设（平板、手机、自定义）。当 Agent 正在控制该标签页时禁用触发按钮，并用外层
+ * span 承载 TooltipTrigger，避免 disabled button 吞掉 pointer 与键盘 focus 事件。
  */
 function PageSizeMenu({
   sessionId,
   viewport,
   percent,
+  disabled,
+  disabledTooltip,
 }: {
   sessionId: string
   viewport: PageSize | null
-  /** The rendered scale percentage of `viewport` inside the current pane frame. */
+  /** 当前视口在面板框内的渲染缩放百分比。 */
   percent: number | null
+  /** Agent 独占控制当前标签页时禁用尺寸切换。 */
+  disabled: boolean
+  /** 禁用态下的提示文案。 */
+  disabledTooltip?: string
 }) {
   const { t } = useTranslation('browser')
   const chosen = viewport?.name ?? 'fit'
   const label = t('viewport.menu')
   const choose = (value: unknown) => {
+    if (disabled) return
     if (!(PANE_PAGE_SIZE_MODES as readonly unknown[]).includes(value) || value === chosen) return
     void window.kettu.browser
       .setPageSize(sessionId, value as PanePageSizeMode)
@@ -977,12 +985,48 @@ function PageSizeMenu({
       : sizeOf(size)
   const showDesktopScale = viewport?.name === 'desktop' && percent !== null && percent < 100
   const tooltipDetail = viewport ? scaledOf(viewport, percent) : t('viewport.fit')
+  const tooltipText = t('viewport.menuDetail', { label, detail: tooltipDetail })
+  const buttonClassName = showDesktopScale
+    ? 'kp-tool kp-size-btn app-region-no-drag'
+    : 'kp-tool app-region-no-drag'
+  const buttonContent = (
+    <>
+      <PaneIcon icon={chosen === 'custom' ? ComputerIcon : SIZE_ICONS[chosen]} />
+      {showDesktopScale && <span>{percent}%</span>}
+    </>
+  )
   const noteOf = (mode: PanePageSizeMode): string => {
     if (mode === 'fit') return t('viewport.fitScale')
     if (mode === 'desktop') {
       return viewport?.name === 'desktop' ? scaledOf(viewport, percent) : t('viewport.desktopNote')
     }
     return sizeOf(PAGE_SIZES[mode])
+  }
+  if (disabled) {
+    return (
+      <Tooltip>
+        {/* 禁用按钮不接收 pointer 与 focus 事件，外层 span 承接悬停与键盘聚焦以展示占用说明。 */}
+        <TooltipTrigger
+          render={
+            <span
+              tabIndex={0}
+              className="inline-flex shrink-0 rounded-[6px] outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus app-region-no-drag"
+            />
+          }
+        >
+          <button
+            type="button"
+            aria-label={label}
+            disabled
+            data-browser-page-size-toggle=""
+            className={buttonClassName}
+          >
+            {buttonContent}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>{disabledTooltip ?? tooltipText}</TooltipContent>
+      </Tooltip>
+    )
   }
   return (
     <DropdownMenu>
@@ -994,22 +1038,16 @@ function PageSizeMenu({
                 <button
                   type="button"
                   aria-label={label}
-                  className={
-                    showDesktopScale
-                      ? 'kp-tool kp-size-btn app-region-no-drag'
-                      : 'kp-tool app-region-no-drag'
-                  }
+                  data-browser-page-size-toggle=""
+                  className={buttonClassName}
                 />
               }
             />
           }
         >
-          <PaneIcon icon={chosen === 'custom' ? ComputerIcon : SIZE_ICONS[chosen]} />
-          {showDesktopScale && <span>{percent}%</span>}
+          {buttonContent}
         </TooltipTrigger>
-        <TooltipContent>
-          {t('viewport.menuDetail', { label, detail: tooltipDetail })}
-        </TooltipContent>
+        <TooltipContent>{tooltipText}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className="min-w-60">
         <DropdownMenuGroup>
