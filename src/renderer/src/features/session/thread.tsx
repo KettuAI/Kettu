@@ -538,7 +538,7 @@ function OlderLoading({ sessionId }: { sessionId: string }) {
       aria-hidden
       className="ks-older-loading pointer-events-none absolute inset-x-0 top-3 z-10 flex animate-in justify-center animation-duration-(--duration-base) animation-delay-(--duration-base) fade-in [animation-fill-mode:both]"
     >
-      <Spinner className="size-4 text-muted-foreground" />
+      <Spinner className="ks-older-loading__spinner size-4 text-muted-foreground" />
     </div>
   )
 }

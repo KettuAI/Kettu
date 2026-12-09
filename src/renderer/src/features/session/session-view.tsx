@@ -27,10 +27,10 @@ import {
   FLOATING_BOARD_CLOSE_EASING,
   FLOATING_BOARD_EASING,
   FLOATING_BOARD_GLIDE_MS,
-  FLOATING_CARD_SELECTOR,
   initialFloatingBoardGlideState,
   nextFloatingBoardGlideState,
   prepareFloatingBoardGlideDom,
+  readCssClipInsetRight,
   readCssOpacity,
   readCssPx,
   readCssTranslateX,
@@ -443,11 +443,18 @@ function SessionBody({
     (s) => boardHost && isBoardOverlayNow(s, sessionId, phone),
   )
   const showFloatingBoard = boardHost && floatingBoardOpen
+  const glideNaturalEndRef = useRef(false)
   const {
     held: mountFloatingBoard,
     open: layoutFloatingBoard,
     glide: boardGlide,
-  } = useFloatingBoardGlide(sessionId, showFloatingBoard, boardAvailable, overlayFloatingBoard)
+  } = useFloatingBoardGlide(
+    sessionId,
+    showFloatingBoard,
+    boardAvailable,
+    overlayFloatingBoard,
+    glideNaturalEndRef,
+  )
 
   interface OverlayMetricsSnapshot {
     sessionId: string
@@ -459,49 +466,57 @@ function SessionBody({
     findRelLeft: number | null
   }
 
+  interface OverlayStateSnapshot {
+    sessionId: string
+    open: boolean
+    overlay: boolean
+  }
+
   const measureOverlayMetrics = (
     stage: HTMLElement,
     open: boolean,
     overlay: boolean,
   ): OverlayMetricsSnapshot => {
+    const nodes = queryStageGlideNodes(stage, composerGutterRef.current)
     const stageLeft = stage.getBoundingClientRect().left
-    const rail = stage.querySelector<HTMLElement>('.kb-floating-rail')
-    const content =
-      stage.querySelector<HTMLElement>('.ks-composer-gutter > div > div') ??
-      stage.querySelector<HTMLElement>('.ks-thread__slot > .ks-thread__column')
-    const scrollerBtn = stage.querySelector<HTMLElement>(
-      ":is([data-slot='message-scroller-button'], .ks-jump)",
-    )
-    const find = stage.querySelector<HTMLElement>('.ks-find')
+    const content = nodes.composerColEl ?? nodes.threadColEl
     return {
       sessionId,
       open,
       overlay,
-      height: rail?.getBoundingClientRect().height ?? 0,
+      height: nodes.railEl?.getBoundingClientRect().height ?? 0,
       contentRelLeft: content ? content.getBoundingClientRect().left - stageLeft : null,
-      scrollerRelLeft: scrollerBtn ? scrollerBtn.getBoundingClientRect().left - stageLeft : null,
-      findRelLeft: find ? find.getBoundingClientRect().left - stageLeft : null,
+      scrollerRelLeft: nodes.scrollerBtnEl
+        ? nodes.scrollerBtnEl.getBoundingClientRect().left - stageLeft
+        : null,
+      findRelLeft: nodes.findEl ? nodes.findEl.getBoundingClientRect().left - stageLeft : null,
     }
   }
 
   const preOverlaySnapshotRef = useRef<OverlayMetricsSnapshot | null>(null)
   const overlayAnimsRef = useRef<Animation[]>([])
-  const overlaySnapshotRef = useRef<OverlayMetricsSnapshot | null>(null)
+  const overlayStateRef = useRef<OverlayStateSnapshot | null>(null)
+  const composerHeightAppliedRef = useRef(false)
+  const glideDomActiveRef = useRef(false)
 
   useLayoutEffect(() => {
     const stage = stageRef.current
     const composer = composerGutterRef.current
-    if (!stage || !composer || !mountFloatingBoard) {
-      stage?.style.removeProperty('--kb-composer-h')
+    // --kb-composer-h 仅用于窄窗叠层看板贴齐输入框上方；宽屏并排模式不触碰该变量，避免开关看板时产生额外读写。
+    if (!stage || !composer || !mountFloatingBoard || !overlayFloatingBoard) {
+      if (composerHeightAppliedRef.current) {
+        stage?.style.removeProperty('--kb-composer-h')
+        composerHeightAppliedRef.current = false
+      }
       return
     }
-    // 将底部输入框区域高度同步到会话舞台，供窄窗叠层看板自动对齐输入框上方而不遮挡输入区。
     let lastHeight = -1
     const syncComposerHeight = (): void => {
       const next = Math.max(0, Math.round(composer.offsetHeight))
       if (next === lastHeight) return
       lastHeight = next
       stage.style.setProperty('--kb-composer-h', `${next}px`)
+      composerHeightAppliedRef.current = true
     }
     syncComposerHeight()
     if (typeof ResizeObserver === 'undefined') return
@@ -515,7 +530,7 @@ function SessionBody({
       resizeDefer.dispose()
       observer.disconnect()
     }
-  }, [mountFloatingBoard, sessionId])
+  }, [mountFloatingBoard, overlayFloatingBoard, sessionId])
 
   useLayoutEffect(() => {
     const stage = stageRef.current
@@ -526,7 +541,7 @@ function SessionBody({
       const nextNarrow = width < MIN_FLOATING_BOARD_STAGE_PX
       const domOverlay = stage.dataset.boardOverlay === 'true'
       const domFloating = stage.dataset.floatingBoard === 'true'
-      if (nextNarrow !== domOverlay && overlayAnimsRef.current.length === 0) {
+      if (domFloating && nextNarrow !== domOverlay && overlayAnimsRef.current.length === 0) {
         preOverlaySnapshotRef.current = measureOverlayMetrics(stage, domFloating, domOverlay)
       }
       setPanelBoardNarrow(sessionId, nextNarrow)
@@ -555,22 +570,28 @@ function SessionBody({
     const stage = stageRef.current
     if (!stage || !boardGlide) {
       interruptedBoardGlide.current = null
-      clearFloatingBoardGlideDom(stage)
+      glideNaturalEndRef.current = false
+      if (glideDomActiveRef.current) {
+        clearFloatingBoardGlideDom(stage)
+        glideDomActiveRef.current = false
+      }
       return
     }
-    const railEl = stage.querySelector<HTMLElement>('.kb-floating-rail')
-    const cardEls = [...stage.querySelectorAll<HTMLElement>(FLOATING_CARD_SELECTOR)]
-    const composerColEl = stage.querySelector<HTMLElement>('.ks-composer-gutter > div > div')
-    const threadColEl = stage.querySelector<HTMLElement>('.ks-thread__slot > .ks-thread__column')
+    glideNaturalEndRef.current = false
+
+    // 读批次：一次性采集几何尺寸与列宽上限，期间零 DOM 写入，避免触发二次强制同步样式重算与重排。
+    const {
+      railEl,
+      cardEls,
+      composerColEl,
+      slotEl,
+      threadColEl,
+      columnScrollerEl,
+      scrollerBtnEl,
+      findEl,
+    } = queryStageGlideNodes(stage, composerGutterRef.current)
     const contentEl = composerColEl ?? threadColEl
-    const slotEl =
-      stage.querySelector<HTMLElement>('.ks-thread__slot') ??
-      stage.querySelector<HTMLElement>('.ks-column-scroller')
     const composerGutterEl = composerGutterRef.current
-    const scrollerBtnEl = stage.querySelector<HTMLElement>(
-      ":is([data-slot='message-scroller-button'], .ks-jump)",
-    )
-    const findEl = stage.querySelector<HTMLElement>('.ks-find')
 
     // 优先读取输入框列宽（即 --thread-column）；回退到 .ks-thread__column 时需扣除左右 px-8 内边距。
     let maxColumnWidth: number | null = null
@@ -589,27 +610,32 @@ function SessionBody({
 
     const previous = interruptedBoardGlide.current
     interruptedBoardGlide.current = null
+    const stageWidth = stage.clientWidth
     const railWidth = railEl?.offsetWidth ?? 0
 
+    // 写批次：一次性写入纯合成层过渡变量与属性，后续不再触发同步布局读取。
     const prepared = prepareFloatingBoardGlideDom({
       stage,
       cards: cardEls,
       glide: boardGlide,
-      stageWidth: stage.clientWidth,
+      stageWidth,
       gutterPx: gutterRef.current,
       railWidth,
       maxColumnWidth,
       overlay: overlayFloatingBoard,
       interrupted: previous,
     })
+    glideDomActiveRef.current = prepared.ready
 
+    // 空态/骨架态 .ks-column-scroller 子元素统一通过 WAAPI 合成层 translate 平移，
+    // 兼顾带 animate-in 入场动效的子节点，且无需在 CSS 中使用 :not(.animate-in) 宽选择器。
     const scrollerAnimations: Animation[] = []
-    if (prepared.ready && prepared.mode === 'shift' && prepared.contentFromX !== 0) {
+    if (prepared.ready && Math.abs(prepared.contentFromX) > 0.5 && columnScrollerEl) {
       const easing = boardGlide === 'close' ? FLOATING_BOARD_CLOSE_EASING : FLOATING_BOARD_EASING
-      for (const item of stage.querySelectorAll<HTMLElement>('.ks-column-scroller > .animate-in')) {
-        if (typeof item.animate === 'function') {
+      for (const child of columnScrollerEl.children) {
+        if (child instanceof HTMLElement && typeof child.animate === 'function') {
           scrollerAnimations.push(
-            item.animate([{ translate: `${prepared.contentFromX}px 0` }, { translate: '0px 0' }], {
+            child.animate([{ translate: `${prepared.contentFromX}px 0` }, { translate: '0px 0' }], {
               duration: FLOATING_BOARD_GLIDE_MS,
               easing,
             }),
@@ -619,8 +645,8 @@ function SessionBody({
     }
 
     return () => {
-      if (stage.dataset.boardGlideReady === 'true' && railEl) {
-        const railStyle = getComputedStyle(railEl)
+      // 仅在过渡被中途打断时采集实时合成层状态用于反向衔接；自然结束时跳过多余的 getComputedStyle 读取。
+      if (!glideNaturalEndRef.current && stage.dataset.boardGlideReady === 'true' && railEl) {
         const cardSnapshots = cardEls.map((card) => {
           const style = getComputedStyle(card)
           return {
@@ -628,37 +654,57 @@ function SessionBody({
             opacity: readCssOpacity(style.opacity, boardGlide === 'open' ? 1 : 0),
           }
         })
-        const activeMode = stage.dataset.boardGlideMode === 'space' ? 'space' : 'shift'
-        const fallbackPad = boardGlide === 'open' ? prepared.padTo : prepared.padFrom
-        const currentPadRight = slotEl
-          ? readCssPx(getComputedStyle(slotEl).paddingRight, fallbackPad)
-          : composerGutterEl
-            ? Math.max(
-                0,
-                readCssPx(
-                  getComputedStyle(composerGutterEl).paddingRight,
-                  gutterRef.current + fallbackPad,
-                ) - gutterRef.current,
-              )
-            : fallbackPad
+        let leadingRailTx: number
+        let leadingRailOpacity: number
+        if (cardSnapshots.length > 0) {
+          leadingRailTx = Math.min(...cardSnapshots.map((c) => c.tx))
+          leadingRailOpacity = Math.max(...cardSnapshots.map((c) => c.opacity))
+        } else {
+          const railStyle = getComputedStyle(railEl)
+          leadingRailTx = readCssTranslateX(railStyle.transform)
+          leadingRailOpacity = readCssOpacity(railStyle.opacity, boardGlide === 'open' ? 1 : 0)
+        }
+        const activeMode = stage.dataset.boardGlideMode === 'clip' ? 'clip' : 'shift'
+        let currentClipRight: number | null = null
+        if (activeMode === 'clip') {
+          const slotClip = slotEl ? readCssClipInsetRight(getComputedStyle(slotEl).clipPath) : null
+          if (slotClip !== null) {
+            currentClipRight = slotClip
+          } else if (composerGutterEl) {
+            const composerClip = readCssClipInsetRight(getComputedStyle(composerGutterEl).clipPath)
+            if (composerClip !== null) {
+              currentClipRight = Math.max(0, composerClip - gutterRef.current)
+            }
+          }
+        }
+        let contentTx = 0
+        if (contentEl) {
+          contentTx = readCssTranslateX(getComputedStyle(contentEl).transform)
+        } else if (columnScrollerEl?.firstElementChild instanceof HTMLElement) {
+          contentTx = readCssTranslateX(
+            getComputedStyle(columnScrollerEl.firstElementChild).translate,
+          )
+        }
         interruptedBoardGlide.current = {
           direction: boardGlide,
           mode: activeMode,
-          padRight: currentPadRight,
-          railTx: readCssTranslateX(railStyle.transform),
-          railOpacity: readCssOpacity(railStyle.opacity, boardGlide === 'open' ? 1 : 0),
+          clipRight: currentClipRight,
+          railTx: leadingRailTx,
+          railOpacity: leadingRailOpacity,
           cards: cardSnapshots,
-          contentTx: contentEl ? readCssTranslateX(getComputedStyle(contentEl).transform) : 0,
+          contentTx,
           scrollerTx: scrollerBtnEl
             ? readCssTranslateX(getComputedStyle(scrollerBtnEl).transform)
             : null,
           findTx: findEl ? readCssTranslateX(getComputedStyle(findEl).translate) : null,
         }
       } else {
+        glideNaturalEndRef.current = false
         interruptedBoardGlide.current = null
       }
       for (const anim of scrollerAnimations) anim.cancel()
       clearFloatingBoardGlideDom(stage, cardEls)
+      glideDomActiveRef.current = false
     }
   }, [boardGlide, overlayFloatingBoard])
 
@@ -673,7 +719,7 @@ function SessionBody({
   useLayoutEffect(() => {
     const stage = stageRef.current
     const overlayActive = overlayFloatingBoard && layoutFloatingBoard
-    const prev = overlaySnapshotRef.current
+    const prev = overlayStateRef.current
 
     const cancelOverlayAnims = () => {
       for (const anim of overlayAnimsRef.current) anim.cancel()
@@ -681,6 +727,7 @@ function SessionBody({
       if (stage) delete stage.dataset.boardOverlayTransition
     }
 
+    // 看板关闭、开合滑移中或降动效态下绝不调用 getBoundingClientRect，避免紧跟 glide 写入触发第二次强制重排。
     if (
       !stage ||
       !boardHost ||
@@ -692,31 +739,28 @@ function SessionBody({
       !prev.open
     ) {
       cancelOverlayAnims()
-      if (stage) {
-        const snap = measureOverlayMetrics(stage, layoutFloatingBoard, overlayActive)
-        overlaySnapshotRef.current = snap
-        preOverlaySnapshotRef.current = snap
-      }
+      overlayStateRef.current = { sessionId, open: layoutFloatingBoard, overlay: overlayActive }
+      preOverlaySnapshotRef.current = null
       return
     }
 
     if (prev.overlay === overlayActive) {
-      if (overlayAnimsRef.current.length === 0) {
-        const snap = measureOverlayMetrics(stage, layoutFloatingBoard, overlayActive)
-        overlaySnapshotRef.current = snap
-        preOverlaySnapshotRef.current = snap
-      }
+      overlayStateRef.current = { sessionId, open: layoutFloatingBoard, overlay: overlayActive }
       return
     }
 
-    const railEl = stage.querySelector<HTMLElement>('.kb-floating-rail')
     const wasAnimating = overlayAnimsRef.current.length > 0
     const first = wasAnimating
       ? measureOverlayMetrics(stage, layoutFloatingBoard, prev.overlay)
-      : (preOverlaySnapshotRef.current ?? prev)
+      : preOverlaySnapshotRef.current
 
     cancelOverlayAnims()
+    overlayStateRef.current = { sessionId, open: layoutFloatingBoard, overlay: overlayActive }
+    preOverlaySnapshotRef.current = null
+    if (!first) return
 
+    const nodes = queryStageGlideNodes(stage, composerGutterRef.current)
+    const railEl = nodes.railEl
     const last = measureOverlayMetrics(stage, layoutFloatingBoard, overlayActive)
     const anims: Animation[] = []
     const duration = FLOATING_BOARD_GLIDE_MS
@@ -755,24 +799,36 @@ function SessionBody({
     }
 
     if (first.contentRelLeft !== null && last.contentRelLeft !== null) {
-      pushShift(
-        stage.querySelectorAll<HTMLElement>(
-          ':is(.ks-thread__slot > .ks-thread__column, .ks-width-grips > .ks-thread__column, .ks-column-scroller > *, .ks-sent-back > div, .ks-composer-gutter > div > div)',
-        ),
-        first.contentRelLeft - last.contentRelLeft,
+      const contentTargets: HTMLElement[] = []
+      if (nodes.threadColEl) contentTargets.push(nodes.threadColEl)
+      const gripColEl = nodes.bodyEl?.querySelector<HTMLElement>(
+        ':scope > .ks-width-grips > .ks-thread__column',
       )
+      if (gripColEl) contentTargets.push(gripColEl)
+      const sentBackCardEl = nodes.bodyEl?.querySelector<HTMLElement>(
+        ':scope > .ks-sent-back > .ks-sent-back__card',
+      )
+      if (sentBackCardEl) contentTargets.push(sentBackCardEl)
+      if (nodes.composerColEl) contentTargets.push(nodes.composerColEl)
+      if (nodes.columnScrollerEl) {
+        for (const child of nodes.columnScrollerEl.children) {
+          if (child instanceof HTMLElement) contentTargets.push(child)
+        }
+      }
+      pushShift(contentTargets, first.contentRelLeft - last.contentRelLeft)
     }
 
     if (first.scrollerRelLeft !== null && last.scrollerRelLeft !== null) {
-      pushShift(
-        stage.querySelectorAll<HTMLElement>(
-          ":is([data-slot='message-scroller-button'], .ks-jump, .ks-older-loading > *)",
-        ),
-        first.scrollerRelLeft - last.scrollerRelLeft,
+      const scrollerTargets: HTMLElement[] = []
+      if (nodes.scrollerBtnEl) scrollerTargets.push(nodes.scrollerBtnEl)
+      const olderSpinnerEl = nodes.threadEl?.querySelector<HTMLElement>(
+        ':scope > .ks-older-loading > .ks-older-loading__spinner',
       )
+      if (olderSpinnerEl) scrollerTargets.push(olderSpinnerEl)
+      pushShift(scrollerTargets, first.scrollerRelLeft - last.scrollerRelLeft)
     }
 
-    const findEl = stage.querySelector<HTMLElement>('.ks-find')
+    const findEl = nodes.findEl
     if (
       findEl &&
       typeof findEl.animate === 'function' &&
@@ -797,9 +853,6 @@ function SessionBody({
         }
       }
     }
-
-    overlaySnapshotRef.current = last
-    preOverlaySnapshotRef.current = last
     // eslint-disable-next-line react-hooks/exhaustive-deps -- measureOverlayMetrics reads live DOM for the current stage state
   }, [boardHost, sessionId, layoutFloatingBoard, overlayFloatingBoard, boardGlide])
 
@@ -819,10 +872,13 @@ function SessionBody({
           data-board-glide={boardGlide ? 'true' : undefined}
           style={{ '--kb-scrollbar-gutter': `${gutter}px` } as CSSProperties}
         >
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
             <ProjectPathContext value={folder}>
               {/* The drop zone covers the thread and leaves the composer in view. */}
-              <div className="relative flex min-h-0 flex-1 flex-col" data-thread-body={sessionId}>
+              <div
+                className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
+                data-thread-body={sessionId}
+              >
                 {summary.task && <StepSentBack summary={summary} />}
                 {body}
                 <DropOverlay shown={drop.over} starting={status === 'starting'} agentName={name} />
@@ -834,8 +890,8 @@ function SessionBody({
               className="ks-composer-gutter"
               style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
             >
-              <div className="px-8 pb-6">
-                <div className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
+              <div className="ks-composer-gutter__inner px-8 pb-6">
+                <div className="ks-composer-column mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
                   {!takesMessages && (stateRow || hasSessionSshForwards) && (
                     <ComposerTray
                       key={sessionId}
@@ -939,6 +995,49 @@ function SessionBody({
   )
 }
 
+/** 仅沿舞台外壳直接子代链定位悬浮看板过渡所需节点，避免深度遍历长对话消息子树。 */
+function queryStageGlideNodes(stage: HTMLElement, composerGutterEl: HTMLElement | null) {
+  const mainEl = stage.querySelector<HTMLElement>(':scope > .ks-session-stage__main')
+  const bodyEl = mainEl?.querySelector<HTMLElement>(':scope > .ks-session-stage__body') ?? null
+  const threadEl = bodyEl?.querySelector<HTMLElement>(':scope > .ks-thread') ?? null
+  const railEl = stage.querySelector<HTMLElement>(':scope > .kb-floating-rail')
+  const cardEls = railEl
+    ? [
+        ...railEl.querySelectorAll<HTMLElement>(
+          ':scope > .kb-floating-scroll > .kb-float-stack > .kb-project-card, :scope > .kb-floating-scroll > .kb-float-stack > .kb-float-sections > .kb-rail-slot',
+        ),
+      ]
+    : []
+  const composerColEl =
+    composerGutterEl?.querySelector<HTMLElement>(
+      ':scope > .ks-composer-gutter__inner > .ks-composer-column',
+    ) ?? null
+  const slotEl =
+    threadEl?.querySelector<HTMLElement>(
+      ':scope > [data-slot="message-scroller-viewport"] > .ks-thread__slot',
+    ) ?? null
+  const threadColEl = slotEl?.querySelector<HTMLElement>(':scope > .ks-thread__column') ?? null
+  const columnScrollerEl =
+    bodyEl?.querySelector<HTMLElement>(':scope > .ks-column-scroller') ?? null
+  const scrollerBtnEl =
+    threadEl?.querySelector<HTMLElement>(
+      ':scope > [data-slot="message-scroller-button"], :scope > .ks-jump',
+    ) ?? null
+  const findEl = threadEl?.querySelector<HTMLElement>(':scope > .ks-find') ?? null
+  return {
+    bodyEl,
+    threadEl,
+    railEl,
+    cardEls,
+    composerColEl,
+    slotEl,
+    threadColEl,
+    columnScrollerEl,
+    scrollerBtnEl,
+    findEl,
+  }
+}
+
 /**
  * 控制悬浮看板的滑入/滑出过渡，并在关闭动画结束前保持悬浮轨挂载。
  * 切换会话、切换悬浮可用性、跨越窄窗叠层阈值或启用减少动态效果时直接落位。
@@ -948,6 +1047,7 @@ function useFloatingBoardGlide(
   open: boolean,
   available: boolean,
   overlay: boolean,
+  naturalEndRef?: RefObject<boolean>,
 ) {
   const [state, setState] = useState(() =>
     initialFloatingBoardGlideState(sessionId, open, available, overlay),
@@ -963,10 +1063,11 @@ function useFloatingBoardGlide(
   useEffect(() => {
     if (!next.glide) return
     const timer = setTimeout(() => {
+      if (naturalEndRef) naturalEndRef.current = true
       setState((current) => finishFloatingBoardGlideState(current))
     }, FLOATING_BOARD_GLIDE_MS)
     return () => clearTimeout(timer)
-  }, [next.glide])
+  }, [next.glide, naturalEndRef])
   return next
 }
 
