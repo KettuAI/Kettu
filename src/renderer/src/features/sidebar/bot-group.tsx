@@ -15,6 +15,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
+import { collectBotWorkflowTasks, resolveBotLiveSidebarState } from '@shared/bot-sidebar-state'
 import {
   BOT_WORKING_STATUSES,
   botChats,
@@ -52,6 +53,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
+import { openBotColumn } from '@renderer/stores/bot-panel'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
 import {
@@ -60,6 +62,7 @@ import {
   useSessionsStore,
   type SessionNode,
 } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import {
   botsGroupKey,
   closeBotManage,
@@ -146,7 +149,21 @@ function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boole
 function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
   const bots = useBotsStore(useShallow((s) => botsOn(s.byId, s.homes, hostId)))
   const requestsById = useBotsStore((s) => s.requestsById)
-  return useSessionsStore(
+  const pendingCount = useBotsStore((s) => {
+    if (away) return 0
+    let count = 0
+    for (const bot of bots) {
+      if (bot.paused) continue
+      if (
+        Boolean(s.pendingMain?.[bot.id]) ||
+        botChats(bot).some((chat) => !chat.archived && Boolean(s.pendingChat?.[chat.id]))
+      ) {
+        count++
+      }
+    }
+    return count
+  })
+  const sessionRunning = useSessionsStore(
     (s) =>
       countHostRunningBots({
         bots,
@@ -155,6 +172,7 @@ function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
         away,
       }).runningSessions,
   )
+  return Math.max(sessionRunning, pendingCount)
 }
 
 /**
@@ -463,6 +481,14 @@ const BotRow = memo(function BotRow({
   const tree = useSessionsStore(
     useShallow((s) => botWorkTrees(s.byId).get(bot.id) ?? EMPTY_BOT_TREES),
   )
+  const hasPendingSend = useBotsStore(
+    (s) =>
+      Boolean(s.pendingMain?.[bot.id]) ||
+      openChats.some((chat) => Boolean(s.pendingChat?.[chat.id])),
+  )
+  const workflowTasks = useTasksStore(
+    useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries)),
+  )
   const channels = useBotChannels(bot.id)
 
   const modelChoices = useAgentOptionsStore(
@@ -475,7 +501,24 @@ const BotRow = memo(function BotRow({
     [bot.agentId, bot.model, modelChoices],
   )
 
-  const line = useMemo(() => botRowLine(bot, requests), [bot, requests])
+  const liveState = useMemo(
+    () =>
+      resolveBotLiveSidebarState({
+        bot,
+        openChats,
+        chatSummaries,
+        workSummaries: tree.map((node) => node.summary),
+        workflowTasks,
+        hasPendingSend,
+        away,
+      }),
+    [away, bot, chatSummaries, hasPendingSend, openChats, tree, workflowTasks],
+  )
+
+  const line = useMemo(
+    () => botRowLine(bot, requests, undefined, liveState),
+    [bot, liveState, requests],
+  )
   const idleSummary = useMemo(
     () => botIdleSummary(bot, openChats, chatSummaries, requests),
     [bot, openChats, chatSummaries, requests],
@@ -485,16 +528,23 @@ const BotRow = memo(function BotRow({
     [bot, openChats, chatSummaries, viewing],
   )
   const status = useMemo(
-    () => botStatus(bot, tree, unreadState, away),
-    [bot, tree, unreadState, away],
+    () => botStatus(bot, tree, unreadState, away, liveState),
+    [bot, tree, unreadState, away, liveState],
   )
   const runningSessionCount = useMemo(() => {
     const ownSummaries: Record<string, SessionSummary> = { ...chatSummaries }
     for (const node of tree) ownSummaries[node.summary.id] = node.summary
-    return countBotRunningSessions(bot, ownSummaries, requests, away)
-  }, [bot, chatSummaries, tree, requests, away])
+    return Math.max(
+      countBotRunningSessions(bot, ownSummaries, requests, away),
+      liveState.liveWorkingCount,
+    )
+  }, [bot, chatSummaries, tree, requests, away, liveState.liveWorkingCount])
   const showRowRunningBadge =
     !away && status.waiting === 0 && !status.failed && runningSessionCount > 0
+  const openNeedsYou = () => {
+    openBot(bot.id)
+    openBotColumn(bot.id, 'tasks')
+  }
   const lastActivityAt = useMemo(
     () => botLastActivityAt(bot, openChats, chatSummaries, requests),
     [bot, openChats, chatSummaries, requests],
@@ -568,7 +618,7 @@ const BotRow = memo(function BotRow({
           name={bot.name}
           botId={bot.id}
           size={avatarSize}
-          status={bot.status}
+          status={liveState.effectiveStatus}
           surface="sidebar"
           className={cn(
             'kettu-bot-card__avatar',
@@ -595,6 +645,24 @@ const BotRow = memo(function BotRow({
                 label={t('bots:sidebar.runningCount', { count: runningSessionCount })}
                 className="ml-0"
               />
+            ) : !away && status.waiting > 0 ? (
+              <RowEnd empty={false}>
+                <span
+                  role="button"
+                  tabIndex={-1}
+                  data-bot-needs-dot=""
+                  aria-label={t('bots:sidebar.openNeedsYou')}
+                  title={t('bots:sidebar.openNeedsYou')}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    openNeedsYou()
+                  }}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-full"
+                >
+                  <SessionIndicator status={status} expiring={null} />
+                </span>
+              </RowEnd>
             ) : (
               <RowEnd empty={!hasSessionIndicator(status, null)}>
                 <SessionIndicator status={status} expiring={null} />
@@ -608,6 +676,7 @@ const BotRow = memo(function BotRow({
           away={away}
           homeName={homeName}
           unread={status.unread}
+          onOpenNeedsYou={!away ? openNeedsYou : undefined}
         />
       </span>
     </button>
@@ -741,12 +810,14 @@ function BotRowSub({
   away,
   homeName,
   unread,
+  onOpenNeedsYou,
 }: {
   line: BotLine
   idleSummary: BotIdleSummary
   away: boolean
   homeName: string | undefined
   unread: boolean
+  onOpenNeedsYou?: () => void
 }) {
   const { t } = useTranslation('bots')
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
@@ -766,7 +837,22 @@ function BotRowSub({
     case 'needs':
       content = (
         <>
-          <span className="kettu-bot-row__tag" data-tone="attention">
+          <span
+            role={onOpenNeedsYou ? 'button' : undefined}
+            tabIndex={onOpenNeedsYou ? -1 : undefined}
+            title={onOpenNeedsYou ? t('sidebar.openNeedsYou') : undefined}
+            onPointerDown={onOpenNeedsYou ? (event) => event.stopPropagation() : undefined}
+            onClick={
+              onOpenNeedsYou
+                ? (event) => {
+                    event.stopPropagation()
+                    onOpenNeedsYou()
+                  }
+                : undefined
+            }
+            className={cn('kettu-bot-row__tag', onOpenNeedsYou && 'cursor-pointer hover:underline')}
+            data-tone="attention"
+          >
             {t('sidebar.line.needsYou')}
           </span>
           {line.title && <span className="kettu-bot-row__summary">{line.title}</span>}
@@ -903,6 +989,8 @@ function BotSubChats({
   const archiveChat = useBotsStore((s) => s.archiveChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
   const setDefaultChat = useBotsStore((s) => s.setDefaultChat)
+  const pendingMain = useBotsStore((s) => Boolean(s.pendingMain?.[bot.id]))
+  const pendingChat = useBotsStore((s) => s.pendingChat)
   const [renameTarget, setRenameTarget] = useState<BotChat | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<BotChat | null>(null)
 
@@ -979,7 +1067,9 @@ function BotSubChats({
           const isDefault = defaultChat?.id === chat.id
           const selected = viewing && activeChatId === chat.id
           const isWaiting = (summary?.permissionCount ?? 0) > 0 || chatReqState.waiting.has(chat.id)
+          const isPending = Boolean(pendingChat?.[chat.id]) || (isDefault && pendingMain)
           const isRunning =
+            isPending ||
             summary?.status === 'running' ||
             summary?.status === 'starting' ||
             summary?.status === 'awaiting_permission' ||

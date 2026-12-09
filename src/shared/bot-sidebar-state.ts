@@ -1,0 +1,194 @@
+// Pure helpers for immediate Bot sidebar live working state and Bot-created workflow attribution (#3981).
+
+import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import { botChats, type BotChat, type BotRequest, type BotStatus, type BotView } from '@shared/bots'
+import type { TaskSummary } from '@shared/workflow'
+
+export interface BotLiveSidebarInput {
+  bot: BotView
+  openChats: readonly BotChat[]
+  chatSummaries: Readonly<Record<string, SessionSummary | undefined>>
+  workSummaries: readonly SessionSummary[]
+  workflowTasks?: readonly TaskSummary[]
+  /** True while the user's first message in the main or an open Bot chat is optimistically in flight. */
+  hasPendingSend: boolean
+  away: boolean
+}
+
+export interface BotLiveSidebarState {
+  /** Whether any client-side chat, work session, workflow, or optimistic send is currently active. */
+  isLiveWorking: boolean
+  /** Number of live running open chats, work sessions, workflows, or optimistic in-flight sends. */
+  liveWorkingCount: number
+  /** Single active running workflow title when work is driven by a single workflow task. */
+  singleWorkflowTitle: string | null
+  /** Count of live waiting open chats (awaiting_permission) and Bot-owned waiting workflows. */
+  liveWaitingCount: number
+  /** Single waiting workflow title when a Bot-owned workflow needs the user. */
+  waitingWorkflowTitle: string | null
+  /** Effective BotStatus reflecting optimistic and live session states without waiting for bots.changed. */
+  effectiveStatus: BotStatus
+}
+
+function isLiveChatRunning(summary: SessionSummary | undefined): boolean {
+  if (!summary || summary.archivedAt !== null) return false
+  if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) return false
+  return isActivelyRunning(summary) || summary.status === 'starting'
+}
+
+function isLiveWorkRunning(summary: SessionSummary): boolean {
+  if (summary.archivedAt !== null) return false
+  if ((summary.directPermissionCount ?? 0) > 0) return false
+  // bot_work sessions in awaiting_permission without direct user permission are being auto-reviewed by the Bot.
+  if (summary.status === 'awaiting_permission') return true
+  return isActivelyRunning(summary) || summary.status === 'starting'
+}
+
+/**
+ * Computes immediate client-side live running and waiting signals for a Bot sidebar row by combining:
+ * - optimistic in-flight sends (`pendingMain` / `pendingChat`)
+ * - live `useSessionsStore` status of open Bot chats (`bot_main`)
+ * - live `useSessionsStore` status of active `bot_work` sessions
+ * - Bot-owned running / needs-you Workflow tasks (`useTasksStore`)
+ */
+export function resolveBotLiveSidebarState(input: BotLiveSidebarInput): BotLiveSidebarState {
+  const {
+    bot,
+    openChats,
+    chatSummaries,
+    workSummaries,
+    workflowTasks = [],
+    hasPendingSend,
+    away,
+  } = input
+
+  if (away) {
+    return {
+      isLiveWorking: false,
+      liveWorkingCount: 0,
+      singleWorkflowTitle: null,
+      liveWaitingCount: 0,
+      waitingWorkflowTitle: null,
+      effectiveStatus: bot.paused ? 'paused' : 'idle',
+    }
+  }
+
+  let runningChats = 0
+  let waitingChats = 0
+  for (const chat of openChats) {
+    if (chat.archived || !chat.sessionId) continue
+    const summary = chatSummaries[chat.sessionId]
+    if (!summary || summary.archivedAt !== null) continue
+    if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) {
+      waitingChats++
+    } else if (isLiveChatRunning(summary)) {
+      runningChats++
+    }
+  }
+
+  let runningWork = 0
+  for (const summary of workSummaries) {
+    if (isLiveWorkRunning(summary)) runningWork++
+  }
+
+  const runningWorkflows: TaskSummary[] = []
+  const waitingWorkflows: TaskSummary[] = []
+  for (const task of workflowTasks) {
+    if (task.archivedAt || task.status !== 'running') continue
+    if (task.needsYou) waitingWorkflows.push(task)
+    else runningWorkflows.push(task)
+  }
+
+  const pendingSlot = hasPendingSend && runningChats === 0 ? 1 : 0
+  const liveWorkingCount = runningChats + runningWork + runningWorkflows.length + pendingSlot
+  const isLiveWorking = !bot.paused && (liveWorkingCount > 0 || bot.status === 'running')
+  const liveWaitingCount = waitingChats + waitingWorkflows.length
+  const totalNeeds = Math.max(bot.needsYouCount, liveWaitingCount)
+
+  let effectiveStatus: BotStatus
+  if (bot.paused) effectiveStatus = 'paused'
+  else if (totalNeeds > 0) effectiveStatus = 'needs_you'
+  else if (isLiveWorking) effectiveStatus = 'running'
+  else effectiveStatus = 'idle'
+
+  return {
+    isLiveWorking,
+    liveWorkingCount,
+    singleWorkflowTitle:
+      runningWorkflows.length === 1 && runningChats === 0 && runningWork === 0
+        ? runningWorkflows[0]!.title
+        : null,
+    liveWaitingCount,
+    waitingWorkflowTitle: waitingWorkflows[0]?.title ?? null,
+    effectiveStatus,
+  }
+}
+
+/** Collects all non-archived running Workflow tasks initiated from any chat or work session of `bot`. */
+export function collectBotWorkflowTasks(
+  bot: BotView,
+  requests: readonly BotRequest[],
+  summaries: Readonly<Record<string, TaskSummary>>,
+): TaskSummary[] {
+  const sessionIds = new Set<string>()
+  if (bot.mainSessionId) sessionIds.add(bot.mainSessionId)
+  for (const chat of botChats(bot)) {
+    if (chat.sessionId) sessionIds.add(chat.sessionId)
+  }
+  for (const req of requests) {
+    if (req.botId === bot.id && req.sessionId) sessionIds.add(req.sessionId)
+  }
+  if (sessionIds.size === 0) return []
+  const out: TaskSummary[] = []
+  for (const task of Object.values(summaries)) {
+    if (task.archivedAt || task.status !== 'running') continue
+    if (task.from && sessionIds.has(task.from.sessionId)) out.push(task)
+  }
+  return out
+}
+
+export interface TaskBotOwner {
+  botId: string
+  botName: string | null
+}
+
+/**
+ * Resolves the Bot that created a Workflow task (if any) from its originating session,
+ * checking live session metadata, Bot chat lists, and Bot work requests.
+ */
+export function resolveTaskBotOwner(
+  task: Pick<TaskSummary, 'from'>,
+  sessionsById: Readonly<Record<string, SessionSummary | undefined>>,
+  botsById: Readonly<Record<string, BotView | undefined>>,
+  requestsById: Readonly<Record<string, BotRequest | undefined>>,
+): TaskBotOwner | null {
+  const fromSessionId = task.from?.sessionId
+  if (!fromSessionId) return null
+
+  const summary = sessionsById[fromSessionId]
+  if (summary?.bot?.botId) {
+    const bot = botsById[summary.bot.botId]
+    return {
+      botId: summary.bot.botId,
+      botName: bot?.name?.trim() || summary.bot.botName?.trim() || null,
+    }
+  }
+
+  for (const bot of Object.values(botsById)) {
+    if (!bot) continue
+    if (bot.mainSessionId === fromSessionId) {
+      return { botId: bot.id, botName: bot.name.trim() || null }
+    }
+    if (botChats(bot).some((chat) => chat.sessionId === fromSessionId)) {
+      return { botId: bot.id, botName: bot.name.trim() || null }
+    }
+  }
+
+  for (const req of Object.values(requestsById)) {
+    if (!req || req.sessionId !== fromSessionId) continue
+    const bot = botsById[req.botId]
+    return { botId: req.botId, botName: bot?.name?.trim() || null }
+  }
+
+  return null
+}
