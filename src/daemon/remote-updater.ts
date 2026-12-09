@@ -10,6 +10,7 @@ import path from 'node:path'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
 import {
   restartWaitsFor,
+  summarizeBusyTerminalDetails,
   updateConfirmationChoices,
   type UpdateBusySummary,
   type UpdateConfirmationAction,
@@ -19,6 +20,7 @@ import {
   type UpdatePhase,
   type UpdateStatus,
 } from '@shared/updates'
+import type { RunningWork } from '@shared/ipc'
 import type { AdminUpdates } from '../main/host-admin'
 import { createLogger } from '../main/log'
 import type { SignedRelease } from './signed-release'
@@ -43,6 +45,8 @@ const INSTALL_FLUSH_MS = 150
 export interface DaemonBusyWork {
   sessions: BusySession[]
   terminals: BusyTerminal[]
+  /** Linux systemd 服务以 KillMode=mixed 运行时为 true，重启会终止 cgroup 内全部残留进程。 */
+  systemdCgroupKill?: boolean
 }
 
 export interface DaemonUpdaterDeps {
@@ -102,10 +106,15 @@ export async function spawnDetachedInstallScript(
 
 function summarizeBusy(work: DaemonBusyWork): UpdateBusySummary {
   const waitableSessions = work.sessions.filter(restartWaitsFor).length
+  const backgroundTerminals = work.terminals.filter((terminal) => terminal.background).length
+  const terminalDetails = summarizeBusyTerminalDetails(work.terminals)
   return {
     sessions: work.sessions.length,
     waitableSessions,
     terminals: work.terminals.length,
+    ...(backgroundTerminals > 0 ? { backgroundTerminals } : {}),
+    ...(terminalDetails.length > 0 ? { terminalDetails } : {}),
+    ...(work.systemdCgroupKill ? { systemdCgroupKill: true } : {}),
     unsavedFiles: 0,
   }
 }
@@ -115,7 +124,8 @@ function hasBusyWork(summary: UpdateBusySummary): boolean {
 }
 
 function hasWaitableWork(summary: UpdateBusySummary): boolean {
-  return summary.waitableSessions > 0 || summary.terminals > 0
+  const foregroundTerminals = Math.max(0, summary.terminals - (summary.backgroundTerminals ?? 0))
+  return summary.waitableSessions > 0 || foregroundTerminals > 0
 }
 
 export class DaemonUpdater implements AdminUpdates {
@@ -170,6 +180,20 @@ export class DaemonUpdater implements AdminUpdates {
 
   getStatus(): UpdateStatus {
     return structuredClone(this.status)
+  }
+
+  /** 读取当前守护进程上受重启/更新影响的活跃会话、终端与 cgroup 后台进程摘要。 */
+  async runningWork(): Promise<RunningWork> {
+    try {
+      const work = await this.deps.busyWork(BUSY_TIMEOUT_MS)
+      return {
+        sessions: work.sessions,
+        terminals: work.terminals,
+        ...(work.systemdCgroupKill ? { systemdCgroupKill: true } : {}),
+      }
+    } catch {
+      return { sessions: [], terminals: [] }
+    }
   }
 
   async check(): Promise<UpdateStatus> {

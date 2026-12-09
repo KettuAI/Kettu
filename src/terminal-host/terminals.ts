@@ -36,6 +36,7 @@ import {
   type ShellLog,
   type ShellSpec,
 } from './shell'
+import { collectUnixBusyTerminals, type UnixProcess } from './unix-busy'
 import { hasRunningChildProcess, type WindowsProcess } from './windows-busy'
 
 /** The part of node-pty's `IPty` the manager uses, so tests can drive it with a fake. */
@@ -106,6 +107,8 @@ export interface TerminalManagerOptions {
   log?: ShellLog
   /** Reads the Windows process table once per busy check, or null when it cannot be read. */
   windowsProcesses?: () => Promise<readonly WindowsProcess[] | null>
+  /** 非 Windows 平台在忙碌检查时读取进程表，用于检出内置终端下的后台子进程；不可读时返回 null。 */
+  unixProcesses?: () => Promise<readonly UnixProcess[] | null>
   /** Windows 登录终端追踪子进程结束的轮询间隔（毫秒），测试可覆写。 */
   windowsBusyPollMs?: number
   /** Windows 登录终端在未检测到子进程时的最长等待时长（毫秒），避免无限空转。 */
@@ -1162,14 +1165,28 @@ export class TerminalManager {
     }
   }
 
-  /** Terminals with a command running, for the quit confirmation. */
-  async busy(): Promise<BusyTerminal[]> {
+  /** Terminals with a command or background child process running, for quit/restart confirmation. */
+  async busy(options?: { excludePids?: readonly number[] }): Promise<BusyTerminal[]> {
     const live = [...this.terminals.values()].filter((terminal) => terminal.pty)
     if (live.length === 0) return []
     if (this.options.platform !== 'win32') {
-      return live
-        .filter((terminal) => terminal.info.busy)
-        .map(({ info }) => ({ id: info.id, projectPath: info.projectPath, title: info.title }))
+      for (const terminal of live) this.refreshInfo(terminal)
+      const processes = this.options.unixProcesses
+        ? await Promise.resolve(this.options.unixProcesses()).catch(() => null)
+        : null
+      return collectUnixBusyTerminals(
+        live
+          .filter((terminal) => terminal.pty && this.terminals.has(terminal.info.id))
+          .map((terminal) => ({
+            id: terminal.info.id,
+            projectPath: terminal.info.projectPath,
+            title: terminal.info.title,
+            busy: terminal.info.busy,
+            shellPid: terminal.pty!.pid,
+          })),
+        processes,
+        options?.excludePids,
+      )
     }
     const processes = await Promise.resolve(this.options.windowsProcesses?.()).catch(() => null)
     return live

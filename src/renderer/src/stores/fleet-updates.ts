@@ -590,7 +590,8 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
       !prevStatus.confirmation &&
       isPostConfirmationPhase(prevStatus.phase) &&
       prevStatus.requestId === status.confirmation.requestId &&
-      status.confirmation.busy.unsavedFiles === 0
+      status.confirmation.busy.unsavedFiles === 0 &&
+      (status.confirmation.busy.backgroundTerminals ?? 0) === 0
     ) {
       markConfirmationConsumed(
         hostId,
@@ -866,11 +867,25 @@ export function fleetHostEvent(hostId: string, event: unknown): void {
 async function defaultLegacySshBusyProbe(host: HostStatus): Promise<LegacySshBusyProbeResult> {
   if (host.connection.state !== 'online') return { ok: false }
   try {
+    const knownBusy = runningSessionsByHost(useSessionsStore.getState().byId).get(host.id) ?? 0
+    try {
+      const work = await adminCall(host.id, 'updates.runningWork')
+      if (work.terminals.some((terminal) => terminal.background)) {
+        // 检测到后台终端 / cgroup 进程时禁止旧版 SSH 自动静默重启，避免无提示终止 nohup/setsid 进程。
+        return { ok: false }
+      }
+      return {
+        ok: true,
+        sessions: Math.max(work.sessions.length, knownBusy),
+        terminals: work.terminals.length,
+      }
+    } catch {
+      // 旧版 daemon 尚未提供 updates.runningWork，平滑回退到 sessions.list + terminals.list。
+    }
     const sessions = await hostAt(host.id, 'sessions.list', {})
     const terminals =
       host.connection.terminal === true ? await terminalsAt(host.id, 'terminals.list', {}) : []
     const counted = countBusyHostWork(sessions, terminals)
-    const knownBusy = runningSessionsByHost(useSessionsStore.getState().byId).get(host.id) ?? 0
     return {
       ok: true,
       sessions: Math.max(counted.sessions, knownBusy),

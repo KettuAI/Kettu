@@ -174,4 +174,38 @@ describe('DaemonUpdater', () => {
     expect(t.installs).toHaveLength(0)
     warnSpy.mockRestore()
   })
+
+  it('检测到服务 cgroup 后台进程时暂停确认、附带摘要与 systemdCgroupKill 警示且不提供 whenIdle', async () => {
+    const t = makeUpdater({ [DOWNLOADS]: place(signed('0.2.0'), '0.2.0') })
+    const bgTerm: BusyTerminal = {
+      id: 'cgroup:7777',
+      projectPath: '',
+      title: 'sleep 7777',
+      pid: 7777,
+      background: true,
+    }
+    t.setBusy({ sessions: [], terminals: [bgTerm], systemdCgroupKill: true })
+
+    t.updater.startRemoteDownload(REMOTE_INITIATOR)
+    await waitFor(() => t.updater.getStatus().phase === 'awaiting_confirmation')
+
+    const status = t.updater.getStatus()
+    expect(status.confirmation?.busy).toEqual({
+      sessions: 0,
+      waitableSessions: 0,
+      terminals: 1,
+      backgroundTerminals: 1,
+      terminalDetails: [{ title: 'sleep 7777', pid: 7777, background: true }],
+      systemdCgroupKill: true,
+      unsavedFiles: 0,
+    })
+    expect(status.confirmation?.choices).toEqual(['now', 'cancel'])
+    expect(t.installs).toHaveLength(0)
+
+    await expect(t.updater.runningWork()).resolves.toEqual({
+      sessions: [],
+      terminals: [bgTerm],
+      systemdCgroupKill: true,
+    })
+  })
 })

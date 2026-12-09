@@ -26,8 +26,8 @@ export type Command =
   | { kind: 'version' }
   /** `debug`: this run opens the daemon's and its hosts' inspectors on 127.0.0.1. */
   | { kind: 'run'; debug: boolean }
-  /** Restarts the service; `debug` makes the next run a debug run. */
-  | { kind: 'restart'; debug: boolean }
+  /** Restarts the service; `debug` makes the next run a debug run, `force` skips busy-work confirmation. */
+  | { kind: 'restart'; debug: boolean; force: boolean }
   | { kind: 'status' }
   | { kind: 'devices' }
   | { kind: 'devices-remove'; id: string }
@@ -61,7 +61,8 @@ export type Command =
   | { kind: 'relay-set'; official?: boolean; own?: boolean }
   | { kind: 'service-install' }
   | { kind: 'service-uninstall' }
-  | { kind: 'update' }
+  /** Updates to the latest release; `force` skips active-terminal/background-process confirmation. */
+  | { kind: 'update'; force: boolean }
   /** `noQr`: omit the terminal QR code and print the URL and user code only (`--no-qr`). */
   | { kind: 'login'; noQr: boolean }
   | { kind: 'logout' }
@@ -107,7 +108,8 @@ Runs Kettu's hosts on this computer, for Kettu's clients to connect to.
 
 Commands:
   run                          Run the daemon in the foreground
-  restart                      Restart the service, which kettu service install set up
+  restart [--force|-y]         Restart the service, confirming if built-in terminals or cgroup
+                               background processes (nohup/setsid on Linux) are active
   status                       Say whether the daemon is running, with its details
   devices                      List the devices paired with this computer
   devices remove <id>          Remove a paired device and close its sessions
@@ -137,7 +139,7 @@ Commands:
   relay off                    Turn off both the Kettu relay and your own relay
   service install              Run the daemon as a service that starts with the computer
   service uninstall            Stop the service and remove it
-  update                       Update to the latest release, and the service with it
+  update [--force|-y]          Update to the latest release, and restart the service with it
   login [--no-qr]              Sign in to a Kettu account, confirmed in a browser on any device
   logout                       Sign out of the Kettu account
   report                       Save a problem report: the logs and settings, in a zip, and
@@ -159,7 +161,10 @@ Options:
                                inspectors on 127.0.0.1 for that run only. They have no password,
                                so any program on this computer can run code in the daemon
   -y, --yes                    kettu pair: approve the device for this one-time code without asking;
-                               kettu direct port: change the port without asking
+                               kettu direct port: change the port without asking;
+                               kettu restart / update: skip active terminal and background process confirmation
+  --force                      kettu restart / update: restart without prompting even when built-in
+                               terminals or Linux kettu.service cgroup background processes run
   --link                       kettu pair: omit the terminal QR code (print short code and link only)
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
   -w, --watch                  kettu requests: stay open and approve incoming requests interactively
@@ -193,13 +198,16 @@ Environment:
 Write an IPv6 address in brackets, as [fd00::1]:4567.
 kettu status and the devices, hosts, requests, pair, direct, terminal, relay and verbose commands exit
 with 3 when the daemon is not running. kettu direct exits with 1 when direct connections cannot
-listen. kettu report without a running daemon saves the logs and settings alone.
+listen. kettu report without a running daemon saves the logs and settings alone. On Linux,
+kettu.service keeps KillMode=mixed to prevent orphan leaks, so restarting terminates active built-in
+terminals and any background processes left in its cgroup (including nohup/setsid jobs).
 `
 
 const OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean' },
   yes: { type: 'boolean', short: 'y' },
+  force: { type: 'boolean' },
   link: { type: 'boolean' },
   'no-qr': { type: 'boolean' },
   watch: { type: 'boolean', short: 'w' },
@@ -286,6 +294,8 @@ export function parseCommand(argv: readonly string[]): Command {
 
   const yesOption = given.get('yes')
   const yes = yesOption !== undefined
+  const forceOption = given.get('force')
+  const force = forceOption !== undefined
   const command = parseWords(words, yes)
   if (command.kind === 'usage') return command
   for (const [name, { raw }] of given) {
@@ -294,15 +304,29 @@ export function parseCommand(argv: readonly string[]): Command {
       return { kind: 'usage', message: `${quote(raw)} is only for kettu ${commandName(kind)}` }
     }
   }
-  if (yes && command.kind !== 'pair' && command.kind !== 'direct-port') {
+  if (
+    yes &&
+    command.kind !== 'pair' &&
+    command.kind !== 'direct-port' &&
+    command.kind !== 'restart' &&
+    command.kind !== 'update'
+  ) {
     return {
       kind: 'usage',
-      message: `${quote(yesOption.raw)} is only for kettu pair and kettu direct port`,
+      message: `${quote(yesOption.raw)} is only for kettu pair, kettu direct port, kettu restart and kettu update`,
+    }
+  }
+  if (force && command.kind !== 'restart' && command.kind !== 'update') {
+    return {
+      kind: 'usage',
+      message: `${quote(forceOption.raw)} is only for kettu restart and kettu update`,
     }
   }
   const debug = given.has('debug')
-  if (command.kind === 'run' || command.kind === 'restart') return { ...command, debug }
+  if (command.kind === 'run') return { ...command, debug }
+  if (command.kind === 'restart') return { ...command, debug, force: force || yes }
   if (debug) return { kind: 'usage', message: "'--debug' is only for kettu run and kettu restart" }
+  if (command.kind === 'update') return { ...command, force: force || yes }
   const noQr = given.has('no-qr')
   if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link'), yes }
   if (command.kind === 'login') return { ...command, noQr }
@@ -424,11 +448,11 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'run':
       return extra(0) ?? { kind: 'run', debug: false }
     case 'restart':
-      return extra(0) ?? { kind: 'restart', debug: false }
+      return extra(0) ?? { kind: 'restart', debug: false, force: false }
     case 'status':
       return extra(0) ?? { kind: 'status' }
     case 'update':
-      return extra(0) ?? { kind: 'update' }
+      return extra(0) ?? { kind: 'update', force: false }
     case 'login':
       return extra(0) ?? { kind: 'login', noQr: false }
     case 'logout':

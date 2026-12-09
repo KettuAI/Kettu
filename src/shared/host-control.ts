@@ -124,7 +124,12 @@ export interface NodeRuntime {
 export interface BusyTerminal {
   id: string
   projectPath: string
-  title: string // the foreground command
+  /** 前台命令或后台进程摘要。 */
+  title: string
+  /** 进程 PID（当检测到独立后台进程或残留于服务 cgroup 内的脱离进程时提供）。 */
+  pid?: number
+  /** 是否为已脱离前台（如 nohup/setsid/后台作业或关闭标签页后仍留在服务 cgroup 内）的进程。 */
+  background?: boolean
 }
 
 /** What the floating label and the stop shortcut ask of the session holding the computer. */
@@ -753,7 +758,7 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:projects'; paths: string[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }
   | { type: 'terminal-host:auth-commands'; commands: string[] }
-  | { type: 'terminal-host:busy-request'; requestId: number }
+  | { type: 'terminal-host:busy-request'; requestId: number; excludePids?: number[] }
   // An agent's terminal tool call; answered by terminal-host:answer.
   | { type: 'terminal-host:call'; callId: number; call: TerminalCall }
   // The turn of a session whose agent used a terminal ended; null: every turn of the host.

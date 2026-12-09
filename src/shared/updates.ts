@@ -1,6 +1,6 @@
 // State of the updater in main, as every surface reads it.
 
-import type { BusySession } from './host-control'
+import type { BusySession, BusyTerminal } from './host-control'
 import type { Locale } from './locale'
 
 export type UpdateState =
@@ -48,15 +48,51 @@ export interface UpdateInitiator {
   deviceName: string | null
 }
 
+/** 单个受重启/更新影响的活跃终端或后台进程摘要。 */
+export interface UpdateBusyTerminalDetail {
+  /** 终端命令或后台进程摘要标题。 */
+  title: string
+  /** 所属项目路径（已脱离终端的 cgroup 后台进程可能省略）。 */
+  projectPath?: string
+  /** 进程 PID（可用时展示，便于用户辨识）。 */
+  pid?: number
+  /** 是否为已脱离前台（如 nohup/setsid/后台子进程或 cgroup 残留进程）。 */
+  background?: boolean
+}
+
+/** 确认摘要中最多随状态广播携带的终端/后台进程条目数，防止事件载荷过大。 */
+export const MAX_UPDATE_BUSY_TERMINAL_DETAILS = 12
+
 export interface UpdateBusySummary {
   /** Total busy sessions (active turns, subagents, and background tasks). */
   sessions: number
   /** Working sessions that `whenIdle` can wait for (active turns and subagents). */
   waitableSessions: number
-  /** Busy terminals with a foreground command running. */
+  /** 受影响的活跃终端与后台终端进程总数（向后兼容旧客户端计数）。 */
   terminals: number
+  /** 其中已脱离前台或残留于服务 cgroup 内的后台进程数量（如 nohup/setsid）。 */
+  backgroundTerminals?: number
+  /** 受影响的活跃终端与后台进程摘要列表（最多保留前若干条用于确认对话框展示）。 */
+  terminalDetails?: UpdateBusyTerminalDetail[]
+  /** Linux systemd 服务以 KillMode=mixed 运行时为 true，提示重启将直接终止 cgroup 内残留后台进程。 */
+  systemdCgroupKill?: boolean
   /** Desktop editor files with unsaved changes. */
   unsavedFiles: number
+}
+
+/** 将终端忙碌列表规整为适合写入 UpdateBusySummary 的受限摘要列表。 */
+export function summarizeBusyTerminalDetails(
+  terminals: readonly BusyTerminal[],
+  limit = MAX_UPDATE_BUSY_TERMINAL_DETAILS,
+): UpdateBusyTerminalDetail[] {
+  return terminals.slice(0, limit).map((terminal) => ({
+    title: terminal.title,
+    ...(terminal.projectPath ? { projectPath: terminal.projectPath } : {}),
+    ...(typeof terminal.pid === 'number' && Number.isInteger(terminal.pid) && terminal.pid > 0
+      ? { pid: terminal.pid }
+      : {}),
+    ...(terminal.background ? { background: true } : {}),
+  }))
 }
 
 export interface UpdateConfirmationRequest {
@@ -156,11 +192,16 @@ export function isUpdateConfirmationAction(value: unknown): value is UpdateConfi
 
 /**
  * Timing choices allowed when running work blocks an immediate restart. `whenIdle` is offered
- * when at least one working session or busy terminal can finish on its own and no unsaved desktop
- * files would be lost.
+ * when at least one working session or foreground busy terminal can finish on its own, no unsaved
+ * desktop files would be lost, and no detached/background terminal processes would be killed.
  */
 export function updateConfirmationChoices(busy: UpdateBusySummary): UpdateConfirmationAction[] {
-  const canWait = busy.unsavedFiles === 0 && (busy.waitableSessions > 0 || busy.terminals > 0)
+  const backgroundTerminals = busy.backgroundTerminals ?? 0
+  const foregroundTerminals = Math.max(0, busy.terminals - backgroundTerminals)
+  const canWait =
+    busy.unsavedFiles === 0 &&
+    backgroundTerminals === 0 &&
+    (busy.waitableSessions > 0 || foregroundTerminals > 0)
   return canWait ? ['now', 'whenIdle', 'cancel'] : ['now', 'cancel']
 }
 

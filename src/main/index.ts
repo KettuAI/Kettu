@@ -2047,6 +2047,7 @@ async function start(): Promise<void> {
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
     updates: updater,
+    runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     diagnostics: {
       status: diagnosticsStatus,

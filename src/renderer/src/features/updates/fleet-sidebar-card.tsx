@@ -438,8 +438,16 @@ function FleetPopoverRow({ node, onClose }: { node: FleetNodeSnapshot; onClose: 
       break
     case 'awaiting_host':
     case 'awaiting_confirmation':
-      note = node.unsavedFiles > 0 ? t('fleet.pausedUnsavedBadge') : t('fleet.needsAuthBadge')
-      noteClass = node.unsavedFiles > 0 ? 'text-danger' : 'text-(--attention)'
+      note =
+        node.unsavedFiles > 0
+          ? t('fleet.pausedUnsavedBadge')
+          : node.backgroundTerminals > 0
+            ? t('fleet.pausedBackgroundBadge', { count: node.backgroundTerminals })
+            : node.phase === 'awaiting_confirmation'
+              ? t('fleet.needsConfirmBadge')
+              : t('fleet.needsAuthBadge')
+      noteClass =
+        node.unsavedFiles > 0 || node.backgroundTerminals > 0 ? 'text-danger' : 'text-(--attention)'
       right = (
         <Button
           size="xs"

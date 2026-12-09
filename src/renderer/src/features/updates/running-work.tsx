@@ -60,7 +60,18 @@ export function RunningWorkList({
         >
           <Glyph icon={ComputerTerminal01Icon} className="shrink-0 text-icon" />
           <span className="min-w-0 flex-1 truncate font-mono text-xs">{terminal.title}</span>
-          <span className="shrink-0 text-small text-tertiary">{t('quit.terminal')}</span>
+          <span
+            className={cn(
+              'shrink-0 text-small',
+              terminal.background ? 'text-danger' : 'text-tertiary',
+            )}
+          >
+            {terminal.background
+              ? terminal.pid
+                ? t('quit.backgroundTerminalPid', { pid: terminal.pid })
+                : t('quit.backgroundTerminal')
+              : t('quit.terminal')}
+          </span>
         </li>
       ))}
     </ul>

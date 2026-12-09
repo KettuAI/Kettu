@@ -76,7 +76,7 @@ Kettu 开源免费。本机与局域网内的全部功能**无需注册账号**�
 curl -fsSL https://kettu.sh/install | sh
 ```
 
-_（你也可以直接在桌面端「设置 › 主机」中填入 SSH 地址，Kettu 会自动在远端完成部署并接入。）_
+_（你也可以直接在桌面端「设置 › 主机」中填入 SSH 地址，Kettu 会自动在远端完成部署并接入。Linux 上 `kettu.service` 保持 `KillMode=mixed` 以防孤儿进程泄漏，`kettu restart` / `kettu update` 与桌面端远端更新前会检测活跃内置终端及残留于服务 cgroup 内的 `nohup`/`setsid` 后台进程并提示确认；非交互 CLI 场景可使用 `--force` 或 `-y` 跳过确认。）_
 
 **Docker 部署**（支持 `amd64` 与 `arm64`，主机配对身份保存在 `kettu` 卷，代码挂载于 `/workspace`）：
 

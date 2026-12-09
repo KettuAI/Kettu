@@ -24,8 +24,15 @@ export interface TerminalHostDeps {
 
 function isBusyTerminal(value: unknown): value is BusyTerminal {
   if (typeof value !== 'object' || value === null) return false
-  const { id, projectPath, title } = value as Record<string, unknown>
-  return typeof id === 'string' && typeof projectPath === 'string' && typeof title === 'string'
+  const { id, projectPath, title, pid, background } = value as Record<string, unknown>
+  if (typeof id !== 'string' || typeof projectPath !== 'string' || typeof title !== 'string') {
+    return false
+  }
+  if (pid !== undefined && (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0)) {
+    return false
+  }
+  if (background !== undefined && typeof background !== 'boolean') return false
+  return true
 }
 
 /** Main's side of the terminal host, which starts on the first window's or device's port. */

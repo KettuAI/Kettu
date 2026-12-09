@@ -70,6 +70,8 @@ export interface DaemonAdminOptions {
   diagnostics?: HostAdminDeps['diagnostics']
   /** Remote self-updater when this daemon runs as an install-script service. */
   updates?: (AdminUpdates & { supported?: boolean }) | null
+  /** 查询当前守护进程上受重启影响的活跃会话、内置终端与 cgroup 后台进程。 */
+  runningWork?: HostAdminDeps['runningWork']
   marketKeys: HostAdminDeps['marketKeys']
   sshVault?: HostAdminDeps['sshVault']
   sshAudit?: HostAdminDeps['sshAudit']
@@ -106,6 +108,7 @@ export async function startDaemonAdmin({
   attachAccount,
   diagnostics,
   updates = null,
+  runningWork,
   marketKeys,
   sshVault = null,
   sshAudit = null,
@@ -210,6 +213,7 @@ export async function startDaemonAdmin({
     restart: (which) => void hosts.restart(which),
     sharing: null,
     updates: canUpdate ? updates : null,
+    runningWork,
     computerStatus: null,
     diagnostics: diagnostics ?? null,
     themes,

@@ -76,7 +76,7 @@ Kettu is free and open source. Everything on your own computers and local networ
 curl -fsSL https://kettu.sh/install | sh
 ```
 
-_(You can also add any SSH machine directly from the desktop app under **Settings › Hosts** — Kettu sets itself up there automatically.)_
+_(You can also add any SSH machine directly from the desktop app under **Settings › Hosts** — Kettu sets itself up there automatically. On Linux, `kettu.service` keeps `KillMode=mixed` to avoid orphan leaks, so `kettu restart` / `kettu update` and remote desktop updates warn and ask for confirmation whenever built-in terminals or `nohup`/`setsid` background processes remain in its cgroup; pass `--force` or `-y` for non-interactive CLI restarts.)_
 
 **Docker** (`amd64` and `arm64`, keeping host identity in the `kettu` volume and projects in `/workspace`):
 

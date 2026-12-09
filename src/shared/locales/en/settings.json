@@ -2548,7 +2548,10 @@
         "foreground": "Kettu on {{name}} is running in the foreground without a service, so it cannot be restarted over SSH. Run <code>kettu update</code> there and restart <code>kettu run</code>, or stop it and run <code>kettu service install</code>.",
         "confirmTitle": "Update Kettu on {{name}} to {{version}}?",
         "confirmBody": "Updating restarts Kettu on {{name}}, which stops what runs there now:",
-        "confirm": "Update and restart"
+        "confirmBackgroundWarning": "Background processes started from built-in terminals will be terminated when Kettu restarts.",
+        "confirmCgroupWarning": "On Linux, kettu.service uses KillMode=mixed, so restarting immediately terminates all processes remaining in its cgroup (including nohup and setsid background jobs).",
+        "confirm": "Update and restart",
+        "confirmTerminate": "Terminate and update"
       },
       "ssh": {
         "reconnect": "Reconnect now",
@@ -2567,6 +2570,10 @@
         "otherHost": "{{target}} now reaches another machine, not {{name}}, so nothing was changed there. If {{name}} moved, change its SSH address first.",
         "busy": "Something else is being changed on {{name}}. Try again once it is done.",
         "terminal": "{{command}}, in a terminal of {{project}}",
+        "terminalGlobal": "{{command}}, in a built-in terminal",
+        "backgroundProcess": "{{command}} (background process)",
+        "backgroundProcessPid": "{{command}} (PID {{pid}}, background)",
+        "backgroundProcessProject": "{{command}} (PID {{pid}}, background in {{project}})",
         "failed": {
           "update": "Could not update Kettu on {{name}}.",
           "address": "Could not log in at {{target}}. The address stays as it was.",
@@ -2582,6 +2589,7 @@
         "body": "Kettu is uninstalled from {{name}} and this computer forgets it. The other devices paired with {{name}} can no longer reach it either.",
         "turns_one": "This turn runs on {{name}} and stops:",
         "turns_other": "These turns run on {{name}} and stop:",
+        "activeWork": "The following sessions, built-in terminals, or background processes run on {{name}} and will stop:",
         "confirm": "Uninstall and remove",
         "working": "Uninstalling…",
         "removeOnly": "Remove without uninstalling",
