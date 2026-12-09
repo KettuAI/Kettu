@@ -352,7 +352,7 @@ import type {
   RememberedInit,
 } from './storage'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
-import { compareVersions, versionAtLeast } from './versions'
+import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
 
 /** The process a process driver speaks over. */
 export interface LaunchedAgent extends AgentRun {
@@ -1101,19 +1101,40 @@ function runningVersion(slot: Slot): string | null {
   )
 }
 
+/** 判断两个版本号文本是否指向同一版本（兼容前导 v/V 前缀与普通文本版本）。 */
+function isSameVersionText(a: string, b: string): boolean {
+  if (a === b) return true
+  const na = normalizeVersion(a)
+  const nb = normalizeVersion(b)
+  return na !== null && nb !== null && na === nb
+}
+
 /**
- * An earlier run's capabilities, until the agent initializes again, while the adapter a start
- * would run is the version that reported them.
+ * 返回上一轮运行缓存的能力，供 Agent 尚未重新初始化时沿用：
+ * - Agent 已禁用、已卸载或明确探测为不可用/未安装时，使旧缓存失效；
+ * - 检测尚未完成、版本探测未完成/超时或暂时未知时，回退沿用历史 `initRecord` 能力缓存，避免导入列表闪烁；
+ * - 仅当明确探测到与历史缓存不同的新版本号时，使旧缓存失效。
  */
-function rememberedCapabilities(slot: Slot): RememberedInit['capabilities'] | undefined {
+function rememberedCapabilities(
+  slot: Slot,
+  options: { disabled: boolean; uninstalled: boolean },
+): RememberedInit['capabilities'] | undefined {
+  if (!slot.initRecord || options.disabled || options.uninstalled) return undefined
   const detection = slot.h.detection
+  if (detection !== null && detection.state !== 'available') return undefined
+  if (detection === null && unavailable(slot.state)) return undefined
   const available = detection?.state === 'available' ? detection : null
   const adapter = available?.adapter ?? null
-  // A harness that runs the user's CLI itself reports that CLI's version.
+  // 托管 npm adapter 尚未安装且无可用启动 spec 或用户 CLI 时，视为未安装，旧缓存失效。
+  if (adapter && !adapter.current && !adapter.fallback && !available?.spec && !available?.cli) {
+    return undefined
+  }
+  // 有托管 adapter 时以 adapter 版本为准；否则依次回退至已探测 CLI 版本、后台 binary `--version` 或发布版本。
   const version = adapter
-    ? (adapter.current ?? adapter.fallback)?.version
-    : (available?.cli?.version ?? undefined)
-  return version !== undefined && slot.initRecord?.version === version
+    ? ((adapter.current ?? adapter.fallback)?.version ?? null)
+    : (available?.cli?.version ?? slot.h.binaryVersion ?? available?.release?.version ?? null)
+  if (!version) return slot.initRecord.capabilities
+  return isSameVersionText(slot.initRecord.version, version)
     ? slot.initRecord.capabilities
     : undefined
 }
@@ -1762,6 +1783,32 @@ export class AgentManager {
       : null
   }
 
+  /**
+   * 标记指定 Agent 当前运行实例及历史能力缓存不支持省略 `cwd` 的跨目录会话列表，
+   * 并广播最新状态与持久化缓存，避免导入弹窗反复触发上游参数错误。
+   */
+  markListAllSessionsUnsupported(agentId: AgentId): void {
+    const slot = this.slots.get(agentId)
+    if (!slot) return
+    let changed = false
+    if (slot.runtime && slot.runtime.init.capabilities.listAllSessions !== false) {
+      slot.runtime.init.capabilities.listAllSessions = false
+      changed = true
+    }
+    if (slot.init && slot.init.capabilities.listAllSessions !== false) {
+      slot.init.capabilities.listAllSessions = false
+      changed = true
+    }
+    if (slot.initRecord && slot.initRecord.capabilities.listAllSessions !== false) {
+      slot.initRecord = {
+        ...slot.initRecord,
+        capabilities: { ...slot.initRecord.capabilities, listAllSessions: false },
+      }
+      changed = true
+    }
+    if (changed) this.emit(slot)
+  }
+
   /** Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. */
   async ensureReady(agentId: AgentId): Promise<AgentRuntime> {
     // A session keeps its agent, which may have been removed since.
@@ -2098,7 +2145,11 @@ export class AgentManager {
       // The state file keeps booleans; how an agent titles its sessions comes with `initialize`.
       const remembered: Partial<AgentInit['capabilities']> = { ...init.capabilities }
       delete remembered.ownTitles
-      slot.initRecord = init.version ? { version: init.version, capabilities: remembered } : null
+      // 握手本身不返回 version 时回退到已探测到的运行版本，避免重启后丢失能力缓存。
+      const rememberedVersion = init.version ?? runningVersion(slot)
+      slot.initRecord = rememberedVersion
+        ? { version: rememberedVersion, capabilities: remembered }
+        : null
       slot.runtime = runtime
       if (openCodeStartSnapshot) {
         slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
@@ -2610,7 +2661,10 @@ export class AgentManager {
     for (const slot of this.agentsOf(h)) await this.stopProcess(slot)
     await rm(path.join(this.deps.adaptersDir, h.def.id), { recursive: true, force: true })
     // What the stopped processes reported belongs to the install that is gone.
-    for (const slot of this.agentsOf(h)) slot.init = null
+    for (const slot of this.agentsOf(h)) {
+      slot.init = null
+      slot.initRecord = null
+    }
     this.deps.diagnostics.event(h.def.id, 'uninstall', 'removed what Kettu installed')
     h.latest = null
     h.skipped = null
@@ -9759,13 +9813,16 @@ export class AgentManager {
         })
       }
     }
-    const capabilities = init?.capabilities ?? rememberedCapabilities(slot)
+    const harnessSettings = this.deps.settings().agents[slot.def.id]
+    const disabled = this.isDisabled(agentId)
+    const uninstalled = harnessSettings?.uninstalled === true
+    const capabilities =
+      init?.capabilities ?? rememberedCapabilities(slot, { disabled, uninstalled })
     const { launch } = slot.def
     const detection = h.detection
     const adapter = detection?.state === 'available' ? detection.adapter : null
     const update = this.updateOf(h)
     const installed = detection?.state === 'available' ? detection.release : undefined
-    const harnessSettings = this.deps.settings().agents[slot.def.id]
     const color = slot.added ? agentColor(this.deps.settings().addedAgents, slot.id) : null
     const cliVersion = this.cliUpdateVersion(h)
     const cliCommand = cliVersion ? (this.cliCommands.get(h) ?? null) : null
@@ -9839,10 +9896,10 @@ export class AgentManager {
       harnessName: slot.def.name,
       isDefault: !slot.added,
       registered: this.has(agentId),
-      uninstalled: harnessSettings?.uninstalled === true,
+      uninstalled,
       uninstallCommand: slot.added ? null : (this.programUninstall(h)?.command ?? null),
       hidden: !slot.added && harnessSettings?.hidden === true,
-      disabled: this.isDisabled(agentId),
+      disabled,
       ...(color ? { color } : {}),
       apiKey:
         slot.def.id === 'deepseek' || slot.def.id === 'codebuddy' || slot.def.id === 'glm'
@@ -9972,10 +10029,23 @@ export class AgentManager {
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
         listSessions: capabilities?.listSessions ?? false,
-        ...(capabilities?.listAllSessions ||
-        (capabilities?.listSessions && slot.def.protocol === 'codex-app-server')
-          ? { listAllSessions: true }
-          : {}),
+        ...(() => {
+          if (capabilities?.listAllSessions === true) return { listAllSessions: true }
+          if (capabilities?.listAllSessions === false || !capabilities?.listSessions) return {}
+          // 兼容升级前尚未写入 `listAllSessions` 的历史缓存：仅对 Codex 与 ACP 协议推导开启，
+          // 显式降级为 `false` 或非 ACP 优选协议（如 opencode-server）时不推导。
+          const activeProtocol = protocolFor(
+            slot.def,
+            this.deps,
+            slot.protocol ??
+              preferredProtocol(slot.def, resolvedVersion, this.rule(h), slot.preferredFailed),
+          )
+          return activeProtocol === 'codex-app-server' ||
+            activeProtocol === 'acp' ||
+            activeProtocol === 'acp-folders'
+            ? { listAllSessions: true }
+            : {}
+        })(),
         resumeSession: capabilities?.resumeSession ?? false,
         closeSession: capabilities?.closeSession ?? false,
         deleteSession: capabilities?.deleteSession ?? false,

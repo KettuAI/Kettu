@@ -22582,3 +22582,305 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
     expect(upgraded?.cancelledLimit).toEqual({ window: 'five_hour', resetsAt: resetsAt5h })
   })
 })
+
+describe('ACP v1 跨目录导入列表与缺少 cwd 时的优雅降级 (#4778)', () => {
+  it('支持跨目录的 ACP v1 Agent 在 allFolders=true 时请求无 cwd 并支持分页透传', async () => {
+    const repo = path.join(dir, 'repo-kimi-current')
+    const other = path.join(dir, 'repo-kimi-other')
+    await mkdir(repo, { recursive: true })
+    await mkdir(other, { recursive: true })
+    const calls: Array<{ cwd: string | null; cursor: string | null }> = []
+    const runtime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null, cursor: string | null) => {
+          calls.push({ cwd, cursor })
+          if (cwd === null && cursor === null) {
+            return {
+              sessions: [
+                { sessionId: 'kimi-1', title: '其他目录会话 1', updatedAt: null, cwd: other },
+              ],
+              nextCursor: '50',
+            }
+          }
+          if (cwd === null && cursor === '50') {
+            return {
+              sessions: [
+                { sessionId: 'kimi-2', title: '其他目录会话 2', updatedAt: null, cwd: other },
+              ],
+              nextCursor: null,
+            }
+          }
+          return { sessions: [], nextCursor: null }
+        },
+      },
+    }
+    const agents = {
+      name: () => 'Kimi Code',
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      const page1 = await sessions.listImportable('kimi', repo, null, true)
+      expect(page1.sessions.map((item) => item.acpSessionId)).toEqual(['kimi-1'])
+      expect(page1.nextCursor).toBe('50')
+
+      const page2 = await sessions.listImportable('kimi', repo, '50', true)
+      expect(page2.sessions.map((item) => item.acpSessionId)).toEqual(['kimi-2'])
+      expect(page2.nextCursor).toBeNull()
+
+      expect(calls).toEqual([
+        { cwd: null, cursor: null },
+        { cwd: null, cursor: '50' },
+      ])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('上游拒绝无 cwd 的 session/list 时优雅降级回当前项目目录并关闭 listAllSessions', async () => {
+    const repo = path.join(dir, 'repo-strict-current')
+    const other = path.join(dir, 'repo-strict-other')
+    await mkdir(repo, { recursive: true })
+    await mkdir(other, { recursive: true })
+    const calls: Array<{ cwd: string | null; cursor: string | null }> = []
+    const markedUnsupported: string[] = []
+    const runtime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null, cursor: string | null) => {
+          calls.push({ cwd, cursor })
+          if (cwd === null) {
+            throw new AgentRequestError('agent_error', 'Invalid params: cwd is required', -32602)
+          }
+          return {
+            sessions: [
+              { sessionId: 'other-ignored', title: '其他目录', updatedAt: null, cwd: other },
+              { sessionId: 'local-1', title: '当前项目会话', updatedAt: null, cwd: repo },
+            ],
+            nextCursor: null,
+          }
+        },
+      },
+    }
+    const agents = {
+      name: () => 'Strict ACP',
+      ensureReady: async () => runtime,
+      markListAllSessionsUnsupported: (agentId: string) => {
+        markedUnsupported.push(agentId)
+        runtime.init.capabilities.listAllSessions = false
+      },
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      // 首次请求 allFolders=true：无 cwd 报 -32602 后自动降级回当前项目目录并过滤无关目录。
+      const first = await sessions.listImportable('omp', repo, null, true)
+      expect(first.sessions.map((item) => item.acpSessionId)).toEqual(['local-1'])
+      expect(first.nextCursor).toBeNull()
+      expect(markedUnsupported).toEqual(['omp'])
+      expect(runtime.init.capabilities.listAllSessions).toBe(false)
+
+      // 降级后再次请求 allFolders=true，直接按当前项目目录查询，不再重复发无 cwd 请求。
+      const second = await sessions.listImportable('omp', repo, null, true)
+      expect(second.sessions.map((item) => item.acpSessionId)).toEqual(['local-1'])
+      expect(calls).toEqual([
+        { cwd: null, cursor: null },
+        { cwd: repo, cursor: null },
+        { cwd: repo, cursor: null },
+      ])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('无 cwd 与带 cwd 双双失败，或遇到 auth_required / closed 时不误关 listAllSessions 并透传原错', async () => {
+    const repo = path.join(dir, 'repo-error-cases')
+    await mkdir(repo, { recursive: true })
+
+    // 场景 A：无 cwd 与带 cwd 都失败 -> 属于真实故障，透传原错且不标记不支持全部目录。
+    let markedCount = 0
+    const brokenRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async () => {
+          throw new AgentRequestError('agent_error', 'Storage corrupted', -32603)
+        },
+      },
+    }
+    const brokenAgents = {
+      name: () => 'Broken ACP',
+      ensureReady: async () => brokenRuntime,
+      markListAllSessionsUnsupported: () => {
+        markedCount++
+      },
+    }
+    const { sessions: brokenSessions } = manager({}, { agents: brokenAgents })
+    try {
+      await expect(brokenSessions.listImportable('kimi', repo, null, true)).rejects.toMatchObject({
+        code: 'agent_error',
+        message: 'Storage corrupted',
+      })
+      expect(markedCount).toBe(0)
+      expect(brokenRuntime.init.capabilities.listAllSessions).toBe(true)
+    } finally {
+      brokenSessions.shutdown()
+    }
+
+    // 场景 B：未登录（auth_required）-> 直接透传，不重复回退调用当前项目目录。
+    const authCalls: Array<string | null> = []
+    const authRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null) => {
+          authCalls.push(cwd)
+          throw new AgentRequestError('auth_required', 'Authentication required', -32000)
+        },
+      },
+    }
+    const authAgents = {
+      name: () => 'Auth ACP',
+      ensureReady: async () => authRuntime,
+      markListAllSessionsUnsupported: () => {
+        markedCount++
+      },
+    }
+    const { sessions: authSessions } = manager({}, { agents: authAgents })
+    try {
+      await expect(authSessions.listImportable('kimi', repo, null, true)).rejects.toMatchObject({
+        code: 'auth_required',
+      })
+      expect(authCalls).toEqual([null])
+      expect(markedCount).toBe(0)
+      expect(authRuntime.init.capabilities.listAllSessions).toBe(true)
+    } finally {
+      authSessions.shutdown()
+    }
+
+    // 场景 C：连接已关闭（closed）-> 直接透传 agent_unavailable，不误关 listAllSessions。
+    const closedCalls: Array<string | null> = []
+    const closedRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null) => {
+          closedCalls.push(cwd)
+          throw new AgentRequestError('closed', 'The agent connection closed')
+        },
+      },
+    }
+    const closedAgents = {
+      name: () => 'Closed ACP',
+      ensureReady: async () => closedRuntime,
+      markListAllSessionsUnsupported: () => {
+        markedCount++
+      },
+    }
+    const { sessions: closedSessions } = manager({}, { agents: closedAgents })
+    try {
+      await expect(closedSessions.listImportable('kimi', repo, null, true)).rejects.toMatchObject({
+        code: 'agent_unavailable',
+      })
+      expect(closedCalls).toEqual([null])
+      expect(markedCount).toBe(0)
+      expect(closedRuntime.init.capabilities.listAllSessions).toBe(true)
+    } finally {
+      closedSessions.shutdown()
+    }
+  })
+
+  it('assertListed 在未知会话遇到上游拒绝无 cwd 时优雅降级为 not_found，且原目录报错时可回退全量检索导入', async () => {
+    const repo = path.join(dir, 'repo-assert-listed')
+    const movedFrom = path.join(dir, 'repo-moved-away')
+    await mkdir(repo, { recursive: true })
+
+    // 场景 A：未知会话在当前目录查无结果后，无 cwd 报 -32602 -> 降级标记并返回 not_found。
+    const marked: string[] = []
+    const strictRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null) => {
+          if (cwd === null) {
+            throw new AgentRequestError('agent_error', 'Invalid params: cwd required', -32602)
+          }
+          return { sessions: [], nextCursor: null }
+        },
+      },
+    }
+    const { sessions: strictSessions } = manager(
+      {},
+      {
+        agents: {
+          has: () => true,
+          assertEnabled: () => {},
+          name: () => 'Strict ACP',
+          ensureReady: async () => strictRuntime,
+          markListAllSessionsUnsupported: (agentId: string) => {
+            marked.push(agentId)
+            strictRuntime.init.capabilities.listAllSessions = false
+          },
+        },
+      },
+    )
+    try {
+      await expect(
+        strictSessions.importSession({
+          agentId: 'minimax',
+          projectPath: repo,
+          acpSessionId: 'non-existent',
+        }),
+      ).rejects.toMatchObject({ code: 'not_found' })
+      expect(marked).toEqual(['minimax'])
+      expect(strictRuntime.init.capabilities.listAllSessions).toBe(false)
+    } finally {
+      strictSessions.shutdown()
+    }
+
+    // 场景 B：通过全部目录列出的会话其原目录已不存在、按原 cwd 检索报错 -> 容错回退到无 cwd 检索并成功导入。
+    const movedRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null) => {
+          if (cwd === movedFrom) {
+            throw new AgentRequestError('agent_error', 'cwd directory does not exist', -32602)
+          }
+          if (cwd === null) {
+            return {
+              sessions: [
+                { sessionId: 'moved-1', title: '已移动项目会话', updatedAt: null, cwd: movedFrom },
+              ],
+              nextCursor: null,
+            }
+          }
+          return { sessions: [], nextCursor: null }
+        },
+      },
+    }
+    const { sessions: movedSessions } = manager(
+      {},
+      {
+        agents: {
+          has: () => true,
+          assertEnabled: () => {},
+          name: () => 'Kimi Code',
+          ensureReady: async () => movedRuntime,
+        },
+      },
+    )
+    try {
+      await movedSessions.listImportable('kimi', repo, null, true)
+      const imported = await movedSessions.importSession({
+        agentId: 'kimi',
+        projectPath: repo,
+        acpSessionId: 'moved-1',
+      })
+      expect(imported).toMatchObject({
+        agentId: 'kimi',
+        projectPath: repo,
+        title: '已移动项目会话',
+      })
+    } finally {
+      movedSessions.shutdown()
+    }
+  })
+})

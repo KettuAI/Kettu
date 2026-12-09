@@ -2172,13 +2172,16 @@ export class AcpConnection implements AgentConnection {
     }
     const caps = init.agentCapabilities ?? {}
     const session = caps.sessionCapabilities ?? {}
+    const canListSessions = session.list != null
     const result: AgentInit = {
       protocolVersion: init.protocolVersion,
       name: init.agentInfo?.title ?? init.agentInfo?.name ?? null,
       version: init.agentInfo?.version ?? null,
       capabilities: {
         loadSession: caps.loadSession === true,
-        listSessions: session.list != null,
+        listSessions: canListSessions,
+        // ACP v1 声明 `session.list` 时默认开启跨目录列表能力，若上游 CLI 拒绝缺 `cwd` 则由会话层降级。
+        listAllSessions: canListSessions,
         resumeSession: session.resume != null,
         closeSession: session.close != null,
         deleteSession: session.delete != null,
@@ -2943,10 +2946,10 @@ export class AcpConnection implements AgentConnection {
     cwd: string | null,
     cursor: string | null,
   ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
-    if (cwd === null) return { sessions: [], nextCursor: null }
+    // `cwd === null` 时省略 `params.cwd` 以请求全部目录会话，保留既有分页游标参数。
     const response = await this.call(() =>
       this.connection.agent.request(methods.agent.session.list, {
-        cwd,
+        ...(cwd ? { cwd } : {}),
         ...(cursor ? { cursor } : {}),
       }),
     )
