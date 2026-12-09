@@ -114,6 +114,7 @@
     "get_session": "查看会话",
     "rename_session": "重命名会话",
     "archive_session": "归档会话",
+    "unarchive_session": "取消归档会话",
     "start_session": "开始新会话",
     "read_session_history": "读取会话历史",
     "send_message": "发送消息",

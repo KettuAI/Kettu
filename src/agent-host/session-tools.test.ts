@@ -1889,6 +1889,7 @@ describe('stop_session', () => {
       work: () => [],
       archiveAfterTurn: () => {},
       archiveNow: async () => {},
+      unarchive: async () => {},
       markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
       start: async () => 'x',
       carried: () => ({}),
@@ -2860,6 +2861,7 @@ describe("a Bot's reach into the user's sessions", () => {
       starterRank: () => 4,
       send,
       stop,
+      unarchive: async () => {},
       markRead: () => ({ cleared: true, attention: 'none', when: 'now' }),
       sendFromBot,
       requestBotGrant,
@@ -2920,6 +2922,7 @@ describe("a Bot's reach into the user's sessions", () => {
     for (const [name, input] of [
       ['stop_session', { id: 'user-a' }],
       ['archive_session', { id: 'user-a' }],
+      ['unarchive_session', { id: 'user-a' }],
       ['rename_session', { id: 'user-a', title: 'mine now' }],
       ['mark_session_read', { id: 'user-a' }],
     ] as const) {
@@ -3195,12 +3198,17 @@ describe('SESSION_TOOLS outputSchema validation', () => {
 
   it('validates remaining SESSION_TOOLS structured outputs against their declared outputSchemas', async () => {
     const startedChild: ToolSession = { ...session('child-1', 'starter'), status: 'ready' }
+    const archivedChild: ToolSession = {
+      ...session('child-archived', 'starter'),
+      status: 'ready',
+      archived: true,
+    }
     const idleChildren = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, idx) => ({
       ...session(`idle-${idx + 1}`, 'starter'),
       status: 'ready' as const,
       updatedAt: 1_000 + idx,
     }))
-    const allSessions: ToolSession[] = [session('starter', null), startedChild]
+    const allSessions: ToolSession[] = [session('starter', null), startedChild, archivedChild]
     const lastReplies = new Map<string, string | null>([
       ['starter', null],
       ['child-1', 'short reply'],
@@ -3220,6 +3228,10 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       work: () => [],
       archiveAfterTurn: () => {},
       archiveNow: async () => {},
+      unarchive: async (id: string) => {
+        const target = allSessions.find((s) => s.id === id)
+        if (target) target.archived = false
+      },
       markRead: (id: string, options?: { deferIfRunning?: boolean }) => ({
         cleared: id === 'child-1',
         attention: 'none',
@@ -3280,6 +3292,18 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     )
     expectValidOutput('archive_session', await t.call(caller, 'archive_session', {}))
     expectValidOutput('archive_session', await t.call(caller, 'archive_session', { id: 'child-1' }))
+    expectValidOutput(
+      'unarchive_session',
+      await t.call(caller, 'unarchive_session', { id: 'child-archived' }),
+    )
+    expectValidOutput(
+      'unarchive_session',
+      await t.call(caller, 'unarchive_session', { id: 'child-1' }),
+    )
+    expectValidOutput(
+      'unarchive_session',
+      await t.call(caller, 'unarchive_session', { id: 'missing-session' }),
+    )
     expectValidOutput('mark_session_read', await t.call(caller, 'mark_session_read', {}))
     expectValidOutput(
       'mark_session_read',
@@ -3296,22 +3320,35 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     )
     expectValidOutput('stop_session', await t.call(caller, 'stop_session', { id: 'child-1' }))
 
-    // Unarchived child limit error matches UNARCHIVED_LIMIT_ERROR branch of start_session.
+    // Unarchived child limit error matches UNARCHIVED_LIMIT_ERROR branch of start_session and unarchive_session.
+    const archivedExtraChild: ToolSession = {
+      ...session('archived-extra', 'starter'),
+      status: 'ready',
+      archived: true,
+    }
     const limited = new SessionTools({
       info: (id: string) =>
         id === 'starter'
           ? session('starter', null)
-          : (idleChildren.find((c) => c.id === id) ?? null),
-      started: () => idleChildren,
+          : id === archivedExtraChild.id
+            ? archivedExtraChild
+            : (idleChildren.find((c) => c.id === id) ?? null),
+      started: () => [...idleChildren, archivedExtraChild],
       usages: async (): Promise<SessionUsageItem[]> => [
         { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
       ],
+      unarchive: async () => {},
       limits: () => DEFAULT_STARTED_LIMITS,
       now: () => 1_700_000_000_000,
     } as unknown as SessionToolsDeps)
     const limitErr = await limited.call(caller, 'start_session', { prompt: 'another' })
     expect(limitErr.isError).toBe(true)
     expectValidOutput('start_session', limitErr)
+    const unarchiveLimitErr = await limited.call(caller, 'unarchive_session', {
+      id: archivedExtraChild.id,
+    })
+    expect(unarchiveLimitErr.isError).toBe(true)
+    expectValidOutput('unarchive_session', unarchiveLimitErr)
   })
 })
 
@@ -3731,6 +3768,7 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
       work: () => [],
       archiveAfterTurn: () => {},
       archiveNow: async () => {},
+      unarchive: async () => {},
       markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
       start: async () => 'new',
       send,
@@ -3966,5 +4004,490 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     })
     expect(conflictRes.isError).toBe(true)
     expect(text(conflictRes)).toContain('worktree: false')
+  })
+})
+
+describe('unarchive_session (#4647)', () => {
+  const remoteTarget: HostBridgeTarget = {
+    hostId: 'remote-linux',
+    name: 'Build Linux',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [{ path: '/srv/app', name: 'app' }],
+    agents: [],
+    load: null,
+  }
+
+  function setup(options?: {
+    sessions?: ToolSession[]
+    unarchive?: SessionToolsDeps['unarchive']
+    usages?: SessionToolsDeps['usages']
+    dispatcher?: Partial<SessionDispatcher>
+    botIdOfSession?: SessionToolsDeps['botIdOfSession']
+    botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
+  }) {
+    const list: ToolSession[] = options?.sessions ?? [
+      { ...session('starter', null), status: 'running' },
+      {
+        ...session('child-archived', 'starter'),
+        status: 'ready',
+        title: 'Child archived',
+        archived: true,
+      },
+      {
+        ...session('child-active', 'starter'),
+        status: 'ready',
+        title: 'Child active',
+        archived: false,
+      },
+      {
+        ...session('top-archived', null),
+        status: 'ready',
+        title: 'Top archived',
+        archived: true,
+      },
+      {
+        ...session('bot-main', null),
+        origin: 'bot_main',
+        botId: 'bot-1',
+        title: 'Bot main',
+        archived: true,
+      },
+      {
+        ...session('bot-work-own', null),
+        origin: 'bot_work',
+        botId: 'bot-1',
+        title: 'Bot own work',
+        archived: true,
+      },
+      {
+        ...session('bot-work-other', null),
+        origin: 'bot_work',
+        botId: 'bot-2',
+        title: 'Other bot work',
+        archived: true,
+      },
+    ]
+    const unarchive = vi.fn<SessionToolsDeps['unarchive']>(
+      options?.unarchive ??
+        (async (sessionId: string) => {
+          const found = list.find((item) => item.id === sessionId)
+          if (!found) throw new HostError('not_found', `Session ${sessionId} not found.`)
+          found.archived = false
+        }),
+    )
+    const deps = {
+      info: (id: string) => list.find((item) => item.id === id) ?? null,
+      list: () => list,
+      started: (callerId: string) => list.filter((item) => item.startedBy === callerId),
+      unarchive,
+      ...(options?.usages ? { usages: options.usages } : {}),
+      ...(options?.dispatcher ? { dispatcher: options.dispatcher as SessionDispatcher } : {}),
+      ...(options?.botIdOfSession ? { botIdOfSession: options.botIdOfSession } : {}),
+      ...(options?.botUserSessionLevel ? { botUserSessionLevel: options.botUserSessionLevel } : {}),
+    } as unknown as SessionToolsDeps
+    return { tools: new SessionTools(deps), unarchive, list }
+  }
+
+  it('恢复本机已归档会话，并在目标本就未归档时幂等返回而不触发底层 unarchive', async () => {
+    const { tools, unarchive } = setup()
+
+    const restored = await tools.call(caller, 'unarchive_session', { id: 'child-archived' })
+    expect(restored.isError).toBeUndefined()
+    expect(restored.structuredContent).toEqual({ id: 'child-archived', unarchived: true })
+    expect(text(restored)).toContain('Unarchived "Child archived" (id: child-archived).')
+    expect(unarchive).toHaveBeenCalledTimes(1)
+    expect(unarchive).toHaveBeenCalledWith('child-archived')
+
+    // 再次调用应幂等返回 unarchived: false 且不再调用底层 unarchive。
+    const again = await tools.call(caller, 'unarchive_session', { id: 'child-archived' })
+    expect(again.isError).toBeUndefined()
+    expect(again.structuredContent).toEqual({ id: 'child-archived', unarchived: false })
+    expect(text(again)).toContain('already unarchived')
+    expect(unarchive).toHaveBeenCalledTimes(1)
+
+    // 缺少 id 报 invalid，不存在或已删除会话报 not_found，受限 HostError 映射为 not_allowed。
+    const missingId = await tools.call(caller, 'unarchive_session', {})
+    expect(missingId.isError).toBe(true)
+    expect(missingId.structuredContent).toMatchObject({ code: 'invalid' })
+
+    const missing = await tools.call(caller, 'unarchive_session', { id: 'deleted-id' })
+    expect(missing.isError).toBe(true)
+    expect(missing.structuredContent).toMatchObject({ code: 'not_found' })
+
+    const restricted = setup({
+      unarchive: async () => {
+        throw new HostError('restricted', 'This session cannot be restored.')
+      },
+    })
+    const denied = await restricted.tools.call(caller, 'unarchive_session', {
+      id: 'child-archived',
+    })
+    expect(denied.isError).toBe(true)
+    expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+  })
+
+  it('强制执行权限与归属边界：拦截派生叶节点、祖先、Bot 主会话、跨 Bot 及用户会话，并放行 Bot 自身工作会话', async () => {
+    const { tools, unarchive } = setup({
+      sessions: [
+        { ...session('root', null), status: 'running', origin: 'user' },
+        { ...session('leaf-child', 'root'), status: 'running', origin: 'user' },
+        { ...session('sibling-arch', 'root'), status: 'ready', origin: 'user', archived: true },
+        {
+          ...session('bot-main-active', null),
+          status: 'running',
+          origin: 'bot_main',
+          botId: 'bot-1',
+          archived: false,
+        },
+        {
+          ...session('bot-main-arch', null),
+          status: 'ready',
+          origin: 'bot_main',
+          botId: 'bot-1',
+          archived: true,
+        },
+        {
+          ...session('bot-work-own-arch', null),
+          parentId: 'bot-main-active',
+          status: 'ready',
+          origin: 'bot_work',
+          botId: 'bot-1',
+          archived: true,
+        },
+        {
+          ...session('bot-work-under-arch-main', null),
+          parentId: 'bot-main-arch',
+          status: 'ready',
+          origin: 'bot_work',
+          botId: 'bot-1',
+          archived: true,
+        },
+        {
+          ...session('bot-work-parent', null),
+          status: 'ready',
+          origin: 'bot_work',
+          botId: 'bot-1',
+          archived: true,
+        },
+        {
+          ...session('bot-work-child', null),
+          parentId: 'bot-work-parent',
+          status: 'running',
+          origin: 'bot_work',
+          botId: 'bot-1',
+          archived: false,
+        },
+        {
+          ...session('other-bot-work', null),
+          status: 'ready',
+          origin: 'bot_work',
+          botId: 'bot-2',
+          archived: true,
+        },
+        {
+          ...session('user-arch', null),
+          status: 'ready',
+          origin: 'user',
+          botId: null,
+          archived: true,
+        },
+        {
+          ...session('user-active', null),
+          status: 'ready',
+          origin: 'user',
+          botId: null,
+          archived: false,
+        },
+      ],
+      botIdOfSession: (id) =>
+        id === 'bot-main-active' || id === 'bot-work-child' ? 'bot-1' : null,
+      botUserSessionLevel: () => 'commands',
+    })
+
+    // 1. 派生叶节点子会话不允许调用 unarchive_session。
+    const leafDenied = await tools.call(
+      { sessionId: 'leaf-child', project: '/repo' },
+      'unarchive_session',
+      { id: 'sibling-arch' },
+    )
+    expect(leafDenied.isError).toBe(true)
+    expect(leafDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // 2. 普通会话不能恢复 bot_main 或位于已归档 bot_main 子树下的会话。
+    const rootCaller: Caller = { sessionId: 'root', project: '/repo' }
+    for (const targetId of ['bot-main-arch', 'bot-work-under-arch-main']) {
+      const denied = await tools.call(rootCaller, 'unarchive_session', { id: targetId })
+      expect(denied.isError).toBe(true)
+      expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+
+    // 3. Bot 不能恢复用户的已归档会话、用户的活跃会话（即便已未归档也不得绕过权限检查）、他人 Bot 会话或 bot_main。
+    const botMainCaller: Caller = { sessionId: 'bot-main-active', project: '/repo' }
+    for (const targetId of ['user-arch', 'user-active', 'other-bot-work', 'bot-main-arch']) {
+      const denied = await tools.call(botMainCaller, 'unarchive_session', { id: targetId })
+      expect(denied.isError).toBe(true)
+      expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+
+    // 4. Bot work 子会话不能恢复自己的祖先会话。
+    const ancestorDenied = await tools.call(
+      { sessionId: 'bot-work-child', project: '/repo' },
+      'unarchive_session',
+      { id: 'bot-work-parent' },
+    )
+    expect(ancestorDenied.isError).toBe(true)
+    expect(ancestorDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // 5. Bot 主会话可以恢复属于自己的已归档 bot_work 会话。
+    const ownWork = await tools.call(botMainCaller, 'unarchive_session', {
+      id: 'bot-work-own-arch',
+    })
+    expect(ownWork.isError).toBeUndefined()
+    expect(ownWork.structuredContent).toEqual({ id: 'bot-work-own-arch', unarchived: true })
+    expect(unarchive).toHaveBeenCalledTimes(1)
+    expect(unarchive).toHaveBeenCalledWith('bot-work-own-arch')
+  })
+
+  it('恢复父会话子会话时遵循 DEFAULT_UNARCHIVED_CHILD_LIMIT 上限，已未归档与非子会话不受限', async () => {
+    const activeChildren: ToolSession[] = Array.from(
+      { length: DEFAULT_UNARCHIVED_CHILD_LIMIT },
+      (_, idx) => ({
+        ...session(`child-${idx + 1}`, 'starter'),
+        status: 'ready',
+        updatedAt: 1_000 + idx,
+        archived: false,
+      }),
+    )
+    const archivedChild: ToolSession = {
+      ...session('child-archived-9', 'starter'),
+      status: 'ready',
+      archived: true,
+    }
+    const archivedTopLevel: ToolSession = {
+      ...session('top-level-archived', null),
+      status: 'ready',
+      archived: true,
+    }
+    const { tools, unarchive } = setup({
+      sessions: [
+        { ...session('starter', null), status: 'running' },
+        ...activeChildren,
+        archivedChild,
+        archivedTopLevel,
+      ],
+      usages: async () => [
+        { sessionId: 'child-8', usage: { used: 2048, size: 10000, cost: null, tokens: null } },
+      ],
+    })
+
+    // 已有 8 个未归档子会话时，恢复第 9 个已归档子会话被 limit 拒绝并返回空闲子会话摘要。
+    const refused = await tools.call(caller, 'unarchive_session', { id: 'child-archived-9' })
+    expect(refused.isError).toBe(true)
+    expect(refused.structuredContent).toMatchObject({
+      code: 'limit',
+      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+    })
+    expect(text(refused)).toContain('before calling unarchive_session again')
+    expect(unarchive).not.toHaveBeenCalled()
+
+    // 对已经未归档的子会话调用仍保持幂等成功，不误报超限。
+    const alreadyActive = await tools.call(caller, 'unarchive_session', { id: 'child-1' })
+    expect(alreadyActive.isError).toBeUndefined()
+    expect(alreadyActive.structuredContent).toEqual({ id: 'child-1', unarchived: false })
+
+    // 恢复非子会话（top-level）不受父会话子会话上限限制。
+    const topRestored = await tools.call(caller, 'unarchive_session', {
+      id: 'top-level-archived',
+    })
+    expect(topRestored.isError).toBeUndefined()
+    expect(topRestored.structuredContent).toEqual({ id: 'top-level-archived', unarchived: true })
+
+    // 归档掉 1 个活跃子会话后，第 9 个子会话即可恢复。
+    activeChildren[0]!.archived = true
+    const allowed = await tools.call(caller, 'unarchive_session', { id: 'child-archived-9' })
+    expect(allowed.isError).toBeUndefined()
+    expect(allowed.structuredContent).toEqual({ id: 'child-archived-9', unarchived: true })
+    expect(unarchive).toHaveBeenCalledWith('child-archived-9')
+  })
+
+  it('支持已配对远端主机取消归档，校验幂等、离线/未知主机、外部 MCP 与 Bot 权限及远端上限', async () => {
+    const unarchiveRemoteSession = vi.fn(async (_hostId: string, sessionId: string) => {
+      if (sessionId === 'remote-missing') {
+        throw new HostError('not_found', 'Session remote-missing not found.')
+      }
+      if (sessionId === 'remote-active') {
+        return { unarchived: false }
+      }
+      return { unarchived: true }
+    })
+    const inspectRemoteSession = vi.fn(async (_hostId: string, sessionId: string) => ({
+      summary: {
+        id: sessionId,
+        agentId: 'codex',
+        projectPath: '/srv/app',
+        title: sessionId,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 2,
+        parentId: null,
+        origin:
+          sessionId === 'remote-bot-main'
+            ? 'bot_main'
+            : sessionId === 'remote-bot-own'
+              ? 'bot_work'
+              : 'user',
+        bot: sessionId === 'remote-bot-own' ? { botId: 'bot-1', role: 'work' } : null,
+        archivedAt: sessionId === 'remote-active' ? null : 123,
+      },
+      lastReply: null,
+      mode: null,
+      choices: { model: null, effort: null },
+      held: false,
+    }))
+    const resolveHost = vi.fn(async (host: string) => {
+      if (host === 'offline-box') {
+        return { ...remoteTarget, hostId: 'offline-box', name: 'Offline Box', online: false }
+      }
+      if (host === 'unknown-box') {
+        throw new HostError('not_found', 'Unknown host "unknown-box".')
+      }
+      return remoteTarget
+    })
+    const { tools } = setup({
+      sessions: [
+        { ...session('starter', null), status: 'running' },
+        { ...session('bot-main', null), status: 'running', origin: 'bot_main', botId: 'bot-1' },
+      ],
+      dispatcher: {
+        resolveHost,
+        unarchiveRemoteSession,
+        inspectRemoteSession:
+          inspectRemoteSession as unknown as SessionDispatcher['inspectRemoteSession'],
+        isRemoteStartedBy: (ownerId, _hostId, sessionId) =>
+          (ownerId === 'starter' && sessionId === 'remote-owned-arch') ||
+          (ownerId === 'external:mcp' && sessionId === 'remote-ext-owned'),
+      },
+      botIdOfSession: (id) => (id === 'bot-main' ? 'bot-1' : null),
+      botUserSessionLevel: () => 'commands',
+    })
+
+    // 1. 远端已归档恢复 + 远端已未归档幂等。
+    const ok = await tools.call(caller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-archived',
+    })
+    expect(ok.isError).toBeUndefined()
+    expect(ok.structuredContent).toEqual({ id: 'remote-archived', unarchived: true })
+    expect(text(ok)).toContain('Build Linux')
+
+    const idempotent = await tools.call(caller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-active',
+    })
+    expect(idempotent.isError).toBeUndefined()
+    expect(idempotent.structuredContent).toEqual({ id: 'remote-active', unarchived: false })
+    expect(text(idempotent)).toContain('already unarchived')
+
+    // 2. 缺 id、远端 not_found、离线主机、未知主机。
+    const missingId = await tools.call(caller, 'unarchive_session', { host: 'remote-linux' })
+    expect(missingId.isError).toBe(true)
+    expect(missingId.structuredContent).toMatchObject({ code: 'invalid' })
+
+    const missingRemote = await tools.call(caller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-missing',
+    })
+    expect(missingRemote.isError).toBe(true)
+    expect(missingRemote.structuredContent).toMatchObject({ code: 'not_found' })
+
+    const offline = await tools.call(caller, 'unarchive_session', {
+      host: 'offline-box',
+      id: 'remote-archived',
+    })
+    expect(offline.isError).toBe(true)
+    expect(offline.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const unknownHost = await tools.call(caller, 'unarchive_session', {
+      host: 'unknown-box',
+      id: 'remote-archived',
+    })
+    expect(unknownHost.isError).toBe(true)
+    expect(unknownHost.structuredContent).toMatchObject({ code: 'not_found' })
+
+    // 3. 外部 MCP 远端归属校验：禁止操作非自己创建的远端会话，放行自己创建的远端会话。
+    unarchiveRemoteSession.mockClear()
+    const extCaller: Caller = {
+      sessionId: 'external:conn-1',
+      project: '/repo',
+      external: { starterId: 'external:mcp', label: 'Cursor', transport: 'http' },
+    }
+    const extDenied = await tools.call(extCaller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-archived',
+    })
+    expect(extDenied.isError).toBe(true)
+    expect(extDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(unarchiveRemoteSession).not.toHaveBeenCalled()
+
+    const extAllowed = await tools.call(extCaller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-ext-owned',
+    })
+    expect(extAllowed.isError).toBeUndefined()
+    expect(extAllowed.structuredContent).toEqual({ id: 'remote-ext-owned', unarchived: true })
+
+    // 4. Bot 远端权限校验：拒绝用户会话与远端 bot_main，放行自己拥有的远端 bot_work。
+    unarchiveRemoteSession.mockClear()
+    const botMainCaller: Caller = { sessionId: 'bot-main', project: '/repo' }
+    for (const remoteId of ['remote-user-1', 'remote-bot-main']) {
+      const botDenied = await tools.call(botMainCaller, 'unarchive_session', {
+        host: 'remote-linux',
+        id: remoteId,
+      })
+      expect(botDenied.isError).toBe(true)
+      expect(botDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    expect(unarchiveRemoteSession).not.toHaveBeenCalled()
+
+    const botOwn = await tools.call(botMainCaller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-bot-own',
+    })
+    expect(botOwn.isError).toBeUndefined()
+    expect(botOwn.structuredContent).toEqual({ id: 'remote-bot-own', unarchived: true })
+
+    // 5. 本地已达未归档子会话上限时，禁止再恢复自己发起的已归档远端子会话。
+    const fullChildren = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, idx) => ({
+      ...session(`local-${idx + 1}`, 'starter'),
+      status: 'ready' as const,
+      archived: false,
+    }))
+    unarchiveRemoteSession.mockClear()
+    const capped = setup({
+      sessions: [{ ...session('starter', null), status: 'running' }, ...fullChildren],
+      dispatcher: {
+        resolveHost,
+        unarchiveRemoteSession,
+        inspectRemoteSession:
+          inspectRemoteSession as unknown as SessionDispatcher['inspectRemoteSession'],
+        isRemoteStartedBy: (_ownerId, _hostId, sessionId) => sessionId === 'remote-owned-arch',
+      },
+    })
+    const cappedRes = await capped.tools.call(caller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-owned-arch',
+    })
+    expect(cappedRes.isError).toBe(true)
+    expect(cappedRes.structuredContent).toMatchObject({
+      code: 'limit',
+      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+    })
+    expect(unarchiveRemoteSession).not.toHaveBeenCalled()
   })
 })

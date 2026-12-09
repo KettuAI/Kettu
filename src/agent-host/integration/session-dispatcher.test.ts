@@ -389,6 +389,37 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
       { host: REMOTE_HOST_ID, id: existingB.id },
     )
     expect(archivedB.isError).toBeUndefined()
+    const listAfterArchive = await portB.request('sessions.list', {})
+    expect(listAfterArchive.find((s) => s.id === existingB.id)?.archivedAt).not.toBeNull()
+
+    // 跨机取消归档 Host B 上已归档会话并验证幂等 (#4647)。
+    const unarchivedB = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'unarchive_session',
+      { host: REMOTE_HOST_ID, id: existingB.id },
+    )
+    expect(unarchivedB.isError).toBeUndefined()
+    expect(unarchivedB.structuredContent).toEqual({
+      id: existingB.id,
+      unarchived: true,
+    })
+    const listAfterUnarchive = await portB.request('sessions.list', {})
+    expect(listAfterUnarchive.find((s) => s.id === existingB.id)?.archivedAt).toBeNull()
+
+    const unarchivedBAgain = await callSessionMcpTool(
+      hostA,
+      originA.id,
+      hostA.project,
+      'unarchive_session',
+      { host: REMOTE_HOST_ID, id: existingB.id },
+    )
+    expect(unarchivedBAgain.isError).toBeUndefined()
+    expect(unarchivedBAgain.structuredContent).toEqual({
+      id: existingB.id,
+      unarchived: false,
+    })
   })
 
   it('handles sessions.dispatchRemote (#2581) on the host with Full access and reconciles missed reports on reconnect', async () => {

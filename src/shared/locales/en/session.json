@@ -130,6 +130,7 @@
     "get_session": "Read session",
     "rename_session": "Rename session",
     "archive_session": "Archive session",
+    "unarchive_session": "Unarchive session",
     "start_session": "Start session",
     "read_session_history": "Read session history",
     "send_message": "Send message",

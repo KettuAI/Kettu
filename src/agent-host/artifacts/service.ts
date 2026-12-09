@@ -357,8 +357,8 @@ const EXTERNAL_HTTP_SESSIONS_LIMIT = 32
 function externalInstructions(flags: GuideFlags): string {
   const notes = [
     'You are connected to Kettu over its local external MCP server.',
-    'You can orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session), read/write artifacts and project memory, and drive Kettu browser/devices/terminals when available.',
-    'Ownership boundary: send_message, stop_session, rename_session, and archive_session apply only to sessions started through external MCP — never to existing user sessions.',
+    'You can orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, unarchive_session), read/write artifacts and project memory, and drive Kettu browser/devices/terminals when available.',
+    'Ownership boundary: send_message, stop_session, rename_session, archive_session, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
     'External MCP callers do not receive push completion callbacks; poll progress with get_session or read_session_history.',
     'Call read_kettu_guide with a topic name before using specialized tools.',
   ]
@@ -2712,7 +2712,7 @@ export class ArtifactService {
               text:
                 `Tool "${name}" is not available in this session. Use the unified session tools ` +
                 '(list_targets, start_session, send_message, get_session, read_session_history, ' +
-                'stop_session, archive_session) or handoff_to_bot instead.',
+                'stop_session, archive_session, unarchive_session) or handoff_to_bot instead.',
             },
           ],
           structuredContent: {

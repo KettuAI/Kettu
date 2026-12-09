@@ -94,6 +94,7 @@ describe('the servers a session attaches with', () => {
       'get_session',
       'rename_session',
       'archive_session',
+      'unarchive_session',
       'mark_session_read',
       'start_session',
       'read_session_history',
@@ -1323,6 +1324,7 @@ describe('MCP tool exposure by session role', () => {
     const userTop = await listAndCall('user-top')
     expect(userTop.listed).toContain('list_targets')
     expect(userTop.listed).toContain('start_session')
+    expect(userTop.listed).toContain('unarchive_session')
     expect(userTop.listed).toContain('mark_session_read')
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
@@ -1339,6 +1341,7 @@ describe('MCP tool exposure by session role', () => {
     const botMain = await listAndCall('bot-main')
     expect(botMain.listed).toContain('list_targets')
     expect(botMain.listed).toContain('start_session')
+    expect(botMain.listed).toContain('unarchive_session')
     expect(botMain.listed).toContain('mark_session_read')
     expect(botMain.listed).toContain('read_bot_work')
     expect(botMain.listed).toContain('answer_work_request')
@@ -1359,6 +1362,7 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('start_session')
     expect(child.listed).not.toContain('send_message')
     expect(child.listed).not.toContain('stop_session')
+    expect(child.listed).not.toContain('unarchive_session')
     expect(child.listed).not.toContain('mark_session_read')
     expect(child.listed).not.toContain('list_bots')
     expect(child.listed).not.toContain('answer_work_request')
