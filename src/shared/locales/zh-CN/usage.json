@@ -176,6 +176,8 @@
     "limitsOff": "{{name}} 已关闭套餐限额读取。",
     "notYet": "还没有报告套餐用量。",
     "accounts_other": "{{count}} 个账号",
+    "profiles_other": "{{count}} 个配置 · {{names}}",
+    "profileOnHost": "{{name}}（{{host}}）",
     "perHost": "按电脑分别读取",
     "reading": "正在读取套餐用量",
     "failed": "读取失败",
