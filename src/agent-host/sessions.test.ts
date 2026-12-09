@@ -3835,12 +3835,12 @@ describe('agent-given session titles', () => {
 })
 
 describe('agent-started turns and empty turn_end deduplication', () => {
-  async function claudeSetup() {
+  async function claudeSetup(options?: { wakeupHandoffMs?: number }) {
     const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-turn-end-'))
     const entry = path.join(sdkDir, 'sdk.mjs')
     await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
     const sdk = new FakeClaudeSdk()
-    const connection = claudeSdkDriver(async () => sdk).connect({
+    const connection = claudeSdkDriver(async () => sdk, options).connect({
       def: CLAUDE_CODE,
       hooks: {
         traffic: () => {},
@@ -4064,6 +4064,251 @@ describe('agent-started turns and empty turn_end deduplication', () => {
 
       expect(await turnEnds()).toHaveLength(3)
       expect(sessions.summary(created.id).stillRunning).toBeNull()
+      await sessions.flush()
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('keeps bot_work workPending across Claude Code background shell and Monitor tasks until wakeup agentTurn completes', async () => {
+    const { sdk, connection, sessions } = await claudeSetup({ wakeupHandoffMs: 80 })
+    const system = (sessionId: string, fields: Record<string, unknown>): SdkMessage =>
+      ({ type: 'system', session_id: sessionId, ...fields }) as SdkMessage
+    const assistantBlocks = (sessionId: string, id: string, content: unknown[]): SdkMessage =>
+      ({
+        type: 'assistant',
+        uuid: `uuid-${id}`,
+        parent_tool_use_id: null,
+        session_id: sessionId,
+        message: { id, role: 'assistant', content },
+      }) as SdkMessage
+    const resultMsg = (sessionId: string): SdkMessage =>
+      ({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: '',
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+        total_cost_usd: 0,
+        usage: { input_tokens: 10, output_tokens: 5 },
+        modelUsage: {},
+        session_id: sessionId,
+      }) as SdkMessage
+
+    sdk.script = (q) => {
+      q.running()
+      q.emit(
+        system(q.sessionId, { subtype: 'init' }),
+        assistantBlocks(q.sessionId, 'msg_tools', [
+          {
+            type: 'tool_use',
+            id: 'toolu_sh',
+            name: 'Bash',
+            input: { command: 'pnpm build', run_in_background: true },
+          },
+          {
+            type: 'tool_use',
+            id: 'toolu_mon',
+            name: 'Monitor',
+            input: { command: 'tail -f build.log', description: 'Watch build', timeout_ms: 60_000 },
+          },
+        ]),
+        system(q.sessionId, {
+          subtype: 'task_started',
+          task_id: 'bg-shell-1',
+          tool_use_id: 'toolu_sh',
+          description: 'Run build',
+          task_type: 'local_bash',
+          is_backgrounded: true,
+        }),
+        system(q.sessionId, {
+          subtype: 'task_started',
+          task_id: 'bg-mon-1',
+          tool_use_id: 'toolu_mon',
+          description: 'Watch build',
+          task_type: 'local_bash',
+          is_backgrounded: true,
+        }),
+        system(q.sessionId, {
+          subtype: 'background_tasks_changed',
+          tasks: [
+            { task_id: 'bg-shell-1', task_type: 'local_bash', description: 'Run build' },
+            { task_id: 'bg-mon-1', task_type: 'local_bash', description: 'Watch build' },
+          ],
+        }),
+        assistantBlocks(q.sessionId, 'msg_wait', [
+          { type: 'text', text: 'Started background build and monitor, waiting for completion.' },
+        ]),
+        resultMsg(q.sessionId),
+        system(q.sessionId, { subtype: 'session_state_changed', state: 'idle' }),
+      )
+    }
+
+    try {
+      const work = await sessions.createBotWorkSession({
+        projectPath: '/repo',
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Build and verify',
+        title: 'Bot build',
+        level: 'full',
+        worktree: false,
+        bot: {
+          botId: 'bot-1',
+          botName: 'Ops',
+          botHandle: 'ops',
+          role: 'work',
+          requestId: 'req-4741',
+        },
+      })
+
+      await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+      // 第一轮结束但仍有后台 shell 与 Monitor 运行：bot_work 必须保持 workPending: true，不得提前向 Bot 报完成。
+      expect(sessions.summary(work.sessionId).workPending).toBe(true)
+      expect(sessions.summary(work.sessionId).stillRunning).toEqual({
+        commands: 1,
+        monitors: 1,
+        subagents: 0,
+        reportsBack: true,
+      })
+
+      const query = sdk.last
+      // 先完成 shell，Monitor 仍在跑，workPending 保持 true。
+      query.emit(
+        system(query.sessionId, {
+          subtype: 'task_notification',
+          task_id: 'bg-shell-1',
+          status: 'completed',
+          summary: 'Build completed',
+          output_file: '',
+        }),
+        system(query.sessionId, {
+          subtype: 'background_tasks_changed',
+          tasks: [{ task_id: 'bg-mon-1', task_type: 'local_bash', description: 'Watch build' }],
+        }),
+      )
+      await vi.waitFor(() =>
+        expect(sessions.summary(work.sessionId).stillRunning).toEqual({
+          commands: 0,
+          monitors: 1,
+          subagents: 0,
+          reportsBack: true,
+        }),
+      )
+      expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+      // 最后一个 Monitor 完成；在交接保护窗口内 workPending 仍必须保持 true，防止 0ms 竞态误判交付。
+      query.emit(
+        system(query.sessionId, {
+          subtype: 'task_updated',
+          task_id: 'bg-mon-1',
+          patch: { status: 'completed' },
+        }),
+        system(query.sessionId, {
+          subtype: 'task_notification',
+          task_id: 'bg-mon-1',
+          status: 'completed',
+          summary: 'Monitor stream ended',
+          output_file: '',
+        }),
+        system(query.sessionId, { subtype: 'background_tasks_changed', tasks: [] }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+      // 跨宏任务模拟 Claude Code 推送唤醒回合（无 session_state_changed: running，直接发 system/init + 回复 + result）。
+      query.emit(
+        system(query.sessionId, { subtype: 'init' }),
+        {
+          type: 'user',
+          message: {
+            role: 'user',
+            content: '<task-notification>Build completed</task-notification>',
+          },
+          parent_tool_use_id: null,
+          origin: { kind: 'task-notification' },
+          isReplay: true,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        assistantBlocks(query.sessionId, 'msg_final', [
+          { type: 'text', text: 'Build verified and all checks passed.' },
+        ]),
+      )
+      await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('running'))
+
+      // 唤醒回合结束且无剩余后台任务：正常回落 ready 且 workPending 归零。
+      query.emit(resultMsg(query.sessionId))
+      await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+      expect(sessions.summary(work.sessionId).workPending).toBeUndefined()
+      expect(sessions.summary(work.sessionId).stillRunning).toBeNull()
+      await sessions.flush()
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('settles bot_work workPending to undefined after handoff timeout when upstream does not wake', async () => {
+    const { sdk, connection, sessions } = await claudeSetup({ wakeupHandoffMs: 30 })
+    const system = (sessionId: string, fields: Record<string, unknown>): SdkMessage =>
+      ({ type: 'system', session_id: sessionId, ...fields }) as SdkMessage
+
+    sdk.script = (q) => {
+      q.running()
+      q.emit(
+        system(q.sessionId, {
+          subtype: 'task_started',
+          task_id: 'bg-only',
+          description: 'Run check',
+          task_type: 'local_bash',
+          is_backgrounded: true,
+        }),
+        system(q.sessionId, {
+          subtype: 'background_tasks_changed',
+          tasks: [{ task_id: 'bg-only', task_type: 'local_bash', description: 'Run check' }],
+        }),
+      )
+      q.finish()
+    }
+
+    try {
+      const work = await sessions.createBotWorkSession({
+        projectPath: '/repo',
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Run check in background',
+        title: 'Bot check',
+        level: 'full',
+        worktree: false,
+        bot: {
+          botId: 'bot-1',
+          botName: 'Ops',
+          botHandle: 'ops',
+          role: 'work',
+          requestId: 'req-4741-timeout',
+        },
+      })
+
+      await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+      expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+      const query = sdk.last
+      query.emit(
+        system(query.sessionId, {
+          subtype: 'task_notification',
+          task_id: 'bg-only',
+          status: 'completed',
+          summary: 'done',
+          output_file: '',
+        }),
+        system(query.sessionId, { subtype: 'background_tasks_changed', tasks: [] }),
+      )
+
+      // 若上游未在交接保护窗口内推送唤醒回合，超时后 workPending 必须回落，避免 bot_work 永久悬挂。
+      await vi.waitFor(() => expect(sessions.summary(work.sessionId).workPending).toBeUndefined(), {
+        timeout: 500,
+      })
+      expect(sessions.summary(work.sessionId).stillRunning).toBeNull()
       await sessions.flush()
     } finally {
       connection.close()

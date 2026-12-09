@@ -151,6 +151,7 @@ import type {
   SystemMessage,
   ToolPermissionContext,
   UserInput,
+  UserMessage,
 } from './sdk'
 
 /** Claude Code's tools that move a session into another worktree mid-session. */
@@ -171,6 +172,8 @@ const TITLE_CONTEXT = 1000
 const TITLE_MINIMUM = 10
 /** How long a stop waits for Claude Code to exit before it goes on. */
 const EXIT_WAIT_MS = 5_000
+/** 后台任务在回合间隙自然结束后，等待 Claude Code 推送唤醒回合的交接保护窗口时长（毫秒）。 */
+const WAKEUP_HANDOFF_MS = 1_500
 /** The most of a task's output the board reads, which is the tail Claude Code itself answers. */
 const TASK_OUTPUT_LIMIT = 8 * 1024
 const AUTH_STATUS_MS = 10_000
@@ -326,6 +329,12 @@ interface Session {
   process: ChildProcess | null
   /** That process's Claude Code version, when it says. */
   version: string | undefined
+  /** 回合间隙后台任务自然结束后等待自动唤醒的交接保护定时器。 */
+  wakeupHandoff: ReturnType<typeof setTimeout> | null
+  /** 交接保护窗口内暂缓投递的 `backgroundRunning: false` 状态。 */
+  deferredIdleBackground: { listed: boolean } | null
+  /** 由用户或宿主显式调用 `stopTask` 停止的任务 ID，结束时无需等待唤醒交接窗口。 */
+  stoppedTasks: Set<string>
 }
 
 interface Pending {
@@ -580,6 +589,29 @@ export function bundledCli(entry: string, platform = process.platform): string |
   return null
 }
 
+/** 判断顶层用户消息是否为 Claude Code 后台任务 / Monitor 回流触发的 `<task-notification>` 唤醒帧。 */
+function isTaskNotificationUser(message: UserMessage): boolean {
+  if (message.parent_tool_use_id || message.agent_id) return false
+  const origin = (message as { origin?: { kind?: unknown } }).origin
+  if (origin?.kind === 'task-notification') return true
+  const { content } = message.message
+  if (typeof content === 'string') return /^\s*<task-notification>/.test(content)
+  if (Array.isArray(content)) {
+    return content.some(
+      (block) =>
+        block.type === 'text' &&
+        typeof (block as { text?: unknown }).text === 'string' &&
+        /^\s*<task-notification>/.test((block as { text: string }).text),
+    )
+  }
+  return false
+}
+
+export interface ClaudeConnectionOptions {
+  /** 覆盖后台任务结束后的唤醒交接保护窗口时长（毫秒），供测试注入。 */
+  wakeupHandoffMs?: number
+}
+
 export class ClaudeConnection implements AgentConnection {
   readonly closed: Promise<void>
   private resolveClosed!: () => void
@@ -599,15 +631,18 @@ export class ClaudeConnection implements AgentConnection {
   private envQueue: Promise<unknown> = Promise.resolve()
   private account: string | null = null
   private readonly terminalCommands: TerminalCommands
+  private readonly wakeupHandoffMs: number
 
   constructor(
     private readonly context: HostedContext,
     private readonly load: LoadSdk,
+    options?: ClaudeConnectionOptions,
   ) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
     this.terminalCommands = new TerminalCommands(context.kettuDir, (level, message) =>
       context.hooks.log(level, message),
     )
+    this.wakeupHandoffMs = options?.wakeupHandoffMs ?? WAKEUP_HANDOFF_MS
   }
 
   get isClosed(): boolean {
@@ -1212,6 +1247,9 @@ export class ClaudeConnection implements AgentConnection {
       quiet: how.quiet === true,
       process: null,
       version: undefined,
+      wakeupHandoff: null,
+      deferredIdleBackground: null,
+      stoppedTasks: new Set(),
     }
     const providerFlagEnv =
       options.providerLaunch?.claudeFlagEnv ??
@@ -1569,6 +1607,8 @@ export class ClaudeConnection implements AgentConnection {
    * Code has exited, which writes the session's last state to its history as it goes.
    */
   private stop(session: Session): Promise<void> {
+    this.clearWakeupHandoff(session)
+    session.stoppedTasks.clear()
     const { query, input, process: child } = session
     session.query = null
     session.input = null
@@ -1607,6 +1647,8 @@ export class ClaudeConnection implements AgentConnection {
   private ended(session: Session, query: Query, failure: unknown): void {
     const current = session.query === query
     if (current) {
+      this.clearWakeupHandoff(session)
+      session.stoppedTasks.clear()
       session.query = null
       session.input?.close()
       session.input = null
@@ -1643,7 +1685,7 @@ export class ClaudeConnection implements AgentConnection {
 
   private handle(session: Session, message: SdkMessage): void {
     if (session.quiet) return
-    const turn = session.turn
+    let turn = session.turn
     if (message.type === 'system') {
       const system = message as SystemMessage
       if (system.subtype === 'init') {
@@ -1658,9 +1700,18 @@ export class ClaudeConnection implements AgentConnection {
         const version = session.version ?? system.claude_code_version
         if (typeof version === 'string') this.terminalCommands.remember(version, session.terminal)
         this.publishCommands(session)
-        // A turn Claude Code starts once a background agent ends: it never went idle, so no
-        // running state comes, only the init each turn of its opens with.
-        if (!turn && session.busy && !session.options.hidden) this.agentTurn(session)
+        // 后台任务 / Monitor 完成后 Claude Code 可能在不重发 session_state_changed: running 的情况下
+        // 直接以 system/init 启动后续回合（即便上一轮结束前已发过 idle 使 session.busy 为 false）。
+        if (
+          !turn &&
+          !session.options.hidden &&
+          (session.busy ||
+            session.totals !== undefined ||
+            session.mapper.holdsIdleBack() ||
+            session.wakeupHandoff !== null)
+        ) {
+          turn = this.agentTurn(session)
+        }
       } else if (system.subtype === 'commands_changed' && Array.isArray(system.commands)) {
         session.commands = system.commands as SlashCommandInfo[]
         this.publishCommands(session)
@@ -1668,7 +1719,9 @@ export class ClaudeConnection implements AgentConnection {
         session.states = true
         session.busy = system.state !== 'idle'
         if (system.state === 'running' && turn) turn.running = true
-        else if (system.state === 'running' && !session.options.hidden) this.agentTurn(session)
+        else if (system.state === 'running' && !session.options.hidden) {
+          turn = this.agentTurn(session)
+        }
         if (system.state === 'idle' && turn?.running) this.settle(session)
         return
       } else if (system.subtype === 'task_started' && typeof system.task_id === 'string') {
@@ -1680,10 +1733,18 @@ export class ClaudeConnection implements AgentConnection {
       } else if (system.subtype === 'elicitation_complete') {
         this.pageDone(message as ElicitationCompleteMessage)
       }
+    } else if (message.type === 'user') {
+      // 某些 CLI 路径在后台任务完成后可能跳过 init/running 直接回放 <task-notification> 唤醒新一轮。
+      if (!turn && !session.options.hidden && isTaskNotificationUser(message as UserMessage)) {
+        turn = this.agentTurn(session)
+      }
     } else if (message.type === 'assistant') {
       const assistant = message as AssistantMessage
       const top = !assistant.parent_tool_use_id && !assistant.agent_id
       const synthetic = assistant.message.model === SYNTHETIC_MODEL
+      if (!turn && top && !synthetic && !session.options.hidden) {
+        turn = this.agentTurn(session)
+      }
       if (synthetic || assistant.error) {
         const text = assistant.message.content
           .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
@@ -1712,14 +1773,24 @@ export class ClaudeConnection implements AgentConnection {
     } else if (message.type === 'prompt_suggestion') {
       this.suggested(session, message as PromptSuggestionMessage)
       return
-    } else if (message.type === 'stream_event' && turn?.onText) {
-      const event = (message as StreamEvent).event
-      const top = !(message as StreamEvent).parent_tool_use_id && !(message as StreamEvent).agent_id
-      if (top && event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+    } else if (message.type === 'stream_event') {
+      const stream = message as StreamEvent
+      const event = stream.event
+      const top = !stream.parent_tool_use_id && !stream.agent_id
+      if (!turn && top && event.type === 'message_start' && !session.options.hidden) {
+        turn = this.agentTurn(session)
+      }
+      if (
+        turn?.onText &&
+        top &&
+        event.type === 'content_block_delta' &&
+        event.delta?.type === 'text_delta'
+      ) {
         if (event.delta.text) turn.onText(event.delta.text)
       }
     }
     if (turn?.texts) return
+    const holdWakeup = this.shouldHoldWakeupHandoff(session, message)
     const deliveries = session.mapper.live(message)
     if (deliveries === null) {
       const what =
@@ -1729,7 +1800,156 @@ export class ClaudeConnection implements AgentConnection {
       this.context.hooks.ignored(session.id, what)
       return
     }
-    for (const delivery of deliveries) this.deliver(delivery)
+    for (const delivery of deliveries) this.deliverWithWakeupHandoff(session, delivery, holdWakeup)
+  }
+
+  /** 判断当前系统事件是否表示回合间隙有后台任务自然结束，需要短暂保活等待 Claude Code 推送唤醒回合。 */
+  private shouldHoldWakeupHandoff(session: Session, message: SdkMessage): boolean {
+    if (message.type !== 'system') return false
+    const system = message as SystemMessage
+    if (system.subtype === 'task_notification') {
+      const taskId = typeof system.task_id === 'string' ? system.task_id : null
+      const manuallyStopped = taskId !== null && session.stoppedTasks.delete(taskId)
+      if (
+        session.turn ||
+        session.options.hidden ||
+        this.done ||
+        this.wakeupHandoffMs <= 0 ||
+        manuallyStopped ||
+        system.status === 'stopped' ||
+        system.reason === 'unfinished_at_resume' ||
+        system.reason === 'worker_restart'
+      ) {
+        return false
+      }
+      return true
+    }
+    if (system.subtype === 'task_updated') {
+      const taskId = typeof system.task_id === 'string' ? system.task_id : null
+      const patch =
+        typeof system.patch === 'object' && system.patch !== null && !Array.isArray(system.patch)
+          ? (system.patch as Record<string, unknown>)
+          : null
+      const status = patch?.status
+      if (status === 'killed') {
+        if (taskId !== null) session.stoppedTasks.delete(taskId)
+        return false
+      }
+      if (status !== 'completed' && status !== 'failed') return false
+      const manuallyStopped = taskId !== null && session.stoppedTasks.delete(taskId)
+      if (
+        session.turn ||
+        session.options.hidden ||
+        this.done ||
+        this.wakeupHandoffMs <= 0 ||
+        manuallyStopped
+      ) {
+        return false
+      }
+      return true
+    }
+    if (system.subtype === 'background_tasks_changed' && Array.isArray(system.tasks)) {
+      const liveIds = new Set<string>()
+      for (const item of system.tasks) {
+        const id =
+          typeof item === 'object' && item !== null && 'task_id' in item
+            ? (item as { task_id?: unknown }).task_id
+            : null
+        if (typeof id === 'string') liveIds.add(id)
+      }
+      let clearedStopped = false
+      for (const id of [...session.stoppedTasks]) {
+        if (!liveIds.has(id)) {
+          session.stoppedTasks.delete(id)
+          clearedStopped = true
+        }
+      }
+      if (
+        session.turn ||
+        session.options.hidden ||
+        this.done ||
+        this.wakeupHandoffMs <= 0 ||
+        clearedStopped
+      ) {
+        return false
+      }
+      return true
+    }
+    return false
+  }
+
+  /** 投递映射结果并在需要时对回合间隙的 `backgroundRunning: false` 挂载短暂唤醒交接保护。 */
+  private deliverWithWakeupHandoff(
+    session: Session,
+    delivery: Delivery,
+    holdWakeup: boolean,
+  ): void {
+    const bg = delivery.sessionId === session.id ? delivery.backgroundRunning : undefined
+    if (bg) {
+      if (bg.running) {
+        this.clearWakeupHandoff(session)
+        this.deliver(delivery)
+        return
+      }
+      if (
+        !session.turn &&
+        !session.options.hidden &&
+        !this.done &&
+        (holdWakeup || session.wakeupHandoff !== null)
+      ) {
+        session.deferredIdleBackground = { listed: bg.listed }
+        if (!session.wakeupHandoff) {
+          const timer = setTimeout(() => {
+            if (session.wakeupHandoff !== timer) return
+            session.wakeupHandoff = null
+            const deferred = session.deferredIdleBackground
+            session.deferredIdleBackground = null
+            if (this.done || this.sessions.get(session.id) !== session || !deferred) return
+            this.deliver({
+              sessionId: session.id,
+              backgroundRunning: { running: false, listed: deferred.listed },
+              map: () => ({
+                patches: [],
+                effects: [{ kind: 'backgroundRunning', running: false, listed: deferred.listed }],
+              }),
+            })
+          }, this.wakeupHandoffMs)
+          timer.unref?.()
+          session.wakeupHandoff = timer
+        }
+        return
+      }
+      this.clearWakeupHandoff(session)
+    }
+    this.deliver(delivery)
+  }
+
+  /** 取消唤醒交接保护定时器并丢弃暂缓的空闲通知（用于新后台任务启动或会话关闭）。 */
+  private clearWakeupHandoff(session: Session): void {
+    if (session.wakeupHandoff) {
+      clearTimeout(session.wakeupHandoff)
+      session.wakeupHandoff = null
+    }
+    session.deferredIdleBackground = null
+  }
+
+  /** 新回合已正式启动时释放交接保护，并补发暂缓的 `backgroundRunning: false`。 */
+  private flushWakeupHandoff(session: Session): void {
+    if (session.wakeupHandoff) {
+      clearTimeout(session.wakeupHandoff)
+      session.wakeupHandoff = null
+    }
+    const deferred = session.deferredIdleBackground
+    session.deferredIdleBackground = null
+    if (!deferred || this.done) return
+    this.deliver({
+      sessionId: session.id,
+      backgroundRunning: { running: false, listed: deferred.listed },
+      map: () => ({
+        patches: [],
+        effects: [{ kind: 'backgroundRunning', running: false, listed: deferred.listed }],
+      }),
+    })
   }
 
   private result(session: Session, result: ResultMessage): void {
@@ -1779,9 +1999,8 @@ export class ClaudeConnection implements AgentConnection {
     } else {
       turn.stopReason = 'end_turn'
     }
-    // A Claude Code that does not send its states ends the turn with its result. So do a result
-    // arriving while the session is already idle (no running -> idle transition will follow), a
-    // stopped turn, and one that leaves non-shell background work running which holds idle back.
+    // 不发送状态事件的旧版 CLI、收到 result 时已处于 idle 的会话、主动中断的回合，
+    // 以及仍有活跃后台任务/子代理（可能延后 idle）的回合，都在 result 到达时立即结算。
     if (
       !session.states ||
       !session.busy ||
@@ -2090,24 +2309,29 @@ export class ClaudeConnection implements AgentConnection {
     if (current) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<PromptResult>((resolve, reject) => {
       session.turn = newTurn(resolve, reject, texts)
     })
+    this.flushWakeupHandoff(session)
+    return promise
   }
 
   /**
-   * Claude Code started a turn between Kettu's, as when a command it ran in the background
-   * ended. The host hears of it and its end, so the session shows it running as any turn.
+   * Claude Code 在两轮用户消息间隙自主拉起的回合（如后台命令、Monitor 或子代理完成后唤醒）。
+   * 通知宿主切入运行态，并在交接后释放暂缓的 `backgroundRunning: false`。
    */
-  private agentTurn(session: Session): void {
-    session.turn = newTurn(
+  private agentTurn(session: Session): Turn {
+    const turn = newTurn(
       (result) => this.tellTurn(session, { kind: 'agentTurn', phase: 'ended', result }),
       (error) => this.tellTurn(session, { kind: 'agentTurn', phase: 'failed', error }),
       null,
     )
-    session.turn.running = true
-    session.turn.byAgent = true
+    turn.running = true
+    turn.byAgent = true
+    session.turn = turn
     this.tellTurn(session, { kind: 'agentTurn', phase: 'started' })
+    this.flushWakeupHandoff(session)
+    return turn
   }
 
   private tellTurn(session: Session, effect: MapperEffect): void {
@@ -2193,12 +2417,19 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   async stopTask(sessionId: string, taskId: string): Promise<void> {
-    const query = this.sessions.get(sessionId)?.query
-    if (!query) {
+    const session = this.sessions.get(sessionId)
+    const query = session?.query
+    if (!session || !query) {
       throw new AgentRequestError('agent_error', t('agentRun.notRunning', { agent: 'Claude Code' }))
     }
     this.context.hooks.traffic('out', { method: 'stopTask', sessionId, taskId })
-    await query.stopTask(taskId)
+    session.stoppedTasks.add(taskId)
+    try {
+      await query.stopTask(taskId)
+    } catch (error) {
+      session.stoppedTasks.delete(taskId)
+      throw error
+    }
   }
 
   async taskOutput(
