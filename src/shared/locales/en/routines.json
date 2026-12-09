@@ -84,7 +84,9 @@
     "waiting_one": "{{count}} run waiting for approval",
     "waiting_other": "{{count}} runs waiting for approval",
     "failed": "a run failed",
-    "running": "a run is working",
+    "running_one": "{{count}} routine running",
+    "running_other": "{{count}} routines running",
+    "withRunning": "{{signal}}, {{running}}",
     "unread": "a run ended"
   },
   "state": {

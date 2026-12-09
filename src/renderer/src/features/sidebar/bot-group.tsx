@@ -74,7 +74,11 @@ import {
   useViewStore,
   type BotSidebarDensity,
 } from '@renderer/stores/view'
-import { resolveHostBotsSection } from './bot-group-model'
+import {
+  countBotRunningSessions,
+  countHostRunningBots,
+  resolveHostBotsSection,
+} from './bot-group-model'
 import { BotMenuItems, BotSizeMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
 import {
@@ -90,6 +94,7 @@ import {
   type BotLineHost,
   type BotUnreadState,
 } from './bot-row-line'
+import { SidebarRunningPill } from './nav-ends'
 import { hasSessionIndicator } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SortableGroup, SortableList } from './sortable-list'
@@ -136,11 +141,29 @@ function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boole
 }
 
 /**
- * Bots 分区可折叠标题栏：单机与多机「全部电脑」视图共用同一套折叠按钮、样式与右键/悬停行尺寸菜单。
+ * 订阅指定主机下所有 Bot 的实时运行会话总数：返回原始数值，仅在运行数真正变化时触发重渲染。
+ */
+function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
+  const bots = useBotsStore(useShallow((s) => botsOn(s.byId, s.homes, hostId)))
+  const requestsById = useBotsStore((s) => s.requestsById)
+  return useSessionsStore(
+    (s) =>
+      countHostRunningBots({
+        bots,
+        sessionsById: s.byId,
+        requestsById,
+        away,
+      }).runningSessions,
+  )
+}
+
+/**
+ * Bots 分区可折叠标题栏：单机与多机「全部电脑」视图共用同一套折叠按钮、样式、实时运行计数与右键/悬停行尺寸菜单。
  */
 function BotsSectionHeader({
   label,
   open,
+  runningCount,
   showSizeControl,
   showAdd,
   density,
@@ -150,6 +173,7 @@ function BotsSectionHeader({
 }: {
   label: string
   open: boolean
+  runningCount: number
   showSizeControl: boolean
   showAdd: boolean
   density: BotSidebarDensity
@@ -164,6 +188,7 @@ function BotsSectionHeader({
   const [ctxMounted, setCtxMounted] = useState(false)
   const sizeMenuItems =
     sizeMounted || ctxMounted ? <BotSizeMenuItems value={density} onChange={setBotDensity} /> : null
+  const runningLabel = runningCount > 0 ? t('sidebar.runningCount', { count: runningCount }) : ''
 
   const headerButton = (
     <button
@@ -183,6 +208,13 @@ function BotsSectionHeader({
       <span className="kettu-side-label__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={12} />
       </span>
+      {runningCount > 0 && (
+        <SidebarRunningPill
+          count={runningCount}
+          label={runningLabel}
+          className="kettu-bot-section-running"
+        />
+      )}
     </button>
   )
 
@@ -263,6 +295,7 @@ export function BotsGroup({
   const { t } = useTranslation('bots')
   const loaded = useBotsStore((s) => s.loaded)
   const botCount = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length)
+  const runningCount = useHostBotsRunningCount(hostId, away)
   const density = useViewStore((s) => s.botDensity)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
   if (!loaded) return null
@@ -273,6 +306,7 @@ export function BotsGroup({
       <BotsSectionHeader
         label={label}
         open={open}
+        runningCount={runningCount}
         showSizeControl={botCount > 0}
         showAdd={!away}
         density={density}
@@ -291,6 +325,7 @@ export function BotsGroup({
 export function HostBots({ hostId, away }: { hostId: string | null; away: boolean }) {
   const { t } = useTranslation('bots')
   const botCount = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length)
+  const runningCount = useHostBotsRunningCount(hostId, away)
   const density = useViewStore((s) => s.botDensity)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
   const section = resolveHostBotsSection({
@@ -306,6 +341,7 @@ export function HostBots({ hostId, away }: { hostId: string | null; away: boolea
       <BotsSectionHeader
         label={section.title}
         open={section.open}
+        runningCount={runningCount}
         showSizeControl
         showAdd={false}
         density={density}
@@ -452,6 +488,13 @@ const BotRow = memo(function BotRow({
     () => botStatus(bot, tree, unreadState, away),
     [bot, tree, unreadState, away],
   )
+  const runningSessionCount = useMemo(() => {
+    const ownSummaries: Record<string, SessionSummary> = { ...chatSummaries }
+    for (const node of tree) ownSummaries[node.summary.id] = node.summary
+    return countBotRunningSessions(bot, ownSummaries, requests, away)
+  }, [bot, chatSummaries, tree, requests, away])
+  const showRowRunningBadge =
+    !away && status.waiting === 0 && !status.failed && runningSessionCount > 0
   const lastActivityAt = useMemo(
     () => botLastActivityAt(bot, openChats, chatSummaries, requests),
     [bot, openChats, chatSummaries, requests],
@@ -546,9 +589,17 @@ const BotRow = memo(function BotRow({
           )}
           <span className="kettu-bot-row__top-end">
             <BotRowTime away={away} running={status.running} lastActivityAt={lastActivityAt} />
-            <RowEnd empty={!hasSessionIndicator(status, null)}>
-              <SessionIndicator status={status} expiring={null} />
-            </RowEnd>
+            {showRowRunningBadge ? (
+              <SidebarRunningPill
+                count={runningSessionCount}
+                label={t('bots:sidebar.runningCount', { count: runningSessionCount })}
+                className="ml-0"
+              />
+            ) : (
+              <RowEnd empty={!hasSessionIndicator(status, null)}>
+                <SessionIndicator status={status} expiring={null} />
+              </RowEnd>
+            )}
           </span>
         </span>
         <BotRowSub

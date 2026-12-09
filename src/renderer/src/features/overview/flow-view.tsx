@@ -41,7 +41,12 @@ export function FlowRow({ row, project }: { row: OverviewRow; project: boolean }
   const { t } = useTranslation('overview')
   const facts = useRowFacts(row)
   const [open, setOpen] = useState(false)
-  const kids = row.kind === 'session' ? row.node.children : []
+  const kids =
+    row.kind === 'session'
+      ? row.node.children
+      : row.kind === 'routine'
+        ? (row.node?.children ?? [])
+        : []
   const extra = kids.length > 0 ? t('subSessions', { count: kids.length }) : null
   const { fullText } = rowSubParts(facts, { project, extra, separator: t('separator') })
   return (

@@ -55,6 +55,8 @@
     "subReady": "Ready",
     "subNeedsYou": "{{count}} waiting for you",
     "subWorking": "{{count}} working",
+    "runningCount_one": "{{count}} Bot session running",
+    "runningCount_other": "{{count}} Bot sessions running",
     "newOn": "New Bot…",
     "newChatIn": "New chat with {{name}}",
     "assign": "Give {{name}} a job",

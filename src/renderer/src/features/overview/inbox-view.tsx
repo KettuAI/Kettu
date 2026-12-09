@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  ArrowUpRight01Icon,
   ComputerIcon,
   Globe02Icon,
   HelpCircleIcon,
@@ -30,7 +31,7 @@ import { isMac, isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession, openTask, useViewStore } from '@renderer/stores/view'
+import { openTask, useViewStore } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
@@ -54,10 +55,10 @@ import {
   type SettledOutcome,
 } from './inbox-model'
 import { doneOf, frontStep, type OverviewRow, type OverviewState } from './model'
-import { RowMark, RowTime } from './parts'
+import { RowMark, RowSourceBadge, RowTime } from './parts'
 import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
-import { useOverviewUiStore } from './use-overview'
-import { useRowFacts } from './use-row-facts'
+import { isInboxRestSectionOpen, useOverviewUiStore } from './use-overview'
+import { openOverviewRow, useRowFacts } from './use-row-facts'
 
 const REST: readonly OverviewState[] = ['running', 'waiting', 'stopped']
 const FILTER_ORDER: readonly Exclude<InboxFilterKind, 'all'>[] = [
@@ -113,7 +114,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
   const kindFilter = useOverviewUiStore((s) => s.inboxKindFilter)
   const setKindFilter = useOverviewUiStore((s) => s.setInboxKindFilter)
   const unfolded = useOverviewUiStore((s) => s.inboxUnfolded)
-  const toggleUnfolded = useOverviewUiStore((s) => s.toggleInboxUnfolded)
+  const setUnfolded = useOverviewUiStore((s) => s.setInboxUnfolded)
 
   const liveWaiting = useInboxRequests(rows, i18n.language)
   const [batchKeys, setBatchKeys] = useState<string[]>([])
@@ -215,11 +216,11 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
     const keys: string[] = filteredWaiting.map((item) => item.key)
     for (const row of readyRows) keys.push(row.key)
     for (const state of REST) {
-      if (unfolded[state] !== true) continue
+      if (!isInboxRestSectionOpen(state, unfolded, kindFilter)) continue
       for (const row of restByState.get(state) ?? []) keys.push(row.key)
     }
     return keys
-  }, [filteredWaiting, readyRows, restByState, unfolded])
+  }, [filteredWaiting, readyRows, restByState, unfolded, kindFilter])
 
   const activeKey = useMemo(() => {
     if (answeredHold) return answeredHold.key
@@ -631,8 +632,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
         }
         if (selectedOverviewRow) {
           event.preventDefault()
-          if (selectedOverviewRow.kind === 'task') openTask(selectedOverviewRow.task.id)
-          else openSession(selectedOverviewRow.node.summary.id, selectedOverviewRow.projectPath)
+          openOverviewRow(selectedOverviewRow)
         }
       }
     }
@@ -804,7 +804,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
             {REST.map((state) => {
               const list = restByState.get(state) ?? []
               if (list.length === 0) return null
-              const open = unfolded[state] === true
+              const open = isInboxRestSectionOpen(state, unfolded, kindFilter)
               return (
                 <section key={state} aria-label={t(`states.${state}`)}>
                   <button
@@ -812,7 +812,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
                     className="k-ov-fold"
                     data-state={state}
                     aria-expanded={open}
-                    onClick={() => toggleUnfolded(state)}
+                    onClick={() => setUnfolded(state, !open)}
                   >
                     <i />
                     <b>{t(`states.${state}`)}</b>
@@ -1029,26 +1029,39 @@ function OverviewListRow({
   const facts = useRowFacts(row)
   const front = frontStep(facts.steps)
   const remoteHost = row.hostId !== null ? hostName(row.hostId) : null
+  const statusLine = facts.steps
+    ? doneOf(facts.steps) + t('separator') + (front?.name ?? t('allDone'))
+    : facts.now
+  const openLabel = t(row.kind === 'task' ? 'detail.openTask' : 'detail.openSession')
   return (
-    <button
-      type="button"
+    <div
       data-inbox-row-key={row.key}
-      className="k-ov-ir"
+      className="k-ov-ir k-ov-ir--row"
       data-active={active || undefined}
-      aria-current={active || undefined}
       onClick={() => onPick(row.key)}
+      onDoubleClick={facts.open}
     >
       <span className="k-ov-mark">
         <RowMark row={row} />
       </span>
-      <span className="k-ov-name">
+      <button
+        type="button"
+        className="k-ov-name k-ov-name--list"
+        aria-current={active || undefined}
+        title={[facts.title, facts.sourceText, statusLine].filter(Boolean).join('\n')}
+        onClick={(event) => {
+          event.stopPropagation()
+          onPick(row.key)
+        }}
+      >
         <b>{facts.title}</b>
-        <small>
-          {facts.steps
-            ? doneOf(facts.steps) + t('separator') + (front?.name ?? t('allDone'))
-            : facts.now}
+        <small className="k-ov-ir__sub">
+          {facts.source && facts.sourceText && (
+            <RowSourceBadge source={facts.source} text={facts.sourceText} />
+          )}
+          <span className="k-ov-ir__status">{statusLine}</span>
         </small>
-      </span>
+      </button>
       <span className="k-ov-req-end">
         {remoteHost && (
           <span className="k-ov-inbox-host" title={remoteHost}>
@@ -1056,8 +1069,22 @@ function OverviewListRow({
             <span>{remoteHost}</span>
           </span>
         )}
-        <RowTime row={row} facts={facts} />
+        <span className="k-ov-ir__tail">
+          <RowTime row={row} facts={facts} />
+          <button
+            type="button"
+            className="k-ov-ir__open"
+            aria-label={`${openLabel}: ${facts.title}`}
+            title={openLabel}
+            onClick={(event) => {
+              event.stopPropagation()
+              facts.open()
+            }}
+          >
+            <Icon icon={ArrowUpRight01Icon} size={13} />
+          </button>
+        </span>
       </span>
-    </button>
+    </div>
   )
 }

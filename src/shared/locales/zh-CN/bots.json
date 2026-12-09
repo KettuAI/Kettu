@@ -55,6 +55,8 @@
     "subReady": "常驻就绪",
     "subNeedsYou": "{{count}} 项等你拍板",
     "subWorking": "{{count}} 个会话处理中",
+    "runningCount_one": "{{count}} 个 Bot 会话运行中",
+    "runningCount_other": "{{count}} 个 Bot 会话运行中",
     "newOn": "新建 Bot…",
     "newChatIn": "在 {{name}} 中新建对话",
     "assign": "交代给 {{name}}",
