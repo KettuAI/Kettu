@@ -109,6 +109,7 @@ describe('sync provider whitelist & sanitization', () => {
         defaultAgent: 'claude-code~work',
         sendKey: 'mod-enter',
         runningSend: 'steer',
+        trayIcon: false,
         openAtLogin: true,
         sessionTitleConstraints: 'Keep under 40 chars',
         lightModel: { mode: 'pinned', agentId: 'claude-code~work', model: 'fast' },
@@ -161,6 +162,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['general.language']).toBe('zh-CN')
     expect(portable['general.sendKey']).toBe('mod-enter')
     expect(portable['general.runningSend']).toBe('steer')
+    expect(portable['general.trayIcon']).toBe(false)
     expect(portable['appearance.theme']).toBe('dark')
     expect(portable['appearance.colorTheme']).toBe('nord')
     expect(portable['appearance.zoom']).toBe(1.1)

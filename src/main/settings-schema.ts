@@ -529,6 +529,7 @@ const SECTION_FIELDS = {
     confirmQuitWhileRunning: isBoolean,
     openAtLogin: isBoolean,
     background: isBoolean,
+    trayIcon: isBoolean,
     sessionTitles: isBoolean,
     promptSuggestions: isBoolean,
     continueAfterLimit: isBoolean,

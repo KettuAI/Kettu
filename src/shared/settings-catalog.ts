@@ -158,7 +158,7 @@ export interface CatalogEntry {
   /** The row's id on its page, which a search result scrolls to and flashes. */
   row: string
   /** The label of the group the row shows under, when it has one. */
-  group?: TextKey
+  group?: EntryText
   name: EntryText
   description?: EntryText
   keywords?: TextKey | readonly TextKey[]
@@ -752,6 +752,29 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('general', 'openAtLogin', (file) => file.general.openAtLogin),
+  },
+  'general.tray-icon': {
+    section: 'general',
+    row: 'tray-icon',
+    group: {
+      mac: 'general.groups.menuBar',
+      windows: 'general.groups.notificationArea',
+      other: 'general.groups.systemTray',
+    },
+    name: {
+      mac: 'general.trayIcon.nameMac',
+      windows: 'general.trayIcon.nameWindows',
+      other: 'general.trayIcon.nameLinux',
+    },
+    description: {
+      mac: 'general.trayIcon.descriptionMac',
+      windows: 'general.trayIcon.descriptionWindows',
+      other: 'general.trayIcon.descriptionLinux',
+    },
+    keywords: 'general.trayIcon.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('general', 'trayIcon', (file) => file.general.trayIcon),
   },
   'general.cloud': {
     section: 'general',

@@ -230,6 +230,7 @@ export function GeneralSwitch({
     | 'agentPasswords'
     | 'documentProjectFiles'
     | 'background'
+    | 'trayIcon'
   label: string
   disabled?: boolean
 }) {

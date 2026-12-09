@@ -156,6 +156,15 @@
       "unavailable": "仅在已安装的应用中可用。",
       "keywords": "登录 启动 开机 定时任务 login startup launch routine"
     },
+    "trayIcon": {
+      "nameMac": "显示菜单栏图标",
+      "nameWindows": "显示通知区域图标",
+      "nameLinux": "显示系统托盘图标",
+      "descriptionMac": "在系统菜单栏中显示 Kettu 图标和快捷面板。关闭后会移除图标，仍可从程序坞打开 Kettu。",
+      "descriptionWindows": "在通知区域中显示 Kettu 图标。关闭后会移除图标；在后台运行时，再次打开 Kettu 即可恢复窗口。",
+      "descriptionLinux": "在系统托盘中显示 Kettu 图标。关闭后会移除图标；在后台运行时，再次打开 Kettu 即可恢复窗口。",
+      "keywords": "菜单栏 托盘 系统托盘 通知区域 状态栏 图标 隐藏 移除 显示 menu bar tray icon"
+    },
     "outlineSummaries": {
       "name": "在大纲中总结消息",
       "description": "打开大纲时，由小模型撰写大纲。",
@@ -242,6 +251,9 @@
       "sessions": "会话",
       "thread": "对话",
       "startup": "启动",
+      "menuBar": "菜单栏",
+      "notificationArea": "通知区域",
+      "systemTray": "系统托盘",
       "cloud": "Kettu 云服务"
     }
   },

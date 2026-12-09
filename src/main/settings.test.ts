@@ -2016,6 +2016,38 @@ describe('window always on top', () => {
   })
 })
 
+describe('tray icon visibility', () => {
+  it('defaults to true and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(true)
+    await save({ version: 1, general: { trayIcon: false } })
+    expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(false)
+    await save({ version: 1, general: { trayIcon: true } })
+    expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(true)
+    for (const bad of ['no', 0, null, {}]) {
+      await save({ version: 1, general: { trayIcon: bad } })
+      expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(true)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ general: { trayIcon: false } })
+    expect(patch).toEqual({ general: { trayIcon: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.trayIcon).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).general.trayIcon).toBe(false)
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(false)
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ general: { trayIcon: bad } })).toThrow()
+    }
+  })
+})
+
 describe('selectable desktop app icon', () => {
   it('defaults to kettu, accepts all six icons and legacy default alias, and falls back on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.appIcon).toBe('kettu')

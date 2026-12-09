@@ -419,7 +419,7 @@ async function start(): Promise<void> {
   watchTheme()
   configureWindows({ state: windowState, systemLocale })
   setBadgeEnabled(settings.get().notifications.badge)
-  // From launch until quitting, whatever Run in the background says. The updater is made later.
+  // Shown while general.trayIcon is on, whatever Run in the background says. The updater is made later.
   let checkForUpdates = (): void => {}
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
   let ipcReady = false
@@ -478,10 +478,11 @@ async function start(): Promise<void> {
             return true
           },
           hidePanel: () => trayPanel.hide(),
+          disposePanel: () => trayPanel.dispose(),
         }
       : {}),
   })
-  tray.start()
+  tray.setVisible(settings.get().general.trayIcon)
 
   const mediaGrants = new MediaGrants()
   const browserOrigins = await BrowserOriginStore.load(userDataPath)
@@ -2192,7 +2193,10 @@ async function start(): Promise<void> {
       themes.choose(next.appearance.colorTheme)
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
-    if (changed.has('general')) syncLoginItem(next.general.openAtLogin)
+    if (changed.has('general')) {
+      syncLoginItem(next.general.openAtLogin)
+      tray.setVisible(next.general.trayIcon)
+    }
     if (changed.has('proxy')) {
       terminalHost.pushProxy(next.proxy)
       proxyAuth.reset()
