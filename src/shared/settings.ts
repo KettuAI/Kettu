@@ -689,7 +689,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     codeBlockWrap: false,
     codeBlockExpand: false,
     reduceMotion: 'system',
-    zoom: 1.1,
+    // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
+    zoom: 1,
     alwaysOnTop: false,
     sidebarHover: true,
     closeSidePanelWithLastTab: false,
