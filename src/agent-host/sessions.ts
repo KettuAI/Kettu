@@ -306,6 +306,7 @@ import {
   type ProjectMcpEntry,
   type QueuedPrompt,
   type SessionProviderView,
+  type SessionUsageCost,
   type SideChatEntry,
   type SideChatRoute,
   type SideChatSaw,
@@ -670,7 +671,14 @@ import {
   type TurnCacheTotals,
 } from '@shared/prompt-cache'
 import { turnPhase } from '@shared/turn-phase'
-import { isSubscriptionAccount, type TurnUsage } from '@shared/turn-usage'
+import {
+  estimateSessionCostFromTurns,
+  hasValidSessionCost,
+  isSubscriptionAccount,
+  resolveSessionUsageCost,
+  type TurnCostSample,
+  type TurnUsage,
+} from '@shared/turn-usage'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -17054,8 +17062,11 @@ export class SessionManager {
   }
 
   /**
-   * Live or stored usage for each known session in `sessionIds`, in request order with duplicates
-   * collapsed. Unknown sessions are omitted; known sessions with no recorded usage return `null`.
+   * 批量获取已知会话的实时或持久化用量（按请求顺序去重）：
+   * - 未知会话将被忽略；
+   * - 协议层已上报会话级 `cost` 时标记 `source: 'reported'` 并优先采用；
+   * - 协议层缺失 `cost` 时，按各轮 `turn_end.usage.costUsd` 累加估算费用兜底（USD），
+   *   若历史会话尚未落盘 `turn_end.usage`，则回退查询 `usage.sessionTurnUsage` 补齐。
    */
   async usages(sessionIds: readonly string[]): Promise<SessionUsageItem[]> {
     const unique: string[] = []
@@ -17073,13 +17084,46 @@ export class SessionManager {
     }
     const stored =
       storedIds.length > 0 && this.deps.threads ? await this.deps.threads.usages(storedIds) : {}
-    return unique.map((sessionId) => {
-      const live = this.live.get(sessionId)
-      return {
-        sessionId,
-        usage: live ? live.thread.session.usage : (stored[sessionId] ?? null),
-      }
-    })
+    const turnUsageReader = this.deps.usage?.sessionTurnUsage
+    return await Promise.all(
+      unique.map(async (sessionId) => {
+        const live = this.live.get(sessionId)
+        if (live) {
+          const raw = live.thread.session.usage
+          if (raw && hasValidSessionCost(raw.cost) && raw.cost.source !== 'estimated') {
+            return { sessionId, usage: resolveSessionUsageCost(raw, null) }
+          }
+          const samples: TurnCostSample[] = []
+          let hasLegacyTurnEnd = false
+          for (const entryId of live.thread.order) {
+            const entry = live.thread.byId[entryId]
+            if (entry?.kind !== 'turn_end') continue
+            if (entry.usage) samples.push(entry.usage)
+            else hasLegacyTurnEnd = true
+          }
+          let estimated = estimateSessionCostFromTurns(samples)
+          if (!estimated && hasLegacyTurnEnd && turnUsageReader) {
+            const byTurn = await turnUsageReader(sessionId).catch(
+              () => ({}) as Record<string, TurnUsage>,
+            )
+            estimated = estimateSessionCostFromTurns(Object.values(byTurn))
+          }
+          return { sessionId, usage: resolveSessionUsageCost(raw, estimated) }
+        }
+        const storedUsage = stored[sessionId] ?? null
+        if (storedUsage && hasValidSessionCost(storedUsage.cost)) {
+          return { sessionId, usage: resolveSessionUsageCost(storedUsage, null) }
+        }
+        let estimated: SessionUsageCost | null = null
+        if (turnUsageReader) {
+          const byTurn = await turnUsageReader(sessionId).catch(
+            () => ({}) as Record<string, TurnUsage>,
+          )
+          estimated = estimateSessionCostFromTurns(Object.values(byTurn))
+        }
+        return { sessionId, usage: resolveSessionUsageCost(storedUsage, estimated) }
+      }),
+    )
   }
 
   /** The session a subagent's work belongs to, which is released with its subagents. */
