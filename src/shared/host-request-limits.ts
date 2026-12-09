@@ -382,6 +382,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'tasks.reopenRound': AGENT_MS,
   'tasks.runLocal': AGENT_MS,
   'tasks.extendSendBackLimit': AGENT_MS,
+  'tasks.ignorePlanLimits': AGENT_MS,
   'tasks.cancel': AGENT_MS,
   'tasks.delete': AGENT_MS,
   'tasks.note': HOST_MS,

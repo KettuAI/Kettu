@@ -905,6 +905,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const stepModel = optionalTaskStepModelPolicy(o)
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
+  const ignorePlanLimits = optionalFlag(o, 'ignorePlanLimits')
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -917,6 +918,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     options: configValues(o.options ?? {}),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(stepModel === undefined ? {} : { stepModel }),
+    ...(ignorePlanLimits === undefined ? {} : { ignorePlanLimits }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
@@ -4780,6 +4782,16 @@ export function createValidators(platform: Platform): Validators {
     'tasks.extendSendBackLimit': (params) => {
       const o = fields(params)
       return { taskId: taskId(o), stepId: stepId(o) }
+    },
+    'tasks.ignorePlanLimits': (params) => {
+      const o = fields(params)
+      const step = o.stepId === undefined ? undefined : stepId(o)
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        ...(step === undefined ? {} : { stepId: step }),
+        ...(note === undefined ? {} : { note }),
+      }
     },
     'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),

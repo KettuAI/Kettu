@@ -138,6 +138,8 @@ export interface TaskRecord {
   permission?: TaskPermissionPolicy | null
   /** Task-level step model policy overriding host defaults; absent from records stored before it. */
   stepModel?: TaskStepModelPolicy | null
+  /** 本次工作流级跳过本地套餐限额预检标记；缺省表示保留默认限额保护等待。 */
+  ignorePlanLimits?: boolean
   pins: Record<string, StepPick>
   status: TaskStatus
   end: TaskEnd | null
@@ -435,6 +437,7 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.stepModel === undefined ||
       value.stepModel === null ||
       isTaskStepModelPolicy(value.stepModel)) &&
+    (value.ignorePlanLimits === undefined || typeof value.ignorePlanLimits === 'boolean') &&
     isRecord(value.pins) &&
     Object.values(value.pins).every(isStepPick) &&
     STATUSES.has(value.status) &&

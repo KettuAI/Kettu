@@ -309,6 +309,7 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
     ...(task.stepModel !== undefined
       ? { stepModel: task.stepModel ? structuredClone(task.stepModel) : null }
       : {}),
+    ...(task.ignorePlanLimits !== undefined ? { ignorePlanLimits: task.ignorePlanLimits } : {}),
     deliverables: deliverablesOf(task, pullRequests),
   }
 }
