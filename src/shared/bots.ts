@@ -1197,6 +1197,8 @@ export interface Bot {
 /** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
 export interface BotView extends Bot {
   roleMarkdown: string
+  /** ROLE.md 磁盘内容的 SHA-256 十六进制哈希，供客户端与工具写回时进行冲突保护。 */
+  roleHash?: string
   /** Computers and projects derived from `grants` for clients that still read the host list. */
   authorizedHosts: BotAuthorizedHost[]
   /** Always 'ask': a missing grant shows a card. */
@@ -1337,6 +1339,8 @@ export interface BotChanges {
   limits?: Partial<BotLimits>
   channels?: BotChannelsConfig
   roleMarkdown?: string
+  /** 写入 ROLE.md 时的预期基准内容 SHA-256 哈希；与磁盘现状不一致时拒绝覆盖。 */
+  expectedRoleHash?: string
   paused?: boolean
   /** The level new chats start at; chats already open keep theirs. */
   chatLevel?: BotGrantLevel
@@ -1718,6 +1722,7 @@ export type BotChangeFailReason =
   | 'agent_unusable'
   | 'unsafe_folder'
   | 'not_found'
+  | 'role_conflict'
 
 export const BOT_CHANGE_FAIL_REASONS: readonly BotChangeFailReason[] = [
   'handle_taken',
@@ -1726,6 +1731,7 @@ export const BOT_CHANGE_FAIL_REASONS: readonly BotChangeFailReason[] = [
   'agent_unusable',
   'unsafe_folder',
   'not_found',
+  'role_conflict',
 ]
 
 export function isBotChangeFailReason(value: unknown): value is BotChangeFailReason {

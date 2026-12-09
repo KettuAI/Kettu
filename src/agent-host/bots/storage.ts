@@ -1,6 +1,7 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
 // empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
 
+import { createHash } from 'node:crypto'
 import {
   lstat,
   mkdir,
@@ -102,10 +103,58 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType> = {
 /** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
 const BOT_LIMITS_VERSION = 2
 
+/** 计算 ROLE.md 文本的 SHA-256 十六进制摘要，用于精确识别外部编辑与写前冲突。 */
+export function hashRoleMarkdown(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+/** ROLE.md 磁盘文件元数据指纹（仅依赖单次 stat，用于低开销新鲜度探测）。 */
+export interface BotRoleStat {
+  exists: boolean
+  mtimeMs: number | null
+  mtimeNs: bigint | null
+  ctimeNs: bigint | null
+  size: bigint | null
+  ino: bigint | null
+}
+
+/** ROLE.md 内存缓存快照，结合文件 stat 指纹与内容 SHA-256 哈希防止静默覆盖外部编辑。 */
+export interface BotRoleSnapshot extends BotRoleStat {
+  markdown: string
+  /** 磁盘原始文本内容的 SHA-256 十六进制摘要（文件不存在时为空串的 SHA-256）。 */
+  hash: string
+  /** 上次从磁盘校验/读取该快照的墙钟时间戳（ms），用于规避粗粒度时钟同时间片写入。 */
+  checkedAt: number
+}
+
+const MISSING_ROLE_STAT: BotRoleStat = {
+  exists: false,
+  mtimeMs: null,
+  mtimeNs: null,
+  ctimeNs: null,
+  size: null,
+  ino: null,
+}
+
+/** 写入 ROLE.md 前检出磁盘内容已被外部修改时抛出的冲突异常，附带最新磁盘快照。 */
+export class BotRoleConflictError extends Error {
+  constructor(
+    readonly botId: string,
+    readonly expectedHash: string,
+    readonly disk: BotRoleSnapshot,
+  ) {
+    super(
+      'ROLE.md was modified externally since it was last loaded. Reload the latest ROLE.md before saving.',
+    )
+    this.name = 'BotRoleConflictError'
+  }
+}
+
 /** Single Bot record persisted on disk. */
 export interface StoredBot {
   bot: Bot
   roleMarkdown: string
+  roleSnapshot: BotRoleSnapshot
   /** Saved before chats existed: its earlier topics are still to become chats. */
   legacyTopics?: true
   /** 旧版强制设限时期写入的 bot.json，加载后需迁移为默认无限制并回写标记。 */
@@ -1328,6 +1377,59 @@ export class BotStorage {
     return path.join(this.botsRoot, botId)
   }
 
+  /** Bot 角色文档 ROLE.md 的磁盘绝对路径。 */
+  roleFilePath(botId: string): string {
+    return path.join(this.botDir(botId), 'ROLE.md')
+  }
+
+  /** 读取 ROLE.md 的磁盘 stat 元数据指纹；文件不存在时返回 exists=false。 */
+  async statRole(botId: string): Promise<BotRoleStat> {
+    try {
+      const info = await stat(this.roleFilePath(botId), { bigint: true })
+      return {
+        exists: true,
+        mtimeMs: Number(info.mtimeNs) / 1_000_000,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
+        size: info.size,
+        ino: info.ino,
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...MISSING_ROLE_STAT }
+      throw error
+    }
+  }
+
+  /** 从磁盘读取 ROLE.md 最新内容、stat 指纹与 SHA-256 哈希快照。 */
+  async readRole(botId: string): Promise<BotRoleSnapshot> {
+    // 先 stat 再 readFile：即便期间发生并发修改，旧 stat 也只会触发下次重读，绝不会漏检新内容。
+    const fileStat = await this.statRole(botId)
+    const checkedAt = Date.now()
+    if (!fileStat.exists) {
+      return {
+        ...MISSING_ROLE_STAT,
+        markdown: '',
+        hash: hashRoleMarkdown(''),
+        checkedAt,
+      }
+    }
+    const rawText = await readText(this.roleFilePath(botId))
+    if (rawText === null) {
+      return {
+        ...MISSING_ROLE_STAT,
+        markdown: '',
+        hash: hashRoleMarkdown(''),
+        checkedAt,
+      }
+    }
+    return {
+      ...fileStat,
+      markdown: rawText.slice(0, BOT_ROLE_CHARS),
+      hash: hashRoleMarkdown(rawText),
+      checkedAt,
+    }
+  }
+
   /** Physically isolated empty workspace directory for the Bot's main conversation. */
   workspaceDir(botId: string): string {
     return path.join(this.botDir(botId), 'workspace')
@@ -1769,10 +1871,11 @@ export class BotStorage {
           this.log('warn', `Skipping malformed bot config in ${entry}`)
           continue
         }
-        const roleText = (await readText(path.join(dir, 'ROLE.md'))) ?? ''
+        const roleSnapshot = await this.readRole(entry)
         result.push({
           bot: parsed,
-          roleMarkdown: roleText.slice(0, BOT_ROLE_CHARS),
+          roleMarkdown: roleSnapshot.markdown,
+          roleSnapshot,
           ...(Array.isArray((raw as { chats?: unknown }).chats)
             ? {}
             : { legacyTopics: true as const }),
@@ -1787,15 +1890,47 @@ export class BotStorage {
     return result.sort((a, b) => a.bot.createdAt - b.bot.createdAt)
   }
 
-  /** Atomically writes bot.json and ROLE.md and ensures the isolated workspace exists. */
-  async saveBot(bot: Bot, roleMarkdown: string): Promise<void> {
+  /** 仅原子写入 bot.json 并确保隔离工作区存在，绝不重写或触碰 ROLE.md。 */
+  async saveBotConfig(bot: Bot): Promise<void> {
     const dir = this.botDir(bot.id)
     await mkdir(this.workspaceDir(bot.id), { recursive: true })
     await writeFileAtomic(
       path.join(dir, 'bot.json'),
       `${JSON.stringify(storedBot(bot), null, 2)}\n`,
     )
-    await writeFileAtomic(path.join(dir, 'ROLE.md'), roleMarkdown)
+  }
+
+  /**
+   * 原子写入 ROLE.md 并返回最新磁盘快照；当提供 expectedHash 时先校验磁盘真实内容哈希，
+   * 若与预期不符则拒绝覆盖、记警告并抛出 BotRoleConflictError。
+   */
+  async saveRole(
+    botId: string,
+    roleMarkdown: string,
+    options?: { expectedHash?: string },
+  ): Promise<BotRoleSnapshot> {
+    const dir = this.botDir(botId)
+    await mkdir(dir, { recursive: true })
+    const normalized = roleMarkdown.slice(0, BOT_ROLE_CHARS)
+    if (options?.expectedHash !== undefined) {
+      const disk = await this.readRole(botId)
+      if (disk.hash !== options.expectedHash) {
+        this.log(
+          'warn',
+          `Refused to overwrite externally modified ROLE.md for Bot ${botId} ` +
+            `(expected=${options.expectedHash.slice(0, 12)}, disk=${disk.hash.slice(0, 12)})`,
+        )
+        throw new BotRoleConflictError(botId, options.expectedHash, disk)
+      }
+    }
+    await writeFileAtomic(this.roleFilePath(botId), normalized)
+    const fileStat = await this.statRole(botId)
+    return {
+      ...fileStat,
+      markdown: normalized,
+      hash: hashRoleMarkdown(normalized),
+      checkedAt: Date.now(),
+    }
   }
 
   /** Removes a Bot's directory on disk (session retention is handled by BotManager). */

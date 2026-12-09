@@ -506,6 +506,7 @@
     "failed_agent_unusable": "Bot change failed: this agent cannot run a Bot right now",
     "failed_unsafe_folder": "Bot change failed: one of the folders is a system or secret folder a Bot cannot use",
     "failed_not_found": "Bot change failed: this Bot no longer exists",
+    "failed_role_conflict": "Bot change failed: ROLE.md was modified externally; reload and try again",
     "openBot": "Open Bot",
     "fieldName": "Name",
     "fieldHandle": "Handle",
