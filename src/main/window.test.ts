@@ -13,11 +13,16 @@ const harness = vi.hoisted(() => ({
 
 class MockWebContents extends EventEmitter {
   destroyed = false
+  loading = false
   sentCommands: AppCommand[] = []
   sentFullScreens: boolean[] = []
 
   isDestroyed(): boolean {
     return this.destroyed
+  }
+
+  isLoading(): boolean {
+    return this.loading
   }
 
   send(channel: string, payload: unknown): void {
@@ -34,6 +39,7 @@ class MockBrowserWindow extends EventEmitter {
   readonly options: Record<string, unknown>
   readonly vibrancyCalls: unknown[] = []
   readonly backgroundColorCalls: string[] = []
+  readonly titleBarOverlayCalls: { color: string; symbolColor: string; height: number }[] = []
   visible = false
   minimized = false
   fullScreen = false
@@ -93,7 +99,9 @@ class MockBrowserWindow extends EventEmitter {
     this.backgroundColorCalls.push(color)
   }
   setWindowButtonPosition(): void {}
-  setTitleBarOverlay(): void {}
+  setTitleBarOverlay(overlay: { color: string; symbolColor: string; height: number }): void {
+    this.titleBarOverlayCalls.push(overlay)
+  }
   maximize(): void {}
 
   show(): void {
@@ -189,7 +197,9 @@ vi.mock('./renderer', () => ({
 }))
 
 const {
+  WIN32_THEME_OVERLAY_FALLBACK_MS,
   applyWindowTheme,
+  applyZoom,
   backgroundColor,
   configureWindows,
   createMainWindow,
@@ -198,6 +208,7 @@ const {
   isAppHidden,
   isHiddenOnClose,
   markPanel,
+  syncWindowColorMode,
   watchTheme,
   watchWindowVisibility,
 } = await import('./window')
@@ -230,11 +241,16 @@ describe('window.ts 主窗口可见性同步接线', () => {
   afterEach(() => {
     stopWatch?.()
     stopWatch = null
+    for (const win of [...harness.windows]) {
+      win.closeAndDestroy()
+    }
     harness.windows.length = 0
     harness.focused = null
     harness.shouldUseDarkColors = false
     harness.nativeThemeListeners.clear()
+    applyZoom(1)
     applyWindowTheme(null)
+    vi.useRealTimers()
   })
 
   it('主窗口最小化/恢复、隐藏/显示与红叉 hideOnClose（含全屏）均准确同步且无重复发送', () => {
@@ -437,6 +453,181 @@ describe('window.ts 主窗口可见性同步接线', () => {
       applyWindowTheme(null)
       expect(backgroundColor()).toBe('#f8f8f8')
       expect(macWin.backgroundColorCalls).toEqual(['#0e0e10', '#181a1f', '#f0ece6', '#f8f8f8'])
+      expect(macWin.titleBarOverlayCalls).toEqual([])
+    } finally {
+      platformSpy.mockRestore()
+    }
+  })
+
+  it('Windows 主窗口使用透明 titleBarOverlay，切换明暗主题时等待渲染翻转帧再更新 symbolColor 避免抢跑', () => {
+    vi.useFakeTimers()
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    try {
+      watchTheme()
+      harness.shouldUseDarkColors = true
+      const win = createMainWindow('window') as unknown as MockBrowserWindow
+      win.show()
+
+      // 创建时窗口底色保持不透明深色，titleBarOverlay 底色设为透明 #00000000
+      expect(win.options['backgroundColor']).toBe('#0e0e10')
+      expect(win.options['titleBarOverlay']).toEqual({
+        color: '#00000000',
+        symbolColor: '#e8ecf1',
+        height: 40,
+      })
+
+      // 切换至浅色：nativeTheme updated 时绝不提前抢跑改 symbolColor 或底色
+      harness.shouldUseDarkColors = false
+      for (const listener of harness.nativeThemeListeners) listener()
+      expect(win.titleBarOverlayCalls).toEqual([])
+      expect(win.backgroundColorCalls).toEqual([])
+
+      // 等待翻转帧期间调整缩放，仅更新高度并保留当前深色 symbolColor，不提前泄露浅色图标
+      applyZoom(1.25)
+      expect(win.titleBarOverlayCalls).toEqual([
+        { color: '#00000000', symbolColor: '#e8ecf1', height: 50 },
+      ])
+
+      // 渲染端在 View Transition ready 帧上报 light，主进程此时才同步更新浅色 symbolColor 与底色
+      syncWindowColorMode(win as unknown as Electron.BrowserWindow, 'light')
+      expect(win.backgroundColorCalls).toEqual(['#f8f8f8'])
+      expect(win.titleBarOverlayCalls).toEqual([
+        { color: '#00000000', symbolColor: '#e8ecf1', height: 50 },
+        { color: '#00000000', symbolColor: '#10161e', height: 50 },
+      ])
+
+      // 已同步完成后兜底定时器已被清除，推进时间不再重复触发
+      vi.advanceTimersByTime(WIN32_THEME_OVERLAY_FALLBACK_MS + 100)
+      expect(win.titleBarOverlayCalls).toHaveLength(2)
+    } finally {
+      platformSpy.mockRestore()
+    }
+  })
+
+  it('Windows 渲染端超时未回传时由兜底定时器自动同步，且不可见/最小化/加载中窗口立即同步', () => {
+    vi.useFakeTimers()
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    try {
+      watchTheme()
+      const visibleWin = createMainWindow('window') as unknown as MockBrowserWindow
+      visibleWin.show()
+
+      const hiddenWin = createMainWindow('hidden') as unknown as MockBrowserWindow
+      const minimizedWin = createMainWindow('window') as unknown as MockBrowserWindow
+      minimizedWin.show()
+      minimizedWin.minimize()
+
+      const loadingWin = createMainWindow('window') as unknown as MockBrowserWindow
+      loadingWin.show()
+      loadingWin.webContents.loading = true
+
+      // 切换至深色：隐藏、最小化与加载中窗口立即同步，可见已加载窗口等待翻转帧
+      harness.shouldUseDarkColors = true
+      for (const listener of harness.nativeThemeListeners) listener()
+
+      expect(visibleWin.titleBarOverlayCalls).toEqual([])
+      expect(hiddenWin.titleBarOverlayCalls).toEqual([
+        { color: '#00000000', symbolColor: '#e8ecf1', height: 40 },
+      ])
+      expect(minimizedWin.titleBarOverlayCalls).toEqual([
+        { color: '#00000000', symbolColor: '#e8ecf1', height: 40 },
+      ])
+      expect(loadingWin.titleBarOverlayCalls).toEqual([
+        { color: '#00000000', symbolColor: '#e8ecf1', height: 40 },
+      ])
+
+      // 超时前仍未提前刷新，达到兜底超时后自动补齐深色符号
+      vi.advanceTimersByTime(WIN32_THEME_OVERLAY_FALLBACK_MS - 1)
+      expect(visibleWin.titleBarOverlayCalls).toEqual([])
+
+      vi.advanceTimersByTime(1)
+      expect(visibleWin.backgroundColorCalls).toEqual(['#0e0e10'])
+      expect(visibleWin.titleBarOverlayCalls).toEqual([
+        { color: '#00000000', symbolColor: '#e8ecf1', height: 40 },
+      ])
+    } finally {
+      platformSpy.mockRestore()
+    }
+  })
+
+  it('Windows 支持自定义主题符号色、多窗口独立同步，且关闭窗口后自动清理兜底定时器', () => {
+    vi.useFakeTimers()
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    try {
+      watchTheme()
+      applyWindowTheme({
+        version: '1.0.0',
+        name: 'Warm Paper',
+        light: { colors: { 'bg-sidebar': '#f0ece6', 'text-primary': '#221f1c' } },
+        dark: { colors: { 'bg-sidebar': '#181a1f', 'text-primary': '#f4efe6' } },
+      })
+
+      const w1 = createMainWindow('window') as unknown as MockBrowserWindow
+      const w2 = createMainWindow('window') as unknown as MockBrowserWindow
+      w1.show()
+      w2.show()
+      expect(w1.options['titleBarOverlay']).toEqual({
+        color: '#00000000',
+        symbolColor: '#221f1c',
+        height: 40,
+      })
+
+      // 切换至深色：w1 先完成翻转帧同步，w2 暂未同步也不受影响；随后关闭 w2，定时器应清理不报错
+      harness.shouldUseDarkColors = true
+      for (const listener of harness.nativeThemeListeners) listener()
+      syncWindowColorMode(w1 as unknown as Electron.BrowserWindow, 'dark')
+
+      expect(w1.titleBarOverlayCalls).toEqual([
+        { color: '#00000000', symbolColor: '#f4efe6', height: 40 },
+      ])
+      expect(w2.titleBarOverlayCalls).toEqual([])
+
+      w2.closeAndDestroy()
+      vi.advanceTimersByTime(WIN32_THEME_OVERLAY_FALLBACK_MS + 100)
+      expect(w2.titleBarOverlayCalls).toEqual([])
+    } finally {
+      platformSpy.mockRestore()
+    }
+  })
+
+  it('非 Windows 平台（macOS 与 Linux）无副作用，且面板窗口忽略 syncWindowColorMode', () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    try {
+      watchTheme()
+      const linuxWin = createMainWindow('window') as unknown as MockBrowserWindow
+      linuxWin.show()
+      expect(linuxWin.options['titleBarOverlay']).toEqual({
+        color: '#f8f8f8',
+        symbolColor: '#10161e',
+        height: 40,
+      })
+
+      // Linux 保持原有即时更新行为与不透明底色，且 syncWindowColorMode 为空操作
+      harness.shouldUseDarkColors = true
+      for (const listener of harness.nativeThemeListeners) listener()
+      expect(linuxWin.titleBarOverlayCalls).toEqual([
+        { color: '#0e0e10', symbolColor: '#e8ecf1', height: 40 },
+      ])
+
+      syncWindowColorMode(linuxWin as unknown as Electron.BrowserWindow, 'light')
+      expect(linuxWin.titleBarOverlayCalls).toHaveLength(1)
+
+      // macOS 下 syncWindowColorMode 同样无副作用
+      platformSpy.mockReturnValue('darwin')
+      const macWin = createMainWindow('window') as unknown as MockBrowserWindow
+      macWin.show()
+      syncWindowColorMode(macWin as unknown as Electron.BrowserWindow, 'light')
+      expect(macWin.titleBarOverlayCalls).toEqual([])
+      expect(macWin.backgroundColorCalls).toEqual([])
+
+      // Windows 下面板/覆盖层窗口不受 syncWindowColorMode 影响
+      platformSpy.mockReturnValue('win32')
+      const panel = new MockBrowserWindow()
+      panel.show()
+      markPanel(panel as unknown as Electron.BrowserWindow)
+      syncWindowColorMode(panel as unknown as Electron.BrowserWindow, 'light')
+      expect(panel.titleBarOverlayCalls).toEqual([])
+      expect(panel.backgroundColorCalls).toEqual([])
     } finally {
       platformSpy.mockRestore()
     }

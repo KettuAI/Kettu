@@ -197,6 +197,7 @@ const api: KettuApi = {
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
+    syncColorMode: (mode) => send('window:color-mode', mode),
     closeWindow: () => send('app:close-window'),
     onShortcut,
   },
