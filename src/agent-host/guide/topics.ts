@@ -235,7 +235,7 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
 
 ## Tidying up
 
-\`rename_session\`, \`mark_session_read\`, and \`archive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running).`
+\`rename_session\`, \`mark_session_read\`, \`archive_session\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
 export const WORKFLOW_EXAMPLE = `format: 1
@@ -720,7 +720,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'are not listed. Who created a Bot is a record, not authority.\n' +
       '- Dispatch and manage sessions from a Bot main conversation: use the unified session tools ' +
       '(`list_targets`, `list_agents`, `list_sessions`, `start_session`, `get_session`, ' +
-      '`read_session_history`, `send_message`, `stop_session`, `archive_session`) plus `read_bot_work` ' +
+      '`read_session_history`, `send_message`, `stop_session`, `archive_session`, `unarchive_session`) plus `read_bot_work` ' +
       'for the Bot ledger and offline pending queue.\n' +
       '- A Bot touches only what it is granted: projects, folders or whole computers at ' +
       'read-only, read-write files, read-write + commands or full access, and Kettu-held SSH ' +
@@ -737,7 +737,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "- In granted projects a Bot may also read the user's own sessions and `send_message` to " +
       'them; such a message starts a turn of its own once the session is idle, at the lower of ' +
       "the Bot's grant and the session's mode, and the session stays the user's: a Bot cannot " +
-      'stop, archive or rename it, and archived sessions are out of reach.\n' +
+      'stop, archive, unarchive or rename it, and archived sessions are out of reach.\n' +
       '- Creating a Bot (`create_bot`): propose a Bot ONLY when the user explicitly asks for one, ' +
       'for a recurring role. Run one-off work in a work session (`start_session`) instead of ' +
       'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +

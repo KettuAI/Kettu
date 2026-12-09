@@ -134,6 +134,11 @@ export interface RemoteToolMarkReadResult {
   when: 'now' | 'after_turn'
 }
 
+/** 跨机取消归档会话的返回结果（对应 `sessions.unarchive`）。 */
+export interface RemoteToolUnarchiveResult {
+  unarchived: boolean
+}
+
 /** Parameters of `sessions.dispatchRemote`, manual cross-host delegation run on the host. */
 export interface RemoteDispatchParams {
   originSessionId: string
@@ -196,6 +201,7 @@ export type HostBridgeCall =
     }
   | { kind: 'stop_session'; hostId: string; sessionId: string; cascade: boolean }
   | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }
+  | { kind: 'unarchive_session'; hostId: string; sessionId: string }
   | { kind: 'rename_session'; hostId: string; sessionId: string; title: string }
   | { kind: 'mark_session_read'; hostId: string; sessionId: string }
 
