@@ -819,6 +819,7 @@ function ArchivedProjectCard({
                 <span className="k-ar-title" title={item.title}>
                   {item.title}
                 </span>
+                {item.summary.bot && <ArchivedBotBadge bot={item.summary.bot} />}
                 {item.subSessionCount > 0 && (
                   <span className="k-ar-kids">
                     <Icon icon={ArrowRight01Icon} size={11} />

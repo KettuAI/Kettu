@@ -257,6 +257,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       cancel: async () => {
         releasePrompt?.()
       },
+      closeSession: async () => {},
     }
     const runtime = {
       agentId: 'claude-code' as const,
@@ -345,6 +346,8 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       requestedWorkPerms,
       settledWorkPerms,
       answeredEscalated,
+      hasPendingPrompt: () => releasePrompt !== null,
+      finishPrompt: () => releasePrompt?.(),
     }
   }
 
@@ -468,6 +471,51 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(h.sessions.summary(workId).origin).toBe('bot_work')
     expect(h.sessions.summary(workId).bot?.botId).toBe(bot.id)
     expect(() => h.sessions.assertUserWritable(copied.id)).not.toThrow()
+  })
+
+  it('allows project-side archive and unarchive of finished bot_work while blocking archive of running bot_work (#4449)', async () => {
+    const h = createSessionHarness()
+    await h.sessions.load()
+    const bot = makeBot()
+    const { sessionId: workId } = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Audit project dependencies',
+      title: 'Audit dependencies',
+      level: 'commands',
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        botName: bot.name,
+        botHandle: bot.handle,
+        sourceKind: 'main',
+      },
+    })
+
+    // 运行中的 bot_work 既不可写，也不允许由用户在项目侧直接归档。
+    expect(h.sessions.summary(workId).status).toBe('running')
+    expect(() => h.sessions.assertUserWritable(workId)).toThrowError(HostError)
+    expect(() => h.sessions.assertUserArchivable(workId)).toThrowError(HostError)
+
+    // 轮次完成后变为 ready：依然保持对用户只读，但允许项目侧独立归档与恢复。
+    await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+    h.finishPrompt()
+    await vi.waitFor(() => expect(h.sessions.summary(workId).status).toBe('ready'))
+    expect(() => h.sessions.assertUserWritable(workId)).toThrowError(HostError)
+    expect(() => h.sessions.assertUserArchivable(workId)).not.toThrow()
+
+    await h.sessions.archive(workId, true)
+    const archived = h.sessions.summary(workId)
+    expect(archived.archivedAt).not.toBeNull()
+    expect(archived.origin).toBe('bot_work')
+    expect(archived.bot?.botId).toBe(bot.id)
+
+    await h.sessions.unarchive(workId)
+    const restored = h.sessions.summary(workId)
+    expect(restored.archivedAt).toBeNull()
+    expect(restored.origin).toBe('bot_work')
+    expect(restored.bot?.botId).toBe(bot.id)
   })
 })
 

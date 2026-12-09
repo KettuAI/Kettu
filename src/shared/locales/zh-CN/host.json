@@ -84,6 +84,7 @@
     },
     "botWork": {
       "readOnly": "这段工作会话归 Bot 所有，仅可查看。请告诉 Bot，或复制为你的会话来接手。",
+      "archiveRunning": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
       "permissionInBot": "请在 Bot 的主对话里处理这个请求。",
       "notBotWork": "这不是一段 Bot 工作会话",
       "autoEscalated": "这段工作会话需要你决定后才能继续。",

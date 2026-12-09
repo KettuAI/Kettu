@@ -391,7 +391,9 @@
     "swarmLabel": "Swarm",
     "swarmActive": "Swarm · {{count}}",
     "swarmUntitled": "Untitled Swarm",
-    "swarmTooltip": "{{title}} · {{active}}/{{total}} active · {{posts}} posts"
+    "swarmTooltip": "{{title}} · {{active}}/{{total}} active · {{posts}} posts",
+    "botBadgeFallback": "Bot",
+    "botWorkTooltip": "Run by {{bot}}"
   },
   "export": {
     "menu": "Export conversation…",
