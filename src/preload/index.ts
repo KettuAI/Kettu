@@ -285,6 +285,9 @@ const api: KettuApi = {
     setDomainEnabled: (domain, enabled) =>
       invoke('config-sync:set-domain-enabled', domain, enabled),
     setRelayPushEnabled: (enabled) => invoke('config-sync:set-relay-push-enabled', enabled),
+    setAutoTrustKeyHandoff: (enabled) => invoke('config-sync:set-auto-trust-handoff', enabled),
+    setRequireExecutableGate: (enabled) =>
+      invoke('config-sync:set-require-executable-gate', enabled),
     setBackend: (backendId) => invoke('config-sync:set-backend', backendId),
     syncNow: () => invoke('config-sync:sync-now'),
     resolveGateItems: (input) => invoke('config-sync:resolve-gate-items', input),

@@ -24,6 +24,8 @@ export type ConfigSyncIpcHost = Pick<
   | 'setEnabled'
   | 'setDomainEnabled'
   | 'setRelayPushEnabled'
+  | 'setAutoTrustKeyHandoff'
+  | 'setRequireExecutableGate'
   | 'setBackend'
   | 'syncNow'
   | 'resolveGateItems'
@@ -132,6 +134,12 @@ export function registerConfigSyncIpc(
   )
   handle('config-sync:set-relay-push-enabled', 1, (_, enabled) =>
     service.setRelayPushEnabled(booleanArg(enabled, 'enabled')),
+  )
+  handle('config-sync:set-auto-trust-handoff', 1, (_, enabled) =>
+    service.setAutoTrustKeyHandoff(booleanArg(enabled, 'enabled')),
+  )
+  handle('config-sync:set-require-executable-gate', 1, (_, enabled) =>
+    service.setRequireExecutableGate(booleanArg(enabled, 'enabled')),
   )
   handle('config-sync:set-backend', 1, (_, backendId) =>
     service.setBackend(nonEmptyStringArg(backendId, 'backendId', 128)),

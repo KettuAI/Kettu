@@ -3790,7 +3790,19 @@ export class AgentHost {
       bots: this.bots,
       routines: this.routines,
       providers: this.providerLibrary,
+      memory: this.memory,
       listProjects: () => this.projects.list(),
+      applyProjectMeta: async (projectPath, patch) => {
+        const record = this.projects.match(projectPath)
+        await this.projects.update(record, {
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+          ...(patch.scripts !== undefined ? { scripts: patch.scripts } : {}),
+        })
+        if (patch.pinnedAt !== undefined) {
+          this.projects.pin(record, patch.pinnedAt !== null)
+        }
+      },
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
         this.hub.broadcast({ type: 'market.skillTerminalChanged' })

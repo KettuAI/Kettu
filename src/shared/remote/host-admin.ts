@@ -57,6 +57,7 @@ import type {
 } from '../updates'
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
+import type { ConfigSyncDomainKey, ConfigSyncState } from '../config-sync'
 import type { HostInboxStatus } from './inbox'
 import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
 import { MAX_REGIONS } from './relay'
@@ -624,6 +625,8 @@ export interface HostInfo extends AppInfo {
   avatars?: boolean
   /** Supports remote control of port forwards & file inbox (`forwards.*`, `inbox.status`, writable `allowUserForwards`/`inbox`); absent from older hosts. */
   remoteDataControl?: boolean
+  /** Supports remote E2EE Cloud Sync management (`sync.*`, `sync.changed`); absent from older hosts. */
+  configSync?: boolean
 }
 
 /**
@@ -897,6 +900,18 @@ export interface HostAdminContract {
   'forwards.disconnectAll': { params: undefined; result: UserForwardsStatus }
   'forwards.listPorts': { params: undefined; result: DiscoveredLoopbackPort[] }
   'inbox.status': { params: undefined; result: HostInboxStatus }
+  /** Remote E2EE Cloud Sync management for paired owner devices. */
+  'sync.status': { params: undefined; result: ConfigSyncState }
+  'sync.now': { params: undefined; result: ConfigSyncState }
+  'sync.setEnabled': { params: { enabled: boolean }; result: ConfigSyncState }
+  'sync.setDomain': {
+    params: { domain: ConfigSyncDomainKey; enabled: boolean }
+    result: ConfigSyncState
+  }
+  'sync.setAutoTrustHandoff': { params: { enabled: boolean }; result: ConfigSyncState }
+  'sync.setRequireExecutableGate': { params: { enabled: boolean }; result: ConfigSyncState }
+  'sync.setBackend': { params: { backendId: string }; result: ConfigSyncState }
+  'sync.handoff': { params: { targetHostId?: string }; result: ConfigSyncState }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -991,6 +1006,14 @@ const METHODS: Record<HostAdminMethod, true> = {
   'forwards.disconnectAll': true,
   'forwards.listPorts': true,
   'inbox.status': true,
+  'sync.status': true,
+  'sync.now': true,
+  'sync.setEnabled': true,
+  'sync.setDomain': true,
+  'sync.setAutoTrustHandoff': true,
+  'sync.setRequireExecutableGate': true,
+  'sync.setBackend': true,
+  'sync.handoff': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {
@@ -1014,6 +1037,7 @@ export type HostAdminEvent =
   | { type: 'sshVault.changed'; snapshot: SshVaultSnapshot }
   | { type: 'forwards.changed'; status: UserForwardsStatus }
   | { type: 'inbox.changed'; status: HostInboxStatus }
+  | { type: 'sync.changed'; state: ConfigSyncState }
   | { type: 'attention'; attention: HostAttention }
 
 /** How a device joined the host: a pairing code, the account, SSH, or a host it added in turn. */
@@ -1038,6 +1062,7 @@ const EVENTS: Record<HostAdminEvent['type'], true> = {
   'sshVault.changed': true,
   'forwards.changed': true,
   'inbox.changed': true,
+  'sync.changed': true,
   attention: true,
 }
 

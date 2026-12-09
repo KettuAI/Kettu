@@ -696,6 +696,8 @@ export interface IpcInvokeContract {
     result: ConfigSyncState
   }
   'config-sync:set-relay-push-enabled': { args: [enabled: boolean]; result: ConfigSyncState }
+  'config-sync:set-auto-trust-handoff': { args: [enabled: boolean]; result: ConfigSyncState }
+  'config-sync:set-require-executable-gate': { args: [enabled: boolean]; result: ConfigSyncState }
   'config-sync:set-backend': { args: [backendId: string]; result: ConfigSyncState }
   'config-sync:sync-now': { args: []; result: ConfigSyncState }
   'config-sync:resolve-gate-items': {

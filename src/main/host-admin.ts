@@ -47,6 +47,11 @@ import { isAccountId } from '@shared/remote/protocol'
 import type { PairingState } from '@shared/remote/pairing'
 import { parseReportRequest, type ReportRequest, type ReportSubmitResult } from '@shared/report'
 import type { RemoteStatus } from '@shared/remote/status'
+import {
+  isConfigSyncDomainKey,
+  type ConfigSyncDomainKey,
+  type ConfigSyncState,
+} from '@shared/config-sync'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from '@shared/remote/user-forwards'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
@@ -301,6 +306,17 @@ export interface HostAdminDeps {
   /** Remote status of the host's streaming file inbox; optional for older setups/tests. */
   inbox?: {
     status(): Promise<HostInboxStatus>
+  } | null
+  /** Remote management of E2EE Cloud Sync; optional for setups without sync enabled. */
+  sync?: {
+    getState(): Promise<ConfigSyncState>
+    syncNow(): Promise<ConfigSyncState>
+    setEnabled(enabled: boolean): Promise<ConfigSyncState>
+    setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState>
+    setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState>
+    setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState>
+    setBackend(backendId: string): Promise<ConfigSyncState>
+    requestKeyHandoff(targetHostId?: string): Promise<ConfigSyncState>
   } | null
   /** An artifact version's preview as a data URL; null where the host cannot capture, as the daemon. */
   thumbnail: ((id: unknown, version: unknown, layout: unknown) => Promise<string | null>) | null
@@ -1263,6 +1279,76 @@ export class HostAdmin {
         }
         return this.deps.inbox.status()
       }
+      case 'sync.status': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        return this.deps.sync.getState()
+      }
+      case 'sync.now': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        return this.deps.sync.syncNow()
+      }
+      case 'sync.setEnabled': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const enabled = (params as { enabled?: unknown } | undefined)?.enabled
+        if (typeof enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sync.setEnabled(enabled)
+      }
+      case 'sync.setDomain': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const raw = params as { domain?: unknown; enabled?: unknown } | undefined
+        if (!isConfigSyncDomainKey(raw?.domain)) throw invalid('domain is invalid')
+        if (typeof raw?.enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sync.setDomainEnabled(raw.domain, raw.enabled)
+      }
+      case 'sync.setAutoTrustHandoff': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const enabled = (params as { enabled?: unknown } | undefined)?.enabled
+        if (typeof enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sync.setAutoTrustKeyHandoff(enabled)
+      }
+      case 'sync.setRequireExecutableGate': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const enabled = (params as { enabled?: unknown } | undefined)?.enabled
+        if (typeof enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sync.setRequireExecutableGate(enabled)
+      }
+      case 'sync.setBackend': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const backendId = (params as { backendId?: unknown } | undefined)?.backendId
+        if (typeof backendId !== 'string' || !backendId.trim()) {
+          throw invalid('backendId must be a non-empty string')
+        }
+        return this.deps.sync.setBackend(backendId.trim())
+      }
+      case 'sync.handoff': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const targetHostId = (params as { targetHostId?: unknown } | undefined)?.targetHostId
+        if (targetHostId !== undefined && typeof targetHostId !== 'string') {
+          throw invalid('targetHostId must be a string')
+        }
+        return this.deps.sync.requestKeyHandoff(targetHostId)
+      }
     }
+  }
+
+  /** Broadcasts updated Cloud Sync state to paired owner devices. */
+  syncChanged(state: ConfigSyncState): void {
+    this.deps.send({ type: 'sync.changed', state }, null)
   }
 }
