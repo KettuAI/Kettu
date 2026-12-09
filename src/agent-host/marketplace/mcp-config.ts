@@ -56,14 +56,19 @@ function inputs(
   values: [string, string][],
   secrets: Record<string, string>,
   caseInsensitive = false,
+  emptyAsLiteral = true,
 ): McpValue[] {
   const unique = new Map<string, [string, string]>()
   for (const [name, value] of values) {
     unique.set(caseInsensitive ? name.toLowerCase() : name, [name, value])
   }
   return [...unique.values()].map(([name, value]) => {
-    // Empty values carry no secret and are rejected by the key store; keep them as literals.
-    if (value === '' || SHELL_REFERENCE.test(value)) return { name, value }
+    if (SHELL_REFERENCE.test(value)) return { name, value }
+    if (value === '') {
+      // Discovered agent configs can intentionally set empty env/header literals; pasted drafts use
+      // "" as an unset secret placeholder without writing an empty entry into the key store.
+      return emptyAsLiteral ? { name, value } : { name, input: true, secret: true, required: true }
+    }
     secrets[name] = value
     return { name, input: true, secret: true, required: true }
   })
@@ -73,7 +78,9 @@ export function configuredMcp(
   name: string,
   raw: unknown,
   source: McpConfigSource,
+  options?: { emptyAsLiteral?: boolean },
 ): ConfiguredMcp | null {
+  const emptyAsLiteral = options?.emptyAsLiteral ?? true
   source = { ...source, entryName: name }
   const server = object(raw)
   if (!server) return invalid()
@@ -114,6 +121,7 @@ export function configuredMcp(
       [...stringMap(server.headers), ...stringMap(server.http_headers), ...references],
       secrets,
       true,
+      emptyAsLiteral,
     )
     return {
       name,
@@ -139,7 +147,12 @@ export function configuredMcp(
     !args.every((arg: unknown): arg is string => typeof arg === 'string')
   )
     return invalid()
-  const env = inputs(stringMap(commandObject?.env ?? server.env ?? server.environment), secrets)
+  const env = inputs(
+    stringMap(commandObject?.env ?? server.env ?? server.environment),
+    secrets,
+    false,
+    emptyAsLiteral,
+  )
   return { name, source, secrets, spec: { type: 'stdio', command, args, env } }
 }
 
