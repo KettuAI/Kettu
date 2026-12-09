@@ -686,4 +686,23 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     releaseLoad()
     expect((await slowLoad)?.entries).toHaveLength(1)
   })
+
+  it('rebuilds the derived search index online across writer and reader workers without losing search', async () => {
+    const store = open((data) => inThreadWorker(data, { startDelayMs: 5, sliceRestMs: 0 }))
+    await store.ready
+
+    await store.write('s-keep', change('alpha-searchable-token'))
+    await store.write('s-temp', change('beta-removed-token'))
+    await store.remove(['s-temp'])
+
+    // Trigger reader search first so IndexReads holds an open read-only handle on search-3.db.
+    const before = await store.search(['alpha-searchable-token'])
+    expect(before.candidates.map((c) => c.sessionId)).toEqual(['s-keep'])
+
+    await store.rebuildSearchIndex()
+
+    const after = await store.search(['alpha-searchable-token'])
+    expect(after.candidates.map((c) => c.sessionId)).toEqual(['s-keep'])
+    expect((await store.search(['beta-removed-token'])).candidates).toEqual([])
+  })
 })

@@ -106,6 +106,7 @@ import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { DaemonUpdater } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
+import { createStorageCleanupService } from '../main/storage-cleanup'
 
 const log = createLogger('daemon')
 
@@ -1020,6 +1021,38 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
     onChanged: (next) => admin?.updatesChanged(next),
   })
+  const daemonVersionsDir =
+    path.basename(path.dirname(options.bundleDir)) === 'versions'
+      ? path.dirname(options.bundleDir)
+      : null
+  const storageCleanup = createStorageCleanupService({
+    userDataPath: options.dataPath,
+    logsDir: () => logFolder(),
+    platform: process.platform,
+    currentVersion: options.version,
+    updaterCacheDir: null,
+    dmgFolder: null,
+    daemonTmpDir: os.tmpdir(),
+    daemonVersionsDir,
+    isUpdateBusy: () => {
+      const status = updater.getStatus()
+      return (
+        status.state.kind === 'downloading' ||
+        status.state.kind === 'ready' ||
+        status.state.kind === 'moving' ||
+        status.phase === 'accepted' ||
+        status.phase === 'downloading' ||
+        status.phase === 'ready' ||
+        status.phase === 'moving' ||
+        status.phase === 'awaiting_confirmation' ||
+        status.phase === 'waiting_for_idle' ||
+        status.phase === 'awaiting_host_confirmation' ||
+        status.phase === 'restarting'
+      )
+    },
+    rebuildSearchIndex: () => running.rebuildSearchIndex(),
+    log: createLogger('storage-cleanup'),
+  })
   admin = await startDaemonAdmin({
     dataPath: options.dataPath,
     version: options.version,
@@ -1064,6 +1097,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         if (folder) await clearDaemonVerboseRecords(folder)
       },
     },
+    storage: storageCleanup,
   })
   let verboseTimer: NodeJS.Timeout | null = null
   /** Applies the detailed records setting to the daemon and its agent host, until it ends. */

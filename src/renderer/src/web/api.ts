@@ -704,6 +704,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       // The host logs what a browser's requests do; the page itself keeps no log.
       recordActions: () => undefined,
     },
+    storage: {
+      scan: () => admin('storage.scan'),
+      clean: (categories) => admin('storage.clean', { categories }),
+    },
     shell: {
       showDataFolder: async () => copyPath((await hostInfo()).userDataPath),
       showItem: (path) => copyPath(path),

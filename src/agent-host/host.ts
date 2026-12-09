@@ -6586,6 +6586,24 @@ export class AgentHost {
     }
   }
 
+  /** `host:storage-rebuild-search-request`: online lossless rebuild of search.db (threads.db stays untouched). */
+  async rebuildSearchIndex(requestId: number): Promise<void> {
+    try {
+      if (!this.threads) throw new Error('The thread store is not available')
+      await this.threads.rebuildSearchIndex()
+      this.options.send({ type: 'host:storage-rebuild-search', requestId, ok: true })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.diagnostics.log('warn', `Failed to rebuild search index: ${message}`)
+      this.options.send({
+        type: 'host:storage-rebuild-search',
+        requestId,
+        ok: false,
+        error: message,
+      })
+    }
+  }
+
   /** Resolves once startup interrupted-session reconciliation has settled. */
   updateResumeReady(): Promise<void> {
     return this.updateResumePromise

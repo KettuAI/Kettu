@@ -52,6 +52,12 @@ import {
   type ConfigSyncDomainKey,
   type ConfigSyncState,
 } from '@shared/config-sync'
+import {
+  parseCleanableCategories,
+  type CleanableStorageCategoryId,
+  type StorageCleanResult,
+  type StorageScanResult,
+} from '@shared/storage-cleanup'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from '@shared/remote/user-forwards'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
@@ -264,6 +270,12 @@ export interface AdminDiagnostics {
   restartNormally?(): void
 }
 
+/** Lossless local storage scanning and safe cleanup exposed locally and to paired owner devices. */
+export interface AdminStorage {
+  scan(): Promise<StorageScanResult>
+  clean(categories: readonly CleanableStorageCategoryId[]): Promise<StorageCleanResult>
+}
+
 export interface HostAdminDeps {
   settings: SettingsStore
   agentFolders: AgentFolders
@@ -283,6 +295,8 @@ export interface HostAdminDeps {
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
   /** Host diagnostics actions and live status; null where unavailable. */
   diagnostics?: AdminDiagnostics | null
+  /** Lossless local storage scan and safe cleanup; null where unavailable. */
+  storage?: AdminStorage | null
   /** Optional per-device host update permission check beyond paired-owner membership. */
   canUpdateDevice?: (deviceId: string) => boolean
   themes: AdminThemes
@@ -1343,6 +1357,22 @@ export class HostAdmin {
           throw invalid('targetHostId must be a string')
         }
         return this.deps.sync.requestKeyHandoff(targetHostId)
+      }
+      case 'storage.scan': {
+        if (!this.deps.storage) {
+          throw new AdminError('unavailable', t('hostAdmin.noStorage'))
+        }
+        return this.deps.storage.scan()
+      }
+      case 'storage.clean': {
+        if (!this.deps.storage) {
+          throw new AdminError('unavailable', t('hostAdmin.noStorage'))
+        }
+        const categories = parseCleanableCategories(fields(params).categories)
+        if (!categories) {
+          throw invalid('categories must be a non-empty list of cleanable storage categories')
+        }
+        return this.deps.storage.clean(categories)
       }
     }
   }

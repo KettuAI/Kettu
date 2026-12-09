@@ -92,6 +92,8 @@ export interface ScopeApi {
     clearVerbose(): Promise<void>
     restartNormally(): Promise<void>
   }
+  /** Lossless local storage scanning and safe cleanup on this host. */
+  storage: KettuApi['storage']
   /** Sets or clears a variable an agent of the host starts with; the value is never read back. */
   setAgentEnv: KettuApi['marketplace']['setAgentEnv']
   /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
@@ -186,6 +188,9 @@ export const LOCAL_SCOPE: HostScope = {
       },
       clearVerbose: () => window.kettu.diagnostics.clearVerbose(),
       restartNormally: () => window.kettu.debug.restart(false),
+    },
+    get storage() {
+      return window.kettu.storage
     },
     setAgentEnv: (agentId, variable, value) =>
       window.kettu.marketplace.setAgentEnv(agentId, variable, value),
@@ -727,6 +732,10 @@ function createScope(hostId: string): OtherScope {
         },
         clearVerbose: () => done(admin('diagnostics.clearVerbose')),
         restartNormally: () => done(admin('diagnostics.restartNormally')),
+      },
+      storage: {
+        scan: () => admin('storage.scan'),
+        clean: (categories) => admin('storage.clean', { categories }),
       },
       setAgentEnv: (agentId, variable, value) =>
         admin('marketplace.setAgentEnv', { agentId, variable, value }),
