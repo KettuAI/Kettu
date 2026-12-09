@@ -164,7 +164,7 @@ const isSize = (value: unknown): value is { width: number; height: number } | nu
   value === null ||
   (isRecord(value) && typeof value.width === 'number' && typeof value.height === 'number')
 
-function isSaved(value: unknown): value is SavedAttachment {
+export function isSavedAttachment(value: unknown): value is SavedAttachment {
   return (
     isRecord(value) &&
     isAttachment(value.attachment) &&
@@ -198,7 +198,7 @@ function isComment(value: unknown): value is DraftComment {
   )
 }
 
-function isMention(value: unknown): value is PluginMentionRef {
+export function isPluginMentionRef(value: unknown): value is PluginMentionRef {
   return (
     isRecord(value) &&
     typeof value.pluginId === 'string' &&
@@ -209,7 +209,7 @@ function isMention(value: unknown): value is PluginMentionRef {
   )
 }
 
-function isDraftQuote(value: unknown): value is DraftQuote {
+export function isDraftQuote(value: unknown): value is DraftQuote {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
@@ -235,7 +235,7 @@ const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
   'sheet',
 ])
 
-function isAttachedArtifact(value: unknown): value is AttachedArtifact {
+export function isAttachedArtifact(value: unknown): value is AttachedArtifact {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
@@ -265,7 +265,7 @@ export function parseDraft(raw: string): Draft {
       if (isRecord(value) && typeof value.text === 'string' && Array.isArray(value.attachments)) {
         const comments = Array.isArray(value.comments) ? value.comments.filter(isComment) : []
         const mentions = Array.isArray(value.mentions)
-          ? value.mentions.filter(isMention).slice(0, PLUGIN_REF_LIMITS.perMessage)
+          ? value.mentions.filter(isPluginMentionRef).slice(0, PLUGIN_REF_LIMITS.perMessage)
           : []
         const seenQuotes = new Set<string>()
         const quotes = Array.isArray(value.quotes)
@@ -298,7 +298,7 @@ export function parseDraft(raw: string): Draft {
         const delegateTarget = isDelegateTarget(value.delegateTarget) ? value.delegateTarget : null
         return {
           text: normalizeLineBreaks(value.text),
-          attachments: value.attachments.filter(isSaved),
+          attachments: value.attachments.filter(isSavedAttachment),
           comments,
           mentions,
           quotes,

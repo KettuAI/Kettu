@@ -24,6 +24,7 @@ import {
   type DraftAttachment,
 } from '@renderer/stores/attachments'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { stashedAttachmentIdsByHost, stashedPrompts } from '@renderer/stores/prompt-stash'
 import { base64Bytes } from '../media/carried'
 import {
   draftIds,
@@ -619,14 +620,54 @@ export function dropAttachments(draft: string): void {
   for (const item of items) removeRecord(item)
 }
 
-/** What a draft keeps of its attachments: the added ones, in order, with another host's named. */
-function savedOf(items: readonly DraftAttachment[]): SavedAttachment[] {
+/** 提取草稿中已就绪附件的持久化快照，保留跨主机归属信息。 */
+export function savedAttachmentsOf(items: readonly DraftAttachment[]): SavedAttachment[] {
   return items.flatMap((item) => {
     if (item.status !== 'ready' || !item.attachment) return []
     const hostId = attachmentHost(item.attachment.id)
     const saved = { attachment: item.attachment, pixels: item.pixels, scaled: item.scaled }
     return [hostId === null ? saved : { ...saved, hostId }]
   })
+}
+
+/** 将已保存的附件列表恢复到目标草稿输入框，并异步校验主机端是否仍持有对应记录。 */
+export function restoreSavedAttachments(
+  draft: string,
+  saved: readonly SavedAttachment[],
+  hostId: string | null,
+): number {
+  const taken = saved.slice(0, ATTACHMENT_LIMIT)
+  const tiles = taken.map(readyTile)
+  setDraftAttachments(draft, tiles)
+  const ids = tiles.flatMap((item) => (item.attachment ? [item.attachment.id] : []))
+  if (ids.length > 0) void checkHeld(hostId, ids)
+  return saved.length - taken.length
+}
+
+/** 清理已不再被任何草稿或暂存条目引用的主机端附件记录，避免孤儿文件残留。 */
+export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[]): void {
+  if (saved.length === 0) return
+  const activeIds = new Set<string>()
+  const { byDraft } = useAttachmentsStore.getState()
+  for (const items of Object.values(byDraft)) {
+    for (const item of items) {
+      if (item.attachment?.id) activeIds.add(item.attachment.id)
+    }
+  }
+  for (const draft of draftIds()) {
+    for (const item of readDraftAttachments(draft)) activeIds.add(item.attachment.id)
+  }
+  for (const entry of stashedPrompts()) {
+    for (const item of entry.attachments) activeIds.add(item.attachment.id)
+  }
+  const seen = new Set<string>()
+  for (const { attachment, hostId } of saved) {
+    if (seen.has(attachment.id) || activeIds.has(attachment.id)) continue
+    seen.add(attachment.id)
+    void on(hostId ?? null, 'attachments.remove', { id: attachment.id }).catch((error: unknown) =>
+      console.warn(`Could not remove attachment ${attachment.id}`, error),
+    )
+  }
 }
 
 const idsOf = (saved: readonly SavedAttachment[]) => saved.map((s) => s.attachment.id).join('\n')
@@ -651,9 +692,17 @@ export async function restoreDraftAttachments(): Promise<void> {
     written.set(draft, idsOf(saved))
     for (const { attachment, hostId } of saved) {
       const ids = byHost.get(hostId ?? null) ?? []
-      ids.push(attachment.id)
+      if (!ids.includes(attachment.id)) ids.push(attachment.id)
       byHost.set(hostId ?? null, ids)
     }
+  }
+  // 将暂存草稿箱中的附件一并上报给主机续期 heldAt，防止跨重启后因超期被误清理。
+  for (const [hostId, stashedIds] of stashedAttachmentIdsByHost()) {
+    const ids = byHost.get(hostId) ?? []
+    for (const id of stashedIds) {
+      if (!ids.includes(id)) ids.push(id)
+    }
+    byHost.set(hostId, ids)
   }
   useAttachmentsStore.subscribe((state, previous) => {
     if (state.byDraft === previous.byDraft) return
@@ -664,7 +713,7 @@ export async function restoreDraftAttachments(): Promise<void> {
       const items = state.byDraft[draft]
       if (items === previous.byDraft[draft]) continue
       // Most changes are a tile being added; the draft is written only when its added ones change.
-      const saved = savedOf(items ?? [])
+      const saved = savedAttachmentsOf(items ?? [])
       const key = idsOf(saved)
       if ((written.get(draft) ?? '') === key) continue
       written.set(draft, key)
