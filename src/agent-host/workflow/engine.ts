@@ -877,6 +877,29 @@ export class TaskEngine implements TaskSessionHooks {
     return [...this.tasks.values()].map(summaryOf).sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
+  /**
+   * 返回可参与主机实时活动快照（`host:live-activity`）的轻量任务视图：
+   * 仅保留未归档且处于运行中，或最近 30 分钟内完成的工作流任务；
+   * 直接构建视图不触发 Git PR 扫描，避免历史任务拖慢防抖刷新。
+   */
+  activityViews(now = this.now()): TaskView[] {
+    const cutoff = now - 30 * 60_000
+    const out: TaskView[] = []
+    for (const task of this.tasks.values()) {
+      if (task.archivedAt !== null) continue
+      if (task.status === 'cancelled' || task.status === 'dropped') continue
+      if (task.status === 'running') {
+        out.push(viewOf(task))
+        continue
+      }
+      const endedAt = task.endedAt ?? task.updatedAt
+      if (endedAt >= cutoff) {
+        out.push(viewOf(task))
+      }
+    }
+    return out
+  }
+
   get(taskId: string): TaskView {
     return this.view(this.task(taskId))
   }

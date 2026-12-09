@@ -99,11 +99,6 @@ import type {
   ArtifactExportResult,
   ArtifactListResult,
   ComputerControlAction,
-  HostActivityLimit,
-  HostActivityRecent,
-  HostActivityRunning,
-  HostActivitySnapshot,
-  HostActivityWaitingMeta,
   HostToMain,
   MainToHost,
   NodeRuntime,
@@ -240,6 +235,7 @@ import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
+import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
 import { MemoryError, type MemoryErrorCode } from './memory/errors'
 import { MemoryService } from './memory/service'
@@ -3649,10 +3645,17 @@ export class AgentHost {
       sourceOptions: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
       sourcePermission: (sessionId) => this.sessions.workflowPermission(sessionId),
       events: {
-        changed: (task) => this.broadcast({ type: 'task.changed', task }),
-        removed: (taskId) => this.broadcast({ type: 'task.removed', taskId }),
+        changed: (task) => {
+          this.broadcast({ type: 'task.changed', task })
+          this.scheduleActivity()
+        },
+        removed: (taskId) => {
+          this.broadcast({ type: 'task.removed', taskId })
+          this.scheduleActivity()
+        },
         attention: (task, kind) => this.taskAttention(task, kind),
-        step: (event, info) =>
+        step: (event, info) => {
+          this.scheduleActivity()
           this.pluginHooks.emit(event === 'started' ? 'task.stepStarted' : 'task.stepEnded', null, {
             task: {
               id: info.taskId,
@@ -3667,9 +3670,16 @@ export class AgentHost {
               agent: info.agentId,
               outcome: info.outcome,
             },
-          }),
-        ended: (view, written) => void this.taskEnded(view, written),
-        sessionBound: (sessionId) => void this.artifactService.notifySessionToolsChanged(sessionId),
+          })
+        },
+        ended: (view, written) => {
+          this.scheduleActivity()
+          void this.taskEnded(view, written)
+        },
+        sessionBound: (sessionId) => {
+          this.scheduleActivity()
+          void this.artifactService.notifySessionToolsChanged(sessionId)
+        },
       },
       workingLimit: () => this.settings.workflow.maxWorkingSteps,
       defaultStepAgent: () =>
@@ -4026,6 +4036,8 @@ export class AgentHost {
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
+    // 启动加载恢复历史活跃会话与工作流后立即调度一次快照上报，确保重启恢复的工作流及时保活。
+    host.scheduleActivity()
     // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
     void host.mcpTerminal.sync()
     void host.skillTerminal.sync()
@@ -7747,128 +7759,15 @@ export class AgentHost {
   private reportActivity(): void {
     if (this.stopping) return
     const now = Date.now()
-    const summaries = this.sessions.activitySummaries(now)
-
-    const running: HostActivityRunning[] = []
-    const error: HostActivityRecent[] = []
-    const ended: HostActivityRecent[] = []
-    const waitingMeta: Record<string, HostActivityWaitingMeta> = {}
-    let limitPausedCount = 0
-    let latestLimitSession: (typeof summaries)[number] | null = null
-
-    for (const s of summaries) {
-      const title = s.title?.trim() || 'Session'
-      const project = s.scratch ? undefined : path.basename(s.projectPath) || undefined
-      if (s.permissionCount > 0) {
-        waitingMeta[s.id] = {
-          agentId: s.agentId,
-          title,
-          since: s.updatedAt,
-          ...(project ? { project } : {}),
-        }
-      }
-      if (s.status === 'running' || s.status === 'awaiting_permission') {
-        const activityBody = s.activity?.detail ? s.activity.detail : s.activity?.title || undefined
-        running.push({
-          sessionId: s.id,
-          agentId: s.agentId,
-          title,
-          turnStartedAt: s.turnStartedAt ?? s.updatedAt,
-          ...(project ? { project } : {}),
-          ...(activityBody ? { body: activityBody } : {}),
-          ...(s.phase ? { phase: s.phase } : {}),
-          ...(s.activity?.toolKind ? { activityKind: s.activity.toolKind } : {}),
-          ...(s.plan && s.plan.total > 0
-            ? {
-                plan: {
-                  done: s.plan.done,
-                  total: s.plan.total,
-                  ...(s.plan.current?.text ? { current: s.plan.current.text } : {}),
-                  ...(s.plan.lastCompleted?.text
-                    ? { lastCompleted: s.plan.lastCompleted.text }
-                    : {}),
-                },
-              }
-            : {}),
-          parentId: s.parentId,
-        })
-      }
-      if (s.lastTurn?.reason === 'limit' && now - s.lastTurn.endedAt <= 30 * 60_000) {
-        limitPausedCount++
-        if (
-          !latestLimitSession ||
-          s.lastTurn.endedAt > (latestLimitSession.lastTurn?.endedAt ?? 0)
-        ) {
-          latestLimitSession = s
-        }
-      } else if (
-        s.attention === 'error' &&
-        s.lastTurn?.reason !== 'limit' &&
-        now - (s.lastTurn?.endedAt ?? s.updatedAt) <= 15 * 60_000
-      ) {
-        error.push({
-          sessionId: s.id,
-          agentId: s.agentId,
-          title,
-          endedAt: s.lastTurn?.endedAt ?? s.updatedAt,
-          ...(s.lastTurn?.error ? { body: s.lastTurn.error } : {}),
-          ...(s.lastTurn?.exitCode !== undefined ? { exitCode: s.lastTurn.exitCode } : {}),
-          ...(project ? { project } : {}),
-        })
-      } else if (
-        s.attention === 'unread' &&
-        s.lastTurn &&
-        s.lastTurn.reason !== 'failed' &&
-        s.lastTurn.reason !== 'limit' &&
-        s.lastTurn.reason !== 'cancelled' &&
-        now - s.lastTurn.endedAt <= 2 * 60_000
-      ) {
-        ended.push({
-          sessionId: s.id,
-          agentId: s.agentId,
-          title,
-          endedAt: s.lastTurn.endedAt,
-          ...(s.lastTurn.summary ? { body: s.lastTurn.summary } : {}),
-          ...(s.lastTurn.workedMs !== undefined ? { workedMs: s.lastTurn.workedMs } : {}),
-          ...(s.lastTurn.changedFiles !== undefined
-            ? { changedFiles: s.lastTurn.changedFiles }
-            : {}),
-          ...(project ? { project } : {}),
-        })
-      }
-    }
-
-    running.sort((a, b) => {
-      const aTop = a.parentId ? 1 : 0
-      const bTop = b.parentId ? 1 : 0
-      if (aTop !== bTop) return aTop - bTop
-      return b.turnStartedAt - a.turnStartedAt
+    // 保持 `sessions.activitySummaries()` 对 `origin === 'task'` 的过滤边界不变，
+    // 在实时活动快照层按整个工作流任务聚合，并按需读取本机活跃步骤会话的实时摘要。
+    const activity = buildHostActivitySnapshot({
+      now,
+      sessions: this.sessions.activitySummaries(now),
+      tasks: this.tasks.activityViews(now),
+      stepSessionSummary: (sessionId) =>
+        this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
     })
-    error.sort((a, b) => b.endedAt - a.endedAt)
-    ended.sort((a, b) => b.endedAt - a.endedAt)
-
-    // Surface plan limits on the Live Activity only when at least one session was recently paused
-    // by a reached window; idle background accounts with exhausted weekly windows stay in Usage.
-    let limit: HostActivityLimit | null = null
-    if (latestLimitSession?.lastTurn?.limit && limitPausedCount > 0) {
-      const lim = latestLimitSession.lastTurn.limit
-      limit = {
-        agentId: latestLimitSession.agentId,
-        label: lim.label,
-        ...(lim.account ? { planLabel: lim.account } : {}),
-        ...(lim.resetsAt !== null ? { resetsAt: lim.resetsAt } : {}),
-        pausedSessions: limitPausedCount,
-        pausedAt: latestLimitSession.lastTurn.endedAt,
-      }
-    }
-
-    const activity: HostActivitySnapshot = {
-      running: running.slice(0, 50),
-      error: error.slice(0, 10),
-      ended: ended.slice(0, 10),
-      limit,
-      waitingMeta,
-    }
     const json = JSON.stringify(activity)
     if (json === this.lastActivityJson) return
     this.lastActivityJson = json
