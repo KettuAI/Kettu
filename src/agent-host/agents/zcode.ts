@@ -3,8 +3,10 @@ import type { AgentDefinition } from '../catalog'
 import { ZCODE_CLI } from '../installed-cli'
 import { ZCODE_PAGE_SIGN_INS } from '../zcode/auth'
 
-// ZCode（zai-org/ZCode）独立 CLI Harness：通过 `zcode-cli` 宿主驱动直接复用其 standalone
-// OAuth 订阅登录（Z.AI / BigModel）、PAT 自动换证与多账号隔离目录（ZCODE_DATA_BASE_DIR）。
+// ZCode（zai-org/ZCode）CLI Harness：同时支持独立 ZCode CLI 与 ZCode Desktop 自带 CLI
+// （`resources/glm/zcode.cjs` + `ELECTRON_RUN_AS_NODE=1` 与内置/个人 provider config 环境变量），
+// 通过 `zcode-cli` 宿主驱动直接复用其 OAuth 订阅登录（Z.AI / BigModel）、PAT 自动换证与多账号隔离目录
+// （ZCODE_DATA_BASE_DIR）。
 export const ZCODE: AgentDefinition = {
   id: 'zcode',
   name: 'ZCode',

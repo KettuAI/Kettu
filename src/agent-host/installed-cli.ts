@@ -13,6 +13,11 @@ import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
 import { t } from './i18n'
 import { compareVersions } from './versions'
+import {
+  resolveZCodeDesktopCli,
+  zcodeBundledCliFromDesktopBinary,
+  zcodeDesktopCliCandidates,
+} from './zcode/desktop-cli'
 
 /** File access, injected so tests can lay out any platform's install. */
 export interface CliFiles {
@@ -83,7 +88,17 @@ export interface AdapterCli {
     platform: Platform,
     files: CliFiles,
     node: string | null,
+    env?: Env,
   ): Promise<ResolvedCli | null>
+  /**
+   * 当 PATH 上命中被拦截的桌面 GUI 应用二进制且未找到独立 CLI 时，尝试从桌面应用目录推导其
+   * 内置 CLI 入口（例如 ZCode Desktop 的 `resources/glm/zcode.cjs`）。
+   */
+  bundledFromDesktop?(
+    desktopFile: string,
+    platform: Platform,
+    files: CliFiles,
+  ): Promise<string | null>
   /** The oldest CLI the SDK installed in `dir` runs, or null when it names none. */
   minimum?(dir: string, adapterPackage: string, files: CliFiles): Promise<string | null>
   /** The oldest version that runs, for a harness that runs the CLI itself. */
@@ -291,30 +306,39 @@ export const OPENCODE_CLI: AdapterCli = {
   },
 }
 
-// ZCode 独立命令行版（zai-org/ZCode）：官方安装脚本默认安装至 ~/.zcode/runtime 并在 ~/.local/bin 创建 zcode。
+// ZCode 命令行版（zai-org/ZCode）：优先探测独立安装路径（~/.local/bin/zcode、~/.zcode/runtime/bin/zcode.mjs），
+// 缺省兜底探测 ZCode Desktop 自带 CLI（如 /opt/ZCode/resources/glm/zcode.cjs，配 ELECTRON_RUN_AS_NODE=1 与 provider config）。
 export const ZCODE_CLI: AdapterCli = {
   command: 'zcode',
   variable: 'ZCODE_EXECUTABLE',
   pinsVersion: false,
   installedAt: (env, platform) => {
+    const desktopCandidates = zcodeDesktopCliCandidates(env, platform)
     if (platform === 'win32') {
       const profile = getEnv(env, 'USERPROFILE', platform)
-      if (!profile) return []
-      return [
-        path.win32.join(profile, '.local', 'bin', 'zcode'),
-        path.win32.join(profile, '.zcode', 'runtime', 'bin', 'zcode.mjs'),
-      ]
+      const standalone = profile
+        ? [
+            path.win32.join(profile, '.local', 'bin', 'zcode'),
+            path.win32.join(profile, '.zcode', 'runtime', 'bin', 'zcode.mjs'),
+          ]
+        : []
+      return [...standalone, ...desktopCandidates]
     }
     const home = getEnv(env, 'HOME', platform) ?? os.homedir()
     return [
       localBin(env, platform, 'zcode'),
       path.posix.join(home, '.zcode', 'runtime', 'bin', 'zcode.mjs'),
+      ...desktopCandidates,
     ]
   },
-  resolve: async (found, platform, files, node) => {
-    const file = await startable(found, platform, files)
+  bundledFromDesktop: zcodeBundledCliFromDesktopBinary,
+  resolve: async (found, platform, files, node, env) => {
+    // 直接传入的 JS/CJS/MJS 入口脚本（包括 Windows 上的 zcode.mjs / zcode.cjs）无需经 `.cmd` shim 展开。
+    const file = /\.(?:mjs|cjs|js)$/i.test(found) ? found : await startable(found, platform, files)
     if (!file) return null
     if (/\.(?:mjs|cjs|js)$/i.test(file)) {
+      const desktopCli = await resolveZCodeDesktopCli(file, platform, files, node, env)
+      if (desktopCli) return desktopCli
       if (platform === 'win32') {
         const beside = path.win32.join(path.win32.dirname(found), 'node.exe')
         const runner = (await files.isFile(beside)) ? beside : node
@@ -485,11 +509,21 @@ function answered(
   return { ...found, version: answer?.version ?? null, problem: null }
 }
 
+const SCRIPT_EXT_RE = /\.(?:cjs|mjs|js)$/i
+
+/** 查找固定路径候选；对通过 runner 运行的 JS 脚本（如 0644 权限的 `zcode.cjs`）允许普通文件命中。 */
+async function findCandidateFile(file: string, ctx: FindCliContext): Promise<string | null> {
+  const found = await findCommand(file, ctx)
+  if (found) return found
+  if (SCRIPT_EXT_RE.test(file) && (await ctx.files.isFile(file))) return file
+  return null
+}
+
 /** The programs of the CLI's command: each on PATH in order, then where its installer puts it. */
 async function* candidates(cli: AdapterCli, ctx: FindCliContext): AsyncGenerator<string> {
   yield* findCommands(cli.command, ctx)
   for (const file of cli.installedAt?.(ctx.env, ctx.platform) ?? []) {
-    const found = await findCommand(file, ctx)
+    const found = await findCandidateFile(file, ctx)
     if (found) yield found
   }
 }
@@ -518,35 +552,82 @@ export async function findInstalledCli(
         env: {},
       }
     }
+    if (SCRIPT_EXT_RE.test(named)) {
+      const resolved = await cli.resolve(
+        named,
+        ctx.platform,
+        ctx.files,
+        ctx.node?.nodePath ?? null,
+        ctx.env,
+      )
+      if (resolved) {
+        const env = { ...ctx.env, ...resolved.env }
+        const answer = resolved.runner
+          ? await ctx.probe(resolved.runner, env, [resolved.path])
+          : await ctx.probe(resolved.path, env)
+        return {
+          installed: answered({ path: resolved.path, variable: cli.variable }, answer),
+          env: resolved.env,
+          ...(resolved.runner ? { runner: resolved.runner } : {}),
+        }
+      }
+    }
     // A `.cmd` would need a shell to ask; the adapter still runs it as it likes.
     const answer = needsShell(named, ctx.platform) ? null : await ctx.probe(named, ctx.env)
     return { installed: answered({ path: named, variable: cli.variable }, answer), env: {} }
   }
   const chosen = ctx.binaryOverride
   if (chosen) {
-    const found = await findCommand(chosen, ctx)
-    return found ? askCli(cli, found, ctx) : null
+    const found = await findCandidateFile(chosen, ctx)
+    return found ? (await askCli(cli, found, ctx)).found : null
   }
   const seen = new Set<string>()
+  const desktopApps: string[] = []
   let first: FoundCli | null = null
   for await (const found of candidates(cli, ctx)) {
     const key = ctx.platform === 'win32' ? found.toLowerCase() : found
     if (seen.has(key)) continue
     seen.add(key)
     const asked = await askCli(cli, found, ctx)
-    if (await usable(asked)) return asked
-    first ??= asked
+    if (asked.desktopApp) desktopApps.push(found)
+    if (await usable(asked.found)) return asked.found
+    first ??= asked.found
+  }
+  // 独立 CLI 均未命中时，再从被拦截的桌面应用二进制所在目录兜底推导自带 CLI（例如自定义路径的 ZCode Desktop）。
+  if (cli.bundledFromDesktop) {
+    for (const desktopFile of desktopApps) {
+      const bundled = await cli.bundledFromDesktop(desktopFile, ctx.platform, ctx.files)
+      if (!bundled) continue
+      const key = ctx.platform === 'win32' ? bundled.toLowerCase() : bundled
+      if (seen.has(key)) continue
+      seen.add(key)
+      const asked = await askCli(cli, bundled, ctx)
+      if (await usable(asked.found)) return asked.found
+    }
   }
   return first
 }
 
 /** The program found as the adapter would run it, asked its version. */
-async function askCli(cli: AdapterCli, found: string, ctx: FindCliContext): Promise<FoundCli> {
-  const resolved = await cli.resolve(found, ctx.platform, ctx.files, ctx.node?.nodePath ?? null)
+async function askCli(
+  cli: AdapterCli,
+  found: string,
+  ctx: FindCliContext,
+): Promise<{ found: FoundCli; desktopApp: boolean }> {
+  const resolved = await cli.resolve(
+    found,
+    ctx.platform,
+    ctx.files,
+    ctx.node?.nodePath ?? null,
+    ctx.env,
+  )
   if (!resolved) {
     return {
-      installed: { path: found, version: null, variable: null, problem: { kind: 'unsupported' } },
-      env: {},
+      found: {
+        installed: { path: found, version: null, variable: null, problem: { kind: 'unsupported' } },
+        env: {},
+      },
+      desktopApp: false,
     }
   }
   const { runner } = resolved
@@ -555,11 +636,14 @@ async function askCli(cli: AdapterCli, found: string, ctx: FindCliContext): Prom
       ctx.isDesktopApp ?? ((candidate: string) => isDesktopAppBinary(candidate, ctx.platform))
     if (await checkDesktopApp(resolved.path)) {
       return {
-        installed: answered(
-          { path: resolved.path, variable: null },
-          { error: t('agent.program.desktopApp', { file: resolved.path }) },
-        ),
-        env: resolved.env,
+        found: {
+          installed: answered(
+            { path: resolved.path, variable: null },
+            { error: t('agent.program.desktopApp', { file: resolved.path }) },
+          ),
+          env: resolved.env,
+        },
+        desktopApp: true,
       }
     }
   }
@@ -568,9 +652,12 @@ async function askCli(cli: AdapterCli, found: string, ctx: FindCliContext): Prom
     ? await ctx.probe(runner, env, [resolved.path])
     : await ctx.probe(resolved.path, env)
   return {
-    installed: answered({ path: resolved.path, variable: null }, answer),
-    env: resolved.env,
-    ...(runner ? { runner } : {}),
+    found: {
+      installed: answered({ path: resolved.path, variable: null }, answer),
+      env: resolved.env,
+      ...(runner ? { runner } : {}),
+    },
+    desktopApp: false,
   }
 }
 
