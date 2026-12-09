@@ -1323,13 +1323,26 @@ li[data-row-exit='dust'] > * {
 .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
   opacity: 0;
 }
-/* 精细指针桌面端悬停或展开菜单时，对长 Bot 名称头部施加右侧渐隐遮罩，避免文字与工具钮硬撞。 */
+/* Fade trailing text under hover tools on fine-pointer desktops; compact rows center the tools
+   across both lines, so the summary line gets the same static mask as session rows. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
-    mask-image: linear-gradient(to right, black calc(100% - 60px), transparent calc(100% - 48px));
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head,
+  .kettu-bot-list[data-density='compact']
+    .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
+    .kettu-bot-row__sub {
+    mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
   }
-  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
-    mask-image: linear-gradient(to right, black calc(100% - 36px), transparent calc(100% - 24px));
+  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head,
+  .kettu-bot-list[data-density='compact']
+    .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu])
+    .kettu-bot-row__sub {
+    mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
+  }
+  .kettu-bot-row > .ui-as-chat-row__tools {
+    transition: none;
+  }
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
+    transition: opacity var(--duration-fast) ease;
   }
 }
 .kettu-bot-row__avatar-wrap {
@@ -12502,7 +12515,8 @@ body[data-sidebar-sorting] .ui-as-chat-folder-row > .ui-as-chat-row__tools {
   opacity: 0 !important;
   pointer-events: none;
 }
-body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
+body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body,
+body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-row__sub) {
   mask-image: none !important;
 }
 
