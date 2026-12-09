@@ -46,8 +46,8 @@ import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
-  appliesCustomProxyToBrowser,
   DEFAULT_INBOX_DIR_NAME,
+  resolveEffectiveBrowserProxy,
   stepZoom,
   type SettingsFile,
   type ZoomStep,
@@ -137,6 +137,7 @@ import { IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
   CustomProxyAuthHandler,
+  detectUnsupportedSocksBrowserProxyAuth,
   detectUnsupportedSocksProxyAuth,
   sessionProxy,
 } from './proxy'
@@ -328,10 +329,9 @@ async function start(): Promise<void> {
   let browserSessionForProxyAuth: Electron.Session | null = null
   const proxyAuth = new CustomProxyAuthHandler({
     getProxy: () => settings.get().proxy,
-    allowWebContents: (wc, proxy) =>
-      appliesCustomProxyToBrowser(proxy) &&
-      browserSessionForProxyAuth !== null &&
-      wc.session === browserSessionForProxyAuth,
+    getBrowserProxy: () => settings.get().browser.proxy,
+    isBrowserWebContents: (wc) =>
+      browserSessionForProxyAuth !== null && wc.session === browserSessionForProxyAuth,
     onWarn: (message) => log.warn(message),
   })
   app.on('login', (event, wc, details, authInfo, callback) => {
@@ -345,7 +345,17 @@ async function start(): Promise<void> {
       `${source} ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
     )
   }
+  const warnIfUnsupportedSocksBrowserProxy = (
+    browserProxy: SettingsFile['browser']['proxy'],
+  ): void => {
+    const socksAuth = detectUnsupportedSocksBrowserProxyAuth(browserProxy)
+    if (!socksAuth) return
+    log.warn(
+      `Browser custom proxy ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy, follow global / no proxy, or a local unauthenticated SOCKS bridge instead.`,
+    )
+  }
   warnIfUnsupportedSocksProxy(settings.get().proxy)
+  warnIfUnsupportedSocksBrowserProxy(settings.get().browser.proxy)
   // The catalog's own session, so its requests follow the proxy setting and keep no cookies or
   // storage. Only its dialog reads it, so startup does not wait for the proxy.
   const themesSession = session.fromPartition('kettu-themes')
@@ -493,7 +503,7 @@ async function start(): Promise<void> {
   const browserProxy = new BrowserProxySync(browserSession, {
     onError: (error) => log.warn(`Failed to update built-in browser proxy: ${String(error)}`),
   })
-  void browserProxy.sync(settings.get().proxy)
+  void browserProxy.sync(settings.get().proxy, settings.get().browser.proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
     fetch: async (url, init) => {
       await browserProxy.ready()
@@ -2220,8 +2230,17 @@ async function start(): Promise<void> {
         account.onProxyChanged()
         relayToken.resume()
       })
-      void browserProxy.sync(next.proxy)
-      if (appliesCustomProxyToBrowser(next.proxy)) {
+      void browserProxy.sync(next.proxy, next.browser.proxy)
+      const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
+      if (effectiveBrowser.kind === 'custom' && effectiveBrowser.source === 'global') {
+        void browserSession.clearAuthCache().catch(() => {})
+      }
+    }
+    if (changed.has('browser')) {
+      proxyAuth.reset()
+      warnIfUnsupportedSocksBrowserProxy(next.browser.proxy)
+      void browserProxy.sync(next.proxy, next.browser.proxy)
+      if (resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy).kind === 'custom') {
         void browserSession.clearAuthCache().catch(() => {})
       }
     }

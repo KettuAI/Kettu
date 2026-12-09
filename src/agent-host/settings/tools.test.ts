@@ -498,6 +498,7 @@ describe('find_settings', () => {
     const { tools, applied } = harness({ fullAccess: true, file: { proxy } })
     const found = await tools.call(CALLER, FIND_SETTINGS, { query: 'proxy' })
     expect(JSON.stringify(found)).not.toContain('hunter2')
+    expect(JSON.stringify(found)).not.toContain('me:hunter2')
     const result = await change(tools, [{ id: 'advanced.proxy', value: 'http://other:3128' }])
     expect(result.isError).toBe(true)
     expect(applied).toEqual([])
@@ -819,5 +820,152 @@ describe('usage.token-unit catalog entry (#3482)', () => {
 
     const rejected = await change(tools, [{ id: 'usage.token-unit', value: 'metric' }])
     expect(rejected.isError).toBe(true)
+  })
+})
+
+describe('browser.proxy catalog entry (#4579)', () => {
+  it('支持中英文检索、按确认卡片切换三态并支持撤销还原', async () => {
+    const { tools, applied, asked, answer, file } = harness({ fullAccess: true })
+
+    // 英文与中文均可检索，默认显示 Follow global / 跟随全局
+    const foundEn = text(await tools.call(CALLER, FIND_SETTINGS, { query: 'whistle' }))
+    expect(foundEn).toContain('browser.proxy')
+    expect(foundEn).toContain('value: Follow global ("follow")')
+
+    setLocale('zh-CN')
+    const foundZh = text(await tools.call(CALLER, FIND_SETTINGS, { query: '内置浏览器 代理' }))
+    expect(foundZh).toContain('browser.proxy')
+    expect(foundZh).toContain('跟随全局 ("follow")')
+    setLocale('en')
+
+    // 1. 切到自定义抓包代理（即便 Full access 仍需弹窗确认）
+    const toCustom = change(tools, [{ id: 'browser.proxy', value: 'http://127.0.0.1:8899' }])
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    expect(asked[0]!.items[0]).toMatchObject({
+      id: 'browser.proxy',
+      from: { value: 'follow', text: 'Follow global' },
+      to: { value: 'http://127.0.0.1:8899', text: 'http://127.0.0.1:8899' },
+      section: 'browser',
+      row: 'proxy',
+    })
+    expect(asked[0]!.items[0]!.warning).toBeTruthy()
+    answer({ decision: 'change' })
+    expect((await toCustom).isError).toBeUndefined()
+    expect(file().browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:8899',
+      noProxy: '',
+    })
+
+    // 2. 更新到另一自定义 URL 时保留已有 noProxy
+    const {
+      tools: customTools,
+      asked: customAsked,
+      answer: customAnswer,
+      file: customFile,
+    } = harness({
+      fullAccess: true,
+      file: {
+        browser: {
+          ...DEFAULT_SETTINGS.browser,
+          proxy: { mode: 'custom', url: 'http://127.0.0.1:8899', noProxy: '.internal' },
+        },
+      },
+    })
+    const updateUrl = change(customTools, [{ id: 'browser.proxy', value: 'http://127.0.0.1:9090' }])
+    await vi.waitFor(() => expect(customAsked).toHaveLength(1))
+    customAnswer({ decision: 'change' })
+    expect((await updateUrl).isError).toBeUndefined()
+    expect(customFile().browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:9090',
+      noProxy: '.internal',
+    })
+
+    // 3. 切到不使用代理（direct），支持大小写归一化
+    const toDirect = change(tools, [{ id: 'browser.proxy', value: 'DIRECT' }])
+    await vi.waitFor(() => expect(asked).toHaveLength(2))
+    expect(asked[1]!.items[0]).toMatchObject({
+      from: { value: 'http://127.0.0.1:8899' },
+      to: { value: 'direct', text: 'No proxy' },
+    })
+    answer({ decision: 'change' })
+    expect((await toDirect).isError).toBeUndefined()
+    expect(file().browser.proxy).toEqual({ mode: 'direct' })
+
+    // 4. 传入空字符串或 "follow" 均规范化为跟随全局，且可精确 Undo 回到 direct
+    const toFollow = change(tools, [{ id: 'browser.proxy', value: '' }])
+    await vi.waitFor(() => expect(asked).toHaveLength(3))
+    expect(asked[2]!.items[0]).toMatchObject({
+      from: { value: 'direct', text: 'No proxy' },
+      to: { value: 'follow', text: 'Follow global' },
+    })
+    answer({ decision: 'change' })
+    expect((await toFollow).isError).toBeUndefined()
+    expect(file().browser.proxy).toEqual({ mode: 'follow' })
+
+    await tools.undo(asked[2]!.items)
+    expect(file().browser.proxy).toEqual({ mode: 'direct' })
+    expect(applied.length).toBeGreaterThanOrEqual(4)
+  })
+
+  it('严禁向智能体暴露带账号密码的浏览器代理，并拒绝读取后改写或注入账密/非法 URL', async () => {
+    const withCreds = {
+      ...DEFAULT_SETTINGS.browser,
+      proxy: {
+        mode: 'custom' as const,
+        url: 'http://alice-secret:SuperPass!42@127.0.0.1:8899',
+        noProxy: '.internal',
+      },
+    }
+    const { tools: lockedTools, applied: lockedApplied } = harness({
+      fullAccess: true,
+      file: { browser: withCreds },
+    })
+
+    // find_settings 彻底隐藏用户名与密码
+    const found = await lockedTools.call(CALLER, FIND_SETTINGS, { query: 'proxy' })
+    const serialized = JSON.stringify(found)
+    expect(serialized).not.toContain('alice-secret')
+    expect(serialized).not.toContain('SuperPass!42')
+    expect(serialized).toContain('http://•••@127.0.0.1:8899')
+
+    // 已含账密的浏览器代理被锁定，拒绝智能体通过 change_settings 修改
+    const deniedUpdate = await change(lockedTools, [
+      { id: 'browser.proxy', value: 'http://127.0.0.1:9999' },
+    ])
+    expect(deniedUpdate.isError).toBe(true)
+    expect(text(deniedUpdate)).toContain('password')
+    expect(lockedApplied).toEqual([])
+
+    // 单令牌形式 token@host 同样被隐藏并锁定
+    const { tools: tokenTools } = harness({
+      fullAccess: true,
+      file: {
+        browser: {
+          ...DEFAULT_SETTINGS.browser,
+          proxy: { mode: 'custom', url: 'http://secret-token-xyz@127.0.0.1:8899', noProxy: '' },
+        },
+      },
+    })
+    const foundToken = await tokenTools.call(CALLER, FIND_SETTINGS, { query: 'whistle' })
+    expect(JSON.stringify(foundToken)).not.toContain('secret-token-xyz')
+    expect((await change(tokenTools, [{ id: 'browser.proxy', value: 'direct' }])).isError).toBe(
+      true,
+    )
+
+    // 拒绝智能体写入带账密 URL、带账密 SOCKS5 URL 与非法 URL
+    const { tools, applied } = harness({ fullAccess: true })
+    for (const rejectedValue of [
+      'http://user:pass@127.0.0.1:8899',
+      'http://token-only@127.0.0.1:8899',
+      'socks5://user:pass@127.0.0.1:1080',
+      'ftp://127.0.0.1:21',
+      'not a proxy',
+    ]) {
+      const res = await change(tools, [{ id: 'browser.proxy', value: rejectedValue }])
+      expect(res.isError).toBe(true)
+    }
+    expect(applied).toEqual([])
   })
 })

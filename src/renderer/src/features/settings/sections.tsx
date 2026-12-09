@@ -27,6 +27,7 @@ import {
   AUTO_EXPAND_TOOLS,
   checkCustomProxyUrl,
   CODE_SIZES,
+  DEFAULT_BROWSER_PROXY,
   DEFAULT_SETTINGS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
@@ -88,6 +89,8 @@ import { readFirstOptions } from '@renderer/features/session/new-session/prepare
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName, isInstalled, menuAgents, usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { openSettingsRow } from '@renderer/stores/view'
+import { advancedProxyBrowserLinkage } from '@renderer/stores/browser-proxy-state'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
@@ -1665,7 +1668,11 @@ export function Proxy({ label }: { label: ReactNode }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const showBrowserToggle = !isWeb && hostId === null
-  const proxy = useSettings().proxy
+  const settings = useSettings()
+  const proxy = settings.proxy
+  const browserProxy = settings.browser?.proxy ?? DEFAULT_BROWSER_PROXY
+  const browserLinkage = advancedProxyBrowserLinkage(browserProxy)
+  const openBrowserProxy = () => openSettingsRow('browser', null, 'proxy')
   const [apply, error] = useApply()
   const [prevProxy, setPrevProxy] = useState(proxy)
   const [url, setUrl] = useState(proxy.mode === 'custom' ? proxy.url : '')
@@ -1812,7 +1819,40 @@ export function Proxy({ label }: { label: ReactNode }) {
             <div className="k-subrow">
               <span className="ui-sg-label">
                 <b>{t('advanced.proxy.applyToBrowser.name')}</b>
-                <small>{t('advanced.proxy.applyToBrowser.description')}</small>
+                <small>
+                  {browserLinkage.kind === 'overridden-direct' ? (
+                    <Trans
+                      ns="settings"
+                      i18nKey="advanced.proxy.applyToBrowser.overriddenDirect"
+                      components={{
+                        link: (
+                          <button type="button" onClick={openBrowserProxy} className="k-link" />
+                        ),
+                      }}
+                    />
+                  ) : browserLinkage.kind === 'overridden-custom' ? (
+                    <Trans
+                      ns="settings"
+                      i18nKey="advanced.proxy.applyToBrowser.overriddenCustom"
+                      values={{ url: browserLinkage.redactedUrl }}
+                      components={{
+                        link: (
+                          <button type="button" onClick={openBrowserProxy} className="k-link" />
+                        ),
+                      }}
+                    />
+                  ) : (
+                    <Trans
+                      ns="settings"
+                      i18nKey="advanced.proxy.applyToBrowser.description"
+                      components={{
+                        link: (
+                          <button type="button" onClick={openBrowserProxy} className="k-link" />
+                        ),
+                      }}
+                    />
+                  )}
+                </small>
               </span>
               <SettingSwitch
                 label={t('advanced.proxy.applyToBrowser.name')}
@@ -1826,6 +1866,36 @@ export function Proxy({ label }: { label: ReactNode }) {
             {note && t(note)}
           </p>
         </div>
+      )}
+      {!custom && showBrowserToggle && (
+        <p className="k-block-note">
+          {browserLinkage.kind === 'overridden-direct' ? (
+            <Trans
+              ns="settings"
+              i18nKey="advanced.proxy.browserOverriddenDirectNote"
+              components={{
+                link: <button type="button" onClick={openBrowserProxy} className="k-link" />,
+              }}
+            />
+          ) : browserLinkage.kind === 'overridden-custom' ? (
+            <Trans
+              ns="settings"
+              i18nKey="advanced.proxy.browserOverriddenCustomNote"
+              values={{ url: browserLinkage.redactedUrl }}
+              components={{
+                link: <button type="button" onClick={openBrowserProxy} className="k-link" />,
+              }}
+            />
+          ) : (
+            <Trans
+              ns="settings"
+              i18nKey="advanced.proxy.browserFollowNote"
+              components={{
+                link: <button type="button" onClick={openBrowserProxy} className="k-link" />,
+              }}
+            />
+          )}
+        </p>
       )}
     </>
   )

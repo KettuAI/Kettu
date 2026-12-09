@@ -49,6 +49,7 @@ import {
   BrowserIdleDetach,
   BrowserIsolateTabs,
 } from './browser-engine-rows'
+import { BrowserProxyRow } from './browser-proxy-row'
 import { useAccountStore } from '@renderer/stores/account'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
@@ -1190,6 +1191,7 @@ export function useBrowserSection(): SectionDef {
   const links = group('links-from-agents', t('browser.groups.links'))
   const engineGroup = group('engine', t('browser.groups.engine'))
   const externalSafetyGroup = group('external-safety', t('browser.groups.externalSafety'))
+  const networkGroup = group('network', t('browser.groups.network'))
   const engineRows: RowDef[] = isWeb
     ? []
     : [
@@ -1217,6 +1219,14 @@ export function useBrowserSection(): SectionDef {
           setting: 'browser.idle-detach',
           group: externalSafetyGroup,
           render: () => <BrowserIdleDetach label={t('browser.externalSafety.idleDetach.name')} />,
+        },
+        {
+          id: 'proxy',
+          setting: 'browser.proxy',
+          description: t('browser.proxy.description'),
+          group: networkGroup,
+          layout: 'block',
+          render: (text) => <BrowserProxyRow label={text} />,
         },
       ]
   const brought = useBroughtSites()

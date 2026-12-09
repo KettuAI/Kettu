@@ -499,6 +499,8 @@ export class SettingsTools {
       const option = optionsOf(entry, ctx, row.item).find((o) => sameValue(o.value, value))
       if (option) return this.label(option.label, ctx, words)
     }
+    const labelKey = entry.valueLabel?.(value)
+    if (labelKey) return words(labelKey)
     if (value === null && entry.kind === 'number' && entry.nullable) {
       return words('agentSettings.unlimited')
     }

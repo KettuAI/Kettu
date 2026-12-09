@@ -19,6 +19,7 @@ import {
   APP_ICONS,
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
+  checkCustomProxyUrl,
   cjkFontKey,
   CODE_SIZES,
   CONVERSATION_WIDTHS,
@@ -194,7 +195,11 @@ export interface CatalogEntry {
   nullable?: true
   /** A text's length at most. */
   chars?: number
+  /** 对文本类设置值在校验前执行规范化（如去空白、别名归一化），确保与 `get` 读回值一致。 */
+  normalize?(value: string): string
   check?(value: string): boolean
+  /** 可选：将文本或特殊值映射为本地化文案键（如内置浏览器代理的 `follow` / `direct`）。 */
+  valueLabel?(value: SettingScalar): TextKey | null
   /** The value in the settings file; absent for what the host reads elsewhere, as a fact. */
   get?(file: SettingsFile, item: string | null): SettingScalar
   /** The patch that sets the value, for the kinds agents may change. */
@@ -1666,6 +1671,52 @@ const ENTRIES = {
       { value: 'manual', label: { key: 'browser.externalSafety.idleDetach.manual' } },
     ]),
   },
+  'browser.proxy': {
+    section: 'browser',
+    row: 'proxy',
+    group: 'browser.groups.network',
+    name: 'browser.proxy.name',
+    description: 'browser.proxy.catalogDescription',
+    keywords: 'browser.proxy.keywords',
+    part: 'desktop',
+    access: 'ask',
+    warning: 'agentSettings.warning.browserProxy',
+    kind: 'text',
+    chars: 2048,
+    normalize: normalizeBrowserProxyCatalogValue,
+    // 与全局代理一致：带账号密码的代理仅允许用户在页面手动设置，同时提前拦截无效 URL 与带账密 SOCKS 代理。
+    check: (value) =>
+      value === 'follow' ||
+      value === 'direct' ||
+      (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
+    valueLabel: (value) =>
+      value === 'follow'
+        ? 'browser.proxy.follow'
+        : value === 'direct'
+          ? 'browser.proxy.direct'
+          : null,
+    get: (file) => {
+      const proxy = file.browser.proxy
+      if (proxy.mode === 'direct') return 'direct'
+      if (proxy.mode === 'custom') return redactProxyCredentials(proxy.url)
+      return 'follow'
+    },
+    patch: (value, file) => {
+      const normalized = normalizeBrowserProxyCatalogValue(typeof value === 'string' ? value : '')
+      if (normalized === 'follow') return { browser: { proxy: { mode: 'follow' } } }
+      if (normalized === 'direct') return { browser: { proxy: { mode: 'direct' } } }
+      const noProxy = file.browser.proxy.mode === 'custom' ? file.browser.proxy.noProxy : ''
+      return {
+        browser: {
+          proxy: {
+            mode: 'custom',
+            url: normalized,
+            noProxy,
+          },
+        },
+      }
+    },
+  },
   'browser.bring-sign-ins': {
     section: 'browser',
     row: 'bring-sign-ins',
@@ -2823,7 +2874,7 @@ const ENTRIES = {
     chars: 2048,
     // A proxy with a password is set on the page, so none goes through an agent or its thread.
     check: (value) => value === '' || !hasCredentials(value),
-    get: (file) => (file.proxy.mode === 'custom' ? withoutPassword(file.proxy.url) : ''),
+    get: (file) => (file.proxy.mode === 'custom' ? redactProxyCredentials(file.proxy.url) : ''),
     patch: (value, file) => {
       const url = typeof value === 'string' ? value.trim() : ''
       if (url === '') return { proxy: { mode: 'environment' } }
@@ -3267,9 +3318,12 @@ export function coerce(
       return { value: number }
     }
     case 'text': {
-      if (value === null) return { value: '' }
+      if (value === null) {
+        return { value: entry.normalize ? entry.normalize('') : '' }
+      }
       if (typeof value !== 'string') return { error: 'takes a text' }
-      const text = value.trim()
+      const raw = value.trim()
+      const text = entry.normalize ? entry.normalize(raw) : raw
       if (entry.chars !== undefined && text.length > entry.chars) {
         return { error: `takes at most ${entry.chars} characters` }
       }
@@ -3286,17 +3340,28 @@ export function sameValue(a: SettingScalar, b: SettingScalar): boolean {
   return a === b || ((a === null || a === '') && (b === null || b === ''))
 }
 
-/** Merges patches in order, the later winning key by key, lists and `proxy` replaced whole. */
+/** Merges patches in order, the later winning key by key, lists and proxy configs replaced whole. */
 export function mergePatches(patches: readonly SettingsPatch[]): SettingsPatch {
   const merged: Record<string, unknown> = {}
   for (const patch of patches) {
     for (const [section, value] of Object.entries(patch)) {
       const held = merged[section]
       merged[section] =
-        isRecord(held) && isRecord(value) && section !== 'proxy' ? deepMerge(held, value) : value
+        isRecord(held) && isRecord(value) && section !== 'proxy'
+          ? deepMerge(held, value, section)
+          : value
     }
   }
   return merged as SettingsPatch
+}
+
+/** 将智能体传入的内置浏览器代理文本规范化为 `follow` / `direct` 或原始代理 URL。 */
+function normalizeBrowserProxyCatalogValue(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return 'follow'
+  const lower = trimmed.toLowerCase()
+  if (lower === 'follow' || lower === 'direct') return lower
+  return trimmed
 }
 
 /** Whether a URL carries a user name or password. */
@@ -3304,14 +3369,20 @@ export function hasCredentials(url: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(url.trim())
 }
 
-/** A URL with any password in it hidden. */
-function withoutPassword(url: string): string {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/[^:/?#@]*):[^/?#@]*@/i, '$1:•••@')
+/** 隐藏代理 URL 中的账号与密码凭据（含 `user:pass@`、`:pass@` 及单令牌 `token@`），避免泄露给智能体或界面提示。 */
+export function redactProxyCredentials(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1•••@')
 }
 
-/** Whether agents may change the row now: a proxy that has a password they may not. */
+/** 判断某条设置当前是否因包含凭据而被锁定（智能体不可直接改写）。 */
 export function lockedNow(id: SettingId, file: SettingsFile): boolean {
-  return id === 'advanced.proxy' && file.proxy.mode === 'custom' && hasCredentials(file.proxy.url)
+  if (id === 'advanced.proxy') {
+    return file.proxy.mode === 'custom' && hasCredentials(file.proxy.url)
+  }
+  if (id === 'browser.proxy') {
+    return file.browser.proxy.mode === 'custom' && hasCredentials(file.browser.proxy.url)
+  }
+  return false
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -3321,11 +3392,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function deepMerge(
   a: Record<string, unknown>,
   b: Record<string, unknown>,
+  parentKey?: string,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...a }
   for (const [key, value] of Object.entries(b)) {
     const held = out[key]
-    out[key] = isRecord(held) && isRecord(value) ? deepMerge(held, value) : value
+    // `browser.proxy` 是判别联合对象，切换模式时必须整体替换，禁止残留旧模式的 `url`/`noProxy`。
+    const replaceWhole = parentKey === 'browser' && key === 'proxy'
+    out[key] =
+      !replaceWhole && isRecord(held) && isRecord(value) ? deepMerge(held, value, key) : value
   }
   return out
 }

@@ -9,7 +9,7 @@ import type { SectionDef } from './model'
  * account.
  */
 const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
-  browser: ['open-links-in', 'clear-data', 'allowed-sites'],
+  browser: ['proxy', 'open-links-in', 'clear-data', 'allowed-sites'],
   ...(isHosted ? {} : { account: 'all' as const }),
   // 配置 E2EE 云同步由桌面客户端本机管理。
   sync: 'all',

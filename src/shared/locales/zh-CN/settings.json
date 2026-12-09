@@ -921,10 +921,29 @@
     "groups": {
       "engine": "浏览器引擎",
       "externalSafety": "外部浏览器安全与控制",
+      "network": "网络",
       "signIns": "登录状态",
       "links": "智能体给出的链接",
       "siteData": "站点数据",
       "allowedSites": "始终允许"
+    },
+    "proxy": {
+      "name": "代理",
+      "description": "仅作用于 Kettu 内置浏览器，不影响智能体、npx 和更新。",
+      "catalogDescription": "独立设置 Kettu 内置浏览器代理，不影响智能体、npx 与更新。可设为 \"follow\"（跟随全局）、\"direct\"（不使用代理）或自定义代理 URL（如 http://127.0.0.1:8899）。",
+      "keywords": "代理 网络 浏览器 内置浏览器 抓包 直连 whistle charles mitmproxy proxy http https socks5 network direct bypass",
+      "follow": "跟随全局",
+      "direct": "不使用代理",
+      "custom": "自定义",
+      "url": "URL",
+      "noProxyFor": "不使用代理的地址",
+      "invalid": "请输入 URL，例如 http://127.0.0.1:8899",
+      "socksCredentials": "Electron 不支持带用户名密码的 SOCKS 代理。请改用 HTTP/HTTPS 代理、「跟随全局」/「不使用代理」，或本地无认证 SOCKS 桥接。",
+      "draftNote": "填入有效代理 URL 后立即生效，仅作用于内置浏览器。",
+      "customActiveNote": "仅作用于内置浏览器会话分区，保存后即时生效；本地开发服务器与回环地址仍保持直连。",
+      "directNote": "内置浏览器将始终直连网络，忽略全局代理与系统代理。",
+      "followGlobalCustomNote": "当前跟随全局自定义代理（{{url}}），本地开发服务器保持直连。<link>查看全局代理</link>",
+      "followSystemNote": "当前跟随系统代理。若在<link>高级 › 代理</link>中将全局自定义代理应用到内置浏览器，此处也会同步生效。"
     },
     "openLinksIn": {
       "name": "链接打开方式",
@@ -1114,11 +1133,16 @@
       "noProxyFor": "不使用代理的地址",
       "applyToBrowser": {
         "name": "应用到内置浏览器",
-        "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。"
+        "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。如需单独配置，请前往<link>浏览器 › 代理</link>。",
+        "overriddenDirect": "内置浏览器当前已单独设为「不使用代理」，此开关暂不生效。前往<link>浏览器 › 代理</link>调整。",
+        "overriddenCustom": "内置浏览器当前已使用独立自定义代理（{{url}}），此开关暂不生效。前往<link>浏览器 › 代理</link>调整。"
       },
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
       "socksCredentials": "Electron 不支持带用户名密码的 SOCKS 代理，会导致账号登录态刷新失败与手机远程中继断连。请改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
-      "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。"
+      "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。",
+      "browserFollowNote": "内置浏览器默认跟随系统代理；如需单独指定或关闭浏览器代理，请前往<link>浏览器 › 代理</link>。",
+      "browserOverriddenDirectNote": "内置浏览器当前已单独设为「不使用代理」，不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。",
+      "browserOverriddenCustomNote": "内置浏览器当前已使用独立自定义代理（{{url}}），不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。"
     },
     "report": {
       "name": "报告问题",
@@ -3600,6 +3624,7 @@
       "discoverable": "登录同一个 Kettu 账号的设备将能找到这台电脑并请求添加。",
       "relay": "会改变设备从别的网络经哪个中继连到这台电脑。",
       "proxy": "智能体、npx 和更新都会经过这个代理。",
+      "browserProxy": "Kettu 内置浏览器的网络请求会按此代理策略路由。",
       "source": "会改变 Kettu 下载更新的来源。",
       "startedLimits": "智能体将能开更多会话，也会多用你的套餐。"
     }
