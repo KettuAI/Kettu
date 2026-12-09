@@ -4016,4 +4016,50 @@ describe('static model provider requests', () => {
       )
     }
   })
+
+  it('validates bots.webhookCreate and bots.webhookUpdate authMode and authHeader (#4808)', () => {
+    expect(
+      posix['bots.webhookCreate']({
+        botId: 'bot-aabbcc112233',
+        webhook: {
+          name: 'Yunxiao',
+          instruction: 'Review the incoming event.',
+          authMode: 'token',
+          authHeader: 'X-Codeup-Token',
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      webhook: {
+        name: 'Yunxiao',
+        instruction: 'Review the incoming event.',
+        authMode: 'token',
+        authHeader: 'X-Codeup-Token',
+      },
+    })
+    expect(
+      posix['bots.webhookUpdate']({
+        botId: 'bot-aabbcc112233',
+        webhookId: 'A'.repeat(24),
+        changes: { authMode: 'none', authHeader: null },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      webhookId: 'A'.repeat(24),
+      changes: { authMode: 'none', authHeader: null },
+    })
+    rejects(() =>
+      posix['bots.webhookCreate']({
+        botId: 'bot-aabbcc112233',
+        webhook: { name: 'Bad', instruction: 'Run', authMode: 'basic' },
+      }),
+    )
+    rejects(() =>
+      posix['bots.webhookUpdate']({
+        botId: 'bot-aabbcc112233',
+        webhookId: 'A'.repeat(24),
+        changes: { authHeader: 'x'.repeat(65) },
+      }),
+    )
+  })
 })

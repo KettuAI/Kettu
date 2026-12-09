@@ -56,6 +56,7 @@ import {
   isBotGrantLevel,
   isBotOutsideChat,
   checkBotExtraFolderSafety,
+  cleanBotWebhookAuthHeader,
   cleanBotWebhookUrl,
   computeBotStatus,
   defaultBotAuthorizedHosts,
@@ -63,6 +64,7 @@ import {
   filterAuthorizedTargets,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
+  isBotWebhookAuthMode,
   normalizeBotAvatar,
   isBotGrant,
   isBotHandle,
@@ -258,7 +260,7 @@ import {
   type BotTemporarySshGrant,
 } from './storage'
 import {
-  checkWebhookSignature,
+  checkWebhookAuth,
   newWebhookId,
   newWebhookSecret,
   signWebhookBody,
@@ -1144,6 +1146,11 @@ function headerToken(value: string | undefined): string | null {
   return text.length > 0 && text.length <= 200 ? text : null
 }
 
+function queryToken(query: string | undefined, name: string): string | null {
+  if (!query) return null
+  return headerToken(new URLSearchParams(query).get(name) ?? undefined)
+}
+
 /** Whether an error is a Bot's full line turning work down. */
 function isQueueFull(error: unknown): error is HostError {
   return (
@@ -1200,24 +1207,40 @@ function webhookFields(input: Partial<BotWebhookInput>, current: BotWebhook | nu
     project = input.project === null ? null : parseBotChannelProject(input.project)
     if (input.project !== null && !project) throw invalidParams('The project is not valid.')
   }
+  const authMode = input.authMode ?? current?.authMode ?? 'signature'
+  if (!isBotWebhookAuthMode(authMode)) {
+    throw invalidParams('Webhook authMode must be signature, token or none.')
+  }
+  let authHeader = current?.authHeader ?? null
+  if (input.authHeader !== undefined) {
+    const text = input.authHeader?.trim() ?? ''
+    authHeader = text ? cleanBotWebhookAuthHeader(text) : null
+    if (text && !authHeader) {
+      throw invalidParams(
+        'The custom auth header name may only contain letters, digits and hyphens.',
+      )
+    }
+  }
   const enabled = input.enabled ?? current?.enabled ?? true
-  return { name, instruction, maxLevel, callbackUrl, enabled, project }
+  return { name, instruction, maxLevel, callbackUrl, enabled, authMode, authHeader, project }
 }
 
 type WebhookFields = Pick<
   BotWebhook,
-  'name' | 'instruction' | 'maxLevel' | 'callbackUrl' | 'enabled'
-> & { project: BotWebhook['project'] | null }
+  'name' | 'instruction' | 'maxLevel' | 'callbackUrl' | 'enabled' | 'authMode'
+> & { project: BotWebhook['project'] | null; authHeader: string | null }
 
 /** An entry with checked fields put over it; a null project goes back to the Bot's own folder. */
 function withWebhookFields(
   hook: Pick<BotWebhook, 'id' | 'createdAt' | 'secretAt'> & Partial<BotWebhook>,
   fields: WebhookFields,
 ): BotWebhook {
-  const { project, ...rest } = fields
+  const { project, authHeader, ...rest } = fields
   const next: BotWebhook = { ...hook, ...rest }
   if (project) next.project = project
   else delete next.project
+  if (authHeader) next.authHeader = authHeader
+  else delete next.authHeader
   return next
 }
 
@@ -10290,11 +10313,19 @@ export class BotManager {
     const refuse = (cause: BotWebhookCause, reason: string): WebhookAnswer =>
       answerNow({ status: 'rejected', reason }, { answer: { status: 'rejected', reason }, cause })
     const secret = this.deps.webhooks?.secret(hook.id) ?? null
-    if (!secret) return refuse('no_secret', 'This entry has no secret; make a new one in Kettu.')
+    if (hook.authMode !== 'none' && !secret) {
+      return refuse('no_secret', 'This entry has no secret; make a new one in Kettu.')
+    }
     const now = this.now()
-    const signed = checkWebhookSignature(call.headers, call.body, secret, now)
-    if (!signed) {
-      this.deps.log('warn', `Webhook ${hook.id}: call ${call.deliveryId} has no valid signature`)
+    const auth = checkWebhookAuth(call, secret, now, {
+      authMode: hook.authMode,
+      authHeader: hook.authHeader,
+    })
+    if (!auth) {
+      this.deps.log(
+        'warn',
+        `Webhook ${hook.id}: call ${call.deliveryId} failed ${hook.authMode} auth`,
+      )
       return answerNow({ status: 'invalid_signature' })
     }
     if (!hook.enabled) return refuse('off', `${hook.name} is off.`)
@@ -10314,7 +10345,7 @@ export class BotManager {
       return refuse('grant_gone', `${bot.name} no longer has a grant for ${hook.project.name}.`)
     }
     let signature: string | null = null
-    if (signed === 'kettu') {
+    if (auth.kind === 'kettu') {
       for (const [seen, until] of this.seenSignatures) {
         if (until <= now) this.seenSignatures.delete(seen)
       }
@@ -10329,7 +10360,7 @@ export class BotManager {
       this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
     }
     this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
-    const outcome = this.routeWebhookCall(bot, hook, call)
+    const outcome = this.routeWebhookCall(bot, hook, call, secret)
       .catch((error: unknown): RoutedWebhookCall => {
         if (isQueueFull(error)) {
           return { answer: { status: 'rejected', reason: error.message }, cause: 'queue_full' }
@@ -10403,11 +10434,14 @@ export class BotManager {
     bot: Bot,
     hook: BotWebhook,
     call: WebhookCall,
+    redactSecret: string | null,
   ): Promise<RoutedWebhookCall> {
-    const key = headerToken(call.headers['x-kettu-key'])
-    const githubDelivery = headerToken(call.headers['x-github-delivery'])
-    // GitHub sends a delivery again with the same id.
-    const dedupKey = githubDelivery ? `webhook:${hook.id}:${githubDelivery}` : null
+    const key = headerToken(call.headers['x-kettu-key']) ?? queryToken(call.query, 'kettu_key')
+    const deliveryKey =
+      headerToken(call.headers['x-github-delivery']) ??
+      headerToken(call.headers['x-kettu-delivery'])
+    // GitHub (and callers passing X-Kettu-Delivery) reuse the delivery id across retries.
+    const dedupKey = deliveryKey ? `webhook:${hook.id}:${deliveryKey}` : null
     const delivered = dedupKey
       ? [...this.requests.values()].find((r) => r.dedupKey === dedupKey && r.status === 'delivered')
       : undefined
@@ -10419,7 +10453,7 @@ export class BotManager {
     if (starting) await starting
     const open = key ? this.openWebhookWork(bot.id, hook.id, key) : undefined
     if (open) {
-      await this.joinWebhookWork(open, call, key)
+      await this.joinWebhookWork(open, hook, call, key, redactSecret)
       return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
     }
     const started = this.dispatch({
@@ -10434,6 +10468,7 @@ export class BotManager {
         hook,
         call,
         key,
+        redactSecret,
       }),
       ...(dedupKey ? { dedupKey } : {}),
       source: {
@@ -10472,10 +10507,12 @@ export class BotManager {
   /** Hands a call with the same key to the open work as data, or adds it to work yet to start. */
   private async joinWebhookWork(
     request: BotRequest,
+    hook: BotWebhook,
     call: WebhookCall,
     key: string | null,
+    redactSecret: string | null,
   ): Promise<void> {
-    const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key)}`
+    const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key, { authHeader: hook.authHeader, redactSecret })}`
     if (request.sessionId) {
       await this.sendToWorkSession(request.id, data)
       return

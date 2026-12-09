@@ -102,6 +102,7 @@ describe('Bot idle reminder eligibility (30 days, no entry on)', () => {
               maxLevel: 'read',
               callbackUrl: null,
               enabled: true,
+              authMode: 'signature',
               createdAt: NOW - 40 * DAY_MS,
               secretAt: NOW - 40 * DAY_MS,
             },

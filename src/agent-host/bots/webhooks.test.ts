@@ -19,10 +19,12 @@ vi.mock('node:crypto', async (importOriginal) => {
 
 import {
   WebhookConnector,
+  checkWebhookAuth,
   checkWebhookSignature,
   parseConnectorFrame,
   signWebhookBody,
   webhookAckFrame,
+  webhookData,
   webhookHostId,
   webhooksFrame,
   type ConnectorSocket,
@@ -130,12 +132,139 @@ describe('webhook signatures', () => {
     ).toBeNull()
     expect(compared.calls).toBe(0)
   })
+
+  it('accepts Gitee signed headers within five minutes and refuses stale or wrong ones', () => {
+    const stamp = String(NOW)
+    const token = createHmac('sha256', SECRET).update(`${stamp}\n${SECRET}`).digest('base64')
+    expect(
+      checkWebhookSignature(
+        { 'x-gitee-timestamp': stamp, 'x-gitee-token': token },
+        BODY,
+        SECRET,
+        NOW,
+      ),
+    ).toBe('gitee')
+    const stale = String(NOW - 301_000)
+    const staleToken = createHmac('sha256', SECRET).update(`${stale}\n${SECRET}`).digest('base64')
+    expect(
+      checkWebhookSignature(
+        { 'x-gitee-timestamp': stale, 'x-gitee-token': staleToken },
+        BODY,
+        SECRET,
+        NOW,
+      ),
+    ).toBeNull()
+  })
+})
+
+describe('webhook auth modes and parameter passthrough', () => {
+  it('enforces HMAC in signature mode and accepts platform/custom/query tokens in token mode', () => {
+    const codeupCall = { headers: { 'x-codeup-token': SECRET }, body: BODY }
+    expect(checkWebhookAuth(codeupCall, SECRET, NOW, { authMode: 'signature' })).toBeNull()
+    expect(checkWebhookAuth(codeupCall, SECRET, NOW, { authMode: 'token' })).toEqual({
+      kind: 'token',
+      source: 'header',
+      name: 'x-codeup-token',
+    })
+
+    expect(
+      checkWebhookAuth({ headers: { 'x-projex-signature': SECRET }, body: BODY }, SECRET, NOW, {
+        authMode: 'token',
+      }),
+    ).toEqual({ kind: 'token', source: 'header', name: 'x-projex-signature' })
+
+    expect(
+      checkWebhookAuth(
+        { headers: { authorization: `Bearer ${SECRET}` }, body: BODY },
+        SECRET,
+        NOW,
+        { authMode: 'token' },
+      ),
+    ).toEqual({ kind: 'token', source: 'header', name: 'authorization' })
+
+    expect(
+      checkWebhookAuth({ headers: { 'x-my-custom-auth': SECRET }, body: BODY }, SECRET, NOW, {
+        authMode: 'token',
+        authHeader: 'x-my-custom-auth',
+      }),
+    ).toEqual({ kind: 'token', source: 'header', name: 'x-my-custom-auth' })
+
+    expect(
+      checkWebhookAuth(
+        { headers: {}, query: `env=prod&token=${encodeURIComponent(SECRET)}`, body: BODY },
+        SECRET,
+        NOW,
+        { authMode: 'token' },
+      ),
+    ).toEqual({ kind: 'token', source: 'query', name: 'token' })
+
+    // Tampered Kettu signature headers cannot fall back to a static token in token mode.
+    expect(
+      checkWebhookAuth(
+        {
+          headers: { ...kettuHeaders(SECONDS - 600), 'x-codeup-token': SECRET },
+          body: BODY,
+        },
+        SECRET,
+        NOW,
+        { authMode: 'token' },
+      ),
+    ).toBeNull()
+
+    // Token mode still accepts valid HMAC signatures.
+    expect(
+      checkWebhookAuth({ headers: kettuHeaders(SECONDS), body: BODY }, SECRET, NOW, {
+        authMode: 'token',
+      }),
+    ).toEqual({ kind: 'kettu' })
+
+    // None mode skips secret verification even when no secret is present.
+    expect(checkWebhookAuth({ headers: {}, body: BODY }, null, NOW, { authMode: 'none' })).toEqual({
+      kind: 'none',
+    })
+  })
+
+  it('passes non-sensitive query params and headers to the Bot while redacting secrets', () => {
+    const call: WebhookCall = {
+      deliveryId: 'wh_params_1',
+      entryId: 'Abcdefghijklmnop1234',
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'codeup-event': 'Merge Request Hook',
+        'x-env': 'prod',
+        'x-codeup-token': SECRET,
+        'x-my-custom-gate': SECRET,
+        authorization: `Bearer ${SECRET}`,
+      },
+      query: `env=prod&tag=a&tag=b&token=${encodeURIComponent(SECRET)}&kettu_key=mr-9&leaked=${encodeURIComponent(SECRET)}`,
+      body: BODY,
+      receivedAt: NOW,
+    }
+    const text = webhookData(call, 'mr-9', {
+      authHeader: 'x-my-custom-gate',
+      redactSecret: SECRET,
+    })
+    expect(text).toContain('key="mr-9"')
+    expect(text).toContain('Query parameters:')
+    expect(text).toContain('"env": "prod"')
+    expect(text).toContain('"tag": [\n    "a",\n    "b"\n  ]')
+    expect(text).toContain('Headers:')
+    expect(text).toContain('"codeup-event": "Merge Request Hook"')
+    expect(text).toContain('"x-env": "prod"')
+    expect(text).not.toContain(SECRET)
+    expect(text).not.toContain('x-codeup-token')
+    expect(text).not.toContain('x-my-custom-gate')
+    expect(text).not.toContain('authorization')
+    expect(text).not.toContain('"token"')
+    expect(text).not.toContain('"leaked"')
+  })
 })
 
 describe('connector frames', () => {
   const ENTRY = 'Abcdefghijklmnop1234'
 
-  it('reads a forwarded call with its raw body', () => {
+  it('reads a forwarded call with its raw body and optional query string', () => {
     const frame = parseConnectorFrame(
       JSON.stringify({
         type: 'webhook',
@@ -143,6 +272,7 @@ describe('connector frames', () => {
         entryId: ENTRY,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-kettu-key': 'deploy-7' },
+        query: '?env=prod&branch=main',
         bodyBase64: BODY.toString('base64'),
         receivedAt: NOW,
       }),
@@ -150,6 +280,7 @@ describe('connector frames', () => {
     expect(frame?.type).toBe('webhook')
     if (frame?.type !== 'webhook') return
     expect(frame.call.body.equals(BODY)).toBe(true)
+    expect(frame.call.query).toBe('env=prod&branch=main')
     expect(frame.call.headers).toEqual({
       'content-type': 'application/json',
       'x-kettu-key': 'deploy-7',
@@ -161,6 +292,8 @@ describe('connector frames', () => {
     ['an entry id of another shape', { entryId: 'short' }],
     ['a method the connector never forwards', { method: 'GET' }],
     ['a body past what the connector forwards', { bodyBase64: 'A'.repeat(100 * 1024) }],
+    ['a query string past what the connector forwards', { query: 'a'.repeat(5 * 1024) }],
+    ['a non-string query', { query: 123 }],
     ['headers that are not text', { headers: { a: 1 } }],
   ])('drops a call with %s', (_, change) => {
     const frame = {
