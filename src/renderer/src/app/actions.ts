@@ -1000,11 +1000,17 @@ export function treeIds(sessionId: string): string[] {
 /** What archiving these sessions closes: all of their trees, or without the sub-sessions left. */
 export function archivedWith(sessionIds: readonly string[], subSessions: boolean): string[] {
   const { byId } = useSessionsStore.getState()
-  return sessionIds.flatMap((id) => {
-    const left = subSessions ? [] : listedSubSessions(byId, id).map((s) => s.id)
+  const picked = new Set(sessionIds)
+  const result = sessionIds.flatMap((id) => {
+    const left = subSessions
+      ? []
+      : listedSubSessions(byId, id)
+          .filter((s) => !picked.has(s.id))
+          .map((s) => s.id)
     const staying = new Set(left.flatMap((child) => [child, ...descendantIds(child)]))
     return [id, ...descendantIds(id)].filter((item) => !staying.has(item))
   })
+  return [...new Set(result)]
 }
 
 /**

@@ -114,6 +114,8 @@ import {
 } from '@renderer/stores/view'
 import {
   ACCELERATORS,
+  archiveWavesForAlone,
+  canArchiveSession,
   canDeleteAtOnce,
   isAccidentalMenuStop,
   isRunning,
@@ -121,6 +123,7 @@ import {
   multiSessionMenuGroups,
   QUICK_DELETE,
   resumeCommand,
+  rootSessionIds,
   runSessionMenuAccelerator,
   sessionMenuGroups,
   settle,
@@ -182,23 +185,41 @@ function archiveWithUndo(ids: readonly string[], title: string, subSessions?: bo
   })
 }
 
-/** How many sub-sessions in the list these sessions have, which archiving alone leaves there. */
+/** How many unselected sub-sessions in the list these sessions have, which archiving alone leaves there. */
 function useListedSubSessions(ids: readonly string[]): number {
-  return useSessionsStore((s) => ids.reduce((n, id) => n + listedSubSessions(s.byId, id).length, 0))
+  return useSessionsStore((s) => {
+    const picked = new Set(ids)
+    return ids.reduce(
+      (n, id) => n + listedSubSessions(s.byId, id).filter((child) => !picked.has(child.id)).length,
+      0,
+    )
+  })
 }
 
 function archiveNow(ids: readonly string[], title: string, subSessions: boolean): void {
   // Read before archiving: the question names the sessions as they were.
   const { byId } = useSessionsStore.getState()
   const before = ids.flatMap((id) => (byId[id] ? [byId[id]] : []))
-  void settle(ids, (id) => archiveSession(id, subSessions)).then(({ done, errors }) => {
+  const waves = subSessions ? [rootSessionIds(ids, byId)] : archiveWavesForAlone(ids, byId)
+  const total = waves.reduce((sum, wave) => sum + wave.length, 0)
+  const run = async (): Promise<{ done: string[]; errors: unknown[] }> => {
+    const done: string[] = []
+    const errors: unknown[] = []
+    for (const wave of waves) {
+      const result = await settle(wave, (id) => archiveSession(id, subSessions))
+      done.push(...result.done)
+      errors.push(...result.errors)
+    }
+    return { done, errors }
+  }
+  void run().then(({ done, errors }) => {
     const failure = errors.length > 0 ? errorMessage(errors[0]) : null
     if (done.length === 0) {
       if (failure) toast(failure)
       return
     }
     const archived = failure
-      ? i18n.t('sidebar:row.archivedSome', { done: done.length, total: ids.length, error: failure })
+      ? i18n.t('sidebar:row.archivedSome', { done: done.length, total, error: failure })
       : title
     toast(
       archived,
@@ -1100,28 +1121,6 @@ function useWorkAtStake(ids: readonly string[], open: boolean): WorkItem[] | nul
   return open && read?.key === key ? read.items : null
 }
 
-/**
- * Top-level targets in a multi-session delete: drops any session whose ancestor is also in `ids`,
- * since deleting an ancestor already deletes its descendants on the host.
- */
-function rootDeleteIds(ids: readonly string[], byId: Record<string, SessionSummary>): string[] {
-  const picked = new Set(ids)
-  return [...picked].filter((id) => {
-    let parentId = byId[id]?.parentId ?? null
-    while (parentId) {
-      if (picked.has(parentId)) return false
-      parentId = byId[parentId]?.parentId ?? null
-    }
-    return true
-  })
-}
-
-/**
- * Deletes the picked sessions together: their rows in sight turn to dust and leave the list at
- * once so the surrounding rows collapse without waiting on the host RPC, and any session whose
- * delete fails comes back. First asks about worktrees no other session uses, since the host keeps
- * them on delete and no session would be left to ask from.
- */
 async function deleteAll(ids: readonly string[]): Promise<void> {
   const { byId } = useSessionsStore.getState()
   await offerWorktreeRemoval(
@@ -1129,7 +1128,7 @@ async function deleteAll(ids: readonly string[]): Promise<void> {
     'deleting',
   )
   const dust = await dissolveRows(ids)
-  const roots = rootDeleteIds(ids, useSessionsStore.getState().byId)
+  const roots = rootSessionIds(ids, useSessionsStore.getState().byId)
   const { errors } = await settle(roots, (id) => {
     const affected = treeIds(id)
     return deleteSession(id, {
@@ -1237,8 +1236,8 @@ function DeleteSessionDialogInner({
         .map((target) => agentsOn(s, hostOfSession(target)).byId[target.agentId])
         .find((status) => status?.sharesSignIn)?.harnessName ?? null,
   )
-  // Archive keeps what it archives; a sub-session goes with its parent.
-  const canArchive = targets.length > 0 && targets.every((s) => s.parentId === null)
+  // Archive keeps what it archives for every session that supports archiving.
+  const canArchive = targets.length > 0 && targets.every(canArchiveSession)
   const remove = async () => {
     // Closed first: the rows turn to dust once nothing covers them.
     onOpenChange(false)
