@@ -13,10 +13,13 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useNow } from '@renderer/lib/use-now'
 import {
+  buildSyncBackendOptions,
   computeQuotaPercent,
   describeAgeBucket,
   formatKeyFingerprint,
   formatQuotaSummary,
+  isUsingPluginSyncBackend,
+  resolveFreePluginBackendRowState,
   summarizePendingApprovals,
   useConfigSyncStore,
   useSyncDialogStore,
@@ -331,21 +334,28 @@ export function SyncBackendRow() {
   const setBackend = useConfigSyncStore((s) => s.setBackend)
   if (!state) return null
 
-  const options = state.availableBackends.map((backend) => ({
-    value: backend.id,
-    label: backend.id === 'kettu-cloud' ? t('sync.backend.officialOption') : backend.name,
-  }))
+  const usingPlugin = isUsingPluginSyncBackend(state)
+  const options = buildSyncBackendOptions(state, {
+    officialOption: t('sync.backend.officialOption'),
+    officialProHint: t('sync.backend.officialProHint'),
+  })
+  const activeValue = options.some((option) => option.value === state.backendId)
+    ? state.backendId
+    : ''
 
   return (
     <div className="ui-sg-row">
       <span className="ui-sg-label">
         <b>{t('sync.backend.storageName')}</b>
-        <small>{t('sync.backend.storageDesc')}</small>
+        <small>
+          {usingPlugin ? t('sync.backend.pluginStorageDesc') : t('sync.backend.storageDesc')}
+        </small>
       </span>
       <span className="ui-sg-control">
         <SettingSelect
           label={t('sync.backend.storageName')}
-          value={state.backendId}
+          value={activeValue}
+          placeholder={t('sync.free.selectPluginBackend')}
           disabled={busy === 'set-backend'}
           options={options}
           onChange={(next) => void setBackend(next)}
@@ -543,19 +553,60 @@ export function SyncFreeRelayRow() {
   )
 }
 
-/** Free / 未登录态下的第三方存储后端插件引导行。 */
+/** Free / 未登录态下的第三方存储后端插件引导与选择行。 */
 export function SyncFreePluginBackendRow() {
   const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useConfigSyncStore((s) => s.actionError)
+  const setBackend = useConfigSyncStore((s) => s.setBackend)
+
+  const { hasInstalledPlugins, pluginBackends, selectedBackendId } =
+    resolveFreePluginBackendRowState(state)
+
+  if (!hasInstalledPlugins) {
+    return (
+      <div className="ui-sg-row">
+        <span className="ui-sg-label">
+          <b>{t('sync.free.pluginBackendName')}</b>
+          <small>{t('sync.free.pluginBackendDesc')}</small>
+        </span>
+        <span className="ui-sg-control">
+          <SetButton variant="ghost" size="sm" onClick={openSyncPluginsInMarketplace}>
+            {t('sync.free.openMarketplace')}
+          </SetButton>
+        </span>
+      </div>
+    )
+  }
+
+  const pluginOptions = buildSyncBackendOptions(
+    state,
+    { officialOption: t('sync.backend.officialOption') },
+    { pluginsOnly: true },
+  )
+
   return (
     <div className="ui-sg-row">
       <span className="ui-sg-label">
         <b>{t('sync.free.pluginBackendName')}</b>
-        <small>{t('sync.free.pluginBackendDesc')}</small>
+        <small>{t('sync.free.pluginBackendInstalledDesc', { count: pluginBackends.length })}</small>
       </span>
       <span className="ui-sg-control">
-        <SetButton variant="ghost" size="sm" onClick={openSyncPluginsInMarketplace}>
-          {t('sync.free.openMarketplace')}
-        </SetButton>
+        <ControlError error={actionError} />
+        <span className="ks-inline-actions ks-inline-actions--wrap">
+          <SettingSelect
+            label={t('sync.free.pluginBackendName')}
+            value={selectedBackendId}
+            placeholder={t('sync.free.selectPluginBackend')}
+            disabled={busy === 'set-backend'}
+            options={pluginOptions}
+            onChange={(next) => void setBackend(next)}
+          />
+          <SetButton variant="ghost" size="sm" onClick={openSyncPluginsInMarketplace}>
+            {t('sync.free.openMarketplace')}
+          </SetButton>
+        </span>
       </span>
     </div>
   )

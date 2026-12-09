@@ -4307,7 +4307,9 @@
       "description": "Uses Kettu’s official zero-knowledge encrypted vault by default, or install a community storage backend plugin from Marketplace.",
       "storageName": "Offline encrypted vault backend",
       "storageDesc": "Official zero-knowledge R2 storage counts toward your 20 GB account quota.",
+      "pluginStorageDesc": "Stores end-to-end encrypted ciphertext in the selected third-party backend plugin—no Pro plan required and does not use official cloud quota.",
       "officialOption": "Kettu Cloud (Official)",
+      "officialProHint": "Requires Pro; switching returns to the Free overview",
       "relayPushName": "Live relay push between online devices",
       "relayPushDesc": "Paired online computers on the same account push encrypted change notifications over the relay within seconds."
     },
@@ -4358,6 +4360,9 @@
       "relaySyncDesc": "Sync config changes end-to-end over the relay whenever two paired computers are online at the same time, without storing data in official cloud storage.",
       "pluginBackendName": "Bring-your-own storage backend plugin (Git / WebDAV / S3)",
       "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
+      "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",
+      "pluginBackendInstalledDesc_other": "{{count}} storage backend plugins are installed. Choose one to set up end-to-end encrypted sync.",
+      "selectPluginBackend": "Select plugin backend",
       "openMarketplace": "View in Marketplace"
     },
     "dialogs": {

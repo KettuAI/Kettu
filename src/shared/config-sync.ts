@@ -452,3 +452,98 @@ export interface ConfigSyncApi {
   resetCloudVault(): Promise<ConfigSyncState>
   onChange(listener: (state: ConfigSyncState) => void): () => void
 }
+
+/** 官方默认云端密文存储后端 ID。 */
+export const OFFICIAL_SYNC_BACKEND_ID = 'kettu-cloud'
+
+/** 云同步设置页三种视图形态：开启态 / Pro 或第三方插件首次引导态 / Free 或未登录引导态。 */
+export type SyncPageMode = 'active' | 'onboarding' | 'free'
+
+/** Free / 未登录态下「自选存储后端插件」行的交互状态摘要。 */
+export interface FreePluginBackendRowState {
+  /** 是否至少已安装一个第三方同步存储后端插件。 */
+  hasInstalledPlugins: boolean
+  /** 所有已安装的 `kind === 'plugin'` 存储后端列表。 */
+  pluginBackends: ConfigSyncBackendOption[]
+  /** 下拉选择控件当前匹配的插件后端 ID（未选中或原插件已卸载时为空串以显示占位提示）。 */
+  selectedBackendId: string
+}
+
+/** 面向后端选择控件的存储后端选项结构。 */
+export interface SyncBackendSelectOption {
+  value: string
+  label: string
+  hint?: string
+}
+
+/** 判断当前是否已选定一个已安装且可用的第三方插件存储后端。 */
+export function isUsingPluginSyncBackend(state: ConfigSyncState | null): boolean {
+  if (!state) return false
+  return (
+    state.backendId !== OFFICIAL_SYNC_BACKEND_ID &&
+    state.availableBackends.some((item) => item.id === state.backendId && item.kind === 'plugin')
+  )
+}
+
+/** 列出当前已安装的第三方同步存储后端插件选项。 */
+export function listInstalledPluginBackends(
+  state: ConfigSyncState | null,
+): ConfigSyncBackendOption[] {
+  if (!state) return []
+  return state.availableBackends.filter((item) => item.kind === 'plugin')
+}
+
+/** 计算云同步设置页当前应渲染的视图形态。 */
+export function resolveSyncPageMode(state: ConfigSyncState | null): SyncPageMode {
+  if (!state) return 'onboarding'
+  if (state.plan === 'pro' || isUsingPluginSyncBackend(state)) {
+    return state.enabled && state.keyInitialized ? 'active' : 'onboarding'
+  }
+  return 'free'
+}
+
+/** 推导 Free / 未登录态下「自选存储后端插件」行应展示静态引导还是后端选择器。 */
+export function resolveFreePluginBackendRowState(
+  state: ConfigSyncState | null,
+): FreePluginBackendRowState {
+  const pluginBackends = listInstalledPluginBackends(state)
+  const matched = state ? pluginBackends.find((item) => item.id === state.backendId) : undefined
+  return {
+    hasInstalledPlugins: pluginBackends.length > 0,
+    pluginBackends,
+    selectedBackendId: matched?.id ?? '',
+  }
+}
+
+/** 判断引导态是否应展示存储后端选择行（已安装第三方插件时允许切换后端或切回官方后端）。 */
+export function shouldShowOnboardingBackendRow(state: ConfigSyncState | null): boolean {
+  return listInstalledPluginBackends(state).length > 0
+}
+
+/** 构造存储后端下拉选择控件的选项列表（支持全部后端或仅第三方插件后端）。 */
+export function buildSyncBackendOptions(
+  state: ConfigSyncState | null,
+  labels: {
+    officialOption: string
+    officialProHint?: string
+  },
+  options?: { pluginsOnly?: boolean },
+): SyncBackendSelectOption[] {
+  if (!state) return []
+  const source = options?.pluginsOnly ? listInstalledPluginBackends(state) : state.availableBackends
+  return source.map((backend) => {
+    if (backend.id === OFFICIAL_SYNC_BACKEND_ID) {
+      return {
+        value: backend.id,
+        label: labels.officialOption,
+        ...(state.plan !== 'pro' && labels.officialProHint ? { hint: labels.officialProHint } : {}),
+      }
+    }
+    const hint = backend.description?.trim()
+    return {
+      value: backend.id,
+      label: backend.name,
+      ...(hint ? { hint } : {}),
+    }
+  })
+}
