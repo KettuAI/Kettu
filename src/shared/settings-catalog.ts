@@ -2890,6 +2890,17 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'action',
   },
+  'advanced.scratch-root': {
+    section: 'advanced',
+    row: 'scratch-root',
+    group: 'advanced.groups.data',
+    name: 'advanced.scratchRoot.name',
+    description: 'advanced.scratchRoot.description',
+    keywords: 'advanced.scratchRoot.keywords',
+    part: 'host',
+    kind: 'path',
+    get: (file) => file.general.scratchRoot,
+  },
   'advanced.data-folder': {
     section: 'advanced',
     row: 'data-folder',

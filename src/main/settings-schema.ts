@@ -136,6 +136,11 @@ import {
 } from '@shared/workflow'
 import { isAbsolutePath } from '../agent-host/paths'
 import {
+  validateScratchRootOnDisk,
+  validateScratchRootPath,
+  type ScratchRootIssue,
+} from '../agent-host/scratch'
+import {
   AUTO_AGENT_HARNESSES,
   HARNESS_IDS,
   isAgentId,
@@ -478,6 +483,42 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
   },
 }
 
+/** 将无项目会话根目录安全校验失败码转为当前语言的清晰报错文案。 */
+export function scratchRootErrorMessage(issue: ScratchRootIssue): string {
+  switch (issue) {
+    case 'system-root':
+      return t('settings.scratchRoot.systemRoot')
+    case 'drive-root':
+      return t('settings.scratchRoot.driveRoot')
+    case 'home-root':
+      return t('settings.scratchRoot.homeRoot')
+    case 'traversal':
+      return t('settings.scratchRoot.traversal')
+    case 'relative':
+      return t('settings.scratchRoot.relative')
+    case 'control':
+      return t('settings.scratchRoot.control')
+    case 'not-directory':
+      return t('settings.scratchRoot.notDirectory')
+    case 'empty':
+      return t('settings.scratchRoot.empty')
+  }
+}
+
+/** 校验无项目（Scratch）会话默认根目录：允许 null（默认目录）或通过严格安全校验的绝对路径。 */
+function isScratchRoot(value: unknown): string | null {
+  if (value === null) return null
+  const issue = validateScratchRootPath(value)
+  return issue ? scratchRootErrorMessage(issue) : null
+}
+
+/** 对磁盘上的无项目会话根目录执行符号链接与非目录复核，失败时抛出本地化 SettingsError。 */
+export async function assertSafeScratchRootOnDisk(dir: string | null): Promise<void> {
+  if (dir === null) return
+  const checked = await validateScratchRootOnDisk(dir)
+  if (!checked.ok) throw new SettingsError(scratchRootErrorMessage(checked.issue))
+}
+
 /** Null, or an absolute path on this computer that has no NUL. */
 function isWorktreeRoot(value: unknown, path: string): string | null {
   if (value === null) return null
@@ -539,6 +580,7 @@ const SECTION_FIELDS = {
     localizeUpstreamTitles: isBoolean,
     sessionTitleConstraints: isSessionTitleConstraintsValue,
     thinkingTranslationModel: isThinkingTranslationModel,
+    scratchRoot: isScratchRoot,
   },
   thread: {
     outlineSummaries: isBoolean,
@@ -2845,6 +2887,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     localizeUpstreamTitles: settings.general.localizeUpstreamTitles,
     sessionTitleConstraints: settings.general.sessionTitleConstraints,
     thinkingTranslationModel: structuredClone(settings.general.thinkingTranslationModel),
+    scratchRoot: settings.general.scratchRoot,
     defaultAgent: settings.general.defaultAgent,
     computerUse: structuredClone(settings.computerUse),
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',

@@ -112,6 +112,7 @@ describe('sync provider whitelist & sanitization', () => {
         trayIcon: false,
         openAtLogin: true,
         sessionTitleConstraints: 'Keep under 40 chars',
+        scratchRoot: '/Users/alice/KettuScratch',
         lightModel: { mode: 'pinned', agentId: 'claude-code~work', model: 'fast' },
         agentPasswords: true,
       },
@@ -177,6 +178,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['general.lightModel']).toBeUndefined()
     expect(portable['general.openAtLogin']).toBeUndefined()
     expect(portable['general.agentPasswords']).toBeUndefined()
+    expect(portable['general.scratchRoot']).toBeUndefined()
     expect(portable['terminal.shellPath']).toBeUndefined()
     expect(portable['git.worktreeRoot']).toBeUndefined()
     const serialized = JSON.stringify(portable)
@@ -191,11 +193,13 @@ describe('sync provider whitelist & sanitization', () => {
 
     // 回写目标机设置时不覆盖目标机的本机路径与端口
     const targetMachine = {
+      general: { scratchRoot: '/home/bob/scratch' },
       appearance: { theme: 'light', colorTheme: 'kettu' },
       git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false },
       terminal: { shellPath: '/usr/bin/fish', fontSize: 12 },
     }
     const merged = applyPortableSettings(targetMachine, portable)
+    expect(merged.general.scratchRoot).toBe('/home/bob/scratch')
     expect(merged.appearance.theme).toBe('dark')
     expect(merged.git.worktreeRoot).toBe('/home/bob/wt')
     expect(merged.terminal.shellPath).toBe('/usr/bin/fish')

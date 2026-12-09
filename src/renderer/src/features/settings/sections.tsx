@@ -122,7 +122,16 @@ import {
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
-import { BlockLine, FlashMark, GroupNote, ItemLine, Notice, PendingItemRow, Thing } from './rows'
+import {
+  BlockLine,
+  FlashMark,
+  GroupNote,
+  ItemLine,
+  Notice,
+  PendingItemRow,
+  RowLine,
+  Thing,
+} from './rows'
 import { useApply } from './use-apply'
 
 /** The settings of the host the section shows, this computer's own keys among them. */
@@ -1968,6 +1977,79 @@ export function DetailedRecords({ label }: { label: string }) {
           apply({ diagnostics: { verboseUntil: value ? at + DAY_MS : null } })
         }}
       />
+    </>
+  )
+}
+
+/**
+ * 无项目（Scratch）会话默认根目录设置：支持本机原生目录选择、远程路径弹窗及一键恢复默认，
+ * 仅影响后续新建的无项目会话，校验失败时在行下展示完整报错信息。
+ */
+export function ScratchRootLocation({ text }: { text: ReactNode }) {
+  const { t } = useTranslation('settings')
+  const { hostId, useSettingsStore: useScopedSettings } = useHostScope()
+  const other = useOtherHost(hostId)
+  const targetPlatform = useHostPlatform()
+  const root = useSettings().general.scratchRoot
+  const userDataPath = useAppInfo()?.userDataPath
+  const [apply, error] = useApply()
+  const [pickError, setPickError] = useState<string | null>(null)
+  const defaultHint = userDataPath
+    ? `${userDataPath}${targetPlatform === 'win32' ? '\\' : '/'}scratch`
+    : undefined
+
+  const choose = async () => {
+    setPickError(null)
+    try {
+      if (hostId === null && !isWeb) {
+        const chosen = await window.kettu.dialogs.chooseScratchRoot(root ?? null)
+        if (chosen) apply({ general: { scratchRoot: chosen } })
+      } else {
+        await askHostPath({
+          purpose: 'scratchRoot',
+          initial: root ?? homeStart(targetPlatform),
+          ...(hostId === null
+            ? {}
+            : { on: { hostId, name: other?.name ?? '', platform: targetPlatform } }),
+          commit: async (chosen) => {
+            await useScopedSettings.getState().update({ general: { scratchRoot: chosen } })
+          },
+        })
+      }
+    } catch (e) {
+      setPickError(errorMessage(e))
+    }
+  }
+
+  const reset = () => {
+    setPickError(null)
+    apply({ general: { scratchRoot: null } })
+  }
+
+  const shownError = error ?? pickError
+
+  return (
+    <>
+      <RowLine text={text}>
+        <span
+          title={root ?? defaultHint}
+          data-selectable={root ? '' : undefined}
+          className={root ? 'k-value k-mono' : 'k-value'}
+        >
+          {root ?? t('advanced.scratchRoot.default')}
+        </span>
+        <SetButton onClick={() => void choose()}>{t('advanced.scratchRoot.choose')}</SetButton>
+        {root && (
+          <SetButton variant="ghost" onClick={reset}>
+            {t('advanced.scratchRoot.reset')}
+          </SetButton>
+        )}
+      </RowLine>
+      {shownError && (
+        <p role="alert" className="k-row-note k-error" data-wrap="">
+          {shownError}
+        </p>
+      )}
     </>
   )
 }

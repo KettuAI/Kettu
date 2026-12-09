@@ -1039,7 +1039,7 @@ export class Hosts {
     const settings = this.settings()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
-    // `general.thinkingTranslationModel` and the language, which `reachesHost` leaves.
+    // `general.thinkingTranslationModel`, `general.scratchRoot` and the language, which `reachesHost` leaves.
     if (reachesHost(changed) || changed.has('general')) {
       this.agent.post({
         type: 'host:settings',

@@ -113,6 +113,7 @@ import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
+import { assertSafeScratchRootOnDisk } from './settings-schema'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import type { RemoteOffers } from './remote-offer'
 import { isRendererUrl, rendererPage } from './renderer'
@@ -755,7 +756,19 @@ export function registerIpcHandlers({
   })
 
   handle('settings:get', 0, () => settings.get())
-  handle('settings:update', 1, (_, patch) => {
+  handle('settings:update', 1, async (_, patch) => {
+    const scratchRoot =
+      typeof patch === 'object' &&
+      patch !== null &&
+      !Array.isArray(patch) &&
+      typeof (patch as Record<string, unknown>).general === 'object' &&
+      (patch as Record<string, unknown>).general !== null &&
+      !Array.isArray((patch as Record<string, unknown>).general)
+        ? ((patch as Record<string, unknown>).general as Record<string, unknown>).scratchRoot
+        : undefined
+    if (typeof scratchRoot === 'string') {
+      await assertSafeScratchRootOnDisk(scratchRoot)
+    }
     const next = settings.update(patch)
     actionLog.info('settings.update', { patch })
     return next
@@ -791,6 +804,21 @@ export function registerIpcHandlers({
   handle('dialog:open-project', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.openProject'),
+      properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-scratch-root', 1, async ({ window }, defaultPath) => {
+    if (defaultPath !== null && typeof defaultPath !== 'string') {
+      throw new Error('defaultPath must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseScratchRoot'),
+      ...(defaultPath ? { defaultPath } : {}),
       properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
     }
     const result = window

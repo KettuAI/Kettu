@@ -1573,7 +1573,14 @@ export class AgentHost {
       platform,
       exec: this.execRunner.exec,
     })
-    this.scratch = new ScratchFolders(path.join(options.userDataPath, 'scratch'), platform)
+    this.scratch = new ScratchFolders(
+      path.join(options.userDataPath, 'scratch'),
+      platform,
+      undefined,
+      {
+        customRoot: options.settings.scratchRoot ?? null,
+      },
+    )
     this.remembered = agentsFile(options.userDataPath, log)
     this.updates = agentUpdatesFile(options.userDataPath, log)
     this.registryListing = registryListingFile(options.userDataPath, log)
@@ -4355,6 +4362,10 @@ export class AgentHost {
       this.env.setProxy(next.proxy)
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
       void this.bots.reconnectChannels()
+    }
+    if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
+      await this.scratch.setCustomRoot(next.scratchRoot ?? null)
+      await this.sessions.dropPreparedScratch()
     }
     if (previous.git.backgroundFetch !== next.git.backgroundFetch) {
       this.git?.setBackgroundFetch(next.git.backgroundFetch)

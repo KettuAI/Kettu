@@ -1,7 +1,7 @@
 // Consolidated HostAdmin exposure and remote trust boundary tests.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
@@ -1111,6 +1111,40 @@ describe('host-admin-remote', () => {
           partial: true,
         },
       })
+    })
+
+    it('validates general.scratchRoot on disk via remote settings.update (#4565)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings, {})
+
+      const plainFile = join(dir, 'not-a-folder')
+      await writeFile(plainFile, 'hello', 'utf8')
+
+      const badFile = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: plainFile } },
+      })
+      expect(badFile).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().general.scratchRoot).toBeNull()
+
+      const badRoot = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: process.platform === 'win32' ? 'C:\\' : '/' } },
+      })
+      expect(badRoot).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().general.scratchRoot).toBeNull()
+
+      const validDir = join(dir, 'remote-scratch')
+      await mkdir(validDir, { recursive: true })
+      const ok = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: validDir } },
+      })
+      expect('result' in ok).toBe(true)
+      expect((ok as { result: HostSettingsPart }).result.general.scratchRoot).toBe(validDir)
+
+      const reset = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: null } },
+      })
+      expect('result' in reset).toBe(true)
+      expect((reset as { result: HostSettingsPart }).result.general.scratchRoot).toBeNull()
     })
   })
 })

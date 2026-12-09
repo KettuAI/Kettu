@@ -481,6 +481,8 @@ export interface SessionRecord {
   agentId: AgentId
   acpSessionId: string
   projectPath: string
+  /** 标记该会话属于无项目（Scratch）会话，便于自定义根目录变更或重启后持续兼容识别。 */
+  scratch?: true
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
   projectOwner?: string
   /** Authorized directory snapshot captured when the session was created (omitted for single-folder sessions). */
@@ -1664,6 +1666,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       agentId: item.agentId as AgentId,
       acpSessionId: item.acpSessionId,
       projectPath: item.projectPath,
+      ...(item.scratch === true ? { scratch: true as const } : {}),
       ...(isString(item.projectOwner) && item.projectOwner !== ''
         ? { projectOwner: item.projectOwner }
         : {}),

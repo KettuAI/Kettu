@@ -383,6 +383,7 @@ const api: KettuApi = {
   },
   dialogs: {
     openProject: () => invoke('dialog:open-project'),
+    chooseScratchRoot: (defaultPath = null) => invoke('dialog:choose-scratch-root', defaultPath),
     chooseRepository: (defaultPath = null) => invoke('dialog:choose-repository', defaultPath),
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),

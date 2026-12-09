@@ -65,7 +65,8 @@
     "chooseMcpbFile": "Choose MCP Bundle (.mcpb)",
     "chooseEditor": "Choose Editor",
     "chooseSshKey": "Choose SSH Key File",
-    "chooseInboxDir": "Choose File Inbox Folder"
+    "chooseInboxDir": "Choose File Inbox Folder",
+    "chooseScratchRoot": "Choose No-Project Session Folder"
   },
   "quit": {
     "titleQuit": "Quit {{name}}?",
@@ -338,7 +339,17 @@
     "repeatedSkill": "“{{name}}” repeats another skill’s name",
     "pluginItem": "“{{name}}” came with a plugin and leaves only with it. Remove the plugin instead.",
     "pluginItemAdded": "“{{name}}” can only be added by a plugin",
-    "agentName": "An agent’s name must be 1 to {{max}} characters"
+    "agentName": "An agent’s name must be 1 to {{max}} characters",
+    "scratchRoot": {
+      "empty": "No-project session folder must be a valid absolute folder path.",
+      "control": "No-project session folder path must not contain control characters.",
+      "relative": "No-project session folder must be an absolute path.",
+      "traversal": "No-project session folder must not contain relative “..” path segments.",
+      "systemRoot": "Cannot use the system root directory (/) as the no-project session folder. Choose a dedicated subfolder instead.",
+      "driveRoot": "Cannot use a drive or network share root directory (such as C:\\) as the no-project session folder. Choose a dedicated subfolder instead.",
+      "homeRoot": "Cannot use your home directory root as the no-project session folder. Choose a subfolder instead.",
+      "notDirectory": "The selected path is not a folder. Choose an existing or new folder path."
+    }
   },
   "signIns": {
     "tookTooLong": "Reading the browsers took too long",

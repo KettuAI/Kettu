@@ -1177,6 +1177,14 @@
         "action": "Restart in debug mode"
       }
     },
+    "scratchRoot": {
+      "name": "No-project session folder",
+      "description": "Default root folder where new no-project (scratch) sessions create their working directories. Existing sessions keep their original paths.",
+      "keywords": "scratch no project workspace root folder directory default path",
+      "default": "Default (data folder)",
+      "choose": "Choose…",
+      "reset": "Reset"
+    },
     "dataFolder": {
       "name": "Data folder",
       "description": "Settings and the session index.",

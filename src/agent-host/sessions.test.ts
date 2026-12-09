@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -11,7 +11,7 @@ import { needsYou } from '@shared/session-groups'
 import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
-import type { AgentManager } from './agents'
+import type { AgentManager, AgentRuntime } from './agents'
 import { CLAUDE_CODE } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
 import type { SdkMessage } from './claude/sdk'
@@ -21498,5 +21498,128 @@ describe('recreate gone worktree on user send (#4503)', () => {
         state: 'ready',
       },
     })
+  })
+})
+
+describe('custom scratch session root (#4565)', () => {
+  function makeScratchAgent() {
+    let seq = 0
+    const connection = {
+      isClosed: false,
+      ownInstructions: true,
+      reopen: vi.fn(),
+      register: vi.fn(),
+      unregister: vi.fn(),
+      closeSession: vi.fn(async () => {}),
+      newSession: vi.fn(async () => {
+        seq += 1
+        return { sessionId: `claude-scratch-${seq}`, config: [] }
+      }),
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn' as StopReason })),
+      cancel: vi.fn(async () => {}),
+      setConfigOption: vi.fn(async () => []),
+      deleteSession: vi.fn(async () => {}),
+      resumeSession: vi.fn(async () => ({ config: [] })),
+      loadSession: vi.fn(async () => ({ config: [] })),
+    } as unknown as AgentConnection
+    const runtime = {
+      agentId: 'claude-code' as const,
+      connection,
+      init: {
+        agent: { name: 'Claude Code', version: '1.0.0' },
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          forkSession: true,
+          closeSession: true,
+        },
+        authMethods: [],
+      },
+      account: null,
+    } as unknown as AgentRuntime
+    return {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+    } as unknown as Partial<AgentManager>
+  }
+
+  it('routes only new no-project sessions to custom root, drops stale prepared scratch drafts, and keeps legacy sessions compatible across restarts', async () => {
+    const defaultRoot = path.join(dir, 'scratch')
+    const customRoot = path.join(dir, 'custom-scratch')
+    const fakeHome = path.join(dir, 'fake-home')
+    const scratch = new ScratchFolders(defaultRoot, process.platform, undefined, {
+      homedir: fakeHome,
+    })
+    await scratch.ready()
+
+    const agents = makeScratchAgent()
+    const { sessions, added } = manager({}, { agents, scratch })
+    await sessions.load()
+
+    // 1. 默认根下创建老无项目会话 S1。
+    const legacy = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: null,
+      prompt: [{ type: 'text', text: 'Legacy scratch session' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(legacy.id).status).toBe('ready'))
+    const realDefault = await realpath(defaultRoot)
+    expect(legacy.scratch).toBe(true)
+    expect(legacy.projectPath.startsWith(realDefault + path.sep)).toBe(true)
+
+    // 2. 预热一个默认根下的无项目草稿会话，然后切换自定义根目录并丢弃旧草稿。
+    const prepared = await sessions.prepare({ agentId: 'claude-code', projectPath: null }, 'port-1')
+    expect(prepared.projectPath.startsWith(realDefault + path.sep)).toBe(true)
+
+    await scratch.setCustomRoot(customRoot)
+    await sessions.dropPreparedScratch()
+    await expect(access(prepared.projectPath)).rejects.toThrow()
+
+    // 3. 切换自定义根后新建无项目会话 S2 落在 customRoot，且 S1 保持原路径与 scratch 标记。
+    const custom = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: null,
+      prompt: [{ type: 'text', text: 'Custom root scratch session' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(custom.id).status).toBe('ready'))
+    const realCustom = await realpath(customRoot)
+    expect(custom.scratch).toBe(true)
+    expect(custom.projectPath.startsWith(realCustom + path.sep)).toBe(true)
+    expect(sessions.summary(legacy.id).projectPath).toBe(legacy.projectPath)
+    expect(sessions.summary(legacy.id).scratch).toBe(true)
+    expect(added).toHaveLength(0)
+
+    await sessions.flush()
+
+    // 4. 恢复默认目录并模拟宿主重启：S1（默认根）与 S2（旧自定义根）均仍识别为 scratch 且不注册项目。
+    const restartedScratch = new ScratchFolders(defaultRoot, process.platform, undefined, {
+      customRoot: null,
+      homedir: fakeHome,
+    })
+    await restartedScratch.ready()
+    const restarted = manager({}, { agents, scratch: restartedScratch })
+    await restarted.sessions.load()
+
+    expect(restarted.sessions.summary(legacy.id)).toMatchObject({
+      projectPath: legacy.projectPath,
+      scratch: true,
+    })
+    expect(restarted.sessions.summary(custom.id)).toMatchObject({
+      projectPath: custom.projectPath,
+      scratch: true,
+    })
+    expect(restartedScratch.contains(legacy.projectPath)).toBe(true)
+    expect(restartedScratch.contains(custom.projectPath)).toBe(true)
+    expect(restarted.added).toHaveLength(0)
   })
 })
