@@ -69,6 +69,7 @@
     "descriptionThisMac": "智能体在这台 Mac 上各个项目里做的文档、幻灯片、网页和画布。",
     "descriptionThisComputer": "智能体在这台电脑上各个项目里做的文档、幻灯片、网页和画布。",
     "descriptionAll": "智能体在所有电脑上各个项目里做的文档、幻灯片、网页和画布。",
+    "descriptionOnline": "智能体在当前在线电脑上各个项目里做的文档、幻灯片、网页和画布。",
     "filterLabel": "筛选",
     "noMatchQuery": "没有与“{{query}}”匹配的产物。",
     "noMatchFilters": "没有符合这些筛选条件的产物。",

@@ -69,6 +69,7 @@
     "descriptionThisMac": "Documents, slide decks, pages and canvases the agents made on this Mac, in every project.",
     "descriptionThisComputer": "Documents, slide decks, pages and canvases the agents made on this computer, in every project.",
     "descriptionAll": "Documents, slide decks, pages and canvases the agents made on every host, in every project.",
+    "descriptionOnline": "Documents, slide decks, pages and canvases the agents made on online hosts, in every project.",
     "filterLabel": "Filter",
     "noMatchQuery": "Nothing matches “{{query}}”.",
     "noMatchFilters": "No artifact matches these filters.",

@@ -611,6 +611,8 @@
   },
   "hosts": {
     "all": "All hosts",
+    "online": "Online hosts",
+    "onlineCount": "Online hosts ({{count}})",
     "thisComputer": "This computer",
     "unknown": "Another host",
     "empty": "No sessions on this host yet.",
@@ -633,6 +635,8 @@
     "hostLine_one": "{{route}} · {{count}} session",
     "hostLine_other": "{{route}} · {{count}} sessions",
     "allHostsLine": "{{count}} hosts side by side",
+    "onlineHostsLine": "Hides offline hosts automatically",
+    "onlineHostsTooltip": "{{label}}: {{names}}",
     "addHost": "Add host…",
     "limits": "Plan limits",
     "limitUsed": "{{window}}: {{percent}}% used",

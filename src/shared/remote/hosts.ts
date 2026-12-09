@@ -193,6 +193,11 @@ export interface HostStatus extends KnownHost {
   connection: HostConnection
 }
 
+/** 判断远端主机当前是否处于已连接在线状态（用于「在线电脑」动态筛选）。 */
+export function isHostOnline(connection: HostConnection | null | undefined): boolean {
+  return connection?.state === 'online'
+}
+
 /**
  * Why the relay did not reach a host that has one: every relay said it is not signed in, none
  * answered, this computer is signed in to another account than the host's, or to none.

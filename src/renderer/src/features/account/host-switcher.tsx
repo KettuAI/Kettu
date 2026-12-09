@@ -14,7 +14,7 @@ import { switchHost } from '@renderer/stores/host-switch'
 import { useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSettings, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { ONLINE_HOSTS, openSettings, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   buildDesktopHostMenuPlan,
@@ -94,6 +94,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
     selfName,
     localPlatform: platform,
     allHostsLabel: t('hosts.all'),
+    onlineHostsLabel: (count) => t('hosts.onlineCount', { count }),
   })
   const { selectedRemote, indicator } = state
   const awayText = useClock((now) =>
@@ -102,15 +103,21 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
 
   const title = state.isAllSelected
     ? t('account.allHostsLine', { count: hosts.length + 1 })
-    : awayText
-      ? `${state.name} · ${awayText}`
-      : state.name
+    : state.isOnlineSelected
+      ? t('account.onlineHostsTooltip', {
+          label: state.name,
+          names: state.onlineHostNames.join(' · '),
+        })
+      : awayText
+        ? `${state.name} · ${awayText}`
+        : state.name
   const note = noteTextOf(ts, indicator.noteKind)
-  const tile = state.isAllSelected ? (
-    <HostTile icon={<Icon icon={Layers01Icon} size={13} />} />
-  ) : (
-    <HostTile platform={state.platform ?? platform} state={indicator.dotState} />
-  )
+  const tile =
+    state.isAllSelected || state.isOnlineSelected ? (
+      <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state={indicator.dotState} />
+    ) : (
+      <HostTile platform={state.platform ?? platform} state={indicator.dotState} />
+    )
 
   const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (!open) {
@@ -212,6 +219,15 @@ function HostMenu({
           checked: entry.checked,
           divider: entry.divider,
           onSelect: pick(null),
+        }
+      case 'online':
+        return {
+          label: t('hosts.onlineCount', { count: entry.onlineHosts }),
+          description: t('account.onlineHostsLine'),
+          logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state="online" />,
+          checked: entry.checked,
+          divider: entry.divider,
+          onSelect: pick(ONLINE_HOSTS),
         }
       case 'add':
         return {
