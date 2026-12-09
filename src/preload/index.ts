@@ -431,6 +431,10 @@ const api: KettuApi = {
     clearVerbose: () => invoke('diagnostics:clear-verbose'),
     recordActions: (actions) => send('diagnostics:actions', actions),
   },
+  storage: {
+    scan: () => invoke('storage:scan'),
+    clean: (categories) => invoke('storage:clean', categories),
+  },
   shell: {
     showDataFolder: () => invoke('shell:show-data-folder'),
     showItem: (path) => invoke('shell:show-item', path),

@@ -80,6 +80,7 @@ import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
+import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
@@ -98,7 +99,13 @@ import { defaultBrowser } from './default-browser'
 import { debugStatus, prepareRelaunch } from './debug-mode'
 import { Editors } from './editors'
 import { sendEvent } from './events'
-import { deviceIdArg, deviceName, pairingCode, runnableProgram } from './host-admin'
+import {
+  deviceIdArg,
+  deviceName,
+  pairingCode,
+  runnableProgram,
+  type AdminStorage,
+} from './host-admin'
 import { t } from './i18n'
 import { loginItemStatus } from './login-item'
 import { createLogger } from './log'
@@ -205,6 +212,7 @@ export interface IpcDeps {
   updater: Updater
   quit: QuitFlow
   reports: Reports
+  storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
   onPageVisibility?: (windowId: number, hidden: boolean) => void
@@ -723,6 +731,7 @@ export function registerIpcHandlers({
   updater,
   quit,
   reports,
+  storage,
   island,
   nativePlugins,
   onPageVisibility,
@@ -966,6 +975,15 @@ export function registerIpcHandlers({
       throw new Error('Turn detailed records off before deleting them')
     }
     await clearVerboseRecords()
+  })
+
+  handle('storage:scan', 0, () => storage.scan())
+  handle('storage:clean', 1, (_, rawCategories) => {
+    const categories = parseCleanableCategories(rawCategories)
+    if (!categories) {
+      throw new Error('categories must be a non-empty list of cleanable storage categories')
+    }
+    return storage.clean(categories)
   })
 
   handle('debug:get', 0, () => debugStatus())

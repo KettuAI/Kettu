@@ -129,6 +129,7 @@ import {
 import { configurePageRecovery } from './page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
+import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
@@ -2160,6 +2161,42 @@ async function start(): Promise<void> {
   })
   onDebugChanged(() => hostAdmin?.diagnosticsChanged(diagnosticsStatus()))
 
+  const storageCleanup = createStorageCleanupService({
+    userDataPath,
+    logsDir: () => logsFolder(),
+    platform: process.platform,
+    currentVersion: app.getVersion(),
+    dmgFolder: join(userDataPath, 'updates'),
+    isUpdateBusy: () => {
+      const status = updater.getStatus()
+      return (
+        status.state.kind === 'downloading' ||
+        status.state.kind === 'ready' ||
+        status.state.kind === 'moving' ||
+        status.phase === 'accepted' ||
+        status.phase === 'downloading' ||
+        status.phase === 'ready' ||
+        status.phase === 'moving' ||
+        status.phase === 'awaiting_confirmation' ||
+        status.phase === 'waiting_for_idle' ||
+        status.phase === 'awaiting_host_confirmation' ||
+        status.phase === 'restarting'
+      )
+    },
+    clearRuntimeCaches: async () => {
+      await Promise.allSettled([
+        session.defaultSession.clearCache(),
+        browserSession.clearCache(),
+        themesSession.clearCache(),
+        avatarsSession.clearCache(),
+        accountSession.clearCache(),
+        sharingSession.clearCache(),
+      ])
+    },
+    rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
+    log: createLogger('storage-cleanup'),
+  })
+
   hostAdmin = new HostAdmin({
     settings,
     agentFolders,
@@ -2189,6 +2226,7 @@ async function start(): Promise<void> {
       avatars: true,
       remoteDataControl: true,
       configSync: true,
+      storage: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
@@ -2211,6 +2249,7 @@ async function start(): Promise<void> {
         setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
       },
     },
+    storage: storageCleanup,
     themes,
     marketKeys,
     sshVault,
@@ -2434,6 +2473,7 @@ async function start(): Promise<void> {
     updater,
     quit: quitFlow,
     reports,
+    storage: storageCleanup,
     island,
     nativePlugins,
     onRetryRelay: () => {

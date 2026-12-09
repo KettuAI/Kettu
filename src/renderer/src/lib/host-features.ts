@@ -24,6 +24,7 @@ export type HostFeature = keyof Pick<
   | 'diagnostics'
   | 'remoteDataControl'
   | 'configSync'
+  | 'storage'
 >
 
 /**

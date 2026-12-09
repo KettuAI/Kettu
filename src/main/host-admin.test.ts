@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
-import { HostAdmin, type AdminRemote, type AdminUpdates } from './host-admin'
+import { HostAdmin, type AdminRemote, type AdminStorage, type AdminUpdates } from './host-admin'
 import { SettingsStore } from './settings'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import enMain from '@shared/locales/en/main.json'
@@ -416,6 +416,7 @@ describe('host-admin-remote', () => {
       remotePair?: boolean
       updates?: AdminUpdates | null
       avatars?: { load: (url: string) => Promise<string | null> } | null
+      storage?: AdminStorage | null
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -542,6 +543,7 @@ describe('host-admin-remote', () => {
       themes: {} as never,
       marketKeys: {} as never,
       avatars: options.avatars ?? null,
+      storage: options.storage ?? null,
       thumbnail: null,
       png: null,
       remotePair: options.remotePair,
@@ -1177,6 +1179,79 @@ describe('host-admin-remote', () => {
         url: 'https://avatars.githubusercontent.com/u/1?v=4',
       })
       expect(empty).toEqual({ result: null })
+    })
+
+    it('routes storage.scan and storage.clean through HostAdmin and rejects protected categories', async () => {
+      const settings = await SettingsStore.load(dir)
+      const scanResult = {
+        scannedAt: 1_700_000_000_000,
+        totalBytes: 2048,
+        cleanableBytes: 1024,
+        protectedBytes: 1024,
+        categories: [
+          {
+            id: 'rotatedLogs' as const,
+            bytes: 1024,
+            fileCount: 2,
+            protected: false,
+            cleanable: true,
+          },
+          { id: 'threads' as const, bytes: 1024, fileCount: 1, protected: true, cleanable: false },
+        ],
+      }
+      const cleanResult = {
+        cleanedAt: 1_700_000_001_000,
+        freedBytes: 1024,
+        removedFiles: 2,
+        items: [
+          {
+            id: 'rotatedLogs' as const,
+            beforeBytes: 1024,
+            afterBytes: 0,
+            freedBytes: 1024,
+            removedFiles: 2,
+            ok: true,
+          },
+        ],
+        scan: { ...scanResult, totalBytes: 1024, cleanableBytes: 0 },
+      }
+      const scan = vi.fn(async () => scanResult)
+      const clean = vi.fn(async () => cleanResult)
+      const { admin } = createAdmin(settings, {}, { storage: { scan, clean } })
+
+      const scanned = await admin.answer(CALLER_ID, 'storage.scan', undefined)
+      expect(scanned).toEqual({ result: scanResult })
+      expect(scan).toHaveBeenCalledTimes(1)
+
+      const cleaned = await admin.answer(CALLER_ID, 'storage.clean', {
+        categories: ['rotatedLogs', 'rotatedLogs'],
+      })
+      expect(cleaned).toEqual({ result: cleanResult })
+      expect(clean).toHaveBeenCalledWith(['rotatedLogs'])
+
+      for (const bad of [
+        {},
+        { categories: [] },
+        { categories: ['threads'] },
+        { categories: ['rotatedLogs', 'threads'] },
+        { categories: ['unknown'] },
+      ]) {
+        const refused = await admin.answer(CALLER_ID, 'storage.clean', bad)
+        expect(refused).toMatchObject({ error: { code: 'invalid_params' } })
+      }
+      expect(clean).toHaveBeenCalledTimes(1)
+
+      const withoutStorage = createAdmin(settings, {}, { storage: null })
+      expect(await withoutStorage.admin.answer(CALLER_ID, 'storage.scan', undefined)).toMatchObject(
+        {
+          error: { code: 'unavailable' },
+        },
+      )
+      expect(
+        await withoutStorage.admin.answer(CALLER_ID, 'storage.clean', {
+          categories: ['rotatedLogs'],
+        }),
+      ).toMatchObject({ error: { code: 'unavailable' } })
     })
   })
 })

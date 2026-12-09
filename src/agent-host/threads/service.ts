@@ -59,6 +59,35 @@ export function startThreadService(
       })
       return
     }
+    if (request.op === 'rebuildSearchIndex') {
+      if (!indexer) {
+        reply({
+          type: 'error',
+          id: request.id,
+          message: 'The search index is not open',
+          code: 'unavailable',
+          text: { key: 'threadDb.searchNotOpen' },
+        })
+        return
+      }
+      void indexer.rebuild().then(
+        () => {
+          reply({ type: 'result', id: request.id, value: null })
+        },
+        (error: unknown) => {
+          const known = error instanceof ThreadDbError ? error : null
+          reply({
+            type: 'error',
+            id: request.id,
+            message: (error as Error).message,
+            code: known?.code ?? null,
+            ...(known?.data ? { data: known.data } : {}),
+            ...(known?.text ? { text: known.text } : {}),
+          })
+        },
+      )
+      return
+    }
     try {
       const answered = run(db, request, indexer, reads)
       reply(
@@ -97,7 +126,7 @@ interface RunResult {
 
 function run(
   db: ThreadDb,
-  request: ThreadRequest,
+  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' }>,
   indexer: Indexer | null,
   reads: IndexReads | null,
 ): RunResult {
@@ -144,7 +173,10 @@ function encodedResult(loaded: ReturnType<ThreadDb['loadEncoded']>): RunResult {
 
 function runPlain(
   db: ThreadDb,
-  request: Exclude<ThreadRequest, { op: 'load' } | { op: 'window' } | { op: 'blob' }>,
+  request: Exclude<
+    ThreadRequest,
+    { op: 'load' } | { op: 'window' } | { op: 'blob' } | { op: 'rebuildSearchIndex' }
+  >,
   indexer: Indexer | null,
   reads: IndexReads | null,
 ): unknown {
@@ -224,6 +256,9 @@ function runPlain(
       return artifact(db, request.call)
     case 'runtime':
       return db.runtime(request.call)
+    case 'closeSearchReader':
+      reads?.close()
+      return null
     case 'close':
       indexer?.stop()
       reads?.close()

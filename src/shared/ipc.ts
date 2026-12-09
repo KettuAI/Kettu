@@ -111,6 +111,11 @@ import type {
   SshServerUpsertInput,
   SshVaultSnapshot,
 } from './ssh-vault'
+import type {
+  CleanableStorageCategoryId,
+  StorageCleanResult,
+  StorageScanResult,
+} from './storage-cleanup'
 import type { AgentProvidersApi } from './agent-providers'
 import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
@@ -424,6 +429,8 @@ export interface IpcInvokeContract {
     result: GrantedAttachment[] | null
   }
   'diagnostics:clear-verbose': { args: []; result: void }
+  'storage:scan': { args: []; result: StorageScanResult }
+  'storage:clean': { args: [categories: CleanableStorageCategoryId[]]; result: StorageCleanResult }
   'debug:get': { args: []; result: DebugStatus }
   // true restarts in debug mode, false normally; through the quit flow, which may ask first.
   'debug:restart': { args: [debug: boolean]; result: void }
@@ -1522,6 +1529,11 @@ export interface KettuApi {
     clearVerbose(): Promise<void>
     /** Adds what the user did to the log, in batches. */
     recordActions(actions: ActionReport[]): void
+  }
+  /** Lossless local storage scan and safe cleanup (never modifies threads.db). */
+  storage: {
+    scan(): Promise<StorageScanResult>
+    clean(categories: CleanableStorageCategoryId[]): Promise<StorageCleanResult>
   }
   shell: {
     showDataFolder(): Promise<void>

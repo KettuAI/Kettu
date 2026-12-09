@@ -219,6 +219,7 @@
     "noUpdates": "This host is not updated from Settings",
     "noComputerUse": "This host does not support computer use",
     "noDiagnostics": "This host does not expose diagnostics",
+    "noStorage": "This host does not support storage cleanup",
     "noRecording": "This host cannot record steps to reproduce",
     "noRestartNormally": "This host cannot be restarted from here",
     "verboseStillOn": "Turn detailed records off before deleting them",

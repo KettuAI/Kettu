@@ -1326,6 +1326,53 @@
       "show": "Show in {{name}}",
       "copy": "Copy path"
     },
+    "storage": {
+      "name": "Storage & safe cleanup",
+      "description": "Scan local caches, rotated logs, stale installers and search index, and reclaim space safely without affecting conversation history.",
+      "keywords": "storage disk space cleanup cache logs search.db threads.db vacuum installers",
+      "rescan": "Rescan",
+      "selectAll": "Select all",
+      "clearSelection": "Clear",
+      "cleanButton": "Safe cleanup",
+      "cleanSelected": "Safe cleanup ({{size}})",
+      "cleaning": "Cleaning…",
+      "summary": "{{total}} scanned · {{cleanable}} cleanable or rebuildable · {{protected}} protected",
+      "lastCleaned": "Freed {{freed}} · {{total}} currently used",
+      "lastCleanedZero": "Cleanup complete (0 B freed) · {{total}} currently used",
+      "cleanedToast": "Safely freed {{size}}",
+      "cleanedNoBytesToast": "Safe cleanup finished (already compact)",
+      "scanFailed": "Could not scan storage",
+      "partialFailure": "Some items could not be cleaned: {{detail}}",
+      "files_one": "{{count}} file",
+      "files_other": "{{count}} files",
+      "filesWithObsolete": "{{count}} files ({{obsolete}} legacy)",
+      "emptyCategory": "Nothing to clean",
+      "rebuildsBadge": "Rebuild & compact",
+      "protectedBadge": "Protected · Not cleaned",
+      "safetyNote": "Runs online without interrupting active sessions. Only regenerable logs, caches, stale update packages and the derived search index are touched — conversation history, tool outputs and browser sign-ins stay intact.",
+      "categories": {
+        "rotatedLogs": {
+          "name": "Historical rotated logs",
+          "description": "Closed rotated log archives (*.1.log, etc.). Active log files remain untouched."
+        },
+        "caches": {
+          "name": "Chromium & HTTP caches",
+          "description": "Browser disk, code, shader and release-notes caches. Cookies and signed-in sites stay intact."
+        },
+        "staleUpdates": {
+          "name": "Stale update installers",
+          "description": "Old downloaded installers and partial downloads already superseded by the current version. Pending updates stay intact."
+        },
+        "searchIndex": {
+          "name": "Full-text search index (search.db)",
+          "description": "Removes legacy index files and rebuilds a compact search index online from threads.db."
+        },
+        "threads": {
+          "name": "Session history (threads.db)",
+          "description": "Conversation messages and tool call history. Read-only size report — protected and never modified or truncated."
+        }
+      }
+    },
     "removeSessions": {
       "name": "Remove all sessions from Kettu",
       "description": "Clears the list. Agents keep their own transcripts.",
@@ -1340,6 +1387,7 @@
     "groups": {
       "network": "Network",
       "data": "Diagnostics and data",
+      "storage": "Storage",
       "danger": "Danger zone"
     }
   },

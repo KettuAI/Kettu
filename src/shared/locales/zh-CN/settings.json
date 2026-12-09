@@ -1323,6 +1323,52 @@
       "show": "在{{name}}中显示",
       "copy": "复制路径"
     },
+    "storage": {
+      "name": "存储空间扫描与安全清理",
+      "description": "扫描可安全再生的日志、缓存、旧版更新包与搜索索引，一键在线无损释放磁盘空间，绝不影响对话历史。",
+      "keywords": "存储空间 磁盘 清理 瘦身 缓存 日志 索引 安装包 storage disk space cleanup cache search.db threads.db",
+      "rescan": "重新扫描",
+      "selectAll": "全选",
+      "clearSelection": "取消全选",
+      "cleanButton": "一键安全清理",
+      "cleanSelected": "一键安全清理（{{size}}）",
+      "cleaning": "正在清理…",
+      "summary": "已扫描 {{total}} · 可清理或重建 {{cleanable}} · 受保护 {{protected}}",
+      "lastCleaned": "本次已安全释放 {{freed}} · 当前占用 {{total}}",
+      "lastCleanedZero": "已完成安全清理与重建（释放 0 B）· 当前占用 {{total}}",
+      "cleanedToast": "已安全释放 {{size}}",
+      "cleanedNoBytesToast": "安全清理完成，当前空间已是紧凑状态",
+      "scanFailed": "扫描存储空间失败",
+      "partialFailure": "部分清理项未能完成：{{detail}}",
+      "files_other": "{{count}} 个文件",
+      "filesWithObsolete": "{{count}} 个文件（含 {{obsolete}} 个旧版残留）",
+      "emptyCategory": "无需清理",
+      "rebuildsBadge": "重建压缩",
+      "protectedBadge": "受保护 · 不清理",
+      "safetyNote": "在线执行且不中断活跃会话。仅处理可无损再生的历史轮转日志、缓存、旧版安装包与派生检索索引，绝不删改会话正文、工具历史或浏览器登录态。",
+      "categories": {
+        "rotatedLogs": {
+          "name": "历史轮转日志",
+          "description": "已关闭的轮转归档日志（如 *.1.log），不影响正在写入的当前日志文件。"
+        },
+        "caches": {
+          "name": "Chromium 与 HTTP 缓存",
+          "description": "浏览器磁盘、代码、着色器与更新日志缓存，保留所有 Cookie 与网站登录态。"
+        },
+        "staleUpdates": {
+          "name": "旧版安装与更新残留包",
+          "description": "已被当前版本替代的旧安装包与残缺下载文件，保留待安装的新版本更新。"
+        },
+        "searchIndex": {
+          "name": "全文检索索引（search.db）",
+          "description": "清理旧版索引残留并基于 threads.db 在线无损重建压缩搜索库。"
+        },
+        "threads": {
+          "name": "会话历史数据库（threads.db）",
+          "description": "保存会话正文与工具调用历史。仅只读统计体积，受保护绝不删改或截断。"
+        }
+      }
+    },
     "removeSessions": {
       "name": "从 Kettu 中移除所有会话",
       "description": "清空列表。智能体自己的对话记录会保留。",
@@ -1336,6 +1382,7 @@
     "groups": {
       "network": "网络",
       "data": "诊断与数据",
+      "storage": "存储空间",
       "danger": "危险操作"
     }
   },

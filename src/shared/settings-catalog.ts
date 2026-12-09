@@ -3134,6 +3134,16 @@ const ENTRIES = {
     part: 'host',
     kind: 'path',
   },
+  'advanced.storage': {
+    section: 'advanced',
+    row: 'storage',
+    group: 'advanced.groups.storage',
+    name: 'advanced.storage.name',
+    description: 'advanced.storage.description',
+    keywords: 'advanced.storage.keywords',
+    part: 'host',
+    kind: 'action',
+  },
   'advanced.remove-sessions': {
     section: 'advanced',
     row: 'remove-sessions',

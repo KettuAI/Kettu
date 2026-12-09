@@ -683,6 +683,17 @@ export class ThreadStore {
     await Promise.allSettled([...this.inflight])
   }
 
+  /**
+   * Rebuilds and compacts the derived search index online without modifying threads.db.
+   * Closes the reader worker's read-only search handle first so Windows can unlink the old file.
+   */
+  async rebuildSearchIndex(): Promise<void> {
+    if (this.reader) {
+      await this.send<null>(this.reader, { op: 'closeSearchReader' }).catch(() => undefined)
+    }
+    await this.request<null>({ op: 'rebuildSearchIndex' })
+  }
+
   /** Waits for the requests in flight, folds the WAL into the file and stops the workers. */
   close(): Promise<void> {
     this.closing ??= (async () => {

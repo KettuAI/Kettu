@@ -324,6 +324,19 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withHost((h) => void h.readConfigSyncSnapshot(message.requestId))
         }
         break
+      case 'host:storage-rebuild-search-request':
+        if (Number.isSafeInteger(message.requestId)) {
+          const dispatched = withHost((h) => void h.rebuildSearchIndex(message.requestId))
+          if (!dispatched) {
+            send({
+              type: 'host:storage-rebuild-search',
+              requestId: message.requestId,
+              ok: false,
+              error: 'Agent host is not ready',
+            })
+          }
+        }
+        break
       case 'host:sync-apply-request':
         if (
           Number.isSafeInteger(message.requestId) &&

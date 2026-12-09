@@ -184,7 +184,9 @@ export class SearchIndex {
 
   /** Deletes the file with its journal files. */
   static remove(file: string): void {
-    for (const name of [file, `${file}-wal`, `${file}-shm`]) rmSync(name, { force: true })
+    for (const name of [file, `${file}-wal`, `${file}-shm`]) {
+      rmSync(name, { force: true, maxRetries: 3, retryDelay: 20 })
+    }
   }
 
   /** Deletes index files left behind by earlier formats in the same directory. */
@@ -364,6 +366,12 @@ export class SearchIndex {
     if (this.readOnly) return
     const count = Math.max(1, Math.trunc(pages))
     this.db.exec(`PRAGMA incremental_vacuum(${count})`)
+  }
+
+  /** Folds the WAL back into the main index file and truncates the WAL to zero bytes. */
+  checkpointTruncate(): void {
+    if (this.readOnly) return
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
   }
 
   /** 读取当前 SQLite 连接的空间与缓存参数（auto_vacuum/cache_size/temp_store 及页统计）。 */

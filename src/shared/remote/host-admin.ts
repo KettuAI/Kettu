@@ -58,6 +58,11 @@ import type {
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
 import type { ConfigSyncDomainKey, ConfigSyncState } from '../config-sync'
+import type {
+  CleanableStorageCategoryId,
+  StorageCleanResult,
+  StorageScanResult,
+} from '../storage-cleanup'
 import type { HostInboxStatus } from './inbox'
 import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
 import { MAX_REGIONS } from './relay'
@@ -627,6 +632,8 @@ export interface HostInfo extends AppInfo {
   remoteDataControl?: boolean
   /** Supports remote E2EE Cloud Sync management (`sync.*`, `sync.changed`); absent from older hosts. */
   configSync?: boolean
+  /** Supports lossless storage scanning and safe cleanup (`storage.scan`, `storage.clean`); absent from older hosts. */
+  storage?: boolean
 }
 
 /**
@@ -912,6 +919,12 @@ export interface HostAdminContract {
   'sync.setRequireExecutableGate': { params: { enabled: boolean }; result: ConfigSyncState }
   'sync.setBackend': { params: { backendId: string }; result: ConfigSyncState }
   'sync.handoff': { params: { targetHostId?: string }; result: ConfigSyncState }
+  /** Scans local storage breakdown and executes lossless cleanup on cleanable categories only. */
+  'storage.scan': { params: undefined; result: StorageScanResult }
+  'storage.clean': {
+    params: { categories: CleanableStorageCategoryId[] }
+    result: StorageCleanResult
+  }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -1014,6 +1027,8 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sync.setRequireExecutableGate': true,
   'sync.setBackend': true,
   'sync.handoff': true,
+  'storage.scan': true,
+  'storage.clean': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {
