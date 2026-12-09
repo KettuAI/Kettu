@@ -8,6 +8,7 @@ import {
   shouldAllowShortcutInFocus,
   type CustomizableShortcutId,
   type ShortcutFocusContext,
+  type ShortcutKeyEventLike,
 } from '@shared/shortcuts'
 import { recordAction } from '@renderer/lib/action-log'
 import { errorMessage } from '@renderer/lib/host'
@@ -61,6 +62,16 @@ export function pageHandlesZoomKeys(platform: string, client: 'desktop' | 'web')
 /** 渲染进程是否接管窗口置顶快捷键（仅 Windows/Linux 桌面端；macOS 由原生窗口菜单接管，Web 端无此能力）。 */
 export function pageHandlesAlwaysOnTopKey(platform: string, client: 'desktop' | 'web'): boolean {
   return client === 'desktop' && platform !== 'darwin'
+}
+
+/** 渲染进程是否接管退出快捷键（仅 Windows/Linux 桌面端按 Ctrl+Q；macOS 由原生菜单 Cmd+Q 接管，Web 端无退出能力）。 */
+export function pageHandlesQuitKey(platform: string, client: 'desktop' | 'web'): boolean {
+  return client === 'desktop' && platform !== 'darwin'
+}
+
+/** 判断键盘事件是否为当前平台的退出快捷键（macOS 为 Cmd+Q，Windows/Linux 为 Ctrl+Q）。 */
+export function isQuitKey(event: ShortcutKeyEventLike, platformName: string): boolean {
+  return matchesShortcutEvent(event, 'Mod+Q', platformName)
 }
 
 /** 判断按键事件是否为窗口置顶切换快捷键（需已满足 Mod 且未按 Alt）。 */
@@ -452,6 +463,15 @@ export function useKeyboardShortcuts(): void {
           return
         }
       }
+      // Windows/Linux 桌面端按 Ctrl+Q 触发与 macOS Cmd+Q 一致的二次按键退出提示；终端聚焦已在上方放行。
+      if (pageHandlesQuitKey(platform, client) && isQuitKey(event, platform)) {
+        if (event.repeat) {
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        return run(event, () => window.kettu.app.quitByShortcut())
+      }
       // The Files pane's editor keeps Mod+U.
       const editing = focus.inCodeEditor
       if (
@@ -544,6 +564,18 @@ export function useKeyboardShortcuts(): void {
         key.key.toLowerCase() === 'f' && isMod(event) && !key.shiftKey && !key.altKey
       if (key.browserSession && findInBrowser) {
         emitAppEvent({ kind: 'find-in-browser', sessionId: key.browserSession })
+        return
+      }
+      // 内置浏览器聚焦时主窗口的 activeElement 可能仍停留在终端上，这里直接响应 Windows/Linux 的 Ctrl+Q。
+      if (
+        key.browserSession &&
+        pageHandlesQuitKey(platform, client) &&
+        isQuitKey(event, platform)
+      ) {
+        if (!key.repeat && !isShortcutRecordingActive()) {
+          recordAction('shortcut', { key: 'q', mod: true, shift: false, alt: false })
+          window.kettu.app.quitByShortcut()
+        }
         return
       }
       onKeyDown(event)

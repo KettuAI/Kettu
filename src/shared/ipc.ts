@@ -249,7 +249,7 @@ export type AppCommand =
   | { kind: 'go-back' }
   | { kind: 'go-forward' }
   | { kind: 'show-history' }
-  /** The first Cmd+Q: say a second one quits. */
+  /** The first Mod+Q (Cmd+Q on macOS, Ctrl+Q on Windows/Linux): say a second one quits. */
   | { kind: 'quit-hint'; countdown: { expiresAt: number; duration: number } | null }
   /** Cmd+W: the page closes the part used last, else the shown session, else the window. */
   | { kind: 'close'; browser?: true }
@@ -324,6 +324,8 @@ export interface ForwardedKey {
   ctrlKey: boolean
   metaKey: boolean
   altKey: boolean
+  /** 按住快捷键触发的系统自动连发标记，用于防止长按 Ctrl+Q 误判为第二次按下。 */
+  repeat?: boolean
   /** The session whose side panel's browser page had focus, when the key was typed there. */
   browserSession?: string
 }
@@ -990,6 +992,8 @@ export interface IpcSendContract {
   'window:color-mode': [mode: 'light' | 'dark']
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
+  /** Windows/Linux 桌面端按 Ctrl+Q 请求二次按键退出提示或执行退出。 */
+  'app:quit-shortcut': []
   /** The sessions the renderer still lists, so a page closes once its session leaves the host. */
   'browser:sessions': [sessionIds: string[]]
   /** 渲染进程同步当前聚焦的会话摘要，供桌面浏览器扩展定位共享目标。 */
@@ -1052,6 +1056,8 @@ export interface KettuApi {
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void
     closeWindow(): void
+    /** Windows/Linux 桌面端通过 Ctrl+Q 触发与 macOS Cmd+Q 一致的二次按键退出流程。 */
+    quitByShortcut(): void
     onCommand(listener: (command: AppCommand) => void): () => void
     /** 订阅主窗口原生全屏态变更（仅 macOS 桌面端派发，用于同步红绿灯占位）。 */
     onFullScreen?(listener: (fullScreen: boolean) => void): () => void

@@ -27,6 +27,7 @@ import { ansiRuns } from '@renderer/features/session/entries/shell'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { shortDuration } from '@renderer/lib/format'
+import { formatShortcut } from '@renderer/lib/platform'
 import { revealMessage } from '@renderer/stores/reveal'
 import { lastLine } from './board-model'
 import {
@@ -677,7 +678,9 @@ export function CommandLogsDialog({
                         ref={searchInputRef}
                         type="text"
                         value={searchQuery}
-                        placeholder={t('logs.searchPlaceholder')}
+                        placeholder={t('logs.searchPlaceholder', {
+                          shortcut: formatShortcut('Mod+F'),
+                        })}
                         onChange={(event) => {
                           setSearchQuery(event.target.value)
                           setActiveMatch(0)

@@ -105,6 +105,7 @@ import { parseActionBatch } from './action-records'
 import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
 import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
+import { requestQuitByShortcut } from './menu'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
@@ -1609,6 +1610,14 @@ export function registerIpcHandlers({
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
+
+  on('app:quit-shortcut', (event) => {
+    if (process.platform === 'darwin') return
+    requestQuitByShortcut({
+      triggeredByAccelerator: true,
+      window: BrowserWindow.fromWebContents(event.sender),
+    })
+  })
 
   on('browser:sessions', (_event, ids) => {
     if (

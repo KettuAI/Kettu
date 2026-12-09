@@ -347,6 +347,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setUnsaved: () => {},
       setPageVisibility: () => {},
       closeWindow: () => {},
+      quitByShortcut: () => {},
       onCommand: (listener) => {
         commands.add(listener)
         return () => commands.delete(listener)

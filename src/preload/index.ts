@@ -199,6 +199,7 @@ const api: KettuApi = {
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     syncColorMode: (mode) => send('window:color-mode', mode),
     closeWindow: () => send('app:close-window'),
+    quitByShortcut: () => send('app:quit-shortcut'),
     onShortcut,
   },
   artifacts: {

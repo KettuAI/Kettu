@@ -94,6 +94,7 @@ export function forwardedKey(
     ctrlKey: input.control,
     metaKey: input.meta,
     altKey: input.alt,
+    ...(input.isAutoRepeat ? { repeat: true } : {}),
   }
   // 动态匹配当前生效的可自定义快捷键：只要已自定义覆写或由页面接管（非 macOS 原生菜单已注册项），均转发到渲染进程。
   for (const def of CUSTOMIZABLE_SHORTCUTS) {
@@ -129,6 +130,8 @@ export function forwardedKey(
   // On macOS the app menu's accelerators take the rest.
   if (mac) return null
   if (['=', '+', '-', '_', '0'].includes(input.key)) return key
+  // Ctrl+Q 转发给渲染进程以触发 Windows/Linux 的二次按键退出提示（与 macOS 菜单 Cmd+Q 对齐）。
+  if (matchesShortcutEvent(key, 'Mod+Q', platform)) return key
   // Ctrl+H opens the history dialog, which macOS's History menu opens on Cmd+Y.
   return !input.shift && lower === 'h' ? key : null
 }
