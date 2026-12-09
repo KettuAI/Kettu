@@ -23,8 +23,10 @@ import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
 import { officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
+import type nodeNet from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import type tls from 'node:tls'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
 import type {
@@ -267,6 +269,7 @@ import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
 import { BotManager } from './bots/manager'
+import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import {
@@ -899,6 +902,7 @@ export class AgentHost {
   private accountId: string | null = null
   /** Brings the calls to the Bots' webhook entries from Kettu's connector service. */
   private readonly webhookConnector: WebhookConnector
+  private webhookRoute: HostSettings['webhookRoute'] = undefined
   private webhookHost: Promise<string> | null = null
   /** The Marketplace's catalog of MCP servers, from the registry. */
   private readonly marketCatalog: MarketCatalogService
@@ -3418,7 +3422,12 @@ export class AgentHost {
         secret: (entryId) =>
           Object.hasOwn(this.botWebhookSecrets, entryId) ? this.botWebhookSecrets[entryId]! : null,
         setSecret: (entryId, secret) => this.askBotWebhookSecret(entryId, secret),
-        baseUrl: () => (this.accountId !== null ? `${connectorUrl()}/hooks/` : null),
+        baseUrl: () => this.resolvedWebhookInfo().baseUrl,
+        source: () => {
+          const mode = this.resolvedWebhookInfo().mode
+          return mode === 'none' ? null : mode
+        },
+        unavailable: () => this.resolvedWebhookInfo().unavailable ?? null,
         changed: () => this.webhookConnector.sync(),
         fetch: net,
       },
@@ -3438,10 +3447,33 @@ export class AgentHost {
         const res = await this.botRemoteCall({ kind: 'account_context' })
         return parseBotAccountContext(res, os.hostname()).accessToken
       },
+      target: async () => {
+        const res = await this.botRemoteCall({ kind: 'account_context' })
+        const ctx = parseBotAccountContext(res, os.hostname())
+        if (ctx.webhookRoute !== undefined) {
+          return ctx.webhookRoute
+            ? {
+                url: ctx.webhookRoute.url,
+                token: ctx.webhookRoute.token,
+                pin: ctx.webhookRoute.pin ?? null,
+              }
+            : null
+        }
+        return { url: connectorUrl(), token: ctx.accessToken, pin: null }
+      },
       entryIds: () => this.bots.webhookIds(),
       onCall: (call) => this.bots.handleWebhookCall(call),
-      open: async (url, headers) => {
+      open: async (url, headers, pin) => {
         const target = new URL(url)
+        if (pin) {
+          return new WebSocket(url, {
+            headers,
+            handshakeTimeout: 15_000,
+            maxPayload: 512 * 1024,
+            createConnection: ((opts: tls.ConnectionOptions) =>
+              pinnedConnect(opts, pin)) as unknown as typeof nodeNet.createConnection,
+          })
+        }
         const proxy = await resolveProxyForUrl(
           new URL(url.replace(/^ws/i, 'http')),
           this.env.agentEnv(),
@@ -3461,7 +3493,8 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'bots', message),
     })
     this.accountId = options.accountId ?? null
-    this.webhookConnector.setAccount(this.accountId)
+    this.webhookRoute = options.settings.webhookRoute
+    this.syncWebhookRoute()
     this.memory.onChange((scope) => {
       if (scope?.layer !== 'bot') return
       void this.bots.onBotMemoryChanged(scope.botId).catch((error: unknown) => {
@@ -4447,6 +4480,17 @@ export class AgentHost {
       void this.ownSkillsChanged()
     }
     this.countCommunity(previous.marketplace, next.marketplace)
+    if (JSON.stringify(previous.webhookRoute) !== JSON.stringify(next.webhookRoute)) {
+      this.webhookRoute = next.webhookRoute
+      this.syncWebhookRoute()
+      void this.bots.refreshViews().catch((error: unknown) => {
+        writeLog(
+          'warn',
+          'bots',
+          `Could not refresh Bots after webhook route changed: ${String(error)}`,
+        )
+      })
+    }
     const removed = await this.agents.settingsChanged(previous, next)
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
     const gone = [...removed, ...turnedOff]
@@ -4471,12 +4515,33 @@ export class AgentHost {
     if ((before === null) !== (this.marketAccount === null)) void this.ownSkillsChanged()
   }
 
+  /** Resolves the effective public webhook route summary (settings push or legacy account fallback). */
+  private resolvedWebhookInfo(): NonNullable<HostSettings['webhookRoute']> {
+    if (this.webhookRoute) return this.webhookRoute
+    if (this.accountId !== null) {
+      return { mode: 'official', baseUrl: `${connectorUrl()}/hooks/`, unavailable: null }
+    }
+    return { mode: 'none', baseUrl: null, unavailable: null }
+  }
+
+  /** Updates `WebhookConnector` route key so switching Official <-> Own Relay reconnects immediately. */
+  private syncWebhookRoute(): void {
+    const info = this.resolvedWebhookInfo()
+    if (info.mode === 'own-relay' && info.baseUrl) {
+      this.webhookConnector.setRoute(`own:${info.baseUrl}`)
+    } else if (info.mode === 'official' && this.accountId !== null) {
+      this.webhookConnector.setRoute(`official:${this.accountId}`)
+    } else {
+      this.webhookConnector.setRoute(null)
+    }
+  }
+
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
   setAccount(accountId: string | null): void {
     this.artifacts.setAccount(accountId)
     if (accountId === this.accountId) return
     this.accountId = accountId
-    this.webhookConnector.setAccount(accountId)
+    this.syncWebhookRoute()
     void this.bots.refreshViews().catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not refresh Bots after the account changed: ${String(error)}`)
     })

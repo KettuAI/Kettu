@@ -503,4 +503,41 @@ describe('the webhook connector socket', () => {
     expect(sockets[1]!.sent.at(-1)).toEqual({ type: 'webhooks', entryIds: [A] })
     connector.dispose()
   })
+
+  it('connects to a self-hosted relay via setRoute and target() with TLS pin even when signed out', async () => {
+    const sockets: FakeSocket[] = []
+    const opened: { url: string; headers: Record<string, string>; pin?: string | null }[] = []
+    const connector = new WebhookConnector({
+      url: () => 'https://connectors.example.test',
+      hostId: async () => 'wh-selfhosted',
+      token: async () => null,
+      target: async () => ({
+        url: 'https://relay.selfhosted.test',
+        token: 'krk_selfhosted_key',
+        pin: 'spki-pin-sha256',
+      }),
+      entryIds: () => [A],
+      onCall: async () => ({ status: 'accepted' }),
+      open: async (url, headers, pin) => {
+        opened.push({ url, headers, pin })
+        const socket = new FakeSocket()
+        sockets.push(socket)
+        return socket
+      },
+      log: () => {},
+    })
+    connector.setRoute('own:https://relay.selfhosted.test/hooks/')
+    await vi.waitFor(() => expect(sockets).toHaveLength(1))
+    expect(opened[0]).toEqual({
+      url: 'wss://relay.selfhosted.test/v1/host?hostId=wh-selfhosted',
+      headers: { authorization: 'Bearer krk_selfhosted_key' },
+      pin: 'spki-pin-sha256',
+    })
+    sockets[0]!.receive({ type: 'welcome' })
+    expect(sockets[0]!.sent).toEqual([
+      { type: 'hello', hostId: 'wh-selfhosted', bots: [] },
+      { type: 'webhooks', entryIds: [A] },
+    ])
+    connector.dispose()
+  })
 })

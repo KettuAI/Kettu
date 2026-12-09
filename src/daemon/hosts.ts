@@ -84,6 +84,7 @@ import {
   terminalSettings,
   type SettingsSection,
 } from '../main/settings-schema'
+import { OwnRelayCapabilities, resolveBotWebhookRoute } from '../main/webhook-route'
 import { ControlError, type DeviceSummary, type HostName, type HostStatus } from './control'
 import { DaemonHostPool } from './host-pool'
 import { PluginHost } from './plugin-host'
@@ -317,6 +318,7 @@ export class Hosts {
   /** 最近一次从 agent-host 同步的已启用插件权限与标题，remote-host 重启后自动重放。 */
   private pluginPermissions: Record<string, string[]> = {}
   private pluginTitles: Record<string, string> = {}
+  private readonly ownRelayCaps = new OwnRelayCapabilities()
 
   constructor(private readonly options: HostsOptions) {
     this.settings = options.settings
@@ -353,7 +355,7 @@ export class Hosts {
           mcpBridgeFile(process.platform),
         ),
         mcpCommandPath: path.join(options.bundleDir, '..', 'bin', 'kettu'),
-        settings: hostSettings(options.settings(), options.systemLocale),
+        settings: this.buildHostSettings(options.settings()),
         socketPath: socketPath ?? undefined,
         userAgent: daemonUserAgent(options.version, process.platform, process.arch),
         accountId: options.accountId?.() ?? null,
@@ -701,6 +703,50 @@ export class Hosts {
     }
   }
 
+  /** Seeds self-hosted relay capabilities after `checkOwnRelay` succeeds. */
+  seedOwnRelayFeatures(
+    url: string,
+    pin: string | null,
+    features: readonly string[] | undefined,
+  ): void {
+    this.ownRelayCaps.seed(url, pin, features)
+    this.pushAgentSettings()
+  }
+
+  private buildHostSettings(file: SettingsFile = this.settings()) {
+    const own = file.remote.ownRelay
+    const resolved = resolveBotWebhookRoute({
+      cloudEnabled: true,
+      signedIn: this.options.signedIn(),
+      officialRelayEnabled: file.remote.relay,
+      officialAccessToken: null,
+      ownRelayEnabled: file.remote.ownRelayEnabled,
+      ownRelay: own,
+      ownRelayKey: this.options.accessKey(),
+      ownRelayFeatures: own ? this.ownRelayCaps.peek(own.url, own.pin) : null,
+    })
+    return {
+      ...hostSettings(file, this.options.systemLocale),
+      webhookRoute: resolved.info,
+    }
+  }
+
+  private pushAgentSettings(file: SettingsFile = this.settings()): void {
+    this.agent.post({
+      type: 'host:settings',
+      settings: this.buildHostSettings(file),
+    })
+  }
+
+  private refreshOwnRelayCapabilities(): void {
+    const file = this.settings()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own) return
+    void this.ownRelayCaps.ensure(own.url, own.pin).then(() => {
+      this.pushAgentSettings()
+    })
+  }
+
   /** Tells the remote host when the relay to use changed; each start reads it. */
   relayChanged(): void {
     const relay = this.relayInit()
@@ -717,6 +763,8 @@ export class Hosts {
         this.sentRelay = sent
       }
     }
+    this.pushAgentSettings()
+    this.refreshOwnRelayCapabilities()
     this.directChanged()
     for (const listener of [...this.statusListeners]) listener()
   }
@@ -744,6 +792,7 @@ export class Hosts {
     if (account === this.account) return
     this.account = account
     this.agent.post({ type: 'host:account', accountId: account })
+    this.pushAgentSettings()
     this.remote.post({ type: 'remote-host:account', account })
   }
 
@@ -1040,11 +1089,8 @@ export class Hosts {
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
     // `general.thinkingTranslationModel`, `general.scratchRoot` and the language, which `reachesHost` leaves.
-    if (reachesHost(changed) || changed.has('general')) {
-      this.agent.post({
-        type: 'host:settings',
-        settings: hostSettings(settings, this.options.systemLocale),
-      })
+    if (reachesHost(changed) || changed.has('general') || changed.has('remote')) {
+      this.pushAgentSettings(settings)
     }
     // Hosts that are not running read it when they start.
     const locale = this.locale()
@@ -1518,6 +1564,28 @@ export class Hosts {
         const accessToken = this.options.accessToken
           ? await this.options.accessToken().catch(() => null)
           : null
+        const file = this.settings()
+        const own = file.remote.ownRelay
+        const ownRelayKey = this.options.accessKey()
+        if (file.remote.ownRelayEnabled && own && ownRelayKey) {
+          const ownFeatures = await this.ownRelayCaps.ensure(own.url, own.pin)
+          const resolved = resolveBotWebhookRoute({
+            cloudEnabled: true,
+            signedIn: this.options.signedIn(),
+            officialRelayEnabled: file.remote.relay,
+            officialAccessToken: accessToken,
+            ownRelayEnabled: true,
+            ownRelay: own,
+            ownRelayKey,
+            ownRelayFeatures: ownFeatures,
+          })
+          return {
+            hostId: this.hostName() || this.options.hostName,
+            accessToken,
+            webhookRoute: resolved.route,
+            webhookUnavailable: resolved.info.unavailable ?? null,
+          }
+        }
         return {
           hostId: this.hostName() || this.options.hostName,
           accessToken,
