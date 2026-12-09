@@ -66,6 +66,7 @@ import {
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
   type AddedAgent,
+  type BrowserProxySettings,
   type HostSettings,
   type ListEdit,
   type ProxySettings,
@@ -600,6 +601,7 @@ const SECTION_FIELDS = {
     isolateTabs: isBoolean,
     autoTakeOverOnInteract: isBoolean,
     idleDetach: oneOf(...BROWSER_IDLE_DETACH_MODES),
+    proxy: (value, path) => checkBrowserProxy(value, path),
   },
   appearance: {
     theme: oneOf('system', 'light', 'dark'),
@@ -739,6 +741,40 @@ function checkProxy(
   }
   if (value.applyToBrowser !== undefined && typeof value.applyToBrowser !== 'boolean') {
     return `"${path}.applyToBrowser" must be a boolean`
+  }
+  return null
+}
+
+/** 校验内置浏览器三态独立代理配置（follow / direct / custom）。 */
+function checkBrowserProxy(
+  value: unknown,
+  path: string,
+  options: { rejectSocksCredentials?: boolean } = {},
+): string | null {
+  const { rejectSocksCredentials = true } = options
+  if (!isRecord(value)) return `"${path}" must be an object`
+  if (value.mode === 'follow' || value.mode === 'direct') {
+    const extra = Object.keys(value).find((key) => key !== 'mode')
+    return extra ? `Unknown setting "${path}.${extra}"` : null
+  }
+  if (value.mode !== 'custom') {
+    return `"${path}.mode" must be one of "follow", "direct", "custom"`
+  }
+  const extra = Object.keys(value).find((key) => !['mode', 'url', 'noProxy'].includes(key))
+  if (extra) return `Unknown setting "${path}.${extra}"`
+  if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
+    return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
+  }
+  const urlIssue = checkCustomProxyUrl(value.url)
+  if (urlIssue === 'socks-credentials') {
+    if (rejectSocksCredentials) {
+      return `"${path}.url" cannot include SOCKS credentials; Chromium/Electron does not support authenticated SOCKS proxies. Use an HTTP/HTTPS proxy, follow global / no proxy, or a local unauthenticated SOCKS bridge.`
+    }
+  } else if (urlIssue === 'invalid') {
+    return `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
+  }
+  if (typeof value.noProxy !== 'string' || value.noProxy.length > MAX_NO_PROXY_LENGTH) {
+    return `"${path}.noProxy" must be a string of at most ${MAX_NO_PROXY_LENGTH} characters`
   }
   return null
 }
@@ -1767,6 +1803,17 @@ function normalizeProxy(proxy: ProxySettings): ProxySettings {
   }
 }
 
+/** 规范化内置浏览器独立代理配置，清理自定义 URL 与绕过列表的首尾空白。 */
+function normalizeBrowserProxy(proxy: BrowserProxySettings): BrowserProxySettings {
+  if (proxy.mode === 'follow') return { mode: 'follow' }
+  if (proxy.mode === 'direct') return { mode: 'direct' }
+  return {
+    mode: 'custom',
+    url: proxy.url.trim(),
+    noProxy: proxy.noProxy.trim(),
+  }
+}
+
 /**
  * Validates a change from the renderer. Anything unknown or out of range rejects the whole
  * patch, so a call either applies completely or changes nothing.
@@ -2003,6 +2050,7 @@ export function mergeSettings(
     next.shortcuts.overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
   }
   if (patch.proxy) next.proxy = normalizeProxy(patch.proxy)
+  if (patch.browser?.proxy) next.browser.proxy = normalizeBrowserProxy(patch.browser.proxy)
   if (patch.mcp?.kettu) {
     const baseExternal = resolveExternalMcpSettings(current.mcp.kettu.external)
     const kettu: SettingsFile['mcp']['kettu'] = {
@@ -2421,6 +2469,15 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue
       if (section === 'shortcuts' && key === 'overrides') {
         target[key] = readShortcutOverrides(value[key], problems)
+        continue
+      }
+      if (section === 'browser' && key === 'proxy') {
+        // 与顶层代理一致，宽容读取磁盘上历史/手工写入的带账密 SOCKS 配置以便界面提示引导修复。
+        const problem = checkBrowserProxy(value[key], 'browser.proxy', {
+          rejectSocksCredentials: false,
+        })
+        if (problem) problems.push(problem)
+        else target[key] = normalizeBrowserProxy(value[key] as BrowserProxySettings)
         continue
       }
       const lenient = LENIENT_FIELDS[section]?.[key]

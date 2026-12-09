@@ -14,15 +14,18 @@ import {
   checkCustomProxyUrl,
   CODE_SIZES,
   CONVERSATION_WIDTHS,
+  DEFAULT_BROWSER_PROXY,
   DEFAULT_INBOX_MIN_FREE_BYTES,
   DEFAULT_REMOTE_INBOX_SETTINGS,
   DEFAULT_SETTINGS,
+  hasUnsupportedSocksBrowserProxyCredentials,
   hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
   stepZoom,
   TOKEN_UNITS,
 } from '@shared/settings'
-import { CATALOG } from '@shared/settings-catalog'
+import { CATALOG, mergePatches } from '@shared/settings-catalog'
+import { extractPortableSettings } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import {
@@ -3095,6 +3098,162 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
     loaded.update(validateSettingsPatch({ proxy: { mode: 'environment' } }))
     await loaded.flush()
     expect((await SettingsStore.load(dir)).get().proxy).toEqual({ mode: 'environment' })
+  })
+})
+
+describe('browser.proxy 独立代理设置 (#4579)', () => {
+  it('默认跟随全局且向后兼容无 browser.proxy 字段的历史 settings.json', async () => {
+    const fresh = await SettingsStore.load(dir)
+    expect(fresh.get().browser.proxy).toEqual(DEFAULT_BROWSER_PROXY)
+
+    // 历史配置文件不包含 browser.proxy 时无报错自动回落 follow
+    await save({
+      version: 1,
+      browser: { defaultEngine: 'builtin', isolateTabs: true, idleDetach: '60s' },
+    })
+    const legacy = await SettingsStore.load(dir)
+    expect(legacy.get().browser.proxy).toEqual({ mode: 'follow' })
+
+    // 非法 browser.proxy 回落 follow
+    for (const bad of [
+      null,
+      'direct',
+      { mode: 'system' },
+      { mode: 'follow', url: 'http://127.0.0.1:8899' },
+      { mode: 'direct', noProxy: '' },
+      { mode: 'custom', url: 'not-a-url', noProxy: '' },
+    ]) {
+      await save({ version: 1, browser: { proxy: bad } })
+      expect((await SettingsStore.load(dir)).get().browser.proxy).toEqual({ mode: 'follow' })
+    }
+  })
+
+  it('校验、规范化并持久化三态配置，拦截新保存的带账密 SOCKS 代理并保持纯客户端边界', async () => {
+    // 1. 合法三态 patch 校验与 trim 规范化
+    const customPatch = validateSettingsPatch({
+      browser: {
+        proxy: {
+          mode: 'custom',
+          url: '  http://127.0.0.1:8899  ',
+          noProxy: '  .internal, 10.0.0.0/8  ',
+        },
+      },
+    })
+    const mergedCustom = mergeSettings(DEFAULT_SETTINGS, customPatch)
+    expect(mergedCustom.browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:8899',
+      noProxy: '.internal, 10.0.0.0/8',
+    })
+
+    // 2. 持久化读写三态（custom -> direct -> follow）
+    const store = await SettingsStore.load(dir)
+    store.update(customPatch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:8899',
+      noProxy: '.internal, 10.0.0.0/8',
+    })
+
+    store.update(validateSettingsPatch({ browser: { proxy: { mode: 'direct' } } }))
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().browser.proxy).toEqual({ mode: 'direct' })
+
+    store.update(validateSettingsPatch({ browser: { proxy: { mode: 'follow' } } }))
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().browser.proxy).toEqual({ mode: 'follow' })
+
+    // 3. 拦截带账密 SOCKS 与多余字段 / 非法 URL
+    for (const badSocks of [
+      'socks5://user:pass@127.0.0.1:1080',
+      'socks://user:pass@127.0.0.1:1080',
+      'socks5h://user:pass@127.0.0.1:1080',
+      'socks4://user@127.0.0.1:1080',
+    ]) {
+      expect(
+        hasUnsupportedSocksBrowserProxyCredentials({
+          mode: 'custom',
+          url: badSocks,
+          noProxy: '',
+        }),
+      ).toBe(true)
+      expect(() =>
+        validateSettingsPatch({
+          browser: { proxy: { mode: 'custom', url: badSocks, noProxy: '' } },
+        }),
+      ).toThrow(/SOCKS credentials/i)
+    }
+
+    // 放行无账密 SOCKS5 与带账密 HTTP/HTTPS
+    for (const okUrl of [
+      'socks5://127.0.0.1:1080',
+      'http://alice:secret@127.0.0.1:8899',
+      'https://alice:secret@proxy.example.com:8443',
+    ]) {
+      expect(
+        validateSettingsPatch({
+          browser: { proxy: { mode: 'custom', url: okUrl, noProxy: '' } },
+        }).browser?.proxy,
+      ).toEqual({ mode: 'custom', url: okUrl, noProxy: '' })
+    }
+
+    expect(() =>
+      validateSettingsPatch({
+        browser: { proxy: { mode: 'follow', url: 'http://127.0.0.1:8899' } },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        browser: { proxy: { mode: 'direct', noProxy: '' } },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        browser: { proxy: { mode: 'custom', url: 'http://127.0.0.1:8899', noProxy: '', extra: 1 } },
+      }),
+    ).toThrow()
+
+    // 4. 宽容读取历史/手工写入磁盘的带账密 SOCKS5，且允许切换回 follow/direct 恢复
+    await save({
+      version: 1,
+      browser: {
+        proxy: { mode: 'custom', url: 'socks5://user:pass@127.0.0.1:1080', noProxy: '' },
+      },
+    })
+    const loadedSocks = await SettingsStore.load(dir)
+    expect(loadedSocks.get().browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'socks5://user:pass@127.0.0.1:1080',
+      noProxy: '',
+    })
+    expect(hasUnsupportedSocksBrowserProxyCredentials(loadedSocks.get().browser.proxy)).toBe(true)
+
+    // 5. 纯客户端作用域与云同步隔离：不下发到远端主机，也不随 E2EE 便携设置外传
+    expect(splitSettingsPatch(customPatch)).toEqual({ host: null, client: customPatch })
+    expect(
+      withHostSettings(mergedCustom, hostSettingsPart(DEFAULT_SETTINGS)).browser.proxy,
+    ).toEqual(mergedCustom.browser.proxy)
+    const portable = extractPortableSettings(mergedCustom)
+    expect('browser.proxy' in portable).toBe(false)
+
+    // 6. mergePatches 合并不同模式 browser.proxy 时整体替换，不残留旧 url/noProxy
+    expect(
+      mergePatches([
+        {
+          browser: {
+            defaultEngine: 'builtin',
+            proxy: { mode: 'custom', url: 'http://127.0.0.1:8899', noProxy: '.local' },
+          },
+        },
+        { browser: { proxy: { mode: 'direct' } } },
+      ]),
+    ).toEqual({
+      browser: {
+        defaultEngine: 'builtin',
+        proxy: { mode: 'direct' },
+      },
+    })
   })
 })
 

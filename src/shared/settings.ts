@@ -208,6 +208,8 @@ export interface SettingsFile {
     isolateTabs: boolean // only expose Kettu-created and user-shared external tabs to agents
     autoTakeOverOnInteract: boolean // 历史兼容字段（外部浏览器已统一为严格锁屏 + 显式接管，不再自动穿透接管）
     idleDetach: BrowserIdleDetachMode // when to detach external CDP after a turn goes idle
+    /** 内置浏览器独立代理配置（默认跟随全局代理，仅作用于内置浏览器会话分区）。 */
+    proxy: BrowserProxySettings
   }
   appearance: {
     theme: 'system' | 'light' | 'dark' // the color mode, which picks a theme's variant
@@ -589,6 +591,35 @@ export type ProxySettings =
       applyToBrowser?: boolean
     }
 
+/** 内置浏览器独立代理模式：跟随全局（默认）、不使用代理（直连）、自定义。 */
+export const BROWSER_PROXY_MODES = ['follow', 'direct', 'custom'] as const
+export type BrowserProxyMode = (typeof BROWSER_PROXY_MODES)[number]
+
+/** 内置浏览器独立代理配置，仅作用于内置浏览器会话分区，不影响智能体、npx 与更新。 */
+export type BrowserProxySettings =
+  | { mode: 'follow' }
+  | { mode: 'direct' }
+  | {
+      mode: 'custom'
+      url: string
+      noProxy: string
+    }
+
+/** 内置浏览器默认代理配置：跟随全局设置（兼容历史行为，无需迁移）。 */
+export const DEFAULT_BROWSER_PROXY: BrowserProxySettings = { mode: 'follow' }
+
+/** 内置浏览器经三态策略合并后的最终代理决策。 */
+export type EffectiveBrowserProxy =
+  | { kind: 'system' }
+  | { kind: 'direct' }
+  | {
+      kind: 'custom'
+      /** 代理来源：浏览器独立自定义，或跟随全局自定义代理。 */
+      source: 'browser' | 'global'
+      url: string
+      noProxy: string
+    }
+
 /** 支持的自定义代理 URL 协议列表（Electron/Chromium 会话可解析的协议）。 */
 export const CUSTOM_PROXY_PROTOCOLS = ['http:', 'https:', 'socks:', 'socks4:', 'socks5:'] as const
 
@@ -631,11 +662,50 @@ export function hasUnsupportedSocksProxyCredentials(proxy: ProxySettings): boole
   return proxy.mode === 'custom' && checkCustomProxyUrl(proxy.url) === 'socks-credentials'
 }
 
+/** 判断内置浏览器独立代理配置是否为带用户名或密码的自定义 SOCKS 代理。 */
+export function hasUnsupportedSocksBrowserProxyCredentials(
+  browserProxy: BrowserProxySettings | undefined,
+): boolean {
+  return (
+    browserProxy?.mode === 'custom' && checkCustomProxyUrl(browserProxy.url) === 'socks-credentials'
+  )
+}
+
 /** Whether a proxy setting routes Kettu's built-in browser through the custom proxy. */
 export function appliesCustomProxyToBrowser(
   proxy: ProxySettings,
 ): proxy is Extract<ProxySettings, { mode: 'custom' }> & { applyToBrowser: true } {
   return proxy.mode === 'custom' && proxy.applyToBrowser === true
+}
+
+/**
+ * 解析内置浏览器当前实际生效的代理策略：
+ * - `direct`：强制直连，忽略全局代理与操作系统代理；
+ * - `custom`：使用浏览器独立自定义代理及绕过规则；
+ * - `follow`（默认）：沿用既有逻辑，仅当全局为自定义代理且开启 `applyToBrowser` 时走全局代理，否则跟随系统代理。
+ */
+export function resolveEffectiveBrowserProxy(
+  globalProxy: ProxySettings,
+  browserProxy: BrowserProxySettings = DEFAULT_BROWSER_PROXY,
+): EffectiveBrowserProxy {
+  if (browserProxy.mode === 'direct') return { kind: 'direct' }
+  if (browserProxy.mode === 'custom') {
+    return {
+      kind: 'custom',
+      source: 'browser',
+      url: browserProxy.url,
+      noProxy: browserProxy.noProxy,
+    }
+  }
+  if (appliesCustomProxyToBrowser(globalProxy)) {
+    return {
+      kind: 'custom',
+      source: 'global',
+      url: globalProxy.url,
+      noProxy: globalProxy.noProxy,
+    }
+  }
+  return { kind: 'system' }
 }
 
 export const DEFAULT_SETTINGS: SettingsFile = {
@@ -683,6 +753,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     isolateTabs: true,
     autoTakeOverOnInteract: false,
     idleDetach: '60s',
+    proxy: { ...DEFAULT_BROWSER_PROXY },
   },
   appearance: {
     theme: 'system',

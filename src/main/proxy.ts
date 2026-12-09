@@ -6,7 +6,12 @@ import type {
   ProxyConfig,
   WebContents,
 } from 'electron'
-import { appliesCustomProxyToBrowser, type ProxySettings } from '@shared/settings'
+import {
+  DEFAULT_BROWSER_PROXY,
+  resolveEffectiveBrowserProxy,
+  type BrowserProxySettings,
+  type ProxySettings,
+} from '@shared/settings'
 
 /**
  * Local dev-server and loopback hosts that Kettu's built-in browser always reaches directly so
@@ -212,18 +217,25 @@ export function sessionProxy(
 }
 
 /**
- * The proxy setting for Kettu's built-in browser partition: follows the OS system proxy by default
- * and applies the custom proxy plus loopback-protected bypass rules only when opted in.
+ * 计算 Kettu 内置浏览器会话分区的代理配置：
+ * - `direct`：直连，忽略全局与操作系统代理；
+ * - `custom`（浏览器独立或跟随全局开启 `applyToBrowser`）：应用固定代理并始终叠加回环/本地开发服务器绕过规则；
+ * - 其余情况：跟随操作系统代理（`{ mode: 'system' }`）。
  */
-export function browserSessionProxy(proxy: ProxySettings): ProxyConfig {
-  if (!appliesCustomProxyToBrowser(proxy)) return { mode: 'system' }
-  // Chromium wants scheme://host:port, without a path or credentials.
-  const url = URL.parse(proxy.url.trim())
+export function browserSessionProxy(
+  proxy: ProxySettings,
+  browserProxy: BrowserProxySettings = DEFAULT_BROWSER_PROXY,
+): ProxyConfig {
+  const effective = resolveEffectiveBrowserProxy(proxy, browserProxy)
+  if (effective.kind === 'direct') return { mode: 'direct' }
+  if (effective.kind === 'system') return { mode: 'system' }
+  // Chromium 要求 proxyRules 仅包含 scheme://host:port，不能带路径或账密凭据。
+  const url = URL.parse(effective.url.trim())
   if (!url || !url.hostname) return { mode: 'system' }
   return {
     mode: 'fixed_servers',
     proxyRules: `${url.protocol}//${url.host}`,
-    proxyBypassRules: browserProxyBypassRules(proxy.noProxy),
+    proxyBypassRules: browserProxyBypassRules(effective.noProxy),
   }
 }
 
@@ -239,12 +251,12 @@ export interface BrowserProxySyncOptions {
 }
 
 /**
- * Serializes dynamic `setProxy` updates for the built-in browser partition.
- * Leaves the session untouched while the opt-in toggle remains off, deduplicates unchanged
- * configs, coalesces rapid updates, and restores `{ mode: 'system' }` when turned off.
+ * 串行化内置浏览器分区的动态 `setProxy` 更新：
+ * 默认维持系统代理不动，开启独立直连/自定义代理或跟随全局自定义代理时立即动态生效，
+ * 对重复配置自动去重、合并高频并发更新，切回系统默认时恢复 `{ mode: 'system' }`。
  */
 export class BrowserProxySync {
-  private appliedCustom = false
+  private appliedOverride = false
   private lastKey: string | null = null
   private pending: ProxyConfig | null = null
   private queue: Promise<void> = Promise.resolve()
@@ -254,16 +266,19 @@ export class BrowserProxySync {
     private readonly options: BrowserProxySyncOptions = {},
   ) {}
 
-  sync(proxy: ProxySettings): Promise<void> {
-    const config = browserSessionProxy(proxy)
-    // Preserve native default behavior until the user opts into a custom browser proxy.
-    if (config.mode === 'system' && !this.appliedCustom) return this.queue
+  sync(
+    proxy: ProxySettings,
+    browserProxy: BrowserProxySettings = DEFAULT_BROWSER_PROXY,
+  ): Promise<void> {
+    const config = browserSessionProxy(proxy, browserProxy)
+    // 尚未对内置浏览器覆写过代理且目标仍为系统代理时，保持原生默认行为不触发多余 setProxy。
+    if (config.mode === 'system' && !this.appliedOverride) return this.queue
 
     const key = JSON.stringify(config)
     if (key === this.lastKey) return this.queue
 
     this.lastKey = key
-    if (config.mode === 'fixed_servers') this.appliedCustom = true
+    if (config.mode !== 'system') this.appliedOverride = true
     this.pending = config
     this.queue = this.queue.then(async () => {
       const next = this.pending
@@ -273,7 +288,7 @@ export class BrowserProxySync {
         await this.session.setProxy(next)
         await this.session.clearAuthCache?.().catch(() => {})
       } catch (error) {
-        // Allow the same config to be retried if no newer update superseded it.
+        // 若尚无更新的变更覆盖，则清空去重键以便后续重试同一配置。
         if (this.pending === null) this.lastKey = null
         this.options.onError?.(error, next)
       }
@@ -394,6 +409,22 @@ export function parseCustomProxyAuth(proxy: ProxySettings): CustomProxyAuth | nu
   return parseHttpProxyAuthFromUrl(url)
 }
 
+/**
+ * 提取内置浏览器当前生效代理的 HTTP/HTTPS 407 认证凭据；
+ * 若内置浏览器处于直连、系统代理、无账密代理或 SOCKS 协议，则返回 `null`。
+ */
+export function parseBrowserProxyAuth(
+  proxy: ProxySettings,
+  browserProxy: BrowserProxySettings = DEFAULT_BROWSER_PROXY,
+): (CustomProxyAuth & { source: 'browser' | 'global' }) | null {
+  const effective = resolveEffectiveBrowserProxy(proxy, browserProxy)
+  if (effective.kind !== 'custom') return null
+  const url = URL.parse(effective.url.trim())
+  if (!url) return null
+  const auth = parseHttpProxyAuthFromUrl(url)
+  return auth ? { ...auth, source: effective.source } : null
+}
+
 /** 根据请求目标 URL 实际命中的环境变量代理规则，查找匹配的 HTTP/HTTPS 代理凭据。 */
 function matchEnvironmentProxyAuth(
   env: NodeJS.ProcessEnv,
@@ -467,6 +498,14 @@ export function detectUnsupportedSocksProxyAuth(
   return null
 }
 
+/** 检测内置浏览器独立自定义代理中是否包含不支持的 SOCKS 内联凭据。 */
+export function detectUnsupportedSocksBrowserProxyAuth(
+  browserProxy: BrowserProxySettings,
+): UnsupportedSocksProxyAuth | null {
+  if (browserProxy.mode !== 'custom') return null
+  return detectUnsupportedSocksAuthFromUrl(URL.parse(browserProxy.url.trim()))
+}
+
 /**
  * Checks whether an Electron `login` challenge targets the configured custom proxy endpoint.
  * Strictly requires `authInfo.isProxy === true` and an exact normalized host + port match so
@@ -482,17 +521,19 @@ export function matchesCustomProxyAuth(
 }
 
 export interface CustomProxyAuthHandlerOptions {
-  /** 读取当前生效的代理设置。 */
+  /** 读取当前生效的全局代理设置。 */
   getProxy: () => ProxySettings
+  /** 读取当前生效的内置浏览器独立代理设置（缺省按跟随全局处理）。 */
+  getBrowserProxy?: () => BrowserProxySettings
+  /** 判断某个 `WebContents` 是否属于 Kettu 内置浏览器会话分区（配置后优先按浏览器生效代理独立鉴权）。 */
+  isBrowserWebContents?: (webContents: WebContents) => boolean
   /** 读取用于环境变量代理认证匹配的进程环境变量（默认 `process.env`）。 */
   getEnv?: () => NodeJS.ProcessEnv
   /** 运行平台，决定环境变量大小写匹配规则（默认 `process.platform`）。 */
   platform?: NodeJS.Platform
   /**
-   * Decides whether a `WebContents`-scoped `login` challenge may receive custom proxy credentials
-   * (e.g. only Kettu's built-in browser partition when `applyToBrowser` is enabled).
-   * Main-process `session.fetch` / `netSession` requests pass `webContents = null` and are
-   * always eligible while custom proxy mode is enabled.
+   * 兼容回调：在未提供 `isBrowserWebContents` 时，判断 `WebContents` 是否允许使用全局自定义代理凭据。
+   * 主进程 `session.fetch` / `netSession` 请求传入 `webContents = null`，不受此回调限制。
    */
   allowWebContents?: (webContents: WebContents, proxy: ProxySettings) => boolean
   /** Redacted warning callback; never receives plaintext usernames or passwords. */
@@ -546,18 +587,40 @@ export class CustomProxyAuthHandler {
 
     const proxy = this.options.getProxy()
     let auth: CustomProxyAuth | null = null
-    if (proxy.mode === 'custom') {
-      if (webContents !== null && !this.options.allowWebContents?.(webContents, proxy)) {
+    let sourceKind: 'global-custom' | 'browser-custom' | 'environment' = 'global-custom'
+
+    if (webContents !== null) {
+      if (this.options.isBrowserWebContents) {
+        // 严格限定仅 Kettu 内置浏览器分区的页面可按浏览器实际生效代理完成 407 鉴权。
+        if (!this.options.isBrowserWebContents(webContents)) return false
+        const browserProxy = this.options.getBrowserProxy?.() ?? DEFAULT_BROWSER_PROXY
+        const parsed = parseBrowserProxyAuth(proxy, browserProxy)
+        if (parsed && matchesCustomProxyAuth(parsed, authInfo)) {
+          auth = parsed
+          sourceKind = parsed.source === 'browser' ? 'browser-custom' : 'global-custom'
+        }
+      } else if (proxy.mode === 'custom') {
+        if (!this.options.allowWebContents?.(webContents, proxy)) return false
+        const parsed = parseCustomProxyAuth(proxy)
+        if (parsed && matchesCustomProxyAuth(parsed, authInfo)) {
+          auth = parsed
+          sourceKind = 'global-custom'
+        }
+      } else {
+        // 环境变量代理仅作用于主进程自身会话（webContents === null），绝不向页面下发凭据。
         return false
       }
+    } else if (proxy.mode === 'custom') {
       const parsed = parseCustomProxyAuth(proxy)
-      if (parsed && matchesCustomProxyAuth(parsed, authInfo)) auth = parsed
+      if (parsed && matchesCustomProxyAuth(parsed, authInfo)) {
+        auth = parsed
+        sourceKind = 'global-custom'
+      }
     } else {
-      // 环境变量代理仅作用于主进程自身会话（webContents === null），绝不向内置浏览器或页面下发凭据。
-      if (webContents !== null) return false
       const env = this.options.getEnv ? this.options.getEnv() : process.env
       const platform = this.options.platform ?? process.platform
       auth = matchEnvironmentProxyAuth(env, platform, details.url, authInfo)
+      sourceKind = 'environment'
     }
     if (!auth) return false
 
@@ -570,11 +633,18 @@ export class CustomProxyAuthHandler {
 
     this.prune(now, windowMs)
 
-    const sourceLabel = proxy.mode === 'custom' ? 'Custom proxy' : 'Environment proxy'
+    const sourceLabel =
+      sourceKind === 'browser-custom'
+        ? 'Browser custom proxy'
+        : sourceKind === 'global-custom'
+          ? 'Custom proxy'
+          : 'Environment proxy'
     const hint =
-      proxy.mode === 'custom'
-        ? 'check proxy credentials in Settings > Advanced > Proxy.'
-        : 'check proxy credentials in your environment variables.'
+      sourceKind === 'browser-custom'
+        ? 'check proxy credentials in Settings > Browser > Proxy.'
+        : sourceKind === 'global-custom'
+          ? 'check proxy credentials in Settings > Advanced > Proxy.'
+          : 'check proxy credentials in your environment variables.'
 
     // Chromium marks subsequent 407 challenges on the same request with `firstAuthAttempt: false`
     // after credentials were rejected. Cancel immediately instead of looping forever.
