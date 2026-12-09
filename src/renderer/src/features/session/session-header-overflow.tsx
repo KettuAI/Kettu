@@ -5,6 +5,7 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   ArrowUpRight01Icon,
+  Folder01Icon,
   GitBranchIcon,
   Layers01Icon,
   ViewIcon,
@@ -143,7 +144,7 @@ export function SessionHeaderOverflow({
                 <Icon icon={ArrowLeft01Icon} size={13} />
                 <span>{t('headerOverflow.back')}</span>
               </button>
-              {subView === 'workspace' && workspaceModel && (
+              {subView === 'workspace' && workspaceModel && workspaceModel.isMultiFolder && (
                 <span
                   className={cn(
                     'ks-workspace-pop__mode',
@@ -157,7 +158,12 @@ export function SessionHeaderOverflow({
               )}
             </div>
             {subView === 'workspace' && workspaceModel && (
-              <SessionWorkspacePopoverContent model={workspaceModel} showHeader={false} />
+              <SessionWorkspacePopoverContent
+                model={workspaceModel}
+                summary={summary}
+                showHeader={false}
+                onClose={closeAll}
+              />
             )}
             {subView === 'family' && family && (
               <SessionFamilyPopoverContent family={family} onClose={closeAll} />
@@ -225,10 +231,12 @@ export function SessionHeaderOverflow({
                 }
 
                 if (id === 'workspace' && workspaceModel) {
-                  const sub = t('workspace.chip', {
-                    name: workspaceModel.cwdName,
-                    count: workspaceModel.otherCount,
-                  })
+                  const sub = workspaceModel.isMultiFolder
+                    ? t('workspace.chip', {
+                        name: workspaceModel.cwdName,
+                        count: workspaceModel.otherCount,
+                      })
+                    : workspaceModel.cwdName
                   return (
                     <button
                       key={id}
@@ -244,7 +252,13 @@ export function SessionHeaderOverflow({
                         )}
                       >
                         <Glyph
-                          icon={workspaceModel.limitedToCwd ? Alert02Icon : Layers01Icon}
+                          icon={
+                            workspaceModel.limitedToCwd
+                              ? Alert02Icon
+                              : workspaceModel.isMultiFolder
+                                ? Layers01Icon
+                                : Folder01Icon
+                          }
                           size={14}
                         />
                       </span>
@@ -253,7 +267,7 @@ export function SessionHeaderOverflow({
                         <span className="ks-overflow-row__sub">{sub}</span>
                       </span>
                       <span className="ks-overflow-row__end tabular">
-                        <span>+{workspaceModel.otherCount}</span>
+                        {workspaceModel.isMultiFolder && <span>+{workspaceModel.otherCount}</span>}
                         <Icon icon={ArrowRight01Icon} size={12} />
                       </span>
                     </button>

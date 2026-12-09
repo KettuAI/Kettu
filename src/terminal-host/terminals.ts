@@ -5,6 +5,7 @@ import { t, tEnglish } from '@shared/hosts-text'
 import type { Platform } from '@shared/platform'
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { ProxySettings } from '@shared/settings'
+import { projectScriptCommandProblem } from '@shared/project-scripts'
 import {
   MAX_SESSION_AGENT_TERMINALS,
   MAX_TOTAL_AGENT_TERMINALS,
@@ -18,7 +19,7 @@ import {
   type TerminalWaitReason,
 } from '@shared/terminal-agent'
 import type { TerminalCommand, TerminalInfo, TerminalParams } from '@shared/terminal-host'
-import { TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
+import { MAX_TERMINAL_NAME, TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
 import { commandTitle, typedTitle } from './command-title'
 import { TerminalDsrResponder } from './dsr'
 import { DeviceFlow, FlowControl } from './flow'
@@ -172,6 +173,8 @@ interface Terminal {
   program: string | null // the foreground program the title names, while it runs
   command: TerminalCommand | null // typed once the shell is ready
   agentCommand: boolean // the command is an agent's, which runs: Enter follows it
+  /** 是否经由受控主通道下发并允许自动回车执行（Agent 工具、回复代码块或已持久化项目脚本）。 */
+  autoRun: boolean
   /** 是否为 Kettu 发起的 Agent 登录命令终端（用于代理透传与 Windows 登录结束追踪）。 */
   authCommand: boolean
   /** Windows 下是否正在通过进程表追踪登录命令子进程何时结束。 */
@@ -310,7 +313,12 @@ export class TerminalManager {
     params: TerminalParams<'terminals.create'>,
     port: string | null,
     owner: TerminalInfo['owner'],
-    naming: { name?: string | null; title?: string } = {},
+    naming: {
+      name?: string | null
+      namedBy?: 'user' | 'agent' | null
+      title?: string
+      autoRun?: boolean
+    } = {},
   ): Promise<TerminalInfo> {
     const project = await this.options.projects.match(params.projectPath)
     if (!project) {
@@ -335,7 +343,7 @@ export class TerminalManager {
         shell: shell.name,
         title: naming.title || shell.name,
         name: naming.name ?? null,
-        namedBy: naming.name ? 'agent' : null,
+        namedBy: naming.name ? (naming.namedBy ?? 'agent') : null,
         busy: false,
         exitCode: null,
         createdAt: Date.now(),
@@ -364,6 +372,7 @@ export class TerminalManager {
       program: null,
       command: params.command ?? null,
       agentCommand: owner !== null && params.command !== undefined,
+      autoRun: (owner !== null || naming.autoRun === true) && params.command !== undefined,
       authCommand,
       watchWindowsBusy: false,
       windowsBusyStartedAt: 0,
@@ -484,6 +493,8 @@ export class TerminalManager {
           return await this.agentRun(call)
         case 'reply':
           return await this.replyRun(call)
+        case 'script':
+          return await this.scriptRun(call)
         case 'wait':
           return await this.agentWait(call)
         case 'list':
@@ -971,6 +982,51 @@ export class TerminalManager {
   }
 
   /**
+   * 用户一键执行已持久化的项目脚本：打开属于用户自身的普通终端标签（`owner: null`），
+   * 不附带 Agent 接管态，标签显示脚本名，并沿用 bracketed paste 安全执行多行命令。
+   */
+  private async scriptRun(
+    call: Extract<TerminalCall, { kind: 'script' }>,
+  ): Promise<TerminalCallAnswer> {
+    const problem = projectScriptCommandProblem(call.command)
+    if (problem) {
+      const why = t(`terminal.blockProblem.${problem}`)
+      return failure('failed', t('terminal.blockCannotRun', { problem: why }))
+    }
+    const command = call.command.replace(/\r?\n$/, '')
+    const rawName = call.name.trim().slice(0, MAX_TERMINAL_NAME)
+    const checkedName = terminalName(rawName)
+    const tabName = 'problem' in checkedName ? null : checkedName.name
+    const info = await this.open(
+      {
+        projectPath: call.folder,
+        sessionId: call.sessionId,
+        cols: 100,
+        rows: 24,
+        command: { text: command, run: true },
+      },
+      null,
+      null,
+      {
+        name: tabName,
+        namedBy: tabName ? 'user' : null,
+        title: typedTitle(command),
+        autoRun: true,
+      },
+    )
+    const terminal = this.get(info.id)
+    const typed = await new Promise<boolean>((resolve) => {
+      if (!terminal.command) resolve(terminal.pty !== null)
+      else terminal.typed = resolve
+    })
+    if (!typed) {
+      this.kill(info.id)
+      return failure('failed', t('terminal.noBracketedPaste'))
+    }
+    return { result: { kind: 'terminal', terminal: agentView(this.get(info.id)) } }
+  }
+
+  /**
    * Waits on a terminal the session reaches until its command ends, it waits for a password or its
    * output stays quiet, at most TERMINAL_WAIT_MS, and answers its output then and why.
    */
@@ -1143,6 +1199,7 @@ export class TerminalManager {
     // The new shell is the user's: no agent started it, and the user allowed none to use it yet.
     this.controls.forget(id)
     terminal.agentCommand = false
+    terminal.autoRun = false
     terminal.authCommand = false
     terminal.shellProcess = null
     terminal.program = null
@@ -1455,7 +1512,7 @@ export class TerminalManager {
       typed?.(false)
       return
     }
-    if (terminal.agentCommand && command.text.includes('\n')) {
+    if (terminal.autoRun && command.text.includes('\n')) {
       const ok = terminal.scanner.bracketedPaste
       if (ok) {
         const text = command.text.replace(/\r?\n/g, '\r')
@@ -1464,8 +1521,8 @@ export class TerminalManager {
       typed?.(ok)
       return
     }
-    const isAuthRun = !terminal.agentCommand && command.run && this.authCommands.has(command.text)
-    if (terminal.agentCommand || isAuthRun) {
+    const isAuthRun = !terminal.autoRun && command.run && this.authCommands.has(command.text)
+    if (terminal.autoRun || isAuthRun) {
       terminal.commandTypedAt = this.now()
       terminal.commandCompleted = false
       pty.write(`${command.text}\r`)

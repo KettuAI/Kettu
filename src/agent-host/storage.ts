@@ -37,6 +37,7 @@ import type {
 } from '@shared/agent-providers'
 import { isProviderProtocol } from '@shared/providers'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
+import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import type { SessionTaskRef } from '@shared/workflow'
 import {
   isAgentId,
@@ -432,6 +433,8 @@ export interface ProjectRecord {
   sessionSort?: SessionSortMode
   sessionOrder?: string[]
   worktree?: Partial<ProjectWorktreeSettings> // only what differs from the defaults
+  /** 项目级自定义一键脚本列表（未配置时省略）。 */
+  scripts?: ProjectScript[]
 }
 
 /**
@@ -1071,12 +1074,14 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
         ]
       : []
     const icon = parseProjectIcon(item.icon)
+    const scripts = parseProjectScripts(item.scripts)
     const sessionOrder = parseSessionOrder(item.sessionOrder)
     projects.push({
       path: item.path,
       name: item.name,
       ...(item.customName === true ? { customName: true as const } : {}),
       ...(icon ? { icon } : {}),
+      ...(scripts.length > 0 ? { scripts } : {}),
       ...(folders.length > 0 ? { folders } : {}),
       ...(ignoreRepositories.length > 0 ? { ignoreRepositories } : {}),
       ...(rememberedRepositories.length > 0 ? { rememberedRepositories } : {}),

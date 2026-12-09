@@ -866,8 +866,10 @@
     "openInFiles": "在文件面板中打开"
   },
   "workspace": {
-    "title": "会话工作区",
+    "title": "工作区",
+    "chipShort": "工作区",
     "chip_other": "{{name}} + {{count}} 个目录",
+    "foldersTitle": "授权目录",
     "writable": "可写",
     "readOnly": "只读",
     "primary": "主目录 cwd",
@@ -875,7 +877,48 @@
     "granted": "已授权",
     "notGranted": "未授权",
     "cwdOnlyHint": "{{agent}} 仅支持访问主工作目录（cwd），外部额外目录不会授予其沙箱。",
-    "acpDependsHint": "外部额外目录授权取决于 {{agent}} 的 ACP 适配器是否声明支持。"
+    "acpDependsHint": "外部额外目录授权取决于 {{agent}} 的 ACP 适配器是否声明支持。",
+    "openIn": {
+      "fileManagerAction": "在{{name}}中打开",
+      "appAction": "在 {{name}} 中打开",
+      "chooseTarget": "切换外部打开方式",
+      "groupFileManager": "文件管理器",
+      "groupEditors": "编辑器与 IDE",
+      "groupTerminals": "外部终端"
+    },
+    "scripts": {
+      "title": "项目脚本",
+      "addShort": "添加",
+      "addButton": "添加项目脚本",
+      "addTitle": "添加项目脚本",
+      "editTitle": "编辑项目脚本",
+      "empty": "将常用命令保存在这里，点击即可在当前目录的内置终端中一键运行。",
+      "nameLabel": "脚本名称",
+      "namePlaceholder": "开发服务、单测、Lint…",
+      "iconLabel": "图标",
+      "commandLabel": "Shell 命令",
+      "commandPlaceholder": "pnpm dev",
+      "runDirHint": "将在 {{name}}（或当前会话的 worktree）的内置终端中运行。",
+      "runDisabled": "当前会话暂不支持运行内置终端脚本。",
+      "cancel": "取消",
+      "saveAdd": "添加脚本",
+      "saveEdit": "保存更改",
+      "edit": "编辑脚本",
+      "delete": "删除脚本",
+      "deleted": "已删除脚本「{{name}}」",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "icons": {
+        "play": "运行",
+        "terminal": "终端",
+        "hammer": "构建",
+        "test": "测试",
+        "rocket": "启动",
+        "wrench": "工具",
+        "bug": "调试",
+        "spark": "快捷"
+      }
+    }
   },
   "undoTurn": {
     "title": "撤销本轮更改",

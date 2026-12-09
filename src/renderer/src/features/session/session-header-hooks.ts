@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { SessionBranchesResult, SessionSummary } from '@shared/agent-host'
+import type { ProjectScript, SessionBranchesResult, SessionSummary } from '@shared/agent-host'
+import { isBotWorkSession } from '@shared/bots'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import type {
   ConfigOption,
@@ -9,7 +10,12 @@ import type {
   SessionView,
   ThreadState,
 } from '@shared/thread'
+import { isLocalProject } from '@renderer/features/files/operations'
+import { hostPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { useTerminalAllowed } from '@renderer/stores/hosts'
 import {
   compactDisplayPath,
   findProjectForRepoPath,
@@ -18,8 +24,12 @@ import {
   repoPathBasename,
   sameRepoPath,
 } from '@renderer/stores/project-repos'
-import { useProjectsStore } from '@renderer/stores/projects'
-import { hostOfSession } from '@renderer/stores/sessions'
+import {
+  findProjectForSession,
+  isSessionInArchivedProject,
+  useProjectsStore,
+} from '@renderer/stores/projects'
+import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   branchSwitchBlockReason,
@@ -46,7 +56,26 @@ export interface WorkspaceFolderRow {
 }
 
 export interface SessionWorkspaceModel {
+  sessionId: string
+  /** 当前会话实际工作目录（worktree 会话为其 worktree 目录）。 */
+  targetFolder: string
+  /** 供界面展示的精简工作目录路径（已去 host 前缀）。 */
+  cwdLocation: string
   cwdName: string
+  /** 若当前会话运行在独立 worktree 中，记录其分支名。 */
+  worktreeBranch: string | null
+  /** 会话所属已注册项目主路径（用于读写项目脚本），未归属已注册项目时为 null。 */
+  ownerProjectPath: string | null
+  /** 当前归属项目已持久化的自定义一键脚本。 */
+  scripts: ProjectScript[]
+  /** 本机桌面端且目录位于本机，支持「在 ... 中打开」。 */
+  canOpenExternal: boolean
+  /** 允许对归属项目增删改排项目脚本。 */
+  canEditScripts: boolean
+  /** 允许在内置终端中一键执行项目脚本。 */
+  canRunScripts: boolean
+  /** 是否为多目录工作区会话（决定芯片与弹框是否展示多目录授权明细）。 */
+  isMultiFolder: boolean
   otherCount: number
   rows: WorkspaceFolderRow[]
   extraCount: number
@@ -56,67 +85,108 @@ export interface SessionWorkspaceModel {
   agentLabel: string
 }
 
-/** Resolves multi-directory workspace metadata for the session header chip and overflow menu. */
+const EMPTY_SCRIPTS: ProjectScript[] = []
+
+/**
+ * 解析会话顶栏工作区芯片与弹出面板的完整视图模型：
+ * 统一承载单目录/多目录/worktree 会话的外部打开入口、项目级自定义脚本与多目录授权明细。
+ */
 export function useSessionWorkspaceModel(
   summary: SessionSummary,
   session: SessionView | undefined,
 ): SessionWorkspaceModel | null {
   const hostId = hostOfSession(summary)
   const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId])
-  const ownerProject = useProjectsStore((s) =>
-    findProjectForRepoPath(s.projects, summary.projectOwner ?? summary.projectPath),
+  const ownerProject = useProjectsStore(
+    (s) =>
+      findProjectForSession(s.projects, summary) ??
+      findProjectForRepoPath(s.projects, summary.projectOwner ?? summary.projectPath),
   )
+  const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, summary.id))
+  const projectIsArchived = useProjectsStore((s) => isSessionInArchivedProject(summary, s.projects))
+  const terminalAllowed = useTerminalAllowed(summary.projectPath)
   const readOnly = isReadOnlyConfig(session?.config)
   const agentLabel = agentName(summary.agentId, hostId)
 
   return useMemo(() => {
-    if (summary.worktree) return null
-    const rawFolders = summary.folders
-    if (!rawFolders || rawFolders.length <= 1) return null
+    if (summary.scratch || summary.origin === 'subagent' || summary.origin === 'bot_main') {
+      return null
+    }
+    const botWork = isBotWorkSession(summary)
+    const archived = sessionIsArchived || projectIsArchived
+    const targetFolder = sessionFolder(summary)
+    const displayFolder = hostPath(targetFolder)
+    const canOpenExternal = !isWeb && isLocalProject(targetFolder)
+    const ownerProjectPath = ownerProject?.path ?? null
+    const scripts = ownerProject?.scripts ?? EMPTY_SCRIPTS
+    const canEditScripts = ownerProjectPath !== null && !archived && !botWork
+    const canRunScripts = canEditScripts && terminalAllowed
 
     const cwd = summary.projectPath
     const deduped: string[] = [cwd]
-    for (const folder of rawFolders) {
-      if (!folder || deduped.some((existing) => sameRepoPath(existing, folder))) continue
-      deduped.push(folder)
+    if (!summary.worktree && summary.folders && summary.folders.length > 1) {
+      for (const folder of summary.folders) {
+        if (!folder || deduped.some((existing) => sameRepoPath(existing, folder))) continue
+        deduped.push(folder)
+      }
     }
-    if (deduped.length <= 1) return null
+    const isMultiFolder = !summary.worktree && deduped.length > 1
+
+    // 若既不可外部打开、无归属项目、又非多目录会话，则不展示多余芯片。
+    if (!canOpenExternal && ownerProjectPath === null && !isMultiFolder) return null
 
     const gitByPath = (folder: string): boolean => {
       const repo = ownerProject?.repositories?.find((item) => sameRepoPath(item.path, folder))
       return repo?.git === true
     }
 
-    const rows: WorkspaceFolderRow[] = deduped.map((folder) => {
-      const primary = sameRepoPath(folder, cwd)
-      const insideCwd = !primary && isPathWithinRepo(folder, cwd)
-      const kind: WorkspaceFolderRow['kind'] = primary ? 'primary' : insideCwd ? 'subdir' : 'extra'
-      const loc = primary
-        ? compactDisplayPath(folder)
-        : insideCwd
-          ? formatRepoLocation(folder, 'discovered', cwd).text || compactDisplayPath(folder)
-          : compactDisplayPath(folder)
-      return {
-        path: folder,
-        name: repoPathBasename(folder),
-        location: loc,
-        kind,
-        git: gitByPath(folder),
-      }
-    })
+    const rows: WorkspaceFolderRow[] = isMultiFolder
+      ? deduped.map((folder) => {
+          const primary = sameRepoPath(folder, cwd)
+          const insideCwd = !primary && isPathWithinRepo(folder, cwd)
+          const kind: WorkspaceFolderRow['kind'] = primary
+            ? 'primary'
+            : insideCwd
+              ? 'subdir'
+              : 'extra'
+          const loc = primary
+            ? compactDisplayPath(folder)
+            : insideCwd
+              ? formatRepoLocation(folder, 'discovered', cwd).text || compactDisplayPath(folder)
+              : compactDisplayPath(folder)
+          return {
+            path: folder,
+            name: repoPathBasename(folder),
+            location: loc,
+            kind,
+            git: gitByPath(folder),
+          }
+        })
+      : []
 
     const extraCount = rows.filter((row) => row.kind === 'extra').length
-    const additionalCap = resolveHarnessCapabilities(
-      summary.agentId,
-      agentStatus?.capabilities ?? null,
-    ).find((item) => item.id === 'additionalDirectories')
+    const additionalCap = isMultiFolder
+      ? resolveHarnessCapabilities(summary.agentId, agentStatus?.capabilities ?? null).find(
+          (item) => item.id === 'additionalDirectories',
+        )
+      : undefined
     const capStatus = additionalCap?.status ?? 'unavailable'
-    const limitedToCwd = extraCount > 0 && capStatus === 'unavailable'
-    const unverifiedAcp = extraCount > 0 && capStatus === 'partial'
+    const limitedToCwd = isMultiFolder && extraCount > 0 && capStatus === 'unavailable'
+    const unverifiedAcp = isMultiFolder && extraCount > 0 && capStatus === 'partial'
 
     return {
-      cwdName: repoPathBasename(cwd),
-      otherCount: rows.length - 1,
+      sessionId: summary.id,
+      targetFolder,
+      cwdLocation: compactDisplayPath(displayFolder),
+      cwdName: repoPathBasename(displayFolder),
+      worktreeBranch: summary.worktree?.branch ?? null,
+      ownerProjectPath,
+      scripts,
+      canOpenExternal,
+      canEditScripts,
+      canRunScripts,
+      isMultiFolder,
+      otherCount: Math.max(0, rows.length - 1),
       rows,
       extraCount,
       limitedToCwd,
@@ -125,12 +195,12 @@ export function useSessionWorkspaceModel(
       agentLabel,
     }
   }, [
-    summary.worktree,
-    summary.folders,
-    summary.projectPath,
-    summary.agentId,
+    summary,
     agentStatus,
     ownerProject,
+    sessionIsArchived,
+    projectIsArchived,
+    terminalAllowed,
     readOnly,
     agentLabel,
   ])

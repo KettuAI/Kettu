@@ -63,6 +63,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine, openSession } from '@renderer/stores/view'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { workspaceChipMetrics } from '@renderer/lib/workspace-popover'
 import { cn } from '@renderer/lib/utils'
 
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
@@ -273,13 +274,21 @@ export const SessionHeader = memo(function SessionHeader({
       })
     }
     if (workspaceModel) {
+      const metrics = workspaceChipMetrics({
+        isMultiFolder: workspaceModel.isMultiFolder,
+        cwdName: workspaceModel.cwdName,
+        otherCount: workspaceModel.otherCount,
+        worktreeBranch: workspaceModel.worktreeBranch,
+        limitedToCwd: workspaceModel.limitedToCwd,
+      })
       list.push({
         id: 'workspace',
         priority: workspaceModel.limitedToCwd
           ? HEADER_CHIP_PRIORITY.workspaceWarn
           : HEADER_CHIP_PRIORITY.workspace,
-        fullWidth: Math.min(184, 96 + workspaceModel.cwdName.length * 7),
-        compactWidth: 48,
+        fullWidth: metrics.fullWidth,
+        compactWidth: metrics.compactWidth,
+        ...(metrics.iconWidth !== undefined ? { iconWidth: metrics.iconWidth } : {}),
       })
     }
     if (summary.worktree) {

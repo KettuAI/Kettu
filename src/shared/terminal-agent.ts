@@ -47,6 +47,18 @@ export type TerminalCall =
       /** A paired device asked, which the terminal host allows only as the owner set it to. */
       fromDevice: boolean
     }
+  /**
+   * 用户点击工作区弹框中的项目级自定义脚本：在当前会话目录（含 worktree）打开用户终端并自动运行。
+   * 命令源头为已持久化在项目记录中的受校验脚本，经由主进程控制通道下发，绝不放开渲染进程端口任意自运行。
+   */
+  | {
+      kind: 'script'
+      sessionId: string
+      folder: string
+      command: string
+      name: string
+      fromDevice: boolean
+    }
   /** The session's terminals, the user's included, each with whether its agent may use it. */
   | { kind: 'list'; sessionId: string }
   /**
