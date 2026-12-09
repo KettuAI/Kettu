@@ -2952,6 +2952,18 @@ export class AgentHost {
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
+      botChatAutoTitleEligible: (sessionId, botId) =>
+        this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,
+      onBotChatTitleChanged: (sessionId, title, source) => {
+        void this.bots
+          ?.syncChatTitleFromSession(sessionId, title, source)
+          .catch((error: unknown) => {
+            log(
+              'warn',
+              `Failed to sync auto-generated title for Bot chat ${sessionId}: ${String(error)}`,
+            )
+          })
+      },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       restoreBotChat: (sessionId) =>
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
@@ -8458,9 +8470,11 @@ export class AgentHost {
         sessions.rename(sessionId, title)
         await this.bots.syncChatRenamedFromSession(sessionId, title)
       },
-      'sessions.regenerateTitle': ({ sessionId, language }) => {
+      'sessions.regenerateTitle': async ({ sessionId, language }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.regenerateTitle(sessionId, language)
+        const result = await sessions.regenerateTitle(sessionId, language)
+        await this.bots.syncChatTitleFromSession(sessionId, result.title, 'regenerate')
+        return result
       },
       'sessions.close': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
