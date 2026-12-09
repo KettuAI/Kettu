@@ -182,7 +182,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   const draft = useAttachmentsStore(selectDraft(request.draft ?? ''))
   const all = useMemo(() => {
     const items = [
-      ...(thread ? threadItems(thread) : []),
+      ...(thread ? threadItems(thread, request.projectPath) : []),
       ...(request.draft ? draftItems(request.draft, draft) : []),
     ]
     return items.some((item) => item.key === request.item.key) ? items : [...items, request.item]

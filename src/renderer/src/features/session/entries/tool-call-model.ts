@@ -128,17 +128,22 @@ export function toolHasBody(entry: ToolEntry, projectPath: string): boolean {
     return (
       output !== null ||
       rest.length > 0 ||
-      toolMedia(entry).length > 0 ||
+      toolMedia(entry, projectPath).length > 0 ||
       command.length > 60 ||
       command.includes('\n')
     )
   }
-  return entry.content.length > 0 || toolMedia(entry).length > 0
+  return entry.content.length > 0 || toolMedia(entry, projectPath).length > 0
 }
 
 /** The pictures of a run's steps, in thread order. */
-export function runPictures(entries: readonly (ThreadEntry | undefined)[]): RowPicture[] {
-  return entries.flatMap((entry) => (entry?.kind === 'tool' ? entryPictures(entry) : []))
+export function runPictures(
+  entries: readonly (ThreadEntry | undefined)[],
+  workspaceRoot?: string | null,
+): RowPicture[] {
+  return entries.flatMap((entry) =>
+    entry?.kind === 'tool' ? entryPictures(entry, workspaceRoot) : [],
+  )
 }
 
 /** The card's and the group's words. */

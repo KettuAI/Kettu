@@ -1,4 +1,12 @@
-import { useContext, useEffect, useReducer, useRef, useState, type RefObject } from 'react'
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
 import { sameMediaGrant, type MediaGrant, type MediaOpenResult } from '@shared/media'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { errorMessage } from '@renderer/lib/host'
@@ -319,9 +327,10 @@ export function useMediaFile(
   const [state, dispatch] = useReducer(reduceMediaFileState, known, createMediaFileState)
   const { shown, asked } = state
   const name = fileName(path)
-  const viewerKey = fileKey(entryId ?? '', path)
+  const viewerKey = fileKey(entryId ?? '', path, projectPath)
 
-  useEffect(
+  // 与 MediaUnder 的 named.claim 同处 layout 阶段，确保显式 ![]() 在首帧绘制及请求前压制正文自动预览。
+  useLayoutEffect(
     () => (image && enabled && named ? named.image(path) : undefined),
     [image, enabled, named, path],
   )

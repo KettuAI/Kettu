@@ -37,7 +37,7 @@ export const ToolGroup = memo(function ToolGroup({
     }),
   )
   const tools = entries.flatMap((entry) => (entry?.kind === 'tool' ? [entry] : []))
-  const pictures = useMemo(() => runPictures(entries), [entries])
+  const pictures = useMemo(() => runPictures(entries, projectPath), [entries, projectPath])
   const label = groupLabel(tools.map(toolStep))
   const prefs = useThreadExpandPrefs()
   const revealNonce = useFindRevealGroupNonce(sessionId, entryIds)

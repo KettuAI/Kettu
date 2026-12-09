@@ -29,7 +29,8 @@ export interface ViewerItem {
   alt: string
 }
 
-export const fileKey = (entryId: string, path: string) => `${entryId}:file:${sameFile(path)}`
+export const fileKey = (entryId: string, path: string, workspaceRoot?: string | null) =>
+  `${entryId}:file:${sameFile(path, workspaceRoot)}`
 /** A content ref's key, by its index among the refs its entry shows. */
 export const refKey = (entryId: string, index: number) => `${entryId}:ref:${index}`
 export const attachmentKey = (entryId: string, id: string) => `${entryId}:attachment:${id}`
@@ -78,11 +79,10 @@ function unescape(text: string): string {
 }
 
 /**
- * The files a message shows, in its order, each once: a local Markdown image where it is written,
- * and a media file that inline code or a link names under the paragraph, list item or table that
- * first names it, as the thread's renderer places them (`NamedMedia`).
+ * 按消息展示顺序提取去重后的媒体文件列表：显式 Markdown 图片优先并在原地展示，
+ * 正文链接/行内代码按规范化路径去重且被显式图片压制，与 `NamedMedia` 规则保持一致。
  */
-export function markdownFiles(text: string): ShownFile[] {
+export function markdownFiles(text: string, workspaceRoot?: string | null): ShownFile[] {
   const source = spacedImages(text)
   const slice = (node: SyntaxNode) => source.slice(node.from, node.to)
   const events: ({ image: ShownFile } | { under: string[] })[] = []
@@ -118,7 +118,7 @@ export function markdownFiles(text: string): ShownFile[] {
   // The files a block's inline code and links name, as `namedMedia` reads the rendered block. A
   // tight list item's paragraphs render as its own text.
   const named = (block: SyntaxNode, paragraphs: boolean): string[] => {
-    const media = mediaCollector()
+    const media = mediaCollector(workspaceRoot)
     const visit = (node: SyntaxNode) => {
       if (NESTED.has(node.name)) return
       if (!paragraphs && (node.name === 'Paragraph' || node.name === 'Task')) return
@@ -159,27 +159,37 @@ export function markdownFiles(text: string): ShownFile[] {
   walk(markdown.parse(source).topNode, false)
 
   const images = new Set<string>()
-  for (const event of events) if ('image' in event) images.add(sameFile(event.image.path))
+  for (const event of events) {
+    if ('image' in event) images.add(sameFile(event.image.path, workspaceRoot))
+  }
   const shown = new Set<string>()
   const files: ShownFile[] = []
   const show = (file: ShownFile) => {
-    const same = sameFile(file.path)
+    const same = sameFile(file.path, workspaceRoot)
     if (shown.has(same)) return
     shown.add(same)
     files.push(file)
   }
   for (const event of events) {
     if ('image' in event) show(event.image)
-    else for (const path of event.under) if (!images.has(sameFile(path))) show({ path, alt: '' })
+    else {
+      for (const path of event.under) {
+        if (!images.has(sameFile(path, workspaceRoot))) show({ path, alt: '' })
+      }
+    }
   }
   return files
 }
 
-function fileItems(entryId: string, files: ShownFile[]): ViewerItem[] {
+function fileItems(
+  entryId: string,
+  files: ShownFile[],
+  workspaceRoot?: string | null,
+): ViewerItem[] {
   return files
     .filter(({ path }) => mediaKindOfName(fileName(path)) !== 'audio')
     .map(({ path, alt }) => ({
-      key: fileKey(entryId, path),
+      key: fileKey(entryId, path, workspaceRoot),
       source: { kind: 'file', path },
       name: fileName(path),
       alt,
@@ -206,7 +216,7 @@ const refItems = (entryId: string, refs: ContentRef[]) =>
 
 const refsOf = (content: UserContent[]) => content.flatMap((c) => (c.type === 'ref' ? [c.ref] : []))
 
-function entryItems(entry: ThreadEntry): ViewerItem[] {
+function entryItems(entry: ThreadEntry, workspaceRoot?: string | null): ViewerItem[] {
   switch (entry.kind) {
     case 'user': {
       // The attachments show above the bubble, its pictures after its text.
@@ -235,11 +245,11 @@ function entryItems(entry: ThreadEntry): ViewerItem[] {
       return refItems(entry.id, refsOf(entry.content))
     case 'agent':
       return [
-        ...fileItems(entry.id, markdownFiles(entry.markdown)),
+        ...fileItems(entry.id, markdownFiles(entry.markdown, workspaceRoot), workspaceRoot),
         ...refItems(entry.id, entry.attachments),
       ]
     case 'thought':
-      return fileItems(entry.id, markdownFiles(entry.markdown))
+      return fileItems(entry.id, markdownFiles(entry.markdown, workspaceRoot), workspaceRoot)
     case 'tool':
       // Its pictures by their index among the call's content, then the files it names.
       return [
@@ -248,7 +258,8 @@ function entryItems(entry: ThreadEntry): ViewerItem[] {
         ),
         ...fileItems(
           entry.id,
-          toolMedia(entry).map((path) => ({ path, alt: '' })),
+          toolMedia(entry, workspaceRoot).map((path) => ({ path, alt: '' })),
+          workspaceRoot,
         ),
       ]
     default:
@@ -256,19 +267,23 @@ function entryItems(entry: ThreadEntry): ViewerItem[] {
   }
 }
 
-// Entries are replaced when they change, so a streamed reply reads its text again and no other.
-const byEntry = new WeakMap<ThreadEntry, ViewerItem[]>()
+// 随工作区路径一起缓存单条记录的查看器项，避免不同工作区下复用错位规范化键。
+const byEntry = new WeakMap<ThreadEntry, { workspaceRoot: string | null; items: ViewerItem[] }>()
 
-/** The thread's images and videos, in its order, folded runs and attachments included. */
-export function threadItems(state: ThreadState): ViewerItem[] {
+/** 按线程顺序收集图片与视频查看器项，按 `workspaceRoot` 规范化路径键去重。 */
+export function threadItems(state: ThreadState, workspaceRoot?: string | null): ViewerItem[] {
+  const root = workspaceRoot ?? null
   const items: ViewerItem[] = []
   for (const id of state.order) {
     const entry = state.byId[id]
     if (!entry) continue
-    let found = byEntry.get(entry)
-    if (!found) {
-      found = entryItems(entry)
-      byEntry.set(entry, found)
+    const cached = byEntry.get(entry)
+    let found: ViewerItem[]
+    if (cached && cached.workspaceRoot === root) {
+      found = cached.items
+    } else {
+      found = entryItems(entry, root)
+      byEntry.set(entry, { workspaceRoot: root, items: found })
     }
     items.push(...found)
   }
