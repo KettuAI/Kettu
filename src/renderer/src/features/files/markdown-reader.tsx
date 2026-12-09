@@ -22,7 +22,10 @@ import { useTranslation } from 'react-i18next'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
-import { handleSessionLinkClick } from '@renderer/features/session/open-link'
+import {
+  handleSessionLinkAuxClick,
+  handleSessionLinkClick,
+} from '@renderer/features/session/open-link'
 import { host } from '@renderer/lib/host'
 import {
   codeBlockHeads,
@@ -41,13 +44,13 @@ import {
 import { previewImagePath, type PreviewFile } from './file-refs'
 import { spanLines, type FilePassage } from './file-quote'
 import {
-  buildHtmlImageBlock,
   collectReaderImages,
   hasHtmlImages,
   isStandaloneHtmlImages,
   replaceInlineHtmlImages,
   syncGrantedHtmlImages,
 } from './markdown-reader-html-images'
+import { buildSafeHtmlBlock, resolveMarkdownAnchor } from './markdown-reader-safe-html'
 import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
 
 const codec = new DocumentCodec()
@@ -120,7 +123,8 @@ function drawDiagram(code: string, into: HTMLElement): void {
     .catch(() => (into.dataset.state = 'failed'))
 }
 
-const theme = () => document.documentElement.dataset.theme ?? 'light'
+const theme = (): 'light' | 'dark' =>
+  document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 
 /**
  * `content` with each image's address swapped for the one the project's file was granted, and
@@ -236,10 +240,12 @@ export default function MarkdownReader({
           ]),
         ),
         drawRaw: (source, kind) => {
-          // Raw HTML stays hidden except for safe local <img> elements loaded from the project.
-          if (kind === 'HTMLBlock') return buildHtmlImageBlock(source, NO_GRANTS)
+          // HTMLBlock 通过严格白名单净化渲染安全展示元素，本地图片继续走宿主 grant 链路。
+          if (kind === 'HTMLBlock') return buildSafeHtmlBlock(source, NO_GRANTS, { theme: theme() })
           if (RAW_HIDDEN.has(kind)) return null
-          if (isStandaloneHtmlImages(source)) return buildHtmlImageBlock(source, NO_GRANTS)
+          if (isStandaloneHtmlImages(source)) {
+            return buildSafeHtmlBlock(source, NO_GRANTS, { theme: theme() })
+          }
           try {
             const schema = codec.schema
             const doc = schema.nodeFromJSON({ type: 'doc', content: codec.nodesOf(source) })
@@ -274,19 +280,22 @@ export default function MarkdownReader({
     },
     [extensions],
   )
+  const grantedRef = useRef(granted)
   useEffect(() => {
+    grantedRef.current = granted
     if (!editor.isDestroyed) {
       editor.commands.setContent(content, { emitUpdate: false })
     }
     if (page.current) {
-      syncGrantedHtmlImages(page.current, granted)
+      syncGrantedHtmlImages(page.current, granted, theme())
     }
   }, [editor, content, granted])
 
-  // Diagrams are drawn in the theme's colors, so a new theme draws them again.
+  // Diagrams and <picture> color-scheme sources follow the app theme when data-theme changes.
   useEffect(() => {
     const observer = new MutationObserver(() => {
       if (!editor.isDestroyed) redrawPictures(editor.view)
+      if (page.current) syncGrantedHtmlImages(page.current, grantedRef.current, theme())
     })
     observer.observe(document.documentElement, { attributeFilter: ['data-theme'] })
     return () => observer.disconnect()
@@ -353,12 +362,26 @@ export default function MarkdownReader({
     }
   }, [editor])
 
-  // A link opens as a reply's does; anything else, such as a path in the project, stays put.
+  // 外链按会话安全规则打开；页内 #anchor 平滑滚动到对应标题或锚点；其余本地路径保持静止。
   const onClick = (event: MouseEvent<HTMLElement>) => {
     const link = (event.target as HTMLElement).closest('a[href]')
     if (!link) return
+    const href = link.getAttribute('href') ?? ''
     event.preventDefault()
-    handleSessionLinkClick(event, link.getAttribute('href') ?? '', sessionId)
+    if (href.startsWith('#')) {
+      const target = page.current ? resolveMarkdownAnchor(page.current, href) : null
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+    handleSessionLinkClick(event, href, sessionId)
+  }
+
+  const onAuxClick = (event: MouseEvent<HTMLElement>) => {
+    const link = (event.target as HTMLElement).closest('a[href]')
+    if (!link) return
+    const href = link.getAttribute('href') ?? ''
+    if (href.startsWith('#')) return
+    handleSessionLinkAuxClick(event, href, sessionId)
   }
 
   return (
@@ -369,7 +392,13 @@ export default function MarkdownReader({
       onScroll={(event) => readerScroll.set(viewKey, event.currentTarget.scrollTop)}
     >
       <div ref={page} className="kd-page">
-        <article className="kd-doc" data-mode="view" data-compact="" onClick={onClick}>
+        <article
+          className="kd-doc"
+          data-mode="view"
+          data-compact=""
+          onClick={onClick}
+          onAuxClick={onAuxClick}
+        >
           <EditorContent editor={editor} />
         </article>
         {selected && (canComment || agent) && (
