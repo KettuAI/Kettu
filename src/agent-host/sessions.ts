@@ -8997,13 +8997,24 @@ export class SessionManager {
   }
 
   /**
-   * 校验用户是否可在项目侧独立归档该会话：
-   * 普通会话照常放行；Bot 工作会话（`bot_work`）仅允许在非运行态时归档，
+   * 校验用户是否可从侧边栏或顶栏独立归档该会话：
+   * 普通顶层会话与普通子会话照常放行；禁止直接归档子智能体（`subagent`）、Bot 主对话（`bot_main`）
+   * 与工作流任务步骤（`task`）；Bot 工作会话（`bot_work`）仅允许顶层且处于非运行态时归档，
    * 避免误杀仍在执行或等待审批中的 Bot 任务。
    */
   assertUserArchivable(sessionId: string): void {
     const record = this.records.get(sessionId)
-    if (record?.origin !== 'bot_work') return
+    if (!record) return
+    if (record.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.archivedWithParent'))
+    }
+    if (record.origin === 'bot_main' || record.origin === 'task') {
+      throw new HostError('restricted', t('session.cannotArchive'))
+    }
+    if (record.origin !== 'bot_work') return
+    if (record.parentId !== null) {
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
     const status = this.live.get(sessionId)?.thread.session.status
     if (status === 'starting' || status === 'running' || status === 'awaiting_permission') {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
@@ -28613,12 +28624,15 @@ export class SessionManager {
   }
 
   /**
-   * Takes a top-level session off the list, closed, with its sub-sessions; the index keeps them.
-   * Without them, its subagents still go with it, and the sub-sessions in the list leave its tree
-   * to stay there as sessions of their own until it is restored.
+   * Takes a session off the list, closed, with its sub-sessions; the index keeps them.
+   * Without them, its subagents still go with it, and the sub-sessions in the list move up to its
+   * parent (or top level) to stay there until it is restored.
    */
   async archive(sessionId: string, subSessions = true): Promise<void> {
-    const record = this.topLevel(sessionId)
+    const record = this.recordOf(sessionId)
+    if (record.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.archivedWithParent'))
+    }
     if (record.archivedAt !== undefined) return
     await this.settled(sessionId)
     const left = subSessions ? [] : this.listedSubSessions(sessionId)
@@ -28642,8 +28656,9 @@ export class SessionManager {
         }
       }
     }
+    const leftParentId = record.parentId
     for (const child of left) {
-      child.parentId = null
+      child.parentId = leftParentId
       this.indexRecordLinks(child)
       this.saveRecord(child.id)
     }
@@ -28673,10 +28688,11 @@ export class SessionManager {
     const left = record.leftSubSessions
     if (!left) return
     delete record.leftSubSessions
+    const expectedParent = record.parentId
     for (const id of left) {
       const child = this.live.get(id)?.record ?? this.records.get(id)
       // One deleted since stays gone, and one another tree took stays there.
-      if (!child || child.parentId !== null) continue
+      if (!child || child.parentId !== expectedParent) continue
       child.parentId = record.id
       this.indexRecordLinks(child)
       // Only a top-level session is pinned.
@@ -29181,18 +29197,7 @@ export class SessionManager {
       if (stored) await this.revive(sessionId)
     }
     this.archiveNotice(sessionId, byAgent)
-    if (record.parentId === null) {
-      await this.archive(sessionId)
-      return
-    }
-    await this.settled(sessionId)
-    const all = [...this.descendants(sessionId), record]
-    await this.closeAll(all, true)
-    for (const item of all) this.dropContinue(item.id)
-    delete record.pinnedAt
-    record.archivedAt = this.now()
-    this.saveRecord(sessionId)
-    this.deps.events.ended(all.map((item) => item.id))
+    await this.archive(sessionId)
   }
 
   /**
@@ -31851,14 +31856,19 @@ export class SessionManager {
     }
   }
 
-  /** Brings back the archived session at the top of this one's tree, or the session itself. */
+  /** Brings back the highest archived ancestor of this session, or the session itself. */
   async unarchive(sessionId: string): Promise<void> {
     let record = this.recordOf(sessionId)
     if (record.archivedAt === undefined) {
-      while (record.parentId !== null && this.has(record.parentId)) {
+      const seen = new Set<string>([record.id])
+      let archived: SessionRecord | null = null
+      while (record.parentId !== null && !seen.has(record.parentId) && this.has(record.parentId)) {
         record = this.recordOf(record.parentId)
+        seen.add(record.id)
+        if (record.archivedAt !== undefined) archived = record
       }
-      if (record.archivedAt === undefined) return
+      if (!archived) return
+      record = archived
     }
     // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
     // into a standalone scratch user session, so the Bot's folder never becomes a project.

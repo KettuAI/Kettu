@@ -73,10 +73,14 @@ const archiving = new Map<string, number>()
 const deleting = new Map<string, { token: symbol; summary: SessionSummary }>()
 
 /**
- * Sub-sessions an archive here leaves in the list, by that archive's time, with their parent and
- * the parent the host last reported for them.
+ * Sub-sessions an archive here leaves in the list, by that archive's time, with their parent, the
+ * parent they move under while leaving (null for a top-level archive, the archived sub-session's
+ * parent otherwise), and the parent the host last reported for them.
  */
-const leaving = new Map<string, { at: number; parentId: string; reported: string | null }>()
+const leaving = new Map<
+  string,
+  { at: number; parentId: string; targetParent: string | null; reported: string | null }
+>()
 
 /** Collects `sessionId` and all of its descendants currently present in `byId`. */
 function collectSubtreeIds(byId: Record<string, SessionSummary>, sessionId: string): string[] {
@@ -104,7 +108,7 @@ function listed(summary: SessionSummary): SessionSummary {
   const left = leaving.get(summary.id)
   if (!left) return shown
   left.reported = summary.parentId
-  return shown.parentId === null ? shown : { ...shown, parentId: null }
+  return shown.parentId === left.targetParent ? shown : { ...shown, parentId: left.targetParent }
 }
 
 /** 项目侧边栏默认收录的普通会话来源：定时任务、工作流步骤与 Bot 会话各自拥有独立视图。 */
@@ -902,12 +906,13 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     for (const id of leave) cancelPendingSummary(id)
     const at = Date.now()
     archiving.set(sessionId, at)
+    const targetParent = get().byId[sessionId]?.parentId ?? null
     const parents = new Map<string, string>()
     for (const id of leave) {
       const parentId = get().byId[id]?.parentId
       if (!parentId) continue
       parents.set(id, parentId)
-      leaving.set(id, { at, parentId, reported: parentId })
+      leaving.set(id, { at, parentId, targetParent, reported: parentId })
     }
     const mark = (from: number | null, to: number | null) =>
       set((state) => {
@@ -921,7 +926,9 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
         for (const id of ids) {
           const summary = byId[id]
           const parentId = parents.get(id)
-          if (summary && parentId) byId[id] = { ...summary, parentId: back ? parentId : null }
+          if (summary && parentId) {
+            byId[id] = { ...summary, parentId: back ? parentId : targetParent }
+          }
         }
         return { byId }
       })
@@ -936,7 +943,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
         const left = leaving.get(id)
         if (left?.at !== at) return false
         leaving.delete(id)
-        return !archived || left.reported !== null
+        return !archived || left.reported !== left.targetParent
       })
       if (!archived) mark(at, null)
       reparent(back, true)

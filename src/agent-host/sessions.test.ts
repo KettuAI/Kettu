@@ -956,6 +956,64 @@ describe('archiving a session without its sub-sessions', () => {
       (await index())?.sessions.find((item) => item.id === 'p')?.leftSubSessions,
     ).toBeUndefined()
   })
+
+  it('archives and unarchives an ordinary sub-session on its own while keeping parent and siblings live', async () => {
+    const sessions = await loaded(tree())
+    expect(() => sessions.assertUserArchivable('c1')).not.toThrow()
+
+    await sessions.archive('c1')
+    expect(sessions.summary('p').archivedAt).toBeNull()
+    expect(sessions.summary('c1')).toMatchObject({
+      parentId: 'p',
+      archivedAt: expect.any(Number),
+    })
+    expect(sessions.summary('g')).toMatchObject({ parentId: 'c1', archivedAt: null })
+    expect(sessions.summary('c2').archivedAt).toBeNull()
+
+    // Unarchiving a descendant restores the individually archived sub-session rather than overshooting to the live root.
+    await sessions.unarchive('g')
+    expect(sessions.summary('c1').archivedAt).toBeNull()
+    expect(sessions.summary('c1').parentId).toBe('p')
+    expect(sessions.summary('g').parentId).toBe('c1')
+  })
+
+  it('moves grandchildren up to the parent when archiving a sub-session alone and restores them on unarchive', async () => {
+    const sessions = await loaded(tree())
+    await sessions.archive('c1', false)
+    expect(sessions.summary('c1')).toMatchObject({
+      parentId: 'p',
+      archivedAt: expect.any(Number),
+    })
+    expect(sessions.summary('g')).toMatchObject({ parentId: 'p', archivedAt: null })
+    await sessions.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'c1')?.leftSubSessions).toEqual([
+      'g',
+    ])
+
+    await sessions.unarchive('c1')
+    expect(sessions.summary('c1').archivedAt).toBeNull()
+    expect(sessions.summary('g').parentId).toBe('c1')
+    await sessions.flush()
+    expect(
+      (await index())?.sessions.find((item) => item.id === 'c1')?.leftSubSessions,
+    ).toBeUndefined()
+  })
+
+  it('keeps archive boundaries for subagent, bot_main, task, nested bot_work, and top-level-only pin', async () => {
+    const sessions = await loaded([
+      ...tree(),
+      record('bm', null, { origin: 'bot_main' }),
+      record('tk', null, { origin: 'task' }),
+      record('bw-child', 'p', { origin: 'bot_work' }),
+    ])
+
+    await expect(sessions.archive('a')).rejects.toMatchObject({ code: 'restricted' })
+    expect(() => sessions.assertUserArchivable('a')).toThrowError(HostError)
+    expect(() => sessions.assertUserArchivable('bm')).toThrowError(HostError)
+    expect(() => sessions.assertUserArchivable('tk')).toThrowError(HostError)
+    expect(() => sessions.assertUserArchivable('bw-child')).toThrowError(HostError)
+    expect(() => sessions.pin('c1', true)).toThrowError(HostError)
+  })
 })
 
 describe('answering a problem report', () => {

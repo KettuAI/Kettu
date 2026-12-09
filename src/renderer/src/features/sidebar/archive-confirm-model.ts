@@ -55,8 +55,15 @@ export async function confirmArchive(
   subSessions?: boolean,
 ): Promise<ArchiveAnswer | null> {
   const { byId } = useSessionsStore.getState()
+  const picked = new Set(sessionIds)
+  const seenSubs = new Set<string>()
   const subs = sessionIds
     .flatMap((id) => listedSubSessions(byId, id))
+    .filter((summary) => {
+      if (picked.has(summary.id) || seenSubs.has(summary.id)) return false
+      seenSubs.add(summary.id)
+      return true
+    })
     .sort((a, b) => a.createdAt - b.createdAt)
   const all = await workAtStake(sessionIds)
   const closing = new Set(archivedWith(sessionIds, false))

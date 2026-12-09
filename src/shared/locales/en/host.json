@@ -62,7 +62,8 @@
     "attachmentUnreadable": "Kettu can't read {{name}}.",
     "attachmentDenied": "Kettu isn't allowed to read {{name}}.",
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
-    "topLevelOnly": "Only a top-level session can be pinned or archived",
+    "topLevelOnly": "Only a top-level session can be pinned",
+    "cannotArchive": "This session cannot be archived on its own",
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
@@ -80,6 +81,7 @@
       "noCancel": "The agent does not allow cancelling this subagent",
       "noConfig": "A subagent session cannot be configured",
       "closesWithParent": "A subagent session closes with its parent",
+      "archivedWithParent": "A subagent session is archived with its parent",
       "deletedWithParent": "A subagent session is deleted with its parent",
       "failed": "The subagent failed"
     },

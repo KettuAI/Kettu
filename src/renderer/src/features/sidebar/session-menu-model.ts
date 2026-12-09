@@ -2,6 +2,9 @@ import type { KeyboardEvent } from 'react'
 import type { BaseUIEvent } from '@base-ui/react/types'
 import { isDefaultAgent } from '@shared/agents'
 import type { SessionSummary } from '@shared/agent-host'
+import { archiveWavesForAlone, canArchiveSession, rootSessionIds } from '@shared/session-archive'
+
+export { archiveWavesForAlone, canArchiveSession, rootSessionIds }
 
 export type SessionMenuItem =
   | 'stop'
@@ -147,7 +150,7 @@ export function sessionMenuGroups(
   }
   // Bot 工作会话对用户保持只读：仅提供只读查看项、运行中停止，以及完成后在项目侧独立归档。
   if (summary.origin === 'bot_work') {
-    const canArchive = !running && summary.parentId === null && summary.archivedAt == null
+    const canArchive = canArchiveSession(summary)
     const groups: SessionMenuItem[][] =
       place === 'more'
         ? [
@@ -190,6 +193,7 @@ export function sessionMenuGroups(
     return groups.filter((group) => group.length > 0)
   }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
+  const canArchive = canArchiveSession(summary)
   const { status } = summary
   const forks: SessionMenuItem[] =
     topLevel && canFork ? (worktree ? ['fork', 'forkSame'] : ['fork']) : []
@@ -198,7 +202,7 @@ export function sessionMenuGroups(
     ...(place === 'more' && leave ? (['leave'] as const) : []),
     ...(removeWorktree ? (['removeWorktree'] as const) : []),
     ...(running ? (['stop'] as const) : []),
-    ...(topLevel ? (['archive'] as const) : []),
+    ...(canArchive ? (['archive'] as const) : []),
     'delete',
   ]
   const recovery: SessionMenuItem[] =
@@ -255,10 +259,10 @@ export const MULTI_ACCELERATORS: Partial<Record<MultiSessionMenuItem, string>> =
  * does something to a part of the selection and skips the rest.
  */
 export function multiSessionMenuGroups(
-  summaries: readonly Pick<
+  summaries: readonly (Pick<
     SessionSummary,
     'status' | 'parentId' | 'origin' | 'attention' | 'pinnedAt'
-  >[],
+  > & { archivedAt?: number | null })[],
   inFront: (index: number) => boolean = () => false,
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
@@ -266,15 +270,10 @@ export function multiSessionMenuGroups(
   const own = every(
     (s) => s.origin !== 'subagent' && s.origin !== 'bot_work' && s.origin !== 'bot_main',
   )
-  const topLevel = own && every((s) => s.parentId === null)
-  // 项目侧边栏支持将已完成的 bot_work 与普通会话一起批量归档，但运行中的 bot_work 不可直接归档。
-  const canArchive = every(
-    (s) =>
-      s.parentId === null &&
-      s.origin !== 'subagent' &&
-      s.origin !== 'bot_main' &&
-      (s.origin !== 'bot_work' || !isRunning(s)),
-  )
+  const topLevel = own && every((s) => s.parentId === null && s.origin !== 'task')
+  // Allow ordinary sessions, ordinary sub-sessions, and finished top-level bot_work in bulk archive
+  // while keeping subagent, bot_main, task, and running/nested bot_work boundaries intact.
+  const canArchive = every(canArchiveSession)
   const running = every(isRunning)
   const reading: MultiSessionMenuItem[] = every((s) => s.attention === 'unread')
     ? ['read']

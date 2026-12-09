@@ -62,7 +62,8 @@
     "attachmentUnreadable": "Kettu 无法读取 {{name}}。",
     "attachmentDenied": "Kettu 没有读取 {{name}} 的权限。",
     "otherConfigFolder": "这个会话是在配置目录 {{path}} 下开始的，它的智能体已不再使用这个目录，所以无法在这里继续。",
-    "topLevelOnly": "只有顶层会话可以置顶或归档",
+    "topLevelOnly": "只有顶层会话可以置顶",
+    "cannotArchive": "这个会话不能单独归档",
     "archived": "这个会话已归档",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
@@ -80,6 +81,7 @@
       "noCancel": "该智能体不允许取消这个子智能体",
       "noConfig": "子智能体会话不能单独配置",
       "closesWithParent": "子智能体会话随父会话一起关闭",
+      "archivedWithParent": "子智能体会话随父会话一起归档",
       "deletedWithParent": "子智能体会话随父会话一起删除",
       "failed": "子智能体运行失败"
     },
