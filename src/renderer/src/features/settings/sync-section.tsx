@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
   buildSyncBackendOptions,
@@ -409,14 +410,19 @@ export function SyncBackendRow() {
         </small>
       </span>
       <span className="ui-sg-control">
-        <SettingSelect
-          label={t('sync.backend.storageName')}
-          value={activeValue}
-          placeholder={t('sync.free.selectPluginBackend')}
-          disabled={busy === 'set-backend'}
-          options={options}
-          onChange={(next) => void setBackend(next)}
-        />
+        <span className="ks-inline-actions ks-inline-actions--wrap">
+          <SettingSelect
+            label={t('sync.backend.storageName')}
+            value={activeValue}
+            placeholder={t('sync.free.selectPluginBackend')}
+            disabled={busy === 'set-backend'}
+            options={options}
+            onChange={(next) => void setBackend(next)}
+          />
+          <SetButton variant="ghost" size="sm" onClick={() => openSettings('remote')}>
+            {t('sync.backend.manageRelay')}
+          </SetButton>
+        </span>
       </span>
     </div>
   )
@@ -496,27 +502,32 @@ export function SyncOnboardingHeroCard() {
           </div>
         </div>
         <div className="ks-onboard__actions">
+          {!isWeb && (
+            <SetButton
+              variant="primary"
+              size="md"
+              loading={busy === 'enable-fresh'}
+              icon={<Icon icon={Key01Icon} size={14} />}
+              onClick={() => void handleEnableFresh()}
+            >
+              {t('sync.onboarding.startFresh')}
+            </SetButton>
+          )}
           <SetButton
-            variant="primary"
-            size="md"
-            loading={busy === 'enable-fresh'}
-            icon={<Icon icon={Key01Icon} size={14} />}
-            onClick={() => void handleEnableFresh()}
-          >
-            {t('sync.onboarding.startFresh')}
-          </SetButton>
-          <SetButton
-            variant="secondary"
+            variant={isWeb ? 'primary' : 'secondary'}
             size="md"
             icon={<Icon icon={ComputerPhoneSyncIcon} size={14} />}
             onClick={() => openKey('handoff')}
           >
             {t('sync.onboarding.handoffFromPeer')}
           </SetButton>
-          <SetButton variant="ghost" size="md" onClick={() => openKey('restore')}>
-            {t('sync.onboarding.restoreWithCode')}
-          </SetButton>
+          {!isWeb && (
+            <SetButton variant="ghost" size="md" onClick={() => openKey('restore')}>
+              {t('sync.onboarding.restoreWithCode')}
+            </SetButton>
+          )}
         </div>
+        {isWeb && <p className="ks-onboard__desc">{t('sync.onboarding.webHostOnlyNote')}</p>}
         <ControlError error={actionError} wrap />
         <div className="ks-boundary-grid">
           <div className="ks-boundary-box">

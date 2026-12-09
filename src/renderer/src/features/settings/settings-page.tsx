@@ -36,6 +36,7 @@ import {
   type HostScope,
 } from '@renderer/stores/host-scope'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   closeSettings,
   openSettings,
@@ -123,8 +124,10 @@ function SettingsStyles() {
  */
 export function SettingsContent({ titleId }: { titleId?: string }) {
   const cloudOff = useCloudOff()
+  const webHasConfigSync = useWebHostStore((s) => s.info?.configSync !== false)
   const account = useAccountSection()
   const sync = useSyncSection()
+  const showSync = !isWeb || webHasConfigSync
   const client = [
     useGeneralSection(),
     useConversationSection(),
@@ -132,7 +135,7 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
     useShortcutsSection(),
     useNotificationsSection(),
     ...(cloudOff ? [] : [account]),
-    sync,
+    ...(showSync ? [sync] : []),
     useHostsSection(),
     useBrowserSection(),
     useDevicesSection(),
