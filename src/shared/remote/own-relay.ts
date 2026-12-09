@@ -130,7 +130,7 @@ export type OwnRelayProblem =
   | 'key_refused'
 
 export type OwnRelayCheck =
-  | { ok: true; url: string; pin: string | null; version: string | null }
+  | { ok: true; url: string; pin: string | null; version: string | null; features?: string[] }
   | { ok: false; problem: OwnRelayProblem }
 
 /** Failing to reach a relay, told apart from a certificate that is not the one it should be. */
@@ -180,7 +180,7 @@ export async function checkOwnRelay(options: OwnRelayCheckOptions): Promise<OwnR
   if (!info.features.includes(ACCESS_KEY_FEATURE)) return { ok: false, problem: 'no_access_key' }
   const signedIn = await trySignIn(options, key, pin)
   if (signedIn !== 'ok') return { ok: false, problem: signedIn }
-  return { ok: true, url, pin: options.pin, version: info.version }
+  return { ok: true, url, pin: options.pin, version: info.version, features: info.features }
 }
 
 /** Signs in once with the key and closes: `ok`, or why not. */

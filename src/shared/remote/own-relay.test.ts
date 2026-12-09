@@ -145,7 +145,13 @@ describe('checking a relay before switching to it', () => {
   it('passes a relay that takes the key', async () => {
     const relays = new FakeRelays()
     relays.relay(RELAY).useAccessKey(KEY)
-    expect(await check(relays)).toEqual({ ok: true, url: RELAY, pin: null, version: '0.1.0' })
+    expect(await check(relays)).toEqual({
+      ok: true,
+      url: RELAY,
+      pin: null,
+      version: '0.1.0',
+      features: ['access-key', 'hosts', 'drain'],
+    })
     // The check signs in and leaves at once.
     await expect.poll(() => relays.relay(RELAY).hosts.size).toBe(0)
   })

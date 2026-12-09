@@ -817,7 +817,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       current: () => settings.get().remote.ownRelay,
       apply: (own) => settings.useOwnRelay(own),
       changed: () => running.relayChanged(),
-      check: checkRelayHere,
+      check: async (opts) => {
+        const checked = await checkRelayHere(opts)
+        if (checked.ok) running.seedOwnRelayFeatures(checked.url, checked.pin, checked.features)
+        return checked
+      },
     })
   const updaterFetch = proxiedFetch(() => settings.get().proxy, options.env)
   const updater = new DaemonUpdater({

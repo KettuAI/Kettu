@@ -643,8 +643,12 @@ export interface BotWebhookDeps {
   secret(entryId: string): string | null
   /** Keeps or, with null, clears an entry's secret; settles once the key store holds it. */
   setSecret(entryId: string, secret: string | null): Promise<void>
-  /** What an entry's address starts with; null while no Kettu account is signed in. */
+  /** What an entry's address starts with; null when neither official account nor capable own relay is active. */
   baseUrl(): string | null
+  /** Which relay carries webhooks (`official` or `own-relay`), or null when unavailable. */
+  source?(): 'official' | 'own-relay' | null
+  /** Optional reason webhooks are unavailable (e.g. own relay lacks `webhooks` support). */
+  unavailable?(): 'own_relay_upgrade_required' | null
   /** The set of entries changed, so the connector registers it again. */
   changed(): void
   /** Posts a result to a callback address. */
@@ -3211,6 +3215,8 @@ export class BotManager {
       memoryCount,
       lastActivityAt,
       webhookBaseUrl: this.deps.webhooks?.baseUrl() ?? null,
+      webhookSource: this.deps.webhooks?.source?.() ?? null,
+      webhookUnavailable: this.deps.webhooks?.unavailable?.() ?? null,
       webhookDeliveries: this.webhookDeliveries.get(currentBot.id) ?? [],
       handoffs: this.handoffViewsFor(currentBot.id),
       pausedCalls: (this.pausedCalls.get(currentBot.id) ?? []).filter(
@@ -10215,13 +10221,20 @@ export class BotManager {
     return store
   }
 
-  /** What new addresses start with; webhook entries reach a computer only through an account. */
+  /** What new addresses start with; requires either a Kettu account or a webhook-capable self-hosted relay. */
   private webhookBase(): string {
-    const base = this.webhookStore().baseUrl()
+    const store = this.webhookStore()
+    const base = store.baseUrl()
     if (!base) {
+      if (store.unavailable?.() === 'own_relay_upgrade_required') {
+        throw new HostError(
+          'unavailable',
+          'Your self-hosted relay does not enable webhooks. Upgrade kettu-relay to 0.2.0 or later with HTTPS domain mode (or KETTU_RELAY_WEBHOOKS=on).',
+        )
+      }
       throw new HostError(
         'unavailable',
-        'Sign in to a Kettu account on this computer to use webhook entries.',
+        'Sign in to a Kettu account or enable a webhook-capable self-hosted relay to use webhook entries.',
       )
     }
     return base

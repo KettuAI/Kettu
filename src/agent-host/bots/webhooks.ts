@@ -502,16 +502,24 @@ const PING_MS = 30_000
 const FIRST_RETRY_MS = 2_000
 const LAST_RETRY_MS = 60_000
 
+export interface WebhookConnectorTarget {
+  url: string
+  token: string | null
+  pin?: string | null
+}
+
 export interface WebhookConnectorDeps {
   /** The connector service's base address, `https://...` without a trailing slash. */
   url(): string
   hostId(): Promise<string>
-  /** The account's access token, or null while signed out. */
+  /** The account's access token (or own-relay access key), or null while unavailable. */
   token(): Promise<string | null>
+  /** Optional combined target resolver (overrides `url()` + `token()` and supplies optional TLS pin). */
+  target?(): Promise<WebhookConnectorTarget | null>
   /** Every webhook entry this computer holds. */
   entryIds(): string[]
   onCall(call: WebhookCall): Promise<WebhookAnswer>
-  open(url: string, headers: Record<string, string>): Promise<ConnectorSocket>
+  open(url: string, headers: Record<string, string>, pin?: string | null): Promise<ConnectorSocket>
   log(level: 'info' | 'warn', message: string): void
 }
 
@@ -527,7 +535,7 @@ function frameText(data: Buffer | ArrayBuffer | Buffer[]): string {
  * welcome and whenever it changes.
  */
 export class WebhookConnector {
-  private account: string | null = null
+  private routeKey: string | null = null
   private socket: ConnectorSocket | null = null
   private connecting = false
   private welcomed = false
@@ -541,22 +549,27 @@ export class WebhookConnector {
 
   constructor(private readonly deps: WebhookConnectorDeps) {}
 
-  /** The signed-in account, null for none; a change opens the socket again under it. */
-  setAccount(accountId: string | null): void {
-    if (accountId === this.account) return
-    this.account = accountId
+  /** The active webhook route key (e.g. `official:<accountId>` or `own:<origin>`), null when none. */
+  setRoute(routeKey: string | null): void {
+    if (routeKey === this.routeKey) return
+    this.routeKey = routeKey
     this.drop()
     this.retryMs = FIRST_RETRY_MS
     this.sync()
+  }
+
+  /** The signed-in account, null for none; a change opens the socket again under it. */
+  setAccount(accountId: string | null): void {
+    this.setRoute(accountId === null ? null : `official:${accountId}`)
   }
 
   /** Opens, updates or closes the socket for the entries there are now. */
   sync(): void {
     if (this.disposed) return
     const ids = this.deps.entryIds()
-    if (this.account === null || ids.length === 0) {
+    if (this.routeKey === null || ids.length === 0) {
       // The last entry went: the connector stops routing it before the socket closes.
-      if (this.account !== null && this.welcomed && this.sent !== webhooksFrame([])) {
+      if (this.routeKey !== null && this.welcomed && this.sent !== webhooksFrame([])) {
         this.send(webhooksFrame([]))
       }
       this.drop()
@@ -596,16 +609,25 @@ export class WebhookConnector {
     this.connecting = true
     let socket: ConnectorSocket
     try {
-      const [token, hostId] = await Promise.all([this.deps.token(), this.deps.hostId()])
+      const [resolved, hostId] = await Promise.all([
+        this.deps.target
+          ? this.deps.target()
+          : this.deps.token().then((token) => ({ url: this.deps.url(), token, pin: null })),
+        this.deps.hostId(),
+      ])
       if (generation !== this.generation || this.disposed) return
-      if (!token) {
+      if (!resolved?.token || !resolved.url) {
         this.retryLater()
         return
       }
-      const base = this.deps.url().replace(/^http/i, 'ws')
-      socket = await this.deps.open(`${base}/v1/host?hostId=${encodeURIComponent(hostId)}`, {
-        authorization: `Bearer ${token}`,
-      })
+      const base = resolved.url.replace(/\/+$/, '').replace(/^http/i, 'ws')
+      socket = await this.deps.open(
+        `${base}/v1/host?hostId=${encodeURIComponent(hostId)}`,
+        {
+          authorization: `Bearer ${resolved.token}`,
+        },
+        resolved.pin ?? null,
+      )
       if (generation !== this.generation || this.disposed) {
         socket.close(1000)
         return
@@ -677,7 +699,7 @@ export class WebhookConnector {
     this.stopPing()
     if (this.disposed) return
     this.deps.log('info', `Webhook connector closed (${code})`)
-    if (this.account !== null && this.deps.entryIds().length > 0) this.retryLater()
+    if (this.routeKey !== null && this.deps.entryIds().length > 0) this.retryLater()
   }
 
   private retryLater(): void {

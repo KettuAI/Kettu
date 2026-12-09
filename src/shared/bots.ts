@@ -1259,10 +1259,14 @@ export interface BotView extends Bot {
   memoryCount: number
   lastActivityAt: number | null
   /**
-   * What a webhook entry's address starts with, its id following; null while the home computer
-   * is not signed in to a Kettu account, which webhook entries need.
+   * What a webhook entry's address starts with, its id following; null when neither an account
+   * (official connectors) nor a webhook-capable self-hosted relay is active.
    */
   webhookBaseUrl?: string | null
+  /** Which relay carries this Bot's webhooks (`official` or `own-relay`); absent from older hosts. */
+  webhookSource?: 'official' | 'own-relay' | null
+  /** Set when a self-hosted relay is active without official cloud but does not advertise `webhooks`. */
+  webhookUnavailable?: 'own_relay_upgrade_required' | null
   /** The latest calls of its webhook entries, the newest first; absent from older hosts. */
   webhookDeliveries?: BotWebhookDelivery[]
   /** Group replies kept for the owner to send; absent from hosts that predate them. */
@@ -2024,10 +2028,25 @@ export type BotWorkDeliveryOp =
 export type BotWorkDeliveryAnswer =
   { delivery: BotDelivery | null } | { result: 'removed' | 'kept' | 'gone' } | Record<string, never>
 
-/** 桌面主进程 / daemon 经 `account_context` 返回的账号上下文载荷。 */
+/** Resolved Bot webhook ingress route (official connectors or self-hosted relay). */
+export interface BotWebhookRoute {
+  kind: 'official' | 'own-relay'
+  /** Base HTTP/HTTPS origin without trailing slash. */
+  url: string
+  /** Bearer credential for this exact target only (Kettu OAuth token for official; own-relay key for own-relay). */
+  token: string | null
+  /** Optional SPKI SHA-256 TLS pin for IP-based self-hosted relays. */
+  pin?: string | null
+}
+
+/** 桌面主进程 / daemon 经 `account_context` 返回的账号与 Webhook 路由上下文载荷。 */
 export interface BotAccountContextData {
   hostId: string
   accessToken: string | null
+  /** Resolved webhook ingress route when available; absent from older hosts/mocks. */
+  webhookRoute?: BotWebhookRoute | null
+  /** Reason webhooks cannot connect when own-relay is active without official cloud. */
+  webhookUnavailable?: 'own_relay_upgrade_required' | null
 }
 
 /** Result returned by the main/remote-host bridge. */
@@ -2036,7 +2055,7 @@ export type BotRemoteAnswer =
   | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
 
 /**
- * 从 `account_context` 桥接结果中提取主机标识与访问令牌。
+ * 从 `account_context` 桥接结果中提取主机标识、访问令牌与可选的 Webhook 路由目标。
  * 除标准字符串外，也向下兼容误传 `{ token: string }` 对象形态的历史主进程响应。
  */
 export function parseBotAccountContext(
@@ -2046,7 +2065,12 @@ export function parseBotAccountContext(
   if (!answer.ok || !answer.data || typeof answer.data !== 'object') {
     return { hostId: fallbackHostId, accessToken: null }
   }
-  const record = answer.data as { hostId?: unknown; accessToken?: unknown }
+  const record = answer.data as {
+    hostId?: unknown
+    accessToken?: unknown
+    webhookRoute?: unknown
+    webhookUnavailable?: unknown
+  }
   const rawHostId = typeof record.hostId === 'string' ? record.hostId.trim() : ''
   const rawToken = record.accessToken
   let extractedToken: string | null = null
@@ -2058,9 +2082,35 @@ export function parseBotAccountContext(
       extractedToken = nested.trim() || null
     }
   }
+  let webhookRoute: BotWebhookRoute | null | undefined
+  if (record.webhookRoute === null) {
+    webhookRoute = null
+  } else if (record.webhookRoute && typeof record.webhookRoute === 'object') {
+    const r = record.webhookRoute as Record<string, unknown>
+    if (
+      (r.kind === 'official' || r.kind === 'own-relay') &&
+      typeof r.url === 'string' &&
+      r.url.trim().length > 0
+    ) {
+      webhookRoute = {
+        kind: r.kind,
+        url: r.url.trim().replace(/\/+$/, ''),
+        token: typeof r.token === 'string' && r.token.trim().length > 0 ? r.token.trim() : null,
+        pin: typeof r.pin === 'string' && r.pin.trim().length > 0 ? r.pin.trim() : null,
+      }
+    }
+  }
+  const webhookUnavailable =
+    record.webhookUnavailable === 'own_relay_upgrade_required'
+      ? 'own_relay_upgrade_required'
+      : record.webhookUnavailable === null
+        ? null
+        : undefined
   return {
     hostId: rawHostId || fallbackHostId,
     accessToken: extractedToken,
+    ...(webhookRoute !== undefined ? { webhookRoute } : {}),
+    ...(webhookUnavailable !== undefined ? { webhookUnavailable } : {}),
   }
 }
 

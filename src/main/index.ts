@@ -162,6 +162,7 @@ import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { useOwnRelay } from './own-relay'
+import { OwnRelayCapabilities, resolveBotWebhookRoute } from './webhook-route'
 import { checkRelayHere } from '../remote-host/relay-net'
 import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
@@ -905,8 +906,36 @@ async function start(): Promise<void> {
   let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
   let configSyncRef: ConfigSyncService | null = null
+  const ownRelayCaps = new OwnRelayCapabilities()
+  let ownRelayKeyRef: () => string | null = () => null
+  let accountSignedInRef: () => boolean = () => false
+  const buildHostSettings = (file: SettingsFile = settings.get()) => {
+    const own = file.remote.ownRelay
+    const resolved = resolveBotWebhookRoute({
+      cloudEnabled: file.cloud.enabled,
+      signedIn: accountSignedInRef(),
+      officialRelayEnabled: file.remote.relay,
+      officialAccessToken: null,
+      ownRelayEnabled: file.remote.ownRelayEnabled,
+      ownRelay: own,
+      ownRelayKey: ownRelayKeyRef(),
+      ownRelayFeatures: own ? ownRelayCaps.peek(own.url, own.pin) : null,
+    })
+    return {
+      ...hostSettings(file, systemLocale),
+      webhookRoute: resolved.info,
+    }
+  }
+  const refreshOwnRelayCapabilities = (): void => {
+    const file = settings.get()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own) return
+    void ownRelayCaps.ensure(own.url, own.pin).then(() => {
+      agentHost.pushSettings(buildHostSettings())
+    })
+  }
   const agentHost = new AgentHost({
-    settings: () => hostSettings(settings.get(), systemLocale),
+    settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
     colorMode,
@@ -1212,6 +1241,7 @@ async function start(): Promise<void> {
     cloud: cloudOn,
     changed: (status) => {
       agentHost.pushAccount(activeAccountId())
+      agentHost.pushSettings(buildHostSettings())
       artifactsAccountChanged?.()
       broadcast('account:changed', status)
       sharingKettuChanged?.()
@@ -1240,6 +1270,9 @@ async function start(): Promise<void> {
     log.error('The own relay access key cannot be read', error)
     return null
   })
+  ownRelayKeyRef = () => ownRelayKey
+  accountSignedInRef = () => signedIn()
+  refreshOwnRelayCapabilities()
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused),
@@ -1464,9 +1497,25 @@ async function start(): Promise<void> {
       openHostIds: new Set(hostSessions.openHosts()),
       getAccountContext: async () => {
         const current = accountInUse() ? await account.currentToken().catch(() => null) : null
+        const file = settings.get()
+        const own = file.remote.ownRelay
+        const ownFeatures =
+          file.remote.ownRelayEnabled && own ? await ownRelayCaps.ensure(own.url, own.pin) : null
+        const resolved = resolveBotWebhookRoute({
+          cloudEnabled: file.cloud.enabled,
+          signedIn: signedIn(),
+          officialRelayEnabled: file.remote.relay,
+          officialAccessToken: current?.token ?? null,
+          ownRelayEnabled: file.remote.ownRelayEnabled,
+          ownRelay: own,
+          ownRelayKey,
+          ownRelayFeatures: ownFeatures,
+        })
         return {
           hostId: hostName() || hostname(),
           accessToken: current?.token ?? null,
+          webhookRoute: resolved.route,
+          webhookUnavailable: resolved.info.unavailable ?? null,
         }
       },
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
@@ -1551,8 +1600,13 @@ async function start(): Promise<void> {
           remoteHost.relayChanged()
           remoteHost.directChanged()
           remoteChanged()
+          agentHost.pushSettings(buildHostSettings())
         },
-        check: checkRelayHere,
+        check: async (opts) => {
+          const checked = await checkRelayHere(opts)
+          if (checked.ok) ownRelayCaps.seed(checked.url, checked.pin, checked.features)
+          return checked
+        },
       }),
     discoverable: () => settings.get().remote.discoverable,
     account: () => {
@@ -2170,11 +2224,18 @@ async function start(): Promise<void> {
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
     // `general.thinkingTranslationModel` and `general.scratchRoot`, which `reachesHost` cannot single out.
-    if (reachesHost(changed) || localeChanged || changed.has('general')) {
-      agentHost.pushSettings(hostSettings(next, systemLocale))
+    if (
+      reachesHost(changed) ||
+      localeChanged ||
+      changed.has('general') ||
+      changed.has('remote') ||
+      changed.has('cloud')
+    ) {
+      agentHost.pushSettings(buildHostSettings(next))
     }
     if (changed.has('marketplace')) marketKeys.prune()
     if (changed.has('remote')) {
+      refreshOwnRelayCapabilities()
       remoteHost.directChanged()
       remoteHost.terminalChanged()
       remoteHost.relayChanged()

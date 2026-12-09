@@ -147,6 +147,16 @@ export function WebhookRows({
             <Icon icon={Add01Icon} size={15} />
             {t('manage.webhookAdd')}
           </button>
+          {bot.webhookSource === 'own-relay' ? (
+            <Pill tone="primary">{t('manage.webhookSelfHostedRelay')}</Pill>
+          ) : null}
+        </div>
+      ) : bot.webhookUnavailable === 'own_relay_upgrade_required' ? (
+        <div className="k-row">
+          <EmptyRow
+            title={t('manage.webhookRelayUpgrade')}
+            hint={t('manage.webhookRelayUpgradeHint')}
+          />
         </div>
       ) : (
         <div className="k-row">
