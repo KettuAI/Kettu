@@ -342,6 +342,9 @@ export function serviceInstructions(
     `Problems: ${REPORT_TOOL} drafts a report for the Kettu team, only for problems with Kettu ` +
     "itself, never for bugs in the user's project, your model provider's limits or your own " +
     'mistakes; the user sends it.'
+  const fileAccess =
+    'macOS file access: on macOS, when reading, listing or writing a path fails with "Operation ' +
+    'not permitted", call request_file_access instead of asking the user to paste the file.'
   const tieredText = tiered ? tieredReach(flags) : ''
   const reach = tieredText ? [tieredText] : []
   const onDemandParts = tieredParts(flags)
@@ -351,6 +354,7 @@ export function serviceInstructions(
       hasActiveSkills
         ? `${rules}The kettu-* skills explain each part; load the matching one before you first use a part.`
         : rules.trimEnd(),
+      fileAccess,
       ...(artifactsOn ? [artifacts] : []),
       ...(onDemandParts ? [`Use the tools for ${onDemandParts} only when the user asks.`] : []),
       ...reach,
@@ -362,6 +366,7 @@ export function serviceInstructions(
     hasGuideTopics
       ? `${rules}${GUIDE_TOOL} explains each part by topic; read the topic before you first use a part.`
       : rules.trimEnd(),
+    fileAccess,
     ...(artifactsOn
       ? [`${artifacts} Topic artifacts; files, canvas and runtime go into detail.`]
       : []),

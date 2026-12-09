@@ -26,6 +26,7 @@ const AFTER_END = new Set([
   'surface_access',
   'computer_app',
   'computer_setup',
+  'file_access',
   'control_ask',
   'control_note',
   'project_mcp',

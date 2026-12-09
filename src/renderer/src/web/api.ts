@@ -802,6 +802,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       // The app's icon lies on the host, which the page cannot read; the label shows a generic one.
       appIcon: async () => null,
     },
+    fileAccess: {
+      status: async () => (await admin('computer.status')).fullDiskAccess ?? 'unknown',
+      openSettings: () => unsupported('open System Settings'),
+      startAppDrag: async () => false,
+    },
     browser: {
       show: () => unsupported('show the browser'),
       hide: async () => {},

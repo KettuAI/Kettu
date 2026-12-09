@@ -54,6 +54,14 @@ import type {
   ComputerSetupStep,
 } from './computer-use'
 import { isComputerSetupStep } from './computer-use'
+import {
+  isFileAccessCopiedFile,
+  isFileAccessMode,
+  isFileAccessOutcome,
+  type FileAccessCopiedFile,
+  type FileAccessMode,
+  type FileAccessOutcome,
+} from './file-access'
 import type { ContextReport } from './context'
 import type { OutputSpeed } from './output-speed'
 import type {
@@ -507,7 +515,7 @@ export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
 /** What an interrupted session was waiting on before a host restart, update, or crash. */
 export type InterruptedResumeWaiting = 'background' | 'user'
 
-/** Event carried by a Kettu divider entry: resuming an interrupted session or retrying a failed turn. */
+/** Event carried by a Kettu divider entry: resuming an interrupted session, retrying, or file access. */
 export type KettuDividerEvent =
   | {
       kind: 'resumed'
@@ -516,6 +524,8 @@ export type KettuDividerEvent =
       version?: string
     }
   | { kind: 'retried' }
+  | { kind: 'file_access_reopened' }
+  | { kind: 'file_access_allowed'; label: string }
 
 /** What a message Kettu sent to a session on its own was for. */
 export type FromKettuEvent =
@@ -540,6 +550,8 @@ export type FromKettuEvent =
 export function isKettuDividerEvent(event: FromKettuEvent): event is KettuDividerEvent {
   return (
     event.kind === 'retried' ||
+    event.kind === 'file_access_reopened' ||
+    event.kind === 'file_access_allowed' ||
     (event.kind === 'resumed' &&
       (event.reason === 'update' || event.reason === 'restart' || event.reason === 'crash'))
   )
@@ -597,6 +609,15 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
   }
   if (raw.kind === 'retried') {
     return { kind: 'retried' }
+  }
+  if (raw.kind === 'file_access_reopened') {
+    return { kind: 'file_access_reopened' }
+  }
+  if (raw.kind === 'file_access_allowed') {
+    if (typeof raw.label !== 'string') return undefined
+    const label = raw.label.trim()
+    if (label === '' || CONTROL_CHAR_RE.test(label)) return undefined
+    return { kind: 'file_access_allowed', label: label.slice(0, FROM_EVENT_LABEL_CHARS) }
   }
   if (raw.kind === 'decision_answer') {
     if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
@@ -1125,6 +1146,7 @@ export type ThreadEntry =
   | SurfaceAccessEntry // Kettu's own record of an agent asking for a terminal the user opened
   | ComputerAppEntry // Kettu's own record of a session's first use of an app, and the answer
   | ComputerSetupEntry // Kettu's own record of the setup a first call waited on, and its end
+  | FileAccessEntry // macOS file access request card (tool-initiated) or fallback hint card
   | ProjectMcpEntry // Kettu's own record of a folder's MCP servers held for the user, and the answer
   | ProjectHooksEntry // Kettu's own record of a folder's hooks held for the user, and the answer
   | ProblemReportEntry // Kettu's own record of a problem report an agent drafted, and its outcome
@@ -1478,6 +1500,35 @@ export interface ComputerSetupEntry {
   done: ComputerSetupStep[]
   outcome: ComputerSetupOutcome | null
   /** Set when a paired device said Not now; the host's own windows give none. */
+  device?: FromDevice
+  /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+}
+
+/**
+ * macOS file access permission card: either a blocking `request_file_access` MCP call (`tool`)
+ * waiting for the user, or a non-blocking turn-end hint card (`fallback`) when an agent hit EPERM
+ * on a protected path without calling the tool.
+ */
+export interface FileAccessEntry {
+  kind: 'file_access'
+  id: string
+  source: 'tool' | 'fallback'
+  /** Host wait id for blocking tool calls; 0 for non-blocking fallback cards. */
+  requestId: number
+  paths: string[]
+  access: FileAccessMode
+  reason: string
+  /** True when any requested path is a directory (hides the single-file option). */
+  hasDirectory: boolean
+  outcome: FileAccessOutcome | null
+  /** Read-only session attachment copies created when the user chose "Allow only this file". */
+  copied?: FileAccessCopiedFile[]
+  /** True when Full Disk Access took effect after reopening Kettu. */
+  reopened?: boolean
+  /** True when the user dismissed a non-blocking fallback hint card. */
+  dismissed?: boolean
+  /** Set when a paired device answered Not now; the host's own windows give none. */
   device?: FromDevice
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
@@ -3703,6 +3754,22 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.outcome === 'ready' ||
           value.outcome === 'declined' ||
           value.outcome === 'timeout') &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'file_access':
+      return (
+        (value.source === 'tool' || value.source === 'fallback') &&
+        Number.isSafeInteger(value.requestId) &&
+        Array.isArray(value.paths) &&
+        value.paths.every((p) => typeof p === 'string') &&
+        isFileAccessMode(value.access) &&
+        typeof value.reason === 'string' &&
+        typeof value.hasDirectory === 'boolean' &&
+        (value.outcome === null || isFileAccessOutcome(value.outcome)) &&
+        (value.copied === undefined ||
+          (Array.isArray(value.copied) && value.copied.every(isFileAccessCopiedFile))) &&
+        (value.reopened === undefined || typeof value.reopened === 'boolean') &&
+        (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'routine_change':

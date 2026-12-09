@@ -1145,6 +1145,10 @@ async function start(): Promise<void> {
       }
       return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
     },
+    reopenForFileAccess: () => {
+      if (!quit) throw new Error('Restart controller is not ready')
+      return quit.restart(() => ({}), true)
+    },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
     market: (call) =>

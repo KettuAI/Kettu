@@ -120,6 +120,7 @@
     "send_message": "发送消息",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
+    "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
     "report_problem": "起草问题报告",
     "browser_navigate": "打开网页",
@@ -562,6 +563,82 @@
     },
     "declinedNote": "不用了"
   },
+  "fileAccess": {
+    "waitingTag": "等你处理",
+    "thisMac": "这台 Mac",
+    "away": "请在 {{host}} 上完成：macOS 会在那边弹窗询问。",
+    "title": {
+      "readFile": "{{agent}} 需要读取 macOS 保护的文件",
+      "readFiles": "{{agent}} 需要读取 macOS 保护的文件",
+      "readFolder": "{{agent}} 需要读取 macOS 保护的文件夹",
+      "editFile": "{{agent}} 需要修改 macOS 保护的文件",
+      "editFiles": "{{agent}} 需要修改 macOS 保护的文件",
+      "editFolder": "{{agent}} 需要修改 macOS 保护的文件夹"
+    },
+    "location": {
+      "appData": "{{app}} 的数据"
+    },
+    "category": {
+      "otherApp": "其他应用的数据",
+      "desktop": "桌面",
+      "documents": "文稿",
+      "downloads": "下载",
+      "icloud": "iCloud 云盘",
+      "volumes": "外置与网络宗卷",
+      "mail": "邮件",
+      "messages": "信息",
+      "safari": "Safari 浏览器",
+      "protected": "macOS 受保护位置"
+    },
+    "morePaths_other": "以及另外 {{count}} 个",
+    "whyWithMode": "这是 macOS 系统隐私保护，和 {{agent}} 的权限模式无关：<b>{{mode}}</b> 决定 Kettu 允许 {{agent}} 做什么；macOS 决定 Kettu 能打开哪些文件。",
+    "whyGeneric": "这是 macOS 系统隐私保护，和 {{agent}} 的权限模式无关：macOS 决定 Kettu 能打开哪些文件。",
+    "option": {
+      "fdaTitle": "开启完全磁盘访问权限",
+      "recommended": "推荐",
+      "fdaSummary": "在系统设置里开启一次，之后 Kettu 里的所有智能体和终端都能直接访问这类文件。",
+      "singleTitle": "仅允许这一个文件",
+      "singleSummary": "在访达中选中它。Kettu 会把它复制到本次会话供 {{agent}} 读取，修改不会写回原文件。"
+    },
+    "fdaRequiredNote": "写入文件或读取文件夹需要开启“完全磁盘访问权限”。",
+    "step1": {
+      "pane": "完全磁盘访问权限",
+      "waitingInSettings": "正在等待你在系统设置中开启",
+      "title": "在完全磁盘访问权限里打开 Kettu",
+      "body": "系统设置会打开 <b>隐私与安全性 › 完全磁盘访问权限</b>，请打开 Kettu 旁的开关。不在列表里？把下方图标拖进去。",
+      "pickLaterNote": "如果 macOS 弹窗询问是否退出并重新打开，请先选“以后”——Kettu 会自动检测。",
+      "dragIntoList": "拖进列表",
+      "dragTitle": "拖动 Kettu 图标到“完全磁盘访问权限”列表中"
+    },
+    "step2": {
+      "title": "已打开 Kettu？重新打开 Kettu 以完成",
+      "body": "重新打开 Kettu 后，macOS 会生效完全磁盘访问权限。这个任务会接着刚才的位置继续。",
+      "bodyWithOther_other": "重新打开 Kettu 后，macOS 会生效完全磁盘访问权限。这个任务会接着刚才的位置继续，另外 {{count}} 个正在运行的会话也会恢复。"
+    },
+    "actions": {
+      "continue": "继续",
+      "openSettings": "打开系统设置",
+      "openAgain": "再打开一次",
+      "reopen": "重新打开 Kettu",
+      "notNow": "暂不",
+      "later": "稍后"
+    },
+    "done": {
+      "fdaOn": "已开启完全磁盘访问权限",
+      "fdaReopened": "已开启完全磁盘访问权限 · 已重新打开 Kettu",
+      "copied": "已复制 {{name}} · 只读副本",
+      "fileFallback": "文件",
+      "declined": "未允许",
+      "notApplicable": "此处无需授权"
+    },
+    "fallback": {
+      "titleRead": "macOS 阻止了 {{agent}} 读取 {{file}}",
+      "titleWrite": "macOS 阻止了 {{agent}} 修改 {{file}}",
+      "moreFiles_other": "{{file}} 等 {{count}} 个文件",
+      "body": "允许后，{{agent}} 会接着刚才的任务继续。",
+      "dismiss": "关闭"
+    }
+  },
   "subagent": {
     "fallbackTitle": "子智能体",
     "tools_other": "{{count}} 个工具"
@@ -721,7 +798,9 @@
       "none": "都没选",
       "noneWithNote": "都没选：{{note}}"
     },
-    "decisionUndo": "撤回了上一次选择"
+    "decisionUndo": "撤回了上一次选择",
+    "fileAccessReopened": "Kettu 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务",
+    "fileAccessAllowed": "已允许读取 {{label}}，接着刚才的任务"
   },
   "sessionReport": {
     "agent": "该会话",

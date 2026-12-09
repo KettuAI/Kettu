@@ -187,6 +187,9 @@
       "setup": {
         "gone": "这张设置引导卡片已不再等待回答"
       },
+      "fileAccess": {
+        "gone": "这个文件访问权限请求已不再等待回答"
+      },
       "mcp": {
         "gone": "这些 MCP 服务器的请求已不再等待回答",
         "answered": "这些 MCP 服务器的请求已经回答过了"
@@ -328,6 +331,8 @@
     "terminalRename": "想把你的终端「{{terminal}}」改名为「{{name}}」",
     "computerApp": "想使用 {{app}}",
     "computerSetup": "想使用你的电脑",
+    "fileAccess": "需要 macOS 文件访问权限",
+    "fileAccessFile": "需要 macOS 权限以访问 {{file}}",
     "controlAsk": {
       "sign_in": "请你登录 {{target}}",
       "code": "请你输入 {{target}} 的验证码",
@@ -1904,6 +1909,7 @@
     "noFolder": "这个会话没有可以运行命令的文件夹",
     "noArtifactFile": "产物的这个版本里没有文件 {{path}}",
     "showHere": "“显示应用”只能在这台电脑上使用。",
+    "fileAccessHere": "macOS 文件访问权限只能在那台 Mac 上授予。",
     "tooManyRequests": "这台设备等待处理的请求太多了",
     "agentStopping": "智能体正在停止"
   },

@@ -131,6 +131,13 @@ import {
   type DecisionTools,
 } from '../decision/tools'
 import {
+  FILE_ACCESS_TOOL,
+  FILE_ACCESS_TOOL_NAMES,
+  FILE_ACCESS_TOOLS,
+  type FileAccessTools,
+} from '../file-access/service'
+import { isFileAccessToolName } from '@shared/file-access'
+import {
   isSshToolName,
   SSH_EXEC,
   SSH_FORWARD_PORT,
@@ -250,7 +257,12 @@ const SERVICE_TOOLS: Tool[] = [
 ]
 
 /** 协议基础设施工具：随上层功能开关或剩余主题自动显隐，不接受用户手动禁用以免破坏基础能力。 */
-const INFRA_TOOLS: ReadonlySet<string> = new Set([GUIDE_TOOL, ...SKILL_TOOL_NAMES, SUGGEST_TOOL])
+const INFRA_TOOLS: ReadonlySet<string> = new Set([
+  GUIDE_TOOL,
+  ...SKILL_TOOL_NAMES,
+  SUGGEST_TOOL,
+  FILE_ACCESS_TOOL,
+])
 
 /** The group each of Kettu's tools is listed in on its server's page in the Marketplace. */
 const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
@@ -264,6 +276,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [DATA_TOOLS, 'artifacts'],
       [GENUI_TOOLS, 'genui'],
       [DECISION_TOOLS, 'sessions'],
+      [FILE_ACCESS_TOOLS, 'sessions'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
       [DEVICE_TOOLS, 'devices'],
@@ -320,6 +333,7 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_ASKING_TOOLS,
   SSH_REQUEST_ACCESS,
   SSH_EXEC,
+  FILE_ACCESS_TOOL,
 ])
 
 /**
@@ -458,6 +472,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   genui?: GenUiTools
   /** Visual decision (`request_decision`) tool group. */
   decision?: DecisionTools
+  /** macOS file access permission request (`request_file_access`) tool. */
+  fileAccess?: FileAccessTools
   /** Managed SSH Servers tool group; exposed only while enabled with at least one server. */
   ssh?: SshTools
   /** The tools the plugins that are on give agents; without it the service lists none. */
@@ -649,6 +665,7 @@ function entry(
         ...BOT_TOOL_NAMES,
         ...GENUI_TOOL_NAMES,
         ...DECISION_TOOL_NAMES,
+        ...FILE_ACCESS_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
         ...(tiered ? [GATEWAY_TOOL] : []),
@@ -1339,6 +1356,7 @@ export class ArtifactService {
       ...botTools,
       ...(this.deps.genui ? GENUI_TOOLS : []),
       ...(this.deps.decision ? DECISION_TOOLS : []),
+      ...(this.deps.fileAccess ? FILE_ACCESS_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
     ]
@@ -2742,6 +2760,15 @@ export class ArtifactService {
     if (decision && isDecisionToolName(name)) {
       try {
         return await decision.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const fileAccess = this.deps.fileAccess
+    if (fileAccess && isFileAccessToolName(name)) {
+      try {
+        return await fileAccess.call(caller, name, input, signal)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

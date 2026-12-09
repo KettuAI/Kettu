@@ -87,6 +87,8 @@ import usageWorkerPath from '../agent-host/usage/worker?modulePath'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { ContentCache } from './artifacts/content-cache'
 import { computerHostOptions } from './computer-use'
+import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
+import { saveFileAccessReopen } from '../agent-host/file-access/reopen'
 import { GrantRequests } from './grant-requests'
 import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
@@ -185,6 +187,8 @@ export interface AgentHostDeps {
       | { kind: 'html'; html: string; width: number; height: number }
       | { kind: 'artifact'; artifactId: string; version: number; frame: string },
   ) => Promise<{ png: Buffer; width: number; height: number } | null>
+  /** Relaunches Kettu to apply a newly granted macOS Full Disk Access permission. */
+  reopenForFileAccess?: () => boolean
   /** An agent's settings tool reads or changes the settings. */
   settingsCall?: (call: unknown) => SettingsCallAnswer
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
@@ -565,6 +569,7 @@ export class AgentHost {
         accountId: deps.accountId?.() ?? null,
         canResolveSystemProxy: deps.resolveSystemProxy !== undefined,
         hasMainBrowser: true,
+        isDesktopApp: true,
       }),
       startMessages: () => {
         const onBattery = deps.onBattery?.() ?? null
@@ -1366,6 +1371,71 @@ export class AgentHost {
             ...(rendered ? { width: rendered.width, height: rendered.height } : {}),
           }),
         )
+        break
+      }
+      case 'host:file-access-probe': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        void fullDiskAccessStatus()
+          .catch(() => 'unknown' as const)
+          .then((status) => this.host.post({ type: 'file-access-probe-result', callId, status }))
+        break
+      }
+      case 'host:file-access-pick-copy': {
+        const { callId, sessionId, defaultPath } = message
+        if (!Number.isSafeInteger(callId)) break
+        void pickAndCopyFile({
+          sessionId,
+          defaultPath,
+          userDataPath: app.getPath('userData'),
+        })
+          .catch((error: unknown) => ({
+            error: error instanceof Error ? error.message : String(error),
+          }))
+          .then((res) =>
+            this.host.post({
+              type: 'file-access-pick-copy-result',
+              callId,
+              ...res,
+            }),
+          )
+        break
+      }
+      case 'host:file-access-copy-protected': {
+        const { callId, sourcePath, destDir } = message
+        if (!Number.isSafeInteger(callId)) break
+        void copyProtectedAttachmentInMain(sourcePath, destDir)
+          .catch((error: unknown) => ({
+            copiedPath: null,
+            error: error instanceof Error ? error.message : String(error),
+          }))
+          .then((res) =>
+            this.host.post({
+              type: 'file-access-copy-protected-result',
+              callId,
+              ...res,
+            }),
+          )
+        break
+      }
+      case 'host:file-access-reopen': {
+        const { callId, sessionId, entryId, paths, access, source } = message
+        if (!Number.isSafeInteger(callId)) break
+        void saveFileAccessReopen(app.getPath('userData'), [
+          { sessionId, entryId, paths, access, source },
+        ])
+          .then(() => {
+            const ok = this.deps.reopenForFileAccess?.() ?? false
+            this.host.post({ type: 'file-access-reopen-result', callId, ok })
+          })
+          .catch((error: unknown) => {
+            this.host.post({
+              type: 'file-access-reopen-result',
+              callId,
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          })
         break
       }
       case 'host:resolve-proxy': {

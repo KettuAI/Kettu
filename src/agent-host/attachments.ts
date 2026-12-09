@@ -575,6 +575,11 @@ export class Attachments {
     return this.file.flush()
   }
 
+  /** Folder where sent attachment copies live (including per-session copies). */
+  get sentFolder(): string {
+    return this.sentDir
+  }
+
   private get sentDir(): string {
     return path.join(this.dir, 'sent')
   }
@@ -678,6 +683,13 @@ export async function sendAttachment(
   store: Attachments,
   record: AttachmentRecord,
   prompt: PromptCapabilities | null,
+  options?: {
+    /**
+     * On macOS without Full Disk Access, copies a protected path-only file into attachment storage
+     * before sending so the agent can read the copy without hitting EPERM.
+     */
+    copyProtectedPath?: (realPath: string, sentDir: string) => Promise<string | null>
+  },
 ): Promise<SentAttachment> {
   if (record.type === 'text') {
     const data = await store.bytes(record)
@@ -757,6 +769,19 @@ export async function sendAttachment(
     prompt,
     resolved.size,
   )
+  if (sent.sent === 'linked' && options?.copyProtectedPath) {
+    const copiedPath = await options
+      .copyProtectedPath(resolved.real, store.sentFolder)
+      .catch(() => null)
+    if (copiedPath) {
+      const copiedUri = pathToFileURL(copiedPath).href
+      return {
+        block: linkBlock(copiedUri, record.name, record.mimeType, sent.size),
+        changes: { uri: copiedUri, sent: 'linked', size: sent.size, blob: null },
+        blob: null,
+      }
+    }
+  }
   return {
     block: sent.block,
     changes: { uri, sent: sent.sent, size: sent.size, blob: null },

@@ -125,6 +125,7 @@
     "origin": "Wants to open",
     "app": "Wants to use",
     "setup": "Wants to use your computer",
+    "fileAccess": "Needs macOS file access",
     "step": "Needs you to do a step",
     "decision_one": "Decision · {{count}} option",
     "decision_other": "Decision · {{count}} options",

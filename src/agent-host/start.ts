@@ -77,6 +77,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       accountId: message.accountId ?? null,
       canResolveSystemProxy: message.canResolveSystemProxy === true,
       hasMainBrowser: message.hasMainBrowser === true,
+      isDesktopApp: message.isDesktopApp === true,
       send,
       onCreated: (created) => {
         createdHost = created
@@ -266,6 +267,36 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
               typeof message.width === 'number' ? message.width : undefined,
               typeof message.height === 'number' ? message.height : undefined,
             ),
+          )
+        }
+        break
+      case 'file-access-probe-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) => h.fileAccessProbeResult(message.callId, message.status))
+        }
+        break
+      case 'file-access-pick-copy-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) =>
+            h.fileAccessPickCopyResult(message.callId, {
+              ...(message.copied ? { copied: message.copied } : {}),
+              ...(message.cancelled ? { cancelled: message.cancelled } : {}),
+              ...(message.error ? { error: message.error } : {}),
+            }),
+          )
+        }
+        break
+      case 'file-access-copy-protected-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) =>
+            h.fileAccessCopyProtectedResult(message.callId, message.copiedPath, message.error),
+          )
+        }
+        break
+      case 'file-access-reopen-result':
+        if (Number.isSafeInteger(message.callId)) {
+          withCreatedHost((h) =>
+            h.fileAccessReopenResult(message.callId, message.ok, message.error),
           )
         }
         break

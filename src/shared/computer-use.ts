@@ -2,6 +2,7 @@
 // on, through the `computer_*` tools of the `kettu` MCP server.
 
 import type { ActiveControl, SurfaceControl } from './control'
+import type { FileAccessStatus } from './file-access'
 
 /** The tools the `kettu` MCP server offers, which the agent host runs through Cua Driver. */
 export const COMPUTER_TOOL_NAMES = [
@@ -212,9 +213,10 @@ export type ComputerPermission = 'granted' | 'denied' | 'not-determined' | 'unkn
 export interface ComputerUseStatus {
   /** The build carries the driver; a development checkout may not have fetched it. */
   driver: boolean
-  /** macOS: Accessibility and Screen Recording, which Kettu holds for the driver. */
+  /** macOS: Accessibility, Screen Recording, and Full Disk Access held by Kettu. */
   accessibility: ComputerPermission | null
   screenRecording: ComputerPermission | null
+  fullDiskAccess?: FileAccessStatus | null
   /** Linux: the desktop session's kind and desktop, which decide what the driver can do. */
   sessionType: 'x11' | 'wayland' | null
   desktop: string | null

@@ -3637,6 +3637,36 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: void
   }
+  // macOS file access cards: decline, single-file picker copy, live probe, reopen, and fallback actions.
+  'fileAccess.decline': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
+  'fileAccess.pickFile': {
+    params: {
+      sessionId: string
+      entryId: string
+      path?: string
+      runningSend?: 'queue' | 'steer'
+    }
+    result: { cancelled: boolean; copiedPath?: string }
+  }
+  'fileAccess.probe': {
+    params: { sessionId?: string; entryId?: string }
+    result: { granted: boolean }
+  }
+  'fileAccess.reopen': {
+    params: { sessionId: string; entryId: string }
+    result: { ok: boolean }
+  }
+  'fileAccess.dismissFallback': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
+  'fileAccess.completeFallback': {
+    params: { sessionId: string; entryId: string; runningSend?: 'queue' | 'steer' }
+    result: { sent: boolean }
+  }
   // Managed SSH Servers: session approval card answers, active leases, and live connection probes.
   'sessions.answerSshAccess': {
     params: {
@@ -4305,6 +4335,12 @@ export const HOST_METHODS = [
   'computer.handBack',
   'computer.show',
   'computer.declineSetup',
+  'fileAccess.decline',
+  'fileAccess.pickFile',
+  'fileAccess.probe',
+  'fileAccess.reopen',
+  'fileAccess.dismissFallback',
+  'fileAccess.completeFallback',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',

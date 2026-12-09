@@ -146,6 +146,8 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
       return entry.status === 'waiting'
     case 'decision':
       return entry.status === 'waiting'
+    case 'file_access':
+      return entry.source === 'tool' && entry.outcome === null
     default:
       return false
   }
@@ -540,6 +542,11 @@ function accessEntryMeta(
       return { requestKind: 'access', title: entry.appName, mono: false }
     case 'computer_setup':
       return { requestKind: 'access', title: fallback, mono: false }
+    case 'file_access': {
+      const first = entry.paths[0]
+      const name = first ? first.replace(/\/+$/, '').split('/').pop() || first : fallback
+      return { requestKind: 'access', title: name, mono: false }
+    }
     case 'control_ask':
       return {
         requestKind: 'step',
@@ -814,6 +821,12 @@ export function settledOutcomeOf(entry: ThreadEntry): SettledOutcome | null {
       return entry.status === 'accepted' || entry.status === 'written'
         ? { kind: 'allowed', deviceName: null }
         : { kind: 'denied', deviceName: null }
+    case 'file_access':
+      if (!entry.outcome) return null
+      return {
+        kind: entry.outcome === 'granted' || entry.outcome === 'copied' ? 'allowed' : 'denied',
+        deviceName: null,
+      }
     default:
       return { kind: 'answered', deviceName: null }
   }

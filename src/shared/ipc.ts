@@ -39,6 +39,7 @@ import type {
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
 import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
+import type { FileAccessStatus } from './file-access'
 import type { EditorApp, EditorList } from './editors'
 import type { AttentionNotice } from './attention'
 import type { BusySession, BusyTerminal } from './host-control'
@@ -815,6 +816,12 @@ export interface IpcInvokeContract {
   'computer:request-permission': { args: [kind: ComputerPermissionKind]; result: void }
   /** The icon of an app a session uses, as a data URL; null when the system has none. */
   'computer:app-icon': { args: [path: string]; result: string | null }
+  /** Read-only probe of macOS Full Disk Access from a fresh child process. */
+  'file-access:status': { args: []; result: FileAccessStatus }
+  /** Opens macOS System Settings › Privacy & Security › Full Disk Access. */
+  'file-access:open-settings': { args: []; result: void }
+  /** Starts a native drag of the running Kettu.app bundle for dropping into System Settings. */
+  'file-access:start-app-drag': { args: []; result: boolean }
   /** The sites each project always lets agents open. */
   'browser:allowed-sites': { args: []; result: AllowedSites[] }
   'browser:remove-allowed-site': { args: [projectPath: string, origin: string]; result: void }
@@ -1540,6 +1547,12 @@ export interface KettuApi {
     requestPermission(kind: ComputerPermissionKind): Promise<void>
     /** The icon of the app at `path`, the bundle on macOS, as a data URL; null when none. */
     appIcon(path: string): Promise<string | null>
+  }
+  /** macOS Full Disk Access status, System Settings deep link, and Kettu.app drag helper. */
+  fileAccess: {
+    status(): Promise<FileAccessStatus>
+    openSettings(): Promise<void>
+    startAppDrag(): Promise<boolean>
   }
   /** The side panel's browser, one per session with its tabs, all in one profile. */
   browser: {

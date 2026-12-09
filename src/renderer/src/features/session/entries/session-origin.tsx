@@ -156,23 +156,30 @@ export function KettuResumeDivider({
     .join('\n\n')
     .trim()
   const expandable = promptText.length > 0
-  const prefix =
-    event.kind === 'retried'
-      ? t('kettuEvent.resumeDivider.prefix.retry')
-      : event.reason === 'update'
-        ? event.version
-          ? t('kettuEvent.resumeDivider.prefix.update', { version: event.version })
-          : t('kettuEvent.resumeDivider.prefix.updateBare')
-        : event.reason === 'crash'
-          ? t('kettuEvent.resumeDivider.prefix.crash')
-          : t('kettuEvent.resumeDivider.prefix.restart')
-  const suffix =
-    event.kind === 'retried' || event.waiting === undefined
-      ? t('kettuEvent.resumeDivider.suffix.default')
-      : event.waiting === 'background'
-        ? t('kettuEvent.resumeDivider.suffix.background')
-        : t('kettuEvent.resumeDivider.suffix.user')
-  const label = t('kettuEvent.resumeDivider.label', { prefix, suffix })
+  const label =
+    event.kind === 'file_access_reopened'
+      ? t('kettuEvent.fileAccessReopened')
+      : event.kind === 'file_access_allowed'
+        ? t('kettuEvent.fileAccessAllowed', { label: event.label })
+        : (() => {
+            const prefix =
+              event.kind === 'retried'
+                ? t('kettuEvent.resumeDivider.prefix.retry')
+                : event.reason === 'update'
+                  ? event.version
+                    ? t('kettuEvent.resumeDivider.prefix.update', { version: event.version })
+                    : t('kettuEvent.resumeDivider.prefix.updateBare')
+                  : event.reason === 'crash'
+                    ? t('kettuEvent.resumeDivider.prefix.crash')
+                    : t('kettuEvent.resumeDivider.prefix.restart')
+            const suffix =
+              event.kind === 'retried' || event.waiting === undefined
+                ? t('kettuEvent.resumeDivider.suffix.default')
+                : event.waiting === 'background'
+                  ? t('kettuEvent.resumeDivider.suffix.background')
+                  : t('kettuEvent.resumeDivider.suffix.user')
+            return t('kettuEvent.resumeDivider.label', { prefix, suffix })
+          })()
 
   return (
     <Collapsible open={expandable && open} onOpenChange={setOpen} className={className}>

@@ -24,7 +24,8 @@
     "hosts": "Hosts",
     "devices": "Mobile devices",
     "ssh-servers": "SSH servers",
-    "computer-use": "Computer use"
+    "computer-use": "Computer use",
+    "system-permissions": "System permissions"
   },
   "page": {
     "title": "Settings",
@@ -2106,7 +2107,9 @@
     "devices": "Simulators and phones agents may use without asking.",
     "ssh-servers": "Host-local SSH inventory with isolated credentials, host-key pinning, and per-session approval cards.",
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
-    "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time."
+    "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time.",
+    "system-permissions": "What macOS lets Kettu do on this Mac. Agents and terminals in Kettu get the same.",
+    "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same."
   },
   "archived": {
     "description": "{{project}} · archived {{when}}",
@@ -4535,6 +4538,25 @@
       "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
       "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut."
+    }
+  },
+  "systemPermissions": {
+    "on": "On",
+    "off": "Off",
+    "openSettings": "Open System Settings",
+    "finishOnMac": "Finish this on the Mac",
+    "fullDiskAccess": {
+      "name": "Full Disk Access",
+      "description": "Open other apps’ data, Mail, Messages and protected folders when an agent reads them.",
+      "keywords": "full disk access privacy tcc protected files mail messages containers"
+    },
+    "accessibility": {
+      "name": "Accessibility",
+      "description": "Computer use: click and type in apps."
+    },
+    "screenRecording": {
+      "name": "Screen Recording",
+      "description": "Computer use: see app windows."
     }
   }
 }
