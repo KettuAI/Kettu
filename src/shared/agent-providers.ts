@@ -107,6 +107,7 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     codex: ['responses'],
     opencode: ['anthropic', 'chat', 'responses'],
     pi: ['anthropic', 'chat', 'responses'],
+    deepseek: ['chat', 'responses', 'anthropic'],
   }
 
 export function supportedProtocolsForHarness(harnessId: HarnessId): readonly ProviderProtocol[] {

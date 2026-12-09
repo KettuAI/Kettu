@@ -839,9 +839,13 @@ function ProviderBindingDialog({
             parsedContext !== null && Number.isFinite(parsedContext) && parsedContext > 0
               ? parsedContext
               : null,
-          terminal: {
-            enabled: terminalEnabled,
-          },
+          ...(configFile
+            ? {
+                terminal: {
+                  enabled: terminalEnabled,
+                },
+              }
+            : {}),
         },
       })
       onSaved(next)
@@ -927,33 +931,27 @@ function ProviderBindingDialog({
             </SettingsField>
           </div>
 
-          <div className="kettu-sd__choice kmp-term" data-checked={terminalEnabled || undefined}>
-            <label>
-              <span className="ui-sg-label">
-                <b>{t('agents.modelProviders.terminalTitle')}</b>
-                <small>
-                  {t('agents.modelProviders.terminalDescBefore')}
-                  {configFile ? (
-                    <>
-                      {' '}
-                      <code>{configFile}</code>{' '}
-                    </>
-                  ) : (
-                    ' '
-                  )}
-                  {t('agents.modelProviders.terminalDescAfter')}
-                </small>
-              </span>
-              <SettingSwitch
-                label={t('agents.modelProviders.terminalTitle')}
-                checked={terminalEnabled}
-                onChange={setTerminalEnabled}
-              />
-            </label>
-            {terminalEnabled && (
-              <p className="kmp-term__hint">{t('agents.modelProviders.terminalDirectHint')}</p>
-            )}
-          </div>
+          {configFile && (
+            <div className="kettu-sd__choice kmp-term" data-checked={terminalEnabled || undefined}>
+              <label>
+                <span className="ui-sg-label">
+                  <b>{t('agents.modelProviders.terminalTitle')}</b>
+                  <small>
+                    {t('agents.modelProviders.terminalDescBefore')} <code>{configFile}</code>{' '}
+                    {t('agents.modelProviders.terminalDescAfter')}
+                  </small>
+                </span>
+                <SettingSwitch
+                  label={t('agents.modelProviders.terminalTitle')}
+                  checked={terminalEnabled}
+                  onChange={setTerminalEnabled}
+                />
+              </label>
+              {terminalEnabled && (
+                <p className="kmp-term__hint">{t('agents.modelProviders.terminalDirectHint')}</p>
+              )}
+            </div>
+          )}
 
           <ControlError error={error} wrap />
         </SettingsDialogBody>

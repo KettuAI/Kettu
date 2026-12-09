@@ -30,6 +30,7 @@ import {
 import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
+import type { DshProviderLaunchPayload } from '../providers/adapters'
 import {
   addTokenTotals,
   type MapperContext,
@@ -132,6 +133,8 @@ interface Proc {
   ready: Promise<void>
   /** The `--patch` file with the home's model routes and the session's MCP servers. */
   folder: string | null
+  /** 临时 `--patch` 目录清理任务（幂等，供 stop 等待彻底删除）。 */
+  cleanup?: Promise<void>
   stopping: boolean
 }
 
@@ -282,6 +285,70 @@ export function mcpPatch(servers: readonly McpServer[]): {
     }
   })
   return { yaml: taken.size > 0 ? `${lines.join('\n')}\n` : '', env }
+}
+
+/**
+ * 将单会话纯静态直连模型服务商配置编译为 `dsh --profile sdk --patch` 的临时 YAML 覆盖行与内存环境变量：
+ * - 仅写入会话级临时 patch，不修改用户原有的 `cordis.patch.yml` 或 `.credentials.yaml`；
+ * - 严禁将密钥或请求头值明文写入磁盘：密钥走 `apiKeyEnv`，请求头走 `!!js process.env.*`，
+ *   所有环境变量名均包含 `SECRET`，使 `dsh` 自动将其从工具子进程中隔离。
+ */
+export function providerPatch(spec: DshProviderLaunchPayload): {
+  yaml: string
+  env: Record<string, string>
+} {
+  const env: Record<string, string> = {}
+  const q = (value: string): string => JSON.stringify(value)
+  const lines: string[] = [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    `      ${q(spec.providerKey)}:`,
+    `        displayName: ${q(spec.displayName)}`,
+    `        api: ${q(spec.api)}`,
+    `        baseURL: ${q(spec.baseUrl)}`,
+  ]
+  if (spec.apiKey !== null) {
+    const keyEnv = 'KETTU_PROVIDER_SECRET_KEY'
+    env[keyEnv] = spec.apiKey
+    lines.push(`        apiKeyEnv: ${q(keyEnv)}`)
+  }
+  const headerEntries = Object.entries(spec.headers ?? {})
+  if (headerEntries.length > 0) {
+    lines.push('        headers:')
+    headerEntries.forEach(([name, value], index) => {
+      const headerEnv = `KETTU_PROVIDER_SECRET_HEADER_${index}`
+      env[headerEnv] = value
+      lines.push(`          ${q(name)}: !!js process.env.${headerEnv}`)
+    })
+  }
+  lines.push('        models:')
+  for (const model of spec.models) {
+    lines.push(`          - id: ${q(model.id)}`)
+    lines.push(`            name: ${q(model.name)}`)
+    if (
+      typeof model.contextWindow === 'number' &&
+      Number.isInteger(model.contextWindow) &&
+      model.contextWindow > 0
+    ) {
+      lines.push(`            contextWindow: ${model.contextWindow}`)
+    }
+    if (
+      typeof model.maxTokens === 'number' &&
+      Number.isInteger(model.maxTokens) &&
+      model.maxTokens > 0
+    ) {
+      lines.push(`            maxTokens: ${model.maxTokens}`)
+    }
+    if (model.input && model.input.length > 0) {
+      lines.push(`            input: [${model.input.map(q).join(', ')}]`)
+    }
+  }
+  lines.push('- id: agent-default-model')
+  lines.push('  config:')
+  lines.push(`    provider: ${q(spec.providerKey)}`)
+  lines.push(`    model: ${q(spec.model)}`)
+  return { yaml: `${lines.join('\n')}\n`, env }
 }
 
 /** The plan card's answer as dsh's: Approve, or Keep planning with what to change. */
@@ -575,6 +642,12 @@ export class DshConnection implements AgentConnection {
 
   /** Keeps the session on a model the home lists, and on a level that model has. */
   private settle(session: Session): ModelChoice | null {
+    const dshProvider = session.options.providerLaunch?.dshProvider
+    if (dshProvider) {
+      session.model = dshProvider.model
+      session.effort = null
+      return null
+    }
     const listed = this.models.find((choice) => choice.value === session.model)
     if (listed) {
       // A level the model lacks goes to the nearest lower one it has, else to its own.
@@ -634,12 +707,15 @@ export class DshConnection implements AgentConnection {
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     this.assertOpen()
-    await this.refresh()
-    // A session goes by dsh's own list: the first waits for it, as does Kettu's own read of the
-    // options, which is also how it learns that a sign-in was made.
-    if (options.hidden || this.listed === null) await this.listSoon()
-    if (options.hidden && this.reported === 'none') {
-      throw new AgentRequestError('auth_required', t('dsh.noModel'))
+    const dshProvider = options.providerLaunch?.dshProvider
+    if (!dshProvider) {
+      await this.refresh()
+      // A session goes by dsh's own list: the first waits for it, as does Kettu's own read of the
+      // options, which is also how it learns that a sign-in was made.
+      if (options.hidden || this.listed === null) await this.listSoon()
+      if (options.hidden && this.reported === 'none') {
+        throw new AgentRequestError('auth_required', t('dsh.noModel'))
+      }
     }
     // dsh makes the id a folder name, so it stays short and plain.
     const sessionId = `kettu-${randomUUID().replace(/-/g, '')}`
@@ -653,8 +729,11 @@ export class DshConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     this.assertOpen()
-    await this.refresh()
-    if (this.listed === null) await this.listSoon()
+    const dshProvider = options.providerLaunch?.dshProvider
+    if (!dshProvider) {
+      await this.refresh()
+      if (this.listed === null) await this.listSoon()
+    }
     const existing = this.sessions.get(sessionId)
     if (existing) {
       existing.options = options
@@ -812,6 +891,14 @@ export class DshConnection implements AgentConnection {
     switch (optionId) {
       case CONFIG.model:
       case CONFIG.effort: {
+        const dshProvider = session.options.providerLaunch?.dshProvider
+        if (dshProvider) {
+          if (optionId === CONFIG.model && value === dshProvider.model) break
+          throw new AgentRequestError(
+            'agent_error',
+            t('agentRun.noChoice', { option: optionId, value }),
+          )
+        }
         // A model added in dsh since the home was last read is one of its models too.
         if (optionId === CONFIG.model && !this.models.some((choice) => choice.value === value)) {
           await this.refresh()
@@ -909,34 +996,55 @@ export class DshConnection implements AgentConnection {
   private async spawn(session: Session): Promise<Proc> {
     const { spec, env } = this.context
     const servers = session.options.mcpServers ?? []
-    const patch = mcpPatch(servers)
-    await this.refresh()
-    if (this.listed === null) await this.listSoon()
-    // A model the user removed in dsh since leaves the session on another, which its menu shows.
-    const { model, effort } = session
-    this.settle(session)
-    if (session.model !== model || session.effort !== effort) this.config(session)
-    // The routes' rows come as the user wrote them in dsh's own files.
-    const rows = `${this.routes.yaml}${patch.yaml}`
+    const mcp = mcpPatch(servers)
+    const dshProvider = session.options.providerLaunch?.dshProvider
+    let rows: string
+    let extraEnv: Record<string, string>
+    if (dshProvider) {
+      const provider = providerPatch(dshProvider)
+      rows = `${provider.yaml}${mcp.yaml}`
+      extraEnv = { ...provider.env, ...mcp.env }
+    } else {
+      await this.refresh()
+      if (this.listed === null) await this.listSoon()
+      // A model the user removed in dsh since leaves the session on another, which its menu shows.
+      const { model, effort } = session
+      this.settle(session)
+      if (session.model !== model || session.effort !== effort) this.config(session)
+      // The routes' rows come as the user wrote them in dsh's own files.
+      rows = `${this.routes.yaml}${mcp.yaml}`
+      extraEnv = mcp.env
+    }
     let folder: string | null = null
     const args = [...spec.args, '--profile', 'sdk']
     if (rows) {
       folder = await mkdtemp(path.join(os.tmpdir(), 'kettu-dsh-'))
       const file = path.join(folder, 'kettu.patch.yml')
-      await writeFile(file, rows, { mode: 0o600 })
+      try {
+        await writeFile(file, rows, { mode: 0o600 })
+      } catch (error) {
+        await rm(folder, { recursive: true, force: true }).catch(() => {})
+        throw error
+      }
       args.push('--patch', file)
     }
-    const child = this.context.spawn({
-      command: spec.command,
-      args,
-      cwd: session.cwd,
-      env: {
-        ...env,
-        ...spec.env,
-        ...patch.env,
-        DSH_PERMISSION_MODE: session.preset,
-      },
-    })
+    let child: ChildProcess
+    try {
+      child = this.context.spawn({
+        command: spec.command,
+        args,
+        cwd: session.cwd,
+        env: {
+          ...env,
+          ...spec.env,
+          ...extraEnv,
+          DSH_PERMISSION_MODE: session.preset,
+        },
+      })
+    } catch (error) {
+      if (folder) await rm(folder, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
     const { stream, close } = messageStream({
       kind: 'stdio',
       stdin: child.stdin!,
@@ -968,10 +1076,20 @@ export class DshConnection implements AgentConnection {
   }
 
   private async handshake(session: Session, proc: Proc): Promise<void> {
-    const model = this.settle(session)
-    if (!model) throw new AgentRequestError('auth_required', t('dsh.noModel'))
-    const provider = model.provider ?? this.signedIn ?? 'deepseek-official'
-    const effort = session.effort === DEFAULT_LEVEL ? null : session.effort
+    const dshProvider = session.options.providerLaunch?.dshProvider
+    let provider: string
+    let modelId: string
+    let effort: string | null = null
+    if (dshProvider) {
+      provider = dshProvider.providerKey
+      modelId = dshProvider.model
+    } else {
+      const model = this.settle(session)
+      if (!model) throw new AgentRequestError('auth_required', t('dsh.noModel'))
+      provider = model.provider ?? this.signedIn ?? 'deepseek-official'
+      modelId = model.model
+      effort = session.effort === DEFAULT_LEVEL ? null : session.effort
+    }
     const timeout = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error(t('dsh.didNotStart'))), INITIALIZE_TIMEOUT_MS).unref(),
     )
@@ -980,7 +1098,7 @@ export class DshConnection implements AgentConnection {
         cwd: session.cwd,
         approvalRequests: true,
         provider,
-        model: model.model,
+        model: modelId,
         ...(effort !== null ? { reasoningEffort: effort } : {}),
         capabilities: { userQuestions: true },
       }),
@@ -1027,10 +1145,20 @@ export class DshConnection implements AgentConnection {
     }
     if (proc.child.exitCode === null && proc.child.signalCode === null) proc.child.kill()
     await proc.rpc.closed
+    await this.cleanFolder(proc)
+  }
+
+  private cleanFolder(proc: Proc): Promise<void> {
+    if (proc.cleanup) return proc.cleanup
+    const folder = proc.folder
+    if (!folder) return Promise.resolve()
+    proc.folder = null
+    proc.cleanup = rm(folder, { recursive: true, force: true }).catch(() => {})
+    return proc.cleanup
   }
 
   private exited(session: Session, proc: Proc): void {
-    if (proc.folder) void rm(proc.folder, { recursive: true, force: true })
+    void this.cleanFolder(proc)
     if (session.proc === proc) session.proc = null
     const turn = session.turn
     if (!turn) return
@@ -1214,6 +1342,7 @@ export class DshConnection implements AgentConnection {
         break
       }
       case 'model/selection': {
+        if (session.options.providerLaunch?.dshProvider) break
         const data = event.data as EventData['model/selection']
         const model = choiceOf(this.models, data.provider, data.model)
         if (!model) break
@@ -1234,6 +1363,8 @@ export class DshConnection implements AgentConnection {
 
   /** The id of the session's model, which its usage is counted under. */
   private modelId(session: Session): string {
+    const dshProvider = session.options.providerLaunch?.dshProvider
+    if (dshProvider) return dshProvider.model
     return this.models.find((choice) => choice.value === session.model)?.model ?? session.model
   }
 

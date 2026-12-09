@@ -151,25 +151,28 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
 
 describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）', () => {
   async function createHarness(params?: {
+    agentId?: 'claude-code' | 'deepseek'
     agentProvidersConfig?: Partial<Record<AgentId, AgentProvidersConfig>>
     newSessionError?: Error
     rememberedModel?: string
+    providerOverrides?: Partial<ModelProvider>
   }) {
+    const agentId = params?.agentId ?? 'claude-code'
     const dir = await makeTempDir('kettu-session-iso-')
     const repoDir = path.join(dir, 'repo')
     await writeFile(path.join(dir, 'dummy'), '')
-    const provider = makeProvider()
+    const provider = makeProvider(params?.providerOverrides)
     const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
       ...(params?.agentProvidersConfig ?? {}),
     }
     const key = randomBytes(32)
     const agentProviders = new AgentProviderManager({
       agents: {
-        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
-        nameOf: () => 'Claude Code',
+        harnessOf: (id) => (id === agentId ? agentId : null),
+        nameOf: () => (agentId === 'deepseek' ? 'DeepSeek Harness' : 'Claude Code'),
         envOf: () => ({}),
         configDirOf: () => null,
-        listAgentIds: () => ['claude-code'],
+        listAgentIds: () => [agentId],
       },
       persistence: {
         read: (id) => persisted[id] ?? { bindings: [] },
@@ -233,15 +236,15 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     })
     await optionsStore.load()
     if (params?.rememberedModel) {
-      optionsStore.started('claude-code', [modelOption], repoDir)
-      optionsStore.chose('claude-code', modelOption, params.rememberedModel, [modelOption])
+      optionsStore.started(agentId, [modelOption], repoDir)
+      optionsStore.chose(agentId, modelOption, params.rememberedModel, [modelOption])
     }
 
     const sessions = new SessionManager({
       platform: 'darwin',
       agents: {
         has: () => true,
-        name: () => 'Claude Code',
+        name: () => (agentId === 'deepseek' ? 'DeepSeek Harness' : 'Claude Code'),
         isDisabled: () => false,
         assertEnabled: () => {},
         runningConfig: () => null,
@@ -336,5 +339,66 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     ).toBe(false)
     // 使用第三方服务商不篡改全局官方 signedIn 状态。
     expect(signedIn).not.toHaveBeenCalled()
+  })
+
+  it('DeepSeek 静态服务商会话装配 dshProvider、跳过官方记忆模型覆写，且 401 绝不锁死全局登录态', async () => {
+    const { sessions, repoDir, receivedOptions, setConfigCalls, signedIn } = await createHarness({
+      agentId: 'deepseek',
+      rememberedModel: 'claude-opus-4-1',
+      providerOverrides: {
+        endpoints: {
+          anthropic: 'https://api.deepseek.com/anthropic',
+          chat: 'https://api.deepseek.com/v1',
+        },
+      },
+    })
+
+    // 1) 未指定 provider 时零侵入透传（不注入 providerLaunch）
+    await sessions.prepare({ agentId: 'deepseek', projectPath: repoDir }, 'win-1')
+    expect(receivedOptions[0].providerLaunch).toBeUndefined()
+
+    // 2) 显式选用静态服务商时装配 dshProvider 且跳过官方记忆模型覆写、不触发 signedIn
+    setConfigCalls.length = 0
+    signedIn.mockClear()
+    await sessions.prepare(
+      {
+        agentId: 'deepseek',
+        projectPath: repoDir,
+        provider: { providerId: 'deepseek', model: 'deepseek-chat' },
+        replace: true,
+      },
+      'win-1',
+    )
+    expect(receivedOptions[1].providerLaunch?.dshProvider).toMatchObject({
+      providerKey: 'kettu_deepseek',
+      api: 'openai-completions',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-ds-test-key',
+    })
+    expect(
+      setConfigCalls.some((c) => c.optionId === 'model' && c.value === 'claude-opus-4-1'),
+    ).toBe(false)
+    expect(signedIn).not.toHaveBeenCalled()
+
+    // 3) DeepSeek 第三方服务商会话遇 auth_required 绝不调用 agents.authRequired 锁死全局登录态
+    const failing = await createHarness({
+      agentId: 'deepseek',
+      newSessionError: new AgentRequestError('auth_required', '401 invalid custom key'),
+      providerOverrides: {
+        endpoints: { chat: 'https://api.deepseek.com/v1' },
+      },
+    })
+    await expect(
+      failing.sessions.prepare(
+        {
+          agentId: 'deepseek',
+          projectPath: failing.repoDir,
+          provider: { providerId: 'deepseek', model: 'deepseek-chat' },
+        },
+        'win-1',
+      ),
+    ).rejects.toThrow(/401 invalid custom key/)
+    expect(failing.authRequired).not.toHaveBeenCalled()
   })
 })
