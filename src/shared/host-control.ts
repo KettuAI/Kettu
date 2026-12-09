@@ -58,6 +58,7 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from './plugin-sync'
+import type { ClientForwardTunnel, RemoteTransferItem } from './remote/transfers'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
 import type { InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
@@ -1164,6 +1165,44 @@ export type MainToRemoteHost =
     }
   // 插件被禁用或卸载时，要求 remote-host 立即关闭该插件归属的全部端口隧道。
   | { type: 'remote-host:plugin-tunnels-close'; pluginId: string }
+  // 内置客户端端口隧道：打开、关闭、列举与探测远端主机监听端口。
+  | {
+      type: 'remote-host:client-tunnel-open'
+      requestId: number
+      hostId: string
+      remoteHost?: string
+      remotePort: number
+      localPort?: number
+    }
+  | { type: 'remote-host:client-tunnel-close'; requestId: number; tunnelId: string }
+  | { type: 'remote-host:client-tunnel-list'; requestId: number; hostId?: string }
+  | { type: 'remote-host:client-ports-discover'; requestId: number; hostId: string }
+  // 内置双向文件/目录流式传输（pull-file / pull-archive / push-file）与取消。
+  | {
+      type: 'remote-host:file-transfer-start'
+      transferId: string
+      hostId: string
+      op:
+        | { kind: 'pull-file'; path: string; projectPath?: string; destPath: string; name: string }
+        | {
+            kind: 'pull-archive'
+            paths: string[]
+            projectPath?: string
+            archiveName?: string
+            destPath: string
+            name: string
+          }
+        | {
+            kind: 'push-file'
+            localPath: string
+            filename?: string
+            targetDir?: string
+            projectPath?: string
+            overwrite?: 'rename' | 'replace'
+            name: string
+          }
+    }
+  | { type: 'remote-host:file-transfer-cancel'; transferId: string }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1348,6 +1387,28 @@ export type RemoteHostToMain =
   | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
   // 应答主进程的本机回环监听端口探测请求。
   | { type: 'remote-host:ports-list'; requestId: number; ports: DiscoveredLoopbackPort[] }
+  // 应答内置客户端端口隧道打开/关闭/列举与远端端口探测。
+  | {
+      type: 'remote-host:client-tunnel-result'
+      requestId: number
+      ok: boolean
+      tunnel?: ClientForwardTunnel
+      error?: string
+    }
+  | {
+      type: 'remote-host:client-tunnels-list'
+      requestId: number
+      tunnels: ClientForwardTunnel[]
+    }
+  | {
+      type: 'remote-host:client-ports-result'
+      requestId: number
+      ok: boolean
+      ports?: DiscoveredLoopbackPort[]
+      error?: string
+    }
+  // 内置文件/目录传输的实时进度与终态事件。
+  | { type: 'remote-host:file-transfer-event'; item: RemoteTransferItem }
   // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
   | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
   // 收到同账号其他在线配对主机推送的配置同步变更通知。

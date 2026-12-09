@@ -1,0 +1,690 @@
+// Full-filesystem browser modal for any paired remote host (or the local host), powered by `fs.*` RPCs
+// and built-in streaming download / archive / upload transfers.
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  ArrowReloadHorizontalIcon,
+  ArrowUp01Icon,
+  Copy01Icon,
+  Delete02Icon,
+  Download01Icon,
+  EyeIcon,
+  File01Icon,
+  FileUploadIcon,
+  FloppyDiskIcon,
+  Folder01Icon,
+  FolderAddIcon,
+  FolderOpenIcon,
+  PencilEdit02Icon,
+  ViewOffIcon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { useTranslation } from 'react-i18next'
+import type { FileContent, HostFsEntry, HostFsRoot } from '@shared/files'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
+import { toast } from '@renderer/components/ui/toast'
+import { errorMessage, hostAt } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
+import { formatStorageBytes } from '@renderer/stores/remote-data-services'
+import { downloadHostArchive, downloadHostFile, uploadHostFiles } from '@renderer/stores/transfers'
+import { useWebHostStore } from '@renderer/stores/web-host'
+
+function joinHostPath(dir: string, name: string, sep: '/' | '\\'): string {
+  if (!dir) return name
+  const endsWithSep = dir.endsWith('/') || dir.endsWith('\\')
+  return endsWithSep ? `${dir}${name}` : `${dir}${sep}${name}`
+}
+
+function isEntryDir(entry: HostFsEntry): boolean {
+  return entry.kind === 'dir' || (entry.kind === 'symlink' && entry.targetKind === 'dir')
+}
+
+export function HostFileBrowserDialog({
+  open,
+  onOpenChange,
+  hostId,
+  hostName,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** `null` for the local host (or Web's connected host). */
+  hostId: string | null
+  hostName: string
+}) {
+  const { t } = useTranslation('files')
+  const webHostId = useWebHostStore((s) => s.host?.id ?? 'web')
+  const transferHostId = hostId ?? (isWeb ? webHostId : null)
+  const canDownload = transferHostId !== null
+  const canUpload = !isWeb && hostId !== null
+
+  const [sep, setSep] = useState<'/' | '\\'>('/')
+  const [roots, setRoots] = useState<HostFsRoot[]>([])
+  const [currentPath, setCurrentPath] = useState('')
+  const [pathDraft, setPathDraft] = useState('')
+  const [parentPath, setParentPath] = useState<string | null>(null)
+  const [entries, setEntries] = useState<HostFsEntry[]>([])
+  const [truncated, setTruncated] = useState(false)
+  const [showHidden, setShowHidden] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const [selected, setSelected] = useState<HostFsEntry | null>(null)
+  const [preview, setPreview] = useState<FileContent | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const [draftText, setDraftText] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  const [creatingFolder, setCreatingFolder] = useState(false)
+  const [newFolderName, setNewFolderName] = useState('')
+  const [renamingPath, setRenamingPath] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+
+  const loadDir = useCallback(
+    async (targetPath: string, includeHidden: boolean) => {
+      setLoading(true)
+      setError(null)
+      try {
+        const res = await hostAt(hostId, 'fs.listDir', {
+          path: targetPath,
+          includeHidden,
+          limit: 2000,
+        })
+        setCurrentPath(res.path)
+        setPathDraft(res.path)
+        setParentPath(res.parent)
+        setEntries(res.entries)
+        setTruncated(res.truncated)
+      } catch (err) {
+        setError(errorMessage(err))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [hostId],
+  )
+
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    void Promise.resolve()
+      .then(async () => {
+        if (!active) return
+        setError(null)
+        setSelected(null)
+        setPreview(null)
+        setDraftText(null)
+        setFilter('')
+        setLoading(true)
+        const res = await hostAt(hostId, 'fs.roots', undefined)
+        if (!active) return
+        setSep(res.sep)
+        setRoots(res.roots)
+        await loadDir(res.home, showHidden)
+      })
+      .catch((err: unknown) => {
+        if (!active) return
+        setError(errorMessage(err))
+        setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+    // Load roots on open or host switch; showHidden toggles reload currentPath below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, hostId])
+
+  const openFilePreview = useCallback(
+    async (entry: HostFsEntry) => {
+      setSelected(entry)
+      setPreview(null)
+      setDraftText(null)
+      setPreviewError(null)
+      setPreviewLoading(true)
+      try {
+        const content = await hostAt(hostId, 'fs.read', { path: entry.path })
+        setPreview(content)
+        if (content.kind === 'text') setDraftText(content.text)
+      } catch (err) {
+        setPreviewError(errorMessage(err))
+      } finally {
+        setPreviewLoading(false)
+      }
+    },
+    [hostId],
+  )
+
+  const handleSaveText = async () => {
+    if (!selected || preview?.kind !== 'text' || draftText === null) return
+    setSaving(true)
+    try {
+      const written = await hostAt(hostId, 'fs.write', {
+        path: selected.path,
+        text: draftText,
+        version: preview.version,
+      })
+      setPreview({ ...preview, text: draftText, version: written.version })
+      toast(t('hostBrowser.saved'))
+    } catch (err) {
+      toast(t('preview.saveFailed', { message: errorMessage(err) }))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleCreateFolder = async () => {
+    const name = newFolderName.trim()
+    if (!name || !currentPath) return
+    try {
+      await hostAt(hostId, 'fs.mkdir', { path: joinHostPath(currentPath, name, sep) })
+      setCreatingFolder(false)
+      setNewFolderName('')
+      await loadDir(currentPath, showHidden)
+    } catch (err) {
+      toast(errorMessage(err))
+    }
+  }
+
+  const handleRenameSubmit = async (entry: HostFsEntry) => {
+    const nextName = renameDraft.trim()
+    setRenamingPath(null)
+    if (!nextName || nextName === entry.name || !currentPath) return
+    try {
+      await hostAt(hostId, 'fs.rename', {
+        from: entry.path,
+        to: joinHostPath(currentPath, nextName, sep),
+      })
+      if (selected?.path === entry.path) {
+        setSelected(null)
+        setPreview(null)
+      }
+      await loadDir(currentPath, showHidden)
+    } catch (err) {
+      toast(errorMessage(err))
+    }
+  }
+
+  const handleDelete = async (entry: HostFsEntry) => {
+    if (!window.confirm(t('hostBrowser.confirmDelete', { name: entry.name }))) return
+    try {
+      await hostAt(hostId, 'fs.delete', { paths: [entry.path] })
+      if (selected?.path === entry.path) {
+        setSelected(null)
+        setPreview(null)
+      }
+      await loadDir(currentPath, showHidden)
+    } catch (err) {
+      toast(errorMessage(err))
+    }
+  }
+
+  const filteredEntries = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    const list = q ? entries.filter((item) => item.name.toLowerCase().includes(q)) : entries
+    return [...list].sort((a, b) => {
+      const aDir = isEntryDir(a)
+      const bDir = isEntryDir(b)
+      if (aDir !== bDir) return aDir ? -1 : 1
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+    })
+  }, [entries, filter])
+
+  const isDirty = preview?.kind === 'text' && draftText !== null && draftText !== preview.text
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex h-[82vh] max-h-[820px] w-[min(1080px,calc(100vw-2rem))] max-w-none flex-col gap-3 p-4 sm:max-w-none">
+        <DialogHeader className="shrink-0 pr-8">
+          <DialogTitle className="flex items-center gap-2 text-sm font-semibold">
+            <HugeiconsIcon icon={FolderOpenIcon} size={16} strokeWidth={1.9} aria-hidden />
+            <span>{t('hostBrowser.title', { host: hostName })}</span>
+          </DialogTitle>
+        </DialogHeader>
+
+        {/* Top navigation and toolbar */}
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2 text-xs text-foreground transition-colors hover:bg-muted disabled:opacity-40"
+            disabled={!parentPath || loading}
+            title={t('hostBrowser.up')}
+            aria-label={t('hostBrowser.up')}
+            onClick={() => {
+              if (parentPath) void loadDir(parentPath, showHidden)
+            }}
+          >
+            <HugeiconsIcon icon={ArrowUp01Icon} size={14} strokeWidth={1.9} aria-hidden />
+          </button>
+          <input
+            type="text"
+            value={pathDraft}
+            aria-label={t('hostBrowser.pathLabel')}
+            className="h-8 min-w-48 flex-1 rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+            onChange={(event) => setPathDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && pathDraft.trim()) {
+                event.preventDefault()
+                void loadDir(pathDraft.trim(), showHidden)
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2 text-xs text-foreground transition-colors hover:bg-muted"
+            title={t('hostBrowser.refresh')}
+            aria-label={t('hostBrowser.refresh')}
+            onClick={() => {
+              if (currentPath) void loadDir(currentPath, showHidden)
+            }}
+          >
+            <HugeiconsIcon
+              icon={ArrowReloadHorizontalIcon}
+              size={14}
+              strokeWidth={1.9}
+              aria-hidden
+            />
+          </button>
+          <button
+            type="button"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2 text-xs text-foreground transition-colors hover:bg-muted"
+            title={showHidden ? t('hostBrowser.hideHidden') : t('hostBrowser.showHidden')}
+            aria-label={showHidden ? t('hostBrowser.hideHidden') : t('hostBrowser.showHidden')}
+            onClick={() => {
+              const next = !showHidden
+              setShowHidden(next)
+              if (currentPath) void loadDir(currentPath, next)
+            }}
+          >
+            <HugeiconsIcon
+              icon={showHidden ? EyeIcon : ViewOffIcon}
+              size={14}
+              strokeWidth={1.9}
+              aria-hidden
+            />
+          </button>
+          <button
+            type="button"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-xs text-foreground transition-colors hover:bg-muted"
+            onClick={() => {
+              setCreatingFolder((prev) => !prev)
+              setNewFolderName('')
+            }}
+          >
+            <HugeiconsIcon icon={FolderAddIcon} size={14} strokeWidth={1.9} aria-hidden />
+            <span>{t('tree.newFolder')}</span>
+          </button>
+          {canUpload && currentPath && (
+            <button
+              type="button"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-xs text-foreground transition-colors hover:bg-muted"
+              onClick={() => {
+                if (!hostId) return
+                void uploadHostFiles(hostId, currentPath).then((res) => {
+                  if (res) void loadDir(currentPath, showHidden)
+                })
+              }}
+            >
+              <HugeiconsIcon icon={FileUploadIcon} size={14} strokeWidth={1.9} aria-hidden />
+              <span>{t('hostBrowser.uploadHere')}</span>
+            </button>
+          )}
+          {canDownload && currentPath && (
+            <button
+              type="button"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-xs text-foreground transition-colors hover:bg-muted"
+              onClick={() => void downloadHostArchive(transferHostId, [currentPath])}
+            >
+              <HugeiconsIcon icon={Download01Icon} size={14} strokeWidth={1.9} aria-hidden />
+              <span>{t('hostBrowser.downloadFolder')}</span>
+            </button>
+          )}
+        </div>
+
+        {creatingFolder && (
+          <div className="flex shrink-0 items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-1.5">
+            <input
+              type="text"
+              autoFocus
+              value={newFolderName}
+              placeholder={t('hostBrowser.newFolderPlaceholder')}
+              className="h-7 flex-1 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
+              onChange={(event) => setNewFolderName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void handleCreateFolder()
+                } else if (event.key === 'Escape') {
+                  setCreatingFolder(false)
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
+              onClick={() => void handleCreateFolder()}
+            >
+              {t('hostBrowser.create')}
+            </button>
+            <button
+              type="button"
+              className="rounded px-2 py-1 text-xs text-tertiary hover:bg-muted"
+              onClick={() => setCreatingFolder(false)}
+            >
+              {t('transfer.cancel')}
+            </button>
+          </div>
+        )}
+
+        {/* Main 3-column body: roots sidebar, directory list, inline file preview/editor */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden md:grid-cols-[170px_minmax(0,1fr)_minmax(0,1.15fr)]">
+          {/* Quick Roots */}
+          <nav
+            aria-label={t('hostBrowser.roots')}
+            className="flex flex-row gap-1 overflow-x-auto rounded-lg border border-border p-1.5 md:flex-col md:overflow-y-auto"
+          >
+            {roots.map((root) => {
+              const active = currentPath === root.path
+              return (
+                <button
+                  key={root.path}
+                  type="button"
+                  title={root.path}
+                  className={
+                    active
+                      ? 'flex shrink-0 items-center gap-2 rounded-md bg-muted px-2 py-1.5 text-left text-xs font-medium text-foreground'
+                      : 'flex shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-tertiary transition-colors hover:bg-muted/60 hover:text-foreground'
+                  }
+                  onClick={() => void loadDir(root.path, showHidden)}
+                >
+                  <HugeiconsIcon
+                    icon={Folder01Icon}
+                    size={14}
+                    strokeWidth={1.9}
+                    className="shrink-0"
+                    aria-hidden
+                  />
+                  <span className="truncate">{root.label}</span>
+                </button>
+              )
+            })}
+          </nav>
+
+          {/* Directory entries */}
+          <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border">
+            <div className="shrink-0 border-b border-border p-1.5">
+              <input
+                type="text"
+                value={filter}
+                placeholder={t('hostBrowser.filterPlaceholder')}
+                className="h-7 w-full rounded bg-muted/40 px-2 text-xs text-foreground outline-none placeholder:text-tertiary"
+                onChange={(event) => setFilter(event.target.value)}
+              />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {error && <p className="p-3 text-xs text-danger">{error}</p>}
+              {!error && loading && (
+                <p className="p-3 text-xs text-tertiary">{t('hostBrowser.loading')}</p>
+              )}
+              {!error && !loading && filteredEntries.length === 0 && (
+                <p className="p-3 text-xs text-tertiary">{t('hostBrowser.empty')}</p>
+              )}
+              {!error && !loading && filteredEntries.length > 0 && (
+                <ul className="divide-y divide-border/50">
+                  {filteredEntries.map((entry) => {
+                    const dir = isEntryDir(entry)
+                    const isSelected = selected?.path === entry.path
+                    const isRenaming = renamingPath === entry.path
+                    return (
+                      <li
+                        key={entry.path}
+                        className={
+                          isSelected
+                            ? 'group flex items-center gap-2 bg-muted/70 px-2.5 py-1.5 text-xs'
+                            : 'group flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors hover:bg-muted/40'
+                        }
+                      >
+                        <HugeiconsIcon
+                          icon={dir ? Folder01Icon : File01Icon}
+                          size={14}
+                          strokeWidth={1.9}
+                          className="shrink-0 text-tertiary"
+                          aria-hidden
+                        />
+                        {isRenaming ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameDraft}
+                            className="h-6 min-w-0 flex-1 rounded border border-primary bg-background px-1.5 text-xs text-foreground outline-none"
+                            onChange={(event) => setRenameDraft(event.target.value)}
+                            onBlur={() => void handleRenameSubmit(entry)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault()
+                                void handleRenameSubmit(entry)
+                              } else if (event.key === 'Escape') {
+                                setRenamingPath(null)
+                              }
+                            }}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            className="min-w-0 flex-1 truncate text-left text-foreground"
+                            title={entry.path}
+                            onClick={() => {
+                              if (dir) void loadDir(entry.path, showHidden)
+                              else void openFilePreview(entry)
+                            }}
+                          >
+                            {entry.name}
+                          </button>
+                        )}
+                        {!dir && !isRenaming && (
+                          <span className="shrink-0 text-[11px] text-tertiary tabular">
+                            {formatStorageBytes(entry.size)}
+                          </span>
+                        )}
+                        {!isRenaming && (
+                          <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                            {canDownload && (
+                              <button
+                                type="button"
+                                className="rounded p-1 text-tertiary hover:bg-muted hover:text-foreground"
+                                title={dir ? t('transfer.downloadZip') : t('transfer.download')}
+                                aria-label={
+                                  dir ? t('transfer.downloadZip') : t('transfer.download')
+                                }
+                                onClick={() =>
+                                  dir
+                                    ? void downloadHostArchive(transferHostId, [entry.path])
+                                    : void downloadHostFile(transferHostId, entry.path, entry.name)
+                                }
+                              >
+                                <HugeiconsIcon
+                                  icon={Download01Icon}
+                                  size={13}
+                                  strokeWidth={1.9}
+                                  aria-hidden
+                                />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="rounded p-1 text-tertiary hover:bg-muted hover:text-foreground"
+                              title={t('tree.copyPath')}
+                              aria-label={t('tree.copyPath')}
+                              onClick={() => {
+                                void navigator.clipboard.writeText(entry.path)
+                                toast(t('hostBrowser.copiedPath'))
+                              }}
+                            >
+                              <HugeiconsIcon
+                                icon={Copy01Icon}
+                                size={13}
+                                strokeWidth={1.9}
+                                aria-hidden
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded p-1 text-tertiary hover:bg-muted hover:text-foreground"
+                              title={t('tree.rename')}
+                              aria-label={t('tree.rename')}
+                              onClick={() => {
+                                setRenamingPath(entry.path)
+                                setRenameDraft(entry.name)
+                              }}
+                            >
+                              <HugeiconsIcon
+                                icon={PencilEdit02Icon}
+                                size={13}
+                                strokeWidth={1.9}
+                                aria-hidden
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded p-1 text-tertiary hover:bg-muted hover:text-danger"
+                              title={t('tree.delete')}
+                              aria-label={t('tree.delete')}
+                              onClick={() => void handleDelete(entry)}
+                            >
+                              <HugeiconsIcon
+                                icon={Delete02Icon}
+                                size={13}
+                                strokeWidth={1.9}
+                                aria-hidden
+                              />
+                            </button>
+                          </span>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+              {truncated && (
+                <p className="border-t border-border p-2 text-center text-[11px] text-tertiary">
+                  {t('hostBrowser.truncated')}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Inline file preview & text editor */}
+          <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border">
+            {!selected ? (
+              <div className="flex flex-1 items-center justify-center p-4 text-xs text-tertiary">
+                {t('hostBrowser.selectHint')}
+              </div>
+            ) : (
+              <>
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
+                  <span
+                    className="min-w-0 flex-1 truncate font-mono text-xs font-medium"
+                    title={selected.path}
+                  >
+                    {selected.name}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {isDirty && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                        onClick={() => void handleSaveText()}
+                      >
+                        <HugeiconsIcon
+                          icon={FloppyDiskIcon}
+                          size={13}
+                          strokeWidth={1.9}
+                          aria-hidden
+                        />
+                        <span>{saving ? t('preview.saving') : t('preview.save')}</span>
+                      </button>
+                    )}
+                    {canDownload && (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
+                        onClick={() =>
+                          void downloadHostFile(transferHostId, selected.path, selected.name)
+                        }
+                      >
+                        <HugeiconsIcon
+                          icon={Download01Icon}
+                          size={13}
+                          strokeWidth={1.9}
+                          aria-hidden
+                        />
+                        <span>{t('transfer.download')}</span>
+                      </button>
+                    )}
+                    {!isWeb && hostId === null && (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
+                        onClick={() => void window.kettu.shell.showItem(selected.path)}
+                      >
+                        <HugeiconsIcon
+                          icon={FolderOpenIcon}
+                          size={13}
+                          strokeWidth={1.9}
+                          aria-hidden
+                        />
+                      </button>
+                    )}
+                  </span>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto p-3">
+                  {previewLoading && (
+                    <p className="text-xs text-tertiary">{t('hostBrowser.loading')}</p>
+                  )}
+                  {previewError && <p className="text-xs text-danger">{previewError}</p>}
+                  {!previewLoading && !previewError && preview?.kind === 'text' && (
+                    <textarea
+                      value={draftText ?? preview.text}
+                      readOnly={!selected.writable || !preview.editable}
+                      spellCheck={false}
+                      className="h-full min-h-[260px] w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-foreground outline-none"
+                      onChange={(event) => setDraftText(event.target.value)}
+                    />
+                  )}
+                  {!previewLoading && !previewError && preview && preview.kind !== 'text' && (
+                    <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-tertiary">
+                      <p className="font-medium text-foreground">
+                        {preview.kind === 'too-large'
+                          ? t('preview.tooLargeTitle')
+                          : t('preview.binaryTitle')}
+                      </p>
+                      <p>{formatStorageBytes(selected.size)}</p>
+                      {canDownload && (
+                        <button
+                          type="button"
+                          className="mt-1 inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+                          onClick={() =>
+                            void downloadHostFile(transferHostId, selected.path, selected.name)
+                          }
+                        >
+                          <HugeiconsIcon
+                            icon={Download01Icon}
+                            size={14}
+                            strokeWidth={1.9}
+                            aria-hidden
+                          />
+                          <span>{t('transfer.download')}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

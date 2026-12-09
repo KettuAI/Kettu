@@ -1,6 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import {
   BrowserIcon,
+  Download01Icon,
   File01Icon,
   FolderOpenIcon,
   Link01Icon,
@@ -22,6 +23,14 @@ import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { fileManagerName, isMod, isWeb } from '@renderer/lib/platform'
 import { openFile, revealFolder } from '@renderer/stores/files'
 import { loadSiteIcons, useDefaultBrowser } from '@renderer/stores/site-icons'
+import {
+  canDownloadFromProject,
+  downloadHostArchive,
+  downloadHostFile,
+  downloadProjectArchive,
+  downloadProjectFile,
+  transferHostIdOf,
+} from '@renderer/stores/transfers'
 import { isDetectedDirectory, type FilePreviewSource } from './file-hover-cache'
 import {
   formatFileTarget,
@@ -68,6 +77,7 @@ function FileChip({
   onOpen,
   onOpenEntry = null,
   onDetectedFolder,
+  onDownload = null,
   page = null,
 }: {
   path: string
@@ -82,6 +92,7 @@ function FileChip({
   onOpen: (() => void) | null
   onOpenEntry?: ((path: string, folder: boolean) => void) | null
   onDetectedFolder?: () => void
+  onDownload?: (() => void) | null
   page?: PagePreview | null
 }) {
   const { t } = useTranslation('files')
@@ -185,6 +196,12 @@ function FileChip({
             </ContextMenuItem>
           </>
         )}
+        {onDownload && (
+          <ContextMenuItem onClick={onDownload}>
+            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.9} aria-hidden />
+            {folder ? t('transfer.downloadZip') : t('transfer.download')}
+          </ContextMenuItem>
+        )}
         <ContextMenuItem onClick={() => copyFilePathText(hostFile)}>
           <HugeiconsIcon icon={Link01Icon} strokeWidth={1.9} aria-hidden />
           {t('tree.copyPath')}
@@ -285,6 +302,13 @@ export function FileLink({ file }: { file: FileRef & { projectPath: string } }) 
         else openFile(file.projectPath, entryPath, null, { preview: true })
       }}
       onDetectedFolder={() => setDetectedFolderKey(targetKey)}
+      onDownload={
+        canDownloadFromProject(file.projectPath)
+          ? isFolder
+            ? () => void downloadProjectArchive(file.projectPath, [file.path])
+            : () => void downloadProjectFile(file.projectPath, file.path)
+          : null
+      }
       page={
         previewable && sessionId
           ? {
@@ -326,6 +350,14 @@ export function AgentFileLink({ file }: { file: AgentFileRef }) {
               })
       }
       onDetectedFolder={() => setDetectedFolderKey(targetKey)}
+      onDownload={(() => {
+        if (!canDownloadFromProject(file.projectPath)) return null
+        const hostId = transferHostIdOf(file.projectPath)
+        if (!hostId) return null
+        return isFolder
+          ? () => void downloadHostArchive(hostId, [file.path])
+          : () => void downloadHostFile(hostId, file.path)
+      })()}
     />
   )
 }

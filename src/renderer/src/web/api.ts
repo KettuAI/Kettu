@@ -49,7 +49,16 @@ import {
   redeemShortPairingCode,
   revokeShortPairingCode,
 } from '@shared/remote/short-pairing'
-import { downloadFile, mediaRequest, saveMedia, type SaveProgress } from './media'
+import type { RemoteTransferItem } from '@shared/remote/transfers'
+import {
+  cancelWebTransfer,
+  downloadFile,
+  downloadRemoteArchiveWeb,
+  downloadRemoteFileWeb,
+  mediaRequest,
+  saveMedia,
+  type SaveProgress,
+} from './media'
 import { browserNotifications, notifyAttention, notifyTest } from './notifications'
 import { playWebNotificationSound } from '@renderer/lib/notification-sound'
 import { pushProblem, type WebPush } from './push'
@@ -186,6 +195,10 @@ function askPath(
 export function webApi(link: HostLink, settings: WebSettings, context: WebHostContext): KettuApi {
   // The last welcome's, kept while the link reconnects.
   let hostSystem: Platform | null = null
+  const webTransferListeners = new Set<(item: RemoteTransferItem) => void>()
+  const emitWebTransfer = (item: RemoteTransferItem): void => {
+    for (const listener of webTransferListeners) listener(item)
+  }
   const admin: AdminCall = <M extends HostAdminMethod>(
     method: M,
     ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
@@ -495,32 +508,48 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryRelay: () => done(admin('remote.retryRelay')),
       measureRelays: () => done(admin('remote.measureRelays')),
       useOwnRelay: (input) => admin('remote.useOwnRelay', input),
-      // Web 客户端连接远端主机时，端口隧道与文件收件箱受只读安全边界保护，仅可读设置快照。
       userForwardsStatus: () =>
-        Promise.resolve({
+        admin('forwards.status').catch(() => ({
           enabled: settings.current().remote.allowUserForwards,
           activeTunnels: [],
+        })),
+      disconnectAllUserForwards: () => admin('forwards.disconnectAll'),
+      inboxStatus: () =>
+        admin('inbox.status').catch(() => {
+          const inbox = settings.current().remote.inbox
+          const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
+          return {
+            resolvedDir,
+            defaultDir: '~/Downloads/Kettu Drop',
+            isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
+            freeBytes: null,
+            requireConfirm: inbox.requireConfirm,
+            minFreeBytes: inbox.minFreeBytes,
+            activeTransfers: 0,
+            recent: [],
+          }
         }),
-      disconnectAllUserForwards: () => unsupported('manage port forwarding tunnels on the host'),
-      inboxStatus: () => {
-        const inbox = settings.current().remote.inbox
-        const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
-        return Promise.resolve({
-          resolvedDir,
-          defaultDir: '~/Downloads/Kettu Drop',
-          isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
-          freeBytes: null,
-          requireConfirm: inbox.requireConfirm,
-          minFreeBytes: inbox.minFreeBytes,
-          activeTransfers: 0,
-          recent: [],
-        })
-      },
-      chooseInboxDir: () => unsupported('change the file inbox directory on the host'),
-      openInboxDir: () => unsupported('open the file inbox directory on the host'),
+      chooseInboxDir: () => unsupported('open a native folder dialog on the host'),
+      openInboxDir: () => unsupported('open the host file manager'),
+      listHostPorts: () => admin('forwards.listPorts').catch(() => []),
+      downloadFile: (input) => downloadRemoteFileWeb(link, input, emitWebTransfer),
+      downloadArchive: (input) => downloadRemoteArchiveWeb(link, input, emitWebTransfer),
+      uploadFile: () => unsupported('stream binary files to host inbox from the browser'),
+      cancelTransfer: async (transferId) => cancelWebTransfer(transferId),
+      openTunnel: () => unsupported('open local TCP port tunnels from the browser'),
+      closeTunnel: () => unsupported('close local TCP port tunnels from the browser'),
+      listTunnels: () => Promise.resolve([]),
+      discoverPorts: () => admin('forwards.listPorts').catch(() => []),
       onChanged: (listener) => adminEvent('remote.changed', (event) => listener(event.status)),
-      onUserForwardsChanged: never,
-      onInboxChanged: never,
+      onUserForwardsChanged: (listener) =>
+        adminEvent('forwards.changed', (event) => listener(event.status)),
+      onInboxChanged: (listener) => adminEvent('inbox.changed', (event) => listener(event.status)),
+      onTransferEvent: (listener) => {
+        webTransferListeners.add(listener)
+        return () => {
+          webTransferListeners.delete(listener)
+        }
+      },
       onPairing: (listener) => adminEvent('remote.pairing', (event) => listener(event.event)),
     },
     // 配置 E2EE 云同步仅在桌面客户端本机管理，Web 客户端屏蔽全部变更调用。

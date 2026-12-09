@@ -25,6 +25,7 @@ import {
   ComputerTerminal01Icon,
   Copy01Icon,
   Delete02Icon,
+  Download01Icon,
   FileAddIcon,
   FilePasteIcon,
   FileUploadIcon,
@@ -58,6 +59,13 @@ import {
   type ProjectFiles,
 } from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
+import {
+  canDownloadFromProject,
+  canUploadToRemoteProject,
+  downloadProjectArchive,
+  downloadProjectFile,
+  uploadProjectFiles,
+} from '@renderer/stores/transfers'
 import { panelSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { ChangeBadge } from './change-badge'
@@ -776,6 +784,9 @@ export function FileTree({
   const menuFolder = folderFor(menuPath, menuPath !== null && isFolder(menuPath))
   // An HTML file of the session's folder, whose page the menu offers to preview.
   const menuFile = menuTargets.length === 1 ? menuTargets[0]! : null
+  const menuSingleFile = menuFile !== null && !isFolder(menuFile) ? menuFile : null
+  const canRemoteDownload = canDownloadFromProject(projectPath)
+  const canRemoteUpload = canUploadToRemoteProject(projectPath)
   const menuPage =
     previews && menuFile !== null && !isFolder(menuFile) && isHtmlFile(menuFile) ? menuFile : null
   const shortcut = (keys: string) => (
@@ -942,6 +953,24 @@ export function FileTree({
             >
               <PaneIcon icon={FileUploadIcon} size={16} />
               {t('upload.choose')}
+            </ContextMenuItem>
+          )}
+          {canRemoteUpload && (
+            <ContextMenuItem onClick={() => void uploadProjectFiles(projectPath, menuFolder)}>
+              <PaneIcon icon={FileUploadIcon} size={16} />
+              {t('upload.choose')}
+            </ContextMenuItem>
+          )}
+          {canRemoteDownload && menuTargets.length > 0 && (
+            <ContextMenuItem
+              onClick={() =>
+                menuSingleFile !== null
+                  ? void downloadProjectFile(projectPath, menuSingleFile)
+                  : void downloadProjectArchive(projectPath, menuTargets)
+              }
+            >
+              <PaneIcon icon={Download01Icon} size={16} />
+              {menuSingleFile !== null ? t('transfer.download') : t('transfer.downloadZip')}
             </ContextMenuItem>
           )}
           <ContextMenuSeparator />

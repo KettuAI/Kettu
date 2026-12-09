@@ -69,8 +69,16 @@ import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
-import type { UserForwardsStatus } from './remote/user-forwards'
+import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
 import type { HostInboxStatus } from './remote/inbox'
+import type {
+  ClientForwardTunnel,
+  DownloadRemoteArchiveInput,
+  DownloadRemoteFileInput,
+  OpenClientTunnelInput,
+  RemoteTransferItem,
+  UploadRemoteFileInput,
+} from './remote/transfers'
 import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
 import type { AgentColor, SettingsFile, SettingsPatch } from './settings'
 import type {
@@ -641,6 +649,33 @@ export interface IpcInvokeContract {
   'remote:inbox-choose-dir': { args: []; result: HostInboxStatus | null }
   /** 在系统访达/文件管理器中打开当前本机文件收件箱目录。 */
   'remote:inbox-open-dir': { args: []; result: void }
+  /** 探测当前主机本机回环监听端口列表。 */
+  'remote:list-host-ports': { args: []; result: DiscoveredLoopbackPort[] }
+  /** 弹出保存对话框并从远端主机流式下载任意文件到本地。 */
+  'remote:download-file': {
+    args: [input: DownloadRemoteFileInput]
+    result: { transferId: string } | null
+  }
+  /** 弹出保存对话框并从远端主机流式打包下载文件或目录（ZIP）。 */
+  'remote:download-archive': {
+    args: [input: DownloadRemoteArchiveInput]
+    result: { transferId: string } | null
+  }
+  /** 弹出文件选择器并向远端主机（收件箱或指定目录）流式上传文件。 */
+  'remote:upload-file': {
+    args: [input: UploadRemoteFileInput]
+    result: { transferIds: string[] } | null
+  }
+  /** 取消正在进行的内置文件/目录传输。 */
+  'remote:cancel-transfer': { args: [transferId: string]; result: void }
+  /** 打开一条本机回环端口 -> 远端主机端口的内置转发隧道。 */
+  'remote:open-tunnel': { args: [input: OpenClientTunnelInput]; result: ClientForwardTunnel }
+  /** 关闭一条内置客户端转发隧道。 */
+  'remote:close-tunnel': { args: [tunnelId: string]; result: void }
+  /** 列举当前打开的内置客户端转发隧道。 */
+  'remote:list-tunnels': { args: [hostId: string | null]; result: ClientForwardTunnel[] }
+  /** 经数据面探测指定已配对远端主机的活跃回环监听端口。 */
+  'remote:discover-ports': { args: [hostId: string]; result: DiscoveredLoopbackPort[] }
   /** 工作环境配置 E2EE 云同步全量状态与交互通道。 */
   'config-sync:get-state': { args: []; result: ConfigSyncState }
   'config-sync:enable-fresh': {
@@ -920,6 +955,8 @@ export interface IpcEventContract {
   'remote:user-forwards-changed': UserForwardsStatus
   /** 本机流式文件收件箱状态或新文件接收摘要实时更新。 */
   'remote:inbox-changed': HostInboxStatus
+  /** 内置双向文件/目录传输的实时进度与终态推送。 */
+  'remote:transfer-event': RemoteTransferItem
   /** 配置 E2EE 云同步状态、待确认门禁、冲突或密钥转交请求实时推送。 */
   'config-sync:changed': ConfigSyncState
   'island:changed': IslandState
@@ -1291,9 +1328,28 @@ export interface KettuApi {
     chooseInboxDir(): Promise<HostInboxStatus | null>
     /** 在系统访达/文件管理器中打开本机文件收件箱目录。 */
     openInboxDir(): Promise<void>
+    /** 探测当前主机本机活跃回环监听端口。 */
+    listHostPorts(): Promise<DiscoveredLoopbackPort[]>
+    /** 从远端主机下载任意文件到本地（桌面端弹出保存框；Web 端直接触发浏览器流式下载）。 */
+    downloadFile(input: DownloadRemoteFileInput): Promise<{ transferId: string } | null>
+    /** 从远端主机将单个目录或多个文件流式打包下载为 ZIP。 */
+    downloadArchive(input: DownloadRemoteArchiveInput): Promise<{ transferId: string } | null>
+    /** 选择本地文件流式上传到远端主机收件箱或指定目录。 */
+    uploadFile(input: UploadRemoteFileInput): Promise<{ transferIds: string[] } | null>
+    /** 取消正在进行的文件/目录传输。 */
+    cancelTransfer(transferId: string): Promise<void>
+    /** 打开本机回环端口 -> 远端主机端口的内置转发隧道（仅桌面端）。 */
+    openTunnel(input: OpenClientTunnelInput): Promise<ClientForwardTunnel>
+    /** 关闭一条内置转发隧道。 */
+    closeTunnel(tunnelId: string): Promise<void>
+    /** 列举当前打开的内置转发隧道。 */
+    listTunnels(hostId?: string): Promise<ClientForwardTunnel[]>
+    /** 探测指定已配对远端主机上的活跃回环监听端口。 */
+    discoverPorts(hostId: string): Promise<DiscoveredLoopbackPort[]>
     onChanged(listener: (status: RemoteStatus) => void): () => void
     onUserForwardsChanged(listener: (status: UserForwardsStatus) => void): () => void
     onInboxChanged(listener: (status: HostInboxStatus) => void): () => void
+    onTransferEvent(listener: (item: RemoteTransferItem) => void): () => void
     onPairing(listener: (event: RemotePairingEvent) => void): () => void
   }
   /** 工作环境配置 E2EE 云同步。 */

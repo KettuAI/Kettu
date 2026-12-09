@@ -1591,6 +1591,7 @@ async function start(): Promise<void> {
     blockedForwardPorts: () =>
       [localServicePort, externalServicePort].filter((port): port is number => port !== null),
     userForwardsChanged: () => broadcastUserForwardsChanged(),
+    fileTransferEvent: (item) => broadcast('remote:transfer-event', item),
     inboxReceived: (item) => {
       recentInboxItems = [
         item,

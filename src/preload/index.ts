@@ -121,6 +121,7 @@ const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
 const onRemoteUserForwardsChanged = subscribe('remote:user-forwards-changed')
 const onRemoteInboxChanged = subscribe('remote:inbox-changed')
+const onRemoteTransferEvent = subscribe('remote:transfer-event')
 const onConfigSyncChanged = subscribe('config-sync:changed')
 const onIslandChanged = subscribe('island:changed')
 const onNativePluginsChanged = subscribe('native-plugins:changed')
@@ -256,9 +257,19 @@ const api: KettuApi = {
     inboxStatus: () => invoke('remote:inbox-status'),
     chooseInboxDir: () => invoke('remote:inbox-choose-dir'),
     openInboxDir: () => invoke('remote:inbox-open-dir'),
+    listHostPorts: () => invoke('remote:list-host-ports'),
+    downloadFile: (input) => invoke('remote:download-file', input),
+    downloadArchive: (input) => invoke('remote:download-archive', input),
+    uploadFile: (input) => invoke('remote:upload-file', input),
+    cancelTransfer: (transferId) => invoke('remote:cancel-transfer', transferId),
+    openTunnel: (input) => invoke('remote:open-tunnel', input),
+    closeTunnel: (tunnelId) => invoke('remote:close-tunnel', tunnelId),
+    listTunnels: (hostId) => invoke('remote:list-tunnels', hostId ?? null),
+    discoverPorts: (hostId) => invoke('remote:discover-ports', hostId),
     onChanged: onRemoteChanged,
     onUserForwardsChanged: onRemoteUserForwardsChanged,
     onInboxChanged: onRemoteInboxChanged,
+    onTransferEvent: onRemoteTransferEvent,
     onPairing: onRemotePairing,
   },
   configSync: {
