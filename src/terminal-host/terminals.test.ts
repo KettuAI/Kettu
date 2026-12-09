@@ -769,6 +769,73 @@ describe('Windows busy terminal detection', () => {
     ])
     expect(await checking).toEqual([])
   })
+
+  it('在 Linux 上通过 unixProcesses 检出已回到提示符但仍有后台子进程的内置终端，并排除调用方自身', async () => {
+    const projects = new ProjectRegistry('linux', async (p) => p)
+    projects.set(['/work/app'])
+    const ptys: FakePty[] = []
+    const manager = new TerminalManager({
+      platform: 'linux',
+      appVersion: '0.1.59',
+      env: { SHELL: '/bin/bash' },
+      projects,
+      findOnPath: async () => '/bin/bash',
+      loadPty: async () => () => {
+        const pty = new FakePty(4300 + ptys.length)
+        pty.process = 'bash'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+      unixProcesses: async () => [
+        {
+          pid: ptys[0]!.pid,
+          ppid: 500,
+          pgrp: ptys[0]!.pid,
+          tpgid: ptys[0]!.pid,
+          state: 'S',
+          comm: 'bash',
+          argv: ['/bin/bash'],
+        },
+        {
+          pid: 7777,
+          ppid: ptys[0]!.pid,
+          pgrp: 7777,
+          tpgid: ptys[0]!.pid,
+          state: 'S',
+          comm: 'sleep',
+          argv: ['sleep', '7777'],
+        },
+      ],
+    })
+
+    const created = await manager.create('window', {
+      projectPath: '/work/app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+    ptys[0]!.emit('$ ')
+
+    const busy = await manager.busy()
+    expect(busy).toEqual([
+      {
+        id: `${created.id}:bg:7777`,
+        projectPath: '/work/app',
+        title: 'sleep 7777',
+        pid: 7777,
+        background: true,
+      },
+    ])
+
+    // 当调用方自身 PID 被排除时不会误报自身。
+    expect(await manager.busy({ excludePids: [7777] })).toEqual([])
+  })
 })
 
 describe('Windows terminal shutdown and process tree teardown (#3326)', () => {

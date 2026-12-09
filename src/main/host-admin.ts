@@ -6,6 +6,7 @@ import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { AdminAnswer, HostToMain } from '@shared/host-control'
+import type { RunningWork } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
 import type { PortErrorCode } from '@shared/port-rpc'
@@ -219,6 +220,7 @@ export interface AdminThemes {
 
 export interface AdminUpdates {
   getStatus(): UpdateStatus
+  runningWork?(): Promise<RunningWork>
   check(): Promise<UpdateStatus>
   download(initiator?: UpdateInitiator): Promise<void>
   startRemoteDownload?(initiator: UpdateInitiator): UpdateStatus
@@ -260,6 +262,8 @@ export interface HostAdminDeps {
   sharing: AdminSharing | null
   /** Null where Kettu is not updated from Settings, as under the daemon. */
   updates: AdminUpdates | null
+  /** 查询当前宿主上受重启/更新影响的活跃会话、内置终端与服务 cgroup 后台进程。 */
+  runningWork?: () => Promise<RunningWork>
   /** Read-only computer use status of this host; null where unavailable, as under the daemon. */
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
   /** Host diagnostics actions and live status; null where unavailable. */
@@ -786,6 +790,11 @@ export class HostAdmin {
         return this.sharing().setAuto(fields(params).enabled)
       case 'updates.status':
         return this.updates().getStatus()
+      case 'updates.runningWork': {
+        if (this.deps.runningWork) return this.deps.runningWork()
+        if (this.deps.updates?.runningWork) return this.deps.updates.runningWork()
+        throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+      }
       case 'updates.check':
         return this.updates().check()
       case 'updates.download': {

@@ -5,6 +5,8 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { Trans, useTranslation } from 'react-i18next'
+import type { BusyTerminal } from '@shared/host-control'
+import type { RunningWork } from '@shared/ipc'
 import { targetVersionOf } from '@shared/fleet-updates'
 import { compareVersions } from '@shared/market-publish'
 import {
@@ -143,13 +145,65 @@ const outputOf = (failed: Failed): string[] | null =>
 interface HostWork {
   turns: string[]
   terminals: string[]
+  backgroundProcesses: string[]
+  systemdCgroupKill: boolean
+}
+
+function projectNameOf(projectPath: string): string | null {
+  const name = projectPath.split(/[\\/]/).filter(Boolean).at(-1)
+  return name ?? (projectPath === '/' ? '/' : null)
+}
+
+function formatBusyTerminalLabel(
+  t: TFunction<['settings', 'common']>,
+  terminal: BusyTerminal,
+): string {
+  const project = projectNameOf(terminal.projectPath)
+  if (terminal.background) {
+    if (terminal.pid && project) {
+      return t('hosts.page.ssh.backgroundProcessProject', {
+        command: terminal.title,
+        pid: terminal.pid,
+        project,
+      })
+    }
+    if (terminal.pid) {
+      return t('hosts.page.ssh.backgroundProcessPid', {
+        command: terminal.title,
+        pid: terminal.pid,
+      })
+    }
+    return t('hosts.page.ssh.backgroundProcess', { command: terminal.title })
+  }
+  return project
+    ? t('hosts.page.ssh.terminal', { command: terminal.title, project })
+    : t('hosts.page.ssh.terminalGlobal', { command: terminal.title })
 }
 
 /**
- * Asks the host which of its sessions run a turn, and which terminals run a command in front of
- * their shell; a host that refuses this computer the terminal lists none.
+ * 优先调用远端 `updates.runningWork` 读取完整活跃会话、内置终端及 Linux `kettu.service` cgroup
+ * 后台进程；若远端为旧版本不支持该 RPC，则平滑回退到 `sessions.list` 与 `terminals.list`。
  */
 async function readHostWork(t: TFunction<['settings', 'common']>, id: string): Promise<HostWork> {
+  try {
+    const running = (await window.kettu.hosts.request(
+      id,
+      'updates.runningWork',
+      undefined,
+    )) as RunningWork
+    if (running && Array.isArray(running.sessions) && Array.isArray(running.terminals)) {
+      const foreground = running.terminals.filter((terminal) => !terminal.background)
+      const background = running.terminals.filter((terminal) => terminal.background)
+      return {
+        turns: running.sessions.map((session) => session.title ?? t('common:untitledSession')),
+        terminals: foreground.map((terminal) => formatBusyTerminalLabel(t, terminal)),
+        backgroundProcesses: background.map((terminal) => formatBusyTerminalLabel(t, terminal)),
+        systemdCgroupKill: running.systemdCgroupKill === true,
+      }
+    }
+  } catch {
+    // 旧版远端宿主尚无 updates.runningWork，降级使用原接口查询。
+  }
   const [sessions, terminals] = await Promise.all([
     hostAt(id, 'sessions.list', {}).catch(() => []),
     terminalsAt(id, 'terminals.list', {}).catch(() => []),
@@ -171,6 +225,8 @@ async function readHostWork(t: TFunction<['settings', 'common']>, id: string): P
           project: terminal.projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? '/',
         }),
       ),
+    backgroundProcesses: [],
+    systemdCgroupKill: false,
   }
 }
 
@@ -189,7 +245,8 @@ function useHostWork(host: HostStatus, asking: boolean): HostWork | null {
       live = false
     }
   }, [asking, online, host.id, t])
-  if (!online) return { turns: [], terminals: [] }
+  if (!online)
+    return { turns: [], terminals: [], backgroundProcesses: [], systemdCgroupKill: false }
   return asking && work?.id === host.id ? work.work : null
 }
 
@@ -252,7 +309,13 @@ export function KettuRow({
       setAsking(true)
       const work = await readHostWork(t, host.id)
       setAsking(false)
-      if (work.turns.length > 0 || work.terminals.length > 0) return setConfirming(work)
+      if (
+        work.turns.length > 0 ||
+        work.terminals.length > 0 ||
+        work.backgroundProcesses.length > 0
+      ) {
+        return setConfirming(work)
+      }
     }
     void updateSshHost(host.id, version)
   }
@@ -300,16 +363,36 @@ export function KettuRow({
               {t('hosts.page.kettu.confirmBody', { name: hostDisplayName(host) })}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {confirming && <WorkList items={[...confirming.turns, ...confirming.terminals]} />}
+          {confirming && (
+            <>
+              <WorkList
+                items={[
+                  ...confirming.turns,
+                  ...confirming.terminals,
+                  ...confirming.backgroundProcesses,
+                ]}
+              />
+              {(confirming.backgroundProcesses.length > 0 || confirming.systemdCgroupKill) && (
+                <p className="rounded-code border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-xs text-primary">
+                  {confirming.systemdCgroupKill
+                    ? t('hosts.page.kettu.confirmCgroupWarning')
+                    : t('hosts.page.kettu.confirmBackgroundWarning')}
+                </p>
+              )}
+            </>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
+              variant={confirming?.backgroundProcesses.length ? 'destructive' : 'default'}
               onClick={() => {
                 setConfirming(null)
                 void updateSshHost(host.id, version)
               }}
             >
-              {t('hosts.page.kettu.confirm')}
+              {confirming?.backgroundProcesses.length
+                ? t('hosts.page.kettu.confirmTerminate')
+                : t('hosts.page.kettu.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -733,14 +816,25 @@ export function RemoveSshHost({
               />
             )}
           </div>
-          {uninstall && work && work.turns.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <p className="text-xs text-secondary">
-                {t('hosts.page.uninstall.turns', { name, count: work.turns.length })}
-              </p>
-              <WorkList items={work.turns} />
-            </div>
-          )}
+          {uninstall &&
+            work &&
+            work.turns.length + work.terminals.length + work.backgroundProcesses.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <p className="text-xs text-secondary">
+                  {work.terminals.length === 0 && work.backgroundProcesses.length === 0
+                    ? t('hosts.page.uninstall.turns', { name, count: work.turns.length })
+                    : t('hosts.page.uninstall.activeWork', { name })}
+                </p>
+                <WorkList items={[...work.turns, ...work.terminals, ...work.backgroundProcesses]} />
+                {(work.backgroundProcesses.length > 0 || work.systemdCgroupKill) && (
+                  <p className="rounded-code border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-xs text-primary">
+                    {work.systemdCgroupKill
+                      ? t('hosts.page.kettu.confirmCgroupWarning')
+                      : t('hosts.page.kettu.confirmBackgroundWarning')}
+                  </p>
+                )}
+              </div>
+            )}
           {failed && (
             <div role="alert" className="flex flex-col gap-1.5">
               <p className="text-xs text-danger" data-selectable="">

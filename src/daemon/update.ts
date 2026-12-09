@@ -75,6 +75,8 @@ export interface UpdateDeps {
   service: boolean
   /** Whether a daemon runs in the foreground, outside the service, which the update leaves be. */
   foreground: boolean
+  /** 安装脚本执行前的确认钩子（如检测到活跃终端/后台进程）；返回 false 时取消更新。 */
+  beforeInstall?(latest: string): Promise<boolean>
   /** Runs the verified install script with `args` and `env` and resolves to its exit code. */
   install(script: string, args: string[], env: Record<string, string>): Promise<number>
   write(text: string): void
@@ -150,6 +152,9 @@ export async function update(deps: UpdateDeps): Promise<number> {
   if (release === null) {
     deps.write(`The Kettu daemon ${deps.version} is up to date.\n`)
     return 0
+  }
+  if (deps.beforeInstall && !(await deps.beforeInstall(latest))) {
+    return 1
   }
   deps.write(`Updating the Kettu daemon from ${deps.version} to ${latest}\n`)
   // The script tries the same places in the same order for the package alone, which it checks

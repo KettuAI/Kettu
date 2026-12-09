@@ -67,6 +67,7 @@ import {
   stoppedReport,
   terminalReport,
 } from './report'
+import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
 import {
   installService,
   restartService,
@@ -115,6 +116,34 @@ async function statusOf(socket: string): Promise<DaemonStatus | null> {
   } catch (error) {
     if (error instanceof NotRunning) return null
     throw error
+  }
+}
+
+/** 在 `kettu restart` / `kettu update` 重启服务前检查活跃内置终端与服务 cgroup 后台进程并请求确认。 */
+async function confirmServiceRestart(
+  socket: string,
+  running: DaemonStatus,
+  action: RestartGuardAction,
+  force: boolean,
+): Promise<boolean> {
+  const questions = terminalQuestions(process.stdin, process.stdout)
+  try {
+    return await confirmDaemonRestart({
+      action,
+      force,
+      running,
+      platform: process.platform,
+      callerPid: process.pid,
+      fetchBusyWork: (excludePids) => callControl(socket, 'busy.get', { excludePids }, 5_000),
+      terminal: {
+        write: out,
+        error: (message) => void process.stderr.write(`kettu: ${message}\n`),
+        interactive: process.stdin.isTTY === true,
+        ask: (question) => questions.ask(question),
+      },
+    })
+  } finally {
+    questions.close()
   }
 }
 
@@ -974,6 +1003,9 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
             `stop it and start it again with kettu run${command.debug ? ' --debug' : ''}`,
         )
       }
+      if (running && !(await confirmServiceRestart(socket, running, 'restart', command.force))) {
+        return 1
+      }
       if (command.debug) await markDebugRun(data)
       let restarted: boolean
       try {
@@ -1020,17 +1052,22 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
 
     case 'update': {
       const running = await statusOf(socket)
+      const serviceInstalled = await access(serviceFile(service)).then(
+        () => true,
+        () => false,
+      )
       return update({
         version,
         bundleDir: __dirname,
         releases: releaseSources(process.env[RELEASES_ENV]),
         userAgent: daemonUserAgent(version, process.platform, process.arch),
         fetch,
-        service: await access(serviceFile(service)).then(
-          () => true,
-          () => false,
-        ),
+        service: serviceInstalled,
         foreground: running !== null && !running.service,
+        beforeInstall:
+          serviceInstalled && running?.service
+            ? () => confirmServiceRestart(socket, running, 'update', command.force)
+            : undefined,
         install: runInstallScript,
         write: out,
       })

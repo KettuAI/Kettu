@@ -2527,7 +2527,10 @@
         "foreground": "{{name}} 上的 Kettu 正在前台运行且未安装服务，无法经 SSH 自动重启。请在那台机器上运行 <code>kettu update</code> 后重启 <code>kettu run</code>，或先停掉它再运行 <code>kettu service install</code>。",
         "confirmTitle": "把 {{name}} 上的 Kettu 更新到 {{version}}？",
         "confirmBody": "更新要重启 {{name}} 上的 Kettu，下面这些正在那里运行，会被停掉：",
-        "confirm": "更新并重启"
+        "confirmBackgroundWarning": "重启 Kettu 会一并终止由内置终端启动的后台进程。",
+        "confirmCgroupWarning": "Linux 上 kettu.service 保持 KillMode=mixed，重启会立即向服务 cgroup 内残留的后台进程（含 nohup/setsid 进程）发送 SIGKILL。",
+        "confirm": "更新并重启",
+        "confirmTerminate": "终止进程并更新"
       },
       "ssh": {
         "reconnect": "立即重连",
@@ -2546,6 +2549,10 @@
         "otherHost": "{{target}} 现在连到的是另一台机器，不是 {{name}}，所以那里什么都没动。如果 {{name}} 换了地址，先修改它的 SSH 地址。",
         "busy": "{{name}} 上正在做别的改动，等它做完再试。",
         "terminal": "{{command}}，在 {{project}} 的终端里",
+        "terminalGlobal": "{{command}}，在内置终端里",
+        "backgroundProcess": "{{command}}（后台进程）",
+        "backgroundProcessPid": "{{command}}（PID {{pid}}，后台进程）",
+        "backgroundProcessProject": "{{command}}（PID {{pid}}，{{project}} 后台进程）",
         "failed": {
           "update": "没能更新 {{name}} 上的 Kettu。",
           "address": "没能登录 {{target}}，地址没有改。",
@@ -2561,6 +2568,7 @@
         "body": "从 {{name}} 卸载 Kettu，这台电脑也不再记着它。和 {{name}} 配对的其他设备也连不上它了。",
         "turns_one": "这一轮正在 {{name}} 上运行，会被停掉：",
         "turns_other": "这些轮次正在 {{name}} 上运行，会被停掉：",
+        "activeWork": "以下正在 {{name}} 上运行的会话、内置终端或后台进程会被停掉：",
         "confirm": "卸载并移除",
         "working": "正在卸载…",
         "removeOnly": "只移除，不卸载",

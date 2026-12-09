@@ -104,17 +104,20 @@ export function UpdateDialogView({
   const { t } = useTranslation('updates')
   const sessions = work?.sessions ?? []
   const terminals = work?.terminals ?? []
+  const hasBackgroundTerminals = terminals.some((terminal) => terminal.background)
   const busy = sessions.length + terminals.length > 0
-  const waitable = sessions.some(restartWaitsFor)
+  const waitable = !hasBackgroundTerminals && sessions.some(restartWaitsFor)
   // Waiting covers turns and subagents; terminal commands and background tasks still stop.
   const notWaited = terminals.length > 0 || sessions.some((s) => !restartWaitsFor(s))
+  const cgroupWarning =
+    work?.systemdCgroupKill && hasBackgroundTerminals ? t('dialog.cgroupKillWarning') : ''
 
   const note = waiting
     ? t('dialog.waiting')
     : waitable
       ? `${t('dialog.waitable')}${notWaited ? t('dialog.notWaited') : ''}`
       : busy
-        ? t('dialog.stops')
+        ? `${t('dialog.stops')}${cgroupWarning}`
         : t('dialog.note')
 
   return (

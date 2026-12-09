@@ -105,4 +105,29 @@ describe('kettu update', () => {
     await t.done
     expect(t.installs[0]?.args).toEqual(['--version', '0.2.0', '--no-service'])
   })
+
+  it('在 beforeInstall 返回 false 时取消安装且不执行安装脚本', async () => {
+    const seen: string[] = []
+    const t = run({ [DOWNLOADS]: place(signed()) }, [DOWNLOADS], {
+      beforeInstall: async (latest) => {
+        seen.push(latest)
+        return false
+      },
+    })
+    await expect(t.done).resolves.toBe(1)
+    expect(seen).toEqual(['0.2.0'])
+    expect(t.installs).toHaveLength(0)
+  })
+
+  it('已是最新版本时不调用 beforeInstall', async () => {
+    const seen: string[] = []
+    const t = run({ [DOWNLOADS]: place(signed(), '0.1.0') }, [DOWNLOADS], {
+      beforeInstall: async (latest) => {
+        seen.push(latest)
+        return false
+      },
+    })
+    await expect(t.done).resolves.toBe(0)
+    expect(seen).toEqual([])
+  })
 })

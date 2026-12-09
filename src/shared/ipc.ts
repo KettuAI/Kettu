@@ -209,6 +209,8 @@ export interface QuitRequest {
 export interface RunningWork {
   sessions: BusySession[]
   terminals: BusyTerminal[]
+  /** Linux systemd 服务下为 true，说明重启会通过 KillMode=mixed 一并终止服务 cgroup 内的残留后台进程。 */
+  systemdCgroupKill?: boolean
 }
 
 /** A project and the origins it always lets agents open, as Settings › Browser lists them. */
