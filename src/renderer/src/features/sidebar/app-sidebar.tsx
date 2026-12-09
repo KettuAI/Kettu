@@ -1383,7 +1383,7 @@ export function SidebarNotices() {
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
       {fleet ? (
-        <FleetSidebarCard summary={fleet} items={items} batch={batch} />
+        <FleetSidebarCard fleet={fleet} />
       ) : (
         card && <UpdateCardView card={card} items={items} batch={batch} />
       )}

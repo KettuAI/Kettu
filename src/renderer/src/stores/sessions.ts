@@ -193,6 +193,8 @@ interface SessionIndex {
   activeBrowserIds: string[]
   remotePersisted: SessionSummary[]
   localHarnessCounts: HarnessSessionCount[]
+  harnessCountsByHost: Map<string | null, HarnessSessionCount[]>
+  harnessRunningKey: string
   projectTrees: Map<string, SessionNode[]>
   scratchTrees: Map<string | null, SessionNode[]>
   pinnedTree?: SessionNode[]
@@ -203,6 +205,7 @@ interface SessionIndex {
 }
 
 const EMPTY_SUMMARIES: SessionSummary[] = []
+const EMPTY_HARNESS_COUNTS: HarnessSessionCount[] = []
 const sessionIndexes = new WeakMap<Record<string, SessionSummary>, SessionIndex>()
 const harnessCountCache = new Map<string, HarnessSessionCount>()
 
@@ -233,6 +236,26 @@ function formatRunningByHostKey(counts: ReadonlyMap<string | null, number>): str
   let key = ''
   for (const [hostId, count] of counts) key += `${hostId ?? ''}=${count};`
   return key
+}
+
+function formatHarnessRunningKey(
+  byHost: ReadonlyMap<string | null, readonly HarnessSessionCount[]>,
+): string {
+  const hostKeys = [...byHost.keys()].sort((a, b) => {
+    if (a === b) return 0
+    if (a === null) return -1
+    if (b === null) return 1
+    return a < b ? -1 : 1
+  })
+  let out = ''
+  for (const hostId of hostKeys) {
+    const entries = byHost.get(hostId)
+    if (!entries) continue
+    for (const entry of entries) {
+      if (entry.running > 0) out += `${hostId ?? ''}:${entry.harnessId}=${entry.running};`
+    }
+  }
+  return out
 }
 
 function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null): boolean {
@@ -366,7 +389,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   const runningByHost = new Map<string | null, number>()
   const activeBrowserIds: string[] = []
   const remotePersisted: SessionSummary[] = []
-  const localCounts = new Map<HarnessId, { total: number; running: number }>()
+  const countsByHost = new Map<string | null, Map<HarnessId, { total: number; running: number }>>()
 
   for (const s of Object.values(byId)) {
     let list = byProject.get(s.projectPath)
@@ -434,18 +457,26 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       remotePersisted.push(s)
     }
 
-    if (hostId === null) {
-      const harnessId = harnessOf(s.agentId)
-      let counts = localCounts.get(harnessId)
-      if (!counts) localCounts.set(harnessId, (counts = { total: 0, running: 0 }))
-      counts.total++
-      if (s.status === 'running' || s.status === 'awaiting_permission') counts.running++
-    }
+    const harnessId = harnessOf(s.agentId)
+    let hostMap = countsByHost.get(hostId)
+    if (!hostMap) countsByHost.set(hostId, (hostMap = new Map()))
+    let counts = hostMap.get(harnessId)
+    if (!counts) hostMap.set(harnessId, (counts = { total: 0, running: 0 }))
+    counts.total++
+    if (s.status === 'running' || s.status === 'awaiting_permission') counts.running++
   }
 
-  const localHarnessCounts = [...localCounts.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([harnessId, { total, running }]) => internHarnessCount(harnessId, total, running))
+  const harnessCountsByHost = new Map<string | null, HarnessSessionCount[]>()
+  for (const [hostId, hostMap] of countsByHost) {
+    harnessCountsByHost.set(
+      hostId,
+      [...hostMap.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([harnessId, { total, running }]) => internHarnessCount(harnessId, total, running)),
+    )
+  }
+  const localHarnessCounts = harnessCountsByHost.get(null) ?? EMPTY_HARNESS_COUNTS
+  const harnessRunningKey = formatHarnessRunningKey(harnessCountsByHost)
 
   index = {
     byProject,
@@ -466,6 +497,8 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     activeBrowserIds,
     remotePersisted,
     localHarnessCounts,
+    harnessCountsByHost,
+    harnessRunningKey,
     projectTrees: new Map(),
     scratchTrees: new Map(),
   }
@@ -554,6 +587,26 @@ export function hostsWithNoProjectSessions(
 /** Per-harness total and running session counts on this computer, cached per `byId` reference. */
 export function localHarnessCounts(byId: Record<string, SessionSummary>): HarnessSessionCount[] {
   return indexOf(byId).localHarnessCounts
+}
+
+/** Per-harness total and running session counts on one host (`null` = this computer). */
+export function hostHarnessCounts(
+  byId: Record<string, SessionSummary>,
+  hostId: string | null,
+): HarnessSessionCount[] {
+  return indexOf(byId).harnessCountsByHost.get(hostId) ?? EMPTY_HARNESS_COUNTS
+}
+
+/** Map of per-harness total and running session counts across all hosts. */
+export function allHostHarnessCounts(
+  byId: Record<string, SessionSummary>,
+): ReadonlyMap<string | null, HarnessSessionCount[]> {
+  return indexOf(byId).harnessCountsByHost
+}
+
+/** Stable signature string that changes only when any host's per-harness running count changes. */
+export function harnessRunningByHostKey(byId: Record<string, SessionSummary>): string {
+  return indexOf(byId).harnessRunningKey
 }
 
 /** O(1) 按父会话 ID 查询直接子会话与子 Agent，避免各处独立全表遍历。 */
@@ -751,17 +804,22 @@ function updateIndexForUpsert(
   }
 
   let localHarnessCounts = prevIndex.localHarnessCounts
-  if (hostId === null) {
-    const deltaRunning =
-      (isRunningStatus(next.status) ? 1 : 0) - (isRunningStatus(prev.status) ? 1 : 0)
-    if (deltaRunning !== 0) {
-      const harnessId = harnessOf(next.agentId)
-      localHarnessCounts = localHarnessCounts.map((entry) =>
-        entry.harnessId === harnessId
-          ? internHarnessCount(harnessId, entry.total, Math.max(0, entry.running + deltaRunning))
-          : entry,
-      )
-    }
+  let harnessCountsByHost = prevIndex.harnessCountsByHost
+  let harnessRunningKey = prevIndex.harnessRunningKey
+  const deltaRunning =
+    (isRunningStatus(next.status) ? 1 : 0) - (isRunningStatus(prev.status) ? 1 : 0)
+  if (deltaRunning !== 0) {
+    const harnessId = harnessOf(next.agentId)
+    const prevList = prevIndex.harnessCountsByHost.get(hostId) ?? EMPTY_HARNESS_COUNTS
+    const nextList = prevList.map((entry) =>
+      entry.harnessId === harnessId
+        ? internHarnessCount(harnessId, entry.total, Math.max(0, entry.running + deltaRunning))
+        : entry,
+    )
+    harnessCountsByHost = new Map(prevIndex.harnessCountsByHost)
+    harnessCountsByHost.set(hostId, nextList)
+    if (hostId === null) localHarnessCounts = nextList
+    harnessRunningKey = formatHarnessRunningKey(harnessCountsByHost)
   }
 
   return {
@@ -783,6 +841,8 @@ function updateIndexForUpsert(
     activeBrowserIds: prevIndex.activeBrowserIds,
     remotePersisted,
     localHarnessCounts,
+    harnessCountsByHost,
+    harnessRunningKey,
     projectTrees,
     scratchTrees,
     pinnedTree,

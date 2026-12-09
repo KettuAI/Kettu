@@ -9,6 +9,7 @@ import { useUpdates } from '@renderer/features/updates/use-updates'
 import { i18n } from '@renderer/lib/i18n'
 import { useClock } from '@renderer/lib/use-now'
 import { useAgentsStore } from '@renderer/stores/agents'
+import { useFleetSidebarSummary, type FleetSidebarState } from '@renderer/stores/fleet-updates'
 import { dismissalOf, useSignInEndNotice } from '@renderer/stores/sign-in-end-notice'
 import { clearSignInDismissed, useSignInNotice } from '@renderer/stores/sign-in-notice'
 
@@ -27,6 +28,8 @@ export interface Notices {
   signInEnd: SignInEndCard | null
   /** The one update card, for Kettu and the harnesses alike. */
   update: UpdateCard | null
+  /** Active multi-host fleet update label when remote clients or harnesses participate. */
+  fleetLabel?: string | null
 }
 
 /** What the collapsed sidebar's toggle says of the notices it hides. */
@@ -52,11 +55,16 @@ export function signInLabel(
 }
 
 /** The notices' words and their sentence; null while no notice shows. */
-export function noticeSummary({ signIn, signInEnd, update }: Notices): NoticeSummary | null {
+export function noticeSummary({
+  signIn,
+  signInEnd,
+  update,
+  fleetLabel,
+}: Notices): NoticeSummary | null {
   const labels = [
     signIn.length > 0 ? signInLabel(signIn) : null,
     signInEnd?.text ?? null,
-    update ? updateCardLabel(update) : null,
+    fleetLabel ?? (update ? updateCardLabel(update) : null),
   ].filter((label) => label !== null)
   if (labels.length === 0) return null
   return {
@@ -83,6 +91,41 @@ function firstSignInEnd(
     if (!first || end.latest < first.end.latest) first = { status, end }
   }
   return first && { ...first, text: signInEndNotice(first.status.name, first.end, now) }
+}
+
+function fleetNoticeLabel(fleet: FleetSidebarState | null): string | null {
+  if (!fleet) return null
+  const { summary, harnesses, combined } = fleet
+  switch (combined.overallPhase) {
+    case 'available':
+      if (summary.counts.triggerable > 0 && harnesses.counts.triggerable > 0) {
+        return i18n.t('updates:fleet.sidebarTitleMixedAvailable', {
+          count: combined.totalTriggerable,
+        })
+      }
+      if (summary.counts.triggerable > 0) {
+        return i18n.t('updates:fleet.sidebarTitleAvailable', { count: summary.counts.triggerable })
+      }
+      if (harnesses.counts.triggerable > 0) {
+        return i18n.t('updates:fleet.sidebarTitleHarnessesAvailable', {
+          count: harnesses.counts.triggerable,
+        })
+      }
+      return i18n.t('updates:fleet.sidebarTitleManualHarnesses', { count: harnesses.counts.manual })
+    case 'running':
+      return i18n.t('updates:fleet.sidebarTitleRunningMixed', {
+        done: combined.totalUpdated,
+        total: combined.totalScope,
+      })
+    case 'attention':
+      return i18n.t('updates:fleet.sidebarTitleAttentionMixed', { count: combined.totalAttention })
+    case 'self_ready':
+      return i18n.t('updates:fleet.sidebarTitleSelfReady')
+    case 'done':
+      return i18n.t('updates:fleet.sidebarTitleDoneMixed', { count: combined.totalUpdated })
+    default:
+      return null
+  }
 }
 
 /** The sign-in and update notices, from the agents and the updater, and their summary. */
@@ -122,10 +165,12 @@ export function useNotices(): Notices & { summary: NoticeSummary | null } {
   const dismissed = useSignInEndNotice((s) => s.dismissed)
   // The phases and days change by the day, so the minute is enough.
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
+  const fleet = useFleetSidebarSummary()
   const notices: Notices = {
     signIn,
     signInEnd: firstSignInEnd(ending, now, dismissed),
     update: useUpdates().card,
+    fleetLabel: fleetNoticeLabel(fleet),
   }
   return { ...notices, summary: noticeSummary(notices) }
 }
