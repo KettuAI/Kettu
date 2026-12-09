@@ -4,12 +4,19 @@
 // leaves it. A chip never spans lines, so an edit looks for chips again on the lines it touched.
 
 import {
+  Annotation,
+  EditorSelection,
+  EditorState,
   Facet,
   RangeSet,
   RangeValue,
   StateEffect,
   StateField,
+  Transaction,
+  type ChangeSet,
   type Extension,
+  type Line,
+  type TransactionSpec,
 } from '@codemirror/state'
 import {
   Decoration,
@@ -19,9 +26,9 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view'
-import type { EditorState, Line } from '@codemirror/state'
 import { createRoot, type Root } from 'react-dom/client'
 import { findSessionMentionTokens } from '@shared/bot-session-mentions'
+import { inlineCodeSpans } from '@shared/git'
 import { findSkillTokens } from '@shared/slash'
 import { RenderedChip, type ChipState } from './chip-view'
 import { findChips, findLinks, mentionEndingAt, type Chip, type ChipContext } from './chips'
@@ -32,7 +39,7 @@ import {
   findQuoteTokens,
   serializeComposerQuotes,
 } from './draft-quotes'
-import { fencedCodeLines, hashRefAt } from './github-picker'
+import { fencedCodeLines, hashRefAt, isInsideCodeFence } from './github-picker'
 import { slashAt } from './slash'
 
 export interface ChipHooks extends ChipContext {
@@ -66,10 +73,19 @@ export const keepAsText = StateEffect.define<{ from: number; to: number }>({
   map: ({ from, to }, changes) => ({ from: changes.mapPos(from, 1), to: changes.mapPos(to, -1) }),
 })
 
+interface PastedLinkMeta {
+  from: number
+  to: number
+  trailingSpace: boolean
+}
+
+const pastedLink = Annotation.define<PastedLinkMeta>()
+const refreshChips = StateEffect.define<null>()
+
 const plainLinks = StateField.define<RangeSet<Plain>>({
   create: () => RangeSet.empty,
   update(set, tr) {
-    let next = set.map(tr.changes)
+    let next = tr.docChanged ? set.map(tr.changes).update({ filter: (from, to) => to > from }) : set
     const max = tr.newDoc.length
     for (const effect of tr.effects) {
       if (effect.is(keepAsText)) {
@@ -82,6 +98,211 @@ const plainLinks = StateField.define<RangeSet<Plain>>({
     }
     return next
   },
+})
+
+const lastPastedLink = StateField.define<PastedLinkMeta | null>({
+  create: () => null,
+  update(value, tr) {
+    const pasted = tr.annotation(pastedLink)
+    if (pasted) return pasted
+    if (tr.docChanged || tr.effects.some((effect) => effect.is(keepAsText))) return null
+    return value
+  },
+})
+
+/**
+ * Builds the transaction spec for "Paste as text", also trimming the auto-appended trailing space
+ * when the link was just pasted and untouched so the caret returns to the end of the raw URL.
+ */
+export function keepLinkAsTextSpec(state: EditorState, from: number, to: number): TransactionSpec {
+  const last = state.field(lastPastedLink, false)
+  const main = state.selection.main
+  if (
+    last &&
+    last.trailingSpace &&
+    last.from === from &&
+    last.to === to &&
+    main.empty &&
+    main.head === to + 1 &&
+    state.doc.sliceString(to, to + 1) === ' '
+  ) {
+    return {
+      changes: { from: to, to: to + 1, insert: '' },
+      selection: { anchor: to },
+      effects: keepAsText.of({ from, to }),
+      annotations: Transaction.addToHistory.of(false),
+    }
+  }
+  return { effects: keepAsText.of({ from, to }) }
+}
+
+// Punctuation and delimiters that sit flush against a pasted link without an inserted space.
+const NO_LEADING_SPACE =
+  /^[\s([{<"'`=?&\uff08\u3010\u300c\u300e\u300a\u201c\uff0c\u3002\uff1a\uff1b\uff01\uff1f\u3001]$/
+const NO_TRAILING_SPACE =
+  /^[)\]}>"'`.,;:!?\uff09\u3011\u300d\u300f\u300b\u201d\u2019\u3002\uff0c\uff1b\uff1a\uff01\uff1f\u3001]$/
+const INCOMPLETE_SCHEME = /^https?:?\/{0,2}$/
+const URL_TYPING_PREFIX = /^https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+$/
+
+type LinkChip = Extract<Chip, { kind: 'link' }>
+
+function linksOnLine(lineText: string, hooks: ChipHooks | null, inCodeFence: boolean): LinkChip[] {
+  const githubRepo = inCodeFence ? null : (hooks?.githubRepo ?? null)
+  const githubRepos = inCodeFence ? undefined : hooks?.githubRepos
+  return findLinks(lineText, githubRepo, githubRepos)
+}
+
+function isLineInCodeFence(
+  state: EditorState,
+  lineNumber: number,
+  hooks: ChipHooks | null,
+): boolean {
+  if (!hooks?.githubRepo && !hooks?.githubRepos?.length) return false
+  return fencedCodeLines(state.doc.toString()).has(lineNumber)
+}
+
+function hasIntactLinkChip(
+  line: Line,
+  chip: LinkChip,
+  hooks: ChipHooks | null,
+  inCodeFence: boolean,
+): boolean {
+  const relFrom = chip.from - line.from
+  const relTo = chip.to - line.from
+  return linksOnLine(line.text, hooks, inCodeFence).some(
+    (link) => link.from === relFrom && link.to === relTo && link.url === chip.url,
+  )
+}
+
+function isLinkIntactAfterInsert(state: EditorState, chip: LinkChip, inserted: string): boolean {
+  const hooks = state.facet(chipHooks)
+  const line = state.doc.lineAt(chip.from)
+  if (chip.to > line.to) return false
+  const relFrom = chip.from - line.from
+  const relTo = chip.to - line.from
+  const candidate = line.text.slice(0, relTo) + inserted + line.text.slice(relTo)
+  const inCodeFence = isLineInCodeFence(state, line.number, hooks)
+  return linksOnLine(candidate, hooks, inCodeFence).some(
+    (link) => link.from === relFrom && link.to === relTo && link.url === chip.url,
+  )
+}
+
+function changesStayAtOrAfter(changes: ChangeSet, pos: number): boolean {
+  let ok = true
+  changes.iterChangedRanges((fromA) => {
+    if (fromA < pos) ok = false
+  })
+  return ok
+}
+
+/**
+ * Separates a single pasted link from surrounding text with a space (matching `@`, `#`, and `/`
+ * insertions) so typing or IME composition right after pasting never glues onto the URL and turns
+ * the chip back into plain text.
+ */
+const linkPasteFilter = EditorState.transactionFilter.of((tr) => {
+  if (!tr.isUserEvent('input.paste') || !tr.docChanged) return tr
+  const hooks = tr.startState.facet(chipHooks)
+  if (!hooks) return tr
+
+  let count = 0
+  let change: { fromA: number; toA: number; text: string } | null = null
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    count++
+    if (count === 1) change = { fromA, toA, text: inserted.toString() }
+  })
+  if (count !== 1 || !change) return tr
+
+  const { fromA, toA, text } = change as { fromA: number; toA: number; text: string }
+  if (!text || /[\r\n]/.test(text)) return tr
+
+  const startDoc = tr.startState.doc
+  const docText = startDoc.toString()
+  if (isInsideCodeFence(docText, fromA)) return tr
+  const startLine = startDoc.lineAt(fromA)
+  const relFrom = fromA - startLine.from
+  const relTo = Math.min(toA, startLine.to) - startLine.from
+  if (inlineCodeSpans(startLine.text).some((span) => relFrom > span.from && relTo < span.to)) {
+    return tr
+  }
+
+  const pastedLinks = linksOnLine(text, hooks, false)
+  if (
+    pastedLinks.length !== 1 ||
+    pastedLinks[0]!.from !== 0 ||
+    pastedLinks[0]!.to !== text.length
+  ) {
+    return tr
+  }
+
+  const charBefore = fromA > 0 ? startDoc.sliceString(fromA - 1, fromA) : ''
+  const charAfter = toA < startDoc.length ? startDoc.sliceString(toA, toA + 1) : ''
+  const needLeadingSpace = charBefore !== '' && !NO_LEADING_SPACE.test(charBefore)
+  const reuseTrailingSpace = charAfter === ' '
+  const needTrailingSpace =
+    !reuseTrailingSpace &&
+    (charAfter === '' ||
+      charAfter === '\n' ||
+      (!/\s/.test(charAfter) && !NO_TRAILING_SPACE.test(charAfter)))
+
+  const prefix = needLeadingSpace ? ' ' : ''
+  const suffix = needTrailingSpace ? ' ' : ''
+  const linkFrom = fromA + prefix.length
+  const linkTo = linkFrom + text.length
+
+  // Ensure the pasted link still parses as its own link in the resulting line (e.g. skip when
+  // pasting into the query string of an unchipped URL like `https://proxy/?u=|`).
+  const endLine = startDoc.lineAt(toA)
+  const candidateLine =
+    startLine.text.slice(0, relFrom) +
+    prefix +
+    text +
+    suffix +
+    endLine.text.slice(toA - endLine.from)
+  const linkRelFrom = linkFrom - startLine.from
+  const linkRelTo = linkTo - startLine.from
+  const matched = linksOnLine(candidateLine, hooks, false).some(
+    (link) =>
+      link.from === linkRelFrom && link.to === linkRelTo && link.url === pastedLinks[0]!.url,
+  )
+  if (!matched) return tr
+
+  const caret = reuseTrailingSpace ? linkTo + 1 : linkTo + suffix.length
+  return {
+    changes: { from: fromA, to: toA, insert: `${prefix}${text}${suffix}` },
+    selection: EditorSelection.cursor(caret),
+    effects: tr.effects,
+    annotations: [
+      Transaction.userEvent.of('input.paste'),
+      pastedLink.of({ from: linkFrom, to: linkTo, trailingSpace: needTrailingSpace }),
+    ],
+    scrollIntoView: tr.scrollIntoView,
+  }
+})
+
+/**
+ * Separates non-IME typing immediately after an already-rendered link chip when the typed text
+ * would otherwise extend or break the link (e.g. after Backspacing the space or pasting inside
+ * parentheses), while letting sentence punctuation and CJK text sit flush after the chip.
+ */
+const linkBoundaryInputHandler = EditorView.inputHandler.of((view, from, to, text) => {
+  if (view.composing || view.compositionStarted) return false
+  if (from !== to || !text || /^\s/.test(text)) return false
+  const plugin = view.plugin(chipPlugin)
+  if (!plugin) return false
+  const chip = plugin.drawn.chips.find(
+    (entry): entry is LinkChip => entry.kind === 'link' && entry.to === from,
+  )
+  if (!chip) return false
+  if (isLinkIntactAfterInsert(view.state, chip, text)) return false
+  const separated = ` ${text}`
+  view.dispatch({
+    changes: { from, to, insert: separated },
+    selection: EditorSelection.cursor(from + separated.length),
+    scrollIntoView: true,
+    userEvent: 'input.type',
+  })
+  return true
 })
 
 const roots = new WeakMap<HTMLElement, Root>()
@@ -327,15 +548,18 @@ function draw(
       chip.kind !== 'quote' &&
       chip.kind !== 'session' &&
       typing &&
-      typing.from <= chip.to &&
-      typing.to >= chip.from
+      typing.from < chip.to &&
+      typing.to > chip.from
     )
       continue
     if (chip.kind === 'link') {
       let kept = false
-      plain.between(chip.from, chip.to, () => {
-        kept = true
-        return false
+      plain.between(chip.from, chip.to, (from, to) => {
+        if (from < chip.to && to > chip.from) {
+          kept = true
+          return false
+        }
+        return undefined
       })
       if (kept) continue
     }
@@ -379,13 +603,18 @@ function slashTypingAt(view: EditorView, head: number): { from: number; to: numb
 }
 
 /** The link, mention, hash ref, or slash token the caret is typing: the one it is in or at the end of, if any. */
-function typingAt(view: EditorView, head: number): { from: number; to: number } | null {
+function typingAt(
+  view: EditorView,
+  head: number,
+  prevTyping: { from: number; to: number } | null,
+  drawnChips: readonly Chip[],
+): { from: number; to: number } | null {
   const hooks = view.state.facet(chipHooks)
   const line = view.state.doc.lineAt(head)
   for (const link of findLinks(line.text, hooks?.githubRepo ?? null, hooks?.githubRepos)) {
     const from = line.from + link.from
     const to = line.from + link.to
-    if (head >= from && head <= to) return { from, to }
+    if (head > from && head <= to) return { from, to }
   }
   const mention = mentionAt(view, head)
   if (mention) return mention
@@ -395,12 +624,25 @@ function typingAt(view: EditorView, head: number): { from: number; to: number } 
   }
   const slash = slashTypingAt(view, head)
   if (slash) return slash
-  // A link still being typed, such as `https:/`, is not a link yet but will be.
+  // A link still being typed, such as `https:/` or `https://example.`, is not complete yet.
+  // Never treat CJK prose or punctuation appended to an already-rendered link chip as typing it.
   const before = line.text.slice(0, head - line.from)
   const start = before.search(/\S+$/)
-  return start >= 0 && /^https?:?\/{0,2}/.test(before.slice(start))
-    ? { from: line.from + start, to: head }
-    : null
+  if (start < 0) return null
+  const token = before.slice(start)
+  const tokenFrom = line.from + start
+  if (INCOMPLETE_SCHEME.test(token)) return { from: tokenFrom, to: head }
+  if (!URL_TYPING_PREFIX.test(token)) return null
+  const alreadyCommitted = drawnChips.some(
+    (chip) => chip.kind === 'link' && chip.from === tokenFrom,
+  )
+  if (alreadyCommitted && (!prevTyping || prevTyping.from > tokenFrom)) return null
+  return { from: tokenFrom, to: head }
+}
+
+interface PinnedLink {
+  chip: LinkChip
+  composeStart: number
 }
 
 const chipPlugin = ViewPlugin.fromClass(
@@ -409,18 +651,89 @@ const chipPlugin = ViewPlugin.fromClass(
     drawn: Drawn
     keys: ReadonlySet<string> = new Set()
     typing: { from: number; to: number } | null = null
+    pinned: PinnedLink | null = null
+    pinnedTimer: ReturnType<typeof setTimeout> | null = null
     hovered: HTMLElement | null = null
     constructor(readonly view: EditorView) {
       this.found = findAll(view.state)
       this.drawn = draw(view, this.found, null)
       this.report(view.state)
     }
+    destroy() {
+      this.clearPinned()
+    }
+    clearPinned() {
+      this.pinned = null
+      if (this.pinnedTimer !== null) {
+        clearTimeout(this.pinnedTimer)
+        this.pinnedTimer = null
+      }
+    }
+    scheduleFinishPinned() {
+      if (!this.pinned) return
+      if (this.pinnedTimer !== null) clearTimeout(this.pinnedTimer)
+      this.pinnedTimer = setTimeout(() => this.finishPinnedComposition(), 0)
+    }
+    finishPinnedComposition() {
+      this.pinnedTimer = null
+      const pinned = this.pinned
+      if (!pinned || this.view.composing || this.view.compositionStarted) return
+      this.pinned = null
+      const { state } = this.view
+      const { doc } = state
+      const { chip } = pinned
+      if (chip.to > doc.length) return
+      const line = doc.lineAt(chip.from)
+      if (chip.to > line.to) return
+      const hooks = state.facet(chipHooks)
+      const inCodeFence = isLineInCodeFence(state, line.number, hooks)
+      const intact = hasIntactLinkChip(line, chip, hooks, inCodeFence)
+      if (!intact && chip.to < line.to && !/\s/.test(doc.sliceString(chip.to, chip.to + 1))) {
+        this.view.dispatch({
+          changes: { from: chip.to, to: chip.to, insert: ' ' },
+          userEvent: 'input.type',
+        })
+        return
+      }
+      this.view.dispatch({ effects: refreshChips.of(null) })
+    }
     update(update: ViewUpdate) {
       const head = update.state.selection.main.head
       const event = (name: string) => update.transactions.some((tr) => tr.isUserEvent(name))
+      const composing = update.view.composing || event('input.type.compose')
+      const prevTyping = this.typing
+
+      if (this.pinned) {
+        if (update.docChanged) {
+          const { chip, composeStart } = this.pinned
+          const untouched =
+            changesStayAtOrAfter(update.changes, composeStart) &&
+            chip.to <= update.state.doc.length &&
+            update.state.doc.sliceString(chip.from, chip.to) ===
+              update.startState.doc.sliceString(chip.from, chip.to)
+          if (!untouched) this.clearPinned()
+        }
+        if (this.pinned && !composing && (update.docChanged || update.selectionSet)) {
+          this.clearPinned()
+        }
+      } else if (update.docChanged && composing) {
+        let count = 0
+        let insertPos = -1
+        update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+          count++
+          if (count === 1 && fromA === toA && inserted.length > 0) insertPos = fromA
+        })
+        if (count === 1 && insertPos >= 0) {
+          const chip = this.drawn.chips.find(
+            (entry): entry is LinkChip => entry.kind === 'link' && entry.to === insertPos,
+          )
+          if (chip) this.pinned = { chip, composeStart: chip.to }
+        }
+      }
+
       if (update.docChanged) {
         if ((event('input.type') || event('input.complete')) && update.state.selection.main.empty) {
-          this.typing = typingAt(update.view, head)
+          this.typing = typingAt(update.view, head, prevTyping, this.drawn.chips)
         } else if (this.typing && event('delete')) {
           // Deleting within what is being typed keeps it text, so a chip never takes the rest.
           this.typing = {
@@ -434,15 +747,23 @@ const chipPlugin = ViewPlugin.fromClass(
               : null
         }
       }
+      if (this.pinned && this.typing && this.typing.from < this.pinned.chip.to) {
+        this.typing = null
+      }
       if (this.typing && (head < this.typing.from || head > this.typing.to)) this.typing = null
       if (update.transactions.some((tr) => tr.isUserEvent('input.paste'))) {
         this.typing = null
+        this.clearPinned()
         this.pasted(update)
       }
       const hooks = update.state.facet(chipHooks)
       const before = update.startState.facet(chipHooks)
+      const refreshed = update.transactions.some((tr) =>
+        tr.effects.some((effect) => effect.is(refreshChips)),
+      )
       // What resolves a chip changed, so every one is looked at again.
       const rescan =
+        refreshed ||
         hooks?.commands !== before?.commands ||
         hooks?.skills !== before?.skills ||
         hooks?.resolve !== before?.resolve ||
@@ -453,6 +774,12 @@ const chipPlugin = ViewPlugin.fromClass(
       const deleted = update.docChanged ? wholeChipsDeleted(update, this.found) : null
       if (rescan) this.found = findAll(update.state)
       else if (update.docChanged) this.found = refind(this.found, update)
+      if (this.pinned) {
+        const pinned = this.pinned.chip
+        const kept = this.found.filter((chip) => chip.to <= pinned.from || chip.from >= pinned.to)
+        kept.push(pinned)
+        this.found = kept.sort((a, b) => a.from - b.from)
+      }
       if (rescan || update.docChanged) this.report(update.state)
       // Another chip of the same attachment may stay, which keeps it.
       const gone = deleted ? [...deleted].filter((key) => !this.keys.has(key)) : []
@@ -480,9 +807,15 @@ const chipPlugin = ViewPlugin.fromClass(
     pasted(update: ViewUpdate) {
       const hooks = update.state.facet(chipHooks)
       if (!hooks?.onLinkPasted || update.transactions.length !== 1) return
+      const annotated = update.transactions[0]!.annotation(pastedLink)
+      if (annotated) {
+        const report = hooks.onLinkPasted
+        queueMicrotask(() => report(annotated.from, annotated.to))
+        return
+      }
       update.changes.iterChanges((_fromA, _toA, fromB, _toB, inserted) => {
         const text = inserted.toString()
-        const links = findLinks(text)
+        const links = findLinks(text, hooks.githubRepo ?? null, hooks.githubRepos)
         if (links.length === 1 && links[0]!.from === 0 && links[0]!.to === text.length) {
           const report = hooks.onLinkPasted!
           queueMicrotask(() => report(fromB, fromB + text.length))
@@ -591,6 +924,10 @@ const chipPlugin = ViewPlugin.fromClass(
         this.view.state.facet(chipHooks)?.onHover?.(null, null)
         return false
       },
+      compositionend() {
+        this.scheduleFinishPinned()
+        return false
+      },
     },
   },
 )
@@ -599,6 +936,9 @@ const chipPlugin = ViewPlugin.fromClass(
 export function chips(): Extension {
   return [
     plainLinks,
+    lastPastedLink,
+    linkPasteFilter,
+    linkBoundaryInputHandler,
     chipPlugin,
     EditorView.atomicRanges.of((view) => view.plugin(chipPlugin)?.drawn.atomic ?? RangeSet.empty),
   ]
