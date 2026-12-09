@@ -51,6 +51,7 @@ class FakePty implements PtyProcess {
 function host(
   modes: TtyModes | null = { echo: true, icanon: true },
   commandLine: (pty: PtyProcess) => Promise<string[] | null> = async () => null,
+  projectPaths: string[] = ['/work/app'],
 ) {
   const ptys: FakePty[] = []
   const infos: TerminalInfo[] = []
@@ -60,7 +61,7 @@ function host(
   const projects = new ProjectRegistry('darwin', async (path) =>
     path.startsWith('/work/app/out') ? path.replace('/work/app/out', '/etc') : path,
   )
-  projects.set(['/work/app'])
+  projects.set(projectPaths)
   const manager = new TerminalManager({
     platform: 'darwin',
     appVersion: '0.0.0',
@@ -270,6 +271,29 @@ const REPLY: Extract<TerminalCall, { kind: 'reply' }> = {
   folder: '/work/app',
   command: 'pnpm dev',
   fromDevice: false,
+}
+
+const SCRIPT: Extract<TerminalCall, { kind: 'script' }> = {
+  kind: 'script',
+  sessionId: 's1',
+  folder: '/work/app',
+  command: 'pnpm dev',
+  name: 'Dev Server',
+  fromDevice: false,
+}
+
+/** 启动一次项目脚本终端，待 shell 打印提示符后返回结果。 */
+async function scriptRun(
+  manager: TerminalManager,
+  ptys: FakePty[],
+  call: Partial<typeof SCRIPT> = {},
+  prompt = '% ',
+): Promise<TerminalCallAnswer> {
+  const answer = manager.agentCall({ ...SCRIPT, ...call })
+  await vi.advanceTimersByTimeAsync(0)
+  ptys.at(-1)?.emit(prompt)
+  await vi.advanceTimersByTimeAsync(500)
+  return answer
 }
 
 /** Starts a reply's run, lets the shell print its prompt and returns the answer. */
@@ -545,6 +569,89 @@ describe('code blocks the user runs from a reply', () => {
   })
 })
 
+describe('用户一键运行的项目自定义脚本终端', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('以用户终端身份在目标目录自动运行单行脚本并命名标签，且不附带 Agent 接管态', async () => {
+    const { manager, ptys, cwds } = host(undefined, undefined, [
+      '/work/app',
+      '/work/worktrees/feat-1',
+    ])
+    const id = terminalOf(
+      await scriptRun(manager, ptys, {
+        folder: '/work/worktrees/feat-1',
+        name: 'Dev Server',
+        command: 'pnpm dev',
+      }),
+    )
+    expect(cwds[0]).toBe('/work/worktrees/feat-1')
+    expect(ptys[0]!.written).toEqual(['pnpm dev\r'])
+    const [info] = await manager.list()
+    expect(info).toMatchObject({
+      id,
+      sessionId: 's1',
+      name: 'Dev Server',
+      namedBy: 'user',
+      owner: null,
+      control: { kind: 'idle' },
+    })
+    // 用户可直接输入且无需接管
+    manager.input(id, '\x03')
+    expect(ptys[0]!.written.at(-1)).toBe('\x03')
+  })
+
+  it('多行项目脚本强制经由 bracketed paste 一次性粘贴运行，不支持时安全中止并回收终端', async () => {
+    const { manager, ptys } = host()
+    await scriptRun(
+      manager,
+      ptys,
+      { name: 'Check', command: 'pnpm typecheck\npnpm test\n' },
+      '\x1b[?2004h% ',
+    )
+    expect(ptys[0]!.written).toEqual(['\x1b[200~pnpm typecheck\rpnpm test\x1b[201~\r'])
+
+    const rejected = await scriptRun(manager, ptys, {
+      name: 'Check',
+      command: 'pnpm typecheck\npnpm test',
+    })
+    expect(rejected).toMatchObject({ error: { code: 'failed' } })
+    expect(ptys[1]!.written).toEqual([])
+    expect(await manager.list()).toHaveLength(1)
+  })
+
+  it('拦截越界目录、含控制/不可见欺骗字符的危险脚本，并确保普通端口仍不可绕过自动执行', async () => {
+    const { manager, ptys } = host()
+
+    expect(
+      await manager.agentCall({
+        ...SCRIPT,
+        folder: '/etc',
+        command: 'ls',
+      }),
+    ).toMatchObject({ error: { code: 'restricted' } })
+
+    for (const command of ['  ', 'ls\x1b[A', 'ls\r', 'rm -rf a\u202e', 'echo\u200bhi']) {
+      expect(await manager.agentCall({ ...SCRIPT, command })).toMatchObject({
+        error: { code: 'failed' },
+      })
+    }
+    expect(ptys).toHaveLength(0)
+
+    // 普通渲染进程端口请求 `terminals.create` 的任意 `run: true` 仍不会自动按回车。
+    await manager.create('window', {
+      projectPath: '/work/app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+      command: { text: 'pnpm dev', run: true },
+    })
+    ptys[0]!.emit('% ')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(ptys[0]!.written).toEqual(['pnpm dev'])
+  })
+})
+
 describe('a terminal waiting for a password', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
@@ -768,6 +875,73 @@ describe('Windows busy terminal detection', () => {
       { pid: 9001, parentPid: shellPid, name: 'node.exe' },
     ])
     expect(await checking).toEqual([])
+  })
+
+  it('在 Linux 上通过 unixProcesses 检出已回到提示符但仍有后台子进程的内置终端，并排除调用方自身', async () => {
+    const projects = new ProjectRegistry('linux', async (p) => p)
+    projects.set(['/work/app'])
+    const ptys: FakePty[] = []
+    const manager = new TerminalManager({
+      platform: 'linux',
+      appVersion: '0.1.59',
+      env: { SHELL: '/bin/bash' },
+      projects,
+      findOnPath: async () => '/bin/bash',
+      loadPty: async () => () => {
+        const pty = new FakePty(4300 + ptys.length)
+        pty.process = 'bash'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+      unixProcesses: async () => [
+        {
+          pid: ptys[0]!.pid,
+          ppid: 500,
+          pgrp: ptys[0]!.pid,
+          tpgid: ptys[0]!.pid,
+          state: 'S',
+          comm: 'bash',
+          argv: ['/bin/bash'],
+        },
+        {
+          pid: 7777,
+          ppid: ptys[0]!.pid,
+          pgrp: 7777,
+          tpgid: ptys[0]!.pid,
+          state: 'S',
+          comm: 'sleep',
+          argv: ['sleep', '7777'],
+        },
+      ],
+    })
+
+    const created = await manager.create('window', {
+      projectPath: '/work/app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+    ptys[0]!.emit('$ ')
+
+    const busy = await manager.busy()
+    expect(busy).toEqual([
+      {
+        id: `${created.id}:bg:7777`,
+        projectPath: '/work/app',
+        title: 'sleep 7777',
+        pid: 7777,
+        background: true,
+      },
+    ])
+
+    // 当调用方自身 PID 被排除时不会误报自身。
+    expect(await manager.busy({ excludePids: [7777] })).toEqual([])
   })
 })
 
@@ -1423,5 +1597,52 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     ptys[0]!.emit('after-detach')
     await vi.advanceTimersByTimeAsync(20)
     expect(dataEvents).toEqual([])
+  })
+
+  it('answers DSR cursor queries when no frontend port is attached and defers to xterm while attached (#4621)', async () => {
+    const { manager, ptys, projectPath } = limitedHost()
+    const surveyProbe =
+      '\x1b[0;1;92m? \x1b[0m\x1b[0;1;99mAuthenticate Git with your GitHub credentials? \x1b[0m' +
+      '\x1b[0;39m(Y/n) \x1b[0m\x1b[?25l\x1b7\x1b[999;999f\x1b[6n'
+
+    // 1. headless / 无前端附着（terminal_run / agentCall 创建的终端 ports.size === 0）：自动回写匹配当前行列的 CPR 回执。
+    const headlessId = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's-dsr',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'gh auth login -h github.com -p https -w',
+        name: 'GitHub Auth',
+      }),
+    )
+    await promptShown(ptys[0]!)
+    ptys[0]!.written.length = 0
+    ptys[0]!.emit(surveyProbe)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual(['\x1b[24;100R'])
+
+    // 调整尺寸后跨 chunk 拆分的查询应按新尺寸精确回写。
+    manager.resize(headlessId, 120, 40)
+    ptys[0]!.written.length = 0
+    ptys[0]!.emit('\x1b[999;999f\x1b[')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual([])
+    ptys[0]!.emit('6n')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual(['\x1b[40;120R'])
+
+    // 2. 前端 xterm 附着后（ports.size > 0），交由前端应答，terminal-host 不得重复回写。
+    manager.attach('win:1', headlessId)
+    ptys[0]!.written.length = 0
+    ptys[0]!.emit('\x1b[3;5H\x1b[6n')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual([])
+
+    // 3. 前端分离回到无附着态后，自动恢复应答且保留分离前已追踪的最新光标坐标。
+    manager.detach('win:1')
+    ptys[0]!.emit('\x1b[6n')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.written).toEqual(['\x1b[3;5R'])
   })
 })

@@ -1,5 +1,6 @@
 import { findSkillTokens } from '@shared/slash'
 import { isSkillCommand, type SlashCommand } from '@shared/thread'
+import { prioritizeSlashCommands } from '@renderer/features/swarm/swarm-model'
 import { startsWord } from './trigger'
 
 /** The commands whose name holds the query, those that start with it first, each in the agent's order. */
@@ -15,7 +16,8 @@ export function orderSlashMatches(
     if (name.startsWith(needle)) starts.push(command)
     else if (name.includes(needle)) contains.push(command)
   }
-  return [...starts, ...contains]
+  // 将多代理协作命令（/swarm board、/swarm）置顶于前缀匹配组前端，其余命令保持原序。
+  return [...prioritizeSlashCommands(starts), ...contains]
 }
 
 /**

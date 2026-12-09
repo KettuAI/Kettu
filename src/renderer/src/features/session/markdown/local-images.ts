@@ -1,6 +1,7 @@
 // Images that name local files: their spaces before parsing, their URLs after.
 
 import { mediaKindOfName } from '@shared/media'
+import { sameFile } from '../media/named'
 import { closesFence, openingFence } from './code-fence'
 
 interface MdNode {
@@ -237,18 +238,25 @@ export function imageSizeStyle(
 }
 
 /**
- * The local pictures of a paragraph that holds nothing else, two or more of them and each once,
- * which show as one grid; null otherwise.
+ * 纯图片段落中的本地图片集合（按规范化路径去重，至少两张不同图片时才组成网格）；否则返回 null。
  */
-export function pictureRun(paragraph: HastNode | undefined): string[] | null {
+export function pictureRun(
+  paragraph: HastNode | undefined,
+  workspaceRoot?: string | null,
+): string[] | null {
   const paths: string[] = []
+  const seen = new Set<string>()
   for (const child of paragraph?.children ?? []) {
     if (child.type === 'text' && !child.value?.trim()) continue
     if (child.type === 'element' && child.tagName === 'br') continue
     const src = child.type === 'element' && child.tagName === 'img' ? child.properties?.src : null
     const path = typeof src === 'string' ? localImageTarget(src) : null
     if (path === null || mediaKindOfName(path) !== 'image') return null
-    if (!paths.includes(path)) paths.push(path)
+    const key = sameFile(path, workspaceRoot)
+    if (!seen.has(key)) {
+      seen.add(key)
+      paths.push(path)
+    }
   }
   return paths.length >= 2 ? paths : null
 }

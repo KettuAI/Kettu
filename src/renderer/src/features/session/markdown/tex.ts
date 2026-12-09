@@ -9,7 +9,8 @@ export interface TexError {
 
 // Commands that reach outside the formula, such as `\href`, stay off, and no size or macro
 // expansion can grow without bound, such as `\rule{9999em}{1em}`.
-const OPTIONS = {
+/** 对话区与文档预览共用的 KaTeX 安全渲染配置。 */
+export const KATEX_OPTIONS = {
   throwOnError: true,
   trust: false,
   strict: 'ignore',
@@ -39,7 +40,7 @@ export function drawTex(
   keep = false,
 ): TexError | null {
   try {
-    katex.render(tex, element, { ...OPTIONS, displayMode: display })
+    katex.render(tex, element, { ...KATEX_OPTIONS, displayMode: display })
     return null
   } catch (error) {
     if (!keep) element.textContent = ''
@@ -66,7 +67,7 @@ export function renderTex(
   display: boolean,
 ): { ok: true; html: string } | ({ ok: false } & TexError) {
   try {
-    return { ok: true, html: katex.renderToString(tex, { ...OPTIONS, displayMode: display }) }
+    return { ok: true, html: katex.renderToString(tex, { ...KATEX_OPTIONS, displayMode: display }) }
   } catch (error) {
     return { ok: false, ...texError(tex, error) }
   }

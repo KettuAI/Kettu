@@ -1,5 +1,6 @@
 {
   "headerTools": {
+    "swarm": "Swarm",
     "board": "Board",
     "files": "Files",
     "closePane": "Close pane",
@@ -23,6 +24,7 @@
   "shortcuts": {
     "title": "Keyboard shortcuts",
     "search": "Search shortcuts",
+    "customize": "Customize shortcuts…",
     "noMatch": "No shortcut matches.",
     "newSession": "New session",
     "newSessionNoProject": "New session without project",
@@ -46,6 +48,7 @@
     "cancelTurn": "Stop",
     "findInSession": "Find in the session",
     "jumpToMessage": "Jump to message",
+    "toggleSwarm": "Toggle Swarm panel",
     "send": "Send",
     "sendNow": "Send now while running",
     "queue": "Queue while running",
@@ -53,6 +56,7 @@
     "focusComposer": "Focus the composer",
     "addFiles": "Add files or photos",
     "addMenu": "Open the + menu",
+    "stashPrompt": "Stash current prompt",
     "toggleTerminal": "Show or hide the terminal",
     "newTerminal": "New terminal",
     "askSelection": "Ask about the selection",
@@ -152,6 +156,7 @@
       "git": "Git",
       "gitGraph": "Branch graph",
       "board": "Board",
+      "swarm": "Swarm",
       "sideChat": "Side chat",
       "requests": "Requests",
       "computer": "Computer",
@@ -177,6 +182,7 @@
     "stopSharing": "Stop {{agent}} using it",
     "shared": "{{agent}} may use it",
     "news": "New activity",
+    "swarmLive": "{{count}} active",
     "closeOthers": "Close others",
     "closeRight": "Close to the right"
   },

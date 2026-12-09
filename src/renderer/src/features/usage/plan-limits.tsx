@@ -37,13 +37,14 @@ import { shownPercent } from '@renderer/lib/plan-limit'
 import type { LimitWay } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { agentsOn, isInstalled, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
-import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
 import {
-  useHostName,
-  useShownHostAgents,
-  useWindowHost,
-  useWindowHostAway,
-} from '@renderer/stores/window-host'
+  planLimitWays,
+  readLimitsThrough,
+  useUsageHost,
+  useUsageHostAgents,
+  useUsageHostAway,
+} from '@renderer/stores/usage'
+import { useHostName } from '@renderer/stores/window-host'
 import {
   planColumns,
   resetsAhead,
@@ -79,17 +80,17 @@ function roughly(ms: number): string {
  * reading from any of them.
  */
 export function PlanLimits({ used }: { used: Readonly<Record<string, readonly AgentId[]>> }) {
-  const host = useWindowHost()
-  // Each choice of hosts reads its limits afresh.
+  const host = useUsageHost()
+  // 用量页切换设备筛选后重新读取目标范围的计划限额。
   return <HostPlanLimits key={host.kind === 'all' ? '*' : (host.hostId ?? '')} used={used} />
 }
 
 function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly AgentId[]>> }) {
   const { t } = useTranslation('usage')
   const now = useNow()
-  const shownHosts = useShownHostAgents()
+  const shownHosts = useUsageHostAgents()
   const readings = usePlanReadings()
-  const away = useWindowHostAway() !== null
+  const away = useUsageHostAway() !== null
   // Read afresh when the page opens, unless the host is away: an account once, through one of its
   // computers; the host asks each agent at most once a minute.
   const [toRead] = useState(() => {

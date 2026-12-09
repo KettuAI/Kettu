@@ -347,6 +347,29 @@
   "history": {
     "label": "历史"
   },
+  "stash": {
+    "title": "暂存草稿箱",
+    "stashAction": "暂存当前提示词",
+    "stashCurrent": "暂存当前",
+    "stashTooltip": "暂存提示词 <shortcut>{{shortcut}}</shortcut>",
+    "openTooltip_other": "暂存草稿箱（{{count}}）",
+    "badgeLabel_other": "{{count}} 条暂存提示词",
+    "emptyToStash": "当前没有可暂存的内容",
+    "stashed": "已暂存提示词",
+    "stashedMemoryOnly": "已暂存到本次会话；本地存储空间已满",
+    "restore": "恢复",
+    "restoreHint": "恢复到输入框",
+    "restored": "已恢复到输入框",
+    "restoredSwapped": "已恢复到输入框，原输入已暂存",
+    "skippedOtherHost_other": "有 {{count}} 个来自其他电脑的附件未恢复",
+    "delete": "删除",
+    "clearAll": "清空",
+    "confirmClearAll": "确认清空",
+    "footer": "点击仅恢复到输入框，不会自动发送 · {{shortcut}} 暂存",
+    "attachmentsOnly_other": "{{count}} 个附件",
+    "artifactsOnly_other": "{{count}} 个产物",
+    "elementsOnly_other": "{{count}} 个页面元素"
+  },
   "rewound": {
     "turns_other": "已回退 {{count}} 轮",
     "putBack": "放回原处",
@@ -354,6 +377,12 @@
   },
   "slash": {
     "heading": "命令",
+    "multiAgentGroup": "多代理协作",
+    "swarmPreviewBadge": "Preview · 多代理高耗额",
+    "swarmBoardDesc": "在右侧打开当前会话的 Swarm 协作面板",
+    "swarmBoardBadge": "本地 · {{shortcut}}",
+    "swarmBoardOpened": "已打开 Swarm 协作面板",
+    "swarmBoardEmpty": "当前会话尚未启动 Swarm 协作",
     "loading": "正在列出命令…",
     "chooseProject": "选择一个项目后才能列出命令",
     "yours": "你的",

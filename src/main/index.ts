@@ -1182,6 +1182,8 @@ async function start(): Promise<void> {
       })
     },
     deviceName: hostName,
+    proxyWarning: () =>
+      detectUnsupportedSocksProxyAuth(settings.get().proxy) ? 'socks-proxy-auth' : null,
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
     bringToFront: () => {
@@ -1190,6 +1192,7 @@ async function start(): Promise<void> {
       if (process.platform === 'darwin') app.focus({ steal: true })
     },
     avatar: (url) => accountAvatars.load(url),
+    resetAvatarRetry: () => accountAvatars.resetRetryState(),
     failureText: () => t('account.browserFailed'),
     cloud: cloudOn,
     changed: (status) => {
@@ -1254,6 +1257,7 @@ async function start(): Promise<void> {
   }
   const remoteStatus = (): RemoteStatus => {
     const status = remoteHost.status
+    const accountStatus = account.status()
     return {
       state: remoteHost.state,
       hostName: hostName(),
@@ -1269,6 +1273,8 @@ async function start(): Promise<void> {
         signedIn: signedIn(),
         relays: status?.relays ?? [],
         ...(status?.availableRelays ? { available: status.availableRelays } : {}),
+        authProblem:
+          accountStatus.state === 'signed-in' ? (accountStatus.refreshProblem ?? null) : null,
         own: settings.get().remote.ownRelay,
         ownStatus: status?.ownRelay ?? null,
         keyEnd: accessKeyEnd(ownRelayKey),
@@ -1783,6 +1789,7 @@ async function start(): Promise<void> {
         : remoteArtifacts.runtime(hostId, id, message, answer)
     },
     viewersDir: join(__dirname, '../viewers'),
+    shortcuts: () => settings.get().shortcuts.overrides,
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
@@ -2042,6 +2049,7 @@ async function start(): Promise<void> {
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
     updates: updater,
+    runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     diagnostics: {
       status: diagnosticsStatus,
@@ -2087,6 +2095,7 @@ async function start(): Promise<void> {
     toggleAlwaysOnTop: () => {
       settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
     },
+    shortcuts: () => settings.get().shortcuts.overrides,
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
   }
   const applyDiagnostics = (until: number | null): void =>
@@ -2110,6 +2119,9 @@ async function start(): Promise<void> {
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()
+    } else if (changed.has('shortcuts')) {
+      // 快捷键覆写变更时立即重建 macOS 原生菜单以同步加速器展示。
+      installMenu(menuDeps)
     }
     if (
       !syncingIslandSetting &&
@@ -2193,10 +2205,13 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
-      // 代理切换后清空旧 miss 缓存并中止挂起请求，立即重试此前失败的账号头像。
+      // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
-      account.retryAvatar()
+      void accountProxy.then(() => {
+        account.onProxyChanged()
+        relayToken.resume()
+      })
       void browserProxy.sync(next.proxy)
       if (appliesCustomProxyToBrowser(next.proxy)) {
         void browserSession.clearAuthCache().catch(() => {})
@@ -2247,6 +2262,12 @@ async function start(): Promise<void> {
     reports,
     island,
     nativePlugins,
+    onRetryRelay: () => {
+      avatars.resetRetryState()
+      accountAvatars.resetRetryState()
+      account.onProxyChanged()
+      relayToken.resume()
+    },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)
       syncAllWindowPaces()
@@ -2431,6 +2452,9 @@ async function start(): Promise<void> {
   const resumeConnections = (): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
     agentHost.power('resume')
+    avatars.resetRetryState()
+    accountAvatars.resetRetryState()
+    account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
   }

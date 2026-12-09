@@ -16,6 +16,7 @@ import { readTtyModes } from './password'
 import { ProjectRegistry } from './projects'
 import { PortServer } from './server'
 import { type PtySpawn, TerminalManager } from './terminals'
+import { listUnixProcesses } from './unix-busy'
 import { listWindowsProcesses } from './windows-busy'
 import { disableWindowsConsoleListKill, killWindowsProcessTree } from './windows-kill'
 
@@ -73,6 +74,8 @@ export function startTerminalHost(
       loadPty: options.loadPty ?? (() => loadPty(message.platform)),
       windowsProcesses:
         message.platform === 'win32' ? () => listWindowsProcesses(process.env) : undefined,
+      unixProcesses:
+        message.platform !== 'win32' ? () => listUnixProcesses(message.platform) : undefined,
       killWindowsTree:
         message.platform === 'win32'
           ? (pid) => killWindowsProcessTree(pid, process.env)
@@ -150,7 +153,11 @@ export function startTerminalHost(
         manager?.setAuthCommands(message.commands)
         break
       case 'terminal-host:busy-request':
-        void (manager?.busy() ?? Promise.resolve([])).then((terminals) =>
+        void (
+          manager?.busy(
+            Array.isArray(message.excludePids) ? { excludePids: message.excludePids } : undefined,
+          ) ?? Promise.resolve([])
+        ).then((terminals) =>
           send({ type: 'terminal-host:busy', requestId: message.requestId, terminals }),
         )
         break

@@ -22,7 +22,7 @@ import { InputGroupAddon } from '@renderer/components/ui/input-group'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { formatShortcut } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
@@ -95,6 +95,7 @@ export function ProjectMenu({
       ? t('newSession.thisComputer')
       : (hosts.find((h) => h.id === hostId)?.name ?? hostId)
   const projectHost = project ? hostOfPath(project.path) : null
+  const openProjectShortcut = useFormattedShortcut('openProject')
   const label = (value: string) =>
     value === NO_PROJECT
       ? t('newSession.noProject')
@@ -310,7 +311,7 @@ export function ProjectMenu({
                       {label(value)}
                       {value === OPEN_PROJECT && (
                         <span className="ml-auto pl-4 text-xs text-muted-foreground tabular">
-                          {formatShortcut('Mod+O')}
+                          {openProjectShortcut}
                         </span>
                       )}
                     </ComboboxItem>

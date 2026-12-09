@@ -1,6 +1,5 @@
-import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -76,7 +75,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
-import type { ReleaseNotesRequestOptions } from '@shared/updates'
+import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
@@ -146,7 +145,13 @@ import { exportUsageFile } from './usage-export'
 import { exportBotFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
-import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel } from './window'
+import {
+  isComputerOverlay,
+  isDevToolsContents,
+  isOverlay,
+  isPanel,
+  syncWindowColorMode,
+} from './window'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -199,6 +204,8 @@ export interface IpcDeps {
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
   onPageVisibility?: (windowId: number, hidden: boolean) => void
+  /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
+  onRetryRelay?: () => void
 }
 
 interface Caller {
@@ -318,6 +325,35 @@ function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undef
     throw new Error('Release notes "revalidate" must be a boolean')
   }
   return revalidate ? { revalidate: true } : undefined
+}
+
+function releaseNotesRangeOptions(value: unknown): ReleaseNotesRangeRequestOptions | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Release notes range options must be an object')
+  }
+  const record = value as { revalidate?: unknown; fromVersion?: unknown; limit?: unknown }
+  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+    throw new Error('Release notes "revalidate" must be a boolean')
+  }
+  if (
+    record.fromVersion !== undefined &&
+    record.fromVersion !== null &&
+    typeof record.fromVersion !== 'string'
+  ) {
+    throw new Error('Release notes "fromVersion" must be a string or null')
+  }
+  if (
+    record.limit !== undefined &&
+    (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit <= 0)
+  ) {
+    throw new Error('Release notes "limit" must be a positive number')
+  }
+  return {
+    ...(record.revalidate ? { revalidate: true } : {}),
+    ...(record.fromVersion !== undefined ? { fromVersion: record.fromVersion } : {}),
+    ...(record.limit !== undefined ? { limit: record.limit } : {}),
+  }
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -686,6 +722,7 @@ export function registerIpcHandlers({
   island,
   nativePlugins,
   onPageVisibility,
+  onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:default-browser', 0, () => defaultBrowser(app))
@@ -807,23 +844,6 @@ export function registerIpcHandlers({
       ? await dialog.showOpenDialog(window, options)
       : await dialog.showOpenDialog(options)
     return result.canceled ? null : (result.filePaths[0] ?? null)
-  })
-
-  handle('dialog:choose-token-file', 0, async ({ window }) => {
-    const options: Electron.OpenDialogOptions = {
-      title: t('dialogs.chooseTokenFile'),
-      properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
-    }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    const file = result.canceled ? null : (result.filePaths[0] ?? null)
-    if (!file) return null
-    const info = await stat(file)
-    if (!info.isFile()) throw new Error('Selected path is not a file')
-    if (info.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
-    const content = await readFile(file, 'utf8')
-    return { name: basename(file), content }
   })
 
   handle('dialog:choose-shell', 0, async ({ window }) => {
@@ -977,6 +997,9 @@ export function registerIpcHandlers({
   handle('update:dismiss', 0, () => updater.dismiss())
   handle('update:release-notes', 2, (_, version, options) =>
     updater.releaseNotes(version, releaseNotesOptions(options)),
+  )
+  handle('update:release-notes-range', 2, (_, version, options) =>
+    updater.releaseNotesRange(version, releaseNotesRangeOptions(options)),
   )
 
   handle('agent-host:restart', 0, () => {
@@ -1199,7 +1222,10 @@ export function registerIpcHandlers({
   handle('remote:activity', 1, (_, id) => remoteHost.activity(deviceIdArg(id)))
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
-  handle('remote:retry-relay', 0, () => remoteHost.retryRelay())
+  handle('remote:retry-relay', 0, () => {
+    onRetryRelay?.()
+    remoteHost.retryRelay()
+  })
   handle('remote:measure-relays', 0, () => remoteHost.measureRelays())
   handle('remote:use-own-relay', 1, (_, input) => {
     const parsed = parseOwnRelayInput(input)
@@ -1543,6 +1569,15 @@ export function registerIpcHandlers({
     if (typeof hidden !== 'boolean') return
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) onPageVisibility?.(window.id, hidden)
+  })
+
+  on('window:color-mode', (event, mode) => {
+    if (mode !== 'light' && mode !== 'dark') {
+      log.warn('Rejected "window:color-mode" with invalid mode')
+      return
+    }
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (window) syncWindowColorMode(window, mode)
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())

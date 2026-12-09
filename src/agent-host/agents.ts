@@ -18,8 +18,6 @@ import type {
   AgentUpdate,
   AgyFolderProbe,
   AgyIsolationInfo,
-  AgyKeychainProbe,
-  AgyTokenImportSource,
   AutoCompactChange,
   AutoCompactSettings,
   ClaudeSettingChange,
@@ -77,6 +75,7 @@ import {
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
+import { agyVersionSupportsFork } from './acp/agy-fork'
 import { antigravityAuthFailureKind, readAntigravityUsage } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
@@ -85,16 +84,13 @@ import {
   AGY_ISOLATION_MIN_VERSION,
   antigravityTokenFile,
   antigravityUsageProbeHome,
-  importAgyTokenText,
   isAgyTransientNetworkError,
   probeAntigravityFolder,
-  probeSystemKeychainAgyAccount,
   readAgyLogIdentity,
   readAgyTokenSummary,
   readDefaultAgyObservedIdentity,
   removeAgyLocalSignIn,
   sanitizeAgyIsolatedEnv,
-  snapshotKeychainToFolder,
   stripAgyFileTokenEnv,
   supportsAgyIsolation,
 } from './antigravity-token'
@@ -179,11 +175,13 @@ import {
   writeGlmKey,
 } from './glm/credentials'
 import {
+  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
   inspectZCodeSignIn,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
+  zcodeProviderConfigFile,
 } from './zcode/credentials'
 import { zcodeAuthMethods } from './zcode/auth'
 import { PI_SIGN_IN_METHOD } from './pi/connection'
@@ -4930,7 +4928,7 @@ export class AgentManager {
         }
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
-      log: (level, message) => diagnostics.log(level, `${slot.name}: ${message}`),
+      log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       accountRefused: () => {
         if (slot.accountRefused) return
         slot.accountRefused = true
@@ -9016,65 +9014,6 @@ export class AgentManager {
     return await probeAntigravityFolder(folder, this.deps.platform)
   }
 
-  /** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
-  async probeAntigravityKeychain(): Promise<AgyKeychainProbe> {
-    return await probeSystemKeychainAgyAccount({
-      platform: this.deps.platform,
-      home: os.homedir(),
-    })
-  }
-
-  /**
-   * Imports a file-backed OAuth token into an isolated Antigravity agent folder from either a
-   * read-only system keyring snapshot or a user-selected `antigravity-oauth-token` file.
-   */
-  async importAntigravityToken(
-    agentId: AgentId,
-    source: AgyTokenImportSource,
-  ): Promise<{ email: string | null }> {
-    const slot = this.registeredSlot(agentId)
-    const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
-    if (!ownHome) {
-      throw invalidParams(t('agent.agyIsolatedOnly', { agent: slot.name }))
-    }
-    await this.detectAll()
-    await slot.h.binaryVersionAsked
-    const version = this.programVersion(
-      slot.h,
-      slot.h.detection?.state === 'available' ? slot.h.detection.spec : null,
-    )
-    if (version && !supportsAgyIsolation(version)) {
-      throw new HostError(
-        'agent_unavailable',
-        t('agent.agyIsolationTooOld', {
-          version,
-          minVersion: AGY_ISOLATION_MIN_VERSION,
-        }),
-      )
-    }
-    const imported =
-      source.kind === 'keychain'
-        ? await snapshotKeychainToFolder(ownHome, {
-            platform: this.deps.platform,
-            home: os.homedir(),
-          })
-        : await importAgyTokenText(ownHome, source.content, { platform: this.deps.platform })
-    await this.releaseAfterAntigravitySwitch(slot)
-    this.resetAntigravityAccountCache(slot)
-    await this.syncAntigravityIdentity(slot)
-    this.emit(slot)
-    this.hooks.signedIn(agentId)
-    if (this.hasLimits(agentId)) {
-      this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
-        )
-      })
-    }
-    return { email: slot.agyEmail ?? imported.email }
-  }
-
   // Status.
 
   /**
@@ -9576,6 +9515,19 @@ export class AgentManager {
     folderArgs: readonly string[],
   ): string {
     const env = { ...display.env, ...method.env, ...folderEnv }
+    // ZCode Desktop 自带 CLI 在默认 display.env 中写入了默认个人配置路径，多账号隔离终端登录时需指向隔离目录。
+    if (
+      slot.def.id === 'zcode' &&
+      folderEnv.ZCODE_DATA_BASE_DIR &&
+      display.env?.[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] &&
+      !method.env?.[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]
+    ) {
+      env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = zcodeProviderConfigFile(
+        folderEnv,
+        os.homedir(),
+        this.deps.platform,
+      )
+    }
     if (slot.def.id === 'kimi' && method.id === 'login') {
       return formatCommand(
         { command: display.command, args: [display.args[0], '--login'], env },
@@ -9867,6 +9819,12 @@ export class AgentManager {
             }
           })()
         : undefined
+    const forkSession =
+      capabilities !== undefined
+        ? (capabilities.forkSession ?? false)
+        : slot.def.id === 'antigravity' && agyVersionSupportsFork(resolvedVersion)
+    const forkAtMessage = capabilities?.forkAtMessage ?? false
+    const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession && !forkAtMessage
     return {
       id: slot.id,
       name: slot.name,
@@ -10014,8 +9972,9 @@ export class AgentManager {
         resumeSession: capabilities?.resumeSession ?? false,
         closeSession: capabilities?.closeSession ?? false,
         deleteSession: capabilities?.deleteSession ?? false,
-        forkSession: capabilities?.forkSession ?? false,
-        forkAtMessage: capabilities?.forkAtMessage ?? false,
+        forkSession,
+        forkAtMessage,
+        ...(forkAtMessageFallback ? { forkAtMessageFallback: true } : {}),
         steering: capabilities?.steering ?? false,
         ...(capabilities?.rewind ? { rewind: true } : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),

@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, HostEvent } from '@shared/agent-host'
+import { ALREADY_ANSWERED, type AgentStatus, type HostEvent } from '@shared/agent-host'
 import type { BotRequest, BotSessionRef, BotWorkPermissionAnswer } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { PermissionOption } from '@shared/thread'
@@ -343,6 +343,52 @@ describe('BotManager work waiting on the user', () => {
     expect(running.status).toBe('running')
     expect(running.releasedAt).toBeUndefined()
     expect(running.waitingUserSince).toBeUndefined()
+  })
+
+  it('supports inline approval from bot_work during approval_timeout with held-answer idempotency (#4603)', async () => {
+    const h = harness()
+    const { bot, mainId } = await h.setup(1)
+    const first = await h.dispatch(bot.id, 'Release prep')
+    const second = await h.dispatch(bot.id, 'Write notes')
+    await h.ask(bot.id, first.sessionId!, 'req-1')
+    h.clock.now += RELEASE_MS
+    await vi.waitFor(async () => {
+      expect((await h.statusOf(bot.id, second.id))?.status).toBe('running')
+    })
+
+    // 槽位被占用时从 bot_work 内就地审批：暂存入 heldAnswers、结算主对话卡片并转入排队。
+    const desktop = { id: 'dev-desktop', name: 'MacBook Pro' }
+    const result = await h.manager.answerWorkPermissionFromUser(
+      first.sessionId!,
+      'req-1',
+      { optionId: 'allow-once' },
+      desktop,
+    )
+    expect(result).toMatchObject({ optionId: 'allow-once', kind: 'allow_once', device: desktop })
+    expect(h.settled.map((s) => s.requestId)).toEqual(['req-1'])
+    expect(h.forwarded).toHaveLength(0)
+    expect((await h.statusOf(bot.id, first.id))?.status).toBe('queued')
+
+    // 无论从 bot_work 还是 bot_main 再次点击，均以 ALREADY_ANSWERED 幂等拦截并携带抢先设备名。
+    await expect(
+      h.manager.answerWorkPermissionFromUser(first.sessionId!, 'req-1', { optionId: 'allow-once' }),
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      data: { reason: ALREADY_ANSWERED, device: desktop },
+    })
+    await expect(
+      h.manager.answerEscalatedWorkRequest(mainId, 'req-1', { optionId: 'allow-once' }),
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      data: { reason: ALREADY_ANSWERED, device: desktop },
+    })
+
+    // 第二个任务结束后释放槽位，暂存审批自动转发并恢复运行。
+    await h.manager.cancelRequest(second.id)
+    await vi.waitFor(() => {
+      expect(h.forwarded).toEqual([{ sessionId: first.sessionId, requestId: 'req-1' }])
+    })
+    expect((await h.statusOf(bot.id, first.id))?.status).toBe('running')
   })
 
   it('starts released work again, back on its card, when the user asks', async () => {

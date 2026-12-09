@@ -2,7 +2,7 @@
 // questions, elicitations, workflows, GenUI), and in-session tool/thought contents.
 
 import { diffLinesMyers as diffHunkLinesMyers, hunksOfDiff } from '@shared/diff-hunks'
-import { KETTU_SERVER, mcpCallOf, workflowToolOfTitle } from '@shared/mcp-call'
+import { KETTU_SERVER, mcpCallOf, workflowToolOfCall } from '@shared/mcp-call'
 import {
   stripLegacyBotContextFromContent,
   type ContentRef,
@@ -67,7 +67,7 @@ function isElicitationCard(entry: ToolEntry): boolean {
 }
 
 function isWorkflowCard(entry: ToolEntry): boolean {
-  return workflowToolOfTitle(entry.title) !== null
+  return workflowToolOfCall(entry.title, entry.rawInput) !== null
 }
 
 /** Whether a tool entry renders as a dedicated conversational card indexed in global search. */

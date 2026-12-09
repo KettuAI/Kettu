@@ -1,6 +1,7 @@
 // Remote access as Settings and the tray show it, which main puts together from the setting, the
 // remote host's reports and the computer's name.
 
+import type { AccountRefreshProblem } from '../account'
 import type { DirectStatus } from '../host-control'
 import type { PairedDevice } from './device'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './relay-host'
@@ -68,6 +69,8 @@ export type RelayReport =
       relays: RelayStatus[]
       /** Every usable official region from the signed list with connection state and measured RTT. */
       available?: RelayRegionStatus[]
+      /** 因账号凭证刷新受阻导致官方中继无法鉴权连接时的故障分类（恢复后省略）。 */
+      authProblem?: AccountRefreshProblem
       own?: OwnRelayReport
     }
 
@@ -97,6 +100,8 @@ export function relayReport(options: {
   signedIn: boolean
   relays: RelayStatus[]
   available?: RelayRegionStatus[]
+  /** 账号刷新失败原因（仅在尚未连上官方中继时透传给界面提示，避免静默失联）。 */
+  authProblem?: AccountRefreshProblem | null
   own: { url: string; pin: string | null } | null
   ownStatus: {
     version: string | null
@@ -125,10 +130,13 @@ export function relayReport(options: {
   if (!options.signedIn) {
     return ownReport ? { state: 'signed_out', own: ownReport } : { state: 'signed_out' }
   }
+  const officialConnected = options.relays.some((r) => r.connection.state === 'connected')
+  const authProblem = !officialConnected && options.authProblem ? options.authProblem : undefined
   return {
     state: 'on',
     relays: options.relays,
     ...(options.available !== undefined ? { available: options.available } : {}),
+    ...(authProblem ? { authProblem } : {}),
     ...(ownReport ? { own: ownReport } : {}),
   }
 }
@@ -149,6 +157,7 @@ export function relaySummary(relay: RelayReport | undefined): RelaySummary | nul
   if (states.includes('connected')) return 'connected'
   if (states.includes('conflict')) return 'conflict'
   if (states.some((state) => state === 'retrying' || state === 'refused')) return 'failed'
+  if (relay.state === 'on' && relay.authProblem) return 'failed'
   if (states.length > 0) return 'connecting'
   return relay.state === 'on' ? 'connecting' : relay.state
 }

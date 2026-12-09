@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from 'vitest'
+import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -391,6 +392,131 @@ it('其他模型池耗尽或明确非限额失败时，sendLimitNotice 绝不误
   expect(window.summary(id)?.lastTurn?.reason).toBe('failed')
   expect(window.summary(id)?.lastTurn?.limit).toBeUndefined()
   expect(window.summary(id)?.lastTurn?.continuesAt).toBeUndefined()
+}, 20_000)
+
+it('allows inline permissions.respond on bot_work with bidirectional sync and idempotency (#4603)', async () => {
+  const host = await startTestHost()
+  hosts.push(host)
+  const window = host.connect()
+  await window.request('projects.add', { path: host.project })
+  const bot = await window.request('bots.create', {
+    name: 'Ops',
+    handle: 'ops',
+    agentId: 'fake-agent',
+    grants: [{ kind: 'project', hostId: null, path: host.project, level: 'read' }],
+  })
+  const { sessionId: mainId } = await window.request('bots.sendMain', {
+    botId: bot.id,
+    text: 'Ready',
+  })
+  await window.open(mainId)
+  await window.untilStatus(mainId, 'ready')
+
+  // 1. 从 bot_work 会话内直接就地审批：work 与 main 双向同步消卡，并保护重复审批幂等。
+  const firstWork = await window.request('bots.dispatch', {
+    botId: bot.id,
+    targetHostId: null,
+    projectPath: host.project,
+    title: 'Scheduled test run',
+    prompt: '/permission',
+    agentId: 'fake-agent',
+  })
+  const firstWorkId = firstWork.sessionId!
+  await window.open(firstWorkId)
+  await window.until(
+    () =>
+      window.summary(firstWorkId)?.permissionCount === 1 &&
+      window.summary(mainId)?.permissionCount === 1,
+  )
+
+  const workRequests = await window.request('sessions.requests', { sessionId: firstWorkId })
+  const workTool = workRequests.entries.find((e) => e.kind === 'tool' && e.permission)
+  if (workTool?.kind !== 'tool' || !workTool.permission) {
+    throw new Error('Expected pending permission in bot_work session')
+  }
+  const firstRequestId = workTool.permission.requestId
+
+  await window.request('permissions.respond', {
+    sessionId: firstWorkId,
+    requestId: firstRequestId,
+    optionId: 'allow-once',
+  })
+
+  await window.until(
+    () =>
+      window.summary(firstWorkId)?.permissionCount === 0 &&
+      window.summary(mainId)?.permissionCount === 0 &&
+      window.summary(firstWorkId)?.status === 'ready',
+  )
+  expect((await window.request('bots.get', { botId: bot.id })).needsYouCount).toBe(0)
+
+  await expect(
+    window.request('permissions.respond', {
+      sessionId: mainId,
+      requestId: firstRequestId,
+      optionId: 'allow-once',
+    }),
+  ).rejects.toMatchObject({
+    code: 'not_found',
+    data: { reason: ALREADY_ANSWERED },
+  })
+  await expect(
+    window.request('permissions.respond', {
+      sessionId: firstWorkId,
+      requestId: firstRequestId,
+      optionId: 'allow-once',
+    }),
+  ).rejects.toMatchObject({
+    code: 'not_found',
+    data: { reason: ALREADY_ANSWERED },
+  })
+
+  // 2. 反向验证：从 bot_main 上报卡审批后，bot_work 同步消卡且再次在 bot_work 点击返回 ALREADY_ANSWERED。
+  const secondWork = await window.request('bots.dispatch', {
+    botId: bot.id,
+    targetHostId: null,
+    projectPath: host.project,
+    title: 'Second scheduled run',
+    prompt: '/permission',
+    agentId: 'fake-agent',
+  })
+  const secondWorkId = secondWork.sessionId!
+  await window.open(secondWorkId)
+  await window.until(
+    () =>
+      window.summary(secondWorkId)?.permissionCount === 1 &&
+      window.summary(mainId)?.permissionCount === 1,
+  )
+
+  const mainRequests = await window.request('sessions.requests', { sessionId: mainId })
+  const mainCard = mainRequests.entries.find((e) => e.kind === 'bot_work_request' && e.permission)
+  if (mainCard?.kind !== 'bot_work_request' || !mainCard.permission) {
+    throw new Error('Expected escalated bot_work_request in bot_main')
+  }
+  const secondRequestId = mainCard.permission.requestId
+
+  await window.request('permissions.respond', {
+    sessionId: mainId,
+    requestId: secondRequestId,
+    optionId: 'reject-once',
+  })
+
+  await window.until(
+    () =>
+      window.summary(secondWorkId)?.permissionCount === 0 &&
+      window.summary(mainId)?.permissionCount === 0 &&
+      window.summary(secondWorkId)?.status === 'ready',
+  )
+  await expect(
+    window.request('permissions.respond', {
+      sessionId: secondWorkId,
+      requestId: secondRequestId,
+      optionId: 'allow-once',
+    }),
+  ).rejects.toMatchObject({
+    code: 'not_found',
+    data: { reason: ALREADY_ANSWERED },
+  })
 }, 20_000)
 
 const WORKFLOW = `format: 1

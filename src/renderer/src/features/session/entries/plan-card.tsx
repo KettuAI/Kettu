@@ -130,12 +130,14 @@ export function PlanCard({
   entry,
   agentName,
   className,
+  respondSessionId,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
   entry: ToolEntry
   agentName: string
   className?: string
+  respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
   const permission = entry.permission!
@@ -173,7 +175,8 @@ export function PlanCard({
       setView('plan')
     }
   }
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const targetSessionId = respondSessionId ?? sessionId
+  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const root = useRef<HTMLDivElement>(null)
   const version = entry.planVersion ?? 1
   const option = choices.find((o) => o.id === chosen)
@@ -182,7 +185,7 @@ export function PlanCard({
     if (!id || away || answering !== null) return false
     const focused = !!root.current?.contains(document.activeElement)
     const sent = await send(id, () =>
-      respondToPermission(sessionId, permission.requestId, id, text || undefined),
+      respondToPermission(targetSessionId, permission.requestId, id, text || undefined),
     )
     // Keeping on planning without a note goes on in the composer, where the user says what.
     if (sent && (focused || (id === keepOption?.id && !text))) {

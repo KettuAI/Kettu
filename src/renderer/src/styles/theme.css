@@ -193,6 +193,9 @@
   --color-toast-warning: var(--toast-warning);
   --color-toast-info: var(--toast-info);
   --color-toast-muted: var(--toast-muted);
+  --color-tooltip-bg: var(--tooltip-bg);
+  --color-tooltip-fg: var(--tooltip-fg);
+  --color-tooltip-border: var(--tooltip-border);
   --color-diff-add: var(--diff-add);
   --color-diff-add-word: var(--diff-add-word);
   --color-diff-del: var(--diff-del);

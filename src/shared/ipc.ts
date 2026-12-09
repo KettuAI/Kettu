@@ -118,17 +118,17 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
-import type { ReleaseNotes, ReleaseNotesRequestOptions, UpdateStatus } from './updates'
+import type {
+  ReleaseNotes,
+  ReleaseNotesRange,
+  ReleaseNotesRangeRequestOptions,
+  ReleaseNotesRequestOptions,
+  UpdateStatus,
+} from './updates'
 
 /** Optional configuration passed when creating an added agent. */
 export interface AddAgentOptions {
   sharedConfig?: boolean
-}
-
-/** A small UTF-8 file picked by the user (e.g. an Antigravity OAuth token file). */
-export interface PickedTextFile {
-  name: string
-  content: string
 }
 
 /** How a host of the account is connected to: alone, or in a batch under one code. */
@@ -215,6 +215,8 @@ export interface QuitRequest {
 export interface RunningWork {
   sessions: BusySession[]
   terminals: BusyTerminal[]
+  /** Linux systemd 服务下为 true，说明重启会通过 KillMode=mixed 一并终止服务 cgroup 内的残留后台进程。 */
+  systemdCgroupKill?: boolean
 }
 
 /** A project and the origins it always lets agents open, as Settings › Browser lists them. */
@@ -367,8 +369,6 @@ export interface IpcInvokeContract {
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
   'dialog:choose-mcpb-file': { args: []; result: string | null }
-  // A small UTF-8 credential file (e.g. antigravity-oauth-token); null when cancelled.
-  'dialog:choose-token-file': { args: []; result: PickedTextFile | null }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
   'settings:add-agent': {
     args: [
@@ -469,6 +469,10 @@ export interface IpcInvokeContract {
   'update:release-notes': {
     args: [version: string, options?: ReleaseNotesRequestOptions]
     result: ReleaseNotes
+  }
+  'update:release-notes-range': {
+    args: [version: string, options?: ReleaseNotesRangeRequestOptions]
+    result: ReleaseNotesRange
   }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
@@ -981,6 +985,8 @@ export interface IpcSendContract {
   'app:set-unsaved': [files: UnsavedFile[]]
   /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
   'app:page-visibility': [hidden: boolean]
+  /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
+  'window:color-mode': [mode: 'light' | 'dark']
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
   /** The sessions the renderer still lists, so a page closes once its session leaves the host. */
@@ -1042,6 +1048,8 @@ export interface KettuApi {
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void
     setPageVisibility?(hidden: boolean): void
+    /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
+    syncColorMode?(mode: 'light' | 'dark'): void
     closeWindow(): void
     onCommand(listener: (command: AppCommand) => void): () => void
     /** 订阅主窗口原生全屏态变更（仅 macOS 桌面端派发，用于同步红绿灯占位）。 */
@@ -1393,8 +1401,6 @@ export interface KettuApi {
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
     chooseMcpbFile(): Promise<string | null>
-    /** Picks a small UTF-8 credential file (e.g. `antigravity-oauth-token`) and reads its text. */
-    chooseTokenFile(): Promise<PickedTextFile | null>
     chooseShell(): Promise<string | null>
     /**
      * Asks where to save a session's conversation as Markdown, named after its title. The path
@@ -1512,6 +1518,11 @@ export interface KettuApi {
     dismiss(): Promise<void>
     /** Fetches or reads cached Markdown release notes for a specific version. */
     releaseNotes(version: string, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
+    /** 聚合获取从当前版本到目标版本区间内的倒序发布说明（支持离线与单版本回退）。 */
+    releaseNotesRange(
+      version: string,
+      options?: ReleaseNotesRangeRequestOptions,
+    ): Promise<ReleaseNotesRange>
     onChanged(listener: (status: UpdateStatus) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */

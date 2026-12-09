@@ -19,7 +19,8 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { useCloudOff } from '@renderer/lib/cloud'
-import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
+import { isHosted, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { cancelSignIn, signIn, signOut, useAccountStore } from '@renderer/stores/account'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -101,6 +102,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
         },
       ]
 
+  const settingsShortcut = useFormattedShortcut('settings')
   const items: ProfileMenuItem[] = [
     ...addHost,
     {
@@ -113,7 +115,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
       id: 'settings',
       label: t('account.settings'),
       icon: <MenuIcon icon={Settings01Icon} />,
-      shortcut: formatShortcut('Mod+,'),
+      shortcut: settingsShortcut,
       divider: true,
       onSelect: then(() => openSettings()),
     },
@@ -186,12 +188,13 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
   const state = status?.state
   const latest = state && 'version' in state ? state.version : (status?.current ?? null)
   const star = useStarMenuItem()
+  const showShortcutsKey = useFormattedShortcut('showShortcuts')
   return [
     {
       id: 'shortcuts',
       label: t('account.shortcuts'),
       icon: <MenuIcon icon={KeyboardIcon} />,
-      shortcut: formatShortcut('Mod+/'),
+      shortcut: showShortcutsKey,
       onSelect: () => {
         close()
         showShortcuts(true)
@@ -206,7 +209,12 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
         close()
         if (latest) {
           const isReady = state?.kind === 'ready' && state.version === latest
-          const fromVersion = isReady
+          const isPendingOrAvailable =
+            (state?.kind === 'ready' ||
+              state?.kind === 'available' ||
+              state?.kind === 'downloading') &&
+            state.version === latest
+          const fromVersion = isPendingOrAvailable
             ? status?.current && status.current !== latest
               ? status.current
               : null
@@ -216,7 +224,11 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
           openReleaseNotes({
             version: latest,
             fromVersion,
-            context: isReady ? 'pending' : fromVersion ? 'updated' : 'about',
+            context: isReady
+              ? 'pending'
+              : fromVersion && !isPendingOrAvailable
+                ? 'updated'
+                : 'about',
           })
         } else {
           openPage(RELEASES_URL)

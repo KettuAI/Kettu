@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { CHECKSUMS_ENV, DOWNLOADS, RELEASES, update, type UpdateDeps } from './update'
+import {
+  checksumForFile,
+  CHECKSUMS_ENV,
+  daemonPackageFile,
+  DOWNLOADS,
+  RELEASES,
+  resolveReleaseSources,
+  update,
+  type UpdateDeps,
+} from './update'
 import { CHECKSUMS, INSTALL_SCRIPT } from './signed-release'
 import { keyPair, releasesFetch, signedFiles, type TestPlace } from './testing/releases'
 
@@ -104,5 +113,68 @@ describe('kettu update', () => {
     const t = run({ [DOWNLOADS]: place(signed()) }, [DOWNLOADS], { service: false })
     await t.done
     expect(t.installs[0]?.args).toEqual(['--version', '0.2.0', '--no-service'])
+  })
+
+  it('在 beforeInstall 返回 false 时取消安装且不执行安装脚本', async () => {
+    const seen: string[] = []
+    const t = run({ [DOWNLOADS]: place(signed()) }, [DOWNLOADS], {
+      beforeInstall: async (latest) => {
+        seen.push(latest)
+        return false
+      },
+    })
+    await expect(t.done).resolves.toBe(1)
+    expect(seen).toEqual(['0.2.0'])
+    expect(t.installs).toHaveLength(0)
+  })
+
+  it('已是最新版本时不调用 beforeInstall', async () => {
+    const seen: string[] = []
+    const t = run({ [DOWNLOADS]: place(signed(), '0.1.0') }, [DOWNLOADS], {
+      beforeInstall: async (latest) => {
+        seen.push(latest)
+        return false
+      },
+    })
+    await expect(t.done).resolves.toBe(0)
+    expect(seen).toEqual([])
+  })
+
+  it('按 KETTU_RELEASES_URL 与 cloud/source 设置解析下载源顺序并校验包名与摘要提取', () => {
+    expect(resolveReleaseSources(undefined, { cloudEnabled: true, source: 'auto' })).toEqual([
+      DOWNLOADS,
+      RELEASES,
+    ])
+    expect(resolveReleaseSources(undefined, { cloudEnabled: true, source: 'github' })).toEqual([
+      RELEASES,
+    ])
+    expect(resolveReleaseSources(undefined, { cloudEnabled: false, source: 'auto' })).toEqual([
+      RELEASES,
+    ])
+    expect(
+      resolveReleaseSources('https://mirror.example/releases', {
+        cloudEnabled: false,
+        source: 'github',
+      }),
+    ).toEqual(['https://mirror.example/releases'])
+
+    expect(daemonPackageFile('linux', 'x64')).toBe('kettu-daemon-linux-x64.tar.gz')
+    expect(daemonPackageFile('linux', 'arm64')).toBe('kettu-daemon-linux-arm64.tar.gz')
+    expect(daemonPackageFile('darwin', 'arm64')).toBe('kettu-daemon-darwin-arm64.tar.gz')
+    expect(() => daemonPackageFile('darwin', 'x64')).toThrow(/no package/)
+
+    const validHash = 'A'.repeat(64)
+    expect(
+      checksumForFile(
+        `${'0'.repeat(64)}  other.tar.gz\n${validHash} *kettu-daemon-linux-x64.tar.gz\n`,
+        'kettu-daemon-linux-x64.tar.gz',
+      ),
+    ).toBe('a'.repeat(64))
+    expect(
+      checksumForFile(
+        'not-a-hash  kettu-daemon-linux-x64.tar.gz\n',
+        'kettu-daemon-linux-x64.tar.gz',
+      ),
+    ).toBeNull()
   })
 })

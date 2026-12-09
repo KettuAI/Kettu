@@ -223,7 +223,7 @@
     "permissions": "Permissions",
     "permissionsHint": "What its runs may do without asking",
     "timeLimit": "Time limit",
-    "timeLimitDescription": "A run stops when it reaches this time, not counting the time it waits for you.",
+    "timeLimitDescription": "A run stops when it reaches this time, including time spent waiting for approval.",
     "limits": "Limits",
     "keptRuns": "Run sessions kept",
     "keptRunsDescription": "Older run sessions are removed; their results stay in Runs.",
@@ -289,6 +289,18 @@
       "name": "Use the web",
       "description": "Fetch pages and search the web, at any level."
     },
+    "readRoots": {
+      "name": "Extra readable folders",
+      "description": "Allow runs to read and search these folders outside the project without asking.",
+      "botLockedDescription": "Assigned to a Bot, so readable folders stay governed by the Bot’s grants.",
+      "add": "Add folder",
+      "remove": "Remove {{folder}}",
+      "pathPlaceholder": "/path/to/folder",
+      "confirmAdd": "Add",
+      "cancelAdd": "Cancel",
+      "cardLabel": "Readable folders",
+      "none": "None"
+    },
     "mode": {
       "name": "Session permission mode",
       "description": "Override the scope above with a fixed session permission tier; defaults to following the scope.",
@@ -303,7 +315,7 @@
       "auto": "Auto",
       "autoDesc": "Approve routine actions automatically; ask for risky ones",
       "fullAccess": "Full access",
-      "fullAccessDesc": "Run all edits and commands without asking",
+      "fullAccessDesc": "Run all edits, commands, and outside reads without asking",
       "fullAccessWarning": "Unattended runs will apply edits and run shell commands without asking. If Allow sub-sessions is enabled below, derived sub-sessions can also inherit Full access."
     },
     "allowSubsessions": {

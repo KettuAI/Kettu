@@ -582,6 +582,27 @@ describe('activityItems — Bot 对话与 Bot 启动的工作会话接入（方�
     expect(remoteOnly.map((item) => `${item.id}:${item.bucket}`)).toEqual([
       'work-remote-esc:waiting',
     ])
+
+    // 审批超时释放槽位但卡片仍开启（approval_timeout + escalatedEntryId）：同样防重，不误归入 running。
+    const reqTimeout = makeBotRequest('req-timeout', 'bot-dev', {
+      sessionId: 'work-esc',
+      status: 'approval_timeout',
+      escalatedEntryId: 'card-timeout-1',
+      escalatedSessionId: 'bot-dev-main',
+      source: { kind: 'main', sessionId: 'bot-dev-main' },
+    })
+    const timeoutItems = activityItems(
+      { [botMainWaiting.id]: botMainWaiting, [escalatedWork.id]: escalatedWork },
+      {},
+      [project],
+      {
+        bots: { 'bot-dev': bot },
+        requestsById: { [reqTimeout.id]: reqTimeout },
+      },
+    )
+    expect(timeoutItems.map((item) => `${item.id}:${item.bucket}`)).toEqual([
+      'bot-dev-main:waiting',
+    ])
   })
 
   it('R2 未读边界：bot_work 与空草稿 bot_main 不入刚完成，且正在前台查看的 Bot 对话自动收口', () => {

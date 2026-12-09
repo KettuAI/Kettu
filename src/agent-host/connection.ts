@@ -141,7 +141,7 @@ export interface ConnectionHooks {
    * probes (e.g. `agy -p /skills`) unsafe.
    */
   isBusy?(): boolean
-  log(level: 'info' | 'warn' | 'error', message: string): void
+  log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
 export interface AuthMethodInfo {
@@ -607,6 +607,11 @@ export interface AgentConnection {
     cwd: string,
     options?: SessionOptions,
   ): Promise<SessionSetup>
+  /**
+   * 在父会话的同一底层进程内按需加载指定子代理（供未移除的 Swarm Worker 直连私信复用父进程）。
+   * 若该子代理已在父进程就绪则直接幂等返回。
+   */
+  ensureSubagentLoaded?(childId: string, parentId: string, quiet?: boolean): Promise<void>
   /** Opens a session again without replaying its history. */
   resumeSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
   /** A new session that starts from this one, up to `point` for an agent with `forkAtMessage`. */

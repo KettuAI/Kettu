@@ -881,19 +881,35 @@ export class Hosts {
     })
   }
 
-  /** Busy foreground terminals on the terminal host, or none when unavailable or silent. */
-  busyTerminals(timeoutMs: number): Promise<BusyTerminal[]> {
-    if (this.terminal.state !== 'ready') return Promise.resolve([])
+  /** Busy foreground terminals and shell background children on the terminal host. */
+  busyTerminals(timeoutMs: number, excludePids?: readonly number[]): Promise<BusyTerminal[]> {
+    return this.busyTerminalsChecked(timeoutMs, excludePids).then((result) => result.terminals)
+  }
+
+  /** 查询终端宿主上的活跃终端与后台子进程，并标明终端宿主是否已就绪应答（便于 cgroup 扫描去重）。 */
+  busyTerminalsChecked(
+    timeoutMs: number,
+    excludePids?: readonly number[],
+  ): Promise<{ terminals: BusyTerminal[]; covered: boolean }> {
+    if (this.terminal.state !== 'ready') return Promise.resolve({ terminals: [], covered: false })
     const requestId = this.nextTerminalBusy++
     return new Promise((resolve) => {
-      const done = (terminals: BusyTerminal[]): void => {
+      const done = (terminals: BusyTerminal[], covered: boolean): void => {
         clearTimeout(timer)
         this.terminalBusyRequests.delete(requestId)
-        resolve(terminals)
+        resolve({ terminals, covered })
       }
-      const timer = setTimeout(() => done([]), timeoutMs)
-      this.terminalBusyRequests.set(requestId, done)
-      if (!this.terminal.post({ type: 'terminal-host:busy-request', requestId })) done([])
+      const timer = setTimeout(() => done([], false), timeoutMs)
+      this.terminalBusyRequests.set(requestId, (terminals) => done(terminals, true))
+      const payload =
+        excludePids && excludePids.length > 0
+          ? {
+              type: 'terminal-host:busy-request' as const,
+              requestId,
+              excludePids: [...excludePids],
+            }
+          : { type: 'terminal-host:busy-request' as const, requestId }
+      if (!this.terminal.post(payload)) done([], false)
     })
   }
 

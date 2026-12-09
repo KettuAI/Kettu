@@ -6,7 +6,7 @@ import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
 import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
-import type { AppInfo, RemotePairingEvent, ReportRecording } from '../ipc'
+import type { AppInfo, RemotePairingEvent, ReportRecording, RunningWork } from '../ipc'
 import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import {
   DEFAULT_REMOTE_INBOX_SETTINGS,
@@ -49,7 +49,12 @@ import type {
   ThemeInstallResult,
   ThemeLoadFailure,
 } from '../themes'
-import type { ReleaseNotes, UpdateConfirmationAction, UpdateStatus } from '../updates'
+import type {
+  ReleaseNotes,
+  ReleaseNotesRange,
+  UpdateConfirmationAction,
+  UpdateStatus,
+} from '../updates'
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
 import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
@@ -764,6 +769,8 @@ export interface HostAdminContract {
   'sharing.unpublish': { params: { id: string }; result: SharingResult }
   'sharing.setAuto': { params: { enabled: boolean }; result: SharingResult }
   'updates.status': { params: undefined; result: UpdateStatus }
+  /** 查询当前宿主上受重启/更新影响的活跃会话、活跃内置终端与后台进程摘要。 */
+  'updates.runningWork': { params: undefined; result: RunningWork }
   'updates.check': { params: undefined; result: UpdateStatus }
   'updates.download': { params: undefined; result: UpdateStatus }
   'updates.cancel': { params: undefined; result: UpdateStatus }
@@ -776,6 +783,10 @@ export interface HostAdminContract {
   'updates.releaseNotes': {
     params: { version: string; revalidate?: boolean }
     result: ReleaseNotes
+  }
+  'updates.releaseNotesRange': {
+    params: { version: string; fromVersion?: string | null; revalidate?: boolean; limit?: number }
+    result: ReleaseNotesRange
   }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
@@ -911,6 +922,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sharing.openLink': true,
   'sharing.visitors': true,
   'updates.status': true,
+  'updates.runningWork': true,
   'updates.check': true,
   'updates.download': true,
   'updates.cancel': true,
@@ -918,6 +930,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.confirm': true,
   'updates.dismiss': true,
   'updates.releaseNotes': true,
+  'updates.releaseNotesRange': true,
   'computer.status': true,
   'diagnostics.status': true,
   'diagnostics.startRecording': true,

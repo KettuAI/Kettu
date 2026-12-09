@@ -12,7 +12,7 @@ export type RowPicture =
   | { kind: 'file'; key: string; entryId: string; path: string }
 
 /** A call's pictures in the order its details show them: those it carries, else the files it names. */
-export function entryPictures(entry: ToolEntry): RowPicture[] {
+export function entryPictures(entry: ToolEntry, workspaceRoot?: string | null): RowPicture[] {
   const carried = entry.content.flatMap((content, index): RowPicture[] =>
     content.type === 'ref' && content.ref.kind === 'image'
       ? [
@@ -26,11 +26,11 @@ export function entryPictures(entry: ToolEntry): RowPicture[] {
         ]
       : [],
   )
-  const named = toolMedia(entry)
+  const named = toolMedia(entry, workspaceRoot)
     .filter((path) => mediaKindOfName(path) === 'image')
     .map((path): RowPicture => ({
       kind: 'file',
-      key: fileKey(entry.id, path),
+      key: fileKey(entry.id, path, workspaceRoot),
       entryId: entry.id,
       path,
     }))
@@ -38,6 +38,11 @@ export function entryPictures(entry: ToolEntry): RowPicture[] {
 }
 
 /** The pictures of a row's steps in thread order; a thought has none. */
-export function stepPictures(entries: readonly (ThreadEntry | undefined)[]): RowPicture[] {
-  return entries.flatMap((entry) => (entry?.kind === 'tool' ? entryPictures(entry) : []))
+export function stepPictures(
+  entries: readonly (ThreadEntry | undefined)[],
+  workspaceRoot?: string | null,
+): RowPicture[] {
+  return entries.flatMap((entry) =>
+    entry?.kind === 'tool' ? entryPictures(entry, workspaceRoot) : [],
+  )
 }

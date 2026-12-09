@@ -4,7 +4,7 @@
 import type { Locale } from '@shared/locale'
 import type { Platform } from '@shared/platform'
 import type { SettingsFile } from '@shared/settings'
-import type { UpdateState, UpdateStatus } from '@shared/updates'
+import { compareReleaseVersions, type UpdateState, type UpdateStatus } from '@shared/updates'
 
 export type UpdateMode = 'install' | 'link'
 
@@ -57,31 +57,8 @@ export function offReason(
   return null
 }
 
-function parseVersion(version: string): { core: number[]; pre: string[] } | null {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version)
-  if (!match) return null
-  return { core: match.slice(1, 4).map(Number), pre: match[4] ? match[4].split('.') : [] }
-}
-
 /** Semver precedence: negative when `a` is older than `b`; NaN when either is not a version. */
-export function compareVersions(a: string, b: string): number {
-  const left = parseVersion(a)
-  const right = parseVersion(b)
-  if (!left || !right) return Number.NaN
-  for (let i = 0; i < 3; i++) {
-    if (left.core[i] !== right.core[i]) return left.core[i] - right.core[i]
-  }
-  if (left.pre.length === 0 || right.pre.length === 0) return right.pre.length - left.pre.length
-  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
-    const x = left.pre[i]
-    const y = right.pre[i]
-    if (x === undefined || y === undefined) return x === undefined ? -1 : 1
-    const numeric = /^\d+$/.test(x) && /^\d+$/.test(y)
-    if (numeric && Number(x) !== Number(y)) return Number(x) - Number(y)
-    if (!numeric && x !== y) return x < y ? -1 : 1
-  }
-  return 0
-}
+export const compareVersions = compareReleaseVersions
 
 /** The version this launch updated from, when the last run was an older version. */
 export function updatedFrom(lastRunVersion: string | null, current: string): string | null {

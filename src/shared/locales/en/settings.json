@@ -3,6 +3,7 @@
     "general": "General",
     "conversation": "Conversation",
     "appearance": "Appearance",
+    "shortcuts": "Shortcuts",
     "agents": "Agents",
     "terminal": "Terminal",
     "git": "Git",
@@ -746,6 +747,11 @@
     "waitingHint": "Finish signing in on the page that opened in your browser.",
     "signedOut": "Signed out",
     "notSignedIn": "Not signed in",
+    "refreshFailed": "Refresh failed",
+    "refreshProblems": {
+      "socks-proxy-auth": "Account refresh failed: Electron does not support SOCKS proxies with a username or password. Update Settings › Advanced › Proxy to use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
+      "proxy": "Account refresh failed through the current proxy. Check Settings › Advanced › Proxy or switch to Environment & system."
+    },
     "reasons": {
       "account-page": "This computer was signed out from your account page.",
       "admin": "Kettu’s support team ended this computer’s sign-in.",
@@ -1101,6 +1107,7 @@
         "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
+      "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron and break account refresh and remote relay connections. Use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge instead.",
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in."
     },
     "report": {
@@ -1447,57 +1454,7 @@
       "switchExistingFolder": "Use existing folder…",
       "restoreAutoFolder": "Restore managed folder",
       "changeFolder": "Change…",
-      "altSourcesLabel": "Other credential sources (optional)",
-      "altSourcesDefaultHint": "Defaults to in-app Google sign-in after creation",
-      "altSourcesSelectedHint": "Click again to return to in-app Google sign-in",
-      "sourceKeychainShort": "Keyring snapshot",
-      "sourceKeychainHint": "Read-only copy from this computer's keyring.",
-      "sourceKeychainCardEmail": "Read-only copy of {{email}}",
-      "sourceKeychainMissing": "No usable Antigravity sign-in found in system keyring.",
-      "sourceKeychainProbing": "Checking system keyring…",
-      "sourceAvailable": "Ready",
-      "sourceUnavailable": "None",
-      "sourcePicked": "Selected",
-      "sourceFileTitle": "Import token file",
-      "sourceFileHint": "Supports antigravity-oauth-token and Antigravity Tools export JSON.",
-      "chooseAnotherTokenFile": "Choose another file…",
-      "tokenPicker": {
-        "accountsBadge": "{{count}} accounts",
-        "selectedRatioBadge": "{{selected}}/{{total}} selected",
-        "invalidBadge": "Invalid",
-        "formatNative": "antigravity-oauth-token",
-        "formatLegacy": "Legacy OAuth JSON",
-        "formatTools": "Antigravity Tools JSON",
-        "formatOpenCodeV3": "OpenCode Sync v3 JSON",
-        "singleUnknownEmail": "Token recognized (email read on first sign-in)",
-        "singleSub": "{{format}} · 1 usable account",
-        "replaceFile": "Change file…",
-        "reselectFile": "Choose again…",
-        "summaryAll": "· {{total}} accounts",
-        "summaryPartial": "· {{total}} accounts ({{usable}} usable)",
-        "searchPlaceholder": "Filter accounts by email…",
-        "listLabel": "Accounts in token file",
-        "unnamedAccount": "Unnamed account #{{index}}",
-        "noMatches": "No accounts matching “{{query}}”",
-        "invalidTokenTag": "Invalid token",
-        "currentAccountTag": "Current",
-        "usedByTag": "Used by {{name}}",
-        "pickHint": "Choose 1 account to write into this isolated folder",
-        "selectedSummary": "Selected {{account}}",
-        "overwriteNote": "Overwrites this folder's local token (0600)",
-        "importingNote": "Writing 0600 isolated token…",
-        "importSelectedButton": "Import selected",
-        "errorInvalidTitle": "Unrecognized token file",
-        "errorInvalidJson": "The file is not valid JSON. Choose an antigravity-oauth-token, legacy OAuth, or Antigravity Tools export JSON.",
-        "errorEmptyTitle": "No accounts in file",
-        "errorEmptyDetail": "The exported account list is empty. Export at least one account and try again.",
-        "errorNoUsableTitle": "No usable accounts found",
-        "errorNoUsableSingle": "No valid refresh_token or access_token found. Supports antigravity-oauth-token, legacy OAuth, or Antigravity Tools export JSON.",
-        "errorNoUsableMultiple": "None of the {{count}} entries contain a valid refresh_token. Re-export the file or sign in with Google above."
-      },
       "submitAndSignIn": "Create & sign in",
-      "submitImportKeychain": "Create & snapshot import",
-      "submitImportFile": "Create & import file",
       "folderProbing": "Checking folder…",
       "folderHasToken": "Existing sign-in detected · {{email}}",
       "folderHasTokenUnknown": "Existing Antigravity token detected (ready to use).",
@@ -1531,16 +1488,11 @@
         "stdinBadge": "stdin only · never logged",
         "codeRecognized": "Callback recognized",
         "submit": "Complete sign-in",
-        "auxKeychain": "Keyring snapshot",
-        "auxFile": "Import token file",
         "fallbackToggle": "Manual terminal command",
         "openInTerminal": "Run in terminal",
         "shellPosix": "macOS / Linux",
         "shellPowerShell": "PowerShell",
         "shellCmd": "CMD",
-        "importKeychainButton": "Import snapshot",
-        "importFileButton": "Choose file…",
-        "importHint": "Read-only copy into this folder as a 0600 file; never modifies the system keyring.",
         "footerDefault": "Updates your default Antigravity sign-in"
       }
     },
@@ -1803,6 +1755,7 @@
         "session": "Follow starting session",
         "sessionHint": "Use the starting session’s agent, model (including custom models) and effort",
         "pinned": "A specific model",
+        "customGroup": "Custom",
         "customModelPlaceholder": "Enter custom model ID (e.g. relay/gpt-5.4)…",
         "effortPlaceholder": "Effort (optional, e.g. high)",
         "applyCustom": "Use custom",
@@ -1945,6 +1898,8 @@
         "acpNoRewind": "ACP does not provide a session rewind method",
         "acpStdioAlwaysHttpDepends": "Stdio always works; HTTP MCP depends on the ACP adapter",
         "acpStdioOnlyNoHttp": "Stdio only; adapter does not advertise HTTP MCP",
+        "agyForkHistoryFallback": "Native fork at session end (agy 1.5.23+); earlier-message fork carries truncated context",
+        "agyForkMinVersion": "Requires Antigravity CLI 1.5.23 or later",
         "clineModelRequestsOnly": "Session model requests are tracked; Usage page history is not wired yet",
         "clineSdkOnly": "Available in Cline SDK mode only (not on ACP fallback or compacted sessions)",
         "codexEstimatesOnly": "Skills and MCP definition estimates only; no full category breakdown",
@@ -2078,6 +2033,7 @@
     "general": "Language, how you type, and what new sessions and launches do.",
     "conversation": "Board layout and conversation workspace preferences.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
+    "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
     "notifications": "How Kettu reaches you when an agent needs you or finishes.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
     "account": "Your Kettu account, for Kettu’s cloud services.",
@@ -2353,6 +2309,7 @@
       "modalTitle": "Official relay regions",
       "modalDescription": "Choose which official Kettu relay region to prefer when connecting to other computers. Self-hosted relays are configured per computer and never mixed here.",
       "modalPerHostNote": "If a computer also has a self-hosted relay, open that computer’s detail page to choose Auto, Prefer own, or Official only.",
+      "unavailableNote": "Your previously selected region is not in the current list. Using Automatic for now; your saved choice will resume when it is available again.",
       "auto": {
         "name": "Automatic",
         "summaryTitle": "Automatic",
@@ -2596,7 +2553,10 @@
         "foreground": "Kettu on {{name}} is running in the foreground without a service, so it cannot be restarted over SSH. Run <code>kettu update</code> there and restart <code>kettu run</code>, or stop it and run <code>kettu service install</code>.",
         "confirmTitle": "Update Kettu on {{name}} to {{version}}?",
         "confirmBody": "Updating restarts Kettu on {{name}}, which stops what runs there now:",
-        "confirm": "Update and restart"
+        "confirmBackgroundWarning": "Background processes started from built-in terminals will be terminated when Kettu restarts.",
+        "confirmCgroupWarning": "On Linux, kettu.service uses KillMode=mixed, so restarting immediately terminates all processes remaining in its cgroup (including nohup and setsid background jobs).",
+        "confirm": "Update and restart",
+        "confirmTerminate": "Terminate and update"
       },
       "ssh": {
         "reconnect": "Reconnect now",
@@ -2615,6 +2575,10 @@
         "otherHost": "{{target}} now reaches another machine, not {{name}}, so nothing was changed there. If {{name}} moved, change its SSH address first.",
         "busy": "Something else is being changed on {{name}}. Try again once it is done.",
         "terminal": "{{command}}, in a terminal of {{project}}",
+        "terminalGlobal": "{{command}}, in a built-in terminal",
+        "backgroundProcess": "{{command}} (background process)",
+        "backgroundProcessPid": "{{command}} (PID {{pid}}, background)",
+        "backgroundProcessProject": "{{command}} (PID {{pid}}, background in {{project}})",
         "failed": {
           "update": "Could not update Kettu on {{name}}.",
           "address": "Could not log in at {{target}}. The address stays as it was.",
@@ -2630,6 +2594,7 @@
         "body": "Kettu is uninstalled from {{name}} and this computer forgets it. The other devices paired with {{name}} can no longer reach it either.",
         "turns_one": "This turn runs on {{name}} and stops:",
         "turns_other": "These turns run on {{name}} and stop:",
+        "activeWork": "The following sessions, built-in terminals, or background processes run on {{name}} and will stop:",
         "confirm": "Uninstall and remove",
         "working": "Uninstalling…",
         "removeOnly": "Remove without uninstalling",
@@ -3174,6 +3139,14 @@
       },
       "connecting": "Connecting to the Kettu relay…",
       "failed": "Cannot reach the Kettu relay",
+      "authFailed": {
+        "socks-proxy-auth": "Cannot reach the Kettu relay (unsupported proxy)",
+        "proxy": "Cannot reach the Kettu relay (proxy error)"
+      },
+      "authFailedHint": {
+        "socks-proxy-auth": "SOCKS proxies with a username or password are not supported by Electron, so account tokens cannot refresh and the official relay cannot connect. Switch Settings › Advanced › Proxy to Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
+        "proxy": "Account tokens could not be refreshed through the current proxy, so the official relay cannot connect. Check Settings › Advanced › Proxy; devices on your own network can still connect directly."
+      },
       "conflict": "Another copy of Kettu uses this identity",
       "conflictHint": "Another copy of Kettu signs in to the relay as this computer, as one started from a copied data folder. Quit it, then retry.",
       "conflictHint_web": "Another copy of Kettu signs in to the relay as {{host}}, as one started from a copied data folder. Quit it, then retry.",
@@ -4400,6 +4373,104 @@
         "confirmRestoreDesc": "Your local configuration will be restored to the state before “{{reason}}”, replacing current local edits. Continue?",
         "confirmRestoreAction": "Restore snapshot"
       }
+    }
+  },
+  "shortcuts": {
+    "keywords": "shortcut shortcuts hotkey keybinding keyboard map bind reset custom",
+    "recordGuide": "Click any shortcut to record a new key combination. Press Esc to cancel.",
+    "customizedCount_one": "{{count}} customized shortcut. Click any shortcut to record a new key combination.",
+    "customizedCount_other": "{{count}} customized shortcuts. Click any shortcut to record a new key combination.",
+    "resetAll": "Reset all",
+    "resetOne": "Reset",
+    "resetOneTitle": "Restore default ({{shortcut}})",
+    "change": "Change shortcut for {{name}}",
+    "clickToRecord": "Click to record a new shortcut",
+    "recording": "Press keys… (Esc to cancel)",
+    "recordingHint": "Press the new shortcut, or Esc to cancel",
+    "conflictBadge": "Conflict",
+    "groups": {
+      "general": "General",
+      "sessions": "Sessions",
+      "composer": "Composer",
+      "terminal": "Terminal"
+    },
+    "items": {
+      "newSession": {
+        "name": "New session",
+        "description": "Start a new session in the active project."
+      },
+      "newSessionNoProject": {
+        "name": "New session without project",
+        "description": "Start a standalone session without binding a project folder."
+      },
+      "searchSessions": {
+        "name": "Search & command palette",
+        "description": "Open global search to jump between sessions, projects, actions and settings."
+      },
+      "openProject": {
+        "name": "Open project",
+        "description": "Choose a local folder to add as a project."
+      },
+      "settings": {
+        "name": "Settings",
+        "description": "Open the Settings modal."
+      },
+      "toggleSidebar": {
+        "name": "Toggle sidebar",
+        "description": "Show or hide the left sidebar."
+      },
+      "toggleAlwaysOnTop": {
+        "name": "Toggle always on top",
+        "description": "Pin or unpin the main window above other windows."
+      },
+      "showShortcuts": {
+        "name": "Keyboard shortcuts",
+        "description": "Open the quick-reference list of all shortcuts."
+      },
+      "previousSession": {
+        "name": "Previous session",
+        "description": "Switch to the previous item in sidebar order."
+      },
+      "nextSession": {
+        "name": "Next session",
+        "description": "Switch to the next item in sidebar order."
+      },
+      "jumpToMessage": {
+        "name": "Jump to message",
+        "description": "Open the message outline for the active session."
+      },
+      "toggleSwarm": {
+        "name": "Toggle Swarm panel",
+        "description": "Open or close the Swarm collaboration panel when active."
+      },
+      "focusComposer": {
+        "name": "Focus the composer",
+        "description": "Move keyboard focus back to the message input."
+      },
+      "sideChat": {
+        "name": "Toggle side chat",
+        "description": "Open, focus or collapse the side chat rail."
+      },
+      "toggleTerminal": {
+        "name": "Show or hide terminal",
+        "description": "Toggle the built-in terminal for the current workspace."
+      }
+    },
+    "builtin": {
+      "filesSearch": "Find file in workspace",
+      "devTools": "Toggle browser DevTools",
+      "newBrowserTab": "New browser tab"
+    },
+    "errors": {
+      "invalid": "That key combination cannot be used as a shortcut.",
+      "missingModifier": "Include Ctrl or Alt with a key, or use a function key (F1–F12).",
+      "missingModifierMac": "Include ⌘, ⌃ or ⌥ with a key, or use a function key (F1–F12).",
+      "reservedSystem": "System shortcuts cannot be overwritten. Choose another combination.",
+      "unsupported": "That key is not supported here. Avoid the Windows/Super key or IME input.",
+      "unsupportedMac": "That key is not supported here. Finish IME input before recording.",
+      "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
+      "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
+      "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut."
     }
   }
 }

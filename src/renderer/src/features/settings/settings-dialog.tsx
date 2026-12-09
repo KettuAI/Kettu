@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { RadioGroupItem } from '@renderer/components/ui/radio-group'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { closeSettings, settingsBack } from '@renderer/stores/view'
 
@@ -48,7 +49,7 @@ export function SettingsDialogFrame({
         // Esc steps back from an item's page first, and leaves a field being typed in alone.
         if (details.reason === 'escape-key') {
           details.cancel()
-          if (!isEditable(details.event.target)) settingsBack()
+          if (!isShortcutRecordingActive() && !isEditable(details.event.target)) settingsBack()
           return
         }
         closeSettings()

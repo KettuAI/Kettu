@@ -302,6 +302,7 @@ function BlockedCard({
   const step = stepTitle(view.workflow, need.stepId)
   const held = heldRound(view, need.stepId)
   const isRemoteBlocked = need.reason.kind === 'host_offline' || need.reason.kind === 'host_unknown'
+  const isLimitBlocked = need.reason.kind === 'limit'
   // A step that reported and only picks who goes next is not taken over.
   const canPin =
     view.workflow.steps.find((s) => s.id === need.stepId)?.by === 'agent' &&
@@ -320,27 +321,57 @@ function BlockedCard({
         <RetryRow
           view={view}
           stepId={need.stepId}
-          extra={
-            <>
-              {isRemoteBlocked && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() => host('tasks.runLocal', { taskId: view.id, stepId: need.stepId }))
-                  }
-                >
-                  {t('blocked.runLocal')}
-                </Button>
-              )}
-              {canPin && (
-                <Button size="sm" variant="outline" onClick={() => setPinning(true)}>
-                  {t('blocked.pin')}
-                </Button>
-              )}
-            </>
-          }
+          busy={busy}
+          extra={(note, rowBusy) => {
+            const disabled = busy || rowBusy
+            return (
+              <>
+                {isRemoteBlocked && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() =>
+                      void run(() =>
+                        host('tasks.runLocal', { taskId: view.id, stepId: need.stepId }),
+                      )
+                    }
+                  >
+                    {t('blocked.runLocal')}
+                  </Button>
+                )}
+                {canPin && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() => setPinning(true)}
+                  >
+                    {t('blocked.pin')}
+                  </Button>
+                )}
+                {isLimitBlocked && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    title={t('blocked.ignoreLimitHint')}
+                    onClick={() =>
+                      void run(() =>
+                        host('tasks.ignorePlanLimits', {
+                          taskId: view.id,
+                          stepId: need.stepId,
+                          ...(note.trim() ? { note: note.trim() } : {}),
+                        }),
+                      )
+                    }
+                  >
+                    {t('blocked.ignoreLimit')}
+                  </Button>
+                )}
+              </>
+            )
+          }}
         />
       )}
     </Card>
@@ -474,18 +505,29 @@ function MergeCard({
 }
 
 /** Retry with an optional note for the step's agent, beside the card's other actions. */
-function RetryRow({ view, stepId, extra }: { view: TaskView; stepId: string; extra?: ReactNode }) {
+function RetryRow({
+  view,
+  stepId,
+  busy: externalBusy = false,
+  extra,
+}: {
+  view: TaskView
+  stepId: string
+  busy?: boolean
+  extra?: ReactNode | ((note: string, busy: boolean) => ReactNode)
+}) {
   const { t } = useTranslation('tasks')
   const [note, setNote] = useState('')
   const { busy, error, run } = useTaskRequest(view.id)
+  const disabled = busy || externalBusy
   return (
     <>
       <NoteField value={note} onChange={setNote} placeholder={t('retry.notePlaceholder')} />
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {extra}
+        {typeof extra === 'function' ? extra(note, disabled) : extra}
         <Button
           size="sm"
-          disabled={busy}
+          disabled={disabled}
           onClick={() =>
             void run(() =>
               host('tasks.retry', {

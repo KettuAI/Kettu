@@ -11,7 +11,7 @@ import {
   type ExternalMcpSettings,
   type ExternalMcpStatus,
 } from '@shared/external-mcp'
-import type { DirectStatus } from '@shared/host-control'
+import type { BusySession, BusyTerminal, DirectStatus } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import { isPort, MIN_OWN_PORT, parseDirectAddress } from '@shared/remote/address'
 import {
@@ -115,8 +115,18 @@ export const ADDRESS_PROBLEM =
 /** What the app says when a port is not one the owner may pick. */
 export const PORT_PROBLEM = `Use a port from ${MIN_OWN_PORT} to 65535`
 
+/** 运行中守护进程上报的受重启影响工作快照（供 `kettu restart` / `kettu update` 检测使用）。 */
+export interface DaemonBusyWorkReport {
+  sessions: BusySession[]
+  terminals: BusyTerminal[]
+  /** Linux systemd `kettu.service`（KillMode=mixed）环境下为 true。 */
+  systemdCgroupKill: boolean
+}
+
 export interface ControlCalls {
   status: { params: undefined; result: DaemonStatus }
+  /** 查询当前活跃会话、活跃内置终端与残留服务 cgroup 后台进程，供重启前确认使用。 */
+  'busy.get': { params: { excludePids?: number[] } | undefined; result: DaemonBusyWorkReport }
   /** A host's socket, for a port of its own; the terminal host starts on the first ask. */
   'host.socket': { params: { host: HostName }; result: { path: string } }
   'devices.list': { params: undefined; result: DeviceSummary[] }
@@ -309,6 +319,19 @@ function newDevice(raw: unknown): NewDevice {
 
 const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   status: none,
+  'busy.get': (raw) => {
+    if (raw === undefined || raw === null) return undefined
+    const { excludePids } = record(raw)
+    if (excludePids === undefined) return {}
+    if (
+      !Array.isArray(excludePids) ||
+      excludePids.length > 32 ||
+      !excludePids.every((pid) => typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0)
+    ) {
+      throw new ControlError('invalid_params', 'excludePids must be an array of positive integers')
+    }
+    return { excludePids }
+  },
   'host.socket': (raw) => {
     const { host } = record(raw)
     if (host !== 'agent' && host !== 'terminal') {

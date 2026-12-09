@@ -1,12 +1,9 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
-import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { isBotWorkSession } from '@shared/bots'
+import { findBotWorkRequest, isBotWorkSession, resolveBotWorkPermissionDisplay } from '@shared/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/ui/button'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
-import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { toolMedia } from '../media/named'
@@ -46,54 +43,52 @@ export const ToolCard = memo(function ToolCard({
   const botId = botWork ? (summary?.bot?.botId ?? null) : null
   const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
   const workRequest = useBotsStore((s) =>
-    botId ? Object.values(s.requestsById).find((r) => r.sessionId === sessionId) : undefined,
+    botId ? findBotWorkRequest(s.requestsById, sessionId) : undefined,
   )
+  const botsLoaded = useBotsStore((s) => s.loaded)
+  const botHomeHostId = useBotsStore((s) =>
+    workRequest ? (s.homes[workRequest.botId] ?? null) : undefined,
+  )
+  const workHostId = hostOfPath(summary?.projectPath ?? '')
+  const botWorkDisplay = useMemo(
+    () =>
+      botWork
+        ? resolveBotWorkPermissionDisplay({
+            workSessionId: sessionId,
+            workRequest,
+            botsLoaded,
+            workHostId,
+            escalatedHostId: botHomeHostId,
+          })
+        : null,
+    [botWork, sessionId, workRequest, botsLoaded, workHostId, botHomeHostId],
+  )
+  const showInlinePermission = !botWork || botWorkDisplay?.mode === 'inline'
+  const respondSessionId =
+    botWork && botWorkDisplay?.mode === 'inline' ? botWorkDisplay.respondSessionId : sessionId
   const animation = useEntryAnimation(sessionId, entryId)
   const labels = useToolCallLabels()
   const ref = useRef<HTMLDivElement>(null)
   const permission = entry?.permission ?? null
-  const media = useMemo(() => (entry ? toolMedia(entry) : []), [entry])
+  const media = useMemo(() => (entry ? toolMedia(entry, projectPath) : []), [entry, projectPath])
 
   useEffect(() => {
-    if (permission && !botWork) revealWaiting(ref.current)
-  }, [permission, botWork])
+    if (permission && showInlinePermission) revealWaiting(ref.current)
+  }, [permission, showInlinePermission])
 
   if (!entry) return null
   const result = entry.permissionResult
-  if (permission && botWork) {
+  // 仍在由 Bot 自主处理（尚未上报给用户）或已审批排队等待槽位时，保持展示处理中状态条；
+  // 已上报待用户审批时，直接复用下方原生权限/计划/表单/问答卡就地渲染。
+  if (permission && botWork && !showInlinePermission) {
     const botName = bot?.name ?? summary?.bot?.botName ?? t('bots:work.botFallback')
-    const escalated = workRequest?.status === 'waiting_user'
-    const openInBot = () => {
-      if (!botId) return
-      openBotChat(
-        botId,
-        workRequest?.escalatedSessionId ?? bot?.mainSessionId ?? null,
-        workRequest?.escalatedEntryId ?? null,
-      )
-    }
     return (
       <div ref={ref} data-entry-id={entryId} className={cn('ks-bar', animation)}>
-        {!escalated && (
-          <TurnDots phase="working" className="size-3.5 shrink-0 text-(--thread-fox)" />
-        )}
+        <TurnDots phase="working" className="size-3.5 shrink-0 text-(--thread-fox)" />
         <p className="min-w-0 flex-1 truncate">
-          {escalated
-            ? t('bots:work.waitingInBot', { bot: botName })
-            : t('bots:work.waitingBotHandles', { bot: botName })}
+          {t('bots:work.waitingBotHandles', { bot: botName })}
           {entry.title ? <span className="text-tertiary"> · {entry.title}</span> : null}
         </p>
-        {escalated && botId && (
-          <Button variant="outline" className="ks-btn" onClick={openInBot}>
-            {t('bots:work.openInBot', { bot: botName })}
-            <HugeiconsIcon
-              icon={ArrowRight01Icon}
-              strokeWidth={1.9}
-              aria-hidden
-              data-icon="inline-end"
-              className="size-3.5"
-            />
-          </Button>
-        )}
       </div>
     )
   }
@@ -103,15 +98,21 @@ export const ToolCard = memo(function ToolCard({
     const props = {
       ref,
       sessionId,
+      respondSessionId,
       entry,
       agentName,
       className: animation,
     }
+    const workQuestionOverride = botWork
+      ? { agentIdOverride: summary?.agentId ?? null, hostIdOverride: workHostId }
+      : {}
     if (permission.plan) return <PlanCard key={permission.requestId} {...props} />
     if (permission.elicitation) return <ElicitationCard key={permission.requestId} {...props} />
-    if (permission.questions) return <QuestionCard key={permission.requestId} {...props} />
+    if (permission.questions) {
+      return <QuestionCard key={permission.requestId} {...props} {...workQuestionOverride} />
+    }
     if (entry.question !== undefined) {
-      return <OptionQuestionCard key={permission.requestId} {...props} />
+      return <OptionQuestionCard key={permission.requestId} {...props} {...workQuestionOverride} />
     }
   }
   // Kettu's own workflow tools, once a call ended, as cards of their own.
@@ -171,6 +172,7 @@ export const ToolCard = memo(function ToolCard({
       <PermissionEntry
         ref={ref}
         sessionId={sessionId}
+        respondSessionId={respondSessionId}
         entry={entry}
         projectPath={projectPath}
         agentName={agentName}

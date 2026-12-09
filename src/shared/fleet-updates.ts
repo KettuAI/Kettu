@@ -5,6 +5,7 @@ import type { Platform } from './platform'
 import type { HostInfo } from './remote/host-admin'
 import type { HostStatus, SshManageResult } from './remote/hosts'
 import type {
+  UpdateBusyTerminalDetail,
   UpdateConfirmationAction,
   UpdateConfirmationRequest,
   UpdateHostConfirmation,
@@ -97,6 +98,12 @@ export interface FleetNodeSnapshot {
   hostInfo: HostInfo | null
   busySessions: number
   busyTerminals: number
+  /** 已脱离前台或位于服务 cgroup 内的后台终端进程数（如 nohup/setsid）。 */
+  backgroundTerminals: number
+  /** 受重启影响的终端与后台进程摘要，供确认卡片展示。 */
+  terminalDetails: UpdateBusyTerminalDetail[]
+  /** 是否处于 Linux systemd KillMode=mixed cgroup 强杀环境。 */
+  systemdCgroupKill: boolean
   unsavedFiles: number
   confirmation: UpdateConfirmationRequest | null
   hostConfirmation: UpdateHostConfirmation | null
@@ -283,7 +290,8 @@ export function targetVersionOf(status: UpdateStatus | null): string | null {
  * Decides whether the orchestrator may automatically answer a remote host's `awaiting_confirmation`
  * prompt on behalf of the user's selected fleet strategy.
  *
- * Unsaved desktop files are NEVER auto-confirmed, even when the user chose `now`.
+ * Unsaved desktop files and detached/background terminal processes (e.g. nohup/setsid in Linux
+ * kettu.service cgroup) are NEVER auto-confirmed, even when the user chose `now`.
  */
 export function shouldAutoConfirmRemote(
   confirmation: UpdateConfirmationRequest | null | undefined,
@@ -291,8 +299,9 @@ export function shouldAutoConfirmRemote(
   inBatch: boolean,
 ): UpdateConfirmationAction | null {
   if (!inBatch || !confirmation) return null
-  // Hard safety guard: unsaved editor files must always be decided explicitly per host.
+  // 硬性安全护栏：存在未保存文件或后台终端进程时必须由用户显式确认，严禁静默跳过。
   if (confirmation.busy.unsavedFiles > 0) return null
+  if ((confirmation.busy.backgroundTerminals ?? 0) > 0) return null
   if (strategy === 'downloadOnly') return null
   if (strategy === 'whenIdle') {
     return confirmation.choices.includes('whenIdle') ? 'whenIdle' : null
@@ -348,6 +357,9 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     hostInfo,
     busySessions,
     busyTerminals: status?.confirmation?.busy.terminals ?? status?.restartWhenIdle?.terminals ?? 0,
+    backgroundTerminals: status?.confirmation?.busy.backgroundTerminals ?? 0,
+    terminalDetails: status?.confirmation?.busy.terminalDetails ?? [],
+    systemdCgroupKill: status?.confirmation?.busy.systemdCgroupKill === true,
     unsavedFiles: status?.confirmation?.busy.unsavedFiles ?? 0,
     confirmation: status?.confirmation ?? null,
     hostConfirmation: status?.hostConfirmation ?? null,
@@ -613,6 +625,9 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       progress: 100,
       busySessions: status.confirmation.busy.sessions,
       busyTerminals: status.confirmation.busy.terminals,
+      backgroundTerminals: status.confirmation.busy.backgroundTerminals ?? 0,
+      terminalDetails: status.confirmation.busy.terminalDetails ?? [],
+      systemdCgroupKill: status.confirmation.busy.systemdCgroupKill === true,
       unsavedFiles: status.confirmation.busy.unsavedFiles,
       canTrigger: false,
       inPrimaryList: true,

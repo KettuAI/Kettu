@@ -34,6 +34,7 @@ import {
   parseRelayPreference,
   parseRelayRegions,
   parseSignedRegionList,
+  sortOfficialRelayNodes,
   verifyRegionList,
   type ListedRegion,
   type RankedRegion,
@@ -438,17 +439,22 @@ export class RemoteRegions {
     await this.times.measure(targets, all)
   }
 
+  /** 手动测速前强制刷新已签名区域清单，确保代理或网络切换后使用最新清单。 */
+  private async refreshRegionList(): Promise<void> {
+    if (this.features === null) await this.readFeatures()
+    if (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null) {
+      this.source.start()
+      await this.source.refresh()
+    }
+  }
+
   /** Forces a fresh RTT probe across all official regions (when signed in) and known own relays. */
   async measureClientRelays(ownRelays: readonly RelayRegion[] = []): Promise<void> {
     if (this.stopped) return
     const targets: RelayRegion[] = []
     const seen = new Set<string>()
     if (this.running) {
-      if (this.features === null) await this.readFeatures()
-      if (this.features?.includes(REGIONS_FEATURE) && this.source.list === null) {
-        this.source.start()
-        await this.source.refresh()
-      }
+      await this.refreshRegionList()
       const listed = this.measurableRegions()
       const official = listed.length > 0 ? listed : [{ id: 'main', url: this.options.main }]
       for (const region of official) {
@@ -480,8 +486,8 @@ export class RemoteRegions {
     }
   }
 
-  /** All selectable official relay regions with unified RTTs matching host region status. */
-  officialNodes(): {
+  /** 返回所有可选官方中继区域，统一按「使用中优先 → 实测 RTT 升序（已测优先于未测）→ 原序」排序。 */
+  officialNodes(inUseUrls?: ReadonlySet<string>): {
     id: string
     url: string
     name?: string
@@ -519,7 +525,10 @@ export class RemoteRegions {
         rtt: this.hostRtt(region),
       })
     }
-    return result
+    if (!inUseUrls || inUseUrls.size === 0) return sortOfficialRelayNodes(result)
+    return sortOfficialRelayNodes(
+      result.map((node) => ({ node, rtt: node.rtt, inUse: inUseUrls.has(node.url) })),
+    ).map(({ node }) => node)
   }
 
   /** Whether `region` belongs to Kettu's official relays (excluded from stats when self-hosted). */
@@ -538,14 +547,10 @@ export class RemoteRegions {
     )
   }
 
-  /** Refreshes the signed region list when needed and forces a fresh RTT probe of all regions. */
+  /** 手动测速：先强制刷新区域清单，再对全部区域与主机控制连接重新测速。 */
   async measureNow(): Promise<void> {
     if (this.stopped || !this.running) return
-    if (this.features === null) await this.readFeatures()
-    if (this.features?.includes(REGIONS_FEATURE) && this.source.list === null) {
-      this.source.start()
-      await this.source.refresh()
-    }
+    await this.refreshRegionList()
     const targets = this.measurableRegions()
     const toProbe = targets.length > 0 ? targets : [{ id: 'main', url: this.options.main }]
     await Promise.all([

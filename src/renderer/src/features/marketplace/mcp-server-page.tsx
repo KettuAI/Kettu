@@ -908,7 +908,7 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
                   <input
                     type="text"
                     className="k-mkt-mono"
-                    placeholder="Header-Name"
+                    placeholder={t('mcp.headerNamePlaceholder')}
                     value={header.name}
                     onChange={(e) =>
                       setHeaders((list) =>
@@ -921,7 +921,7 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
                   <input
                     type="text"
                     className="k-mkt-mono"
-                    placeholder="Value"
+                    placeholder={t('mcp.headerValuePlaceholder')}
                     value={header.value}
                     onChange={(e) =>
                       setHeaders((list) =>

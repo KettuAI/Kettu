@@ -19,11 +19,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { ControlError, Pill, SetButton } from './controls'
 import { relayLatencyTier } from './relay-latency'
-import {
-  officialRegionLabel,
-  officialRelayPreference,
-  summarizeOfficialRelay,
-} from './relay-ui-model'
+import { officialRegionLabel, summarizeOfficialRelay } from './relay-ui-model'
 import { DeviceTile } from './remote-parts'
 import { ItemLine, Thing } from './rows'
 import {
@@ -129,6 +125,9 @@ export function ClientRelayNodesSummary({
           }
         >
           <ItemLine wrap>{t('hosts.relayNodes.description')}</ItemLine>
+          {summary.unavailablePreferenceId && (
+            <ItemLine wrap>{t('hosts.relayNodes.unavailableNote')}</ItemLine>
+          )}
         </Thing>
         <span className="k-relay-summary-end">
           {onMeasure && <ClientRelayNodesMeasureButton onMeasure={onMeasure} />}
@@ -225,19 +224,23 @@ export function ClientRelayNodesCard({
 }) {
   const { t, i18n } = useTranslation('settings')
   const [selectError, setSelectError] = useState<string | null>(null)
-  const activePreference = officialRelayPreference(preference ?? nodes.preference)
+  const summary = summarizeOfficialRelay(nodes, preference)
 
   const choose = (next: string): void => {
-    if (next === activePreference) return
+    // 按持久化偏好去重：仅浏览不改写原偏好，主动点击「自动」时才显式切回自动。
+    if (next === summary.persistedPreference) return
     setSelectError(null)
     void Promise.resolve(onSelect(next)).catch((e: unknown) => setSelectError(errorMessage(e)))
   }
 
-  const autoSelected = activePreference === 'auto'
+  const autoSelected = summary.activePreference === 'auto'
 
   return (
     <div className="k-block">
       <ControlError error={error ?? selectError} wrap />
+      {summary.unavailablePreferenceId && (
+        <p className="k-block-note">{t('hosts.relayNodes.unavailableNote')}</p>
+      )}
       <ul
         className="k-inset k-list k-relay-nodes k-relay-modal-list"
         role="radiogroup"
@@ -262,9 +265,9 @@ export function ClientRelayNodesCard({
             <Pill tone="primary">{t('hosts.relayNodes.recommended')}</Pill>
           </button>
         </li>
-        {nodes.official.map((node) => {
+        {summary.orderedNodes.map((node) => {
           const value = `official:${node.id}`
-          const selected = activePreference === value
+          const selected = summary.activePreference === value
           return (
             <li key={node.url} className="k-relay-node-item">
               <button

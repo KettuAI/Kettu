@@ -601,6 +601,31 @@ export function shownLayout(layout: Layout, keep: ReadonlySet<string>): VisibleL
   return { root: { ...root, size: 100 }, panes: paneOrder(layout).filter((id) => keep.has(id)) }
 }
 
+/**
+ * 推导当前分屏容器应立即渲染的窗格 ID 列表，保证结果始终非空以消除切页首帧白屏：
+ * - 单窗格布局不依赖容器尺寸，直接返回唯一窗格；
+ * - 已有有效实测尺寸时，按 `visibleLayout` 计算适配窗格集合；
+ * - 尚未测得尺寸的多分屏（仅冷启动首帧），优先沿用仍有效且包含焦点窗格的 `before`，否则先渲染焦点窗格。
+ */
+export function resolveSplitShownPanes(
+  layout: Layout,
+  size: Size | null,
+  before: readonly string[] = [],
+): string[] {
+  const order = paneOrder(layout)
+  if (order.length <= 1) return order
+  if (size && size.width > 0 && size.height > 0) {
+    return visibleLayout(layout, size, before).panes
+  }
+  const focus = focusedPane(layout).id
+  if (before.length > 0) {
+    const beforeSet = new Set(before)
+    const kept = order.filter((id) => beforeSet.has(id))
+    if (kept.includes(focus)) return kept
+  }
+  return [focus]
+}
+
 /** The pane at the shown split's top left, which leaves room for the traffic lights. */
 export function cornerPane(node: ShownNode): string {
   return node.kind === 'pane' ? node.pane.id : cornerPane(node.children[0]!)

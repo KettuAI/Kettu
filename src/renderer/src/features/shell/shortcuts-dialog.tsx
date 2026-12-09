@@ -6,7 +6,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/compo
 import { Kbd } from '@renderer/components/ui/kbd'
 import { isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { showShortcuts, useViewStore } from '@renderer/stores/view'
+import { openSettings, showShortcuts, useViewStore } from '@renderer/stores/view'
 import { keyCaps, shortcutList, type Shortcut, type ShortcutGroupName } from './shortcuts'
 import { Glyph } from './glyph'
 
@@ -16,16 +16,17 @@ export function ShortcutsDialog() {
   const open = useViewStore((s) => s.shortcutsOpen)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
+  const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const [query, setQuery] = useState('')
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    return shortcutList(sendKey, runningSend, !isWeb).filter(
+    return shortcutList(sendKey, runningSend, !isWeb, overrides).filter(
       (row) =>
         needle === '' ||
         t(`shortcuts.${row.action}`).toLowerCase().includes(needle) ||
         keyCaps(row.keys).join(' ').toLowerCase().includes(needle),
     )
-  }, [query, runningSend, sendKey, t])
+  }, [overrides, query, runningSend, sendKey, t])
 
   return (
     <Dialog
@@ -70,7 +71,18 @@ export function ShortcutsDialog() {
             </div>
           )}
         </div>
-        <div className="mt-4.5 flex shrink-0 items-center justify-end">
+        <div className="mt-4.5 flex shrink-0 items-center justify-between gap-2">
+          <Button
+            variant="ghost"
+            size="dialog"
+            onClick={() => {
+              showShortcuts(false)
+              setQuery('')
+              openSettings('shortcuts')
+            }}
+          >
+            {t('shortcuts.customize')}
+          </Button>
           <DialogClose render={<Button variant="outline" size="dialog" />}>
             {t('common:actions.done')}
           </DialogClose>

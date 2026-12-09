@@ -4,7 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { Icon, type AppShellProps } from '@renderer/components/affect/app-shell'
 import { InsecureMark } from '@renderer/features/sidebar/insecure-card'
 import { useCloudOff } from '@renderer/lib/cloud'
-import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
+import { isHosted, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
@@ -49,6 +50,7 @@ export function useAccountShell(): Pick<
           ? MASK
           : identity.name
   const person = plain || cloudOff || !identity.name || hidden
+  const settingsShortcut = useFormattedShortcut('settings')
 
   return {
     user: {
@@ -64,7 +66,7 @@ export function useAccountShell(): Pick<
     userAction: {
       icon: Settings01Icon,
       label: attention ? t('account.settingsAttention') : t('account.settings'),
-      shortcut: formatShortcut('Mod+,'),
+      shortcut: settingsShortcut,
       onClick: () => openSettings(),
       dot: attention,
     },

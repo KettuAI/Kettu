@@ -56,7 +56,7 @@ export const ToolBody = memo(function ToolBody({
     }
   }, [needsFull, sessionId, entryId, attempt])
   const activeError = loadError?.attempt === attempt ? loadError.message : null
-  const media = useMemo(() => (entry ? toolMedia(entry) : []), [entry])
+  const media = useMemo(() => (entry ? toolMedia(entry, projectPath) : []), [entry, projectPath])
   const prefs = useThreadExpandPrefs()
   const revealNonce = useFindRevealNonce(sessionId, entryId)
   const full = entry ? shouldAutoExpandFull(toolCallStatus(entry.status), prefs) : false

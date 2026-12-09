@@ -177,7 +177,7 @@ ExecStart=${exec}
 Environment=${env}
 Restart=always
 RestartSec=2
-# SIGTERM to the daemon alone, which stops its hosts in order; SIGKILL to what is left at the end.
+# Keep KillMode=mixed to prevent orphan host/agent leaks; CLI and desktop warn before restarting active terminal/cgroup processes.
 KillMode=mixed
 TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s
 

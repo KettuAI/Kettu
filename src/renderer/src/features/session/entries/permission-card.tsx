@@ -170,6 +170,7 @@ export function PermissionEntry({
   agentIdOverride,
   hostIdOverride,
   hideStepCard = false,
+  respondSessionId,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -181,6 +182,7 @@ export function PermissionEntry({
   agentIdOverride?: AgentId | null
   hostIdOverride?: string | null
   hideStepCard?: boolean
+  respondSessionId?: string
 }) {
   const { t } = useTranslation(['session', 'routines'])
   const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
@@ -191,7 +193,8 @@ export function PermissionEntry({
   const level = useRoutinesStore((s) =>
     routine ? (s.byId[routine.routineId]?.scope.level ?? null) : null,
   )
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const targetSessionId = respondSessionId ?? sessionId
+  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const toolLabels = useToolCallLabels()
   const root = useRef<HTMLDivElement>(null)
   useDiffStats(entry.content)
@@ -219,7 +222,7 @@ export function PermissionEntry({
     // after a denial the user says what to do instead in the composer.
     const focused = !!root.current?.contains(document.activeElement)
     const sent = await send(option.id, () =>
-      respondToPermission(sessionId, permission.requestId, option.id),
+      respondToPermission(targetSessionId, permission.requestId, option.id),
     )
     if (sent && (focused || !isAllow(option))) emitAppEvent({ kind: 'focus-composer' })
   }

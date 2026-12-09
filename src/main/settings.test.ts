@@ -11,20 +11,25 @@ import {
 import {
   appliesCustomProxyToBrowser,
   APP_ICONS,
+  checkCustomProxyUrl,
   CODE_SIZES,
   CONVERSATION_WIDTHS,
   DEFAULT_INBOX_MIN_FREE_BYTES,
   DEFAULT_REMOTE_INBOX_SETTINGS,
   DEFAULT_SETTINGS,
+  hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
+  stepZoom,
   TOKEN_UNITS,
 } from '@shared/settings'
 import { CATALOG } from '@shared/settings-catalog'
 import { SettingsStore } from './settings'
 import {
+  changedSections,
   effectiveDirect,
   hostSettings,
   mergeSettings,
+  parseSettingsFile,
   reachesHost,
   terminalSettings,
   validateSettingsPatch,
@@ -2910,6 +2915,58 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
       ).toThrow()
     }
   })
+
+  it('拦截新保存的带用户名密码 SOCKS 代理并兼容读取历史磁盘配置 (#4587)', async () => {
+    for (const badSocks of [
+      'socks5://user:pass@127.0.0.1:1080',
+      'socks://user:pass@proxy.example.com:1080',
+      'socks5://user@127.0.0.1:1080',
+      'socks5://:pass@127.0.0.1:1080',
+      'socks5h://user:pass@127.0.0.1:1080',
+      'socks4://user@127.0.0.1:1080',
+    ]) {
+      expect(checkCustomProxyUrl(badSocks)).toBe('socks-credentials')
+      expect(
+        hasUnsupportedSocksProxyCredentials({ mode: 'custom', url: badSocks, noProxy: '' }),
+      ).toBe(true)
+      expect(() =>
+        validateSettingsPatch({
+          proxy: { mode: 'custom', url: badSocks, noProxy: '' },
+        }),
+      ).toThrow(/SOCKS credentials/i)
+    }
+
+    // 无账密 SOCKS 与带账密 HTTP/HTTPS 代理仍允许保存
+    for (const okUrl of [
+      'socks5://127.0.0.1:1080',
+      'socks://127.0.0.1:1080',
+      'http://user:pass@127.0.0.1:7890',
+      'https://user:pass@proxy.example.com:8443',
+    ]) {
+      expect(checkCustomProxyUrl(okUrl)).toBeNull()
+      expect(
+        validateSettingsPatch({ proxy: { mode: 'custom', url: okUrl, noProxy: '' } }).proxy,
+      ).toEqual({ mode: 'custom', url: okUrl, noProxy: '' })
+    }
+    expect(checkCustomProxyUrl('not-a-url')).toBe('invalid')
+
+    // 历史已写入磁盘的带账密 SOCKS5 代理可安全读入供界面醒目告警，且支持切回 environment 恢复
+    await save({
+      version: 1,
+      proxy: { mode: 'custom', url: 'socks5://user:pass@127.0.0.1:1080', noProxy: '' },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'socks5://user:pass@127.0.0.1:1080',
+      noProxy: '',
+    })
+    expect(hasUnsupportedSocksProxyCredentials(loaded.get().proxy)).toBe(true)
+
+    loaded.update(validateSettingsPatch({ proxy: { mode: 'environment' } }))
+    await loaded.flush()
+    expect((await SettingsStore.load(dir)).get().proxy).toEqual({ mode: 'environment' })
+  })
 })
 
 describe('usage.tokenUnit setting (#3482)', () => {
@@ -3524,5 +3581,95 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     const applied = withHostSettings(localChanged, olderPart)
     expect(applied.remote.allowUserForwards).toBe(false)
     expect(applied.remote.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
+  })
+})
+
+describe('customizable keyboard shortcuts settings (#4388)', () => {
+  it('validates, normalizes, merges and resets shortcuts.overrides', () => {
+    const valid = validateSettingsPatch({
+      shortcuts: {
+        overrides: {
+          searchSessions: 'shift+cmd+k',
+          toggleSidebar: 'Mod+B',
+          toggleTerminal: 'F12',
+        },
+      },
+    })
+    const merged = mergeSettings(DEFAULT_SETTINGS, valid)
+    // 归一化格式并自动剔除与默认值相同的 toggleSidebar (Mod+B)。
+    expect(merged.shortcuts.overrides).toEqual({
+      searchSessions: 'Mod+Shift+K',
+      toggleTerminal: 'F12',
+    })
+    expect(changedSections(DEFAULT_SETTINGS, merged).has('shortcuts')).toBe(true)
+
+    // 全局恢复默认。
+    const reset = mergeSettings(merged, validateSettingsPatch({ shortcuts: { overrides: {} } }))
+    expect(reset.shortcuts.overrides).toEqual({})
+
+    // 拒绝非法覆写：非对象、未知动作 ID、缺修饰单键、系统保留键、非法格式。
+    expect(() => validateSettingsPatch({ shortcuts: { overrides: [] as never } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { unknownKey: 'Mod+K' } as never } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { searchSessions: 'K' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { searchSessions: 'Mod+C' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { searchSessions: 'Mod+Q' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { searchSessions: 'Mod+Invalid' } } }),
+    ).toThrow()
+  })
+
+  it('leniently loads shortcuts.overrides from settings.json, keeping valid entries and dropping bad ones', () => {
+    const loaded = parseSettingsFile({
+      version: 1,
+      shortcuts: {
+        overrides: {
+          searchSessions: 'shift+mod+k',
+          toggleSidebar: 'Mod+B',
+          newSession: 'Mod+C',
+          openProject: 'A',
+          bogusAction: 'Mod+Shift+E',
+        },
+      },
+    })
+    expect(loaded.settings.shortcuts.overrides).toEqual({
+      searchSessions: 'Mod+Shift+K',
+    })
+    expect(loaded.problems.length).toBeGreaterThanOrEqual(3)
+
+    const badRoot = parseSettingsFile({
+      version: 1,
+      shortcuts: { overrides: 'not-an-object' },
+    })
+    expect(badRoot.settings.shortcuts.overrides).toEqual({})
+    expect(badRoot.problems).toContain('"shortcuts.overrides" must be an object')
+  })
+})
+
+describe('appearance.zoom 默认缩放与重置行为', () => {
+  it('默认界面缩放为 100%，且重置步进（step = 0）回到 100%', async () => {
+    expect(DEFAULT_SETTINGS.appearance.zoom).toBe(1)
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
+    expect(stepZoom(1.1, 0)).toBe(1)
+    expect(stepZoom(0.9, 0)).toBe(1)
+    expect(stepZoom(1.5, 0)).toBe(1)
+  })
+
+  it('保留已有 settings.json 中保存的 110% 缩放，缺失或非法值时回退到 100%', async () => {
+    await save({ version: 1, appearance: { zoom: 1.1 } })
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1.1)
+
+    await save({ version: 1, appearance: {} })
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
+
+    await save({ version: 1, appearance: { zoom: 99 } })
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
   })
 })

@@ -43,6 +43,8 @@ export interface RoutineSessionStart {
   routine: RoutineRef
   /** What the run may do without asking. */
   scope: PermissionScope
+  /** 允许本次运行在项目目录外只读与搜索的额外文件夹路径。 */
+  readRoots?: readonly string[]
   /** The mode its level names for the agent; null when the agent offers no modes. */
   mode: string | null
   /** Optional explicit 4-tier permission mode overriding the legacy scope asking lock. */

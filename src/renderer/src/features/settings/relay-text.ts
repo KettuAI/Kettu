@@ -37,6 +37,8 @@ export function useRelayLine(status: RemoteStatus | null): {
   const ownConnected = ownConn?.state === 'connected'
 
   const officialError = officialRelay?.state === 'on' ? firstError(officialRelay.relays) : null
+  const officialAuthProblem =
+    officialRelay?.state === 'on' ? (officialRelay.authProblem ?? null) : null
   const ownError =
     ownConn && (ownConn.state === 'retrying' || ownConn.state === 'refused') ? ownConn.error : null
 
@@ -48,9 +50,14 @@ export function useRelayLine(status: RemoteStatus | null): {
     (officialStates.some((c) => c.state === 'connecting') ||
       ownConn?.state === 'connecting' ||
       (own !== null && ownConn === null && own.rtt === null))
-  const failed = !anyConnected && (conflict || officialError !== null || ownError !== null)
+  const failed =
+    !anyConnected &&
+    (conflict || officialError !== null || ownError !== null || officialAuthProblem !== null)
   const problemIsOwnOnly =
-    own !== null && !officialError && (ownError !== null || ownConn?.state === 'conflict')
+    own !== null &&
+    !officialError &&
+    !officialAuthProblem &&
+    (ownError !== null || ownConn?.state === 'conflict')
   const error = ownError ?? officialError
   const group = errorGroup(error)
 
@@ -72,12 +79,16 @@ export function useRelayLine(status: RemoteStatus | null): {
             ? t('remote.relay.conflict')
             : problemIsOwnOnly
               ? t('remote.relay.own.lineFailed', { host })
-              : t('remote.relay.failed'),
+              : officialAuthProblem
+                ? t(`remote.relay.authFailed.${officialAuthProblem}`)
+                : t('remote.relay.failed'),
           hint: conflict
             ? t('remote.relay.conflictHint', onHost)
             : problemIsOwnOnly && group === 'refused'
               ? t('remote.relay.own.refusedHint')
-              : t(`remote.relay.errorHint.${group}`),
+              : officialAuthProblem && !problemIsOwnOnly
+                ? t(`remote.relay.authFailedHint.${officialAuthProblem}`)
+                : t(`remote.relay.errorHint.${group}`),
           conflict,
         }
       : null,

@@ -1,5 +1,6 @@
 {
   "headerTools": {
+    "swarm": "Swarm 协作",
     "board": "看板",
     "files": "文件",
     "closePane": "关闭窗格",
@@ -23,6 +24,7 @@
   "shortcuts": {
     "title": "键盘快捷键",
     "search": "搜索快捷键",
+    "customize": "自定义快捷键…",
     "noMatch": "没有匹配的快捷键。",
     "newSession": "新会话",
     "newSessionNoProject": "新建无项目会话",
@@ -46,6 +48,7 @@
     "cancelTurn": "停止",
     "findInSession": "在会话中查找",
     "jumpToMessage": "跳转到消息",
+    "toggleSwarm": "打开或关闭 Swarm 面板",
     "send": "发送",
     "sendNow": "运行中立即发送",
     "queue": "运行中加入队列",
@@ -53,6 +56,7 @@
     "focusComposer": "聚焦输入框",
     "addFiles": "添加文件或照片",
     "addMenu": "打开 + 菜单",
+    "stashPrompt": "暂存当前提示词",
     "toggleTerminal": "显示或隐藏终端",
     "newTerminal": "新建终端",
     "askSelection": "询问选中的内容",
@@ -152,9 +156,10 @@
       "git": "Git",
       "gitGraph": "分支图",
       "board": "看板",
+      "swarm": "Swarm",
       "sideChat": "侧聊",
       "requests": "请求",
-      "computer": "Computer",
+      "computer": "电脑",
       "artifact": "产物",
       "plugins": "插件",
       "artifacts": "产物",
@@ -177,6 +182,7 @@
     "stopSharing": "收回 {{agent}} 的使用",
     "shared": "{{agent}} 能用",
     "news": "有新动静",
+    "swarmLive": "{{count}} 活跃中",
     "closeOthers": "关闭其他",
     "closeRight": "关闭右边的"
   },

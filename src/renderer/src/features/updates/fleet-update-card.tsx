@@ -8,6 +8,7 @@ import {
   AlertCircleIcon,
   ArrowDown01Icon,
   Clock01Icon,
+  ComputerTerminal01Icon,
   Copy01Icon,
   InformationCircleIcon,
   RefreshIcon,
@@ -45,7 +46,7 @@ import {
   useFleetSummary,
   useFleetUpdatesStore,
 } from '@renderer/stores/fleet-updates'
-import { openReleaseNotes } from '@renderer/stores/updates'
+import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings } from '@renderer/stores/view'
 
 const STRATEGIES: readonly {
@@ -95,8 +96,15 @@ export function HostFleetUpdatePill({ hostId }: { hostId: string | null }) {
     case 'waiting_idle':
       return <Pill tone="warning">{t('fleet.rowBadgeWaiting')}</Pill>
     case 'awaiting_host':
-    case 'awaiting_confirmation':
       return <Pill tone="attention">{t('fleet.rowBadgeAuth')}</Pill>
+    case 'awaiting_confirmation':
+      return (
+        <Pill
+          tone={node.backgroundTerminals > 0 || node.unsavedFiles > 0 ? 'warning' : 'attention'}
+        >
+          {t('fleet.rowBadgeConfirm')}
+        </Pill>
+      )
     case 'restarting':
       return <Pill>{t('fleet.rowBadgeRestarting')}</Pill>
     case 'failed':
@@ -115,6 +123,7 @@ export function HostFleetUpdatePill({ hostId }: { hostId: string | null }) {
 export function FleetUpdateCard() {
   const { t } = useTranslation('updates')
   const summary = useFleetSummary()
+  const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
   const strategy = useFleetUpdatesStore((s) => s.strategy)
   const pendingActions = useFleetUpdatesStore((s) => s.pendingActions)
   const [skippedOpen, setSkippedOpen] = useState(false)
@@ -162,6 +171,10 @@ export function FleetUpdateCard() {
               onClick={() =>
                 openReleaseNotes({
                   version: highestTargetVersion,
+                  fromVersion:
+                    currentVersion && currentVersion !== highestTargetVersion
+                      ? currentVersion
+                      : null,
                   context: 'about',
                   overDialog: true,
                 })
@@ -533,7 +546,9 @@ function FleetNodeRow({
             })
           : node.busySessions > 0
             ? t('fleet.waitingIdle', { count: node.busySessions })
-            : t('fleet.waitingIdleSoon')
+            : node.busyTerminals > 0
+              ? t('fleet.waitingIdleTerminalsOnly', { count: node.busyTerminals })
+              : t('fleet.waitingIdleSoon')
       right = (
         <>
           <span className="inline-flex items-center gap-1.5 text-caption font-medium text-warning">
@@ -579,10 +594,88 @@ function FleetNodeRow({
     case 'awaiting_confirmation': {
       const conf = node.confirmation
       const hasUnsaved = node.unsavedFiles > 0
+      const hasBackgroundTerminals = node.backgroundTerminals > 0
+      const hasTerminals = node.busyTerminals > 0 || node.terminalDetails.length > 0
       const canAnswer = Boolean(node.id && conf && conf.initiator.kind === 'remote')
+      const remainingTerminals = Math.max(0, node.busyTerminals - node.terminalDetails.length)
+      const terminalSummaryList =
+        node.terminalDetails.length > 0 ? (
+          <ul className="ml-5.5 flex flex-col gap-1 rounded-md border border-border-subtle bg-surface/80 px-2.5 py-1.5 text-caption">
+            {node.terminalDetails.map((detail, index) => {
+              const project = detail.projectPath
+                ? detail.projectPath.split(/[\\/]/).filter(Boolean).at(-1)
+                : null
+              return (
+                <li
+                  key={`${detail.pid ?? 'term'}-${index}-${detail.title}`}
+                  className="flex items-center gap-2 text-primary"
+                >
+                  <Glyph
+                    icon={ComputerTerminal01Icon}
+                    size={12}
+                    className="shrink-0 text-tertiary"
+                  />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+                    {detail.title}
+                  </span>
+                  {project && (
+                    <span className="max-w-24 shrink-0 truncate text-[11px] text-tertiary">
+                      {project}
+                    </span>
+                  )}
+                  {detail.pid && (
+                    <span className="shrink-0 font-mono text-[11px] text-tertiary tabular">
+                      PID {detail.pid}
+                    </span>
+                  )}
+                  <span
+                    className={cn(
+                      'shrink-0 text-[11px]',
+                      detail.background ? 'font-medium text-danger' : 'text-tertiary',
+                    )}
+                  >
+                    {detail.background ? t('fleet.backgroundTag') : t('fleet.terminalTag')}
+                  </span>
+                </li>
+              )
+            })}
+            {remainingTerminals > 0 && (
+              <li className="pl-5 text-[11px] text-tertiary">
+                {t('fleet.moreTerminals', { count: remainingTerminals })}
+              </li>
+            )}
+          </ul>
+        ) : null
+
+      const confirmTitle = hasBackgroundTerminals
+        ? t('fleet.confirmBackgroundTitle', { name: node.name })
+        : hasTerminals && node.busySessions === 0
+          ? t('fleet.confirmTerminalTitle', { name: node.name })
+          : t('fleet.confirmBusyTitle', { name: node.name })
+
+      const confirmBody = !canAnswer
+        ? t('fleet.otherInitiator', {
+            initiator: conf?.initiator.deviceName || node.name,
+            name: node.name,
+          })
+        : hasBackgroundTerminals
+          ? node.systemdCgroupKill
+            ? t('fleet.confirmBackgroundCgroupBody', { count: node.backgroundTerminals })
+            : t('fleet.confirmBackgroundBody', {
+                name: node.name,
+                count: node.backgroundTerminals,
+              })
+          : hasTerminals
+            ? t('fleet.confirmBusyWithTerminalsBody')
+            : t('fleet.confirmBusyBody')
+
       right = (
-        <Pill tone={hasUnsaved ? 'warning' : 'attention'}>
-          {hasUnsaved ? t('fleet.pausedUnsavedBadge') : t('fleet.needsAuthBadge')}
+        <Pill tone={hasUnsaved || hasBackgroundTerminals ? 'warning' : 'attention'}>
+          {hasUnsaved
+            ? t('fleet.pausedUnsavedBadge')
+            : hasBackgroundTerminals
+              ? t('fleet.pausedBackgroundBadge', { count: node.backgroundTerminals })
+              : t('fleet.needsConfirmBadge')}
         </Pill>
       )
       banner = hasUnsaved ? (
@@ -596,6 +689,7 @@ function FleetNodeRow({
               </div>
             </div>
           </div>
+          {terminalSummaryList}
           {canAnswer && node.id && conf && (
             <div className="flex items-center gap-2 pl-5.5">
               <Button
@@ -620,27 +714,29 @@ function FleetNodeRow({
           )}
         </div>
       ) : (
-        <div className="flex flex-col gap-2 rounded-lg border border-border-default bg-(--warning-tint) px-3 py-2 text-caption text-primary">
+        <div
+          className={cn(
+            'flex flex-col gap-2 rounded-lg border px-3 py-2 text-caption text-primary',
+            hasBackgroundTerminals
+              ? 'border-(--danger-border) bg-(--danger-tint)'
+              : 'border-border-default bg-(--warning-tint)',
+          )}
+        >
           <div className="flex items-start gap-2">
             <Glyph
-              icon={InformationCircleIcon}
+              icon={hasBackgroundTerminals ? Alert02Icon : InformationCircleIcon}
               size={14}
-              className="mt-0.5 shrink-0 text-warning"
+              className={cn(
+                'mt-0.5 shrink-0',
+                hasBackgroundTerminals ? 'text-danger' : 'text-warning',
+              )}
             />
             <div>
-              <div className="font-medium text-(--shell-ink)">
-                {t('fleet.confirmBusyTitle', { name: node.name })}
-              </div>
-              <div className="mt-0.5 text-secondary">
-                {canAnswer
-                  ? t('fleet.confirmBusyBody')
-                  : t('fleet.otherInitiator', {
-                      initiator: conf?.initiator.deviceName || node.name,
-                      name: node.name,
-                    })}
-              </div>
+              <div className="font-medium text-(--shell-ink)">{confirmTitle}</div>
+              <div className="mt-0.5 text-secondary">{confirmBody}</div>
             </div>
           </div>
+          {terminalSummaryList}
           {canAnswer && node.id && conf && (
             <div className="flex items-center gap-2 pl-5.5">
               {conf.choices.includes('whenIdle') && (
@@ -655,11 +751,11 @@ function FleetNodeRow({
               {conf.choices.includes('now') && (
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant={hasBackgroundTerminals ? 'destructive' : 'outline'}
                   disabled={busy}
                   onClick={() => void confirmFleetNode(node.id!, conf.requestId, 'now')}
                 >
-                  {t('fleet.restartNow')}
+                  {hasBackgroundTerminals ? t('fleet.stopAndRestartNow') : t('fleet.restartNow')}
                 </Button>
               )}
               <Button

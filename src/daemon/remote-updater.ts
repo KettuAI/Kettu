@@ -1,15 +1,30 @@
 // Remote self-updater for a service-managed Kettu daemon installed via install.sh.
 // Implements HostAdmin's AdminUpdates contract so paired desktop and mobile clients can check,
-// verify, schedule around busy turns, and trigger signed daemon upgrades remotely.
+// verify, stage the package with proxy & slow-source fallback, schedule around busy turns,
+// and trigger signed daemon upgrades remotely without stalling in `restarting`.
 
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import {
+  access,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
+import type { Platform } from '@shared/platform'
+import type { ProxySettings } from '@shared/settings'
 import {
   restartWaitsFor,
+  summarizeBusyTerminalDetails,
   updateConfirmationChoices,
   type UpdateBusySummary,
   type UpdateConfirmationAction,
@@ -19,19 +34,34 @@ import {
   type UpdatePhase,
   type UpdateStatus,
 } from '@shared/updates'
+import type { RunningWork } from '@shared/ipc'
+import { quotePosix } from '../agent-host/quote'
+import { applyProxy } from '../agent-host/shell-env'
 import type { AdminUpdates } from '../main/host-admin'
 import { createLogger } from '../main/log'
+import { parseServiceCgroup } from './cgroup-processes'
+import {
+  downloadVerifiedPackage,
+  STAGE_DIR_PREFIX,
+  type DownloadedPackage,
+  type DownloadPackageOptions,
+} from './package-download'
+import { SYSTEMD_UNIT } from './service'
 import type { SignedRelease } from './signed-release'
 import {
+  checksumForFile,
   CHECKSUMS_ENV,
+  daemonPackageFile,
   daemonUserAgent,
   installedVersions,
   isNewer,
   latestRelease,
   latestVersion,
+  PACKAGE_FILE_ENV,
   RELEASES,
   RELEASES_ENV,
-  releaseSources,
+  resolveReleaseSources,
+  type ReleaseSourceOptions,
 } from './update'
 
 const log = createLogger('daemon-updater')
@@ -39,10 +69,103 @@ const log = createLogger('daemon-updater')
 const BUSY_TIMEOUT_MS = 2_000
 const IDLE_POLL_MS = 2_000
 const INSTALL_FLUSH_MS = 150
+/**
+ * 重启阶段超时兜底时长：略短于桌面端 90s `FLEET_RESTART_TIMEOUT_MS`，
+ * 确保远端安装脚本异常卡死时由守护进程主动收敛到可重试的 `failed` 状态，避免状态机死锁。
+ */
+const DEFAULT_RESTART_TIMEOUT_MS = 75_000
+/** 安装脚本以 0 退出但旧守护进程仍未被停掉时的额外宽限时间。 */
+const POST_EXIT_RESTART_GRACE_MS = 5_000
+/** 过期临时更新目录（`kettu-daemon-stage-*` / `kettu-daemon-update-*` / `versions/.install.*`）清理门槛。 */
+const STALE_TEMP_MAX_AGE_MS = 60 * 60 * 1000
+/** 安装日志文件名（保存在守护进程日志目录下，保留最近一次更新输出便于排查）。 */
+export const DAEMON_UPDATE_LOG_FILE = 'daemon-update.log'
+/** 远程更新临时工作目录前缀（与 `cgroup-processes.ts` 过滤规则保持一致）。 */
+export const UPDATE_WORK_DIR_PREFIX = 'kettu-daemon-update-'
+/** 进度节流最小间隔（毫秒），防止高频推送撑爆 IPC/Relay。 */
+const PROGRESS_EMIT_INTERVAL_MS = 250
+/** 探测 `systemd-run --user` 可用性的超时时间。 */
+const SYSTEMD_RUN_PROBE_TIMEOUT_MS = 3_000
+/** 失败汇报中保留的安装日志尾部上限（字节）。 */
+const MAX_LOG_TAIL_BYTES = 4_096
+
+const PROXY_ENV_KEYS = [
+  'HTTP_PROXY',
+  'http_proxy',
+  'HTTPS_PROXY',
+  'https_proxy',
+  'ALL_PROXY',
+  'all_proxy',
+  'NO_PROXY',
+  'no_proxy',
+] as const
+
+const MANAGED_UNSET_KEYS = [
+  ...PROXY_ENV_KEYS,
+  RELEASES_ENV,
+  CHECKSUMS_ENV,
+  PACKAGE_FILE_ENV,
+] as const
+
+const VALID_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+const DEFAULT_PROXY_SETTINGS: ProxySettings = { mode: 'environment' }
 
 export interface DaemonBusyWork {
   sessions: BusySession[]
   terminals: BusyTerminal[]
+  /** Linux systemd 服务以 KillMode=mixed 运行时为 true，重启会终止 cgroup 内全部残留进程。 */
+  systemdCgroupKill?: boolean
+}
+
+export interface InstallExitResult {
+  code: number | null
+  signal: NodeJS.Signals | null
+  /** 若进程拉起阶段触发底层 spawn 错误，记录其描述。 */
+  spawnError?: string
+  /** 安装脚本输出尾部摘要。 */
+  logTail?: string
+  /** 安装日志文件路径（持久保留时返回）。 */
+  logFile?: string
+}
+
+export interface InstallExecutionHandle {
+  /** 安装脚本退出时 resolve，用于实时捕获失败退出码与日志，打破 restarting 死锁。 */
+  exited?: Promise<InstallExitResult>
+  /** 安装日志文件路径。 */
+  logFile?: string
+}
+
+export interface SpawnInstallOptions {
+  /** Node 端已完整下载并校验通过的本地安装包路径，移交至更新工作目录后注入 KETTU_PACKAGE_FILE。 */
+  packageFile?: string
+  /** 守护进程持久日志目录；提供时保留 `daemon-update.log`，否则使用临时日志并在读取后清理。 */
+  logDir?: string | null
+  /** 临时工作目录父路径，默认 `os.tmpdir()`。 */
+  tmpDir?: string
+  /** 目标版本号（写入日志头部用于排障）。 */
+  version?: string
+  /** 目标平台覆盖，默认 `process.platform`。 */
+  platform?: NodeJS.Platform
+  /** 是否运行在服务模式下（Linux `kettu.service` 下尝试通过 `systemd-run --user` 脱离 cgroup）。 */
+  service?: boolean
+  /** 是否尝试在 Linux `kettu.service` cgroup 内通过 `systemd-run --user` 启动，默认 true。 */
+  detachCgroup?: boolean
+}
+
+export interface DaemonInstallEnvInput {
+  baseEnv: NodeJS.ProcessEnv
+  proxy: ProxySettings
+  platform: NodeJS.Platform
+  checksums: string
+  sources: readonly string[]
+  packageFile?: string
+}
+
+export interface DaemonInstallEnvResult {
+  /** 供 `install.sh` 使用的完整环境变量（已由 `applyProxy` 应用/覆盖代理并清理失效旧代理）。 */
+  fullEnv: NodeJS.ProcessEnv
+  /** 显式注入的更新与代理环境变量集合（传递给 `runInstall` 钩子）。 */
+  overrides: Record<string, string>
 }
 
 export interface DaemonUpdaterDeps {
@@ -53,59 +176,403 @@ export interface DaemonUpdaterDeps {
   env: NodeJS.ProcessEnv
   platform?: NodeJS.Platform
   arch?: string
+  /** 读取当前代理配置（settings.json 中的 proxy），用于注入 install.sh 环境。 */
+  proxy?: () => ProxySettings
   /** Returns whether cloud/download mirror services are enabled and whether GitHub-only is chosen. */
-  releaseOptions: () => { cloudEnabled: boolean; source: 'auto' | 'github' }
+  releaseOptions: () => ReleaseSourceOptions
   fetch: typeof fetch
   keys?: readonly string[]
   busyWork: (timeoutMs: number) => Promise<DaemonBusyWork>
+  /** 守护进程持久日志目录；用于留存最近一次远程更新安装日志。 */
+  logDir?: string | null
+  /** 暂存与更新临时目录根路径，默认 `os.tmpdir()`。 */
+  tmpDir?: string
+  /** `restarting` 状态超时兜底时长（毫秒），超时后退出 restarting 进入可重试的 failed 状态。 */
+  restartTimeoutMs?: number
+  /** 安装包分阶段下载参数覆盖（如超时与慢源阈值，便于单测加速）。 */
+  downloadOptions?: Partial<
+    Pick<
+      DownloadPackageOptions,
+      | 'connectTimeoutMs'
+      | 'stallTimeoutMs'
+      | 'slowSourceWindowMs'
+      | 'minBytesPerSecond'
+      | 'maxBytes'
+    >
+  >
   /**
    * Launches the verified install script detached from the daemon process so the service restart
    * triggered by install.sh never terminates the installer mid-flight.
    */
-  runInstall?: (script: string, args: string[], env: Record<string, string>) => Promise<void>
+  runInstall?: (
+    script: string,
+    args: string[],
+    env: Record<string, string>,
+  ) => Promise<InstallExecutionHandle | void>
   onChanged: (status: UpdateStatus) => void
   now?: () => number
   idlePollMs?: number
   installFlushMs?: number
 }
 
+interface StagedRelease {
+  version: string
+  release: SignedRelease
+  /** 验签阶段命中的源 URL，作为包下载首选源。 */
+  source: string
+  /** 已完整下载并校验通过的本地暂存安装包；移交给安装进程后置空避免 stop() 误删。 */
+  staged: DownloadedPackage | null
+}
+
+function toSharedPlatform(platform: NodeJS.Platform): Platform {
+  if (platform === 'darwin' || platform === 'win32') return platform
+  return 'linux'
+}
+
 /**
- * Spawns the verified install script in its own detached session and cleans up its temporary
- * folder once the script exits.
+ * 组合 `install.sh` 所需的环境变量：
+ * - 通过 `applyProxy` 注入 `settings.json` 自定义代理（含 HTTP/HTTPS/ALL_PROXY 与回环 NO_PROXY）并清理过期旧代理；
+ * - 注入已验签的 `KETTU_CHECKSUMS`、本地预下载包 `KETTU_PACKAGE_FILE`；
+ * - 当下载源受限于单一源（如用户选择 GitHub-only、`cloud.enabled=false` 或 `KETTU_RELEASES_URL`）时显式透传 `KETTU_RELEASES_URL` 兜底。
+ */
+export function buildDaemonInstallEnv(input: DaemonInstallEnvInput): DaemonInstallEnvResult {
+  const effective = applyProxy(input.baseEnv, input.proxy, toSharedPlatform(input.platform))
+  const fullEnv: NodeJS.ProcessEnv = { ...effective }
+  const overrides: Record<string, string> = {}
+
+  for (const key of PROXY_ENV_KEYS) {
+    const value = effective[key]
+    if (typeof value === 'string' && value.trim() !== '') {
+      overrides[key] = value
+    }
+  }
+
+  overrides[CHECKSUMS_ENV] = input.checksums
+  fullEnv[CHECKSUMS_ENV] = input.checksums
+
+  if (input.packageFile) {
+    overrides[PACKAGE_FILE_ENV] = input.packageFile
+    fullEnv[PACKAGE_FILE_ENV] = input.packageFile
+  } else {
+    delete fullEnv[PACKAGE_FILE_ENV]
+  }
+
+  if (input.sources.length === 1 && input.sources[0]) {
+    overrides[RELEASES_ENV] = input.sources[0]
+    fullEnv[RELEASES_ENV] = input.sources[0]
+  } else {
+    delete fullEnv[RELEASES_ENV]
+  }
+
+  return { fullEnv, overrides }
+}
+
+/** 补齐 Linux `systemd --user` / `systemd-run --user` 所需的用户态 D-Bus 环境变量。 */
+async function resolveSystemdUserEnv(baseEnv: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+  const env: NodeJS.ProcessEnv = { ...baseEnv }
+  let runtimeDir = env.XDG_RUNTIME_DIR?.trim() || ''
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null
+  if (!runtimeDir && uid !== null && uid >= 0) {
+    const candidate = path.posix.join('/run/user', String(uid))
+    const ok = await stat(candidate)
+      .then((info) => info.isDirectory())
+      .catch(() => false)
+    if (ok) {
+      runtimeDir = candidate
+      env.XDG_RUNTIME_DIR = runtimeDir
+    }
+  }
+  if (!env.DBUS_SESSION_BUS_ADDRESS?.trim() && runtimeDir) {
+    const busSocket = path.posix.join(runtimeDir, 'bus')
+    const ok = await stat(busSocket)
+      .then((info) => info.isSocket())
+      .catch(() => false)
+    if (ok) {
+      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${busSocket}`
+    }
+  }
+  return env
+}
+
+/** 判断当前进程是否位于 Linux `kettu.service` 的 systemd cgroup 中。 */
+async function isCurrentProcessInServiceCgroup(): Promise<boolean> {
+  try {
+    const content = await readFile('/proc/self/cgroup', 'utf8')
+    return parseServiceCgroup(content, SYSTEMD_UNIT) !== null
+  } catch {
+    return false
+  }
+}
+
+/** 轻量探测 `systemd-run --user --wait --collect` 是否在当前主机可用。 */
+function probeSystemdRunUser(env: NodeJS.ProcessEnv): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(
+      'systemd-run',
+      ['--user', '--wait', '--collect', '--quiet', '--', '/bin/true'],
+      { env, timeout: SYSTEMD_RUN_PROBE_TIMEOUT_MS },
+      (error) => resolve(!error),
+    )
+  })
+}
+
+/** 将暂存包移入安装工作目录（优先同分区原子 rename，跨设备自动降级为 copy + unlink）；若文件已消失返回 null 走远端兜底。 */
+async function moveFileIntoDirectory(sourcePath: string, destDir: string): Promise<string | null> {
+  const targetPath = path.join(destDir, path.basename(sourcePath))
+  try {
+    await rename(sourcePath, targetPath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return null
+    if (code !== 'EXDEV') throw error
+    await copyFile(sourcePath, targetPath)
+    await rm(sourcePath, { force: true }).catch(() => {})
+  }
+  const sourceDir = path.dirname(sourcePath)
+  if (path.basename(sourceDir).startsWith(STAGE_DIR_PREFIX)) {
+    await rm(sourceDir, { recursive: true, force: true }).catch(() => {})
+  }
+  return targetPath
+}
+
+/** 读取安装日志文件尾部用于日志记录与失败摘要。 */
+async function readLogTail(logFile: string | undefined): Promise<string> {
+  if (!logFile) return ''
+  try {
+    const raw = await readFile(logFile, 'utf8')
+    const trimmed = raw.trim()
+    if (!trimmed) return ''
+    const tail = trimmed.length > MAX_LOG_TAIL_BYTES ? trimmed.slice(-MAX_LOG_TAIL_BYTES) : trimmed
+    const lines = tail
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    return lines.slice(-8).join('\n')
+  } catch {
+    return ''
+  }
+}
+
+function summarizeLogTail(logTail: string): string {
+  const lines = logTail
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (lines.length === 0) return ''
+  // 跳过我们自己写入的起始标记行，优先提取 install.sh 最后一条可读报错。
+  const meaningful = lines.filter((line) => !line.startsWith('--- kettu daemon update'))
+  return meaningful.at(-1) ?? lines.at(-1) ?? ''
+}
+
+/** 构造独立包装脚本 `run.sh`：先精确同步环境变量、注册退出清理 trap、再执行 install.sh 并落盘日志。 */
+function buildInstallWrapperScript(dir: string, logFile: string, env: NodeJS.ProcessEnv): string {
+  const lines = [
+    '#!/bin/sh',
+    `dir=${quotePosix(dir)}`,
+    `log_file=${quotePosix(logFile)}`,
+    'cleanup() { rm -rf "$dir"; }',
+    'trap cleanup EXIT',
+    `unset ${MANAGED_UNSET_KEYS.join(' ')}`,
+  ]
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== 'string') continue
+    if (!VALID_ENV_KEY_RE.test(key) || value.includes('\0')) continue
+    lines.push(`export ${key}=${quotePosix(value)}`)
+  }
+  lines.push('/bin/sh "$dir/install.sh" "$@" >>"$log_file" 2>&1', 'status=$?', 'exit "$status"', '')
+  return lines.join('\n')
+}
+
+/**
+ * 清理超过一定时长（默认 1 小时）的过期更新临时残留目录与临时日志：
+ * - `tmpDir` 下的 `kettu-daemon-stage-*`、`kettu-daemon-update-*`（含残留临时 `.log`）；
+ * - `versionsDir` 下的 `.install.*`（如曾因异常中断遗留的解压临时目录）。
+ */
+export async function cleanupStaleUpdateTempArtifacts(options: {
+  tmpDir?: string
+  versionsDir?: string | null
+  maxAgeMs?: number
+  now?: () => number
+}): Promise<number> {
+  const tmpDir = options.tmpDir ?? os.tmpdir()
+  const maxAgeMs = options.maxAgeMs ?? STALE_TEMP_MAX_AGE_MS
+  const cutoff = (options.now ?? (() => Date.now()))() - maxAgeMs
+  let removed = 0
+
+  const pruneDir = async (dir: string, matcher: (name: string) => boolean): Promise<void> => {
+    let entries: string[]
+    try {
+      entries = await readdir(dir)
+    } catch {
+      return
+    }
+    await Promise.all(
+      entries.filter(matcher).map(async (name) => {
+        const fullPath = path.join(dir, name)
+        try {
+          const info = await stat(fullPath)
+          if (info.mtimeMs <= cutoff) {
+            await rm(fullPath, { recursive: true, force: true })
+            removed++
+          }
+        } catch {
+          // 忽略并发消失或权限受限条目。
+        }
+      }),
+    )
+  }
+
+  await pruneDir(
+    tmpDir,
+    (name) => name.startsWith(STAGE_DIR_PREFIX) || name.startsWith(UPDATE_WORK_DIR_PREFIX),
+  )
+  if (options.versionsDir) {
+    await pruneDir(options.versionsDir, (name) => name.startsWith('.install.'))
+  }
+  return removed
+}
+
+/**
+ * Spawns the verified install script in its own detached session (or transient systemd user unit
+ * when running inside Linux `kettu.service` cgroup), retains its install log, watches its exit
+ * status while the daemon remains alive, and cleans up its temporary folder on exit.
  */
 export async function spawnDetachedInstallScript(
   script: string,
   args: string[],
   env: Record<string, string>,
   baseEnv: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-daemon-update-'))
-  const file = path.join(dir, 'install.sh')
-  await writeFile(file, script, { mode: 0o700 })
-  const child = spawn(
-    '/bin/sh',
-    [
-      '-c',
-      'dir="$1"; shift; trap \'rm -rf "$dir"\' EXIT; /bin/sh "$dir/install.sh" "$@"',
-      '_',
-      dir,
-      ...args,
-    ],
-    {
-      detached: true,
-      stdio: 'ignore',
-      env: { ...baseEnv, ...env },
-    },
-  )
-  child.unref()
+  options: SpawnInstallOptions = {},
+): Promise<InstallExecutionHandle> {
+  const tmpDir = options.tmpDir ?? os.tmpdir()
+  const dir = await mkdtemp(path.join(tmpDir, UPDATE_WORK_DIR_PREFIX))
+  let tempLogFile: string | null = null
+
+  try {
+    const installFile = path.join(dir, 'install.sh')
+    await writeFile(installFile, script, { mode: 0o700 })
+
+    const mergedEnv: NodeJS.ProcessEnv = { ...baseEnv, ...env }
+    if (options.packageFile) {
+      const movedPackage = await moveFileIntoDirectory(options.packageFile, dir)
+      if (movedPackage) {
+        mergedEnv[PACKAGE_FILE_ENV] = movedPackage
+      } else {
+        delete mergedEnv[PACKAGE_FILE_ENV]
+      }
+    }
+
+    let logFile: string
+    const persistentLogDir = options.logDir?.trim() || null
+    if (persistentLogDir) {
+      try {
+        await mkdir(persistentLogDir, { recursive: true, mode: 0o700 })
+        logFile = path.join(persistentLogDir, DAEMON_UPDATE_LOG_FILE)
+      } catch {
+        tempLogFile = path.join(tmpDir, `${path.basename(dir)}.log`)
+        logFile = tempLogFile
+      }
+    } else {
+      tempLogFile = path.join(tmpDir, `${path.basename(dir)}.log`)
+      logFile = tempLogFile
+    }
+
+    const header = `--- kettu daemon update ${options.version ?? ''} started at ${new Date().toISOString()} ---\n`
+    await writeFile(logFile, header, { mode: 0o600 }).catch(() => {})
+
+    const platform = options.platform ?? process.platform
+    const effectiveEnv = platform === 'linux' ? await resolveSystemdUserEnv(mergedEnv) : mergedEnv
+
+    const runFile = path.join(dir, 'run.sh')
+    await writeFile(runFile, buildInstallWrapperScript(dir, logFile, effectiveEnv), {
+      mode: 0o700,
+    })
+
+    const shouldTrySystemdRun =
+      platform === 'linux' &&
+      options.service === true &&
+      options.detachCgroup !== false &&
+      (await isCurrentProcessInServiceCgroup()) &&
+      (await probeSystemdRunUser(effectiveEnv))
+
+    const unitSuffix = randomUUID().slice(0, 8)
+    const child = shouldTrySystemdRun
+      ? spawn(
+          'systemd-run',
+          [
+            '--user',
+            '--wait',
+            '--collect',
+            '--quiet',
+            `--unit=kettu-daemon-update-${unitSuffix}`,
+            '--',
+            '/bin/sh',
+            runFile,
+            ...args,
+          ],
+          {
+            detached: true,
+            stdio: 'ignore',
+            env: effectiveEnv,
+          },
+        )
+      : spawn('/bin/sh', [runFile, ...args], {
+          detached: true,
+          stdio: 'ignore',
+          env: effectiveEnv,
+        })
+
+    const exited = new Promise<InstallExitResult>((resolve) => {
+      let settled = false
+      const finish = (
+        code: number | null,
+        signal: NodeJS.Signals | null,
+        spawnError?: string,
+      ): void => {
+        if (settled) return
+        settled = true
+        void readLogTail(logFile).then(async (logTail) => {
+          if (tempLogFile) {
+            await rm(tempLogFile, { force: true }).catch(() => {})
+          }
+          resolve({
+            code,
+            signal,
+            ...(spawnError ? { spawnError } : {}),
+            ...(logTail ? { logTail } : {}),
+            ...(persistentLogDir ? { logFile } : {}),
+          })
+        })
+      }
+      child.once('error', (error) => finish(null, null, error.message))
+      child.once('exit', (code, signal) => finish(code, signal))
+    })
+
+    child.unref()
+    return {
+      exited,
+      ...(persistentLogDir ? { logFile } : {}),
+    }
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+    if (tempLogFile) {
+      await rm(tempLogFile, { force: true }).catch(() => {})
+    }
+    throw error
+  }
 }
 
 function summarizeBusy(work: DaemonBusyWork): UpdateBusySummary {
   const waitableSessions = work.sessions.filter(restartWaitsFor).length
+  const backgroundTerminals = work.terminals.filter((terminal) => terminal.background).length
+  const terminalDetails = summarizeBusyTerminalDetails(work.terminals)
   return {
     sessions: work.sessions.length,
     waitableSessions,
     terminals: work.terminals.length,
+    ...(backgroundTerminals > 0 ? { backgroundTerminals } : {}),
+    ...(terminalDetails.length > 0 ? { terminalDetails } : {}),
+    ...(work.systemdCgroupKill ? { systemdCgroupKill: true } : {}),
     unsavedFiles: 0,
   }
 }
@@ -115,23 +582,41 @@ function hasBusyWork(summary: UpdateBusySummary): boolean {
 }
 
 function hasWaitableWork(summary: UpdateBusySummary): boolean {
-  return summary.waitableSessions > 0 || summary.terminals > 0
+  const foregroundTerminals = Math.max(0, summary.terminals - (summary.backgroundTerminals ?? 0))
+  return summary.waitableSessions > 0 || foregroundTerminals > 0
+}
+
+function orderPackageSources(preferredSource: string, allowedSources: readonly string[]): string[] {
+  const ordered = [preferredSource, ...allowedSources]
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const source of ordered) {
+    if (!source || seen.has(source)) continue
+    seen.add(source)
+    unique.push(source)
+  }
+  return unique
 }
 
 export class DaemonUpdater implements AdminUpdates {
   readonly supported: boolean
 
+  private readonly versionsDir: string | null
   private status: UpdateStatus
-  private verified: { version: string; release: SignedRelease } | null = null
+  private verified: StagedRelease | null = null
   private checkInFlight: Promise<UpdateStatus> | null = null
   private downloadToken = 0
+  private activeDownload: AbortController | null = null
   private idleTimer: ReturnType<typeof setInterval> | null = null
   private idleConfirmStreak = 0
   private idleChecking = false
+  private restartTimer: ReturnType<typeof setTimeout> | null = null
+  private activeInstallLogFile: string | undefined = undefined
   private stopped = false
 
   constructor(private readonly deps: DaemonUpdaterDeps) {
-    const installed = installedVersions(deps.bundleDir) !== null
+    this.versionsDir = installedVersions(deps.bundleDir)
+    const installed = this.versionsDir !== null
     this.supported = installed && deps.service
     this.status = this.supported
       ? {
@@ -166,10 +651,32 @@ export class DaemonUpdater implements AdminUpdates {
           outcome: null,
           progress: null,
         }
+    if (this.supported) {
+      // 启动时异步清理历史崩溃遗留的过期临时目录，不影响启动路径。
+      void cleanupStaleUpdateTempArtifacts({
+        tmpDir: deps.tmpDir,
+        versionsDir: this.versionsDir,
+        now: deps.now,
+      }).catch(() => {})
+    }
   }
 
   getStatus(): UpdateStatus {
     return structuredClone(this.status)
+  }
+
+  /** 读取当前守护进程上受重启/更新影响的活跃会话、终端与 cgroup 后台进程摘要。 */
+  async runningWork(): Promise<RunningWork> {
+    try {
+      const work = await this.deps.busyWork(BUSY_TIMEOUT_MS)
+      return {
+        sessions: work.sessions,
+        terminals: work.terminals,
+        ...(work.systemdCgroupKill ? { systemdCgroupKill: true } : {}),
+      }
+    } catch {
+      return { sessions: [], terminals: [] }
+    }
   }
 
   async check(): Promise<UpdateStatus> {
@@ -211,7 +718,9 @@ export class DaemonUpdater implements AdminUpdates {
 
     const requestId = randomUUID()
     const token = ++this.downloadToken
+    this.abortActiveDownload()
     this.clearIdleWatch()
+    this.clearRestartWatch()
 
     this.setStatus({
       ...this.status,
@@ -243,16 +752,19 @@ export class DaemonUpdater implements AdminUpdates {
     if (this.status.phase === 'restarting') return this.getStatus()
     const who: UpdateInitiator = initiator ?? { kind: 'local', deviceId: null, deviceName: null }
 
-    if (!this.verified) {
+    const verified = this.verified
+    if (!verified || !verified.staged) {
       return this.startRemoteDownload(who)
     }
 
     const requestId = randomUUID()
     const token = ++this.downloadToken
+    this.abortActiveDownload()
     this.clearIdleWatch()
+    this.clearRestartWatch()
     this.setStatus({
       ...this.status,
-      state: { kind: 'ready', version: this.verified.version },
+      state: { kind: 'ready', version: verified.version },
       phase: 'accepted',
       requestId,
       initiator: who,
@@ -261,7 +773,7 @@ export class DaemonUpdater implements AdminUpdates {
       outcome: null,
       progress: null,
     })
-    void this.evaluateBusyAndInstall(token, requestId, who, this.verified)
+    void this.reuseStagedOrRedownload(token, requestId, who, verified)
     return this.getStatus()
   }
 
@@ -275,10 +787,10 @@ export class DaemonUpdater implements AdminUpdates {
       return this.getStatus()
     }
     const verified = this.verified
-    if (!verified) {
+    if (!verified || !verified.staged) {
       return this.fail(
         'install_failed',
-        'Verified release is no longer available',
+        'Verified release package is no longer available',
         requestId,
         'system',
       )
@@ -327,6 +839,7 @@ export class DaemonUpdater implements AdminUpdates {
     if (!this.supported) return this.getStatus()
     if (this.status.phase === 'restarting') return this.getStatus()
     this.downloadToken++
+    this.abortActiveDownload()
     this.clearIdleWatch()
     return this.cancelWithOutcome('user_cancelled', this.status.requestId ?? null, by)
   }
@@ -341,6 +854,7 @@ export class DaemonUpdater implements AdminUpdates {
       this.status.phase === 'accepted'
     ) {
       this.downloadToken++
+      this.abortActiveDownload()
       this.clearIdleWatch()
       this.cancelWithOutcome('permission_revoked', this.status.requestId ?? null, 'system')
     }
@@ -358,27 +872,35 @@ export class DaemonUpdater implements AdminUpdates {
   stop(): void {
     this.stopped = true
     this.downloadToken++
+    this.abortActiveDownload()
     this.clearIdleWatch()
+    this.clearRestartWatch()
+    // 若暂存包尚未移交给正在运行的 install.sh，则随停止一并清理，避免遗留暂存目录。
+    this.discardVerified()
   }
 
   private now(): number {
     return this.deps.now ? this.deps.now() : Date.now()
   }
 
+  private platform(): NodeJS.Platform {
+    return this.deps.platform ?? process.platform
+  }
+
+  private arch(): string {
+    return this.deps.arch ?? process.arch
+  }
+
+  private proxySettings(): ProxySettings {
+    return this.deps.proxy ? this.deps.proxy() : DEFAULT_PROXY_SETTINGS
+  }
+
   private sources(): string[] {
-    const pinned = this.deps.env[RELEASES_ENV]?.trim()
-    if (pinned) return releaseSources(pinned)
-    const { cloudEnabled, source } = this.deps.releaseOptions()
-    if (!cloudEnabled || source === 'github') return [RELEASES]
-    return releaseSources(undefined)
+    return resolveReleaseSources(this.deps.env[RELEASES_ENV], this.deps.releaseOptions())
   }
 
   private userAgent(): string {
-    return daemonUserAgent(
-      this.deps.version,
-      this.deps.platform ?? process.platform,
-      this.deps.arch ?? process.arch,
-    )
+    return daemonUserAgent(this.deps.version, this.platform(), this.arch())
   }
 
   private isBusyPhase(phase: UpdatePhase | undefined): boolean {
@@ -394,6 +916,36 @@ export class DaemonUpdater implements AdminUpdates {
   private setStatus(next: UpdateStatus): void {
     this.status = next
     if (!this.stopped) this.deps.onChanged(structuredClone(next))
+  }
+
+  private abortActiveDownload(): void {
+    const active = this.activeDownload
+    if (!active) return
+    this.activeDownload = null
+    active.abort(new Error('Update download cancelled'))
+  }
+
+  private discardStaged(entry: StagedRelease | null): void {
+    const staged = entry?.staged
+    if (!staged) return
+    entry.staged = null
+    void rm(staged.stageDir, { recursive: true, force: true }).catch(() => {})
+  }
+
+  private discardVerified(): void {
+    const prev = this.verified
+    this.verified = null
+    this.discardStaged(prev)
+  }
+
+  private async hasStagedFileOnDisk(entry: StagedRelease | null): Promise<boolean> {
+    if (!entry?.staged) return false
+    try {
+      await access(entry.staged.filePath)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private async performCheck(prevState: UpdateStatus['state']): Promise<UpdateStatus> {
@@ -438,7 +990,11 @@ export class DaemonUpdater implements AdminUpdates {
     }
 
     if (isNewer(foundVersion, this.deps.version)) {
-      if (this.verified && this.verified.version === foundVersion) {
+      if (
+        this.verified &&
+        this.verified.version === foundVersion &&
+        (await this.hasStagedFileOnDisk(this.verified))
+      ) {
         this.setStatus({
           ...this.status,
           state: { kind: 'ready', version: foundVersion },
@@ -447,7 +1003,7 @@ export class DaemonUpdater implements AdminUpdates {
           progress: null,
         })
       } else {
-        if (this.verified && this.verified.version !== foundVersion) this.verified = null
+        this.discardVerified()
         this.setStatus({
           ...this.status,
           state: { kind: 'available', version: foundVersion, mode: 'install' },
@@ -459,7 +1015,7 @@ export class DaemonUpdater implements AdminUpdates {
       return this.getStatus()
     }
 
-    this.verified = null
+    this.discardVerified()
     const checkedAt = this.now()
     this.setStatus({
       ...this.status,
@@ -474,23 +1030,55 @@ export class DaemonUpdater implements AdminUpdates {
     return this.getStatus()
   }
 
+  private async reuseStagedOrRedownload(
+    token: number,
+    requestId: string,
+    initiator: UpdateInitiator,
+    verified: StagedRelease,
+  ): Promise<void> {
+    if (await this.hasStagedFileOnDisk(verified)) {
+      if (this.stopped || token !== this.downloadToken) return
+      await this.evaluateBusyAndInstall(token, requestId, initiator, verified)
+      return
+    }
+    if (this.stopped || token !== this.downloadToken) return
+    // 暂存包已被外部清理器移除时自动回落为完整重新下载与校验。
+    if (this.verified === verified) this.discardVerified()
+    this.setStatus({
+      ...this.status,
+      state: { kind: 'downloading', version: verified.version, percent: 0, manual: true },
+      phase: 'downloading',
+      requestId,
+      initiator,
+      progress: 0,
+    })
+    await this.runDownloadAndProceed(token, requestId, initiator)
+  }
+
   private async runDownloadAndProceed(
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
   ): Promise<void> {
+    const controller = new AbortController()
+    this.activeDownload = controller
+    const signal = controller.signal
+
     try {
+      const sources = this.sources()
+      const ua = this.userAgent()
       const result = await latestRelease({
         version: this.deps.version,
-        releases: this.sources(),
-        userAgent: this.userAgent(),
+        releases: sources,
+        userAgent: ua,
         fetch: this.deps.fetch,
         keys: this.deps.keys,
+        signal,
         write: (text) => log.info(text.trim()),
       })
-      if (this.stopped || token !== this.downloadToken) return
-      if (!result.release) {
-        this.verified = null
+      if (this.stopped || token !== this.downloadToken || signal.aborted) return
+      if (!result.release || !result.source) {
+        this.discardVerified()
         this.setStatus({
           ...this.status,
           state: { kind: 'idle', checkedAt: this.now() },
@@ -504,21 +1092,97 @@ export class DaemonUpdater implements AdminUpdates {
         })
         return
       }
-      const verified = { version: result.version, release: result.release }
-      this.verified = verified
+
+      const fileName = daemonPackageFile(this.platform(), this.arch())
+      const expectedSha256 = checksumForFile(result.release.checksums, fileName)
+      if (!expectedSha256) {
+        throw new Error(`Signed checksums for ${result.version} list no ${fileName}`)
+      }
+
+      // 阶段 1 完成（验签脚本与校验和），进入阶段 2：在 Node 端复用 proxiedFetch 流式下载安装包。
+      let lastReportedPercent = 5
+      let lastReportedAt = this.now()
       this.setStatus({
         ...this.status,
-        state: { kind: 'downloading', version: verified.version, percent: 60, manual: true },
+        state: { kind: 'downloading', version: result.version, percent: 5, manual: true },
         phase: 'downloading',
         requestId,
         initiator,
-        progress: 60,
+        progress: 5,
+      })
+
+      const packageSources = orderPackageSources(result.source, sources)
+      const downloaded = await downloadVerifiedPackage({
+        version: result.version,
+        fileName,
+        expectedSha256,
+        sources: packageSources,
+        userAgent: ua,
+        fetch: this.deps.fetch,
+        tmpDir: this.deps.tmpDir,
+        signal,
+        now: this.deps.now,
+        ...this.deps.downloadOptions,
+        onLog: (message) => log.warn(message),
+        onProgress: ({ percent }) => {
+          if (this.stopped || token !== this.downloadToken || signal.aborted) return
+          const mapped = Math.max(5, Math.min(99, 5 + Math.floor((percent * 94) / 100)))
+          const currentTime = this.now()
+          if (
+            mapped === lastReportedPercent ||
+            (mapped < 99 && currentTime - lastReportedAt < PROGRESS_EMIT_INTERVAL_MS)
+          ) {
+            return
+          }
+          lastReportedPercent = mapped
+          lastReportedAt = currentTime
+          this.setStatus({
+            ...this.status,
+            state: {
+              kind: 'downloading',
+              version: result.version,
+              percent: mapped,
+              manual: true,
+            },
+            phase: 'downloading',
+            requestId,
+            initiator,
+            progress: mapped,
+          })
+        },
+      })
+
+      if (this.stopped || token !== this.downloadToken || signal.aborted) {
+        await rm(downloaded.stageDir, { recursive: true, force: true }).catch(() => {})
+        return
+      }
+
+      const verified: StagedRelease = {
+        version: result.version,
+        release: result.release,
+        source: downloaded.source,
+        staged: downloaded,
+      }
+      this.discardVerified()
+      this.verified = verified
+      this.setStatus({
+        ...this.status,
+        state: { kind: 'downloading', version: verified.version, percent: 100, manual: true },
+        phase: 'downloading',
+        requestId,
+        initiator,
+        progress: 100,
       })
       await this.evaluateBusyAndInstall(token, requestId, initiator, verified)
     } catch (error) {
-      if (this.stopped || token !== this.downloadToken) return
+      if (this.stopped || token !== this.downloadToken || signal.aborted) return
       const message = error instanceof Error ? error.message : String(error)
+      log.warn(`Daemon update download failed: ${message}`)
       this.fail('download_failed', message, requestId, 'system')
+    } finally {
+      if (this.activeDownload === controller) {
+        this.activeDownload = null
+      }
     }
   }
 
@@ -526,7 +1190,7 @@ export class DaemonUpdater implements AdminUpdates {
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
-    verified: { version: string; release: SignedRelease },
+    verified: StagedRelease,
   ): Promise<void> {
     let work: DaemonBusyWork
     try {
@@ -567,7 +1231,7 @@ export class DaemonUpdater implements AdminUpdates {
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
-    verified: { version: string; release: SignedRelease },
+    verified: StagedRelease,
   ): void {
     const pollMs = this.deps.idlePollMs ?? IDLE_POLL_MS
     const poll = async (): Promise<void> => {
@@ -619,12 +1283,56 @@ export class DaemonUpdater implements AdminUpdates {
     this.idleChecking = false
   }
 
+  private armRestartWatch(
+    token: number,
+    requestId: string,
+    version: string,
+    timeoutMs: number,
+    reason?: string,
+  ): void {
+    this.clearRestartWatch()
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null
+      if (this.stopped || token !== this.downloadToken || this.status.phase !== 'restarting') {
+        return
+      }
+      const logFile = this.activeInstallLogFile
+      void readLogTail(logFile).then((logTail) => {
+        if (this.stopped || token !== this.downloadToken || this.status.phase !== 'restarting') {
+          return
+        }
+        const detail = summarizeLogTail(logTail)
+        const base =
+          reason ?? `Daemon did not restart into ${version} within ${Math.ceil(timeoutMs / 1000)}s`
+        const message = detail ? `${base}: ${detail}` : base
+        log.warn(
+          `Daemon update restart timed out (${version})${logFile ? `, see ${logFile}` : ''}: ${message}`,
+        )
+        if (this.verified?.staged === null) {
+          this.verified = null
+        }
+        this.fail('restart_failed', message, requestId, 'system')
+      })
+    }, timeoutMs)
+    this.restartTimer.unref?.()
+  }
+
+  private clearRestartWatch(): void {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = null
+    }
+  }
+
   private launchInstall(
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
-    verified: { version: string; release: SignedRelease },
+    verified: StagedRelease,
   ): void {
+    const restartTimeoutMs = this.deps.restartTimeoutMs ?? DEFAULT_RESTART_TIMEOUT_MS
+    this.activeInstallLogFile = undefined
+
     this.setStatus({
       ...this.status,
       state: { kind: 'ready', version: verified.version },
@@ -637,20 +1345,107 @@ export class DaemonUpdater implements AdminUpdates {
       progress: null,
     })
 
+    this.armRestartWatch(token, requestId, verified.version, restartTimeoutMs)
+
     const flushMs = this.deps.installFlushMs ?? INSTALL_FLUSH_MS
     const run = async (): Promise<void> => {
       if (flushMs > 0) await new Promise((resolve) => setTimeout(resolve, flushMs))
       if (this.stopped || token !== this.downloadToken) return
+      const handedStageDir = this.deps.runInstall ? null : (verified.staged?.stageDir ?? null)
       try {
-        const runner =
-          this.deps.runInstall ??
-          ((script, args, env) => spawnDetachedInstallScript(script, args, env, this.deps.env))
-        await runner(verified.release.script, ['--version', verified.version], {
-          [CHECKSUMS_ENV]: verified.release.checksums,
+        const packageFile = verified.staged?.filePath
+        const { fullEnv, overrides } = buildDaemonInstallEnv({
+          baseEnv: this.deps.env,
+          proxy: this.proxySettings(),
+          platform: this.platform(),
+          checksums: verified.release.checksums,
+          sources: this.sources(),
+          packageFile,
         })
+
+        let handle: InstallExecutionHandle | void
+        if (this.deps.runInstall) {
+          handle = await this.deps.runInstall(
+            verified.release.script,
+            ['--version', verified.version],
+            overrides,
+          )
+        } else {
+          // 移交暂存包所有权给 detached 安装脚本，避免旧守护进程收到 SIGTERM 停机时误删正在解压的包。
+          verified.staged = null
+          handle = await spawnDetachedInstallScript(
+            verified.release.script,
+            ['--version', verified.version],
+            overrides,
+            fullEnv,
+            {
+              packageFile,
+              logDir: this.deps.logDir,
+              tmpDir: this.deps.tmpDir,
+              version: verified.version,
+              platform: this.platform(),
+              service: this.deps.service,
+            },
+          )
+        }
+
+        if (handle?.logFile) {
+          this.activeInstallLogFile = handle.logFile
+        }
+
+        if (handle?.exited) {
+          void handle.exited.then((exit) => {
+            if (
+              this.stopped ||
+              token !== this.downloadToken ||
+              this.status.phase !== 'restarting'
+            ) {
+              return
+            }
+            if (exit.spawnError || exit.code !== 0 || exit.signal !== null) {
+              this.clearRestartWatch()
+              if (this.verified?.staged === null) {
+                this.verified = null
+              }
+              const summary = exit.logTail ? summarizeLogTail(exit.logTail) : ''
+              const exitDesc = exit.spawnError
+                ? `Failed to start install script: ${exit.spawnError}`
+                : exit.signal
+                  ? `Install script terminated by signal ${exit.signal}`
+                  : `Install script exited with code ${exit.code ?? 1}`
+              const message = summary ? `${exitDesc}: ${summary}` : exitDesc
+              log.error(
+                `Daemon install script failed (${verified.version})${exit.logFile ? `, see ${exit.logFile}` : ''}: ${message}`,
+              )
+              this.fail('install_failed', message, requestId, 'system')
+              return
+            }
+
+            // 安装脚本返回 0 但当前旧守护进程尚未被停掉：收紧重启宽限期，避免永久卡在 restarting。
+            const graceMs = Math.min(restartTimeoutMs, POST_EXIT_RESTART_GRACE_MS)
+            log.warn(
+              `Install script for ${verified.version} exited 0 while previous daemon is still running; waiting ${graceMs}ms before failing`,
+            )
+            this.armRestartWatch(
+              token,
+              requestId,
+              verified.version,
+              graceMs,
+              `Install script finished, but daemon did not restart into ${verified.version}`,
+            )
+          })
+        }
       } catch (error) {
+        if (handedStageDir) {
+          await rm(handedStageDir, { recursive: true, force: true }).catch(() => {})
+        }
         if (this.stopped || token !== this.downloadToken) return
+        this.clearRestartWatch()
+        if (this.verified?.staged === null) {
+          this.verified = null
+        }
         const message = error instanceof Error ? error.message : String(error)
+        log.error(`Failed to launch daemon install script: ${message}`)
         this.fail('install_failed', message, requestId, 'system')
       }
     }
@@ -662,13 +1457,14 @@ export class DaemonUpdater implements AdminUpdates {
     requestId: string | null,
     by: 'local' | 'remote' | 'system',
   ): UpdateStatus {
-    const baseState: UpdateStatus['state'] = this.verified
-      ? { kind: 'ready', version: this.verified.version }
-      : this.status.state.kind === 'downloading'
-        ? { kind: 'available', version: this.status.state.version, mode: 'install' }
-        : this.status.state.kind === 'checking'
-          ? { kind: 'idle', checkedAt: null }
-          : this.status.state
+    const baseState: UpdateStatus['state'] =
+      this.verified && this.verified.staged
+        ? { kind: 'ready', version: this.verified.version }
+        : this.status.state.kind === 'downloading'
+          ? { kind: 'available', version: this.status.state.version, mode: 'install' }
+          : this.status.state.kind === 'checking'
+            ? { kind: 'idle', checkedAt: null }
+            : this.status.state
     this.setStatus({
       ...this.status,
       state: baseState,

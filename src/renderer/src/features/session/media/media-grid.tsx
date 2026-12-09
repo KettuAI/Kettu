@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertCircleIcon, ImageNotFound01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -39,8 +39,8 @@ export function MediaGrid({
   )
   const named = useContext(NamedMediaContext)
   const rest = paths.slice(tiles.length).join('\0')
-  // No tile stands for the pictures the last one counts, so the grid marks them itself.
-  useEffect(() => {
+  // 网格第 4 张起的图片无独立 Tile 挂载，在 layout 阶段统一登记以首帧压制正文自动预览。
+  useLayoutEffect(() => {
     if (!images || !named || rest === '') return
     const marks = rest.split('\0').map((path) => named.image(path))
     return () => marks.forEach((unmark) => unmark())

@@ -735,6 +735,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
         sessions: 0,
         waitableSessions: 0,
         terminals: 1,
+        terminalDetails: [{ projectPath: '/work/app', title: 'pnpm test' }],
         unsavedFiles: 0,
       })
       expect(pending.confirmation!.choices).toEqual(['now', 'whenIdle', 'cancel'])

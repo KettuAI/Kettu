@@ -11,7 +11,7 @@ import {
 } from './toolbar-fold'
 
 /**
- * Helper matching the default 110% zoom macOS geometry:
+ * Helper matching the 110% zoom macOS geometry:
  * corner tools start at 20 + 60/1.1 + 14 = 88.545 px, sidebar right padding = 8 px,
  * fixed left = toggle (28 + 2) + back (24) + forward (24) = 78 px,
  * optional left = pin (2 + 24 = 26 px), optional right = search (28) + activity (28), gap = 2,
@@ -82,7 +82,7 @@ describe('computeToolbarFold', () => {
     expect(empty.folded).toEqual([])
   })
 
-  it('matches default 110% zoom widths: all six at 272/265, Activity + More mid-range, only More narrow, restores at 272', () => {
+  it('matches 110% zoom widths: all six at 272/265, Activity + More mid-range, only More narrow, restores at 272', () => {
     const run = (width: number, previousFolded?: number | null) =>
       computeToolbarFold({
         availableWidth: defaultMacAvailable(width),

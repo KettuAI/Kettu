@@ -159,6 +159,7 @@ describe('control socket 出向主机管理端到端交互', () => {
     }
     const handlers: ControlHandlers = {
       status: stub,
+      'busy.get': stub,
       'host.socket': stub,
       'devices.list': stub,
       'devices.remove': stub,

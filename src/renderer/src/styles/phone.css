@@ -112,7 +112,8 @@
   :root .kettu-settings .kettu-settings__group .ui-as-side__item[aria-current='page'] {
     background: none;
   }
-  :root .kettu-settings .kettu-settings__page {
+  :root .kettu-settings .kettu-settings__page,
+  :root .k-mkt-scroll {
     scrollbar-gutter: auto;
   }
   :root .kettu-settings .kettu-settings__bar {

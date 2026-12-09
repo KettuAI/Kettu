@@ -34,6 +34,62 @@ export const ICONS_ONLY_BOT_PANEL_WIDTH = 360
 /** Single keyboard Arrow step in px; Shift moves four times as far. */
 export const BOT_PANEL_WIDTH_KEY_STEP = 32
 
+/** Bot 工作台单卡片容器的派生布局状态（仅在真正跨阈值或宽度被夹紧变化时才需要重渲）。 */
+export interface BotSheetLayout {
+  floating: boolean
+  dockedWidth: number
+  floatWidth: number
+}
+
+/** 最近一次观测到的 Bot 单卡片宽度与对应窗口宽度，用于切页回挂时免回流预估首帧宽度。 */
+export interface BotSheetMeasurement {
+  sheetWidth: number
+  windowWidth: number
+}
+
+/** 依据历史实测与当前窗口宽度估算 Bot 单卡片首帧宽度，避免挂载期同步读取 clientWidth 触发强制回流。 */
+export function estimateBotSheetWidth(
+  last: BotSheetMeasurement | null,
+  windowWidth: number,
+  preferredWidth: number,
+): number {
+  const validWindow = Number.isFinite(windowWidth) && windowWidth > 0 ? Math.round(windowWidth) : 0
+  if (last && Number.isFinite(last.sheetWidth) && last.sheetWidth > 0) {
+    if (validWindow > 0 && Number.isFinite(last.windowWidth) && last.windowWidth > 0) {
+      const estimated = Math.round(last.sheetWidth + (validWindow - last.windowWidth))
+      return Math.min(validWindow, Math.max(0, estimated))
+    }
+    return Math.round(last.sheetWidth)
+  }
+  if (validWindow > 0 && validWindow - preferredWidth < MIN_BOT_CHAT_WIDTH) {
+    return validWindow
+  }
+  return 0
+}
+
+/** 将容器宽度与偏好列宽映射为浮层/停靠判定与最终列宽；未测量（0）与常规宽窗产出完全一致，可免去首帧双渲染。 */
+export function resolveBotSheetLayout(sheetWidth: number, preferredWidth: number): BotSheetLayout {
+  if (!Number.isFinite(sheetWidth) || sheetWidth <= 0) {
+    return {
+      floating: false,
+      dockedWidth: preferredWidth,
+      floatWidth: preferredWidth,
+    }
+  }
+  return {
+    floating: sheetWidth - preferredWidth < MIN_BOT_CHAT_WIDTH,
+    dockedWidth: clampBotPanelWidth(preferredWidth, sheetWidth),
+    floatWidth: Math.min(preferredWidth, Math.max(MIN_BOT_PANEL_WIDTH, sheetWidth - 12)),
+  }
+}
+
+/** 判断两次 Bot 单卡片派生布局是否视觉等价。 */
+export function sameBotSheetLayout(a: BotSheetLayout, b: BotSheetLayout): boolean {
+  return (
+    a.floating === b.floating && a.dockedWidth === b.dockedWidth && a.floatWidth === b.floatWidth
+  )
+}
+
 interface BotPanelState {
   /** Bots whose column the user closed on this device; open is the default. */
   closed: Record<string, true>

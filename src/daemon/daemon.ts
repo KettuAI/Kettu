@@ -65,10 +65,12 @@ import {
   type ControlConnection,
   type ControlHandlers,
   type ControlServer,
+  type DaemonBusyWorkReport,
   type DaemonStatus,
   type DirectReport,
   type TerminalReport,
 } from './control'
+import { detectServiceCgroupProcesses, mergeBusyTerminals } from './cgroup-processes'
 import { isUnavailable, type HostTimings } from './forked-host'
 import { Hosts } from './hosts'
 import { takeDebugRun } from './debug'
@@ -236,8 +238,43 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
     return { pairId }
   }
+  const collectBusyWork = async (
+    timeoutMs: number,
+    excludePids?: readonly number[],
+  ): Promise<DaemonBusyWorkReport> => {
+    const runningHosts = hosts
+    const isService = options.env[SERVICE_ENV] === '1'
+    const [sessions, terminalResult] = runningHosts
+      ? await Promise.all([
+          runningHosts.busySessions(timeoutMs),
+          runningHosts.busyTerminalsChecked(timeoutMs, excludePids),
+        ])
+      : [[], { terminals: [], covered: false }]
+    const alreadyReportedPids = new Set<number>()
+    for (const terminal of terminalResult.terminals) {
+      if (typeof terminal.pid === 'number' && terminal.pid > 0) {
+        alreadyReportedPids.add(terminal.pid)
+      }
+    }
+    const cgroup = await detectServiceCgroupProcesses({
+      platform: process.platform,
+      daemonPid: process.pid,
+      service: isService,
+      terminalHostPid: runningHosts?.status().terminal.pid ?? null,
+      terminalHostCovered: terminalResult.covered,
+      alreadyReportedPids,
+      excludePids,
+    })
+    return {
+      sessions,
+      terminals: mergeBusyTerminals(terminalResult.terminals, cgroup.processes),
+      systemdCgroupKill: cgroup.inServiceCgroup,
+    }
+  }
+
   const handlers: ControlHandlers = {
     status: async () => status(),
+    'busy.get': async (params) => collectBusyWork(2_000, params?.excludePids),
     'host.socket': async ({ host }) => {
       try {
         return { path: await starting().socket(host) }
@@ -782,27 +819,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changed: () => running.relayChanged(),
       check: checkRelayHere,
     })
+  const updaterFetch = proxiedFetch(() => settings.get().proxy, options.env)
   const updater = new DaemonUpdater({
     version: options.version,
     bundleDir: options.bundleDir,
     service: options.env[SERVICE_ENV] === '1',
     env: options.env,
+    proxy: () => settings.get().proxy,
+    logDir: logFolder(),
     releaseOptions: () => {
       const current = settings.get()
       return { cloudEnabled: current.cloud.enabled, source: current.updates.source }
     },
-    fetch: ((input, init) =>
-      proxiedFetch(() => settings.get().proxy, options.env)(
-        String(input),
-        init ?? {},
-      )) as typeof fetch,
-    busyWork: async (timeoutMs) => {
-      const [sessions, terminals] = await Promise.all([
-        running.busySessions(timeoutMs),
-        running.busyTerminals(timeoutMs),
-      ])
-      return { sessions, terminals }
-    },
+    fetch: ((input, init) => updaterFetch(String(input), init ?? {})) as typeof fetch,
+    busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
     onChanged: (next) => admin?.updatesChanged(next),
   })
   admin = await startDaemonAdmin({
@@ -816,6 +846,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     sshAudit,
     useOwnRelay: useOwn,
     updates: updater,
+    runningWork: () => collectBusyWork(2_000),
     report: async (request) =>
       bundleForDevice(
         await daemonReport(

@@ -37,7 +37,7 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
-import { ClaudeConnection, promptContent } from './connection'
+import { ClaudeConnection, promptContent, type ClaudeConnectionOptions } from './connection'
 import { claudeSdkDriver } from './driver'
 import { ANSWER_IN_REPLY, QUESTION_UNREADABLE, QUESTIONS_SKIPPED } from './permissions'
 import type { PostModelSwitchHookInput, SdkMessage, StoredMessage } from './sdk'
@@ -137,6 +137,7 @@ async function setup(
   env: Record<string, string> = {},
   spec: Partial<LaunchSpec> = {},
   extra: Partial<HostedContext> = {},
+  connectionOptions?: ClaudeConnectionOptions,
 ) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-sdk-'))
   dirs.push(dir)
@@ -180,7 +181,7 @@ async function setup(
   const driver = claudeSdkDriver(async (file) => {
     loaded.push(file)
     return sdk
-  })
+  }, connectionOptions)
   const connection = driver.connect(context)
   const init = await connection.initialize('1.0.0')
   return {
@@ -2510,6 +2511,208 @@ describe('a turn', () => {
     ).resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
+  it('settles a turn with a background shell or Monitor task, holds wakeup handoff, and resumes agentTurn without running state', async () => {
+    const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+      ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+    const resultMsg = (query: FakeQuery) =>
+      ({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: '',
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+        total_cost_usd: 0,
+        usage: { input_tokens: 10, output_tokens: 5 },
+        modelUsage: {},
+        session_id: query.sessionId,
+      }) as SdkMessage
+    const bgRuns = () =>
+      target.effects.flatMap((effect) =>
+        effect.kind === 'backgroundRunning' ? [effect.running] : [],
+      )
+
+    // 第一轮启动内置 Monitor（线上 task_type 为 local_bash），在 result 处结算，随后 CLI 进入 idle。
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        system(query, { subtype: 'init' }),
+        assistant(query, 'msg_m1', [
+          {
+            type: 'tool_use',
+            id: 'toolu_mon',
+            name: 'Monitor',
+            input: { command: 'npm run build', description: 'Watch build', timeout_ms: 60_000 },
+          },
+        ]),
+        system(query, {
+          subtype: 'task_started',
+          task_id: 'b-mon',
+          tool_use_id: 'toolu_mon',
+          description: 'Watch build',
+          task_type: 'local_bash',
+          is_backgrounded: true,
+        }),
+        system(query, {
+          subtype: 'background_tasks_changed',
+          tasks: [{ task_id: 'b-mon', task_type: 'local_bash', description: 'Watch build' }],
+        }),
+        assistant(query, 'msg_m2', [{ type: 'text', text: 'Waiting for build monitor.' }]),
+        resultMsg(query),
+        system(query, { subtype: 'session_state_changed', state: 'idle' }),
+      )
+    }
+
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run and watch build' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    const query = s.sdk.last
+    const taskLists = () =>
+      target.effects.flatMap((effect) => (effect.kind === 'tasks' ? [effect.tasks] : []))
+    expect(taskLists().at(-1)).toMatchObject([
+      { id: 'b-mon', kind: 'monitor', command: 'npm run build', status: 'running' },
+    ])
+    expect(bgRuns().at(-1)).toBe(true)
+
+    // 后台 Monitor 完成后先发 task_updated / task_notification / background_tasks_changed([])；
+    // 交接保护窗口内暂缓释放 backgroundRunning: false，避免提前判定空闲。
+    query.emit(
+      system(query, {
+        subtype: 'task_updated',
+        task_id: 'b-mon',
+        patch: { status: 'completed' },
+      }),
+      system(query, {
+        subtype: 'task_notification',
+        task_id: 'b-mon',
+        tool_use_id: 'toolu_mon',
+        status: 'completed',
+        summary: 'Build finished',
+        output_file: '',
+      }),
+      system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+    )
+    await settle()
+    expect(bgRuns().at(-1)).toBe(true)
+
+    // 即使 CLI 未发送 session_state_changed: running 且 session.busy 为 false，
+    // 收到顶层 <task-notification> 用户消息 + assistant + result 仍应自动唤醒并收口 agentTurn。
+    query.emit(
+      {
+        type: 'user',
+        message: { role: 'user', content: '<task-notification>Build finished</task-notification>' },
+        parent_tool_use_id: null,
+        origin: { kind: 'task-notification' },
+        isReplay: true,
+        session_id: query.sessionId,
+      } as SdkMessage,
+      assistant(query, 'msg_m3', [{ type: 'text', text: 'Build succeeded, deploying now.' }]),
+      resultMsg(query),
+    )
+    await settle()
+    expect(turns()).toEqual([
+      { kind: 'agentTurn', phase: 'started' },
+      {
+        kind: 'agentTurn',
+        phase: 'ended',
+        result: expect.objectContaining({ stopReason: 'end_turn' }),
+      },
+    ])
+    // agentTurn 启动后立即释放交接保护，确保最终 backgroundRunning 回落为 false。
+    expect(bgRuns().at(-1)).toBe(false)
+    expect(target.entries().at(-1)).toMatchObject({
+      kind: 'agent',
+      markdown: 'Build succeeded, deploying now.',
+    })
+  })
+
+  it('releases deferred backgroundRunning after handoff timeout if no wakeup arrives, and immediately on explicit stopTask', async () => {
+    const custom = await setup({}, {}, {}, { wakeupHandoffMs: 30 })
+    const customTarget = new Target()
+    const { sessionId: sid } = await custom.connection.newSession('/repo')
+    custom.connection.register(sid, customTarget)
+    const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+      ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+    const bgRuns = () =>
+      customTarget.effects.flatMap((effect) =>
+        effect.kind === 'backgroundRunning' ? [effect.running] : [],
+      )
+
+    try {
+      custom.sdk.script = (query) => {
+        query.running()
+        query.emit(
+          system(query, {
+            subtype: 'task_started',
+            task_id: 'sh-timeout',
+            description: 'Build',
+            task_type: 'local_bash',
+            is_backgrounded: true,
+          }),
+          system(query, {
+            subtype: 'background_tasks_changed',
+            tasks: [{ task_id: 'sh-timeout', task_type: 'local_bash', description: 'Build' }],
+          }),
+        )
+        query.finish()
+      }
+      await custom.connection.prompt(sid, [{ type: 'text', text: 'Start build' }])
+      const query = custom.sdk.last
+      expect(bgRuns().at(-1)).toBe(true)
+
+      // 任务自然结束后若上游确实未唤醒，超过交接保护窗口自动回落为 false。
+      query.emit(
+        system(query, {
+          subtype: 'task_notification',
+          task_id: 'sh-timeout',
+          status: 'completed',
+          summary: 'done',
+          output_file: '',
+        }),
+        system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+      )
+      await settle()
+      expect(bgRuns().at(-1)).toBe(true)
+      await vi.waitFor(() => expect(bgRuns().at(-1)).toBe(false), { timeout: 500 })
+
+      // 再启动一个后台命令并由用户显式 stopTask：收到停止通知后应立即释放，不等待超时窗口。
+      custom.sdk.script = (q) => {
+        q.running()
+        q.emit(
+          system(q, {
+            subtype: 'task_started',
+            task_id: 'sh-stop',
+            description: 'Long server',
+            task_type: 'local_bash',
+            is_backgrounded: true,
+          }),
+          system(q, {
+            subtype: 'background_tasks_changed',
+            tasks: [{ task_id: 'sh-stop', task_type: 'local_bash', description: 'Long server' }],
+          }),
+        )
+        q.finish()
+      }
+      await custom.connection.prompt(sid, [{ type: 'text', text: 'Start server' }])
+      expect(bgRuns().at(-1)).toBe(true)
+      await custom.connection.stopTask!(sid, 'sh-stop')
+      query.emit(
+        system(query, {
+          subtype: 'task_notification',
+          task_id: 'sh-stop',
+          status: 'stopped',
+          summary: 'stopped',
+          output_file: '',
+        }),
+        system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+      )
+      await settle()
+      expect(bgRuns().at(-1)).toBe(false)
+    } finally {
+      custom.connection.close()
+    }
+  })
+
   it('rejects a second concurrent prompt without pushing input or invoking sent', async () => {
     s.sdk.script = (query) => query.running()
     const first = s.connection.prompt(sessionId, [{ type: 'text', text: 'First' }])
@@ -4152,6 +4355,146 @@ describe('sessions', () => {
     const forked = await s.connection.forkSession('s1', '/repo')
     expect(forked.sessionId).toBe('fork-of-s1')
     expect(forked.refs).toEqual({ u1: 'f1', a1: 'f2' })
+  })
+
+  it('resolves multi-level fork ancestor refs and image-only prompts during rewindSession', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-fork-img-'))
+    dirs.push(config)
+    const s = await setup({ CLAUDE_CONFIG_DIR: config })
+    const folder = path.join(config, 'projects', '-repo')
+    await mkdir(folder, { recursive: true })
+    const lines = (records: unknown[]) => records.map((r) => JSON.stringify(r)).join('\n')
+    const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abc' } }
+
+    // 三级链 s0 -> s1 -> s2，其中 s2 携带指向 s1 的 forkedFrom，但点位仍持有 s0 的旧 uuid。
+    await writeFile(
+      path.join(folder, 's0.jsonl'),
+      lines([
+        { type: 'user', uuid: 'u1', parentUuid: null, message: { role: 'user', content: 'One' } },
+        { type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { content: 'Done.' } },
+        { type: 'user', uuid: 'u2', parentUuid: 'a1', message: { role: 'user', content: [img] } },
+        { type: 'assistant', uuid: 'a2', parentUuid: 'u2', message: { content: 'Saw image.' } },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 's1.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'f1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 's0', messageUuid: 'u1' },
+          message: { role: 'user', content: 'One' },
+        },
+        {
+          type: 'assistant',
+          uuid: 'f2',
+          parentUuid: 'f1',
+          forkedFrom: { sessionId: 's0', messageUuid: 'a1' },
+          message: { content: 'Done.' },
+        },
+        {
+          type: 'user',
+          uuid: 'f3',
+          parentUuid: 'f2',
+          forkedFrom: { sessionId: 's0', messageUuid: 'u2' },
+          message: { role: 'user', content: [img] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'f4',
+          parentUuid: 'f3',
+          forkedFrom: { sessionId: 's0', messageUuid: 'a2' },
+          message: { content: 'Saw image.' },
+        },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 's2.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'g1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 's1', messageUuid: 'f1' },
+          message: { role: 'user', content: 'One' },
+        },
+        {
+          type: 'assistant',
+          uuid: 'g2',
+          parentUuid: 'g1',
+          forkedFrom: { sessionId: 's1', messageUuid: 'f2' },
+          message: { content: 'Done.' },
+        },
+        {
+          type: 'user',
+          uuid: 'g3',
+          parentUuid: 'g2',
+          forkedFrom: { sessionId: 's1', messageUuid: 'f3' },
+          message: { role: 'user', content: [img] },
+        },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 'fork-of-s2.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'h1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 's2', messageUuid: 'g1' },
+          message: { role: 'user', content: 'One' },
+        },
+        {
+          type: 'assistant',
+          uuid: 'h2',
+          parentUuid: 'h1',
+          forkedFrom: { sessionId: 's2', messageUuid: 'g2' },
+          message: { content: 'Done.' },
+        },
+      ]),
+    )
+
+    // 1) 通过祖先链解析 s0 的旧 uuid u2，精准切到 g2。
+    const rewound = await s.connection.rewindSession!(
+      's2',
+      '/repo',
+      { ref: 'u2', text: '', occurrence: 2 },
+      null,
+    )
+    expect(rewound).toEqual({
+      sessionId: 'fork-of-s2',
+      refs: { g1: 'h1', g2: 'h2', f1: 'h1', f2: 'h2' },
+    })
+    expect(s.sdk.calls.at(-1)?.args).toEqual(['s2', { dir: '/repo', upToMessageId: 'g2' }])
+
+    // 2) 当 fork 记录缺少 forkedFrom 且 ref 缺失时，纯图片消息也能按序号匹配并完成回退。
+    await writeFile(
+      path.join(folder, 's-no-meta.jsonl'),
+      lines([
+        { type: 'user', uuid: 'n1', parentUuid: null, message: { role: 'user', content: 'One' } },
+        { type: 'assistant', uuid: 'n2', parentUuid: 'n1', message: { content: 'Done.' } },
+        { type: 'user', uuid: 'n3', parentUuid: 'n2', message: { role: 'user', content: [img] } },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 'fork-of-s-no-meta.jsonl'),
+      lines([
+        { type: 'user', uuid: 'm1', parentUuid: null, message: { role: 'user', content: 'One' } },
+        { type: 'assistant', uuid: 'm2', parentUuid: 'm1', message: { content: 'Done.' } },
+      ]),
+    )
+    const rewoundNoMeta = await s.connection.rewindSession!(
+      's-no-meta',
+      '/repo',
+      { ref: 'stale-u2', text: '', occurrence: 2 },
+      null,
+    )
+    expect(rewoundNoMeta).toEqual({
+      sessionId: 'fork-of-s-no-meta',
+      refs: { n1: 'm1' },
+    })
+    expect(s.sdk.calls.at(-1)?.args).toEqual(['s-no-meta', { dir: '/repo', upToMessageId: 'n2' }])
   })
 
   it('copies a session under a new id without opening it', async () => {

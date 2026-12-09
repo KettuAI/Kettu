@@ -69,6 +69,8 @@ import {
   isPermissionScope,
   isSchedule,
   isTimeLimit,
+  ROUTINE_PATH_CHARS,
+  ROUTINE_READ_ROOTS_LIMIT,
   type PermissionScope,
   type RoutineRef,
   type Schedule,
@@ -106,6 +108,24 @@ import {
   type DecisionSnapshot,
   type DecisionStatus,
 } from './decision'
+import type { SwarmMemberInfo, SwarmSnapshot } from './swarm'
+
+export type {
+  SwarmBadgeSummary,
+  SwarmMember,
+  SwarmMemberInfo,
+  SwarmMemberRole,
+  SwarmMemberState,
+  SwarmOverview,
+  SwarmPost,
+  SwarmPostKind,
+  SwarmSnapshot,
+  SwarmSource,
+  SwarmStatus,
+  SwarmWorkerRole,
+  SwarmWorkspaceMode,
+  SwarmWorkstream,
+} from './swarm'
 
 export {
   AUTO_AGENT_HARNESSES,
@@ -218,6 +238,8 @@ export interface SessionView {
    * or unexpected crash. Cleared once the user resumes, sends a new prompt, dismisses, or archives.
    */
   interrupted?: SessionInterrupted | null
+  /** 当前会话关联的 Swarm 协同全量快照；非 Swarm 会话缺省或为 null。 */
+  swarm?: SwarmSnapshot | null
 }
 
 /** Why an actively running session was interrupted before its turn finished. */
@@ -482,10 +504,24 @@ export interface FromSession {
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
 export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
 
+/** What an interrupted session was waiting on before a host restart, update, or crash. */
+export type InterruptedResumeWaiting = 'background' | 'user'
+
+/** Event carried by a Kettu divider entry: resuming an interrupted session or retrying a failed turn. */
+export type KettuDividerEvent =
+  | {
+      kind: 'resumed'
+      reason: SessionInterruptedReason
+      waiting?: InterruptedResumeWaiting
+      version?: string
+    }
+  | { kind: 'retried' }
+
 /** What a message Kettu sent to a session on its own was for. */
 export type FromKettuEvent =
   | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
   | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
+  | KettuDividerEvent
   | {
       kind: 'decision_answer'
       decisionId: string
@@ -500,10 +536,25 @@ export type FromKettuEvent =
       title?: string
     }
 
+/** Whether a Kettu event renders as a full-width divider rather than an inline event line. */
+export function isKettuDividerEvent(event: FromKettuEvent): event is KettuDividerEvent {
+  return (
+    event.kind === 'retried' ||
+    (event.kind === 'resumed' &&
+      (event.reason === 'update' || event.reason === 'restart' || event.reason === 'crash'))
+  )
+}
+
 /** The most characters of a work request's label an event line carries. */
 export const FROM_EVENT_LABEL_CHARS = 200
 
-function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
+/** The most characters of a recorded app version on a resume event. */
+export const FROM_EVENT_VERSION_CHARS = 64
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
+
+export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   if (raw.kind === 'work_asks') {
@@ -519,10 +570,33 @@ function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
     return { kind: 'work_asks', ask: raw.ask, label }
   }
   if (raw.kind === 'resumed') {
-    if (raw.reason !== 'cut' && raw.reason !== 'background' && raw.reason !== 'released') {
-      return undefined
+    if (raw.reason === 'cut' || raw.reason === 'background' || raw.reason === 'released') {
+      return { kind: 'resumed', reason: raw.reason }
     }
-    return { kind: 'resumed', reason: raw.reason }
+    if (raw.reason === 'update' || raw.reason === 'restart' || raw.reason === 'crash') {
+      let waiting: InterruptedResumeWaiting | undefined
+      if (raw.waiting !== undefined) {
+        if (raw.waiting !== 'background' && raw.waiting !== 'user') return undefined
+        waiting = raw.waiting
+      }
+      let version: string | undefined
+      if (raw.version !== undefined) {
+        if (typeof raw.version !== 'string') return undefined
+        const trimmed = raw.version.trim()
+        if (trimmed === '' || CONTROL_CHAR_RE.test(trimmed)) return undefined
+        version = trimmed.slice(0, FROM_EVENT_VERSION_CHARS)
+      }
+      return {
+        kind: 'resumed',
+        reason: raw.reason,
+        ...(waiting !== undefined ? { waiting } : {}),
+        ...(version !== undefined ? { version } : {}),
+      }
+    }
+    return undefined
+  }
+  if (raw.kind === 'retried') {
+    return { kind: 'retried' }
   }
   if (raw.kind === 'decision_answer') {
     if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
@@ -830,6 +904,8 @@ export interface SubagentInfo {
   stopReason: string | null // from the last `idle` state
   /** The model id of the child's latest request, which can differ from its parent's model. */
   model?: string
+  /** 当该子代理隶属于某个 Swarm 协同组时的成员元数据。 */
+  swarmMember?: SwarmMemberInfo | null
 }
 
 /** 挂起的配置切换正在等待什么结束，或已在重启切换中。 */
@@ -1718,6 +1794,8 @@ export interface RoutineCardFields {
   schedule: Schedule
   /** Null for the Routine's own folder. */
   projectPath: string | null
+  /** 允许定时任务在项目目录外只读与搜索的额外文件夹路径。 */
+  readRoots?: string[]
   agentId: AgentId
   /** The model's and effort's names in the agent's menus; null for the agent's own. */
   model: string | null
@@ -4044,6 +4122,16 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
     typeof value.prompt === 'string' &&
     isSchedule(value.schedule) &&
     (value.projectPath === null || typeof value.projectPath === 'string') &&
+    (value.readRoots === undefined ||
+      (Array.isArray(value.readRoots) &&
+        value.readRoots.length <= ROUTINE_READ_ROOTS_LIMIT &&
+        value.readRoots.every(
+          (item) =>
+            typeof item === 'string' &&
+            item.length > 0 &&
+            item.length <= ROUTINE_PATH_CHARS &&
+            !item.includes('\0'),
+        ))) &&
     isAgentId(value.agentId) &&
     (value.model === null || typeof value.model === 'string') &&
     (value.effort === null || typeof value.effort === 'string') &&

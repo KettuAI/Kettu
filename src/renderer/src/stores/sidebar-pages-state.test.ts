@@ -279,12 +279,14 @@ describe('侧边栏页面（产出品、例程、概览、用量）切换状态�
       timeLimit: DEFAULT_TIME_LIMIT,
       kept: DEFAULT_KEPT_RUN_SESSIONS,
       scope: DEFAULT_SCOPE,
+      readRoots: ['/repo/docs'],
       permissionMode: null,
       allowSubsessions: false,
       botId: null,
       schedule: DEFAULT_SCHEDULE,
     })
     expect(useRoutinesStore.getState().newDraft?.name).toBe('每日巡检')
+    expect(useRoutinesStore.getState().newDraft?.readRoots).toEqual(['/repo/docs'])
     clearNewRoutineDraft()
     expect(useRoutinesStore.getState().newDraft).toBeNull()
 

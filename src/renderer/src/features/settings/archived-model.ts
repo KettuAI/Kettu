@@ -9,6 +9,7 @@ import { archivedProjects, findProjectForSession, projectFolders } from '@render
 import {
   listedOrigin,
   projectGroupSummaries,
+  projectListedSession,
   sessionArchived,
   sessionTitle,
 } from '@renderer/stores/sessions'
@@ -147,7 +148,7 @@ export function buildArchivedProjects(
     const sessions = own
       .filter(
         (s) =>
-          listedOrigin(s) &&
+          projectListedSession(s) &&
           s.origin !== 'subagent' &&
           !s.prepared &&
           !(s.parentId && ownIds.has(s.parentId)),

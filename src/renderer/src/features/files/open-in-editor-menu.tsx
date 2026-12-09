@@ -34,7 +34,8 @@ export function OpenInEditorMenu({ path }: { path: string }) {
     }
   }, [])
 
-  const current = list?.editors.find((editor) => editor.id === list.last) ?? null
+  const codeEditors = list?.editors.filter((editor) => editor.kind !== 'terminal') ?? null
+  const current = codeEditors?.find((editor) => editor.id === list?.last) ?? null
   const open = (editorId: string) =>
     void window.kettu.editors
       .open(editorId, path)
@@ -56,12 +57,12 @@ export function OpenInEditorMenu({ path }: { path: string }) {
       <DropdownMenuSubContent className="w-50">
         {error ? (
           <DropdownMenuItem disabled>{error}</DropdownMenuItem>
-        ) : list === null ? (
+        ) : codeEditors === null ? (
           <DropdownMenuItem disabled>{t('row.findingEditors')}</DropdownMenuItem>
-        ) : list.editors.length === 0 ? (
+        ) : codeEditors.length === 0 ? (
           <DropdownMenuItem disabled>{t('row.noEditors')}</DropdownMenuItem>
         ) : (
-          list.editors.map((editor) => (
+          codeEditors.map((editor) => (
             <DropdownMenuItem key={editor.id} onClick={() => open(editor.id)}>
               {editor.icon ? (
                 <img src={editor.icon} alt="" className="size-4 shrink-0" draggable={false} />

@@ -248,4 +248,76 @@ describe('STEP_HARNESSES and workflow pick checks', () => {
     )
     expect(facts.task.inherited).toEqual(inherited)
   })
+
+  it('skips local plan-limit preflight when ignorePlanLimits is enabled while keeping other checks', () => {
+    const resetsAt = 10_000
+    const limitedCodex = makeAgent('codex', 'codex', {
+      limits: () => [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt,
+          state: 'reached',
+          observedAt: 1_000,
+        },
+      ],
+    })
+    const disabledLimited = makeAgent('codex~off', 'codex', {
+      disabled: true,
+      limits: limitedCodex.limits,
+    })
+    const toolsStep: WorkflowStep = { ...STEP, tools: { mcp: ['docs'], skills: [] } }
+
+    // 默认保留套餐窗口用尽的保护拦截。
+    expect(
+      blockedFor(limitedCodex, { agentId: 'codex', model: 'default', effort: null }, STEP, 1_000),
+    ).toEqual({ kind: 'limit', agentId: 'codex', resetsAt })
+
+    // 显式开启 ignorePlanLimits 后跳过本地套餐预检，但仍严格拦截禁用与缺失工具等非限额约束。
+    expect(
+      blockedFor(limitedCodex, { agentId: 'codex', model: 'default', effort: null }, STEP, 1_000, {
+        ignorePlanLimits: true,
+      }),
+    ).toBeNull()
+    expect(
+      blockedFor(
+        disabledLimited,
+        { agentId: 'codex~off', model: 'default', effort: null },
+        STEP,
+        1_000,
+        { ignorePlanLimits: true },
+      ),
+    ).toEqual({ kind: 'unusable', agentId: 'codex~off', why: 'disabled' })
+    expect(
+      blockedFor(
+        limitedCodex,
+        { agentId: 'codex', model: 'default', effort: null },
+        toolsStep,
+        1_000,
+        { ignorePlanLimits: true },
+      ),
+    ).toEqual({ kind: 'tools', missing: ['docs'] })
+
+    // checkPick 在默认任务上拦截套餐限额，在 task.ignorePlanLimits 为 true 时放行。
+    const defaultPick = checkPick(
+      { step: 'build', agent: 'codex', model: 'default', effort: null, reason: 'try' },
+      STEP,
+      TASK,
+      [limitedCodex],
+      () => true,
+      1_000,
+    )
+    expect(defaultPick.lines.find((l) => l.check === 'limit')?.ok).toBe(false)
+
+    const ignoredPick = checkPick(
+      { step: 'build', agent: 'codex', model: 'default', effort: null, reason: 'credits' },
+      STEP,
+      { ...TASK, ignorePlanLimits: true },
+      [limitedCodex],
+      () => true,
+      1_000,
+    )
+    expect(ignoredPick.lines.every((l) => l.ok)).toBe(true)
+  })
 })

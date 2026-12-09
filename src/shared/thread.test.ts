@@ -7,10 +7,12 @@ import {
   failedAfterTurnEnd,
   hasTrailingRetryableNotice,
   isDiffHunk,
+  isKettuDividerEvent,
   isThreadEntry,
   isToolContent,
   outOfCreditTurn,
   parseAgyInlineWarning,
+  parseFromKettuEvent,
   parseFromSession,
   parseLegacyBotWorkReport,
   prependEntries,
@@ -782,6 +784,7 @@ describe('isThreadEntry', () => {
         prompt: 'Check the dependencies',
         schedule: { kind: 'weekly', days: [1], time: '09:00' },
         projectPath: '/tmp/project',
+        readRoots: ['/tmp/extra-docs'],
         agentId: 'claude-code',
         model: 'Opus',
         effort: null,
@@ -1502,16 +1505,57 @@ describe("Kettu's event on a message origin", () => {
       report: false,
       event: { kind: 'work_asks', ask: 'question', label: 'x'.repeat(200) },
     })
-    expect(
-      parseFromSession({
+    for (const reason of ['cut', 'background', 'released'] as const) {
+      const event = parseFromSession({
         sessionId: '',
         title: 'Dev',
-        event: { kind: 'resumed', reason: 'cut' },
-      })?.event,
-    ).toEqual({ kind: 'resumed', reason: 'cut' })
+        event: { kind: 'resumed', reason },
+      })?.event
+      expect(event).toEqual({ kind: 'resumed', reason })
+      expect(event && isKettuDividerEvent(event)).toBe(false)
+    }
   })
 
-  it('drops an event it does not know, keeping the origin', () => {
+  it('parses interrupted-resume and retry divider events with optional waiting and version', () => {
+    const update = parseFromKettuEvent({
+      kind: 'resumed',
+      reason: 'update',
+      version: ' 0.1.58 ',
+      extra: 'ignored',
+    })
+    expect(update).toEqual({ kind: 'resumed', reason: 'update', version: '0.1.58' })
+    expect(update && isKettuDividerEvent(update)).toBe(true)
+
+    const updateNoVersion = parseFromKettuEvent({ kind: 'resumed', reason: 'update' })
+    expect(updateNoVersion).toEqual({ kind: 'resumed', reason: 'update' })
+    expect(updateNoVersion && isKettuDividerEvent(updateNoVersion)).toBe(true)
+
+    const restartBg = parseFromKettuEvent({
+      kind: 'resumed',
+      reason: 'restart',
+      waiting: 'background',
+      version: 'v'.repeat(100),
+    })
+    expect(restartBg).toEqual({
+      kind: 'resumed',
+      reason: 'restart',
+      waiting: 'background',
+      version: 'v'.repeat(64),
+    })
+
+    const crashUser = parseFromKettuEvent({
+      kind: 'resumed',
+      reason: 'crash',
+      waiting: 'user',
+    })
+    expect(crashUser).toEqual({ kind: 'resumed', reason: 'crash', waiting: 'user' })
+
+    const retried = parseFromKettuEvent({ kind: 'retried', extra: 1 })
+    expect(retried).toEqual({ kind: 'retried' })
+    expect(retried && isKettuDividerEvent(retried)).toBe(true)
+  })
+
+  it('rejects unknown reasons, waiting values, and malformed versions strictly', () => {
     expect(
       parseFromSession({ sessionId: 's', title: 't', event: { kind: 'resumed', reason: 'nap' } }),
     ).toEqual({ sessionId: 's', title: 't' })
@@ -1519,6 +1563,20 @@ describe("Kettu's event on a message origin", () => {
       sessionId: 's',
       title: 't',
     })
+    expect(
+      parseFromKettuEvent({ kind: 'resumed', reason: 'update', waiting: 'agent' }),
+    ).toBeUndefined()
+    expect(
+      parseFromKettuEvent({ kind: 'resumed', reason: 'restart', waiting: true }),
+    ).toBeUndefined()
+    expect(parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: 123 })).toBeUndefined()
+    expect(parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '' })).toBeUndefined()
+    expect(
+      parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '   ' }),
+    ).toBeUndefined()
+    expect(
+      parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '0.1\n58' }),
+    ).toBeUndefined()
   })
 })
 

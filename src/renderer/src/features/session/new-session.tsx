@@ -135,6 +135,8 @@ import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
+import { PromptStashControls } from './composer/prompt-stash'
+import { usePromptStash } from './composer/use-prompt-stash'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
 import { useBoxText, usePromptBox } from './composer/use-prompt-box'
@@ -690,10 +692,13 @@ function DraftComposer({
   const commands = task ? NO_COMMANDS : slashCommands
   const commandsNote: SlashNote | null =
     !agentId || signIn || task ? null : !ready ? 'chooseProject' : opening ? 'loading' : null
+  const stash = usePromptStash({ box, hostId, disabled: submitting })
   const add = useAddMenu({
     box,
     agentName: name ?? tc('attachments.theAgent'),
     commands,
+    onStash: stash.stashCurrent,
+    canStash: stash.canStash,
   })
 
   // The session the first message will use opens while it is written, so the menu shows what the
@@ -1142,6 +1147,7 @@ function DraftComposer({
           addDisabled={add.disabled}
           addRequest={box.addRequest}
           {...modeControl}
+          extra={<PromptStashControls stash={stash} />}
           models={[]}
           modelSlot={
             !hasModelMenu || !agentId ? (

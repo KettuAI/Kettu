@@ -32,7 +32,7 @@ import {
   startFleetUpdateAll,
   updateFleetNode,
 } from '@renderer/stores/fleet-updates'
-import { openReleaseNotes } from '@renderer/stores/updates'
+import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings } from '@renderer/stores/view'
 import type { BatchItem, UpdateItem } from './card-model'
 import { CARD_BUTTON } from './update-actions'
@@ -273,6 +273,7 @@ function FleetReviewPopover({
   onClose: () => void
 }) {
   const { t } = useTranslation('updates')
+  const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
   const { primaryNodes, highestTargetVersion, counts, overallPhase } = summary
 
   return (
@@ -288,7 +289,14 @@ function FleetReviewPopover({
               type="button"
               onClick={() => {
                 onClose()
-                openReleaseNotes({ version: highestTargetVersion, context: 'about' })
+                openReleaseNotes({
+                  version: highestTargetVersion,
+                  fromVersion:
+                    currentVersion && currentVersion !== highestTargetVersion
+                      ? currentVersion
+                      : null,
+                  context: 'about',
+                })
               }}
               className="cursor-pointer border-0 bg-transparent p-0 text-small text-tertiary hover:text-secondary"
             >
@@ -438,8 +446,16 @@ function FleetPopoverRow({ node, onClose }: { node: FleetNodeSnapshot; onClose: 
       break
     case 'awaiting_host':
     case 'awaiting_confirmation':
-      note = node.unsavedFiles > 0 ? t('fleet.pausedUnsavedBadge') : t('fleet.needsAuthBadge')
-      noteClass = node.unsavedFiles > 0 ? 'text-danger' : 'text-(--attention)'
+      note =
+        node.unsavedFiles > 0
+          ? t('fleet.pausedUnsavedBadge')
+          : node.backgroundTerminals > 0
+            ? t('fleet.pausedBackgroundBadge', { count: node.backgroundTerminals })
+            : node.phase === 'awaiting_confirmation'
+              ? t('fleet.needsConfirmBadge')
+              : t('fleet.needsAuthBadge')
+      noteClass =
+        node.unsavedFiles > 0 || node.backgroundTerminals > 0 ? 'text-danger' : 'text-(--attention)'
       right = (
         <Button
           size="xs"

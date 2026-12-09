@@ -2,15 +2,16 @@
 // asked and what Kettu answered, and the card a suggestion or a workflow to keep shows.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { isWorktreeUnreadable, type SessionWorktree } from '@shared/git'
 import type { CheckLine, CheckNext, PickCheck, ReportCheck } from '@shared/workflow'
-import { workflowToolOfTitle, type WorkflowCardTool } from '@shared/mcp-call'
+import { kettuGatewayCallOf, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import { hasToolDigest, toolContentItems, type ThreadState, type ToolEntry } from '@shared/thread'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 
 export type WorkflowTool = WorkflowCardTool
 
-export function workflowToolOf(entry: Pick<ToolEntry, 'title'>): WorkflowTool | null {
-  return workflowToolOfTitle(entry.title)
+export function workflowToolOf(entry: Pick<ToolEntry, 'title' | 'rawInput'>): WorkflowTool | null {
+  return workflowToolOfCall(entry.title, entry.rawInput)
 }
 
 type Fields = Record<string, unknown>
@@ -21,8 +22,10 @@ const isFields = (value: unknown): value is Fields =>
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value : null
 
-/** The call's arguments, as the host kept them as JSON text. */
+/** The call's arguments, as the host kept them as JSON text (unwrapping `call_kettu_tool` when used). */
 function inputOf(entry: ToolEntry): Fields {
+  const gateway = kettuGatewayCallOf(entry.title, entry.rawInput)
+  if (gateway) return gateway.arguments
   if (!entry.rawInput) return {}
   try {
     const parsed = JSON.parse(entry.rawInput) as unknown
@@ -244,13 +247,14 @@ export function canEditSuggestion({
   away,
   archived,
   origin,
-  worktreeState,
+  worktree,
 }: {
   waiting: boolean
   away: boolean
   archived: boolean
   origin: SessionSummary['origin'] | undefined
-  worktreeState: NonNullable<SessionSummary['worktree']>['state'] | undefined
+  worktree: Pick<SessionWorktree, 'path' | 'branch' | 'state'> | undefined
 }): boolean {
-  return waiting && !away && !archived && origin !== 'subagent' && worktreeState !== 'gone'
+  const unreadableWorktree = worktree?.state === 'gone' && isWorktreeUnreadable(worktree)
+  return waiting && !away && !archived && origin !== 'subagent' && !unreadableWorktree
 }

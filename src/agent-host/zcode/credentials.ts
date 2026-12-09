@@ -15,6 +15,8 @@ import { notifyStorageWrite } from '../storage'
 export const ZCODE_DATA_BASE_DIR_VAR = 'ZCODE_DATA_BASE_DIR'
 /** ZCode 显式指定凭据文件路径的环境变量。 */
 export const ZCODE_CREDENTIALS_FILE_VAR = 'ZCODE_CREDENTIALS_FILE'
+/** ZCode 显式指定内置模型供应商目录文件路径的环境变量（ZCode Desktop 自带 CLI 必需）。 */
+export const ZCODE_BUILTIN_PROVIDER_CONFIG_VAR = 'ZCODE_BUILTIN_PROVIDER_CONFIG_FILE'
 /** ZCode 显式指定个人模型配置文件路径的环境变量。 */
 export const ZCODE_PERSONAL_PROVIDER_CONFIG_VAR = 'ZCODE_PERSONAL_PROVIDER_CONFIG_FILE'
 /** ZCode 显式受管密钥内容与路径环境变量（上游禁止同时设置）。 */

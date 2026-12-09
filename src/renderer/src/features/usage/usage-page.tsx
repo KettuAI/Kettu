@@ -54,8 +54,7 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
-import { switchHost } from '@renderer/stores/host-switch'
-import { HostScopeContext, useHostScope } from '@renderer/stores/host-scope'
+import { hostScope, HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -63,20 +62,18 @@ import { openReport } from '@renderer/stores/report'
 import {
   loadUsagePage,
   setUsageFilters,
+  setUsageHostFilter,
   setUsageUi,
   syncUsage,
   usageDayTurned,
   usagePageShown,
+  useUsageHost,
+  useUsageHostAway,
   useUsageStore,
   type UsagePage as PageData,
 } from '@renderer/stores/usage'
 import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
-import {
-  useHostName,
-  useNamesHosts,
-  useWindowHostAway,
-  useWindowScope,
-} from '@renderer/stores/window-host'
+import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { Activity } from './activity'
 import { BreakdownCard } from './breakdown'
 import type { UsageExportFormat } from './export'
@@ -163,12 +160,12 @@ function CalendarStubButton({
 }
 
 /**
- * The usage page: a dashboard of the tokens the agents used, for a chosen agent and range, on the
- * window's host or every host added up. Its status and settings are the window's host's, this
- * computer's while every host is shown; its plan limits are every shown host's.
+ * 用量页：按页内独立选择的设备（默认全部电脑）、Agent 与时间范围展示用量统计与计划限额。
+ * 状态与设置作用域跟随页内选中的单台远程主机，在「全部电脑」或本机模式下为本机作用域。
  */
 export default function UsagePage() {
-  const scope = useWindowScope()
+  const host = useUsageHost()
+  const scope = host.kind === 'one' && host.hostId !== null ? hostScope(host.hostId) : LOCAL_SCOPE
   return (
     <HostScopeContext.Provider value={scope}>
       <AgentMarkHost.Provider value={scope.hostId}>
@@ -193,7 +190,8 @@ function Page() {
       s.filters.model !== null ||
       s.filters.project !== null,
   )
-  const away = useWindowHostAway() !== null
+  const awayHost = useUsageHostAway()
+  const away = awayHost !== null
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.usage)
   const scroller = useRef<HTMLDivElement>(null)
   const pendingRestore = useRef<number | null>(null)
@@ -258,14 +256,14 @@ function Page() {
   const empty = !!page && page.summary.first === null && !narrowed
   let body: ReactNode
   if (away) {
-    // What was last read from the host, greyed and read-only; nothing when it never answered.
+    // 选中的远程主机离线时展示其上次缓存数据（灰显只读），从未读过时展示离线提示。
     body = page ? (
-      <Dashboard page={page} notice={null} away />
+      <Dashboard page={page} notice={null} awayHostId={awayHost.id} />
     ) : (
       <>
         <Head page={null} used={NO_DAYS} bare />
         <div className="k-u__alone">
-          <WindowHostAway read={false} />
+          <WindowHostAway hostId={awayHost.id} read={false} />
         </div>
       </>
     )
@@ -519,12 +517,12 @@ function AgentPicker({ page }: { page: PageData | null }) {
   )
 }
 
-/** Which computers the page counts, once another is added: this one, another, or all of them. */
+/** 用量页独立的设备筛选下拉框（仅影响当前用量视图，不修改左侧边栏和窗口全局主机范围）。 */
 function ComputerPicker() {
   const { t } = useTranslation('usage')
   const names = useNamesHosts()
   const hosts = useOtherHosts()
-  const filter = useViewStore((s) => s.hostFilter)
+  const filter = useUsageStore((s) => s.hostFilter)
   const hostName = useHostName()
   // The web client is one host's, which it never switches.
   if (!names || isWeb) return null
@@ -544,9 +542,7 @@ function ComputerPicker() {
         { value: ALL_HOSTS, label: t('page.allHosts'), icon: Layers01Icon, divider: true },
       ]}
       onChange={(next) => {
-        const choice = next === ALL_HOSTS ? null : next
-        const host = hosts.find((h) => h.id === choice)
-        switchHost(choice, host?.connection.state === 'connecting')
+        setUsageHostFilter(next === ALL_HOSTS ? null : next)
       }}
     />
   )
@@ -709,7 +705,7 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
   const { t } = useTranslation('usage')
   const filters = useUsageStore((s) => s.filters)
   const hosts = useOtherHosts()
-  const hostFilter = useViewStore((s) => s.hostFilter)
+  const hostFilter = useUsageStore((s) => s.hostFilter)
   const hostName = useHostName()
   const stale =
     !page ||
@@ -1095,15 +1091,16 @@ function Dashboard({
   page,
   notice,
   loading = false,
-  away = false,
+  awayHostId = null,
 }: {
   page: PageData | null
   notice: ReactNode
-  /** The first figures are being read. */
+  /** 首次读取用量数据时展示骨架占位。 */
   loading?: boolean
-  /** What was last read from the window's host while it is away. */
-  away?: boolean
+  /** 当用量页聚焦到离线远程主机时传入其 hostId，用于提示并灰显上次缓存读数。 */
+  awayHostId?: string | null
 }) {
+  const away = awayHostId !== null
   const allDays = useMemo(
     () => (page ? dayTotals(page.summary, page.starts, 'all') : NO_TOTALS),
     [page],
@@ -1117,7 +1114,7 @@ function Dashboard({
     <>
       <Head page={page} used={used} away={away} waiting={waiting} />
       <div className="k-u__content">
-        {away && <WindowHostAway read />}
+        {awayHostId !== null && <WindowHostAway hostId={awayHostId} read />}
         {notice}
         <AwayContent away={away}>
           <div className="k-u__stack">

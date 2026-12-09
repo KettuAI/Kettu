@@ -12,6 +12,7 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { isBotWorkSession } from '@shared/bots'
+import { isWorktreeUnreadable } from '@shared/git'
 import type { AgentId } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
@@ -65,8 +66,11 @@ import {
   addSideTab,
   setPanelBoardNarrow,
   shownPanel,
+  toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
+import { markSwarmAutoRevealed, useSwarmUiStore } from '@renderer/features/swarm/swarm-store'
+import { SwarmWorkerBar } from '@renderer/features/swarm/swarm-worker-bar'
 import { DropOverlay } from './attachments/drop-overlay'
 import { useFileDrop } from './attachments/use-file-drop'
 import { Composer } from './composer/composer'
@@ -222,6 +226,20 @@ function SessionBody({
   }
   const isSubagent = summary.origin === 'subagent'
   const isBotWork = isBotWorkSession(summary)
+  const swarmMember = session?.subagent?.swarmMember ?? null
+  const hasOwnSwarm = !isSubagent && Boolean(session?.swarm || summary.swarm)
+  const phone = usePhoneWindow()
+  // 主会话首次激活 Swarm 时自动将 Swarm 标签加入侧栏；若用户未手动关闭且侧栏空闲则顺畅展开。
+  useEffect(() => {
+    if (!hasOwnSwarm) return
+    const ui = useSwarmUiStore.getState()
+    if (ui.autoRevealed[sessionId] || ui.dismissedAutoOpen[sessionId]) return
+    markSwarmAutoRevealed(sessionId)
+    addSideTab(sessionId, 'swarm')
+    if (!phone && !useViewStore.getState().sidePane[sessionId]) {
+      toggleSidePane(sessionId, 'swarm', true)
+    }
+  }, [hasOwnSwarm, sessionId, phone])
   const interrupted = summary.interrupted ?? null
   const retry = () => {
     setActionError(null)
@@ -233,7 +251,7 @@ function SessionBody({
   const sessionRootRef = useRef<HTMLDivElement>(null)
   const composerGutterRef = useRef<HTMLDivElement>(null)
   useToastFloor('composer', composerGutterRef, focused)
-  usePermissionKeys(sessionId, focused && !isBotWork, sessionRootRef)
+  usePermissionKeys(sessionId, focused, sessionRootRef)
   useEscapeToCancel(sessionId, !!session && running, focused, fail, sessionRootRef)
   useEffect(
     () =>
@@ -260,6 +278,10 @@ function SessionBody({
     status === 'starting',
   )
 
+  // 仅当工作树元数据本身损坏不可读时保持只读；正常已删工作树与分支允许用户发下一条消息自动新建续聊。
+  const unreadableWorktree =
+    summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree)
+
   // Where the session takes a message, its state is the composer tray's top row.
   const takesMessages =
     !away &&
@@ -267,7 +289,7 @@ function SessionBody({
     !isBotWork &&
     !sessionIsArchived &&
     !archivedProject &&
-    summary.worktree?.state !== 'gone' &&
+    !unreadableWorktree &&
     !!session
   // One state at a time, the one that most stands in the way first.
   const stateRow =
@@ -325,8 +347,8 @@ function SessionBody({
       !archived &&
       !isSubagent &&
       !isBotWork &&
-      summary.worktree.state !== 'ready' &&
-      summary.worktree.state !== 'gone' ? (
+      !unreadableWorktree &&
+      summary.worktree.state !== 'ready' ? (
       <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
     ) : actionError ? (
       <ActionErrorRow error={actionError} onDismiss={() => setActionError(null)} />
@@ -397,11 +419,7 @@ function SessionBody({
           agentName={name}
           working={running}
           commenting={
-            !!session &&
-            !away &&
-            !archived &&
-            summary.origin !== 'subagent' &&
-            summary.worktree?.state !== 'gone'
+            !!session && !away && !archived && summary.origin !== 'subagent' && !unreadableWorktree
           }
         />
         <ThreadWidthGrips gutter={gutter} />
@@ -410,7 +428,6 @@ function SessionBody({
   }
 
   const stageRef = useRef<HTMLDivElement>(null)
-  const phone = usePhoneWindow()
   // 子智能体没有独立看板；Bot 主对话禁用悬浮看板，偶发看板内容改为停靠到右侧边面板标签。
   const boardHost = summary.origin !== 'subagent' && summary.origin !== 'bot_main'
 
@@ -813,7 +830,17 @@ function SessionBody({
                     ) : lockedBar ? (
                       lockedBar
                     ) : summary.origin === 'subagent' ? (
-                      <SubagentBar summary={summary} session={session} />
+                      swarmMember ? (
+                        <SwarmWorkerBar
+                          summary={summary}
+                          session={session}
+                          swarmMember={swarmMember}
+                          archived={archived}
+                          away={Boolean(away)}
+                        />
+                      ) : (
+                        <SubagentBar summary={summary} session={session} />
+                      )
                     ) : isBotWork ? (
                       <BotWorkBar summary={summary} />
                     ) : sessionIsArchived ? (
@@ -824,8 +851,8 @@ function SessionBody({
                       )
                     ) : archivedProject ? (
                       <ArchivedProjectComposer project={archivedProject} />
-                    ) : summary.worktree?.state === 'gone' ? (
-                      // Its history stays readable; nothing more can run without the branch.
+                    ) : unreadableWorktree ? (
+                      // 工作树元数据损坏不可读时保持只读，避免误落回项目主目录。
                       <WorktreeGoneComposer />
                     ) : session ? (
                       // Its menus and its tray, grown upward, open over the thread above it.

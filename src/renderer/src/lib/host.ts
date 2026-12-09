@@ -573,9 +573,13 @@ function learnBots(hostId: string, value: unknown): void {
       workspace?: unknown
       targetHostId?: unknown
       projectPath?: unknown
+      escalatedSessionId?: unknown
     } | null
     if (typeof item?.id !== 'string' || typeof item.botId !== 'string') continue
     if (typeof item.prompt === 'string') learnBotRequestHost(item.id, hostId)
+    if (typeof item.escalatedSessionId === 'string') {
+      sessionHosts.set(item.escalatedSessionId, hostId)
+    }
     if (
       item.workspace === true &&
       item.targetHostId === null &&

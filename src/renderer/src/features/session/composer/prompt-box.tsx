@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -15,7 +16,11 @@ import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
+import { isMultiAgentSlashCommand } from '@renderer/features/swarm/swarm-model'
+import '@renderer/features/swarm/swarm.css'
 import { menuCollisionPadding } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { BotView } from '@shared/bots'
@@ -277,7 +282,14 @@ export function PromptBox({
     if (slashTyped) void loadKettuCommands(hostId)
   }, [slashTyped, hostId])
   if (slashDismissed !== null && slash?.start !== slashDismissed) setSlashDismissed(null)
-  const slashMatches = slash === null ? [] : orderSlashMatches(commands, slash.query)
+  const slashMatches = useMemo(
+    () => (slash === null ? [] : orderSlashMatches(commands, slash.query)),
+    [slash, commands],
+  )
+  const multiAgentCount = useMemo(
+    () => slashMatches.filter(isMultiAgentSlashCommand).length,
+    [slashMatches],
+  )
   const commandKeys = useMemo(() => slashKeys(commands), [commands])
   const slashOpen = slash !== null && slashMatches.length > 0 && slash.start !== slashDismissed
   // Only a `/` that starts the text, so a path typed later in a sentence opens nothing.
@@ -749,7 +761,7 @@ export function PromptBox({
                     id={`${listId}-label`}
                     className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
                   >
-                    {t('slash.heading')}
+                    {multiAgentCount > 0 ? t('slash.multiAgentGroup') : t('slash.heading')}
                   </div>
                 )
               )}
@@ -848,15 +860,24 @@ export function PromptBox({
                       onChoose={choose}
                     />
                   ) : (
-                    <SlashItem
-                      key={commandKeys.get(item)!}
-                      id={optionId(index)}
-                      command={item}
-                      agentId={agentId}
-                      highlighted={index === active}
-                      onHighlight={() => highlightRow(index)}
-                      onChoose={() => chooseItem(item)}
-                    />
+                    <Fragment key={commandKeys.get(item)!}>
+                      {multiAgentCount > 0 && index === multiAgentCount && (
+                        <div
+                          role="presentation"
+                          className="col-span-3 mt-1 flex h-6.5 items-center border-t border-subtle px-2 pt-1 text-small font-medium text-tertiary"
+                        >
+                          {t('slash.heading')}
+                        </div>
+                      )}
+                      <SlashItem
+                        id={optionId(index)}
+                        command={item}
+                        agentId={agentId}
+                        highlighted={index === active}
+                        onHighlight={() => highlightRow(index)}
+                        onChoose={() => chooseItem(item)}
+                      />
+                    </Fragment>
                   ),
                 )}
                 {listing && listing.browserTabs.length > 0 && (
@@ -999,13 +1020,15 @@ function SlashItem({
   onChoose: () => void
 }) {
   const skill = isSkillCommand(command)
+  const lower = command.name.trim().toLowerCase()
+  const isSwarmEntry = lower === 'swarm' || lower === 'swarm board'
   return (
     <div
       role="option"
       id={id}
       aria-selected={highlighted}
       data-highlighted={highlighted ? '' : undefined}
-      data-slash-kind={skill ? 'skill' : 'command'}
+      data-slash-kind={isSwarmEntry ? 'swarm' : skill ? 'skill' : 'command'}
       // Pressing a row keeps the focus, and with it the caret, in the box.
       onMouseDown={(event) => event.preventDefault()}
       onMouseMove={onHighlight}
@@ -1013,7 +1036,11 @@ function SlashItem({
       className="col-span-3 grid h-8 cursor-default grid-cols-subgrid items-center gap-x-5 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
     >
       <span className="flex min-w-0 items-center gap-1.5 font-medium text-primary">
-        {skill && <Glyph icon={SparklesIcon} className="size-3.25 shrink-0 text-control-on" />}
+        {isSwarmEntry ? (
+          <Glyph icon={SWARM_ICON} className="size-3.25 shrink-0 text-control-on" />
+        ) : (
+          skill && <Glyph icon={SparklesIcon} className="size-3.25 shrink-0 text-control-on" />
+        )}
         <span className="truncate">
           <span className="text-tertiary">/</span>
           {command.name}
@@ -1027,8 +1054,10 @@ function SlashItem({
 
 function SlashSource({ command, agentId }: { command: SlashCommand; agentId: AgentId | null }) {
   const { t } = useTranslation('composer')
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const name = commandSourceName(command.source, t)
   const skill = isSkillCommand(command)
+  const lower = command.name.trim().toLowerCase()
   const origin =
     name === null ? (
       agentId ? (
@@ -1037,6 +1066,25 @@ function SlashSource({ command, agentId }: { command: SlashCommand; agentId: Age
     ) : (
       <span className="max-w-32 truncate text-small text-tertiary">{name}</span>
     )
+  if (lower === 'swarm board') {
+    return (
+      <span className="flex items-center gap-1.5">
+        <span className="ksw-badge ksw-badge--sm ksw-badge--accent">
+          {t('slash.swarmBoardBadge', { shortcut: swarmShortcut })}
+        </span>
+      </span>
+    )
+  }
+  if (lower === 'swarm') {
+    return (
+      <span className="flex items-center gap-1.5">
+        <span className="ksw-badge ksw-badge--sm ksw-badge--fox">
+          {t('slash.swarmPreviewBadge')}
+        </span>
+        {origin}
+      </span>
+    )
+  }
   if (!skill) return origin ?? <span />
   return (
     <span className="flex items-center gap-1.5">

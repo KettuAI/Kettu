@@ -261,7 +261,7 @@ export function buildOriginContextPreview(
       const entry = thread.byId[thread.order[i]!]
       if (!entry) continue
       if (entry.kind === 'user') {
-        if (entry.approval || sessionReportFrom(entry)) continue
+        if (entry.approval || entry.from?.event || sessionReportFrom(entry)) continue
         const text = entry.content
           .flatMap((part) => (part.type === 'text' ? [part.text] : []))
           .join('\n')

@@ -112,6 +112,12 @@ import {
 } from '@renderer/stores/autofix'
 import { hostLoadClosed, hostLoadOpened, receiveLoad } from '@renderer/stores/host-load'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
+import {
+  forgetInboxSession,
+  inboxHostOpened,
+  observeInboxSessionSummary,
+  receiveInboxSuggestion,
+} from '@renderer/features/overview/use-inbox-requests'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
@@ -205,6 +211,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         receivePrepared(event.summary, hostId)
         return
       }
+      observeInboxSessionSummary(event.summary)
       enqueueSessionSummary(
         event.summary,
         (summary) => {
@@ -234,6 +241,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     }
     case 'session.removed':
       cancelPendingSummary(event.sessionId)
+      forgetInboxSession(event.sessionId)
       forgetViewers(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)
       forgetSessionMedia(event.sessionId)
@@ -337,6 +345,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'workflows.suggestion':
       useSuggestionsStore.getState().receive(event.suggestion)
+      receiveInboxSuggestion(event.suggestion)
       return
     case 'idleRelease.changed':
       useIdleReleaseStore.getState().receive(hostId, event.state)
@@ -670,6 +679,7 @@ export function bootstrap(): Promise<unknown> {
     refreshHostPlugins(null, { loadSurfaces: true })
     marketPluginsChanged()
     suggestionsHostOpened(null)
+    inboxHostOpened(null)
     hostRestarted(null)
     rewatchAll((sessionId) => sessionHost(sessionId) === null)
     showFront(true)
@@ -748,6 +758,7 @@ export function bootstrap(): Promise<unknown> {
         botsHostOpened(hostId)
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
+        inboxHostOpened(hostId)
         hostScopeOpened(hostId)
         fleetHostOpened(hostId)
         hostRequestsOpened(hostId)

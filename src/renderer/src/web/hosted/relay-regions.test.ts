@@ -90,6 +90,7 @@ function mockNetwork(
   } = {},
 ) {
   const pinged: string[] = []
+  let regionFetches = 0
   const pingDelays = options.pingDelays ?? {}
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
@@ -106,6 +107,7 @@ function mockNetwork(
       )
     }
     if (pathname === '/v1/regions') {
+      regionFetches++
       return new Response(JSON.stringify(vectors.regions.signed), {
         status: 200,
         headers: { 'content-type': 'application/json', etag: '"42"' },
@@ -128,7 +130,7 @@ function mockNetwork(
     }
     return new Response(null, { status: 404 })
   }) as unknown as typeof fetch
-  return { pinged }
+  return { pinged, getRegionFetches: () => regionFetches }
 }
 
 describe('HostedRelay preference persistence, routing, and relay.own handling', () => {
@@ -164,7 +166,7 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
   })
 
   it('filters pinned IP-only own relays, supports domain own relays with token: null, and orders endpoints by preference', async () => {
-    const { pinged } = mockNetwork()
+    const { pinged, getRegionFetches } = mockNetwork()
     const storage = memoryStorage()
     const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, storage)
 
@@ -205,12 +207,12 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     })
     await expect.poll(() => pinged.includes(OWN_DOMAIN)).toBe(true)
 
-    // Snapshot lists main + non-pinned active official regions + domain own relay, with inUse accurate.
+    // Snapshot sorts in-use official regions first, then measured RTT ascending, and filters pinned nodes.
     const snap = relay.snapshot(HK)
     expect(snap.preference).toBe('auto')
     expect(snap.official.map((n) => ({ id: n.id, inUse: n.inUse }))).toEqual([
-      { id: 'main', inUse: false },
       { id: 'hk-1', inUse: true },
+      { id: 'main', inUse: false },
     ])
     expect(snap.official.some((n) => n.url === SH_PINNED)).toBe(false)
     expect(snap.own).toEqual([{ origin: OWN_DOMAIN, rtt: expect.any(Number), inUse: false }])
@@ -242,9 +244,11 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
       regions: ['hk-1', 'main'],
     })
 
-    // refreshSpeeds re-probes both official regions and domain own relay.
+    // refreshSpeeds 即使已有本地清单也会先强制刷新 /v1/regions，再重测官方与自建节点。
     pinged.length = 0
+    const fetchesBefore = getRegionFetches()
     await relay.refreshSpeeds()
+    expect(getRegionFetches()).toBeGreaterThan(fetchesBefore)
     expect(pinged).toContain(MAIN)
     expect(pinged).toContain(HK)
     expect(pinged).toContain(OWN_DOMAIN)

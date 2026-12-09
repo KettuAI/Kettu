@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { RoundState, StuckReason } from '@shared/workflow'
-import type { RoundRecord, TaskRecord } from './model'
-import { canPinStep, heldWorking, LIVE } from './views'
+import { taskRecordOf, type RoundRecord, type TaskRecord } from './model'
+import { canPinStep, heldWorking, LIVE, viewOf } from './views'
 
 /** 构造用于校验 `canPinStep` 状态矩阵的最小任务记录。 */
 function makeTask(rounds: Partial<RoundRecord>[]): TaskRecord {
@@ -182,5 +182,18 @@ describe('workflow views: canPinStep 与 LIVE 状态矩阵', () => {
         'review',
       ),
     ).toBe(false)
+  })
+
+  it('在 taskRecordOf 与 viewOf 中正确校验并透传 ignorePlanLimits 持久化标记', () => {
+    const base = makeTask([])
+    expect(viewOf(base).ignorePlanLimits).toBeUndefined()
+    expect(taskRecordOf(base)?.ignorePlanLimits).toBeUndefined()
+
+    const ignored: TaskRecord = { ...base, ignorePlanLimits: true }
+    expect(taskRecordOf(ignored)?.ignorePlanLimits).toBe(true)
+    expect(viewOf(ignored).ignorePlanLimits).toBe(true)
+
+    // 非布尔脏值在读取持久化记录时被安全拦截。
+    expect(taskRecordOf({ ...base, ignorePlanLimits: 'yes' })).toBeNull()
   })
 })

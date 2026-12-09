@@ -1010,6 +1010,22 @@ describe('the host files', () => {
       version: 1,
       routines: [routine],
     })
+
+    // 额外可读文件夹：非空数组持久化，空数组省略，非法值判为文件损坏。
+    const withRoots = { ...routine, readRoots: ['/extra/docs', '/extra/notes'] }
+    store.save({ version: 1, routines: [withRoots] })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [withRoots] })
+    expect(parseRoutinesFile({ routines: [{ ...routine, readRoots: [] }] })).toEqual({
+      version: 1,
+      routines: [routine],
+    })
+    expect(parseRoutinesFile({ routines: [{ ...routine, readRoots: ['/ok', ''] }] })).toBe(
+      'routine 0 is malformed',
+    )
+    expect(parseRoutinesFile({ routines: [{ ...routine, readRoots: '/not-array' }] })).toBe(
+      'routine 0 is malformed',
+    )
   })
 
   it('validates projects', async () => {

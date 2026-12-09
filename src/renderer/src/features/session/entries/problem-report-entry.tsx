@@ -10,8 +10,9 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { useAccountStore } from '@renderer/stores/account'
 import { useHostCloudOff } from '@renderer/stores/host-scope'
-import { openReport } from '@renderer/stores/report'
+import { isReportSaveOnly, openReport } from '@renderer/stores/report'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { NOT_SUBMITTED, prepare, submit } from '../../report/report-flow'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { AccessCard, type AccessDecision } from './access-card'
@@ -42,12 +43,18 @@ export const ProblemReportEntry = memo(function ProblemReportEntry({
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
   const signedIn = useAccountStore((s) => s.status?.state === 'signed-in')
+  const webHostAccount = useWebHostStore((s) => s.host?.account)
   // When the target host turned Kettu cloud off, reports are only saved: nothing goes to Kettu.
   const cloudOff = useHostCloudOff(hostId)
   if (!entry) return null
 
-  // This computer's sign-in is known here; another host answers for its own.
-  const saveOnly = cloudOff || (hostId === null && !isWeb && !signedIn)
+  const saveOnly = isReportSaveOnly({
+    hostId,
+    isWeb,
+    cloudOff,
+    localSignedIn: signedIn,
+    webHostAccount,
+  })
   const description = `${entry.title}\n\n${entry.details}`
   const context = { sessionId, agentId, error: entry.error }
   const reason = entry.error ? `${entry.details}\n\n${entry.error}` : entry.details

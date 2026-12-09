@@ -1,29 +1,25 @@
-// Unit tests for Antigravity token decoding, env sanitization, version gating, folder probing,
-// read-only log/keychain identity, and safe file-backed import/logout.
+// Google Antigravity 隔离环境净化、版本门禁、只读本地令牌摘要、目录探测、日志身份识别与错误分类单元测试。
 
-import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   AGY_FILE_TOKEN_ENV,
   AGY_ISOLATION_MIN_VERSION,
   antigravityTokenFile,
-  decodeAgyStoredToken,
-  importAgyTokenText,
   isAgyExplicitAuthRejection,
   isAgyTokenRefreshFailure,
   isAgyTransientNetworkError,
   parseAgyLogIdentity,
   probeAntigravityFolder,
-  probeSystemKeychainAgyAccount,
   readAgyLogIdentity,
+  readAgyTokenSummary,
   readDefaultAgyObservedIdentity,
   removeAgyLocalSignIn,
   sanitizeAgyIsolatedEnv,
-  snapshotKeychainToFolder,
   stripAgyFileTokenEnv,
   supportsAgyIsolation,
-  unwrapKeyringEncoding,
+  writeAgyTokenFile,
 } from './antigravity-token'
 import { tempFolder } from './testing/temp'
 
@@ -98,53 +94,83 @@ describe('antigravity version gate and env isolation', () => {
   })
 })
 
-describe('antigravity token decoding and keyring unwrapping', () => {
-  it('decodes plain JSON and go-keyring base64/gzip payloads', () => {
-    const raw = makeStoredTokenJson()
-    const decoded = decodeAgyStoredToken(raw)
-    expect(decoded).not.toBeNull()
-    expect(decoded?.email).toBe('alice@example.com')
-    expect(decoded?.usable).toBe(true)
-    expect(decoded?.hasRefreshToken).toBe(true)
-
-    const wrapped = `go-keyring-base64:${Buffer.from(raw, 'utf8').toString('base64')}`
-    expect(unwrapKeyringEncoding(wrapped)).toBe(raw)
-    expect(decodeAgyStoredToken(wrapped)?.email).toBe('alice@example.com')
+describe('antigravity native token summary inspection', () => {
+  it('reads non-sensitive metadata from an agy native token file', async () => {
+    const dir = await tempFolder('kettu-agy-summary-')
+    const tokenPath = await writeAgyTokenFile(dir, makeStoredTokenJson())
+    const summary = await readAgyTokenSummary(tokenPath)
+    expect(summary).toEqual({
+      exists: true,
+      usable: true,
+      email: 'alice@example.com',
+      authMethod: 'oauth-personal',
+      expired: false,
+    })
   })
 
-  it('extracts email from an embedded id_token JWT when id_token_email is absent', () => {
-    const raw = JSON.stringify({
-      token: {
-        access_token: 'ya29.abc',
-        refresh_token: '1//ref',
-        id_token: fakeJwt({ email: 'jwt-user@example.com' }),
-      },
-    })
-    const decoded = decodeAgyStoredToken(raw)
-    expect(decoded?.email).toBe('jwt-user@example.com')
-    expect(decoded?.usable).toBe(true)
+  it('extracts email from an embedded id_token JWT when id_token_email is absent', async () => {
+    const dir = await tempFolder('kettu-agy-jwt-')
+    const tokenPath = await writeAgyTokenFile(
+      dir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.abc',
+          refresh_token: '1//ref',
+          id_token: fakeJwt({ email: 'jwt-user@example.com' }),
+        },
+      }),
+    )
+    const summary = await readAgyTokenSummary(tokenPath)
+    expect(summary.email).toBe('jwt-user@example.com')
+    expect(summary.usable).toBe(true)
   })
 
-  it('rejects expired access tokens without a refresh token', () => {
-    const expired = JSON.stringify({
-      token: {
-        access_token: 'ya29.expired',
-        expiry: '2020-01-01T00:00:00Z',
-      },
+  it('marks expired access tokens without a refresh token as unusable', async () => {
+    const dir = await tempFolder('kettu-agy-expired-')
+    const tokenPath = await writeAgyTokenFile(
+      dir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.expired',
+          expiry: '2020-01-01T00:00:00Z',
+        },
+      }),
+    )
+    const summary = await readAgyTokenSummary(tokenPath, Date.parse('2026-01-01T00:00:00Z'))
+    expect(summary.exists).toBe(true)
+    expect(summary.usable).toBe(false)
+    expect(summary.expired).toBe(true)
+  })
+
+  it('rejects non-native JSON structures and keyring-encoded payloads', async () => {
+    const dir = await tempFolder('kettu-agy-invalid-')
+    const tokenPath = await writeAgyTokenFile(dir, '{"token":{}}')
+    expect(await readAgyTokenSummary(tokenPath)).toEqual({
+      exists: true,
+      usable: false,
+      email: null,
+      authMethod: null,
+      expired: false,
     })
-    const decoded = decodeAgyStoredToken(expired, Date.parse('2026-01-01T00:00:00Z'))
-    expect(decoded?.usable).toBe(false)
-    expect(decoded?.expired).toBe(true)
+
+    const wrapped = `go-keyring-base64:${Buffer.from(makeStoredTokenJson(), 'utf8').toString('base64')}`
+    await writeAgyTokenFile(dir, wrapped)
+    expect(await readAgyTokenSummary(tokenPath)).toEqual({
+      exists: true,
+      usable: false,
+      email: null,
+      authMethod: null,
+      expired: false,
+    })
   })
 })
 
-describe('antigravity import, probe, log parsing and local sign-out', () => {
-  it('imports a token file with 0600 permissions, probes folder, and removes only local files', async () => {
-    const dir = await tempFolder('kettu-agy-import-')
-    const imported = await importAgyTokenText(dir, makeStoredTokenJson())
-    expect(imported.email).toBe('alice@example.com')
+describe('antigravity probe, log parsing, auth error classification and local sign-out', () => {
+  it('writes 0600 native token file, probes folder, and removes only local files on logout', async () => {
+    const dir = await tempFolder('kettu-agy-probe-')
+    const tokenPath = await writeAgyTokenFile(dir, makeStoredTokenJson())
+    expect(tokenPath).toBe(antigravityTokenFile(dir))
 
-    const tokenPath = antigravityTokenFile(dir)
     const info = await stat(tokenPath)
     if (process.platform !== 'win32') {
       expect(info.mode & 0o777).toBe(0o600)
@@ -159,49 +185,13 @@ describe('antigravity import, probe, log parsing and local sign-out', () => {
       hasSessions: false,
     })
 
-    // Invalid JSON is rejected without clobbering existing token.
-    await expect(importAgyTokenText(dir, '{"token":{}}')).rejects.toThrow(/Invalid Antigravity/)
-
     await removeAgyLocalSignIn(dir)
     const afterLogout = await probeAntigravityFolder(dir)
     expect(afterLogout.hasToken).toBe(false)
     expect(afterLogout.usable).toBe(false)
   })
 
-  it('imports Antigravity Tools single and selected multi-account exports and rejects ambiguous arrays', async () => {
-    const dir = await tempFolder('kettu-agy-tools-import-')
-
-    const singleArray = JSON.stringify([
-      { email: 'solo@example.com', refresh_token: '1//solo-refresh' },
-    ])
-    const importedSingle = await importAgyTokenText(dir, singleArray)
-    expect(importedSingle.email).toBe('solo@example.com')
-    const savedSingle = JSON.parse(await readFile(antigravityTokenFile(dir), 'utf8'))
-    expect(savedSingle).toEqual({
-      token: {
-        access_token: '',
-        token_type: 'Bearer',
-        refresh_token: '1//solo-refresh',
-        expiry: '1970-01-01T00:00:00.000Z',
-      },
-      auth_method: 'consumer',
-      id_token_email: 'solo@example.com',
-    })
-
-    const multiArray = JSON.stringify([
-      { email: 'first@example.com', refresh_token: '1//first-refresh' },
-      { email: 'second@example.com', refresh_token: '1//second-refresh' },
-    ])
-    await expect(importAgyTokenText(dir, multiArray)).rejects.toThrow(
-      /Multiple Antigravity accounts found \(2 \(first@example\.com, second@example\.com\)\)/,
-    )
-
-    const importedPicked = await importAgyTokenText(dir, multiArray, { accountIndex: 1 })
-    expect(importedPicked.email).toBe('second@example.com')
-    expect(
-      decodeAgyStoredToken(await readFile(antigravityTokenFile(dir), 'utf8'))?.refreshToken,
-    ).toBe('1//second-refresh')
-
+  it('classifies OAuth refresh failures vs transient network errors accurately', () => {
     expect(isAgyTokenRefreshFailure('oauth2: "unauthorized_client" Unauthorized')).toBe(true)
     expect(
       isAgyTokenRefreshFailure('Error: oauth2: "invalid_grant" Token has been expired or revoked'),
@@ -229,21 +219,6 @@ describe('antigravity import, probe, log parsing and local sign-out', () => {
     for (const sample of transientSamples.slice(1)) {
       expect(isAgyTransientNetworkError(sample), sample).toBe(true)
     }
-  })
-
-  it('snapshots a read-only system keyring entry into an isolated folder', async () => {
-    const dir = await tempFolder('kettu-agy-keychain-')
-    const raw = makeStoredTokenJson({ id_token_email: 'keychain@example.com' })
-    const exec = async () => ({ code: 0, stdout: raw })
-
-    const probed = await probeSystemKeychainAgyAccount({ platform: 'darwin', exec })
-    expect(probed).toEqual({ available: true, email: 'keychain@example.com' })
-
-    const snap = await snapshotKeychainToFolder(dir, { platform: 'darwin', exec })
-    expect(snap).toEqual({ email: 'keychain@example.com' })
-
-    const saved = await readFile(antigravityTokenFile(dir), 'utf8')
-    expect(decodeAgyStoredToken(saved)?.email).toBe('keychain@example.com')
   })
 
   it('parses observed email and file storage mode from agy log files', async () => {

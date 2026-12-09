@@ -14,6 +14,7 @@ import {
   type NotificationSoundTiming,
 } from './notification-sounds'
 import type { DirectAddress } from './remote/protocol'
+import type { CustomShortcutOverrides } from './shortcuts'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID } from './themes'
 import type { AgentId, HarnessId } from './thread'
@@ -348,6 +349,8 @@ export interface SettingsFile {
   }
   // 本机桌面应用控制设置；本机窗口与已配对主人设备均可读写（系统级权限授权仍在本机完成）
   computerUse: ComputerUseSettings
+  // 本机/客户端可自定义快捷键覆写表，仅保存偏离默认值的绑定（整体替换）。
+  shortcuts: { overrides: CustomShortcutOverrides }
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
   // the self-hosted mode, in which no process of this computer reaches them.
   cloud: { enabled: boolean }
@@ -583,6 +586,48 @@ export type ProxySettings =
       applyToBrowser?: boolean
     }
 
+/** 支持的自定义代理 URL 协议列表（Electron/Chromium 会话可解析的协议）。 */
+export const CUSTOM_PROXY_PROTOCOLS = ['http:', 'https:', 'socks:', 'socks4:', 'socks5:'] as const
+
+/** 包含 SOCKS 语义的代理协议（均不支持在 Chromium/Electron 中使用内联账密认证）。 */
+export const SOCKS_PROXY_PROTOCOLS = [
+  'socks:',
+  'socks4:',
+  'socks4a:',
+  'socks5:',
+  'socks5h:',
+] as const
+
+/** 自定义代理地址校验失败原因：`invalid` 表示 URL 格式无效，`socks-credentials` 表示 SOCKS 地址携带了不受支持的用户名或密码。 */
+export type CustomProxyUrlIssue = 'invalid' | 'socks-credentials'
+
+/**
+ * 校验自定义代理 URL：
+ * - 拦截带用户名或密码的 `socks://` / `socks4://` / `socks4a://` / `socks5://` / `socks5h://` 地址（Electron/Chromium 不支持 SOCKS 账密认证）；
+ * - 其余地址须满足合法的 HTTP/HTTPS/SOCKS URL 格式。
+ */
+export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) return 'invalid'
+  const parsed = URL.parse(trimmed)
+  if (!parsed || !parsed.hostname) return 'invalid'
+  if (
+    (SOCKS_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol) &&
+    (parsed.username !== '' || parsed.password !== '')
+  ) {
+    return 'socks-credentials'
+  }
+  if (!(CUSTOM_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol)) {
+    return 'invalid'
+  }
+  return null
+}
+
+/** 判断代理配置是否为带用户名或密码的自定义 SOCKS 代理。 */
+export function hasUnsupportedSocksProxyCredentials(proxy: ProxySettings): boolean {
+  return proxy.mode === 'custom' && checkCustomProxyUrl(proxy.url) === 'socks-credentials'
+}
+
 /** Whether a proxy setting routes Kettu's built-in browser through the custom proxy. */
 export function appliesCustomProxyToBrowser(
   proxy: ProxySettings,
@@ -644,7 +689,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     codeBlockWrap: false,
     codeBlockExpand: false,
     reduceMotion: 'system',
-    zoom: 1.1,
+    // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
+    zoom: 1,
     alwaysOnTop: false,
     sidebarHover: true,
     closeSidePanelWithLastTab: false,
@@ -710,6 +756,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     inbox: { ...DEFAULT_REMOTE_INBOX_SETTINGS },
   },
   computerUse: { enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: '' },
+  shortcuts: { overrides: {} },
   cloud: { enabled: true },
   onboarding: { done: false, step: 'welcome' },
 }
@@ -806,6 +853,7 @@ export interface SettingsPatch {
   privacy?: Partial<SettingsFile['privacy']>
   diagnostics?: Partial<SettingsFile['diagnostics']>
   computerUse?: Partial<SettingsFile['computerUse']> // allowedApps is replaced whole
+  shortcuts?: Partial<SettingsFile['shortcuts']> // overrides is replaced whole
   cloud?: Partial<SettingsFile['cloud']>
   onboarding?: Partial<OnboardingState>
   usage?: Partial<SettingsFile['usage']>
