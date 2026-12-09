@@ -6286,7 +6286,14 @@ export class AgentHost {
   /** Allow once from a request's notification; a request already answered elsewhere is left. */
   answerPermission(sessionId: string, requestId: string, optionId: string): void {
     try {
-      this.sessions.respond(sessionId, requestId, { optionId })
+      void Promise.resolve(this.sessions.respond(sessionId, requestId, { optionId })).catch(
+        (error: unknown) => {
+          this.diagnostics.log(
+            'info',
+            `A notification's answer was not taken: ${(error as Error).message}`,
+          )
+        },
+      )
     } catch (error) {
       this.diagnostics.log(
         'info',
@@ -8790,23 +8797,27 @@ export class AgentHost {
         await sessions.removeAll()
         this.options.send({ type: 'host:media-revoke', sessionId: null })
       },
-      'permissions.respond': (
+      'permissions.respond': async (
         { sessionId, requestId, optionId, note, answers, values },
         { device },
       ) => {
+        const answer = answers
+          ? { answers }
+          : values
+            ? { values }
+            : { optionId: optionId!, ...(note === undefined ? {} : { note }) }
+        const from = fromDevice(device)
+        // 允许在 bot_work 工作会话内就地审批，由 BotManager 统一走幂等锁、并发槽位与主对话双向消卡链路。
         if (sessions.isBotWork(sessionId)) {
-          throw new HostError('restricted', t('session.botWork.permissionInBot'))
+          const handled = await this.bots.answerWorkPermissionFromUser(
+            sessionId,
+            requestId,
+            answer,
+            from,
+          )
+          if (handled) return
         }
-        return sessions.respond(
-          sessionId,
-          requestId,
-          answers
-            ? { answers }
-            : values
-              ? { values }
-              : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
-          fromDevice(device),
-        )
+        return sessions.respond(sessionId, requestId, answer, from)
       },
       'git.status': async ({ projectPath, watcher }, { portId }) => {
         const git = this.requireGit()

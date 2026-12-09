@@ -9022,6 +9022,13 @@ export class SessionManager {
     const pending = live?.workRequests.get(requestId)
     if (!live || !pending) return false
     live.workRequests.delete(requestId)
+    // 记录已结算的真实审批来源设备，确保工作会话内就地审批后，主对话/总览/手机端晚到的重复点击返回 ALREADY_ANSWERED。
+    if (typeof result === 'object') {
+      live.answered.set(requestId, result.device ?? null)
+      if (live.answered.size > ANSWERS_KEPT) {
+        live.answered.delete(live.answered.keys().next().value!)
+      }
+    }
     if (live.thread.byId[pending.entryId]) {
       this.emit(live, [
         {
