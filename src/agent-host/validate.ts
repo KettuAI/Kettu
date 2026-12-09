@@ -3745,13 +3745,20 @@ export function createValidators(platform: Platform): Validators {
       const question = string(o, 'question', SIDE_QUESTION_CHARS)
       if (question.trim() === '') throw invalidParams('question must not be blank')
       const quote = optionalString(o, 'quote', SIDE_QUOTE_CHARS)
+      const mode = o.mode
+      if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
+        throw invalidParams('mode must be "queue" or "steer"')
+      }
       return {
         sessionId: sessionId(o),
         question,
         ...(quote === undefined ? {} : { quote }),
         ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+        ...(mode === undefined ? {} : { mode }),
       }
     },
+    'sessions.sideUnqueue': queueItem,
+    'sessions.sideSteer': queueItem,
     'sessions.sideStop': session,
     'sessions.sideClear': (params) => {
       const o = fields(params)

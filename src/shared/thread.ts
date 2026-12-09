@@ -315,6 +315,29 @@ export interface SideChatView {
   /** The agent the user picked to answer for a session whose route is `none`. */
   answerAgent: AgentId | null
   entries: SideChatEntry[]
+  /** Ephemeral pending side questions waiting behind an active answer, oldest first. */
+  queue?: SideChatQueuedItem[]
+  /** Ephemeral: true while the active side-chat run accepts live steering input. */
+  canSteer?: boolean
+}
+
+/** A side question waiting for the currently running side question to finish. */
+export interface SideChatQueuedItem {
+  id: string
+  question: string
+  /** A passage of a reply the question is about. */
+  quote: string | null
+  /** The agent picked to answer when the session's own agent cannot, if specified. */
+  agentId?: AgentId | null
+  queuedAt: number
+}
+
+/** Supplemental guidance steered directly into an actively running side-chat turn. */
+export interface SideChatSteer {
+  id: string
+  question: string
+  quote: string | null
+  at: number
 }
 
 export interface SideChatEntry {
@@ -330,6 +353,8 @@ export interface SideChatEntry {
   answer: string
   /** What a read-only answer looked at first. */
   steps: SideChatStep[]
+  /** Supplemental guidance steered into this turn while it was running. */
+  steers?: SideChatSteer[]
   /** What the answer saw of the conversation, and how it got it. */
   saw: SideChatSaw | null
   error: string | null

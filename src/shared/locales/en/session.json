@@ -2558,12 +2558,25 @@
     },
     "placeholder": {
       "first": "Ask a question…",
-      "more": "Ask a follow-up…"
+      "more": "Ask a follow-up…",
+      "runningQueue": "Queue a follow-up…",
+      "runningSteer": "Guide this turn…"
     },
     "hint": {
       "keys": "{{send}} asks · Esc back to the conversation",
+      "runningQueue": "{{queue}} queues · Esc back to the conversation",
+      "runningSteer": "{{queue}} queues · {{steer}} guides",
       "close": "{{keys}} hides"
     },
+    "queue": {
+      "label": "Queued side questions: {{count}}",
+      "header_one": "{{count}} queued",
+      "header_other": "{{count}} queued",
+      "headerNote": "Sent after this reply",
+      "edit": "Edit in side chat",
+      "removedToast": "Removed queued question"
+    },
+    "steerFallbackQueued": "Could not guide this turn; queued to send next",
     "clear": "Clear",
     "cleared": "Side chat cleared",
     "undo": "Undo",

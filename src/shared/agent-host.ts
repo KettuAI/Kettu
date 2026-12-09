@@ -1418,6 +1418,13 @@ export interface SideChatAgent {
   name: string
 }
 
+/** How `sessions.sideAsk` handled a side question. */
+export interface SideChatAskResult {
+  outcome: 'started' | 'queued' | 'steered'
+  /** The queued item id when `outcome === 'queued'`. */
+  itemId?: string
+}
+
 /** An agent the lightweight tasks' model may be pinned to: one that can ask in a hidden session. */
 export interface LightAgent {
   agentId: AgentId
@@ -2724,10 +2731,28 @@ export interface HostContract {
   // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
   'sessions.dismissInterrupted': { params: { sessionId: string }; result: void }
   // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
+  // While an answer is running, `mode: 'steer'` attempts live steering into the active turn (Codex)
+  // and safely falls back to queuing when steering is unavailable or fails; otherwise it queues.
   // `agentId` picks the agent that answers for a session whose own agent cannot, and is kept.
   'sessions.sideAsk': {
-    params: { sessionId: string; question: string; quote?: string; agentId?: AgentId }
-    result: void
+    params: {
+      sessionId: string
+      question: string
+      quote?: string
+      agentId?: AgentId
+      mode?: 'queue' | 'steer'
+    }
+    result: SideChatAskResult
+  }
+  // Removes a pending question from the session's side-chat queue.
+  'sessions.sideUnqueue': {
+    params: { sessionId: string; itemId: string }
+    result: { removed: boolean }
+  }
+  // Steers a queued side question into the running Codex side-chat turn, or keeps it queued.
+  'sessions.sideSteer': {
+    params: { sessionId: string; itemId: string }
+    result: { outcome: 'steered' | 'queued' }
   }
   // Stops the side question being answered.
   'sessions.sideStop': { params: { sessionId: string }; result: void }
@@ -3986,6 +4011,8 @@ export const HOST_METHODS = [
   'sessions.taskOutput',
   'sessions.taskLog',
   'sessions.sideAsk',
+  'sessions.sideUnqueue',
+  'sessions.sideSteer',
   'sessions.sideStop',
   'sessions.sideClear',
   'sessions.sideAgents',

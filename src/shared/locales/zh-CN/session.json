@@ -2448,12 +2448,24 @@
     },
     "placeholder": {
       "first": "问一句…",
-      "more": "追问…"
+      "more": "追问…",
+      "runningQueue": "排队一条追问…",
+      "runningSteer": "立即引导当前这一轮…"
     },
     "hint": {
       "keys": "{{send}} 问 · Esc 回到对话",
+      "runningQueue": "{{queue}} 排队 · Esc 回到对话",
+      "runningSteer": "{{queue}} 排队 · {{steer}} 引导",
       "close": "{{keys}} 收起"
     },
+    "queue": {
+      "label": "排队中的侧聊问题：{{count}} 条",
+      "header_other": "排队 {{count}} 条",
+      "headerNote": "本轮答完后依次发出",
+      "edit": "放回输入框编辑",
+      "removedToast": "已移出排队的侧聊问题"
+    },
+    "steerFallbackQueued": "当前轮次无法即时引导，已加入队列待本轮结束后发送",
     "clear": "清空",
     "cleared": "已清空侧聊",
     "undo": "撤销",

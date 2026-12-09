@@ -1,7 +1,13 @@
 // The side chat as the thread stores it: what was asked beside a session and the agent picked to
 // answer for it. Read back with every damaged entry dropped on its own.
 
-import type { AgentId, SideChatEntry, SideChatSaw, SideChatStep } from '@shared/thread'
+import type {
+  AgentId,
+  SideChatEntry,
+  SideChatSaw,
+  SideChatSteer,
+  SideChatStep,
+} from '@shared/thread'
 
 /** The side questions a session keeps; older ones go. */
 export const SIDE_ENTRIES = 50
@@ -24,6 +30,20 @@ function stepOf(value: unknown): SideChatStep | null {
     return null
   }
   return { kind: value.kind as SideChatStep['kind'], title: value.title }
+}
+
+function steerOf(value: unknown): SideChatSteer | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    typeof value.question !== 'string' ||
+    !(value.quote === null || typeof value.quote === 'string') ||
+    typeof value.at !== 'number' ||
+    !Number.isFinite(value.at)
+  ) {
+    return null
+  }
+  return { id: value.id, question: value.question, quote: value.quote, at: value.at }
 }
 
 const SAW_SOURCES: ReadonlySet<unknown> = new Set(['agent', 'fork', 'copy'])
@@ -90,6 +110,9 @@ function entryOf(value: unknown): SideChatEntry | null {
   ) {
     return null
   }
+  const steers = Array.isArray(value.steers)
+    ? value.steers.flatMap((steer) => steerOf(steer) ?? [])
+    : []
   return {
     id,
     question,
@@ -100,6 +123,7 @@ function entryOf(value: unknown): SideChatEntry | null {
     status: status === 'answering' ? 'stopped' : (status as SideChatEntry['status']),
     answer,
     steps: Array.isArray(steps) ? steps.flatMap((step) => stepOf(step) ?? []) : [],
+    ...(steers.length > 0 ? { steers } : {}),
     saw: sawOfStored(value.saw) ?? sawOfLegacy(value.carried),
     error,
     askedAt: value.askedAt,

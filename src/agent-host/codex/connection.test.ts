@@ -24,6 +24,7 @@ import {
   type PermissionAnswer,
   type PermissionRequest,
   type SessionTarget,
+  type SideTurnSteerHandle,
 } from '../connection'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
 import { TextRing } from '../ring'
@@ -2557,6 +2558,91 @@ describe('side questions', () => {
     })
     server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-2', 'completed') })
     expect(await asking).toMatchObject({ text: 'Because.', synthetic: false })
+  })
+
+  it('exposes a live turn/steer handle on the fork thread and clears it once completed', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    const handles: (SideTurnSteerHandle | null)[] = []
+    const texts: string[] = []
+    const asking = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Why is auth failing?', history: [] },
+      {
+        text: (answer) => texts.push(answer),
+        step: () => {},
+        steerHandle: (handle) => handles.push(handle),
+      },
+      new AbortController().signal,
+    )
+    await until(() => handles.length === 1 && handles[0] !== null)
+    const start = server.sent('turn/start')[0] as { threadId: string }
+
+    const activeHandle = handles[0]!
+    expect(await activeHandle.steer('Check src/new-auth.ts instead')).toBe('injected')
+    expect(server.sent('turn/steer')).toEqual([
+      {
+        threadId: start.threadId,
+        input: [{ type: 'text', text: 'Check src/new-auth.ts instead', text_elements: [] }],
+        expectedTurnId: 'turn-1',
+      },
+    ])
+
+    server.notify('item/agentMessage/delta', {
+      threadId: start.threadId,
+      turnId: 'turn-1',
+      itemId: 'm',
+      delta: 'Fixed in new-auth.ts.',
+    })
+    server.notify('item/completed', {
+      threadId: start.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm', text: 'Fixed in new-auth.ts.', phase: null },
+    })
+    server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-1', 'completed') })
+    expect(await asking).toMatchObject({ text: 'Fixed in new-auth.ts.', synthetic: false })
+    expect(texts).toEqual(['Fixed in new-auth.ts.', 'Fixed in new-auth.ts.'])
+    expect(handles.at(-1)).toBeNull()
+    expect(await activeHandle.steer('Too late')).toBe('promptRequired')
+  })
+
+  it('returns promptRequired when turn/steer rejects an inactive turn or unsupported method', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    let activeHandle: SideTurnSteerHandle | null = null
+    let rpcErrorCode = -32600
+    let rpcErrorMessage = 'no active turn'
+    server.on('turn/steer', () => {
+      throw new FakeRpcError(rpcErrorCode, rpcErrorMessage)
+    })
+
+    const asking = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Why?', history: [] },
+      {
+        text: () => {},
+        step: () => {},
+        steerHandle: (handle) => {
+          activeHandle = handle
+        },
+      },
+      new AbortController().signal,
+    )
+    await until(() => activeHandle !== null)
+    const start = server.sent('turn/start')[0] as { threadId: string }
+
+    expect(await activeHandle!.steer('Guide 1')).toBe('promptRequired')
+    rpcErrorCode = -32601
+    rpcErrorMessage = 'Method not found'
+    expect(await activeHandle!.steer('Guide 2')).toBe('promptRequired')
+
+    server.notify('item/completed', {
+      threadId: start.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm', text: 'Done.', phase: null },
+    })
+    server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-1', 'completed') })
+    expect(await asking).toMatchObject({ text: 'Done.', synthetic: false })
   })
 })
 

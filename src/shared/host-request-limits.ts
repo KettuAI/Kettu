@@ -193,6 +193,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.taskOutput': AGENT_MS,
   'sessions.taskLog': AGENT_MS,
   'sessions.sideAsk': AGENT_MS,
+  'sessions.sideUnqueue': HOST_MS,
+  'sessions.sideSteer': AGENT_MS,
   'sessions.sideStop': HOST_MS,
   'sessions.sideClear': HOST_MS,
   'sessions.sideAgents': HOST_MS,

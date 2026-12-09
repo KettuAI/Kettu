@@ -1,14 +1,31 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import {
+  ArrowTurnDownIcon,
   Cancel01Icon,
   Copy01Icon,
   Delete02Icon,
   File01Icon,
+  LeftToRightListNumberIcon,
+  PencilEdit02Icon,
   QuoteDownIcon,
   Search01Icon,
 } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { AgentId, SideChatEntry, SideChatSaw, SideChatView } from '@shared/thread'
+import type {
+  AgentId,
+  SideChatEntry,
+  SideChatQueuedItem,
+  SideChatSaw,
+  SideChatView,
+} from '@shared/thread'
 import type { SideChatAgent } from '@shared/agent-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -22,18 +39,26 @@ import {
 } from '@renderer/components/ui/select'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
 import { Markdown } from '@renderer/features/session/markdown'
-import { SendButton } from '@renderer/features/session/composer/send-button'
+import { QueueButton, SendButton } from '@renderer/features/session/composer/send-button'
+import { isQueueSendNowShortcut } from '@renderer/features/session/queue-send'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneBody, PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
-import { formatShortcut, isMod } from '@renderer/lib/platform'
+import { formatShortcut, isMac, isMod } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { askSide, setSideDraft, useSideChatStore } from '@renderer/stores/side-chat'
+import {
+  askSide,
+  setSideDraft,
+  steerSide,
+  unqueueSide,
+  useSideChatStore,
+} from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import './side-chat.css'
 
@@ -66,21 +91,31 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
   const draft = useSideChatStore((s) => s.drafts[sessionId] ?? NO_DRAFT)
   const focusAsked = useSideChatStore((s) => s.focus[sessionId] ?? 0)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
+  const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  const [steeringId, setSteeringId] = useState<string | null>(null)
   // For a session whose agent cannot answer: the one picked here, before the first question.
   const [picked, setPicked] = useState<AgentId | null>(null)
   const [picking, setPicking] = useState(false)
 
   const entries = side?.entries ?? []
+  const queue = side?.queue ?? []
   const answering = entries.some((entry) => entry.status === 'answering')
+  const canSteer = answering && side?.canSteer === true
+  const steerDefault = canSteer && runningSend === 'steer'
+  const primaryKey = sendKey === 'enter' ? 'Enter' : 'Mod+Enter'
+  const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
+  const queueKey = steerDefault ? secondaryKey : primaryKey
+  const steerKey = steerDefault ? primaryKey : secondaryKey
   const route = side?.route ?? 'none'
   const answerAgent = route === 'none' ? (picked ?? side?.answerAgent ?? null) : null
   const needsPick = route === 'none' && (side?.answerAgent === null || picking)
   const name = agentName(agentId, hostId)
+  const hasText = draft.text.trim() !== ''
 
   useEffect(() => {
     if (focusAsked > 0) input.current?.focus()
@@ -90,6 +125,7 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
   const count = entries.length
   const last = entries[entries.length - 1]
   const lastLength = last?.answer.length ?? 0
+  const lastSteers = last?.steers?.length ?? 0
   // From 0, so the column opens at its newest answer.
   const lastCount = useRef(0)
   useLayoutEffect(() => {
@@ -99,11 +135,12 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
     lastCount.current = count
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_PX
     if (added || near) box.scrollTop = box.scrollHeight
-  }, [count, lastLength, last?.status])
+  }, [count, lastLength, last?.status, lastSteers])
 
-  const ask = (question: string, quote: string | null) => {
-    if (sending || answering || !question.trim()) return
+  const ask = (question: string, quote: string | null, mode: 'queue' | 'steer' = 'queue') => {
+    if (sending || !question.trim()) return
     if (needsPick && !answerAgent) return
+    const runningNow = answering
     setSending(true)
     setError(null)
     askSide(
@@ -111,13 +148,75 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
       question.trim(),
       quote,
       route === 'none' ? (answerAgent ?? undefined) : undefined,
+      runningNow ? mode : undefined,
     )
-      .then(() => {
+      .then((result) => {
         setSideDraft(sessionId, { text: '', quote: null })
         setPicking(false)
+        if (runningNow && mode === 'steer' && result.outcome === 'queued') {
+          toast(t('sideChat.steerFallbackQueued'), undefined, { tone: 'info' })
+        }
       })
       .catch((reason: unknown) => setError(errorMessage(reason)))
       .finally(() => setSending(false))
+  }
+
+  const steerQueued = (item: SideChatQueuedItem) => {
+    if (steeringId !== null) return
+    setSteeringId(item.id)
+    setError(null)
+    steerSide(sessionId, item.id)
+      .then((result) => {
+        if (result.outcome === 'queued') {
+          toast(t('sideChat.steerFallbackQueued'), undefined, { tone: 'info' })
+        }
+      })
+      .catch((reason: unknown) => setError(errorMessage(reason)))
+      .finally(() => setSteeringId((current) => (current === item.id ? null : current)))
+  }
+
+  const editQueued = (item: SideChatQueuedItem) => {
+    setError(null)
+    unqueueSide(sessionId, item.id)
+      .then(({ removed }) => {
+        if (!removed) return
+        const current = useSideChatStore.getState().drafts[sessionId] ?? NO_DRAFT
+        const text = current.text.trim() ? `${item.question}\n${current.text}` : item.question
+        setSideDraft(sessionId, { text, quote: item.quote ?? current.quote })
+        input.current?.focus()
+      })
+      .catch((reason: unknown) => setError(errorMessage(reason)))
+  }
+
+  const removeQueued = (item: SideChatQueuedItem) => {
+    setError(null)
+    unqueueSide(sessionId, item.id)
+      .then(({ removed }) => {
+        if (!removed) return
+        toast(t('sideChat.queue.removedToast'), {
+          label: t('sideChat.undo'),
+          onClick: () => {
+            const latestSide =
+              useThreadsStore.getState().replicas[sessionId]?.state?.session.sideChat
+            const stillAnswering = latestSide?.entries.some((entry) => entry.status === 'answering')
+            if (stillAnswering) {
+              void askSide(
+                sessionId,
+                item.question,
+                item.quote,
+                item.agentId ?? undefined,
+                'queue',
+              ).catch((reason: unknown) => setError(errorMessage(reason)))
+            } else {
+              const current = useSideChatStore.getState().drafts[sessionId] ?? NO_DRAFT
+              const text = current.text.trim() ? `${item.question}\n${current.text}` : item.question
+              setSideDraft(sessionId, { text, quote: item.quote ?? current.quote })
+              input.current?.focus()
+            }
+          },
+        })
+      })
+      .catch((reason: unknown) => setError(errorMessage(reason)))
   }
 
   const back = () => emitAppEvent({ kind: 'focus-composer' })
@@ -131,10 +230,41 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
       return
     }
     if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
-    const sends = sendKey === 'enter' ? !event.shiftKey : isMod(event)
-    if (!sends) return
+    if (
+      !hasText &&
+      canSteer &&
+      queue.length > 0 &&
+      steeringId === null &&
+      isQueueSendNowShortcut(
+        {
+          key: event.key,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+          isComposing: event.nativeEvent.isComposing,
+          keyCode: event.keyCode,
+          repeat: event.repeat,
+        },
+        { sendKey, runningSend, mac: isMac },
+      )
+    ) {
+      event.preventDefault()
+      steerQueued(queue[0]!)
+      return
+    }
+    const primary =
+      sendKey === 'enter' ? !event.shiftKey && !isMod(event) : isMod(event) && !event.shiftKey
+    const secondary =
+      sendKey === 'enter' ? isMod(event) && !event.shiftKey : isMod(event) && event.shiftKey
+    if (answering && canSteer && secondary) {
+      event.preventDefault()
+      ask(draft.text, draft.quote, steerDefault ? 'queue' : 'steer')
+      return
+    }
+    if (!primary && !secondary) return
     event.preventDefault()
-    ask(draft.text, draft.quote)
+    ask(draft.text, draft.quote, answering && steerDefault ? 'steer' : 'queue')
   }
 
   const clear = () => {
@@ -159,7 +289,11 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
     <PaneBody className="kc-rail" aria-label={t('sideChat.title')}>
       <PaneContext
         tools={
-          <PanelButton label={t('sideChat.clear')} disabled={entries.length === 0} onClick={clear}>
+          <PanelButton
+            label={t('sideChat.clear')}
+            disabled={entries.length === 0 && queue.length === 0}
+            onClick={clear}
+          >
             <PaneIcon icon={Delete02Icon} />
           </PanelButton>
         }
@@ -201,6 +335,17 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
         )}
       </div>
       <div className="kc-foot">
+        {queue.length > 0 && (
+          <SideQueue
+            queue={queue}
+            canSteer={canSteer}
+            steeringId={steeringId}
+            steerKey={steerKey}
+            onSteer={steerQueued}
+            onEdit={editQueued}
+            onRemove={removeQueued}
+          />
+        )}
         <div className="kc-box">
           {draft.quote && (
             <div className="kc-box__quote">
@@ -221,24 +366,44 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
               rows={1}
               value={draft.text}
               placeholder={
-                entries.length > 0
-                  ? t('sideChat.placeholder.more')
-                  : t('sideChat.placeholder.first')
+                answering
+                  ? t(
+                      steerDefault
+                        ? 'sideChat.placeholder.runningSteer'
+                        : 'sideChat.placeholder.runningQueue',
+                    )
+                  : entries.length > 0
+                    ? t('sideChat.placeholder.more')
+                    : t('sideChat.placeholder.first')
               }
               aria-label={t('sideChat.title')}
               onChange={(event) => setSideDraft(sessionId, { text: event.target.value })}
               onKeyDown={onKeyDown}
               className="kc-box__input"
             />
-            <SendButton
-              disabled={!draft.text.trim() || sending || answering || (needsPick && !answerAgent)}
-              label={
-                needsPick && answerAgent
-                  ? t('sideChat.pick.ask', { agent: agentName(answerAgent, hostId) })
-                  : t('sideChat.send')
-              }
-              onClick={() => ask(draft.text, draft.quote)}
-            />
+            {answering && hasText && !sending && !(needsPick && !answerAgent) ? (
+              <QueueButton
+                steering={canSteer}
+                steerDefault={steerDefault}
+                queueKey={queueKey}
+                steerKey={steerKey}
+                onQueue={() => ask(draft.text, draft.quote, 'queue')}
+                onSteer={() => ask(draft.text, draft.quote, 'steer')}
+              />
+            ) : (
+              <SendButton
+                disabled={!hasText || sending || (needsPick && !answerAgent)}
+                busy={sending}
+                label={
+                  needsPick && answerAgent
+                    ? t('sideChat.pick.ask', { agent: agentName(answerAgent, hostId) })
+                    : t('sideChat.send')
+                }
+                onClick={() =>
+                  ask(draft.text, draft.quote, answering && steerDefault ? 'steer' : 'queue')
+                }
+              />
+            )}
           </div>
         </div>
         {error && (
@@ -248,9 +413,16 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
         )}
         <div className="kc-hint">
           <span>
-            {t('sideChat.hint.keys', {
-              send: sendKey === 'enter' ? 'Enter' : formatShortcut('Mod+Enter'),
-            })}
+            {answering
+              ? canSteer
+                ? t('sideChat.hint.runningSteer', {
+                    queue: formatShortcut(queueKey),
+                    steer: formatShortcut(steerKey),
+                  })
+                : t('sideChat.hint.runningQueue', { queue: formatShortcut(queueKey) })
+              : t('sideChat.hint.keys', {
+                  send: sendKey === 'enter' ? 'Enter' : formatShortcut('Mod+Enter'),
+                })}
           </span>
           <span>{t('sideChat.hint.close', { keys: sideChatShortcut })}</span>
         </div>
@@ -496,6 +668,27 @@ function SideEntry({
           )}
         </p>
       )}
+      {entry.steers && entry.steers.length > 0 && (
+        <div className="kc-steers">
+          {entry.steers.map((steer) => (
+            <div key={steer.id} className="kc-steer">
+              <div className="kc-q">
+                {steer.quote && <blockquote className="kc-q__quote">{steer.quote}</blockquote>}
+                <p className="kc-q__text">{steer.question}</p>
+              </div>
+              <span className="kc-steer__meta">
+                <HugeiconsIcon
+                  icon={ArrowTurnDownIcon}
+                  aria-hidden
+                  strokeWidth={1.9}
+                  className="size-3 -scale-x-100"
+                />
+                {t('userActions.steered')}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       {entry.answer !== '' && (
         <div className="kc-a">
           <GitHostContext value={hostId}>
@@ -558,5 +751,132 @@ function SideEntry({
         </div>
       )}
     </section>
+  )
+}
+
+/** Pending side questions waiting behind the running answer, matching the main composer queue. */
+function SideQueue({
+  queue,
+  canSteer,
+  steeringId,
+  steerKey,
+  onSteer,
+  onEdit,
+  onRemove,
+}: {
+  queue: readonly SideChatQueuedItem[]
+  canSteer: boolean
+  steeringId: string | null
+  steerKey: string
+  onSteer: (item: SideChatQueuedItem) => void
+  onEdit: (item: SideChatQueuedItem) => void
+  onRemove: (item: SideChatQueuedItem) => void
+}) {
+  const { t } = useTranslation('session')
+  return (
+    <div
+      className="kc-queue"
+      role="region"
+      aria-label={t('sideChat.queue.label', { count: queue.length })}
+    >
+      <div className="kc-queue__head">
+        <PaneIcon icon={LeftToRightListNumberIcon} size={13} />
+        <b>{t('sideChat.queue.header', { count: queue.length })}</b>
+        <span className="kc-queue__note">{t('sideChat.queue.headerNote')}</span>
+      </div>
+      <div className="kc-queue__list" role="list">
+        {queue.map((item, index) => (
+          <div key={item.id} className="kc-qi" role="listitem">
+            <span className="kc-qi__n" data-next={index === 0 ? '' : undefined} aria-hidden>
+              {index + 1}
+            </span>
+            <div className="kc-qi__body">
+              <p
+                className="kc-qi__text"
+                title={item.quote ? `> ${item.quote}\n\n${item.question}` : item.question}
+              >
+                {item.question}
+              </p>
+            </div>
+            <span className="kc-qi__acts">
+              {canSteer && (
+                <SideQueueAction
+                  label={t('queue.sendNow')}
+                  tip={t('queue.steer')}
+                  shortcut={index === 0 ? steerKey : undefined}
+                  disabled={steeringId !== null}
+                  onClick={() => onSteer(item)}
+                >
+                  <ReturnGlyph />
+                </SideQueueAction>
+              )}
+              <SideQueueAction label={t('sideChat.queue.edit')} onClick={() => onEdit(item)}>
+                <PaneIcon icon={PencilEdit02Icon} size={13} />
+              </SideQueueAction>
+              <SideQueueAction label={t('queue.remove')} onClick={() => onRemove(item)}>
+                <PaneIcon icon={Cancel01Icon} size={13} />
+              </SideQueueAction>
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function SideQueueAction({
+  label,
+  tip = label,
+  shortcut,
+  disabled = false,
+  onClick,
+  children,
+}: {
+  label: string
+  tip?: string
+  shortcut?: string
+  disabled?: boolean
+  onClick: () => void
+  children: ReactNode
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            className="kc-qi__btn"
+            aria-label={label}
+            disabled={disabled}
+            onClick={onClick}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>
+        {tip}
+        {shortcut && <span className="opacity-60"> {formatShortcut(shortcut)}</span>}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function ReturnGlyph() {
+  return (
+    <svg
+      width={13}
+      height={13}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M20 5v6a4 4 0 0 1-4 4H4" />
+      <path d="m9 10-5 5 5 5" />
+    </svg>
   )
 }

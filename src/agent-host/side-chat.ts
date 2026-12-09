@@ -3,7 +3,13 @@
 // for an agent without a side question of its own, and the side chat as the thread stores it.
 
 import { harnessOf } from '@shared/agents'
-import type { AgentId, SideChatEntry, SideChatRoute, SideChatSaw } from '@shared/thread'
+import type {
+  AgentId,
+  SideChatEntry,
+  SideChatQueuedItem,
+  SideChatRoute,
+  SideChatSaw,
+} from '@shared/thread'
 import { removesHiddenSessions, removesHiddenSessionsForVersion } from './acp/hidden-sessions'
 import type { CarriedContext } from './carried-context'
 import {
@@ -23,6 +29,8 @@ export const SIDE_TIMEOUT_MS = 180_000
 export const SIDE_TEXT_MS = 80
 /** The steps a read-only answer lists at most. */
 export const SIDE_STEPS = 8
+/** Maximum pending side questions kept per session while an answer runs. */
+export const SIDE_QUEUE_MAX = 20
 /** The earlier side questions a follow-up carries at most. */
 const SIDE_HISTORY = 20
 const SIDE_HISTORY_CHARS = 24_000
@@ -91,6 +99,87 @@ export const SIDE_TURN_REMINDER =
   'The session may still be running. Nothing above is yours to run or finish again; a step ' +
   'shown as interrupted is still running there.'
 
+/** Thrown when a session's side-chat queue already holds `SIDE_QUEUE_MAX` pending questions. */
+export class SideChatQueueFullError extends Error {
+  constructor(readonly max: number = SIDE_QUEUE_MAX) {
+    super(`Side-chat queue limit (${max}) reached`)
+    this.name = 'SideChatQueueFullError'
+  }
+}
+
+/** Lightweight per-session FIFO queue for side questions submitted while an answer is running. */
+export class SideChatQueue {
+  private readonly queues = new Map<string, SideChatQueuedItem[]>()
+
+  constructor(private readonly max: number = SIDE_QUEUE_MAX) {}
+
+  list(sessionId: string): SideChatQueuedItem[] {
+    return [...(this.queues.get(sessionId) ?? [])]
+  }
+
+  has(sessionId: string): boolean {
+    return (this.queues.get(sessionId)?.length ?? 0) > 0
+  }
+
+  find(sessionId: string, itemId: string): SideChatQueuedItem | null {
+    return this.queues.get(sessionId)?.find((item) => item.id === itemId) ?? null
+  }
+
+  enqueue(sessionId: string, item: SideChatQueuedItem): SideChatQueuedItem[] {
+    const existing = this.queues.get(sessionId) ?? []
+    if (existing.length >= this.max) throw new SideChatQueueFullError(this.max)
+    const next = [...existing, item]
+    this.queues.set(sessionId, next)
+    return [...next]
+  }
+
+  /** Moves an existing queued item to the front so it runs next when a steer falls back. */
+  moveToFront(sessionId: string, itemId: string): SideChatQueuedItem[] | null {
+    const existing = this.queues.get(sessionId)
+    if (!existing) return null
+    const index = existing.findIndex((item) => item.id === itemId)
+    if (index === -1) return null
+    if (index === 0) return [...existing]
+    const next = [existing[index]!, ...existing.slice(0, index), ...existing.slice(index + 1)]
+    this.queues.set(sessionId, next)
+    return [...next]
+  }
+
+  remove(
+    sessionId: string,
+    itemId: string,
+  ): { removed: SideChatQueuedItem | null; queue: SideChatQueuedItem[] } {
+    const existing = this.queues.get(sessionId)
+    if (!existing) return { removed: null, queue: [] }
+    const index = existing.findIndex((item) => item.id === itemId)
+    if (index === -1) return { removed: null, queue: [...existing] }
+    const removed = existing[index]!
+    const next = [...existing.slice(0, index), ...existing.slice(index + 1)]
+    if (next.length === 0) this.queues.delete(sessionId)
+    else this.queues.set(sessionId, next)
+    return { removed, queue: [...next] }
+  }
+
+  shift(sessionId: string): { next: SideChatQueuedItem | null; queue: SideChatQueuedItem[] } {
+    const existing = this.queues.get(sessionId)
+    if (!existing || existing.length === 0) return { next: null, queue: [] }
+    const [next, ...rest] = existing
+    if (rest.length === 0) this.queues.delete(sessionId)
+    else this.queues.set(sessionId, rest)
+    return { next: next!, queue: [...rest] }
+  }
+
+  clear(sessionId: string): SideChatQueuedItem[] {
+    const existing = this.queues.get(sessionId) ?? []
+    this.queues.delete(sessionId)
+    return [...existing]
+  }
+
+  clearAll(): void {
+    this.queues.clear()
+  }
+}
+
 /** The question as the agent gets it, with the passage it is about quoted before it. */
 export function questionText(question: string, quote: string | null): string {
   if (!quote) return question
@@ -99,6 +188,16 @@ export function questionText(question: string, quote: string | null): string {
     .map((line) => `> ${line}`)
     .join('\n')
   return `${quoted}\n\n${question}`
+}
+
+/** Full question text of a side-chat entry, including any guidance steered into its turn. */
+export function entryQuestionText(
+  entry: Pick<SideChatEntry, 'question' | 'quote' | 'steers'>,
+): string {
+  const base = questionText(entry.question, entry.quote)
+  if (!entry.steers || entry.steers.length === 0) return base
+  const steered = entry.steers.map((item) => questionText(item.question, item.quote))
+  return [base, ...steered].join('\n\n')
 }
 
 /** The answered side questions a follow-up carries, oldest first. */
@@ -110,7 +209,7 @@ export function sideHistory(
   let used = 0
   for (let i = answered.length - 1; i >= 0 && picked.length < SIDE_HISTORY; i--) {
     const entry = answered[i]!
-    const turn = { question: questionText(entry.question, entry.quote), answer: entry.answer }
+    const turn = { question: entryQuestionText(entry), answer: entry.answer }
     used += turn.question.length + turn.answer.length
     if (used > SIDE_HISTORY_CHARS && picked.length > 0) break
     picked.unshift(turn)
