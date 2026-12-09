@@ -17,8 +17,9 @@ import type {
   ToolbarItem,
   ToolbarSide,
 } from '@shared/settings'
+import { resolveShortcut, type CustomShortcutOverrides } from '@shared/shortcuts'
 import { newSession } from '@renderer/app/actions'
-import { ALWAYS_ON_TOP_SHORTCUT, toggleAlwaysOnTop } from '@renderer/app/always-on-top'
+import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { HISTORY_SHORTCUTS, showHistory } from '@renderer/app/history'
 import { toast } from '@renderer/components/ui/toast'
 import { focusedPane } from '@renderer/features/split/layout'
@@ -64,24 +65,27 @@ export const TOOLBAR_ITEM_ICON: Record<ToolbarItem, IconSvgElement> = {
 }
 
 /** Platform shortcut token shown in tooltips and the More menu, or null when unbound. */
-export function toolbarItemShortcut(item: ToolbarItem): string | null {
+export function toolbarItemShortcut(
+  item: ToolbarItem,
+  overrides?: CustomShortcutOverrides | null,
+): string | null {
   switch (item) {
     case 'pin':
-      return ALWAYS_ON_TOP_SHORTCUT
+      return resolveShortcut('toggleAlwaysOnTop', overrides)
     case 'search':
-      return 'Mod+K'
+      return resolveShortcut('searchSessions', overrides)
     case 'activity':
       return null
     case 'new-session':
-      return 'Mod+N'
+      return resolveShortcut('newSession', overrides)
     case 'overview':
       return null
     case 'all-history':
       return HISTORY_SHORTCUTS.all
     case 'terminal':
-      return 'Ctrl+`'
+      return resolveShortcut('toggleTerminal', overrides)
     case 'settings':
-      return 'Mod+,'
+      return resolveShortcut('settings', overrides)
   }
 }
 

@@ -27,6 +27,7 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import {
   hostScope,
   HostScopeContext,
@@ -80,6 +81,7 @@ import { useAdvancedSection } from './advanced-section'
 import { useComputerUseSection } from './computer-section'
 import { useMemorySection } from './memory-section'
 import { useProvidersSection } from './providers/providers-section'
+import { useShortcutsSection } from './shortcuts-section'
 import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 import { useSyncSection } from './sync-section-def'
 
@@ -127,6 +129,7 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
     useGeneralSection(),
     useConversationSection(),
     useAppearanceSection(),
+    useShortcutsSection(),
     useNotificationsSection(),
     ...(cloudOff ? [] : [account]),
     sync,
@@ -293,6 +296,7 @@ function SettingsLayout({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isShortcutRecordingActive()) return
       if (isMod(event) && !event.shiftKey && event.key.toLowerCase() === 'f') {
         // A dialog or menu over Settings keeps the focus: the search lies under it.
         if (popupOpen()) return

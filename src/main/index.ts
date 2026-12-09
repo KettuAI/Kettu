@@ -1788,6 +1788,7 @@ async function start(): Promise<void> {
         : remoteArtifacts.runtime(hostId, id, message, answer)
     },
     viewersDir: join(__dirname, '../viewers'),
+    shortcuts: () => settings.get().shortcuts.overrides,
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
@@ -2093,6 +2094,7 @@ async function start(): Promise<void> {
     toggleAlwaysOnTop: () => {
       settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
     },
+    shortcuts: () => settings.get().shortcuts.overrides,
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
   }
   const applyDiagnostics = (until: number | null): void =>
@@ -2116,6 +2118,9 @@ async function start(): Promise<void> {
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()
+    } else if (changed.has('shortcuts')) {
+      // 快捷键覆写变更时立即重建 macOS 原生菜单以同步加速器展示。
+      installMenu(menuDeps)
     }
     if (
       !syncingIslandSetting &&

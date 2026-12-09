@@ -27,7 +27,8 @@ import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { formatShortcut, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
@@ -184,6 +185,8 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
   }
+  const sideChatShortcut = useFormattedShortcut('sideChat')
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   return ROWS.filter(
     (row) =>
       (row.id !== 'swarm' || swarm.hasSwarm) &&
@@ -198,12 +201,7 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     ...row,
     icon: SURFACE_ICON[row.id],
     label: t(`surfaces.list.${row.id}`),
-    shortcut:
-      row.id === 'sideChat'
-        ? formatShortcut('Mod+J')
-        : row.id === 'swarm'
-          ? formatShortcut('Alt+S')
-          : null,
+    shortcut: row.id === 'sideChat' ? sideChatShortcut : row.id === 'swarm' ? swarmShortcut : null,
     off: reasons[row.id] ? t(OFF_TEXT[reasons[row.id]!]) : null,
     live: (row.id === 'computer' && computer) || (row.id === 'swarm' && swarmActive),
     open: !!tabs?.some((tab) => tab === row.id),

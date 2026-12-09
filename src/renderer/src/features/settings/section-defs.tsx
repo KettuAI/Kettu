@@ -25,7 +25,7 @@ import { originLabel } from '@shared/browser'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { programHere } from '@renderer/features/agents/harness-problem'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -445,8 +445,9 @@ export function useAppearanceSection(): SectionDef {
     zoomIn: zoomKeys[0],
     zoomOut: zoomKeys[1],
   })
+  const alwaysOnTopShortcut = useFormattedShortcut('toggleAlwaysOnTop')
   const alwaysOnTopDescription = t('appearance.alwaysOnTop.description', {
-    shortcut: formatShortcut(ALWAYS_ON_TOP_SHORTCUT),
+    shortcut: alwaysOnTopShortcut,
   })
   return {
     id: 'appearance',

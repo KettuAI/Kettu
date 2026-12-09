@@ -10,7 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ToolbarItem, ToolbarSide } from '@shared/settings'
-import { ALWAYS_ON_TOP_SHORTCUT, toggleAlwaysOnTop } from '@renderer/app/always-on-top'
+import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   ContextMenu,
@@ -39,7 +39,12 @@ import {
   searchButtonLabel,
 } from '@renderer/features/sidebar/activity-sessions'
 import { useActivityCounts } from '@renderer/features/sidebar/use-activity-sessions'
-import { formatShortcut, isMac } from '@renderer/lib/platform'
+import { formatShortcut } from '@renderer/lib/platform'
+import {
+  useAriaShortcut,
+  useFormattedShortcut,
+  useShortcutOverrides,
+} from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSearch, toggleSidebarActivity, useViewStore } from '@renderer/stores/view'
@@ -139,6 +144,8 @@ export function ToolbarItemButton({ item, side }: { item: ToolbarItem; side: Too
 function PinToolbarButton({ side }: { side: ToolbarSide }) {
   const { t } = useTranslation('shell')
   const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
+  const shortcut = useFormattedShortcut('toggleAlwaysOnTop')
+  const ariaKey = useAriaShortcut('toggleAlwaysOnTop')
   const label = pinned ? t('topBar.unpinWindow') : t('topBar.pinWindow')
   return (
     <ToolbarButtonShell
@@ -146,7 +153,7 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
       side={side}
       tooltip={
         <span>
-          {label} <span className="opacity-60">{formatShortcut(ALWAYS_ON_TOP_SHORTCUT)}</span>
+          {label} <span className="opacity-60">{shortcut}</span>
         </span>
       }
       button={
@@ -157,7 +164,7 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
           data-pin-window=""
           aria-label={label}
           aria-pressed={pinned}
-          aria-keyshortcuts={isMac ? 'Meta+Shift+P' : 'Control+Shift+P'}
+          aria-keyshortcuts={ariaKey}
           onClick={toggleAlwaysOnTop}
           className={TITLE_BUTTON}
         />
@@ -171,7 +178,8 @@ function PinToolbarButton({ side }: { side: ToolbarSide }) {
 function SearchToolbarButton({ side }: { side: ToolbarSide }) {
   const { t } = useTranslation('sidebar')
   const searchOpen = useViewStore((s) => s.searchOpen)
-  const shortcut = formatShortcut('Mod+K')
+  const shortcut = useFormattedShortcut('searchSessions')
+  const ariaKey = useAriaShortcut('searchSessions')
   const name = t('nav.search')
   const ariaLabel = searchButtonLabel(name, shortcut)
   return (
@@ -190,7 +198,7 @@ function SearchToolbarButton({ side }: { side: ToolbarSide }) {
           data-toolbar-side={side}
           data-sidebar-search=""
           aria-label={ariaLabel}
-          aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}
+          aria-keyshortcuts={ariaKey}
           aria-haspopup="dialog"
           aria-expanded={searchOpen}
           onClick={() => showSearch(true)}
@@ -263,7 +271,8 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
   const { t } = useTranslation('shell')
   const panel = useFocusedTerminalPanel()
   const name = t('toolbar.items.terminal')
-  const shortcut = formatShortcut('Ctrl+`')
+  const shortcut = useFormattedShortcut('toggleTerminal')
+  const ariaKey = useAriaShortcut('toggleTerminal')
   return (
     <ToolbarButtonShell
       item="terminal"
@@ -279,7 +288,7 @@ function TerminalToolbarButton({ side }: { side: ToolbarSide }) {
           data-toolbar-item="terminal"
           data-toolbar-side={side}
           aria-label={name}
-          aria-keyshortcuts="Control+`"
+          aria-keyshortcuts={ariaKey}
           disabled={!panel}
           onClick={() => runToolbarItem('terminal')}
           className={TITLE_BUTTON}
@@ -299,8 +308,9 @@ function ActionToolbarButton({
   side: ToolbarSide
 }) {
   const { t } = useTranslation('shell')
+  const overrides = useShortcutOverrides()
   const name = t(`toolbar.items.${item}`)
-  const shortcutToken = toolbarItemShortcut(item)
+  const shortcutToken = toolbarItemShortcut(item, overrides)
   const shortcut = shortcutToken ? formatShortcut(shortcutToken) : null
   return (
     <ToolbarButtonShell
@@ -339,6 +349,7 @@ export function ToolbarMoreButton({ folded }: { folded: readonly ToolbarItem[] }
   const { t } = useTranslation('shell')
   const { t: ts } = useTranslation('sidebar')
   const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
+  const overrides = useShortcutOverrides()
   const counts = useActivityCounts()
   const terminalPanel = useFocusedTerminalPanel()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -386,7 +397,7 @@ export function ToolbarMoreButton({ folded }: { folded: readonly ToolbarItem[] }
       </Tooltip>
       <DropdownMenuContent align="start" sideOffset={4} className="min-w-52">
         {folded.map((item) => {
-          const shortcutToken = toolbarItemShortcut(item)
+          const shortcutToken = toolbarItemShortcut(item, overrides)
           const shortcut = shortcutToken ? formatShortcut(shortcutToken) : null
           if (item === 'pin') {
             if (pinned) {

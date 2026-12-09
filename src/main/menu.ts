@@ -1,6 +1,13 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
 import type { AppCommand } from '@shared/ipc'
 import type { ZoomStep } from '@shared/settings'
+import {
+  menuRegistersAcceleratorOnMac,
+  resolveShortcut,
+  toElectronAccelerator,
+  type CustomizableShortcutId,
+  type CustomShortcutOverrides,
+} from '@shared/shortcuts'
 import { isDebugRun } from './debug-mode'
 import { sendCommand, sendEvent } from './events'
 import { t } from './i18n'
@@ -17,6 +24,8 @@ export interface MenuDeps {
   alwaysOnTop(): boolean
   /** 切换主窗口置顶状态。 */
   toggleAlwaysOnTop(): void
+  /** 读取当前自定义快捷键覆写表，用于动态同步 macOS 菜单加速器。 */
+  shortcuts?(): CustomShortcutOverrides
   reportProblem(): void
 }
 
@@ -64,6 +73,17 @@ export function installMenu(deps: MenuDeps): void {
     return
   }
   const name = app.name
+  const shortcutOverrides = deps.shortcuts?.()
+  // 动态解析菜单加速器：未覆写的默认 Mod 项保持原生注册，用户覆写或非 Mod 项仅展示提示并交由渲染进程做焦点隔离。
+  const menuAccelerator = (
+    id: CustomizableShortcutId,
+  ): Pick<MenuItemConstructorOptions, 'accelerator' | 'registerAccelerator'> => {
+    const binding = resolveShortcut(id, shortcutOverrides)
+    const accelerator = toElectronAccelerator(binding, 'darwin')
+    return menuRegistersAcceleratorOnMac(id, shortcutOverrides)
+      ? { accelerator }
+      : { accelerator, registerAccelerator: false }
+  }
   const toggleDevToolsItem: MenuItemConstructorOptions = {
     label: t('menu.toggleDevTools'),
     accelerator: 'Alt+Cmd+I',
@@ -102,7 +122,7 @@ export function installMenu(deps: MenuDeps): void {
         { type: 'separator' },
         {
           label: t('menu.settings'),
-          accelerator: 'Cmd+,',
+          ...menuAccelerator('settings'),
           click: () => sendCommand({ kind: 'open-settings' }),
         },
         { type: 'separator' },
@@ -124,17 +144,17 @@ export function installMenu(deps: MenuDeps): void {
       submenu: [
         {
           label: t('menu.openProject'),
-          accelerator: 'Cmd+O',
+          ...menuAccelerator('openProject'),
           click: () => sendCommand({ kind: 'open-project' }),
         },
         {
           label: t('menu.newSession'),
-          accelerator: 'Cmd+N',
+          ...menuAccelerator('newSession'),
           click: () => sendCommand({ kind: 'new-session' }),
         },
         {
           label: t('menu.newSessionNoProject'),
-          accelerator: 'CmdOrCtrl+Shift+N',
+          ...menuAccelerator('newSessionNoProject'),
           click: () => sendCommand({ kind: 'new-session-no-project' }),
         },
         { type: 'separator' },
@@ -181,7 +201,7 @@ export function installMenu(deps: MenuDeps): void {
       submenu: [
         {
           label: t('menu.toggleSidebar'),
-          accelerator: 'Cmd+B',
+          ...menuAccelerator('toggleSidebar'),
           click: () => toCurrentWindow({ kind: 'toggle-sidebar' }),
         },
         { type: 'separator' },
@@ -241,7 +261,7 @@ export function installMenu(deps: MenuDeps): void {
           label: t('menu.alwaysOnTop'),
           type: 'checkbox',
           checked: deps.alwaysOnTop(),
-          accelerator: 'Shift+Cmd+P',
+          ...menuAccelerator('toggleAlwaysOnTop'),
           click: () => deps.toggleAlwaysOnTop(),
         },
         { type: 'separator' },

@@ -19,7 +19,8 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { isMultiAgentSlashCommand } from '@renderer/features/swarm/swarm-model'
 import '@renderer/features/swarm/swarm.css'
-import { formatShortcut, menuCollisionPadding } from '@renderer/lib/platform'
+import { menuCollisionPadding } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { BotView } from '@shared/bots'
@@ -1053,6 +1054,7 @@ function SlashItem({
 
 function SlashSource({ command, agentId }: { command: SlashCommand; agentId: AgentId | null }) {
   const { t } = useTranslation('composer')
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const name = commandSourceName(command.source, t)
   const skill = isSkillCommand(command)
   const lower = command.name.trim().toLowerCase()
@@ -1068,7 +1070,7 @@ function SlashSource({ command, agentId }: { command: SlashCommand; agentId: Age
     return (
       <span className="flex items-center gap-1.5">
         <span className="ksw-badge ksw-badge--sm ksw-badge--accent">
-          {t('slash.swarmBoardBadge', { shortcut: formatShortcut('Alt+S') })}
+          {t('slash.swarmBoardBadge', { shortcut: swarmShortcut })}
         </span>
       </span>
     )

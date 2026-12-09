@@ -39,7 +39,8 @@ import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import '@renderer/features/swarm/swarm.css'
 import { errorMessage, host } from '@renderer/lib/host'
-import { formatShortcut, platform } from '@renderer/lib/platform'
+import { platform } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -293,6 +294,7 @@ function DockEntryRow({
   const { t: tControl } = useTranslation('control')
   const { t: tSession } = useTranslation('session')
   const { t: tTerminal } = useTranslation('terminal')
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const textId = useId()
   const agentName = handlers.agent?.name ?? tControl('agent')
   const b = <b dir="auto" />
@@ -745,7 +747,7 @@ function DockEntryRow({
       )
       actions = (
         <>
-          <kbd className="ksw-dock-kbd">{formatShortcut('Alt+S')}</kbd>
+          <kbd className="ksw-dock-kbd">{swarmShortcut}</kbd>
           <button
             type="button"
             className="ks-tray-btn ks-tray-btn--quiet"

@@ -1,8 +1,18 @@
 import { useEffect } from 'react'
 import { stepZoom, type ZoomStep } from '@shared/settings'
+import {
+  isCustomizedShortcut,
+  matchesShortcutEvent,
+  pageHandlesCustomizableShortcut,
+  resolveShortcut,
+  shouldAllowShortcutInFocus,
+  type CustomizableShortcutId,
+  type ShortcutFocusContext,
+} from '@shared/shortcuts'
 import { recordAction } from '@renderer/lib/action-log'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
@@ -65,61 +75,160 @@ export function isNewSessionNoProjectKey(
   return event.shiftKey && (event.code === 'KeyN' || event.key.toLowerCase() === 'n')
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'submit',
+  'reset',
+  'checkbox',
+  'radio',
+  'file',
+  'image',
+  'range',
+  'color',
+  'hidden',
+])
+
+/** 判断节点是否属于表单文本输入控件（input/textarea/select/contenteditable）。 */
+function isTextFormControl(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false
+  const el = target as Partial<HTMLElement>
+  const tag = el.tagName?.toUpperCase()
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (tag === 'INPUT') {
+    const input = target as HTMLInputElement
+    if (input.disabled || input.readOnly) return false
+    return !NON_TEXT_INPUT_TYPES.has((input.type || 'text').toLowerCase())
+  }
+  return Boolean(el.isContentEditable)
+}
+
+/** 采集当前按键发生时的焦点区域上下文，供共享焦点隔离策略判定。 */
+function collectFocusContext(
+  target: EventTarget | null,
+  activeElement: Element | null,
+): { focus: ShortcutFocusContext; terminalHost: Element | null } {
+  const terminalHost =
+    closestElement(activeElement, '[data-terminal]') ?? closestElement(target, '[data-terminal]')
+  const inTerminal =
+    terminalHost !== null ||
+    closestMatch(activeElement, '[data-bottom-terminal]') ||
+    closestMatch(target, '[data-bottom-terminal]')
+  const inCodeEditor =
+    closestMatch(target, '[data-code-editor]') || closestMatch(activeElement, '[data-code-editor]')
+  const inComposer =
+    !inCodeEditor &&
+    (closestMatch(target, '.cm-content, .cm-editor') ||
+      closestMatch(activeElement, '.cm-content, .cm-editor'))
+  const inTextInput =
+    !inCodeEditor && !inComposer && (isTextFormControl(target) || isTextFormControl(activeElement))
+
+  return {
+    terminalHost,
+    focus: {
+      recording: isShortcutRecordingActive(),
+      inTerminal,
+      inCodeEditor,
+      inTextInput,
+      inComposer,
+    },
+  }
+}
+
 /**
- * App-wide shortcuts. On macOS, Cmd+O, Cmd+N, Cmd+Shift+N, Cmd+, Cmd+B and Cmd+Y are menu
- * accelerators that arrive as app commands, and the zoom keys are menu items, so they are not
- * handled here; a browser has no menu, so the web client handles the menu shortcuts and leaves zoom
- * to the browser. Cmd+[ and Cmd+] are menu items too, but the page takes them first, and the menu
- * gets them only when the page leaves them, as under a dialog or menu. While a terminal has focus
- * on Windows and Linux, only the terminal, zoom and Shift-qualified app shortcuts reach the app,
- * since Ctrl+B, Ctrl+H, Ctrl+L and Ctrl+N mean something to the shell.
+ * 全局应用快捷键分发器：
+ * - 核心 15 项操作基于 `@shared/shortcuts` 可覆写注册表动态解析并执行严格焦点隔离；
+ * - 录制态、IME 输入法组合态、内置终端、代码编辑器及表单输入框按焦点上下文隔离，避免劫持输入或终端控制键；
+ * - 未自定义的 macOS 原生菜单快捷键保持由系统菜单处理，自定义或非 Mod 键由页面统一接管。
  */
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
     const client = window.kettu.client
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
-      if (event.isComposing) {
+      if (event.isComposing || event.keyCode === 229) {
         // The input method has had the key by now, so preventing it leaves the composition be.
         if (keepHistoryKey(event, platform)) event.preventDefault()
         return
       }
-      const view = useViewStore.getState()
-      const terminalHost = closestElement(document.activeElement, '[data-terminal]')
-      const inTerminal = terminalHost !== null
+      const { focus, terminalHost } = collectFocusContext(event.target, document.activeElement)
+      // 快捷键录制态期间绝不触发任何应用快捷键。
+      if (focus.recording) return
 
-      if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === 'Backquote') {
-        // A session's More menu opens its own session's terminal on this key.
-        if (document.querySelector(MENU_OPENS_TERMINAL)) return
-        event.preventDefault()
+      const view = useViewStore.getState()
+      const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
+      const inTerminal = focus.inTerminal
+
+      const matchCustom = (id: CustomizableShortcutId): boolean => {
+        const binding = resolveShortcut(id, overrides)
+        if (!matchesShortcutEvent(event, binding, platform)) return false
+        if (!pageHandlesCustomizableShortcut(id, overrides, platform, client)) return false
+        const customized = isCustomizedShortcut(id, overrides, platform)
+        return shouldAllowShortcutInFocus(id, binding, focus, platform, customized)
+      }
+
+      const resolveTerminalPanel = (): string | null => {
         // When focus is inside a side panel (including a retained split panel), toggle that
         // panel's terminal; otherwise toggle the focused split pane's own terminal.
         const sidePanelKey =
           closestElement(document.activeElement, '[data-side-panel]')?.getAttribute(
             'data-side-panel',
           ) || null
-        const panel = sessionsShown(view.main)
-          ? (sidePanelKey ??
+        if (sessionsShown(view.main)) {
+          return (
+            sidePanelKey ??
             panelOf(
               focusedPane(view.layout).view,
               view.projectPath,
               useProjectsStore.getState().projects,
-            ))
-          : view.main.kind === 'bot'
-            ? shownPanel(view)
-            : null
+            )
+          )
+        }
+        return view.main.kind === 'bot' ? shownPanel(view) : null
+      }
+
+      // 1. 切换终端（可自定义，默认 Ctrl+`）。
+      if (matchCustom('toggleTerminal')) {
+        // A session's More menu opens its own session's terminal on Ctrl+`.
+        if (
+          event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          event.code === 'Backquote' &&
+          document.querySelector(MENU_OPENS_TERMINAL)
+        ) {
+          return
+        }
+        event.preventDefault()
+        const panel = resolveTerminalPanel()
         if (!panel || view.settings.open) return
-        if (event.shiftKey) emitAppEvent({ kind: 'new-terminal', panel })
-        else toggleTerminal(panel)
+        toggleTerminal(panel)
         return
       }
 
+      // 固定内置：新建终端（Ctrl+Shift+`）。
+      if (
+        event.ctrlKey &&
+        event.shiftKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.code === 'Backquote'
+      ) {
+        event.preventDefault()
+        const panel = resolveTerminalPanel()
+        if (!panel || view.settings.open) return
+        emitAppEvent({ kind: 'new-terminal', panel })
+        return
+      }
+
+      // 2. 固定内置：历史后退 / 前进。
       const step = historyStep(event, platform)
       if (step) {
         if (popupOpen()) return
         return run(event, step === 'back' ? back : forward)
       }
 
+      // 3. 固定内置：内置浏览器 DevTools。
       const inBrowser =
         closestMatch(event.target, '[data-browser-panel]') ||
         closestMatch(document.activeElement, '[data-browser-panel]')
@@ -133,14 +242,9 @@ export function useKeyboardShortcuts(): void {
         return run(event, () => emitAppEvent({ kind: 'toggle-browser-devtools' }))
       }
 
-      // Alt+S：在存在 Swarm 的会话（含其 Worker 子会话）中快速开关右侧 Swarm 面板。
+      // 4. 可自定义：Swarm 面板开关（默认 Alt+S）。
       if (
-        event.altKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.shiftKey &&
-        event.code === 'KeyS' &&
-        !inTerminal &&
+        matchCustom('toggleSwarm') &&
         !view.settings.open &&
         !layerOpen() &&
         sessionsShown(view.main)
@@ -159,23 +263,91 @@ export function useKeyboardShortcuts(): void {
         }
       }
 
-      if (!isMod(event) || event.altKey) return
-      const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
-      if (zoom !== null) return run(event, () => zoomBy(zoom))
-      if (pageHandlesAlwaysOnTopKey(platform, client) && isAlwaysOnTopKey(event)) {
+      // 5. 可自定义：窗口置顶（仅桌面端）。
+      if (client === 'desktop' && matchCustom('toggleAlwaysOnTop')) {
         if (event.repeat) {
           event.preventDefault()
           return
         }
         return run(event, toggleAlwaysOnTop)
       }
-      if (pageHandlesMenuKeys(platform, client) && isNewSessionNoProjectKey(event)) {
+
+      // 6. 可自定义：新建无项目会话。
+      if (matchCustom('newSessionNoProject')) {
         if (event.repeat) {
           event.preventDefault()
           return
         }
         return run(event, newSessionNoProject)
       }
+
+      // 7. 可自定义：快捷键一览弹窗。
+      if (matchCustom('showShortcuts')) {
+        return run(event, () => toggleShortcuts(popupOpen()))
+      }
+
+      // 8. 可自定义：全局搜索 / 命令面板。
+      if (matchCustom('searchSessions')) {
+        if (event.repeat) {
+          event.preventDefault()
+          return
+        }
+        return run(event, () => toggleSearch(layerOpen()))
+      }
+
+      // 9. 可自定义：打开项目 / 新建会话 / 设置 / 侧边栏。
+      if (client === 'desktop' && matchCustom('openProject')) {
+        return run(event, () => void openProjectDialog())
+      }
+      if (matchCustom('newSession')) {
+        return run(event, newSession)
+      }
+      if (matchCustom('settings')) {
+        return run(event, () => openSettings())
+      }
+      if (matchCustom('toggleSidebar')) {
+        return run(event, toggleSidebar)
+      }
+
+      // 10. 可自定义：上一会话 / 下一会话。
+      if (matchCustom('previousSession')) {
+        return run(event, () => stepSession(-1))
+      }
+      if (matchCustom('nextSession')) {
+        return run(event, () => stepSession(1))
+      }
+
+      // 11. 可自定义：聚焦输入框（终端内保持由下方固定 Mod+L 处理选中询问）。
+      if (!inTerminal && matchCustom('focusComposer')) {
+        return run(event, () => emitAppEvent({ kind: 'focus-composer' }))
+      }
+
+      // 12. 可自定义：侧聊开关 / 聚焦。
+      if (matchCustom('sideChat') && view.main.kind === 'session' && !view.settings.open) {
+        const { sessionId } = view.main
+        const origin = useSessionsStore.getState().byId[sessionId]?.origin
+        if (origin !== undefined && origin !== 'subagent') {
+          const inside = !!(document.activeElement as HTMLElement | null)?.closest('.kc-rail')
+          return run(event, () => toggleSideChatFocus(sessionId, inside))
+        }
+      }
+
+      // 13. 可自定义：消息大纲 / 跳转消息。
+      if (
+        matchCustom('jumpToMessage') &&
+        view.main.kind === 'session' &&
+        !view.settings.open &&
+        !usedPane() &&
+        (!layerOpen() || shown('[data-outline-card]'))
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'toggle-outline' }))
+      }
+
+      // 14. 以下为固定内置的 Mod 组合快捷键（缩放、分屏 1-9、查找、关闭、历史、附件等）。
+      if (!isMod(event) || event.altKey) return
+      const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
+      if (zoom !== null) return run(event, () => zoomBy(zoom))
+
       if (inTerminal && !isMac) {
         const lower = event.key.toLowerCase()
         const selection = window.getSelection()?.toString() ?? ''
@@ -183,11 +355,6 @@ export function useKeyboardShortcuts(): void {
           (lower === 'l' && !event.shiftKey && Boolean(selection)) ||
           (lower === 'f' && event.shiftKey)
         if (!allowed) return
-      }
-
-      // The Files pane's editor keeps this key, which comments the selected lines there.
-      if (event.key === '/' && !inCodeEditor(event.target)) {
-        return run(event, () => toggleShortcuts(popupOpen()))
       }
 
       // Mod+1 to Mod+9 focus a pane of the split, unless Settings covers it, no pane is there, or a
@@ -212,8 +379,6 @@ export function useKeyboardShortcuts(): void {
         key === 'p' &&
         !event.shiftKey &&
         !inTerminal &&
-        !closestMatch(document.activeElement, '[data-bottom-terminal]') &&
-        !closestMatch(event.target, '[data-terminal], [data-bottom-terminal]') &&
         !view.settings.open &&
         !view.searchOpen &&
         !view.shortcutsOpen &&
@@ -228,15 +393,7 @@ export function useKeyboardShortcuts(): void {
           return run(event, () => emitAppEvent({ kind: 'focus-files-search', panel }))
         }
       }
-      // A terminal on Windows and Linux never reaches here: Ctrl+K deletes to the end of the line.
-      if (key === 'k' && !event.shiftKey && !event.repeat) {
-        return run(event, () => toggleSearch(layerOpen()))
-      }
       if (pageHandlesMenuKeys(platform, client) && !event.shiftKey) {
-        if (key === 'o') return run(event, () => void openProjectDialog())
-        if (key === 'n') return run(event, newSession)
-        if (key === ',') return run(event, () => openSettings())
-        if (key === 'b') return run(event, toggleSidebar)
         if (key === historyKey(platform)) return run(event, () => toggleHistory(layerOpen()))
         // A tab or the session; with none to close the key is the window's, or the browser's.
         if (key === 'w') {
@@ -244,8 +401,8 @@ export function useKeyboardShortcuts(): void {
           return
         }
       }
-      // The Files pane's editor keeps Mod+U and Mod+Shift+[ and ], as it does Mod+/ above.
-      const editing = inCodeEditor(event.target)
+      // The Files pane's editor keeps Mod+U.
+      const editing = focus.inCodeEditor
       if (
         key === 'u' &&
         !event.shiftKey &&
@@ -259,6 +416,7 @@ export function useKeyboardShortcuts(): void {
       if (
         key === 'f' &&
         inTerminal &&
+        terminalHost &&
         (isMac ? !event.shiftKey : event.shiftKey) &&
         !view.settings.open &&
         !layerOpen()
@@ -301,43 +459,14 @@ export function useKeyboardShortcuts(): void {
       ) {
         return run(event, () => emitAppEvent({ kind: 'open-add-menu' }))
       }
-      if (key === 'l' && !event.shiftKey) {
-        return run(event, () =>
-          emitAppEvent({ kind: inTerminal ? 'ask-selection' : 'focus-composer' }),
-        )
-      }
-      // The side chat of the session in focus; a sub-agent's page has none.
-      if (key === 'j' && !event.shiftKey && view.main.kind === 'session' && !view.settings.open) {
-        const { sessionId } = view.main
-        const origin = useSessionsStore.getState().byId[sessionId]?.origin
-        if (origin !== undefined && origin !== 'subagent') {
-          const inside = !!(document.activeElement as HTMLElement | null)?.closest('.kc-rail')
-          return run(event, () => toggleSideChatFocus(sessionId, inside))
-        }
-      }
-      // The message outline's list with its filter, for the session in focus.
-      if (
-        key === 'j' &&
-        event.shiftKey &&
-        !editing &&
-        !inTerminal &&
-        view.main.kind === 'session' &&
-        !view.settings.open &&
-        !usedPane() &&
-        (!layerOpen() || shown('[data-outline-card]'))
-      ) {
-        return run(event, () => emitAppEvent({ kind: 'toggle-outline' }))
-      }
-      if (
-        event.shiftKey &&
-        !editing &&
-        (event.code === 'BracketLeft' || event.code === 'BracketRight')
-      ) {
-        return run(event, () => stepSession(event.code === 'BracketLeft' ? -1 : 1))
+      // 终端内 Mod+L 询问选中内容（与可自定义的 focusComposer 解耦）。
+      if (key === 'l' && !event.shiftKey && inTerminal) {
+        return run(event, () => emitAppEvent({ kind: 'ask-selection' }))
       }
     }
     // In the bubble phase, once the Files pane's editor has used the key or left it.
     const onHistoryKey = (event: KeyboardEvent) => {
+      if (isShortcutRecordingActive()) return
       if (keepHistoryKey(event, platform)) event.preventDefault()
     }
     // The mouse's back and forward buttons.

@@ -255,6 +255,7 @@ export function StopShortcut({
         )}
         <button
           type="button"
+          data-shortcut-recorder={recording ? 'recording' : 'idle'}
           aria-label={t('computer.stopShortcut.change')}
           title={t('computer.stopShortcut.change')}
           onClick={() => {

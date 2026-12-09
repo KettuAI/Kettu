@@ -59,6 +59,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -309,6 +310,7 @@ function TerminalBottomHeader({
   allowMoveToSide: boolean
 }) {
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
+  const toggleTerminalShortcut = useFormattedShortcut('toggleTerminal')
   const sessionId = panelSession(panel)
   const readOnly = useSessionsStore((s) =>
     isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
@@ -502,7 +504,7 @@ function TerminalBottomHeader({
         )}
         <PanelButton
           label={t('terminal:panel.hide')}
-          shortcut={formatShortcut('Ctrl+`')}
+          shortcut={toggleTerminalShortcut}
           size="icon-xs"
           onClick={() => closeBottomTerminal(panel)}
         >

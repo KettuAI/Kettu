@@ -24,6 +24,7 @@
   "shortcuts": {
     "title": "键盘快捷键",
     "search": "搜索快捷键",
+    "customize": "自定义快捷键…",
     "noMatch": "没有匹配的快捷键。",
     "newSession": "新会话",
     "newSessionNoProject": "新建无项目会话",

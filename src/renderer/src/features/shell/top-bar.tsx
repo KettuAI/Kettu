@@ -8,7 +8,7 @@ import {
 } from 'react'
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { ALWAYS_ON_TOP_SHORTCUT, toggleAlwaysOnTop } from '@renderer/app/always-on-top'
+import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BackForward } from '@renderer/features/shell/back-forward'
@@ -18,7 +18,8 @@ import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
 import { ToolbarButtonShell, ToolbarItemButton } from '@renderer/features/shell/toolbar-buttons'
 import { useToolbarStore, visibleToolbarItems } from '@renderer/features/shell/toolbar-model'
 import { useNotices } from '@renderer/features/sidebar/notices'
-import { formatShortcut, hasBand, isMac, isWeb } from '@renderer/lib/platform'
+import { hasBand, isWeb } from '@renderer/lib/platform'
+import { useAriaShortcut, useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -77,6 +78,8 @@ export function TitleBandActions() {
 export function WindowPinButton({ className }: { className?: string }) {
   const { t } = useTranslation('shell')
   const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
+  const shortcut = useFormattedShortcut('toggleAlwaysOnTop')
+  const ariaKey = useAriaShortcut('toggleAlwaysOnTop')
   if (isWeb) return null
   const label = pinned ? t('topBar.unpinWindow') : t('topBar.pinWindow')
   return (
@@ -88,7 +91,7 @@ export function WindowPinButton({ className }: { className?: string }) {
             data-pin-window=""
             aria-label={label}
             aria-pressed={pinned}
-            aria-keyshortcuts={isMac ? 'Meta+Shift+P' : 'Control+Shift+P'}
+            aria-keyshortcuts={ariaKey}
             onClick={toggleAlwaysOnTop}
             className={cn(TITLE_BUTTON, className)}
           />
@@ -98,7 +101,7 @@ export function WindowPinButton({ className }: { className?: string }) {
       </TooltipTrigger>
       <TooltipContent side="bottom" className="px-2.25 py-1.5">
         <span>
-          {label} <span className="opacity-60">{formatShortcut(ALWAYS_ON_TOP_SHORTCUT)}</span>
+          {label} <span className="opacity-60">{shortcut}</span>
         </span>
       </TooltipContent>
     </Tooltip>
@@ -260,6 +263,7 @@ export function SidebarToggle({ className }: { className?: string }) {
   // Hidden, the sidebar's notices are out of sight, so the toggle marks and names them.
   const notices = shown ? null : summary
   const label = shown ? t('topBar.hideSidebar') : t('topBar.showSidebar')
+  const sidebarShortcut = useFormattedShortcut('toggleSidebar')
   return (
     <ToolbarButtonShell
       tooltipDisabled={peeking}
@@ -267,7 +271,7 @@ export function SidebarToggle({ className }: { className?: string }) {
       tooltip={
         <>
           <span>
-            {label} <span className="opacity-60">{formatShortcut('Mod+B')}</span>
+            {label} <span className="opacity-60">{sidebarShortcut}</span>
           </span>
           {notices?.labels.map((notice) => (
             <span key={notice} className="opacity-60">

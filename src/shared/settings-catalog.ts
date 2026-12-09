@@ -38,6 +38,11 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from './settings'
+import {
+  CUSTOMIZABLE_SHORTCUT_MAP,
+  resolveShortcut,
+  type CustomizableShortcutId,
+} from './shortcuts'
 import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './started-sessions'
 import type { AgentId, HarnessId } from './thread'
 import { WORKING_STEP_LIMITS } from './workflow'
@@ -46,6 +51,7 @@ export const SETTINGS_SECTIONS = [
   'general',
   'conversation',
   'appearance',
+  'shortcuts',
   'agents',
   'harnesses',
   'providers',
@@ -334,6 +340,23 @@ function sidebarPage(page: SidebarPage): CatalogEntry {
       const others = file.appearance.sidebarHidden.filter((hidden) => hidden !== page)
       return { appearance: { sidebarHidden: value === true ? others : [...others, page] } }
     },
+  }
+}
+
+/** 单项可自定义快捷键在设置目录中的元数据，支持设置搜索检索与高亮跳转。 */
+function customShortcut(id: CustomizableShortcutId): CatalogEntry {
+  const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
+  return {
+    section: 'shortcuts',
+    row: `shortcut-${id}`,
+    group: `shortcuts.groups.${def.group}`,
+    name: `shortcuts.items.${id}.name`,
+    description: `shortcuts.items.${id}.description`,
+    keywords: 'shortcuts.keywords',
+    part: 'desktop',
+    kind: 'info',
+    ...(def.desktopOnly ? { on: (ctx) => ctx.desktop } : {}),
+    get: (file) => resolveShortcut(id, file.shortcuts?.overrides),
   }
 }
 
@@ -3007,6 +3030,21 @@ const ENTRIES = {
     kind: 'list',
     access: 'read',
   },
+  'shortcuts.newSession': customShortcut('newSession'),
+  'shortcuts.newSessionNoProject': customShortcut('newSessionNoProject'),
+  'shortcuts.searchSessions': customShortcut('searchSessions'),
+  'shortcuts.openProject': customShortcut('openProject'),
+  'shortcuts.settings': customShortcut('settings'),
+  'shortcuts.toggleSidebar': customShortcut('toggleSidebar'),
+  'shortcuts.toggleAlwaysOnTop': customShortcut('toggleAlwaysOnTop'),
+  'shortcuts.showShortcuts': customShortcut('showShortcuts'),
+  'shortcuts.previousSession': customShortcut('previousSession'),
+  'shortcuts.nextSession': customShortcut('nextSession'),
+  'shortcuts.jumpToMessage': customShortcut('jumpToMessage'),
+  'shortcuts.toggleSwarm': customShortcut('toggleSwarm'),
+  'shortcuts.focusComposer': customShortcut('focusComposer'),
+  'shortcuts.sideChat': customShortcut('sideChat'),
+  'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
 } as const satisfies Record<string, CatalogEntry>
 
 export type SettingId = keyof typeof ENTRIES

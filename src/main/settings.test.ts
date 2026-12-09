@@ -24,9 +24,11 @@ import {
 import { CATALOG } from '@shared/settings-catalog'
 import { SettingsStore } from './settings'
 import {
+  changedSections,
   effectiveDirect,
   hostSettings,
   mergeSettings,
+  parseSettingsFile,
   reachesHost,
   terminalSettings,
   validateSettingsPatch,
@@ -3578,5 +3580,74 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     const applied = withHostSettings(localChanged, olderPart)
     expect(applied.remote.allowUserForwards).toBe(false)
     expect(applied.remote.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
+  })
+})
+
+describe('customizable keyboard shortcuts settings (#4388)', () => {
+  it('validates, normalizes, merges and resets shortcuts.overrides', () => {
+    const valid = validateSettingsPatch({
+      shortcuts: {
+        overrides: {
+          searchSessions: 'shift+cmd+k',
+          toggleSidebar: 'Mod+B',
+          toggleTerminal: 'F12',
+        },
+      },
+    })
+    const merged = mergeSettings(DEFAULT_SETTINGS, valid)
+    // 归一化格式并自动剔除与默认值相同的 toggleSidebar (Mod+B)。
+    expect(merged.shortcuts.overrides).toEqual({
+      searchSessions: 'Mod+Shift+K',
+      toggleTerminal: 'F12',
+    })
+    expect(changedSections(DEFAULT_SETTINGS, merged).has('shortcuts')).toBe(true)
+
+    // 全局恢复默认。
+    const reset = mergeSettings(merged, validateSettingsPatch({ shortcuts: { overrides: {} } }))
+    expect(reset.shortcuts.overrides).toEqual({})
+
+    // 拒绝非法覆写：非对象、未知动作 ID、缺修饰单键、系统保留键、非法格式。
+    expect(() => validateSettingsPatch({ shortcuts: { overrides: [] as never } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { unknownKey: 'Mod+K' } as never } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { searchSessions: 'K' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { searchSessions: 'Mod+C' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { searchSessions: 'Mod+Q' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { overrides: { searchSessions: 'Mod+Invalid' } } }),
+    ).toThrow()
+  })
+
+  it('leniently loads shortcuts.overrides from settings.json, keeping valid entries and dropping bad ones', () => {
+    const loaded = parseSettingsFile({
+      version: 1,
+      shortcuts: {
+        overrides: {
+          searchSessions: 'shift+mod+k',
+          toggleSidebar: 'Mod+B',
+          newSession: 'Mod+C',
+          openProject: 'A',
+          bogusAction: 'Mod+Shift+E',
+        },
+      },
+    })
+    expect(loaded.settings.shortcuts.overrides).toEqual({
+      searchSessions: 'Mod+Shift+K',
+    })
+    expect(loaded.problems.length).toBeGreaterThanOrEqual(3)
+
+    const badRoot = parseSettingsFile({
+      version: 1,
+      shortcuts: { overrides: 'not-an-object' },
+    })
+    expect(badRoot.settings.shortcuts.overrides).toEqual({})
+    expect(badRoot.problems).toContain('"shortcuts.overrides" must be an object')
   })
 })

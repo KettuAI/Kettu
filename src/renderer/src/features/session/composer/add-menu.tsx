@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next'
 import type { SlashCommand } from '@shared/thread'
 import type { ComposerAddSection } from '@renderer/components/affect/chat-composer'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { shownSidePane, useViewStore } from '@renderer/stores/view'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -50,6 +51,7 @@ export function useAddMenu({
   onSideChat?: () => void
 }): { sections: ComposerAddSection[]; onAttach: (id: string) => void; disabled?: string } {
   const { t } = useTranslation('composer')
+  const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
   const { disabled, full, remote, source, editor, update, sessionId } = box
   const hasPage = useBrowserStore((s) => {
@@ -163,7 +165,7 @@ export function useAddMenu({
                       id: 'side-chat',
                       label: t('attachments.sideChat'),
                       icon: <Glyph icon={BubbleChatQuestionIcon} />,
-                      shortcut: formatShortcut('Mod+J'),
+                      shortcut: sideChatShortcut,
                     },
                   ]
                 : []),
