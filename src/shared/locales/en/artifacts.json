@@ -163,6 +163,8 @@
     "slides_one": "{{count}} slide",
     "slides_other": "{{count}} slides",
     "version": "v{{version}}",
+    "versionEarlier": "v{{version}} of {{head}}",
+    "versionNew": "v{{version}} · new",
     "versions": "v{{from}} → v{{to}}",
     "unseen": "Changed since you last opened it",
     "replies_one": "{{count}} comment needs your reply",
@@ -271,6 +273,8 @@
   "viewer": {
     "back": "Back",
     "version": "v{{version}}",
+    "versionEarlier": "v{{version}} of {{head}}",
+    "versionNew": "v{{version}} · new",
     "reload": "Reload",
     "loading": "Loading the page",
     "blocked": "This page tried to open <host>{{host}}</host>",
@@ -440,6 +444,7 @@
     "ask": "Ask {{agent}}",
     "width": {
       "label": "Page width",
+      "short": "Width",
       "button": "Page width: {{width}}",
       "fill": "Fill",
       "1280": "Desktop · 1280",
@@ -982,6 +987,8 @@
     "comments": "Comments",
     "none": "No frames match",
     "version": "v{{version}}",
+    "versionEarlier": "v{{version}} of {{head}}",
+    "versionNew": "v{{version}} · new",
     "noMatch": "No frames match “{{query}}”",
     "noChanged": "No frame changed in this version",
     "noComments": "No frame has comments",
@@ -992,7 +999,10 @@
     "converted": "Converted to pages.",
     "convertedText": "{{pages}}, {{frames}}; nothing inside them changed.",
     "undoConvert": "Undo",
-    "closeNote": "Close"
+    "closeNote": "Close",
+    "popMove": "move",
+    "popGo": "go",
+    "closesOnPick": "Closes when you pick"
   },
   "frame": {
     "open": "Open",
@@ -1019,6 +1029,8 @@
     "title": "Outline",
     "count_one": "{{count}} heading",
     "count_other": "{{count}} headings",
+    "sectionOf_one": "{{at}} of {{count}} section",
+    "sectionOf_other": "{{at}} of {{count}} sections",
     "search": "Find a heading",
     "find": "Find a heading…",
     "filter": "Show",

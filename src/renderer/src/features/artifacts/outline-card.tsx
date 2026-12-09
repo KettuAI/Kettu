@@ -7,6 +7,7 @@ import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { TreeView, type TreeNode } from '@renderer/components/affect/tree-view'
 import { setViewerState, useViewerState, type PagesFilter } from '@renderer/stores/artifact-viewer'
 import { ViewerSlot } from './viewer-shell'
+import { useShell } from './viewer-shell-context'
 import { NoneHere } from './viewer-states'
 
 /**
@@ -41,6 +42,8 @@ export function OutlineCard({
   writing?: string | null
 }) {
   const { t } = useTranslation('artifacts')
+  const left = useShell().leftCard
+  const popped = left?.popped ?? false
   const filter = useViewerState(artifactId, (s) => s.pagesFilter)
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
@@ -193,7 +196,10 @@ export function OutlineCard({
                 selected={current}
                 onSelect={(slug) => {
                   const heading = headings.find((h) => h.slug === slug)
-                  if (heading) onPick(heading)
+                  if (heading) {
+                    onPick(heading)
+                    if (left?.popped) left.setShown(false)
+                  }
                 }}
                 guides={false}
                 emptyText={
@@ -209,6 +215,17 @@ export function OutlineCard({
               />
             )}
           </div>
+          {popped && (
+            <div className="k-pages__foot">
+              <kbd>↑</kbd>
+              <kbd>↓</kbd>
+              <span>{t('pages.popMove')}</span>
+              <kbd>↵</kbd>
+              <span>{t('pages.popGo')}</span>
+              <span className="k-pages__foot-sp" />
+              <span>{t('pages.closesOnPick')}</span>
+            </div>
+          )}
         </div>
       </ViewerSlot>
     </>

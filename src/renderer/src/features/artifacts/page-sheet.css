@@ -118,6 +118,11 @@
   background: var(--danger);
   box-shadow: 0 0 0 3px var(--tone-red-fill);
 }
+.avs-ctx .aps-errchip__dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 2px var(--tone-red-fill);
+}
 .aps-errpop.ui-as-popover {
   width: min(360px, calc(100vw - 32px));
   padding: 14px;

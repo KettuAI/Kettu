@@ -121,9 +121,17 @@ export function PaneBody({ className, children, ...props }: ComponentProps<'div'
  * The context bar under the row of tabs: where the selected tab is on the left, its own tools on
  * the right.
  */
-export function PaneContext({ tools, children }: { tools?: ReactNode; children?: ReactNode }) {
+export function PaneContext({
+  tools,
+  className,
+  children,
+}: {
+  tools?: ReactNode
+  className?: string
+  children?: ReactNode
+}) {
   return (
-    <div className="kp-ctx">
+    <div className={cn('kp-ctx', className)}>
       <div className="kp-ctx__main">{children}</div>
       {tools && <div className="kp-ctx__tools">{tools}</div>}
     </div>
