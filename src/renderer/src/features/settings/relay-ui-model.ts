@@ -6,10 +6,11 @@ import type { RelayRegionStatus } from '@shared/remote/relay-host'
 import {
   localizedRegionName,
   parseRelayPreference,
+  resolveOfficialRelaySelection,
   serializeRelayPreference,
+  type OfficialRelaySelection,
 } from '@shared/remote/relay-regions'
 import type { PairedDevice } from '@shared/remote/device'
-import { relayLatencyTier } from './relay-latency'
 
 /**
  * Normalizes a persisted global relay preference for the official-only routing UI.
@@ -22,38 +23,18 @@ export function officialRelayPreference(preference: string): string {
   return 'auto'
 }
 
-export interface OfficialRelaySummaryInfo {
-  mode: 'auto' | 'manual'
-  activePreference: string
-  activeNode: ClientRelayOfficialNode | null
-}
+export type OfficialRelaySummaryInfo = OfficialRelaySelection<ClientRelayOfficialNode>
 
 /**
- * Computes the summary row state for official relay routing: whether automatic or pinned to a
- * specific official region, and the best active/fastest official node to display.
+ * 计算官方中继路由外层摘要与节点选择弹窗的统一状态：
+ * - 按「使用中优先 → 实测 RTT 升序（已测优先于未测）→ 原序」排序；
+ * - 当持久化偏好不在当前区域清单时统一回退为自动模式并记录缺失节点 ID，保留原偏好待后续自动恢复。
  */
 export function summarizeOfficialRelay(
   nodes: ClientRelayNodes,
   preference?: string,
 ): OfficialRelaySummaryInfo {
-  const activePreference = officialRelayPreference(preference ?? nodes.preference)
-  const parsed = parseRelayPreference(activePreference)
-  if (parsed.kind === 'official') {
-    const matched = nodes.official.find((node) => node.id === parsed.id) ?? null
-    if (matched) return { mode: 'manual', activePreference, activeNode: matched }
-  }
-  const inUse = nodes.official.find((node) => node.inUse) ?? null
-  if (inUse) return { mode: 'auto', activePreference: 'auto', activeNode: inUse }
-  let fastest: ClientRelayOfficialNode | null = null
-  for (const node of nodes.official) {
-    if (relayLatencyTier(node.rtt) === null || node.rtt === null) continue
-    if (fastest === null || (fastest.rtt !== null && node.rtt < fastest.rtt)) fastest = node
-  }
-  return {
-    mode: 'auto',
-    activePreference: 'auto',
-    activeNode: fastest ?? nodes.official[0] ?? null,
-  }
+  return resolveOfficialRelaySelection(nodes.official, preference ?? nodes.preference)
 }
 
 /** Localized label for an official relay region; never falls back to hostnames or IPs. */

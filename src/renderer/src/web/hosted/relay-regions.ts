@@ -29,6 +29,7 @@ import {
   parseRelayPreference,
   parseRelayRegions,
   serializeRelayPreference,
+  sortOfficialRelayNodes,
   type RelayPreferMessage,
   type RelayPreference,
   type RelayRegionsMessage,
@@ -194,7 +195,7 @@ export class HostedRelay {
   /** Re-probes latency across all usable official regions and known non-pinned own relays. */
   async refreshSpeeds(): Promise<void> {
     if (this.features === null) await this.readFeatures()
-    if (this.features?.includes(REGIONS_FEATURE) && this.source.list === null) {
+    if (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null) {
       this.source.start()
       await this.source.refresh()
     }
@@ -250,7 +251,7 @@ export class HostedRelay {
     }
     return {
       preference: serializeRelayPreference(this.preference()),
-      official,
+      official: sortOfficialRelayNodes(official),
       own,
     }
   }

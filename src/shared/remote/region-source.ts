@@ -284,7 +284,8 @@ export interface RegionTimesOptions {
 /** This device's leg to each region: the last round trip timed, by origin. */
 export class RegionTimes {
   private readonly times = new Map<string, { rtt: number | null; at: number }>()
-  private readonly running = new Set<string>()
+  /** 记录正在进行中的测速批次，避免重复探测并让手动重测等待刚启动的新清单探测完成。 */
+  private readonly inflight = new Map<string, Promise<void>>()
   private readonly now: () => number
 
   constructor(readonly options: RegionTimesOptions) {
@@ -302,13 +303,29 @@ export class RegionTimes {
   async measure(regions: readonly RelayRegion[], all = false): Promise<void> {
     if (this.options.active && !this.options.active()) return
     const every = this.options.everyMs ?? MEASURE_EVERY_MS
-    const due = regions.filter((region) => {
-      if (this.running.has(region.url)) return false
+    const waiting: Promise<void>[] = []
+    const due: RelayRegion[] = []
+    const seen = new Set<string>()
+    for (const region of regions) {
+      if (seen.has(region.url)) continue
+      seen.add(region.url)
+      const pending = this.inflight.get(region.url)
+      if (pending) {
+        waiting.push(pending)
+        continue
+      }
       const last = this.times.get(region.url)
-      return all || !last || this.now() - last.at >= every
+      if (all || !last || this.now() - last.at >= every) due.push(region)
+    }
+    if (due.length === 0) {
+      if (waiting.length > 0) await Promise.all(waiting)
+      return
+    }
+    let done!: () => void
+    const batch = new Promise<void>((resolve) => {
+      done = resolve
     })
-    if (due.length === 0) return
-    for (const region of due) this.running.add(region.url)
+    for (const region of due) this.inflight.set(region.url, batch)
     let next = 0
     let changed = false
     const worker = async (): Promise<void> => {
@@ -318,16 +335,21 @@ export class RegionTimes {
           () => this.options.ping(region, `${region.url}${pingPath()}`),
           this.now,
         )
-        this.running.delete(region.url)
         const before = this.times.get(region.url)?.rtt ?? null
         this.times.set(region.url, { rtt, at: this.now() })
         this.options.measured?.(region, rtt)
         if (rtt !== before) changed = true
       }
     }
-    const workers = Math.min(due.length, this.options.concurrency ?? 4)
-    await Promise.all(Array.from({ length: workers }, worker))
-    if (changed) this.options.changed()
+    try {
+      const workers = Math.min(due.length, this.options.concurrency ?? 4)
+      await Promise.all(Array.from({ length: workers }, worker))
+      if (changed) this.options.changed()
+    } finally {
+      for (const region of due) this.inflight.delete(region.url)
+      done()
+    }
+    if (waiting.length > 0) await Promise.all(waiting)
   }
 
   /** Whether a region was timed within the last few hours. */
