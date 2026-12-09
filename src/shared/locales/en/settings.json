@@ -3735,6 +3735,8 @@
         "revoke": "Lease revoked",
         "read_file": "Read file",
         "exec": "Command",
+        "list_ports": "Port probe",
+        "port_forward": "Port forward",
         "blocked": "Blocked / alert"
       }
     },
@@ -3871,6 +3873,13 @@
       "revoke": "Revoke",
       "revokeAll": "Revoke all"
     },
+    "forwards": {
+      "title": "Active port forwards",
+      "open": "Preview",
+      "copyUrl": "Copy URL",
+      "stop": "Disconnect",
+      "stopAll": "Disconnect all"
+    },
     "toast": {
       "disabledDisconnected": "Managed SSH disabled; all active connections closed.",
       "serverAdded": "SSH server added.",
@@ -3883,7 +3892,10 @@
       "removed_one": "Removed {{count}} server.",
       "removed_other": "Removed {{count}} servers.",
       "leaseRevoked": "SSH lease revoked and connections closed.",
-      "allLeasesRevoked": "All SSH leases revoked and connections closed."
+      "allLeasesRevoked": "All SSH leases revoked and connections closed.",
+      "forwardStopped": "SSH port forward disconnected.",
+      "allForwardsStopped": "All SSH port forwards disconnected.",
+      "forwardCopied": "Copied {{url}}"
     }
   },
   "providers": {

@@ -133,7 +133,10 @@ import {
 import {
   isSshToolName,
   SSH_EXEC,
+  SSH_FORWARD_PORT,
+  SSH_LIST_PORTS,
   SSH_REQUEST_ACCESS,
+  SSH_STOP_FORWARD,
   SSH_TOOL_NAMES,
   SSH_TOOLS,
   type SshTools,
@@ -341,6 +344,9 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'report_delivery',
   'handoff_to_bot',
   'ssh_read_file',
+  SSH_LIST_PORTS,
+  SSH_FORWARD_PORT,
+  SSH_STOP_FORWARD,
   ...COMPUTER_TOOLS.map((tool) => tool.name),
 ])
 

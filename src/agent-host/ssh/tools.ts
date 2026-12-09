@@ -1,6 +1,7 @@
 // Managed SSH MCP tools for Kettu's built-in MCP server:
-//   ssh_list_servers, ssh_request_access, ssh_read_file, ssh_exec
-// All four tools are pre-allowed at agent start so Kettu's own cards are the single approval gate.
+//   ssh_list_servers, ssh_request_access, ssh_read_file, ssh_exec,
+//   ssh_list_ports, ssh_forward_port, ssh_stop_forward
+// All tools are pre-allowed at agent start so Kettu's own cards are the single approval gate.
 // Tools are exposed only when managed SSH is enabled and at least one server is configured.
 
 import { randomUUID } from 'node:crypto'
@@ -10,16 +11,23 @@ import {
   DEFAULT_SSH_EXEC_TIMEOUT_SEC,
   DEFAULT_SSH_LEASE_MINUTES,
   isLikelySecretFile,
+  isValidSshPort,
   MAX_SSH_BATCH_CONCURRENCY,
   MAX_SSH_EXEC_TIMEOUT_SEC,
+  MAX_SSH_PORT_FORWARDS_PER_SESSION,
+  MAX_SSH_PORT_NUMBER,
   MAX_SSH_READ_BYTES,
   MAX_SSH_READ_LINES,
+  MIN_SSH_LOCAL_FORWARD_PORT,
+  normalizeSshForwardRemoteHost,
   resolveSshTargets,
   validateSshCommand,
+  validateSshForwardLocalPort,
   type ManagedSshServer,
   type SshAccessLevel,
   type SshAuditRecord,
   type SshLeaseDurationMinutes,
+  type SshPortForward,
   type SshSecretsPush,
   type SshVaultSnapshot,
 } from '@shared/ssh-vault'
@@ -38,13 +46,30 @@ import type {
 import type { Caller } from '../artifacts/tools'
 import { SshClientPool, SshHostKeyMismatchError, SshUnverifiedHostError } from './client-pool'
 import { evaluateSshExecPolicy, SshLeaseManager, type SshSessionMode } from './policy'
+import {
+  parseRemoteListeningPortsOutput,
+  REMOTE_PORT_PROBE_COMMAND,
+  SshPortForwardManager,
+  SshPortForwardPolicyError,
+} from './port-forward'
 
 export const SSH_LIST_SERVERS = 'ssh_list_servers'
 export const SSH_REQUEST_ACCESS = 'ssh_request_access'
 export const SSH_READ_FILE = 'ssh_read_file'
 export const SSH_EXEC = 'ssh_exec'
+export const SSH_LIST_PORTS = 'ssh_list_ports'
+export const SSH_FORWARD_PORT = 'ssh_forward_port'
+export const SSH_STOP_FORWARD = 'ssh_stop_forward'
 
-export const SSH_TOOL_NAMES = [SSH_LIST_SERVERS, SSH_REQUEST_ACCESS, SSH_READ_FILE, SSH_EXEC]
+export const SSH_TOOL_NAMES = [
+  SSH_LIST_SERVERS,
+  SSH_REQUEST_ACCESS,
+  SSH_READ_FILE,
+  SSH_EXEC,
+  SSH_LIST_PORTS,
+  SSH_FORWARD_PORT,
+  SSH_STOP_FORWARD,
+]
 
 const NAMES = new Set(SSH_TOOL_NAMES)
 
@@ -206,6 +231,90 @@ export const SSH_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   },
+  {
+    name: SSH_LIST_PORTS,
+    title: 'List listening TCP ports over managed SSH',
+    description:
+      'Probes active TCP LISTEN ports (bind address, port, PID, and process name) on a managed ' +
+      'SSH server, automatically supporting Linux (ss / netstat) and macOS (lsof). Requires an ' +
+      'active session access lease ("read" or "exec") and a verified host fingerprint.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        server: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          description: 'Target server alias.',
+        },
+      },
+      required: ['server'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+  },
+  {
+    name: SSH_FORWARD_PORT,
+    title: 'Forward a remote loopback SSH port to local 127.0.0.1',
+    description:
+      'Creates a local TCP tunnel bound strictly to 127.0.0.1 over a verified managed SSH ' +
+      'session, returning a local preview URL (e.g. http://127.0.0.1:xxxxx) ready for ' +
+      'browser_navigate. Only remote loopback targets (127.0.0.1, ::1, localhost) are allowed ' +
+      `to prevent internal network pivoting (limit ${MAX_SSH_PORT_FORWARDS_PER_SESSION} per session). ` +
+      'Tunnels automatically close when the SSH lease expires, the session ends, or the connection drops.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        server: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          description: 'Target server alias.',
+        },
+        remotePort: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_SSH_PORT_NUMBER,
+          description: 'Remote TCP port to forward (1..65535).',
+        },
+        remoteHost: {
+          type: 'string',
+          enum: ['127.0.0.1', '::1', 'localhost'],
+          description:
+            'Remote loopback address (default "127.0.0.1"). Services listening on 0.0.0.0 or :: are reachable via 127.0.0.1 or ::1.',
+        },
+        localPort: {
+          type: 'integer',
+          minimum: MIN_SSH_LOCAL_FORWARD_PORT,
+          maximum: MAX_SSH_PORT_NUMBER,
+          description: `Optional local 127.0.0.1 port (${MIN_SSH_LOCAL_FORWARD_PORT}..${MAX_SSH_PORT_NUMBER}); omit for an OS-assigned random port.`,
+        },
+      },
+      required: ['server', 'remotePort'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  {
+    name: SSH_STOP_FORWARD,
+    title: 'Stop or list active SSH port forwards',
+    description:
+      'Closes an active SSH port forward belonging to this session by id, or lists all active ' +
+      'SSH port forwards for this session when id is omitted.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          description: 'Forward id returned by ssh_forward_port; omit to list active forwards.',
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
 ]
 
 export type SshAccessAskDraft = Omit<
@@ -283,6 +392,11 @@ export interface SshToolsDeps {
   recordAlert(sessionId: string, draft: SshAlertDraft): void
   audit(record: SshAuditRecord): void
   onLeasesChanged?(leases: ReturnType<SshLeaseManager['listActive']>): void
+  onForwardsChanged?(forwards: SshPortForward[]): void
+  /** 可选覆盖单会话并发端口转发上限（主要用于单测）。 */
+  maxForwardsPerSession?: number
+  /** 可选覆盖主机全局并发端口转发上限（主要用于单测）。 */
+  maxForwardsTotal?: number
   /**
    * For a Bot's session, the Bot's name and the SSH servers it is granted at the level this
    * session may use them; null for any other session.
@@ -369,16 +483,26 @@ const BOT_ASK_HINT =
 export class SshTools {
   readonly pool = new SshClientPool()
   readonly leases: SshLeaseManager
+  readonly portForwards: SshPortForwardManager
   private readonly pendingJobs = new Map<string, PendingJob>()
   private readonly sessionAborts = new Map<string, Set<AbortController>>()
   private readonly waitMs: number
 
   constructor(private readonly deps: SshToolsDeps) {
     this.waitMs = deps.waitMs ?? CONTROL_WAIT_MS
+    this.portForwards = new SshPortForwardManager({
+      maxPerSession: deps.maxForwardsPerSession,
+      maxTotal: deps.maxForwardsTotal,
+      onChanged: (active) => this.deps.onForwardsChanged?.(active),
+    })
     this.leases = new SshLeaseManager(
       (lease, reason) => {
+        // 先回收与该租约关联的端口转发隧道，再强制断开对应 SSH 连接，杜绝端口泄漏。
+        const stoppedForwards = this.portForwards.stopByServers(lease.sessionId, lease.serverIds)
         const closed = this.pool.disconnectServers(lease.sessionId, lease.serverIds)
         this.deps.markLeaseRevokedOnEntry?.(lease.sessionId, lease.id, closed)
+        const forwardNote =
+          stoppedForwards.length > 0 ? `, ${stoppedForwards.length} port forward(s) stopped` : ''
         this.deps.audit({
           id: randomUUID(),
           timestamp: Date.now(),
@@ -390,10 +514,10 @@ export class SshTools {
           tier: lease.tier,
           summary:
             reason === 'expired'
-              ? `Lease expired (${closed} connections closed)`
+              ? `Lease expired (${closed} connections closed${forwardNote})`
               : reason === 'session'
-                ? `Session ended (${closed} connections closed)`
-                : `Lease revoked (${closed} connections closed)`,
+                ? `Session ended (${closed} connections closed${forwardNote})`
+                : `Lease revoked (${closed} connections closed${forwardNote})`,
           ok: true,
         })
       },
@@ -414,18 +538,72 @@ export class SshTools {
       for (const ac of controllers) ac.abort()
     }
     this.sessionAborts.clear()
+    this.portForwards.stopAll()
     this.leases.revokeAll()
     this.pool.disconnectAll()
   }
 
-  /** Called when a session stops, archives, or is deleted. */
+  /**
+   * 在单轮对话结束时调用：中止在途 `ssh_exec` 命令并释放无隧道占用的连接，
+   * 但保留仍处于有效租约内的活跃端口转发隧道，方便用户继续在内置浏览器预览。
+   */
+  abortTurn(sessionId: string): void {
+    const controllers = this.sessionAborts.get(sessionId)
+    if (controllers) {
+      for (const ac of controllers) ac.abort()
+      this.sessionAborts.delete(sessionId)
+    }
+    this.pool.disconnectSession(sessionId, { keepHeld: true })
+  }
+
+  /** Called when a session stops permanently, archives, or is deleted. */
   abortSession(sessionId: string): void {
     const controllers = this.sessionAborts.get(sessionId)
     if (controllers) {
       for (const ac of controllers) ac.abort()
       this.sessionAborts.delete(sessionId)
     }
+    this.portForwards.stopBySession(sessionId)
     this.pool.disconnectSession(sessionId)
+  }
+
+  /** 当服务器从配置中移除或信任指纹被变更/清除时，立即回收受影响的转发隧道与底层连接。 */
+  onVaultServersInvalidated(serverIds: readonly string[]): void {
+    if (serverIds.length === 0) return
+    this.portForwards.stopByServerIds(serverIds)
+    this.pool.disconnectServersAcrossSessions(serverIds)
+  }
+
+  /** 供 Host RPC / 界面活跃隧道管理条一键断开单条、单会话或全部转发隧道。 */
+  stopForwardsFromUi(options: { id?: string; sessionId?: string; all?: boolean }): number {
+    let stopped: SshPortForward[] = []
+    if (options.all) {
+      stopped = this.portForwards.stopAll()
+    } else if (options.id) {
+      const one = this.portForwards.stop(options.id)
+      if (one) stopped = [one]
+    } else if (options.sessionId) {
+      stopped = this.portForwards.stopBySession(options.sessionId)
+    }
+    if (stopped.length > 0) {
+      const serverAliases = [...new Set(stopped.map((f) => f.serverAlias))]
+      this.deps.audit({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        hostName: this.deps.hostName(),
+        sessionId: stopped.length === 1 ? stopped[0]!.sessionId : (options.sessionId ?? 'host'),
+        agentName: 'User',
+        action: 'port_forward',
+        servers: serverAliases,
+        summary:
+          stopped.length === 1
+            ? `Stopped port forward ${stopped[0]!.id} (${stopped[0]!.remoteHost}:${stopped[0]!.remotePort} -> 127.0.0.1:${stopped[0]!.localPort})`
+            : `Stopped ${stopped.length} port forward(s)`,
+        approvedByDevice: this.deps.hostName(),
+        ok: true,
+      })
+    }
+    return stopped.length
   }
 
   /** The session's mode and agent; a Bot's session is named after its Bot in the audit log. */
@@ -471,6 +649,12 @@ export class SshTools {
         return this.handleReadFile(args, caller, snap, bot)
       case SSH_EXEC:
         return this.handleExec(args, caller, snap, bot)
+      case SSH_LIST_PORTS:
+        return this.handleListPorts(args, caller, snap, bot)
+      case SSH_FORWARD_PORT:
+        return this.handleForwardPort(args, caller, snap, bot)
+      case SSH_STOP_FORWARD:
+        return this.handleStopForward(args, caller, bot)
       default:
         return failed(`Unknown SSH tool: ${name}`)
     }
@@ -1400,5 +1584,268 @@ export class SshTools {
     if (!set) return
     set.delete(ac)
     if (set.size === 0) this.sessionAborts.delete(sessionId)
+  }
+
+  /** 探测目标托管 SSH 服务器的活跃 TCP LISTEN 监听端口（自动兼容 Linux 与 macOS）。 */
+  private async handleListPorts(
+    args: Record<string, unknown>,
+    caller: Caller,
+    snap: SessionVault,
+    bot: BotSshContext,
+  ): Promise<CallToolResult> {
+    const alias = typeof args.server === 'string' ? args.server.trim() : ''
+    if (!alias) return failed('"server" alias is required.')
+
+    const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
+    if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
+
+    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
+    if (sessionInfo.unattended) {
+      return failed('Unattended sessions cannot probe remote SSH ports in MVP.')
+    }
+    if (!bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
+      return failed(
+        `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
+      )
+    }
+    if (!server.hostKey) {
+      this.deps.recordAlert(caller.sessionId, {
+        alertKind: 'unverified_host',
+        serverId: server.id,
+        alias: server.alias,
+        endpoint: formatEndpoint(server),
+      })
+      return failed(
+        `Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings › SSH Servers first.`,
+        { status: 'unverified_host', server: server.alias },
+      )
+    }
+
+    try {
+      const res = await this.pool.exec({
+        sessionId: caller.sessionId,
+        server,
+        allServers: snap.routes,
+        credentials: snap.credentials,
+        secrets: this.deps.secrets(),
+        command: REMOTE_PORT_PROBE_COMMAND,
+        timeoutSec: 15,
+      })
+      const parsed = parseRemoteListeningPortsOutput(res.stdout)
+      if (parsed.unsupported) {
+        return failed(
+          `Could not probe listening ports on "${server.alias}": neither ss, lsof, nor netstat is available on the remote host.`,
+          { server: server.alias, status: 'unsupported' },
+        )
+      }
+
+      this.deps.audit({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        hostName: this.deps.hostName(),
+        sessionId: caller.sessionId,
+        agentName: sessionInfo.agentName,
+        action: 'list_ports',
+        servers: [server.alias],
+        tier: server.tier,
+        summary: `Detected ${parsed.ports.length} listening TCP port(s)`,
+        ok: true,
+      })
+
+      const lines = parsed.ports.map((p) => {
+        const procPart = p.process ? ` process=${p.process}` : ''
+        const pidPart = p.pid !== null ? ` pid=${p.pid}` : ''
+        return `- :${p.port} (${p.bindAddress})${pidPart}${procPart}`
+      })
+      const text =
+        parsed.ports.length > 0
+          ? `Listening TCP ports on ${server.alias} (${parsed.ports.length}):\n${lines.join('\n')}\nUse ssh_forward_port (remoteHost defaults to 127.0.0.1) to preview a service locally.`
+          : `No listening TCP ports detected on ${server.alias}.`
+      return reply(text, {
+        server: server.alias,
+        count: parsed.ports.length,
+        ports: parsed.ports,
+      })
+    } catch (error) {
+      return this.handleConnectionError(error, caller.sessionId, sessionInfo.agentName)
+    }
+  }
+
+  /** 建立托管 SSH 本地 127.0.0.1 隧道，严格限定仅转发远端回环地址防内网穿透。 */
+  private async handleForwardPort(
+    args: Record<string, unknown>,
+    caller: Caller,
+    snap: SessionVault,
+    bot: BotSshContext,
+  ): Promise<CallToolResult> {
+    const alias = typeof args.server === 'string' ? args.server.trim() : ''
+    const remotePort =
+      typeof args.remotePort === 'number' && Number.isFinite(args.remotePort)
+        ? Math.floor(args.remotePort)
+        : Number.NaN
+    if (!alias || !isValidSshPort(remotePort)) {
+      return failed('Valid "server" alias and "remotePort" (1..65535) are required.')
+    }
+
+    const rawRemoteHost = args.remoteHost === undefined ? undefined : String(args.remoteHost)
+    const remoteHost = normalizeSshForwardRemoteHost(rawRemoteHost)
+
+    const rawLocalPort =
+      typeof args.localPort === 'number' && Number.isFinite(args.localPort)
+        ? args.localPort
+        : args.localPort === undefined
+          ? undefined
+          : Number.NaN
+    const localPortError =
+      rawLocalPort !== undefined && Number.isNaN(rawLocalPort)
+        ? 'localPort must be a valid integer.'
+        : validateSshForwardLocalPort(rawLocalPort)
+
+    const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
+    if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
+
+    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
+    if (sessionInfo.unattended) {
+      return failed('Unattended sessions cannot open SSH port forwards in MVP.')
+    }
+    if (!bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
+      return failed(
+        `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
+      )
+    }
+
+    // 严守仅转发远端回环地址防内网穿透，命中拦截时同步写入安全阻断审计日志。
+    if (!remoteHost) {
+      this.deps.audit({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        hostName: this.deps.hostName(),
+        sessionId: caller.sessionId,
+        agentName: sessionInfo.agentName,
+        action: 'blocked',
+        servers: [server.alias],
+        tier: server.tier,
+        summary: `Blocked non-loopback SSH port forward target (${rawRemoteHost}:${remotePort})`,
+        approvedByDevice: 'Policy gate',
+        ok: false,
+      })
+      return failed(
+        `Refused to forward non-loopback remoteHost "${rawRemoteHost}". Only remote loopback addresses (127.0.0.1, ::1, localhost) are allowed to prevent internal network pivoting.`,
+        { code: 'non_loopback', server: server.alias, remoteHost: rawRemoteHost },
+      )
+    }
+
+    if (localPortError) {
+      return failed(localPortError, { code: 'invalid_port' })
+    }
+
+    if (!server.hostKey) {
+      this.deps.recordAlert(caller.sessionId, {
+        alertKind: 'unverified_host',
+        serverId: server.id,
+        alias: server.alias,
+        endpoint: formatEndpoint(server),
+      })
+      return failed(
+        `Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings › SSH Servers first.`,
+        { status: 'unverified_host', server: server.alias },
+      )
+    }
+
+    try {
+      const { forward, reused } = await this.portForwards.start({
+        sessionId: caller.sessionId,
+        serverId: server.id,
+        serverAlias: server.alias,
+        remoteHost,
+        remotePort,
+        ...(rawLocalPort !== undefined ? { localPort: rawLocalPort } : {}),
+        acquireLease: () =>
+          this.pool.acquireForForward({
+            sessionId: caller.sessionId,
+            server,
+            allServers: snap.routes,
+            credentials: snap.credentials,
+            secrets: this.deps.secrets(),
+          }),
+      })
+
+      this.deps.audit({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        hostName: this.deps.hostName(),
+        sessionId: caller.sessionId,
+        agentName: sessionInfo.agentName,
+        action: 'port_forward',
+        servers: [server.alias],
+        tier: server.tier,
+        summary: `${reused ? 'Reused' : 'Started'} port forward ${forward.id}: ${forward.remoteHost}:${forward.remotePort} -> 127.0.0.1:${forward.localPort}`,
+        ok: true,
+      })
+
+      const verb = reused ? 'Reusing active SSH port forward' : 'Forwarded'
+      return reply(
+        `${verb} ${server.alias} ${forward.remoteHost}:${forward.remotePort} -> ${forward.previewUrl} (id: ${forward.id}). Open ${forward.previewUrl} with browser_navigate or close with ssh_stop_forward.`,
+        { ...forward, reused },
+      )
+    } catch (error) {
+      if (error instanceof SshPortForwardPolicyError) {
+        return failed(error.message, { code: error.code })
+      }
+      return this.handleConnectionError(error, caller.sessionId, sessionInfo.agentName)
+    }
+  }
+
+  /** 按 ID 关闭当前会话的端口转发隧道；不传 ID 时列出当前会话全部活跃隧道。 */
+  private handleStopForward(
+    args: Record<string, unknown>,
+    caller: Caller,
+    bot: BotSshContext,
+  ): CallToolResult {
+    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
+    if (sessionInfo.unattended) {
+      return failed('Unattended sessions cannot manage SSH port forwards in MVP.')
+    }
+    if (args.id !== undefined && typeof args.id !== 'string') {
+      return failed('"id" must be a non-empty string when provided.')
+    }
+    const id = typeof args.id === 'string' ? args.id.trim() : ''
+    if (!id) {
+      const active = this.portForwards.list(caller.sessionId)
+      const lines = active.map(
+        (f) => `- ${f.id}: ${f.serverAlias} ${f.remoteHost}:${f.remotePort} -> ${f.previewUrl}`,
+      )
+      return reply(
+        active.length > 0
+          ? `Active SSH port forwards (${active.length}):\n${lines.join('\n')}`
+          : 'No active SSH port forwards in this session.',
+        { count: active.length, forwards: active },
+      )
+    }
+
+    const stopped = this.portForwards.stop(id, { sessionId: caller.sessionId })
+    if (!stopped) {
+      return reply(`SSH port forward "${id}" was not found in this session.`, {
+        id,
+        stopped: false,
+      })
+    }
+
+    this.deps.audit({
+      id: randomUUID(),
+      timestamp: Date.now(),
+      hostName: this.deps.hostName(),
+      sessionId: caller.sessionId,
+      agentName: sessionInfo.agentName,
+      action: 'port_forward',
+      servers: [stopped.serverAlias],
+      summary: `Stopped port forward ${stopped.id} (${stopped.remoteHost}:${stopped.remotePort} -> 127.0.0.1:${stopped.localPort})`,
+      ok: true,
+    })
+
+    return reply(
+      `Stopped SSH port forward ${stopped.id} (${stopped.serverAlias} ${stopped.remoteHost}:${stopped.remotePort} -> ${stopped.previewUrl}).`,
+      { id: stopped.id, stopped: true, forward: stopped },
+    )
   }
 }

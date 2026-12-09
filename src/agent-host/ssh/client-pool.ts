@@ -80,6 +80,19 @@ export interface SshReadFileOutput {
   truncated: boolean
 }
 
+/** 供本地端口转发隧道持有的底层托管 SSH 连接租借句柄。 */
+export interface SshForwardClientLease {
+  readonly sessionId: string
+  readonly serverId: string
+  readonly client: Client
+  /** 返回底层 SSH 连接是否已经断开或被连接池销毁。 */
+  isClosed(): boolean
+  /** 订阅底层 SSH 连接断开或被连接池回收的事件（仅触发一次），返回取消订阅函数。 */
+  onDisconnect(listener: () => void): () => void
+  /** 释放当前隧道对底层连接的保活持有（幂等）。 */
+  release(): void
+}
+
 interface PooledConnection {
   key: string
   sessionId: string
@@ -88,6 +101,11 @@ interface PooledConnection {
   leaf: Client
   idleTimer: NodeJS.Timeout | null
   inFlight: number
+  /** 当前持有该连接的活跃端口转发隧道数，大于 0 时阻止空闲计时器误断连接。 */
+  forwardHolds: number
+  /** 连接销毁时触发的联动清理回调集合（如自动关闭所有关联的本地转发套接字）。 */
+  onTeardown: Set<() => void>
+  tornDown: boolean
 }
 
 /** Extracts the SSH algorithm name from the wire-format host key blob (uint32 len + ASCII name). */
@@ -701,16 +719,23 @@ export class SshClientPool {
   private readonly connections = new Map<string, PooledConnection>()
   private readonly connecting = new Map<string, Promise<PooledConnection>>()
   private readonly activeStreams = new Map<string, Set<ClientChannel>>()
+  private poolGeneration = 0
 
   private poolKey(sessionId: string, serverId: string): string {
     return `${sessionId}\0${serverId}`
   }
 
-  /** Immediately destroys every open SSH connection belonging to a session. */
-  disconnectSession(sessionId: string): number {
+  /**
+   * 销毁指定会话的托管 SSH 连接。
+   * 当 `keepHeld` 为 `true`（例如单轮对话结束）时，仅关闭在途命令流与未持有活跃隧道的连接，
+   * 保留仍由端口转发隧道保活的连接，避免预览隧道在回合结束时被误断。
+   */
+  disconnectSession(sessionId: string, options?: { keepHeld?: boolean }): number {
+    const keepHeld = options?.keepHeld === true
     let closed = 0
     for (const [key, entry] of [...this.connections.entries()]) {
       if (entry.sessionId === sessionId) {
+        if (keepHeld && entry.forwardHolds > 0) continue
         this.teardownEntry(key, entry)
         closed++
       }
@@ -742,8 +767,23 @@ export class SshClientPool {
     return closed
   }
 
+  /** 跨全部会话销毁指向指定服务器的连接（如服务器被删除或主机指纹被重置时）。 */
+  disconnectServersAcrossSessions(serverIds: readonly string[]): number {
+    if (serverIds.length === 0) return 0
+    const idSet = new Set(serverIds)
+    let closed = 0
+    for (const [key, entry] of [...this.connections.entries()]) {
+      if (idSet.has(entry.serverId)) {
+        this.teardownEntry(key, entry)
+        closed++
+      }
+    }
+    return closed
+  }
+
   /** Destroys every open SSH connection across all sessions (e.g. master toggle turned off). */
   disconnectAll(): number {
+    this.poolGeneration++
     let closed = 0
     for (const [key, entry] of [...this.connections.entries()]) {
       this.teardownEntry(key, entry)
@@ -760,6 +800,67 @@ export class SshClientPool {
     }
     this.activeStreams.clear()
     return closed
+  }
+
+  /**
+   * 为本地端口转发隧道获取一个已校验指纹的托管 SSH 连接租借句柄：
+   * - 复用连接池与跳板机链；
+   * - 持有期间阻止 2 分钟空闲计时器自动断连；
+   * - 底层连接断开或被连接池销毁时通过 `onDisconnect` 立即通知隧道关闭本地监听端口。
+   */
+  async acquireForForward(options: {
+    sessionId: string
+    server: ManagedSshServer
+    allServers: readonly ManagedSshServer[]
+    credentials: readonly SshCredentialMeta[]
+    secrets: SshSecretsPush
+  }): Promise<SshForwardClientLease> {
+    const pooled = await this.acquire(
+      options.sessionId,
+      options.server,
+      options.allServers,
+      options.credentials,
+      options.secrets,
+    )
+    if (pooled.tornDown) {
+      throw new Error(`SSH connection to "${options.server.alias}" closed before forwarding began.`)
+    }
+    this.markForwardHold(pooled, 1)
+    let released = false
+    const listeners = new Set<() => void>()
+
+    return {
+      sessionId: pooled.sessionId,
+      serverId: pooled.serverId,
+      client: pooled.leaf,
+      isClosed: () => pooled.tornDown,
+      onDisconnect: (listener) => {
+        if (pooled.tornDown) {
+          queueMicrotask(listener)
+          return () => {}
+        }
+        const wrapped = (): void => {
+          listeners.delete(wrapped)
+          pooled.onTeardown.delete(wrapped)
+          listener()
+        }
+        listeners.add(wrapped)
+        pooled.onTeardown.add(wrapped)
+        return () => {
+          listeners.delete(wrapped)
+          pooled.onTeardown.delete(wrapped)
+        }
+      },
+      release: () => {
+        if (released) return
+        released = true
+        for (const wrapped of listeners) {
+          pooled.onTeardown.delete(wrapped)
+        }
+        listeners.clear()
+        this.markForwardHold(pooled, -1)
+      },
+    }
   }
 
   async exec(options: {
@@ -1006,10 +1107,15 @@ export class SshClientPool {
     const inflight = this.connecting.get(key)
     if (inflight) return inflight
 
+    const startGen = this.poolGeneration
     const promise = this.openPooled(key, sessionId, server, allServers, credentials, secrets)
     this.connecting.set(key, promise)
     try {
       const conn = await promise
+      if (startGen !== this.poolGeneration) {
+        this.teardownEntry(key, conn)
+        throw new Error(`SSH connection to "${server.alias}" was cancelled during disconnect.`)
+      }
       this.connections.set(key, conn)
       return conn
     } finally {
@@ -1054,12 +1160,18 @@ export class SshClientPool {
         leaf,
         idleTimer: null,
         inFlight: 0,
+        forwardHolds: 0,
+        onTeardown: new Set(),
+        tornDown: false,
       }
-      leaf.once('close', () => {
-        if (this.connections.get(key) === entry) {
-          this.teardownEntry(key, entry)
-        }
-      })
+      // 监听整条跳板链上任意一跳断连，及时清理连接池条目并回收关联隧道。
+      for (const hopClient of opened) {
+        hopClient.once('close', () => {
+          if (this.connections.get(key) === entry) {
+            this.teardownEntry(key, entry)
+          }
+        })
+      }
       return entry
     } catch (error) {
       for (let i = opened.length - 1; i >= 0; i--) {
@@ -1073,26 +1185,58 @@ export class SshClientPool {
     }
   }
 
-  private markBusy(entry: PooledConnection, delta: 1 | -1): void {
-    entry.inFlight = Math.max(0, entry.inFlight + delta)
+  private scheduleIdleIfUnused(entry: PooledConnection): void {
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = null
     }
-    if (entry.inFlight === 0 && this.connections.get(entry.key) === entry) {
+    if (
+      !entry.tornDown &&
+      entry.inFlight === 0 &&
+      entry.forwardHolds === 0 &&
+      this.connections.get(entry.key) === entry
+    ) {
       entry.idleTimer = setTimeout(() => {
-        if (entry.inFlight === 0 && this.connections.get(entry.key) === entry) {
+        if (
+          !entry.tornDown &&
+          entry.inFlight === 0 &&
+          entry.forwardHolds === 0 &&
+          this.connections.get(entry.key) === entry
+        ) {
           this.teardownEntry(entry.key, entry)
         }
       }, IDLE_CLOSE_MS)
     }
   }
 
+  private markBusy(entry: PooledConnection, delta: 1 | -1): void {
+    entry.inFlight = Math.max(0, entry.inFlight + delta)
+    this.scheduleIdleIfUnused(entry)
+  }
+
+  private markForwardHold(entry: PooledConnection, delta: 1 | -1): void {
+    entry.forwardHolds = Math.max(0, entry.forwardHolds + delta)
+    this.scheduleIdleIfUnused(entry)
+  }
+
   private teardownEntry(key: string, entry: PooledConnection): void {
-    this.connections.delete(key)
+    if (entry.tornDown) return
+    entry.tornDown = true
+    if (this.connections.get(key) === entry) {
+      this.connections.delete(key)
+    }
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = null
+    }
+    const callbacks = [...entry.onTeardown]
+    entry.onTeardown.clear()
+    for (const cb of callbacks) {
+      try {
+        cb()
+      } catch {
+        // 单个清理回调异常不影响其余回调与连接释放。
+      }
     }
     for (let i = entry.clients.length - 1; i >= 0; i--) {
       try {

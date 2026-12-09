@@ -872,6 +872,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'configs.\n' +
       '4. Call `ssh_exec` only for non-interactive commands. Production servers, high-risk ' +
       'commands, and batches over 3 servers always ask for confirmation (even in Full access) and ' +
-      'default to canary-first execution with automatic circuit breaking on error.',
+      'default to canary-first execution with automatic circuit breaking on error.\n' +
+      '5. To preview a web service or dashboard running on a remote server, call `ssh_list_ports` ' +
+      'to discover active TCP LISTEN ports (Linux `ss`/`netstat` and macOS `lsof`), then call ' +
+      '`ssh_forward_port` to map a remote loopback port (`127.0.0.1`, `::1`, or `localhost` only; ' +
+      'non-loopback targets are blocked) onto local `127.0.0.1` and open the returned `previewUrl` ' +
+      'with `browser_navigate`. Call `ssh_stop_forward` when done (or omit `id` to list active ' +
+      'forwards); tunnels also close automatically when the lease expires or the session ends.',
   },
 ]

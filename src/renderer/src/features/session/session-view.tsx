@@ -54,6 +54,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -281,6 +282,9 @@ function SessionBody({
   // 仅当工作树元数据本身损坏不可读时保持只读；正常已删工作树与分支允许用户发下一条消息自动新建续聊。
   const unreadableWorktree =
     summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree)
+
+  const { forwards: hostSshForwards } = useHostSshState(hostId)
+  const hasSessionSshForwards = hostSshForwards.some((item) => item.sessionId === sessionId)
 
   // Where the session takes a message, its state is the composer tray's top row.
   const takesMessages =
@@ -816,8 +820,14 @@ function SessionBody({
             >
               <div className="px-8 pb-6">
                 <div className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
-                  {!takesMessages && stateRow && (
-                    <ComposerTray key={sessionId} alone state={stateRow} />
+                  {!takesMessages && (stateRow || hasSessionSshForwards) && (
+                    <ComposerTray
+                      key={sessionId}
+                      alone
+                      state={stateRow}
+                      sessionId={sessionId}
+                      hostId={hostId}
+                    />
                   )}
                   <ExtensionWidgets
                     sessionId={sessionId}

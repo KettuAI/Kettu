@@ -8,7 +8,8 @@ export type SshAgentProvider = '1password' | 'system' | 'custom'
 export type SshAccessLevel = 'read' | 'exec'
 /** Lease duration in minutes; 0 means valid until the session ends or is revoked. */
 export type SshLeaseDurationMinutes = 15 | 30 | 0
-export type SshAuditAction = 'grant' | 'revoke' | 'read_file' | 'exec' | 'blocked'
+export type SshAuditAction =
+  'grant' | 'revoke' | 'read_file' | 'exec' | 'list_ports' | 'port_forward' | 'blocked'
 
 /** Hard caps shared between main, agent-host and renderer. */
 export const MAX_MANAGED_SSH_SERVERS = 500
@@ -25,6 +26,13 @@ export const DEFAULT_SSH_EXEC_TIMEOUT_SEC = 60
 export const MAX_SSH_EXEC_TIMEOUT_SEC = 300
 export const DEFAULT_SSH_LEASE_MINUTES: SshLeaseDurationMinutes = 30
 export const SSH_APPROVAL_WAIT_MS = 10 * 60_000
+/** 单会话允许同时保持的 SSH 本地端口转发隧道上限。 */
+export const MAX_SSH_PORT_FORWARDS_PER_SESSION = 8
+/** 单主机全局允许同时保持的 SSH 本地端口转发隧道上限。 */
+export const MAX_SSH_PORT_FORWARDS_TOTAL = 20
+/** 显式指定本地转发端口时的最小非特权端口（省略或传 0 表示随机分配）。 */
+export const MIN_SSH_LOCAL_FORWARD_PORT = 1024
+export const MAX_SSH_PORT_NUMBER = 65535
 
 /** Verified remote host public key fingerprint, checked on every connection. */
 export interface SshHostKey {
@@ -115,6 +123,32 @@ export interface SshAccessLease {
   /** Unix ms expiration, or null for the lifetime of the session. */
   expiresAt: number | null
   approvedByDevice: string
+}
+
+/** 远端 SSH 主机上探测到的活跃 TCP LISTEN 监听端口。 */
+export interface SshRemoteListeningPort {
+  port: number
+  bindAddress: string
+  pid: number | null
+  process: string
+  command: string
+}
+
+/** 活跃的托管 SSH 本地 127.0.0.1 端口转发隧道快照。 */
+export interface SshPortForward {
+  id: string
+  sessionId: string
+  serverId: string
+  serverAlias: string
+  /** 仅允许远端回环地址：127.0.0.1 / ::1 / localhost。 */
+  remoteHost: '127.0.0.1' | '::1' | 'localhost'
+  remotePort: number
+  /** 严格绑定在宿主机的 127.0.0.1 回环接口。 */
+  localHost: '127.0.0.1'
+  localPort: number
+  /** 可直接交给内置浏览器预览的本地地址（如 http://127.0.0.1:54321）。 */
+  previewUrl: string
+  createdAt: number
 }
 
 /** One local append-only SSH audit event (no credentials, no command output bodies). */
@@ -285,7 +319,43 @@ export function isValidSshUsername(username: string): boolean {
 }
 
 export function isValidSshPort(port: number): boolean {
-  return Number.isSafeInteger(port) && port >= 1 && port <= 65535
+  return Number.isSafeInteger(port) && port >= 1 && port <= MAX_SSH_PORT_NUMBER
+}
+
+/** 允许转发的远端回环主机白名单，严格防止通过 SSH 端口转发穿透远端内网其他主机。 */
+export type SshForwardRemoteHost = '127.0.0.1' | '::1' | 'localhost'
+
+/**
+ * 规范化并严格校验端口转发目标远端主机：
+ * 仅允许回环地址 `127.0.0.1`、`::1`（兼容 `[::1]` 写法）或 `localhost`；缺省时回落为 `127.0.0.1`。
+ * 任何非回环 IP、内网域名或含异常字符的输入均返回 `null`。
+ */
+export function normalizeSshForwardRemoteHost(raw?: string): SshForwardRemoteHost | null {
+  if (raw === undefined) return '127.0.0.1'
+  const trimmed = raw.trim()
+  if (!trimmed) return '127.0.0.1'
+  const lower = trimmed.toLowerCase()
+  if (lower === '127.0.0.1') return '127.0.0.1'
+  if (lower === '::1' || lower === '[::1]') return '::1'
+  if (lower === 'localhost') return 'localhost'
+  return null
+}
+
+/**
+ * 校验可选的本地监听端口：
+ * 省略或传 `0` 表示由操作系统在 `127.0.0.1` 上分配随机可用端口；
+ * 显式指定时必须落在非特权安全范围 `1024..65535`。
+ */
+export function validateSshForwardLocalPort(port: number | undefined): string | null {
+  if (port === undefined || port === 0) return null
+  if (
+    !Number.isSafeInteger(port) ||
+    port < MIN_SSH_LOCAL_FORWARD_PORT ||
+    port > MAX_SSH_PORT_NUMBER
+  ) {
+    return `localPort must be an integer between ${MIN_SSH_LOCAL_FORWARD_PORT} and ${MAX_SSH_PORT_NUMBER} (or omitted for a random port).`
+  }
+  return null
 }
 
 /** 校验 SSH Agent 来源预设值是否合法。 */
