@@ -155,6 +155,53 @@ describe('find_settings', () => {
     expect(file().appearance.alwaysOnTop).toBe(true)
   })
 
+  it('finds and toggles general.tray-icon in English and Chinese across desktop platforms', async () => {
+    const cases = [
+      {
+        platform: 'darwin' as const,
+        queryEn: 'menu bar icon',
+        nameEn: enSettings.general.trayIcon.nameMac,
+        queryZh: '菜单栏图标',
+        nameZh: zhSettings.general.trayIcon.nameMac,
+      },
+      {
+        platform: 'win32' as const,
+        queryEn: 'notification area icon',
+        nameEn: enSettings.general.trayIcon.nameWindows,
+        queryZh: '通知区域图标',
+        nameZh: zhSettings.general.trayIcon.nameWindows,
+      },
+      {
+        platform: 'linux' as const,
+        queryEn: 'system tray icon',
+        nameEn: enSettings.general.trayIcon.nameLinux,
+        queryZh: '系统托盘图标',
+        nameZh: zhSettings.general.trayIcon.nameLinux,
+      },
+    ]
+    for (const item of cases) {
+      setLocale('en')
+      const { tools, file } = harness({ platform: item.platform, fullAccess: true })
+      const en = await tools.call(CALLER, FIND_SETTINGS, { query: item.queryEn })
+      expect(text(en)).toContain('general.tray-icon')
+      expect(text(en)).toContain(item.nameEn)
+      expect(text(en)).toContain('value: On')
+
+      setLocale('zh-CN')
+      const zh = await tools.call(CALLER, FIND_SETTINGS, { query: item.queryZh })
+      expect(text(zh)).toContain('general.tray-icon')
+      expect(text(zh)).toContain(item.nameZh)
+
+      const hidden = await change(tools, [{ id: 'general.tray-icon', value: false }])
+      expect(hidden.isError).toBeUndefined()
+      expect(file().general.trayIcon).toBe(false)
+
+      const shown = await change(tools, [{ id: 'general.tray-icon', value: true }])
+      expect(shown.isError).toBeUndefined()
+      expect(file().general.trayIcon).toBe(true)
+    }
+  })
+
   it('finds and toggles terminal.ctrl-copy-paste on Windows and Linux and hides it on macOS', async () => {
     for (const platform of ['win32', 'linux'] as const) {
       setLocale('en')

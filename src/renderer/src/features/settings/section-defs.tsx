@@ -241,6 +241,23 @@ export function useGeneralSection(): SectionDef {
   const thread = group('thread', t('general.groups.thread'))
   const autoExpandTools = useSettingsStore((s) => s.settings.thread.autoExpandTools)
   const startup = group('startup', t('general.groups.startup'))
+  const tray = group(
+    'tray',
+    t(
+      isMac
+        ? 'general.groups.menuBar'
+        : isWindows
+          ? 'general.groups.notificationArea'
+          : 'general.groups.systemTray',
+    ),
+  )
+  const trayIconLabel = t(
+    isMac
+      ? 'general.trayIcon.nameMac'
+      : isWindows
+        ? 'general.trayIcon.nameWindows'
+        : 'general.trayIcon.nameLinux',
+  )
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
   })
@@ -363,6 +380,12 @@ export function useGeneralSection(): SectionDef {
         render: () => (
           <OpenAtLogin label={t('general.openAtLogin.name')} disabled={!loginItem?.available} />
         ),
+      },
+      {
+        id: 'tray-icon',
+        setting: 'general.tray-icon',
+        group: tray,
+        render: () => <GeneralSwitch field="trayIcon" label={trayIconLabel} />,
       },
       {
         id: 'cloud',

@@ -166,6 +166,28 @@ export class TrayPanel {
     this.deps.onHidden?.()
   }
 
+  /** Immediately hides and destroys the panel window when the tray icon is turned off. */
+  dispose(): void {
+    const wasShown = this.shown
+    this.shown = false
+    this.icon = null
+    this.failed = false
+    this.stopWaiting()
+    if (this.closing) {
+      clearTimeout(this.closing)
+      this.closing = null
+    }
+    const window = this.alive()
+    if (window) {
+      this.window = null
+      if (process.platform === 'darwin') window.setVibrancy(null)
+      limitBroadcasts(window.webContents, [])
+      window.destroy()
+    }
+    this.blurredAt = 0
+    if (wasShown) this.deps.onHidden?.()
+  }
+
   open(target: TrayTarget): void {
     this.hide()
     this.deps.open(target)

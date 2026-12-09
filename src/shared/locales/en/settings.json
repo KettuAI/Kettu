@@ -157,6 +157,15 @@
       "unavailable": "Available in the installed app.",
       "keywords": "login startup launch start routine"
     },
+    "trayIcon": {
+      "nameMac": "Show menu bar icon",
+      "nameWindows": "Show notification area icon",
+      "nameLinux": "Show system tray icon",
+      "descriptionMac": "Show Kettu’s icon and panel in the menu bar. Turn off to remove it; you can still open Kettu from the Dock.",
+      "descriptionWindows": "Show Kettu’s icon in the notification area. Turn off to remove it; if Kettu runs in the background, open Kettu again to bring the window back.",
+      "descriptionLinux": "Show Kettu’s icon in the system tray. Turn off to remove it; if Kettu runs in the background, open Kettu again to bring the window back.",
+      "keywords": "menu bar menubar status bar tray notification area icon hide remove show"
+    },
     "outlineSummaries": {
       "name": "Summarize messages in the outline",
       "description": "A small model writes the outline when you open it.",
@@ -243,6 +252,9 @@
       "sessions": "Sessions",
       "thread": "Thread",
       "startup": "Startup",
+      "menuBar": "Menu bar",
+      "notificationArea": "Notification area",
+      "systemTray": "System tray",
       "cloud": "Kettu cloud"
     }
   },

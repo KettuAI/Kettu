@@ -414,7 +414,7 @@ export class SettingsTools {
       if (description) parts.push(description)
       for (const key of keywordKeys(entry)) parts.push(words(key))
       parts.push(words(sectionTitle(entry.section)))
-      if (entry.group) parts.push(words(entry.group))
+      if (entry.group) parts.push(words(platformKey(entry.group, ctx.platform)))
     }
     const item = this.itemName(row, ctx)
     if (item) parts.push(item)
@@ -463,7 +463,7 @@ export class SettingsTools {
     const parts = [words(sectionTitle(row.entry.section))]
     const item = this.itemName(row, ctx)
     if (item) parts.push(item)
-    else if (row.entry.group) parts.push(words(row.entry.group))
+    else if (row.entry.group) parts.push(words(platformKey(row.entry.group, ctx.platform)))
     return parts.join(' › ')
   }
 

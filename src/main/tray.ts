@@ -229,6 +229,8 @@ export interface TrayDeps {
   togglePanel?(bounds: Electron.Rectangle): boolean
   /** Closes the panel, so the short menu never opens over it. */
   hidePanel?(): void
+  /** Destroys any panel window when the tray icon itself is hidden. */
+  disposePanel?(): void
 }
 
 export class KettuTray {
@@ -242,6 +244,9 @@ export class KettuTray {
   // Only the latest theme reading applies, since async OS queries can answer out of order.
   private reading = 0
   private themeAbort: AbortController | null = null
+  private readonly onNativeThemeUpdated = (): void => {
+    void this.readTheme()
+  }
   /** 非 macOS 平台防抖重建托盘右键菜单，避免多会话状态抖动连续调用 Win32/Linux setContextMenu。 */
   private menuTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -249,7 +254,17 @@ export class KettuTray {
     this.platform = deps.platform ?? process.platform
   }
 
+  get visible(): boolean {
+    return this.tray !== null && !this.tray.isDestroyed()
+  }
+
+  setVisible(visible: boolean): void {
+    if (visible) this.start()
+    else this.stop()
+  }
+
   start(): void {
+    if (this.tray && !this.tray.isDestroyed()) return
     // Until the async OS query answers, Linux defaults to white and Windows uses Electron's hint.
     this.white = whiteGlyph(this.platform)
     this.tray = new Tray(this.image())
@@ -262,10 +277,28 @@ export class KettuTray {
       this.tray.on('right-click', () => this.popUpMenu())
     } else if (this.platform === 'win32' || this.platform === 'linux') {
       this.tray.on('click', () => this.deps.open())
-      nativeTheme.on('updated', () => void this.readTheme())
+      nativeTheme.on('updated', this.onNativeThemeUpdated)
       void this.readTheme()
     }
     this.updateMenu()
+  }
+
+  stop(): void {
+    if (this.deps.disposePanel) this.deps.disposePanel()
+    else this.deps.hidePanel?.()
+    if (this.menuTimer !== null) {
+      clearTimeout(this.menuTimer)
+      this.menuTimer = null
+    }
+    this.reading++
+    this.themeAbort?.abort()
+    this.themeAbort = null
+    if (this.platform === 'win32' || this.platform === 'linux') {
+      nativeTheme.off('updated', this.onNativeThemeUpdated)
+    }
+    const tray = this.tray
+    this.tray = null
+    if (tray && !tray.isDestroyed()) tray.destroy()
   }
 
   setBusy(counts: BusyCounts): void {
@@ -283,11 +316,11 @@ export class KettuTray {
   }
 
   private scheduleMenuUpdate(): void {
-    if (this.platform === 'darwin' || !this.tray) return
+    if (this.platform === 'darwin' || !this.visible) return
     if (this.menuTimer !== null) clearTimeout(this.menuTimer)
     this.menuTimer = setTimeout(() => {
       this.menuTimer = null
-      this.tray?.setContextMenu(this.menu())
+      if (this.tray && !this.tray.isDestroyed()) this.tray.setContextMenu(this.menu())
     }, 300)
   }
 
@@ -297,7 +330,9 @@ export class KettuTray {
       clearTimeout(this.menuTimer)
       this.menuTimer = null
     }
-    if (this.platform !== 'darwin') this.tray?.setContextMenu(this.menu())
+    if (this.platform !== 'darwin' && this.tray && !this.tray.isDestroyed()) {
+      this.tray.setContextMenu(this.menu())
+    }
   }
 
   private menu(): Menu {
@@ -349,8 +384,9 @@ export class KettuTray {
   }
 
   private popUpMenu(): void {
+    if (!this.tray || this.tray.isDestroyed()) return
     this.deps.hidePanel?.()
-    this.tray?.popUpContextMenu(this.menu())
+    this.tray.popUpContextMenu(this.menu())
   }
 
   private image(): Electron.NativeImage {
@@ -380,9 +416,16 @@ export class KettuTray {
         hint = { windowsDark: await readWindowsSystemDark(controller.signal) }
       }
       const white = whiteGlyph(this.platform, hint)
-      if (reading !== this.reading || white === this.white) return
+      if (
+        reading !== this.reading ||
+        !this.tray ||
+        this.tray.isDestroyed() ||
+        white === this.white
+      ) {
+        return
+      }
       this.white = white
-      this.tray?.setImage(this.image())
+      this.tray.setImage(this.image())
     } finally {
       if (controller && this.themeAbort === controller) this.themeAbort = null
     }
