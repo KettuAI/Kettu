@@ -611,6 +611,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           activeProjects(useProjectsStore.getState().projects)[0]?.path ?? null,
         )
       },
+      chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseMcpbFile: () => Promise.resolve(null),

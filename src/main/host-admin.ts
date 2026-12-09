@@ -84,7 +84,7 @@ import { t } from './i18n'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import type { SettingsStore } from './settings'
-import { SettingsError } from './settings-schema'
+import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
@@ -597,6 +597,17 @@ export class HostAdmin {
         // 无头 daemon 没有桌面环境与 computerStatus，不允许远程写入 computerUse 设置
         if (!this.deps.computerStatus && (record as SettingsPatch).computerUse !== undefined) {
           throw invalid('Computer use is not supported on this host')
+        }
+        const generalPatch = record.general
+        if (
+          typeof generalPatch === 'object' &&
+          generalPatch !== null &&
+          !Array.isArray(generalPatch) &&
+          typeof (generalPatch as Record<string, unknown>).scratchRoot === 'string'
+        ) {
+          await assertSafeScratchRootOnDisk(
+            (generalPatch as Record<string, unknown>).scratchRoot as string,
+          )
         }
         settings.update(record)
         return this.hostPart()

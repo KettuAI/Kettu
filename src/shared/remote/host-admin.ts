@@ -78,6 +78,7 @@ export const HOST_SETTING_KEYS = {
     'localizeUpstreamTitles',
     'sessionTitleConstraints',
     'thinkingTranslationModel',
+    'scratchRoot',
   ],
   appearance: ['effortControl'],
   agents: 'all',
@@ -135,6 +136,8 @@ export interface HostSettingsPart {
     sessionTitleConstraints?: SettingsFile['general']['sessionTitleConstraints']
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
+    /** 无项目（Scratch）会话默认根目录；旧版主机缺省时按默认目录处理。 */
+    scratchRoot?: SettingsFile['general']['scratchRoot']
   }
   /** 模型与智能体菜单中的思考强度控件样式；旧版主机缺省时回退为分段选择器。 */
   appearance?: Pick<SettingsFile['appearance'], 'effortControl'>
@@ -424,6 +427,10 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         thinkingTranslationModel: hostGeneral.thinkingTranslationModel
           ? structuredClone(hostGeneral.thinkingTranslationModel)
           : structuredClone(DEFAULT_SETTINGS.general.thinkingTranslationModel),
+        scratchRoot:
+          hostGeneral.scratchRoot !== undefined
+            ? hostGeneral.scratchRoot
+            : DEFAULT_SETTINGS.general.scratchRoot,
       }
       continue
     }

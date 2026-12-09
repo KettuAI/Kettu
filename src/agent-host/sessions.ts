@@ -2698,6 +2698,9 @@ export class SessionManager {
     let hasListed = false
     for (const record of file.sessions) {
       this.records.set(record.id, record)
+      if (record.scratch === true) {
+        this.deps.scratch.remember?.(record.projectPath)
+      }
       this.indexRecordLinks(record)
       this.atLaunch.add(record.id)
       if (this.isListedOrigin(record.origin)) hasListed = true
@@ -3059,7 +3062,7 @@ export class SessionManager {
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
-      scratch: this.deps.scratch.contains(record.projectPath),
+      scratch: this.isScratchRecord(record),
       title: record.customTitle ?? sanitizedTitle(session ? session.title : record.title),
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
@@ -3321,7 +3324,7 @@ export class SessionManager {
    * worktrees expose only their linked repository worktrees without inheriting shared project roots.
    */
   private async turnUndoAdditionalRoots(record: SessionRecord): Promise<string[]> {
-    const { platform, projects, scratch } = this.deps
+    const { platform, projects } = this.deps
     const workspace = sessionWorkspace(record, platform)
     const roots: string[] = []
     const seen = new Set<string>([pathKey(workspace.cwd, platform)])
@@ -3334,7 +3337,7 @@ export class SessionManager {
     }
     for (const folder of workspace.folders) add(folder)
     if (record.worktree) return roots
-    if (!scratch.contains(record.projectPath)) {
+    if (!this.isScratchRecord(record)) {
       const ownerPath = record.projectOwner ?? record.projectPath
       const project =
         (typeof projects.findPrimary === 'function'
@@ -8537,9 +8540,10 @@ export class SessionManager {
     if (this.live.has(record.id)) {
       await this.closeAll([record], true)
     }
-    if (!this.deps.scratch.contains(record.projectPath)) {
+    if (!this.isScratchRecord(record)) {
       record.projectPath = await this.deps.scratch.create()
     }
+    record.scratch = true
     delete record.projectOwner
     record.origin = 'user'
     delete record.bot
@@ -13295,7 +13299,11 @@ export class SessionManager {
         throw invalidParams(t('session.subSessionProject'))
       }
     }
-    if (!scratch.contains(projectPath) && params.registerProject !== false) {
+    const isScratch =
+      params.projectPath === null ||
+      (params.parentId !== undefined && this.isScratchRecord(this.recordOf(params.parentId))) ||
+      scratch.contains(projectPath)
+    if (!isScratch && params.registerProject !== false) {
       await projects.add(projectPath)
     }
     const projectOwner =
@@ -13323,7 +13331,7 @@ export class SessionManager {
         newWorktree = worktree !== undefined
       }
     } else if (params.worktree !== undefined) {
-      if (scratch.contains(projectPath)) {
+      if (isScratch) {
         throw invalidParams(t('session.worktreeNeedsRepo'))
       }
       const request: Parameters<WorktreeManager['create']>[1] = {
@@ -13355,6 +13363,7 @@ export class SessionManager {
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(isScratch ? { scratch: true as const } : {}),
       ...(projectOwner ? { projectOwner } : {}),
       ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
       ...(worktree ? { worktree } : {}),
@@ -13988,6 +13997,10 @@ export class SessionManager {
           ? await scratch.create()
           : await projects.resolveDirectory(params.projectPath)
     }
+    const isScratch =
+      params.projectPath === null ||
+      (params.parentId !== undefined && this.isScratchRecord(this.recordOf(params.parentId))) ||
+      scratch.contains(projectPath)
     const now = this.now()
     const projectOwner =
       params.parentId !== undefined
@@ -14009,6 +14022,7 @@ export class SessionManager {
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(isScratch ? { scratch: true as const } : {}),
       ...(projectOwner ? { projectOwner } : {}),
       ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
       ...(worktree ? { worktree } : {}),
@@ -14206,6 +14220,17 @@ export class SessionManager {
       this.timings.settingsDelayMs,
       (message) => this.deps.diagnostics.log('warn', message),
     )
+  }
+
+  /** 自定义无项目根目录变更后，丢弃尚未采纳的无项目预热草稿会话并清理空目录。 */
+  async dropPreparedScratch(): Promise<void> {
+    const waits: Promise<void>[] = []
+    for (const live of [...this.live.values()]) {
+      if (live.prepared?.scratch && !live.prepared.adopting) {
+        waits.push(this.dropPrepared(live).catch(() => {}))
+      }
+    }
+    if (waits.length > 0) await Promise.all(waits)
   }
 
   /** Drops every un-adopted prepared draft session for `agentId`. */
@@ -14452,7 +14477,7 @@ export class SessionManager {
       if (live.closing || this.live.get(live.id) !== live) throw removedWhileStarting()
     }
     const { projectPath } = live.record
-    if (!this.deps.scratch.contains(projectPath)) await this.deps.projects.add(projectPath)
+    if (!this.isScratchRecord(live.record)) await this.deps.projects.add(projectPath)
     const projectOwner =
       live.record.parentId !== null && this.has(live.record.parentId)
         ? (this.recordOf(live.record.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
@@ -27267,7 +27292,7 @@ export class SessionManager {
       archived: this.isArchived(record),
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
-      ...(this.deps.scratch.contains(record.projectPath) ? { scratch: true } : {}),
+      ...(this.isScratchRecord(record) ? { scratch: true } : {}),
       origin: record.origin,
       botId: record.bot?.botId ?? null,
       ...(record.origin === 'routine'
@@ -29588,10 +29613,17 @@ export class SessionManager {
     return true
   }
 
+  /** 判断会话是否属于无项目（Scratch）会话：优先读取持久化标记，同时兼容旧版按路径匹配。 */
+  private isScratchRecord(record: Pick<SessionRecord, 'projectPath' | 'scratch'>): boolean {
+    return record.scratch === true || this.deps.scratch.contains(record.projectPath)
+  }
+
   /** Whether the session belongs to an archived project. */
-  private isProjectArchived(record: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): boolean {
+  private isProjectArchived(
+    record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
+  ): boolean {
     const { projectPath } = record
-    if (this.deps.scratch.contains(projectPath)) return false
+    if (this.isScratchRecord(record)) return false
     const { projects, platform } = this.deps
     if (typeof projects.find === 'function') {
       const owner =
@@ -30399,7 +30431,7 @@ export class SessionManager {
       const owner =
         projects.find(projectPath) ??
         (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      if (!owner && !this.deps.scratch.contains(projectPath)) {
+      if (!owner && !this.isScratchRecord(record)) {
         await this.deps.projects.add(projectPath)
       } else if (
         owner &&
@@ -30418,7 +30450,7 @@ export class SessionManager {
             (record.projectOwner !== undefined &&
               samePath(project.path, record.projectOwner, platform)),
         )
-      if (!listed && !this.deps.scratch.contains(projectPath)) {
+      if (!listed && !this.isScratchRecord(record)) {
         await this.deps.projects.add(projectPath)
       }
     }

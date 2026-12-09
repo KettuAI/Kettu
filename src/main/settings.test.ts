@@ -1,5 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -23,8 +23,10 @@ import {
   TOKEN_UNITS,
 } from '@shared/settings'
 import { CATALOG } from '@shared/settings-catalog'
+import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import {
+  assertSafeScratchRootOnDisk,
   changedSections,
   effectiveDirect,
   hostSettings,
@@ -505,6 +507,101 @@ describe('custom session title naming constraints setting (#3815)', () => {
     const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
     delete olderPart.general.sessionTitleConstraints
     expect(withHostSettings(next, olderPart).general.sessionTitleConstraints).toBe('')
+  })
+})
+
+describe('custom scratch session root setting (#4565)', () => {
+  const validRoot = join(tmpdir(), 'kettu-custom-scratch')
+
+  afterEach(() => {
+    setLocale('en')
+  })
+
+  it('defaults to null, persists valid paths, and rejects unsafe paths with localized en/zh-CN errors', async () => {
+    expect(DEFAULT_SETTINGS.general.scratchRoot).toBeNull()
+    expect((await SettingsStore.load(dir)).get().general.scratchRoot).toBeNull()
+    expect(CATALOG['advanced.scratch-root']?.kind).toBe('path')
+    expect(CATALOG['advanced.scratch-root']?.section).toBe('advanced')
+
+    await save({ version: 1, general: { scratchRoot: validRoot } })
+    expect((await SettingsStore.load(dir)).get().general.scratchRoot).toBe(validRoot)
+    expect(
+      CATALOG['advanced.scratch-root']?.get?.((await SettingsStore.load(dir)).get(), null),
+    ).toBe(validRoot)
+
+    expect(validateSettingsPatch({ general: { scratchRoot: validRoot } })).toEqual({
+      general: { scratchRoot: validRoot },
+    })
+    expect(validateSettingsPatch({ general: { scratchRoot: null } })).toEqual({
+      general: { scratchRoot: null },
+    })
+
+    const platformRoot = process.platform === 'win32' ? 'C:\\' : '/'
+    const invalidCases: Array<{ input: unknown; en: RegExp; zh: RegExp }> = [
+      { input: platformRoot, en: /root directory/i, zh: /根目录/ },
+      { input: '~', en: /home directory/i, zh: /主目录/ },
+      { input: homedir(), en: /home directory/i, zh: /主目录/ },
+      { input: 'relative/scratch', en: /absolute path/i, zh: /绝对路径/ },
+      { input: `${validRoot}/../escape`, en: /\.\./, zh: /\.\.|穿越/ },
+      { input: `${validRoot}\0bad`, en: /control characters/i, zh: /控制字符/ },
+      { input: '', en: /absolute folder path/i, zh: /绝对路径/ },
+    ]
+
+    for (const item of invalidCases) {
+      await save({ version: 1, general: { scratchRoot: item.input } })
+      expect((await SettingsStore.load(dir)).get().general.scratchRoot).toBeNull()
+
+      setLocale('en')
+      expect(() => validateSettingsPatch({ general: { scratchRoot: item.input } })).toThrow(item.en)
+
+      setLocale('zh-CN')
+      expect(() => validateSettingsPatch({ general: { scratchRoot: item.input } })).toThrow(item.zh)
+    }
+  })
+
+  it('rejects regular files and symlinks pointing to home/root on disk', async () => {
+    const filePath = join(dir, 'plain-file')
+    await writeFile(filePath, 'x', 'utf8')
+    setLocale('en')
+    await expect(assertSafeScratchRootOnDisk(filePath)).rejects.toThrow(/not a folder/i)
+    setLocale('zh-CN')
+    await expect(assertSafeScratchRootOnDisk(filePath)).rejects.toThrow(/不是文件夹/)
+
+    if (process.platform !== 'win32') {
+      const homeLink = join(dir, 'link-to-home')
+      await symlink(homedir(), homeLink)
+      setLocale('zh-CN')
+      await expect(assertSafeScratchRootOnDisk(homeLink)).rejects.toThrow(/主目录/)
+
+      const rootLink = join(dir, 'link-to-root')
+      await symlink('/', rootLink)
+      setLocale('en')
+      await expect(assertSafeScratchRootOnDisk(rootLink)).rejects.toThrow(/system root/i)
+    }
+
+    const okDir = join(dir, 'valid-sub')
+    await mkdir(okDir, { recursive: true })
+    await expect(assertSafeScratchRootOnDisk(okDir)).resolves.toBeUndefined()
+    await expect(assertSafeScratchRootOnDisk(null)).resolves.toBeUndefined()
+  })
+
+  it('syncs as a host setting and falls back to null for older hosts', () => {
+    const patch = validateSettingsPatch({ general: { scratchRoot: validRoot } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.scratchRoot).toBe(validRoot)
+    expect(splitSettingsPatch({ general: { scratchRoot: validRoot } })).toEqual({
+      host: { general: { scratchRoot: validRoot } },
+      client: null,
+    })
+    expect(hostSettings(next, 'zh-CN').scratchRoot).toBe(validRoot)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.scratchRoot).toBe(validRoot)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.scratchRoot).toBe(validRoot)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.scratchRoot
+    expect(withHostSettings(next, olderPart).general.scratchRoot).toBeNull()
   })
 })
 

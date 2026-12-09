@@ -1162,6 +1162,14 @@
         "action": "以调试模式重启"
       }
     },
+    "scratchRoot": {
+      "name": "无项目会话默认目录",
+      "description": "新建无项目（Scratch）会话时默认创建工作目录的根路径，仅作用于新建会话，已有会话保持原路径不变。",
+      "keywords": "无项目 scratch 工作区 目录 根目录 默认路径 临时目录 folder directory",
+      "default": "默认（数据文件夹内）",
+      "choose": "选择…",
+      "reset": "恢复默认"
+    },
     "dataFolder": {
       "name": "数据文件夹",
       "description": "设置和会话索引。",

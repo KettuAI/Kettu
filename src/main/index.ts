@@ -2136,8 +2136,8 @@ async function start(): Promise<void> {
     }
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
-    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints` and
-    // `general.thinkingTranslationModel`, which `reachesHost` cannot single out.
+    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
+    // `general.thinkingTranslationModel` and `general.scratchRoot`, which `reachesHost` cannot single out.
     if (reachesHost(changed) || localeChanged || changed.has('general')) {
       agentHost.pushSettings(hostSettings(next, systemLocale))
     }

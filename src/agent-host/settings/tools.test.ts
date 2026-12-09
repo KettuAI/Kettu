@@ -322,6 +322,30 @@ describe('find_settings', () => {
     expect(file().general.sessionTitleConstraints).toBe('')
   })
 
+  it('exposes advanced.scratch-root as read-only path in English and Chinese (#4565)', async () => {
+    const customRoot = '/tmp/kettu-scratch-root'
+    const { tools } = harness({
+      fullAccess: true,
+      file: {
+        ...DEFAULT_SETTINGS,
+        general: { ...DEFAULT_SETTINGS.general, scratchRoot: customRoot },
+      },
+    })
+
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'no-project session folder' })
+    expect(text(en)).toContain('advanced.scratch-root')
+    expect(text(en)).toContain(enSettings.advanced.scratchRoot.name)
+    expect(text(en)).toContain(customRoot)
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '无项目会话默认目录' })
+    expect(text(zh)).toContain('advanced.scratch-root')
+    expect(text(zh)).toContain(zhSettings.advanced.scratchRoot.name)
+
+    const blocked = await change(tools, [{ id: 'advanced.scratch-root', value: '/tmp/other' }])
+    expect(blocked.isError).toBe(true)
+  })
+
   it('finds and toggles general.web-link-previews in English and Chinese', async () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'web link preview' })
